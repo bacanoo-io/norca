@@ -1,5 +1,17 @@
 # State of Rigger
 
+2026-11-28: every step of norca's `design/rig-integration.md` is done
+(4.0 to 4.10): Rigger is embedded in the Norca servers (hosts, the release
+API, registries on the server, evaluation on the server, `norca rigger`,
+the catalog and the install form of the web UI), the deployer and
+norca-registry use it, the lab runs stacks (`cases/*/stack` of
+norca-lab), and the pack manager is removed. The modules of
+norca-registry are signed and listed in the global registry. What changed
+holds over what is below; the paragraphs below are the state of their
+day. The mirror of a git repository is bounded too (`MirrorBytes`: what
+one clone or fetch writes, 4 GiB in the program, 1 GiB on a server), and
+the error of a limit names the setting of the host that raises it.
+
 2026-11-21: Rig is renamed Rigger and moved into `rigger/` of the norca
 repository with its history (step 4.0 of norca's `design/rig-integration.md`,
 phase 7). Nothing else changed; the state below is that of 2026-11-18.
@@ -90,6 +102,11 @@ then phase 7, which changes norca.
 
 ## What is checked
 
+The list is of 2026-11-18: norca-rigger-registry and norca-rigger-deployer
+were the branches that became the modules of norca-registry and the Rigger
+section of the deployer in step 4.9; the packs they were compared with are
+removed.
+
 - The global registry end to end (Go test of the rigger program): a module
   published with a key, listed by `rigger index update`, checked, installed by
   a stack from `<namespace>/<name>`; a warning shown, a block refusing, a
@@ -127,16 +144,12 @@ then phase 7, which changes norca.
   decode (namespaces, quotas, policies, admission policies, external
   services and Variables are the value of their block, mapped onto the API
   type by field names).
-- Phase 5: the lab case of a stack is not written yet (norca-lab runs on
-  the Hyper-V host).
-- Phase 6: icons in the user interface belong to norca (phase 7).
-- Phase 7 on: the embedding into Norca, which changes norca. For later:
-  the user configuration of registries (`rigger registry add`), OCI
-  credentials from docker's configuration, `rigger login`, keyless signing.
-- `norca-rigger-registry` and `norca-rigger-deployer` (next to this repository,
-  branch `rigger` of each) are not pushed.
-- Open for phase 4: the digest of a module whose local child module lies
-  outside its directory must cover the child.
+- Later: a configuration of registries of the user of the rigger
+  program (`rigger registry` works on the registries of the servers),
+  credentials read from docker's configuration and from git's credential
+  helpers, keyless signing.
+- A stack has no `for_each`: a `module` block is one release and a
+  `secret` block one secret (decided 2026-11-28).
 
 ## Trying it
 
@@ -147,5 +160,7 @@ bin/rigger module render examples/registry/modules/nats \
     -release bus
 ```
 
-The CLI module builds against the norca checkout next to this repository
-(`../norca`); see `README.md` and `CLAUDE.md` for the build.
+The CLI module (`cli/`) builds against the Norca modules of this
+repository (`../../norca`, the `replace` directives of `cli/go.mod`), the
+core and the CLI joined by `go.work`; see `README.md` and `CLAUDE.md` for
+the build.

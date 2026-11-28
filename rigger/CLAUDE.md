@@ -2,20 +2,25 @@
 
 Facts for agents working on Rigger, in `rigger/` of the norca repository
 (github.com/bacanoo-io/norca-rig before 2026-11-21). Procedures live in skills; the
-design lives in `design/rigger-design.md` and is the source of truth, so this
-file points to it instead of repeating it.
+design lives in `design/rigger-design.md` of the repository root (with
+`design/rig-integration.md`, the embedding into Norca) and is the source
+of truth, so this file points to it instead of repeating it.
 
 ## The project
 
 - Rigger is the package manager of Norca: a Go library (the core) and the `rigger`
-  program, its first host. Design: `design/rigger-design.md`. The examples of
-  the language are in `examples/`; every module there loads, validates and
-  renders (`rigger module render`), and the tests keep it so.
-- Rules of the work (the introduction of the design): norca, norca-deployer
-  and norca-registry are not changed until Rigger is ready; Rigger is written from
-  scratch and no code is copied from the pack manager; the library has an
-  interface Norca can take in (section 12); the design stays in this
-  repository.
+  program, its first host; the Norca servers embed the library as their
+  second (`norca/norca/rigger_*.go`, `norca rigger`). The examples of the
+  language are in `examples/`: every module there loads, validates, renders
+  with each of its example value files and passes its own tests, and the
+  stacks validate with each of their value files, with the decoders and the
+  kinds of Norca (`cli/norcaapi/examples_test.go`). A change of an example
+  module or stack writes its signatures and lock files again with
+  `make examples` (`examples/README.md`). The generated examples of
+  `rigger generate examples` are files of `cli/internal/examplesgen`.
+- Rules of the work: Rigger is written from scratch and no code is copied
+  from the pack manager (which is removed); the library has an interface a
+  host takes in (section 12 of the design).
 - Layout and wiring: section 12.1 of the design. Hexagonal architecture
   (ports in `host/` and `source/`), manual constructor injection, no DI
   library. Two Go modules: the core at the root, which imports nothing of
@@ -44,7 +49,7 @@ file points to it instead of repeating it.
   `~/go/bin` from the module cache with `go install`.
 - `make integration` runs the tests tagged `integration` against a running
   agent (`NORCA_ADDR`, default 127.0.0.1:4646). In the VM: build norca from
-  `../norca/norca` with `CGO_ENABLED=1 go build -o ~/bin/norca .` (the
+  `../norca` with `CGO_ENABLED=1 go build -o ~/bin/norca .` (the
   build cache carries it over a few calls), then start
   `~/bin/norca agent -dev -bind 127.0.0.1` in the background and run the
   tests in the same call: a process does not outlive the call. The same
