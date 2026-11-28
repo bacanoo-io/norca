@@ -275,9 +275,22 @@ func (f *Fetcher) setUpdated(dir string) {
 // use the same cache, so a clone is made in a directory of its own and
 // renamed into place when it is complete. A clone that fails removes only
 // what it wrote, and of two clones at once the first is kept.
+//
+// What one clone or fetch writes is bounded by Limits.MirrorBytes; the
+// repository returned is opened again without the bound, for reading.
 func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transport.AuthMethod) (*git.Repository, error) {
-	if r, err := git.PlainOpen(dir); err == nil {
-		err := r.FetchContext(ctx, &git.FetchOptions{
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	budget := &mirrorBudget{limit: f.limits.MirrorBytes, setting: f.limits.Settings.MirrorBytes, cancel: cancel}
+
+	if _, err := git.PlainOpen(dir); err == nil {
+		r, err := boundedRepo(dir, budget)
+		if err != nil {
+			return nil, err
+		}
+
+		err = r.FetchContext(ctx, &git.FetchOptions{
 			RemoteName: "origin",
 			RefSpecs:   []config.RefSpec{"+refs/*:refs/*"},
 			Auth:       auth,
@@ -285,11 +298,18 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 			Force:      true,
 			Tags:       git.AllTags,
 		})
-		if err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate) {
+
+		switch {
+		case budget.wasExceeded():
+			budget.closeFiles()
+			removeTempPacks(dir)
+
+			return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), budget.err())
+		case err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate):
 			return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), err)
 		}
 
-		return r, nil
+		return git.PlainOpen(dir)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
@@ -301,8 +321,14 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 		return nil, err
 	}
 
-	if _, err := git.PlainCloneContext(ctx, tmp, true, &git.CloneOptions{URL: url, Auth: auth, Mirror: true, Tags: git.AllTags}); err != nil {
+	if err := cloneMirror(ctx, tmp, budget, &git.CloneOptions{URL: url, Auth: auth, Mirror: true, Tags: git.AllTags}); err != nil {
+		budget.closeFiles()
+
 		_ = os.RemoveAll(tmp)
+
+		if budget.wasExceeded() {
+			err = budget.err()
+		}
 
 		return nil, fmt.Errorf("git clone %s: %w", source.Redact(url), err)
 	}

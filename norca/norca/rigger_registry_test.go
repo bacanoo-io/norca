@@ -204,7 +204,11 @@ func describeItems(items []catalog.Item) string {
 func TestRiggerFetchLimits(t *testing.T) {
 	ci.Parallel(t)
 
-	def := fetch.Limits{TreeBytes: 1 << 30, FileBytes: 128 << 20, TreeFiles: 100_000}
+	def := fetch.Limits{TreeBytes: 1 << 30, FileBytes: 128 << 20, TreeFiles: 100_000, MirrorBytes: 1 << 30, Settings: riggerFetchSettings}
+	with := func(l fetch.Limits) fetch.Limits {
+		l.Settings = riggerFetchSettings
+		return l
+	}
 
 	tests := []struct {
 		name     string
@@ -214,25 +218,30 @@ func TestRiggerFetchLimits(t *testing.T) {
 		{name: "nothing set", expected: def},
 		{
 			name:     "all set",
-			set:      fetch.Limits{TreeBytes: 3 << 30, FileBytes: 1 << 20, TreeFiles: 500},
-			expected: fetch.Limits{TreeBytes: 3 << 30, FileBytes: 1 << 20, TreeFiles: 500},
+			set:      fetch.Limits{TreeBytes: 3 << 30, FileBytes: 1 << 20, TreeFiles: 500, MirrorBytes: 2 << 30},
+			expected: with(fetch.Limits{TreeBytes: 3 << 30, FileBytes: 1 << 20, TreeFiles: 500, MirrorBytes: 2 << 30}),
 		},
 		{
 			name:     "the bytes of a tree set",
 			set:      fetch.Limits{TreeBytes: 2 << 20},
-			expected: fetch.Limits{TreeBytes: 2 << 20, FileBytes: def.FileBytes, TreeFiles: def.TreeFiles},
+			expected: with(fetch.Limits{TreeBytes: 2 << 20, FileBytes: def.FileBytes, TreeFiles: def.TreeFiles, MirrorBytes: def.MirrorBytes}),
 		},
 		{
 			name:     "the bytes of a file set",
 			set:      fetch.Limits{FileBytes: 64},
-			expected: fetch.Limits{TreeBytes: def.TreeBytes, FileBytes: 64, TreeFiles: def.TreeFiles},
+			expected: with(fetch.Limits{TreeBytes: def.TreeBytes, FileBytes: 64, TreeFiles: def.TreeFiles, MirrorBytes: def.MirrorBytes}),
 		},
 		{
 			name:     "the files of a tree set",
 			set:      fetch.Limits{TreeFiles: 7},
-			expected: fetch.Limits{TreeBytes: def.TreeBytes, FileBytes: def.FileBytes, TreeFiles: 7},
+			expected: with(fetch.Limits{TreeBytes: def.TreeBytes, FileBytes: def.FileBytes, TreeFiles: 7, MirrorBytes: def.MirrorBytes}),
 		},
-		{name: "a negative limit is not set", set: fetch.Limits{TreeBytes: -1, FileBytes: -1, TreeFiles: -1}, expected: def},
+		{
+			name:     "the bytes of a mirror set",
+			set:      fetch.Limits{MirrorBytes: 64 << 20},
+			expected: with(fetch.Limits{TreeBytes: def.TreeBytes, FileBytes: def.FileBytes, TreeFiles: def.TreeFiles, MirrorBytes: 64 << 20}),
+		},
+		{name: "a negative limit is not set", set: fetch.Limits{TreeBytes: -1, FileBytes: -1, TreeFiles: -1, MirrorBytes: -1}, expected: def},
 	}
 
 	for _, tt := range tests {

@@ -77,7 +77,18 @@ const (
 	defaultRiggerFetchFileMaxBytes = 128 << 20
 	// defaultRiggerFetchTreeMaxFiles bounds the number of files of a tree.
 	defaultRiggerFetchTreeMaxFiles = 100_000
+	// defaultRiggerFetchMirrorMaxBytes bounds what one clone or fetch writes
+	// into the mirror of a repository.
+	defaultRiggerFetchMirrorMaxBytes = 1 << 30
 )
+
+// riggerFetchSettings name the settings of the limits in their errors.
+var riggerFetchSettings = fetch.LimitSettings{
+	TreeBytes:   "rigger.fetch_tree_max_bytes of the server configuration",
+	FileBytes:   "rigger.fetch_file_max_bytes of the server configuration",
+	TreeFiles:   "rigger.fetch_tree_max_files of the server configuration",
+	MirrorBytes: "rigger.fetch_mirror_max_bytes of the server configuration",
+}
 
 // riggerFetchLimits returns the limits of the fetcher of a server: those
 // set, and the default of a server for each that is not positive. Never
@@ -87,7 +98,8 @@ func riggerFetchLimits(set fetch.Limits) fetch.Limits {
 	limits := fetch.Limits{
 		TreeBytes: defaultRiggerFetchTreeMaxBytes,
 		FileBytes: defaultRiggerFetchFileMaxBytes,
-		TreeFiles: defaultRiggerFetchTreeMaxFiles,
+		TreeFiles: defaultRiggerFetchTreeMaxFiles, MirrorBytes: defaultRiggerFetchMirrorMaxBytes,
+		Settings: riggerFetchSettings,
 	}
 
 	if set.TreeBytes > 0 {
@@ -100,6 +112,10 @@ func riggerFetchLimits(set fetch.Limits) fetch.Limits {
 
 	if set.TreeFiles > 0 {
 		limits.TreeFiles = set.TreeFiles
+	}
+
+	if set.MirrorBytes > 0 {
+		limits.MirrorBytes = set.MirrorBytes
 	}
 
 	return limits

@@ -16,16 +16,19 @@ import (
 // fetches on the servers. A server fetches the git repositories its users
 // name (registries, and the modules and stacks of an install), and writes
 // the tree of the commit it reads into <data_dir>/server/rigger/cache. The limits
-// bound one fetched commit; a commit past one of them is not written, and
-// the sync or the install that asked for it fails with the limit in its
-// error. A limit that is not set, or is 0, is the default of a server (a
-// tree of 1GiB, a file of 128MiB, 100000 files); a negative one is an error
-// of the configuration. The servers read the block when they start.
+// bound one fetched commit, and what one clone or fetch writes into the
+// mirror of a repository (its history); a commit or a mirror past one of
+// them is not written, and the sync or the install that asked for it fails
+// with the limit and its setting in its error. A limit that is not set, or
+// is 0, is the default of a server (a tree of 1GiB, a file of 128MiB,
+// 100000 files, 1GiB into a mirror); a negative one is an error of the
+// configuration. The servers read the block when they start.
 //
 //	rigger {
-//	  fetch_tree_max_bytes = "1GiB"
-//	  fetch_file_max_bytes = "128MiB"
-//	  fetch_tree_max_files = 100000
+//	  fetch_tree_max_bytes   = "1GiB"
+//	  fetch_file_max_bytes   = "128MiB"
+//	  fetch_tree_max_files   = 100000
+//	  fetch_mirror_max_bytes = "1GiB"
 //	}
 type RiggerConfig struct {
 	// FetchTreeMaxBytes bounds the files of the tree of one fetched commit
@@ -38,6 +41,10 @@ type RiggerConfig struct {
 	// FetchTreeMaxFiles bounds the number of files of the tree of one
 	// fetched commit.
 	FetchTreeMaxFiles int `hcl:"fetch_tree_max_files"`
+
+	// FetchMirrorMaxBytes bounds what one clone or fetch writes into the
+	// mirror of a repository.
+	FetchMirrorMaxBytes string `hcl:"fetch_mirror_max_bytes"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -70,6 +77,9 @@ func (a *RiggerConfig) Merge(b *RiggerConfig) *RiggerConfig {
 	if b.FetchTreeMaxFiles != 0 {
 		result.FetchTreeMaxFiles = b.FetchTreeMaxFiles
 	}
+	if b.FetchMirrorMaxBytes != "" {
+		result.FetchMirrorMaxBytes = b.FetchMirrorMaxBytes
+	}
 	return result
 }
 
@@ -88,6 +98,7 @@ func (r *RiggerConfig) fetchLimits() (fetch.Limits, error) {
 	}{
 		{"fetch_tree_max_bytes", r.FetchTreeMaxBytes, &limits.TreeBytes},
 		{"fetch_file_max_bytes", r.FetchFileMaxBytes, &limits.FileBytes},
+		{"fetch_mirror_max_bytes", r.FetchMirrorMaxBytes, &limits.MirrorBytes},
 	}
 	for _, s := range sizes {
 		if s.value == "" {

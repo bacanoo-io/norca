@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // Limits bound what the fetcher writes into the cache of one commit of a
@@ -20,6 +21,39 @@ type Limits struct {
 	FileBytes int64
 	// TreeFiles bounds the number of files of a tree.
 	TreeFiles int
+	// MirrorBytes bounds what one clone or fetch writes into the mirror of
+	// a repository: its history, before any tree is extracted.
+	MirrorBytes int64
+	// Settings name the settings of the host that set the limits, for the
+	// errors of a limit passed; an empty name is left out.
+	Settings LimitSettings
+}
+
+// LimitSettings are the names of the settings of a host that set Limits,
+// such as "rigger.fetch_tree_max_bytes of the server configuration".
+type LimitSettings struct {
+	TreeBytes, FileBytes, TreeFiles, MirrorBytes string
+}
+
+// settingOf is the name of a setting in an error: " (the setting <name>)",
+// or nothing.
+func settingOf(names ...string) string {
+	var set []string
+
+	for _, n := range names {
+		if n != "" {
+			set = append(set, n)
+		}
+	}
+
+	switch len(set) {
+	case 0:
+		return ""
+	case 1:
+		return " (the setting " + set[0] + ")"
+	default:
+		return " (the settings " + strings.Join(set, " and ") + ")"
+	}
 }
 
 // DefaultLimits returns the limits of a fetcher unless its host sets
@@ -27,7 +61,7 @@ type Limits struct {
 // a repository that is merely large. A host that fetches what others name
 // (a server) sets its own.
 func DefaultLimits() Limits {
-	return Limits{TreeBytes: 4 << 30, FileBytes: 1 << 30, TreeFiles: 1_000_000}
+	return Limits{TreeBytes: 4 << 30, FileBytes: 1 << 30, TreeFiles: 1_000_000, MirrorBytes: 4 << 30}
 }
 
 // SetLimits sets the limits of the fetcher and of those made of it
@@ -46,6 +80,10 @@ func (f *Fetcher) SetLimits(l Limits) {
 
 	if l.TreeFiles <= 0 {
 		l.TreeFiles = d.TreeFiles
+	}
+
+	if l.MirrorBytes <= 0 {
+		l.MirrorBytes = d.MirrorBytes
 	}
 
 	f.limits = l
@@ -69,11 +107,12 @@ func (b *treeBudget) file(name string, size int64) error {
 
 	switch {
 	case b.files > b.limits.TreeFiles:
-		return fmt.Errorf("%w: more than %d files", ErrTreeTooLarge, b.limits.TreeFiles)
+		return fmt.Errorf("%w: more than %d files%s", ErrTreeTooLarge, b.limits.TreeFiles, settingOf(b.limits.Settings.TreeFiles))
 	case size > b.limits.FileBytes:
-		return fmt.Errorf("%w: %s has %d bytes, more than %d", ErrTreeTooLarge, name, size, b.limits.FileBytes)
+		return fmt.Errorf("%w: %s has %d bytes, more than %d%s", ErrTreeTooLarge, name, size, b.limits.FileBytes,
+			settingOf(b.limits.Settings.FileBytes))
 	case size > b.limits.TreeBytes-b.bytes:
-		return fmt.Errorf("%w: more than %d bytes", ErrTreeTooLarge, b.limits.TreeBytes)
+		return fmt.Errorf("%w: more than %d bytes%s", ErrTreeTooLarge, b.limits.TreeBytes, settingOf(b.limits.Settings.TreeBytes))
 	default:
 		return nil
 	}
@@ -100,8 +139,9 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 	r.budget.bytes += int64(n)
 
 	if r.left < 0 {
-		return n, fmt.Errorf("%w: %s unpacks to more than its bound (a file %d bytes, a tree %d)",
-			ErrTreeTooLarge, r.name, r.budget.limits.FileBytes, r.budget.limits.TreeBytes)
+		return n, fmt.Errorf("%w: %s unpacks to more than its bound (a file %d bytes, a tree %d)%s",
+			ErrTreeTooLarge, r.name, r.budget.limits.FileBytes, r.budget.limits.TreeBytes,
+			settingOf(r.budget.limits.Settings.FileBytes, r.budget.limits.Settings.TreeBytes))
 	}
 
 	return n, err

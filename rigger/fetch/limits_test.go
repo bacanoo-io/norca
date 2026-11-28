@@ -180,14 +180,14 @@ func TestLimits_Defaults(t *testing.T) {
 	t.Parallel()
 
 	d := DefaultLimits()
-	if d.TreeBytes <= 0 || d.FileBytes <= 0 || d.TreeFiles <= 0 || d.FileBytes > d.TreeBytes {
+	if d.TreeBytes <= 0 || d.FileBytes <= 0 || d.TreeFiles <= 0 || d.MirrorBytes <= 0 || d.FileBytes > d.TreeBytes {
 		t.Errorf("DefaultLimits() = %+v", d)
 	}
 
 	f := New(t.TempDir())
 	f.SetLimits(Limits{FileBytes: 1, TreeFiles: -1})
 
-	if want := (Limits{TreeBytes: d.TreeBytes, FileBytes: 1, TreeFiles: d.TreeFiles}); f.limits != want {
+	if want := (Limits{TreeBytes: d.TreeBytes, FileBytes: 1, TreeFiles: d.TreeFiles, MirrorBytes: d.MirrorBytes}); f.limits != want {
 		t.Errorf("SetLimits() left %+v, want %+v", f.limits, want)
 	}
 }
