@@ -222,6 +222,12 @@ const stackPath = "s/stack.hcl"
 // metadataFile is the file of the metadata of a module or a stack.
 const metadataFile = "metadata.hcl"
 
+// sizeVariable is the variable size of the stack of the tests.
+const sizeVariable = "size"
+
+// bothUnchanged is a plan of the stack of the tests that changes nothing.
+const bothUnchanged = "db:unchanged app:unchanged"
+
 // variablesFile is the file of the variables of a module or a stack.
 const variablesFile = "variables.hcl"
 
@@ -381,11 +387,11 @@ func TestStack_PlanApply(t *testing.T) {
 	checkApplied(t, f)
 
 	again := planOf(t, e, fsys, nil)
-	if got := actions(again); got != "db:unchanged app:unchanged" || again.HasChanges(false) {
+	if got := actions(again); got != bothUnchanged || again.HasChanges(false) {
 		t.Errorf("plan after apply = %s, generate %v, secrets %+v; want nothing to do", got, again.Generate, again.Secrets)
 	}
 
-	bigger := planOf(t, e, fsys, rigger.Values{"size": {Value: ctyNumber(3)}})
+	bigger := planOf(t, e, fsys, rigger.Values{sizeVariable: {Value: ctyNumber(3)}})
 	if got := actions(bigger); got != "db:upgrade app:unchanged" || len(bigger.Releases[0].Changes) == 0 {
 		t.Errorf("plan with another size = %s", got)
 	}
@@ -490,7 +496,7 @@ func TestStack_Commit(t *testing.T) {
 		}
 	}
 
-	if got := actions(planAt(second)); got != "db:unchanged app:unchanged" {
+	if got := actions(planAt(second)); got != bothUnchanged {
 		t.Errorf("the plan of the same stack at another commit = %s, want nothing to do", got)
 	}
 }
@@ -1070,7 +1076,7 @@ func TestStack_OverwriteSecretKeptWhenEqual(t *testing.T) {
 		t.Errorf("the secret was written %d times, want once", got)
 	}
 
-	bigger := planOf(t, e, files, rigger.Values{"size": {Value: ctyNumber(3)}})
+	bigger := planOf(t, e, files, rigger.Values{sizeVariable: {Value: ctyNumber(3)}})
 	if len(bigger.Secrets) != 1 || bigger.Secrets[0].Action != "overwrite" {
 		t.Errorf("plan with another size: secrets %+v, want the secret overwritten", bigger.Secrets)
 	}

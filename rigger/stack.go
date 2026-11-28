@@ -398,13 +398,12 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		return nil, errorDiags("No cluster", ErrNoCluster)
 	}
 
-	vars, diags := e.stackVariables(ctx, s, values)
+	// The required version is checked before anything is evaluated: the
+	// variables and the stack may be evaluated in a child process
+	// (WithChildEvaluation).
+	diags := e.checkRequiredVersion(ctx, s.s)
 	if diags.HasErrors() {
 		return nil, diags
-	}
-
-	if moreDiags := e.checkRequiredVersion(ctx, s.s); moreDiags.HasErrors() {
-		return nil, append(diags, moreDiags...)
 	}
 
 	plan := &StackPlan{
@@ -417,10 +416,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		return nil, errorDiags("Generated values not read", err)
 	}
 
-	evalCtx, cancel := e.evaluationContext(ctx)
-	defer cancel()
-
-	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, plan.generatedFrom(existing), e.evalConfig())
+	res, moreDiags := e.evaluateStack(ctx, s, values, plan, existing)
 	diags = append(diags, moreDiags...)
 
 	if moreDiags.HasErrors() {

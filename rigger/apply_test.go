@@ -153,7 +153,7 @@ func TestPlanInstall_DigestOfTypedValuesAndSettings(t *testing.T) {
 
 		in := rigger.Install{
 			Release: appRelease, Namespace: testNamespace, Region: "eu",
-			Values: rigger.Values{"size": {Value: size}},
+			Values: rigger.Values{sizeVariable: {Value: size}},
 		}
 
 		rp, diags := e.PlanInstall(t.Context(), m, in, set)
