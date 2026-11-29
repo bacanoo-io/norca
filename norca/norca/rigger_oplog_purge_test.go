@@ -112,3 +112,77 @@ func TestRiggerOperations_PurgeLogs(t *testing.T) {
 		return records(live.subject) == 0, nil
 	})
 }
+
+// The ended operations of a namespace's stacks go with the namespace when
+// it is deleted, and the operator purges their logs as it purges those of
+// any deleted operation.
+func TestRiggerOperations_GoWithTheirNamespace(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, enableBus(t))
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	waitOperatorKinds(t, s)
+	waitBus(t, func() (bool, error) { return s.bus.JetStreamReady(), nil })
+
+	nc, err := s.bus.Connect()
+	must.NoError(t, err)
+	t.Cleanup(nc.Close)
+
+	js, err := jetstream.New(nc)
+	must.NoError(t, err)
+
+	var stream jetstream.Stream
+
+	waitBus(t, func() (bool, error) {
+		var err error
+		stream, err = js.Stream(t.Context(), bus.RiggerLogStreamName(s.config.Region))
+
+		return err == nil, err
+	})
+
+	records := func(subject string) uint64 {
+		info, err := stream.Info(t.Context(), jetstream.WithSubjectFilter(subject))
+		must.NoError(t, err)
+
+		return info.State.Subjects[subject]
+	}
+
+	ns := &structs.Namespace{Name: "apps"}
+	var nsResp structs.GenericResponse
+	must.NoError(t, s.RPC("Namespace.UpsertNamespaces", &structs.NamespaceUpsertRequest{
+		Namespaces:   []*structs.Namespace{ns},
+		WriteRequest: structs.WriteRequest{Region: s.Region(), AuthToken: root.SecretID},
+	}, &nsResp))
+
+	subject := s.riggerLogSubject("tree-ns-apps-destroy")
+	_, err = s.writeRiggerOperation(nil, &RiggerOperation{
+		Namespace: ns.Name, Name: "tree-ns-apps-destroy",
+		Spec:   RiggerOperationSpec{Stack: "tree-ns-apps", Action: riggerOperationDestroy},
+		Status: RiggerOperationStatus{Phase: riggerOpSucceeded, LogSubject: subject},
+	})
+	must.NoError(t, err)
+	_, err = js.Publish(t.Context(), subject, []byte(`{"msg":"done"}`))
+	must.NoError(t, err)
+	waitBus(t, func() (bool, error) { return records(subject) > 0, nil })
+
+	must.NoError(t, s.RPC("Namespace.DeleteNamespaces", &structs.NamespaceDeleteRequest{
+		Namespaces:   []string{ns.Name},
+		WriteRequest: structs.WriteRequest{Region: s.Region(), AuthToken: root.SecretID},
+	}, &nsResp))
+
+	got, err := s.State().NamespaceByName(nil, ns.Name)
+	must.NoError(t, err)
+	must.Nil(t, got)
+	op, err := s.State().CustomObjectByName(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, "tree-ns-apps-destroy")
+	must.NoError(t, err)
+	must.Nil(t, op)
+
+	operator := newRiggerOperationOperator(s, s.logger)
+	waitBus(t, func() (bool, error) {
+		_, err := operator.reconcile(memdb.NewWatchSet())
+		must.NoError(t, err)
+
+		return records(subject) == 0, nil
+	})
+}

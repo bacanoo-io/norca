@@ -517,14 +517,49 @@ func (s *StateStore) DeleteCustomObjectRequest(msgType structs.MessageType, inde
 	return txn.Commit()
 }
 
-// namespaceHasCustomObjectsTxn reports whether objects exist in the
-// namespace.
-func namespaceHasCustomObjectsTxn(txn ReadTxn, namespace string) (bool, error) {
+// deleteNamespaceObjectsTxn clears the custom objects of a namespace that
+// is being deleted, or says what keeps it. The operations of Rigger that
+// have ended (rigger.norca.io/Operation) are the history of the stacks that
+// lived there, after their releases were uninstalled: they go with the
+// namespace (their logs on the bus are purged by the operator of
+// operations, which purges the logs no operation has). A running operation
+// keeps the namespace until it ends, and so does any other object: a
+// release is uninstalled first, an object of a user is deleted by its user.
+func deleteNamespaceObjectsTxn(txn *txn, index uint64, namespace string) error {
 	iter, err := txn.Get(TableCustomObjects, indexNamespace, namespace)
 	if err != nil {
-		return false, fmt.Errorf("custom objects lookup failed: %w", err)
+		return fmt.Errorf("custom objects lookup failed: %w", err)
 	}
-	return iter.Next() != nil, nil
+
+	var history []*structs.CustomObject
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		obj := raw.(*structs.CustomObject)
+		switch {
+		case obj.Group != structs.RiggerObjectGroup || obj.Kind != structs.RiggerOperationKind:
+			return fmt.Errorf("namespace %q contains at least one custom object. "+
+				"All custom objects in namespace must be deleted before it can be deleted", namespace)
+		case obj.Status["phase"] == structs.RiggerOperationRunning:
+			stack, _ := obj.Spec["stack"].(string)
+			return fmt.Errorf("namespace %q has the running operation %q of the stack %q: "+
+				"it can be deleted when the operation has ended", namespace, obj.Name, stack)
+		}
+		history = append(history, obj)
+	}
+
+	for _, obj := range history {
+		if err := txn.Delete(TableCustomObjects, obj); err != nil {
+			return fmt.Errorf("custom object deletion failed: %w", err)
+		}
+		if err := deleteObjectEventLogTxn(txn, index, structs.RiggerOperationKindRef, namespace, obj.Name, obj.ID); err != nil {
+			return err
+		}
+	}
+	if len(history) > 0 {
+		if err := txn.Insert(tableIndex, &IndexEntry{TableCustomObjects, index}); err != nil {
+			return fmt.Errorf("index update failed: %w", err)
+		}
+	}
+	return nil
 }
 
 // ObjectKindRestore is used to restore an object kind from a snapshot.

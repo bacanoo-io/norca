@@ -26,4 +26,8 @@ const (
 
 	// RiggerOperationKindRef is its kind reference, as ACL rules name it.
 	RiggerOperationKindRef = RiggerObjectGroup + "/" + RiggerOperationKind
+
+	// RiggerOperationRunning is the phase (status.phase) of an operation
+	// that has not ended.
+	RiggerOperationRunning = "Running"
 )

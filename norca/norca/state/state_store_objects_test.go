@@ -187,6 +187,50 @@ func TestStateStore_DeleteNamespaceWithCustomObjects(t *testing.T) {
 	must.NoError(t, store.DeleteNamespaces(15, []string{ns.Name}))
 }
 
+// The ended operations of Rigger go with their namespace; a running one,
+// or any other object, keeps it.
+func TestStateStore_DeleteNamespaceWithRiggerOperations(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+
+	ns := mock.Namespace()
+	must.NoError(t, store.UpsertNamespaces(10, []*structs.Namespace{ns}))
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 11, testObjectKind(structs.RiggerObjectGroup, structs.RiggerOperationKind, true)))
+	operation := func(name, phase string) *structs.CustomObject {
+		obj := testCustomObject(structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, name)
+		obj.Spec = map[string]any{"stack": "tree-ns-apps", "action": "destroy"}
+		obj.Status = map[string]any{"phase": phase}
+		return obj
+	}
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 12, operation("apply-1", "Succeeded"), 0))
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 13, operation("destroy-1", structs.RiggerOperationRunning), 0))
+
+	// A running operation keeps the namespace, and nothing is deleted.
+	must.ErrorContains(t, store.DeleteNamespaces(14, []string{ns.Name}), `the running operation "destroy-1" of the stack "tree-ns-apps"`)
+	iter, err := store.CustomObjects(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, SortDefault)
+	ops := countObjects(t, iter, err)
+	must.Len(t, 2, ops)
+
+	// Another object keeps it too, whatever the operations are.
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 15, operation("destroy-1", "Succeeded"), 13))
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 16, testObjectKind(structs.RiggerObjectGroup, "Release", true)))
+	must.NoError(t, store.UpsertCustomObject(structs.MsgTypeTestSetup, 17, testCustomObject(structs.RiggerObjectGroup, "Release", ns.Name, "tree-apps"), 0))
+	must.ErrorContains(t, store.DeleteNamespaces(18, []string{ns.Name}), "custom object")
+
+	// Only ended operations left: they go with the namespace.
+	must.NoError(t, store.DeleteCustomObject(structs.MsgTypeTestSetup, 19, structs.RiggerObjectGroup, "Release", ns.Name, "tree-apps", 0))
+	must.NoError(t, store.DeleteNamespaces(20, []string{ns.Name}))
+	iter, err = store.CustomObjects(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, SortDefault)
+	ops = countObjects(t, iter, err)
+	must.Len(t, 0, ops)
+	got, err := store.NamespaceByName(nil, ns.Name)
+	must.NoError(t, err)
+	must.Nil(t, got)
+	idx, err := store.Index(TableCustomObjects)
+	must.NoError(t, err)
+	must.Eq(t, uint64(20), idx)
+}
+
 func TestStateStore_CustomObjectEvents(t *testing.T) {
 	ci.Parallel(t)
 	store := TestStateStoreCfg(t, TestStateStorePublisher(t))

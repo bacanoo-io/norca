@@ -26,7 +26,7 @@ const (
 
 // The phases of an operation.
 const (
-	riggerOpRunning     = "Running"
+	riggerOpRunning     = structs.RiggerOperationRunning
 	riggerOpSucceeded   = "Succeeded"
 	riggerOpFailed      = "Failed"
 	riggerOpCancelled   = "Cancelled"
