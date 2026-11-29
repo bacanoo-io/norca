@@ -215,7 +215,11 @@ main() {
 	}
 
 	# dolos_set <set> [dolos options]: runs Dolos per language over
-	# $W/<set>/{norca,upstream,...} and keeps the pairs.csv files.
+	# $W/<set>/{norca,upstream,...} and keeps the pairs.csv files. Dolos
+	# gets a heap of DOLOS_HEAP_MB (16 GiB): with the default heap of Node
+	# an audit of busl and bugfix ran out of memory ("JavaScript heap out of
+	# memory", 2026-11-29). A NODE_OPTIONS of the caller wins (the
+	# full set passes FULL_HEAP_MB).
 	dolos_set() {
 		local set=$1 lang files
 		shift
@@ -223,7 +227,8 @@ main() {
 			mapfile -t files < <(find "$W/$set" -type f -name "*.$lang.src" | sort)
 			[ "${#files[@]}" -ge 2 ] || continue
 			log "$set: Dolos ($lang) over ${#files[@]} files"
-			dolos run -f csv -o "$W/result/$set-$lang" -l "$lang" "$@" "${files[@]}" >/dev/null
+			NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=${DOLOS_HEAP_MB:-16384}} \
+				dolos run -f csv -o "$W/result/$set-$lang" -l "$lang" "$@" "${files[@]}" >/dev/null
 			cp "$W/result/$set-$lang/pairs.csv" "$W/result/$set-$lang.pairs.csv"
 		done
 	}

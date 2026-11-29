@@ -37,6 +37,12 @@ Dolos' own output, which contains code, is removed with the container.
 | `Image` | `node:24-bookworm` | The container image |
 | `CACert` | none | A certificate file (PEM, or DER as Windows exports it) of extra certificate authorities for npm and git in the container: the root certificate of a proxy or an antivirus that intercepts TLS. Mounted read-only; `CA_CERT` without `audit.ps1` |
 
+Dolos runs with a heap of 16 GiB in every set; the environment variable
+`DOLOS_HEAP_MB` of `run.sh` changes it (`FULL_HEAP_MB` for the `full` set).
+With the default heap of Node an audit of `busl` and `bugfix` ran out of memory
+("JavaScript heap out of memory"). The Docker host needs that much
+memory free.
+
 The base of the comparison is always Nomad `v1.6.5`, the last MPL release,
 which Norca imported.
 
@@ -118,7 +124,7 @@ languages of v1.6.5 comes along as the base: HashiCorp's own MPL code. The
 it; a Norca file is a candidate when it is at or above the threshold and above
 that baseline, as in the busl set: short Ember files and table-driven tests
 resemble each other by their shape. Dolos runs with a 16 GiB heap
-(`FULL_HEAP_MB` changes it) and reports pairs of at least half the threshold;
+(`FULL_HEAP_MB` changes it for this set) and reports pairs of at least half the threshold;
 the report reads its CSV line by line.
 
 **fullmod: the lines Norca added to the files it changed.** A changed file and
