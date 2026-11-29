@@ -632,3 +632,14 @@ keeps it, ended operations go with it) and
 `TestRiggerOperations_GoWithTheirNamespace` (the `Namespace.DeleteNamespaces`
 RPC deletes the namespace and its ended operation, and the operator purges
 the operation's log on the bus).
+
+The deletion of a namespace ran in a transaction without a message type,
+so none of its changes reached the event stream, and the operations deleted
+with it were not published. Norca writes it with its message type
+(`f4dd01fa8`, `NamespaceDeleteRequestType`, a line of the v1.6.5 file), and the event
+table (`nomad/state/events.go` of v1.6.5, a Norca line) maps it to
+`CustomObjectDeleted`: each operation deleted with the namespace is
+published as a deleted custom object, as a deletion through the object API
+is (`TestStateStore_DeleteNamespaceWithRiggerOperationsEvents`, which got no
+event before). The namespace itself has no topic and publishes nothing, as
+before.
