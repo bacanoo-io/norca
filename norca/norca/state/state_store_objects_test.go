@@ -4,11 +4,13 @@
 package state
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
@@ -229,6 +231,59 @@ func TestStateStore_DeleteNamespaceWithRiggerOperations(t *testing.T) {
 	idx, err := store.Index(TableCustomObjects)
 	must.NoError(t, err)
 	must.Eq(t, uint64(20), idx)
+}
+
+// The operations deleted with their namespace are published as deleted
+// custom objects, as any deletion of an object is, so the event stream and
+// its exports (OpenTelemetry) see them go.
+func TestStateStore_DeleteNamespaceWithRiggerOperationsEvents(t *testing.T) {
+	ci.Parallel(t)
+	store := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer store.StopEventBroker()
+
+	ns := mock.Namespace()
+	must.NoError(t, store.UpsertNamespaces(10, []*structs.Namespace{ns}))
+	must.NoError(t, store.UpsertObjectKind(structs.ObjectKindUpsertRequestType, 11, testObjectKind(structs.RiggerObjectGroup, structs.RiggerOperationKind, true)))
+	for i, name := range []string{"apply-1", "destroy-1"} {
+		obj := testCustomObject(structs.RiggerObjectGroup, structs.RiggerOperationKind, ns.Name, name)
+		obj.Spec = map[string]any{"stack": "tree-ns-apps"}
+		obj.Status = map[string]any{"phase": "Succeeded"}
+		must.NoError(t, store.UpsertCustomObject(structs.CustomObjectUpsertRequestType, uint64(12+i), obj, 0))
+	}
+	must.NoError(t, store.DeleteNamespaces(20, []string{ns.Name}))
+
+	// The helpers read the namespace default; these events are of ns.
+	pub, err := store.EventBroker()
+	must.NoError(t, err)
+	sub, err := pub.Subscribe(&stream.SubscribeRequest{
+		Topics:              map[structs.Topic][]string{structs.TopicCustomObject: {"*"}},
+		Namespace:           ns.Name,
+		Index:               20,
+		StartExactlyAtIndex: true,
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+	var events []structs.Event
+	for deadline := time.Now().Add(time.Second); len(events) < 2 && time.Now().Before(deadline); {
+		e, err := sub.NextNoBlock()
+		must.NoError(t, err)
+		if e == nil {
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		events = append(events, e...)
+	}
+	must.Len(t, 2, events)
+	keys := []string{}
+	for _, e := range events {
+		must.Eq(t, structs.TopicCustomObject, e.Topic)
+		must.Eq(t, structs.TypeCustomObjectDeleted, e.Type)
+		must.Eq(t, ns.Name, e.Namespace)
+		must.Eq(t, uint64(20), e.Index)
+		keys = append(keys, e.Key)
+	}
+	slices.Sort(keys)
+	must.Eq(t, []string{"rigger.norca.io/Operation/apply-1", "rigger.norca.io/Operation/destroy-1"}, keys)
 }
 
 func TestStateStore_CustomObjectEvents(t *testing.T) {

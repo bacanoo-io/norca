@@ -6865,7 +6865,9 @@ func (s *StateStore) upsertNamespaceImpl(index uint64, txn *txn, namespace *stru
 
 // DeleteNamespaces is used to remove a set of namespaces
 func (s *StateStore) DeleteNamespaces(index uint64, names []string) error {
-	txn := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the deletions of the objects that
+	// go with a namespace (the ended operations of Rigger) are published.
+	txn := s.db.WriteTxnMsgT(structs.NamespaceDeleteRequestType, index)
 	defer txn.Abort()
 
 	for _, name := range names {
