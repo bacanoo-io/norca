@@ -588,3 +588,47 @@ release whose policy was read reports no drift
 `TestACLEndpoint_GetPolicy` compared the policy it had stored with the
 answer, which matched only because the read had changed the stored policy;
 it now expects the policy with its parsed rules.
+
+## The deletion of a namespace and the operations of Rigger
+
+In Nomad v1.6.5 (MPL 2.0) the deletion of a namespace
+(`StateStore.DeleteNamespaces`, `nomad/state/state_store.go`) refuses a
+namespace that still holds jobs that are not terminal, CSI volumes or
+Variables. Norca added a check of its custom objects to the same function:
+any object kept the namespace. The operations of Rigger are custom objects
+(`rigger.norca.io/Operation`) in the namespace of their stack, and the
+operator of operations keeps the last ten of a stack also after its
+releases are uninstalled, so a namespace that ever had a stack could not be
+deleted.
+
+Norca deletes the operations of Rigger that have ended (`status.phase` not
+`Running`) with the namespace, in the same transaction (`63b7b93d0`,
+2026-11-29, `Source-Rule: independent-development`); a running operation
+and any other custom object still keep it. The new code is in a Norca file
+(`deleteNamespaceObjectsTxn`, `norca/state/state_store_objects.go`); in the
+file of v1.6.5 only the Norca lines of the custom object check call it. It
+was found in the end-to-end test of the platform tree of norca-deployer and
+written from the Norca tree alone; no HashiCorp source or documentation of
+a BSL release was opened or used. The changed lines are in a file of the
+`bugfix` set of the audit.
+
+What the test showed before (norca-deployer `TestLargeNamespace`, norca
+`be4f353fa`, 2026-11-29):
+
+```text
+destroy tree-global: exit status 1
+release default/tree-global: uninstalling release "tree-global" failed:
+  * deleting namespace "bigvars": namespace "bigvars" contains at least one
+    custom object. All custom objects in namespace must be deleted before
+    it can be deleted
+rigger.norca.io/Release in bigvars: 200 []
+rigger.norca.io/ReleaseRevision in bigvars: 200 []
+rigger.norca.io/Operation in bigvars: 200 [{... "Kind":"Operation" ...}]
+```
+
+What the tests show after: `TestStateStore_DeleteNamespaceWithRiggerOperations`
+(a running operation keeps the namespace and nothing is deleted, a release
+keeps it, ended operations go with it) and
+`TestRiggerOperations_GoWithTheirNamespace` (the `Namespace.DeleteNamespaces`
+RPC deletes the namespace and its ended operation, and the operator purges
+the operation's log on the bus).
