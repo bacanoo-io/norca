@@ -315,6 +315,66 @@ func TestRelease_InterruptedOperationWritesNoRevision(t *testing.T) {
 	}
 }
 
+// A new leader marks the revision an interrupted operation was writing
+// failed, together with the release (failInterrupted). The revision stayed
+// pending for good: the chaos test of tree watch (norca-deployer, case
+// tree-chaos of norca-lab) saw a pending revision next to the failed
+// release after a leader change, and the next apply of the same inputs as
+// a second change. A deployed revision is left alone.
+func TestRelease_FailInterruptedMarksTheRevision(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	pack := func(desc string) []*structs.ReleaseResource {
+		return []*structs.ReleaseResource{releaseNamespace("intr-a", desc)}
+	}
+	_, err := c.apply("default", "intr", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "intr"}, Atomic: pointer.Of(false), Resources: pack("v1"),
+	})
+	must.NoError(t, err)
+
+	// What an operation that a leader change stopped leaves: the release
+	// applying revision 2, and revision 2 pending.
+	m := c.srv.releases
+	snap, err := c.srv.State().Snapshot()
+	must.NoError(t, err)
+	obj, rel, err := releaseObject(snap, "default", "intr")
+	must.NoError(t, err)
+	rev2 := c.revision("default", "intr", 1) // a copy of revision 1, as revision 2
+	rev2.Revision, rev2.Spec.Revision = 2, 2
+	rev2.Status = &structs.ReleaseRevisionStatus{Phase: structs.ReleasePhasePending}
+	rel.Status.Phase = structs.ReleasePhaseApplying
+	rel.Status.LastOperation = &structs.ReleaseOperation{ID: "op-2", Action: "upgrade", Revision: 2, StartTime: nowRFC3339()}
+	rel, err = m.writeRelease(rel, obj.ModifyIndex)
+	must.NoError(t, err)
+	_, err = m.writeRevision(rev2, rel, 0)
+	must.NoError(t, err)
+
+	m.failInterrupted()
+
+	got := c.get("default", "intr")
+	must.Eq(t, structs.ReleasePhaseFailed, got.Status.Phase)
+	must.Eq(t, interruptedByLeaderChange, got.Status.LastOperation.Error)
+	must.Eq(t, structs.ReleasePhaseFailed, c.revision("default", "intr", 2).Status.Phase,
+		must.Sprint("the revision of the interrupted operation stayed pending"))
+	must.Eq(t, interruptedByLeaderChange, c.revision("default", "intr", 2).Status.Message)
+	must.Eq(t, structs.ReleasePhaseDeployed, c.revision("default", "intr", 1).Status.Phase,
+		must.Sprint("the deployed revision was changed"))
+
+	// A release whose last operation wrote a result keeps its revision.
+	snap, err = c.srv.State().Snapshot()
+	must.NoError(t, err)
+	obj, rel, err = releaseObject(snap, "default", "intr")
+	must.NoError(t, err)
+	rel.Status.Phase = structs.ReleasePhaseApplying
+	rel.Status.LastOperation = &structs.ReleaseOperation{ID: "op-1", Action: "upgrade", Revision: 1, StartTime: nowRFC3339()}
+	_, err = m.writeRelease(rel, obj.ModifyIndex)
+	must.NoError(t, err)
+	m.failInterrupted()
+	must.Eq(t, structs.ReleasePhaseDeployed, c.revision("default", "intr", 1).Status.Phase)
+}
+
 // An uninstall that a leader change interrupted while it deletes the
 // revisions deletes no further revision, and not the release (ATM-16). The
 // revisions were all deleted after a single check.

@@ -250,8 +250,13 @@ func (s *Server) releaseLeaderLoop(stopCh chan struct{}) {
 	}
 }
 
+// releaseInterruptedMessage is the error of an operation that a leader
+// change interrupted, in the release and in the revision it was writing.
+const releaseInterruptedMessage = "the operation was interrupted by a leader change"
+
 // failInterrupted marks releases whose operation was interrupted by a
-// leader change as failed, so that they can be operated on again.
+// leader change as failed, so that they can be operated on again, and the
+// revision the operation was writing.
 func (m *releaseManager) failInterrupted() {
 	snap, err := m.srv.State().Snapshot()
 	if err != nil {
@@ -277,13 +282,53 @@ func (m *releaseManager) failInterrupted() {
 		}
 		rel.Status.Phase = structs.ReleasePhaseFailed
 		if rel.Status.LastOperation != nil {
-			rel.Status.LastOperation.Error = "the operation was interrupted by a leader change"
+			rel.Status.LastOperation.Error = releaseInterruptedMessage
 			rel.Status.LastOperation.EndTime = time.Now().UTC().Format(time.RFC3339)
 		}
-		if _, err := m.writeRelease(rel, obj.ModifyIndex); err != nil {
+		written, err := m.writeRelease(rel, obj.ModifyIndex)
+		if err != nil {
 			m.logger.Warn("failed to mark interrupted release operation as failed",
 				"namespace", rel.Namespace, "release", rel.Name, "error", err)
+			continue
 		}
+		m.failInterruptedRevision(written)
+	}
+}
+
+// failInterruptedRevision marks the revision an interrupted operation of
+// rel was writing failed. The operation stops at its next write and records
+// no result (ATM-12), so the revision stayed pending in the history for
+// good, next to a release marked failed; a later apply of the same inputs
+// then looked like a second change of the release. A revision that has a
+// result is left as it is.
+func (m *releaseManager) failInterruptedRevision(rel *structs.Release) {
+	last := rel.Status.LastOperation
+	if last == nil || last.Revision == 0 {
+		return
+	}
+	snap, err := m.srv.State().Snapshot()
+	if err != nil {
+		return
+	}
+	obj, err := snap.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseRevisionKind,
+		rel.Namespace, structs.ReleaseRevisionObjectName(rel.Name, last.Revision))
+	if err != nil || obj == nil {
+		return
+	}
+	rev, err := structs.ReleaseRevisionFromObject(obj)
+	if err != nil || rev.Status == nil {
+		return
+	}
+	switch rev.Status.Phase {
+	case structs.ReleasePhasePending, structs.ReleasePhaseApplying:
+	default:
+		return
+	}
+	rev.Status.Phase = structs.ReleasePhaseFailed
+	rev.Status.Message = releaseInterruptedMessage
+	if _, err := m.writeRevision(rev, rel, obj.ModifyIndex); err != nil {
+		m.logger.Warn("failed to mark the revision of an interrupted release operation as failed",
+			"namespace", rel.Namespace, "release", rel.Name, "revision", rev.Revision, "error", err)
 	}
 }
 
