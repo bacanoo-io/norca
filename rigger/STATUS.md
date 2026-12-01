@@ -12,6 +12,9 @@ over. The servers do not report a batch or sysbatch job of a release that
 ran (dead, stopped or collected) as drift, so a plan does not run it again.
 A plan with a token that may only read shows a change it may not write as
 `not checked: the token may not write <kind>` and exits with 2, not 1.
+`Engine.ApplyStack` refuses a plan the servers would refuse a change of
+before it writes anything, so does an apply of a stack on the servers
+(409), and the operation of the servers keeps their warnings.
 
 2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
 R8, R48 to R53); what changed holds over what is below. An evaluation

@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -431,26 +433,7 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 // stack apply --server --json writes one JSON document: the operation, its
 // plan and what it did (review 2026-11-28 R71).
 func TestServerOperation_JSON(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/v1/rigger/stack/apply":
-			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
-				`"Status":{"phase":"Running","plan":[{"namespace":"shop","release":"db","action":"install"}]}}`))
-		case opLogPath:
-			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Succeeded","Finished":true}`))
-		case opObjectPath:
-			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
-				`"Status":{"phase":"Succeeded","outcomes":[{"namespace":"shop","release":"db","action":"install","revision":1}]}}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer srv.Close()
-
-	t.Setenv("NORCA_ADDR", srv.URL)
-	t.Setenv("NORCA_NAMESPACE", "")
+	applyServer(t)
 
 	var stdout, stderr bytes.Buffer
 
@@ -474,6 +457,67 @@ func TestServerOperation_JSON(t *testing.T) {
 		got.Outcomes[0].Release.Name != "db" {
 		t.Errorf("the document %+v", got)
 	}
+
+	// The warnings of the servers (review of fix/rigger-review-2026-12-01,
+	// item B4).
+	if len(got.Plan) == 1 && len(got.Outcomes) == 1 &&
+		(!slices.Equal(got.Plan[0].Warnings, []string{planWarning}) || !slices.Equal(got.Outcomes[0].Warnings, []string{applyWarning})) {
+		t.Errorf("the warnings of the plan %q and of the apply %q", got.Plan[0].Warnings, got.Outcomes[0].Warnings)
+	}
+}
+
+// The warnings of the servers on the plan and the apply of a release of an
+// operation, as text (review of fix/rigger-review-2026-12-01, item B4).
+func TestServerOperation_Warnings(t *testing.T) {
+	applyServer(t)
+
+	var stdout, stderr bytes.Buffer
+
+	f := &stackFlags{address: "acme/shop"}
+	if err := serverOperation(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, f, false); err != nil {
+		t.Fatalf("serverOperation() = %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	for _, want := range []string{"shop/db: " + planWarning, "shop/db: " + applyWarning} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("the warnings do not say %q:\n%s", want, stderr.String())
+		}
+	}
+}
+
+// The warnings of the servers of applyServer.
+const (
+	planWarning  = `the namespace "later" of the release does not exist yet`
+	applyWarning = "job db: placed on one node"
+)
+
+// applyServer serves an operation op1 that installs the release
+// shop/db with warnings, at NORCA_ADDR.
+func applyServer(t *testing.T) {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/v1/rigger/stack/apply":
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
+				`"Status":{"phase":"Running","plan":[{"namespace":"shop","release":"db","action":"install","warnings":[` +
+				strconv.Quote(planWarning) + `]}]}}`))
+		case opLogPath:
+			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Succeeded","Finished":true}`))
+		case opObjectPath:
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
+				`"Status":{"phase":"Succeeded","outcomes":[{"namespace":"shop","release":"db","action":"install","revision":1,` +
+				`"warnings":[` + strconv.Quote(applyWarning) + `]}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_NAMESPACE", "")
 }
 
 // The outcomes of a local apply with --json are one JSON document with the

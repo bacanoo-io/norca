@@ -165,6 +165,9 @@ type RiggerOperationRelease struct {
 	Skipped   bool   `json:"skipped,omitempty"`
 	// Failed is set for the release the operation failed at.
 	Failed bool `json:"failed,omitempty"`
+	// Warnings are what the servers said of the release: of its plan in
+	// the plan of the operation, of its apply in the outcomes.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // riggerOperationFromObject reads the typed view of an object.

@@ -1023,8 +1023,11 @@ maintainer decides which stay (question 12):
    change not checked for the right of the token is no refusal.
 6. **Apply** in dependency order, each release through its own lock on the
    server, waiting until it is ready; the warnings of the server are shown.
-   A plan in which the servers would refuse a change is not applied
-   (`rigger stack apply`). A plan that takes over a release of another
+   A plan in which the servers would refuse a change is not applied:
+   `Engine.ApplyStack` refuses it before it writes anything (`ErrRefused`),
+   in every host, and the servers answer the apply of a stack on them with
+   409. The warnings of the servers on the plan and the apply of a release
+   are in the operation of the servers too (its plan and its outcomes). A plan that takes over a release of another
    package manager or stack, or a resource another release owns (the job
    of a release renamed in the stack), is applied only with `--adopt`,
    which takes over both (decided 2026-12-01). The first failure stops the rest; a second

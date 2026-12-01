@@ -55,6 +55,24 @@ type ReleaseOutcome struct {
 // were written by another run after the plan.
 var ErrGeneratedMeanwhile = errors.New("the generated values of the stack were written by another run since the plan; plan again")
 
+// ErrRefused is the error of an apply of a plan in which the servers would
+// refuse a change (StackPlan.Refused): nothing of it is applied.
+var ErrRefused = errors.New("the servers would refuse a change of the plan")
+
+// CheckRefused returns ErrRefused with the first change the servers would
+// refuse and why, or nil for a plan they would not refuse.
+func (p *StackPlan) CheckRefused() error {
+	for _, rp := range p.Releases {
+		for _, c := range rp.Changes {
+			if c.Error != "" {
+				return fmt.Errorf("release %s/%s, %s %s: %s: %w", rp.Release.Namespace, rp.Release.Name, c.Kind, c.Name, c.Error, ErrRefused)
+			}
+		}
+	}
+
+	return nil
+}
+
 // ErrAdoptNeeded is the error of an apply that would take over a release
 // and was not asked to.
 var ErrAdoptNeeded = errors.New("it is taken over only when asked to (adopt; the flag --adopt)")
@@ -109,8 +127,10 @@ func (rp *ReleasePlan) takesOver() bool {
 // ApplyStack applies a plan (design 9.2): the generated values and the
 // secrets first, created once, then the releases in the order of their
 // dependencies, each waiting until it is ready, and with prune the removals.
-// The first failure stops the rest; a second apply goes on where it
-// stopped, because its plan skips what is done.
+// A plan the servers would refuse a change of (StackPlan.Refused) is not
+// applied: ErrRefused before anything is written. The first failure stops
+// the rest; a second apply goes on where it stopped, because its plan skips
+// what is done.
 func (e *Engine) ApplyStack(ctx context.Context, plan *StackPlan, opts ApplyOptions) (_ []ReleaseOutcome, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.apply", &retDiags)
 
@@ -131,7 +151,13 @@ func (e *Engine) applyStack(ctx context.Context, plan *StackPlan, opts ApplyOpti
 		return nil, ErrNoCluster
 	}
 
-	// Before anything is written.
+	// Before anything is written: the servers would refuse a change of a
+	// refused plan, after the releases before it are applied (review of
+	// fix/rigger-review-2026-12-01, item B4).
+	if err := plan.CheckRefused(); err != nil {
+		return nil, err
+	}
+
 	if err := plan.CheckAdopt(opts.Adopt); err != nil {
 		return nil, err
 	}

@@ -565,12 +565,22 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			return nil, riggerDiagsError(diags)
 		}
 
+		// A plan the servers would refuse a change of is not started: its
+		// apply would stop there after the releases before it (review of
+		// fix/rigger-review-2026-12-01, item B4). Engine.ApplyStack refuses
+		// it too.
+		if err := plan.CheckRefused(); err != nil {
+			return nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+		}
+
 		if err := plan.CheckAdopt(args.Adopt); err != nil {
 			return nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
 		}
 
 		for _, rp := range plan.Releases {
-			steps = append(steps, RiggerOperationRelease{Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action)})
+			steps = append(steps, RiggerOperationRelease{
+				Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action), Warnings: rp.Warnings,
+			})
 		}
 	default:
 		owned, err := eng.StackStatus(planCtx, st)
@@ -710,6 +720,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,
+				Warnings: o.Warnings,
 			})
 		}
 

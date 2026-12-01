@@ -268,10 +268,16 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 		}
 	}
 
+	// What the servers said of the plan and the apply of each release, as
+	// a local apply shows it.
+	operationWarnings(stderr, op.Status.Plan)
+
 	done, err := followOperationWith(ctx, logger, stderr, client, op.Namespace, op.Name, operationPollRetry)
 	if err != nil {
 		return err
 	}
+
+	operationWarnings(stderr, done.Status.Outcomes)
 
 	if !asJSON {
 		return writeOperation(stdout, done)
@@ -285,6 +291,16 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 	return operationErr(done)
 }
 
+// operationWarnings writes the warnings of the servers on the releases of
+// an operation.
+func operationWarnings(w io.Writer, releases []api.RiggerOperationRelease) {
+	for _, r := range releases {
+		for _, s := range r.Warnings {
+			warn(w, "%s/%s: %s", r.Namespace, r.Release, s)
+		}
+	}
+}
+
 // operationOutcomes are the releases of an operation in the shape of the
 // outcomes of an apply here.
 func operationOutcomes(releases []api.RiggerOperationRelease) []rigger.ReleaseOutcome {
@@ -294,6 +310,7 @@ func operationOutcomes(releases []api.RiggerOperationRelease) []rigger.ReleaseOu
 		out = append(out, rigger.ReleaseOutcome{
 			Release: host.ReleaseRef{Namespace: r.Namespace, Name: r.Release},
 			Action:  rigger.ReleaseAction(r.Action), Revision: r.Revision, Skipped: r.Skipped, Failed: r.Failed,
+			Warnings: r.Warnings,
 		})
 	}
 

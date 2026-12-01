@@ -1076,14 +1076,18 @@ func TestStack_OverwriteSecretKeptWhenEqual(t *testing.T) {
 }
 
 // warnCluster is a cluster whose servers warn about every plan and apply,
-// and would refuse the job of db.
-type warnCluster struct{ *fakeCluster }
+// and with refuse would refuse the job of db.
+type warnCluster struct {
+	*fakeCluster
+
+	refuse bool
+}
 
 func (c warnCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
 	plan, err := c.fakeCluster.Plan(ctx, req)
 	plan.Warnings = []string{"plan of " + req.Release.Name}
 
-	if req.Release.Name == "db" {
+	if c.refuse && req.Release.Name == "db" {
 		plan.Changes[0].Error = "Permission denied"
 	}
 
@@ -1099,12 +1103,13 @@ func (c warnCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Rev
 
 // What the servers say of a release reaches the plan: their warnings, and
 // that they would refuse a change, which makes the plan one that is
-// refused.
+// refused. An apply of a refused plan writes nothing, in every host (review
+// of fix/rigger-review-2026-12-01, item B4).
 func TestStack_ServerWarningsAndRefusals(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeCluster()
-	c := warnCluster{f}
+	c := warnCluster{fakeCluster: f, refuse: true}
 
 	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
 	if err != nil {
@@ -1127,9 +1132,23 @@ func TestStack_ServerWarningsAndRefusals(t *testing.T) {
 		t.Error("the plan is not refused, and the servers would refuse the job of db")
 	}
 
-	// The fake applies what its servers would refuse: the warnings of
-	// the apply are what is looked at here.
-	out, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{})
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); !strings.Contains(diags.Error(), rigger.ErrRefused.Error()) ||
+		!strings.Contains(diags.Error(), "Permission denied") {
+		t.Errorf("apply of a refused plan = %v, want it refused with the reason", diags)
+	}
+
+	if len(f.releases) != 0 || len(f.secrets) != 0 {
+		t.Errorf("the apply of a refused plan wrote releases %v and secrets %d", f.releases, len(f.secrets))
+	}
+
+	c.refuse = false
+
+	e, err = rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
