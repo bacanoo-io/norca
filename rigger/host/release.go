@@ -123,9 +123,11 @@ type ApplyRequest struct {
 	Secrets  map[string]map[string]Sensitive `json:"-"`
 	Settings Settings                        `json:"settings"`
 	// Adopt takes over a release whose newest revision another package
-	// manager applied (the pack manager) or another stack owns; without it
-	// the server refuses the apply. It is a choice of one run, not part of
-	// what is applied, so it is not in the digest.
+	// manager applied (the pack manager) or another stack owns, and the
+	// resources of the release that another release owns (Change.Owner);
+	// without it the server refuses the apply. It is a choice of one run,
+	// not part of what is applied, so it is not in the digest. A plan asks
+	// with it, to show what a take-over would change.
 	Adopt bool `json:"-"`
 }
 
@@ -149,7 +151,7 @@ type Change struct {
 	Action    Action `json:"action"`
 	// Owner is the release ("<namespace>/<name>") that owns the resource
 	// now, when that is another one: an apply takes the resource over from
-	// it.
+	// it, which it does only when asked to (ApplyRequest.Adopt).
 	Owner string `json:"owner,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a resource the token may not write, a job with policies the

@@ -990,7 +990,10 @@ maintainer decides which stay (question 12):
 6. **Apply** in dependency order, each release through its own lock on the
    server, waiting until it is ready; the warnings of the server are shown.
    A plan in which the servers would refuse a change is not applied
-   (`rigger stack apply`). The first failure stops the rest; a second
+   (`rigger stack apply`). A plan that takes over a release of another
+   package manager or stack, or a resource another release owns (the job
+   of a release renamed in the stack), is applied only with `--adopt`,
+   which takes over both (decided 2026-12-01). The first failure stops the rest; a second
    `apply` continues where it stopped, because step 4 skips what is done.
 
 ### 9.3 State

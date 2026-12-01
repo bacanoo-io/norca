@@ -119,7 +119,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 
 	for _, want := range []string{
 		`warning: the namespace "data" does not exist yet`,
-		"job db in data: update (taken over from release data/old-db)",
+		"job db in data: update (taken over from release data/old-db, with --adopt)",
 		"job web: create",
 		"refused: Permission denied",
 	} {

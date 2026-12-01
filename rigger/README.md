@@ -117,7 +117,10 @@ the environment without its `_HOST` is an error.
 `rigger stack apply --adopt`, `rigger install --adopt` and
 `rigger release rollback --adopt` take over a release the pack manager
 applied or another stack owns (a stack is its namespace and name); without
-the flag it is refused.
+the flag it is refused. `stack apply` and `install` take over with it the
+resources another release owns too, as the job of a release renamed in a
+stack that keeps its ID: the plan shows each as "taken over from release
+...", and without the flag nothing is applied.
 
 Publishing signs a module or stack and tags it in its repository; the
 global registry lists the tag once it passes its checks:

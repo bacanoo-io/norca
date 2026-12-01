@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/hcl/v2"
@@ -28,8 +29,10 @@ type ApplyOptions struct {
 	Prune bool
 	// Adopt takes over the releases the plan shows as taken over
 	// (ReleasePlan.TakesOver): those another package manager applied or
-	// another stack owns (host.ApplyRequest.Adopt). A release the plan does
-	// not show so is applied without it.
+	// another stack owns, and the resources of a release that the plan shows
+	// as another release's (host.Change.Owner), as after a release renamed
+	// in a stack (host.ApplyRequest.Adopt). A release whose plan shows
+	// neither is applied without it.
 	Adopt bool
 }
 
@@ -69,11 +72,38 @@ func (p *StackPlan) CheckAdopt(adopt bool) error {
 }
 
 func (rp *ReleasePlan) checkAdopt(adopt bool) error {
-	if adopt || rp.TakesOver == "" {
+	switch {
+	case adopt:
 		return nil
+	case rp.TakesOver != "":
+		return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, ErrAdoptNeeded)
 	}
 
-	return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, ErrAdoptNeeded)
+	if taken := rp.takenResources(); len(taken) > 0 {
+		return fmt.Errorf("release %s/%s takes over %s: %w", rp.Release.Namespace, rp.Release.Name, strings.Join(taken, ", "), ErrAdoptNeeded)
+	}
+
+	return nil
+}
+
+// takenResources are the resources of the plan another release owns, as
+// "<kind> <name> of release <owner>": an apply takes them over (Adopt).
+func (rp *ReleasePlan) takenResources() []string {
+	var out []string
+
+	for _, c := range rp.Changes {
+		if c.Owner != "" {
+			out = append(out, fmt.Sprintf("%s %s of release %s", c.Kind, c.Name, c.Owner))
+		}
+	}
+
+	return out
+}
+
+// takesOver reports whether an apply of the plan takes over the release or
+// a resource of another release.
+func (rp *ReleasePlan) takesOver() bool {
+	return rp.TakesOver != "" || len(rp.takenResources()) > 0
 }
 
 // ApplyStack applies a plan (design 9.2): the generated values and the
@@ -187,11 +217,11 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
 			"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
 
-		// Adopt is for the releases the plan showed as taken over. One that
-		// became another's since the plan is refused by the server, as
-		// without adopt: it is not taken over unseen.
+		// Adopt is for the releases and resources the plan showed as taken
+		// over. One that became another's since the plan is refused by the
+		// server, as without adopt: it is not taken over unseen.
 		req := rp.request
-		req.Adopt = opts.Adopt && rp.TakesOver != ""
+		req.Adopt = opts.Adopt && rp.takesOver()
 
 		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
 		rev, err := e.releases.Apply(writeCtx, req)

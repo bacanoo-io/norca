@@ -78,3 +78,76 @@ func TestStack_TakeOver(t *testing.T) {
 		t.Errorf("the plan after the take-over = %s", got)
 	}
 }
+
+var errTaken = errors.New("409: resources of the release belong to other releases")
+
+// takenCluster is a cluster where the job of app belongs to the release
+// old, as after a rename of the release in the stack: the servers take it
+// over only with TakeOwnership, which Adopt sets (review R64).
+type takenCluster struct{ *fakeCluster }
+
+func (c takenCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
+	if req.Release.Name != appRelease {
+		return c.fakeCluster.Plan(ctx, req)
+	}
+
+	if !req.Adopt {
+		return host.Plan{}, errTaken
+	}
+
+	plan, err := c.fakeCluster.Plan(ctx, req)
+	plan.Changes[0].Owner = "apps/old"
+
+	return plan, err
+}
+
+func (c takenCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
+	if req.Release.Name == appRelease && !req.Adopt {
+		return host.Revision{}, errTaken
+	}
+
+	return c.fakeCluster.Apply(ctx, req)
+}
+
+// A resource another release owns is planned as taken over, without being
+// asked for; an apply takes it only with Adopt, and stops before it writes
+// anything without.
+func TestStack_TakeOverResources(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	c := takenCluster{f}
+
+	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+
+	app := plan.Releases[1]
+	if app.Release.Name != appRelease || len(app.Changes) != 1 || app.Changes[0].Owner != "apps/old" {
+		t.Fatalf("plan of app = %+v, want its job taken over from apps/old", app)
+	}
+
+	_, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{})
+	if !strings.Contains(diags.Error(), "--adopt") || !strings.Contains(diags.Error(), "apps/old") {
+		t.Errorf("apply without adopt = %v, want an error that names apps/old and --adopt", diags)
+	}
+
+	if len(f.secrets) != 0 || len(f.releases) != 0 {
+		t.Errorf("an apply without adopt wrote: %d secrets, releases %v", len(f.secrets), f.releases)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if got := f.releases[app.Release]; len(got) != 1 || !got[0].Adopt {
+		t.Errorf("app has %d revisions, want one applied with adopt", len(got))
+	}
+
+	if got := f.releases[plan.Releases[0].Release]; len(got) != 1 || got[0].Adopt {
+		t.Errorf("db has %d revisions, want one applied without adopt: it takes nothing over", len(got))
+	}
+}

@@ -677,19 +677,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 
 	rp.Action = ActionUpgrade
 
-	// A plan writes nothing: it shows what a take-over would change, and
-	// the apply of it needs Adopt (CheckAdopt).
-	preview := req
-	preview.Adopt = rp.TakesOver != ""
-
-	server, err := e.releases.Plan(ctx, preview)
-	if err != nil {
-		return ReleasePlan{}, err
-	}
-
-	rp.Changes, rp.Warnings = server.Changes, server.Warnings
-
-	return rp, nil
+	return e.serverPlan(ctx, rp)
 }
 
 // planNewRelease plans a release of a stack that does not exist yet. The servers check
@@ -699,7 +687,18 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
 	rp.Action = ActionInstall
 
-	server, err := e.releases.Plan(ctx, rp.request)
+	return e.serverPlan(ctx, rp)
+}
+
+// serverPlan adds the servers' plan of the request of rp to it. A plan
+// writes nothing: it asks as a take-over would (Adopt), of the release and
+// of the resources other releases own, to show what that would change;
+// the apply of it needs Adopt (CheckAdopt).
+func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
+	preview := rp.request
+	preview.Adopt = true
+
+	server, err := e.releases.Plan(ctx, preview)
 	if err != nil {
 		return ReleasePlan{}, err
 	}

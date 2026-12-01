@@ -185,3 +185,20 @@ func TestReleases_ApplyWarnings(t *testing.T) {
 		t.Errorf("revision %d with warnings %q, want 2 with the warning of the servers", rev.Number, rev.Warnings)
 	}
 }
+
+// Adopt takes over the resources other releases own too (TakeOwnership of
+// the release API): one flag says "this is mine now" (review R64).
+func TestApplyRequest_AdoptTakesOwnership(t *testing.T) {
+	t.Parallel()
+
+	for _, adopt := range []bool{false, true} {
+		out, err := applyRequest(host.ApplyRequest{Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}, Adopt: adopt})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if out.TakeOwnership != adopt || out.Adopt != adopt {
+			t.Errorf("adopt %v: TakeOwnership %v, Adopt %v", adopt, out.TakeOwnership, out.Adopt)
+		}
+	}
+}

@@ -535,7 +535,7 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 
 		action := string(c.Action)
 		if c.Owner != "" {
-			action += " (taken over from release " + c.Owner + ")"
+			action += " (taken over from release " + c.Owner + ", with --adopt)"
 		}
 
 		_, _ = fmt.Fprintf(w, "      %s %s: %s\t\t\t\n", c.Kind, name, action)
