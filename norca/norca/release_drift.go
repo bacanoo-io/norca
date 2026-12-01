@@ -29,6 +29,9 @@ func (m *releaseManager) computeDrift(snap *state.StateSnapshot, rel *structs.Re
 		if err != nil {
 			return nil, err
 		}
+		if doneJob(ref, live) {
+			continue
+		}
 		entry := &structs.ReleaseDriftEntry{Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name}
 		switch {
 		case !live.exists():
@@ -41,6 +44,26 @@ func (m *releaseManager) computeDrift(snap *state.StateSnapshot, rel *structs.Re
 		out = append(out, entry)
 	}
 	return out, nil
+}
+
+// doneJob reports whether a resource of a release is a batch or sysbatch
+// job that ran: one the garbage collector of the jobs removed (jobGC of
+// core_sched.go collects dead batch jobs), or one that is dead or stopped.
+// Neither is drift: Rigger applies a drifted release again, which would run
+// the job again (review of fix/rigger-review-2026-12-01, item B3). The type
+// of a job that is gone is the one the release recorded.
+func doneJob(ref *structs.ReleaseResourceRef, live *liveResource) bool {
+	if ref.Type != structs.ReleaseResourceJob {
+		return false
+	}
+	jobType := ref.JobType
+	if live.exists() {
+		jobType = live.res.Job.Type
+	}
+	if jobType != structs.JobTypeBatch && jobType != structs.JobTypeSysBatch {
+		return false
+	}
+	return !live.exists() || live.res.Job.Stop || live.res.Job.Status == structs.JobStatusDead
 }
 
 // checkDrift checks a release for drift and records the result in its

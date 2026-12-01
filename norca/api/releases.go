@@ -179,6 +179,7 @@ type ReleaseResourceRef struct {
 	Namespace   string `json:"namespace,omitempty"`
 	Name        string `json:"name"`
 	Hook        string `json:"hook,omitempty"`
+	JobType     string `json:"jobType,omitempty"`
 	ModifyIndex uint64 `json:"modifyIndex,omitempty"`
 	Version     uint64 `json:"version,omitempty"`
 	Hash        string `json:"hash,omitempty"`

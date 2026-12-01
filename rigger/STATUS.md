@@ -8,7 +8,8 @@ the namespace of the stack before is read there and carried over by the
 next apply), and a secret
 belongs to the stack that created it (in Norca the label `rigger.stack`):
 a plan refuses a secret of another stack, and adopt does not take one
-over.
+over. The servers do not report a batch or sysbatch job of a release that
+ran (dead, stopped or collected) as drift, so a plan does not run it again.
 
 2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
 R8, R48 to R53); what changed holds over what is below. An evaluation

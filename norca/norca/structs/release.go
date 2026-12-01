@@ -483,6 +483,10 @@ type ReleaseResourceRef struct {
 	// Hook is the hook phases of a hook job.
 	Hook string `json:"hook,omitempty"`
 
+	// JobType is the type of a job: a batch or sysbatch job that ran is no
+	// drift, also when the garbage collector of the jobs removed it.
+	JobType string `json:"jobType,omitempty"`
+
 	// ModifyIndex is the modify index of the resource after it was applied,
 	// and Version the job version or object generation.
 	ModifyIndex uint64 `json:"modifyIndex,omitempty"`
@@ -746,6 +750,7 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 		if r.Job != nil {
 			ref.Namespace, ref.Name = r.Job.Namespace, r.Job.ID
 			ref.Hook = r.HookPhases()
+			ref.JobType = r.Job.Type
 		}
 	}
 	return ref
