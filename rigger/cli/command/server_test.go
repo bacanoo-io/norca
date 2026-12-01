@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/zclconf/go-cty/cty"
 
@@ -303,5 +304,116 @@ func TestFollowOperation_WithoutLog(t *testing.T) {
 
 	if strings.Count(stderr.String(), "the bus is not ready") != 1 {
 		t.Errorf("stderr %q, want the reason once", stderr.String())
+	}
+}
+
+// operationServer serves the operation op1 of the namespace shop, which
+// succeeds; logStatus answers a read of its log with a status of its own
+// (0 for the log).
+func operationServer(t *testing.T, logStatus func() int) *api.Client {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/v1/rigger/operation/op1/log":
+			if code := logStatus(); code != 0 {
+				http.Error(w, http.StatusText(code), code)
+
+				return
+			}
+
+			_, _ = w.Write([]byte(`{"Lines":[{"Seq":1,"Line":{"level":"INFO","msg":"stack.apply"}}],"Phase":"Succeeded","Finished":true}`))
+		case "/v1/object/rigger.norca.io/Operation/op1":
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},"Status":{"phase":"Succeeded"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := api.DefaultConfig()
+	cfg.Address = srv.URL
+
+	client, err := api.NewClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return client
+}
+
+// A read of the log that fails while the operation runs on (an election of
+// the leader, a 5xx of a proxy) is tried again, and the command follows the
+// operation to its end (review 2026-11-28 R27).
+func TestFollowOperation_RetriesFailedRead(t *testing.T) {
+	t.Parallel()
+
+	var reads atomic.Int32
+
+	client := operationServer(t, func() int {
+		if reads.Add(1) <= 2 {
+			return http.StatusServiceUnavailable
+		}
+
+		return 0
+	})
+
+	var stdout, stderr bytes.Buffer
+
+	retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: time.Minute}
+	if err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, client, "shop", "op1", retry); err != nil {
+		t.Fatalf("followOperation() = %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	if reads.Load() != 3 {
+		t.Errorf("the log was read %d times, want 3", reads.Load())
+	}
+}
+
+// A read that keeps failing ends the command with the way to follow the
+// operation again; a refusal (404, 403) is not tried again.
+func TestFollowOperation_GivesUp(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		status   int
+		expected int32
+	}{
+		{name: "unavailable", status: http.StatusBadGateway, expected: 0},
+		{name: "not found", status: http.StatusNotFound, expected: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var reads atomic.Int32
+
+			client := operationServer(t, func() int {
+				reads.Add(1)
+
+				return tt.status
+			})
+
+			var stdout, stderr bytes.Buffer
+
+			retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: 50 * time.Millisecond}
+
+			err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, client, "shop", "op1", retry)
+			if err == nil || !strings.Contains(stderr.String(), "rigger operation follow op1 --namespace shop") {
+				t.Errorf("followOperation() = %v, stderr %q; want an error and the way to follow it again", err, stderr.String())
+			}
+
+			if tt.expected != 0 && reads.Load() != tt.expected {
+				t.Errorf("the log was read %d times, want %d", reads.Load(), tt.expected)
+			}
+
+			if tt.expected == 0 && reads.Load() < 2 {
+				t.Errorf("the log was read %d times, want it tried again", reads.Load())
+			}
+		})
 	}
 }

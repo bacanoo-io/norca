@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -52,6 +53,23 @@ var errServerOnly = errors.New("--server works with stack plan, apply, status an
 // errDetached is the result of a command that stopped following an
 // operation that goes on.
 var errDetached = errors.New("detached")
+
+// errLostOperation is the result of a command whose reads of the log of an
+// operation failed: the operation may run on, its result is not known.
+var errLostOperation = errors.New("lost the operation")
+
+// transient reports an error of a request that may pass when tried again:
+// no answer, or an answer of 429 or 5xx.
+func transient(err error) bool {
+	var resp api.UnexpectedResponseError
+	if !errors.As(err, &resp) || !resp.HasStatusCode() {
+		return true
+	}
+
+	code := resp.StatusCode()
+
+	return code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
+}
 
 // valuesHCL writes values as a file of values: one attribute per variable,
 // by name.
@@ -230,11 +248,29 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 // its next records.
 const operationLogWait = 20 * time.Second
 
+// pollRetry is how a read of the log of an operation that failed is tried
+// again: after first, twice as long each time up to most, until the reads
+// have failed for giveUp.
+type pollRetry struct{ first, most, giveUp time.Duration }
+
+// operationPollRetry outlasts an election of the leader and a restart of a
+// proxy.
+var operationPollRetry = pollRetry{first: 500 * time.Millisecond, most: 10 * time.Second, giveUp: 2 * time.Minute}
+
 // followOperation writes the log of an operation through the logger as it
 // comes, then what it did. Done ctx (a Ctrl-C) asks the servers to cancel
 // the operation, which stops before its next release, and goes on
-// following; a second Ctrl-C detaches and leaves it running.
+// following; a second Ctrl-C detaches and leaves it running. A read that
+// fails for a while (operationPollRetry) ends the command with the way to
+// follow the operation again: it runs on.
 func followOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, client *api.Client, namespace, name string) error {
+	return followOperationWith(ctx, logger, stdout, stderr, client, namespace, name, operationPollRetry)
+}
+
+// followOperationWith is followOperation with the retry of a failed read.
+func followOperationWith(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, client *api.Client,
+	namespace, name string, retry pollRetry,
+) error {
 	follow, detach := context.WithCancel(context.Background())
 	defer detach()
 
@@ -265,8 +301,10 @@ func followOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 	}()
 
 	var (
-		after uint64
-		noLog sync.Once
+		after  uint64
+		noLog  sync.Once
+		failed time.Time // since when the reads fail
+		wait   = retry.first
 	)
 
 	for {
@@ -278,8 +316,27 @@ func followOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 				return errDetached
 			}
 
-			return err
+			if failed.IsZero() {
+				failed = time.Now()
+			}
+
+			if !transient(err) || time.Since(failed) >= retry.giveUp {
+				warn(stderr, "the operation %s may still run: rigger operation follow %s --namespace %s", name, name, namespace)
+
+				return fmt.Errorf("%w %s: %w", errLostOperation, name, err)
+			}
+
+			select {
+			case <-follow.Done():
+			case <-time.After(wait):
+			}
+
+			wait = min(2*wait, retry.most)
+
+			continue
 		}
+
+		failed, wait = time.Time{}, retry.first
 
 		if page.LogUnavailable != "" {
 			noLog.Do(func() {
