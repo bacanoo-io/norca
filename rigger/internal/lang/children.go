@@ -41,7 +41,19 @@ func loadChildren(ctx context.Context, root fs.FS, m *Module, prefix string, lim
 			m.Children = append(m.Children, child)
 		}
 
-		if limits.loaded.over || ctx.Err() != nil {
+		if limits.loaded.over {
+			break
+		}
+
+		// A module with fewer children is no module to evaluate or digest:
+		// the load fails, unless an error of a child said so already.
+		if err := ctx.Err(); err != nil {
+			if !diags.HasErrors() {
+				diags = append(diags, &hcl.Diagnostic{
+					Severity: hcl.DiagError, Summary: "Load stopped", Detail: "The load was stopped: " + err.Error() + ".",
+				})
+			}
+
 			break
 		}
 	}

@@ -4,6 +4,8 @@
 package lang_test
 
 import (
+	"context"
+	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -118,5 +120,39 @@ func TestLoadAt_Children(t *testing.T) {
 				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.expected)
 			}
 		})
+	}
+}
+
+// cancelOn is a file system that calls cancel when the file name is
+// opened.
+type cancelOn struct {
+	fsys   fstest.MapFS
+	name   string
+	cancel context.CancelFunc
+}
+
+func (c cancelOn) Open(name string) (fs.File, error) {
+	if name == c.name {
+		c.cancel()
+	}
+
+	return c.fsys.Open(name)
+}
+
+// A load cancelled between two child modules ends with an error, not with
+// a module that has fewer children (review 2026-11-28 R52): its digest
+// would not be what the lock file records, which says nothing of why.
+func TestLoadAt_CancelledBetweenChildren(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	fsys := tree("module \"x\" {\n  source = \"../lib/x\"\n}\n\nmodule \"y\" {\n  source = \"../lib/y\"\n}\n",
+		map[string]string{"lib/y/metadata.hcl": "module {\n  name    = \"y\"\n  version = \"1.0.0\"\n  library = true\n}\n"})
+
+	m, diags := lang.LoadAt(ctx, cancelOn{fsys: fsys, name: "lib/x/metadata.hcl", cancel: cancel}, "app", limits)
+	if !strings.Contains(diags.Error(), "Load stopped") || !strings.Contains(diags.Error(), context.Canceled.Error()) {
+		t.Errorf("LoadAt() = %q with %d children, want the load stopped", diags.Error(), len(m.Children))
 	}
 }
