@@ -54,6 +54,17 @@ func GlobalDirectory(address string) bool {
 type globalIndex struct {
 	fsys       fs.FS
 	advisories *index.Advisories
+	// tree is the directory of the tree of the index in the cache, "" for
+	// a registry read from a directory.
+	tree string
+}
+
+// use records that the tree of the index is in use now: a run reads it as
+// long as it runs, and the trees not used for unusedIndexAge are pruned.
+func (idx *globalIndex) use() {
+	if idx.tree != "" {
+		useIndexTree(idx.tree, time.Now())
+	}
 }
 
 // ErrBlocked is the error of a version the global registry blocks.
@@ -67,6 +78,8 @@ var ErrBlocked = errors.New("blocked by the global registry")
 func (f *Fetcher) readIndex(ctx context.Context) (*globalIndex, error) {
 	idx, global := f.currentIndex()
 	if idx != nil {
+		idx.use()
+
 		return idx, nil
 	}
 
@@ -79,10 +92,12 @@ func (f *Fetcher) readIndex(ctx context.Context) (*globalIndex, error) {
 	defer unlock()
 
 	if idx, global = f.currentIndex(); idx != nil {
+		idx.use()
+
 		return idx, nil
 	}
 
-	fsys, err := f.indexFS(ctx, global)
+	fsys, tree, err := f.indexFS(ctx, global)
 	if err != nil {
 		return nil, fmt.Errorf("the global registry %s: %w", source.Redact(global), err)
 	}
@@ -92,7 +107,7 @@ func (f *Fetcher) readIndex(ctx context.Context) (*globalIndex, error) {
 		return nil, fmt.Errorf("the global registry %s: %w", source.Redact(global), err)
 	}
 
-	idx = &globalIndex{fsys: fsys, advisories: adv}
+	idx = &globalIndex{fsys: fsys, advisories: adv, tree: tree}
 
 	f.indexMu.Lock()
 	defer f.indexMu.Unlock()
@@ -115,10 +130,11 @@ func (f *Fetcher) currentIndex() (*globalIndex, string) {
 	return f.index, f.global
 }
 
-// indexFS returns the files of the global registry at an address.
-func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
+// indexFS returns the files of the global registry at an address, and the
+// directory of their tree in the cache ("" for a directory).
+func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, string, error) {
 	if GlobalDirectory(global) {
-		return os.DirFS(global), nil
+		return os.DirFS(global), "", nil
 	}
 
 	r, err := f.openRepo(ctx, global)
@@ -127,12 +143,12 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
 		// registry that refuses, or a request that ended, is not answered
 		// from it.
 		if !unreachable(ctx, err) {
-			return nil, err
+			return nil, "", err
 		}
 
 		cached, openErr := git.PlainOpen(f.mirrorDir(global))
 		if openErr != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		r = cached
@@ -140,7 +156,7 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
 
 	commit, err := headCommit(r)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	tree := filepath.Join(f.indexDir(), commit)
@@ -149,7 +165,7 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
 	fsys, ok := f.cachedFS(tree)
 	if !ok {
 		if err := f.extract(r, commit, tree); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 
 		fsys = TreeFS(tree)
@@ -161,7 +177,7 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
 
 	useIndexTree(tree, now)
 
-	return fsys, nil
+	return fsys, tree, nil
 }
 
 // entryKind is the kind of the entry of a request.

@@ -162,3 +162,52 @@ func TestFetcher_Clean(t *testing.T) {
 		}
 	}
 }
+
+// A run reads the tree of the index it started with for as long as it runs
+// (a server, for days): each read of the index marks the tree used, so
+// that another run that prunes the trees not used for an hour keeps it
+// (review 2026-12-01 round 2 C8).
+func TestFetcher_IndexTreeInUseKept(t *testing.T) {
+	t.Parallel()
+
+	cache := t.TempDir()
+	first := repoOnDisk(t, map[string]string{"advisories.json": `{"advisories": []}`}, "v1")
+	second := repoOnDisk(t, map[string]string{"advisories.json": `{"advisories": []}` + "\n"}, "v1")
+
+	f := New(cache)
+	f.SetGlobalRegistry("file://" + filepath.ToSlash(first))
+
+	if _, err := f.readIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	indexDir := filepath.Join(cache, "index")
+	trees := cacheEntries(t, indexDir)
+
+	// Two hours later the run reads the index again.
+	for _, name := range trees {
+		age(t, filepath.Join(indexDir, name), 2*time.Hour)
+	}
+
+	if _, err := f.readIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	g := New(cache)
+	g.SetGlobalRegistry("file://" + filepath.ToSlash(second))
+
+	if _, err := g.readIndex(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	got := cacheEntries(t, indexDir)
+	for _, name := range trees {
+		if !slices.Contains(got, name) {
+			t.Errorf("the index tree %s that a run reads was removed with its record: %v", name, got)
+		}
+	}
+
+	if len(got) <= len(trees) {
+		t.Errorf("the index has %v, want the tree in use and the new one", got)
+	}
+}

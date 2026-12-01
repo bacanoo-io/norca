@@ -1606,7 +1606,7 @@ releases of the cluster). What is kept locally, and what its loss costs:
 - What leaves the cache (since 2026-12-01, review R56): on its own, the
   trees of the index of the global registry but the one in use, once they
   were not used for an hour (a run that started with one may still read
-  it), and the temporary files and directories of a run that was killed,
+  it; each read of the index by a run marks its tree used), and the temporary files and directories of a run that was killed,
   after a day; `rigger cache clean` removes the trees of commits and layers
   too, which are extracted again, and keeps the mirrors and the bundles;
   `--all` removes everything. A size bound with eviction for the servers is
