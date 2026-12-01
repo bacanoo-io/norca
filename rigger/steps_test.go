@@ -204,6 +204,73 @@ func TestCheckValues_Steps(t *testing.T) {
 	}
 }
 
+// The rules of the variables of a module and of a stack and the trust
+// blocks of a stack are bounded by the time of an evaluation too (review
+// of fix/rigger-review-2026-12-01, item A5: they ran without it).
+func TestTimeOfRulesAndTrust(t *testing.T) {
+	t.Parallel()
+
+	// A list of 100,000 items, and a condition of 100 operators over each.
+	slow := "[for p in setproduct(range(1000), range(100)) : p[0] if " + strings.ReplaceAll(operators(100), "a", "p[0]") + " < 0]"
+	rule := "rule \"r\" {\n  condition     = length(" + slow + ") == 0\n  error_message = \"x\"\n}\n"
+	metadata := []byte("module {\n  name    = \"m\"\n  version = \"0.1.0\"\n}\n")
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T, e *rigger.Engine) hcl.Diagnostics
+	}{
+		{name: "the rules of a module", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			m, diags := e.LoadModule(t.Context(), fstest.MapFS{
+				metadataFile:  {Data: metadata},
+				variablesFile: {Data: []byte(rule)},
+			})
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			return e.CheckValues(t.Context(), m, nil)
+		}},
+		{name: "the rules of a stack", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			files := stackFiles(twoReleases)
+			files["s/variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"size\" {\n  default = 1\n}\n\n" + rule)}
+
+			s, diags := e.LoadStack(t.Context(), files, "s")
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			return e.ValidateStack(t.Context(), s, nil)
+		}},
+		{name: "the trust blocks of a stack", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			stack := strings.Replace(twoReleases, "rigger {\n", "rigger {\n  trust {\n    public_keys = "+slow+"\n  }\n\n", 1)
+			if stack == twoReleases {
+				t.Fatal("no rigger block to add the trust to")
+			}
+
+			_, diags := e.LoadStack(t.Context(), stackFiles(stack), "s")
+
+			return diags
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			start := time.Now()
+			diags := tt.run(t, stepsEngine(t, 1<<40, 300*time.Millisecond))
+
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("took %s against a limit of 300ms", took)
+			}
+
+			if !strings.Contains(diags.Error(), "deadline exceeded") {
+				t.Errorf("diagnostics = %.300q, want the evaluation stopped by its time", diags.Error())
+			}
+		})
+	}
+}
+
 // The error of the steps past the limit names the setting of the host that
 // raises it.
 func TestEvaluate_StepsNameTheSetting(t *testing.T) {

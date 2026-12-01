@@ -35,10 +35,19 @@ func (e *Engine) resolveLocked(ctx context.Context, s *lang.Stack) hcl.Diagnosti
 	return e.resolveCounted(ctx, s, &total)
 }
 
+// stackTrust evaluates the trust blocks of s, an evaluation of its own
+// within the time of one (design 12.4).
+func (e *Engine) stackTrust(ctx context.Context, s *lang.Stack) ([]eval.TrustRule, hcl.Diagnostics) {
+	evalCtx, cancel := e.evaluationContext(ctx)
+	defer cancel()
+
+	return eval.StackTrust(evalCtx, s, e.limits.FileBytes, e.stepLimit())
+}
+
 // resolveCounted is resolveLocked of a stack or of the stack of a part;
 // total counts the modules of them all against Limits.Modules.
 func (e *Engine) resolveCounted(ctx context.Context, s *lang.Stack, total *int) hcl.Diagnostics {
-	rules, diags := eval.StackTrust(ctx, s, e.limits.FileBytes, e.stepLimit())
+	rules, diags := e.stackTrust(ctx, s)
 	if diags.HasErrors() {
 		return diags
 	}
@@ -484,7 +493,7 @@ func (e *Engine) syncStack(ctx context.Context, root fs.FS, dir string, upgrade 
 		return nil, nil, diags
 	}
 
-	rules, moreDiags := eval.StackTrust(ctx, s, e.limits.FileBytes, e.stepLimit())
+	rules, moreDiags := e.stackTrust(ctx, s)
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return nil, nil, diags
 	}

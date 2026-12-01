@@ -398,7 +398,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		return nil, errorDiags("No cluster", ErrNoCluster)
 	}
 
-	vars, diags := eval.Variables(ctx, s.s.Vars, inputs(values), e.stepLimit())
+	vars, diags := e.stackVariables(ctx, s, values)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -943,6 +943,16 @@ func (e *Engine) evalConfig() eval.Config {
 	}
 }
 
+// stackVariables gives the variables of s their values and checks them; the
+// rules of the variables are an evaluation of their own, within the time of
+// one (design 12.4).
+func (e *Engine) stackVariables(ctx context.Context, s *Stack, values Values) (cty.Value, hcl.Diagnostics) {
+	evalCtx, cancel := e.evaluationContext(ctx)
+	defer cancel()
+
+	return eval.Variables(evalCtx, s.s.Vars, inputs(values), e.stepLimit())
+}
+
 // Namespace is the namespace of a release of the stack that names none,
 // and of the secrets of the stack.
 func (s *Stack) Namespace() string { return eval.StackNamespace(s.s) }
@@ -956,7 +966,7 @@ func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (re
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.validate", "stack", s.Name())
 
-	vars, diags := eval.Variables(ctx, s.s.Vars, inputs(values), e.stepLimit())
+	vars, diags := e.stackVariables(ctx, s, values)
 	if !diags.HasErrors() {
 		evalCtx, cancel := e.evaluationContext(ctx)
 		defer cancel()

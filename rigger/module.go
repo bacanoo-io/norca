@@ -248,7 +248,8 @@ func (e *Engine) CheckValues(ctx context.Context, m *Module, values Values) (ret
 }
 
 // variables gives the variables of m their values and checks them; it
-// returns the object var.* of an evaluation.
+// returns the object var.* of an evaluation. The rules of the variables are
+// an evaluation of their own, within the time of one (design 12.4).
 func (e *Engine) variables(ctx context.Context, m *Module, values Values) (cty.Value, hcl.Diagnostics) {
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelDebug, "module.values", "module", m.mod.Metadata.Name)
 
@@ -257,7 +258,10 @@ func (e *Engine) variables(ctx context.Context, m *Module, values Values) (cty.V
 		inputs[name] = eval.Input{Value: v.Value, Range: v.Range}
 	}
 
-	vars, diags := eval.Variables(ctx, m.mod, inputs, e.stepLimit())
+	evalCtx, cancel := e.evaluationContext(ctx)
+	defer cancel()
+
+	vars, diags := eval.Variables(evalCtx, m.mod, inputs, e.stepLimit())
 	span.End(ctx, diagsErr(diags))
 
 	return vars, diags
