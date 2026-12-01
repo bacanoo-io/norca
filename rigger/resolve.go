@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 
@@ -523,10 +524,10 @@ func (e *Engine) syncStack(ctx context.Context, root fs.FS, dir string, upgrade 
 
 // syncReleases resolves the modules of the releases of a stack from
 // sources into the lock, and loads them into the releases. A source is one
-// entry of the lock file: the releases after the first that names it take
-// the module the first resolved. total counts the modules, those of the
-// local sources first; it stops at the release that takes it over
-// Limits.Modules.
+// entry of the lock file, resolved once by the constraints of all the
+// releases that name it: the releases after the first take the module the
+// first resolved. total counts the modules, those of the local sources
+// first; it stops at the release that takes it over Limits.Modules.
 func (e *Engine) syncReleases(ctx context.Context, s *lang.Stack, lock *lang.Lock, rules []eval.TrustRule, upgrade bool, total *int) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -536,11 +537,14 @@ func (e *Engine) syncReleases(ctx context.Context, s *lang.Stack, lock *lang.Loc
 		}
 	}
 
-	// The release that resolved each source.
-	resolved := map[string]*lang.StackRelease{}
+	// The release that resolved each source, the sources tried, and the
+	// constraints of each.
+	resolved, tried := map[string]*lang.StackRelease{}, map[string]bool{}
+	constraints := sourceConstraints(s.Releases)
 
 	for _, r := range s.Releases {
-		if r.Address == nil {
+		// A source that was not resolved is reported at its first release.
+		if r.Address == nil || (tried[r.Source] && resolved[r.Source] == nil) {
 			continue
 		}
 
@@ -552,7 +556,9 @@ func (e *Engine) syncReleases(ctx context.Context, s *lang.Stack, lock *lang.Loc
 
 			r.Module, r.Locked, r.Signatures, r.Signers = first.Module, first.Locked, first.Signatures, first.Signers
 		} else {
-			diags = append(diags, e.lockRelease(ctx, s, r, lock, rules, upgrade)...)
+			tried[r.Source] = true
+
+			diags = append(diags, e.lockRelease(ctx, s, r, constraints[r.Source], lock, rules, upgrade)...)
 
 			if r.Locked == nil {
 				continue
@@ -571,13 +577,48 @@ func (e *Engine) syncReleases(ctx context.Context, s *lang.Stack, lock *lang.Loc
 	return diags
 }
 
+// sourceConstraint is the version constraint of a source in a stack.
+type sourceConstraint struct {
+	// text is the constraints of the releases of the source, joined: a
+	// version that meets it meets the constraint of each.
+	text string
+	// shared is set when the releases have more than one constraint.
+	shared bool
+}
+
+// sourceConstraints are the version constraints of the sources of the
+// releases.
+func sourceConstraints(releases []*lang.StackRelease) map[string]sourceConstraint {
+	all := map[string][]string{}
+
+	for _, r := range releases {
+		if r.Address != nil && r.Version != "" && !slices.Contains(all[r.Source], r.Version) {
+			all[r.Source] = append(all[r.Source], r.Version)
+		}
+	}
+
+	out := make(map[string]sourceConstraint, len(all))
+	for src, cs := range all {
+		out[src] = sourceConstraint{text: strings.Join(cs, ", "), shared: len(cs) > 1}
+	}
+
+	return out
+}
+
 // lockRelease resolves the module of a release from a source into the lock
-// and loads it into the release. A release it can't resolve stays without
-// its entry (Locked).
-func (e *Engine) lockRelease(ctx context.Context, s *lang.Stack, r *lang.StackRelease, lock *lang.Lock, rules []eval.TrustRule, upgrade bool) hcl.Diagnostics {
-	entry, fm, err := e.syncRelease(ctx, s, r, upgrade)
+// by the constraint of all the releases of the source, and loads it into
+// the release. A release it can't resolve stays without its entry (Locked).
+func (e *Engine) lockRelease(ctx context.Context, s *lang.Stack, r *lang.StackRelease, constraint sourceConstraint, lock *lang.Lock,
+	rules []eval.TrustRule, upgrade bool,
+) hcl.Diagnostics {
+	entry, fm, err := e.syncRelease(ctx, s, r, constraint.text, upgrade)
 	if err == nil {
 		err = e.trust(rules, r, fm, nil)
+	}
+
+	if constraint.shared && errors.Is(err, errNoVersion) {
+		return hcl.Diagnostics{diagAt(r.Block.DefRange, "Constraints differ", fmt.Sprintf(
+			"%s is used by more than one release, and no version meets all their constraints (%s).", r.Source, constraint.text))}
 	}
 
 	if err != nil {
@@ -592,9 +633,10 @@ func (e *Engine) lockRelease(ctx context.Context, s *lang.Stack, r *lang.StackRe
 }
 
 // syncRelease resolves the module of one release: the locked version when
-// it still meets the constraint, else the newest version that does.
-func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRelease, upgrade bool) (*lang.LockedModule, *fetchedModule, error) {
-	if old := s.Lock.Module(r.Source); old != nil && !upgrade && meets(r.Version, old.Version) == nil {
+// it still meets the constraint (of all the releases of its source), else
+// the newest version that does.
+func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRelease, constraint string, upgrade bool) (*lang.LockedModule, *fetchedModule, error) {
+	if old := s.Lock.Module(r.Source); old != nil && !upgrade && meets(constraint, old.Version) == nil {
 		fm, err := e.fetchLocked(ctx, r, old)
 		if err != nil {
 			return nil, nil, err
@@ -603,7 +645,7 @@ func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRe
 		// The version stays; where it is, is what this fetch says: the
 		// repository of a registry may have moved since the lock was written.
 		entry := *old
-		entry.Constraint, entry.Repository, entry.Path = r.Version, fm.repository, fm.dir
+		entry.Constraint, entry.Repository, entry.Path = constraint, fm.repository, fm.dir
 
 		return &entry, fm, nil
 	}
@@ -617,7 +659,7 @@ func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRe
 		return nil, nil, err
 	}
 
-	pick, err := newest(available, r.Version)
+	pick, err := newest(available, constraint)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", r.Source, err)
 	}
@@ -631,12 +673,12 @@ func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRe
 	}
 
 	origin := fm.origin
-	if err := meets(r.Version, origin.Version); err != nil {
+	if err := meets(constraint, origin.Version); err != nil {
 		return nil, nil, err
 	}
 
 	return &lang.LockedModule{
-		Source: r.Source, Version: origin.Version, Constraint: r.Version, Repository: fm.repository,
+		Source: r.Source, Version: origin.Version, Constraint: constraint, Repository: fm.repository,
 		Path: fm.dir, Ref: origin.Ref, Commit: origin.Commit, Digest: origin.Digest,
 	}, fm, nil
 }

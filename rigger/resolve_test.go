@@ -158,6 +158,65 @@ const (
 	mirrorRegistry = "https://127.0.0.1:1/mirror/rigger"
 )
 
+// versionsFetcher serves the module web in each of its versions.
+type versionsFetcher struct{ versions []string }
+
+func (f versionsFetcher) Versions(_ context.Context, req source.Request) ([]source.Available, error) {
+	out := make([]source.Available, 0, len(f.versions))
+	for _, v := range f.versions {
+		out = append(out, source.Available{Version: v, Ref: req.TagPrefix + v, Commit: partCommit})
+	}
+
+	return out, nil
+}
+
+func (f versionsFetcher) Fetch(_ context.Context, req source.Request) (source.Fetched, error) {
+	tree := fstest.MapFS{"modules/web/" + metadataFile: {Data: []byte("module {\n  name    = \"web\"\n  version = \"" + req.Version + "\"\n}\n")}}
+
+	return source.Fetched{
+		FS: tree, Dir: req.Path,
+		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.TagPrefix + req.Version, Commit: partCommit},
+	}, nil
+}
+
+// A source two releases share is resolved by the constraints of both: the
+// newest version that meets ~> 1.0 and 1.2.0 is 1.2.0, whichever block
+// comes first (review 2026-11-28 R38).
+func TestSyncStack_SharedSourceMeetsAllConstraints(t *testing.T) {
+	t.Parallel()
+
+	one := "\nmodule \"one\" {\n  source  = \"acme/web\"\n  version = \"~> 1.0\"\n}\n"
+	two := "\nmodule \"two\" {\n  source  = \"acme/web\"\n  version = \"1.2.0\"\n}\n"
+
+	for name, stack := range map[string]string{"the wider first": acmeRegistry + one + two, "the exact first": acmeRegistry + two + one} {
+		f := newFakeCluster()
+
+		e, err := rigger.New(rigger.WithReleases(f), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+			rigger.WithFetcher(versionsFetcher{versions: []string{"1.2.0", "1.3.0"}}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files := stackFiles(stack)
+
+		s, lock, diags := e.SyncStack(t.Context(), files, "s", false)
+		if diags.HasErrors() {
+			t.Errorf("%s: SyncStack() = %v, want 1.2.0 locked", name, diags)
+			continue
+		}
+
+		if got := s.LockedModules(); len(got) != 1 || got[0].Version != "1.2.0" {
+			t.Errorf("%s: locked %+v, want acme/web 1.2.0", name, got)
+		}
+
+		files[lockPath] = &fstest.MapFile{Data: lock}
+
+		if _, diags := e.LoadStack(t.Context(), files, "s"); diags.HasErrors() {
+			t.Errorf("%s: the stack does not load with its lock: %v", name, diags)
+		}
+	}
+}
+
 // importBundle bundles the modules and the parts of a stack from sources
 // and puts them into the cache of a fetcher where the import of a bundle
 // puts them: by the repository, the commit, the directory and the digest

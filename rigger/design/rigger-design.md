@@ -925,6 +925,10 @@ read again; a sync that keeps a version writes the repository and the path
 it fetched the version from now, so a lock follows a registry that moved;
 two releases (or two parts) of one source share one entry and each gets
 the module; a commit of an entry is the full hash, 40 or 64 hex digits.
+Since 2026-12-01 (review of 2026-11-28, R38): the releases of one source
+are resolved once, by all their constraints (`~> 1.0` and `1.2.0` lock
+1.2.0), and the entry records them joined; two parts of one source are
+still resolved by the constraint of the first.
 
 ### 8.4 Access to private registries
 
