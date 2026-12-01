@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -70,7 +69,7 @@ func (f *Fetcher) Checkout(ctx context.Context, repository, commit string) (stri
 	}
 
 	tree := f.TreeDir(repository, commit)
-	if _, err := os.Stat(tree); err != nil {
+	if _, ok := f.cachedFS(tree); !ok {
 		if err := f.extract(r, commit, tree); err != nil {
 			return "", fmt.Errorf("%s %s: %w", source.Redact(repository), commit, err)
 		}

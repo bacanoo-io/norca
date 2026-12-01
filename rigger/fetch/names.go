@@ -112,6 +112,9 @@ type treeRecord struct {
 	// Skipped are the names of the tree that were not written (notHeld),
 	// slash separated, sorted.
 	Skipped []string `json:"skipped,omitempty"`
+	// Digest is the digest of the files of the tree as they were written
+	// (treeDigest), compared on use.
+	Digest string `json:"digest,omitempty"`
 }
 
 // recordPath is the file of the record of the tree in dir, beside it.

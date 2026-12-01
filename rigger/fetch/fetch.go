@@ -51,8 +51,9 @@ type Fetcher struct {
 
 	// A run is the life of a fetcher; of a host that serves requests, a
 	// request (WithGlobalRegistry).
-	mu      sync.Mutex      // guards updated, never held over the network
-	updated map[string]bool // mirrors fetched in this run
+	mu       sync.Mutex      // guards updated and verified, never held over the network
+	updated  map[string]bool // mirrors fetched in this run
+	verified map[string]bool // trees of the cache checked or extracted in this run
 }
 
 // shared is what the fetchers of one cache share (WithGlobalRegistry).
@@ -276,10 +277,21 @@ func (f *Fetcher) cachedTree(req source.Request) (source.Fetched, bool) {
 		return source.Fetched{}, false
 	}
 
-	for _, dir := range []string{f.TreeDir(req.Repository, req.Commit), f.BundleDir(req.Repository, req.Commit, req.Path, req.Digest)} {
-		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(req.Path), "metadata.hcl")); err == nil {
+	for i, dir := range []string{f.TreeDir(req.Repository, req.Commit), f.BundleDir(req.Repository, req.Commit, req.Path, req.Digest)} {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(req.Path), "metadata.hcl")); err != nil {
+			continue
+		}
+
+		// A full tree is checked; the files of a bundle were checked
+		// against the digest of the module when it was imported.
+		fsys, ok := TreeFS(dir), true
+		if i == 0 {
+			fsys, ok = f.offlineFS(dir)
+		}
+
+		if ok {
 			return source.Fetched{
-				FS: TreeFS(dir), Dir: req.Path,
+				FS: fsys, Dir: req.Path,
 				Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.Ref, Commit: req.Commit},
 			}, true
 		}
@@ -336,14 +348,18 @@ func (f *Fetcher) gitFetch(ctx context.Context, req source.Request) (source.Fetc
 	}
 
 	tree := f.TreeDir(req.Repository, commit)
-	if _, err := os.Stat(tree); err != nil {
+
+	fsys, ok := f.cachedFS(tree)
+	if !ok {
 		if err := f.extract(r, commit, tree); err != nil {
 			return source.Fetched{}, fmt.Errorf("%s %s: %w", source.Redact(req.Repository), ref, err)
 		}
+
+		fsys = TreeFS(tree)
 	}
 
 	return source.Fetched{
-		FS: TreeFS(tree), Dir: req.Path,
+		FS: fsys, Dir: req.Path,
 		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: ref, Commit: commit},
 	}, nil
 }
@@ -441,10 +457,14 @@ func (f *Fetcher) ociFetch(ctx context.Context, req source.Request) (source.Fetc
 	}
 
 	dir := f.OCIDir(req.Repository, digest)
-	if _, err := os.Stat(dir); err != nil {
+
+	fsys, ok := f.cachedFS(dir)
+	if !ok {
 		if err := f.extractLayer(ctx, req.Repository, m.Layers[0].Digest, dir); err != nil {
 			return source.Fetched{}, err
 		}
+
+		fsys = TreeFS(dir)
 	}
 
 	mod := oci.ModuleOf(m)
@@ -456,7 +476,7 @@ func (f *Fetcher) ociFetch(ctx context.Context, req source.Request) (source.Fetc
 
 	origin.Commit = digest
 
-	return source.Fetched{FS: TreeFS(dir), Dir: modDir, Origin: origin}, nil
+	return source.Fetched{FS: fsys, Dir: modDir, Origin: origin}, nil
 }
 
 // cachedLayer returns the layer of the manifest the request locks when
@@ -472,9 +492,14 @@ func (f *Fetcher) cachedLayer(req source.Request, dir string, origin source.Orig
 		return source.Fetched{}, false
 	}
 
+	fsys, ok := f.offlineFS(layer)
+	if !ok {
+		return source.Fetched{}, false
+	}
+
 	origin.Commit = req.Commit
 
-	return source.Fetched{FS: TreeFS(layer), Dir: dir, Origin: origin}, true
+	return source.Fetched{FS: fsys, Dir: dir, Origin: origin}, true
 }
 
 // maxLayerBytes bounds what a layer of a module unpacks to.
@@ -515,17 +540,11 @@ func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir stri
 		return err
 	}
 
-	if err := writeRecord(dir, treeRecord{Skipped: skip.sorted()}); err != nil {
-		_ = os.RemoveAll(tmp)
-
-		return err
-	}
-
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := f.recordAndRename(tmp, dir, skip); err != nil {
 		_ = os.RemoveAll(tmp)
 
 		if _, statErr := os.Stat(dir); statErr == nil {
-			return nil
+			return nil // extracted meanwhile by another run
 		}
 
 		return err
@@ -555,13 +574,7 @@ func (f *Fetcher) extract(r *git.Repository, commit, dir string) error {
 		return err
 	}
 
-	if err := writeRecord(dir, treeRecord{Skipped: skip.sorted()}); err != nil {
-		_ = os.RemoveAll(tmp)
-
-		return err
-	}
-
-	if err := os.Rename(tmp, dir); err != nil {
+	if err := f.recordAndRename(tmp, dir, skip); err != nil {
 		_ = os.RemoveAll(tmp)
 
 		if _, statErr := os.Stat(dir); statErr == nil {
@@ -570,6 +583,27 @@ func (f *Fetcher) extract(r *git.Repository, commit, dir string) error {
 
 		return err
 	}
+
+	return nil
+}
+
+// recordAndRename records the tree written in tmp for dir, its digest and
+// the names it was written without, and renames it into place.
+func (f *Fetcher) recordAndRename(tmp, dir string, skip *skippedNames) error {
+	digest, err := treeDigest(tmp)
+	if err != nil {
+		return err
+	}
+
+	if err := writeRecord(dir, treeRecord{Skipped: skip.sorted(), Digest: digest}); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, dir); err != nil {
+		return err
+	}
+
+	f.setVerified(dir)
 
 	return nil
 }

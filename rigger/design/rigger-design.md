@@ -1509,7 +1509,14 @@ releases of the cluster). What is kept locally, and what its loss costs:
   version control (a `.gitignore` is written with it).
 - The cache is safe to share between stacks and users of one machine only
   as far as verification goes: content is addressed by digest and checked on
-  use; credentials are never in it.
+  use; credentials are never in it. "Checked on use" (since 2026-12-01,
+  review R58): a tree of a commit or a layer records the digest of its files
+  when it is extracted (`<tree>.json`), and the first use of each run
+  compares it; a tree that changed is extracted again, or, without a
+  network, not served. This catches corruption and a copy cut short, not a
+  writer of the cache, who can write the record too: against that the
+  digest a lock file records and the signatures protect. A tree of an
+  earlier rigger, without a record, is taken as it is and gets one.
 - A tree of a commit or a layer is written whole into the cache, but for a
   name the file system can't hold (on Windows a device name as `aux`, a
   character as `:` or `?`, a name that ends in a dot or a space): it is left
