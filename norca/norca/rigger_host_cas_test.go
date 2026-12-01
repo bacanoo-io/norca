@@ -42,7 +42,7 @@ func TestRiggerHosts_EnsureReplaces(t *testing.T) {
 
 	stored, err := secrets.Read(t.Context(), "", path)
 	must.NoError(t, err)
-	must.Eq(t, "now", stored["db"].Reveal())
+	must.Eq(t, "now", stored.Items["db"].Reveal())
 
 	written, err = secrets.Ensure(t.Context(), host.Secret{Path: path, Items: items("next"), Overwrite: true, Replaces: items("now")})
 	must.NoError(t, err)

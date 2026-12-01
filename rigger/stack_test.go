@@ -29,12 +29,14 @@ type fakeCluster struct {
 	mu       sync.Mutex
 	releases map[host.ReleaseRef][]host.ApplyRequest
 	secrets  map[string]map[string]host.Sensitive
+	// owners are the owners of the secrets, by secretKey.
+	owners map[string]string
 	// removed are the releases uninstalled, in order.
 	removed []string
 }
 
 func newFakeCluster() *fakeCluster {
-	return &fakeCluster{releases: map[host.ReleaseRef][]host.ApplyRequest{}, secrets: map[string]map[string]host.Sensitive{}}
+	return &fakeCluster{releases: map[host.ReleaseRef][]host.ApplyRequest{}, secrets: map[string]map[string]host.Sensitive{}, owners: map[string]string{}}
 }
 
 func (f *fakeCluster) revision(ref host.ReleaseRef) (host.Revision, bool) {
@@ -150,8 +152,13 @@ func (f *fakeCluster) Ensure(_ context.Context, s host.Secret) (bool, error) {
 	defer f.mu.Unlock()
 
 	key := secretKey(s.Namespace, s.Path)
-	if now, ok := f.secrets[key]; ok && (!s.Overwrite || (s.Replaces != nil && !s.ReplacesOnly(now))) {
+	now, ok := f.secrets[key]
+	if ok && (!s.Overwrite || (s.Replaces != nil && !s.ReplacesOnly(now))) {
 		return false, nil
+	}
+
+	if !ok && !s.Overwrite {
+		f.owners[key] = s.Owner
 	}
 
 	f.secrets[key] = maps.Clone(s.Items)
@@ -159,15 +166,16 @@ func (f *fakeCluster) Ensure(_ context.Context, s host.Secret) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeCluster) Read(_ context.Context, namespace, path string) (map[string]host.Sensitive, error) {
+func (f *fakeCluster) Read(_ context.Context, namespace, path string) (host.Secret, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if items, ok := f.secrets[secretKey(namespace, path)]; ok {
-		return maps.Clone(items), nil
+	key := secretKey(namespace, path)
+	if items, ok := f.secrets[key]; ok {
+		return host.Secret{Namespace: namespace, Path: path, Items: maps.Clone(items), Owner: f.owners[key]}, nil
 	}
 
-	return nil, host.ErrNotFound
+	return host.Secret{}, host.ErrNotFound
 }
 
 // stackFiles is a stack with a database and an application that reads its

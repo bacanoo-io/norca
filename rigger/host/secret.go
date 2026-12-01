@@ -101,6 +101,12 @@ type Secret struct {
 	// replaces only those, as a check and set. A secret that has others by
 	// then stays, and Ensure reports that it wrote nothing.
 	Replaces map[string]Sensitive
+	// Owner is the stack the secret is of (StackOwner): Ensure records it
+	// with a secret it creates without Overwrite, and an overwrite keeps
+	// the owner the secret has. Read returns it; empty for a secret of no
+	// stack, as one made by hand. The engine does not write or keep a secret
+	// another stack owns.
+	Owner string
 }
 
 // ReplacesOnly reports whether a write of the secret may replace the items
@@ -114,9 +120,9 @@ type Secrets interface {
 	// Ensure creates the secret unless it exists, or replaces its items
 	// with Overwrite. It reports whether it wrote.
 	Ensure(ctx context.Context, secret Secret) (written bool, err error)
-	// Read returns the items of the secret of a path in a namespace (empty:
-	// the namespace the host was made for), or an error matching
-	// ErrNotFound. The engine reads the generated values of a stack and its
-	// secrets to plan them.
-	Read(ctx context.Context, namespace, path string) (map[string]Sensitive, error)
+	// Read returns the secret of a path in a namespace (empty: the
+	// namespace the host was made for), its items and its Owner, or an
+	// error matching ErrNotFound. The engine reads the generated values of
+	// a stack and its secrets to plan them.
+	Read(ctx context.Context, namespace, path string) (Secret, error)
 }

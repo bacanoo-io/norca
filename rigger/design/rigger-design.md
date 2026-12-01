@@ -2237,8 +2237,14 @@ Phase 6 as built (2026-11-18), the global registry:
   region of the stack and in its namespace unless the part names one. Its
   secrets and generated values live in the namespace it runs in, as when it
   is applied on its own: a part that names its own namespace keeps them in
-  `rigger/stacks/<stack>/generated` of that namespace (decided 2026-12-01;
-  `host.Secret` and `Secrets.Read` name the namespace). A
+  `rigger/stacks/<stack namespace>/<stack>/generated` of that namespace,
+  since two stacks of one name in two namespaces may each have a part there
+  (decided 2026-12-01; `host.Secret` and `Secrets.Read` name the
+  namespace). A secret belongs to the stack that created it
+  (`host.Secret.Owner`; in Norca the label `rigger.stack` of the secret): a
+  plan refuses a secret another stack owns and names it, and adopt does not
+  take a secret over (a person hands one over by changing the label); a
+  secret without an owner, as one made by hand, is used as it is. A
   release of the stack reads its outputs as `stack.<part>.<output>` and
   waits for all its releases, and the releases of the part wait for what
   the part reads.

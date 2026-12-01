@@ -6,6 +6,8 @@ package rigger_test
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -176,10 +178,7 @@ func TestPlanStack_SensitivePartValues(t *testing.T) {
 func TestStack_PartSecretsInItsNamespace(t *testing.T) {
 	t.Parallel()
 
-	tree := publishedData()
-	tree["stacks/data/stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(string(tree["stacks/data/stack.hcl"].Data),
-		"rigger {\n  name = \"data\"\n", "rigger {\n  name      = \"data\"\n  namespace = \"data\"\n", 1))}
-	tree["stacks/data/secrets.hcl"] = &fstest.MapFile{Data: []byte("secret \"admin\" {\n  items = { password = \"!generate:pw\" }\n}\n")}
+	tree := dataInItsNamespace(true)
 
 	cluster := newFakeCluster()
 
@@ -203,9 +202,15 @@ func TestStack_PartSecretsInItsNamespace(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	const generated = "rigger/stacks/site/generated"
+	// In the namespace of the part the secret of the generated values names
+	// the namespace of the stack too: two stacks of one name in two
+	// namespaces may each have the part (review of fix/rigger-review-2026-12-01, item B1).
+	const (
+		generated     = "rigger/stacks/site/generated"
+		partGenerated = "rigger/stacks/default/site/generated"
+	)
 
-	pw := cluster.secrets[secretKey("data", generated)]["data-pw"].Reveal()
+	pw := cluster.secrets[secretKey("data", partGenerated)]["data-pw"].Reveal()
 	if len(pw) != 32 || cluster.secrets[secretKey("data", "admin")]["password"].Reveal() != pw {
 		t.Errorf("namespace data: generated %q, secret admin %v; want one value in both", pw, cluster.secrets[secretKey("data", "admin")])
 	}
@@ -227,6 +232,111 @@ func TestStack_PartSecretsInItsNamespace(t *testing.T) {
 		if want := map[string]string{"admin": "data", "apps/db": defaultKey}[s.Path]; s.Namespace != want {
 			t.Errorf("the secret %s is planned in the namespace %q, want %q", s.Path, s.Namespace, want)
 		}
+	}
+}
+
+// dataInItsNamespace is publishedData whose stack names the namespace data;
+// with secret, its secrets.hcl has the secret admin of its generated pw.
+func dataInItsNamespace(secret bool) fstest.MapFS {
+	tree := publishedData()
+	tree["stacks/data/stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(string(tree["stacks/data/stack.hcl"].Data),
+		"rigger {\n  name = \"data\"\n", "rigger {\n  name      = \"data\"\n  namespace = \"data\"\n", 1))}
+
+	if secret {
+		tree["stacks/data/secrets.hcl"] = &fstest.MapFile{Data: []byte("secret \"admin\" {\n  items = { password = \"!generate:pw\" }\n}\n")}
+	}
+
+	return tree
+}
+
+// syncedStack is the files of a stack with the lock file its sync writes.
+func syncedStack(t *testing.T, e *rigger.Engine, stack string) fstest.MapFS {
+	t.Helper()
+
+	files := stackFiles(stack)
+
+	_, lock, diags := e.SyncStack(t.Context(), files, "s", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	return files
+}
+
+// siteIn is siteStack in another namespace, its part named part.
+func siteIn(namespace, part string) string {
+	s := strings.Replace(siteStack, "name = \"site\"\n", "name      = \"site\"\n  namespace = \""+namespace+"\"\n", 1)
+	s = strings.Replace(s, "stack \"data\"", "stack \""+part+"\"", 1)
+
+	return strings.Replace(s, "stack.data.service", "stack."+part+".service", 1)
+}
+
+// Two stacks of one name in two namespaces, each with the part data in its
+// namespace data, do not share its generated values: the stack site of the
+// namespace other generates a password of its own instead of reading that
+// of the stack site of default (review of fix/rigger-review-2026-12-01, item
+// B1).
+func TestStack_PartGeneratedValuesOfItsStack(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(cluster), rigger.WithSecrets(cluster), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: dataInItsNamespace(false), version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, syncedStack(t, e, siteStack), nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	other := planOf(t, e, syncedStack(t, e, siteIn("other", "data")), nil)
+	if !slices.Contains(other.Generate, "data-pw") {
+		t.Errorf("the stack other/site generates %v: it reads the password data-pw of the stack default/site", other.Generate)
+	}
+}
+
+// A secret of a part that another stack holds is refused at the plan, with
+// the stack that holds it: the stack site of the namespace other would
+// write, or keep, the secret admin of the namespace data that the stack
+// site of default made (review of fix/rigger-review-2026-12-01, item B1).
+// Adopt does not take a secret over.
+func TestStack_PartSecretOfAnotherStack(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(cluster), rigger.WithSecrets(cluster), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: dataInItsNamespace(true), version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, syncedStack(t, e, siteStack), nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	before := maps.Clone(cluster.secrets)
+
+	s, diags := e.LoadStack(t.Context(), syncedStack(t, e, siteIn("other", "store")), "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	plan, diags := e.PlanStack(t.Context(), s, nil)
+	if !diags.HasErrors() {
+		t.Fatalf("plan of other/site plans the secrets %+v; want it refused: the secret data/admin is of the stack default/site", plan.Secrets)
+	}
+
+	if !strings.Contains(diags.Error(), "default/site") || !strings.Contains(diags.Error(), "data/admin") {
+		t.Errorf("plan of other/site = %v; want it to name the secret data/admin and the stack default/site", diags)
+	}
+
+	if !maps.EqualFunc(before, cluster.secrets, func(a, b map[string]host.Sensitive) bool { return len(a) == len(b) }) {
+		t.Errorf("the plan wrote secrets")
 	}
 }
 

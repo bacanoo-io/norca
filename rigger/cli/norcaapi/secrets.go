@@ -29,6 +29,11 @@ func NewSecrets(client *api.Client, namespace string) *Secrets {
 	return &Secrets{client: client, namespace: namespace}
 }
 
+// SecretOwnerLabel is the label of a secret that records the stack it is of
+// (host.Secret.Owner), "<namespace>/<name>". A person hands a secret to
+// another stack by setting it (norca secret put -label).
+const SecretOwnerLabel = "rigger.stack"
+
 // in is the namespace of a secret: the one it names, else that of s.
 func (s *Secrets) in(namespace string) string { return cmp.Or(namespace, s.namespace) }
 
@@ -52,6 +57,10 @@ func (s *Secrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) 
 		_, _, err := s.client.Secrets().Write(secret.Path, w, write(ctx, ns))
 
 		return err == nil, err
+	}
+
+	if secret.Owner != "" {
+		w.Meta = &api.SecretMeta{Labels: map[string]string{SecretOwnerLabel: secret.Owner}}
 	}
 
 	_, _, err := s.client.Secrets().CheckedWrite(secret.Path, 0, w, write(ctx, ns))
@@ -98,20 +107,26 @@ func (s *Secrets) replace(ctx context.Context, ns string, secret host.Secret, w 
 }
 
 // Read returns the items of the current version of the secret of a path in
-// a namespace (empty: that of s).
-func (s *Secrets) Read(ctx context.Context, namespace, path string) (map[string]host.Sensitive, error) {
-	v, _, err := s.client.Secrets().Read(path, 0, query(ctx, s.in(namespace)))
+// a namespace (empty: that of s) and its owner (SecretOwnerLabel).
+func (s *Secrets) Read(ctx context.Context, namespace, path string) (host.Secret, error) {
+	ns := s.in(namespace)
+
+	v, _, err := s.client.Secrets().Read(path, 0, query(ctx, ns))
 	if err != nil {
 		if errors.Is(err, api.ErrSecretNotFound) {
-			return nil, errors.Join(host.ErrNotFound, err)
+			return host.Secret{}, errors.Join(host.ErrNotFound, err)
 		}
 
-		return nil, notFound(err)
+		return host.Secret{}, notFound(err)
 	}
 
-	out := make(map[string]host.Sensitive, len(v.Items))
+	out := host.Secret{Namespace: ns, Path: path, Items: make(map[string]host.Sensitive, len(v.Items))}
 	for k, item := range v.Items {
-		out[k] = host.NewSensitive(item)
+		out.Items[k] = host.NewSensitive(item)
+	}
+
+	if v.Secret != nil {
+		out.Owner = v.Secret.Labels[SecretOwnerLabel]
 	}
 
 	return out, nil

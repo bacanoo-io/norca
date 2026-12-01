@@ -140,6 +140,15 @@ resources another release owns too, as the job of a release renamed in a
 stack that keeps its ID: the plan shows each as "taken over from release
 ...", and without the flag nothing is applied.
 
+A secret of `secrets.hcl` belongs to the stack that created it: the label
+`rigger.stack` of the secret is the namespace and name of the stack. A
+plan refuses a secret another stack owns and names that stack, also with
+`--adopt`, which takes over releases only. To hand a secret to another
+stack, set the label
+(`norca secret put -namespace data admin -label rigger.stack=other/site`).
+A secret without the label, as one made by hand before the stack, is used
+as it is.
+
 Publishing signs a module or stack and tags it in its repository; the
 global registry lists the tag once it passes its checks. It commits and
 tags with the `git` program, which must be on the PATH (fetching needs no

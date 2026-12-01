@@ -57,9 +57,9 @@ func TestRiggerHosts_ClusterSecretsStore(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, written)
 
-	items, err := secrets.Read(ctx, "", "rigger/test")
+	stored, err := secrets.Read(ctx, "", "rigger/test")
 	must.NoError(t, err)
-	must.Eq(t, "one", items["token"].Reveal())
+	must.Eq(t, "one", stored.Items["token"].Reveal())
 
 	written, err = secrets.Ensure(ctx, host.Secret{Path: "rigger/test", Overwrite: true, Items: map[string]host.Sensitive{"token": host.NewSensitive("three")}})
 	must.NoError(t, err)
@@ -113,9 +113,9 @@ func TestRiggerHosts_SecretNamespace(t *testing.T) {
 		return err
 	})))
 
-	items, err := secrets.Read(ctx, "data", "admin")
+	stored, err := secrets.Read(ctx, "data", "admin")
 	must.NoError(t, err)
-	must.Eq(t, "of data", items["pw"].Reveal())
+	must.Eq(t, "of data", stored.Items["pw"].Reveal())
 
 	_, err = secrets.Read(ctx, "", "admin")
 	must.True(t, errors.Is(err, host.ErrNotFound), must.Sprintf("the secret of data is in the namespace of the engine: %v", err))
@@ -226,4 +226,38 @@ func TestRiggerLimits(t *testing.T) {
 
 	must.Eq(t, 5000, riggerLimits(5000).Steps)
 	must.Eq(t, lib.Steps, riggerLimits(-1).Steps)
+}
+
+// The stack of a secret is recorded with a secret the hosts create, as the
+// label of norcaapi.SecretOwnerLabel, and read back; an overwrite keeps it
+// and the other metadata (review of fix/rigger-review-2026-12-01, item B1).
+func TestRiggerHosts_SecretOwner(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+
+	secrets := riggerSecrets{&riggerHosts{srv: s, token: root.SecretID, namespace: structs.DefaultNamespace}}
+	ctx := t.Context()
+	items := func(v string) map[string]host.Sensitive { return map[string]host.Sensitive{"pw": host.NewSensitive(v)} }
+
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		_, err := secrets.Ensure(ctx, host.Secret{Path: "admin", Items: items("one"), Owner: "default/site"})
+
+		return err
+	})))
+
+	stored, err := secrets.Read(ctx, "", "admin")
+	must.NoError(t, err)
+	must.Eq(t, "default/site", stored.Owner)
+
+	written, err := secrets.Ensure(ctx, host.Secret{Path: "admin", Items: items("two"), Overwrite: true, Owner: "other/site"})
+	must.NoError(t, err)
+	must.True(t, written)
+
+	stored, err = secrets.Read(ctx, "", "admin")
+	must.NoError(t, err)
+	must.Eq(t, "default/site", stored.Owner, must.Sprint("an overwrite changed the owner"))
+	must.Eq(t, "two", stored.Items["pw"].Reveal())
 }

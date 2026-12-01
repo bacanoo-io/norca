@@ -352,11 +352,21 @@ func (p *StackPlan) Refused() bool {
 	return false
 }
 
-// generatedPath is the secret that holds the generated values of a stack,
-// in each namespace that has some (eval.StackNamespaces): those of a part
-// that names its own namespace live in it, as its secrets do.
-func generatedPath(stack string) string {
-	return "rigger/stacks/" + stack + "/generated"
+// owner is the stack of the plan as the owner of its releases and secrets.
+func (p *StackPlan) owner() string { return host.StackOwner(p.namespace, p.Stack) }
+
+// generatedPath is the secret that holds the generated values of the stack
+// of a namespace and a name in a namespace that has some
+// (eval.StackNamespaces): rigger/stacks/<stack>/generated in the stack's
+// own; in that of a part that names its own namespace, where the part's
+// live as its secrets do, rigger/stacks/<stack namespace>/<stack>/generated,
+// since two stacks of one name in two namespaces may each have a part there.
+func generatedPath(stackNamespace, stack, namespace string) string {
+	if namespace == stackNamespace {
+		return "rigger/stacks/" + stack + "/generated"
+	}
+
+	return "rigger/stacks/" + stackNamespace + "/" + stack + "/generated"
 }
 
 // ErrNoCluster is the error of an operation on a cluster by an engine
@@ -398,7 +408,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		commit: s.sourceCommit(),
 	}
 
-	existing, err := e.readAllGenerated(ctx, plan.Stack, eval.StackNamespaces(s.s))
+	existing, err := e.readAllGenerated(ctx, plan.namespace, plan.Stack, eval.StackNamespaces(s.s))
 	if err != nil {
 		return nil, errorDiags("Generated values not read", err)
 	}
@@ -441,20 +451,20 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		return nil, append(diags, moreDiags...)
 	}
 
-	if err := e.planSecrets(ctx, plan); err != nil {
-		return nil, append(diags, errorDiags("Secrets not read", err)...)
+	if moreDiags := e.planSecrets(ctx, plan); moreDiags.HasErrors() {
+		return nil, append(diags, moreDiags...)
 	}
 
 	return plan, diags
 }
 
-// readAllGenerated reads the generated values of the stack and its parts,
-// by namespace.
-func (e *Engine) readAllGenerated(ctx context.Context, stack string, namespaces []string) (map[string]map[string]string, error) {
+// readAllGenerated reads the generated values of the stack of a namespace
+// and a name and of its parts, by namespace.
+func (e *Engine) readAllGenerated(ctx context.Context, stackNamespace, stack string, namespaces []string) (map[string]map[string]string, error) {
 	existing := make(map[string]map[string]string, len(namespaces))
 
 	for _, ns := range namespaces {
-		values, err := e.readGenerated(ctx, stack, ns)
+		values, err := e.readGenerated(ctx, stackNamespace, stack, ns)
 		if err != nil {
 			return nil, fmt.Errorf("namespace %s: %w", ns, err)
 		}
@@ -465,9 +475,10 @@ func (e *Engine) readAllGenerated(ctx context.Context, stack string, namespaces 
 	return existing, nil
 }
 
-// readGenerated reads the generated values of the stack in a namespace.
-func (e *Engine) readGenerated(ctx context.Context, stack, namespace string) (map[string]string, error) {
-	items, err := e.secrets.Read(ctx, namespace, generatedPath(stack))
+// readGenerated reads the generated values of the stack of a namespace and
+// a name in a namespace (generatedPath).
+func (e *Engine) readGenerated(ctx context.Context, stackNamespace, stack, namespace string) (map[string]string, error) {
+	secret, err := e.secrets.Read(ctx, namespace, generatedPath(stackNamespace, stack, namespace))
 	if errors.Is(err, host.ErrNotFound) {
 		return map[string]string{}, nil
 	}
@@ -476,8 +487,8 @@ func (e *Engine) readGenerated(ctx context.Context, stack, namespace string) (ma
 		return nil, err
 	}
 
-	out := make(map[string]string, len(items))
-	for k, v := range items {
+	out := make(map[string]string, len(secret.Items))
+	for k, v := range secret.Items {
 		out[k] = v.Reveal()
 	}
 
@@ -824,8 +835,14 @@ const (
 
 // planSecrets reads the secrets of the stack: create the missing ones,
 // keep the others, and overwrite those that say so and whose items differ
-// from the store's. The plans are in the order of plan.secrets.
-func (e *Engine) planSecrets(ctx context.Context, plan *StackPlan) error {
+// from the store's. The plans are in the order of plan.secrets. A secret
+// another stack owns is refused (review of fix/rigger-review-2026-12-01,
+// item B1): two stacks would share it, and with overwrite each apply would
+// write over the other's items. Adopt does not take a secret over, as it
+// takes over only releases and their resources.
+func (e *Engine) planSecrets(ctx context.Context, plan *StackPlan) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
 	for _, s := range plan.secrets {
 		now, err := e.secrets.Read(ctx, s.Namespace, s.Path)
 		sp := SecretPlan{Namespace: s.Namespace, Path: s.Path, Action: secretKeep}
@@ -834,15 +851,23 @@ func (e *Engine) planSecrets(ctx context.Context, plan *StackPlan) error {
 		case errors.Is(err, host.ErrNotFound):
 			sp.Action = secretCreate
 		case err != nil:
-			return fmt.Errorf("secret %s/%s: %w", s.Namespace, s.Path, err)
-		case s.Overwrite && !sameItems(s.Items, now):
+			return append(diags, errorDiags("Secrets not read", fmt.Errorf("secret %s/%s: %w", s.Namespace, s.Path, err))...)
+		case now.Owner != "" && now.Owner != plan.owner():
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError, Summary: "Secret of another stack",
+				Detail: fmt.Sprintf("The secret %s/%s is of the stack %s: a stack does not write or keep the secret of another, "+
+					"and adopt does not take a secret over. Rename the secret, or run the stack or its part in another namespace; "+
+					"to hand the secret over, set its owner in the secret store to %s.",
+					s.Namespace, s.Path, now.Owner, plan.owner()),
+			})
+		case s.Overwrite && !sameItems(s.Items, now.Items):
 			sp.Action = secretOverwrite
 		}
 
 		plan.Secrets = append(plan.Secrets, sp)
 	}
 
-	return nil
+	return diags
 }
 
 // sameItems reports whether the items of a secret of the stack are those

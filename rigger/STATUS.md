@@ -1,5 +1,13 @@
 # State of Rigger
 
+2026-12-01, a review of the fixes found more (engine, hosts, servers); what
+changed holds over what is below. The generated values of a part that
+names its own namespace are kept in
+`rigger/stacks/<stack namespace>/<stack>/generated` there, and a secret
+belongs to the stack that created it (in Norca the label `rigger.stack`):
+a plan refuses a secret of another stack, and adopt does not take one
+over.
+
 2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
 R8, R48 to R53); what changed holds over what is below. An evaluation
 counts its steps (`Limits.Steps`, 1,000,000; on the servers

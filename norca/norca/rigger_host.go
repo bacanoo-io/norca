@@ -444,6 +444,11 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 	case !secret.Overwrite:
 		zero := uint64(0)
 		req.CheckIndex = &zero
+		// Created only: the metadata is that of a new secret, with the
+		// stack it is of. An overwrite sends none and keeps what it has.
+		if secret.Owner != "" {
+			req.Meta = &structs.SecretMeta{Labels: map[string]string{norcaapi.SecretOwnerLabel: secret.Owner}}
+		}
 	case secret.Replaces != nil:
 		// A check and set on the items the caller read.
 		var now structs.SecretReadResponse
@@ -472,17 +477,21 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 	return err == nil, err
 }
 
-func (s riggerSecrets) Read(ctx context.Context, namespace, path string) (map[string]host.Sensitive, error) {
+func (s riggerSecrets) Read(ctx context.Context, namespace, path string) (host.Secret, error) {
+	ns := s.in(namespace)
+
 	var resp structs.SecretReadResponse
-	if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: path, QueryOptions: s.h.query(s.in(namespace))}, &resp); err != nil {
-		return nil, notFoundErr(err)
+	if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: path, QueryOptions: s.h.query(ns)}, &resp); err != nil {
+		return host.Secret{}, notFoundErr(err)
 	}
 
 	if resp.Secret == nil {
-		return nil, fmt.Errorf("%w: secret %s", host.ErrNotFound, path)
+		return host.Secret{}, fmt.Errorf("%w: secret %s", host.ErrNotFound, path)
 	}
 
-	return sensitiveItems(resp.Items), nil
+	return host.Secret{
+		Namespace: ns, Path: path, Items: sensitiveItems(resp.Items), Owner: resp.Secret.Labels[norcaapi.SecretOwnerLabel],
+	}, nil
 }
 
 func sensitiveItems(items structs.SecretItems) map[string]host.Sensitive {

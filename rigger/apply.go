@@ -281,7 +281,7 @@ func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 // secret of the generated values of a namespace: a check and set on the
 // values it read, so that of two runs only one stores its values.
 func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace string, names []string) error {
-	existing, err := e.readGenerated(ctx, plan.Stack, namespace)
+	existing, err := e.readGenerated(ctx, plan.namespace, plan.Stack, namespace)
 	if err != nil {
 		return err
 	}
@@ -299,7 +299,9 @@ func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace 
 		items[name] = host.NewSensitive(plan.generated[name])
 	}
 
-	secret := host.Secret{Namespace: namespace, Path: generatedPath(plan.Stack), Items: items}
+	secret := host.Secret{
+		Namespace: namespace, Path: generatedPath(plan.namespace, plan.Stack, namespace), Items: items, Owner: plan.owner(),
+	}
 	if len(existing) > 0 {
 		secret.Overwrite, secret.Replaces = true, read
 	}
@@ -317,10 +319,12 @@ func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace 
 	return nil
 }
 
-// applySecrets creates the secrets of the stack, or overwrites those that
-// say so and whose items the plan found to differ. A secret the plan keeps
-// is only created again when it is gone since: its items are not written
-// as a new version.
+// applySecrets creates the secrets of the stack, owned by it, or overwrites
+// those that say so and whose items the plan found to differ. A secret the
+// plan keeps is only created again when it is gone since: its items are not
+// written as a new version. One the plan creates is created only, so that
+// the stack is recorded as its owner (host.Secret.Owner); one made meanwhile
+// by another is left as it is.
 func (e *Engine) applySecrets(ctx context.Context, plan *StackPlan) error {
 	for i, s := range plan.secrets {
 		items := make(map[string]host.Sensitive, len(s.Items))
@@ -328,9 +332,14 @@ func (e *Engine) applySecrets(ctx context.Context, plan *StackPlan) error {
 			items[k] = host.NewSensitive(s.Items[k])
 		}
 
-		overwrite := s.Overwrite && (i >= len(plan.Secrets) || plan.Secrets[i].Action != secretKeep)
+		action := secretOverwrite
+		if i < len(plan.Secrets) {
+			action = plan.Secrets[i].Action
+		}
 
-		secret := host.Secret{Namespace: s.Namespace, Path: s.Path, Items: items, Overwrite: overwrite}
+		secret := host.Secret{
+			Namespace: s.Namespace, Path: s.Path, Items: items, Overwrite: s.Overwrite && action == secretOverwrite, Owner: plan.owner(),
+		}
 		if _, err := e.secrets.Ensure(ctx, secret); err != nil {
 			return fmt.Errorf("secret %s/%s: %w", s.Namespace, s.Path, err)
 		}

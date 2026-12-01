@@ -57,6 +57,10 @@ func TestStack_ForeignOwner(t *testing.T) {
 	}
 
 	second := stackFiles(strings.Replace(twoReleases, `name      = "shop"`, `name      = "second"`, 1))
+	// Its secret apps/db is of the stack shop, which adopt does not take
+	// over (TestStack_PartSecretOfAnotherStack).
+	delete(second, "s/secrets.hcl")
+
 	plan := planOf(t, e, second, nil)
 
 	for _, rp := range plan.Releases {
