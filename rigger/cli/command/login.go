@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/bacanoo-io/norca/rigger/cli/internal/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
@@ -33,7 +34,8 @@ func (a *app) newLoginCommand() *cobra.Command {
 		Use:   "login <host>",
 		Short: "Keep the credentials of a host of git or OCI sources",
 		Long: `Keep the credentials of a host of git or OCI sources, for fetching modules
-from it. The password, or a token, is the first line of standard input.
+from it. The password, or a token, is the first line of standard input;
+on a terminal it is asked for and not shown.
 A credential goes to its host only, over https. Without one of login the
 variables RIGGER_GIT_* and RIGGER_OCI_* apply (rigger help environment).`,
 		Example: `  echo "$TOKEN" | rigger login git.example.com
@@ -45,7 +47,7 @@ variables RIGGER_GIT_* and RIGGER_OCI_* apply (rigger help environment).`,
 				return errors.New("login needs a host: rigger login <host> [--username name], the password on standard input")
 			}
 
-			password, err := readPassword(stdin)
+			password, err := readSecret(stdin, a.stderr)
 			if err != nil {
 				return err
 			}
@@ -113,6 +115,33 @@ func firstArg(args []string) string {
 	}
 
 	return args[0]
+}
+
+// readSecret reads the password of rigger login: from a terminal without
+// showing it, after a prompt on prompt (review 2026-11-28 R75); from
+// anything else (a pipe, a file) its first line, as readPassword.
+func readSecret(r io.Reader, prompt io.Writer) (string, error) {
+	f, ok := r.(interface{ Fd() uintptr })
+	if !ok || !term.IsTerminal(int(f.Fd())) { //nolint:gosec // G115: a descriptor is small
+		return readPassword(r)
+	}
+
+	if _, err := fmt.Fprint(prompt, "Password: "); err != nil {
+		return "", err
+	}
+
+	data, err := term.ReadPassword(int(f.Fd())) //nolint:gosec // G115: a descriptor is small
+
+	// The line end the user typed was not shown either.
+	if _, perr := fmt.Fprintln(prompt); err == nil {
+		err = perr
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	return readPassword(strings.NewReader(string(data)))
 }
 
 // readPassword reads the first line of r.

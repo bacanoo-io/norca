@@ -15,6 +15,7 @@ require (
 	github.com/zclconf/go-cty v1.13.0
 	golang.org/x/mod v0.41.0
 	golang.org/x/sys v0.50.0
+	golang.org/x/term v0.47.0
 )
 
 require (
