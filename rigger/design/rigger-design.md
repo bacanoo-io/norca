@@ -1510,6 +1510,13 @@ releases of the cluster). What is kept locally, and what its loss costs:
 - The cache is safe to share between stacks and users of one machine only
   as far as verification goes: content is addressed by digest and checked on
   use; credentials are never in it.
+- A tree of a commit or a layer is written whole into the cache, but for a
+  name the file system can't hold (on Windows a device name as `aux`, a
+  character as `:` or `?`, a name that ends in a dot or a space): it is left
+  out and recorded beside the tree (`<tree>.json`), and a directory that
+  holds one can't be read. A module that has such a name fails and names
+  it; the other modules of the repository are fetched (since 2026-12-01,
+  review R55).
 - Two runs against one stack at a time: a lock file in `.rigger/` stops the
   second on the same machine; across machines the server's per-release lock
   is what protects a release.

@@ -490,7 +490,9 @@ func headCommit(r *git.Repository) (string, error) {
 // writeTree writes the regular files of the tree of a commit into dir,
 // through an os.Root (as an archive of the commit would be extracted:
 // links and submodules are not part of a module), within the limits given.
-func writeTree(r *git.Repository, commit, dir string, limits Limits) error {
+// A file whose name this machine can't hold is not written; skip records
+// it.
+func writeTree(r *git.Repository, commit, dir string, limits Limits, skip *skippedNames) error {
 	h, err := commitHash(commit)
 	if err != nil {
 		return err
@@ -521,6 +523,10 @@ func writeTree(r *git.Repository, commit, dir string, limits Limits) error {
 
 		if err := budget.file(file.Name, file.Size); err != nil {
 			return err
+		}
+
+		if skip.skip(file.Name) {
+			return nil
 		}
 
 		rd, err := file.Reader()

@@ -9,12 +9,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca/rigger/cli/internal/credstore"
+	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/oci"
 )
 
@@ -166,7 +166,7 @@ func ociContent(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir 
 		}
 
 		mod = oci.Module{Name: h.name, Version: h.version, Path: rel, Digest: h.digest}
-		layer, err = oci.Layer(os.DirFS(tree), h.dirs)
+		layer, err = oci.Layer(fetch.TreeFS(tree), h.dirs)
 
 		return err
 	})

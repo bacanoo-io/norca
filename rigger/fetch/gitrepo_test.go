@@ -434,7 +434,7 @@ func TestWriteTree_NamesByCase(t *testing.T) {
 	byCase := statErr != nil
 
 	dir := t.TempDir()
-	err := writeTree(r, commit, dir, DefaultLimits())
+	err := writeTree(r, commit, dir, DefaultLimits(), &skippedNames{})
 
 	if byCase {
 		upper, _ := os.ReadFile(filepath.Join(dir, "README"))

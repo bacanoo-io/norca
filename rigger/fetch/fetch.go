@@ -22,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -68,6 +69,10 @@ type shared struct {
 
 	// limits bound what is extracted of one commit (SetLimits).
 	limits Limits
+
+	// windowsNames is set where the names of files are those of Windows
+	// (holdable).
+	windowsNames bool
 }
 
 var _ source.Fetcher = (*Fetcher)(nil)
@@ -77,7 +82,7 @@ func New(dir string) *Fetcher {
 	installKeepOrigin()
 
 	return &Fetcher{
-		shared:  &shared{cache: dir, oci: oci.NewClient(), limits: DefaultLimits()},
+		shared:  &shared{cache: dir, oci: oci.NewClient(), limits: DefaultLimits(), windowsNames: runtime.GOOS == "windows"},
 		global:  DefaultGlobalRegistry,
 		updated: map[string]bool{},
 	}
@@ -274,7 +279,7 @@ func (f *Fetcher) cachedTree(req source.Request) (source.Fetched, bool) {
 	for _, dir := range []string{f.TreeDir(req.Repository, req.Commit), f.BundleDir(req.Repository, req.Commit, req.Path, req.Digest)} {
 		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(req.Path), "metadata.hcl")); err == nil {
 			return source.Fetched{
-				FS: os.DirFS(dir), Dir: req.Path,
+				FS: TreeFS(dir), Dir: req.Path,
 				Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.Ref, Commit: req.Commit},
 			}, true
 		}
@@ -338,7 +343,7 @@ func (f *Fetcher) gitFetch(ctx context.Context, req source.Request) (source.Fetc
 	}
 
 	return source.Fetched{
-		FS: os.DirFS(tree), Dir: req.Path,
+		FS: TreeFS(tree), Dir: req.Path,
 		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: ref, Commit: commit},
 	}, nil
 }
@@ -451,7 +456,7 @@ func (f *Fetcher) ociFetch(ctx context.Context, req source.Request) (source.Fetc
 
 	origin.Commit = digest
 
-	return source.Fetched{FS: os.DirFS(dir), Dir: modDir, Origin: origin}, nil
+	return source.Fetched{FS: TreeFS(dir), Dir: modDir, Origin: origin}, nil
 }
 
 // cachedLayer returns the layer of the manifest the request locks when
@@ -469,7 +474,7 @@ func (f *Fetcher) cachedLayer(req source.Request, dir string, origin source.Orig
 
 	origin.Commit = req.Commit
 
-	return source.Fetched{FS: os.DirFS(layer), Dir: dir, Origin: origin}, true
+	return source.Fetched{FS: TreeFS(layer), Dir: dir, Origin: origin}, true
 }
 
 // maxLayerBytes bounds what a layer of a module unpacks to.
@@ -502,7 +507,15 @@ func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir stri
 		return err
 	}
 
-	if err := untar(data, tmp); err != nil {
+	skip := &skippedNames{windows: f.windowsNames}
+
+	if err := untar(data, tmp, skip); err != nil {
+		_ = os.RemoveAll(tmp)
+
+		return err
+	}
+
+	if err := writeRecord(dir, treeRecord{Skipped: skip.sorted()}); err != nil {
 		_ = os.RemoveAll(tmp)
 
 		return err
@@ -534,7 +547,15 @@ func (f *Fetcher) extract(r *git.Repository, commit, dir string) error {
 		return err
 	}
 
-	if err := writeTree(r, commit, tmp, f.limits); err != nil {
+	skip := &skippedNames{windows: f.windowsNames}
+
+	if err := writeTree(r, commit, tmp, f.limits, skip); err != nil {
+		_ = os.RemoveAll(tmp)
+
+		return err
+	}
+
+	if err := writeRecord(dir, treeRecord{Skipped: skip.sorted()}); err != nil {
 		_ = os.RemoveAll(tmp)
 
 		return err
@@ -554,8 +575,9 @@ func (f *Fetcher) extract(r *git.Repository, commit, dir string) error {
 }
 
 // untar writes the regular files and directories of a tar archive into
-// dir, through an os.Root: no entry escapes it.
-func untar(data []byte, dir string) error {
+// dir, through an os.Root: no entry escapes it. An entry whose name this
+// machine can't hold is not written; skip records it.
+func untar(data []byte, dir string, skip *skippedNames) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
@@ -579,6 +601,10 @@ func untar(data []byte, dir string) error {
 		}
 
 		name := path.Clean(h.Name)
+
+		if (h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg) && skip.skip(name) {
+			continue
+		}
 
 		switch h.Typeflag {
 		case tar.TypeDir:

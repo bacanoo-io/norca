@@ -151,7 +151,7 @@ func TestFetcher_CacheOfALocalRepository(t *testing.T) {
 func TestUntar_Sparse(t *testing.T) {
 	t.Parallel()
 
-	if err := untar(targztest.SparseTar("big", 8<<20), t.TempDir()); err == nil || !strings.Contains(err.Error(), "sparse") {
+	if err := untar(targztest.SparseTar("big", 8<<20), t.TempDir(), &skippedNames{}); err == nil || !strings.Contains(err.Error(), "sparse") {
 		t.Errorf("untar() = %v, want the sparse file refused", err)
 	}
 }

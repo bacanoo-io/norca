@@ -193,7 +193,7 @@ func readRegistry(ctx context.Context, registry string) (*searched, error) {
 			return nil, err
 		}
 
-		if reg.items, reg.skipped, err = catalog.Global(os.DirFS(dir)); err != nil {
+		if reg.items, reg.skipped, err = catalog.Global(fetch.TreeFS(dir)); err != nil {
 			return nil, fmt.Errorf("the global registry %s at %s: %w", source.Redact(reg.registry), reg.commit, err)
 		}
 
@@ -217,7 +217,7 @@ func readRegistry(ctx context.Context, registry string) (*searched, error) {
 		names = append(names, tag.Name)
 	}
 
-	if reg.items, err = catalog.Repository(os.DirFS(dir), names); err != nil {
+	if reg.items, err = catalog.Repository(fetch.TreeFS(dir), names); err != nil {
 		return nil, fmt.Errorf("%s at %s: %w", source.Redact(reg.registry), reg.commit, err)
 	}
 

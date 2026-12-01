@@ -194,7 +194,7 @@ func readTree(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir, t
 		return head{}, err
 	}
 
-	t, dirs, diags, err := readCommitted(ctx, eng, os.DirFS(tree), rel)
+	t, dirs, diags, err := readCommitted(ctx, eng, fetch.TreeFS(tree), rel)
 	if err != nil {
 		return head{}, err
 	}

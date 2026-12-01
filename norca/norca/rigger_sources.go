@@ -353,7 +353,7 @@ func (src *riggerSources) gitFetch(ctx context.Context, req source.Request) (sou
 	}
 
 	return source.Fetched{
-		FS: os.DirFS(dir), Dir: path.Clean(req.Path), TrustedKeys: keys,
+		FS: fetch.TreeFS(dir), Dir: path.Clean(req.Path), TrustedKeys: keys,
 		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: name, Commit: commit},
 	}, nil
 }
