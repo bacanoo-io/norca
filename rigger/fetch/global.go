@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 
@@ -142,14 +143,25 @@ func (f *Fetcher) indexFS(ctx context.Context, global string) (fs.FS, error) {
 		return nil, err
 	}
 
-	tree := filepath.Join(f.cache, "index", commit)
-	if _, err := os.Stat(tree); err != nil {
+	tree := filepath.Join(f.indexDir(), commit)
+	now := time.Now()
+
+	fsys, ok := f.cachedFS(tree)
+	if !ok {
 		if err := f.extract(r, commit, tree); err != nil {
 			return nil, err
 		}
+
+		fsys = TreeFS(tree)
+
+		// A new commit of the index: the trees of the others go, but those
+		// a run may still read.
+		f.pruneIndex(commit, now, false)
 	}
 
-	return os.DirFS(tree), nil
+	useIndexTree(tree, now)
+
+	return fsys, nil
 }
 
 // entryKind is the kind of the entry of a request.

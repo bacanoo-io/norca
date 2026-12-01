@@ -215,7 +215,7 @@ func (a *app) newRoot() *cobra.Command {
 		a.newOperationCommand(), a.newRegistryCommand(), a.newBundleCommand())
 	addToGroup(root, groupDevelop, a.newModuleCommand(), a.newFmtCommand())
 	addToGroup(root, groupPublish, a.newKeyCommand(), a.newIndexCommand(), a.newLoginCommand(), a.newLogoutCommand())
-	addToGroup(root, groupProgram, a.newVersionCommand())
+	addToGroup(root, groupProgram, a.newVersionCommand(), a.newCacheCommand())
 
 	for _, cmd := range a.prog.Commands {
 		c := cmd()

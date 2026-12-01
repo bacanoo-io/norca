@@ -25,6 +25,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 
@@ -527,6 +528,8 @@ func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir stri
 		return err
 	}
 
+	removeStale(filepath.Dir(dir), time.Now())
+
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), "layer.tmp-")
 	if err != nil {
 		return err
@@ -560,6 +563,8 @@ func (f *Fetcher) extract(r *git.Repository, commit, dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
 		return err
 	}
+
+	removeStale(filepath.Dir(dir), time.Now())
 
 	tmp, err := os.MkdirTemp(filepath.Dir(dir), commit[:12]+".tmp-")
 	if err != nil {

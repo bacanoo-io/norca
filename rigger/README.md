@@ -90,6 +90,18 @@ the cluster they synced (`rigger registry sync <name>`; the global one is
 refused there; register its repository as a registry, or install without
 `--server`. A directory is sent as files.
 
+What the program fetches is kept in its cache (`RIGGER_CACHE_DIR`, else
+the cache directory of the user): mirrors of repositories, the trees of
+the commits and layers used, the index of the global registry, imported
+bundles. The program removes on its own the trees of the index it no
+longer uses and what a killed run left; `rigger cache clean` removes the
+trees and layers too (they are extracted again), `--all` everything:
+
+```shell
+rigger cache clean          # keeps the mirrors and the bundles
+rigger cache clean --all    # every repository is cloned again
+```
+
 Git repositories are read with go-git, not with the git program, so the
 credential helpers and `~/.ssh/config` of git do not apply. An `ssh://`
 or `user@host:path` repository authenticates with the keys of the ssh

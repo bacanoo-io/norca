@@ -1524,6 +1524,14 @@ releases of the cluster). What is kept locally, and what its loss costs:
   holds one can't be read. A module that has such a name fails and names
   it; the other modules of the repository are fetched (since 2026-12-01,
   review R55).
+- What leaves the cache (since 2026-12-01, review R56): on its own, the
+  trees of the index of the global registry but the one in use, once they
+  were not used for an hour (a run that started with one may still read
+  it), and the temporary files and directories of a run that was killed,
+  after a day; `rigger cache clean` removes the trees of commits and layers
+  too, which are extracted again, and keeps the mirrors and the bundles;
+  `--all` removes everything. A size bound with eviction for the servers is
+  left until their caches are seen to grow.
 - Two runs against one stack at a time: a lock file in `.rigger/` stops the
   second on the same machine; across machines the server's per-release lock
   is what protects a release.

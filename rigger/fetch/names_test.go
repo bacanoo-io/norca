@@ -154,8 +154,10 @@ func repoOnDisk(t *testing.T, files map[string]string, tag string) string {
 	commit := &object.Commit{Author: *testAuthor(), Committer: *testAuthor(), Message: "files", TreeHash: treeOf("")}
 	h := store(plumbing.CommitObject, commit.Encode)
 
-	if err := r.Storer.SetReference(plumbing.NewHashReference(plumbing.NewTagReferenceName(tag), h)); err != nil {
-		t.Fatal(err)
+	for _, name := range []plumbing.ReferenceName{plumbing.NewTagReferenceName(tag), plumbing.Master} {
+		if err := r.Storer.SetReference(plumbing.NewHashReference(name, h)); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	return dir
