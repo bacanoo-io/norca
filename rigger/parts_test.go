@@ -162,3 +162,49 @@ func TestPlanStack_SensitivePartValues(t *testing.T) {
 		}
 	})
 }
+
+// The generated value pw of the part data is data-pw; a stack that
+// generates data-pw itself would share one value with it, so a validation
+// refuses it (review 2026-11-28 R35, decided 2026-12-01: the separator
+// stays -).
+func TestValidateStack_PartGeneratedNameCollision(t *testing.T) {
+	t.Parallel()
+
+	e, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: publishedData(), version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := stackFiles(siteStack)
+
+	_, lock, diags := e.SyncStack(t.Context(), files, "s", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	for _, tt := range []struct {
+		name, generated, expected string
+	}{
+		{name: "a name of its own", generated: "data-pwd"},
+		{name: "the name of the part's value", generated: "data-pw", expected: "Generated value used twice"},
+	} {
+		files["s/secrets.hcl"] = &fstest.MapFile{Data: []byte("secret \"apps/db\" {\n  items = { password = \"!generate:" + tt.generated + "\" }\n}\n")}
+
+		s, diags := e.LoadStack(t.Context(), files, "s")
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		diags = e.ValidateStack(t.Context(), s, nil)
+
+		switch {
+		case tt.expected == "" && diags.HasErrors():
+			t.Errorf("%s: %v, want none", tt.name, diags)
+		case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+			t.Errorf("%s: %v, want %q", tt.name, diags, tt.expected)
+		}
+	}
+}

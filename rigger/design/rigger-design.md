@@ -2046,7 +2046,9 @@ Phase 6 as built (2026-11-18), the global registry:
   stack has none). The lock file records the part as a `stack` block (its
   version, source, commit, digest and signers), the modules of the part come
   from the part's own lock file. The releases of a part are named
-  `<part>-<release>`, its generated values `<part>-<name>`; it runs in the
+  `<part>-<release>`, its generated values `<part>-<name>` (a validation
+  refuses a stack that generates such a name itself: the two would share one
+  value; decided 2026-12-01); it runs in the
   region of the stack and in its namespace unless the part names one; a
   release of the stack reads its outputs as `stack.<part>.<output>` and
   waits for all its releases, and the releases of the part wait for what

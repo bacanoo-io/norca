@@ -80,7 +80,13 @@ type stackRun struct {
 	generated Generated
 	base      *hcl.EvalContext
 	res       *StackResult
-	used      map[string]bool
+	// used are the generated values the stack and its parts use, by name:
+	// the part whose value it is (<part>-<name>), empty for the stack's
+	// own.
+	used map[string]string
+	// twice are the errors of a name used by the stack and a part, or by
+	// two parts: they would share one value.
+	twice hcl.Diagnostics
 	// prefix goes before the names of the releases: <part>- for a part.
 	prefix string
 	// partReleases are the names of the releases of each part evaluated.
@@ -145,7 +151,7 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 
 func newStackRun(ctx context.Context, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
 	return &stackRun{
-		ctx: ctx, stack: s, cfg: cfg, generated: generated, res: &StackResult{}, used: map[string]bool{},
+		ctx: ctx, stack: s, cfg: cfg, generated: generated, res: &StackResult{}, used: map[string]string{},
 		prefix: prefix, partReleases: map[string][]string{},
 		base: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
@@ -177,6 +183,7 @@ func (r *stackRun) run() (*StackResult, cty.Value, hcl.Diagnostics) {
 
 	outputs, outputValues, moreDiags := evalOutputs(s.Outputs, r.base)
 	diags = append(diags, moreDiags...)
+	diags = append(diags, r.twice...)
 
 	if diags.HasErrors() {
 		return nil, cty.NilVal, diags
@@ -477,10 +484,49 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	r.res.Secrets = append(r.res.Secrets, res.Secrets...)
 
 	for name := range sub.used {
-		r.used[p.Name+"-"+name] = true
+		r.use(p.Name+"-"+name, p.Name)
 	}
 
 	return outputs, diags
+}
+
+// use records that the stack (part empty) or one of its parts uses the
+// generated value of a name. A name the stack and a part, or two parts,
+// use is an error: the separator - may be in a name of the stack's own, so
+// the stack's data-pw and the value pw of its part data would share one
+// value (decided 2026-12-01: the separator stays).
+func (r *stackRun) use(name, part string) {
+	other, ok := r.used[name]
+	if !ok {
+		r.used[name] = part
+		return
+	}
+
+	if other == part {
+		return
+	}
+
+	if part == "" {
+		part, other = other, part
+	}
+
+	whose := "the stack itself"
+	if other != "" {
+		whose = fmt.Sprintf("the part %q", other)
+	}
+
+	d := &hcl.Diagnostic{
+		Severity: hcl.DiagError, Summary: "Generated value used twice",
+		Detail: fmt.Sprintf("The generated value %q is the value %q of the part %q (<part>-<name>), and %s generates %q too: "+
+			"they would share one value. Rename the generated value of the stack, or the part.",
+			name, strings.TrimPrefix(name, part+"-"), part, whose, name),
+	}
+
+	if i := slices.IndexFunc(r.stack.Parts, func(p *lang.StackPart) bool { return p.Name == part }); i >= 0 {
+		d.Subject = r.stack.Parts[i].Block.DefRange.Ptr()
+	}
+
+	r.twice = append(r.twice, d)
 }
 
 // release evaluates a release of the stack.
@@ -641,7 +687,7 @@ func (r *stackRun) forms(v cty.Value) (cty.Value, bool, error) {
 			return cty.NilVal, fmt.Errorf("%s is not a name of a generated value: letters, digits, - and _", shown)
 		}
 
-		r.used[name] = true
+		r.use(name, "")
 
 		value, ok := r.generated(name)
 		if !ok {
