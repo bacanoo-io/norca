@@ -148,7 +148,8 @@ func serverWarnings(w io.Writer, warnings []string) {
 	}
 }
 
-// serverPlan plans a stack on the servers. A plan with changes exits with 2.
+// serverPlan plans a stack on the servers. A plan with changes exits with 2,
+// one the servers would refuse a change of with 1.
 func serverPlan(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
 	client, req, err := serverStack(ctx, logger, stderr, f)
 	if err != nil {
@@ -171,11 +172,7 @@ func serverPlan(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writ
 		return err
 	}
 
-	if plan.HasChanges(f.prune) {
-		return errChanges
-	}
-
-	return nil
+	return planResult(&plan, f.prune)
 }
 
 // serverStatus reads the status of a stack on the servers.

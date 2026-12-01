@@ -15,6 +15,7 @@ import (
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -184,4 +185,28 @@ type lineWriter struct{ lines *[]string }
 func (w lineWriter) Write(p []byte) (int, error) {
 	*w.lines = append(*w.lines, string(p))
 	return len(p), nil
+}
+
+// The warnings of the servers on an apply come back with the revision it
+// made, for the user.
+func TestRiggerReleases_ApplyWarnings(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := &Server{config: &Config{
+		Region: "global",
+		ReleaseFromRendered: func(name string, _ *api.ReleaseApplyRequest, _ string) (*structs.ReleaseApplyRequest, error) {
+			return &structs.ReleaseApplyRequest{Name: name}, nil
+		},
+	}}
+
+	releases := riggerReleases{&riggerHosts{srv: srv, apply: func(_ *structs.ReleaseApplyRequest, reply *structs.ReleaseApplyResponse) error {
+		reply.Revision, reply.Warnings = 3, []string{`quota "q" is in use`}
+
+		return nil
+	}}}
+
+	rev, err := releases.Apply(t.Context(), host.ApplyRequest{Release: host.ReleaseRef{Namespace: "apps", Name: "web"}})
+	must.NoError(t, err)
+	must.Eq(t, 3, rev.Number)
+	must.Eq(t, []string{`quota "q" is in use`}, rev.Warnings)
 }

@@ -191,11 +191,13 @@ func (r *Releases) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, 
 }
 
 // PlanOf is the plan of a release from the answer of a dry run: the
-// resources it would change, each with the reason the server would refuse
-// it and the lines of a job's diff. An unchanged resource is left out,
-// unless the server would refuse it (an apply by this token would fail).
+// resources it would change, each with its namespace, the release that
+// owns it now when that is another, the reason the server would refuse it
+// and the lines of a job's diff, and the warnings of the server. An
+// unchanged resource is left out, unless the server would refuse it (an
+// apply by this token would fail).
 func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
-	plan := host.Plan{Release: ref}
+	plan := host.Plan{Release: ref, Warnings: slices.Clone(resp.Warnings)}
 
 	for _, ch := range resp.Changes {
 		if ch == nil || ch.Action == "" || ch.Action == "unchanged" && ch.Error == "" {
@@ -203,8 +205,8 @@ func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 		}
 
 		plan.Changes = append(plan.Changes, host.Change{
-			Kind: resource.Kind(ch.Type), Name: ch.Name, Action: host.Action(ch.Action),
-			Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
+			Kind: resource.Kind(ch.Type), Namespace: ch.Namespace, Name: ch.Name, Action: host.Action(ch.Action),
+			Owner: ch.Owner, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
 		})
 	}
 
@@ -245,6 +247,7 @@ func (r *Releases) Apply(ctx context.Context, req host.ApplyRequest) (host.Revis
 
 	rev := host.Revision{
 		Release: req.Release, Number: resp.Revision, Module: req.Module, Digest: req.Digest, Owner: req.Owner,
+		Warnings: slices.Clone(resp.Warnings),
 	}
 
 	if resp.Release != nil && resp.Release.Status != nil {

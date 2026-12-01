@@ -980,14 +980,18 @@ maintainer decides which stay (question 12):
    namespace does not exist yet (an apply before it creates it) is planned
    as created, unchecked, with a warning.
 5. **Show** (`plan`): per release `unchanged`, `install`, `upgrade` with the
-   per-resource create/update/delete of the server's plan, `remove`; each
-   change with the reason the servers would refuse it (`refused: ...`) and,
-   for a job, the lines of its diff (values of `Env` and `Template` are not
-   shown). Exit codes for CI: 0 nothing to do, 2 changes, 1 error.
+   per-resource create/update/delete of the server's plan, `remove`; the
+   warnings of the server's plan; each change with the namespace of its
+   resource when that is not the release's, the release it is taken over
+   from, the reason the servers would refuse it (`refused: ...`) and, for a
+   job, the lines of its diff (values of `Env` and `Template` are not
+   shown). Exit codes for CI: 0 nothing to do, 2 changes, 1 error, also a
+   plan in which the servers would refuse a change (decided 2026-12-01).
 6. **Apply** in dependency order, each release through its own lock on the
-   server, waiting until it is ready. The first failure stops the rest; a
-   second `apply` continues where it stopped, because step 4 skips what is
-   done.
+   server, waiting until it is ready; the warnings of the server are shown.
+   A plan in which the servers would refuse a change is not applied
+   (`rigger stack apply`). The first failure stops the rest; a second
+   `apply` continues where it stopped, because step 4 skips what is done.
 
 ### 9.3 State
 

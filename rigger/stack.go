@@ -233,12 +233,20 @@ type ReleasePlan struct {
 	Drift []host.DriftEntry `json:"drift,omitempty"`
 	// Changes are the server's changes per resource of an install or an
 	// upgrade, from its dry run.
-	Changes   []host.Change `json:"changes,omitempty"`
-	DependsOn []string      `json:"depends_on,omitempty"`
+	Changes []host.Change `json:"changes,omitempty"`
+	// Warnings are what the server's dry run said of the release.
+	Warnings  []string `json:"warnings,omitempty"`
+	DependsOn []string `json:"depends_on,omitempty"`
 
 	request host.ApplyRequest
 	// nextSteps is the text of the output next_steps of an install.
 	nextSteps string
+}
+
+// Refused reports whether the servers would refuse a change of the release
+// (host.Change.Error): an apply of the plan would fail there.
+func (rp *ReleasePlan) Refused() bool {
+	return slices.ContainsFunc(rp.Changes, func(c host.Change) bool { return c.Error != "" })
 }
 
 // NextStepsOutput is the name of the output a module shows its user after
@@ -322,6 +330,18 @@ func (p *StackPlan) HasChanges(prune bool) bool {
 				return true
 			}
 		case ActionUnchanged, ActionDisabled:
+		}
+	}
+
+	return false
+}
+
+// Refused reports whether the servers would refuse a change of a release of
+// the plan (ReleasePlan.Refused): an apply of it would stop there.
+func (p *StackPlan) Refused() bool {
+	for i := range p.Releases {
+		if p.Releases[i].Refused() {
+			return true
 		}
 	}
 
@@ -667,7 +687,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 		return ReleasePlan{}, err
 	}
 
-	rp.Changes = server.Changes
+	rp.Changes, rp.Warnings = server.Changes, server.Warnings
 
 	return rp, nil
 }
@@ -684,7 +704,7 @@ func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePla
 		return ReleasePlan{}, err
 	}
 
-	rp.Changes = server.Changes
+	rp.Changes, rp.Warnings = server.Changes, server.Warnings
 
 	return rp, nil
 }

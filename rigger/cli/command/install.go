@@ -232,6 +232,8 @@ func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer,
 		return err
 	}
 
+	serverWarnings(stderr, outcome.Warnings)
+
 	_, err = fmt.Fprintf(stdout, "%s %s/%s: revision %d\n", outcome.Action, rp.Release.Namespace, rp.Release.Name, outcome.Revision)
 	if err != nil {
 		return err

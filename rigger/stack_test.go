@@ -1066,3 +1066,69 @@ func TestStack_OverwriteSecretKeptWhenEqual(t *testing.T) {
 		t.Errorf("plan with another size: secrets %+v, want the secret overwritten", bigger.Secrets)
 	}
 }
+
+// warnCluster is a cluster whose servers warn about every plan and apply,
+// and would refuse the job of db.
+type warnCluster struct{ *fakeCluster }
+
+func (c warnCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
+	plan, err := c.fakeCluster.Plan(ctx, req)
+	plan.Warnings = []string{"plan of " + req.Release.Name}
+
+	if req.Release.Name == "db" {
+		plan.Changes[0].Error = "Permission denied"
+	}
+
+	return plan, err
+}
+
+func (c warnCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
+	rev, err := c.fakeCluster.Apply(ctx, req)
+	rev.Warnings = []string{"apply of " + req.Release.Name}
+
+	return rev, err
+}
+
+// What the servers say of a release reaches the plan: their warnings, and
+// that they would refuse a change, which makes the plan one that is
+// refused.
+func TestStack_ServerWarningsAndRefusals(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	c := warnCluster{f}
+
+	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+
+	for _, r := range plan.Releases {
+		if want := "plan of " + r.Release.Name; len(r.Warnings) != 1 || r.Warnings[0] != want {
+			t.Errorf("warnings of %s = %q, want %q", r.Release.Name, r.Warnings, want)
+		}
+
+		if refused := r.Release.Name == "db"; r.Refused() != refused {
+			t.Errorf("%s refused = %v, want %v", r.Release.Name, r.Refused(), refused)
+		}
+	}
+
+	if !plan.Refused() {
+		t.Error("the plan is not refused, and the servers would refuse the job of db")
+	}
+
+	// The fake applies what its servers would refuse: the warnings of
+	// the apply are what is looked at here.
+	out, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	for _, o := range out {
+		if want := "apply of " + o.Release.Name; len(o.Warnings) != 1 || o.Warnings[0] != want {
+			t.Errorf("warnings of the apply of %s = %q, want %q", o.Release.Name, o.Warnings, want)
+		}
+	}
+}

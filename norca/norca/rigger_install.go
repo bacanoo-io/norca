@@ -330,7 +330,7 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 	}
 
 	reply.Action, reply.Module, reply.Changes, reply.Origin = string(rp.Action), rp.Module, rp.Changes, m.Origin()
-	reply.Warnings = riggerWarnings(m, diags)
+	reply.Warnings = append(riggerWarnings(m, diags), rp.Warnings...)
 	reply.Revision = rp.Revision
 
 	if rp.TakesOver != "" {
@@ -349,6 +349,7 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 		}
 
 		reply.Revision, reply.NextSteps = outcome.Revision, rp.NextSteps()
+		reply.Warnings = append(reply.Warnings, outcome.Warnings...)
 	}
 
 	reply.Index = max(1, s.raft.AppliedIndex())

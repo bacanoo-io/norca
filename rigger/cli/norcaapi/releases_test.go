@@ -4,6 +4,10 @@
 package norcaapi
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -111,5 +115,73 @@ func TestOwnerOfAndRevision(t *testing.T) {
 	}})
 	if now.Digest != "sha256:new" || now.Owner != stackNamespace+"/"+shop {
 		t.Errorf("digest %q, owner %q", now.Digest, now.Owner)
+	}
+}
+
+// The answer of a dry run keeps what the servers say of the release: their
+// warnings, and the namespace and the owning release of a change.
+func TestPlanOf_WarningsAndOwners(t *testing.T) {
+	t.Parallel()
+
+	resp := &api.ReleaseApplyResponse{
+		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
+		Changes: []*api.ReleaseResourceChange{
+			{Type: "job", Namespace: "data", Name: "db", Action: "update", Owner: "data/old-db"},
+			{Type: "acl-policy", Name: "db-read", Action: "create"},
+		},
+	}
+
+	plan := PlanOf(host.ReleaseRef{Namespace: "data", Name: "db"}, resp)
+
+	if !slices.Equal(plan.Warnings, resp.Warnings) {
+		t.Errorf("warnings = %q, want %q", plan.Warnings, resp.Warnings)
+	}
+
+	want := []host.Change{
+		{Kind: "job", Namespace: "data", Name: "db", Action: "update", Owner: "data/old-db"},
+		{Kind: "acl-policy", Name: "db-read", Action: "create"},
+	}
+
+	if len(plan.Changes) != len(want) {
+		t.Fatalf("changes = %+v, want %+v", plan.Changes, want)
+	}
+
+	for i, c := range plan.Changes {
+		if w := want[i]; c.Kind != w.Kind || c.Namespace != w.Namespace || c.Name != w.Name || c.Owner != w.Owner {
+			t.Errorf("change %d = %+v, want %+v", i, c, w)
+		}
+	}
+}
+
+// The warnings of an apply come back with the revision it made.
+func TestReleases_ApplyWarnings(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			http.Error(w, "not here", http.StatusMethodNotAllowed)
+
+			return
+		}
+
+		body := &api.ReleaseApplyResponse{Revision: 2, Warnings: []string{`quota "q" is in use`}}
+		if err := json.NewEncoder(w).Encode(body); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rev, err := NewReleases(client).Apply(t.Context(), host.ApplyRequest{Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rev.Number != 2 || len(rev.Warnings) != 1 || rev.Warnings[0] != `quota "q" is in use` {
+		t.Errorf("revision %d with warnings %q, want 2 with the warning of the servers", rev.Number, rev.Warnings)
 	}
 }

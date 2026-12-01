@@ -376,7 +376,10 @@ func (r riggerReleases) Apply(ctx context.Context, req host.ApplyRequest) (host.
 		return host.Revision{}, err
 	}
 
-	rev := host.Revision{Release: req.Release, Number: resp.Revision, Module: req.Module, Digest: req.Digest, Owner: req.Owner}
+	rev := host.Revision{
+		Release: req.Release, Number: resp.Revision, Module: req.Module, Digest: req.Digest, Owner: req.Owner,
+		Warnings: slices.Clone(resp.Warnings),
+	}
 	if resp.Release != nil && resp.Release.Status != nil {
 		rev.Status = resp.Release.Status.Phase
 	}

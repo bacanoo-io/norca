@@ -75,6 +75,9 @@ type Revision struct {
 	Status string `json:"status"`
 	// CreatedAt is when the server made the revision.
 	CreatedAt time.Time `json:"created_at"`
+	// Warnings are what the server said of the apply that made the
+	// revision, for the user; none for a revision that was read.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // StatusDeployed is the status of a revision that was applied
@@ -138,9 +141,16 @@ const (
 
 // Change is one change of a plan.
 type Change struct {
-	Kind   resource.Kind `json:"kind"`
-	Name   string        `json:"name"`
-	Action Action        `json:"action"`
+	Kind resource.Kind `json:"kind"`
+	// Namespace is the namespace of the resource; empty for a kind of the
+	// whole cluster (a namespace, a quota, an ACL policy).
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Action    Action `json:"action"`
+	// Owner is the release ("<namespace>/<name>") that owns the resource
+	// now, when that is another one: an apply takes the resource over from
+	// it.
+	Owner string `json:"owner,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a resource the token may not write, a job with policies the
 	// token does not hold, a resource it rejects. Empty when the change
@@ -156,6 +166,9 @@ type Plan struct {
 	Release ReleaseRef `json:"release"`
 	// Changes are the changes per resource; none when nothing differs.
 	Changes []Change `json:"changes"`
+	// Warnings are what the server said of the plan, for the user: a
+	// namespace the release creates, whose resources it could not check.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // DriftEntry is a resource of a release that differs in the cluster from

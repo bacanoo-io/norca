@@ -22,7 +22,6 @@ import (
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/cli/internal/atomicfile"
-	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -449,8 +448,27 @@ func validateValueFiles(ctx context.Context, eng *rigger.Engine, s *rigger.Stack
 	return diags, nil
 }
 
+// errRefused is the result of a plan in which the servers would refuse a
+// change: exit code 1. An apply of it stops before it writes anything.
+var errRefused = errors.New("the servers would refuse a change of the plan (the lines refused: above)")
+
+// planResult is the result of a plan: errRefused when the servers would
+// refuse a change of it, errChanges (exit code 2) when it has changes (a
+// release to remove is one only with prune, StackPlan.HasChanges).
+func planResult(plan *rigger.StackPlan, prune bool) error {
+	switch {
+	case plan.Refused():
+		return errRefused
+	case plan.HasChanges(prune):
+		return errChanges
+	default:
+		return nil
+	}
+}
+
 // planApplyStack plans a stack and, with apply, applies the plan. A plan
-// with changes exits with 2.
+// with changes exits with 2, one the servers would refuse with 1, and is
+// not applied.
 func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags, apply bool) error {
 	eng, s, values, diags, err := stackClusterEngine(ctx, logger, f)
 	if err != nil {
@@ -476,17 +494,19 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 		return err
 	}
 
-	if !apply {
-		if plan.HasChanges(f.prune) {
-			return errChanges
-		}
-
-		return nil
+	if result := planResult(plan, f.prune); !apply || errors.Is(result, errRefused) {
+		return result
 	}
 
 	outcomes, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: f.prune, Adopt: f.adopt})
 	if err := writeOutcomes(stdout, outcomes); err != nil {
 		return err
+	}
+
+	for _, o := range outcomes {
+		for _, s := range o.Warnings {
+			warn(stderr, "%s/%s: %s", o.Release.Namespace, o.Release.Name, s)
+		}
 	}
 
 	return checkDiags(stderr, f.dir, diags)
@@ -498,11 +518,27 @@ var planSigns = map[rigger.ReleaseAction]string{
 	rigger.ActionRemove: "-", rigger.ActionDisabled: " ",
 }
 
-// writeChanges writes the changes per resource of a release: the action,
-// why the servers would refuse it, and the lines of a job's diff.
-func writeChanges(w io.Writer, changes []host.Change) {
-	for _, c := range changes {
-		_, _ = fmt.Fprintf(w, "      %s %s: %s\t\t\t\n", c.Kind, c.Name, c.Action)
+// writeChanges writes the warnings of the servers on a release and its
+// changes per resource: the namespace of a resource outside that of the
+// release, the action, the release it is taken from, why the servers would
+// refuse it, and the lines of a job's diff.
+func writeChanges(w io.Writer, r rigger.ReleasePlan) {
+	for _, s := range r.Warnings {
+		_, _ = fmt.Fprintf(w, "      warning: %s\t\t\t\n", s)
+	}
+
+	for _, c := range r.Changes {
+		name := c.Name
+		if c.Namespace != "" && c.Namespace != r.Release.Namespace {
+			name += " in " + c.Namespace
+		}
+
+		action := string(c.Action)
+		if c.Owner != "" {
+			action += " (taken over from release " + c.Owner + ")"
+		}
+
+		_, _ = fmt.Fprintf(w, "      %s %s: %s\t\t\t\n", c.Kind, name, action)
 
 		if c.Error != "" {
 			_, _ = fmt.Fprintf(w, "        refused: %s\t\t\t\n", c.Error)
@@ -552,7 +588,7 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 			_, _ = fmt.Fprintf(tw, "      drifted %s %s: %s\t\t\t\n", d.Kind, d.Name, d.Detail)
 		}
 
-		writeChanges(tw, r.Changes)
+		writeChanges(tw, r)
 	}
 
 	for _, s := range plan.Secrets {

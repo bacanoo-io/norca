@@ -95,3 +95,73 @@ func TestRun_StackValidate_EnvVar(t *testing.T) {
 	riggerRun(t, exitOK, []string{isValid}, "stack", "validate", dir)
 	riggerRunErr(t, "var.tag", "stack", "validate", dir, flagVar, "tag=1.2")
 }
+
+// A plan shows what the servers say of a release: their warnings, the
+// namespace of a resource outside that of the release, the release a
+// resource is taken from, and why they would refuse a change.
+func TestWritePlan_ServerNotes(t *testing.T) {
+	t.Parallel()
+
+	plan := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall,
+		Module:   host.ModuleRef{Name: "db", Version: "1.0.0"},
+		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
+		Changes: []host.Change{
+			{Kind: "job", Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
+			{Kind: "job", Namespace: "apps", Name: "web", Action: host.ActionCreate, Error: "Permission denied"},
+		},
+	}}}
+
+	var out bytes.Buffer
+	if err := writePlan(&out, plan, false, true); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range []string{
+		`warning: the namespace "data" does not exist yet`,
+		"job db in data: update (taken over from release data/old-db)",
+		"job web: create",
+		"refused: Permission denied",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the plan does not say %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// A plan the servers would refuse a change of exits with 1, before the
+// exit code 2 of a plan with changes.
+func TestPlanResult(t *testing.T) {
+	t.Parallel()
+
+	release := func(c ...host.Change) rigger.ReleasePlan {
+		return rigger.ReleasePlan{Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall, Changes: c}
+	}
+
+	tests := []struct {
+		name     string
+		plan     *rigger.StackPlan
+		expected int
+	}{
+		{name: "nothing to do", plan: &rigger.StackPlan{}, expected: exitOK},
+		{name: "changes", plan: &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: "job", Name: "db"})}}, expected: exitChanges},
+		{
+			name:     "refused",
+			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: "job", Name: "db", Error: "Permission denied"})}},
+			expected: exitError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var stderr bytes.Buffer
+
+			a := &app{stderr: &stderr}
+			if got := a.exitCode(planResult(tt.plan, false)); got != tt.expected {
+				t.Errorf("exit code %d, want %d (%s)", got, tt.expected, stderr.String())
+			}
+		})
+	}
+}

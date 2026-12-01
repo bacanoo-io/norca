@@ -44,6 +44,8 @@ type ReleaseOutcome struct {
 	// Failed is set for the release whose apply failed: the apply stopped
 	// there, and the error of the apply says why.
 	Failed bool `json:"failed,omitempty"`
+	// Warnings are what the server said of the apply of the release.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // ErrGeneratedMeanwhile is the error of an apply whose generated values
@@ -201,7 +203,7 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 			return outcome, err
 		}
 
-		outcome.Revision = rev.Number
+		outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
 	case ActionRemove:
 		if !opts.Prune {
 			outcome.Skipped = true
