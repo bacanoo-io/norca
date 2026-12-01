@@ -1429,6 +1429,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			default:
 				change.Action = structs.ReleaseChangeUpdate
 				change.Error = structs.ErrPermissionDenied.Error()
+				change.NotChecked = "the token may not read " + ref.Type
 			}
 			continue
 		}
@@ -1509,6 +1510,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 					change.Action = structs.ReleaseChangeCreate
 				}
 				change.Error = "not compared: " + structs.ErrPermissionDenied.Error()
+				change.NotChecked = notWritable(ref)
 				continue
 			}
 			obj := res.Object.Copy()
@@ -1573,6 +1575,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		ownedAsItIs := change.Action == structs.ReleaseChangeUnchanged && owned[ref.Key()]
 		if !canWrite && change.Error == "" && !ownedAsItIs {
 			change.Error = structs.ErrPermissionDenied.Error()
+			change.NotChecked = notWritable(ref)
 		}
 	}
 	for _, ref := range removed {
@@ -1581,6 +1584,13 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		})
 	}
 	return changes, nil
+}
+
+// notWritable is the NotChecked of a change the token may not write: a
+// token that may only read plans, and that is no refusal of the change
+// (review of fix/rigger-review-2026-12-01, item B6).
+func notWritable(ref *structs.ReleaseResourceRef) string {
+	return "the token may not write " + ref.Type
 }
 
 // execute runs an install or upgrade: pre hooks, the resources in order, the

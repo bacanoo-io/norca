@@ -121,6 +121,34 @@ func TestOwnerOfAndRevision(t *testing.T) {
 	}
 }
 
+// A change the servers did not check because the token may not write the
+// resource is no refusal: it is not checked, without an error (review of
+// fix/rigger-review-2026-12-01, item B6). A real refusal keeps its error.
+func TestPlanOf_NotChecked(t *testing.T) {
+	t.Parallel()
+
+	const notChecked = "the token may not write job"
+
+	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
+		{Type: string(resource.KindJob), Name: "db", Action: string(host.ActionUpdate), Error: "Permission denied", NotChecked: notChecked},
+		{Type: string(resource.KindJob), Name: "web", Action: string(host.ActionCreate), Error: "missing driver"},
+	}}
+
+	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
+
+	if len(plan.Changes) != 2 {
+		t.Fatalf("changes = %+v", plan.Changes)
+	}
+
+	if c := plan.Changes[0]; c.Error != "" || c.NotChecked != notChecked {
+		t.Errorf("a change the token may not write = %+v, want not checked and no error", c)
+	}
+
+	if c := plan.Changes[1]; c.Error != "missing driver" || c.NotChecked != "" {
+		t.Errorf("a refused change = %+v, want its error", c)
+	}
+}
+
 // The answer of a dry run keeps what the servers say of the release: their
 // warnings, and the namespace and the owning release of a change.
 func TestPlanOf_WarningsAndOwners(t *testing.T) {

@@ -1284,6 +1284,13 @@ type ReleaseResourceChange struct {
 
 	// Error is set when the change failed.
 	Error string
+
+	// NotChecked is set, with Error, when a dry run did not check the
+	// change only because the token may not write (or read) the resource:
+	// "the token may not write <type>". A token that may plans as exactly
+	// as one that may write (gitops-rigger-design.md 6.7), so Rigger shows
+	// it and does not count it as a refusal.
+	NotChecked string
 }
 
 // ReleaseRollbackRequest rolls a release back to a revision.

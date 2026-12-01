@@ -204,10 +204,17 @@ func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 			continue
 		}
 
-		plan.Changes = append(plan.Changes, host.Change{
+		c := host.Change{
 			Kind: resource.Kind(ch.Type), Namespace: ch.Namespace, Name: ch.Name, Action: host.Action(ch.Action),
 			Owner: ch.Owner, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
-		})
+		}
+
+		// Only the right of the token is missing: no refusal (design 6.7).
+		if ch.NotChecked != "" {
+			c.Error, c.NotChecked = "", ch.NotChecked
+		}
+
+		plan.Changes = append(plan.Changes, c)
 	}
 
 	return plan

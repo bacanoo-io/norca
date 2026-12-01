@@ -358,6 +358,9 @@ type ReleaseResourceChange struct {
 	Owner     string
 	JobDiff   *JobDiff
 	Error     string
+	// NotChecked is set, with Error, when the dry run did not check the
+	// change only because the token may not write (or read) the resource.
+	NotChecked string `json:",omitempty"`
 }
 
 // ReleaseRollbackRequest rolls back to a revision (0: the previous one).

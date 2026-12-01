@@ -118,6 +118,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 		Changes: []host.Change{
 			{Kind: resource.KindJob, Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
 			{Kind: resource.KindJob, Namespace: appsNamespace, Name: riggerRelease, Action: host.ActionCreate, Error: permissionDenied},
+			{Kind: resource.KindACLPolicy, Name: "db-read", Action: host.ActionCreate, NotChecked: "the token may not write acl-policy"},
 		},
 	}}}
 
@@ -131,6 +132,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 		"job db in data: update (taken over from release data/old-db, with --adopt)",
 		"job web: create",
 		"refused: Permission denied",
+		"not checked: the token may not write acl-policy",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the plan does not say %q:\n%s", want, out.String())
@@ -158,6 +160,15 @@ func TestPlanResult(t *testing.T) {
 			name:     "refused",
 			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db", Error: permissionDenied})}},
 			expected: exitError,
+		},
+		{
+			// A token that may only read plans (review of
+			// fix/rigger-review-2026-12-01, item B6).
+			name: "not checked",
+			plan: &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{
+				Kind: resource.KindJob, Name: "db", NotChecked: "the token may not write job",
+			})}},
+			expected: exitChanges,
 		},
 	}
 

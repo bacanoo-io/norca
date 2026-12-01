@@ -941,6 +941,19 @@ namespace "default" {
 	must.NotNil(t, web.JobDiff)
 	must.Eq(t, structs.DiffTypeEdited, web.JobDiff.Type)
 	must.StrContains(t, web.Error, "Permission denied")
+	// Only the right is missing: the change is not checked, and no
+	// refusal of Rigger's plan (review of fix/rigger-review-2026-12-01,
+	// item B6).
+	must.Eq(t, "the token may not write job", web.NotChecked)
+
+	// A job the servers refuse is refused for this token too.
+	broken := job.Copy()
+	broken.TaskGroups[0].Tasks[0].Driver = ""
+	changes, err = plan(reader.SecretID, &structs.ReleaseResource{Type: structs.ReleaseResourceJob, Job: broken}, variable())
+	must.NoError(t, err)
+	must.NotEq(t, "", changes["ro-web"].Error)
+	must.StrNotContains(t, changes["ro-web"].Error, "Permission denied")
+	must.Eq(t, "", changes["ro-web"].NotChecked)
 
 	// The token can't apply.
 	var resp structs.ReleaseApplyResponse

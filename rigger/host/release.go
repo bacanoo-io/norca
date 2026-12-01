@@ -154,10 +154,15 @@ type Change struct {
 	// it, which it does only when asked to (ApplyRequest.Adopt).
 	Owner string `json:"owner,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
-	// says: a resource the token may not write, a job with policies the
-	// token does not hold, a resource it rejects. Empty when the change
-	// would be made.
+	// says: a job with policies the token does not hold, a resource it
+	// rejects. Empty when the change would be made, and when it is not
+	// checked (NotChecked).
 	Error string `json:"error,omitempty"`
+	// NotChecked says why the server did not check the change: the token
+	// may not write (or read) the resource, as a token that may only read
+	// plans (design 6.7). It is no refusal: a token that may write applies
+	// the change, or the server refuses it then.
+	NotChecked string `json:"not_checked,omitempty"`
 	// Diff are the lines of what changes in a job, as the server's dry
 	// run compares it; empty for the other kinds and for a new job.
 	Diff []string `json:"diff,omitempty"`

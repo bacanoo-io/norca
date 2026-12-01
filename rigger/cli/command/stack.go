@@ -639,7 +639,7 @@ var planSigns = map[rigger.ReleaseAction]string{
 // writeChanges writes the warnings of the servers on a release and its
 // changes per resource: the namespace of a resource outside that of the
 // release, the action, the release it is taken from, why the servers would
-// refuse it, and the lines of a job's diff.
+// refuse it or did not check it, and the lines of a job's diff.
 func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 	for _, s := range r.Warnings {
 		_, _ = fmt.Fprintf(w, "      warning: %s\t\t\t\n", s)
@@ -660,6 +660,10 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 
 		if c.Error != "" {
 			_, _ = fmt.Fprintf(w, "        refused: %s\t\t\t\n", c.Error)
+		}
+
+		if c.NotChecked != "" {
+			_, _ = fmt.Fprintf(w, "        not checked: %s\t\t\t\n", c.NotChecked)
 		}
 
 		for _, line := range c.Diff {
