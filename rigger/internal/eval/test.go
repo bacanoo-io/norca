@@ -105,6 +105,16 @@ func ParseTests(filename string, src []byte) ([]*Test, hcl.Diagnostics) {
 			t.Asserts = append(t.Asserts, Assert{Condition: a.Condition, ErrorMessage: a.ErrorMessage})
 		}
 
+		// RunTest reads "" as no error expected: the test would pass when
+		// the module evaluates.
+		if b.ExpectError != nil && *b.ExpectError == "" {
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError, Summary: "Empty expected error",
+				Detail:  "expect_error is a text that one of the errors must hold; leave it out to expect none.",
+				Subject: rng.Ptr(),
+			})
+		}
+
 		if t.ExpectError != "" && len(t.Asserts) > 0 {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError, Summary: "Asserts of a test that expects an error",

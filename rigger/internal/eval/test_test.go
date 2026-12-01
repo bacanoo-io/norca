@@ -257,6 +257,11 @@ func TestParseTests_Errors(t *testing.T) {
 			expected: "A test expects an error or asserts over the result, not both",
 		},
 		{name: "an unknown attribute", src: "test \"a\" {\n  value = {}\n}\n", expected: `An argument named "value" is not expected here`},
+		{
+			// Review 2026-11-28 R45: it read as no error expected.
+			name: "an empty expected error", src: "test \"a\" {\n  expect_error = \"\"\n}\n",
+			expected: "expect_error is a text that one of the errors must hold",
+		},
 	}
 
 	for _, tt := range tests {
