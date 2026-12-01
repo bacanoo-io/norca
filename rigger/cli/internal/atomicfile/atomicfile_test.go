@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"testing"
+	"time"
 )
 
 const (
@@ -242,6 +243,42 @@ func TestWrite_ReaderOfTheOldFile(t *testing.T) {
 
 	if got, err := io.ReadAll(reader); err != nil || string(got) != oldText {
 		t.Errorf("the reader of the old file has %q, %v, want %q", got, err, oldText)
+	}
+
+	if got := read(t, p); got != newText {
+		t.Errorf("the file = %q, want %q", got, newText)
+	}
+}
+
+// A reader that has the file open for a moment (another rigger that reads
+// it) does not make the write fail: on Windows, where the rename can't
+// replace a file open without FILE_SHARE_DELETE, the rename is tried again
+// (review 2026-11-28 R68).
+func TestWrite_ReaderForAMoment(t *testing.T) {
+	t.Parallel()
+
+	_, p := fileWith(t, 0o600)
+
+	reader, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan struct{})
+
+	go func() {
+		defer close(closed)
+
+		time.Sleep(100 * time.Millisecond)
+		_ = reader.Close()
+	}()
+
+	err = Write(p, []byte(newText), 0o600)
+
+	<-closed
+
+	if err != nil {
+		t.Fatalf("Write() while a reader has the file open = %v", err)
 	}
 
 	if got := read(t, p); got != newText {

@@ -63,7 +63,7 @@ func write(path string, data []byte, perm fs.FileMode, exact bool) (err error) {
 		return err
 	}
 
-	return os.Rename(tmp.Name(), path)
+	return rename(tmp.Name(), path)
 }
 
 // writable reports why the file at path may not be written, nil if it may.
