@@ -49,7 +49,7 @@ func TestVariables_ForgedReference(t *testing.T) {
 				"names": {Value: cty.TupleVal([]cty.Value{cty.StringVal("a"), cty.StringVal(forged)})},
 			},
 		},
-		{name: "half a reference", inputs: map[string]Input{"name": {Value: cty.StringVal("db")}}, fails: true},
+		{name: "half a reference", inputs: map[string]Input{"name": {Value: cty.StringVal("db\uE001")}}, fails: true},
 		{name: "a plain value", inputs: map[string]Input{"name": {Value: cty.StringVal("db")}}},
 		{name: "a value the stack computed", inputs: map[string]Input{"name": {Value: cty.StringVal(forged), Derived: true}}},
 	}
@@ -71,7 +71,7 @@ func TestVariables_ForgedReference(t *testing.T) {
 }
 
 // What a module reads from a file or decodes from JSON holds no runtime
-// reference either: JSON writes the characters as .
+// reference either: JSON writes the characters as \ue000.
 func TestFunctions_ForgedReference(t *testing.T) {
 	t.Parallel()
 
@@ -80,7 +80,7 @@ func TestFunctions_ForgedReference(t *testing.T) {
 		"files/plain.tpl":  {Data: []byte("x=${v}")},
 	}
 	funcs := moduleFunctions(fsys, 1<<20)
-	escaped := strings.NewReplacer("", ``, "", ``).Replace(forged)
+	escaped := strings.NewReplacer(string(rune(0xE000)), `\ue000`, string(rune(0xE001)), `\ue001`).Replace(forged)
 
 	tests := []struct {
 		name  string
