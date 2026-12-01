@@ -322,6 +322,55 @@ func TestLoad_SymbolicLinks(t *testing.T) {
 	})
 }
 
+// Two output or check blocks of one name are an error of the load, of a
+// module and of a stack, as blocks with the same labels are elsewhere
+// (review 2026-11-28 R49): module.x.o read the last one.
+func TestLoad_DuplicateBlocks(t *testing.T) {
+	t.Parallel()
+
+	const (
+		outputs = "output \"o\" {\n  value = 1\n}\n\noutput \"o\" {\n  value = 2\n}\n"
+		checks  = "check \"c\" {\n  condition     = true\n  error_message = \"x\"\n}\n\n" +
+			"check \"c\" {\n  condition     = true\n  error_message = \"y\"\n}\n"
+	)
+
+	tests := []struct {
+		name     string
+		file     string
+		src      string
+		expected string
+	}{
+		{name: "outputs", file: "outputs.hcl", src: outputs, expected: `Duplicate output; output "o" is declared already at`},
+		{name: "checks", file: "locals.hcl", src: checks, expected: `Duplicate check; check "c" is declared already at`},
+	}
+
+	for _, tt := range tests {
+		t.Run("module "+tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := lang.Load(t.Context(), fstest.MapFS{
+				metadataHCL: {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},
+				tt.file:     {Data: []byte(tt.src)},
+			}, limits)
+			if !strings.Contains(diags.Error(), tt.expected) {
+				t.Errorf("Load() = %q, want %q", diags.Error(), tt.expected)
+			}
+		})
+
+		t.Run("stack "+tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
+				"s/stack.hcl":  {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+				"s/" + tt.file: {Data: []byte(tt.src)},
+			}, "s", limits)
+			if !strings.Contains(diags.Error(), tt.expected) {
+				t.Errorf("LoadStack() = %q, want %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}
+
 func TestLoad_Variables(t *testing.T) {
 	t.Parallel()
 

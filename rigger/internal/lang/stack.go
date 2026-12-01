@@ -185,6 +185,9 @@ func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Sta
 	s := &Stack{Sources: map[string][]byte{}, FS: fsys, Dir: dir, Root: root, Vars: &Module{Sources: map[string][]byte{}}}
 
 	diags := s.readFiles(ctx, fsys, limits)
+	diags = append(diags, duplicateBlocks(s.Outputs, "output")...)
+	diags = append(diags, duplicateBlocks(s.Checks, "check")...)
+
 	if diags.HasErrors() {
 		return s, diags
 	}

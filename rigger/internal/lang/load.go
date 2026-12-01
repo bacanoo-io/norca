@@ -103,6 +103,31 @@ func (l Limits) takeTokens(n int) hcl.Diagnostics {
 	return nil
 }
 
+// duplicateBlocks reports a block of blocks whose label another before it
+// has: what reads the blocks by their label would take one of them.
+func duplicateBlocks(blocks []*hcl.Block, what string) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	first := map[string]*hcl.Block{}
+
+	for _, b := range blocks {
+		if len(b.Labels) == 0 {
+			continue
+		}
+
+		if prev, ok := first[b.Labels[0]]; ok {
+			diags = append(diags, errorAt(b.LabelRanges[0], "Duplicate "+what,
+				fmt.Sprintf("%s %q is declared already at %s.", what, b.Labels[0], prev.DefRange)))
+
+			continue
+		}
+
+		first[b.Labels[0]] = b
+	}
+
+	return diags
+}
+
 func tooManyModules(limit int) *hcl.Diagnostic {
 	return &hcl.Diagnostic{
 		Severity: hcl.DiagError, Summary: "Too many modules",
@@ -169,6 +194,8 @@ func loadTree(ctx context.Context, root fs.FS, dir, prefix string, limits Limits
 	l := &loader{ctx: ctx, fsys: fsys, limits: limits, prefix: prefix, mod: &Module{Sources: map[string][]byte{}, FS: fsys, Root: root, Dir: dir}}
 	m, diags := l.load()
 	diags = append(diags, m.checkWhen()...)
+	diags = append(diags, duplicateBlocks(m.Outputs, "output")...)
+	diags = append(diags, duplicateBlocks(m.Checks, "check")...)
 
 	if m.Metadata.Library && len(m.Resources) > 0 {
 		diags = append(diags, errorAt(m.Resources[0].Block.DefRange, "Resource in a library module",
