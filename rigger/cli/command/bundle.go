@@ -22,7 +22,11 @@ import (
 	"github.com/bacanoo-io/norca/rigger/fetch"
 )
 
-var errBundleOut = errors.New("bundle create needs -o, the file to write")
+var (
+	errBundleOut = errors.New("bundle create needs -o, the file to write")
+	errBundleOCI = errors.New("a bundle carries the modules of git sources and of the global registry, " +
+		"not those of an OCI registry; no bundle is written for the releases")
+)
 
 // cmdCreate is rigger bundle create.
 const cmdCreate = "create"
@@ -38,8 +42,9 @@ not.`,
 	},
 		a.newBundleSubcommand("create [stack]", "Write the modules of a stack into a bundle",
 			`Write the modules of the stack in the directory stack (default: the current
-one), from their git sources as its lock file pins them, into the bundle of
---output.`,
+one), from their git sources and the global registry as its lock file pins
+them, into the bundle of --output. A stack with a module of an OCI registry
+(oci://) is refused, naming its releases: a bundle does not carry them.`,
 			`  rigger bundle create stacks/platform -o platform.riggerbundle`),
 		a.newBundleSubcommand("inspect <file>", "Show what a bundle holds",
 			`Show the stack a bundle was made of and the modules it holds, with their
@@ -126,6 +131,10 @@ func createBundle(ctx context.Context, logger *slog.Logger, stdout, stderr io.Wr
 
 	if diags.HasErrors() {
 		return reportDiags(stderr, dir, diags)
+	}
+
+	if oci := s.Unbundled(); len(oci) > 0 {
+		return fmt.Errorf("%w: %s", errBundleOCI, strings.Join(oci, ", "))
 	}
 
 	var buf bytes.Buffer

@@ -80,6 +80,32 @@ func (s *Stack) SourcedModules() []SourcedModule {
 	return out
 }
 
+// Unbundled returns the releases of the stack, and of the published stacks
+// of its parts, whose modules a bundle does not carry: those of an OCI
+// registry, each as "<release>" (<source>). A bundle without them would
+// fail at them on an install without a network.
+func (s *Stack) Unbundled() []string {
+	stacks := []*lang.Stack{s.s}
+
+	for _, p := range s.s.Parts {
+		if p.Stack != nil {
+			stacks = append(stacks, p.Stack)
+		}
+	}
+
+	var out []string
+
+	for _, st := range stacks {
+		for _, r := range st.Releases {
+			if r.Address != nil && r.Address.Kind == source.KindOCI {
+				out = append(out, fmt.Sprintf("%q (%s)", r.Name, r.Address.Source))
+			}
+		}
+	}
+
+	return out
+}
+
 // isSame reports whether two are one version of one module.
 func (m SourcedModule) isSame(o SourcedModule) bool {
 	return o.Repository == m.Repository && o.Commit == m.Commit && o.Path == m.Path

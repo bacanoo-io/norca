@@ -9,6 +9,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,5 +139,31 @@ func TestRun_OCIPublishCommit(t *testing.T) {
 	meta, ok := files["modules/greeter/"+metadataFile]
 	if !ok || strings.Contains(meta, "\r") {
 		t.Errorf("the layer holds %q of the metadata, want the committed file with LF (layer: %v)", meta, files)
+	}
+}
+
+// A bundle carries the modules of git sources and the global registry; a
+// module of an OCI registry it can't carry is not left out without a word:
+// bundle create fails and names the release (an install from the bundle
+// would fail at it).
+func TestRun_BundleCreate_OCIRelease(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	module := writeTree(t, map[string]string{metadataFile: greeterModule})
+	to := "oci://" + registry.Host() + "/rigger/greeter"
+
+	riggerRun(t, exitOK, []string{"published greeter 1.0.0"}, "module", "publish", module, "-to", to)
+
+	dir := writeTree(t, map[string]string{stackFile: "rigger {\n  name = \"oci\"\n}\n\nmodule \"hello\" {\n  source = \"" + to + "\"\n}\n"})
+	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
+
+	out := filepath.Join(t.TempDir(), "oci.riggerbundle")
+	riggerRunErr(t, `"hello" (`+to+`)`, "bundle", "create", dir, "-o", out)
+
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a bundle without the module of the release hello was written")
 	}
 }
