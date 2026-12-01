@@ -29,8 +29,9 @@ type ModuleRef struct {
 	Ref string `json:"ref,omitempty"`
 	// Commit is the git commit the module was fetched at. For a module of
 	// a stack's own directory it is the commit of the stack, when the stack
-	// has one (Stack.SetCommit, a published stack). It is recorded, and no
-	// part of the digest of the release.
+	// has one (Stack.SetCommit, a published stack); for one of a part's own
+	// directory, the commit of the part. It is recorded, and no part of the
+	// digest of the release.
 	Commit string `json:"commit,omitempty"`
 	// Digest is the tree digest of the module version (design 8.1).
 	Digest string `json:"digest"`

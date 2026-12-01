@@ -11,6 +11,7 @@ import (
 	"testing/fstest"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -161,6 +162,54 @@ func TestPlanStack_SensitivePartValues(t *testing.T) {
 			t.Errorf("actions = %s", got)
 		}
 	})
+}
+
+// A release of a module of the part's own directory records the commit the
+// part was fetched at, which its lock pins; the stack's own modules record
+// the commit of the stack (review 2026-11-28 R37).
+func TestStack_PartReleaseCommit(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(cluster), rigger.WithSecrets(cluster), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: publishedData(), version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := stackFiles(siteStack)
+
+	_, lock, diags := e.SyncStack(t.Context(), files, "s", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	stackCommit := strings.Repeat("1", 40)
+	s.SetCommit(stackCommit)
+
+	plan, diags := e.PlanStack(t.Context(), s, nil)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	for name, want := range map[string]string{"data-db": partCommit, "app": stackCommit} {
+		reqs := cluster.releases[host.ReleaseRef{Namespace: "default", Name: name}]
+		if len(reqs) != 1 || reqs[0].Module.Commit != want {
+			t.Errorf("the release %s records %+v, want the commit %s", name, reqs, want)
+		}
+	}
 }
 
 // The generated value pw of the part data is data-pw; a stack that

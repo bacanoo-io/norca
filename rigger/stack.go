@@ -454,9 +454,13 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 			m := origin(rr.Release)
 
 			// A module of the stack's own directory came with the files
-			// of the stack: it is of their commit.
+			// of the stack: it is of their commit; one of a part's own
+			// directory of the commit the part was fetched at.
 			if m.commit == "" && rr.Release.Address == nil {
 				m.commit = plan.commit
+				if rr.Part != nil {
+					m.commit = partCommit(rr.Part)
+				}
 			}
 
 			rp, err = e.planRelease(ctx, ref, owner, plan.Region, m, rr.Values, rr.Result, settings(rr.Release))
@@ -538,6 +542,16 @@ func keptDisabled(plan *StackPlan, res *eval.StackResult, installed map[host.Rel
 	}
 
 	return diags, nil
+}
+
+// partCommit is the commit a part was fetched at, as its lock entry pins
+// it; empty when nothing pins it.
+func partCommit(p *lang.StackPart) string {
+	if p.Locked == nil {
+		return ""
+	}
+
+	return p.Locked.Commit
 }
 
 // settings are the settings of a release of a stack: a stack waits until a

@@ -61,6 +61,9 @@ type ReleaseResult struct {
 	// Pending is set when a value is generated only at apply: the release
 	// is evaluated again then.
 	Pending bool
+	// Part is the part the release is of; nil for a release of the stack's
+	// own.
+	Part *lang.StackPart
 }
 
 // StackSecret is a secret of secrets.hcl: created once, its items replaced
@@ -477,6 +480,7 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 
 	for _, rr := range res.Releases {
 		rr.DependsOn = slices.Compact(slices.Sorted(slices.Values(append(rr.DependsOn, deps...))))
+		rr.Part = p
 		r.partReleases[p.Name] = append(r.partReleases[p.Name], rr.Name)
 	}
 
