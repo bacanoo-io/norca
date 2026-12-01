@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // The values of the flags reach the servers as a file of values that reads
@@ -360,10 +361,10 @@ func TestFollowOperation_RetriesFailedRead(t *testing.T) {
 		return 0
 	})
 
-	var stdout, stderr bytes.Buffer
+	var stderr bytes.Buffer
 
 	retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: time.Minute}
-	if err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, client, "shop", "op1", retry); err != nil {
+	if _, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, "shop", "op1", retry); err != nil {
 		t.Fatalf("followOperation() = %v\nstderr:\n%s", err, stderr.String())
 	}
 
@@ -398,11 +399,11 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 				return tt.status
 			})
 
-			var stdout, stderr bytes.Buffer
+			var stderr bytes.Buffer
 
 			retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: 50 * time.Millisecond}
 
-			err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, client, "shop", "op1", retry)
+			_, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, "shop", "op1", retry)
 			if err == nil || !strings.Contains(stderr.String(), "rigger operation follow op1 --namespace shop") {
 				t.Errorf("followOperation() = %v, stderr %q; want an error and the way to follow it again", err, stderr.String())
 			}
@@ -415,5 +416,97 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 				t.Errorf("the log was read %d times, want it tried again", reads.Load())
 			}
 		})
+	}
+}
+
+// stack apply --server --json writes one JSON document: the operation, its
+// plan and what it did (review 2026-11-28 R71).
+func TestServerOperation_JSON(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/v1/rigger/stack/apply":
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
+				`"Status":{"phase":"Running","plan":[{"namespace":"shop","release":"db","action":"install"}]}}`))
+		case "/v1/rigger/operation/op1/log":
+			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Succeeded","Finished":true}`))
+		case "/v1/object/rigger.norca.io/Operation/op1":
+			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
+				`"Status":{"phase":"Succeeded","outcomes":[{"namespace":"shop","release":"db","action":"install","revision":1}]}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_NAMESPACE", "")
+
+	var stdout, stderr bytes.Buffer
+
+	f := &stackFlags{address: "acme/shop", json: true}
+	if err := serverOperation(t.Context(), slog.New(slog.DiscardHandler), &stdout, &stderr, f, false); err != nil {
+		t.Fatalf("serverOperation() = %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	var got struct {
+		Operation string                  `json:"operation"`
+		Plan      []rigger.ReleaseOutcome `json:"plan"`
+		Outcomes  []rigger.ReleaseOutcome `json:"outcomes"`
+	}
+
+	dec := json.NewDecoder(&stdout)
+	if err := dec.Decode(&got); err != nil || dec.More() {
+		t.Fatalf("stdout is not one JSON document (%v): %s", err, stdout.String())
+	}
+
+	if got.Operation != "op1" || len(got.Plan) != 1 || len(got.Outcomes) != 1 || got.Outcomes[0].Revision != 1 ||
+		got.Outcomes[0].Release.Name != "db" {
+		t.Errorf("the document %+v", got)
+	}
+}
+
+// The outcomes of a local apply with --json are one JSON document with the
+// plan (review 2026-11-28 R71).
+func TestWriteApplied_JSON(t *testing.T) {
+	t.Parallel()
+
+	plan := &rigger.StackPlan{Stack: "shop", Region: "global"}
+	outcomes := []rigger.ReleaseOutcome{{Release: host.ReleaseRef{Namespace: "shop", Name: "db"}, Action: rigger.ActionInstall, Revision: 1}}
+
+	var out bytes.Buffer
+
+	if err := writeApplied(&out, plan, outcomes); err != nil {
+		t.Fatal(err)
+	}
+
+	var got struct {
+		Plan     rigger.StackPlan        `json:"plan"`
+		Outcomes []rigger.ReleaseOutcome `json:"outcomes"`
+	}
+
+	dec := json.NewDecoder(&out)
+	if err := dec.Decode(&got); err != nil || dec.More() {
+		t.Fatalf("not one JSON document (%v): %s", err, out.String())
+	}
+
+	if got.Plan.Stack != "shop" || len(got.Outcomes) != 1 || got.Outcomes[0].Revision != 1 {
+		t.Errorf("the document %+v", got)
+	}
+}
+
+// A destroy reports its releases in the words of an apply, here and on the
+// servers: "remove <namespace>/<name>: done", without a revision it has
+// not (review 2026-11-28 R71).
+func TestOutcomeLine_Remove(t *testing.T) {
+	t.Parallel()
+
+	if got := outcomeLine(string(rigger.ActionRemove), "shop", "db", 0, false, false); got != "remove shop/db: done" {
+		t.Errorf("outcomeLine() = %q", got)
+	}
+
+	if got := destroyedLine(host.ReleaseRef{Namespace: "shop", Name: "db"}); got != "remove shop/db: done" {
+		t.Errorf("destroyedLine() = %q", got)
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // The server mode (design/rig-integration.md 4.6c): with -server, or
@@ -235,13 +236,50 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 		return err
 	}
 
+	// With --json the plan goes into the one document of the end (an
+	// apply; destroy has no --json).
+	asJSON := f.json && !destroy
+
 	for _, r := range op.Status.Plan {
+		if asJSON {
+			break
+		}
+
 		if _, err := fmt.Fprintf(stdout, "  %s %s/%s\n", r.Action, r.Namespace, r.Release); err != nil {
 			return err
 		}
 	}
 
-	return followOperation(ctx, logger, stdout, stderr, client, op.Namespace, op.Name)
+	done, err := followOperationWith(ctx, logger, stderr, client, op.Namespace, op.Name, operationPollRetry)
+	if err != nil {
+		return err
+	}
+
+	if !asJSON {
+		return writeOperation(stdout, done)
+	}
+
+	doc := appliedJSON{Operation: op.Name, Plan: operationOutcomes(op.Status.Plan), Outcomes: operationOutcomes(done.Status.Outcomes)}
+	if err := writeAppliedJSON(stdout, doc); err != nil {
+		return err
+	}
+
+	return operationErr(done)
+}
+
+// operationOutcomes are the releases of an operation in the shape of the
+// outcomes of an apply here.
+func operationOutcomes(releases []api.RiggerOperationRelease) []rigger.ReleaseOutcome {
+	out := make([]rigger.ReleaseOutcome, 0, len(releases))
+
+	for _, r := range releases {
+		out = append(out, rigger.ReleaseOutcome{
+			Release: host.ReleaseRef{Namespace: r.Namespace, Name: r.Release},
+			Action:  rigger.ReleaseAction(r.Action), Revision: r.Revision, Skipped: r.Skipped, Failed: r.Failed,
+		})
+	}
+
+	return out
 }
 
 // operationLogWait is how long a read of the log of an operation waits for
@@ -264,13 +302,19 @@ var operationPollRetry = pollRetry{first: 500 * time.Millisecond, most: 10 * tim
 // fails for a while (operationPollRetry) ends the command with the way to
 // follow the operation again: it runs on.
 func followOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, client *api.Client, namespace, name string) error {
-	return followOperationWith(ctx, logger, stdout, stderr, client, namespace, name, operationPollRetry)
+	op, err := followOperationWith(ctx, logger, stderr, client, namespace, name, operationPollRetry)
+	if err != nil {
+		return err
+	}
+
+	return writeOperation(stdout, op)
 }
 
-// followOperationWith is followOperation with the retry of a failed read.
-func followOperationWith(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, client *api.Client,
+// followOperationWith follows an operation as followOperation does, with
+// the retry of a failed read, and returns the operation at its end.
+func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Writer, client *api.Client,
 	namespace, name string, retry pollRetry,
-) error {
+) (*api.RiggerOperation, error) {
 	follow, detach := context.WithCancel(context.Background())
 	defer detach()
 
@@ -313,7 +357,7 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stdout, stder
 			if follow.Err() != nil {
 				warn(stderr, "left the operation %s running: rigger operation follow %s --namespace %s", name, name, namespace)
 
-				return errDetached
+				return nil, errDetached
 			}
 
 			if failed.IsZero() {
@@ -323,7 +367,7 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stdout, stder
 			if !transient(err) || time.Since(failed) >= retry.giveUp {
 				warn(stderr, "the operation %s may still run: rigger operation follow %s --namespace %s", name, name, namespace)
 
-				return fmt.Errorf("%w %s: %w", errLostOperation, name, err)
+				return nil, fmt.Errorf("%w %s: %w", errLostOperation, name, err)
 			}
 
 			select {
@@ -357,11 +401,8 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stdout, stder
 	// With follow, as the requests before: the second interrupt ends this
 	// one too.
 	op, _, err := client.Rigger().Operation(name, queryOptions(follow))
-	if err != nil {
-		return err
-	}
 
-	return writeOperation(stdout, op)
+	return op, err
 }
 
 // logLine writes a record of the log of an operation through logger, as
@@ -428,6 +469,11 @@ func writeOperation(w io.Writer, op *api.RiggerOperation) error {
 		}
 	}
 
+	return operationErr(op)
+}
+
+// operationErr is the error of an operation that did not succeed.
+func operationErr(op *api.RiggerOperation) error {
 	switch op.Status.Phase {
 	case "Succeeded":
 		return nil
@@ -588,6 +634,8 @@ func outcomeLine(action, namespace, release string, revision uint64, skipped, fa
 		return fmt.Sprintf("%s %s/%s: failed", action, namespace, release)
 	case skipped:
 		return fmt.Sprintf("%s %s/%s: skipped", action, namespace, release)
+	case revision == 0: // a release that was removed
+		return fmt.Sprintf("%s %s/%s: done", action, namespace, release)
 	}
 
 	return fmt.Sprintf("%s %s/%s: done (revision %d)", action, namespace, release, revision)

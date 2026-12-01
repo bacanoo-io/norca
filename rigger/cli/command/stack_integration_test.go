@@ -178,5 +178,5 @@ func prune(t *testing.T, dir string) {
 
 	riggerRun(t, exitChanges, []string{"- worker", "remove (with --prune)", "+ worker2"}, "stack", "plan", dir)
 	riggerRun(t, exitOK, []string{"remove default/worker: done"}, "stack", "apply", dir, "-prune")
-	riggerRun(t, exitOK, []string{"uninstalled default/"}, "stack", "destroy", dir)
+	riggerRun(t, exitOK, []string{"remove default/"}, "stack", "destroy", dir)
 }

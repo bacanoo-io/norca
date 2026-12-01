@@ -224,7 +224,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	flags := cmd.Flags()
 	flags.StringArrayVarP(&f.files, valuesFlag, "f", nil, "a `file` of values of the stack (values/dev.vars.hcl); may be given more than once")
 	flags.StringArrayVar(&f.vars, varFlag, nil, "a value of the stack, `name=value`; may be given more than once"+varSyntax)
-	flags.BoolVar(&f.json, jsonFlag, false, "write the plan or the status as JSON")
+	flags.BoolVar(&f.json, jsonFlag, false, "write the plan or the status as JSON; apply: one document with the plan and the outcomes")
 	flags.BoolVar(&f.prune, pruneFlag, false, "uninstall the releases the stack owns and no longer has")
 	flags.BoolVar(&f.adopt, adoptFlag, false, "take over releases another package manager applied or another stack owns")
 	flags.StringVar(&f.region, regionFlag, "", "the region to talk to (default: the region of the stack)")
@@ -556,8 +556,12 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 		return err
 	}
 
-	if err := writePlan(stdout, plan, f.json, f.prune); err != nil {
-		return err
+	// With --json an apply writes the plan with its outcomes, as one
+	// document.
+	if !apply || !f.json {
+		if err := writePlan(stdout, plan, f.json, f.prune); err != nil {
+			return err
+		}
 	}
 
 	if result := planResult(plan, f.prune); !apply || errors.Is(result, errRefused) {
@@ -565,7 +569,13 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 	}
 
 	outcomes, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: f.prune, Adopt: f.adopt})
-	if err := writeOutcomes(stdout, outcomes); err != nil {
+
+	write := writeOutcomes
+	if f.json {
+		write = func(w io.Writer, outcomes []rigger.ReleaseOutcome) error { return writeApplied(w, plan, outcomes) }
+	}
+
+	if err := write(stdout, outcomes); err != nil {
 		return err
 	}
 
@@ -576,6 +586,33 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 	}
 
 	return checkDiags(stderr, f.dir, diags)
+}
+
+// appliedJSON is what stack apply --json writes, here and with --server:
+// one document with the plan and what the apply did, release by release.
+// With --server the plan is the releases of the operation, in the shape of
+// the outcomes.
+type appliedJSON struct {
+	Operation string                  `json:"operation,omitempty"`
+	Plan      any                     `json:"plan"`
+	Outcomes  []rigger.ReleaseOutcome `json:"outcomes"`
+}
+
+// writeApplied writes the plan of a stack and the outcomes of its apply as
+// one JSON document.
+func writeApplied(w io.Writer, plan *rigger.StackPlan, outcomes []rigger.ReleaseOutcome) error {
+	return writeAppliedJSON(w, appliedJSON{Plan: plan, Outcomes: outcomes})
+}
+
+func writeAppliedJSON(w io.Writer, doc appliedJSON) error {
+	if doc.Outcomes == nil {
+		doc.Outcomes = []rigger.ReleaseOutcome{}
+	}
+
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+
+	return enc.Encode(doc)
 }
 
 // planSigns are the signs of the actions of a plan.
@@ -746,12 +783,18 @@ func destroyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Wr
 
 	removed, err := eng.DestroyStack(ctx, s)
 	for _, ref := range removed {
-		if _, werr := fmt.Fprintf(stdout, "uninstalled %s/%s\n", ref.Namespace, ref.Name); werr != nil {
+		if _, werr := fmt.Fprintln(stdout, destroyedLine(ref)); werr != nil {
 			return werr
 		}
 	}
 
 	return err
+}
+
+// destroyedLine is the line of a release a destroy uninstalled, in the
+// words of an apply and of a destroy on the servers.
+func destroyedLine(ref host.ReleaseRef) string {
+	return outcomeLine(string(rigger.ActionRemove), ref.Namespace, ref.Name, 0, false, false)
 }
 
 // syncStack resolves the versions of the modules of a stack, fetches and
