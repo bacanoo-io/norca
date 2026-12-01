@@ -274,14 +274,30 @@ func holdsReference(v cty.Value) bool {
 	return anyString(v, runref.Contains)
 }
 
-// anyString reports whether test holds for a known string in v.
+// anyString reports whether test holds for a known string in v: a string
+// value, a key of a map or the name of an attribute of an object. A key is
+// a string a module may write into a template as well, and cty.Walk visits
+// values only (review of fix/rigger-review-2026-12-01, item A2).
 func anyString(v cty.Value, test func(string) bool) bool {
 	found := false
 
 	_ = cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
 		v, _ = v.Unmark()
-		if v.IsKnown() && !v.IsNull() && v.Type() == cty.String && test(v.AsString()) {
-			found = true
+		ty := v.Type()
+
+		switch {
+		case ty.IsObjectType():
+			for name := range ty.AttributeTypes() {
+				found = found || test(name)
+			}
+		case !v.IsKnown() || v.IsNull():
+		case ty == cty.String:
+			found = test(v.AsString())
+		case ty.IsMapType():
+			for it := v.ElementIterator(); it.Next() && !found; {
+				key, _ := it.Element()
+				found = test(key.AsString())
+			}
 		}
 
 		return !found, nil
