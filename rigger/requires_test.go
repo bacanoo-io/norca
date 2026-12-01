@@ -67,6 +67,7 @@ func TestPlanStack_RequiresModule(t *testing.T) {
 		when      string
 		dumps     bool
 		expected  string // in the error; empty for none
+		atLoad    bool   // the error is of the load, before the plan (R48)
 	}{
 		{name: "missing", expected: storeModule},
 		{name: "in the stack", inStack: "0.2.1"},
@@ -76,7 +77,7 @@ func TestPlanStack_RequiresModule(t *testing.T) {
 		{name: "not asked for", when: "dumps"},
 		{name: "asked for", when: "dumps", dumps: true, expected: storeModule},
 		{name: "asked by var.", when: "var.dumps", dumps: true, expected: storeModule},
-		{name: "no such variable", when: "dmups", expected: "dmups"},
+		{name: "no such variable", when: "dmups", expected: `when = "dmups" names no variable`, atLoad: true},
 	}
 
 	for _, tt := range tests {
@@ -116,7 +117,13 @@ func TestPlanStack_RequiresModule(t *testing.T) {
 			e := requiresEngine(t, f)
 
 			s, diags := e.LoadStack(t.Context(), files, "s")
-			if diags.HasErrors() {
+
+			switch {
+			case tt.atLoad && !strings.Contains(diags.Error(), tt.expected):
+				t.Fatalf("load = %v, want %q", diags, tt.expected)
+			case tt.atLoad:
+				return
+			case diags.HasErrors():
 				t.Fatal(diags)
 			}
 

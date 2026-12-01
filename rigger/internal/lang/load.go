@@ -168,6 +168,7 @@ func loadTree(ctx context.Context, root fs.FS, dir, prefix string, limits Limits
 
 	l := &loader{ctx: ctx, fsys: fsys, limits: limits, prefix: prefix, mod: &Module{Sources: map[string][]byte{}, FS: fsys, Root: root, Dir: dir}}
 	m, diags := l.load()
+	diags = append(diags, m.checkWhen()...)
 
 	if m.Metadata.Library && len(m.Resources) > 0 {
 		diags = append(diags, errorAt(m.Resources[0].Block.DefRange, "Resource in a library module",

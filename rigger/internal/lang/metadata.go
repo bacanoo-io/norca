@@ -14,6 +14,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 
 	"github.com/bacanoo-io/norca/rigger/internal/syntax"
 	"github.com/bacanoo-io/norca/rigger/module"
@@ -60,10 +61,20 @@ type requiresBlock struct {
 }
 
 type requiredModuleBlock struct {
-	Name    string `hcl:"name,label"`
-	Source  string `hcl:"source,optional"`
-	Version string `hcl:"version,optional"`
-	When    string `hcl:"when,optional"`
+	Name    string   `hcl:"name,label"`
+	Source  string   `hcl:"source,optional"`
+	Version string   `hcl:"version,optional"`
+	When    string   `hcl:"when,optional"`
+	Body    hcl.Body `hcl:",body"`
+}
+
+// rangeOf is where a body is, for a diagnostic.
+func rangeOf(body hcl.Body) hcl.Range {
+	if b, ok := body.(*hclsyntax.Body); ok {
+		return b.SrcRange
+	}
+
+	return body.MissingItemRange()
 }
 
 type uiBlock struct {
@@ -92,6 +103,12 @@ func (m *Module) decodeMetadata(file *hcl.File) hcl.Diagnostics {
 
 	md2, moreDiags := md.Module.metadata(blockRange(file.Body, "module"), "module")
 	m.Metadata, diags = md2, append(diags, moreDiags...)
+
+	if r := md.Module.Requires; r != nil {
+		for _, rm := range r.Modules {
+			m.requiredAt = append(m.requiredAt, rangeOf(rm.Body))
+		}
+	}
 
 	if md.UI != nil {
 		for _, t := range md.UI.Tabs {
@@ -131,6 +148,21 @@ func (b *moduleBlock) metadata(rng hcl.Range, what string) (module.Metadata, hcl
 		if _, err := version.ParseConstraint(r.Norca); err != nil {
 			diags = append(diags, errorAt(rng, "Invalid Norca requirement",
 				fmt.Sprintf("requires.norca %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.", r.Norca, err)))
+		}
+	}
+
+	// A plan reads the version of a required module as requirement does.
+	if r := b.Requires; r != nil {
+		for _, rm := range r.Modules {
+			if rm.Version == "" {
+				continue
+			}
+
+			if _, err := version.ParseConstraint(rm.Version); err != nil {
+				diags = append(diags, errorAt(rangeOf(rm.Body), "Invalid requirement",
+					fmt.Sprintf("requires.module %q: %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.",
+						rm.Name, rm.Version, err)))
+			}
 		}
 	}
 
@@ -256,4 +288,33 @@ func blockRange(body hcl.Body, typ string) hcl.Range {
 	}
 
 	return content.Blocks[0].DefRange
+}
+
+// checkWhen checks that the when of each required module names a variable
+// of m, as a plan reads it (isSettingOn of the engine): the first name of
+// the path, with or without var. before it. It runs once the variables are
+// read.
+func (m *Module) checkWhen() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	for i, rm := range m.Metadata.Requires.Modules {
+		if rm.When == "" {
+			continue
+		}
+
+		name, _, _ := strings.Cut(strings.TrimPrefix(rm.When, "var."), ".")
+		if _, ok := m.Variable(name); ok {
+			continue
+		}
+
+		var rng hcl.Range
+		if i < len(m.requiredAt) {
+			rng = m.requiredAt[i]
+		}
+
+		diags = append(diags, errorAt(rng, "Invalid requirement",
+			fmt.Sprintf("requires.module %q: when = %q names no variable of the module.", rm.Name, rm.When)))
+	}
+
+	return diags
 }

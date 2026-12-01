@@ -110,3 +110,45 @@ func TestLoad_MetadataRequiresNorca(t *testing.T) {
 		})
 	}
 }
+
+// A required module's version is a constraint and its when names a
+// variable of the module: both are checked at the load, as requires.norca
+// is, not at the first plan that reads them (review 2026-11-28 R48).
+func TestLoad_MetadataRequiresModule(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		module   string
+		expected string
+	}{
+		{name: "a constraint", module: `version = ">= 0.2.0"`},
+		{name: "a variable", module: `when = "backup.enabled"`},
+		{name: "a variable with var.", module: `when = "var.backup"`},
+		{name: "no constraint", module: `version = ">> 0.2"`, expected: `requires.module "s3": ">> 0.2" is no version constraint`},
+		{name: "no variable", module: `when = "nope"`, expected: `requires.module "s3": when = "nope" names no variable of the module`},
+		{name: "no variable with var.", module: `when = "var.nope.x"`, expected: `when = "var.nope.x" names no variable`},
+		{name: "an empty name", module: `when = "var."`, expected: `when = "var." names no variable`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{
+				metadataHCL: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n" +
+					"  requires {\n    module \"s3\" {\n      " + tt.module + "\n    }\n  }\n}\n")},
+				variablesHCL: {Data: []byte("variable \"backup\" {\n  type    = any\n  default = { enabled = true }\n}\n")},
+			}
+
+			_, diags := lang.Load(t.Context(), fsys, limits)
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("Load() = %s", diags.Error())
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}

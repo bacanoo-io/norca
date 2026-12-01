@@ -49,6 +49,10 @@ type Module struct {
 	Root fs.FS
 	// Dir is the directory of the module in the root it was loaded from.
 	Dir string
+
+	// requiredAt are the places of the required modules of the metadata,
+	// by their index, for the check of their when (checkWhen).
+	requiredAt []hcl.Range
 }
 
 // Child is a child module: a module block of modules.hcl and the module it
