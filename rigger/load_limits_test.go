@@ -74,6 +74,29 @@ func TestEngine_LoadModuleBytes(t *testing.T) {
 	}
 }
 
+// What a load keeps of what it parsed is bounded by tokens too, not only
+// by bytes: a list of ones keeps 85 bytes of syntax for each 2 bytes of
+// text (review 2026-11-28 R53). The bound is one token for each 16 bytes a
+// module may have: 65536 tokens here, which ten files of 10000 pass.
+func TestEngine_LoadModuleTokens(t *testing.T) {
+	t.Parallel()
+
+	limits := rigger.DefaultLimits()
+	limits.ModuleBytes = 1 << 20
+
+	e, err := rigger.New(rigger.WithLimits(limits), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := moduleTree(10, 1)
+	files["modules/l1/locals.hcl"] = &fstest.MapFile{Data: []byte("locals {\n  x = [" + strings.Repeat("1,", 5000) + "]\n}\n")}
+
+	if _, diags := e.LoadModuleAt(t.Context(), files, "modules/top"); !strings.Contains(diags.Error(), "more than 65536 tokens") {
+		t.Errorf("diagnostics = %.300q, want the tokens of the tree bounded", diags.Error())
+	}
+}
+
 // The releases of a stack share the bound.
 func TestEngine_LoadStackWide(t *testing.T) {
 	t.Parallel()

@@ -35,10 +35,19 @@ type Limits struct {
 // modules of one load may have.
 const parsedFactor = 4
 
+// bytesPerToken is how many bytes of ModuleBytes allow one token of the
+// parsed files of one load: what a load keeps of a text grows with its
+// tokens (85 bytes for each of a list of numbers), not with its bytes.
+// 1048576 tokens for the default 16 MiB: about 85 MiB of syntax at most,
+// and about 5.5 MiB of HCL written as the examples are (5.5 bytes a
+// token).
+const bytesPerToken = 16
+
 // loaded is what one load has read.
 type loaded struct {
 	modules int
 	bytes   int64
+	tokens  int64
 	// over is set once a bound is passed: the loops of the load stop.
 	over bool
 }
@@ -70,6 +79,28 @@ func (l Limits) takeBytes(n int) bool {
 	}
 
 	return !l.loaded.over
+}
+
+// maxTokens is the most tokens of one load; 0 is no bound.
+func (l Limits) maxTokens() int64 {
+	return l.ModuleBytes / bytesPerToken
+}
+
+// takeTokens counts n more parsed tokens, and returns the error of a load
+// past the bound.
+func (l Limits) takeTokens(n int) hcl.Diagnostics {
+	l.loaded.tokens += int64(n)
+	if limit := l.maxTokens(); limit > 0 && l.loaded.tokens > limit {
+		l.loaded.over = true
+
+		return hcl.Diagnostics{{
+			Severity: hcl.DiagError, Summary: "Modules too large",
+			Detail: fmt.Sprintf("The files of the modules together have more than %d tokens to parse, the limit of the engine.",
+				limit),
+		}}
+	}
+
+	return nil
 }
 
 func tooManyModules(limit int) *hcl.Diagnostic {
@@ -313,10 +344,13 @@ func (l *loader) parse(p string, kind FileKind, rt ResourceType, name string) er
 
 	l.mod.Sources[l.name(p)] = src
 
-	file, diags := syntax.ParseConfig(src, l.name(p))
+	file, diags := syntax.ParseConfigWithin(src, l.name(p), l.limits.takeTokens)
 	l.diags = append(l.diags, diags...)
 
-	if diags.HasErrors() {
+	switch {
+	case l.limits.loaded.over:
+		return errLimitStop
+	case diags.HasErrors():
 		return nil
 	}
 

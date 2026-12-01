@@ -35,6 +35,9 @@ func TestParseConfig_Hostile(t *testing.T) {
 		{name: "negation", src: "a = " + strings.Repeat("- ", n) + "1"},
 		{name: "conditionals", src: "a = " + strings.Repeat("true?1:", n) + "1"},
 		{name: "sum", src: "a = 1" + strings.Repeat("+1", n)},
+		{name: "difference", src: "a = 1" + strings.Repeat("-1", n)},
+		{name: "difference with spaces", src: "a = 1" + strings.Repeat(" - 1", n)},
+		{name: "negative numbers negated", src: "a = " + strings.Repeat("-", n) + "1"},
 		{name: "indexes", src: "a = b" + strings.Repeat("[c]", n)},
 		{name: "splats", src: "a = b" + strings.Repeat(".*", n)},
 		{name: "directives", src: `a = "` + strings.Repeat("%{if true}", n) + `"`},
@@ -66,6 +69,8 @@ func TestParseConfig_AtBound(t *testing.T) {
 		{name: "not", src: "a = " + strings.Repeat("!", syntax.MaxOperators) + "true"},
 		{name: "conditionals", src: "a = " + strings.Repeat("false?1:", syntax.MaxOperators) + "1"},
 		{name: "many attributes", src: attributes(5000)},
+		{name: "negative numbers", src: "a = [" + strings.Repeat("-1, ", syntax.MaxOperators+1) + "-1.5e3]"},
+		{name: "negative numbers in templates", src: `a = "` + strings.Repeat("${-1}", syntax.MaxOperators+1) + `"`},
 		{name: "a long text", src: "a = <<E\n" + strings.Repeat("a line (of text) [with] {signs} + - * ?\n", 20000) + "E\n"},
 	}
 

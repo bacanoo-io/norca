@@ -57,9 +57,24 @@ var (
 // gives no file. The tree is guarded (guard), and its expressions are
 // prepared for an evaluation within bounds (instrument).
 func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+	return ParseConfigWithin(src, filename, nil)
+}
+
+// ParseConfigWithin is ParseConfig that gives take the number of the tokens
+// of the text before it is parsed (Tokens): what the syntax of the text
+// keeps grows with them, 85 bytes for each token of a list of numbers.
+// When take returns an error, the text is not parsed. A nil take takes
+// every text.
+func ParseConfigWithin(src []byte, filename string, take func(tokens int) hcl.Diagnostics) (*hcl.File, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexConfig(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
 		return nil, diags
+	}
+
+	if take != nil {
+		if diags := take(Tokens(tokens)); diags.HasErrors() {
+			return nil, diags
+		}
 	}
 
 	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
@@ -159,6 +174,43 @@ func deepens(t hclsyntax.TokenType) bool {
 	}
 }
 
+// Tokens is the number of the tokens of a text that its syntax keeps: all
+// but the line breaks, the comments and the end.
+func Tokens(tokens hclsyntax.Tokens) int {
+	n := 0
+
+	for _, t := range tokens {
+		switch t.Type { //nolint:exhaustive // only the tokens the syntax does not keep
+		case hclsyntax.TokenNewline, hclsyntax.TokenComment, hclsyntax.TokenEOF:
+		default:
+			n++
+		}
+	}
+
+	return n
+}
+
+// signOfNumber reports the minus at i that is the sign of the number
+// literal after it: one that follows no operand. A file of values with
+// many negative numbers is no deeper for them, and JSON takes them.
+func signOfNumber(tokens hclsyntax.Tokens, i int) bool {
+	if tokens[i].Type != hclsyntax.TokenMinus || i+1 >= len(tokens) || tokens[i+1].Type != hclsyntax.TokenNumberLit {
+		return false
+	}
+
+	if i == 0 {
+		return true
+	}
+
+	switch tokens[i-1].Type { //nolint:exhaustive // only the tokens that end an operand
+	case hclsyntax.TokenNumberLit, hclsyntax.TokenIdent, hclsyntax.TokenCParen, hclsyntax.TokenCBrack,
+		hclsyntax.TokenCBrace, hclsyntax.TokenCQuote, hclsyntax.TokenCHeredoc:
+		return false
+	default:
+		return true
+	}
+}
+
 // check reports the first token over a bound. A closer that does not match
 // closes nothing: the parser may still be inside what is open.
 func check(tokens hclsyntax.Tokens) hcl.Diagnostics {
@@ -166,12 +218,12 @@ func check(tokens hclsyntax.Tokens) hcl.Diagnostics {
 
 	var operators int
 
-	for _, t := range tokens {
+	for i, t := range tokens {
 		if t.Type == hclsyntax.TokenNumberLit && overDigits(t.Bytes) {
 			return tooComplex(errNumber, t.Range)
 		}
 
-		if deepens(t.Type) {
+		if deepens(t.Type) && !signOfNumber(tokens, i) {
 			operators++
 			if operators > MaxOperators {
 				return tooComplex(errOperators, t.Range)

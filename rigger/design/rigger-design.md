@@ -1496,7 +1496,11 @@ leader's rights. So the core:
   operator, the result or an argument of a function (a string made a
   number), `jsondecode`, a variable given a string for a number; so no
   number over the bound reaches a template, `tostring` or an encoder,
-  which write it in time by the square of its digits. Not counted: the work
+  which write it in time by the square of its digits. A load parses at
+  most one token for each 16 bytes of the bound of a module (R53;
+  1,048,576 for 16 MiB), besides four times its bytes: the syntax of a
+  list of numbers keeps 85 bytes a token; a minus before a number literal
+  is its sign, no operator. Not counted: the work
   inside one step beyond what it counts (a function over a large value
   that earlier steps made, such as `sort` of a list of a million items),
   the length of strings (a string doubled by a template in each of many
