@@ -118,12 +118,6 @@ func (rp *ReleasePlan) takenResources() []string {
 	return out
 }
 
-// takesOver reports whether an apply of the plan takes over the release or
-// a resource of another release.
-func (rp *ReleasePlan) takesOver() bool {
-	return rp.TakesOver != "" || len(rp.takenResources()) > 0
-}
-
 // ApplyStack applies a plan (design 9.2): the generated values and the
 // secrets first, created once, then the releases in the order of their
 // dependencies, each waiting until it is ready, and with prune the removals.
@@ -243,11 +237,14 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
 			"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
 
-		// Adopt is for the releases and resources the plan showed as taken
-		// over. One that became another's since the plan is refused by the
-		// server, as without adopt: it is not taken over unseen.
+		// Adopt is for a release the plan showed as taken over, and
+		// TakeOwnership for the resources it showed as taken from other
+		// releases (review of fix/rigger-review-2026-12-01, item B7). One
+		// that became another's since the plan is refused by the server, as
+		// without adopt: it is not taken over unseen.
 		req := rp.request
-		req.Adopt = opts.Adopt && rp.takesOver()
+		req.Adopt = opts.Adopt && rp.TakesOver != ""
+		req.TakeOwnership = opts.Adopt && len(rp.takenResources()) > 0
 
 		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
 		rev, err := e.releases.Apply(writeCtx, req)

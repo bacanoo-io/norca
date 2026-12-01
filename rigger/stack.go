@@ -739,12 +739,12 @@ func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePla
 }
 
 // serverPlan adds the servers' plan of the request of rp to it. A plan
-// writes nothing: it asks as a take-over would (Adopt), of the release and
-// of the resources other releases own, to show what that would change;
-// the apply of it needs Adopt (CheckAdopt).
+// writes nothing: it asks as a take-over would, of the release (Adopt) and
+// of the resources other releases own (TakeOwnership), to show what that
+// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt).
 func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
 	preview := rp.request
-	preview.Adopt = true
+	preview.Adopt, preview.TakeOwnership = true, true
 
 	server, err := e.releases.Plan(ctx, preview)
 	if err != nil {

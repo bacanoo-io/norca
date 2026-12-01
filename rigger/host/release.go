@@ -123,12 +123,15 @@ type ApplyRequest struct {
 	Secrets  map[string]map[string]Sensitive `json:"-"`
 	Settings Settings                        `json:"settings"`
 	// Adopt takes over a release whose newest revision another package
-	// manager applied (the pack manager) or another stack owns, and the
-	// resources of the release that another release owns (Change.Owner);
-	// without it the server refuses the apply. It is a choice of one run,
-	// not part of what is applied, so it is not in the digest. A plan asks
-	// with it, to show what a take-over would change.
+	// manager applied (the pack manager) or another stack owns; without it
+	// the server refuses the apply. It is a choice of one run, not part of
+	// what is applied, so it is not in the digest. A plan asks with it, to
+	// show what a take-over would change.
 	Adopt bool `json:"-"`
+	// TakeOwnership takes over the resources of the release that another
+	// release owns (Change.Owner); without it the server refuses the apply.
+	// As Adopt, a choice of one run that a plan asks with.
+	TakeOwnership bool `json:"-"`
 }
 
 // Action is what a plan does to a resource.

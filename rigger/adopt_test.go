@@ -77,13 +77,21 @@ func TestStack_TakeOver(t *testing.T) {
 	if got := actions(planOf(t, e, stackFiles(twoReleases), nil)); got != "db:unchanged app:unchanged" {
 		t.Errorf("the plan after the take-over = %s", got)
 	}
+
+	// The release is taken over, and no resource of another release
+	// (review of fix/rigger-review-2026-12-01, item B7).
+	if got := f.releases[db]; len(got) != 2 || !got[1].Adopt || got[1].TakeOwnership {
+		t.Errorf("db was applied with adopt %v and take ownership %v, want the release adopted only", got[len(got)-1].Adopt, got[len(got)-1].TakeOwnership)
+	}
 }
 
 var errTaken = errors.New("409: resources of the release belong to other releases")
 
 // takenCluster is a cluster where the job of app belongs to the release
 // old, as after a rename of the release in the stack: the servers take it
-// over only with TakeOwnership, which Adopt sets (review R64).
+// over only with TakeOwnership, which Adopt sets (review R64) for a release
+// that takes over resources only (review of fix/rigger-review-2026-12-01,
+// item B7).
 type takenCluster struct{ *fakeCluster }
 
 func (c takenCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
@@ -91,7 +99,7 @@ func (c takenCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Pla
 		return c.fakeCluster.Plan(ctx, req)
 	}
 
-	if !req.Adopt {
+	if !req.TakeOwnership {
 		return host.Plan{}, errTaken
 	}
 
@@ -102,7 +110,7 @@ func (c takenCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Pla
 }
 
 func (c takenCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
-	if req.Release.Name == appRelease && !req.Adopt {
+	if req.Release.Name == appRelease && !req.TakeOwnership {
 		return host.Revision{}, errTaken
 	}
 
@@ -143,12 +151,14 @@ func TestStack_TakeOverResources(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	// Adopt goes with the release that takes something over only.
+	// TakeOwnership goes with the release that takes resources over only,
+	// and none of them adopts a release (review of
+	// fix/rigger-review-2026-12-01, item B7).
 	for _, rp := range plan.Releases {
 		want := rp.Release == app.Release
 
-		if got := f.releases[rp.Release]; len(got) != 1 || got[0].Adopt != want {
-			t.Errorf("%s has %d revisions, want one applied with adopt %v", rp.Release.Name, len(got), want)
+		if got := f.releases[rp.Release]; len(got) != 1 || got[0].TakeOwnership != want || got[0].Adopt {
+			t.Errorf("%s has %d revisions, want one applied with take ownership %v and without adopt", rp.Release.Name, len(got), want)
 		}
 	}
 }

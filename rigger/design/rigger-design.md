@@ -1027,11 +1027,14 @@ maintainer decides which stay (question 12):
    `Engine.ApplyStack` refuses it before it writes anything (`ErrRefused`),
    in every host, and the servers answer the apply of a stack on them with
    409. The warnings of the servers on the plan and the apply of a release
-   are in the operation of the servers too (its plan and its outcomes). A plan that takes over a release of another
-   package manager or stack, or a resource another release owns (the job
-   of a release renamed in the stack), is applied only with `--adopt`,
-   which takes over both (decided 2026-12-01). The first failure stops the rest; a second
-   `apply` continues where it stopped, because step 4 skips what is done.
+   are in the operation of the servers too (its plan and its outcomes).
+   A plan that takes over a release of another package manager or stack,
+   or a resource another release owns (the job of a release renamed in the
+   stack), is applied only with `--adopt`, which takes over what the plan
+   showed (decided 2026-12-01): the release (`host.ApplyRequest.Adopt`)
+   where the plan takes it over, the resources (`TakeOwnership`) where it
+   lists them. The first failure stops the rest; a second `apply`
+   continues where it stopped, because step 4 skips what is done.
 
 ### 9.3 State
 

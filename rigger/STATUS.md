@@ -14,7 +14,9 @@ A plan with a token that may only read shows a change it may not write as
 `not checked: the token may not write <kind>` and exits with 2, not 1.
 `Engine.ApplyStack` refuses a plan the servers would refuse a change of
 before it writes anything, so does an apply of a stack on the servers
-(409), and the operation of the servers keeps their warnings.
+(409), and the operation of the servers keeps their warnings. `--adopt`
+takes over a release only where the plan takes it over, and the resources
+of other releases only where the plan lists them.
 
 2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
 R8, R48 to R53); what changed holds over what is below. An evaluation

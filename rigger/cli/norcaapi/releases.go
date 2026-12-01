@@ -360,7 +360,7 @@ func ApplyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 // applyRequest maps a request of the engine onto the release API: the
 // module in the pack fields with the manager rigger, the digest of the
 // release in InputDigest, the stack in Owner (step 4.4 of norca's
-// design/rig-integration.md), Adopt in Adopt and TakeOwnership.
+// design/rig-integration.md), Adopt and TakeOwnership as they are.
 func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 	out := &api.ReleaseApplyRequest{
 		Pack: &api.ReleasePack{
@@ -377,10 +377,10 @@ func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 		Wait:        req.Settings.Wait,
 		Timeout:     req.Settings.Timeout,
 		MaxHistory:  req.Settings.MaxHistory,
-		// One choice takes over the release and the resources of other
-		// releases it holds (decided 2026-12-01).
+		// The engine asks for each where the plan showed it (review of
+		// fix/rigger-review-2026-12-01, item B7).
 		Adopt:         req.Adopt,
-		TakeOwnership: req.Adopt,
+		TakeOwnership: req.TakeOwnership,
 	}
 
 	if req.Owner != "" {

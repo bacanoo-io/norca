@@ -219,19 +219,35 @@ func TestReleases_ApplyWarnings(t *testing.T) {
 	}
 }
 
-// Adopt takes over the resources other releases own too (TakeOwnership of
-// the release API): one flag says "this is mine now" (review R64).
-func TestApplyRequest_AdoptTakesOwnership(t *testing.T) {
+// Adopt of the engine is Adopt of the release API, TakeOwnership its
+// TakeOwnership: the engine asks for the take-over of the release and of
+// the resources of other releases apart, each where the plan showed it
+// (review R64; review of fix/rigger-review-2026-12-01, item B7).
+func TestApplyRequest_AdoptAndTakeOwnership(t *testing.T) {
 	t.Parallel()
 
-	for _, adopt := range []bool{false, true} {
-		out, err := applyRequest(host.ApplyRequest{Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}, Adopt: adopt})
-		if err != nil {
-			t.Fatal(err)
-		}
+	for _, tt := range []struct {
+		name               string
+		adopt, takeOwnship bool
+	}{
+		{name: "neither"},
+		{name: "release", adopt: true},
+		{name: "resources", takeOwnship: true},
+		{name: "both", adopt: true, takeOwnship: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		if out.TakeOwnership != adopt || out.Adopt != adopt {
-			t.Errorf("adopt %v: TakeOwnership %v, Adopt %v", adopt, out.TakeOwnership, out.Adopt)
-		}
+			out, err := applyRequest(host.ApplyRequest{
+				Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}, Adopt: tt.adopt, TakeOwnership: tt.takeOwnship,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if out.Adopt != tt.adopt || out.TakeOwnership != tt.takeOwnship {
+				t.Errorf("Adopt %v, TakeOwnership %v; want %v, %v", out.Adopt, out.TakeOwnership, tt.adopt, tt.takeOwnship)
+			}
+		})
 	}
 }
