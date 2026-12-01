@@ -114,11 +114,20 @@ func NewClient() *Client {
 // answer to the token request would go back to the registry as the token.
 var errLocal = errors.New("a registry elsewhere leads to this machine")
 
+// errDowngrade is the error of a redirect from https to http.
+var errDowngrade = errors.New("a redirect leads from https to http")
+
 // checkRedirect is sameorigin.CheckRedirect, and refuses a redirect to this
-// machine of a request that did not start there.
+// machine of a request that did not start there, and one from https to
+// http.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > 0 && mayBeLocal(req.URL.Hostname()) && !mayBeLocal(via[0].URL.Hostname()) {
 		return fmt.Errorf("%w: %w: a redirect of %s to %s", ErrRegistry, errLocal, via[0].URL.Host, req.URL.Host)
+	}
+
+	if len(via) > 0 && !strings.EqualFold(req.URL.Scheme, "https") &&
+		slices.ContainsFunc(via, func(r *http.Request) bool { return strings.EqualFold(r.URL.Scheme, "https") }) {
+		return fmt.Errorf("%w: %w: %s to %s", ErrRegistry, errDowngrade, via[len(via)-1].URL.Host, req.URL.Host)
 	}
 
 	return sameorigin.CheckRedirect(req, via)

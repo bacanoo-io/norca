@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -32,19 +33,55 @@ const (
 	scopeMachine
 )
 
-// scopeOf is the scope of an address.
+// IPv6 prefixes that carry an IPv4 address: the well-known prefix of NAT64
+// (RFC 6052), whose last 32 bits are the address, and 6to4 (RFC 3056),
+// whose bits 16 to 48 are.
+var (
+	nat64Prefix = netip.MustParsePrefix("64:ff9b::/96")
+	sixToFour   = netip.MustParsePrefix("2002::/16")
+)
+
+// nonGlobal are prefixes that net/netip does not call private and that are
+// no public addresses (RFC 6890): the shared address space of carriers
+// (Alibaba Cloud has its metadata service at 100.100.100.200), the
+// protocol assignments of IANA, the benchmark networks, and the NAT64 of a
+// network (RFC 8215), which may lead anywhere in it.
+var nonGlobal = []netip.Prefix{
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+}
+
+// scopeOf is the scope of an address: of the IPv4 address it carries, when
+// it is IPv4-mapped, NAT64 or 6to4.
 func scopeOf(a netip.Addr) addrScope {
-	a = a.Unmap()
+	a = embeddedIPv4(a.Unmap())
 
 	switch {
 	case a.IsLoopback() || a.IsUnspecified():
 		return scopeMachine
 	case a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast():
 		return scopeLink
-	case a.IsPrivate():
+	case a.IsPrivate() || slices.ContainsFunc(nonGlobal, func(p netip.Prefix) bool { return p.Contains(a) }):
 		return scopePrivate
 	default:
 		return scopePublic
+	}
+}
+
+// embeddedIPv4 is the IPv4 address a NAT64 or 6to4 address carries, a
+// itself for any other.
+func embeddedIPv4(a netip.Addr) netip.Addr {
+	b := a.As16()
+
+	switch {
+	case nat64Prefix.Contains(a):
+		return netip.AddrFrom4([4]byte(b[12:16]))
+	case sixToFour.Contains(a):
+		return netip.AddrFrom4([4]byte(b[2:6]))
+	default:
+		return a
 	}
 }
 
