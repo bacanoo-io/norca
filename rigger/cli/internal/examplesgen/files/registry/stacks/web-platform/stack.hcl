@@ -6,7 +6,8 @@
 # constraints resolved to.
 
 rigger {
-  # A version constraint on the rigger program that applies the stack.
+  # A version constraint on Norca: a plan checks it against the version
+  # the cluster runs.
   required_version = ">= 0.1.0"
 
   # The name of the stack: the owner recorded in every release it installs,

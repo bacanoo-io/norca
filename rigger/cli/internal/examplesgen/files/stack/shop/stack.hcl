@@ -8,7 +8,8 @@
 #   rigger stack apply -f values/prod.vars.hcl   install or upgrade, in the order of the dependencies
 
 rigger {
-  # A version constraint on the rigger program.
+  # A version constraint on Norca: a plan checks it against the version
+  # the cluster runs.
   required_version = ">= 0.1.0"
 
   # The name of the stack: recorded in every release as its owner, so that
