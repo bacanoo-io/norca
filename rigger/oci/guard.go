@@ -148,23 +148,61 @@ func (c *Client) newTransport() *http.Transport {
 }
 
 // dialContext dials addr for a request of a registry (withRegistry): the
-// registry itself at any address, which it records the scope of, and any
-// other host at an address no nearer than the registry's.
+// registry itself at any address, which it records the scope of once it is
+// connected (recordRegistry), and any other host at an address no nearer
+// than the registry's.
 func (c *Client) dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 
 	registry, ok := ctx.Value(registryKey{}).(string)
-	if _, proxy := c.proxies.Load(addr); ok && !proxy {
-		d.Control = func(_, address string, _ syscall.RawConn) error {
-			return c.checkDial(registry, addr, address)
+	if _, proxy := c.proxies.Load(addr); !ok || proxy {
+		return d.DialContext(ctx, network, addr)
+	}
+
+	if strings.EqualFold(addr, registry) {
+		conn, err := d.DialContext(ctx, network, addr)
+		if err == nil {
+			c.recordRegistry(registry, conn.RemoteAddr())
 		}
+
+		return conn, err
+	}
+
+	d.Control = func(_, address string, _ syscall.RawConn) error {
+		return c.checkDial(registry, addr, address)
 	}
 
 	return d.DialContext(ctx, network, addr)
 }
 
-// checkDial checks the address a dial of addr resolved to, for a request of
-// the registry at registry.
+// recordRegistry records the scope of a connection to a registry: that of
+// the address it reached, not of one a dial only tried (a fallback address,
+// an answer of the DNS that changed). The scope only grows farther: a
+// registry reached on the internet stays there, whatever address a later
+// connection reaches.
+func (c *Client) recordRegistry(registry string, remote net.Addr) {
+	tcp, ok := remote.(*net.TCPAddr)
+	if !ok {
+		return
+	}
+
+	scope := scopeOf(tcp.AddrPort().Addr())
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	known, ok := c.scopes[registry]
+	if ok {
+		scope = min(scope, known)
+	} else if len(c.scopes) >= maxScopes {
+		clear(c.scopes)
+	}
+
+	c.scopes[registry] = scope
+}
+
+// checkDial checks the address a dial of addr, which is not the registry,
+// resolved to, for a request of the registry at registry.
 func (c *Client) checkDial(registry, addr, address string) error {
 	ap, err := netip.ParseAddrPort(address)
 	if err != nil {
@@ -175,16 +213,6 @@ func (c *Client) checkDial(registry, addr, address string) error {
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	if strings.EqualFold(addr, registry) {
-		if len(c.scopes) >= maxScopes {
-			clear(c.scopes)
-		}
-
-		c.scopes[registry] = scope
-
-		return nil
-	}
 
 	if scope > c.scopes[registry] {
 		return fmt.Errorf("%w: %w: %s leads to %s, which is %s", ErrRegistry, errNearer, registry, addr, ap.Addr())
