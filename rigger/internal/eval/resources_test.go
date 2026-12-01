@@ -278,7 +278,7 @@ func TestEvaluate_DuplicateJobID(t *testing.T) {
 
 			m := load(t, fsys)
 
-			vars, diags := eval.Variables(m, nil)
+			vars, diags := eval.Variables(t.Context(), m, nil, eval.StepLimit{})
 			if diags.HasErrors() {
 				t.Fatal(diags)
 			}

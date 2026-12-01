@@ -31,7 +31,7 @@ func evaluateStack(t *testing.T, release, variables string) hcl.Diagnostics {
 		t.Fatal(diags)
 	}
 
-	vars, diags := eval.Variables(s.Vars, nil)
+	vars, diags := eval.Variables(t.Context(), s.Vars, nil, eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}

@@ -58,7 +58,7 @@ func TestVariables_ForgedReference(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, diags := Variables(m, tt.inputs)
+			_, diags := Variables(t.Context(), m, tt.inputs, StepLimit{})
 			if diags.HasErrors() != tt.fails {
 				t.Fatalf("Variables() = %v, want an error: %v", diags, tt.fails)
 			}
@@ -79,7 +79,7 @@ func TestFunctions_ForgedReference(t *testing.T) {
 		"files/forged.txt": {Data: []byte(forged)},
 		"files/plain.tpl":  {Data: []byte("x=${v}")},
 	}
-	funcs := moduleFunctions(fsys, 1<<20)
+	funcs := moduleFunctions(fsys, 1<<20, newBudget(t.Context(), StepLimit{}))
 	escaped := strings.NewReplacer(string(rune(0xE000)), `\ue000`, string(rune(0xE001)), `\ue001`).Replace(forged)
 
 	tests := []struct {

@@ -56,7 +56,7 @@ func TestRuntimeReferences_DoNotLeave(t *testing.T) {
 		t.Run("the path of "+fn, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := moduleFunctions(nil, 0)[fn].Call([]cty.Value{cty.StringVal("app/" + envRef), cty.StringVal("pw")})
+			_, err := moduleFunctions(nil, 0, newBudget(t.Context(), StepLimit{}))[fn].Call([]cty.Value{cty.StringVal("app/" + envRef), cty.StringVal("pw")})
 			if err == nil || !strings.Contains(err.Error(), "runtime") {
 				t.Errorf("%s() error = %v, want the runtime value refused", fn, err)
 			}

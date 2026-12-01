@@ -729,7 +729,7 @@ func TestEvaluate_Checker(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	vars, diags := eval.Variables(m, nil)
+	vars, diags := eval.Variables(t.Context(), m, nil, eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
