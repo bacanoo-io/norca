@@ -74,7 +74,7 @@ func (e *evaluator) resource(r *lang.Resource) ([]Resource, hcl.Diagnostics) {
 	var out []Resource
 
 	for _, in := range instances {
-		if over := stopped(e.ctx, r.Block.DefRange); over.HasErrors() {
+		if over, stop := e.budget.stopped(diags, r.Block.DefRange.Ptr()); stop {
 			return out, append(diags, over...)
 		}
 

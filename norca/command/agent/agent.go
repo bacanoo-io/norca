@@ -643,6 +643,7 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 	conf.Bus = norcaBlocks.bus
 	conf.MetricsStore = norcaBlocks.metricsStore
 	conf.RiggerFetchLimits = norcaBlocks.riggerFetchLimits
+	conf.RiggerEvaluationSteps = norcaBlocks.riggerEvaluationSteps
 	conf.SecretsAudit = norcaBlocks.secretsAudit
 	conf.SecretsVaultFallback = agentConfig.Server.Secrets.vaultFallback()
 	conf.SecretsExpiryWarning = norcaBlocks.secretsExpiryWarning

@@ -36,6 +36,9 @@ type norcaServerBlocks struct {
 	// riggerFetchLimits are the limits of the rigger block; a limit of 0
 	// keeps the server default.
 	riggerFetchLimits fetch.Limits
+	// riggerEvaluationSteps bounds the steps of an evaluation; 0 keeps the
+	// default.
+	riggerEvaluationSteps int
 
 	// secretsExpiryWarning is the expiry warning window of the secrets
 	// watcher; 0 keeps the server default.
@@ -109,6 +112,9 @@ func convertNorcaServerBlocks(s *ServerConfig, ports *Ports) (*norcaServerBlocks
 		return nil, fmt.Errorf("invalid server metrics_store configuration: %w", err)
 	}
 	if out.riggerFetchLimits, err = s.Rigger.fetchLimits(); err != nil {
+		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)
+	}
+	if out.riggerEvaluationSteps, err = s.Rigger.evaluationSteps(); err != nil {
 		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)
 	}
 	if out.secretsAudit, err = s.Secrets.toAuditFileConfig(); err != nil {

@@ -13,7 +13,7 @@ import (
 )
 
 // RiggerConfig is the server's rigger block: the limits of what Rigger
-// fetches on the servers. A server fetches the git repositories its users
+// fetches and evaluates on the servers. A server fetches the git repositories its users
 // name (registries, and the modules and stacks of an install), and writes
 // the tree of the commit it reads into <data_dir>/server/rigger/cache. The limits
 // bound one fetched commit, and what one clone or fetch writes into the
@@ -22,13 +22,18 @@ import (
 // with the limit and its setting in its error. A limit that is not set, or
 // is 0, is the default of a server (a tree of 1GiB, a file of 128MiB,
 // 100000 files, 1GiB into a mirror); a negative one is an error of the
-// configuration. The servers read the block when they start.
+// configuration. The steps of one evaluation of a module or a stack (a
+// call of a function, an item a for expression iterates over) are bounded
+// too, 1000000 unless evaluation_max_steps sets another number; an
+// evaluation past it fails with the setting in its error. The servers read
+// the block when they start.
 //
 //	rigger {
 //	  fetch_tree_max_bytes   = "1GiB"
 //	  fetch_file_max_bytes   = "128MiB"
 //	  fetch_tree_max_files   = 100000
 //	  fetch_mirror_max_bytes = "1GiB"
+//	  evaluation_max_steps   = 1000000
 //	}
 type RiggerConfig struct {
 	// FetchTreeMaxBytes bounds the files of the tree of one fetched commit
@@ -45,6 +50,10 @@ type RiggerConfig struct {
 	// FetchMirrorMaxBytes bounds what one clone or fetch writes into the
 	// mirror of a repository.
 	FetchMirrorMaxBytes string `hcl:"fetch_mirror_max_bytes"`
+
+	// EvaluationMaxSteps bounds the steps of one evaluation of a module or
+	// a stack.
+	EvaluationMaxSteps int `hcl:"evaluation_max_steps"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -79,6 +88,9 @@ func (a *RiggerConfig) Merge(b *RiggerConfig) *RiggerConfig {
 	}
 	if b.FetchMirrorMaxBytes != "" {
 		result.FetchMirrorMaxBytes = b.FetchMirrorMaxBytes
+	}
+	if b.EvaluationMaxSteps != 0 {
+		result.EvaluationMaxSteps = b.EvaluationMaxSteps
 	}
 	return result
 }
@@ -116,4 +128,17 @@ func (r *RiggerConfig) fetchLimits() (fetch.Limits, error) {
 	}
 	limits.TreeFiles = r.FetchTreeMaxFiles
 	return limits, nil
+}
+
+// evaluationSteps is the bound of the steps of one evaluation; 0 when it is
+// not set: the server takes the default of the library
+// (norca.Config.RiggerEvaluationSteps).
+func (r *RiggerConfig) evaluationSteps() (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	if r.EvaluationMaxSteps < 0 {
+		return 0, fmt.Errorf("rigger.evaluation_max_steps must not be negative, not %d", r.EvaluationMaxSteps)
+	}
+	return r.EvaluationMaxSteps, nil
 }

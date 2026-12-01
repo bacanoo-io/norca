@@ -8,6 +8,7 @@ package eval
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"slices"
 	"sort"
@@ -111,8 +112,15 @@ func attributeInputs(body hcl.Body, diags hcl.Diagnostics) (map[string]Input, hc
 // Variables gives every variable of m its value: the input, else the
 // default. It checks the values against their types and validations, then
 // the rules, and returns the object var.* of an evaluation. A sensitive
-// value carries the mark Sensitive.
-func Variables(m *lang.Module, inputs map[string]Input) (cty.Value, hcl.Diagnostics) {
+// value carries the mark Sensitive. The rules stop when ctx ends or past
+// the steps of steps.
+func Variables(ctx context.Context, m *lang.Module, inputs map[string]Input, steps StepLimit) (cty.Value, hcl.Diagnostics) {
+	return variables(newBudget(ctx, steps), m, inputs)
+}
+
+// variables is Variables within b, the budget of the evaluation that gives
+// the values.
+func variables(b *budget, m *lang.Module, inputs map[string]Input) (cty.Value, hcl.Diagnostics) {
 	diags := undeclared(m, inputs)
 	values := make(map[string]cty.Value, len(m.Variables))
 
@@ -127,7 +135,9 @@ func Variables(m *lang.Module, inputs map[string]Input) (cty.Value, hcl.Diagnost
 		return vars, diags
 	}
 
-	return vars, append(diags, checkRules(m.Rules, vars)...)
+	diags = append(diags, checkRules(b, m.Rules, vars)...)
+
+	return vars, append(diags, b.within(diags)...)
 }
 
 // undeclared reports the inputs for which m declares no variable.
@@ -284,11 +294,11 @@ func check(v *lang.Variable, val cty.Value, rng hcl.Range) hcl.Diagnostics {
 	return k.diags
 }
 
-// checkRules evaluates the conditions of the rules over vars.
-func checkRules(rules []*lang.Rule, vars cty.Value) hcl.Diagnostics {
+// checkRules evaluates the conditions of the rules over vars, within b.
+func checkRules(b *budget, rules []*lang.Rule, vars cty.Value) hcl.Diagnostics {
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{varRoot: vars},
-		Functions: Functions(),
+		Functions: b.counted(Functions()),
 	}
 
 	var diags hcl.Diagnostics

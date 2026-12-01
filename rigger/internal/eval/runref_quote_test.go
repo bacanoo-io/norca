@@ -185,7 +185,7 @@ func TestEvaluate_QuoteRuntimeValueOutsideTemplate(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	vars, diags := Variables(m, nil)
+	vars, diags := Variables(t.Context(), m, nil, StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}

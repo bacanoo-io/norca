@@ -536,6 +536,11 @@ type Config struct {
 	// change needs a restart.
 	RiggerFetchLimits fetch.Limits
 
+	// RiggerEvaluationSteps bounds the steps of one evaluation of a module
+	// or a stack by Rigger on this server (rigger.Limits.Steps); one that
+	// is not positive takes the default of the library (riggerLimits).
+	RiggerEvaluationSteps int
+
 	// TelemetrySink is the in-memory sink of the agent's telemetry (what
 	// /v1/metrics shows). The metrics store reads the Raft commit and
 	// AppendEntries times from it; nil leaves them out.

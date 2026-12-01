@@ -38,7 +38,7 @@ func (e *Engine) resolveLocked(ctx context.Context, s *lang.Stack) hcl.Diagnosti
 // resolveCounted is resolveLocked of a stack or of the stack of a part;
 // total counts the modules of them all against Limits.Modules.
 func (e *Engine) resolveCounted(ctx context.Context, s *lang.Stack, total *int) hcl.Diagnostics {
-	rules, diags := eval.StackTrust(s, e.limits.FileBytes)
+	rules, diags := eval.StackTrust(ctx, s, e.limits.FileBytes, e.stepLimit())
 	if diags.HasErrors() {
 		return diags
 	}
@@ -494,7 +494,7 @@ func (e *Engine) syncStack(ctx context.Context, root fs.FS, dir string, upgrade 
 		return nil, nil, diags
 	}
 
-	rules, moreDiags := eval.StackTrust(s, e.limits.FileBytes)
+	rules, moreDiags := eval.StackTrust(ctx, s, e.limits.FileBytes, e.stepLimit())
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return nil, nil, diags
 	}

@@ -31,6 +31,7 @@ func TestLimits_validate(t *testing.T) {
 		{name: "depth", change: func(l *Limits) { l.Depth = 0 }, expected: "depth 0"},
 		{name: "modules", change: func(l *Limits) { l.Modules = 0 }, expected: "modules 0"},
 		{name: "duration", change: func(l *Limits) { l.Duration = -time.Second }, expected: "duration -1s"},
+		{name: "steps", change: func(l *Limits) { l.Steps = 0 }, expected: "steps 0"},
 	}
 
 	for _, tt := range tests {

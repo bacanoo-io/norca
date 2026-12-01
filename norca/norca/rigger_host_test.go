@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
@@ -208,4 +209,21 @@ func TestRiggerReleases_ApplyWarnings(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 3, rev.Number)
 	must.Eq(t, []string{`quota "q" is in use`}, rev.Warnings)
+}
+
+// The engines of a server have the limits of the library, the steps of an
+// evaluation from the configuration when it sets them, and the errors of
+// the steps name the setting.
+func TestRiggerLimits(t *testing.T) {
+	ci.Parallel(t)
+
+	lib := rigger.DefaultLimits()
+
+	limits := riggerLimits(0)
+	must.Eq(t, lib.Steps, limits.Steps)
+	must.Eq(t, lib.Duration, limits.Duration)
+	must.Eq(t, "rigger.evaluation_max_steps of the server configuration", limits.Settings.Steps)
+
+	must.Eq(t, 5000, riggerLimits(5000).Steps)
+	must.Eq(t, lib.Steps, riggerLimits(-1).Steps)
 }

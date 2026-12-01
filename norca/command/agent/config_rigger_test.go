@@ -34,6 +34,7 @@ server {
     fetch_file_max_bytes = "64MiB"
     fetch_tree_max_files = 5000
     fetch_mirror_max_bytes = "512MiB"
+    evaluation_max_steps = 5000
   }
 }`)
 	must.NoError(t, err)
@@ -43,10 +44,12 @@ server {
 	must.Eq(t, "64MiB", c.Server.Rigger.FetchFileMaxBytes)
 	must.Eq(t, 5000, c.Server.Rigger.FetchTreeMaxFiles)
 	must.Eq(t, "512MiB", c.Server.Rigger.FetchMirrorMaxBytes)
+	must.Eq(t, 5000, c.Server.Rigger.EvaluationMaxSteps)
 
 	blocks, err := convertNorcaServerBlocks(c.Server, c.Ports)
 	must.NoError(t, err)
 	must.Eq(t, fetch.Limits{TreeBytes: 2 << 30, FileBytes: 64 << 20, TreeFiles: 5000, MirrorBytes: 512 << 20}, blocks.riggerFetchLimits)
+	must.Eq(t, 5000, blocks.riggerEvaluationSteps)
 
 	// A size without a unit is a number of bytes, with or without quotes.
 	parsed, err = parseRiggerConfig(t, `server { rigger { fetch_tree_max_bytes = 4096  fetch_file_max_bytes = "512" } }`)
@@ -69,6 +72,7 @@ func TestConfig_Rigger_Defaults(t *testing.T) {
 	blocks, err := convertNorcaServerBlocks(DefaultConfig().Server, nil)
 	must.NoError(t, err)
 	must.Eq(t, fetch.Limits{}, blocks.riggerFetchLimits)
+	must.Eq(t, 0, blocks.riggerEvaluationSteps)
 
 	tests := []struct {
 		name     string
@@ -101,7 +105,7 @@ func TestConfig_Rigger_Merge(t *testing.T) {
 	first, err := parseRiggerConfig(t, `server { rigger { fetch_tree_max_bytes = "2GiB"  fetch_tree_max_files = 5000 } }`)
 	must.NoError(t, err)
 
-	second, err := parseRiggerConfig(t, `server { rigger { fetch_file_max_bytes = "8MiB"  fetch_tree_max_files = 7  fetch_mirror_max_bytes = "1GiB" } }`)
+	second, err := parseRiggerConfig(t, `server { rigger { fetch_file_max_bytes = "8MiB"  fetch_tree_max_files = 7  fetch_mirror_max_bytes = "1GiB"  evaluation_max_steps = 9 } }`)
 	must.NoError(t, err)
 
 	// A file without the block keeps it.
@@ -109,11 +113,12 @@ func TestConfig_Rigger_Merge(t *testing.T) {
 	must.NoError(t, err)
 
 	c := DefaultConfig().Merge(first).Merge(second).Merge(none)
-	must.Eq(t, &RiggerConfig{FetchTreeMaxBytes: "2GiB", FetchFileMaxBytes: "8MiB", FetchTreeMaxFiles: 7, FetchMirrorMaxBytes: "1GiB"}, c.Server.Rigger)
+	must.Eq(t, &RiggerConfig{FetchTreeMaxBytes: "2GiB", FetchFileMaxBytes: "8MiB", FetchTreeMaxFiles: 7, FetchMirrorMaxBytes: "1GiB", EvaluationMaxSteps: 9}, c.Server.Rigger)
 
 	blocks, err := convertNorcaServerBlocks(c.Server, c.Ports)
 	must.NoError(t, err)
 	must.Eq(t, fetch.Limits{TreeBytes: 2 << 30, FileBytes: 8 << 20, TreeFiles: 7, MirrorBytes: 1 << 30}, blocks.riggerFetchLimits)
+	must.Eq(t, 9, blocks.riggerEvaluationSteps)
 
 	// The merge and the copy do not share the blocks they are made of.
 	must.Eq(t, "", first.Server.Rigger.FetchFileMaxBytes)
@@ -189,6 +194,14 @@ func TestConfig_Rigger_Invalid(t *testing.T) {
 			must.ErrorContains(t, err, "invalid server rigger configuration: "+tt.expected)
 		})
 	}
+
+	// The steps of an evaluation are not negative.
+	steps := &RiggerConfig{EvaluationMaxSteps: -1}
+	_, err := steps.evaluationSteps()
+	must.ErrorContains(t, err, "rigger.evaluation_max_steps must not be negative, not -1")
+
+	_, err = convertNorcaServerBlocks(&ServerConfig{Rigger: steps}, nil)
+	must.ErrorContains(t, err, "invalid server rigger configuration: rigger.evaluation_max_steps must not be negative, not -1")
 
 	// A negative number of a file is refused as config validate and the
 	// start of the agent check it.

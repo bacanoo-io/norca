@@ -168,7 +168,8 @@ func RunTest(ctx context.Context, m *lang.Module, t *Test, cfg Config) Outcome {
 		ModuleName: m.Metadata.Name, ModuleVersion: m.Metadata.Version,
 	}
 
-	vars, res, diags := testEvaluate(ctx, m, t, facts, cfg)
+	b := newBudget(ctx, cfg.Steps)
+	vars, res, diags := testEvaluate(b, m, t, facts, cfg)
 
 	if t.ExpectError != "" {
 		switch {
@@ -188,7 +189,7 @@ func RunTest(ctx context.Context, m *lang.Module, t *Test, cfg Config) Outcome {
 		return Outcome{Failures: []string{"the module did not evaluate"}, Diagnostics: diags}
 	}
 
-	return checkAsserts(m, t, vars, facts, res, cfg)
+	return checkAsserts(b, m, t, vars, facts, res, cfg)
 }
 
 // holds reports whether one of the errors of diags holds text, in its place,
@@ -201,32 +202,33 @@ func holds(diags hcl.Diagnostics, text string) bool {
 	})
 }
 
-// testEvaluate gives the variables their values and evaluates the module.
-func testEvaluate(ctx context.Context, m *lang.Module, t *Test, facts Facts, cfg Config) (cty.Value, *Result, hcl.Diagnostics) {
-	inputs, diags := testInputs(t)
+// testEvaluate gives the variables their values and evaluates the module,
+// within b.
+func testEvaluate(b *budget, m *lang.Module, t *Test, facts Facts, cfg Config) (cty.Value, *Result, hcl.Diagnostics) {
+	inputs, diags := testInputs(b, t)
 	if diags.HasErrors() {
 		return cty.NilVal, nil, diags
 	}
 
-	vars, diags := Variables(m, inputs)
+	vars, diags := variables(b, m, inputs)
 	if diags.HasErrors() {
 		return cty.NilVal, nil, diags
 	}
 
 	cfg.Test = true
-	res, diags := Evaluate(ctx, m, vars, facts, cfg)
+	res, diags := evaluate(b, m, vars, facts, cfg)
 
 	return vars, res, diags
 }
 
 // testInputs evaluates the values of a test: an object, by variable.
-func testInputs(t *Test) (map[string]Input, hcl.Diagnostics) {
+func testInputs(b *budget, t *Test) (map[string]Input, hcl.Diagnostics) {
 	if t.Values == nil {
 		return nil, nil
 	}
 
-	v, diags := t.Values.Value(&hcl.EvalContext{Functions: Functions()})
-	if diags.HasErrors() {
+	v, diags := t.Values.Value(&hcl.EvalContext{Functions: b.counted(Functions())})
+	if diags = append(diags, b.within(diags)...); diags.HasErrors() {
 		return nil, diags
 	}
 
@@ -248,7 +250,7 @@ func testInputs(t *Test) (map[string]Input, hcl.Diagnostics) {
 }
 
 // checkAsserts evaluates the assertions of a test.
-func checkAsserts(m *lang.Module, t *Test, vars cty.Value, facts Facts, res *Result, cfg Config) Outcome {
+func checkAsserts(b *budget, m *lang.Module, t *Test, vars cty.Value, facts Facts, res *Result, cfg Config) Outcome {
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{
 			varRoot:    asLiterals(vars),
@@ -256,7 +258,7 @@ func checkAsserts(m *lang.Module, t *Test, vars cty.Value, facts Facts, res *Res
 			"resource": asLiterals(resourceObject(res.Resources)),
 			"output":   asLiterals(res.OutputValues),
 		},
-		Functions: moduleFunctions(m.FS, cfg.FileBytes),
+		Functions: moduleFunctions(m.FS, cfg.FileBytes, b),
 	}
 
 	var out Outcome
@@ -278,6 +280,11 @@ func checkAsserts(m *lang.Module, t *Test, vars cty.Value, facts Facts, res *Res
 		case v.False():
 			out.Failures = append(out.Failures, fmt.Sprintf("%s: %s", a.Condition.Range(), a.ErrorMessage))
 		}
+	}
+
+	if more := b.within(out.Diagnostics); len(more) > 0 {
+		out.Failures = append(out.Failures, "the assertions were not all evaluated")
+		out.Diagnostics = append(out.Diagnostics, more...)
 	}
 
 	return out

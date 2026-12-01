@@ -98,7 +98,7 @@ func TestVariables_SensitiveNotInErrors(t *testing.T) {
 				variablesHCL: "variable \"v\" {\n  " + tt.variable + "\n}\n",
 			}))
 
-			_, diags := eval.Variables(m, map[string]eval.Input{"v": {Value: tt.value}})
+			_, diags := eval.Variables(t.Context(), m, map[string]eval.Input{"v": {Value: tt.value}}, eval.StepLimit{})
 			if !diags.HasErrors() {
 				t.Fatal("no diagnostics; the value is meant to fail")
 			}

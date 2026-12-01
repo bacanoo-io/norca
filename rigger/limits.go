@@ -27,6 +27,25 @@ type Limits struct {
 	Modules int
 	// Duration bounds the time of one evaluation.
 	Duration time.Duration
+	// Steps bounds the steps of one evaluation: a call of a function, an
+	// item of the collection a function returns, an item a for expression
+	// or a splat iterates over; for setproduct, format, formatlist and
+	// indent each item or character of padding they would make, counted
+	// before they make it. The time (Duration) is looked at with each
+	// step. An evaluation is that of a module with its child modules, of a
+	// stack with its parts and releases, of a test, of the rules of the
+	// variables, of the trust blocks of a stack.
+	Steps int
+	// Settings name the settings of the host that set the limits, for the
+	// errors of a limit passed.
+	Settings LimitSettings
+}
+
+// LimitSettings are the names of the settings of a host that set Limits,
+// such as "rigger.evaluation_max_steps of the server configuration"; an
+// empty name is left out.
+type LimitSettings struct {
+	Steps string
 }
 
 // DefaultLimits returns the limits the engine uses unless the host sets
@@ -40,6 +59,7 @@ func DefaultLimits() Limits {
 		Depth:       8,
 		Modules:     1000,
 		Duration:    30 * time.Second,
+		Steps:       1_000_000,
 	}
 }
 
@@ -68,6 +88,10 @@ func (l Limits) validate() error {
 
 	if l.Duration <= 0 {
 		errs = append(errs, fmt.Errorf("duration %s is not positive", l.Duration))
+	}
+
+	if l.Steps <= 0 {
+		errs = append(errs, fmt.Errorf("steps %d is not positive", l.Steps))
 	}
 
 	return errors.Join(errs...)

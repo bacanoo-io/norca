@@ -43,6 +43,9 @@ type Config struct {
 	// Test asks for the values a test reads: Resource.Value and
 	// Result.OutputValues.
 	Test bool
+	// Steps bounds the steps of the evaluation (budget); its time is that
+	// of the context.
+	Steps StepLimit
 }
 
 // CheckKinds reports every resource of m and of its child modules whose
@@ -147,14 +150,21 @@ type Output struct {
 type run struct {
 	ctx       context.Context //nolint:containedctx // lives for one call of Evaluate
 	cfg       Config
+	budget    *budget
 	resources int
 	expansion expansion
 }
 
 // Evaluate evaluates m with the variables vars (from Variables) and the
 // facts of the installation: the locals and child modules, the checks, the
-// resources and the outputs (design 4.2).
+// resources and the outputs (design 4.2). It stops when ctx ends or past
+// cfg.Steps steps.
 func Evaluate(ctx context.Context, m *lang.Module, vars cty.Value, facts Facts, cfg Config) (*Result, hcl.Diagnostics) {
+	return evaluate(newBudget(ctx, cfg.Steps), m, vars, facts, cfg)
+}
+
+// evaluate is Evaluate within b, which a stack shares with its releases.
+func evaluate(b *budget, m *lang.Module, vars cty.Value, facts Facts, cfg Config) (*Result, hcl.Diagnostics) {
 	if m.Metadata.Library {
 		return nil, hcl.Diagnostics{{
 			Severity: hcl.DiagError, Summary: "Library module",
@@ -163,10 +173,10 @@ func Evaluate(ctx context.Context, m *lang.Module, vars cty.Value, facts Facts, 
 		}}
 	}
 
-	r := &run{ctx: ctx, cfg: cfg}
+	r := &run{ctx: b.ctx, cfg: cfg, budget: b}
 
 	res, outputs, diags := r.module(m, vars, facts, "")
-	if diags.HasErrors() {
+	if diags = append(diags, b.within(diags)...); diags.HasErrors() {
 		return nil, diags
 	}
 
@@ -225,7 +235,7 @@ func (r *run) module(m *lang.Module, vars cty.Value, facts Facts, prefix string)
 			moduleRoot: cty.EmptyObjectVal,
 			localsRoot: cty.EmptyObjectVal,
 		},
-		Functions: moduleFunctions(m.FS, r.cfg.FileBytes),
+		Functions: moduleFunctions(m.FS, r.cfg.FileBytes, r.budget),
 	}
 
 	res := &Result{}
@@ -254,7 +264,7 @@ func (r *run) module(m *lang.Module, vars cty.Value, facts Facts, prefix string)
 	}
 
 	for _, lr := range m.Resources {
-		if over := stopped(r.ctx, lr.Block.DefRange); over.HasErrors() {
+		if over, stop := r.budget.stopped(diags, lr.Block.DefRange.Ptr()); stop {
 			return nil, cty.NilVal, append(diags, over...)
 		}
 
@@ -305,20 +315,6 @@ func (r *run) check(x Resource, namespace string, rng hcl.Range) hcl.Diagnostics
 	}}
 }
 
-// stopped is the error of an evaluation whose time is up or that was
-// cancelled, where it stops.
-func stopped(ctx context.Context, rng hcl.Range) hcl.Diagnostics {
-	err := ctx.Err()
-	if err == nil {
-		return nil
-	}
-
-	return hcl.Diagnostics{{
-		Severity: hcl.DiagError, Summary: "Evaluation stopped",
-		Detail: "The evaluation was stopped: " + err.Error() + ".", Subject: rng.Ptr(),
-	}}
-}
-
 // count counts n more resources against the limit of the engine.
 func (r *run) count(n int, rng hcl.Range) hcl.Diagnostics {
 	diags := r.room(n, rng)
@@ -362,7 +358,7 @@ func (r *run) values(m *lang.Module, base *hcl.EvalContext, facts Facts, prefix 
 		n := nodes[key]
 		name := key[strings.IndexByte(key, '.')+1:]
 
-		if over := stopped(r.ctx, n.rng); over.HasErrors() {
+		if over, stop := r.budget.stopped(diags, n.rng.Ptr()); stop {
 			return append(diags, over...)
 		}
 
@@ -442,7 +438,7 @@ func (r *run) child(c *lang.Child, base *hcl.EvalContext, facts Facts, prefix st
 		return cty.DynamicVal, diags
 	}
 
-	vars, diags := Variables(c.Module, inputs)
+	vars, diags := variables(r.budget, c.Module, inputs)
 	if diags.HasErrors() {
 		return cty.NilVal, diags
 	}

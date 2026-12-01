@@ -105,8 +105,8 @@ func (e *Engine) evaluate(ctx context.Context, m *Module, in Install) (*Result, 
 	}
 
 	out, moreDiags := eval.Evaluate(ctx, m.mod, vars, facts, eval.Config{
-		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Jobs: e.jobs, Decoder: e.decoder,
-		Checker: e.checker, Kinds: e.kinds,
+		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Steps: e.stepLimit(),
+		Jobs: e.jobs, Decoder: e.decoder, Checker: e.checker, Kinds: e.kinds,
 	})
 	diags = append(diags, moreDiags...)
 
@@ -141,6 +141,11 @@ func (e *Engine) evaluationContext(ctx context.Context) (context.Context, contex
 	}
 
 	return context.WithCancel(ctx)
+}
+
+// stepLimit is the bound of the steps of an evaluation.
+func (e *Engine) stepLimit() eval.StepLimit {
+	return eval.StepLimit{Steps: e.limits.Steps, Setting: e.limits.Settings.Steps}
 }
 
 // checkInstall checks that the facts of an install are given.

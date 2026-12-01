@@ -1478,6 +1478,26 @@ leader's rights. So the core:
   reads the host's files; a host may add functions, a module can't;
 - has **limits** the host sets: size of a module and of a file, number of
   resources, depth and steps of evaluation, time;
+  since 2026-12-01 (review of 2026-11-28, R3, R5) the steps and the time
+  hold as follows. A step (`Limits.Steps`, 1,000,000 unless the host sets
+  another; on the servers `rigger.evaluation_max_steps`, named in the
+  error) is a call of a function, an item of the collection a function
+  returns, and an item a for expression or a splat iterates over, counted
+  before the iteration; `setproduct`, `format`, `formatlist` and `indent`
+  are counted by the items and the characters of padding they would make,
+  before they make them (`range` makes at most 1024). The time
+  (`Limits.Duration`) is looked at with each step, inside one expression
+  too, and between locals, resources and copies. Both are of one
+  evaluation: a module with its child modules, a stack with its parts and
+  releases, a test, the rules of the variables, the trust blocks of a
+  stack. Where a constant is read (a default, a file of values, the
+  metadata, a show_if), a for expression is refused. Not counted: the work
+  inside one step beyond what it counts (a function over a large value
+  that earlier steps made, such as `sort` of a list of a million items),
+  the length of strings (a string doubled by a template in each of many
+  locals), and operators and templates without a for or a call, which the
+  text bounds (20,000 operators); nor the memory of the process, which
+  waits for an evaluation in a process of its own;
   since 2026-11-24 (bug report of 2026-11-23, F8, K1, K7, E15) also: what
   the fetcher extracts of one commit (`fetch.Limits`: 4 GiB a tree, 1 GiB a
   file and 1,000,000 files unless the host sets others with

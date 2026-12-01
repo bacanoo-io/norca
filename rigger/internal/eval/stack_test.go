@@ -39,7 +39,7 @@ func order(t *testing.T, app, locals string) string {
 		t.Fatal(diags)
 	}
 
-	vars, diags := eval.Variables(s.Vars, nil)
+	vars, diags := eval.Variables(t.Context(), s.Vars, nil, eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
@@ -171,7 +171,7 @@ func TestStackTrust_Examples(t *testing.T) {
 				t.Fatalf("LoadStack(): %s", diags)
 			}
 
-			rules, diags := eval.StackTrust(s, limits.FileBytes)
+			rules, diags := eval.StackTrust(t.Context(), s, limits.FileBytes, eval.StepLimit{})
 			for _, d := range diags {
 				t.Errorf("StackTrust(): %s", d)
 			}

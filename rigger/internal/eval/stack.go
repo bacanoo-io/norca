@@ -82,7 +82,9 @@ type StackSecret struct {
 
 // stackRun evaluates a stack.
 type stackRun struct {
-	ctx       context.Context //nolint:containedctx // lives for one call of EvaluateStack
+	// budget is that of the whole evaluation: of the stack, its parts and
+	// its releases.
+	budget    *budget
 	stack     *lang.Stack
 	cfg       Config
 	generated Generated
@@ -111,11 +113,14 @@ type generatedUse struct {
 // EvaluateStack evaluates a stack with the values of its variables (from
 // Variables over Stack.Vars): its locals and releases in the order of their
 // references, each release a module evaluated with the values the stack
-// gives it, then its checks, secrets and outputs.
+// gives it, then its checks, secrets and outputs. It stops when ctx ends or
+// past cfg.Steps steps, those of its releases counted.
 func EvaluateStack(ctx context.Context, s *lang.Stack, vars cty.Value, generated Generated, cfg Config) (*StackResult, hcl.Diagnostics) {
-	res, _, diags := newStackRun(ctx, s, vars, generated, cfg, "").run()
+	b := newBudget(ctx, cfg.Steps)
 
-	return res, diags
+	res, _, diags := newStackRun(b, s, vars, generated, cfg, "").run()
+
+	return res, append(diags, b.within(diags)...)
 }
 
 // StackReleaseOrder returns the names of the releases of a stack in the
@@ -162,9 +167,9 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 	return out, diags
 }
 
-func newStackRun(ctx context.Context, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
+func newStackRun(b *budget, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
 	return &stackRun{
-		ctx: ctx, stack: s, cfg: cfg, generated: generated, res: &StackResult{Namespaces: map[string]string{}}, used: map[string]generatedUse{},
+		budget: b, stack: s, cfg: cfg, generated: generated, res: &StackResult{Namespaces: map[string]string{}}, used: map[string]generatedUse{},
 		prefix: prefix, partReleases: map[string][]string{},
 		base: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
@@ -174,7 +179,7 @@ func newStackRun(ctx context.Context, s *lang.Stack, vars cty.Value, generated G
 				localsRoot: cty.EmptyObjectVal,
 				stackRoot:  cty.EmptyObjectVal,
 			},
-			Functions: moduleFunctions(s.FS, cfg.FileBytes),
+			Functions: moduleFunctions(s.FS, cfg.FileBytes, b),
 		},
 	}
 }
@@ -360,7 +365,7 @@ func (r *stackRun) values() hcl.Diagnostics {
 		n := nodes[key]
 		name := key[strings.IndexByte(key, '.')+1:]
 
-		if over := stopped(r.ctx, n.rng); over.HasErrors() {
+		if over, stop := r.budget.stopped(diags, n.rng.Ptr()); stop {
 			return append(diags, over...)
 		}
 
@@ -494,7 +499,7 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		}
 	}
 
-	vars, diags := Variables(p.Stack.Vars, inputs)
+	vars, diags := variables(r.budget, p.Stack.Vars, inputs)
 	if diags.HasErrors() {
 		return cty.DynamicVal, diags
 	}
@@ -503,7 +508,7 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
 	view.Rigger.Namespace = partNamespace(r.stack, p)
 
-	sub := newStackRun(r.ctx, &view, vars, func(namespace, name string) (string, bool) {
+	sub := newStackRun(r.budget, &view, vars, func(namespace, name string) (string, bool) {
 		return r.generated(namespace, p.Name+"-"+name)
 	}, r.cfg, r.prefix+p.Name+"-")
 
@@ -596,7 +601,7 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 		return rr, diags
 	}
 
-	vars, moreDiags := Variables(rel.Module, inputs)
+	vars, moreDiags := variables(r.budget, rel.Module, inputs)
 	rr.Vars = vars
 
 	diags = append(diags, moreDiags...)
@@ -615,7 +620,7 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 		ModuleName: md.Name, ModuleVersion: md.Version,
 	}
 
-	res, moreDiags := Evaluate(r.ctx, rel.Module, vars, facts, r.cfg)
+	res, moreDiags := evaluate(r.budget, rel.Module, vars, facts, r.cfg)
 	diags = append(diags, moreDiags...)
 	rr.Result = res
 
@@ -858,9 +863,11 @@ type TrustRule struct {
 }
 
 // StackTrust evaluates the trust blocks of a stack: registry,
-// require_signature, public_keys (file() reads the files of the stack).
-func StackTrust(s *lang.Stack, fileBytes int64) ([]TrustRule, hcl.Diagnostics) {
-	ctx := &hcl.EvalContext{Functions: moduleFunctions(s.FS, fileBytes)}
+// require_signature, public_keys (file() reads the files of the stack). It
+// stops when ctx ends or past the steps of steps.
+func StackTrust(ctx context.Context, s *lang.Stack, fileBytes int64, steps StepLimit) ([]TrustRule, hcl.Diagnostics) {
+	budget := newBudget(ctx, steps)
+	evalCtx := &hcl.EvalContext{Functions: moduleFunctions(s.FS, fileBytes, budget)}
 
 	var (
 		rules []TrustRule
@@ -874,7 +881,7 @@ func StackTrust(s *lang.Stack, fileBytes int64) ([]TrustRule, hcl.Diagnostics) {
 			Keys     []string `hcl:"public_keys,optional"`
 		}
 
-		if moreDiags := decodeBody(b, ctx, &t); moreDiags.HasErrors() {
+		if moreDiags := decodeBody(b, evalCtx, &t); moreDiags.HasErrors() {
 			diags = append(diags, moreDiags...)
 
 			continue
@@ -892,5 +899,5 @@ func StackTrust(s *lang.Stack, fileBytes int64) ([]TrustRule, hcl.Diagnostics) {
 		rules = append(rules, TrustRule{Registry: t.Registry, Require: t.Require, Keys: t.Keys})
 	}
 
-	return rules, diags
+	return rules, append(diags, budget.within(diags)...)
 }

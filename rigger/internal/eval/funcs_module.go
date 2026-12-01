@@ -22,8 +22,8 @@ import (
 // moduleFunctions returns the functions of a module: the standard set, the
 // files of the module, and the references the cluster resolves at run time
 // (design 4.2). A file is read from fsys, the module's own files, and from
-// nowhere else (design 12.4).
-func moduleFunctions(fsys fs.FS, fileBytes int64) map[string]function.Function {
+// nowhere else (design 12.4). Each counts its steps against b.
+func moduleFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function.Function {
 	funcs := Functions()
 	for name, f := range map[string]function.Function{
 		"file":              fileFunc(fsys, fileBytes),
@@ -38,10 +38,13 @@ func moduleFunctions(fsys fs.FS, fileBytes int64) map[string]function.Function {
 		funcs[name] = refuseRuntime(name, hideSensitive(f))
 	}
 
+	funcs = b.counted(funcs)
+
 	// Last, with a copy of the functions before it: a template has no
 	// templatefile. A template that renders itself would end the process
 	// with a stack overflow, which no recover catches.
-	funcs["templatefile"] = refuseRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs))))
+	funcs["templatefile"] = b.countedFunction(
+		refuseRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs)))), nil)
 
 	return funcs
 }

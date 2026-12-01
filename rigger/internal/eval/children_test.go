@@ -24,7 +24,7 @@ func evaluateAt(t *testing.T, fsys fstest.MapFS, dir string) (*eval.Result, hcl.
 		t.Fatal(diags)
 	}
 
-	vars, diags := eval.Variables(m, nil)
+	vars, diags := eval.Variables(t.Context(), m, nil, eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}

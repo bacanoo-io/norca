@@ -66,7 +66,7 @@ func TestVariables_Redis(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, diags := eval.Variables(m, values(t, tt.values))
+			_, diags := eval.Variables(t.Context(), m, values(t, tt.values), eval.StepLimit{})
 
 			if tt.expected == "" {
 				if diags.HasErrors() {
@@ -148,7 +148,7 @@ users = [{ name = "a", tags = ["ok", "NO"] }]`, expected: `var.users[0].tags[1] 
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			vars, diags := eval.Variables(m, values(t, tt.values))
+			vars, diags := eval.Variables(t.Context(), m, values(t, tt.values), eval.StepLimit{})
 
 			if tt.expected == "" {
 				if diags.HasErrors() {
@@ -204,7 +204,7 @@ func TestVariables_Examples(t *testing.T) {
 					t.Fatal(diags)
 				}
 
-				if _, diags := eval.Variables(m, inputs); diags.HasErrors() {
+				if _, diags := eval.Variables(t.Context(), m, inputs, eval.StepLimit{}); diags.HasErrors() {
 					t.Error(diags)
 				}
 			})
@@ -228,7 +228,7 @@ func TestVariables_ExampleStacks(t *testing.T) {
 		// A stack without a value file is one that needs no value.
 		files := s.ValueFiles
 		if len(files) == 0 {
-			if _, diags := eval.Variables(s.Vars, nil); diags.HasErrors() {
+			if _, diags := eval.Variables(t.Context(), s.Vars, nil, eval.StepLimit{}); diags.HasErrors() {
 				t.Errorf("%s has no value file, neither in values/ nor in examples/, and needs values: %s", dir, diags)
 			}
 		}
@@ -247,7 +247,7 @@ func TestVariables_ExampleStacks(t *testing.T) {
 					t.Fatal(diags)
 				}
 
-				if _, diags := eval.Variables(s.Vars, inputs); diags.HasErrors() {
+				if _, diags := eval.Variables(t.Context(), s.Vars, inputs, eval.StepLimit{}); diags.HasErrors() {
 					t.Error(diags)
 				}
 			})
@@ -290,7 +290,7 @@ func TestVariables_LongNumbers(t *testing.T) {
 				t.Fatal(diags)
 			}
 
-			_, diags = eval.Variables(m, inputs)
+			_, diags = eval.Variables(t.Context(), m, inputs, eval.StepLimit{})
 
 			if tt.expected == "" {
 				if diags.HasErrors() {

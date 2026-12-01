@@ -77,6 +77,7 @@ func (s *Server) riggerEngine(h *riggerHosts, opts ...rigger.Option) (*rigger.En
 	}
 
 	base := []rigger.Option{
+		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
 		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
@@ -89,6 +90,22 @@ func (s *Server) riggerEngine(h *riggerHosts, opts ...rigger.Option) (*rigger.En
 	}
 
 	return rigger.New(append(base, opts...)...)
+}
+
+// riggerStepsSetting names the setting of the steps of an evaluation in
+// its error.
+const riggerStepsSetting = "rigger.evaluation_max_steps of the server configuration"
+
+// riggerLimits returns the limits of the engines of a server: those of the
+// library, with the steps of an evaluation of the configuration when they
+// are positive.
+func riggerLimits(steps int) rigger.Limits {
+	limits := rigger.DefaultLimits()
+	if steps > 0 {
+		limits.Steps = steps
+	}
+	limits.Settings.Steps = riggerStepsSetting
+	return limits
 }
 
 // riggerDir returns the directory of the data of Rigger on this server:

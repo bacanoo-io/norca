@@ -30,7 +30,7 @@ func evaluate(t *testing.T, fsys fs.FS, src string) (*eval.Result, hcl.Diagnosti
 
 	m := load(t, fsys)
 
-	vars, diags := eval.Variables(m, values(t, src))
+	vars, diags := eval.Variables(t.Context(), m, values(t, src), eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}

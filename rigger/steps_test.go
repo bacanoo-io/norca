@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rigger_test
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/hashicorp/hcl/v2"
+
+	rigger "github.com/bacanoo-io/norca/rigger"
+)
+
+// stepsEngine is an engine with the limits of steps and of time given.
+func stepsEngine(t *testing.T, steps int, d time.Duration) *rigger.Engine {
+	t.Helper()
+
+	limits := rigger.DefaultLimits()
+	limits.Steps, limits.Duration = steps, d
+
+	e, err := rigger.New(rigger.WithLimits(limits), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// evaluateFiles loads a module of the files given and evaluates it.
+func evaluateFiles(t *testing.T, e *rigger.Engine, files fstest.MapFS) hcl.Diagnostics {
+	t.Helper()
+
+	files[metadataFile] = &fstest.MapFile{Data: []byte("module {\n  name    = \"m\"\n  version = \"0.1.0\"\n}\n")}
+
+	m, diags := e.LoadModule(t.Context(), files)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: "m", Namespace: testNamespace, Region: "eu"})
+
+	return diags
+}
+
+// An evaluation counts its steps: each function call, each item a function
+// returns or a for expression iterates over; a call that makes a large
+// value from small arguments is counted by what it makes, before it makes
+// it. Past the limit of the engine the evaluation stops, also where try()
+// catches the error (review 2026-11-28 R5).
+func TestEvaluate_Steps(t *testing.T) {
+	t.Parallel()
+
+	const overSteps = "more than 1000 steps"
+
+	tests := []struct {
+		name     string
+		local    string
+		expected string
+	}{
+		{name: "within the limit", local: "[for a in range(10) : [for b in range(10) : a + b]]"},
+		{name: "nested for expressions", local: "[for a in range(100) : [for b in range(100) : a + b]]", expected: overSteps},
+		{name: "a for expression over a literal", local: "[for a in [1, 2, 3] : [for b in range(1000) : b]]", expected: overSteps},
+		{name: "a splat", local: "[for a in range(600) : {v = a}][*].v", expected: overSteps},
+		{name: "setproduct", local: "length(setproduct(range(100), range(100), range(100)))", expected: overSteps},
+		{name: "the padding of format", local: `format("%999999999s", "")`, expected: overSteps},
+		{name: "the padding of formatlist", local: `formatlist("%.999999999f", [1])`, expected: overSteps},
+		{name: "indent", local: "indent(999999999, \"a\\nb\")", expected: overSteps},
+		{name: "the items a function returns", local: "concat(range(600), range(600))", expected: overSteps},
+		{name: "caught by try", local: "try([for a in range(1000) : [for b in range(2) : b]], 0)", expected: overSteps},
+		{name: "in a template", local: "templatefile(\"files/t\", {})", expected: overSteps},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			diags := evaluateFiles(t, stepsEngine(t, 1000, time.Minute), fstest.MapFS{
+				"locals.hcl": {Data: []byte("locals {\n  x = " + tt.local + "\n}\n")},
+				"files/t":    {Data: []byte("%{for a in range(1000)}%{for b in range(2)}${b}%{endfor}%{endfor}")},
+			})
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("Evaluate() = %v", diags)
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("Evaluate() = %.300q, want %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}
+
+// The time of an evaluation is looked at with each step, inside one
+// expression too: the expression of the review took 21 seconds against a
+// limit of 50 milliseconds.
+func TestEvaluate_TimeInsideAnExpression(t *testing.T) {
+	t.Parallel()
+
+	e := stepsEngine(t, 1<<40, 50*time.Millisecond)
+	start := time.Now()
+
+	diags := evaluateFiles(t, e, fstest.MapFS{
+		"locals.hcl": {Data: []byte("locals {\n  big = length(flatten([for a in range(1024) : [for b in range(1024) : a + b]]))\n}\n")},
+	})
+
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("Evaluate() took %s against a limit of 50ms", took)
+	}
+
+	if !strings.Contains(diags.Error(), "deadline exceeded") {
+		t.Errorf("Evaluate() = %.300q, want the evaluation stopped by its time", diags.Error())
+	}
+}
+
+// The rules of the variables are bounded as the evaluation is.
+func TestCheckValues_Steps(t *testing.T) {
+	t.Parallel()
+
+	e := stepsEngine(t, 1000, time.Minute)
+
+	m, diags := e.LoadModule(t.Context(), fstest.MapFS{
+		metadataFile: {Data: []byte("module {\n  name    = \"m\"\n  version = \"0.1.0\"\n}\n")},
+		variablesFile: {Data: []byte("variable \"n\" {\n  default = 1000\n}\n\nrule \"r\" {\n" +
+			"  condition     = length([for a in range(var.n) : [for b in range(2) : b]]) > 0\n  error_message = \"x\"\n}\n")},
+	})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if diags := e.CheckValues(t.Context(), m, nil); !strings.Contains(diags.Error(), "more than 1000 steps") {
+		t.Errorf("CheckValues() = %.300q, want the steps over the limit", diags.Error())
+	}
+}
+
+// The error of the steps past the limit names the setting of the host that
+// raises it.
+func TestEvaluate_StepsNameTheSetting(t *testing.T) {
+	t.Parallel()
+
+	limits := rigger.DefaultLimits()
+	limits.Steps, limits.Settings.Steps = 10, "steps of the test"
+
+	e, err := rigger.New(rigger.WithLimits(limits), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	diags := evaluateFiles(t, e, fstest.MapFS{"locals.hcl": {Data: []byte("locals {\n  x = [for a in range(20) : a]\n}\n")}})
+
+	if expected := "more than 10 steps, the limit of the engine (the setting steps of the test)"; !strings.Contains(diags.Error(), expected) {
+		t.Errorf("Evaluate() = %.300q, want %q", diags.Error(), expected)
+	}
+}

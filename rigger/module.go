@@ -257,7 +257,7 @@ func (e *Engine) variables(ctx context.Context, m *Module, values Values) (cty.V
 		inputs[name] = eval.Input{Value: v.Value, Range: v.Range}
 	}
 
-	vars, diags := eval.Variables(m.mod, inputs)
+	vars, diags := eval.Variables(ctx, m.mod, inputs, e.stepLimit())
 	span.End(ctx, diagsErr(diags))
 
 	return vars, diags

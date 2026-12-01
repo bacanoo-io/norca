@@ -415,6 +415,7 @@ func (s *Server) riggerServerEngine(token, namespace, registry string, serverRen
 // cluster: what Rigger.Detail and Rigger.Icon need.
 func (s *Server) riggerFetchEngine(fetcher source.Fetcher) (*rigger.Engine, error) {
 	return rigger.New(
+		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
 		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
