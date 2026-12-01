@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/dustin/go-humanize"
 )
@@ -25,8 +27,16 @@ import (
 // configuration. The steps of one evaluation of a module or a stack (a
 // call of a function, an item a for expression iterates over) are bounded
 // too, 1000000 unless evaluation_max_steps sets another number; an
-// evaluation past it fails with the setting in its error. The servers read
-// the block when they start.
+// evaluation past it fails with the setting in its error. A server evaluates
+// the modules and stacks of an operation (a plan or an apply of a stack, an
+// install) in a process of its own, which it kills when one evaluation takes
+// longer than evaluation_max_time (60s); on Linux the process may take
+// evaluation_max_memory (1GiB) of memory beyond what it has when it starts.
+// An evaluation past either fails its operation, which names the setting;
+// the server goes on. (Rigger stops each evaluation itself after 30s, the
+// variables and the module or stack being one each, and ends a process that
+// has not answered within 75s, so a time above 75s changes nothing.) The
+// servers read the block when they start.
 //
 //	rigger {
 //	  fetch_tree_max_bytes   = "1GiB"
@@ -34,6 +44,8 @@ import (
 //	  fetch_tree_max_files   = 100000
 //	  fetch_mirror_max_bytes = "1GiB"
 //	  evaluation_max_steps   = 1000000
+//	  evaluation_max_memory  = "1GiB"
+//	  evaluation_max_time    = "60s"
 //	}
 type RiggerConfig struct {
 	// FetchTreeMaxBytes bounds the files of the tree of one fetched commit
@@ -54,6 +66,14 @@ type RiggerConfig struct {
 	// EvaluationMaxSteps bounds the steps of one evaluation of a module or
 	// a stack.
 	EvaluationMaxSteps int `hcl:"evaluation_max_steps"`
+
+	// EvaluationMaxMemory bounds the memory of the process of the
+	// evaluations of an operation (Linux only).
+	EvaluationMaxMemory string `hcl:"evaluation_max_memory"`
+
+	// EvaluationMaxTime bounds one evaluation in the process of the
+	// evaluations: the server kills a process that takes longer.
+	EvaluationMaxTime string `hcl:"evaluation_max_time"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -91,6 +111,12 @@ func (a *RiggerConfig) Merge(b *RiggerConfig) *RiggerConfig {
 	}
 	if b.EvaluationMaxSteps != 0 {
 		result.EvaluationMaxSteps = b.EvaluationMaxSteps
+	}
+	if b.EvaluationMaxMemory != "" {
+		result.EvaluationMaxMemory = b.EvaluationMaxMemory
+	}
+	if b.EvaluationMaxTime != "" {
+		result.EvaluationMaxTime = b.EvaluationMaxTime
 	}
 	return result
 }
@@ -141,4 +167,30 @@ func (r *RiggerConfig) evaluationSteps() (int, error) {
 		return 0, fmt.Errorf("rigger.evaluation_max_steps must not be negative, not %d", r.EvaluationMaxSteps)
 	}
 	return r.EvaluationMaxSteps, nil
+}
+
+// processLimits converts the memory and the time of the evaluation process
+// and validates them; one that is not set, or is 0, stays 0: the server
+// takes its default for it (norca.Config.RiggerProcessLimits).
+func (r *RiggerConfig) processLimits() (norca.RiggerProcessLimits, error) {
+	var limits norca.RiggerProcessLimits
+	if r == nil {
+		return limits, nil
+	}
+	if r.EvaluationMaxMemory != "" {
+		// A size has no sign: a negative one does not parse.
+		v, err := humanize.ParseBytes(r.EvaluationMaxMemory)
+		if err != nil || v > math.MaxInt64 {
+			return norca.RiggerProcessLimits{}, fmt.Errorf("rigger.evaluation_max_memory must be a size that is not negative, not %s", r.EvaluationMaxMemory)
+		}
+		limits.Memory = int64(v)
+	}
+	if r.EvaluationMaxTime != "" {
+		d, err := time.ParseDuration(r.EvaluationMaxTime)
+		if err != nil || d < 0 {
+			return norca.RiggerProcessLimits{}, fmt.Errorf("rigger.evaluation_max_time must be a duration that is not negative, not %s", r.EvaluationMaxTime)
+		}
+		limits.Time = d
+	}
+	return limits, nil
 }

@@ -11,6 +11,7 @@ import (
 
 	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
+	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
@@ -39,6 +40,9 @@ type norcaServerBlocks struct {
 	// riggerEvaluationSteps bounds the steps of an evaluation; 0 keeps the
 	// default.
 	riggerEvaluationSteps int
+	// riggerProcessLimits bound the process of the evaluations; a limit of
+	// 0 keeps the default.
+	riggerProcessLimits norca.RiggerProcessLimits
 
 	// secretsExpiryWarning is the expiry warning window of the secrets
 	// watcher; 0 keeps the server default.
@@ -115,6 +119,9 @@ func convertNorcaServerBlocks(s *ServerConfig, ports *Ports) (*norcaServerBlocks
 		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)
 	}
 	if out.riggerEvaluationSteps, err = s.Rigger.evaluationSteps(); err != nil {
+		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)
+	}
+	if out.riggerProcessLimits, err = s.Rigger.processLimits(); err != nil {
 		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)
 	}
 	if out.secretsAudit, err = s.Secrets.toAuditFileConfig(); err != nil {
