@@ -15,17 +15,22 @@ import (
 // modules have other digests than the committed ones. rigger/.gitattributes
 // keeps them LF; this test fails when a file got CRLF anyway.
 func TestFS_LineEnds(t *testing.T) {
+	t.Parallel()
+
 	err := fs.WalkDir(FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
+
 		data, err := fs.ReadFile(FS(), path)
 		if err != nil {
 			return err
 		}
+
 		if bytes.IndexByte(data, '\r') >= 0 {
 			t.Errorf("%s holds a carriage return: the embedded files must have LF line ends (rigger/.gitattributes)", path)
 		}
+
 		return nil
 	})
 	if err != nil {

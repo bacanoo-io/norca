@@ -134,8 +134,10 @@ removed.
   secret store and the Variable but never in a revision; runtime references
   in the job as written; one release installed, listed and uninstalled;
   and phase 0's spike of the release API.
-- `make vet race lint check-licenses` is clean; golangci-lint v2
-  with the configuration of the Go skills. No dependency is under the
+- `make vet race lint check-licenses` is clean (2026-12-01), and CI keeps
+  it so (`.github/workflows/test.yml`: the tests with `-race`, the tests on
+  Windows too, golangci-lint v2.15.0 with `.golangci.yml`, the
+  configuration of the Go skills, over both modules). No dependency is under the
   Business Source License: Rigger takes over no code that is not open source.
 
 ## What is not there yet
