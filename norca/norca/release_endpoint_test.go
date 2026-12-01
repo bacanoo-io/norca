@@ -506,6 +506,39 @@ func TestRelease_PlanOfAnInstall(t *testing.T) {
 	must.ErrorContains(t, err, `namespace "later" of the release not found`)
 }
 
+// A plan checks an ACL policy as the apply of it does (ACLPolicy.Validate
+// of ACL.UpsertPolicies): a job_acl with a job and no namespace, or rules
+// that do not parse, carry the error the apply would fail with (review R4
+// of Rigger).
+func TestRelease_PlanValidatesACLPolicy(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	policy := func(name, rules string, jobACL *structs.JobACL) *structs.ReleaseResource {
+		return &structs.ReleaseResource{Type: structs.ReleaseResourceACLPolicy, ACLPolicy: &structs.ACLPolicy{
+			Name: name, Rules: rules, JobACL: jobACL,
+		}}
+	}
+	resp, err := c.apply("default", "policies", &structs.ReleaseApplyRequest{
+		DryRun: true, Pack: &structs.ReleasePack{Name: "policies"}, Resources: []*structs.ReleaseResource{
+			policy("plan-ok", `namespace "default" { policy = "read" }`, &structs.JobACL{Namespace: "default", JobID: "web"}),
+			policy("plan-no-namespace", `namespace "default" { policy = "read" }`, &structs.JobACL{JobID: "web"}),
+			policy("plan-bad-rules", `namespace "default" { policy = `, nil),
+		},
+	})
+	must.NoError(t, err)
+
+	errs := map[string]string{}
+	for _, ch := range resp.Changes {
+		errs[ch.Name] = ch.Error
+	}
+	must.Eq(t, "", errs["plan-ok"])
+	must.StrContains(t, errs["plan-no-namespace"], "namespace must be set to set job ID")
+	must.StrContains(t, errs["plan-bad-rules"], "failed to parse rules")
+	must.StrNotContains(t, errs["plan-no-namespace"], "\n", must.Sprint("the error of a change is one line"))
+}
+
 // A count that the autoscaler or a job scale set on a group an enabled
 // scaling policy scales is no drift (gitops-rigger-design.md 6.3): before,
 // every scaled job of a release reported Drifted "modified".

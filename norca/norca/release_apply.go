@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hashicorp/go-multierror"
+
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -1548,6 +1550,22 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 				change.Action = structs.ReleaseChangeUpdate
 			default:
 				change.Action = structs.ReleaseChangeUnchanged
+			}
+			// An ACL policy is checked as ACL.UpsertPolicies checks it at the
+			// apply: its name, its rules, its job binding.
+			if res.Type == structs.ReleaseResourceACLPolicy {
+				if err := res.ACLPolicy.Validate(); err != nil {
+					change.Error = err.Error()
+					// One line for a plan: the errors of the list joined.
+					var mErr *multierror.Error
+					if errors.As(err, &mErr) {
+						texts := make([]string, 0, len(mErr.Errors))
+						for _, e := range mErr.Errors {
+							texts = append(texts, e.Error())
+						}
+						change.Error = strings.Join(texts, "; ")
+					}
+				}
 			}
 		}
 		// An apply with this token would be refused, unless the release
