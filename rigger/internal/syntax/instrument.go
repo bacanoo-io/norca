@@ -31,7 +31,8 @@ const SummaryStopped = "Evaluation stopped"
 // within bounds, where HCL itself has no hook: the collection of each for
 // expression and the source of each splat are wrapped (countedExpr), so
 // that the items they iterate over are counted as steps before the
-// iteration, and a for is refused where a constant is read. The text is
+// iteration, and a for is refused where a constant is read; an arithmetic
+// operator checks the digits of its result (checkedOps). The text is
 // changed once, as it is parsed, before anyone else holds it.
 func instrument(node hclsyntax.Node) {
 	hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
@@ -40,6 +41,10 @@ func instrument(node hclsyntax.Node) {
 			e.CollExpr = counted(e.CollExpr, true)
 		case *hclsyntax.SplatExpr:
 			e.Source = counted(e.Source, false)
+		case *hclsyntax.BinaryOpExpr:
+			if op, ok := checkedOps[e.Op]; ok {
+				e.Op = op
+			}
 		}
 
 		return nil

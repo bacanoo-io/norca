@@ -1491,7 +1491,12 @@ leader's rights. So the core:
   evaluation: a module with its child modules, a stack with its parts and
   releases, a test, the rules of the variables, the trust blocks of a
   stack. Where a constant is read (a default, a file of values, the
-  metadata, a show_if), a for expression is refused. Not counted: the work
+  metadata, a show_if), a for expression is refused. A number of more than
+  1000 digits is an error where it is computed (R6): an arithmetic
+  operator, the result or an argument of a function (a string made a
+  number), `jsondecode`, a variable given a string for a number; so no
+  number over the bound reaches a template, `tostring` or an encoder,
+  which write it in time by the square of its digits. Not counted: the work
   inside one step beyond what it counts (a function over a large value
   that earlier steps made, such as `sort` of a list of a million items),
   the length of strings (a string doubled by a template in each of many

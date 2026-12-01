@@ -234,43 +234,16 @@ func (f format) number(v cty.Value) (string, error) {
 // give: it has no digits, and no format has another way to write it.
 var errInfinite = errors.New("the number is infinite and can't be written")
 
-// errDigits is the error of a number too long to write: the time to write
-// one grows by the square of its digits, where no time limit is looked at.
-// A literal is bounded as the module is read (syntax.MaxNumberDigits); this
-// is the same bound for a number that was computed, or read from JSON.
-var errDigits = fmt.Errorf("the number has more than %d digits, the limit of the engine", syntax.MaxNumberDigits)
-
-// The binary exponents past which a number has more digits than the bound
-// whatever its digits are: before the point from 2^3322, which is over
-// 10^1000, and after it under 2^-3326, which is under 10^-1001 (a digit of
-// ten is 3.3219 bits). Between them the text of the number is short.
-const (
-	maxWholeExp    = syntax.MaxNumberDigits * 3322 / 1000
-	minFractionExp = -(syntax.MaxNumberDigits+1)*3322/1000 - 1
-)
-
 // numberText writes a number in digits, without an exponent, or says why
-// it can't be written. The exponent is read first, which costs nothing: a
-// number far over the bound is refused before any of it is written. The
-// digits are counted as package syntax counts those of a literal, so that a
-// number written into a text the engine reads again is read there.
+// it can't be written: infinite, or of more digits than the bound
+// (syntax.NumberText, which a number an evaluation computes is held to
+// already).
 func numberText(n *big.Float) (string, error) {
 	if n.IsInf() {
 		return "", errInfinite
 	}
 
-	if exp := n.MantExp(nil); exp > maxWholeExp || exp < minFractionExp {
-		return "", errDigits
-	}
-
-	text := n.Text('f', -1)
-
-	whole, fraction, _ := strings.Cut(strings.TrimPrefix(text, "-"), ".")
-	if len(strings.TrimLeft(whole, "0"))+len(fraction) > syntax.MaxNumberDigits {
-		return "", errDigits
-	}
-
-	return text, nil
+	return syntax.NumberText(n)
 }
 
 // numberError is the error of a number that can't be written.

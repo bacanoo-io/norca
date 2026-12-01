@@ -21,14 +21,46 @@ import (
 // Functions returns the standard set of functions of Rigger (design 11): those
 // of the HCL standard library under the names module authors know from
 // other HCL tools. None of them reads a file, the environment or the
-// network, and none reads a runtime value (refuseRuntime).
+// network, and none reads a runtime value (refuseRuntime). Each refuses a
+// number of more digits than the bound (checkedNumbers).
 func Functions() map[string]function.Function {
 	funcs := standardFunctions()
 	for name, f := range funcs {
-		funcs[name] = refuseRuntime(name, hideSensitive(f))
+		funcs[name] = refuseRuntime(name, hideSensitive(checkedNumbers(f)))
 	}
 
 	return funcs
+}
+
+// checkedNumbers returns f, which refuses a number of more digits than the
+// bound among its arguments (a string HCL made a number for a parameter
+// that takes one) and as its result: a function is where a number grows or
+// is read from a text, and a number is written wherever it becomes a
+// string, which takes time by the square of its digits.
+func checkedNumbers(f function.Function) function.Function {
+	spec := wrapperSpec(f)
+	spec.Type = f.ReturnTypeForValues
+
+	spec.Impl = func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+		for i, a := range args {
+			if err := syntax.CheckNumber(a); err != nil {
+				return cty.NilVal, function.NewArgError(i, err)
+			}
+		}
+
+		v, err := f.Call(args)
+		if err != nil {
+			return v, err
+		}
+
+		if err := syntax.CheckNumber(v); err != nil {
+			return cty.NilVal, err
+		}
+
+		return v, nil
+	}
+
+	return function.New(spec)
 }
 
 // standardFunctions are the functions of Functions, as they are written.
@@ -95,9 +127,10 @@ func numeric(f function.Function, compute func(a, b float64) float64) function.F
 	return function.New(spec)
 }
 
-// jsonDecode is jsondecode(str) within the bound of the nesting: the
-// decoder of cty recurses as deep as the text. What it gives holds no
-// character of a runtime reference.
+// jsonDecode is jsondecode(str) within the bound of the nesting, which the
+// decoder of cty recurses as deep as, and of the digits of its numbers: a
+// short text is a number of millions of digits (1e3000000). What it gives
+// holds no character of a runtime reference.
 var jsonDecode = function.New(&function.Spec{
 	Params: []function.Parameter{{Name: "str", Type: cty.String}},
 	Type: func(args []cty.Value) (cty.Type, error) {
@@ -119,6 +152,10 @@ var jsonDecode = function.New(&function.Spec{
 		// would be forged by its escapes (holdsDelimiter).
 		if holdsDelimiter(v) {
 			return cty.NilVal, function.NewArgError(0, runref.ErrDelimiter)
+		}
+
+		if err := walkNumbers(v, digitsError); err != nil {
+			return cty.NilVal, err
 		}
 
 		return v, nil

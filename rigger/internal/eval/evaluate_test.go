@@ -577,9 +577,12 @@ func TestEvaluate_InfiniteNumbers(t *testing.T) {
 }
 
 // A number of more digits than the bound is an error where the module
-// writes it, as a literal over the bound is when the module is read: the
-// time to write a number grows by the square of its digits. The numbers of
-// the tests are products, which no literal bound sees.
+// computes it, as a literal over the bound is when the module is read: the
+// time to write a number grows by the square of its digits, and a number is
+// written wherever it becomes a string, in a template, tostring or an
+// encoder (review 2026-11-28 R6). An operator, the result of a function, an
+// argument a string became and a decoded JSON are each bounded; the places
+// that write a number still refuse one over the bound.
 func TestEvaluate_LongNumbers(t *testing.T) {
 	t.Parallel()
 
@@ -587,6 +590,7 @@ func TestEvaluate_LongNumbers(t *testing.T) {
 		long  = "1e999 * 1e999"
 		short = "1e-999 * 1e-999"
 		over  = "the number has more than 1000 digits, the limit of the engine."
+		opErr = "Operation failed; Error during operation: " + over
 	)
 
 	writtenNumbers(t, []writtenNumber{
@@ -594,33 +598,76 @@ func TestEvaluate_LongNumbers(t *testing.T) {
 			name:     "an output",
 			file:     outputsHCL,
 			src:      "output \"o\" {\n  value = [" + long + "]\n}\n",
-			expected: "outputs.hcl:2,11-26: Value not encoded; The value of output o could not be encoded: " + over,
+			expected: "outputs.hcl:2,12-25: " + opErr,
 		},
 		{
 			name:     "an attribute of a resource",
 			file:     xACL,
 			src:      "policy \"x\" {\n  level = " + short + "\n}\n",
-			expected: "x.acl.hcl:1,1-11: Value not encoded; The value of acl-policy x could not be encoded: " + over,
+			expected: "x.acl.hcl:2,11-26: " + opErr,
 		},
 		{
 			name:     "an attribute of a block written for a decoder of the host",
 			file:     xObject,
 			src:      "object \"x\" {\n  spec {\n    a = " + long + "\n  }\n}\n",
-			expected: "x.object.hcl:3,9-22: Value not encoded; The value of a could not be encoded: " + over,
+			expected: "x.object.hcl:3,9-22: " + opErr,
 		},
 		{
 			name:     "an item of a Variable",
 			file:     xVar,
 			src:      "variable \"x\" {\n  path = \"p\"\n\n  items {\n    n = " + long + "\n  }\n}\n",
-			expected: "x.var.hcl:1,1-13: Invalid item; The item n of the Variable has no text: " + over,
+			expected: opErr,
 		},
 		{
 			name:     "the value of an encoder",
 			file:     xACL,
 			src:      "policy \"x\" {\n  rules = yamlencode({ a = " + short + " })\n}\n",
-			expected: `x.acl.hcl:2,11-22: Error in function call; Call to function "yamlencode" failed: a: ` + over,
+			expected: opErr,
+		},
+		{
+			name:     "a template",
+			file:     localsHCL,
+			src:      "locals {\n  s = \"n=${" + long + "}\"\n}\n",
+			expected: opErr,
+		},
+		{
+			name:     "a decoded JSON",
+			file:     localsHCL,
+			src:      "locals {\n  s = \"n=${jsondecode(\"1e3000000\")}\"\n}\n",
+			expected: `Call to function "jsondecode" failed: ` + over,
+		},
+		{
+			name:     "the result of a function",
+			file:     localsHCL,
+			src:      "locals {\n  s = tostring(parseint(\"" + strings.Repeat("f", 900) + "\", 16))\n}\n",
+			expected: `Call to function "parseint" failed: ` + over,
+		},
+		{
+			name:     "a number a string became",
+			file:     localsHCL,
+			src:      "locals {\n  s = \"n=${tonumber(\"1e3000000\")}\"\n}\n",
+			expected: `Call to function "tonumber" failed: ` + over,
+		},
+		{
+			name:     "an argument a string became",
+			file:     localsHCL,
+			src:      "locals {\n  s = range(\"0\", \"1e1100\", \"1e1099\")\n}\n",
+			expected: over,
 		},
 	})
+}
+
+// A variable of a number given a string is bounded once the string is a
+// number: a short text is a number of millions of digits.
+func TestVariables_LongNumberOfAString(t *testing.T) {
+	t.Parallel()
+
+	m := load(t, module(map[string]string{variablesHCL: "variable \"n\" {\n  type = number\n}\n"}))
+
+	_, diags := eval.Variables(t.Context(), m, map[string]eval.Input{"n": {Value: cty.StringVal("1e3000000")}}, eval.StepLimit{})
+	if !strings.Contains(diags.Error(), "var.n: the number has more than 1000 digits") {
+		t.Errorf("Variables() = %.300q, want the number over the bound", diags.Error())
+	}
 }
 
 // At the bound a number is written, with all its digits.

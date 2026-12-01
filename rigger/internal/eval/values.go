@@ -245,6 +245,17 @@ func assign(v *lang.Variable, inputs map[string]Input) (cty.Value, hcl.Diagnosti
 		}}
 	}
 
+	// A string given for a number is a number now: a short text is a
+	// number of millions of digits.
+	if err := walkNumbers(converted, digitsError); err != nil {
+		return cty.UnknownVal(v.Type), hcl.Diagnostics{{
+			Severity: hcl.DiagError,
+			Summary:  summaryInvalidValue,
+			Detail:   fmt.Sprintf("var.%s: %s.", v.Name, err),
+			Subject:  rng.Ptr(),
+		}}
+	}
+
 	return mark(v, converted), check(v, converted, rng)
 }
 
