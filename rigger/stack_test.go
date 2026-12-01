@@ -377,6 +377,63 @@ func TestStack_PlanApply(t *testing.T) {
 	}
 }
 
+// driftedCluster is the cluster of the stack tests in which the resources
+// of the releases named in drifted differ from their current revision.
+type driftedCluster struct {
+	*fakeCluster
+
+	drifted map[string]bool
+}
+
+func (c *driftedCluster) Drift(_ context.Context, ref host.ReleaseRef) (host.Drift, error) {
+	d := host.Drift{Release: ref}
+	if c.drifted[ref.Name] {
+		d.Entries = []host.DriftEntry{{Kind: "job", Name: ref.Name, Detail: "the job was stopped"}}
+	}
+
+	return d, nil
+}
+
+// A release whose resources were changed in the cluster is not unchanged:
+// the plan shows the drift and upgrades it, with changes (exit 2), and the
+// apply writes it again (review 2026-11-28 R17, design 9.3).
+func TestStack_PlanShowsDrift(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	c := &driftedCluster{fakeCluster: f, drifted: map[string]bool{}}
+
+	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fsys := stackFiles(twoReleases)
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, fsys, nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	c.drifted["db"] = true
+
+	plan := planOf(t, e, fsys, nil)
+	if got := actions(plan); got != "db:upgrade app:unchanged" || !plan.HasChanges(false) {
+		t.Fatalf("plan of a drifted db = %s, has changes %t; want db upgraded", got, plan.HasChanges(false))
+	}
+
+	if drift := plan.Releases[0].Drift; len(drift) != 1 || drift[0].Detail != "the job was stopped" {
+		t.Errorf("the plan of db shows the drift %+v, want the entry of the server", drift)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if got := len(f.releases[host.ReleaseRef{Namespace: testNamespace, Name: "db"}]); got != 2 {
+		t.Errorf("db has %d revisions, want the drifted release applied again", got)
+	}
+}
+
 // A stack that a client fetched from a repository says at which commit: the
 // releases of its own modules record it. The commit is no part of the
 // digest of a release: the same stack at another commit changes nothing,

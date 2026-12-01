@@ -60,6 +60,28 @@ func TestWritePlan_DisabledInstalled(t *testing.T) {
 	}
 }
 
+// The plan of a release that drifted says so, with what drifted, and
+// upgrades it (review 2026-11-28 R17).
+func TestWritePlan_Drifted(t *testing.T) {
+	t.Parallel()
+
+	plan := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionUpgrade, Revision: 2,
+		Module: host.ModuleRef{Name: "db", Version: "1.0.0"},
+		Drift:  []host.DriftEntry{{Kind: "job", Name: "db", Detail: "the job was stopped"}},
+	}}}
+
+	var out bytes.Buffer
+	if err := writePlan(&out, plan, false, false); err != nil {
+		t.Fatal(err)
+	}
+
+	got := out.String()
+	if !strings.Contains(got, "upgrade (drifted)") || !strings.Contains(got, "drifted job db: the job was stopped") || strings.Contains(got, "nothing to do") {
+		t.Errorf("the plan:\n%s\nwant db upgraded as drifted, with what drifted", got)
+	}
+}
+
 // The variables of a stack take RIGGER_VAR_<name> as those of a module do.
 func TestRun_StackValidate_EnvVar(t *testing.T) {
 	dir := writeTree(t, map[string]string{

@@ -541,7 +541,16 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 			action += fmt.Sprintf(" (stays installed, revision %d)", r.Revision)
 		}
 
+		// An upgrade of the same content repairs what drifted.
+		if len(r.Drift) > 0 {
+			action += " (drifted)"
+		}
+
 		_, _ = fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s %s\n", planSigns[r.Action], r.Release.Name, r.Release.Namespace, action, r.Module.Name, r.Module.Version)
+
+		for _, d := range r.Drift {
+			_, _ = fmt.Fprintf(tw, "      drifted %s %s: %s\t\t\t\n", d.Kind, d.Name, d.Detail)
+		}
 
 		writeChanges(tw, r.Changes)
 	}

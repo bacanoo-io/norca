@@ -226,6 +226,11 @@ type ReleasePlan struct {
 	// TakesOver says whose the release is when an apply of the plan takes
 	// it over, which needs ApplyOptions.Adopt; empty for none.
 	TakesOver string `json:"takes_over,omitempty"`
+	// Drift are the resources of the current revision that differ in the
+	// cluster, as the server's drift check says: a release whose digest is
+	// unchanged and that drifted is planned as an upgrade, which applies it
+	// again (design 9.3).
+	Drift []host.DriftEntry `json:"drift,omitempty"`
 	// Changes are the server's changes per resource of an install or an
 	// upgrade, from its dry run.
 	Changes   []host.Change `json:"changes,omitempty"`
@@ -329,9 +334,9 @@ var ErrNoCluster = errors.New("the engine has no release API or secret store (ri
 
 // PlanStack evaluates a stack with its values and compares every release
 // with the cluster (design 9.2): unchanged by the digest the current
-// revision records, else install or upgrade with the server's plan, and
-// remove for a release the stack owns and no longer has. It changes
-// nothing.
+// revision records when the server finds no drift, else install or upgrade
+// with the server's plan, and remove for a release the stack owns and no
+// longer has. It changes nothing.
 func (e *Engine) PlanStack(ctx context.Context, s *Stack, values Values) (_ *StackPlan, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.plan", &retDiags)
 
@@ -620,9 +625,20 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 	unchanged := current.Status == host.StatusDeployed &&
 		current.Digest == req.Digest && current.Module.Digest == req.Module.Digest && current.Owner == owner
 	if unchanged && rp.TakesOver == "" {
-		rp.Action = ActionUnchanged
+		// The same content may differ in the cluster: a resource changed or
+		// removed there is applied again (design 9.3).
+		drift, err := e.releases.Drift(ctx, ref)
+		if err != nil {
+			return ReleasePlan{}, fmt.Errorf("drift: %w", err)
+		}
 
-		return rp, nil
+		if len(drift.Entries) == 0 {
+			rp.Action = ActionUnchanged
+
+			return rp, nil
+		}
+
+		rp.Drift = drift.Entries
 	}
 
 	rp.Action = ActionUpgrade
@@ -708,12 +724,22 @@ type digestSettings struct {
 
 // releaseDigest is the digest of a release (design 9.2): the module digest,
 // the facts, the values (converted to the types of the variables) with
-// sensitive ones as hashes, and the settings that change the release.
+// sensitive ones as hashes, the settings that change the release, and the
+// rendered resources, so that a host that renders a resource otherwise (a
+// new rigger, another decoder) upgrades the release. The secret items of
+// the resources are not in it: they come from the values.
 func releaseDigest(req host.ApplyRequest, region string, values cty.Value) (string, error) {
 	vals, err := eval.DigestValues(values)
 	if err != nil {
 		return "", err
 	}
+
+	resources, err := json.Marshal(req.Resources)
+	if err != nil {
+		return "", err
+	}
+
+	rendered := sha256.Sum256(resources)
 
 	data, err := json.Marshal(struct {
 		Module    string          `json:"module"`
@@ -721,10 +747,11 @@ func releaseDigest(req host.ApplyRequest, region string, values cty.Value) (stri
 		Region    string          `json:"region"`
 		Values    json.RawMessage `json:"values"`
 		Settings  digestSettings  `json:"settings"`
-		Resources int             `json:"resources"`
+		Resources string          `json:"resources"`
 	}{
 		req.Module.Digest, req.Release, region, vals,
-		digestSettings{Atomic: req.Settings.Atomic, MaxHistory: req.Settings.MaxHistory}, len(req.Resources),
+		digestSettings{Atomic: req.Settings.Atomic, MaxHistory: req.Settings.MaxHistory},
+		"sha256:" + hex.EncodeToString(rendered[:]),
 	})
 	if err != nil {
 		return "", err

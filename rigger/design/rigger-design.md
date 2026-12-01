@@ -969,7 +969,11 @@ maintainer decides which stay (question 12):
    types (`--var size=1` and `size = 1` are one value); of the settings only
    those that change the release, `atomic` and `max_history`: `wait` and
    `timeout` say how one run waits, as `--adopt` says what it may take over,
-   and are left out (decided 2026-12-01). Then
+   and are left out (decided 2026-12-01). The digest covers the rendered
+   resources too, so a rigger or a decoder that renders a resource otherwise
+   upgrades the release. A release of an equal digest is asked for its
+   drift (the server's drift check): one that drifted is an upgrade, which
+   applies it again (decided 2026-12-01). Then
    the server's plan (a dry run) for the releases that differ, a new
    one included (added 2026-11-28): the servers check what they would
    refuse before any release of the stack is applied. A new release whose
@@ -991,7 +995,10 @@ There is no state file. What is installed is the releases of the cluster:
 
 - "unchanged (skipped)" comes from the digest recorded in the release, so it
   is right from any machine and after a restore;
-- drift is the server's drift check, shown by `rigger stack status` / `plan`;
+- drift is the server's drift check, shown by `rigger stack status` and by
+  `plan`, which upgrades a drifted release (exit 2), so that `apply` repairs
+  it (decided 2026-12-01; one more call to the servers per unchanged release
+  and plan);
 - **prune:** a release that carries the stack's name as its owner and is no
   longer in the stack is shown as `remove`; it is uninstalled only with
   `apply --prune` (the deployer never uninstalls on a removed entry; silent

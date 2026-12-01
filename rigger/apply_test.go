@@ -5,6 +5,7 @@ package rigger_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
@@ -176,6 +178,53 @@ func TestPlanInstall_DigestOfTypedValuesAndSettings(t *testing.T) {
 		if got := digest(tt.size, tt.settings); (got == given) != tt.same {
 			t.Errorf("%s: digest %s, the first %s; want the same: %t", tt.name, got, given, tt.same)
 		}
+	}
+}
+
+// specJobs is a job decoder that decodes every job into spec.
+type specJobs struct{ spec string }
+
+func (j specJobs) DecodeJob(context.Context, host.JobSpec) (host.Job, hcl.Diagnostics) {
+	return host.Job{ID: "web", Spec: json.RawMessage(j.spec)}, nil
+}
+
+// The digest of a release covers its rendered resources: a host whose
+// decoder renders a job otherwise (another rigger or Norca) makes the
+// release an upgrade (review 2026-11-28 R17, decided 2026-12-01).
+func TestPlanInstall_DigestOfRenderedResources(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataFile:    {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"web.norca.hcl": {Data: []byte("job \"web\" {\n}\n")},
+	}
+
+	digest := func(spec string) string {
+		t.Helper()
+
+		f := newFakeCluster()
+
+		e, err := rigger.New(rigger.WithReleases(f), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+			rigger.WithJobDecoder(specJobs{spec: spec}))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		m, diags := e.LoadModule(t.Context(), files)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		rp, diags := e.PlanInstall(t.Context(), m, rigger.Install{Release: "web", Namespace: testNamespace, Region: "eu"}, host.Settings{})
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		return rp.Digest
+	}
+
+	if a, b := digest(`{"ID":"web","Priority":50}`), digest(`{"ID":"web","Priority":70}`); a == b {
+		t.Errorf("two renderings of the job have one digest %s", a)
 	}
 }
 
