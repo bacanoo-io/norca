@@ -314,7 +314,16 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 			return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), err)
 		}
 
-		return git.PlainOpen(dir)
+		m, err := git.PlainOpen(dir)
+		if err != nil {
+			return nil, err
+		}
+
+		if err := followHead(ctx, m, auth, proxyOpts); err != nil {
+			return nil, fmt.Errorf("git ls-remote %s: %w", source.Redact(url), err)
+		}
+
+		return m, nil
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
@@ -429,6 +438,38 @@ func tagCommit(r *git.Repository, name string) (string, error) {
 	}
 
 	return commit.String(), nil
+}
+
+// followHead points HEAD of the mirror r where its origin advertises its
+// HEAD. A mirror takes HEAD at its clone only, and a registry is read at
+// HEAD (headCommit): without this a renamed default branch would be read at
+// the old branch while it is kept, and not at all once it is deleted. An
+// origin that advertises no HEAD leaves it as it is.
+func followHead(ctx context.Context, r *git.Repository, auth transport.AuthMethod, proxyOpts transport.ProxyOptions) error {
+	origin, err := r.Remote("origin")
+	if err != nil {
+		return err
+	}
+
+	refs, err := origin.ListContext(ctx, &git.ListOptions{Auth: auth, ProxyOptions: proxyOpts})
+	if err != nil {
+		return err
+	}
+
+	for _, ref := range refs {
+		if ref.Name() != plumbing.HEAD {
+			continue
+		}
+
+		switch ref.Type() {
+		case plumbing.SymbolicReference:
+			return r.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, ref.Target()))
+		case plumbing.HashReference:
+			return r.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, ref.Hash()))
+		}
+	}
+
+	return nil
 }
 
 // headCommit returns the commit of HEAD.
