@@ -26,7 +26,21 @@ var (
 	errHiddenPath  = errors.New("a hidden path is not in the digest, so it is no part of a module or a stack")
 	errOtherName   = errors.New("a path written otherwise than its directory lists it is not in the digest")
 	errControlName = errors.New("a name with a control character can't be in a digest")
+	errNotRegular  = errors.New("not a regular file or directory: a symbolic link is not read, it may lead outside")
 )
+
+// isRegular reports a directory or a regular file: what a fetched tree and
+// an archive hold, so that a directory on disk has the content they have.
+// A symbolic link, a device or a pipe is none.
+func isRegular(d fs.DirEntry) bool {
+	return d.IsDir() || d.Type().IsRegular()
+}
+
+// regularDiag is the diagnostic of the entry name that is not a regular
+// file or directory.
+func regularDiag(name string) *hcl.Diagnostic {
+	return &hcl.Diagnostic{Severity: hcl.DiagError, Summary: "Invalid file", Detail: name + " is " + errNotRegular.Error() + "."}
+}
 
 func isHidden(name string) bool {
 	return strings.HasPrefix(name, ".")
@@ -53,8 +67,8 @@ func nameDiag(name string) *hcl.Diagnostic {
 
 // CheckPath refuses a path that leads from the directory from of fsys to
 // what the digest does not cover: each element is neither hidden nor
-// written otherwise than its directory lists it. One that is not there is
-// left to who reads it.
+// written otherwise than its directory lists it, nor a symbolic link. One
+// that is not there is left to who reads it.
 func CheckPath(fsys fs.FS, from, p string) error {
 	cur := path.Clean(from)
 
@@ -82,8 +96,13 @@ func CheckPath(fsys fs.FS, from, p string) error {
 			return fmt.Errorf("%q: %w", p, err)
 		}
 
-		if !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == elem }) {
+		i := slices.IndexFunc(entries, func(e fs.DirEntry) bool { return e.Name() == elem })
+		if i < 0 {
 			return fmt.Errorf("%q: %w", p, errOtherName)
+		}
+
+		if !isRegular(entries[i]) {
+			return fmt.Errorf("%q: %w", p, errNotRegular)
 		}
 
 		cur = child

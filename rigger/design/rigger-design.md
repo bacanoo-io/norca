@@ -1475,7 +1475,10 @@ leader's rights. So the core:
   fetcher makes for the process;
 - lets a module reach **nothing outside itself**: `file()` stays inside the
   module, there is no function that runs a program, opens a connection or
-  reads the host's files; a host may add functions, a module can't;
+  reads the host's files; a host may add functions, a module can't. A
+  module or a stack in a directory on disk is read as a fetched tree is:
+  of regular files and directories; a symbolic link is refused by the
+  load, the digest and `file()` (since 2026-12-01, review R8);
 - has **limits** the host sets: size of a module and of a file, number of
   resources, depth and steps of evaluation, time;
   since 2026-12-01 (review of 2026-11-28, R3, R5) the steps and the time

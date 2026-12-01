@@ -5,6 +5,7 @@ package lang_test
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -194,6 +195,131 @@ func TestLoad_Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeFiles writes the files into dir.
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+
+	for name, content := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// symlink makes the symbolic link link to target, or skips the test where
+// the system does not let it (Windows without the right).
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("no symbolic link here: %v", err)
+	}
+}
+
+// A directory on disk is read as a fetched tree is: of regular files and
+// directories. A symbolic link is refused where the module, a child module
+// or a stack is read, by the digest and by CheckPath, so file() does not
+// read through one (review 2026-11-28 R8).
+func TestLoad_SymbolicLinks(t *testing.T) {
+	t.Parallel()
+
+	const notRegular = "not a regular file or directory"
+
+	outside := t.TempDir()
+	writeFiles(t, outside, map[string]string{
+		"key":                 "secret",
+		"big.hcl":             "job \"x\" {\n}\n# " + strings.Repeat("x", 2000) + "\n",
+		"lib/metadata.hcl":    "module {\n  name    = \"lib\"\n  version = \"1.0.0\"\n  library = true\n}\n",
+		"stack/variables.hcl": "variable \"x\" {\n  default = 1\n}\n",
+	})
+
+	module := func(t *testing.T) string {
+		t.Helper()
+
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"m/metadata.hcl": "module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n"})
+
+		return dir
+	}
+
+	t.Run("a file of the module", func(t *testing.T) {
+		t.Parallel()
+
+		dir := module(t)
+		symlink(t, filepath.Join(outside, "key"), filepath.Join(dir, "m", "files", "key"))
+
+		fsys := os.DirFS(filepath.Join(dir, "m"))
+
+		_, diags := lang.Load(t.Context(), fsys, limits)
+		if !strings.Contains(diags.Error(), notRegular) {
+			t.Errorf("Load() = %q, want %q", diags.Error(), notRegular)
+		}
+
+		if err := lang.CheckPath(fsys, ".", "files/key"); err == nil || !strings.Contains(err.Error(), notRegular) {
+			t.Errorf("CheckPath() = %v, want %q", err, notRegular)
+		}
+	})
+
+	t.Run("a resource file", func(t *testing.T) {
+		t.Parallel()
+
+		dir := module(t)
+		symlink(t, filepath.Join(outside, "big.hcl"), filepath.Join(dir, "m", "x.norca.hcl"))
+
+		_, diags := lang.Load(t.Context(), os.DirFS(filepath.Join(dir, "m")), lang.Limits{ModuleBytes: 16 << 20, FileBytes: 1000})
+		if !strings.Contains(diags.Error(), notRegular) {
+			t.Errorf("Load() = %q, want %q", diags.Error(), notRegular)
+		}
+	})
+
+	t.Run("a child module", func(t *testing.T) {
+		t.Parallel()
+
+		dir := module(t)
+		writeFiles(t, dir, map[string]string{"m/modules.hcl": "module \"lib\" {\n  source = \"../lib\"\n}\n"})
+		symlink(t, filepath.Join(outside, "lib"), filepath.Join(dir, "lib"))
+
+		_, diags := lang.LoadAt(t.Context(), os.DirFS(dir), "m", limits)
+		if !strings.Contains(diags.Error(), notRegular) {
+			t.Errorf("LoadAt() = %q, want %q", diags.Error(), notRegular)
+		}
+	})
+
+	t.Run("the digest", func(t *testing.T) {
+		t.Parallel()
+
+		dir := module(t)
+		symlink(t, filepath.Join(outside, "key"), filepath.Join(dir, "m", "README.md"))
+
+		m := &lang.Module{FS: os.DirFS(filepath.Join(dir, "m"))}
+		if _, err := lang.Digest(m); err == nil || !strings.Contains(err.Error(), notRegular) {
+			t.Errorf("Digest() = %v, want %q", err, notRegular)
+		}
+	})
+
+	t.Run("a file of a stack", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{"s/stack.hcl": "rigger {\n  name = \"s\"\n}\n"})
+		symlink(t, filepath.Join(outside, "stack", "variables.hcl"), filepath.Join(dir, "s", "variables.hcl"))
+
+		_, diags := lang.LoadStack(t.Context(), os.DirFS(dir), "s", limits)
+		if !strings.Contains(diags.Error(), notRegular) {
+			t.Errorf("LoadStack() = %q, want %q", diags.Error(), notRegular)
+		}
+	})
 }
 
 func TestLoad_Variables(t *testing.T) {

@@ -234,6 +234,12 @@ func (l *loader) visit(p string, d fs.DirEntry, err error) error {
 
 			return nil
 		}
+
+		if !isRegular(d) {
+			l.diags = append(l.diags, regularDiag(l.name(p)))
+
+			return nil
+		}
 	}
 
 	if d.IsDir() {

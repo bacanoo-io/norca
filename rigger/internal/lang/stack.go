@@ -311,6 +311,10 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 			}
 
 			return nil
+		case !isRegular(d):
+			diags = append(diags, regularDiag(p))
+
+			return nil
 		case d.IsDir():
 			descend, diag := stackDir(p)
 			if diag != nil {

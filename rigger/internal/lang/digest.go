@@ -68,6 +68,8 @@ func digestFiles(m *Module, prefix string, lines map[string]string) error {
 			return nil
 		case d.IsDir():
 			return nil
+		case !isRegular(d):
+			return fmt.Errorf("%s: %w", path.Join(prefix, p), errNotRegular)
 		}
 
 		// A line is a hash and a name: the name is one line.
