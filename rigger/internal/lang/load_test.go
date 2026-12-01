@@ -148,6 +148,17 @@ func loadErrorCases() []loadErrorCase {
 			expected: "The default is not a number",
 		},
 		{
+			// Review of fix/rigger-review-2026-12-01, item A3: a string
+			// default of a number is a number once converted.
+			name: "a default of a number given as a string of too many digits",
+			files: fstest.MapFS{
+				metadataHCL: {Data: []byte(metadata)},
+				variablesHCL: {Data: []byte(
+					"variable \"n\" {\n  type    = list(number)\n  default = [\"1\", \"1e100000\"]\n}\n")},
+			},
+			expected: "Invalid default; The default: the number has more than 1000 digits, the limit of the engine.",
+		},
+		{
 			name:     "a category of no list",
 			files:    fstest.MapFS{metadataHCL: {Data: []byte("module {\n  name     = \"app\"\n  version  = \"1.0.0\"\n  category = \"databases\"\n}\n")}},
 			expected: `"databases" is not a category: application, database,`,

@@ -660,6 +660,35 @@ func TestEvaluate_LongNumbers(t *testing.T) {
 			src:      "locals {\n  s = range(\"0\", \"1e1100\", \"1e1099\")\n}\n",
 			expected: over,
 		},
+		{
+			// Review of fix/rigger-review-2026-12-01, item A3: a minus
+			// before a string makes a number of it, as an operator of two
+			// operands does.
+			name:     "the minus of a string",
+			file:     localsHCL,
+			src:      "locals {\n  s = \"x${-\"1e100000\"}\"\n}\n",
+			expected: opErr,
+		},
+		{
+			name:     "the minus of a variable that is a string",
+			file:     localsHCL,
+			src:      "locals {\n  v = { s = \"1e100000\" }\n  s = join(\",\", [-local.v.s])\n}\n",
+			expected: opErr,
+		},
+		{
+			// format and formatlist take any value and write a string
+			// as a number for %d.
+			name:     "a string format writes as a number",
+			file:     localsHCL,
+			src:      "locals {\n  s = format(\"%d\", \"1e100000\")\n}\n",
+			expected: over,
+		},
+		{
+			name:     "a string formatlist writes as a number",
+			file:     localsHCL,
+			src:      "locals {\n  s = formatlist(\"%d\", [\"1\", \"1e100000\"])\n}\n",
+			expected: over,
+		},
 	})
 }
 

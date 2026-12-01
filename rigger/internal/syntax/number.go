@@ -67,8 +67,36 @@ func CheckNumber(v cty.Value) error {
 	return err
 }
 
-// checkedOps are the arithmetic operators of HCL, each with a result of
-// more digits than the bound as its error: an operator is where a number
+// CheckNumbers returns ErrDigits for the first known number of v over the
+// bound, at any depth.
+func CheckNumbers(v cty.Value) error {
+	return cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+		return true, CheckNumber(v)
+	})
+}
+
+// CheckStringNumbers returns ErrDigits for the first known string of v, at
+// any depth, that is a number over the bound once converted: what a
+// function that writes a string as a number (format with %d) would write.
+func CheckStringNumbers(v cty.Value) error {
+	return cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+		v, _ = v.Unmark()
+		if v.IsNull() || !v.IsKnown() || v.Type() != cty.String {
+			return true, nil
+		}
+
+		n, err := cty.ParseNumberVal(v.AsString())
+		if err != nil {
+			return true, nil //nolint:nilerr // a string that is no number writes no digits
+		}
+
+		return true, CheckNumber(n)
+	})
+}
+
+// checkedOps are the arithmetic operators of HCL, the minus before an
+// operand too, each with a result of more digits than the bound as its
+// error: an operator is where a number
 // grows without a function (1e999 * 1e999), and a number is written
 // wherever it becomes a string, in a template too.
 var checkedOps = map[*hclsyntax.Operation]*hclsyntax.Operation{
@@ -77,6 +105,8 @@ var checkedOps = map[*hclsyntax.Operation]*hclsyntax.Operation{
 	hclsyntax.OpMultiply: checkedOp(hclsyntax.OpMultiply),
 	hclsyntax.OpDivide:   checkedOp(hclsyntax.OpDivide),
 	hclsyntax.OpModulo:   checkedOp(hclsyntax.OpModulo),
+	// The minus before an operand makes a number of a string as well.
+	hclsyntax.OpNegate: checkedOp(hclsyntax.OpNegate),
 }
 
 // checkedOp returns op with its result checked. Its parameters keep their

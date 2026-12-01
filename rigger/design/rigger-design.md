@@ -1527,9 +1527,11 @@ leader's rights. So the core:
     module with its child modules, a stack with its parts and releases, a
     test, the rules of the variables, the trust blocks of a stack.
   - **Numbers** of at most 1000 digits: a literal as it is read; a computed
-    one where it is computed (an arithmetic operator, the result or an
-    argument of a function, which a string may have become, `jsondecode`,
-    a variable given a string for a number); so none over the bound
+    one where it is computed (an arithmetic operator, the minus before an
+    operand, the result or an argument of a function, which a string may
+    have become, a string `format` and `formatlist` write as a number,
+    `jsondecode`, a variable given a string for a number, as a value or as
+    its default); so none over the bound
     reaches a template, `tostring` or an encoder, which write a number in
     time by the square of its digits.
   - **Resources** of an evaluation (1000).

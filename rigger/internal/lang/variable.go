@@ -261,6 +261,12 @@ func (v *Variable) decodeDefault(attr *hcl.Attribute) hcl.Diagnostics {
 			fmt.Sprintf("The default is not a %s: %s.", v.Type.FriendlyName(), err)))
 	}
 
+	// A string given for a number is a number now: a short text is a
+	// number of millions of digits, which the module would write.
+	if err := syntax.CheckNumbers(converted); err != nil {
+		return append(diags, errorAt(attr.Expr.Range(), "Invalid default", "The default: "+err.Error()+"."))
+	}
+
 	v.Default = converted
 
 	return diags

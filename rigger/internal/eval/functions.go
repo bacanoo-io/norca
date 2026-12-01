@@ -37,24 +37,38 @@ func functions(readRuntime bool) map[string]function.Function {
 	}
 
 	for name, f := range funcs {
-		funcs[name] = guardRuntime(name, hideSensitive(checkedNumbers(f)), readRuntime)
+		funcs[name] = guardRuntime(name, hideSensitive(checkedNumbers(f, writesStringsAsNumbers[name])), readRuntime)
 	}
 
 	return funcs
 }
 
+// writesStringsAsNumbers are the functions that take any value and write a
+// string as a number: format and formatlist with %d.
+var writesStringsAsNumbers = map[string]bool{"format": true, "formatlist": true}
+
 // checkedNumbers returns f, which refuses a number of more digits than the
 // bound among its arguments (a string HCL made a number for a parameter
 // that takes one) and as its result: a function is where a number grows or
 // is read from a text, and a number is written wherever it becomes a
-// string, which takes time by the square of its digits.
-func checkedNumbers(f function.Function) function.Function {
+// string, which takes time by the square of its digits. With strings, a
+// string of an argument that is such a number once converted is refused
+// too: f writes it as a number.
+func checkedNumbers(f function.Function, strings bool) function.Function {
 	spec := wrapperSpec(f)
 	spec.Type = f.ReturnTypeForValues
 
 	spec.Impl = func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 		for i, a := range args {
 			if err := syntax.CheckNumber(a); err != nil {
+				return cty.NilVal, function.NewArgError(i, err)
+			}
+
+			if !strings {
+				continue
+			}
+
+			if err := syntax.CheckStringNumbers(a); err != nil {
 				return cty.NilVal, function.NewArgError(i, err)
 			}
 		}
