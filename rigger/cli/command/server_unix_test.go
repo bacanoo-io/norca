@@ -37,9 +37,9 @@ func endedOperation(t *testing.T) (client *api.Client, hung, cancelAsked <-chan 
 			_, _ = w.Write([]byte(`{"name":"op1","status":{"phase":"Succeeded"}}`))
 
 			cancels <- struct{}{}
-		case r.URL.Path == "/v1/rigger/operation/op1/log":
+		case r.URL.Path == opLogPath:
 			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Succeeded","Finished":true}`))
-		case r.URL.Path == "/v1/object/rigger.norca.io/Operation/op1":
+		case r.URL.Path == opObjectPath:
 			reads <- struct{}{}
 
 			select {

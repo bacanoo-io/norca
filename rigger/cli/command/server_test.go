@@ -23,6 +23,15 @@ import (
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
+// The paths of the operation op1 the fakes of the servers answer.
+const (
+	opLogPath    = "/v1/rigger/operation/op1/log"
+	opObjectPath = "/v1/object/rigger.norca.io/Operation/op1"
+	// cart is the namespace and the stack of the tests of an operation that
+	// read no answer of the servers with them.
+	cart = "cart"
+)
+
 // The values of the flags reach the servers as a file of values that reads
 // back to the same values.
 func TestValuesHCL(t *testing.T) {
@@ -213,7 +222,7 @@ func TestFollowOperation_Cancel(t *testing.T) {
 			cancelled.Store(true)
 
 			_, _ = w.Write([]byte(`{"name":"op1","status":{"phase":"Running","cancelRequested":true}}`))
-		case r.URL.Path == "/v1/rigger/operation/op1/log":
+		case r.URL.Path == opLogPath:
 			if !cancelled.Load() {
 				_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Running","Finished":false}`))
 
@@ -221,7 +230,7 @@ func TestFollowOperation_Cancel(t *testing.T) {
 			}
 
 			_, _ = w.Write([]byte(`{"Lines":[{"Seq":1,"Line":{"level":"INFO","msg":"stack.apply stopped"}}],"Phase":"Cancelled","Finished":true}`))
-		case r.URL.Path == "/v1/object/rigger.norca.io/Operation/op1":
+		case r.URL.Path == opObjectPath:
 			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
 				`"Status":{"phase":"Cancelled","outcomes":[{"namespace":"shop","release":"db","action":"install","revision":1}]}}`))
 		default:
@@ -274,14 +283,14 @@ func TestFollowOperation_WithoutLog(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/v1/rigger/operation/op1/log":
+		case opLogPath:
 			phase, finished := "Running", "false"
 			if reads.Add(1) > 2 {
 				phase, finished = "Succeeded", "true"
 			}
 
 			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"` + phase + `","Finished":` + finished + `,"LogUnavailable":"the bus is not ready"}`))
-		case "/v1/object/rigger.norca.io/Operation/op1":
+		case opObjectPath:
 			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},"Status":{"phase":"Succeeded"}}`))
 		default:
 			http.NotFound(w, r)
@@ -318,7 +327,7 @@ func operationServer(t *testing.T, logStatus func() int) *api.Client {
 		w.Header().Set("Content-Type", "application/json")
 
 		switch r.URL.Path {
-		case "/v1/rigger/operation/op1/log":
+		case opLogPath:
 			if code := logStatus(); code != 0 {
 				http.Error(w, http.StatusText(code), code)
 
@@ -326,7 +335,7 @@ func operationServer(t *testing.T, logStatus func() int) *api.Client {
 			}
 
 			_, _ = w.Write([]byte(`{"Lines":[{"Seq":1,"Line":{"level":"INFO","msg":"stack.apply"}}],"Phase":"Succeeded","Finished":true}`))
-		case "/v1/object/rigger.norca.io/Operation/op1":
+		case opObjectPath:
 			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},"Status":{"phase":"Succeeded"}}`))
 		default:
 			http.NotFound(w, r)
@@ -364,7 +373,7 @@ func TestFollowOperation_RetriesFailedRead(t *testing.T) {
 	var stderr bytes.Buffer
 
 	retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: time.Minute}
-	if _, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, "shop", "op1", retry); err != nil {
+	if _, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, cart, "op1", retry); err != nil {
 		t.Fatalf("followOperation() = %v\nstderr:\n%s", err, stderr.String())
 	}
 
@@ -403,8 +412,8 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 
 			retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: 50 * time.Millisecond}
 
-			_, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, "shop", "op1", retry)
-			if err == nil || !strings.Contains(stderr.String(), "rigger operation follow op1 --namespace shop") {
+			_, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, cart, "op1", retry)
+			if err == nil || !strings.Contains(stderr.String(), "rigger operation follow op1 --namespace cart") {
 				t.Errorf("followOperation() = %v, stderr %q; want an error and the way to follow it again", err, stderr.String())
 			}
 
@@ -429,9 +438,9 @@ func TestServerOperation_JSON(t *testing.T) {
 		case "/v1/rigger/stack/apply":
 			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
 				`"Status":{"phase":"Running","plan":[{"namespace":"shop","release":"db","action":"install"}]}}`))
-		case "/v1/rigger/operation/op1/log":
+		case opLogPath:
 			_, _ = w.Write([]byte(`{"Lines":[],"Phase":"Succeeded","Finished":true}`))
-		case "/v1/object/rigger.norca.io/Operation/op1":
+		case opObjectPath:
 			_, _ = w.Write([]byte(`{"Namespace":"shop","Name":"op1","Spec":{"stack":"shop","action":"apply"},` +
 				`"Status":{"phase":"Succeeded","outcomes":[{"namespace":"shop","release":"db","action":"install","revision":1}]}}`))
 		default:
@@ -472,8 +481,8 @@ func TestServerOperation_JSON(t *testing.T) {
 func TestWriteApplied_JSON(t *testing.T) {
 	t.Parallel()
 
-	plan := &rigger.StackPlan{Stack: "shop", Region: "global"}
-	outcomes := []rigger.ReleaseOutcome{{Release: host.ReleaseRef{Namespace: "shop", Name: "db"}, Action: rigger.ActionInstall, Revision: 1}}
+	plan := &rigger.StackPlan{Stack: cart, Region: "eu"}
+	outcomes := []rigger.ReleaseOutcome{{Release: host.ReleaseRef{Namespace: cart, Name: "db"}, Action: rigger.ActionInstall, Revision: 1}}
 
 	var out bytes.Buffer
 
@@ -491,7 +500,7 @@ func TestWriteApplied_JSON(t *testing.T) {
 		t.Fatalf("not one JSON document (%v): %s", err, out.String())
 	}
 
-	if got.Plan.Stack != "shop" || len(got.Outcomes) != 1 || got.Outcomes[0].Revision != 1 {
+	if got.Plan.Stack != cart || len(got.Outcomes) != 1 || got.Outcomes[0].Revision != 1 {
 		t.Errorf("the document %+v", got)
 	}
 }
@@ -502,11 +511,11 @@ func TestWriteApplied_JSON(t *testing.T) {
 func TestOutcomeLine_Remove(t *testing.T) {
 	t.Parallel()
 
-	if got := outcomeLine(string(rigger.ActionRemove), "shop", "db", 0, false, false); got != "remove shop/db: done" {
+	if got := outcomeLine(string(rigger.ActionRemove), cart, "db", 0, false, false); got != "remove cart/db: done" {
 		t.Errorf("outcomeLine() = %q", got)
 	}
 
-	if got := destroyedLine(host.ReleaseRef{Namespace: "shop", Name: "db"}); got != "remove shop/db: done" {
+	if got := destroyedLine(host.ReleaseRef{Namespace: cart, Name: "db"}); got != "remove cart/db: done" {
 		t.Errorf("destroyedLine() = %q", got)
 	}
 }

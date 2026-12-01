@@ -181,6 +181,8 @@ func TestRun_UnknownFlag(t *testing.T) {
 // An argument more than a command takes, and a flag that does nothing for
 // the command (hidden in its help), end it with an error before it does
 // anything (review 2026-11-28 R72).
+//
+//nolint:paralleltest // the subtests share the cluster address and the working directory (t.Setenv, t.Chdir)
 func TestRun_ExtraArgumentsAndHiddenFlags(t *testing.T) {
 	fake := &uriRecorder{}
 
@@ -199,11 +201,11 @@ func TestRun_ExtraArgumentsAndHiddenFlags(t *testing.T) {
 		args     []string
 		expected string
 	}{
-		{name: "release uninstall of two", args: []string{cmdRelease, "uninstall", "web", "api"}, expected: `"api"`},
+		{name: "release uninstall of two", args: []string{cmdRelease, "uninstall", riggerRelease, "api"}, expected: `"api"`},
 		{name: "key generate with a name", args: []string{"key", "generate", "mykey"}, expected: `"mykey"`},
 		{name: "registry status of two", args: []string{"registry", cmdStatus, "a", "b"}, expected: `"b"`},
-		{name: "a hidden flag of a stack command", args: []string{cmdStack, "sync", stackDir, "-f", "nosuch.vars.hcl"}, expected: "--values"},
-		{name: "a hidden flag of a release command", args: []string{cmdRelease, "uninstall", "web", "--adopt"}, expected: "--adopt"},
+		{name: "a hidden flag of a stack command", args: []string{cmdStack, cmdSync, stackDir, "-f", "nosuch.vars.hcl"}, expected: "--values"},
+		{name: "a hidden flag of a release command", args: []string{cmdRelease, "uninstall", riggerRelease, "--adopt"}, expected: "--adopt"},
 	}
 
 	for _, tt := range tests {

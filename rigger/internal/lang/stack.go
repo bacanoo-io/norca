@@ -147,8 +147,14 @@ const (
 // releaseName is the name of a release, the rule of the deployer.
 var releaseName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// The directories of a stack that hold value files (Stack.ValueFiles).
+const (
+	valuesDir   = "values"
+	examplesDir = "examples"
+)
+
 // stackDirs are the directories a stack may have.
-var stackDirs = map[string]bool{"modules": true, "values": true, "keys": true, "examples": true, "files": true}
+var stackDirs = map[string]bool{"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true}
 
 var (
 	stackSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
@@ -306,28 +312,16 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 
 			return nil
 		case d.IsDir():
-			if stackDirs[p] {
-				if p == "values" || p == "examples" {
-					return nil
-				}
+			descend, diag := stackDir(p)
+			if diag != nil {
+				diags = append(diags, diag)
+			}
 
+			if !descend {
 				return fs.SkipDir
 			}
 
-			if strings.HasPrefix(p, "examples/") {
-				return fs.SkipDir // as a module's: the files of examples/ itself
-			}
-
-			if strings.HasPrefix(p, "values/") {
-				return nil
-			}
-
-			diags = append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError, Summary: "Unknown directory",
-				Detail: p + " is not a directory a stack may have: modules/, values/, keys/, examples/, files/.",
-			})
-
-			return fs.SkipDir
+			return nil
 		}
 
 		diags = append(diags, s.readFile(fsys, p, limits)...)
@@ -341,10 +335,29 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 	return diags
 }
 
+// stackDir tells whether the walk of a stack goes into its directory p:
+// into values/ and the directories under it, and into examples/ itself (as
+// a module's, the value files of a published stack); not into the other
+// directories a stack may have, and a directory it may not have is
+// reported.
+func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
+	switch {
+	case p == valuesDir || p == examplesDir || strings.HasPrefix(p, valuesDir+"/"):
+		return true, nil
+	case stackDirs[p] || strings.HasPrefix(p, examplesDir+"/"):
+		return false, nil
+	}
+
+	return false, &hcl.Diagnostic{
+		Severity: hcl.DiagError, Summary: "Unknown directory",
+		Detail: p + " is not a directory a stack may have: modules/, values/, keys/, examples/, files/.",
+	}
+}
+
 // readFile reads one file of the stack by its name.
 func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 	switch {
-	case strings.HasPrefix(p, "values/"), strings.HasPrefix(p, "examples/"):
+	case strings.HasPrefix(p, valuesDir+"/"), strings.HasPrefix(p, examplesDir+"/"):
 		if strings.HasSuffix(p, ".vars.hcl") {
 			s.ValueFiles = append(s.ValueFiles, p)
 		}

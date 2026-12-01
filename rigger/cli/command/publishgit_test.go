@@ -18,6 +18,9 @@ const (
 	taggedGreeter = "as greeter/v1.0.0"
 	// notCommitted is the refusal of a publish with changes on disk.
 	notCommitted = "changes that are not committed"
+	// listedGreeting is what rigger index update says of the stack
+	// greeting 1.0.0.
+	listedGreeting = "listed stack acme/greeting 1.0.0"
 	// childOutputs is a file of the child module of childRepo.
 	childOutputs = "lib/x/outputs.hcl"
 )
@@ -344,7 +347,7 @@ func TestPublishStack_SignsCommittedTree(t *testing.T) {
 	checkedOutWithCRLF(t, repo, "stacks/greeting")
 
 	riggerRun(t, exitOK, []string{"tagged stack greeting 1.0.0 as greeting/v1.0.0"}, "stack", "publish", dir, "-key", key)
-	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+	riggerRun(t, exitOK, []string{listedGreeting}, "index", "update", "-dir", reg, "-today", "2026-11-18")
 }
 
 // greetingStack writes the published stack greeting into repo, whose
@@ -384,6 +387,8 @@ func publishedGreeter(t *testing.T, repo string) (reg, key string) {
 // A published stack keeps its value files in examples/ (design 7.5):
 // validate, publish and the registry evaluate it with them, as the README
 // of examples/registry publishes data-platform (review 2026-11-28 R2).
+//
+//nolint:paralleltest // publishEnv and publishedGreeter set the environment (t.Setenv)
 func TestPublishStack_ExampleValues(t *testing.T) {
 	repo := greeterRepo(t, "1.0.0")
 	reg, key := publishedGreeter(t, repo)
@@ -396,12 +401,14 @@ func TestPublishStack_ExampleValues(t *testing.T) {
 	riggerRun(t, exitOK, []string{isValid}, "stack", "validate", dir)
 	riggerRun(t, exitOK, []string{"tagged stack greeting 1.0.0 as greeting/v1.0.0"},
 		"stack", "publish", dir, "-values", filepath.Join(dir, "examples", "world.vars.hcl"), "-key", key)
-	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+	riggerRun(t, exitOK, []string{listedGreeting}, "index", "update", "-dir", reg, "-today", "2026-11-18")
 }
 
 // A published stack whose commit has no value file for a variable without
 // a default is refused with that cause, not with a file that is not
 // committed: the values of --values are not published.
+//
+//nolint:paralleltest // publishEnv and publishedGreeter set the environment (t.Setenv)
 func TestPublishStack_NoValueFile(t *testing.T) {
 	repo := greeterRepo(t, "1.0.0")
 	_, key := publishedGreeter(t, repo)

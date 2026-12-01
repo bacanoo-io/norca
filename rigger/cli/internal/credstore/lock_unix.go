@@ -15,7 +15,7 @@ import (
 // lockFile takes the exclusive lock of f without waiting: errLocked when
 // another open file holds it.
 func lockFile(f *os.File) error {
-	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) //nolint:gosec // G115: a descriptor is small
+	err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) {
 		return errLocked
 	}
@@ -24,5 +24,5 @@ func lockFile(f *os.File) error {
 }
 
 func unlockFile(f *os.File) error {
-	return unix.Flock(int(f.Fd()), unix.LOCK_UN) //nolint:gosec // G115: a descriptor is small
+	return unix.Flock(int(f.Fd()), unix.LOCK_UN)
 }

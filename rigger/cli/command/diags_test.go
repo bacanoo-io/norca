@@ -46,9 +46,9 @@ func TestRun_SensitiveValueFileLine(t *testing.T) {
 	const hidden = "do-not-show-me"
 
 	dir := writeTree(t, map[string]string{
-		metadataFile:    "module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n",
-		"variables.hcl": "variable \"pw\" {\n  sensitive = true\n\n  validation {\n    min_length = 32\n  }\n}\n",
-		"x.var.hcl":     "variable \"x\" {\n  path = \"p\"\n\n  items {\n    a = var.pw\n  }\n}\n",
+		metadataFile:  "module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n",
+		variablesFile: "variable \"pw\" {\n  sensitive = true\n\n  validation {\n    min_length = 32\n  }\n}\n",
+		"x.var.hcl":   "variable \"x\" {\n  path = \"p\"\n\n  items {\n    a = var.pw\n  }\n}\n",
 	})
 	values := filepath.Join(t.TempDir(), "my.vars.hcl")
 	writeFile(t, values, "pw = \""+hidden+"\"\n")
@@ -78,7 +78,7 @@ func TestStackValidate_FetchedDiagnostics(t *testing.T) {
 	gitIn(t, repo, "add", "-A")
 	gitIn(t, repo, "commit", "--quiet", "-m", "greeting 1.0.0")
 	riggerRun(t, exitOK, nil, "stack", "publish", dir, "-key", key)
-	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+	riggerRun(t, exitOK, []string{listedGreeting}, "index", "update", "-dir", reg, "-today", "2026-11-18")
 
 	t.Chdir(writeTree(t, map[string]string{
 		"variables.hcl":  "# " + local + "\n",

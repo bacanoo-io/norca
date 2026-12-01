@@ -270,6 +270,7 @@ func TestWrite_ReaderForAMoment(t *testing.T) {
 		defer close(closed)
 
 		time.Sleep(100 * time.Millisecond)
+
 		_ = reader.Close()
 	}()
 

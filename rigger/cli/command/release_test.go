@@ -184,7 +184,7 @@ func TestNamespaceFlag_Environment(t *testing.T) {
 		{cmdRelease, "uninstall", riggerRelease},
 		{cmdRelease, cmdTest, riggerRelease},
 		{"operation", cmdStatus, "op1"},
-		{cmdInstall, "web", "--registry", "acme", flagName, riggerRelease, flagServer},
+		{cmdInstall, riggerRelease, "--registry", "acme", flagName, riggerRelease, flagServer},
 	} {
 		fake.mu.Lock()
 		fake.uris = nil

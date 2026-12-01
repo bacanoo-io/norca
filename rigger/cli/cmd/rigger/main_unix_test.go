@@ -37,6 +37,7 @@ func TestSignalContext_SecondInterrupt(t *testing.T) {
 	t.Parallel()
 
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSignalContext_SecondInterrupt$") //nolint:gosec // G204: the test binary
+
 	cmd.Env = append(os.Environ(), childEnv+"=1")
 
 	out, err := cmd.StdoutPipe()

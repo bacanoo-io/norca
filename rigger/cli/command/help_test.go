@@ -399,8 +399,8 @@ func TestHelpExamples_BuiltinValues(t *testing.T) {
 
 		words := strings.Fields(line)
 		for i, w := range words {
-			if w == "--var" && i+1 < len(words) {
-				args = append(args, "--var", words[i+1])
+			if strings.TrimLeft(w, "-") == "var" && i+1 < len(words) {
+				args = append(args, flagVar, words[i+1])
 			}
 		}
 

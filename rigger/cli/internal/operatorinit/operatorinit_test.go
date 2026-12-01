@@ -26,6 +26,7 @@ const (
 	testWidget  = "Widget"
 	cmdOperator = "operator"
 	cmdInit     = "init"
+	goModFile   = "go.mod"
 )
 
 func TestOptions_OperatorName(t *testing.T) {
@@ -205,7 +206,7 @@ func TestRender_GoMod(t *testing.T) {
 	}
 
 	for _, f := range files {
-		if f.Path != "go.mod" {
+		if f.Path != goModFile {
 			continue
 		}
 

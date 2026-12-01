@@ -168,7 +168,7 @@ func TestPlanResult(t *testing.T) {
 }
 
 // A directory that is not there is not an address when its first part is
-// a directory here: stack validate stacks/platfrom says that the directory
+// a directory here: stack validate stacks/nosuch says that the directory
 // is missing and fetches nothing (review 2026-11-28 R73); so does install.
 func TestMissingDirectoryIsNoAddress(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
@@ -178,11 +178,11 @@ func TestMissingDirectoryIsNoAddress(t *testing.T) {
 	t.Chdir(writeTree(t, map[string]string{"stacks/platform/stack.hcl": "rigger {\n  name = \"p\"\n}\n"}))
 
 	for _, args := range [][]string{
-		{cmdStack, "validate", "stacks/platfrom"},
-		{cmdInstall, "stacks/platfrom", flagName, "x"},
+		{cmdStack, "validate", "stacks/nosuch"},
+		{cmdInstall, "stacks/nosuch", flagName, "x"},
 	} {
 		code, stdout, stderr := riggerRunAll(t, args...)
-		if code != exitError || !strings.Contains(stderr, "stacks/platfrom") || strings.Contains(stderr, "registry.invalid") {
+		if code != exitError || !strings.Contains(stderr, "stacks/nosuch") || strings.Contains(stderr, "registry.invalid") {
 			t.Errorf("rigger %s = %d, want the missing directory and no fetch\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, stdout, stderr)
 		}
 	}

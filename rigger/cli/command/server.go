@@ -313,6 +313,38 @@ type pollRetry struct{ first, most, giveUp time.Duration }
 // proxy.
 var operationPollRetry = pollRetry{first: 500 * time.Millisecond, most: 10 * time.Second, giveUp: 2 * time.Minute}
 
+// failedReads are the reads of a log that failed in a row.
+type failedReads struct {
+	retry pollRetry
+	since time.Time // of the first
+	wait  time.Duration
+}
+
+// again reports whether the read that failed with err is tried again, after
+// it has waited for its turn (or for ctx): a transient error, while the reads
+// have failed for less than retry.giveUp.
+func (r *failedReads) again(ctx context.Context, err error) bool {
+	if r.since.IsZero() {
+		r.since, r.wait = time.Now(), r.retry.first
+	}
+
+	if !transient(err) || time.Since(r.since) >= r.retry.giveUp {
+		return false
+	}
+
+	timer := time.NewTimer(r.wait)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+
+	r.wait = min(2*r.wait, r.retry.most)
+
+	return true
+}
+
 // followOperation writes the log of an operation through the logger as it
 // comes, then what it did. Done ctx (a Ctrl-C) asks the servers to cancel
 // the operation, which stops before its next release, and goes on
@@ -363,10 +395,9 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Wri
 	}()
 
 	var (
-		after  uint64
-		noLog  sync.Once
-		failed time.Time // since when the reads fail
-		wait   = retry.first
+		after uint64
+		noLog sync.Once
+		reads = failedReads{retry: retry}
 	)
 
 	for {
@@ -378,27 +409,16 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Wri
 				return nil, errDetached
 			}
 
-			if failed.IsZero() {
-				failed = time.Now()
-			}
-
-			if !transient(err) || time.Since(failed) >= retry.giveUp {
+			if !reads.again(follow, err) {
 				warn(stderr, "the operation %s may still run: rigger operation follow %s --namespace %s", name, name, namespace)
 
 				return nil, fmt.Errorf("%w %s: %w", errLostOperation, name, err)
 			}
 
-			select {
-			case <-follow.Done():
-			case <-time.After(wait):
-			}
-
-			wait = min(2*wait, retry.most)
-
 			continue
 		}
 
-		failed, wait = time.Time{}, retry.first
+		reads = failedReads{retry: retry}
 
 		if page.LogUnavailable != "" {
 			noLog.Do(func() {

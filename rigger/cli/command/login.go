@@ -122,7 +122,7 @@ func firstArg(args []string) string {
 // anything else (a pipe, a file) its first line, as readPassword.
 func readSecret(r io.Reader, prompt io.Writer) (string, error) {
 	f, ok := r.(interface{ Fd() uintptr })
-	if !ok || !term.IsTerminal(int(f.Fd())) { //nolint:gosec // G115: a descriptor is small
+	if !ok || !term.IsTerminal(int(f.Fd())) {
 		return readPassword(r)
 	}
 
@@ -130,7 +130,7 @@ func readSecret(r io.Reader, prompt io.Writer) (string, error) {
 		return "", err
 	}
 
-	data, err := term.ReadPassword(int(f.Fd())) //nolint:gosec // G115: a descriptor is small
+	data, err := term.ReadPassword(int(f.Fd()))
 
 	// The line end the user typed was not shown either.
 	if _, perr := fmt.Fprintln(prompt); err == nil {

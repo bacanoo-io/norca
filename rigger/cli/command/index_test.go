@@ -203,7 +203,7 @@ func publishedStack(t *testing.T, repo, reg, keys string) {
 	gitIn(t, repo, "commit", "--quiet", "-m", "greeting 1.0.0")
 	riggerRun(t, exitOK, []string{"tagged stack greeting 1.0.0 as greeting/v1.0.0"}, "stack", "publish", dir, "-key", filepath.Join(keys, "acme.key"))
 
-	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+	riggerRun(t, exitOK, []string{listedGreeting}, "index", "update", "-dir", reg, "-today", "2026-11-18")
 
 	data, err := os.ReadFile(filepath.Join(reg, "stacks", "a", "acme", "greeting.json"))
 	if err != nil || !strings.Contains(string(data), `"source": "acme/greeter"`) || !strings.Contains(string(data), `"path": "stacks/greeting"`) {

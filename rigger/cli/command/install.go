@@ -174,7 +174,7 @@ func isModuleAddress(arg string) bool {
 }
 
 // localPath reports whether the first part of arg, a relative path, is a
-// directory here: stacks/platfrom, a directory misspelt under stacks/, is a
+// directory here: stacks/nosuch, a directory that is not under stacks/, is a
 // directory that is missing, not an address to fetch (review 2026-11-28
 // R73). A scheme (https://, oci://) is never a directory.
 func localPath(arg string) bool {

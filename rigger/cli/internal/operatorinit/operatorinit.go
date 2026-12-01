@@ -77,16 +77,16 @@ var (
 
 // data is what the templates see.
 type data struct {
-	Group         string
-	Kind          string
-	KindLower     string
-	Name          string
-	Module        string
-	Namespaced    bool
-	Namespace     string // the namespace of the samples and tests ("" for cluster-scoped kinds)
-	Finalizer     string
-	Schema        string
-	SDKPath string
+	Group      string
+	Kind       string
+	KindLower  string
+	Name       string
+	Module     string
+	Namespaced bool
+	Namespace  string // the namespace of the samples and tests ("" for cluster-scoped kinds)
+	Finalizer  string
+	Schema     string
+	SDKPath    string
 	// ControllerDir and APIDir are the directories of the replace
 	// directives, quoted where go.mod needs it (a space).
 	ControllerDir string
