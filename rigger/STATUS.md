@@ -96,7 +96,7 @@ then phase 7, which changes norca.
 | Global registry (design 7.3) | package `index` (entries, namespaces, keys, advisories); `<namespace>/<name>` resolved through `github.com/bacanoo-io/norca-global-registry` or `RIGGER_GLOBAL_REGISTRY`: the listed commit, digest and a signature of a key of the namespace required, blocked versions refused, warnings shown by sync and plan; `rigger index update` lists the new tags of the repositories of the namespaces, `rigger index check` checks the files, append-only against a base, and versions against their sources |
 | Stacks in a registry (design 7.5) | `metadata.hcl` with a `stack` block; the tree digest of the stack directory; `rigger key sign|verify` of a stack; `rigger stack publish`; the stack commands on a published stack by its source with `-version`; parts (`stack "<part>" { source, version, values }`, releases `<part>-<release>`, outputs `stack.<part>.<output>`, a `stack` entry in the lock file) |
 | Supply chain (design 8) | `rigger key generate|sign|verify` (cosign-format keys, the statement Norca's admission verifies); signatures in `.rigger-signatures/` of a module; `trust` per registry; signers in the lock; `rigger bundle create|inspect|import`; `oci://` sources and `rigger module publish` |
-| Norca host (`cli/norcaapi`) | release API (pack fields, digest in `ValuesHash`, owner as a field), secret store, cluster facts; object kinds and objects decoded by Norca's parser (a copy of `resourcespec/object.go`) from the block written as HCL in module order; the other kinds mapped onto Norca's API type of the kind |
+| Norca host (`cli/norcaapi`) | release API (pack fields, digest in `ValuesHash`, owner as a field), secret store, cluster facts; object kinds, objects, quotas and external services decoded by Norca's parsers (`norca/helper/resourcespec`) from the block written as HCL in module order, in the format of `norca object-kind apply`, `norca quota apply` and `norca service apply` (a quota's HCL 1 parser takes no `${` or `%{` in a text); namespaces, ACL policies, Variables and admission policies mapped onto Norca's API type of the kind by its hcl tags and field names, which read the format of Norca's files of those kinds (a dynamic block of one item where the kind has one block) |
 | Conversion (design 14) | done: every pack is a module; `rigger convert pack` removed 2026-11-25 |
 | CLI | `rigger stack sync|validate|plan|apply|status|destroy|publish`, `rigger index update|check`, `rigger module publish [-key | -to oci://]`, `rigger install [dir]`, `rigger install <source> [-version c] [-server [-registry name]]` (a module of a directory, or the newest version of a source that meets the constraint; with -server from a registry the servers synced or built into them), `rigger release list|status|history|rollback|uninstall`; `rigger search [text] [-registry global|builtin|<repository>] [-kind] [-category] [-keyword] [-offset] [-limit] [-json]` and `rigger show <source> [-version c] [-kind] [-readme] [-json]` without a cluster (the registry fetched into the cache; a version fetched and verified as an install does; versions, signers, variables, outputs, the modules of a stack); `rigger fmt [-check]`; `rigger module validate [dir]` (files, icon, tests parsed, example values rendered, a warning for a variable that changes nothing); `rigger module render [dir] -f -var -release -namespace -region` (JSON; secret items named, never shown); `rigger module test [dir]`; log as a tree or JSON |
 
@@ -140,10 +140,11 @@ removed.
 
 ## What is not there yet
 
-- Phase 1: a schema per resource kind for the kinds the host does not
-  decode (namespaces, quotas, policies, admission policies, external
-  services and Variables are the value of their block, mapped onto the API
-  type by field names).
+- Phase 1: a schema per resource kind for the kinds the host maps
+  (namespaces, ACL policies, admission policies and Variables are the value
+  of their block, mapped onto the API type by its hcl tags and field
+  names): an attribute of the wrong type is found by the mapping, with no
+  position in the module.
 - Later: a configuration of registries of the user of the rigger
   program (`rigger registry` works on the registries of the servers),
   credentials read from docker's configuration and from git's credential

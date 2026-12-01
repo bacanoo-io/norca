@@ -63,9 +63,10 @@ type JobDecoder interface {
 }
 
 // ResourceDecoder decodes the resources of the kinds whose specification
-// has a file format of the host's own, where the order of blocks counts
-// (the columns of an object kind) and blocks are named as that format names
-// them. The engine gives the block of the resource as it evaluated it,
+// has a file format of the host's own, read by the host's parser: where the
+// order of blocks counts (the columns of an object kind), blocks are named
+// as that format names them, or the format is not the fields of the host's
+// type (a quota's limit). The engine gives the block of the resource as it evaluated it,
 // written as HCL in the order of the module, without its meta-arguments and
 // with its dynamic blocks expanded; the decoder returns the resource in its
 // encoding. Kinds the decoder does not name are the value of their block.

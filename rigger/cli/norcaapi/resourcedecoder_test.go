@@ -5,13 +5,18 @@ package norcaapi_test
 
 import (
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/hashicorp/hcl/v2"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
+	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
@@ -100,5 +105,280 @@ func checkOrder(t *testing.T, kind *api.ObjectKind) {
 
 	if len(kind.Webhooks) != 2 || kind.Webhooks[0].Name != "validate" || kind.Webhooks[1].URL != "https://hooks.example.com/default" {
 		t.Errorf("webhooks = %+v", kind.Webhooks)
+	}
+}
+
+// mapped evaluates a module of one resource with the decoders and the kinds
+// of Norca, and maps it onto the resource of a release request, as a plan
+// and an apply do. Of the namespace of the release: install.Namespace.
+func mapped(t *testing.T, file, src string) (*api.ReleaseResource, hcl.Diagnostics) {
+	t.Helper()
+
+	res, diags := evaluated(t, file, src)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+
+	if len(res.Resources) != 1 {
+		t.Fatalf("resources = %+v", res.Resources)
+	}
+
+	r := res.Resources[0]
+
+	req, err := norcaapi.ApplyRequest(host.ApplyRequest{
+		Release:   host.ReleaseRef{Namespace: install.Namespace, Name: install.Release},
+		Resources: []resource.Resource{{Kind: r.Kind, Name: r.Name, Spec: r.Spec, Hook: r.Hook}},
+	})
+	if err != nil {
+		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Not mapped", Detail: err.Error()}}
+	}
+
+	return req.Resources[0], nil
+}
+
+// evaluated evaluates a module of one resource with the decoders and the
+// kinds of Norca, as module validate, render and test do.
+func evaluated(t *testing.T, file, src string) (*rigger.Result, hcl.Diagnostics) {
+	t.Helper()
+
+	eng, err := rigger.New(
+		rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
+		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+		rigger.WithKinds(norcaapi.Kinds()...),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m, diags := eng.LoadModule(t.Context(), fstest.MapFS{
+		metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+		file:         {Data: []byte(src)},
+	})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return eng.Evaluate(t.Context(), m, install)
+}
+
+// A quota of a module is in the format of Norca's quota file, as norca
+// quota init writes it: a limit block with its region_limit, the task
+// defaults and maximums (review R21).
+func TestResourceDecoder_Quota(t *testing.T) {
+	t.Parallel()
+
+	r, diags := mapped(t, "default-quota.quota.hcl", `quota "default-quota" {
+  description = "Limit the shared default namespace"
+
+  limit {
+    region = rigger.region
+
+    region_limit {
+      cpu        = 2500
+      memory     = 1000
+      memory_max = 1000
+    }
+
+    variables_limit = 1000
+    allocations     = 100
+  }
+
+  task_defaults {
+    cpu    = 100
+    memory = 256
+  }
+
+  task_max {
+    cpu    = 1000
+    memory = 1000
+  }
+
+  enforce = "schedule"
+}
+`)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	q := r.Quota
+	if q == nil || q.Name != "default-quota" || q.Description != "Limit the shared default namespace" || q.Enforce != "schedule" {
+		t.Fatalf("quota = %+v", q)
+	}
+
+	if len(q.Limits) != 1 || q.Limits[0].Region != install.Region || q.Limits[0].RegionLimit == nil ||
+		*q.Limits[0].RegionLimit.CPU != 2500 || *q.Limits[0].RegionLimit.MemoryMB != 1000 || *q.Limits[0].VariablesLimit != 1000 {
+		t.Errorf("limits = %+v", q.Limits)
+	}
+
+	if q.TaskDefaults == nil || *q.TaskDefaults.MemoryMB != 256 || q.TaskMax == nil || *q.TaskMax.CPU != 1000 {
+		t.Errorf("task defaults %+v, task max %+v", q.TaskDefaults, q.TaskMax)
+	}
+}
+
+// A quota with an attribute Norca's quota file does not have fails its
+// evaluation, so module validate refuses what an apply would (review R4).
+func TestResourceDecoder_QuotaUnknownAttribute(t *testing.T) {
+	t.Parallel()
+
+	_, diags := evaluated(t, "q.quota.hcl", "quota \"q\" {\n  no_such_field = true\n}\n")
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), "no_such_field") {
+		t.Errorf("diagnostics = %v, want the attribute no_such_field refused", diags)
+	}
+}
+
+// Norca's file of a quota is read by its HCL 1 parser, which takes "${" and
+// "%{" in a string as they are: a text of the module that holds them is
+// refused, not changed on the way.
+func TestResourceDecoder_QuotaTemplateSequence(t *testing.T) {
+	t.Parallel()
+
+	for _, text := range []string{"$${x}", "%%{x}"} {
+		_, diags := mapped(t, "q.quota.hcl", "quota \"q\" {\n  description = \"costs "+text+"\"\n}\n")
+		if !diags.HasErrors() || !strings.Contains(diags.Error(), text[1:3]) {
+			t.Errorf("%s: diagnostics = %v, want the text refused", text, diags)
+		}
+	}
+}
+
+// An external service of a module is in the format of norca service apply:
+// its attributes in the block, its checks as check blocks, named by its
+// label unless a name attribute names it (review R21).
+func TestResourceDecoder_ExternalService(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, src, expected string
+	}{
+		{
+			name: "named by the label",
+			src: `external "db" {
+  address = "10.0.0.5"
+  port    = 5432
+  tags    = ["pg"]
+
+  check {
+    type     = "tcp"
+    tcp      = "10.0.0.5:5432"
+    interval = "10s"
+    timeout  = "2s"
+  }
+}
+`,
+			expected: "db",
+		},
+		{
+			name:     "named by name",
+			src:      "external \"db\" {\n  name    = \"pg-${rigger.release}\"\n  address = \"10.0.0.5\"\n  port    = 5432\n}\n",
+			expected: "pg-" + install.Release,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, diags := mapped(t, "db.external.hcl", tt.src)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			e := r.ExternalService
+			if e == nil || e.Service == nil || e.Service.Name != tt.expected || e.Service.Address != "10.0.0.5" || e.Service.Port != 5432 {
+				t.Fatalf("external service = %+v", e)
+			}
+
+			if e.Namespace != install.Namespace || e.Service.Declared {
+				t.Errorf("namespace %q, declared %v; want the namespace of the release, not declared", e.Namespace, e.Service.Declared)
+			}
+
+			if strings.Contains(tt.src, "check") && (len(e.Service.Checks) != 1 || e.Service.Checks[0].Type != "tcp" || e.Service.Checks[0].Interval != 10*time.Second) {
+				t.Errorf("checks = %+v", e.Service.Checks)
+			}
+		})
+	}
+}
+
+// The kinds that keep the value of their block read the format of Norca's
+// own files too: a namespace as norca namespace apply reads it, an
+// admission policy as norca admission apply does (review R21).
+func TestReleaseResource_NorcaFormats(t *testing.T) {
+	t.Parallel()
+
+	ns, diags := mapped(t, "prod.namespace.hcl", `namespace "prod" {
+  description = "Production API servers"
+  quota       = "prod-api"
+
+  meta {
+    owner = "api"
+  }
+
+  capabilities {
+    enabled_task_drivers  = ["docker", "exec"]
+    disabled_task_drivers = ["raw_exec"]
+  }
+
+  node_pool_config {
+    default = "prod"
+    allowed = ["prod", "shared"]
+  }
+}
+`)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	n := ns.Namespace
+	if n.Name != "prod" || n.Quota != "prod-api" || n.Meta["owner"] != "api" || len(n.Capabilities.DisabledTaskDrivers) != 1 ||
+		n.NodePoolConfiguration.Default != "prod" || len(n.NodePoolConfiguration.Allowed) != 2 {
+		t.Errorf("namespace = %+v", n)
+	}
+
+	adm, diags := mapped(t, "images.admission.hcl", `admission "images" {
+  action = "deny"
+
+  match {
+    namespaces = ["*"]
+    resources  = ["job"]
+  }
+
+  rule {
+    expression = "true"
+    message    = "always"
+  }
+}
+`)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if p := adm.AdmissionPolicy; p.Name != "images" || p.Action != "deny" || len(p.Match.Namespaces) != 1 || len(p.Rules) != 1 || p.Rules[0].Message != "always" {
+		t.Errorf("admission policy = %+v", p)
+	}
+}
+
+// A block under a condition is a dynamic block of one item (design 4.3): a
+// list of one where the kind has one block (review R21).
+func TestReleaseResource_DynamicBlockOfOne(t *testing.T) {
+	t.Parallel()
+
+	r, diags := mapped(t, "web.acl.hcl", `policy "web" {
+  rules = ""
+
+  dynamic "job_acl" {
+    for_each = [rigger.release]
+
+    content {
+      job_id = job_acl.value
+    }
+  }
+}
+`)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if j := r.ACLPolicy.JobACL; j == nil || j.JobID != install.Release || j.Namespace != install.Namespace {
+		t.Errorf("job_acl = %+v, want the job %s of %s", j, install.Release, install.Namespace)
 	}
 }

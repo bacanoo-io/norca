@@ -165,6 +165,16 @@ func mapKeys(value any, t reflect.Type) (any, error) {
 			return v, nil
 		}
 
+		// A block under a condition is a dynamic block of one item or none
+		// (design 4.3): its block, or none, where the kind has one.
+		if t.Kind() == reflect.Struct && len(v) <= 1 {
+			if len(v) == 0 {
+				return nil, nil
+			}
+
+			return mapKeys(v[0], t)
+		}
+
 		if t.Kind() != reflect.Slice {
 			return nil, fmt.Errorf("a list where a %s is expected", t.Kind())
 		}

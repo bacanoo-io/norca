@@ -4,6 +4,7 @@
 package norcaapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,21 +22,32 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
-// ResourceDecoder decodes object kinds and objects with the parsers of
-// Norca (its module helper/resourcespec): a kind of a module is the
-// kind the same file makes with norca object-kind apply and with the pack
-// manager, its columns and webhooks in their order.
+// ResourceDecoder decodes object kinds, objects, quotas and external
+// services with the parsers of Norca (its module helper/resourcespec): a
+// resource of a module is the one the same file makes with norca
+// object-kind apply, norca quota apply and norca service apply, the
+// columns and webhooks of a kind in their order (design 4.5: each kind
+// keeps the format Norca reads for it).
 //
 // A module names a resource by the label of its block; the file of Norca
-// names a kind by the label and an object by its name attribute. A name
-// attribute of the block is the name in Norca's file, else the label is.
+// names a kind and an external service by the label, and an object and a
+// quota by its name attribute. A name attribute of the block is the name in
+// Norca's file, else the label is; a quota without one is named by the
+// release mapping (releaseResource), which refuses a copy of for_each or
+// count without a name of its own.
+//
+// The kinds of the other parsers of Norca keep the value of their block,
+// mapped onto Norca's API type by the hcl tags and the names of its fields
+// (releaseResource), which reads their format the same way: a namespace, an
+// ACL policy, a Variable (whose secret items must not be written into a
+// text) and an admission policy.
 type ResourceDecoder struct{}
 
 var _ host.ResourceDecoder = ResourceDecoder{}
 
-// Kinds are object kinds and objects.
+// Kinds are object kinds, objects, quotas and external services.
 func (ResourceDecoder) Kinds() []resource.Kind {
-	return []resource.Kind{resource.KindObjectKind, resource.KindObject}
+	return []resource.Kind{resource.KindQuota, resource.KindObjectKind, resource.KindExternalService, resource.KindObject}
 }
 
 // DecodeResource decodes the block in src.
@@ -63,9 +75,14 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 
 	var spec any
 
-	if kind == resource.KindObjectKind {
+	switch kind {
+	case resource.KindObjectKind:
 		spec, err = objectKind(f, block, label, name)
-	} else {
+	case resource.KindQuota:
+		spec, err = quota(block)
+	case resource.KindExternalService:
+		spec, err = externalService(block, label, name)
+	default:
 		spec, err = object(block, label, name)
 	}
 
@@ -92,11 +109,53 @@ func objectKind(f *hclwrite.File, block *hclwrite.Block, label, name string) (*a
 // object decodes an object: its attributes and blocks at the top of the
 // file.
 func object(block *hclwrite.Block, label, name string) (*api.CustomObject, error) {
-	out := hclwrite.NewEmptyFile()
+	out := topLevel(block, false)
 	out.Body().SetAttributeValue("name", cty.StringVal(label))
 
+	return resourcespec.ParseCustomObjectNoFiles(name+".object.hcl", out.Bytes(), false)
+}
+
+// errTemplateSequence is the error of a text that Norca's quota file can't
+// hold as it is.
+var errTemplateSequence = errors.New(`a text holds "${" or "%{", which the HCL 1 parser of Norca's quota file ` +
+	`would keep with the escape of HCL 2 ("$${", "%%{"): it is not taken`)
+
+// quota decodes a quota: its attributes and blocks at the top of the file,
+// as norca quota apply reads it. Its name is that of its name attribute;
+// without one, the release mapping names it (releaseResource).
+func quota(block *hclwrite.Block) (*api.QuotaSpec, error) {
+	src := topLevel(block, true).Bytes()
+
+	// The parser of the quota file is of HCL 1, which has no escapes of
+	// templates: "$${" would stay "$${", so the text would not be the
+	// value of the module.
+	if bytes.Contains(src, []byte("$${")) || bytes.Contains(src, []byte("%%{")) {
+		return nil, errTemplateSequence
+	}
+
+	return resourcespec.ParseQuota(src)
+}
+
+// externalService decodes an external service: the block as an
+// external_service block of norca service apply, named by label.
+func externalService(block *hclwrite.Block, label, name string) (*api.ExternalServiceItem, error) {
+	block.Body().RemoveAttribute("name")
+	block.SetType("external_service")
+	block.SetLabels([]string{label})
+
+	out := hclwrite.NewEmptyFile()
+	out.Body().AppendBlock(block)
+
+	return resourcespec.ParseExternalService(name+".external.hcl", out.Bytes())
+}
+
+// topLevel writes the attributes and blocks of block at the top of a new
+// file, its name attribute only with withName.
+func topLevel(block *hclwrite.Block, withName bool) *hclwrite.File {
+	out := hclwrite.NewEmptyFile()
+
 	for n, a := range block.Body().Attributes() {
-		if n != "name" {
+		if n != "name" || withName {
 			out.Body().SetAttributeRaw(n, a.Expr().BuildTokens(nil))
 		}
 	}
@@ -105,7 +164,7 @@ func object(block *hclwrite.Block, label, name string) (*api.CustomObject, error
 		out.Body().AppendBlock(b)
 	}
 
-	return resourcespec.ParseCustomObjectNoFiles(name+".object.hcl", out.Bytes(), false)
+	return out
 }
 
 // nameOf is the string of the name attribute of body, else name.
