@@ -22,13 +22,19 @@ import (
 var ErrInternal = errors.New("internal error of rigger; the stack trace is in the log")
 
 // recoverDiags, deferred, turns a panic of the operation op into
-// diagnostics.
+// diagnostics. The diagnostics the operation returns lose the context of an
+// expression that reads a sensitive value (withoutSensitive), so that every
+// host can write them.
 func (e *Engine) recoverDiags(ctx context.Context, op string, out *hcl.Diagnostics) {
 	if r := recover(); r != nil {
 		e.logPanic(ctx, op)
 
 		*out = errorDiags("Internal error", ErrInternal)
+
+		return
 	}
+
+	*out = withoutSensitive(*out)
 }
 
 // recoverErr, deferred, turns a panic of the operation op into an error.

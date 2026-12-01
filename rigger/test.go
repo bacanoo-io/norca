@@ -96,5 +96,5 @@ func (e *Engine) runTest(ctx context.Context, m *Module, p string, t *eval.Test)
 	})
 	span.End(ctx, diagsErr(out.Diagnostics))
 
-	return TestResult{File: p, Name: t.Name, Failures: out.Failures, Diagnostics: out.Diagnostics}
+	return TestResult{File: p, Name: t.Name, Failures: out.Failures, Diagnostics: withoutSensitive(out.Diagnostics)}
 }
