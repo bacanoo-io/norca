@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 )
@@ -193,10 +194,23 @@ func (k *checker) checkAttributes(c *lang.Constraint, v cty.Value, path string) 
 	}
 }
 
+// containsValue reports whether v is one of values. A candidate is written
+// as a tuple or an object, and a list, a set or a map never equals one: such
+// a candidate is converted to the type of v first. A string candidate stays
+// a string, and is never a number.
 func containsValue(values []cty.Value, v cty.Value) bool {
 	v, _ = v.UnmarkDeep() // a comparison with a marked value is marked
 
 	for _, candidate := range values {
+		if !candidate.Type().IsPrimitiveType() {
+			converted, err := convert.Convert(candidate, v.Type())
+			if err != nil {
+				continue
+			}
+
+			candidate = converted
+		}
+
 		if eq := candidate.Equals(v); eq.IsKnown() && eq.True() {
 			return true
 		}

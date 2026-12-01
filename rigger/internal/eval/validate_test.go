@@ -120,6 +120,55 @@ func TestChecker_SetItems(t *testing.T) {
 	}
 }
 
+// The candidates of one_of and item_of are written as tuples and objects:
+// a value of a list, a set or a map type is one of them when it holds the
+// same items (review 2026-11-28 R40).
+func TestChecker_OneOfCollections(t *testing.T) {
+	t.Parallel()
+
+	http := cty.StringVal("http")
+	tuple := cty.TupleVal([]cty.Value{http})
+	object := cty.ObjectVal(map[string]cty.Value{"scheme": http})
+
+	tests := []struct {
+		name     string
+		c        *lang.Constraint
+		v        cty.Value
+		expected []string
+	}{
+		{name: "a list", c: &lang.Constraint{OneOf: []cty.Value{tuple}}, v: cty.ListVal([]cty.Value{http})},
+		{name: "a set", c: &lang.Constraint{OneOf: []cty.Value{tuple}}, v: cty.SetVal([]cty.Value{http})},
+		{name: "a map", c: &lang.Constraint{OneOf: []cty.Value{object}}, v: cty.MapVal(map[string]cty.Value{"scheme": http})},
+		{
+			name: "an item that is a list",
+			c:    &lang.Constraint{ItemOf: []cty.Value{tuple}},
+			v:    cty.ListVal([]cty.Value{cty.ListVal([]cty.Value{http})}),
+		},
+		{
+			name:     "a list that is none of them",
+			c:        &lang.Constraint{OneOf: []cty.Value{tuple}},
+			v:        cty.ListVal([]cty.Value{cty.StringVal("https")}),
+			expected: []string{`var.x is cty.ListVal([]cty.Value{cty.StringVal("https")}), not one of cty.TupleVal([]cty.Value{cty.StringVal("http")}).`},
+		},
+		{
+			name:     "a string is not a number",
+			c:        &lang.Constraint{OneOf: []cty.Value{cty.StringVal("1")}},
+			v:        cty.NumberIntVal(1),
+			expected: []string{`var.x is 1, not one of "1".`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := checked(tt.c, tt.v); !slices.Equal(got, tt.expected) {
+				t.Errorf("check() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
 // An item that is null has no attributes, and one that is not known yet is
 // not the same as another: neither is compared or checked.
 func TestChecker_ItemsWithoutAttributes(t *testing.T) {
