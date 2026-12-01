@@ -163,6 +163,19 @@ func writeContext(ctx context.Context, wait time.Duration) (context.Context, con
 	return context.WithTimeout(context.WithoutCancel(ctx), wait+releaseWriteGrace)
 }
 
+// uninstalled is the error of the uninstall of a release by a prune or a
+// destroy: none for a release that is gone already, which another run (or a
+// person) uninstalled since it was read. The plan binds nothing: the servers
+// do not check that a release is still the revision the plan saw (an open
+// point of the global state work, STATUS.md).
+func uninstalled(err error) error {
+	if errors.Is(err, host.ErrNotFound) {
+		return nil
+	}
+
+	return err
+}
+
 // applyRelease applies the plan of one release.
 func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions) (ReleaseOutcome, error) {
 	outcome := ReleaseOutcome{Release: rp.Release, Action: rp.Action, Revision: rp.Revision}
@@ -198,7 +211,7 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
 		writeCtx, cancel := writeContext(ctx, 0)
-		err := e.releases.Uninstall(writeCtx, rp.Release)
+		err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
 
 		cancel()
 		span.End(ctx, err)
@@ -376,7 +389,7 @@ func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef,
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.uninstall", "release", rev.Release.Name, "namespace", rev.Release.Namespace)
 		writeCtx, cancel := writeContext(ctx, 0)
-		err := e.releases.Uninstall(writeCtx, rev.Release)
+		err := uninstalled(e.releases.Uninstall(writeCtx, rev.Release))
 
 		cancel()
 		span.End(ctx, err)

@@ -6,6 +6,7 @@ package rigger_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 	"testing/fstest"
@@ -307,5 +308,54 @@ func TestApplyStack_CancelLetsTheReleaseFinish(t *testing.T) {
 	removed, err := e.DestroyStack(ctx, s)
 	if !errors.Is(err, context.Canceled) || len(removed) != 1 || len(f.removed) != 2 {
 		t.Fatalf("DestroyStack() = %v, %v, removed %v; want the first release removed and the rest stopped", removed, err, f.removed)
+	}
+}
+
+// goneMeanwhile is a cluster in which another run uninstalls every release
+// right before this one does: its uninstall finds none.
+type goneMeanwhile struct{ *fakeCluster }
+
+func (c goneMeanwhile) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
+	if err := c.fakeCluster.Uninstall(ctx, ref); err != nil {
+		return err
+	}
+
+	return fmt.Errorf("release %s: %w", ref.Name, host.ErrNotFound)
+}
+
+// A release that is gone already when a prune or a destroy uninstalls it is
+// done, not an error (review 2026-11-28 R33).
+func TestApplyStack_UninstallOfAReleaseGone(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(goneMeanwhile{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if _, err := f.Apply(t.Context(), host.ApplyRequest{
+		Release: host.ReleaseRef{Namespace: testNamespace, Name: "old"}, Owner: host.StackOwner(testNamespace, "shop"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{Prune: true})
+	if diags.HasErrors() || out[len(out)-1].Failed {
+		t.Errorf("prune of a release gone meanwhile = %+v, %v; want it done", out, diags)
+	}
+
+	s, diags := e.LoadStack(t.Context(), stackFiles(twoReleases), "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 2 {
+		t.Errorf("destroy of releases gone meanwhile = %v, %v; want both done", removed, err)
 	}
 }

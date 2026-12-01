@@ -150,6 +150,13 @@ removed.
   helpers, keyless signing.
 - A stack has no `for_each`: a `module` block is one release and a
   `secret` block one secret (decided 2026-11-28).
+- A plan does not bind its apply (review 2026-11-28 R33, decided
+  2026-12-01): an apply carries no revision the plan saw, and an uninstall
+  no owner or revision, so a release another run changed since the plan is
+  written over. For now a prune or a destroy takes a release that is gone
+  already as done. The check and set on the servers (an expected revision
+  on apply, an expected owner and revision on delete, a conflict on a
+  mismatch) comes with the global state work.
 
 ## Trying it
 
