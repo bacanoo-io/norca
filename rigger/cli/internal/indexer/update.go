@@ -61,27 +61,47 @@ func (ix *Indexer) Update(ctx context.Context, namespaces []string) ([]Outcome, 
 	return outcomes, errors.Join(failed...)
 }
 
+// updateNamespace updates the entries of one namespace. When it fails, a
+// version it inspected and did not write is not listed: its outcome says
+// so (notWritten).
 func (ix *Indexer) updateNamespace(ctx context.Context, name string, advisories *index.Advisories) ([]Outcome, error) {
 	ns, err := index.Strict().ReadNamespace(ix.fsys(), name)
 	if err != nil {
 		return nil, err
 	}
 
-	u := &nsUpdate{ix: ix, namespace: name, advisories: advisories, entries: map[entryKey]*index.Entry{}, changed: map[entryKey]bool{}}
+	u := &nsUpdate{
+		ix: ix, namespace: name, advisories: advisories,
+		entries: map[entryKey]*index.Entry{}, changed: map[entryKey]bool{}, written: map[entryKey]bool{},
+	}
 
 	if u.keys, err = ix.keys(name); err != nil {
 		return nil, err
 	}
 
+	if err := u.run(ctx, ns); err != nil {
+		u.notWritten()
+
+		return u.outcomes, err
+	}
+
+	return u.outcomes, nil
+}
+
+// run lists the new versions of the repositories of ns and writes the
+// entries that changed.
+func (u *nsUpdate) run(ctx context.Context, ns *index.Namespace) error {
+	ix := u.ix
+
 	for _, repo := range ns.Repositories {
 		tags, err := ix.Fetcher.Tags(ctx, ix.location(repo.URL))
 		if err != nil {
-			return u.outcomes, fmt.Errorf("%s: %w", repo.URL, err)
+			return fmt.Errorf("%s: %w", repo.URL, err)
 		}
 
 		for _, tag := range tags {
 			if err := u.tag(ctx, repo, tag); err != nil {
-				return u.outcomes, err
+				return err
 			}
 		}
 	}
@@ -89,14 +109,25 @@ func (ix *Indexer) updateNamespace(ctx context.Context, name string, advisories 
 	// The stacks after the modules are written: a stack may use a module
 	// listed in the same run.
 	if err := u.write(index.KindModule); err != nil {
-		return u.outcomes, err
+		return err
 	}
 
 	for _, p := range u.stacks {
 		u.list(ctx, p)
 	}
 
-	return u.outcomes, u.write(index.KindStack)
+	return u.write(index.KindStack)
+}
+
+// notWritten turns the outcomes of the versions added to an entry that was
+// not written into problems: the update of the namespace failed before.
+func (u *nsUpdate) notWritten() {
+	for i := range u.outcomes {
+		o := &u.outcomes[i]
+		if o.Listed && !u.written[entryKey{kind: o.Kind, name: o.Name}] {
+			o.Listed, o.Problem = false, "not written: the update of the namespace failed"
+		}
+	}
 }
 
 // entryKey names an entry of the namespace.
@@ -120,8 +151,10 @@ type nsUpdate struct {
 	advisories *index.Advisories
 	entries    map[entryKey]*index.Entry
 	changed    map[entryKey]bool
-	stacks     []pending
-	outcomes   []Outcome
+	// written are the entries written.
+	written  map[entryKey]bool
+	stacks   []pending
+	outcomes []Outcome
 }
 
 // entry returns the entry of a module or stack, read once, new when there
@@ -292,9 +325,12 @@ func (u *nsUpdate) write(kind index.Kind) error {
 	slices.Sort(names)
 
 	for _, n := range names {
-		if err := u.ix.writeEntry(kind, u.entries[entryKey{kind: kind, name: n}]); err != nil {
+		k := entryKey{kind: kind, name: n}
+		if err := u.ix.writeEntry(kind, u.entries[k]); err != nil {
 			return err
 		}
+
+		u.written[k] = true
 	}
 
 	return nil

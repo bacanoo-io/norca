@@ -323,6 +323,42 @@ func TestRun_IndexUpdate_NamespaceFails(t *testing.T) {
 	}
 }
 
+// A version of a namespace that failed after it was inspected (a second
+// repository of the namespace can't be read) is not written, and the
+// update does not say it was listed (review 2026-12-01 round 2 C3).
+//
+//nolint:paralleltest // publishedRegistry sets the environment of the publish (t.Setenv)
+func TestRun_IndexUpdate_NotWrittenNotListed(t *testing.T) {
+	repo, reg, entry, keys := publishedRegistry(t)
+
+	nsFile := filepath.Join(reg, "namespaces", "acme.json")
+
+	data, err := os.ReadFile(nsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A repository that can't be reached: nothing listens on port 1.
+	ns := strings.Replace(string(data), `"layout": "registry"}]`, `"layout": "registry"}, {"url": "http://127.0.0.1:1/gone", "layout": "registry"}]`, 1)
+	writeFile(t, nsFile, ns)
+
+	setVersion(t, repo, "1.2.0")
+	riggerRun(t, exitOK, []string{"as greeter/v1.2.0"}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", filepath.Join(keys, "acme.key"))
+
+	code, stdout, stderr := riggerRunAll(t, "index", "update", "-dir", reg, "-today", "2026-11-19")
+	if code != exitError || !strings.Contains(stderr, "namespace acme") {
+		t.Errorf("rigger index update = %d, want 1 naming the namespace acme\nstderr:\n%s", code, stderr)
+	}
+
+	if strings.Contains(stdout, "listed module acme/greeter 1.2.0") || !strings.Contains(stdout, "acme/greeter 1.2.0 (greeter/v1.2.0): not written") {
+		t.Errorf("rigger index update says of acme/greeter 1.2.0, which it did not write:\n%s\nstderr:\n%s", stdout, stderr)
+	}
+
+	if written, err := os.ReadFile(entry); err != nil || strings.Contains(string(written), `"version": "1.2.0"`) {
+		t.Errorf("the entry = %s, %v, want 1.2.0 not listed", written, err)
+	}
+}
+
 // A tag of a version that is a listed one written otherwise (build
 // metadata) is an outcome of the tag, not a failure of every update while
 // the tag is there.
