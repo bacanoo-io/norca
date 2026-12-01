@@ -142,7 +142,9 @@ stack that keeps its ID: the plan shows each as "taken over from release
 Publishing signs a module or stack and tags it in its repository; the
 global registry lists the tag once it passes its checks. It commits and
 tags with the `git` program, which must be on the PATH (fetching needs no
-git program); `module publish --to oci://` needs none:
+git program); `module publish --to oci://` needs none (inside a repository
+it reads the commit of HEAD with it, without it the files on disk, with a
+warning):
 
 ```shell
 rigger key generate --out acme

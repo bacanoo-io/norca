@@ -49,7 +49,8 @@ pushed. The global registry lists only signed versions.
 With --to oci://<host>/<repository>: validate the module and push it, with
 its child modules and signatures, tagged with its version. Inside a git
 repository the commit of HEAD is pushed, as it is tagged without --to, and
-changes that are not committed are refused; outside one the files on disk.
+changes that are not committed are refused; outside one the files on disk,
+and so without the git program (with a warning inside a repository).
 A tag is never moved: a version the repository holds with other content is
 refused. --key is refused with --to: sign with rigger key sign before.`,
 		Example: `  rigger module publish --key release.key
@@ -129,14 +130,19 @@ func publish(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer,
 // ociContent reads what a publish to OCI pushes of the module in dir, and
 // the layer of it. Inside a git repository it is the commit of HEAD, read and
 // validated as publishGit reads it, with no change left that is not
-// committed; outside one it is the files on disk.
+// committed; outside one it is the files on disk. So it is without the git
+// program, with a warning inside a repository.
 func ociContent(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir string) (oci.Module, []byte, error) {
 	top, rel, err := repositoryOf(ctx, dir)
-	if errors.Is(err, errNotGit) {
-		return diskContent(ctx, logger, stderr, dir)
-	}
 
-	if err != nil {
+	switch {
+	case errors.Is(err, errNotGit):
+		return diskContent(ctx, logger, stderr, dir)
+	case errors.Is(err, errNoGitProgram):
+		warn(stderr, "%s is in a git repository and the git program is not on the PATH: the files on disk are published, not the commit of HEAD", dir)
+
+		return diskContent(ctx, logger, stderr, dir)
+	case err != nil:
 		return oci.Module{}, nil, err
 	}
 

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -141,6 +142,51 @@ func TestRun_OCIPublishCommit(t *testing.T) {
 	meta, ok := files["modules/greeter/"+metadataFile]
 	if !ok || strings.Contains(meta, "\r") {
 		t.Errorf("the layer holds %q of the metadata, want the committed file with LF (layer: %v)", meta, files)
+	}
+}
+
+// A module in no git repository is published from its files on disk,
+// whatever language git speaks and also without git; a module in a
+// repository is published from them too when git is missing, with a
+// warning that it is not the commit (review 2026-12-01 round 2 C1).
+func TestRun_OCIPublishWithoutRepository(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	outside := writeTree(t, map[string]string{metadataFile: greeterModule})
+	inside := filepath.Join(greeterRepo(t, bundledVersion), "modules", "greeter")
+	noGit := func(t *testing.T) { t.Setenv("PATH", t.TempDir()) }
+
+	tests := []struct {
+		name   string
+		module string
+		path   func(t *testing.T)
+		// warns is set when the publish says that the files on disk are
+		// published, not the commit.
+		warns bool
+	}{
+		{name: "git in another language", module: outside, path: fakeGit},
+		{name: "no git", module: outside, path: noGit},
+		{name: "no git in a repository", module: inside, path: noGit, warns: true},
+	}
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.path(t)
+
+			to := "oci://" + registry.Host() + "/rigger/greeter" + strconv.Itoa(i)
+
+			code, stdout, stderr := riggerRunAll(t, "module", "publish", tt.module, "-to", to)
+			if code != exitOK || !strings.Contains(stdout, "published greeter 1.0.0 to "+to) {
+				t.Fatalf("publish = %d, want the module published\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+
+			if warned := strings.Contains(stderr, "not the commit"); warned != tt.warns {
+				t.Errorf("stderr %q: warned %v, want %v", stderr, warned, tt.warns)
+			}
+		})
 	}
 }
 

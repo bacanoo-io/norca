@@ -320,14 +320,19 @@ func checkCommitted(ctx context.Context, top string, dirs ...string) error {
 
 // repositoryOf returns the top of the git repository dir is in and the
 // directory of dir in it, slash separated.
+//
+// When git fails, the text it prints is not read: it is in the language of
+// the user. A directory with no .git in it or above it is in no repository
+// (errNotGit), whatever git said or if git is missing; one with a .git gets
+// the error of git, or errNoGitProgram.
 func repositoryOf(ctx context.Context, dir string) (top, rel string, err error) {
 	top, err = gitOut(ctx, dir, "rev-parse", "--show-toplevel")
 
 	switch {
+	case err != nil && !gitDirAbove(dir):
+		return "", "", errNotGit
 	case errors.Is(err, exec.ErrNotFound):
 		return "", "", fmt.Errorf("%w: %w", errNoGitProgram, err)
-	case err != nil && strings.Contains(err.Error(), "not a git repository"):
-		return "", "", errNotGit
 	case err != nil:
 		return "", "", err
 	}
@@ -351,6 +356,34 @@ func repositoryOf(ctx context.Context, dir string) (top, rel string, err error) 
 	}
 
 	return top, filepath.ToSlash(rel), nil
+}
+
+// gitDirAbove reports whether git may find a repository for dir: a .git
+// (the directory of a repository, or the file of a linked work tree or a
+// submodule) in dir or a directory above it, or a repository named by
+// GIT_DIR.
+func gitDirAbove(dir string) bool {
+	if os.Getenv("GIT_DIR") != "" {
+		return true
+	}
+
+	d, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+
+	for {
+		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
+			return true
+		}
+
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+
+		d = parent
+	}
 }
 
 // commitSignature signs the version of h with key, writes the signature

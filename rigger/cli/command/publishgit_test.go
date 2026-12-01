@@ -6,6 +6,7 @@ package command
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -425,6 +426,43 @@ func TestPublishStack_NoValueFile(t *testing.T) {
 		strings.Contains(stderr, "not committed") {
 		t.Fatalf("publish without a committed value file = %d, want a refusal that names the variable and examples/\nstdout:\n%s\nstderr:\n%s",
 			code, stdout, stderr)
+	}
+}
+
+// germanNotGit is what git says in German outside a repository (LANGUAGE=de
+// with its translations installed).
+const germanNotGit = "Schwerwiegend: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git"
+
+// fakeGit puts a git program first on the PATH that answers every command
+// as git does outside a repository, in German: the text on stderr and the
+// exit code 128.
+func fakeGit(t *testing.T) {
+	t.Helper()
+
+	dir := t.TempDir()
+
+	name, script := "git", "#!/bin/sh\necho '"+germanNotGit+"' >&2\nexit 128\n"
+	if runtime.GOOS == "windows" {
+		name, script = "git.bat", "@echo "+germanNotGit+" 1>&2\r\n@exit /b 128\r\n"
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program of the test
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", dir)
+}
+
+// A module in no repository is told so whatever language git speaks: the
+// text of git is not read (review 2026-12-01 round 2 C1).
+func TestPublishGit_NotGitInAnyLanguage(t *testing.T) {
+	module := writeTree(t, map[string]string{metadataFile: greeterModule})
+
+	fakeGit(t)
+
+	code, _, stderr := riggerRunAll(t, "module", "publish", module)
+	if code != exitError || !strings.Contains(stderr, "it is in none") {
+		t.Errorf("publish = %d, stderr %q; want the module in no repository", code, stderr)
 	}
 }
 

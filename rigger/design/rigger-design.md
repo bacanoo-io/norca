@@ -2046,7 +2046,8 @@ Phase 4 as built (2026-11-18), signatures and trust:
   is refused. `rigger module publish [dir] -to oci://...` pushes, as the git
   way publishes: it validates the module, inside a git repository it pushes
   the commit of HEAD (changes that are not committed are refused), outside
-  one the files on disk, and it never moves a tag (the same content again
+  one the files on disk (and without the git program, with a warning inside
+  a repository), and it never moves a tag (the same content again
   changes nothing). The layer leaves out the names that start with a dot, as
   the tree digest does, but for `.rigger-signatures`. It signs nothing:
   `-key` with `-to` is refused (`rigger key sign` signs before). The client is
