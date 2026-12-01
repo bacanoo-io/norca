@@ -341,7 +341,7 @@ func defaults(v reflect.Value, r resource.Resource, namespace string) error {
 
 	// The job of a job_acl is one of the release's namespace unless it
 	// names another: Norca binds a policy to a job ID only with a namespace.
-	if p, ok := v.Addr().Interface().(*api.ACLPolicy); ok && p.JobACL != nil && p.JobACL.JobID != "" && p.JobACL.Namespace == "" {
+	if p, ok := reflect.TypeAssert[*api.ACLPolicy](v.Addr()); ok && p.JobACL != nil && p.JobACL.JobID != "" && p.JobACL.Namespace == "" {
 		p.JobACL.Namespace = namespace
 	}
 

@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 // A request of the engine becomes a release request of the manager rigger,
@@ -76,10 +77,12 @@ func TestApplyRequest_Commit(t *testing.T) {
 	}
 }
 
-// shop is the stack of the tests of ownerOf, stackNamespace its namespace.
+// shop is the stack of the tests of ownerOf, stackNamespace its namespace;
+// dataNamespace is the namespace of a release of the tests of the mapping.
 const (
 	shop           = "shop"
 	stackNamespace = "apps"
+	dataNamespace  = "data"
 )
 
 // The owner is the field Owner, by namespace and name; a description is
@@ -123,23 +126,25 @@ func TestOwnerOfAndRevision(t *testing.T) {
 func TestPlanOf_WarningsAndOwners(t *testing.T) {
 	t.Parallel()
 
+	const owner = dataNamespace + "/old-db"
+
 	resp := &api.ReleaseApplyResponse{
 		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
 		Changes: []*api.ReleaseResourceChange{
-			{Type: "job", Namespace: "data", Name: "db", Action: "update", Owner: "data/old-db"},
-			{Type: "acl-policy", Name: "db-read", Action: "create"},
+			{Type: string(resource.KindJob), Namespace: dataNamespace, Name: "db", Action: string(host.ActionUpdate), Owner: owner},
+			{Type: string(resource.KindACLPolicy), Name: "db-read", Action: string(host.ActionCreate)},
 		},
 	}
 
-	plan := PlanOf(host.ReleaseRef{Namespace: "data", Name: "db"}, resp)
+	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
 
 	if !slices.Equal(plan.Warnings, resp.Warnings) {
 		t.Errorf("warnings = %q, want %q", plan.Warnings, resp.Warnings)
 	}
 
 	want := []host.Change{
-		{Kind: "job", Namespace: "data", Name: "db", Action: "update", Owner: "data/old-db"},
-		{Kind: "acl-policy", Name: "db-read", Action: "create"},
+		{Kind: resource.KindJob, Namespace: dataNamespace, Name: "db", Action: host.ActionUpdate, Owner: owner},
+		{Kind: resource.KindACLPolicy, Name: "db-read", Action: host.ActionCreate},
 	}
 
 	if len(plan.Changes) != len(want) {

@@ -118,7 +118,7 @@ func TestReleaseResource_JobACLNamespace(t *testing.T) {
 		{
 			name: "job without namespace",
 			spec: `{"name":"pg-backup","rules":"","job_acl":{"job_id":"pg-backup"}}`,
-			want: api.JobACL{Namespace: "data", JobID: "pg-backup"},
+			want: api.JobACL{Namespace: dataNamespace, JobID: "pg-backup"},
 		},
 		{
 			name: "namespace written",
@@ -138,7 +138,7 @@ func TestReleaseResource_JobACLNamespace(t *testing.T) {
 
 			r := resource.Resource{Kind: resource.KindACLPolicy, Name: "backup", Spec: json.RawMessage(tt.spec)}
 
-			out, _, err := releaseResource(r, "data", nil)
+			out, _, err := releaseResource(r, dataNamespace, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

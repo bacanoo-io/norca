@@ -10,6 +10,7 @@ import (
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 // A -var of a stack is the value of its variable by the type of the
@@ -107,8 +108,8 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 		Module:   host.ModuleRef{Name: "db", Version: "1.0.0"},
 		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
 		Changes: []host.Change{
-			{Kind: "job", Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
-			{Kind: "job", Namespace: "apps", Name: "web", Action: host.ActionCreate, Error: "Permission denied"},
+			{Kind: resource.KindJob, Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
+			{Kind: resource.KindJob, Namespace: "apps", Name: riggerRelease, Action: host.ActionCreate, Error: "Permission denied"},
 		},
 	}}}
 
@@ -144,10 +145,10 @@ func TestPlanResult(t *testing.T) {
 		expected int
 	}{
 		{name: "nothing to do", plan: &rigger.StackPlan{}, expected: exitOK},
-		{name: "changes", plan: &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: "job", Name: "db"})}}, expected: exitChanges},
+		{name: "changes", plan: &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db"})}}, expected: exitChanges},
 		{
 			name:     "refused",
-			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: "job", Name: "db", Error: "Permission denied"})}},
+			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db", Error: "Permission denied"})}},
 			expected: exitError,
 		},
 	}

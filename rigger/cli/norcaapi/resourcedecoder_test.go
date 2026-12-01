@@ -201,19 +201,33 @@ func TestResourceDecoder_Quota(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	q := r.Quota
-	if q == nil || q.Name != "default-quota" || q.Description != "Limit the shared default namespace" || q.Enforce != "schedule" {
-		t.Fatalf("quota = %+v", q)
+	n := func(v int) *int { return &v }
+	want := &api.QuotaSpec{
+		Name: "default-quota", Description: "Limit the shared default namespace", Enforce: "schedule",
+		Limits: []*api.QuotaLimit{{
+			Region:         install.Region,
+			RegionLimit:    &api.Resources{CPU: n(2500), MemoryMB: n(1000), MemoryMaxMB: n(1000)},
+			VariablesLimit: n(1000), Allocations: n(100),
+		}},
+		TaskDefaults: &api.Resources{CPU: n(100), MemoryMB: n(256)},
+		TaskMax:      &api.Resources{CPU: n(1000), MemoryMB: n(1000)},
 	}
 
-	if len(q.Limits) != 1 || q.Limits[0].Region != install.Region || q.Limits[0].RegionLimit == nil ||
-		*q.Limits[0].RegionLimit.CPU != 2500 || *q.Limits[0].RegionLimit.MemoryMB != 1000 || *q.Limits[0].VariablesLimit != 1000 {
-		t.Errorf("limits = %+v", q.Limits)
+	if got, expected := jsonOf(t, r.Quota), jsonOf(t, want); got != expected {
+		t.Errorf("quota = %s\nwant %s", got, expected)
+	}
+}
+
+// jsonOf is v as JSON, to compare.
+func jsonOf(t *testing.T, v any) string {
+	t.Helper()
+
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if q.TaskDefaults == nil || *q.TaskDefaults.MemoryMB != 256 || q.TaskMax == nil || *q.TaskMax.CPU != 1000 {
-		t.Errorf("task defaults %+v, task max %+v", q.TaskDefaults, q.TaskMax)
-	}
+	return string(data)
 }
 
 // A quota with an attribute Norca's quota file does not have fails its
@@ -283,26 +297,35 @@ func TestResourceDecoder_ExternalService(t *testing.T) {
 				t.Fatal(diags)
 			}
 
-			e := r.ExternalService
-			if e == nil || e.Service == nil || e.Service.Name != tt.expected || e.Service.Address != "10.0.0.5" || e.Service.Port != 5432 {
-				t.Fatalf("external service = %+v", e)
-			}
-
-			if e.Namespace != install.Namespace || e.Service.Declared {
-				t.Errorf("namespace %q, declared %v; want the namespace of the release, not declared", e.Namespace, e.Service.Declared)
-			}
-
-			if strings.Contains(tt.src, "check") && (len(e.Service.Checks) != 1 || e.Service.Checks[0].Type != "tcp" || e.Service.Checks[0].Interval != 10*time.Second) {
-				t.Errorf("checks = %+v", e.Service.Checks)
-			}
+			checkExternal(t, r.ExternalService, tt.expected, strings.Contains(tt.src, "check"))
 		})
 	}
 }
 
+// checkExternal checks the external service of the tests: its name, its
+// address and port in the namespace of the release, not declared, and its
+// check of TCP when it has one.
+func checkExternal(t *testing.T, e *api.ExternalServiceItem, name string, withCheck bool) {
+	t.Helper()
+
+	if e == nil || e.Service == nil || e.Service.Name != name || e.Service.Address != "10.0.0.5" || e.Service.Port != 5432 {
+		t.Fatalf("external service = %+v", e)
+	}
+
+	if e.Namespace != install.Namespace || e.Service.Declared {
+		t.Errorf("namespace %q, declared %v; want the namespace of the release, not declared", e.Namespace, e.Service.Declared)
+	}
+
+	checks := e.Service.Checks
+	if withCheck && (len(checks) != 1 || checks[0].Type != "tcp" || checks[0].Interval != 10*time.Second) {
+		t.Errorf("checks = %+v", checks)
+	}
+}
+
 // The kinds that keep the value of their block read the format of Norca's
-// own files too: a namespace as norca namespace apply reads it, an
-// admission policy as norca admission apply does (review R21).
-func TestReleaseResource_NorcaFormats(t *testing.T) {
+// own files too: a namespace as norca namespace apply reads it (review
+// R21).
+func TestReleaseResource_NamespaceFormat(t *testing.T) {
 	t.Parallel()
 
 	ns, diags := mapped(t, "prod.namespace.hcl", `namespace "prod" {
@@ -333,6 +356,12 @@ func TestReleaseResource_NorcaFormats(t *testing.T) {
 		n.NodePoolConfiguration.Default != "prod" || len(n.NodePoolConfiguration.Allowed) != 2 {
 		t.Errorf("namespace = %+v", n)
 	}
+}
+
+// So does an admission policy, as norca admission apply reads it (review
+// R21).
+func TestReleaseResource_AdmissionFormat(t *testing.T) {
+	t.Parallel()
 
 	adm, diags := mapped(t, "images.admission.hcl", `admission "images" {
   action = "deny"

@@ -143,11 +143,12 @@ func TestStack_TakeOverResources(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	if got := f.releases[app.Release]; len(got) != 1 || !got[0].Adopt {
-		t.Errorf("app has %d revisions, want one applied with adopt", len(got))
-	}
+	// Adopt goes with the release that takes something over only.
+	for _, rp := range plan.Releases {
+		want := rp.Release == app.Release
 
-	if got := f.releases[plan.Releases[0].Release]; len(got) != 1 || got[0].Adopt {
-		t.Errorf("db has %d revisions, want one applied without adopt: it takes nothing over", len(got))
+		if got := f.releases[rp.Release]; len(got) != 1 || got[0].Adopt != want {
+			t.Errorf("%s has %d revisions, want one applied with adopt %v", rp.Release.Name, len(got), want)
+		}
 	}
 }

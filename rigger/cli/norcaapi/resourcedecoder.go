@@ -58,7 +58,7 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 	}
 
 	if !slices.Contains(ResourceDecoder{}.Kinds(), kind) {
-		return nil, decodeDiag(kind, name, fmt.Errorf("a %s is not decoded here", kind))
+		return nil, decodeDiag(kind, name, notDecoded(kind))
 	}
 
 	blocks := f.Body().Blocks()
@@ -82,8 +82,12 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 		spec, err = quota(block)
 	case resource.KindExternalService:
 		spec, err = externalService(block, label, name)
-	default:
+	case resource.KindObject:
 		spec, err = object(block, label, name)
+	case resource.KindNamespace, resource.KindACLPolicy, resource.KindVariable, resource.KindAdmissionPolicy, resource.KindJob:
+		err = notDecoded(kind)
+	default:
+		err = notDecoded(kind)
 	}
 
 	if err != nil {
@@ -113,6 +117,11 @@ func object(block *hclwrite.Block, label, name string) (*api.CustomObject, error
 	out.Body().SetAttributeValue("name", cty.StringVal(label))
 
 	return resourcespec.ParseCustomObjectNoFiles(name+".object.hcl", out.Bytes(), false)
+}
+
+// notDecoded is the error of a kind the decoder does not decode.
+func notDecoded(kind resource.Kind) error {
+	return fmt.Errorf("a %s is not decoded here", kind)
 }
 
 // errTemplateSequence is the error of a text that Norca's quota file can't
