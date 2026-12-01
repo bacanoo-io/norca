@@ -321,3 +321,28 @@ func TestWriteNextSteps(t *testing.T) {
 		})
 	}
 }
+
+// Without --region an install asks the cluster for its region; when that
+// fails it stops, rather than evaluate the module with the region global
+// (review 2026-11-28 R28). With --region the cluster is not asked.
+func TestInstall_RegionOfCluster(t *testing.T) {
+	fake := &installServer{}
+
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_NAMESPACE", "")
+	t.Setenv(serverEnv, "")
+
+	code, _, stderr := runInstallCommand(t, builtinRedis, flagName, "kv")
+	if code != exitError || !strings.Contains(stderr, "the region of the cluster") || !strings.Contains(stderr, "--region") {
+		t.Errorf("install without --region = %d, stderr %q; want the error of the region and --region", code, stderr)
+	}
+
+	_, _, stderr = runInstallCommand(t, builtinRedis, flagName, "kv", "--region", "eu")
+	if strings.Contains(stderr, "the region of the cluster") {
+		t.Errorf("install with --region: stderr %q", stderr)
+	}
+}

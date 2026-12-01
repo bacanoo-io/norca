@@ -4,6 +4,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -177,6 +178,23 @@ func (f *installFlags) target() string {
 	return f.dir
 }
 
+// installRegion is the region a release is evaluated in: that of --region,
+// or else the region of the cluster. A cluster that can't be asked is an
+// error: the region is in the digest of the release, so a guess now and then
+// would be an upgrade now and then. A cluster without a region is global.
+func installRegion(ctx context.Context, client *api.Client, flag string) (string, error) {
+	if flag != "" {
+		return flag, nil
+	}
+
+	info, err := norcaapi.NewCluster(client).Info(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the region of the cluster (or give --region): %w", err)
+	}
+
+	return cmp.Or(info.Region, "global"), nil
+}
+
 func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *installFlags) error {
 	client, err := newClient(f.region)
 	if err != nil {
@@ -204,15 +222,9 @@ func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer,
 		return err
 	}
 
-	region := f.region
-	if region == "" {
-		if info, err := norcaapi.NewCluster(client).Info(ctx); err == nil {
-			region = info.Region
-		}
-	}
-
-	if region == "" {
-		region = "global"
+	region, err := installRegion(ctx, client, f.region)
+	if err != nil {
+		return err
 	}
 
 	rp, diags := eng.PlanInstall(ctx, m, rigger.Install{Release: f.name, Namespace: f.namespace, Region: region, Values: values},
