@@ -1936,7 +1936,13 @@ Phase 4 as built (2026-11-18), signatures and trust:
   a cosign artifact of its own but goes with the module, as in git), and
   the module's name, version, path and tree digest as annotations. The lock
   records the manifest digest in place of a commit, so a tag pushed again
-  is refused. `rigger module publish [dir] -to oci://...` pushes. The client is
+  is refused. `rigger module publish [dir] -to oci://...` pushes, as the git
+  way publishes: it validates the module, inside a git repository it pushes
+  the commit of HEAD (changes that are not committed are refused), outside
+  one the files on disk, and it never moves a tag (the same content again
+  changes nothing). The layer leaves out the names that start with a dot, as
+  the tree digest does, but for `.rigger-signatures`. It signs nothing:
+  `-key` with `-to` is refused (`rigger key sign` signs before). The client is
   Rigger's own over the distribution API: anonymous, or Basic and Bearer with
   the credentials its host gives by the host of the registry; http for
   localhost only. Since 2026-11-22 (review, RIG-44 and RIG-46) the library

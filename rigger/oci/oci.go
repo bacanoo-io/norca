@@ -155,6 +155,10 @@ const maxResponseBytes = 256 << 20
 // ErrRegistry is the error of an answer of a registry.
 var ErrRegistry = errors.New("OCI registry")
 
+// ErrNotFound is the error of a manifest, a tag or a blob the registry does
+// not have.
+var ErrNotFound = errors.New("not found")
+
 // ErrDigest is the error of what should be a digest and is none.
 var ErrDigest = errors.New("not a sha256 digest")
 
@@ -455,7 +459,7 @@ func (c *Client) get(ctx context.Context, repository, path, accept, action strin
 	}
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, nil, fmt.Errorf("%w: %s%s: not found", ErrRegistry, repository, path)
+		return nil, nil, fmt.Errorf("%w: %s%s: %w", ErrRegistry, repository, path, ErrNotFound)
 	}
 
 	if resp.StatusCode != http.StatusOK {

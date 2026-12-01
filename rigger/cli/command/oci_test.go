@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca/rigger/oci"
 	"github.com/bacanoo-io/norca/rigger/oci/ocitest"
 )
 
@@ -85,10 +86,21 @@ func TestRun_OCITagMoved(t *testing.T) {
 	dir := writeTree(t, map[string]string{stackFile: "rigger {\n  name = \"oci\"\n}\n\nmodule \"hello\" {\n  source = \"" + repo + "\"\n}\n"})
 	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
 
+	// Rigger never moves a tag (module publish refuses it); a registry may,
+	// and the lock tells.
 	if err := os.WriteFile(filepath.Join(module, "README.md"), []byte("changed\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	riggerRun(t, exitOK, []string{"published"}, "module", "publish", module, "-to", repo)
+	layer, err := oci.Layer(os.DirFS(module), []string{"."})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	moved := oci.Module{Name: "greeter", Version: "1.0.0", Path: "."}
+	if _, err := oci.NewClient().Push(t.Context(), strings.TrimPrefix(repo, "oci://"), moved, layer); err != nil {
+		t.Fatal(err)
+	}
+
 	riggerRunErr(t, "the tag points to another commit", "stack", "validate", dir)
 }

@@ -1,0 +1,142 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package command
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bacanoo-io/norca/rigger/oci"
+	"github.com/bacanoo-io/norca/rigger/oci/ocitest"
+)
+
+// greeterModule is the metadata of the greeter 1.0.0.
+const greeterModule = "module {\n  name    = \"greeter\"\n  version = \"1.0.0\"\n}\n"
+
+// pushedFiles returns the files of the layer a tag of an OCI repository
+// holds, by name.
+func pushedFiles(t *testing.T, repository, tag string) map[string]string {
+	t.Helper()
+
+	c := oci.NewClient()
+
+	m, _, err := c.Resolve(t.Context(), repository, tag)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	layer, err := c.Blob(t.Context(), repository, m.Layers[0].Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gz, err := gzip.NewReader(bytes.NewReader(layer))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := map[string]string{}
+	tr := tar.NewReader(gz)
+
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return files
+		}
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		files[h.Name] = string(data)
+	}
+}
+
+// A tag is never moved (design 7.2): a second publish of a version with
+// other content is refused, the same content again changes nothing.
+func TestRun_OCIPublishTagNeverMoved(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	module := writeTree(t, map[string]string{metadataFile: greeterModule})
+	to := "oci://" + registry.Host() + "/rigger/greeter"
+
+	riggerRun(t, exitOK, []string{"published greeter 1.0.0"}, "module", "publish", module, "-to", to)
+	riggerRun(t, exitOK, []string{"greeter 1.0.0 is published at " + to + ":1.0.0 already"}, "module", "publish", module, "-to", to)
+
+	writeFile(t, filepath.Join(module, "README.md"), "changed\n")
+	riggerRunErr(t, "a tag is never moved", "module", "publish", module, "-to", to)
+
+	if _, ok := pushedFiles(t, registry.Host()+"/rigger/greeter", "1.0.0")["README.md"]; ok {
+		t.Error("the tag 1.0.0 was moved to the changed module")
+	}
+}
+
+// A module that does not validate is not published.
+func TestRun_OCIPublishValidates(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	module := writeTree(t, map[string]string{
+		metadataFile:  greeterModule,
+		"outputs.hcl": "output \"x\" {\n  value = var.missing\n}\n",
+	})
+	to := "oci://" + registry.Host() + "/rigger/greeter"
+
+	riggerRunErr(t, "var.missing", "module", "publish", module, "-to", to)
+
+	if _, _, err := oci.NewClient().Resolve(t.Context(), registry.Host()+"/rigger/greeter", "1.0.0"); !errors.Is(err, oci.ErrNotFound) {
+		t.Errorf("Resolve() = %v, want ErrNotFound: a module that does not validate was pushed", err)
+	}
+}
+
+// A publish to OCI signs nothing: --key with --to is refused, not ignored.
+func TestRun_OCIPublishKeyRefused(t *testing.T) {
+	module := writeTree(t, map[string]string{metadataFile: greeterModule})
+
+	riggerRunErr(t, "--key", "module", "publish", module, "-to", "oci://localhost:1/rigger/greeter", "-key", "release.key")
+}
+
+// Inside a repository what is published is the commit of HEAD, as the git
+// way publishes it: not the files on disk, which git may have otherwise
+// (core.autocrlf), and not with changes that are not committed.
+func TestRun_OCIPublishCommit(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	repo := greeterRepo(t, "1.0.0")
+	module := filepath.Join(repo, "modules", "greeter")
+	to := "oci://" + registry.Host() + "/rigger/greeter"
+
+	writeFile(t, filepath.Join(module, "variables.hcl"), "variable \"text\" {\n  default = \"changed\"\n}\n")
+	riggerRunErr(t, notCommitted, "module", "publish", module, "-to", to)
+	gitIn(t, repo, "checkout", "--", ".")
+
+	checkedOutWithCRLF(t, repo, "modules/greeter")
+	riggerRun(t, exitOK, []string{"published greeter 1.0.0 to " + to}, "module", "publish", module, "-to", to)
+
+	files := pushedFiles(t, registry.Host()+"/rigger/greeter", "1.0.0")
+
+	meta, ok := files["modules/greeter/"+metadataFile]
+	if !ok || strings.Contains(meta, "\r") {
+		t.Errorf("the layer holds %q of the metadata, want the committed file with LF (layer: %v)", meta, files)
+	}
+}

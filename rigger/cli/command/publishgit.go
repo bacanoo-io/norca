@@ -138,16 +138,33 @@ type head struct {
 // installs the version: the files as they are committed, the regular ones
 // only. dir is the directory as the user named it, for the diagnostics.
 func readHead(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir, top, rel string) (head, error) {
+	var h head
+
+	err := withHead(ctx, top, func(tree, commit string) error {
+		var err error
+
+		h, err = readTree(ctx, logger, stderr, dir, tree, rel, commit)
+
+		return err
+	})
+
+	return h, err
+}
+
+// withHead extracts the tree of the commit of HEAD of the repository at top
+// into a temporary directory, as the fetcher does for a registry, and calls
+// fn with it while it is there.
+func withHead(ctx context.Context, top string, fn func(tree, commit string) error) error {
 	commit, err := gitOut(ctx, top, "rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
-		return head{}, err
+		return err
 	}
 
 	// The directory of the objects, which a linked work tree shares with
 	// its repository: the fetcher reads a repository there.
 	gitDir, err := gitOut(ctx, top, "rev-parse", "--git-common-dir")
 	if err != nil {
-		return head{}, err
+		return err
 	}
 
 	if !filepath.IsAbs(gitDir) {
@@ -156,16 +173,22 @@ func readHead(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir, t
 
 	tmp, err := os.MkdirTemp("", "rigger-publish-")
 	if err != nil {
-		return head{}, err
+		return err
 	}
 
 	defer os.RemoveAll(tmp) //nolint:errcheck // a temporary directory
 
 	tree, err := fetch.New(tmp).Checkout(ctx, gitDir, commit)
 	if err != nil {
-		return head{}, err
+		return err
 	}
 
+	return fn(tree, commit)
+}
+
+// readTree is readHead of the tree of a commit extracted to the directory
+// tree.
+func readTree(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir, tree, rel, commit string) (head, error) {
 	eng, err := offlineEngine(logger)
 	if err != nil {
 		return head{}, err
