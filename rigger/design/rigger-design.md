@@ -1091,6 +1091,7 @@ rigger registry list|status|sync|search|select|unselect
 rigger login|logout <host>          credentials of a host of git or OCI sources
 rigger key generate / sign / verify
 rigger bundle create|inspect|import
+rigger cache clean [--all]          the trees and layers of the cache, or everything (12.6)
 
 rigger stack sync                   resolve versions, fill the cache, write the lock
 rigger stack plan                   what would change
@@ -1326,6 +1327,9 @@ rigger/                   (in the norca repository since 2026-11-21)
     lang/                   loading HCL, schemas, file-name rules, lock files, digests
     eval/                   evaluation context, functions, dynamic blocks, values, tests
     syntax/                 parsing HCL of others within bounds
+    runtimeval/             the language does not read a runtime value (4.2)
+    indexmark/              an index keeps the marks of its key
+    runreftest/             runtime references rendered as the client renders them, for tests
     readlimit/ targz/ sameorigin/ userinfo/   bounded reads, archives, credentials kept to their origin
 
   cli/                    module github.com/bacanoo-io/norca/rigger/cli  (the standalone program)
