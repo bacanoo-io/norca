@@ -224,11 +224,24 @@ func (p Part) Resolve(place Place) (string, error) {
 	case KindEnv:
 		return p.quoted(fmt.Sprintf(`{{ env %s%s }}`, strconv.Quote(p.Name), p.filters())), nil
 	case KindSecret:
-		return p.quoted(fmt.Sprintf(`{{ with index (norcaSecret %s) %s }}{{ .%s }}{{ else }}{{ sprig_fail %s }}{{ end }}`,
-			strconv.Quote(p.Name), strconv.Quote(p.Item), p.filters(),
-			strconv.Quote(fmt.Sprintf("the secret %s has no item %s", p.Name, p.Item)))), nil
+		// The item is looked up by its key: an item that is there and empty
+		// renders empty, one that is not there fails. norcaSecret gives a
+		// map of strings, which index reads as "" for both.
+		fail := fmt.Sprintf(`{{ sprig_fail %s }}`, strconv.Quote(fmt.Sprintf("the secret %s has no item %s", p.Name, p.Item)))
+
+		return p.quoted(fmt.Sprintf(`{{ with norcaSecret %s }}{{ $found := false }}{{ range $key, $value := . }}`+
+			`{{ if eq $key %s }}{{ $found = true }}{{ $value%s }}{{ end }}{{ end }}{{ if not $found }}%s{{ end }}`+
+			`{{ else }}%s{{ end }}`,
+			strconv.Quote(p.Name), strconv.Quote(p.Item), p.filters(), fail, fail)), nil
 	case KindVariable:
-		return p.quoted(fmt.Sprintf(`{{ with nomadVar %s }}{{ with index . %s }}{{ .Value%s }}{{ else }}{{ sprig_fail %s }}{{ end }}{{ end }}`,
+		// index gives an empty item for a key that is not there, which with
+		// takes as true; the key of an item that is there is never empty.
+		// A Variable that is not there has no else: the client renders the
+		// template once before it has read the Variable, with nomadVar
+		// giving nil, and a failure there would end the task; it then waits
+		// until the Variable is there.
+		return p.quoted(fmt.Sprintf(`{{ with nomadVar %s }}{{ with index . %s }}{{ if .Key }}{{ .Value%s }}`+
+			`{{ else }}{{ sprig_fail %s }}{{ end }}{{ end }}{{ end }}`,
 			strconv.Quote(p.Name), strconv.Quote(p.Item), p.filters(),
 			strconv.Quote(fmt.Sprintf("the Variable %s has no item %s", p.Name, p.Item)))), nil
 	case KindService:

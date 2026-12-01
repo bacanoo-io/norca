@@ -29,8 +29,11 @@ func template(t *testing.T, s string) string {
 const (
 	escaped = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\""`
 	envDir  = `{{ env "NORCA_ALLOC_DIR"` + escaped + ` }}/data`
-	pw      = `"{{ with index (norcaSecret "app") "password" }}{{ .` + escaped + ` }}{{ else }}{{ sprig_fail "the secret app has no item password" }}{{ end }}"`
-	routes  = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
+	pwFail  = `{{ sprig_fail "the secret app has no item password" }}`
+	pw      = `"{{ with norcaSecret "app" }}{{ $found := false }}{{ range $key, $value := . }}{{ if eq $key "password" }}` +
+		`{{ $found = true }}{{ $value` + escaped + ` }}{{ end }}{{ end }}{{ if not $found }}` + pwFail + `{{ end }}` +
+		`{{ else }}` + pwFail + `{{ end }}"`
+	routes = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
 )
 
 // The encoders by the name of their function, for the names of the tests.

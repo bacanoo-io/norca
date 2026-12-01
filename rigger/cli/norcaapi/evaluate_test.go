@@ -123,7 +123,7 @@ func checkRuntime(t *testing.T, job *api.Job) {
 	}
 
 	data := *job.TaskGroups[0].Tasks[0].Templates[0].EmbeddedTmpl
-	for _, want := range []string{`DIR={{ env "NORCA_ALLOC_DIR" }}`, `ID={{ env "NORCA_ALLOC_ID" }}`, `PW={{ with index (norcaSecret "app/db") "password" }}`} {
+	for _, want := range []string{`DIR={{ env "NORCA_ALLOC_DIR" }}`, `ID={{ env "NORCA_ALLOC_ID" }}`, `PW={{ with norcaSecret "app/db" }}`} {
 		if !strings.Contains(data, want) {
 			t.Errorf("template data = %q, want it to contain %q", data, want)
 		}

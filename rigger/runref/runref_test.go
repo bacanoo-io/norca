@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/bacanoo-io/norca/rigger/internal/runreftest"
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
@@ -28,13 +29,19 @@ func TestReplace(t *testing.T) {
 		{name: "env in a template", text: env.String() + "/data", place: runref.PlaceTemplate, expected: `{{ env "NORCA_ALLOC_DIR" }}/data`},
 		{
 			name: "a secret in a template", text: "PW=" + secret.String(), place: runref.PlaceTemplate,
-			expected: `PW={{ with index (norcaSecret "db/app") "password" }}{{ . }}{{ else }}{{ sprig_fail "the secret db/app has no item password" }}{{ end }}`,
+			expected: `PW={{ with norcaSecret "db/app" }}{{ $found := false }}{{ range $key, $value := . }}` +
+				`{{ if eq $key "password" }}{{ $found = true }}{{ $value }}{{ end }}{{ end }}` +
+				`{{ if not $found }}{{ sprig_fail "the secret db/app has no item password" }}{{ end }}` +
+				`{{ else }}{{ sprig_fail "the secret db/app has no item password" }}{{ end }}`,
 		},
 		{name: "a secret in a job", text: secret.String(), place: runref.PlaceJob, err: runref.ErrTemplateOnly},
 		{
 			name: "a quoted secret", place: runref.PlaceTemplate,
-			text:     runref.Part{Kind: runref.KindSecret, Name: "s", Item: "i", Quote: runref.QuoteSQL, Trim: true}.String(),
-			expected: `'{{ with index (norcaSecret "s") "i" }}{{ . | trimSpace | replaceAll "'" "''" }}{{ else }}{{ sprig_fail "the secret s has no item i" }}{{ end }}'`,
+			text: runref.Part{Kind: runref.KindSecret, Name: "s", Item: "i", Quote: runref.QuoteSQL, Trim: true}.String(),
+			expected: `'{{ with norcaSecret "s" }}{{ $found := false }}{{ range $key, $value := . }}` +
+				`{{ if eq $key "i" }}{{ $found = true }}{{ $value | trimSpace | replaceAll "'" "''" }}{{ end }}{{ end }}` +
+				`{{ if not $found }}{{ sprig_fail "the secret s has no item i" }}{{ end }}` +
+				`{{ else }}{{ sprig_fail "the secret s has no item i" }}{{ end }}'`,
 		},
 		{
 			name: "a service without its port", place: runref.PlaceTemplate,
@@ -70,6 +77,60 @@ func TestReplace(t *testing.T) {
 
 			if got != tt.expected {
 				t.Errorf("Replace() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+// A secret or a Variable item renders its value, an empty one too, and
+// fails the template when the item is missing (design 4.2; review
+// 2026-11-28 R22: a missing item of a Variable rendered empty, an empty item
+// of a secret failed).
+func TestPart_Resolve_Items(t *testing.T) {
+	t.Parallel()
+
+	data := runreftest.Data{
+		Secrets:   map[string]map[string]string{"db": {"password": "pw", "empty": ""}},
+		Variables: map[string]map[string]string{"cfg": {"token": "tk", "empty": ""}},
+	}
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		expected string
+		fails    bool
+	}{
+		{name: "a secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "password"}, expected: "pw"},
+		{name: "an empty secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "empty"}},
+		{name: "a missing secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "user"}, fails: true},
+		{name: "a missing secret", part: runref.Part{Kind: runref.KindSecret, Name: "other", Item: "user"}, fails: true},
+		{name: "a Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "token"}, expected: "tk"},
+		{name: "an empty Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "empty"}},
+		{name: "a missing Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "cert"}, fails: true},
+		{
+			name: "a quoted secret item", expected: `"p\"w"`,
+			part: runref.Part{Kind: runref.KindSecret, Name: "q", Item: "password", Quote: runref.QuoteConf},
+		},
+	}
+
+	data.Secrets["q"] = map[string]string{"password": `p"w`}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			text, err := tt.part.Resolve(runref.PlaceTemplate)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := runreftest.Execute(text, data)
+			if (err != nil) != tt.fails {
+				t.Fatalf("Execute(%s) = %q, %v; want an error: %v", text, got, err, tt.fails)
+			}
+
+			if !tt.fails && got != tt.expected {
+				t.Errorf("Execute(%s) = %q, want %q", text, got, tt.expected)
 			}
 		})
 	}
