@@ -1565,8 +1565,11 @@ leader's rights. So the core:
     a template in each of many locals), operators and templates without a
     for or a call (the text bounds them: 20,000 operators), and the memory
     and the stack of the process. A host bounds those by evaluating in a
-    process of its own (`WithChildEvaluation`, `ServeEvaluations`): the
-    servers of Norca plan each operation so, in `norca rigger-evaluate`,
+    process of its own (`WithChildEvaluation`, `ServeEvaluations`; the
+    engine waits for an answer twice `Limits.Duration`, or the time the host
+    lets its process take, `WithChildTimeLimit`, plus 15 s for the
+    transfer): the servers of Norca plan each operation so, in
+    `norca rigger-evaluate`,
     which lowers its maximum stack, on Linux bounds its memory
     (`rigger.evaluation_max_memory`, 1 GiB), and is killed after
     `rigger.evaluation_max_time` (60 s) (norca's

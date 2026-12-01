@@ -33,10 +33,7 @@ import (
 // longer than evaluation_max_time (60s); on Linux the process may take
 // evaluation_max_memory (1GiB) of memory beyond what it has when it starts.
 // An evaluation past either fails its operation, which names the setting;
-// the server goes on. (Rigger stops each evaluation itself after 30s, the
-// variables and the module or stack being one each, and ends a process that
-// has not answered within 75s, so a time above 75s changes nothing.) The
-// servers read the block when they start.
+// the server goes on. The servers read the block when they start.
 //
 //	rigger {
 //	  fetch_tree_max_bytes   = "1GiB"

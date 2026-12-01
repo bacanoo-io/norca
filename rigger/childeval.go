@@ -43,13 +43,40 @@ type ProcessStarter func(ctx context.Context) (EvaluationProcess, error)
 // stack overflow or an allocation past the memory of the child ends the
 // child, and the plan fails; the host goes on. The other evaluations of the
 // engine (Evaluate, the validations, the tests) stay in its process.
-func WithChildEvaluation(start ProcessStarter) Option {
+func WithChildEvaluation(start ProcessStarter, opts ...ChildOption) Option {
 	return func(e *Engine) error {
 		if start == nil {
 			return invalid("process starter")
 		}
 
-		e.child = &childEvaluator{start: start}
+		c := &childEvaluator{start: start}
+		for _, opt := range opts {
+			if err := opt(c); err != nil {
+				return err
+			}
+		}
+
+		e.child = c
+
+		return nil
+	}
+}
+
+// ChildOption is an option of WithChildEvaluation.
+type ChildOption func(*childEvaluator) error
+
+// WithChildTimeLimit is the time the host's process may take for one call
+// (the variables and the stack or module it evaluates): the host ends a
+// process that takes longer, and the engine waits for an answer that long,
+// plus a transfer time, instead of twice the evaluation limit
+// (Limits.Duration).
+func WithChildTimeLimit(d time.Duration) ChildOption {
+	return func(c *childEvaluator) error {
+		if d <= 0 {
+			return fmt.Errorf("%w: a child time limit of %s is not positive", ErrInvalidOption, d)
+		}
+
+		c.timeLimit = d
 
 		return nil
 	}
@@ -64,8 +91,8 @@ func (e *Engine) Close() error {
 	return e.child.close()
 }
 
-// transferTime is what the child gets on top of the evaluation limit, for
-// the files and the answer; tests shorten it.
+// transferTime is what the child gets on top of the time of a call
+// (Engine.callTime), for the files and the answer; tests shorten it.
 var transferTime = 15 * time.Second
 
 // ErrEvaluationProcess is a child process of the evaluations that ended
@@ -75,6 +102,9 @@ var ErrEvaluationProcess = errors.New("the evaluation process ended")
 // childEvaluator sends evaluations to a child process, one at a time.
 type childEvaluator struct {
 	start ProcessStarter
+	// timeLimit is the time limit of the host's process for one call; 0
+	// takes twice the evaluation limit (Engine.callTime).
+	timeLimit time.Duration
 
 	mu   sync.Mutex
 	proc EvaluationProcess
@@ -180,10 +210,17 @@ func limitsOf(l evalwire.Limits) Limits {
 	}
 }
 
-// callTime is what a call of the child may take: the variables are an
-// evaluation of their own before that of the stack or the module, each
-// within the time of one (Limits.Duration).
-func (e *Engine) callTime() time.Duration { return 2 * e.limits.Duration }
+// callTime is what a call of the child may take: the time limit the host
+// gave its process (WithChildTimeLimit), or else twice the evaluation limit,
+// as the variables are an evaluation of their own before that of the stack
+// or the module, each within the time of one (Limits.Duration).
+func (e *Engine) callTime() time.Duration {
+	if e.child != nil && e.child.timeLimit > 0 {
+		return e.child.timeLimit
+	}
+
+	return 2 * e.limits.Duration
+}
 
 // evaluateStack gives the variables of s their values and evaluates the
 // stack and its releases, in this process or in the child. existing are

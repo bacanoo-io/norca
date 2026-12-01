@@ -118,11 +118,19 @@ func riggerChildArgs(exe string, memory int64) []string {
 	return args
 }
 
-// riggerProcessStarter starts the process of the evaluations of an engine of
-// this server: this binary, run again as the hidden command.
-func (s *Server) riggerProcessStarter() rigger.ProcessStarter {
+// riggerChildEvaluation is the option of the engines of the operations of
+// this server: they evaluate in the process of riggerProcessStarter, and
+// wait for an answer as long as the server lets the process take
+// (rigger.evaluation_max_time) plus the transfer time of the library.
+func (s *Server) riggerChildEvaluation() rigger.Option {
 	limits := riggerProcessDefaults(s.config.RiggerProcessLimits)
 
+	return rigger.WithChildEvaluation(riggerProcessStarter(limits), rigger.WithChildTimeLimit(limits.Time))
+}
+
+// riggerProcessStarter starts the process of the evaluations of an engine of
+// this server: this binary, run again as the hidden command.
+func riggerProcessStarter(limits RiggerProcessLimits) rigger.ProcessStarter {
 	return func(context.Context) (rigger.EvaluationProcess, error) {
 		exe, err := os.Executable()
 		if err != nil {

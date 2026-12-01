@@ -411,7 +411,7 @@ func (s *Server) riggerServerEngine(token, namespace, registry string, serverRen
 
 	return s.riggerEngine(h, append([]rigger.Option{
 		rigger.WithFetcher(src),
-		rigger.WithChildEvaluation(s.riggerProcessStarter()),
+		s.riggerChildEvaluation(),
 	}, opts...)...)
 }
 
