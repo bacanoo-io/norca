@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/mod/modfile"
+
 	"github.com/bacanoo-io/norca/norca/helper/resourcespec"
 
 	"github.com/bacanoo-io/norca/rigger"
@@ -187,6 +189,38 @@ func TestRender_ClusterScopedAndErrors(t *testing.T) {
 		if _, err := Render(tt.opts); err == nil || !strings.Contains(err.Error(), tt.err) {
 			t.Errorf("Render(%+v) = %v, want %q", tt.opts, err, tt.err)
 		}
+	}
+}
+
+// go.mod parses with an SDK path that has a space, and a module path that
+// go does not take is refused (review 2026-11-28 R69).
+func TestRender_GoMod(t *testing.T) {
+	t.Parallel()
+
+	sdk := filepath.Join(t.TempDir(), "my norca", "norca")
+
+	files, err := Render(Options{Group: testGroup, Kind: testKind, SDKPath: sdk})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, f := range files {
+		if f.Path != "go.mod" {
+			continue
+		}
+
+		mf, err := modfile.Parse(f.Path, f.Content, nil)
+		if err != nil {
+			t.Fatalf("go.mod does not parse: %v\n%s", err, f.Content)
+		}
+
+		if len(mf.Replace) != 2 || mf.Replace[0].New.Path != filepath.ToSlash(sdk)+"/api" {
+			t.Errorf("the replace directives %+v, want the api and the controller of %s", mf.Replace, sdk)
+		}
+	}
+
+	if _, err := Render(Options{Group: testGroup, Kind: testKind, Module: "a b"}); err == nil || !strings.Contains(err.Error(), "invalid module") {
+		t.Errorf("Render() of the module \"a b\" = %v, want an invalid module", err)
 	}
 }
 

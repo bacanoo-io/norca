@@ -28,6 +28,9 @@ import (
 	"strings"
 	"text/template"
 	"unicode"
+
+	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 )
 
 // templates holds the project files; names starting with "_" (_.gitignore)
@@ -83,7 +86,9 @@ type data struct {
 	Namespace     string // the namespace of the samples and tests ("" for cluster-scoped kinds)
 	Finalizer     string
 	Schema        string
-	SDKPath       string
+	SDKPath string
+	// ControllerDir and APIDir are the directories of the replace
+	// directives, quoted where go.mod needs it (a space).
 	ControllerDir string
 	APIDir        string
 }
@@ -164,6 +169,10 @@ func newData(opts Options) (*data, error) {
 		d.Module = "example.com/" + d.Name
 	}
 
+	if err := module.CheckPath(d.Module); err != nil {
+		return nil, fmt.Errorf("invalid module path: %w", err)
+	}
+
 	if d.Namespaced {
 		d.Namespace = "default"
 	}
@@ -175,8 +184,8 @@ func newData(opts Options) (*data, error) {
 		}
 
 		d.SDKPath = filepath.ToSlash(abs)
-		d.ControllerDir = d.SDKPath + "/controller"
-		d.APIDir = d.SDKPath + "/api"
+		d.ControllerDir = modfile.AutoQuote(d.SDKPath + "/controller")
+		d.APIDir = modfile.AutoQuote(d.SDKPath + "/api")
 	}
 
 	schema, err := templates.ReadFile("templates/schema.json")
