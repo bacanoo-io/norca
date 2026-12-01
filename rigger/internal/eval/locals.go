@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 )
@@ -198,6 +199,67 @@ func localNodes(blocks []*hcl.Block) (map[string]*node, hcl.Diagnostics) {
 	}
 
 	return nodes, diags
+}
+
+// localScope is local.* of the nodes of a module or a stack while they are
+// evaluated in order (values). Each local is evaluated with the locals it
+// reads by name, not with all of them: local.* built anew with every local
+// cost as much as the locals before it, so the time of the locals grew with
+// the square of their number (a chain of 30,000 locals, one file of locals,
+// took a minute).
+type localScope struct {
+	values map[string]cty.Value
+	// every is local.* with every value so far; hasEvery is false once a
+	// value was added since it was made.
+	every    cty.Value
+	hasEvery bool
+}
+
+func newLocalScope() *localScope {
+	return &localScope{values: map[string]cty.Value{}}
+}
+
+// add adds the value of the local name.
+func (s *localScope) add(name string, v cty.Value) {
+	s.values[name] = v
+	s.hasEvery = false
+}
+
+// all is local.* with every value so far.
+func (s *localScope) all() cty.Value {
+	if !s.hasEvery {
+		s.every, s.hasEvery = cty.ObjectVal(s.values), true
+	}
+
+	return s.every
+}
+
+// of is local.* for the node n: for a local, the locals it reads by name.
+// A local that reads local.* as a whole or a local that is not there, and
+// a node that is not a local, get every local so far, as before, so that
+// what they see and the errors of a local that is not there stay the same.
+func (s *localScope) of(n *node) cty.Value {
+	if n.local == nil {
+		return s.all()
+	}
+
+	read := map[string]cty.Value{}
+
+	for _, ref := range n.refs() {
+		name, ok := strings.CutPrefix(ref, localsRoot+".")
+		if !ok {
+			continue
+		}
+
+		v, ok := s.values[name]
+		if !ok {
+			return s.all()
+		}
+
+		read[name] = v
+	}
+
+	return cty.ObjectVal(read)
 }
 
 // orderNodes returns the keys of the nodes so that each comes after the

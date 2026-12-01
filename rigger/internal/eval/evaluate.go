@@ -352,7 +352,10 @@ func (r *run) values(m *lang.Module, base *hcl.EvalContext, facts Facts, prefix 
 		return diags
 	}
 
-	locals, modules := map[string]cty.Value{}, map[string]cty.Value{}
+	locals, modules := newLocalScope(), map[string]cty.Value{}
+
+	// What is evaluated after the values reads every local.
+	defer func() { base.Variables[localsRoot] = locals.all() }()
 
 	for _, key := range order {
 		n := nodes[key]
@@ -362,11 +365,13 @@ func (r *run) values(m *lang.Module, base *hcl.EvalContext, facts Facts, prefix 
 			return append(diags, over...)
 		}
 
+		base.Variables[localsRoot] = locals.of(n)
+
 		if n.local != nil {
 			v, moreDiags := n.local.Expr.Value(base)
 			diags = append(diags, moreDiags...)
-			locals[name] = v
-			base.Variables[localsRoot] = cty.ObjectVal(locals)
+
+			locals.add(name, v)
 
 			continue
 		}

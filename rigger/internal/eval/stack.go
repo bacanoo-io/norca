@@ -359,7 +359,10 @@ func (r *stackRun) values() hcl.Diagnostics {
 
 	r.all = nodes
 
-	locals, modules, parts := map[string]cty.Value{}, map[string]cty.Value{}, map[string]cty.Value{}
+	locals, modules, parts := newLocalScope(), map[string]cty.Value{}, map[string]cty.Value{}
+
+	// What is evaluated after the values reads every local.
+	defer func() { r.base.Variables[localsRoot] = locals.all() }()
 
 	for _, key := range order {
 		n := nodes[key]
@@ -369,11 +372,13 @@ func (r *stackRun) values() hcl.Diagnostics {
 			return append(diags, over...)
 		}
 
+		r.base.Variables[localsRoot] = locals.of(n)
+
 		if n.local != nil {
 			v, moreDiags := n.local.Expr.Value(r.base)
 			diags = append(diags, moreDiags...)
-			locals[name] = v
-			r.base.Variables[localsRoot] = cty.ObjectVal(locals)
+
+			locals.add(name, v)
 
 			continue
 		}

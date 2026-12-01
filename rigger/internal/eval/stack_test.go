@@ -4,6 +4,7 @@
 package eval_test
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/bacanoo-io/norca/rigger/internal/eval"
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
@@ -125,6 +127,25 @@ func TestEvaluateStack_DependsOnThroughLocals(t *testing.T) {
 				t.Errorf("releases = %s, want %s", got, tt.expected)
 			}
 		})
+	}
+}
+
+// The time of the locals of a stack grows with their number, not with its
+// square, as those of a module (TestEvaluate_LocalChain).
+func TestEvaluateStack_LocalChain(t *testing.T) {
+	t.Parallel()
+
+	start := time.Now()
+	got := order(t, fmt.Sprintf("  values = { peer = local.a%d }\n", chainLength-1), localChain(chainLength))
+	took := time.Since(start)
+	t.Logf("%d locals took %s", chainLength, took)
+
+	if got != `app="x" db` {
+		t.Errorf("releases = %s, want app=\"x\" db", got)
+	}
+
+	if took > chainBound {
+		t.Errorf("%d locals took %s, more than %s", chainLength, took, chainBound)
 	}
 }
 

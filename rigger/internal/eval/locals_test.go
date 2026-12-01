@@ -4,9 +4,37 @@
 package eval_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
+
+// chainLength is the number of locals of a chain in the tests of its time:
+// about what one file of locals within the limit of a file (1 MiB) holds.
+const chainLength = 30000
+
+// chainBound is the time a chain of chainLength locals may take: far above
+// what it takes when each local costs the same (well under a second, a few
+// with -race), far below what it took when each local cost as much as all
+// the locals before it (a minute).
+const chainBound = 10 * time.Second
+
+// localChain is a locals block of n locals, each reading the one before:
+// a0 = "x", a1 = local.a0, and so on.
+func localChain(n int) string {
+	var b strings.Builder
+
+	b.WriteString("locals {\n  a0 = \"x\"\n")
+
+	for i := 1; i < n; i++ {
+		fmt.Fprintf(&b, "  a%d = local.a%d\n", i, i-1)
+	}
+
+	b.WriteString("}\n")
+
+	return b.String()
+}
 
 // A value is evaluated after the values it reads, however it names them:
 // as an attribute, as an index with the name, or the whole root, which
@@ -63,5 +91,34 @@ func TestEvaluate_ValueReferences(t *testing.T) {
 				t.Errorf("local.a = %s, want %s", got, tt.output)
 			}
 		})
+	}
+}
+
+// The time of the locals of a module grows with their number, not with its
+// square: a chain of 30,000 locals, one file of locals within the limit of
+// a file, takes far less than the time of an evaluation (30 s). Building
+// local.* anew with each local took a minute for it.
+func TestEvaluate_LocalChain(t *testing.T) {
+	t.Parallel()
+
+	start := time.Now()
+
+	res, diags := evaluate(t, module(map[string]string{
+		localsHCL:  localChain(chainLength),
+		outputsHCL: fmt.Sprintf("output \"a\" {\n  value = local.a%d\n}\n", chainLength-1),
+	}), ``)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	took := time.Since(start)
+	t.Logf("%d locals took %s", chainLength, took)
+
+	if got := string(res.Outputs[0].Value); got != `"x"` {
+		t.Errorf("the last local = %s, want \"x\"", got)
+	}
+
+	if took > chainBound {
+		t.Errorf("%d locals took %s, more than %s", chainLength, took, chainBound)
 	}
 }
