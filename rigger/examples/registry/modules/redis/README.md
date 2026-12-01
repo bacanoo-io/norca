@@ -18,7 +18,7 @@ In a stack the password is generated and never written down:
 
 ```hcl
 module "cache" {
-  source  = "norca/redis" # "builtin/redis" is the copy the rigger program carries
+  source  = "norca/redis"
   version = "~> 0.4"
 
   values = {

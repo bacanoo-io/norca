@@ -75,24 +75,26 @@ module "nats" {
 }
 
 # ---------------------------------------------------------------------------
-# Built into rigger (an idea of the design, section 12.8: not built)
+# From the global registry (an idea of the design, section 12.8: not built)
 # ---------------------------------------------------------------------------
 
-# The base of audit is to be a module of rigger itself: no registry, no
-# version, no signature. Run by the standalone rigger it gets the changes
-# through a leaf node (AUDIT.md); once rigger is embedded in the Norca servers
-# it sits on the internal bus. What is audited is to be declared in a resource
-# file of a module (<name>.audit.hcl, AUDIT.md), which this stack does not
-# carry yet: the servers have no kind audit, and rigger refuses a resource of
-# a kind its host cannot apply. Subjects, streams, consumers
-# and tokens are the business of this module.
+# The base of audit is to be a module of the global registry, norca/audit,
+# versioned, signed and locked as any module (rigger has no built-in
+# modules). Run by the standalone rigger it gets the changes through a leaf
+# node (AUDIT.md); once rigger is embedded in the Norca servers it sits on
+# the internal bus. What is audited is to be declared in a resource file of
+# a module (<name>.audit.hcl, AUDIT.md), which this stack does not carry
+# yet: the servers have no kind audit, and rigger refuses a resource of a
+# kind its host cannot apply. Subjects, streams, consumers and tokens are
+# the business of this module.
 #
-# rigger has no such module yet, and a stack that names a built-in module
-# rigger does not have is refused, so the block is a comment here. When the
-# module is built, the stack imports it like its other modules:
+# The global registry has no such module yet, and a stack that names a
+# module no registry lists is refused, so the block is a comment here. When
+# the module is published, the stack imports it like its other modules:
 #
 #   module "audit" {
-#     source = "builtin/audit"
+#     source  = "norca/audit"
+#     version = "~> 0.1"
 #   }
 
 # ---------------------------------------------------------------------------

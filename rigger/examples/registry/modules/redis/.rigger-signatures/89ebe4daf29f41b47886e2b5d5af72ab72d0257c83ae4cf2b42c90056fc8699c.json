@@ -1,0 +1,4 @@
+{
+  "payload": "{\"critical\":{\"identity\":{\"docker-reference\":\"rigger/redis\"},\"image\":{\"docker-manifest-digest\":\"sha256:56eb3cd2866930225038148dab39d21bf964fc29edf3eae4530bd5a83ed73a60\"},\"type\":\"cosign container image signature\"},\"optional\":{\"rigger.module\":\"redis\",\"rigger.version\":\"0.4.2\"}}",
+  "signature": "MEUCIDRUzEb7cUJhX57GBYn7w3yCechZB0e8iWSMOVUusdhNAiEApWuu/a7z/Uwfw6DjcIGIZywjXE3SNqTXrfbmQtgnIdE="
+}

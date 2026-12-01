@@ -1,7 +1,7 @@
 # Stack "platform"
 
 One region's shop platform: four releases from two kinds of modules, and
-the place of a fifth from a third kind.
+the place of a fifth from the global registry.
 
 | Release | Module | From |
 | --- | --- | --- |
@@ -9,7 +9,7 @@ the place of a fifth from a third kind.
 | `nats` | `example/nats ~> 1.0` | the registry, signed, locked |
 | `shop-api` | `./modules/shop-api` | the stack's own |
 | `shop-worker` | `./modules/shop-worker` | the stack's own |
-| (`audit`) | `builtin/audit` | built into rigger: an idea of the design, not built, so `stack.hcl` has it as a comment ("Audit" below) |
+| (`audit`) | `norca/audit` | the global registry: an idea of the design, not built, so `stack.hcl` has it as a comment ("Audit" below) |
 
 ```
 platform/
@@ -71,10 +71,10 @@ second apply keeps them.
 
 ## Audit
 
-The stack writes no audit module of its own: it is to import the base that
-rigger carries, `builtin/audit` (an idea, not designed in detail and not
-built: a stack that names it is refused today, so the block is a comment in
-`stack.hcl`), and is to declare what is audited in a resource file of a
+The stack writes no audit module of its own: it is to import the base from
+the global registry, `norca/audit` (an idea, not designed in detail and not
+built: no registry lists it, so the block is a comment in `stack.hcl`), and
+is to declare what is audited in a resource file of a
 module, `<name>.audit.hcl` (its form is in [AUDIT.md](AUDIT.md)): namespaces,
 kinds of resources, actions, how long, who may read. The stack carries no
 such file yet: the Norca servers have no kind `audit`, and Rigger refuses a

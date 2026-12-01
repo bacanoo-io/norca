@@ -7,9 +7,9 @@ module "example/nats" {
   repository = "github.com/example/rigger-registry"
   path       = "modules/nats"
   ref        = "nats/v1.0.0"
-  commit     = "dd25e479b41ff63f9b0bc89c72b4305375708aab"
+  commit     = "f142c287c5b743ae8f36c925bfbe7c6bef4b1377"
   digest     = "sha256:c8279660cc153e64dd6a277b1863df8c0dfd222bc6ddd4e89202e4f6592c2a60"
-  signers    = ["sha256:2071efdb9fa0fe44c8c03a505d6005f747c2beda32bbe12847371a8a46238907"]
+  signers    = ["sha256:89ebe4daf29f41b47886e2b5d5af72ab72d0257c83ae4cf2b42c90056fc8699c"]
 }
 
 module "example/postgres" {
@@ -18,7 +18,7 @@ module "example/postgres" {
   repository = "github.com/example/rigger-registry"
   path       = "modules/postgres"
   ref        = "postgres/v0.3.0"
-  commit     = "dd25e479b41ff63f9b0bc89c72b4305375708aab"
+  commit     = "f142c287c5b743ae8f36c925bfbe7c6bef4b1377"
   digest     = "sha256:b3c7a8489808ab819f0c726f8e37f4213a2fd4828df40bdee16e6d6a515d4a33"
-  signers    = ["sha256:2071efdb9fa0fe44c8c03a505d6005f747c2beda32bbe12847371a8a46238907"]
+  signers    = ["sha256:89ebe4daf29f41b47886e2b5d5af72ab72d0257c83ae4cf2b42c90056fc8699c"]
 }
