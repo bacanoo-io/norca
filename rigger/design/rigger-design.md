@@ -1483,47 +1483,52 @@ leader's rights. So the core:
   module or a stack in a directory on disk is read as a fetched tree is:
   of regular files and directories; a symbolic link is refused by the
   load, the digest and `file()` (since 2026-12-01, review R8);
-- has **limits** the host sets: size of a module and of a file, number of
-  resources, depth and steps of evaluation, time;
-  since 2026-12-01 (review of 2026-11-28, R3, R5) the steps and the time
-  hold as follows. A step (`Limits.Steps`, 1,000,000 unless the host sets
-  another; on the servers `rigger.evaluation_max_steps`, named in the
-  error) is a call of a function, an item of the collection a function
-  returns, and an item a for expression or a splat iterates over, counted
-  before the iteration; `setproduct`, `format`, `formatlist` and `indent`
-  are counted by the items and the characters of padding they would make,
-  before they make them (`range` makes at most 1024). The time
-  (`Limits.Duration`) is looked at with each step, inside one expression
-  too, and between locals, resources and copies. Both are of one
-  evaluation: a module with its child modules, a stack with its parts and
-  releases, a test, the rules of the variables, the trust blocks of a
-  stack. Where a constant is read (a default, a file of values, the
-  metadata, a show_if), a for expression is refused. A number of more than
-  1000 digits is an error where it is computed (R6): an arithmetic
-  operator, the result or an argument of a function (a string made a
-  number), `jsondecode`, a variable given a string for a number; so no
-  number over the bound reaches a template, `tostring` or an encoder,
-  which write it in time by the square of its digits. A load parses at
-  most one token for each 16 bytes of the bound of a module (R53;
-  1,048,576 for 16 MiB), besides four times its bytes: the syntax of a
-  list of numbers keeps 85 bytes a token; a minus before a number literal
-  is its sign, no operator. Not counted: the work
-  inside one step beyond what it counts (a function over a large value
-  that earlier steps made, such as `sort` of a list of a million items),
-  the length of strings (a string doubled by a template in each of many
-  locals), and operators and templates without a for or a call, which the
-  text bounds (20,000 operators); nor the memory of the process, which
-  waits for an evaluation in a process of its own;
-  since 2026-11-24 (bug report of 2026-11-23, F8, K1, K7, E15) also: what
-  the fetcher extracts of one commit (`fetch.Limits`: 4 GiB a tree, 1 GiB a
-  file and 1,000,000 files unless the host sets others with
-  `Fetcher.SetLimits`), the signatures of fetched content (64 files of
-  64 KiB), a number of at most 1000 digits (literals, computed numbers and
-  values), and the time limit holds for `ValidateStack` too; a sync counts
-  the modules against the limit as a load does. The servers of Norca set
-  their own limits of a fetched commit, tighter than the defaults (1 GiB a
-  tree, 128 MiB a file, 100,000 files), and the `rigger` block of the
-  server configuration changes them;
+- has **limits** the host sets (`Limits`, `fetch.Limits`); as built on
+  2026-12-01 (review of 2026-11-28, R3, R5, R6, R8, R53):
+  - **Loading:** the size of a module (16 MiB) and of a file (1 MiB); a load
+    parses at most four times the module bound in bytes and one token for
+    each 16 bytes of it (1,048,576 tokens: the syntax of a list of numbers
+    keeps 85 bytes a token); the nesting (256) and the operators (20,000)
+    of one text, a minus before a number literal being its sign; the depth
+    (8) and the number (1000) of modules, each counted as often as it is
+    called, in a sync too. Where a constant is read (a default, a file of
+    values, the metadata, a show_if) a for expression is refused, so a
+    module is loaded within these bounds before its digest and signatures
+    are checked.
+  - **Steps** (`Limits.Steps`, 1,000,000 unless the host sets another; on
+    the servers `rigger.evaluation_max_steps` of the `rigger` block, named
+    in the error): a call of a function, an item of the collection a
+    function returns, an item a for expression or a splat iterates over,
+    counted before the iteration; `setproduct`, `format`, `formatlist` and
+    `indent` are counted by the items and the characters of padding they
+    would make, before they make them (`range` makes at most 1024).
+  - **Time** (`Limits.Duration`, 30 s): looked at with each step, inside
+    one expression too, and between locals, resources and copies;
+    `ValidateStack` holds it too. Steps and time are of one evaluation: a
+    module with its child modules, a stack with its parts and releases, a
+    test, the rules of the variables, the trust blocks of a stack.
+  - **Numbers** of at most 1000 digits: a literal as it is read; a computed
+    one where it is computed (an arithmetic operator, the result or an
+    argument of a function, which a string may have become, `jsondecode`,
+    a variable given a string for a number); so none over the bound
+    reaches a template, `tostring` or an encoder, which write a number in
+    time by the square of its digits.
+  - **Resources** of an evaluation (1000).
+  - **Fetched content** (since 2026-11-24, bug report of 2026-11-23, F8,
+    K1, K7, E15): what the fetcher extracts of one commit (4 GiB a tree,
+    1 GiB a file and 1,000,000 files unless the host sets others with
+    `Fetcher.SetLimits`), what one clone or fetch writes into a mirror
+    (4 GiB), the signatures of fetched content (64 files of 64 KiB). The
+    servers of Norca set their own, tighter (1 GiB a tree, 128 MiB a file,
+    100,000 files, 1 GiB a mirror), and the `rigger` block of the server
+    configuration changes them.
+  - **Not bounded:** the work inside one step beyond what it counts (a
+    function over a large value that earlier steps made, such as `sort` of
+    a list of a million items), the length of strings (a string doubled by
+    a template in each of many locals), operators and templates without a
+    for or a call (the text bounds them: 20,000 operators), and the memory
+    and the stack of the process, which wait for an evaluation in a process
+    of its own (norca's design/rig-integration.md, 4.6d);
 - touches the network only through `Source` / `Fetcher` and the cluster only
   through the host;
 - keeps a **stable, versioned API** (semver of the Go module); a host built

@@ -1,5 +1,25 @@
 # State of Rigger
 
+2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
+R8, R48 to R53); what changed holds over what is below. An evaluation
+counts its steps (`Limits.Steps`, 1,000,000; on the servers
+`rigger.evaluation_max_steps`): each call of a function, each item a
+function returns or a for expression or a splat iterates over, and for
+`setproduct`, `format`, `formatlist` and `indent` what they would make,
+before they make it; its time is looked at with each step, inside one
+expression too. A for expression where a constant is read is refused. A
+number of more than 1000 digits is an error where it is computed. A load
+parses at most one token for each 16 bytes of the module bound, and a
+symbolic link in a directory on disk is refused. What the steps do not
+bound (the work inside one step over a large value, the length of
+strings, the memory and the stack of the process) is listed in design
+12.4; the memory waits for an evaluation in a process of its own. A
+required module's version and `when`, two outputs or checks of one name,
+two lock entries of one source are errors of the load; `var["a"]` is a
+use of `a`. A module takes any file under `examples/` and `tests/`; a
+stack refuses a file that is neither its own, nor documentation, nor in
+its directories.
+
 2026-11-28: every step of norca's `design/rig-integration.md` is done
 (4.0 to 4.10): Rigger is embedded in the Norca servers (hosts, the release
 API, registries on the server, evaluation on the server, `norca rigger`,
@@ -82,7 +102,7 @@ then phase 7, which changes norca.
 | Area | State |
 | --- | --- |
 | Library interface (design 12) | `rigger.New` with functional options; the ports in `host/` (cluster, job decoder, releases as three small interfaces, secrets, store, clock) and `source/`; a `*slog.Logger` wrapped so that the log is a tree of operations (`oplog`) |
-| Loading (design 4.5, 7.4) | files classified by name; one resource per file, labelled like the file; limits on module size, file size, nesting; child modules from local sources inside the root they were loaded from |
+| Loading (design 4.5, 7.4) | files classified by name; one resource per file, labelled like the file; limits on module size, file size, parsed tokens, nesting (design 12.4); a symbolic link refused; no for expression in a constant; child modules from local sources inside the root they were loaded from |
 | Values (design 6.1, 6.2) | types with optional attributes and defaults; validation (`pattern`, lengths, ranges, `integer`, items, `unique`/`unique_by`, `one_of`, `key_pattern`, `attribute`/`item` blocks); `rule` blocks; sensitive values shown as `(sensitive)`; hints for misspelled names |
 | Evaluation (design 4.2) | `rigger.*` facts; locals and child modules in the order of their references; `check`; resources with `enabled`, `for_each`, `count`; outputs; `Engine.Evaluate` returns plain data |
 | Jobs | decoded by Norca's own decoder (`DecodeJob` of the module `norca/jobspec2`); meta-arguments and the `hook` block taken off first |
