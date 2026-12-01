@@ -77,3 +77,37 @@ func TestDigestValues(t *testing.T) {
 		})
 	}
 }
+
+// The values given are taken as the variables hold them, the given ones
+// only; a mark inside a value stays where conversion keeps it, and a value
+// whose conversion would lose it is sensitive as a whole: nothing sensitive
+// is recorded (review 2026-11-28 R31).
+func TestTypedValues(t *testing.T) {
+	t.Parallel()
+
+	secret := cty.StringVal("pw").Mark(Sensitive)
+	given := cty.ObjectVal(map[string]cty.Value{
+		"size":  cty.StringVal("1"),
+		"names": cty.TupleVal([]cty.Value{cty.StringVal("a"), secret}),
+	})
+	vars := cty.ObjectVal(map[string]cty.Value{
+		"size":    cty.NumberIntVal(1),
+		"names":   cty.ListVal([]cty.Value{cty.StringVal("a"), cty.StringVal("pw")}),
+		"default": cty.True,
+	})
+
+	got := TypedValues(given, vars)
+
+	if !got.Type().Equals(cty.Object(map[string]cty.Type{"size": cty.Number, "names": cty.List(cty.String)})) {
+		t.Fatalf("TypedValues() is a %s, want the given attributes with the types of the variables", got.Type().FriendlyName())
+	}
+
+	recorded, err := RecordedValues(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(recorded) != 1 || recorded["size"] == nil {
+		t.Errorf("recorded %v, want size only: names holds a sensitive value", recorded)
+	}
+}

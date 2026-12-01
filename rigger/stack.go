@@ -684,8 +684,17 @@ func applyRequest(ref host.ReleaseRef, owner, region string, m moduleOrigin, val
 	return req, nil
 }
 
+// digestSettings are the settings in the digest of a release: those that
+// change the release. Wait and Timeout say how one run waits for it, as
+// Adopt says what one run may take over, and are left out (design 9.2).
+type digestSettings struct {
+	Atomic     *bool `json:"atomic,omitempty"`
+	MaxHistory int   `json:"max_history,omitempty"`
+}
+
 // releaseDigest is the digest of a release (design 9.2): the module digest,
-// the facts, the values with sensitive ones as hashes, and the settings.
+// the facts, the values (converted to the types of the variables) with
+// sensitive ones as hashes, and the settings that change the release.
 func releaseDigest(req host.ApplyRequest, region string, values cty.Value) (string, error) {
 	vals, err := eval.DigestValues(values)
 	if err != nil {
@@ -697,9 +706,12 @@ func releaseDigest(req host.ApplyRequest, region string, values cty.Value) (stri
 		Release   host.ReleaseRef `json:"release"`
 		Region    string          `json:"region"`
 		Values    json.RawMessage `json:"values"`
-		Settings  host.Settings   `json:"settings"`
+		Settings  digestSettings  `json:"settings"`
 		Resources int             `json:"resources"`
-	}{req.Module.Digest, req.Release, region, vals, req.Settings, len(req.Resources)})
+	}{
+		req.Module.Digest, req.Release, region, vals,
+		digestSettings{Atomic: req.Settings.Atomic, MaxHistory: req.Settings.MaxHistory}, len(req.Resources),
+	})
 	if err != nil {
 		return "", err
 	}

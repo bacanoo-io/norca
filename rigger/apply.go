@@ -411,7 +411,9 @@ func (e *Engine) planInstall(ctx context.Context, m *Module, in Install, set hos
 		return nil, append(diags, errorDiags("Signatures not read", err)...)
 	}
 
-	rp, err := e.planRelease(ctx, ref, "", in.Region, o, eval.MarkSensitive(m.mod, valuesObject(in.Values)), res, set)
+	values := eval.MarkSensitive(m.mod, eval.TypedValues(valuesObject(in.Values), vars))
+
+	rp, err := e.planRelease(ctx, ref, "", in.Region, o, values, res, set)
 	if err != nil {
 		return nil, append(diags, errorDiags("Release not compared", err)...)
 	}

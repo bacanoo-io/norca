@@ -50,8 +50,9 @@ type ReleaseResult struct {
 	// not installed (design 6.4).
 	Enabled   bool
 	Namespace string
-	// Values are the values the stack gives the module, sensitive ones
-	// marked; Vars the variables of the module with them and the defaults.
+	// Values are the values the stack gives the module, converted to the
+	// types of its variables (TypedValues), sensitive ones marked; Vars the
+	// variables of the module with them and the defaults.
 	Values cty.Value
 	Vars   cty.Value
 	Result *Result
@@ -508,16 +509,18 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 		return rr, diags
 	}
 
-	rr.Values = MarkSensitive(rel.Module, values)
-
 	vars, moreDiags := Variables(rel.Module, inputs)
 	rr.Vars = vars
 
 	diags = append(diags, moreDiags...)
 
 	if moreDiags.HasErrors() {
+		rr.Values = MarkSensitive(rel.Module, values)
+
 		return rr, diags
 	}
+
+	rr.Values = MarkSensitive(rel.Module, TypedValues(values, vars))
 
 	md := rel.Module.Metadata
 	facts := Facts{

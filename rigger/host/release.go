@@ -58,9 +58,10 @@ type Revision struct {
 	Number uint64 `json:"number"`
 	// Module is the module version the revision was made from.
 	Module ModuleRef `json:"module"`
-	// Digest covers the module digest, the values and the settings the
-	// revision was applied with. The engine compares it with its own to
-	// decide that a release is unchanged (design 9.2, 9.3).
+	// Digest covers the module digest, the values and the settings that
+	// change the release (not Wait and Timeout) the revision was applied
+	// with. The engine compares it with its own to decide that a release is
+	// unchanged (design 9.2, 9.3).
 	Digest string `json:"digest"`
 	// Owner is the stack that installed the release (StackOwner); empty
 	// for a release installed on its own.

@@ -960,8 +960,13 @@ maintainer decides which stay (question 12):
    signatures.
 3. **Evaluate** each module to resources.
 4. **Compare** with the cluster: per release, the digest of (module digest +
-   values + settings) against what the release's current revision records;
-   then the server's plan (a dry run) for the releases that differ, a new
+   values + settings) against what the release's current revision records.
+   The values are digested as the variables hold them, converted to their
+   types (`--var size=1` and `size = 1` are one value); of the settings only
+   those that change the release, `atomic` and `max_history`: `wait` and
+   `timeout` say how one run waits, as `--adopt` says what it may take over,
+   and are left out (decided 2026-12-01). Then
+   the server's plan (a dry run) for the releases that differ, a new
    one included (added 2026-11-28): the servers check what they would
    refuse before any release of the stack is applied. A new release whose
    namespace does not exist yet (an apply before it creates it) is planned

@@ -124,6 +124,42 @@ func redactParts(v cty.Value) (cty.Value, error) {
 	}
 }
 
+// TypedValues returns the values given for a module (an object of one
+// attribute per variable) as its variables hold them (vars, of Variables):
+// each converted to the type of its variable, so that a number given as the
+// string "1" and the number 1 are one value. Only the given attributes are
+// returned, the defaults are not. A value keeps its marks: one whose
+// conversion would lose a mark inside it is marked as a whole, so nothing
+// sensitive is recorded (RecordedValues). A value vars lacks stays as given.
+func TypedValues(values, vars cty.Value) cty.Value {
+	if values.IsNull() || !isObject(values) || vars.IsNull() || !vars.IsKnown() || !isObject(vars) {
+		return values
+	}
+
+	attrs := attributeValues(values)
+	for name, given := range attrs {
+		if !vars.Type().HasAttribute(name) {
+			continue
+		}
+
+		typed := vars.GetAttr(name)
+
+		_, givenMarks := given.UnmarkDeepWithPaths()
+		if _, typedMarks := typed.UnmarkDeepWithPaths(); len(typedMarks) < len(givenMarks) {
+			_, all := given.UnmarkDeep()
+			typed = typed.WithMarks(all)
+		}
+
+		attrs[name] = typed
+	}
+
+	if len(attrs) == 0 {
+		return cty.EmptyObjectVal
+	}
+
+	return cty.ObjectVal(attrs)
+}
+
 // MarkSensitive marks the attributes of values whose variable in m is
 // sensitive, so that a revision does not record them.
 func MarkSensitive(m *lang.Module, values cty.Value) cty.Value {

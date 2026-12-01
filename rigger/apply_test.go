@@ -9,6 +9,9 @@ import (
 	"log/slog"
 	"testing"
 	"testing/fstest"
+	"time"
+
+	"github.com/zclconf/go-cty/cty"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
@@ -115,6 +118,63 @@ func TestApplyInstall_AdoptOnlyPlanned(t *testing.T) {
 
 	if got := f.releases[app]; len(got) != 1 || got[0].Owner != otherStack {
 		t.Errorf("app has %d revisions, the last of %q: taken over without a plan of it", len(got), got[len(got)-1].Owner)
+	}
+}
+
+// The digest of a release is over the values converted to the types of the
+// variables, and over the settings that change the release: --var size=1
+// (a string) and size = 1 of a values file (a number) are one digest, so are
+// two runs with another --timeout or wait; another atomic is another
+// digest (review 2026-11-28 R31, design 9.2).
+func TestPlanInstall_DigestOfTypedValuesAndSettings(t *testing.T) {
+	t.Parallel()
+
+	e := ownedEngine(t, newFakeCluster())
+
+	m, diags := e.LoadModule(t.Context(), fstest.MapFS{
+		metadataFile:  {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+		variablesFile: {Data: []byte("variable \"size\" {\n  type = number\n}\n")},
+	})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	digest := func(size cty.Value, set host.Settings) string {
+		t.Helper()
+
+		in := rigger.Install{
+			Release: appRelease, Namespace: testNamespace, Region: "eu",
+			Values: rigger.Values{"size": {Value: size}},
+		}
+
+		rp, diags := e.PlanInstall(t.Context(), m, in, set)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		return rp.Digest
+	}
+
+	given := digest(cty.StringVal("1"), host.Settings{})
+	yes := true
+
+	tests := []struct {
+		name     string
+		size     cty.Value
+		settings host.Settings
+		same     bool
+	}{
+		{name: "a number for a string", size: cty.NumberIntVal(1), same: true},
+		{name: "another timeout and wait", size: cty.StringVal("1"), settings: host.Settings{Wait: true, Timeout: time.Minute}, same: true},
+		{name: "another value", size: cty.NumberIntVal(2)},
+		{name: "atomic", size: cty.StringVal("1"), settings: host.Settings{Atomic: &yes}},
+		{name: "max history", size: cty.StringVal("1"), settings: host.Settings{MaxHistory: 3}},
+	}
+
+	for _, tt := range tests {
+		if got := digest(tt.size, tt.settings); (got == given) != tt.same {
+			t.Errorf("%s: digest %s, the first %s; want the same: %t", tt.name, got, given, tt.same)
+		}
 	}
 }
 
