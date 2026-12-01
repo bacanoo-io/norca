@@ -124,6 +124,9 @@ func operators(n int) string {
 	return strings.Repeat("a + ", n-1) + "a"
 }
 
+// overTenThousand is the error of an evaluation past 10,000 steps.
+const overTenThousand = "more than 10000 steps"
+
 // The body of a for expression is counted with its items: each item
 // takes a step for each node of the body, before the iteration. A body of
 // operators only took no step of its own, and 100,000 items of 2000
@@ -138,10 +141,10 @@ func TestEvaluate_StepsOfTheBody(t *testing.T) {
 		expected string
 	}{
 		{name: "a small body", local: "[for a in range(100) : a + 1]"},
-		{name: "a body of operators", local: "[for a in range(1000) : " + operators(20) + "]", expected: "more than 10000 steps"},
-		{name: "a condition of operators", local: "[for a in range(1000) : a if " + operators(20) + " > 0]", expected: "more than 10000 steps"},
-		{name: "a key of operators", local: "{ for a in range(1000) : " + operators(20) + " => a... }", expected: "more than 10000 steps"},
-		{name: "in a template", local: "\"%{for a in range(1000)}${" + operators(20) + "}%{endfor}\"", expected: "more than 10000 steps"},
+		{name: "a body of operators", local: "[for a in range(1000) : " + operators(20) + "]", expected: overTenThousand},
+		{name: "a condition of operators", local: "[for a in range(1000) : a if " + operators(20) + " > 0]", expected: overTenThousand},
+		{name: "a key of operators", local: "{ for a in range(1000) : " + operators(20) + " => a... }", expected: overTenThousand},
+		{name: "in a template", local: "\"%{for a in range(1000)}${" + operators(20) + "}%{endfor}\"", expected: overTenThousand},
 	}
 
 	for _, tt := range tests {
@@ -283,6 +286,8 @@ func TestTimeOfRulesAndTrust(t *testing.T) {
 		run  func(t *testing.T, e *rigger.Engine) hcl.Diagnostics
 	}{
 		{name: "the rules of a module", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			t.Helper()
+
 			m, diags := e.LoadModule(t.Context(), fstest.MapFS{
 				metadataFile:  {Data: metadata},
 				variablesFile: {Data: []byte(rule)},
@@ -294,6 +299,8 @@ func TestTimeOfRulesAndTrust(t *testing.T) {
 			return e.CheckValues(t.Context(), m, nil)
 		}},
 		{name: "the rules of a stack", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			t.Helper()
+
 			files := stackFiles(twoReleases)
 			files["s/variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"size\" {\n  default = 1\n}\n\n" + rule)}
 
@@ -305,6 +312,8 @@ func TestTimeOfRulesAndTrust(t *testing.T) {
 			return e.ValidateStack(t.Context(), s, nil)
 		}},
 		{name: "the trust blocks of a stack", run: func(t *testing.T, e *rigger.Engine) hcl.Diagnostics {
+			t.Helper()
+
 			stack := strings.Replace(twoReleases, "rigger {\n", "rigger {\n  trust {\n    public_keys = "+slow+"\n  }\n\n", 1)
 			if stack == twoReleases {
 				t.Fatal("no rigger block to add the trust to")

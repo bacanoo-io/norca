@@ -79,6 +79,16 @@ func (b *budget) charge(n int64) error {
 	return b.err
 }
 
+// take is charge of a budget that may be nil: an evaluation that counts
+// no steps (Functions) takes them all.
+func (b *budget) take(n int64) error {
+	if b == nil {
+		return nil
+	}
+
+	return b.charge(n)
+}
+
 // settingOf is the name of a setting in an error: " (the setting <name>)",
 // or nothing.
 func settingOf(name string) string {

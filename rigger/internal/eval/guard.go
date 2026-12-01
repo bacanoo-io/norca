@@ -57,40 +57,26 @@ func guard(b *budget, name string, f function.Function, r rules) function.Functi
 	spec.Type = function.StaticReturnType(cty.DynamicPseudoType)
 
 	spec.Impl = func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		if b != nil {
-			before := int64(1)
-			if cost != nil {
-				before = addSteps(before, cost(args))
-			}
+		before := int64(1)
+		if cost != nil {
+			before = addSteps(before, cost(args))
+		}
 
-			if err := b.charge(before); err != nil {
-				return stoppedCall(cty.DynamicPseudoType, err)
-			}
+		if err := b.take(before); err != nil {
+			return stoppedCall(cty.DynamicPseudoType, err)
 		}
 
 		if err := refuseRuntimeArgs(name, args, reads); err != nil {
 			return cty.NilVal, err
 		}
 
-		if r.numbers {
-			if err := checkArgNumbers(args, stringNumbers); err != nil {
-				return cty.NilVal, hiddenError(args, err)
-			}
-		}
-
-		v, err := f.Call(args)
+		v, err := callChecked(f, args, r.numbers, stringNumbers)
 		if err != nil {
 			return cty.NilVal, hiddenError(args, err)
 		}
 
-		if r.numbers {
-			if err := syntax.CheckNumber(v); err != nil {
-				return cty.NilVal, hiddenError(args, err)
-			}
-		}
-
-		if b != nil && cost == nil {
-			if err := b.charge(syntax.Items(v)); err != nil {
+		if cost == nil {
+			if err := b.take(syntax.Items(v)); err != nil {
 				return stoppedCall(cty.DynamicPseudoType, err)
 			}
 		}
@@ -136,6 +122,29 @@ func refuseRuntimeArgs(name string, args []cty.Value, reads func(i int) bool) er
 	}
 
 	return nil
+}
+
+// callChecked calls f; with numbers, it refuses a number of more digits
+// than the bound among args (checkArgNumbers) and as the result.
+func callChecked(f function.Function, args []cty.Value, numbers, strings bool) (cty.Value, error) {
+	if numbers {
+		if err := checkArgNumbers(args, strings); err != nil {
+			return cty.NilVal, err
+		}
+	}
+
+	v, err := f.Call(args)
+	if err != nil {
+		return cty.NilVal, err
+	}
+
+	if numbers {
+		if err := syntax.CheckNumber(v); err != nil {
+			return cty.NilVal, err
+		}
+	}
+
+	return v, nil
 }
 
 // checkArgNumbers refuses a number of more digits than the bound among

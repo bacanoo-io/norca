@@ -15,6 +15,9 @@ import (
 	rigger "github.com/bacanoo-io/norca/rigger"
 )
 
+// globalRegion is the region of the installs of these tests.
+const globalRegion = "global"
+
 // sensitiveModule is a module whose output fails on a sensitive variable.
 var sensitiveModule = fstest.MapFS{
 	metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
@@ -65,7 +68,7 @@ func TestEngine_DiagnosticsWithoutSensitive(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: globalRegion})
 	if !diags.HasErrors() {
 		t.Fatal("no diagnostics; the output is meant to fail")
 	}
@@ -107,7 +110,7 @@ func TestEngine_DuplicateSensitiveKey(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: globalRegion})
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), "Duplicate object key") {
 		t.Fatalf("diagnostics = %v, want the duplicate key", diags)
 	}
@@ -146,7 +149,7 @@ func TestEngine_SensitiveItemsOfAFor(t *testing.T) {
 
 			fsys := fstest.MapFS{
 				metadataFile: sensitiveModule[metadataFile],
-				"variables.hcl": {Data: []byte("variable \"tokens\" {\n  type      = list(string)\n  default   = [\"" + secret +
+				variablesFile: {Data: []byte("variable \"tokens\" {\n  type      = list(string)\n  default   = [\"" + secret +
 					"\", \"" + secret + "\"]\n  sensitive = true\n}\n\nvariable \"labels\" {\n  type      = map(string)\n" +
 					"  default   = { " + secret + " = \"" + secret + "\" }\n  sensitive = true\n}\n\n" +
 					"variable \"object\" {\n  default   = { a = \"" + secret + "\" }\n  sensitive = true\n}\n\n" +
@@ -159,7 +162,7 @@ func TestEngine_SensitiveItemsOfAFor(t *testing.T) {
 				t.Fatal(diags)
 			}
 
-			_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
+			_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: globalRegion})
 			if !diags.HasErrors() {
 				t.Fatal("no diagnostics; the output is meant to fail")
 			}

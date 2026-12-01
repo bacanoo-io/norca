@@ -18,6 +18,9 @@ import (
 // module never names.
 var forged = runref.Part{Kind: runref.KindSecret, Name: "other/team/db", Item: "password"}.String()
 
+// jsonDecodeName is the function of the tests of decoded JSON.
+const jsonDecodeName = "jsondecode"
+
 // labelsVar is a variable of maps, whose keys a value may forge a
 // reference in.
 const labelsVar = "labels"
@@ -115,7 +118,7 @@ func TestFunctions_ForgedReference(t *testing.T) {
 			name: "templatefile", fn: "templatefile", fails: true,
 			args: []cty.Value{cty.StringVal("files/forged.txt"), cty.EmptyObjectVal},
 		},
-		{name: "jsondecode", fn: "jsondecode", args: []cty.Value{cty.StringVal(`{"a":"` + escaped + `"}`)}, fails: true},
+		{name: "jsondecode", fn: jsonDecodeName, args: []cty.Value{cty.StringVal(`{"a":"` + escaped + `"}`)}, fails: true},
 		{
 			// A reference the module wrote goes into a template.
 			name: "templatefile with a reference of the module", fn: "templatefile",
@@ -126,14 +129,14 @@ func TestFunctions_ForgedReference(t *testing.T) {
 		},
 		{
 			// Review of fix/rigger-review-2026-12-01, item A2.
-			name: "jsondecode with a forged key", fn: "jsondecode", fails: true,
+			name: "jsondecode with a forged key", fn: jsonDecodeName, fails: true,
 			args: []cty.Value{cty.StringVal(`{"` + escaped + `":1}`)},
 		},
 		{
-			name: "jsondecode with a forged key deeper", fn: "jsondecode", fails: true,
+			name: "jsondecode with a forged key deeper", fn: jsonDecodeName, fails: true,
 			args: []cty.Value{cty.StringVal(`[{"a":{"` + escaped + `":[]}}]`)},
 		},
-		{name: "jsondecode of plain JSON", fn: "jsondecode", args: []cty.Value{cty.StringVal(`{"a":"b"}`)}},
+		{name: "jsondecode of plain JSON", fn: jsonDecodeName, args: []cty.Value{cty.StringVal(`{"a":"b"}`)}},
 	}
 
 	for _, tt := range tests {

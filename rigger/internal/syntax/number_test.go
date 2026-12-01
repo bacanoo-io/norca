@@ -24,7 +24,7 @@ func TestCheckNumber_AsNumberText(t *testing.T) {
 		"9.99e999", "1.5e-998", "1e-1001", "3e998",
 	}
 
-	rng := rand.New(rand.NewPCG(1, 2))
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: numbers of a test, the same in each run
 	for range 300 {
 		texts = append(texts, fmt.Sprintf("%d.%de%d", rng.IntN(1000), rng.IntN(1_000_000), rng.IntN(2200)-1100))
 	}

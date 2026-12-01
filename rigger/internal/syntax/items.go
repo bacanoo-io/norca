@@ -45,33 +45,46 @@ func markItems(v cty.Value, isFor bool) cty.Value {
 
 	switch {
 	case ty.IsListType() || ty.IsTupleType() || (isFor && ty.IsSetType()):
-		items := make([]cty.Value, 0, inner.LengthInt())
-		for it := inner.ElementIterator(); it.Next(); {
-			_, item := it.Element()
-			items = append(items, item.WithMarks(itemMarks))
-		}
-
-		if ty.IsTupleType() {
-			return cty.TupleVal(items).WithMarks(marks)
-		}
-
-		return cty.ListVal(items).WithMarks(marks)
+		return markedSequence(inner, itemMarks).WithMarks(marks)
 	case ty.IsMapType() || ty.IsObjectType():
-		items := make(map[string]cty.Value, inner.LengthInt())
-		for it := inner.ElementIterator(); it.Next(); {
-			key, item := it.Element()
-			items[key.AsString()] = item.WithMarks(itemMarks)
-		}
-
-		if ty.IsMapType() {
-			return cty.MapVal(items).WithMarks(marks)
-		}
-
-		return cty.ObjectVal(items).WithMarks(marks)
+		return markedMapping(inner, itemMarks).WithMarks(marks)
 	default:
 		// A set of a splat stays as it is: its items can't be marked.
 		return v
 	}
+}
+
+// markedSequence returns the items of v, a list, a tuple or a set that is
+// not empty, each with marks, as a tuple for a tuple and as a list for the
+// others.
+func markedSequence(v cty.Value, marks cty.ValueMarks) cty.Value {
+	items := make([]cty.Value, 0, v.LengthInt())
+	for it := v.ElementIterator(); it.Next(); {
+		_, item := it.Element()
+		items = append(items, item.WithMarks(marks))
+	}
+
+	if v.Type().IsTupleType() {
+		return cty.TupleVal(items)
+	}
+
+	return cty.ListVal(items)
+}
+
+// markedMapping returns v, a map that is not empty or an object, with each
+// of its items marked.
+func markedMapping(v cty.Value, marks cty.ValueMarks) cty.Value {
+	items := make(map[string]cty.Value, v.LengthInt())
+	for it := v.ElementIterator(); it.Next(); {
+		key, item := it.Element()
+		items[key.AsString()] = item.WithMarks(marks)
+	}
+
+	if v.Type().IsMapType() {
+		return cty.MapVal(items)
+	}
+
+	return cty.ObjectVal(items)
 }
 
 // withMark returns marks and mark, in a new set.
