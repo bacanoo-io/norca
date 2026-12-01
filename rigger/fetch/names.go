@@ -150,7 +150,7 @@ func writeRecord(dir string, rec treeRecord) error {
 		return err
 	}
 
-	if err := os.Rename(tmp.Name(), recordPath(dir)); err != nil {
+	if err := whileBusy(func() error { return os.Rename(tmp.Name(), recordPath(dir)) }); err != nil {
 		_ = os.Remove(tmp.Name())
 
 		return err
@@ -164,7 +164,15 @@ func writeRecord(dir string, rec treeRecord) error {
 func readRecord(dir string) (treeRecord, error) {
 	var rec treeRecord
 
-	data, err := os.ReadFile(recordPath(dir))
+	var data []byte
+
+	err := whileBusy(func() error {
+		var err error
+
+		data, err = os.ReadFile(recordPath(dir))
+
+		return err
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return rec, nil
 	}
