@@ -634,6 +634,12 @@ func (r *stackRun) settings(rr *ReleaseResult) hcl.Diagnostics {
 			return diags
 		}
 
+		// As the meta-arguments of a resource: toGo would take the value
+		// out of its mark.
+		if v.ContainsMarked() {
+			return hcl.Diagnostics{sensitiveDiag("enabled of a release", rel.Enabled.Range())}
+		}
+
 		if err := toGo(v, &enabled); err != nil {
 			return hcl.Diagnostics{{
 				Severity: hcl.DiagError, Summary: "Invalid enabled",
@@ -650,6 +656,10 @@ func (r *stackRun) settings(rr *ReleaseResult) hcl.Diagnostics {
 		v, diags := rel.Namespace.Value(r.base)
 		if diags.HasErrors() {
 			return diags
+		}
+
+		if v.ContainsMarked() {
+			return hcl.Diagnostics{sensitiveDiag("the namespace of a release", rel.Namespace.Range())}
 		}
 
 		if err := toGo(v, &ns); err != nil || ns == "" {
