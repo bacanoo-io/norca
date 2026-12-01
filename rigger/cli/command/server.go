@@ -171,7 +171,7 @@ func serverPlan(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writ
 		return err
 	}
 
-	if plan.HasChanges() {
+	if plan.HasChanges(f.prune) {
 		return errChanges
 	}
 

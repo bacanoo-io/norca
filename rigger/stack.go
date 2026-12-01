@@ -289,9 +289,10 @@ type StackPlan struct {
 	secrets []eval.StackSecret
 }
 
-// HasChanges reports whether an apply would change something, removals
-// included.
-func (p *StackPlan) HasChanges() bool {
+// HasChanges reports whether an apply would change something. A release to
+// remove is a change only with prune, as only an apply with prune removes
+// it (ApplyOptions.Prune).
+func (p *StackPlan) HasChanges(prune bool) bool {
 	if len(p.Generate) > 0 {
 		return true
 	}
@@ -303,8 +304,14 @@ func (p *StackPlan) HasChanges() bool {
 	}
 
 	for _, r := range p.Releases {
-		if r.Action != ActionUnchanged && r.Action != ActionDisabled {
+		switch r.Action {
+		case ActionInstall, ActionUpgrade:
 			return true
+		case ActionRemove:
+			if prune {
+				return true
+			}
+		case ActionUnchanged, ActionDisabled:
 		}
 	}
 

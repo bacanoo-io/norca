@@ -107,7 +107,8 @@ none, when it has none).`,
 		short: "Show what an apply would change",
 		long: `Plan a stack against its cluster: the releases an apply installs, upgrades,
 keeps or removes, with the changes of their resources. The command exits
-with 2 when the plan has changes, with 0 when it has none.`,
+with 2 when the plan has changes, with 0 when it has none; a release to
+remove is a change only with --prune.`,
 		example: `  rigger stack plan --values values/prod.vars.hcl
   rigger stack plan acme/data-platform --version "~> 1.2" --values my.vars.hcl --json
   rigger stack plan --server`,
@@ -474,7 +475,7 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 	}
 
 	if !apply {
-		if plan.HasChanges() {
+		if plan.HasChanges(f.prune) {
 			return errChanges
 		}
 
@@ -551,7 +552,7 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 		_, _ = fmt.Fprintf(tw, "  generate %s\t\t\t\n", strings.Join(plan.Generate, ", "))
 	}
 
-	if !plan.HasChanges() {
+	if !plan.HasChanges(prune) {
 		_, _ = fmt.Fprintln(tw, "nothing to do")
 	}
 

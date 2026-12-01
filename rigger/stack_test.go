@@ -356,7 +356,7 @@ func TestStack_PlanApply(t *testing.T) {
 		t.Fatalf("plan = %s, want db then app installed", got)
 	}
 
-	if strings.Join(plan.Generate, ",") != "db" || plan.Secrets[0].Action != "create" || !plan.HasChanges() {
+	if strings.Join(plan.Generate, ",") != "db" || plan.Secrets[0].Action != "create" || !plan.HasChanges(false) {
 		t.Errorf("plan generates %v, secrets %+v", plan.Generate, plan.Secrets)
 	}
 
@@ -367,7 +367,7 @@ func TestStack_PlanApply(t *testing.T) {
 	checkApplied(t, f)
 
 	again := planOf(t, e, fsys, nil)
-	if got := actions(again); got != "db:unchanged app:unchanged" || again.HasChanges() {
+	if got := actions(again); got != "db:unchanged app:unchanged" || again.HasChanges(false) {
 		t.Errorf("plan after apply = %s, generate %v, secrets %+v; want nothing to do", got, again.Generate, again.Secrets)
 	}
 
@@ -462,6 +462,13 @@ func TestStack_Prune(t *testing.T) {
 	plan := planOf(t, e, stackFiles(onlyDB), nil)
 	if got := actions(plan); got != "db:unchanged app:remove" {
 		t.Fatalf("plan = %s, want app removed", got)
+	}
+
+	// A removal is a change only for an apply with prune (review 2026-11-28
+	// R39): without it the plan exits 0 after every apply.
+	if plan.HasChanges(false) || !plan.HasChanges(true) {
+		t.Errorf("a plan of a removal has changes %t without prune and %t with it, want false and true",
+			plan.HasChanges(false), plan.HasChanges(true))
 	}
 
 	out, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{})
@@ -869,7 +876,7 @@ func TestStack_DisabledStaysInstalled(t *testing.T) {
 		t.Fatalf("plan = %s, want app disabled once and db unchanged", got)
 	}
 
-	if plan.HasChanges() {
+	if plan.HasChanges(false) {
 		t.Errorf("the plan has changes: %s", actions(plan))
 	}
 
@@ -914,7 +921,7 @@ func TestStack_DisabledInstalledWarnsOfNewVersion(t *testing.T) {
 		t.Errorf("warnings = %q, want one that names app, the installed 1.0.0 at revision 1 and the 1.1.0 of the stack", warnings)
 	}
 
-	if plan.HasChanges() {
+	if plan.HasChanges(false) {
 		t.Errorf("the plan has changes: %s", actions(plan))
 	}
 }
@@ -980,8 +987,8 @@ func TestStack_OverwriteSecretKeptWhenEqual(t *testing.T) {
 	}
 
 	again := planOf(t, e, files, nil)
-	if len(again.Secrets) != 1 || again.Secrets[0].Action != "keep" || again.HasChanges() {
-		t.Errorf("plan after apply: secrets %+v, has changes %t; want the secret kept and nothing to do", again.Secrets, again.HasChanges())
+	if len(again.Secrets) != 1 || again.Secrets[0].Action != "keep" || again.HasChanges(false) {
+		t.Errorf("plan after apply: secrets %+v, has changes %t; want the secret kept and nothing to do", again.Secrets, again.HasChanges(false))
 	}
 
 	if _, diags := e.ApplyStack(t.Context(), again, rigger.ApplyOptions{}); diags.HasErrors() {
