@@ -284,6 +284,10 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 
 	budget := &mirrorBudget{limit: f.limits.MirrorBytes, setting: f.limits.Settings.MirrorBytes, cancel: cancel}
 
+	// go-git dials ssh without the context: its proxy brings it (sshProxy).
+	proxyOpts, endProxy := sshProxy(ctx, url)
+	defer endProxy()
+
 	if _, err := git.PlainOpen(dir); err == nil {
 		r, err := boundedRepo(dir, budget)
 		if err != nil {
@@ -291,12 +295,13 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 		}
 
 		err = r.FetchContext(ctx, &git.FetchOptions{
-			RemoteName: "origin",
-			RefSpecs:   []config.RefSpec{"+refs/*:refs/*"},
-			Auth:       auth,
-			Prune:      true,
-			Force:      true,
-			Tags:       git.AllTags,
+			RemoteName:   "origin",
+			RefSpecs:     []config.RefSpec{"+refs/*:refs/*"},
+			Auth:         auth,
+			Prune:        true,
+			Force:        true,
+			Tags:         git.AllTags,
+			ProxyOptions: proxyOpts,
 		})
 
 		switch {
@@ -321,7 +326,7 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 		return nil, err
 	}
 
-	if err := cloneMirror(ctx, tmp, budget, &git.CloneOptions{URL: url, Auth: auth, Mirror: true, Tags: git.AllTags}); err != nil {
+	if err := cloneMirror(ctx, tmp, budget, &git.CloneOptions{URL: url, Auth: auth, Mirror: true, Tags: git.AllTags, ProxyOptions: proxyOpts}); err != nil {
 		budget.closeFiles()
 
 		_ = os.RemoveAll(tmp)
