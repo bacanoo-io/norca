@@ -159,7 +159,8 @@ its value files), then the commit of HEAD as a registry does: with the
 value files of the commit only, examples/*.vars.hcl of a published stack,
 since --values and --var are not published. Sign it with the private key of
 --key (its password in RIGGER_KEY_PASSWORD), commit the signature and tag
-the version in its git repository. Nothing is pushed. A stack with a
+the version in its git repository, with the git program (it must be on the
+PATH). Nothing is pushed. A stack with a
 variable without a default needs a value file under examples/ that gives it.`,
 		example: `  rigger stack publish --key release.key
   rigger stack publish stacks/data-platform --values examples/shop.vars.hcl --key registry.key`,

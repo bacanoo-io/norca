@@ -83,7 +83,7 @@ Rigger implements them anew; the column says what Rigger does differently.
 | Resource kinds a package may hold: namespace, quota, ACL policy (bound to a job), variable, object kind, admission policy, external service, object, job | the pack manager, the operator packs of the registry | typed blocks instead of file suffixes |
 | Signing: ECDSA P-256 keys in the cosign format, key ID = SHA-256 of the public key, trust policy `require_signature` + `public_keys`, re-verification of cached content | the pack manager | what is signed changes (section 8.1); existing keys stay usable |
 | Tree digest: SHA-256 over the sorted `<file hash>  <path>` lines | the pack manager | becomes *the* identity of a package version |
-| Lock file with digests, `--lock=verify\|require\|update` | the pack manager | one format for modules and stacks |
+| Lock file with digests | the pack manager | one format for modules and stacks; `stack sync` writes it, every load verifies it (8.3) |
 | Air-gapped bundle: one reproducible archive of packages | the pack manager | same idea, new content |
 | Registry rules: per-package semver, tags never moved, third-party software referenced and never shipped, license named, examples rendered in CI, LF line ends | norca-registry | per-package versions become addressable (section 7) |
 | Server-side registry object with sync, staged swap, push notice | the Norca server | unchanged for now; a Rigger registry kind is added when the server embeds Rigger |
@@ -928,9 +928,11 @@ signed tag note in git.
 ### 8.3 Lock file
 
 `rigger.lock.hcl` next to a stack: per module the resolved version, the source,
-the commit or manifest, the tree digest, the key IDs. `--lock=verify`
-(default in CI), `update`, `require`. A module with child modules from other
-sources carries its own lock.
+the commit or manifest, the tree digest, the key IDs. A module with child
+modules from other sources carries its own lock. There is no `--lock` flag
+(planned as `verify`, `update`, `require`; not built): `rigger stack sync`
+writes the lock (`-upgrade` takes newer versions), and every other command
+that loads a stack requires and verifies it.
 
 Since 2026-11-24 (bug report of 2026-11-23, L1, K2, K3, F6): the `version`
 of an entry is left out for a module without one (6.4), and such a lock is
@@ -1076,7 +1078,6 @@ which operation, and which subtask to which task.
 ## 10. CLI
 
 ```
-rigger init                         a stack or a module from a skeleton
 rigger fmt [--check]                format (all files are HCL, nothing is skipped)
 rigger module validate [dir]        schemas, values of the examples, icon, tests
 rigger search [text]                the modules and stacks of a registry, without a cluster
@@ -1085,8 +1086,9 @@ rigger module test [dir]            tests/*.riggertest.hcl: values in, assertion
 rigger module render <source>       the evaluated resources and outputs as JSON, for review
                                  (-f values, --var name=value, --release, --namespace, --region)
 rigger module publish               sign, commit the signature, tag (--to oci://: push)
-rigger registry add|list|remove     registries of the user configuration
-rigger login <host>
+rigger registry list|status|sync|search|select|unselect
+                                 the registries of the servers of a cluster
+rigger login|logout <host>          credentials of a host of git or OCI sources
 rigger key generate / sign / verify
 rigger bundle create|inspect|import
 
@@ -1104,7 +1106,15 @@ registry address with `--version`.
 
 rigger release list|status|history|rollback|test|uninstall    one release, without a stack
 rigger install <source> --name x -f values.hcl            a stack of one, for quick use
+rigger operation status|follow|cancel                     an apply or destroy of --server
+rigger version
+rigger generate examples / rigger operator init           generators, in the rigger program only
 ```
+
+Not built (2026-12-01): `rigger init` (the generators `rigger generate
+examples` and `rigger operator init` write projects instead) and a user
+configuration of registries (`rigger registry add|list|remove`); `rigger
+registry` works on the registries of the servers.
 
 `rigger install` covers what `norca pack run` does today; everything else of a
 single release goes to the server's release API unchanged.
@@ -1291,39 +1301,53 @@ injection**.
   joined by `go.work` for development.
 
 ```
-norca-rig/
+rigger/                   (in the norca repository since 2026-11-21)
   go.mod                  module github.com/bacanoo-io/norca/rigger  (the core; no Norca dependency)
   go.work                 the root and ./cli, for development
-  rigger.go                  package rigger: Engine, New(...Option), Load, Evaluate, PlanStack, ApplyStack
+  rigger.go ...           package rigger: Engine, New(...Option), loading, Evaluate, PlanStack, ApplyStack, sync, publish helpers
   example_test.go         runnable examples of the public API
 
-  module/                 a module: metadata, variables, form schema, digest
-  stack/                  a stack, its graph, a plan
-  resource/               the evaluated resources: plain, serializable data
-  host/                   ports a host implements: Cluster, JobDecoder, Releases, Secrets, Store
-  source/                 port Fetcher and the built-in fetchers: git, OCI, directory, bundle, global registry
-  trust/                  digest, signature, policy, lock
-  extension/              registration of functions, resource kinds, value forms, signers
+  module/                 the metadata of a module, variables, outputs, form schema: plain data
+  resource/               the evaluated resources and hooks: plain, serializable data
+  host/                   ports a host implements: Cluster, JobDecoder, Releases, Secrets, Store, Clock
+  source/                 port Fetcher and the addresses of sources
+  fetch/                  the fetcher: git (go-git), OCI, directories, the global registry, built-in modules, the cache
+  index/                  the format of the global registry
+  catalog/                what a registry offers, for search and show
+  oci/                    OCI registries
+  bundle/                 bundles for a cluster without a network
+  sign/                   keys, signatures, the statement a signature makes
+  version/                semver and constraints
+  runref/                 runtime references a host resolves
+  oplog/                  the log as a tree of operations
+  builtin/                the built-in modules, embedded with go:embed
 
   internal/               private to the core
-    lang/                   loading HCL, schemas, file-name rules, diagnostics
-    eval/                   evaluation context, functions, dynamic blocks, runtime references
-    planner/                comparing with the releases, the order of applies
-    builtin/                modules embedded with go:embed
+    lang/                   loading HCL, schemas, file-name rules, lock files, digests
+    eval/                   evaluation context, functions, dynamic blocks, values, tests
+    syntax/                 parsing HCL of others within bounds
+    readlimit/ targz/ sameorigin/ userinfo/   bounded reads, archives, credentials kept to their origin
 
   cli/                    module github.com/bacanoo-io/norca/rigger/cli  (the standalone program)
-    go.mod                  requires the core and the Norca API client
-    cmd/rigger/main.go         only main: parse the arguments, wire, run
-    norcaapi/               adapter: the host ports over the Norca HTTP API and its job decoder (public: the deployer may link it)
-    internal/jobspec2/      until phase 7: a copy of norca's jobspec2 with Rigger's DecodeJob (question 4)
-    localstore/             adapter: Store on the user's and the stack's directories
-    internal/command/       the commands of the CLI
+    go.mod                  requires the core, the Norca API client and norca's decoders (replace lines)
+    cmd/rigger/main.go      only main: the signals, the generators, run
+    command/                the commands, shared with "norca rigger" of the servers
+    norcaapi/               adapter: the host ports over the Norca HTTP API, with norca/jobspec2 and
+                            norca/helper/resourcespec (public: the servers and the deployer link it)
+    internal/               atomicfile, credstore, indexer (rigger index), logging,
+                            examplesgen (rigger generate examples), operatorinit (rigger operator init)
 
-  doc/                    the documentation site (section 13.2)
   design/                 this design
-  examples/               modules, a registry and a stack in the language
-  Makefile  .golangci.yml  .gitignore  LICENSE  README.md
+  examples/               modules, a registry and stacks in the language
+  scripts/                check-licenses.sh
+  Makefile  .golangci.yml  .gitattributes  LICENSE  README.md  STATUS.md  CLAUDE.md
 ```
+
+The tree is the layout of 2026-12-01; the plan of 2026-11-15 had
+`stack/`, `trust/`, `extension/`, `internal/planner/`, `cli/localstore/`
+and `doc/`, which were not built as packages of their own (stacks, trust
+and the plan live in package `rigger`; the documentation is the Rigger
+section of norca-doc). README.md has the same layout as a table.
 
 - Public packages are at the root of each module, named in lower case and
   the singular after what they hold; `internal/` holds what no importer may
@@ -1914,7 +1938,9 @@ Phase 3 as built (2026-11-18):
   written), and a `!=` that names a pre-release asks for none.
 - **The fetcher of the rigger program** keeps a bare mirror of each repository
   and the tree of each commit in the cache (`RIGGER_CACHE_DIR`, else the
-  user's cache directory), through the `git` program; the tree of the whole
+  user's cache directory), through go-git (no `git` program; written
+  "through the `git` program" until 2026-12-01, which was the plan of
+  phase 3, not what was built); the tree of the whole
   repository is fetched, so that a child module of the same repository
   (`../lib/placement`) is found. The built-in modules are embedded in the
   program (`builtin/redis` for now; the audit base of 12.8 later).

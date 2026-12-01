@@ -43,8 +43,8 @@ metadata.
 
 Without --to: sign the module with the private key of --key (its password in
 RIGGER_KEY_PASSWORD), commit the signature and tag the version in its git
-repository. Nothing is pushed. The global registry lists only signed
-versions.
+repository, with the git program (it must be on the PATH). Nothing is
+pushed. The global registry lists only signed versions.
 
 With --to oci://<host>/<repository>: validate the module and push it, with
 its child modules and signatures, tagged with its version. Inside a git
