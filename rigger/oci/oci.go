@@ -33,6 +33,7 @@ import (
 	"github.com/bacanoo-io/norca/rigger/internal/sameorigin"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
 	"github.com/bacanoo-io/norca/rigger/internal/userinfo"
+	"github.com/bacanoo-io/norca/rigger/sign"
 )
 
 // The media types of a module.
@@ -772,16 +773,24 @@ func Layer(root fs.FS, dirs []string) ([]byte, error) {
 }
 
 // writeLayer writes the files of the directories of root into tw, sorted.
+// It leaves out what the digest of a module leaves out, names that start
+// with a dot (a .git of a module at the root of its repository, a .env),
+// but keeps the signatures.
 func writeLayer(tw *tar.Writer, root fs.FS, dirs []string) error {
 	var files []string
 
 	for _, dir := range dirs {
 		err := fs.WalkDir(root, dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil {
+			switch {
+			case err != nil:
 				return err
-			}
+			case p != dir && hidden(d.Name()):
+				if d.IsDir() {
+					return fs.SkipDir
+				}
 
-			if !d.IsDir() {
+				return nil
+			case !d.IsDir():
 				files = append(files, p)
 			}
 
@@ -811,4 +820,10 @@ func writeLayer(tw *tar.Writer, root fs.FS, dirs []string) error {
 	}
 
 	return nil
+}
+
+// hidden reports whether a file or directory of a module stays out of its
+// layer: a name that starts with a dot, but for the signatures.
+func hidden(name string) bool {
+	return strings.HasPrefix(name, ".") && name != sign.SignatureDir
 }
