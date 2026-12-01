@@ -4,7 +4,9 @@
 package eval
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +16,16 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 )
+
+// inFileOrder returns the attributes of a body in the order of the file, so
+// that the diagnostics of their values come in that order, run after run,
+// and not in the order of a map.
+func inFileOrder[A any](attrs map[string]A, rng func(A) hcl.Range) []A {
+	out := slices.Collect(maps.Values(attrs))
+	slices.SortFunc(out, func(a, b A) int { return cmp.Compare(rng(a).Start.Byte, rng(b).Start.Byte) })
+
+	return out
+}
 
 // walker evaluates bodies of the native syntax with no schema, and notes
 // where a sensitive value lands.
@@ -67,7 +79,8 @@ func (w *walker) body(body hcl.Body, ctx *hcl.EvalContext, path []string) (cty.V
 
 	var diags hcl.Diagnostics
 
-	for name, attr := range syntax.Attributes {
+	for _, attr := range inFileOrder(syntax.Attributes, (*hclsyntax.Attribute).Range) {
+		name := attr.Name
 		if path == nil && w.skip[name] {
 			continue
 		}

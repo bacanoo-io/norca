@@ -405,7 +405,9 @@ func (r *run) child(c *lang.Child, base *hcl.EvalContext, facts Facts, prefix st
 		unknown bool
 	)
 
-	for name, attr := range c.Args {
+	for _, attr := range inFileOrder(c.Args, func(a *hcl.Attribute) hcl.Range { return a.Range }) {
+		name := attr.Name
+
 		v, moreDiags := attr.Expr.Value(base)
 		diags = append(diags, moreDiags...)
 

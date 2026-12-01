@@ -5,6 +5,7 @@ package eval
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -422,8 +423,11 @@ func secretItems(v cty.Value, rng hcl.Range) (cty.Value, map[string]host.Sensiti
 	)
 
 	plain := map[string]cty.Value{}
+	all := items.AsValueMap()
 
-	for name, item := range items.AsValueMap() {
+	// By name, so that the errors of several items come in one order.
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		item := all[name]
 		// A null item is a value not given, sensitive or not: it is left
 		// out, as the items block leaves out an attribute that is null
 		// (design 4.1).
