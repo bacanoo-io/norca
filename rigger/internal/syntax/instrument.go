@@ -49,11 +49,11 @@ func instrument(node hclsyntax.Node) {
 			// The expression evaluated first for each item.
 			switch {
 			case e.CondExpr != nil:
-				e.CondExpr = clocked(e.CondExpr)
+				e.CondExpr = clocked(e.CondExpr, e.KeyVar, e.ValVar)
 			case e.KeyExpr != nil:
-				e.KeyExpr = clocked(e.KeyExpr)
+				e.KeyExpr = clocked(e.KeyExpr, e.KeyVar, e.ValVar)
 			default:
-				e.ValExpr = clocked(e.ValExpr)
+				e.ValExpr = clocked(e.ValExpr, e.KeyVar, e.ValVar)
 			}
 		case *hclsyntax.SplatExpr:
 			e.Source = counted(e.Source, false, 1)
@@ -147,7 +147,7 @@ func (e *countedExpr) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
 		return cty.DynamicVal, append(diags, more...)
 	}
 
-	return v, diags
+	return markItems(v, e.isFor), diags
 }
 
 // takeSteps takes n steps with the step function: past the bound it reports
@@ -177,13 +177,18 @@ func mulSteps(a, b int64) int64 {
 	return a * b
 }
 
-// clocked wraps expr in a clockedExpr, once.
-func clocked(expr hclsyntax.Expression) hclsyntax.Expression {
+// clocked wraps expr, of a for whose variables are keyVar and valVar, in a
+// clockedExpr, once.
+func clocked(expr hclsyntax.Expression, keyVar, valVar string) hclsyntax.Expression {
 	if _, done := expr.(*clockedExpr); done {
 		return expr
 	}
 
-	return &clockedExpr{ParenthesesExpr: &hclsyntax.ParenthesesExpr{Expression: expr, SrcRange: expr.Range()}}
+	return &clockedExpr{
+		ParenthesesExpr: &hclsyntax.ParenthesesExpr{Expression: expr, SrcRange: expr.Range()},
+		keyVar:          keyVar,
+		valVar:          valVar,
+	}
 }
 
 // clockedExpr is the expression of the body of a for evaluated first for
@@ -191,9 +196,13 @@ func clocked(expr hclsyntax.Expression) hclsyntax.Expression {
 // looks at the time, with a step of none, so that a body of operators only,
 // which calls no function, stops at the time of the evaluation too. Once
 // the evaluation is stopped it is not evaluated: the items left are skipped
-// at once.
+// at once. It gives the variables of the item the marks of a sensitive
+// collection (markItems, markVariables).
 type clockedExpr struct {
 	*hclsyntax.ParenthesesExpr
+
+	// keyVar and valVar are the variables of the for; keyVar "" for none.
+	keyVar, valVar string
 }
 
 // Value evaluates the expression unless the evaluation is past its bound.
@@ -203,6 +212,8 @@ func (e *clockedExpr) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
 			return cty.DynamicVal, diags
 		}
 	}
+
+	markVariables(ctx, e.keyVar, e.valVar)
 
 	return e.Expression.Value(ctx)
 }

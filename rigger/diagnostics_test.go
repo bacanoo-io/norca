@@ -116,3 +116,61 @@ func TestEngine_DuplicateSensitiveKey(t *testing.T) {
 		t.Errorf("diagnostics = %q, they show the sensitive key", diags.Error())
 	}
 }
+
+// The items of a sensitive collection are sensitive in a for expression
+// and a splat: hcl takes the marks off the collection, and an item it iterates over
+// was shown in the key of a duplicate and in the context of an error
+// (review of fix/rigger-review-2026-12-01, item A6).
+func TestEngine_SensitiveItemsOfAFor(t *testing.T) {
+	t.Parallel()
+
+	const secret = "s3cretTOKEN"
+
+	tests := []struct {
+		name  string
+		value string
+	}{
+		{name: "a duplicate key", value: "{ for u in var.tokens : u => 1 }"},
+		{name: "a function of an item", value: "[for u in var.tokens : tonumber(u)]"},
+		{name: "an item of a set", value: "[for u in toset(var.tokens) : tonumber(u)]"},
+		{name: "a key and an item of a map", value: "{ for k, v in var.labels : tonumber(k) => tonumber(v) }"},
+		{name: "an item of an object", value: "[for v in var.object : tonumber(v)]"},
+		{name: "a splat", value: "[for v in var.objects[*].name : tonumber(v)]"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := engine(t)
+
+			fsys := fstest.MapFS{
+				metadataFile: sensitiveModule[metadataFile],
+				"variables.hcl": {Data: []byte("variable \"tokens\" {\n  type      = list(string)\n  default   = [\"" + secret +
+					"\", \"" + secret + "\"]\n  sensitive = true\n}\n\nvariable \"labels\" {\n  type      = map(string)\n" +
+					"  default   = { " + secret + " = \"" + secret + "\" }\n  sensitive = true\n}\n\n" +
+					"variable \"object\" {\n  default   = { a = \"" + secret + "\" }\n  sensitive = true\n}\n\n" +
+					"variable \"objects\" {\n  default   = [{ name = \"" + secret + "\" }]\n  sensitive = true\n}\n")},
+				outputsFile: {Data: []byte("output \"n\" {\n  value     = " + tt.value + "\n  sensitive = true\n}\n")},
+			}
+
+			m, diags := e.LoadModule(t.Context(), fsys)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
+			if !diags.HasErrors() {
+				t.Fatal("no diagnostics; the output is meant to fail")
+			}
+
+			if strings.Contains(diags.Error(), secret) {
+				t.Errorf("diagnostics = %q, they show the sensitive value", diags.Error())
+			}
+
+			if out := writeAll(t, diags); strings.Contains(out, secret) {
+				t.Errorf("the diagnostics show the sensitive value: %s", out)
+			}
+		})
+	}
+}
