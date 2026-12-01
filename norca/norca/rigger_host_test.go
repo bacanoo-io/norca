@@ -229,7 +229,7 @@ func TestRiggerLimits(t *testing.T) {
 }
 
 // The stack of a secret is recorded with a secret the hosts create, as the
-// label of norcaapi.SecretOwnerLabel, and read back; an overwrite keeps it
+// label of norcaapi.StackLabel, and read back; an overwrite keeps it
 // and the other metadata (review of fix/rigger-review-2026-12-01, item B1).
 func TestRiggerHosts_SecretOwner(t *testing.T) {
 	ci.Parallel(t)

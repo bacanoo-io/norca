@@ -152,6 +152,7 @@ func (f *fakeCluster) Ensure(_ context.Context, s host.Secret) (bool, error) {
 	defer f.mu.Unlock()
 
 	key := secretKey(s.Namespace, s.Path)
+
 	now, ok := f.secrets[key]
 	if ok && (!s.Overwrite || (s.Replaces != nil && !s.ReplacesOnly(now))) {
 		return false, nil
@@ -1101,20 +1102,29 @@ func (c warnCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Rev
 	return rev, err
 }
 
-// What the servers say of a release reaches the plan: their warnings, and
-// that they would refuse a change, which makes the plan one that is
-// refused. An apply of a refused plan writes nothing, in every host (review
-// of fix/rigger-review-2026-12-01, item B4).
-func TestStack_ServerWarningsAndRefusals(t *testing.T) {
-	t.Parallel()
+// warnEngine is an engine on a warnCluster of f.
+func warnEngine(t *testing.T, f *fakeCluster, refuse bool) *rigger.Engine {
+	t.Helper()
 
-	f := newFakeCluster()
-	c := warnCluster{fakeCluster: f, refuse: true}
+	c := warnCluster{fakeCluster: f, refuse: refuse}
 
 	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return e
+}
+
+// What the servers say of a release reaches the plan: their warnings, and
+// that they would refuse a change, which makes the plan one that is
+// refused. An apply of a refused plan writes nothing, in every host (review
+// of fix/rigger-review-2026-12-01, item B4).
+func TestStack_ServerRefusals(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	e := warnEngine(t, f, true)
 
 	plan := planOf(t, e, stackFiles(twoReleases), nil)
 
@@ -1140,13 +1150,13 @@ func TestStack_ServerWarningsAndRefusals(t *testing.T) {
 	if len(f.releases) != 0 || len(f.secrets) != 0 {
 		t.Errorf("the apply of a refused plan wrote releases %v and secrets %d", f.releases, len(f.secrets))
 	}
+}
 
-	c.refuse = false
+// What the servers say of the apply of a release reaches its outcome.
+func TestStack_ServerWarnings(t *testing.T) {
+	t.Parallel()
 
-	e, err = rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := warnEngine(t, newFakeCluster(), false)
 
 	out, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{})
 	if diags.HasErrors() {

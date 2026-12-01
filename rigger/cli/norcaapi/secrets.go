@@ -29,10 +29,10 @@ func NewSecrets(client *api.Client, namespace string) *Secrets {
 	return &Secrets{client: client, namespace: namespace}
 }
 
-// SecretOwnerLabel is the label of a secret that records the stack it is of
+// StackLabel is the label of a secret that records the stack it is of
 // (host.Secret.Owner), "<namespace>/<name>". A person hands a secret to
 // another stack by setting it (norca secret put -label).
-const SecretOwnerLabel = "rigger.stack"
+const StackLabel = "rigger.stack"
 
 // in is the namespace of a secret: the one it names, else that of s.
 func (s *Secrets) in(namespace string) string { return cmp.Or(namespace, s.namespace) }
@@ -60,7 +60,7 @@ func (s *Secrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) 
 	}
 
 	if secret.Owner != "" {
-		w.Meta = &api.SecretMeta{Labels: map[string]string{SecretOwnerLabel: secret.Owner}}
+		w.Meta = &api.SecretMeta{Labels: map[string]string{StackLabel: secret.Owner}}
 	}
 
 	_, _, err := s.client.Secrets().CheckedWrite(secret.Path, 0, w, write(ctx, ns))
@@ -107,7 +107,7 @@ func (s *Secrets) replace(ctx context.Context, ns string, secret host.Secret, w 
 }
 
 // Read returns the items of the current version of the secret of a path in
-// a namespace (empty: that of s) and its owner (SecretOwnerLabel).
+// a namespace (empty: that of s) and its owner (StackLabel).
 func (s *Secrets) Read(ctx context.Context, namespace, path string) (host.Secret, error) {
 	ns := s.in(namespace)
 
@@ -126,7 +126,7 @@ func (s *Secrets) Read(ctx context.Context, namespace, path string) (host.Secret
 	}
 
 	if v.Secret != nil {
-		out.Owner = v.Secret.Labels[SecretOwnerLabel]
+		out.Owner = v.Secret.Labels[StackLabel]
 	}
 
 	return out, nil

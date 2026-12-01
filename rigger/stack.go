@@ -420,30 +420,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	evalCtx, cancel := e.evaluationContext(ctx)
 	defer cancel()
 
-	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(namespace, name string) (string, bool) {
-		if v, ok := existing[namespace][name]; ok {
-			return v, true
-		}
-
-		// A value of a part that names its own namespace was kept in the
-		// namespace of the stack before (<part>-<name>): it is read there
-		// and the apply carries it over (review of
-		// fix/rigger-review-2026-12-01, item B2).
-		if v, ok := existing[plan.namespace][name]; ok && namespace != plan.namespace {
-			if _, ok := plan.generated[name]; !ok {
-				plan.generated[name] = v
-				plan.carry = append(plan.carry, name)
-			}
-
-			return v, true
-		}
-
-		if _, ok := plan.generated[name]; !ok {
-			plan.generated[name] = generate()
-		}
-
-		return plan.generated[name], false
-	}, e.evalConfig())
+	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, plan.generatedFrom(existing), e.evalConfig())
 	diags = append(diags, moreDiags...)
 
 	if moreDiags.HasErrors() {
@@ -473,6 +450,36 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	}
 
 	return plan, diags
+}
+
+// generatedFrom gives the evaluation of the plan the generated values of
+// existing (readAllGenerated), and a fresh value, which the plan records,
+// for one not generated yet.
+func (p *StackPlan) generatedFrom(existing map[string]map[string]string) eval.Generated {
+	return func(namespace, name string) (string, bool) {
+		if v, ok := existing[namespace][name]; ok {
+			return v, true
+		}
+
+		// A value of a part that names its own namespace was kept in the
+		// namespace of the stack before (<part>-<name>): it is read there
+		// and the apply carries it over (review of
+		// fix/rigger-review-2026-12-01, item B2).
+		if v, ok := existing[p.namespace][name]; ok && namespace != p.namespace {
+			if _, ok := p.generated[name]; !ok {
+				p.generated[name] = v
+				p.carry = append(p.carry, name)
+			}
+
+			return v, true
+		}
+
+		if _, ok := p.generated[name]; !ok {
+			p.generated[name] = generate()
+		}
+
+		return p.generated[name], false
+	}
 }
 
 // readAllGenerated reads the generated values of the stack of a namespace

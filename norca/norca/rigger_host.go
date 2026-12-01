@@ -450,7 +450,7 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 		// Created only: the metadata is that of a new secret, with the
 		// stack it is of. An overwrite sends none and keeps what it has.
 		if secret.Owner != "" {
-			req.Meta = &structs.SecretMeta{Labels: map[string]string{norcaapi.SecretOwnerLabel: secret.Owner}}
+			req.Meta = &structs.SecretMeta{Labels: map[string]string{norcaapi.StackLabel: secret.Owner}}
 		}
 	case secret.Replaces != nil:
 		// A check and set on the items the caller read.
@@ -509,7 +509,7 @@ func (s riggerSecrets) Read(ctx context.Context, namespace, path string) (host.S
 	}
 
 	return host.Secret{
-		Namespace: ns, Path: path, Items: sensitiveItems(resp.Items), Owner: resp.Secret.Labels[norcaapi.SecretOwnerLabel],
+		Namespace: ns, Path: path, Items: sensitiveItems(resp.Items), Owner: resp.Secret.Labels[norcaapi.StackLabel],
 	}, nil
 }
 

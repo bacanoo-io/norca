@@ -433,7 +433,8 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 // stack apply --server --json writes one JSON document: the operation, its
 // plan and what it did (review 2026-11-28 R71).
 func TestServerOperation_JSON(t *testing.T) {
-	applyServer(t)
+	t.Setenv("NORCA_ADDR", applyServer(t))
+	t.Setenv("NORCA_NAMESPACE", "")
 
 	var stdout, stderr bytes.Buffer
 
@@ -469,7 +470,8 @@ func TestServerOperation_JSON(t *testing.T) {
 // The warnings of the servers on the plan and the apply of a release of an
 // operation, as text (review of fix/rigger-review-2026-12-01, item B4).
 func TestServerOperation_Warnings(t *testing.T) {
-	applyServer(t)
+	t.Setenv("NORCA_ADDR", applyServer(t))
+	t.Setenv("NORCA_NAMESPACE", "")
 
 	var stdout, stderr bytes.Buffer
 
@@ -492,8 +494,8 @@ const (
 )
 
 // applyServer serves an operation op1 that installs the release
-// shop/db with warnings, at NORCA_ADDR.
-func applyServer(t *testing.T) {
+// shop/db with warnings; it returns its address.
+func applyServer(t *testing.T) string {
 	t.Helper()
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -516,8 +518,7 @@ func applyServer(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	t.Setenv("NORCA_ADDR", srv.URL)
-	t.Setenv("NORCA_NAMESPACE", "")
+	return srv.URL
 }
 
 // The outcomes of a local apply with --json are one JSON document with the

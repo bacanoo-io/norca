@@ -80,8 +80,24 @@ func TestStack_TakeOver(t *testing.T) {
 
 	// The release is taken over, and no resource of another release
 	// (review of fix/rigger-review-2026-12-01, item B7).
-	if got := f.releases[db]; len(got) != 2 || !got[1].Adopt || got[1].TakeOwnership {
-		t.Errorf("db was applied with adopt %v and take ownership %v, want the release adopted only", got[len(got)-1].Adopt, got[len(got)-1].TakeOwnership)
+	checkTakenOver(t, f, db, 2, true, false)
+}
+
+// checkTakenOver fails t unless the release has the number of revisions, the
+// newest applied with adopt and takeOwnership as given.
+func checkTakenOver(t *testing.T, f *fakeCluster, ref host.ReleaseRef, revisions int, adopt, takeOwnership bool) {
+	t.Helper()
+
+	got := f.releases[ref]
+	if len(got) != revisions {
+		t.Errorf("%s has %d revisions, want %d", ref.Name, len(got), revisions)
+
+		return
+	}
+
+	if newest := got[len(got)-1]; newest.Adopt != adopt || newest.TakeOwnership != takeOwnership {
+		t.Errorf("%s was applied with adopt %v and take ownership %v, want %v and %v",
+			ref.Name, newest.Adopt, newest.TakeOwnership, adopt, takeOwnership)
 	}
 }
 
@@ -155,10 +171,6 @@ func TestStack_TakeOverResources(t *testing.T) {
 	// and none of them adopts a release (review of
 	// fix/rigger-review-2026-12-01, item B7).
 	for _, rp := range plan.Releases {
-		want := rp.Release == app.Release
-
-		if got := f.releases[rp.Release]; len(got) != 1 || got[0].TakeOwnership != want || got[0].Adopt {
-			t.Errorf("%s has %d revisions, want one applied with take ownership %v and without adopt", rp.Release.Name, len(got), want)
-		}
+		checkTakenOver(t, f, rp.Release, 1, false, rp.Release == app.Release)
 	}
 }
