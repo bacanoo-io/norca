@@ -126,8 +126,10 @@ export RIGGER_OCI_HOST=registry.example.com RIGGER_OCI_USERNAME=robot RIGGER_OCI
 
 `rigger login` keeps them in `rigger/credentials.json` of the
 configuration directory of the user (`RIGGER_CREDENTIALS_FILE` names
-another), readable by the user only, and they come first. A password in
-the environment without its `_HOST` is an error.
+another), readable by the user only, and they come first; a login or a
+logout holds the lock of `credentials.json.lock` beside it, so two at once
+keep both changes. A password in the environment without its `_HOST` is an
+error.
 
 `rigger stack apply --adopt`, `rigger install --adopt` and
 `rigger release rollback --adopt` take over a release the pack manager

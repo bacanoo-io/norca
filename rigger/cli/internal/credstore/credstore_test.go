@@ -4,10 +4,13 @@
 package credstore
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -165,5 +168,40 @@ func checkMode(t *testing.T, file string) {
 
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("the file has the mode %v", info.Mode().Perm())
+	}
+}
+
+// Two rigger login at once, each a process with a store of its own (a
+// Store each here, which share nothing in memory), keep both hosts (review
+// 2026-11-28 R67).
+func TestStore_ConcurrentLogins(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "credentials.json")
+
+	const logins = 16
+
+	var wg sync.WaitGroup
+
+	errs := make([]error, logins)
+
+	for i := range logins {
+		wg.Go(func() {
+			errs[i] = New(path, envOf()).Login(fmt.Sprintf("host%d.example.com", i), "u", "p")
+		})
+	}
+
+	wg.Wait()
+
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New(path, envOf())
+
+	for i := range logins {
+		if _, _, ok, err := s.Lookup(Git, fmt.Sprintf("host%d.example.com", i)); err != nil || !ok {
+			t.Errorf("host%d.example.com: ok %v, err %v; want its credentials", i, ok, err)
+		}
 	}
 }

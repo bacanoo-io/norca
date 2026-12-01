@@ -175,10 +175,23 @@ func (s *Store) Logout(address string) (bool, error) {
 }
 
 // change writes the file as fn changes it, by a rename: a reader sees the
-// old file or the new one.
+// old file or the new one. The read, the change and the rename hold the
+// lock of the file, so that two processes (two rigger login at once) do not
+// each write what they read and lose the change of the other.
 func (s *Store) change(fn func(*file) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		return err
+	}
+
+	release, err := lock(s.path)
+	if err != nil {
+		return err
+	}
+
+	defer release()
 
 	f, err := s.read()
 	if err != nil {
@@ -191,11 +204,6 @@ func (s *Store) change(fn func(*file) bool) error {
 
 	data, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
-		return err
-	}
-
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 
