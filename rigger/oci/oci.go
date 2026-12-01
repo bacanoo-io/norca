@@ -85,17 +85,28 @@ type Client struct {
 
 	credentials CredentialsFunc
 
+	// proxies are the addresses of the proxies the client used, which it
+	// dials without a check (newTransport).
+	proxies sync.Map
+
 	mu     sync.Mutex
 	tokens map[string]string // by registry and scope
+	// scopes are those of the addresses of the registries, by the address
+	// the client dials (dialContext).
+	scopes map[string]addrScope
 }
 
 // NewClient returns an anonymous client; SetCredentials gives it the
 // credentials of registries. Those of a registry go to it when it asks, and
 // to the token service it names over https, not to where an upload or a
 // redirect leads. A registry that is not on this machine does not lead the
-// client to it (checkRedirect, tokenService, do).
+// client to it (checkRedirect, tokenService, do), by its names and by the
+// addresses the client dials (dialContext).
 func NewClient() *Client {
-	return &Client{http: &http.Client{CheckRedirect: checkRedirect}, tokens: map[string]string{}}
+	c := &Client{tokens: map[string]string{}, scopes: map[string]addrScope{}}
+	c.http = &http.Client{CheckRedirect: checkRedirect, Transport: c.newTransport()}
+
+	return c
 }
 
 // errLocal is the error of a registry elsewhere that leads the client to
@@ -243,6 +254,8 @@ func mayBeLocal(name string) bool {
 // do sends a request, and once more with a token or credentials when the
 // registry asks for them.
 func (c *Client) do(ctx context.Context, method, host, scope, target string, body []byte, header http.Header) (*http.Response, error) {
+	ctx = withRegistry(ctx, registryAddr(host))
+
 	send := func(auth string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
 		if err != nil {
@@ -281,6 +294,12 @@ func (c *Client) do(ctx context.Context, method, host, scope, target string, bod
 
 	resp, err := send(auth)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+
+	// A challenge is the registry's own: one of where a redirect led is the
+	// answer, not a question.
+	if own, err := ofRegistry(host, resp.Request.URL.String()); err != nil || !own {
 		return resp, err
 	}
 
@@ -404,7 +423,12 @@ func (c *Client) token(ctx context.Context, host string, params map[string]strin
 		req.SetBasicAuth(user, password)
 	}
 
-	resp, err := c.http.Do(req)
+	// The token service is asked once: where a redirect leads is not the
+	// service the registry named, and its answer would be the token.
+	hc := *c.http
+	hc.CheckRedirect = noRedirect
+
+	resp, err := hc.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -419,20 +443,36 @@ func (c *Client) token(ctx context.Context, host string, params map[string]strin
 		return "", fmt.Errorf("%w: token: %w", ErrRegistry, err)
 	}
 
-	var t struct {
-		Token       string `json:"token"`
-		AccessToken string `json:"access_token"`
+	return bearer(data)
+}
+
+// bearer reads the token of the answer of a token service, by the exact
+// names of the distribution API: token, or access_token. encoding/json
+// matches names without regard to case, and another service answers with
+// other names.
+func bearer(data []byte) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return "", fmt.Errorf("%w: token: %w", ErrRegistry, err)
 	}
 
-	if err := json.Unmarshal(data, &t); err != nil {
-		return "", err
+	for _, name := range []string{"token", "access_token"} {
+		raw, ok := fields[name]
+		if !ok {
+			continue
+		}
+
+		var token string
+		if err := json.Unmarshal(raw, &token); err != nil {
+			return "", fmt.Errorf("%w: token: %s: %w", ErrRegistry, name, err)
+		}
+
+		if token != "" {
+			return "Bearer " + token, nil
+		}
 	}
 
-	if t.Token == "" {
-		t.Token = t.AccessToken
-	}
-
-	return "Bearer " + t.Token, nil
+	return "", fmt.Errorf("%w: the token service gave no token", ErrRegistry)
 }
 
 // get reads a resource of a repository.
