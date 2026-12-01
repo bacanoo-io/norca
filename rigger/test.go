@@ -91,7 +91,8 @@ func (e *Engine) runTest(ctx context.Context, m *Module, p string, t *eval.Test)
 	}
 
 	out := eval.RunTest(ctx, m.mod, t, eval.Config{
-		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Jobs: e.jobs, Decoder: e.decoder, Kinds: e.kinds,
+		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Jobs: e.jobs, Decoder: e.decoder,
+		Checker: e.checker, Kinds: e.kinds,
 	})
 	span.End(ctx, diagsErr(out.Diagnostics))
 

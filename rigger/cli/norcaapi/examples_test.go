@@ -32,7 +32,8 @@ func TestEngine_ValidateModule_Examples(t *testing.T) {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 
-			eng, err := rigger.New(rigger.WithJobDecoder(norcaapi.JobDecoder{}), rigger.WithKinds(norcaapi.Kinds()...))
+			eng, err := rigger.New(rigger.WithJobDecoder(norcaapi.JobDecoder{}), rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+				rigger.WithResourceChecker(norcaapi.ResourceChecker{}), rigger.WithKinds(norcaapi.Kinds()...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -60,7 +61,8 @@ func TestEngine_TestModule_Examples(t *testing.T) {
 		t.Run(dir, func(t *testing.T) {
 			t.Parallel()
 
-			eng, err := rigger.New(rigger.WithJobDecoder(norcaapi.JobDecoder{}), rigger.WithKinds(norcaapi.Kinds()...))
+			eng, err := rigger.New(rigger.WithJobDecoder(norcaapi.JobDecoder{}), rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+				rigger.WithResourceChecker(norcaapi.ResourceChecker{}), rigger.WithKinds(norcaapi.Kinds()...))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -169,6 +171,7 @@ func TestEngine_ValidateStack_Examples(t *testing.T) {
 			}
 
 			eng, err := rigger.New(rigger.WithJobDecoder(norcaapi.JobDecoder{}), rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+				rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
 				rigger.WithKinds(norcaapi.Kinds()...), rigger.WithFetcher(exampleRegistry{}))
 			if err != nil {
 				t.Fatal(err)

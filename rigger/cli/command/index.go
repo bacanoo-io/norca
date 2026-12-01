@@ -127,6 +127,7 @@ func newIndexer(logger *slog.Logger, dir, today string, replace []string) (*inde
 		rigger.WithLogger(logger),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
 		rigger.WithKinds(norcaapi.Kinds()...),
 		rigger.WithFetcher(fetcher),
 	)

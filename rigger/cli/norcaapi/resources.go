@@ -5,6 +5,7 @@ package norcaapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -79,6 +80,27 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 	}
 
 	return out, secret, nil
+}
+
+// ResourceChecker checks a resource as the release API of Norca takes it
+// (host.ResourceChecker): the mapping of releaseResource, which a plan and
+// an apply run, without a cluster.
+type ResourceChecker struct{}
+
+var _ host.ResourceChecker = ResourceChecker{}
+
+// CheckResource maps r onto the resource of a release in namespace, and
+// returns why that fails. The secret items are named only: the check sends
+// nothing.
+func (ResourceChecker) CheckResource(_ context.Context, namespace string, r resource.Resource, secrets []string) error {
+	items := make(map[string]host.Sensitive, len(secrets))
+	for _, name := range secrets {
+		items[name] = host.Sensitive{}
+	}
+
+	_, _, err := releaseResource(r, namespace, items)
+
+	return err
 }
 
 // payloads set the payload of a resource of the release API for a kind,

@@ -66,14 +66,30 @@ type JobDecoder interface {
 // has a file format of the host's own, read by the host's parser: where the
 // order of blocks counts (the columns of an object kind), blocks are named
 // as that format names them, or the format is not the fields of the host's
-// type (a quota's limit). The engine gives the block of the resource as it evaluated it,
-// written as HCL in the order of the module, without its meta-arguments and
-// with its dynamic blocks expanded; the decoder returns the resource in its
-// encoding. Kinds the decoder does not name are the value of their block.
+// type (a quota's limit). The engine gives the block of the resource as it
+// evaluated it, written as HCL in the order of the module, without its
+// meta-arguments and with its dynamic blocks expanded; the decoder returns
+// the resource in its encoding. Kinds the decoder does not name are the
+// value of their block.
 type ResourceDecoder interface {
 	// Kinds are the kinds the decoder decodes.
 	Kinds() []resource.Kind
 	// DecodeResource decodes the block of the resource name of kind, written
 	// in src.
 	DecodeResource(ctx context.Context, kind resource.Kind, name string, src []byte) (json.RawMessage, hcl.Diagnostics)
+}
+
+// ResourceChecker checks a resource the way the host takes it into a
+// release, without a cluster: the mapping of its kind onto the release API
+// of the host, the names and the defaults it gives. The engine checks every
+// resource it evaluates (validate, render, test, publish, plan, install),
+// so a resource the host would refuse fails before an apply, and before a
+// plan asks the cluster (design 9.2, step 1). What only the cluster can say
+// (the rights of a token, a namespace that exists, a payload its endpoint
+// refuses) is the servers' plan's.
+type ResourceChecker interface {
+	// CheckResource returns why the host would refuse the resource r of a
+	// release in namespace, or nil. secrets are the names of the secret
+	// items of a Variable (Resource.Secrets of the engine).
+	CheckResource(ctx context.Context, namespace string, r resource.Resource, secrets []string) error
 }

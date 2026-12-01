@@ -183,6 +183,7 @@ func TestNew_InvalidOptions(t *testing.T) {
 		{name: "nil option", opt: nil, expected: "rigger: invalid option: option 0 is nil"},
 		{name: "nil cluster", opt: WithCluster(nil), expected: "rigger: invalid option: nil cluster"},
 		{name: "nil job decoder", opt: WithJobDecoder(nil), expected: "rigger: invalid option: nil job decoder"},
+		{name: "nil resource checker", opt: WithResourceChecker(nil), expected: "rigger: invalid option: nil resource checker"},
 		{name: "nil releases", opt: WithReleases(nil), expected: "rigger: invalid option: nil releases"},
 		{name: "nil secrets", opt: WithSecrets(nil), expected: "rigger: invalid option: nil secrets"},
 		{name: "nil store", opt: WithStore(nil), expected: "rigger: invalid option: nil store"},

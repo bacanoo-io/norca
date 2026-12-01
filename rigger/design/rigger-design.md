@@ -958,8 +958,11 @@ maintainer decides which stay (question 12):
 ### 9.2 Steps of `plan` / `apply` (the deployer's principles)
 
 1. **Load and validate everything first:** the stack, the lock, every module
-   (schemas, values, rules, checks, `requires`, the dependency graph). Any
-   error stops before a change.
+   (schemas, values, rules, checks, `requires`, the dependency graph), and
+   every evaluated resource as the host takes it into a release (its
+   decoder and its mapping, `ResourceChecker` of section 12.2; what only
+   the cluster can say is the server's plan of step 4). Any error stops
+   before a change.
 2. **Resolve and verify:** versions, downloads into the cache, digests,
    signatures.
 3. **Evaluate** each module to resources.
@@ -1323,6 +1326,8 @@ norca-rig/
 | --- | --- | --- | --- |
 | `Cluster` | version, features, region, namespaces (for `requires` and `rigger.*`) | HTTP API | its own state |
 | `JobDecoder` | turn an evaluated `job` block into a job the cluster accepts | the jobspec decoder, linked into `cli/norcaapi` | its own decoder |
+| `ResourceDecoder` (optional) | decode the kinds that have a file format of the host from their block written as HCL | Norca's parsers of object kinds, objects, quotas and external services (`norca/helper/resourcespec`), in `cli/norcaapi` | the same |
+| `ResourceChecker` (optional) | check an evaluated resource as the host takes it into a release, without a cluster: every evaluation (validate, render, test, publish, plan) refuses what the mapping onto the release API would (added 2026-12-01) | the mapping of `cli/norcaapi` | the same |
 | `Releases` | current revision and its digest, plan, apply, history, rollback, uninstall, drift; composed of small interfaces (`ReleaseReader`, `ReleasePlanner`, `ReleaseWriter`; decided by the maintainer, 2026-11-17) | release API | release endpoints, in process |
 | `Secrets` | create-once secrets of a stack | secret API | secret store |
 | `Fetcher` (optional) | bytes of a module version, when the host has its own cache | the built-in sources | the leader's registry cache |

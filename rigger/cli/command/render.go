@@ -83,6 +83,7 @@ func renderModule(ctx context.Context, logger *slog.Logger, stdout, stderr io.Wr
 		rigger.WithLogger(logger),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
 		rigger.WithKinds(norcaapi.Kinds()...),
 	)
 	if err != nil {

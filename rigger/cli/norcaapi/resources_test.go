@@ -5,13 +5,77 @@ package norcaapi
 
 import (
 	"encoding/json"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
+	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
+
+// A module whose resource the release mapping of Norca would refuse fails
+// module validate, which needs no cluster, as the engines of the rigger
+// program and of the servers are made (review R4): an attribute a Variable
+// does not have, a policy copied by for_each without a name of its own.
+func TestResourceChecker_Validate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, file, src, expected string
+	}{
+		{
+			name:     "a Variable with an unknown attribute",
+			file:     "x.var.hcl",
+			src:      "variable \"x\" {\n  path    = \"apps/x\"\n  no_such = 1\n}\n",
+			expected: "unknown attribute no_such",
+		},
+		{
+			name:     "copies of a policy without a name",
+			file:     "x.acl.hcl",
+			src:      "policy \"x\" {\n  for_each = [\"a\", \"b\"]\n  rules    = \"\"\n}\n",
+			expected: "writes its name",
+		},
+		{name: "a policy with a name", file: "x.acl.hcl", src: "policy \"x\" {\n  rules = \"\"\n}\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			eng, err := rigger.New(
+				rigger.WithLogger(slog.New(slog.DiscardHandler)),
+				rigger.WithJobDecoder(JobDecoder{}),
+				rigger.WithResourceDecoder(ResourceDecoder{}),
+				rigger.WithResourceChecker(ResourceChecker{}),
+				rigger.WithKinds(Kinds()...),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			m, diags := eng.LoadModule(t.Context(), fstest.MapFS{
+				"metadata.hcl": {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+				tt.file:        {Data: []byte(tt.src)},
+			})
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			diags = eng.ValidateModule(t.Context(), m)
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("ValidateModule() = %v", diags)
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("ValidateModule() = %v, want it to contain %q", diags, tt.expected)
+			}
+		})
+	}
+}
 
 // Kinds are what an engine of a Norca host takes: exactly the kinds the
 // release API has a payload for, in the order the server applies them.

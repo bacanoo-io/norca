@@ -51,6 +51,7 @@ func clusterEngine(logger *slog.Logger, client *api.Client, namespace string) (*
 		rigger.WithFetcher(fetcher),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
 		rigger.WithKinds(norcaapi.Kinds()...),
 		rigger.WithCluster(norcaapi.NewCluster(client)),
 		rigger.WithReleases(norcaapi.NewReleases(client)),
@@ -90,6 +91,7 @@ func offlineEngine(logger *slog.Logger) (*rigger.Engine, error) {
 		rigger.WithLogger(logger),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
 		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
+		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
 		rigger.WithKinds(norcaapi.Kinds()...),
 		rigger.WithFetcher(fetcher),
 	)

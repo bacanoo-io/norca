@@ -41,6 +41,7 @@ type Engine struct {
 	cluster  host.Cluster
 	jobs     host.JobDecoder
 	decoder  host.ResourceDecoder
+	checker  host.ResourceChecker
 	kinds    []resource.Kind
 	releases host.Releases
 	secrets  host.Secrets
@@ -115,6 +116,21 @@ func WithResourceDecoder(d host.ResourceDecoder) Option {
 		}
 
 		e.decoder = d
+
+		return nil
+	}
+}
+
+// WithResourceChecker gives the engine the check of a resource as the host
+// takes it into a release (host.ResourceChecker): every evaluation runs it,
+// so validate, render and test refuse what the host's mapping would.
+func WithResourceChecker(c host.ResourceChecker) Option {
+	return func(e *Engine) error {
+		if c == nil {
+			return invalid("resource checker")
+		}
+
+		e.checker = c
 
 		return nil
 	}

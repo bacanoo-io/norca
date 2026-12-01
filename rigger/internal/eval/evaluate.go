@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -33,6 +34,9 @@ type Config struct {
 	// Decoder decodes the resources of the kinds it names from their block
 	// written as HCL; nil leaves every other kind the value of its block.
 	Decoder host.ResourceDecoder
+	// Checker checks every resource as the host takes it into a release of
+	// the namespace of the facts; nil checks nothing.
+	Checker host.ResourceChecker
 	// Kinds are the kinds of resources the host applies; a resource of
 	// another kind is an error of the evaluation. Nil takes every kind.
 	Kinds []resource.Kind
@@ -259,6 +263,7 @@ func (r *run) module(m *lang.Module, vars cty.Value, facts Facts, prefix string)
 
 		for _, x := range more {
 			x.Name, x.Base = prefix+x.Name, prefix+x.Base
+			diags = append(diags, r.check(x, facts.Namespace, lr.Block.DefRange)...)
 			res.Resources = append(res.Resources, x)
 		}
 
@@ -277,6 +282,27 @@ func (r *run) module(m *lang.Module, vars cty.Value, facts Facts, prefix string)
 	res.Outputs = outputs
 
 	return res, values, diags
+}
+
+// check checks a resource of a release in namespace as the host takes it
+// (Config.Checker), under its whole name; rng is its block.
+func (r *run) check(x Resource, namespace string, rng hcl.Range) hcl.Diagnostics {
+	if r.cfg.Checker == nil {
+		return nil
+	}
+
+	rr := resource.Resource{Kind: x.Kind, Name: x.Name, Spec: x.Spec, Hook: x.Hook}
+
+	err := r.cfg.Checker.CheckResource(r.ctx, namespace, rr, slices.Sorted(maps.Keys(x.Secrets)))
+	if err == nil {
+		return nil
+	}
+
+	return hcl.Diagnostics{{
+		Severity: hcl.DiagError, Summary: "Resource not taken by the host",
+		Detail:  fmt.Sprintf("The host would refuse the %s %s: %s.", x.Kind, x.Name, err),
+		Subject: rng.Ptr(),
+	}}
 }
 
 // stopped is the error of an evaluation whose time is up or that was

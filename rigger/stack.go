@@ -869,7 +869,8 @@ func inputs(values Values) map[string]eval.Input {
 // evalConfig is the configuration of an evaluation by the engine.
 func (e *Engine) evalConfig() eval.Config {
 	return eval.Config{
-		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Jobs: e.jobs, Decoder: e.decoder, Kinds: e.kinds,
+		FileBytes: e.limits.FileBytes, Resources: e.limits.Resources, Jobs: e.jobs, Decoder: e.decoder,
+		Checker: e.checker, Kinds: e.kinds,
 	}
 }
 

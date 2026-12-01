@@ -4,10 +4,14 @@
 package eval_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 
@@ -15,6 +19,8 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/bacanoo-io/norca/rigger/internal/eval"
+	"github.com/bacanoo-io/norca/rigger/internal/lang"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 var facts = eval.Facts{Release: "cache", Namespace: "apps", Region: "eu", ModuleName: "redis", ModuleVersion: "0.3.0"}
@@ -634,5 +640,74 @@ func TestEvaluate_NumberAtBound(t *testing.T) {
 
 	if got, want := string(res.Outputs[1].Value), "0."+strings.Repeat("0", 999)+"1"; got != want {
 		t.Errorf("small = %s, want 0.000...1 with 1000 digits after the point", got)
+	}
+}
+
+// refusingChecker refuses the resources named in refuse, and records the
+// resources it checked as "<namespace> <kind> <name>".
+type refusingChecker struct {
+	refuse  string
+	mu      sync.Mutex
+	checked []string
+}
+
+func (c *refusingChecker) CheckResource(_ context.Context, namespace string, r resource.Resource, _ []string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.checked = append(c.checked, namespace+" "+string(r.Kind)+" "+r.Name)
+
+	if r.Name == c.refuse {
+		return errors.New("it has no name of its own")
+	}
+
+	return nil
+}
+
+// Every resource is checked as the host would take it into a release of
+// the namespace, under its whole name (that of a child module too), and a
+// resource the host would refuse fails the evaluation where its block is:
+// validate, render and test refuse what an apply would (review R4).
+func TestEvaluate_Checker(t *testing.T) {
+	t.Parallel()
+
+	fsys := family(map[string]string{
+		appModules:          callX,
+		appLocals:           "locals {\n  prefix = rigger.release\n}\n",
+		"app/app.norca.hcl": "job \"app\" {\n}\n",
+	})
+
+	m, diags := lang.LoadAt(t.Context(), fsys, "app", limits)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	vars, diags := eval.Variables(m, nil)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	checkedBy := func(c *refusingChecker) hcl.Diagnostics {
+		_, diags := eval.Evaluate(t.Context(), m, vars, facts, eval.Config{
+			FileBytes: 1 << 20, Resources: 10, Jobs: eval.GenericJobs, Checker: c,
+		})
+
+		return diags
+	}
+
+	all := &refusingChecker{}
+	if diags := checkedBy(all); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	slices.Sort(all.checked)
+
+	if got := strings.Join(all.checked, ", "); got != "apps acl-policy x.y, apps job app" {
+		t.Errorf("checked %s", got)
+	}
+
+	const want = "lib/x/y.acl.hcl:1,1-11: Resource not taken by the host; The host would refuse the acl-policy x.y: it has no name of its own."
+	if diags := checkedBy(&refusingChecker{refuse: "x.y"}); !strings.Contains(diags.Error(), want) {
+		t.Errorf("diagnostics = %q, want %q", diags.Error(), want)
 	}
 }
