@@ -222,3 +222,90 @@ func TestPlanInstall_NextSteps(t *testing.T) {
 		})
 	}
 }
+
+// cancelDuringWrite is a cluster whose writes are cancelled while they run:
+// the apply is cancelled (cancel) during the write of a release, and the
+// write fails as an HTTP request does when its context ends.
+type cancelDuringWrite struct {
+	*fakeCluster
+
+	cancel context.CancelFunc
+}
+
+func (c *cancelDuringWrite) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
+	c.cancel()
+
+	if err := ctx.Err(); err != nil {
+		return host.Revision{}, err
+	}
+
+	return c.fakeCluster.Apply(ctx, req)
+}
+
+func (c *cancelDuringWrite) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
+	c.cancel()
+
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	return c.fakeCluster.Uninstall(ctx, ref)
+}
+
+// A cancel during an apply, a prune or a destroy takes effect between two
+// releases: the write of the release being applied is not cut, the rest are
+// skipped (review 2026-11-28 R32, design 9.2).
+func TestApplyStack_CancelLetsTheReleaseFinish(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	c := &cancelDuringWrite{fakeCluster: f}
+
+	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	c.cancel = cancel
+
+	out, diags := e.ApplyStack(ctx, planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{})
+	if !errors.Is(ctx.Err(), context.Canceled) || len(out) != 2 || out[0].Failed || out[0].Revision != 1 || !out[1].Skipped {
+		t.Fatalf("ApplyStack() = %+v, %v; want db applied and app skipped", out, diags)
+	}
+
+	// The rest applied; then a release the stack no longer has, pruned by an
+	// apply that is cancelled while it is uninstalled.
+	c.cancel = func() {}
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if _, err := f.Apply(t.Context(), host.ApplyRequest{
+		Release: host.ReleaseRef{Namespace: testNamespace, Name: "old"}, Owner: host.StackOwner(testNamespace, "shop"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	c.cancel = cancel
+
+	out, diags = e.ApplyStack(ctx, planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{Prune: true})
+	if diags.HasErrors() || len(f.removed) != 1 || f.removed[0] != "old" || out[len(out)-1].Failed {
+		t.Fatalf("apply with prune = %+v, %v, removed %v; want old removed", out, diags, f.removed)
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	c.cancel = cancel
+
+	s, diags := e.LoadStack(t.Context(), stackFiles(twoReleases), "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	removed, err := e.DestroyStack(ctx, s)
+	if !errors.Is(err, context.Canceled) || len(removed) != 1 || len(f.removed) != 2 {
+		t.Fatalf("DestroyStack() = %v, %v, removed %v; want the first release removed and the rest stopped", removed, err, f.removed)
+	}
+}

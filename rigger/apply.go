@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 
@@ -140,6 +141,28 @@ func (e *Engine) applyStack(ctx context.Context, plan *StackPlan, opts ApplyOpti
 	return outcomes, nil
 }
 
+const (
+	// defaultReleaseWait is how long the servers wait for a release whose
+	// settings name no timeout (structs.DefaultReleaseTimeout of Norca).
+	defaultReleaseWait = 5 * time.Minute
+	// releaseWriteGrace is how much longer than the wait of the servers the
+	// engine waits for the answer to the write of a release.
+	releaseWriteGrace = time.Minute
+)
+
+// writeContext is the context of the write of one release (an apply, an
+// uninstall). A cancel of the apply does not cut it: the release being
+// applied finishes and a cancel takes effect before the next (design 9.2).
+// It ends when the servers' wait of the release (wait, else their default)
+// is over by releaseWriteGrace.
+func writeContext(ctx context.Context, wait time.Duration) (context.Context, context.CancelFunc) {
+	if wait <= 0 {
+		wait = defaultReleaseWait
+	}
+
+	return context.WithTimeout(context.WithoutCancel(ctx), wait+releaseWriteGrace)
+}
+
 // applyRelease applies the plan of one release.
 func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions) (ReleaseOutcome, error) {
 	outcome := ReleaseOutcome{Release: rp.Release, Action: rp.Action, Revision: rp.Revision}
@@ -155,7 +178,10 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		req := rp.request
 		req.Adopt = opts.Adopt && rp.TakesOver != ""
 
-		rev, err := e.releases.Apply(ctx, req)
+		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
+		rev, err := e.releases.Apply(writeCtx, req)
+
+		cancel()
 		span.End(ctx, err)
 
 		if err != nil {
@@ -171,7 +197,10 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		}
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
-		err := e.releases.Uninstall(ctx, rp.Release)
+		writeCtx, cancel := writeContext(ctx, 0)
+		err := e.releases.Uninstall(writeCtx, rp.Release)
+
+		cancel()
 		span.End(ctx, err)
 
 		if err != nil {
@@ -346,7 +375,10 @@ func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef,
 		}
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.uninstall", "release", rev.Release.Name, "namespace", rev.Release.Namespace)
-		err := e.releases.Uninstall(ctx, rev.Release)
+		writeCtx, cancel := writeContext(ctx, 0)
+		err := e.releases.Uninstall(writeCtx, rev.Release)
+
+		cancel()
 		span.End(ctx, err)
 
 		if err != nil {
