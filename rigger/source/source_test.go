@@ -122,7 +122,12 @@ func TestParse_Credentials(t *testing.T) {
 		{name: "ssh, a password", address: "ssh://{git:PW}git.internal/org/repo", refused: true},
 		{name: "oci", address: "oci://{bob:PW}registry.internal/rigger/nats", refused: true},
 		{name: "a registry of the stack", address: "private/web", refused: true},
-		{name: "no source at all", address: "{bob:PW}localhost/repo", invalid: true},
+		{name: "no source at all, but credentials", address: "{bob:PW}localhost/repo", refused: true},
+		{name: "https, a password with a slash", address: "https://{bob:P/W}git.internal/rigger.git", refused: true},
+		{name: "a host and a path, a password with a slash", address: "{bob:P/W}github.com/acme/redis", refused: true},
+		{name: "https, a token in the query", address: "https://git.internal/rigger.git?private_token=PW", refused: true},
+		{name: "oci, a token in the query", address: "oci://registry.internal/rigger/nats?token=PW", refused: true},
+		{name: "a port and an at sign in the path", address: "git.internal:8443/acme/redis//modules/a}b"},
 		{name: "ssh, a user", address: "ssh://{deploy}git.internal/org/repo"},
 		{name: "scp", address: "{git}git.internal:org/repo"},
 		{name: "a registry over ssh", address: "ssh/web"},
@@ -179,7 +184,7 @@ func TestRedact(t *testing.T) {
 		{name: "scp", address: "{git}git.internal:org/repo", expected: "git@git.internal:org/repo"},
 		{name: "https, anonymous", address: "https://git.internal/r.git", expected: "https://git.internal/r.git"},
 		{name: "an at sign in the path", address: "https://git.internal/a}b", expected: "https://git.internal/a@b"},
-		{name: "an at sign in the query", address: "https://git.internal?a}b", expected: "https://git.internal?a@b"},
+		{name: "a query, which may hold a token", address: "https://git.internal?a}b", expected: "https://git.internal?xxxxx"},
 		{name: "a file", address: "file:///srv/a}b/registry", expected: "file:///srv/a@b/registry"},
 		{name: "a directory", address: "/srv/a}b/registry", expected: "/srv/a@b/registry"},
 		{name: "a directory of windows", address: `C:\Users\a}b\registry`, expected: `C:\Users\a@b\registry`},
@@ -195,5 +200,24 @@ func TestRedact(t *testing.T) {
 				t.Errorf("Redact(%q) = %q, want %q", address, got, tt.expected)
 			}
 		})
+	}
+}
+
+// A registry of the stack names a repository; a directory in it (//dir)
+// would be dropped, the modules are in modules/<name> of the repository.
+// A name of the global registry is a name its index takes: no underscore.
+func TestParse_RegistryAddresses(t *testing.T) {
+	t.Parallel()
+
+	registries := map[string]string{"sub": "github.com/acme/registry//platform"}
+
+	for _, address := range []string{"sub/web", "my_ns/web", "acme/my_web"} {
+		if req, err := source.Parse(address, registries); !errors.Is(err, source.ErrAddress) {
+			t.Errorf("Parse(%q) = %+v, %v, want ErrAddress", address, req, err)
+		}
+	}
+
+	if req, err := source.Parse("my-ns/web-2", nil); err != nil || req.Kind != source.KindGlobal {
+		t.Errorf("Parse() of a name of the global registry = %+v, %v", req, err)
 	}
 }

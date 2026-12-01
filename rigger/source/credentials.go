@@ -32,6 +32,12 @@ func sshUser(address, scheme, info string) bool {
 // carries credentials (ErrCredentials). The user of an ssh address
 // (ssh://user@host/path, user@host:path) is none.
 func CheckRepository(repository string) error {
+	if userinfo.Query(repository) >= 0 {
+		return fmt.Errorf("%w: %s: %w: a query of an address is no secret either (a token in it); "+
+			"the credentials of its host are given apart (rigger login, the credentials of a registry)",
+			ErrAddress, Redact(repository), ErrCredentials)
+	}
+
 	scheme, info, _, ok := userinfo.Find(repository)
 	if !ok || sshUser(repository, scheme, info) {
 		return nil
@@ -42,8 +48,12 @@ func CheckRepository(repository string) error {
 }
 
 // Redact returns an address as it may be printed: without the user and the
-// password that CheckRepository refuses.
+// password that CheckRepository refuses, and without a query.
 func Redact(address string) string {
+	if q := userinfo.Query(address); q >= 0 {
+		address = address[:q+1] + userinfo.Mask
+	}
+
 	scheme, info, _, ok := userinfo.Find(address)
 	if !ok || sshUser(address, scheme, info) {
 		return address

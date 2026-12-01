@@ -173,6 +173,12 @@ func Parse(address string, registries map[string]string) (Request, error) {
 		return req, err
 	}
 
+	// Before the address is read as a repository or a name: credentials
+	// in it are refused, also where it is neither.
+	if err := CheckRepository(address); err != nil {
+		return Request{}, err
+	}
+
 	req := Request{Source: address}
 
 	if repo, ok := gitRepository(address); ok {
@@ -237,6 +243,12 @@ func parseRegistry(address string, registries map[string]string) (Request, error
 
 	repository, ok := registries[reg]
 	if !ok {
+		// A name of the global registry is a name its index takes
+		// (index.ValidName): one it refuses is told here, by the address.
+		if !globalName.MatchString(reg) || !globalName.MatchString(name) {
+			return Request{}, fmt.Errorf("%w: %q: a namespace and a name of the global registry are lower case letters, digits and dashes", ErrAddress, Redact(address))
+		}
+
 		req.Kind, req.Namespace, req.Name, req.Path = KindGlobal, reg, name, "."
 
 		return req, nil
@@ -251,11 +263,22 @@ func parseRegistry(address string, registries map[string]string) (Request, error
 		return Request{}, fmt.Errorf("%w: registry %s is not a git repository: %q", ErrAddress, reg, Redact(repository))
 	}
 
+	// The modules of a registry are in modules/<name> of its repository: a
+	// directory named in the address of the registry would be dropped.
+	if inner.Path != "." {
+		return Request{}, fmt.Errorf("%w: registry %s names a directory of its repository (//%s); a registry is a repository, its modules are in modules/<name>",
+			ErrAddress, reg, inner.Path)
+	}
+
 	req.Kind, req.Repository, req.Path, req.TagPrefix = KindGit, inner.Repository, "modules/"+name, name+"/v"
 	req.Registry = reg
 
 	return req, nil
 }
+
+// globalName is a namespace or a name of the global registry, as its index
+// takes it (index.ValidName).
+var globalName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
 // scpAddress is user@host:path, with no // after the colon (that is a URL).
 var scpAddress = regexp.MustCompile(`^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:/?[^/\\]`)
