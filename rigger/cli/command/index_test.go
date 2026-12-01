@@ -293,3 +293,47 @@ func TestRun_IndexUpdate_ReplacesTheEntry(t *testing.T) {
 		t.Errorf("the directory of the entry has %v (%v), want the entry alone", entries, err)
 	}
 }
+
+// A namespace that fails is reported and the others are updated: one
+// repository that is gone does not stop the registry on every run. The
+// update exits 1, naming it.
+func TestRun_IndexUpdate_NamespaceFails(t *testing.T) {
+	repo, reg, entry, keys := publishedRegistry(t)
+
+	gone := filepath.ToSlash(filepath.Join(t.TempDir(), "gone"))
+	writeFile(t, filepath.Join(reg, "namespaces", "aaa.json"),
+		`{"name": "aaa", "owner": "aaa", "repositories": [{"url": "`+gone+`", "layout": "registry"}]}`+"\n")
+
+	setVersion(t, repo, "1.2.0")
+	riggerRun(t, exitOK, []string{"as greeter/v1.2.0"}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", filepath.Join(keys, "acme.key"))
+
+	code, stdout, stderr := riggerRunAll(t, "index", "update", "-dir", reg, "-today", "2026-11-19")
+	if code != exitError || !strings.Contains(stdout+stderr, "namespace aaa") {
+		t.Errorf("rigger index update = %d, want 1 naming the namespace aaa\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	if !strings.Contains(stdout, "listed module acme/greeter 1.2.0") {
+		t.Errorf("rigger index update did not list acme/greeter 1.2.0 after the namespace that failed:\n%s", stdout)
+	}
+
+	if data, err := os.ReadFile(entry); err != nil || !strings.Contains(string(data), `"version": "1.2.0"`) {
+		t.Errorf("the entry = %s, %v, want 1.2.0 listed", data, err)
+	}
+}
+
+// A tag of a version that is a listed one written otherwise (build
+// metadata) is an outcome of the tag, not a failure of every update while
+// the tag is there.
+func TestRun_IndexUpdate_SameVersionOtherwise(t *testing.T) {
+	repo, reg, entry, keys := publishedRegistry(t)
+
+	setVersion(t, repo, "1.0.0+b1")
+	riggerRun(t, exitOK, []string{"as greeter/v1.0.0+b1"}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", filepath.Join(keys, "acme.key"))
+
+	out := riggerRun(t, exitOK, []string{"acme/greeter 1.0.0+b1 (greeter/v1.0.0+b1): the version 1.0.0 is listed"},
+		"index", "update", "-dir", reg, "-today", "2026-11-19")
+
+	if data, err := os.ReadFile(entry); err != nil || strings.Contains(string(data), "1.0.0+b1") {
+		t.Errorf("the entry = %s, %v, want 1.0.0+b1 not listed\n%s", data, err, out)
+	}
+}

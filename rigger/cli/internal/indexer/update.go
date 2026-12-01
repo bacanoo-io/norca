@@ -5,6 +5,7 @@ package indexer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -12,12 +13,18 @@ import (
 	"github.com/bacanoo-io/norca/rigger/index"
 	"github.com/bacanoo-io/norca/rigger/module"
 	"github.com/bacanoo-io/norca/rigger/sign"
+	"github.com/bacanoo-io/norca/rigger/version"
 )
 
 // Update adds to the entries of the namespaces the versions their
 // repositories have tagged since: each checked as Check checks it, signed
 // by a key of the namespace, not blocked. A listed version is never
 // touched; a tag that moved is reported. No namespaces means all.
+//
+// A namespace that fails (its file, its keys, a repository that can't be
+// read, a write) does not stop the others: its error is returned with
+// those of the others after every namespace was updated, with the outcomes
+// of all.
 func (ix *Indexer) Update(ctx context.Context, namespaces []string) ([]Outcome, error) {
 	if len(namespaces) == 0 {
 		all, err := ix.Namespaces()
@@ -33,18 +40,25 @@ func (ix *Indexer) Update(ctx context.Context, namespaces []string) ([]Outcome, 
 		return nil, err
 	}
 
-	var outcomes []Outcome
+	var (
+		outcomes []Outcome
+		failed   []error
+	)
 
 	for _, name := range namespaces {
-		out, err := ix.updateNamespace(ctx, name, advisories)
-		if err != nil {
-			return outcomes, fmt.Errorf("namespace %s: %w", name, err)
+		if err := ctx.Err(); err != nil {
+			return outcomes, errors.Join(append(failed, err)...)
 		}
 
+		out, err := ix.updateNamespace(ctx, name, advisories)
 		outcomes = append(outcomes, out...)
+
+		if err != nil {
+			failed = append(failed, fmt.Errorf("namespace %s: %w", name, err))
+		}
 	}
 
-	return outcomes, nil
+	return outcomes, errors.Join(failed...)
 }
 
 func (ix *Indexer) updateNamespace(ctx context.Context, name string, advisories *index.Advisories) ([]Outcome, error) {
@@ -132,7 +146,9 @@ func (u *nsUpdate) entry(kind index.Kind, name string) (*index.Entry, error) {
 	return e, nil
 }
 
-// listed returns the listed version of a name as a module or a stack.
+// listed returns the listed version of a name as a module or a stack that
+// is the version v: the same, or written otherwise (1.0.0+b1 is 1.0.0 in
+// the order of versions, and an entry lists one version of a place).
 func (u *nsUpdate) listed(name, v string) (*index.Version, error) {
 	for _, kind := range []index.Kind{index.KindModule, index.KindStack} {
 		e, err := u.entry(kind, name)
@@ -140,12 +156,35 @@ func (u *nsUpdate) listed(name, v string) (*index.Version, error) {
 			return nil, err
 		}
 
-		if listed := e.Version(v); listed != nil {
+		if listed := sameVersion(e, v); listed != nil {
 			return listed, nil
 		}
 	}
 
 	return nil, nil //nolint:nilnil // not listed
+}
+
+// sameVersion returns the version of an entry that is v in the order of
+// versions, nil for none.
+func sameVersion(e *index.Entry, v string) *index.Version {
+	want, err := version.Parse(v)
+	if err != nil {
+		return e.Version(v)
+	}
+
+	for i := range e.Versions {
+		if have, err := version.Parse(e.Versions[i].Version); err == nil && version.Compare(have, want) == 0 {
+			return &e.Versions[i]
+		}
+	}
+
+	return nil
+}
+
+// otherwiseWritten is the problem of a tag of a version that is listed as
+// another text.
+func otherwiseWritten(listed string) string {
+	return fmt.Sprintf("the version %s is listed: a version is listed once, however its tag writes it", listed)
 }
 
 // tag lists the version of a tag, unless it is listed, blocked, or fails
@@ -164,6 +203,13 @@ func (u *nsUpdate) tag(ctx context.Context, repo index.Repository, tag fetch.Tag
 	o := Outcome{Namespace: u.namespace, Name: vt.name, Version: vt.version, Tag: tag.Name}
 
 	if listed != nil {
+		if listed.Version != vt.version {
+			o.Problem = otherwiseWritten(listed.Version)
+			u.outcomes = append(u.outcomes, o)
+
+			return nil
+		}
+
 		if listed.Repository == repo.URL && listed.Tag == tag.Name && listed.Commit != tag.Commit {
 			o.Problem = fmt.Sprintf("the tag moved: listed at %s, now %s", listed.Commit, tag.Commit)
 			u.outcomes = append(u.outcomes, o)
@@ -214,6 +260,15 @@ func (u *nsUpdate) list(ctx context.Context, p pending) {
 	entry, err := u.entry(p.t.kind, p.vt.name)
 	if err != nil {
 		o.Problem = err.Error()
+		u.outcomes = append(u.outcomes, o)
+
+		return
+	}
+
+	// A version of the same place listed meanwhile, of another tag of the
+	// run (a stack waits for the modules).
+	if listed := sameVersion(entry, v.Version); listed != nil {
+		o.Problem = otherwiseWritten(listed.Version)
 		u.outcomes = append(u.outcomes, o)
 
 		return
