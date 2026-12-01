@@ -301,7 +301,7 @@ func (l *loader) visitDir(p string, d fs.DirEntry) error {
 		return fs.SkipDir
 	case strings.Count(p, "/") == 0 && topDirs[p]:
 		return nil
-	case strings.HasPrefix(p, "files/"):
+	case strings.HasPrefix(p, "files/"), strings.HasPrefix(p, "examples/"), strings.HasPrefix(p, "tests/"):
 		return nil
 	}
 

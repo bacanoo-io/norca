@@ -30,7 +30,9 @@ const (
 	FileExample
 	// FileTest is a test file under tests/.
 	FileTest
-	// FileDoc is the documentation, the license and the icon.
+	// FileDoc is the documentation, the license and the icon, and every
+	// file of examples/ and tests/ that is no value file and no test: kept
+	// and in the digest, not read.
 	FileDoc
 )
 
@@ -106,10 +108,15 @@ func Classify(p string) (FileKind, ResourceType, string) {
 		if dir == "examples/" && strings.HasSuffix(name, ".vars.hcl") {
 			return FileExample, ResourceType{}, ""
 		}
+
+		// A readme, a fixture: any file is the module's own (design 4.5).
+		return FileDoc, ResourceType{}, ""
 	case "tests":
 		if dir == "tests/" && strings.HasSuffix(name, ".riggertest.hcl") {
 			return FileTest, ResourceType{}, ""
 		}
+
+		return FileDoc, ResourceType{}, ""
 	}
 
 	return FileUnknown, ResourceType{}, ""

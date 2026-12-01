@@ -254,3 +254,44 @@ func TestLoadStack_MaxHistory(t *testing.T) {
 		})
 	}
 }
+
+// A stack holds its known files, its documentation and its directories; any
+// other file is refused, as it would be in its digest (design 15, phase 2;
+// D6.15 of the review of 2026-11-28, decided 2026-12-01).
+func TestLoadStack_UnknownFiles(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		file     string
+		expected string
+	}{
+		{name: "the readme", file: "README.md"},
+		{name: "markdown", file: "AUDIT.md"},
+		{name: "the license", file: "LICENSE"},
+		{name: "the icon", file: "icon.png"},
+		{name: "a value file", file: "values/dev.vars.hcl"},
+		{name: "the readme of the values", file: "values/README.md"},
+		{name: "a file of its own", file: "files/notes.txt"},
+		{name: "a note", file: "notes.txt", expected: "notes.txt is not a file a stack may have"},
+		{name: "a note among the values", file: "values/notes.txt", expected: "values/notes.txt is not a file a stack may have"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
+				"s/stack.hcl":  {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+				"s/" + tt.file: {Data: []byte("x = 1\n")},
+			}, "s", limits)
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("LoadStack() = %q", diags.Error())
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("LoadStack() = %q, want %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}

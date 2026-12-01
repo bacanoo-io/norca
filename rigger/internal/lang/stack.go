@@ -361,17 +361,39 @@ func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
 	}
 }
 
+// isStackDoc reports a file of the documentation of a stack: those of a
+// module (README.md, CHANGELOG.md, LICENSE, NOTICE, icon.png) and any
+// Markdown file, such as the AUDIT.md of examples/stack/platform.
+func isStackDoc(name string) bool {
+	return docFiles[name] || strings.HasSuffix(name, ".md")
+}
+
+// unknownStackFile is the error of a file a stack may not have: it would be
+// in the digest of the stack, which no reader of the stack looks at.
+func unknownStackFile(p string) hcl.Diagnostics {
+	return hcl.Diagnostics{{
+		Severity: hcl.DiagError, Summary: "Unknown file",
+		Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, " +
+			"metadata.hcl, " + LockFile + ", values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
+			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, keys/, examples/ and files/.",
+	}}
+}
+
 // readFile reads one file of the stack by its name.
 func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 	switch {
-	case strings.HasPrefix(p, valuesDir+"/"), strings.HasPrefix(p, examplesDir+"/"):
-		if strings.HasSuffix(p, ".vars.hcl") {
-			s.ValueFiles = append(s.ValueFiles, p)
-		}
+	case (strings.HasPrefix(p, valuesDir+"/") || strings.HasPrefix(p, examplesDir+"/")) && strings.HasSuffix(p, ".vars.hcl"):
+		s.ValueFiles = append(s.ValueFiles, p)
 
 		return nil
-	case !strings.HasSuffix(p, ".hcl"):
-		return nil // documentation, the icon
+	case strings.HasPrefix(p, examplesDir+"/"):
+		return nil // any other file of examples/, as a module's (design 4.5)
+	case strings.HasPrefix(p, valuesDir+"/"), !strings.HasSuffix(p, ".hcl"):
+		if isStackDoc(path.Base(p)) {
+			return nil
+		}
+
+		return unknownStackFile(p)
 	}
 
 	if limits.FileBytes > 0 {
@@ -442,10 +464,7 @@ func (s *Stack) decodeFile(p string, src []byte, file *hcl.File) hcl.Diagnostics
 	case "metadata.hcl":
 		return s.decodeMetadata(file)
 	default:
-		return append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagError, Summary: "Unknown file",
-			Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, metadata.hcl, " + LockFile + ".",
-		})
+		return append(diags, unknownStackFile(p)...)
 	}
 }
 

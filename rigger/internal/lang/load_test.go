@@ -371,6 +371,47 @@ func TestLoad_DuplicateBlocks(t *testing.T) {
 	}
 }
 
+// A module holds any file under examples/ and tests/, in directories of
+// their own too: fixtures and a readme beside the tests (design 4.5; D6.15
+// of the review of 2026-11-28, decided 2026-12-01). Only examples/*.vars.hcl
+// are value files, and tests/*.riggertest.hcl tests.
+func TestLoad_ExamplesAndTestsHoldAnyFile(t *testing.T) {
+	t.Parallel()
+
+	m, diags := lang.Load(t.Context(), fstest.MapFS{
+		metadataHCL:                         {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},
+		"examples/small.vars.hcl":           {Data: []byte("\n")},
+		"examples/README.md":                {Data: []byte("# Examples\n")},
+		"examples/data/fixture.json":        {Data: []byte("{}\n")},
+		"tests/basic.riggertest.hcl":        {Data: []byte("\n")},
+		"tests/README.md":                   {Data: []byte("# Tests\n")},
+		"tests/fixtures/expected.json":      {Data: []byte("{}\n")},
+		"tests/fixtures/old.riggertest.hcl": {Data: []byte("not parsed\n")},
+	}, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if got := strings.Join(append(m.Examples, m.Tests...), " "); got != "examples/small.vars.hcl tests/basic.riggertest.hcl" {
+		t.Errorf("examples and tests = %q", got)
+	}
+
+	digest, err := lang.Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	without, _ := lang.Load(t.Context(), fstest.MapFS{
+		metadataHCL:                  {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},
+		"examples/small.vars.hcl":    {Data: []byte("\n")},
+		"tests/basic.riggertest.hcl": {Data: []byte("\n")},
+	}, limits)
+
+	if other, _ := lang.Digest(without); other == digest {
+		t.Error("the digest does not cover the other files of examples/ and tests/")
+	}
+}
+
 func TestLoad_Variables(t *testing.T) {
 	t.Parallel()
 

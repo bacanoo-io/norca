@@ -430,6 +430,10 @@ the decoder can take its values from outside is a spike of phase 0
 - A block in a file of the wrong name is an error (a `job` in `locals.hcl`,
   a `variable` in `outputs.hcl`); an unknown file in a module is an error
   outside `files/`, `examples/`, `tests/` and the documentation files.
+  Any file under `examples/` and `tests/`, in directories of their own too
+  (a readme, fixtures), is the module's own and in its digest; only
+  `examples/*.vars.hcl` are value files and `tests/*.riggertest.hcl` tests
+  (so built since 2026-12-01; before, other files there were refused).
 
 ## 5. Resources of a module
 
@@ -1927,7 +1931,11 @@ Phase 2 as built (2026-11-18), checked against a dev agent
 - **A stack** is `stack.hcl` (one `rigger` block with `name`, `region`,
   `namespace`; `module` blocks), `variables.hcl`, `locals.hcl`,
   `outputs.hcl`, `secrets.hcl`, `values/*.vars.hcl` and its own modules
-  under `modules/`; other files are refused. A release is the label of a
+  under `modules/`; other files are refused (since 2026-12-01 also those
+  that are no `.hcl`: the documentation, `README.md`, other `*.md`,
+  `CHANGELOG.md`, `LICENSE`, `NOTICE`, `icon.png`, and the directories
+  `keys/`, `examples/`, `files/` are taken; before, any such file was
+  taken, in the digest). A release is the label of a
   `module` block; its settings are `atomic`, `wait` (default true: the next
   release waits until this one is ready; false for one that need not),
   `timeout`, `max_history`. Locals and releases are evaluated in the order
