@@ -21,7 +21,7 @@ const certItem = "cert"
 // What the node and the cluster hold when the templates of these tests
 // render: values with line breaks, quotes and backslashes.
 var runtimeData = runreftest.Data{
-	Env:       map[string]string{"TOKEN": `a"b\c`, "KEY": `k"1`},
+	Env:       map[string]string{"TOKEN": `a"b\c`, "KEY": `k"1`, "CTRL": controls},
 	Variables: map[string]map[string]string{"tls": {certItem: "-----BEGIN\nX\"Y\n-----END\n"}},
 }
 
@@ -148,4 +148,48 @@ func TestEncoders_RuntimeValueEscaped(t *testing.T) {
 			t.Errorf("decoded = %v, want the keys of run time", decoded)
 		}
 	})
+}
+
+// controls are characters that JSON takes as they are and a reader of TOML
+// or YAML does not: DEL, the C1 controls (NEL is a line break in YAML), the
+// byte order mark and U+FFFE and U+FFFF.
+const controls = "a\u007fb\u0080\u0085\u009fc\ufeffd\ufffe\uffff"
+
+// A runtime value is escaped for TOML and YAML by the code of each
+// character they do not take as it is, as the encoders escape their own
+// text (needsCode): the template's toJSON leaves them as they are (review
+// of fix/rigger-review-2026-12-01, item A9).
+func TestEncoders_RuntimeValueOfControls(t *testing.T) {
+	t.Parallel()
+
+	ctrl := runref.Part{Kind: runref.KindEnv, Name: "CTRL"}.String()
+
+	for _, tt := range []struct {
+		name string
+		fn   function.Function
+		sep  string
+	}{
+		{name: yamlName, fn: yamlEncode, sep: ": "},
+		{name: tomlName, fn: tomlEncode, sep: " = "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			out := rendered(t, tt.fn, cty.ObjectVal(map[string]cty.Value{
+				"whole": cty.StringVal(ctrl), "part": cty.StringVal("x-" + ctrl),
+			}))
+
+			if i := strings.IndexFunc(out, func(r rune) bool { return r != '\n' && needsCode(r) }); i >= 0 {
+				t.Errorf("the text holds %U as it is:\n%q", []rune(out[i:])[0], out)
+			}
+
+			if got := quotedLine(t, out, "whole", tt.sep); got != controls {
+				t.Errorf("whole = %q, want %q", got, controls)
+			}
+
+			if got := quotedLine(t, out, "part", tt.sep); got != "x-"+controls {
+				t.Errorf("part = %q, want %q", got, "x-"+controls)
+			}
+		})
+	}
 }

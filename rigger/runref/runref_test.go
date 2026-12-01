@@ -212,7 +212,7 @@ func TestPart_Resolve_Quote(t *testing.T) {
 		{
 			name: "an environment variable as a whole value of JSON in a template", place: runref.PlaceTemplate,
 			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON},
-			expected: `{{ env "NORCA_ALLOC_ID" | toJSON }}`,
+			expected: `{{ env "NORCA_ALLOC_ID" | toJSON` + runref.JSONCodeFilters + ` }}`,
 		},
 		{
 			name: "an environment variable as a whole value of JSON outside a template", place: runref.PlaceJob,
@@ -226,8 +226,9 @@ func TestPart_Resolve_Quote(t *testing.T) {
 		},
 		{
 			name: "an environment variable of JSON inside a string of JSON", place: runref.PlaceTemplate,
-			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON, Outer: []runref.Quote{runref.QuoteJSONEscape}},
-			expected: `{{ env "NORCA_ALLOC_ID" | toJSON | toJSON | trimPrefix "\"" | trimSuffix "\"" }}`,
+			part: runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON, Outer: []runref.Quote{runref.QuoteJSONEscape}},
+			expected: `{{ env "NORCA_ALLOC_ID" | toJSON` + runref.JSONCodeFilters + ` | toJSON` + runref.JSONCodeFilters +
+				` | trimPrefix "\"" | trimSuffix "\"" }}`,
 		},
 		{
 			name: "a service address of NATS inside a string of JSON", place: runref.PlaceTemplate,

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
 // A runtime value that is the whole value of a string of an encoded
@@ -62,7 +64,7 @@ func TestJobDecoder_QuotedRuntimeValues(t *testing.T) {
 		name     string
 		expected string
 	}{
-		{name: "json", expected: `{"addr":` + address + `,"dir":{{ env "NORCA_ALLOC_DIR" | toJSON }}}`},
+		{name: "json", expected: `{"addr":` + address + `,"dir":{{ env "NORCA_ALLOC_DIR" | toJSON` + runref.JSONCodeFilters + ` }}}`},
 		{name: "toml", expected: "addr = " + address + "\n"},
 		{name: "yaml", expected: "addr: " + address + "\n"},
 	}

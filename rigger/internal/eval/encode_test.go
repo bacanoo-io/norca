@@ -30,9 +30,8 @@ func template(t *testing.T, s string) string {
 const (
 	confEscaped = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n" | replaceAll "\r" "\\r"` +
 		` | replaceAll "\t" "\\t"`
-	jsonEscaped = ` | toJSON | trimPrefix "\"" | trimSuffix "\""`
-	pwFail      = `{{ sprig_fail "the secret app has no item password" }}` //nolint:gosec // G101: the text of a template, no credential
-	routes      = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
+	pwFail = `{{ sprig_fail "the secret app has no item password" }}` //nolint:gosec // G101: the text of a template, no credential
+	routes = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
 )
 
 // envDir is the directory of the allocation in a string, with escape.
@@ -48,8 +47,11 @@ func pw(filters string) string {
 }
 
 var (
+	// jsonEscaped is a value of JSON without its quotes.
+	jsonEscaped = ` | toJSON` + runref.JSONCodeFilters + ` | trimPrefix "\"" | trimSuffix "\""`
+
 	confPW = `"` + pw(confEscaped) + `"`
-	jsonPW = pw(` | toJSON`)
+	jsonPW = pw(` | toJSON` + runref.JSONCodeFilters)
 )
 
 // The encoders by the name of their function, for the names of the tests.

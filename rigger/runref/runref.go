@@ -355,8 +355,42 @@ func (p Part) function() string {
 const (
 	confFilters = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n"` +
 		` | replaceAll "\r" "\\r" | replaceAll "\t" "\\t"`
-	jsonFilters       = ` | toJSON`
-	jsonEscapeFilters = ` | toJSON | trimPrefix "\"" | trimSuffix "\""`
+)
+
+// JSONCodeFilters are the filters of a template that escape by its code
+// each character toJSON writes as it is and a reader of YAML or TOML, which
+// read a string of JSON, does not take: DEL (TOML refuses it), the C1
+// controls (YAML refuses them and reads NEL as a line break), the byte
+// order mark, U+FFFE and U+FFFF; the encoders escape their own text the
+// same way (review of fix/rigger-review-2026-12-01, A9). JSON reads the
+// escapes too. toJSON escapes the other controls and the line and
+// paragraph separators itself.
+var JSONCodeFilters = func() string {
+	var b strings.Builder
+
+	codes := []rune{0xfeff, 0xfffe, 0xffff}
+	for r := rune(0x9f); r >= 0x7f; r-- {
+		codes = append([]rune{r}, codes...)
+	}
+
+	for _, r := range codes {
+		fmt.Fprintf(&b, ` | replaceAll "%s" "%s"`, escapeOf(r), `\`+escapeOf(r))
+	}
+
+	return b.String()
+}()
+
+// escapeOf is the escape of r by its code in a string literal of Go and of
+// JSON: a backslash, u and four hex digits.
+func escapeOf(r rune) string {
+	return fmt.Sprintf(`\%c%04x`, 'u', r)
+}
+
+// The escapes of a value of JSON in the pipeline of a template: a string
+// of JSON, or its text between the quotes.
+var (
+	jsonFilters       = ` | toJSON` + JSONCodeFilters
+	jsonEscapeFilters = ` | toJSON` + JSONCodeFilters + ` | trimPrefix "\"" | trimSuffix "\""`
 )
 
 // filters returns the template pipeline that trims and escapes the value,

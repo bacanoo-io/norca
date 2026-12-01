@@ -30,9 +30,11 @@ const (
 	quoteAllocDir   = "NORCA_ALLOC_DIR"
 	quoteAddress    = `{{ with nomadService "db" }}{{ with index . 0 }}{{ .Address }}:{{ .Port }}{{ end }}{{ end }}`
 	quoteEnvEscaped = `{{ env "NORCA_ALLOC_DIR"` + confEscaped + ` }}`
-	quoteEnvJSON    = `{{ env "NORCA_ALLOC_DIR" | toJSON }}`
 	quoteJobEnv     = "${NORCA_ALLOC_DIR}"
 )
+
+// quoteEnvJSON is the directory of the allocation as a string of JSON.
+var quoteEnvJSON = `{{ env "NORCA_ALLOC_DIR" | toJSON` + runref.JSONCodeFilters + ` }}`
 
 // quoteEnvWhole is the directory of the allocation as the whole value of a
 // string of the encoder name: NATS escapes it in quotes of its own, JSON,
