@@ -4,9 +4,10 @@ Rigger is the package manager of Norca. It installs modules (packages written
 in typed HCL) and stacks (the modules of a region with their values) into a
 Norca cluster, with versions, registries, a lock file, signatures and trust.
 
-**Status:** phases 1 to 4 and 6 of the design, and phase 5 but for its lab
-case: modules and stacks are written, tested, versioned, signed, published
-to the global registry and installed into a cluster. What works and what is
+**Status:** phases 1 to 7 of the design: modules and stacks are written,
+tested, versioned, signed, published to the global registry and installed
+into a cluster, and the Norca servers embed the library (norca's
+`design/rig-integration.md`, steps 4.0 to 4.10). What works and what is
 checked: [STATUS.md](STATUS.md). The design is in
 [design/rigger-design.md](design/rigger-design.md); [examples/](examples/) shows
 the language.

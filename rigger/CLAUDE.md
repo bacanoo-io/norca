@@ -2,8 +2,8 @@
 
 Facts for agents working on Rigger, in `rigger/` of the norca repository
 (github.com/bacanoo-io/norca-rig before 2026-11-21). Procedures live in skills; the
-design lives in `design/rigger-design.md` of the repository root (with
-`design/rig-integration.md`, the embedding into Norca) and is the source
+design lives in `design/rigger-design.md` of this directory (with
+`design/rig-integration.md` of the repository root, the embedding into Norca) and is the source
 of truth, so this file points to it instead of repeating it.
 
 ## The project
