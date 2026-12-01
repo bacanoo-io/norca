@@ -20,6 +20,7 @@ import (
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/internal/syntax"
+	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
 // Sensitive is the mark of a sensitive value (design 6.3). It goes with the
@@ -31,6 +32,10 @@ const Sensitive = "sensitive"
 type Input struct {
 	Value cty.Value
 	Range *hcl.Range
+	// Derived says that the stack or the parent module computed the value,
+	// which may then hold the runtime references they wrote (package
+	// runref). A value from outside may not: see refuseForged.
+	Derived bool
 }
 
 // maxValuesBytes bounds a text of values: a server takes it from a
@@ -195,6 +200,15 @@ func assign(v *lang.Variable, inputs map[string]Input) (cty.Value, hcl.Diagnosti
 
 	val := in.Value
 
+	if !in.Derived && holdsDelimiter(val) {
+		return cty.UnknownVal(v.Type), hcl.Diagnostics{{
+			Severity: hcl.DiagError,
+			Summary:  summaryInvalidValue,
+			Detail:   fmt.Sprintf("var.%s: %s.", v.Name, runref.ErrDelimiter),
+			Subject:  rng.Ptr(),
+		}}
+	}
+
 	// Before the value is converted and shown in a message: a number that is
 	// given for a string is written there. A value of an HCL text is bounded
 	// as it is read; this one may be of JSON, or computed by a stack.
@@ -222,6 +236,27 @@ func assign(v *lang.Variable, inputs map[string]Input) (cty.Value, hcl.Diagnosti
 	}
 
 	return mark(v, converted), check(v, converted, rng)
+}
+
+// holdsDelimiter reports a string in v that holds a character of the
+// delimiters of a runtime reference (runref.ContainsDelimiter). A value
+// from outside the module, and what the module reads from a file or decodes
+// from JSON, holds none: a reference written there by hand would become a
+// lookup of a secret or a Variable the module never names, past the pattern
+// of the variable, which sees the placeholder and not the template.
+func holdsDelimiter(v cty.Value) bool {
+	found := false
+
+	_ = cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+		v, _ = v.Unmark()
+		if v.IsKnown() && !v.IsNull() && v.Type() == cty.String && runref.ContainsDelimiter(v.AsString()) {
+			found = true
+		}
+
+		return !found, nil
+	})
+
+	return found
 }
 
 func mark(v *lang.Variable, val cty.Value) cty.Value {

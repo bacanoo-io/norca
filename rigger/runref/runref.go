@@ -110,6 +110,17 @@ func Contains(s string) bool {
 	return strings.ContainsRune(s, delimOpen)
 }
 
+// ContainsDelimiter reports whether s holds a character of the delimiters
+// of a placeholder, whole or not.
+func ContainsDelimiter(s string) bool {
+	return strings.ContainsRune(s, delimOpen) || strings.ContainsRune(s, delimClose)
+}
+
+// ErrDelimiter is the error of a text from outside the module that holds a
+// character of the delimiters: it could forge a placeholder, which the
+// host would write as a lookup the module never wrote.
+var ErrDelimiter = errors.New("it holds U+E000 or U+E001, characters Rigger keeps for the references of run time")
+
 // ErrInvalid is the error of a malformed placeholder.
 var ErrInvalid = errors.New("invalid runtime reference")
 

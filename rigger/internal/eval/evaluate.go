@@ -435,7 +435,7 @@ func (r *run) child(c *lang.Child, base *hcl.EvalContext, facts Facts, prefix st
 			v, _ = v.UnmarkDeep()
 		}
 
-		inputs[name] = Input{Value: v, Range: attr.Expr.Range().Ptr()}
+		inputs[name] = Input{Value: v, Range: attr.Expr.Range().Ptr(), Derived: true}
 	}
 
 	if diags.HasErrors() || unknown {

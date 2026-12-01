@@ -47,7 +47,8 @@ func moduleFunctions(fsys fs.FS, fileBytes int64) map[string]function.Function {
 }
 
 // readModuleFile reads the file at p of the module: a path inside it that
-// the digest covers, no larger than fileBytes.
+// the digest covers, no larger than fileBytes, and with no character of a
+// runtime reference.
 func readModuleFile(fsys fs.FS, fileBytes int64, p string) ([]byte, error) {
 	if !fs.ValidPath(p) {
 		return nil, fmt.Errorf("%q is not a path inside the module", p)
@@ -66,7 +67,18 @@ func readModuleFile(fsys fs.FS, fileBytes int64, p string) ([]byte, error) {
 		return nil, fmt.Errorf("%s has %d bytes, more than %d", p, info.Size(), fileBytes)
 	}
 
-	return fs.ReadFile(fsys, p)
+	data, err := fs.ReadFile(fsys, p)
+	if err != nil {
+		return nil, err
+	}
+
+	// A file is text the module did not write with its functions: a
+	// runtime reference in it is forged (holdsDelimiter).
+	if runref.ContainsDelimiter(string(data)) {
+		return nil, fmt.Errorf("%s: %w", p, runref.ErrDelimiter)
+	}
+
+	return data, nil
 }
 
 // fileFunc is file(path): the content of a file of the module.

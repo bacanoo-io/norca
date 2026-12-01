@@ -490,7 +490,7 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		}
 
 		for name, value := range attributeValues(v) {
-			inputs[name] = Input{Value: value, Range: &rng}
+			inputs[name] = Input{Value: value, Range: &rng, Derived: true}
 		}
 	}
 
@@ -706,7 +706,7 @@ func (r *stackRun) inputs(rr *ReleaseResult) (map[string]Input, cty.Value, hcl.D
 
 	inputs := map[string]Input{}
 	for name, value := range attributeValues(v) {
-		inputs[name] = Input{Value: value, Range: &rng}
+		inputs[name] = Input{Value: value, Range: &rng, Derived: true}
 	}
 
 	return inputs, v, nil

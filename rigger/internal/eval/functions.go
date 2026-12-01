@@ -14,6 +14,7 @@ import (
 	"github.com/zclconf/go-cty/cty/function/stdlib"
 
 	"github.com/bacanoo-io/norca/rigger/internal/syntax"
+	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
 // Functions returns the standard set of functions of Rigger (design 11): those
@@ -94,7 +95,8 @@ func numeric(f function.Function, compute func(a, b float64) float64) function.F
 }
 
 // jsonDecode is jsondecode(str) within the bound of the nesting: the
-// decoder of cty recurses as deep as the text.
+// decoder of cty recurses as deep as the text. What it gives holds no
+// character of a runtime reference.
 var jsonDecode = function.New(&function.Spec{
 	Params: []function.Parameter{{Name: "str", Type: cty.String}},
 	Type: func(args []cty.Value) (cty.Type, error) {
@@ -107,7 +109,18 @@ var jsonDecode = function.New(&function.Spec{
 		return stdlib.JSONDecodeFunc.ReturnTypeForValues(args)
 	},
 	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		return stdlib.JSONDecodeFunc.Call(args)
+		v, err := stdlib.JSONDecodeFunc.Call(args)
+		if err != nil {
+			return cty.NilVal, err
+		}
+
+		// JSON writes any character by its code: a reference of run time
+		// would be forged by its escapes (holdsDelimiter).
+		if holdsDelimiter(v) {
+			return cty.NilVal, function.NewArgError(0, runref.ErrDelimiter)
+		}
+
+		return v, nil
 	},
 })
 
