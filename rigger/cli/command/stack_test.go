@@ -6,6 +6,7 @@ package command
 import (
 	"bytes"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -231,23 +232,55 @@ func TestWriteStackPlan(t *testing.T) {
 	}
 }
 
-// A directory that is not there is not an address when its first part is
-// a directory here: stack validate stacks/nosuch says that the directory
-// is missing and fetches nothing (review 2026-11-28 R73); so does install.
-func TestMissingDirectoryIsNoAddress(t *testing.T) {
+// An argument is a path when it exists, starts with ./, ../ or /, or is
+// absolute; else one that reads as an address is an address, also when its
+// first part is a directory here (rigger install norca/redis beside a
+// directory norca/, review 2026-12-01 round 2 C2); a path that is not there
+// and no address is a missing directory, and nothing is fetched.
+func TestPathOrAddress(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	t.Setenv("RIGGER_GLOBAL_REGISTRY", "https://registry.invalid/never-fetched")
 	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
 	t.Setenv(serverEnv, "")
-	t.Chdir(writeTree(t, map[string]string{"stacks/platform/stack.hcl": "rigger {\n  name = \"p\"\n}\n"}))
+	t.Chdir(writeTree(t, map[string]string{
+		"stacks/platform/stack.hcl": "rigger {\n  name = \"p\"\n}\n",
+		"norca/README.md":           "a directory named as a namespace\n",
+	}))
 
-	for _, args := range [][]string{
-		{cmdStack, "validate", "stacks/nosuch"},
-		{cmdInstall, "stacks/nosuch", flagName, "x"},
-	} {
-		code, stdout, stderr := riggerRunAll(t, args...)
-		if code != exitError || !strings.Contains(stderr, "stacks/nosuch") || strings.Contains(stderr, "registry.invalid") {
-			t.Errorf("rigger %s = %d, want the missing directory and no fetch\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), code, stdout, stderr)
-		}
+	tests := []struct {
+		args []string
+		// fetched is set for an argument taken as an address: the global
+		// registry is asked for it.
+		fetched bool
+		// missing is what the error names, of a directory that is not there.
+		missing string
+	}{
+		{args: []string{cmdInstall, "norca/redis", flagName, "x"}, fetched: true},
+		{args: []string{cmdStack, "validate", "norca/platform"}, fetched: true},
+		{args: []string{cmdStack, "validate", "stacks/nosuch"}, fetched: true},
+		{args: []string{cmdInstall, "./norca/redis", flagName, "x"}, missing: "norca/redis"},
+		{args: []string{cmdStack, "validate", "./stacks/nosuch"}, missing: "stacks/nosuch"},
+		{args: []string{cmdStack, "validate", "stacks/no/such"}, missing: "stacks/no/such"},
+		{args: []string{cmdInstall, "stacks/no/such", flagName, "x"}, missing: "stacks/no/such"},
+	}
+
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
+			code, stdout, stderr := riggerRunAll(t, tt.args...)
+			fetched := strings.Contains(stderr, "registry.invalid")
+
+			switch {
+			case code != exitError:
+				t.Errorf("exit %d, want an error", code)
+			case fetched != tt.fetched:
+				t.Errorf("fetched %v, want %v", fetched, tt.fetched)
+			case !strings.Contains(filepath.ToSlash(stderr), tt.missing):
+				t.Errorf("the error does not name %s", tt.missing)
+			default:
+				return
+			}
+
+			t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
+		})
 	}
 }

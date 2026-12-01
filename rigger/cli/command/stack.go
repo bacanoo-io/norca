@@ -184,7 +184,8 @@ directory dir (default: the current one).
 
 Every stack command but sync and publish takes, instead of a directory, a
 published stack: <namespace>/<name> of the global registry or a git address,
-with --version "~> 1.2". Nothing records the version a run took: --version is
+with --version "~> 1.2". An argument is a directory when it is there or starts
+with ./, ../ or /; else one that reads as a source is a source. Nothing records the version a run took: --version is
 the pin (an exact version, "1.2.3", runs that version each time). A version
 of a git repository that no key signed is taken with a warning.
 
@@ -287,7 +288,7 @@ func (f *stackFlags) setDir(args []string) error {
 		return errOneStackDir
 	}
 
-	if _, err := os.Stat(f.dir); err != nil && isStackAddress(f.dir) {
+	if isStackAddress(f.dir) {
 		f.address = f.dir
 	}
 
@@ -298,9 +299,9 @@ var errOneStackDir = errors.New("a stack command takes one directory or the sour
 
 // isStackAddress reports whether arg is the source of a published stack
 // rather than a directory: <namespace>/<name> or a git address, and not a
-// path (localPath).
+// path (explicitPath).
 func isStackAddress(arg string) bool {
-	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") || localPath(arg) {
+	if !strings.Contains(arg, "/") || explicitPath(arg) {
 		return false
 	}
 

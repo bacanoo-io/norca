@@ -73,7 +73,8 @@ One release of a module, without a stack, comes from a directory or by its
 source: the newest version that meets `--version`, verified as a stack's
 modules are (a version of the global registry only listed and signed, its
 advisories shown as warnings), a built-in module of the version the
-program ships:
+program ships. An argument is a directory when it is there or starts with
+`./`, `../` or `/`; else one that reads as a source is a source:
 
 ```shell
 rigger install ./modules/web --name shop -f values.vars.hcl

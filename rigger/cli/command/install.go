@@ -61,7 +61,9 @@ func (a *app) newInstallCommand() *cobra.Command {
 the directory dir (default: the current one), or the module of a source:
 <namespace>/<name> of the global registry, builtin/<name> (a module built
 into the program), a git address or oci://<host>/<repository>, at the newest
-version that meets --version.
+version that meets --version. An argument is a directory when it is there or
+starts with ./, ../ or /; else one that reads as a source is a source
+(./norca/redis is the directory, norca/redis the module).
 
 With --server (or RIGGER_SERVER=1) the servers of the cluster fetch the
 module from a registry they have synced (rigger registry sync):
@@ -156,15 +158,10 @@ func (f *installFlags) setArg(args []string) error {
 }
 
 // isModuleAddress reports whether arg is the address of a module rather
-// than a directory: no path that exists or whose first part is a directory
-// here (localPath), and an address source.Parse reads (<namespace>/<name>,
-// builtin/<name>, git, oci://, dir://).
+// than a directory: no path (explicitPath), and an address source.Parse
+// reads (<namespace>/<name>, builtin/<name>, git, oci://, dir://).
 func isModuleAddress(arg string) bool {
-	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") || localPath(arg) {
-		return false
-	}
-
-	if _, err := os.Stat(arg); err == nil {
+	if !strings.Contains(arg, "/") || explicitPath(arg) {
 		return false
 	}
 
@@ -173,19 +170,18 @@ func isModuleAddress(arg string) bool {
 	return err == nil
 }
 
-// localPath reports whether the first part of arg, a relative path, is a
-// directory here: stacks/nosuch, a directory that is not under stacks/, is a
-// directory that is missing, not an address to fetch (review 2026-11-28
-// R73). A scheme (https://, oci://) is never a directory.
-func localPath(arg string) bool {
-	if strings.Contains(arg, "://") {
-		return false
+// explicitPath reports whether arg is a path whatever else it reads as: it
+// exists, starts with ./, ../ or /, or is absolute. Another argument that
+// reads as an address is one, also when its first part is a directory here
+// (norca/redis beside a directory norca/); ./norca/redis is the path.
+func explicitPath(arg string) bool {
+	if _, err := os.Stat(arg); err == nil {
+		return true
 	}
 
-	first, _, _ := strings.Cut(filepath.ToSlash(arg), "/")
-	info, err := os.Stat(first)
+	slash := filepath.ToSlash(arg)
 
-	return err == nil && info.IsDir()
+	return filepath.IsAbs(arg) || strings.HasPrefix(slash, "./") || strings.HasPrefix(slash, "../") || strings.HasPrefix(slash, "/")
 }
 
 // target is what the messages of an install name: the directory, or the
