@@ -411,3 +411,48 @@ func TestRead_Format(t *testing.T) {
 		})
 	}
 }
+
+// A namespace names its repositories as the index reads them, over https: a
+// host and a path (http for a repository of this machine only). Another
+// scheme, a path of the local file system, an address of ssh or one with a
+// user is refused (design 7.3).
+func TestHTTPSRepository(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		url   string
+		valid bool
+	}{
+		{url: "github.com/bacanoo-io/norca-registry", valid: true},
+		{url: "git.example.com:8443/acme/rigger", valid: true},
+		{url: "https://git.example.com/acme/rigger", valid: true},
+		{url: "http://127.0.0.1:8080/acme/rigger", valid: true},
+		{url: "http://localhost/acme/rigger", valid: true},
+		{url: "http://git.example.com/acme/rigger"},
+		{url: "ssh://git@git.example.com/acme/rigger"},
+		{url: "git@git.example.com:acme/rigger"},
+		{url: "file:///srv/rigger"},
+		{url: "/srv/rigger"},
+		{url: "C:/repos/rigger"},
+		{url: `C:\repos\rigger`},
+		{url: "robot:secret@git.example.com/acme/rigger"},
+		{url: "git.example.com/acme/rigger?x=1"},
+		{url: "git.example.com"},
+		{url: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.url, func(t *testing.T) {
+			t.Parallel()
+
+			if got := index.HTTPSRepository(tt.url); got != tt.valid {
+				t.Errorf("HTTPSRepository(%q) = %v, want %v", tt.url, got, tt.valid)
+			}
+
+			ns := index.Namespace{Name: norca, Owner: "o", Repositories: []index.Repository{{URL: tt.url, Layout: index.LayoutRegistry}}}
+			if err := ns.Validate(); (err == nil) != tt.valid {
+				t.Errorf("Namespace.Validate() of %q = %v, want valid %v", tt.url, err, tt.valid)
+			}
+		})
+	}
+}

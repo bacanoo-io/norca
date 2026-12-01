@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -581,12 +583,48 @@ func (ns *Namespace) Validate() error {
 	}
 
 	for _, r := range ns.Repositories {
-		if r.URL == "" || strings.Contains(r.URL, "://") || (r.Layout != LayoutRegistry && r.Layout != LayoutModule) {
+		if r.Layout != LayoutRegistry && r.Layout != LayoutModule {
 			return fmt.Errorf("%w: repository %q of layout %q", ErrInvalid, r.URL, r.Layout)
+		}
+
+		if !HTTPSRepository(r.URL) {
+			return fmt.Errorf("%w: repository %q: a repository of a namespace is a host and a path, read over https "+
+				"(http only on this machine), with no user", ErrInvalid, r.URL)
 		}
 	}
 
 	return nil
+}
+
+// HTTPSRepository reports whether a repository is one an index names: a
+// host and a path, read over https (written without the scheme, or with
+// https://); http:// only for a host of this machine (localhost, a
+// loopback address). An address of ssh, a path of the local file system,
+// another scheme, a user, a query are none: an entry names one of the
+// repositories of its namespace (the indexer checks that), so every version
+// of an index is fetched over https (design 7.3).
+func HTTPSRepository(repository string) bool {
+	rest, local := strings.CutPrefix(repository, "http://")
+	if !local {
+		rest = strings.TrimPrefix(repository, "https://")
+	}
+
+	if rest == "" || strings.Contains(rest, "://") || strings.ContainsAny(rest, `\@?#`) {
+		return false
+	}
+
+	u, err := url.Parse("https://" + rest)
+	if err != nil || u.Host == "" || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || strings.Trim(u.Path, "/") == "" {
+		return false
+	}
+
+	if !local {
+		return true
+	}
+
+	ip := net.ParseIP(u.Hostname())
+
+	return strings.EqualFold(u.Hostname(), "localhost") || ip != nil && ip.IsLoopback()
 }
 
 // Validate checks the advisories; the version of one is written as the

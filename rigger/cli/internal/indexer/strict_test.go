@@ -62,3 +62,31 @@ func TestCheck_Strict(t *testing.T) {
 		})
 	}
 }
+
+// A listed version names one of the repositories of its namespace: an
+// entry can't send its readers elsewhere (design 7.3).
+func TestCheck_RepositoryOfTheNamespace(t *testing.T) {
+	t.Parallel()
+
+	const (
+		listed = `"path": "modules/web", "tag": "web/v1.0.0", "commit": "0123456789abcdef0123456789abcdef01234567", ` +
+			`"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", ` +
+			`"signatures": [{"key_id": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "signature": "MEUCIQ=="}], ` +
+			`"listed": "2026-12-01"`
+	)
+
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"namespaces/acme.json":    `{"name": "acme", "owner": "acme", "repositories": [{"url": "git.example.com/acme/rigger", "layout": "registry"}]}`,
+		"modules/a/acme/web.json": `{"namespace": "acme", "name": "web", "versions": [{"version": "1.0.0", "repository": "git.example.com/other/rigger", ` + listed + `}]}`,
+	})
+
+	problems, err := (&Indexer{Dir: dir}).Check(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(problems) == 0 || !strings.Contains(problems[0], "git.example.com/other/rigger is not a repository of the namespace") {
+		t.Errorf("Check() = %q, want the repository of another namespace named", problems)
+	}
+}

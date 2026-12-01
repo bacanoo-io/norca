@@ -131,7 +131,7 @@ func TestRun_GlobalRegistry(t *testing.T) {
 	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", stack)
 
 	lock, _ := os.ReadFile(filepath.Join(stack, lockFile))
-	for _, want := range []string{`module "acme/greeter"`, `version    = "1.0.0"`, `repository = "` + repo + `"`, `signers`} {
+	for _, want := range []string{`module "acme/greeter"`, `version    = "1.0.0"`, `repository = "http://127.0.0.1:`, `signers`} {
 		if !strings.Contains(string(lock), want) {
 			t.Fatalf("lock does not hold %s:\n%s", want, lock)
 		}

@@ -2058,7 +2058,14 @@ Phase 6 as built (2026-11-18), the global registry:
   its lock pins, the day it was listed); `namespaces/<ns>.json` with the
   owner and the repositories, each of a layout (`registry`: modules in
   `modules/<name>`, stacks in `stacks/<name>`, tags `<name>/v<version>`;
-  `module`: one module or stack at the root, tags `v<version>`);
+  `module`: one module or stack at the root, tags `v<version>`). A
+  repository of a namespace is read over https: a host and a path, as
+  `github.com/acme/rigger-modules` (or with `https://`; `http://` only for a
+  host of this machine, a test or a lab); no ssh address, local path, user
+  or query (since 2026-12-01, review R60). A version of an entry names one
+  of the repositories of its namespace; `rigger index check` refuses
+  another. Readers of an index take what it names: an index the indexer
+  did not check (a private one, a test) may name any repository;
   `keys/<ns>/*.pub`; `advisories.json` (kind, namespace, name, version,
   level `warning` or `blocked`, reason, and the decision of a block).
   The files may grow (since 2026-12-01, review R13): each says its format

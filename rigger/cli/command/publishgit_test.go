@@ -45,7 +45,9 @@ func publishEnv(t *testing.T) string {
 }
 
 // acmeRegistry is a registry of the shape of the global one: its namespace
-// acme lists the repository and has the public key of keys.
+// acme lists the repository, served over http on this machine (an index
+// names repositories read over https, http only on this machine), and has
+// the public key of keys.
 func acmeRegistry(t *testing.T, repo, keys string) string {
 	t.Helper()
 
@@ -55,7 +57,7 @@ func acmeRegistry(t *testing.T, repo, keys string) string {
 	}
 
 	return writeTree(t, map[string]string{
-		"namespaces/acme.json": `{"name": "acme", "owner": "acme", "repositories": [{"url": "` + repo + `", "layout": "registry"}]}` + "\n",
+		"namespaces/acme.json": `{"name": "acme", "owner": "acme", "repositories": [{"url": "` + servedRepo(t, repo) + `", "layout": "registry"}]}` + "\n",
 		"keys/acme/acme.pub":   string(pub),
 	})
 }
