@@ -205,6 +205,15 @@ func itemFunc(kind runref.Kind) function.Function {
 		VarParam: &function.Parameter{Name: "options", Type: cty.DynamicPseudoType},
 		Type:     function.StaticReturnType(cty.String),
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			// The host writes the lookup with the path and the item as they
+			// are: a placeholder in them would be looked up as text.
+			for i, a := range args[:2] {
+				if runref.Contains(a.AsString()) {
+					return cty.NilVal, function.NewArgErrorf(i, "a runtime value can't be the path or the item of a lookup: "+
+						"they are known at install time")
+				}
+			}
+
 			p := runref.Part{Kind: kind, Name: args[0].AsString(), Item: args[1].AsString()}
 
 			err := options(args[2:], func(name string, v cty.Value) bool {

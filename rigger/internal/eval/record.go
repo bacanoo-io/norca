@@ -15,7 +15,9 @@ import (
 )
 
 // RecordedValues returns the values of an object a revision records: every
-// attribute but those that hold a sensitive value (design 6.3).
+// attribute but those that hold a sensitive value (design 6.3), and those
+// that hold a runtime reference: its placeholder means nothing outside the
+// engine, and a value given back from a revision may hold none.
 func RecordedValues(v cty.Value) (map[string]any, error) {
 	out := map[string]any{}
 
@@ -24,7 +26,7 @@ func RecordedValues(v cty.Value) (map[string]any, error) {
 	}
 
 	for name, item := range attributeValues(v) {
-		if item.ContainsMarked() || !item.IsWhollyKnown() {
+		if item.ContainsMarked() || !item.IsWhollyKnown() || holdsReference(item) {
 			continue
 		}
 

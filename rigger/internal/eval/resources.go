@@ -448,6 +448,19 @@ func secretItems(v cty.Value, rng hcl.Range) (cty.Value, map[string]host.Sensiti
 			continue
 		}
 
+		// The host writes the item as it is: a placeholder would be the
+		// secret.
+		if holdsReference(item) {
+			diags = append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError, Summary: "Invalid secret item",
+				Detail: fmt.Sprintf("The item %s of a Variable takes a runtime value: a secret item is known at "+
+					"install time.", name),
+				Subject: rng.Ptr(),
+			})
+
+			continue
+		}
+
 		s, ok := secretString(item)
 		if !ok {
 			diags = append(diags, &hcl.Diagnostic{

@@ -245,11 +245,21 @@ func assign(v *lang.Variable, inputs map[string]Input) (cty.Value, hcl.Diagnosti
 // lookup of a secret or a Variable the module never names, past the pattern
 // of the variable, which sees the placeholder and not the template.
 func holdsDelimiter(v cty.Value) bool {
+	return anyString(v, runref.ContainsDelimiter)
+}
+
+// holdsReference reports a string in v that holds a runtime reference.
+func holdsReference(v cty.Value) bool {
+	return anyString(v, runref.Contains)
+}
+
+// anyString reports whether test holds for a known string in v.
+func anyString(v cty.Value, test func(string) bool) bool {
 	found := false
 
 	_ = cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
 		v, _ = v.Unmark()
-		if v.IsKnown() && !v.IsNull() && v.Type() == cty.String && runref.ContainsDelimiter(v.AsString()) {
+		if v.IsKnown() && !v.IsNull() && v.Type() == cty.String && test(v.AsString()) {
 			found = true
 		}
 

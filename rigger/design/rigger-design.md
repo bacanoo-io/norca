@@ -1369,7 +1369,7 @@ change in norca:
 | --- | --- | --- |
 | the module: name, version, source, tag, tree digest, signatures, `requires` | `Pack` (`Name`, `Version`, `Source`, `Ref`, `Digest`, `Signatures`, `Requires`) | the revision and the release; `Requires` is checked by the server |
 | the digest of a release (module digest, values, settings; section 9.2) | `ValuesHash` | the revision (opaque to the server) |
-| the values without the sensitive ones | `Values` | the revision |
+| the values without the sensitive ones and those that hold a runtime reference (design 4.2) | `Values` | the revision |
 | the stack that owns the release | `Description` (`rigger stack <name>`) | the revision and the release; `List` returns it, so prune needs no revision reads |
 | the evaluated resources | `Resources`, typed by kind (`job`, `variable` ...: the names of `resource.Kind`) | the revision (`ContentDigest` is the server's digest of them) |
 
