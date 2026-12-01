@@ -196,8 +196,34 @@ func TestPart_Resolve_Quote(t *testing.T) {
 		},
 		{
 			name: "an environment variable as a whole value in a template", place: runref.PlaceTemplate,
-			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteConf},
-			expected: `"{{ env "NORCA_ALLOC_ID" | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" }}"`,
+			part: runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteConf},
+			expected: `"{{ env "NORCA_ALLOC_ID" | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n"` +
+				` | replaceAll "\r" "\\r" | replaceAll "\t" "\\t" }}"`,
+		},
+		{
+			name: "an environment variable as a whole value of JSON in a template", place: runref.PlaceTemplate,
+			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON},
+			expected: `{{ env "NORCA_ALLOC_ID" | toJSON }}`,
+		},
+		{
+			name: "an environment variable as a whole value of JSON outside a template", place: runref.PlaceJob,
+			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON},
+			expected: `"${NORCA_ALLOC_ID}"`,
+		},
+		{
+			name: "a service address as a whole value of JSON", place: runref.PlaceTemplate,
+			part:     runref.Part{Kind: runref.KindService, Name: "db", Quote: runref.QuoteJSON},
+			expected: `"` + address + `"`,
+		},
+		{
+			name: "an environment variable of JSON inside a string of JSON", place: runref.PlaceTemplate,
+			part:     runref.Part{Kind: runref.KindEnv, Name: allocID, Quote: runref.QuoteJSON, Outer: []runref.Quote{runref.QuoteJSONEscape}},
+			expected: `{{ env "NORCA_ALLOC_ID" | toJSON | toJSON | trimPrefix "\"" | trimSuffix "\"" }}`,
+		},
+		{
+			name: "a service address of NATS inside a string of JSON", place: runref.PlaceTemplate,
+			part:     runref.Part{Kind: runref.KindService, Name: "db", Quote: runref.QuoteConf, Outer: []runref.Quote{runref.QuoteJSONEscape}},
+			expected: `\"` + address + `\"`,
 		},
 	}
 

@@ -25,15 +25,31 @@ func template(t *testing.T, s string) string {
 	return out
 }
 
-// The runtime parts of the tests, and how a template writes them.
+// The runtime parts of the tests, and how a template writes them: escaped
+// for NATS (conf) or for JSON, which YAML and TOML read too.
 const (
-	escaped = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\""`
-	envDir  = `{{ env "NORCA_ALLOC_DIR"` + escaped + ` }}/data`
-	pwFail  = `{{ sprig_fail "the secret app has no item password" }}`
-	pw      = `"{{ with norcaSecret "app" }}{{ $found := false }}{{ range $key, $value := . }}{{ if eq $key "password" }}` +
-		`{{ $found = true }}{{ $value` + escaped + ` }}{{ end }}{{ end }}{{ if not $found }}` + pwFail + `{{ end }}` +
-		`{{ else }}` + pwFail + `{{ end }}"`
-	routes = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
+	confEscaped = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n" | replaceAll "\r" "\\r"` +
+		` | replaceAll "\t" "\\t"`
+	jsonEscaped = ` | toJSON | trimPrefix "\"" | trimSuffix "\""`
+	pwFail      = `{{ sprig_fail "the secret app has no item password" }}`
+	routes      = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
+)
+
+// envDir is the directory of the allocation in a string, with escape.
+func envDir(escape string) string {
+	return `{{ env "NORCA_ALLOC_DIR"` + escape + ` }}/data`
+}
+
+// pw is the secret item as a whole value, with filters.
+func pw(filters string) string {
+	return `{{ with norcaSecret "app" }}{{ $found := false }}{{ range $key, $value := . }}{{ if eq $key "password" }}` +
+		`{{ $found = true }}{{ $value` + filters + ` }}{{ end }}{{ end }}{{ if not $found }}` + pwFail + `{{ end }}` +
+		`{{ else }}` + pwFail + `{{ end }}`
+}
+
+var (
+	confPW = `"` + pw(confEscaped) + `"`
+	jsonPW = pw(` | toJSON`)
 )
 
 // The encoders by the name of their function, for the names of the tests.
@@ -80,7 +96,7 @@ func TestEncoders(t *testing.T) {
 			expected: `debug: false
 "my users": [
   {
-    pw: ` + pw + `
+    pw: ` + confPW + `
     user: "app"
   }
 ]
@@ -89,29 +105,29 @@ port: 4222
 ratio: 0.5
 routes: ["r://seed:1"` + routes + `]
 store {
-  dir: "` + envDir + `"
+  dir: "` + envDir(confEscaped) + `"
 }
 `,
 		},
 		{
 			name: jsonName,
 			fn:   jsonEncode,
-			expected: `{"debug":false,"my users":[{"pw":` + pw + `,"user":"app"}],"name":"a \"quoted\"\nname","port":4222,"ratio":0.5,` +
-				`"routes":["r://seed:1"` + strings.ReplaceAll(routes, ", ", ",") + `],"store":{"dir":"` + envDir + `"},"tls":null}`,
+			expected: `{"debug":false,"my users":[{"pw":` + jsonPW + `,"user":"app"}],"name":"a \"quoted\"\nname","port":4222,"ratio":0.5,` +
+				`"routes":["r://seed:1"` + strings.ReplaceAll(routes, ", ", ",") + `],"store":{"dir":"` + envDir(jsonEscaped) + `"},"tls":null}`,
 		},
 		{
 			name: yamlName,
 			fn:   yamlEncode,
 			expected: `debug: false
 "my users":
-  - pw: ` + pw + `
+  - pw: ` + jsonPW + `
     user: "app"
 name: "a \"quoted\"\nname"
 port: 4222
 ratio: 0.5
 routes: ["r://seed:1"` + routes + `]
 store:
-  dir: "` + envDir + `"
+  dir: "` + envDir(jsonEscaped) + `"
 tls: null
 `,
 		},
@@ -125,10 +141,10 @@ ratio = 0.5
 routes = ["r://seed:1"` + routes + `]
 
 [store]
-dir = "` + envDir + `"
+dir = "` + envDir(jsonEscaped) + `"
 
 [["my users"]]
-pw = ` + pw + `
+pw = ` + jsonPW + `
 user = "app"
 `,
 		},

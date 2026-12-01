@@ -28,7 +28,12 @@ func jsonValue(v cty.Value) (string, error) {
 				return "", fmt.Errorf("%s: %w", k, err)
 			}
 
-			parts = append(parts, `"`+jsonFormat.escape(k)+`":`+s)
+			key, err := jsonFormat.quote(k)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", k, err)
+			}
+
+			parts = append(parts, key+":"+s)
 		}
 
 		return "{" + strings.Join(parts, ",") + "}", nil

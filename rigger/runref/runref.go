@@ -60,13 +60,20 @@ const (
 	QuoteAuto Quote = ""
 	// QuoteNone inserts the value as it is.
 	QuoteNone Quote = "none"
-	// QuoteConf is a double-quoted string, with \ and " escaped.
+	// QuoteConf is a double-quoted string of a configuration such as that
+	// of NATS, with \, ", the line breaks and the tab escaped.
 	QuoteConf Quote = "conf"
-	// QuoteConfEscape escapes \ and " without quotes: a value inside a
-	// double-quoted string.
+	// QuoteConfEscape escapes as QuoteConf does, without the quotes: a
+	// value inside a double-quoted string.
 	QuoteConfEscape Quote = "conf-escape"
 	// QuoteSQL is a single-quoted string of SQL, with ' doubled.
 	QuoteSQL Quote = "sql"
+	// QuoteJSON is a string of JSON, which YAML and TOML read too: in
+	// double quotes, with every character escaped that JSON escapes.
+	QuoteJSON Quote = "json"
+	// QuoteJSONEscape escapes as QuoteJSON does, without the quotes: a
+	// value inside a string of JSON, YAML or TOML.
+	QuoteJSONEscape Quote = "json-escape"
 )
 
 // Part is a reference to a value of run time.
@@ -92,6 +99,13 @@ type Part struct {
 	// separated by commas.
 	Lead string `json:"l,omitempty"`
 	Sep  string `json:"e,omitempty"`
+	// Placed says that an encoder wrote the part into its configuration.
+	Placed bool `json:"w,omitempty"`
+	// Outer are the escapes of the encoders that wrote, as a string of
+	// their own, a configuration the part is in: innermost first, each
+	// QuoteJSONEscape or QuoteConfEscape. What the part becomes is escaped
+	// by each, and so are the quotes around it.
+	Outer []Quote `json:"o,omitempty"`
 }
 
 // String returns the placeholder of the part.
@@ -260,12 +274,12 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 			return "", fmt.Errorf("%s: %w", p.function(), ErrTemplateOnly)
 		}
 
-		return p.quoted("${" + p.Name + "}"), nil
+		return p.quoted("${"+p.Name+"}", false), nil
 	}
 
 	switch p.Kind {
 	case KindEnv:
-		return p.quoted(d.acts("env " + strconv.Quote(p.Name) + p.filters())), nil
+		return p.quoted(d.acts("env "+strconv.Quote(p.Name)+p.filters()), true), nil
 	case KindSecret:
 		// The item is looked up by its key: an item that is there and empty
 		// renders empty, one that is not there fails. norcaSecret gives a
@@ -273,8 +287,8 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 		fail := d.acts("sprig_fail " + strconv.Quote(fmt.Sprintf("the secret %s has no item %s", p.Name, p.Item)))
 
 		return p.quoted(d.acts("with norcaSecret "+strconv.Quote(p.Name), "$found := false", "range $key, $value := .",
-			"if eq $key "+strconv.Quote(p.Item), "$found = true", "$value"+p.filters(), "end", "end", "if not $found") +
-			fail + d.acts("end", "else") + fail + d.acts("end")), nil
+			"if eq $key "+strconv.Quote(p.Item), "$found = true", "$value"+p.filters(), "end", "end", "if not $found")+
+			fail+d.acts("end", "else")+fail+d.acts("end"), true), nil
 	case KindVariable:
 		// index gives an empty item for a key that is not there, which with
 		// takes as true; the key of an item that is there is never empty.
@@ -285,10 +299,10 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 		return p.quoted(d.acts("with nomadVar "+strconv.Quote(p.Name), "with index . "+strconv.Quote(p.Item), "if .Key",
 			".Value"+p.filters(), "else",
 			"sprig_fail "+strconv.Quote(fmt.Sprintf("the Variable %s has no item %s", p.Name, p.Item)),
-			"end", "end", "end")), nil
+			"end", "end", "end"), true), nil
 	case KindService:
-		return p.quoted(d.acts("with nomadService "+strconv.Quote(p.Name), "with index . 0") + p.address(d) +
-			d.acts("end", "end")), nil
+		return p.quoted(d.acts("with nomadService "+strconv.Quote(p.Name), "with index . 0")+p.address(d)+
+			d.acts("end", "end"), false), nil
 	case KindServices:
 		return p.services(d), nil
 	default:
@@ -318,7 +332,18 @@ func (p Part) function() string {
 	}
 }
 
-// filters returns the template pipeline that trims and escapes the value.
+// The escapes of a value in the pipeline of a template: \ first, so that
+// the others are not escaped again. A string literal of a template reads
+// the escapes of Go.
+const (
+	confFilters = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n"` +
+		` | replaceAll "\r" "\\r" | replaceAll "\t" "\\t"`
+	jsonFilters       = ` | toJSON`
+	jsonEscapeFilters = ` | toJSON | trimPrefix "\"" | trimSuffix "\""`
+)
+
+// filters returns the template pipeline that trims and escapes the value,
+// for its Quote and then for each of its Outer.
 func (p Part) filters() string {
 	var f string
 	if p.Trim {
@@ -327,34 +352,83 @@ func (p Part) filters() string {
 
 	switch p.Quote {
 	case QuoteConf, QuoteConfEscape:
-		f += ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\""`
+		f += confFilters
+	case QuoteJSON:
+		f += jsonFilters
+	case QuoteJSONEscape:
+		f += jsonEscapeFilters
 	case QuoteSQL:
 		f += ` | replaceAll "'" "''"`
 	case QuoteAuto, QuoteNone:
 	}
 
+	for _, o := range p.Outer {
+		switch o {
+		case QuoteJSON, QuoteJSONEscape:
+			f += jsonEscapeFilters
+		case QuoteConf, QuoteConfEscape:
+			f += confFilters
+		case QuoteAuto, QuoteNone, QuoteSQL:
+		}
+	}
+
 	return f
 }
 
-// quoted puts the quotes of p.Quote around a template action, or around
-// the ${...} of the client.
-func (p Part) quoted(action string) string {
-	switch p.Quote {
-	case QuoteConf:
-		return `"` + action + `"`
-	case QuoteSQL:
-		return `'` + action + `'`
-	case QuoteAuto, QuoteNone, QuoteConfEscape:
+// confText escapes text written around a value for QuoteConfEscape.
+var confText = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+
+// outerText escapes text the part writes around its value, such as its
+// quotes, for each of its Outer, as filters escapes the value.
+func (p Part) outerText(s string) string {
+	for _, o := range p.Outer {
+		switch o {
+		case QuoteJSON, QuoteJSONEscape:
+			data, err := json.Marshal(s)
+			if err != nil {
+				// A string always marshals.
+				panic(err)
+			}
+
+			s = string(data[1 : len(data)-1])
+		case QuoteConf, QuoteConfEscape:
+			s = confText.Replace(s)
+		case QuoteAuto, QuoteNone, QuoteSQL:
+		}
 	}
 
-	return action
+	return s
+}
+
+// quoted puts the quotes of p.Quote around a template action, or around
+// the ${...} of the client. toJSON writes the quotes of QuoteJSON itself, in
+// the pipeline of a value; an action that has none (the addresses of a
+// service) and the ${...} of the client get them here.
+func (p Part) quoted(action string, pipeline bool) string {
+	var q string
+
+	switch p.Quote {
+	case QuoteConf:
+		q = `"`
+	case QuoteJSON:
+		if !pipeline {
+			q = `"`
+		}
+	case QuoteSQL:
+		q = `'`
+	case QuoteAuto, QuoteNone, QuoteConfEscape, QuoteJSONEscape:
+	}
+
+	q = p.outerText(q)
+
+	return q + action + q
 }
 
 // address is the address of a service registration, the dot of a template.
 func (p Part) address(d Delims) string {
 	a := p.Scheme
 	if a != "" {
-		a += "://"
+		a = p.outerText(a + "://")
 	}
 
 	a += d.acts(".Address")
@@ -374,9 +448,11 @@ func (p Part) services(d Delims) string {
 		sep = p.Sep
 	}
 
-	if p.Quote == QuoteConf {
-		prefix, suffix = `"`, `"`
+	if p.Quote == QuoteConf || p.Quote == QuoteJSON {
+		prefix, suffix = p.outerText(`"`), p.outerText(`"`)
 	}
+
+	lead, sep := p.outerText(p.Lead), p.outerText(sep)
 
 	var b strings.Builder
 
@@ -386,7 +462,7 @@ func (p Part) services(d Delims) string {
 		b.WriteString(d.acts(`if ne .AllocID (env "NORCA_ALLOC_ID")`))
 	}
 
-	b.WriteString(d.acts("if $first") + p.Lead + d.acts("else") + sep + d.acts("end", "$first = false"))
+	b.WriteString(d.acts("if $first") + lead + d.acts("else") + sep + d.acts("end", "$first = false"))
 	b.WriteString(prefix + p.address(d) + suffix)
 
 	if p.ExcludeSelf {

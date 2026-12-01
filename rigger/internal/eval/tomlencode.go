@@ -37,21 +37,29 @@ type tomlWriter struct {
 // tomlKey is a bare key of TOML.
 var tomlKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-func tomlKeyText(k string) string {
+// tomlKeyText writes a key: bare, or as a string, a runtime value in it
+// quoted as in a value (format.quote).
+func tomlKeyText(k string) (string, error) {
 	if tomlKey.MatchString(k) {
-		return k
+		return k, nil
 	}
 
-	return `"` + tomlFormat.escape(k) + `"`
+	return tomlFormat.quote(k)
 }
 
-func tomlPath(path []string) string {
+func tomlPath(path []string) (string, error) {
 	keys := make([]string, len(path))
+
 	for i, k := range path {
-		keys[i] = tomlKeyText(k)
+		key, err := tomlKeyText(k)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", k, err)
+		}
+
+		keys[i] = key
 	}
 
-	return strings.Join(keys, ".")
+	return strings.Join(keys, "."), nil
 }
 
 // table writes the values of a table, then its subtables and arrays of
@@ -76,13 +84,24 @@ func (w *tomlWriter) table(path []string, v cty.Value) error {
 				return fmt.Errorf("%s: %w", k, err)
 			}
 
-			w.b.WriteString(tomlKeyText(k) + " = " + s + "\n")
+			key, err := tomlKeyText(k)
+			if err != nil {
+				return fmt.Errorf("%s: %w", k, err)
+			}
+
+			w.b.WriteString(key + " = " + s + "\n")
 		}
 	}
 
 	for _, k := range tables {
 		sub := append(append([]string{}, path...), k)
-		w.b.WriteString("\n[" + tomlPath(sub) + "]\n")
+
+		header, err := tomlPath(sub)
+		if err != nil {
+			return err
+		}
+
+		w.b.WriteString("\n[" + header + "]\n")
 
 		if err := w.table(sub, m[k]); err != nil {
 			return fmt.Errorf("%s: %w", k, err)
@@ -95,7 +114,12 @@ func (w *tomlWriter) table(path []string, v cty.Value) error {
 		for it := m[k].ElementIterator(); it.Next(); {
 			_, item := it.Element()
 
-			w.b.WriteString("\n[[" + tomlPath(sub) + "]]\n")
+			header, err := tomlPath(sub)
+			if err != nil {
+				return err
+			}
+
+			w.b.WriteString("\n[[" + header + "]]\n")
 
 			if err := w.table(sub, item); err != nil {
 				return fmt.Errorf("%s: %w", k, err)

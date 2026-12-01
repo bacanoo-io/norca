@@ -58,8 +58,8 @@ var errNotKnown = errors.New("the value is not known at install time")
 var errAddressesNotList = errors.New("service_addresses() gives a list; use it as one")
 
 // format is what the formats of the encoders do not write the same way: the
-// escape of a character by its code, and a whole number of more than 64
-// bits.
+// escape of a character by its code, a whole number of more than 64 bits,
+// and the quoting of a runtime value.
 type format struct {
 	// hexEscapes writes a control character as \xHH, the only escape of a
 	// character by its code that NATS reads. The other formats read \uXXXX.
@@ -67,28 +67,38 @@ type format struct {
 	// int64Only says that the format reads a whole number into 64 bits and
 	// refuses a larger one, which is written as a float then.
 	int64Only bool
+	// whole and part are how a runtime value is quoted that is all of a
+	// string, or a part of one: JSON, YAML and TOML read the escapes of
+	// JSON; NATS reads \, ", the line breaks and the tab.
+	whole, part runref.Quote
 }
 
 // The formats of the four encoders.
 var (
-	jsonFormat = format{}
-	yamlFormat = format{}
-	tomlFormat = format{int64Only: true}
-	confFormat = format{hexEscapes: true, int64Only: true}
+	jsonFormat = format{whole: runref.QuoteJSON, part: runref.QuoteJSONEscape}
+	yamlFormat = format{whole: runref.QuoteJSON, part: runref.QuoteJSONEscape}
+	tomlFormat = format{int64Only: true, whole: runref.QuoteJSON, part: runref.QuoteJSONEscape}
+	confFormat = format{hexEscapes: true, int64Only: true, whole: runref.QuoteConf, part: runref.QuoteConfEscape}
 )
 
 // quote writes s as a double-quoted string, with \, ", the line breaks and
 // the tab escaped, which the four formats read the same way, and the other
-// characters the format does not take as they are escaped by their code.
+// characters the format does not take as they are escaped by their code. A
+// runtime value in s is escaped by the template that resolves it, in the
+// quoting of the format (f.whole, f.part). One that an inner encoder wrote
+// (Placed) is in a configuration that is a string here: what it becomes is
+// escaped again (Outer), the quotes of the inner encoder too.
 func (f format) quote(s string) (string, error) {
-	if p, ok := wholePart(s); ok {
+	if p, ok := wholePart(s); ok && !p.Placed {
 		if p.Kind == runref.KindServices {
 			return "", errAddressesNotList
 		}
 
 		if p.Quote == runref.QuoteAuto {
-			p.Quote = runref.QuoteConf
+			p.Quote = f.whole
 		}
+
+		p.Placed = true
 
 		return p.String(), nil
 	}
@@ -110,13 +120,17 @@ func (f format) quote(s string) (string, error) {
 		}
 
 		p := *seg.Part
-		if p.Kind == runref.KindServices {
+
+		switch {
+		case p.Placed:
+			p.Outer = append(p.Outer, f.part)
+		case p.Kind == runref.KindServices:
 			return "", errAddressesNotList
+		case p.Quote == runref.QuoteAuto:
+			p.Quote = f.part
 		}
 
-		if p.Quote == runref.QuoteAuto {
-			p.Quote = runref.QuoteConfEscape
-		}
+		p.Placed = true
 
 		b.WriteString(p.String())
 	}
@@ -386,6 +400,7 @@ func inlineList(items []cty.Value, services *runref.Part, sep string, item func(
 			p.Quote = runref.QuoteConf
 		}
 
+		p.Placed = true
 		p.Sep = sep
 		if len(items) > 0 {
 			p.Lead = sep

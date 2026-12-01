@@ -37,12 +37,14 @@ var yamlReserved = map[string]bool{
 	"y": true, "n": true, nullText: true, "~": true,
 }
 
-func yamlKeyText(k string) string {
+// yamlKeyText writes a key: bare, or as a string, a runtime value in it
+// quoted as in a value (format.quote).
+func yamlKeyText(k string) (string, error) {
 	if yamlKey.MatchString(k) && !yamlReserved[strings.ToLower(k)] {
-		return k
+		return k, nil
 	}
 
-	return `"` + yamlFormat.escape(k) + `"`
+	return yamlFormat.quote(k)
 }
 
 func (w *yamlWriter) document(v cty.Value) error {
@@ -72,7 +74,12 @@ func (w *yamlWriter) entries(v cty.Value, depth int) error {
 	keys, m := sortedKeys(v)
 
 	for _, k := range keys {
-		w.b.WriteString(w.indent(depth) + yamlKeyText(k) + ":")
+		key, err := yamlKeyText(k)
+		if err != nil {
+			return fmt.Errorf("%s: %w", k, err)
+		}
+
+		w.b.WriteString(w.indent(depth) + key + ":")
 
 		if err := w.nested(m[k], depth+1); err != nil {
 			return fmt.Errorf("%s: %w", k, err)
@@ -163,7 +170,12 @@ func (w *yamlWriter) inline(v cty.Value) (string, error) {
 				return "", fmt.Errorf("%s: %w", k, err)
 			}
 
-			parts = append(parts, yamlKeyText(k)+": "+s)
+			key, err := yamlKeyText(k)
+			if err != nil {
+				return "", fmt.Errorf("%s: %w", k, err)
+			}
+
+			parts = append(parts, key+": "+s)
 		}
 
 		return "{" + strings.Join(parts, ", ") + "}", nil

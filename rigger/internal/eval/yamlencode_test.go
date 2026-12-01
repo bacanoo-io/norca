@@ -19,7 +19,7 @@ func TestYAMLEncode_InlineObjects(t *testing.T) {
 
 	// The addresses as the encoder writes them after an item of the list.
 	services := runref.Part{Kind: runref.KindServices, Name: "s"}
-	after := runref.Part{Kind: runref.KindServices, Name: "s", Quote: runref.QuoteConf, Sep: ", ", Lead: ", "}.String()
+	after := runref.Part{Kind: runref.KindServices, Name: "s", Quote: runref.QuoteConf, Sep: ", ", Lead: ", ", Placed: true}.String()
 
 	list := func(items ...cty.Value) cty.Value {
 		return cty.ObjectVal(map[string]cty.Value{"a": cty.TupleVal(append(items, cty.StringVal(services.String())))})

@@ -26,9 +26,21 @@ import (
 const (
 	quoteAllocDir   = "NORCA_ALLOC_DIR"
 	quoteAddress    = `{{ with nomadService "db" }}{{ with index . 0 }}{{ .Address }}:{{ .Port }}{{ end }}{{ end }}`
-	quoteEnvEscaped = `{{ env "NORCA_ALLOC_DIR" | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" }}`
+	quoteEnvEscaped = `{{ env "NORCA_ALLOC_DIR"` + confEscaped + ` }}`
+	quoteEnvJSON    = `{{ env "NORCA_ALLOC_DIR" | toJSON }}`
 	quoteJobEnv     = "${NORCA_ALLOC_DIR}"
 )
+
+// quoteEnvWhole is the directory of the allocation as the whole value of a
+// string of the encoder name: NATS escapes it in quotes of its own, JSON,
+// YAML and TOML write it as a string of JSON.
+func quoteEnvWhole(name string) string {
+	if name == natsName {
+		return `"` + quoteEnvEscaped + `"`
+	}
+
+	return quoteEnvJSON
+}
 
 // resolveAt resolves the runtime references of s for a place.
 func resolveAt(t *testing.T, s string, place runref.Place) string {
@@ -82,7 +94,7 @@ func TestEncoders_QuoteRuntimeValueInTemplate(t *testing.T) {
 
 			got := resolveAt(t, call(t, fn, input).AsString(), runref.PlaceTemplate)
 
-			for _, want := range []string{`"` + quoteAddress + `"`, `"` + quoteEnvEscaped + `"`, `"http://` + quoteAddress + `/x"`} {
+			for _, want := range []string{`"` + quoteAddress + `"`, quoteEnvWhole(name), `"http://` + quoteAddress + `/x"`} {
 				if !strings.Contains(got, want) {
 					t.Errorf("got\n%s\nwant it to contain\n%s", got, want)
 				}
@@ -94,7 +106,7 @@ func TestEncoders_QuoteRuntimeValueInTemplate(t *testing.T) {
 		t.Parallel()
 
 		got := resolveAt(t, call(t, jsonEncode, input).AsString(), runref.PlaceTemplate)
-		expected := `{"addr":"` + quoteAddress + `","dir":"` + quoteEnvEscaped + `","url":"http://` + quoteAddress + `/x"}`
+		expected := `{"addr":"` + quoteAddress + `","dir":` + quoteEnvJSON + `,"url":"http://` + quoteAddress + `/x"}`
 
 		if got != expected {
 			t.Errorf("got\n%s\nwant\n%s", got, expected)
