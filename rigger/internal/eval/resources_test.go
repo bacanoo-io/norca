@@ -13,6 +13,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
 
+	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/internal/eval"
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
@@ -199,6 +200,96 @@ func TestEvaluate_VariableItemsAttribute(t *testing.T) {
 
 			if got := len(res.Resources[0].Secrets); got != tt.secrets {
 				t.Errorf("%d secret items, want %d", got, tt.secrets)
+			}
+		})
+	}
+}
+
+// idJobs is a job decoder that returns the ID and namespace of a job as
+// the decoder of Norca does: the id attribute, else the label of the block.
+type idJobs struct{}
+
+func (idJobs) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, hcl.Diagnostics) {
+	job, diags := eval.GenericJobs.DecodeJob(ctx, spec)
+	if diags.HasErrors() {
+		return job, diags
+	}
+
+	var fields struct {
+		ID        *string `json:"id"`
+		Namespace string  `json:"namespace"`
+	}
+
+	if err := json.Unmarshal(job.Spec, &fields); err != nil {
+		return job, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Not decoded", Detail: err.Error()}}
+	}
+
+	job.ID, job.Namespace = spec.Block.Labels[0], fields.Namespace
+	if fields.ID != nil {
+		job.ID = *fields.ID
+	}
+
+	return job, nil
+}
+
+// Two jobs of a release with one ID in one namespace are one job of the
+// cluster: the evaluation refuses them, naming both (review 2026-11-28
+// R36). A copy of count with an ID of its own, and one ID in two
+// namespaces, are two jobs.
+func TestEvaluate_DuplicateJobID(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		files    map[string]string
+		expected string // in the error; empty for none
+	}{
+		{
+			name:     "count without an id per copy",
+			files:    map[string]string{"web.norca.hcl": "job \"web\" {\n  count = 2\n}\n"},
+			expected: `The jobs web[0] and web[1] of the release have the ID "web"`,
+		},
+		{
+			name: "two files of one id",
+			files: map[string]string{
+				"a.norca.hcl": "job \"a\" {\n  id = \"web\"\n}\n",
+				"b.norca.hcl": "job \"b\" {\n  id = \"web\"\n}\n",
+			},
+			expected: `The jobs a and b of the release have the ID "web"`,
+		},
+		{name: "an id per copy", files: map[string]string{"web.norca.hcl": "job \"web\" {\n  count = 2\n  id    = \"web-${count.index}\"\n}\n"}},
+		{
+			name: "one id in two namespaces",
+			files: map[string]string{
+				"a.norca.hcl": "job \"a\" {\n  id        = \"web\"\n  namespace = \"one\"\n}\n",
+				"b.norca.hcl": "job \"b\" {\n  id = \"web\"\n}\n",
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{"metadata.hcl": {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")}}
+			for name, src := range tt.files {
+				fsys[name] = &fstest.MapFile{Data: []byte(src)}
+			}
+
+			m := load(t, fsys)
+
+			vars, diags := eval.Variables(m, nil)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			_, diags = eval.Evaluate(t.Context(), m, vars, facts, eval.Config{FileBytes: 1 << 20, Resources: 10, Jobs: idJobs{}})
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("diagnostics = %v, want none", diags)
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("diagnostics = %v, want %q", diags, tt.expected)
 			}
 		})
 	}

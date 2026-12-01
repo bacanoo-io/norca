@@ -395,7 +395,7 @@ func (e *evaluator) job(r *lang.Resource, body hcl.Body, hookBlock *hcl.Block, c
 		return Resource{}, diags
 	}
 
-	res := Resource{Kind: resource.KindJob, Spec: job.Spec, Hook: hook}
+	res := Resource{Kind: resource.KindJob, Spec: job.Spec, Hook: hook, JobID: job.ID, JobNamespace: job.Namespace}
 	if e.cfg.Test {
 		res.Value = withHook(value, hook)
 	}

@@ -112,6 +112,10 @@ type Resource struct {
 	Secrets map[string]host.Sensitive
 	// Hook makes a job a hook of the release.
 	Hook *resource.Hook
+	// JobID and JobNamespace are the ID and namespace of a job as the
+	// decoder returns them (host.Job); JobNamespace is empty for the
+	// namespace of the release.
+	JobID, JobNamespace string
 
 	// Block is the block type of the resource file: job, policy, variable.
 	Block string
@@ -166,7 +170,45 @@ func Evaluate(ctx context.Context, m *lang.Module, vars cty.Value, facts Facts, 
 
 	sortResources(res.Resources)
 
+	if moreDiags := duplicateJobs(res.Resources, facts.Namespace); moreDiags.HasErrors() {
+		return nil, append(diags, moreDiags...)
+	}
+
 	return res, diags
+}
+
+// duplicateJobs reports two jobs of a release with one ID in one
+// namespace (the release's, namespace, when the job names none): the
+// cluster holds one job of an ID, so the second would replace the first.
+// A copy of count or for_each needs an ID of its own.
+func duplicateJobs(resources []Resource, namespace string) hcl.Diagnostics {
+	type jobKey struct{ namespace, id string }
+
+	var diags hcl.Diagnostics
+
+	first := map[jobKey]string{}
+
+	for _, r := range resources {
+		if r.Kind != resource.KindJob || r.JobID == "" {
+			continue
+		}
+
+		key := jobKey{or(r.JobNamespace, namespace), r.JobID}
+
+		other, ok := first[key]
+		if !ok {
+			first[key] = r.Name
+			continue
+		}
+
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError, Summary: "Duplicate job ID",
+			Detail: fmt.Sprintf("The jobs %s and %s of the release have the ID %q in the namespace %s: the second would replace the first. "+
+				"Give each its own id (with count, \"name-${count.index}\").", other, r.Name, key.id, key.namespace),
+		})
+	}
+
+	return diags
 }
 
 // module evaluates a module; prefix goes before the names of its resources.
