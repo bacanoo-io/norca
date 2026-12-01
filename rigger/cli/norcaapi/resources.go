@@ -288,7 +288,8 @@ func jsonName(f reflect.StructField) string {
 }
 
 // defaults sets the name of a resource and the namespace of the release
-// where the spec leaves them out.
+// where the spec leaves them out, the namespace of the job of a job_acl
+// too.
 func defaults(v reflect.Value, r resource.Resource, namespace string) error {
 	if r.Kind != resource.KindJob {
 		if err := defaultName(v, r.Name); err != nil {
@@ -304,6 +305,12 @@ func defaults(v reflect.Value, r resource.Resource, namespace string) error {
 		if f := v.FieldByName("Namespace"); f.IsValid() && f.Kind() == reflect.Pointer && f.IsNil() {
 			f.Set(reflect.ValueOf(&namespace))
 		}
+	}
+
+	// The job of a job_acl is one of the release's namespace unless it
+	// names another: Norca binds a policy to a job ID only with a namespace.
+	if p, ok := v.Addr().Interface().(*api.ACLPolicy); ok && p.JobACL != nil && p.JobACL.JobID != "" && p.JobACL.Namespace == "" {
+		p.JobACL.Namespace = namespace
 	}
 
 	return nil
