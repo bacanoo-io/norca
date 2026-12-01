@@ -13,6 +13,7 @@ import (
 	"github.com/zclconf/go-cty/cty/function"
 	"github.com/zclconf/go-cty/cty/function/stdlib"
 
+	"github.com/bacanoo-io/norca/rigger/internal/runtimeval"
 	"github.com/bacanoo-io/norca/rigger/internal/syntax"
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
@@ -20,11 +21,11 @@ import (
 // Functions returns the standard set of functions of Rigger (design 11): those
 // of the HCL standard library under the names module authors know from
 // other HCL tools. None of them reads a file, the environment or the
-// network.
+// network, and none reads a runtime value (refuseRuntime).
 func Functions() map[string]function.Function {
 	funcs := standardFunctions()
 	for name, f := range funcs {
-		funcs[name] = hideSensitive(f)
+		funcs[name] = refuseRuntime(name, hideSensitive(f))
 	}
 
 	return funcs
@@ -273,6 +274,10 @@ var length = function.New(&function.Spec{
 		case v.IsNull():
 			return cty.NilVal, errors.New("the value is null")
 		case ty == cty.String:
+			if p, ok := runtimeval.First(v); ok {
+				return cty.NilVal, runtimeval.ReadError(p, "length()")
+			}
+
 			return stdlib.Strlen(v)
 		case ty.IsObjectType():
 			return cty.NumberIntVal(int64(len(ty.AttributeTypes()))), nil

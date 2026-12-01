@@ -35,13 +35,13 @@ func moduleFunctions(fsys fs.FS, fileBytes int64) map[string]function.Function {
 		"service_address":   serviceAddress,
 		"service_addresses": serviceAddresses,
 	} {
-		funcs[name] = hideSensitive(f)
+		funcs[name] = refuseRuntime(name, hideSensitive(f))
 	}
 
 	// Last, with a copy of the functions before it: a template has no
 	// templatefile. A template that renders itself would end the process
 	// with a stack overflow, which no recover catches.
-	funcs["templatefile"] = hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs)))
+	funcs["templatefile"] = refuseRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs))))
 
 	return funcs
 }

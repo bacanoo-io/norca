@@ -214,6 +214,19 @@ policy) gets its runtime references resolved as an encoded block does.
 `local.a` and `module.x`; a root read as a whole (`keys(local)`,
 `local[var.name]`) reads every other value of that root.
 
+Since 2026-12-01 (review of 2026-11-28, R24): that Rigger knows a runtime
+value is not known at install time means the language does not read one.
+It moves as it is into a string, a list, a map, a parameter of `concat`,
+`merge`, `join`, `lookup` (the map and the default), `replace` (the
+replacement), `templatefile` (the vars), the conversions and the encoders;
+every other parameter of a function refuses one, naming the value and the
+function (`coalesce`, `upper`, `length` of a string, `format`, `contains`,
+...). `==` and `!=` refuse one when their answer depends on it:
+`runtime_env("X") == "a"` is refused, an object that holds one compared
+with `null` is false, and the same reference on both sides is equal. A
+value from outside the module (a value given for a variable, a file,
+`jsondecode`) may not hold the characters of a placeholder.
+
 ### 4.3 What replaces what
 
 | Template construct | In Rigger |

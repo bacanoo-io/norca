@@ -314,6 +314,23 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 // resolve, found elsewhere.
 var ErrTemplateOnly = errors.New("can be used only in the data of a task template")
 
+// Describe returns the part as a module writes it, for a message:
+// runtime_env("NORCA_ALLOC_DIR"), secret_ref("app/db", "password"). A name
+// with a dot is a node attribute, which runtime() names.
+func (p Part) Describe() string {
+	switch p.Kind {
+	case KindEnv:
+		if strings.Contains(p.Name, ".") {
+			return "runtime(" + strconv.Quote(p.Name) + ")"
+		}
+	case KindSecret, KindVariable:
+		return p.function() + "(" + strconv.Quote(p.Name) + ", " + strconv.Quote(p.Item) + ")"
+	case KindService, KindServices:
+	}
+
+	return p.function() + "(" + strconv.Quote(p.Name) + ")"
+}
+
 // function names the function of the module that writes the part.
 func (p Part) function() string {
 	switch p.Kind {

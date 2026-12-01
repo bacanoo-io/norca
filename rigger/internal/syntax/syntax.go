@@ -15,6 +15,8 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+
+	"github.com/bacanoo-io/norca/rigger/internal/runtimeval"
 )
 
 // The bounds of one text.
@@ -47,14 +49,31 @@ var (
 )
 
 // ParseConfig is hclsyntax.ParseConfig within the bounds. A text over one
-// gives no file.
+// gives no file. Its comparisons refuse a runtime value
+// (runtimeval.GuardComparisons).
 func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexConfig(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
 		return nil, diags
 	}
 
-	return hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
+	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
+	if body, ok := hclBody(file); ok {
+		runtimeval.GuardComparisons(body)
+	}
+
+	return file, diags
+}
+
+// hclBody returns the body of the native syntax of a parsed file.
+func hclBody(file *hcl.File) (*hclsyntax.Body, bool) {
+	if file == nil {
+		return nil, false
+	}
+
+	body, ok := file.Body.(*hclsyntax.Body)
+
+	return body, ok
 }
 
 // ParseExpression is hclsyntax.ParseExpression within the bounds.
@@ -67,14 +86,20 @@ func ParseExpression(src []byte, filename string) (hclsyntax.Expression, hcl.Dia
 	return hclsyntax.ParseExpression(src, filename, hcl.InitialPos)
 }
 
-// ParseTemplate is hclsyntax.ParseTemplate within the bounds.
+// ParseTemplate is hclsyntax.ParseTemplate within the bounds. Its
+// comparisons refuse a runtime value (runtimeval.GuardComparisons).
 func ParseTemplate(src []byte, filename string) (hclsyntax.Expression, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexTemplate(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
 		return nil, diags
 	}
 
-	return hclsyntax.ParseTemplate(src, filename, hcl.InitialPos)
+	expr, diags := hclsyntax.ParseTemplate(src, filename, hcl.InitialPos)
+	if expr != nil {
+		runtimeval.GuardComparisons(expr)
+	}
+
+	return expr, diags
 }
 
 // closerOf returns the token that closes what t opens.
