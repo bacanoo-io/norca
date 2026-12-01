@@ -79,20 +79,27 @@ func (s *Server) riggerEngine(h *riggerHosts, opts ...rigger.Option) (*rigger.En
 		return nil, err
 	}
 
-	base := []rigger.Option{
+	base := append([]rigger.Option{
 		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
 		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
-		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
-		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
-		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
-		rigger.WithKinds(norcaapi.Kinds()...),
+	}, riggerEvaluationOptions()...)
+	base = append(base,
 		rigger.WithCluster(riggerCluster{h}),
 		rigger.WithReleases(riggerReleases{h}),
 		rigger.WithSecrets(riggerSecrets{h}),
 		rigger.WithStore(riggerStore{dir: filepath.Join(dir, "store")}),
-	}
+	)
 
 	return rigger.New(append(base, opts...)...)
+}
+
+// closeRiggerEngine closes an engine of an operation at its end, which ends
+// its process of the evaluations; nil is none. Close says nothing that the
+// operation could still act on: the process ended or is killed either way.
+func closeRiggerEngine(eng *rigger.Engine) {
+	if eng != nil {
+		_ = eng.Close()
+	}
 }
 
 // riggerStepsSetting names the setting of the steps of an evaluation in

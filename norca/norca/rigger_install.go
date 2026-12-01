@@ -21,7 +21,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/catalog"
-	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/index"
@@ -292,6 +291,8 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 		return err
 	}
 
+	defer closeRiggerEngine(eng)
+
 	in := rigger.Install{Release: args.Release, Namespace: namespace, Region: s.Region()}
 
 	var (
@@ -382,9 +383,12 @@ func (s *Server) authorizeRiggerInstall(args *RiggerInstallRequest, namespace st
 }
 
 // riggerServerEngine returns an engine with the hosts of this server and the
-// sources of the request. The releases are applied as rendered by the
-// server when serverRendered is set and an index the servers synced vouches
-// for all that was fetched for them.
+// sources of the request, for one operation: a plan or an apply of a stack,
+// an install. The releases are applied as rendered by the server when
+// serverRendered is set and an index the servers synced vouches for all that
+// was fetched for them. The engine plans in a process of its own
+// (rigger_child.go), which it starts at its first plan; the caller closes
+// the engine at the end of the operation, which ends that process.
 func (s *Server) riggerServerEngine(token, namespace, registry string, serverRendered bool, rpcCtx *RPCContext,
 	src *riggerSources, opts ...rigger.Option,
 ) (*rigger.Engine, error) {
@@ -405,22 +409,22 @@ func (s *Server) riggerServerEngine(token, namespace, registry string, serverRen
 		return NewReleaseEndpoint(s, rpcCtx).applyInternal(req, resp, serverRendered && src.indexed(), "")
 	}
 
-	return s.riggerEngine(h, append([]rigger.Option{rigger.WithFetcher(src)}, opts...)...)
+	return s.riggerEngine(h, append([]rigger.Option{
+		rigger.WithFetcher(src),
+		rigger.WithChildEvaluation(s.riggerProcessStarter()),
+	}, opts...)...)
 }
 
 // riggerFetchEngine returns an engine that only fetches and loads modules,
 // with the fetcher of the request and the decoders of the hosts and no
 // cluster: what Rigger.Detail and Rigger.Icon need.
 func (s *Server) riggerFetchEngine(fetcher source.Fetcher) (*rigger.Engine, error) {
-	return rigger.New(
+	opts := append([]rigger.Option{
 		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
 		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
-		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
-		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
-		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
-		rigger.WithKinds(norcaapi.Kinds()...),
-		rigger.WithFetcher(fetcher),
-	)
+	}, riggerEvaluationOptions()...)
+
+	return rigger.New(append(opts, rigger.WithFetcher(fetcher))...)
 }
 
 // riggerRequestFetcher returns the fetcher of one request: the cache and

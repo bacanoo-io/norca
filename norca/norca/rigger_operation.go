@@ -215,6 +215,8 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 		return err
 	}
 
+	defer closeRiggerEngine(eng)
+
 	plan, diags := eng.PlanStack(ctx, s, values)
 	if diags.HasErrors() {
 		return riggerDiagsError(diags)
@@ -247,6 +249,8 @@ func (r *Rigger) StackStatus(args *RiggerStackRequest, reply *RiggerStackStatusR
 	if err != nil {
 		return err
 	}
+
+	defer closeRiggerEngine(eng)
 
 	releases, err := eng.StackStatus(ctx, s)
 	if err != nil {
@@ -535,6 +539,14 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		return nil, err
 	}
 
+	// The engine and its process of the evaluations go to the goroutine of
+	// the operation, which closes them at its end.
+	defer func() {
+		if !started {
+			closeRiggerEngine(eng)
+		}
+	}()
+
 	namespace := st.Namespace()
 	key := riggerStackKey(namespace, st.Name())
 
@@ -658,6 +670,9 @@ func (s *Server) tokenAccessor(args structs.RequestWithIdentity) string {
 // server is no longer the leader, and writes its end.
 func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFunc, run *riggerRunning, release func(),
 	w *riggerLogWriter, eng *rigger.Engine, st *rigger.Stack, plan *rigger.StackPlan, op *RiggerOperation, obj *structs.CustomObject) {
+	// Last, its process of the evaluations ends: the place of the stack is
+	// free once the end of the operation is written.
+	defer closeRiggerEngine(eng)
 	defer release()
 	defer cancel()
 
