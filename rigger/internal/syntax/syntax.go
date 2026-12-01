@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 
+	"github.com/bacanoo-io/norca/rigger/internal/indexmark"
 	"github.com/bacanoo-io/norca/rigger/internal/runtimeval"
 )
 
@@ -49,8 +50,7 @@ var (
 )
 
 // ParseConfig is hclsyntax.ParseConfig within the bounds. A text over one
-// gives no file. Its comparisons refuse a runtime value
-// (runtimeval.GuardComparisons).
+// gives no file. The tree is guarded (guard).
 func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexConfig(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
@@ -59,10 +59,20 @@ func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 
 	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 	if body, ok := hclBody(file); ok {
-		runtimeval.GuardComparisons(body)
+		guard(body)
 	}
 
 	return file, diags
+}
+
+// guard changes what the language does, once, on a tree a module or a stack
+// is evaluated from: its comparisons refuse a runtime value
+// (runtimeval.GuardComparisons), and an index keeps the marks of its key
+// (indexmark.Rewrite). ParseExpression leaves its tree as it is: it parses
+// the show_if of a form, which the form reads.
+func guard(n hclsyntax.Node) {
+	runtimeval.GuardComparisons(n)
+	indexmark.Rewrite(n)
 }
 
 // hclBody returns the body of the native syntax of a parsed file.
@@ -86,8 +96,8 @@ func ParseExpression(src []byte, filename string) (hclsyntax.Expression, hcl.Dia
 	return hclsyntax.ParseExpression(src, filename, hcl.InitialPos)
 }
 
-// ParseTemplate is hclsyntax.ParseTemplate within the bounds. Its
-// comparisons refuse a runtime value (runtimeval.GuardComparisons).
+// ParseTemplate is hclsyntax.ParseTemplate within the bounds. The tree is
+// guarded (guard).
 func ParseTemplate(src []byte, filename string) (hclsyntax.Expression, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexTemplate(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
@@ -96,7 +106,7 @@ func ParseTemplate(src []byte, filename string) (hclsyntax.Expression, hcl.Diagn
 
 	expr, diags := hclsyntax.ParseTemplate(src, filename, hcl.InitialPos)
 	if expr != nil {
-		runtimeval.GuardComparisons(expr)
+		guard(expr)
 	}
 
 	return expr, diags

@@ -11,8 +11,9 @@ import (
 // expression reads a sensitive value. A diagnostic of HCL carries the
 // expression and the context it was evaluated in, and the writer of HCL
 // prints the values the expression reads: it panics on a marked one, and a
-// writer that did not would print the secret. diags itself is not changed;
-// a diagnostic that loses its context is a copy.
+// writer that did not would print the secret. The detail of a duplicate key
+// of a for expression, which names the key, loses it too. diags itself is
+// not changed; a diagnostic that loses its context is a copy.
 func withoutSensitive(diags hcl.Diagnostics) hcl.Diagnostics {
 	var out hcl.Diagnostics
 
@@ -32,6 +33,12 @@ func withoutSensitive(diags hcl.Diagnostics) hcl.Diagnostics {
 
 		c := *d
 		c.EvalContext = nil
+
+		// hcl writes the key into the detail.
+		if c.Summary == duplicateKey {
+			c.Detail = duplicateSensitiveKey
+		}
+
 		out = append(out, &c)
 	}
 
@@ -41,6 +48,15 @@ func withoutSensitive(diags hcl.Diagnostics) hcl.Diagnostics {
 
 	return out
 }
+
+// duplicateKey is the summary of the error of hcl of a for expression that
+// makes one key twice, and duplicateSensitiveKey its detail without the key.
+const (
+	duplicateKey          = "Duplicate object key"
+	duplicateSensitiveKey = "Two different items produced the same key in this 'for' expression; the key is " +
+		"sensitive and not shown. If duplicates are expected, use the ellipsis (...) after the value expression " +
+		"to enable grouping by key."
+)
 
 // readsSensitive reports whether the expression of d reads a sensitive
 // value in its context.

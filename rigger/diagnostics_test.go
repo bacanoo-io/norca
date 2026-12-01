@@ -85,3 +85,34 @@ func TestEngine_DiagnosticsWithoutSensitive(t *testing.T) {
 		}
 	}
 }
+
+// The error of a for expression that makes one key twice does not show the
+// key when it is sensitive (review 2026-11-28 R26): hcl writes it into the
+// detail.
+func TestEngine_DuplicateSensitiveKey(t *testing.T) {
+	t.Parallel()
+
+	e := engine(t)
+
+	fsys := fstest.MapFS{
+		"metadata.hcl": sensitiveModule["metadata.hcl"],
+		"variables.hcl": {Data: []byte("variable \"token\" {\n  type      = string\n  default   = \"t0ken\"\n" +
+			"  sensitive = true\n}\n")},
+		"outputs.hcl": {Data: []byte("output \"n\" {\n  value     = { for u in [var.token, var.token] : u => 1 }\n" +
+			"  sensitive = true\n}\n")},
+	}
+
+	m, diags := e.LoadModule(t.Context(), fsys)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: "app", Namespace: "default", Region: "global"})
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), "Duplicate object key") {
+		t.Fatalf("diagnostics = %v, want the duplicate key", diags)
+	}
+
+	if strings.Contains(diags.Error(), "t0ken") {
+		t.Errorf("diagnostics = %q, they show the sensitive key", diags.Error())
+	}
+}
