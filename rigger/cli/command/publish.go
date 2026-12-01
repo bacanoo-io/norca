@@ -219,11 +219,13 @@ func diskContent(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir
 
 // publishedAlready reports whether the tag of the version of mod in an OCI
 // repository holds mod. A tag that holds anything else is an error: a tag is
-// never moved (design 7.2).
+// never moved (design 7.2). A read that is denied is no tag: registries
+// answer so for a repository that is not there yet, and the push says
+// whether the credentials may write it.
 func publishedAlready(ctx context.Context, client *oci.Client, repo string, mod oci.Module) (bool, error) {
 	m, _, err := client.Resolve(ctx, repo, mod.Version)
 	switch {
-	case errors.Is(err, oci.ErrNotFound):
+	case errors.Is(err, oci.ErrNotFound), errors.Is(err, oci.ErrDenied):
 		return false, nil
 	case err != nil:
 		return false, err

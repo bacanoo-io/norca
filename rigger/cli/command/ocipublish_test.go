@@ -9,10 +9,13 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bacanoo-io/norca/rigger/oci"
@@ -213,5 +216,45 @@ func TestRun_BundleCreate_OCIRelease(t *testing.T) {
 
 	if _, err := os.Stat(out); err == nil {
 		t.Error("a bundle without the module of the release hello was written")
+	}
+}
+
+// Some registries answer a read of a repository that is not there yet with
+// 401 or 403 (denied), not 404: the first publish to it is pushed, and the
+// push says whether it may be (review 2026-12-01 round 2 C7).
+func TestRun_OCIPublishFirstWhereReadsAreDenied(t *testing.T) {
+	registry := ocitest.New()
+	defer registry.Close()
+
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	module := writeTree(t, map[string]string{metadataFile: greeterModule})
+
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var pushed atomic.Bool
+
+			// A registry in front of the one of the test that denies the
+			// read of a manifest with a token until one was pushed.
+			front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				manifest := strings.Contains(r.URL.Path, "/manifests/")
+
+				switch {
+				case manifest && r.Method == http.MethodPut:
+					pushed.Store(true)
+				case manifest && r.Header.Get("Authorization") != "" && !pushed.Load():
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, `{"errors": [{"code": "DENIED", "message": "requested access to the resource is denied"}]}`)
+
+					return
+				}
+
+				registry.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer front.Close()
+
+			to := "oci://" + strings.TrimPrefix(front.URL, "http://") + "/rigger/greeter"
+			riggerRun(t, exitOK, []string{"published greeter 1.0.0 to " + to}, "module", "publish", module, "-to", to)
+		})
 	}
 }

@@ -176,6 +176,11 @@ const maxResponseBytes = 256 << 20
 // ErrRegistry is the error of an answer of a registry.
 var ErrRegistry = errors.New("OCI registry")
 
+// ErrDenied is the error of a read the registry refused with what the
+// client sent (401 or 403): a repository the credentials do not reach, or
+// one that is not there and the registry does not say so.
+var ErrDenied = errors.New("denied")
+
 // ErrNotFound is the error of a manifest, a tag or a blob the registry does
 // not have.
 var ErrNotFound = errors.New("not found")
@@ -510,6 +515,10 @@ func (c *Client) get(ctx context.Context, repository, path, accept, action strin
 
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, nil, fmt.Errorf("%w: %s%s: %w", ErrRegistry, repository, path, ErrNotFound)
+	}
+
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, nil, fmt.Errorf("%w: %s%s: %s: %w", ErrRegistry, repository, path, resp.Status, ErrDenied)
 	}
 
 	if resp.StatusCode != http.StatusOK {
