@@ -6,7 +6,11 @@ package oci
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -163,5 +167,53 @@ func TestClient_RegistryScopeOfConnections(t *testing.T) {
 				t.Errorf("dialContext(localhost:%s) for %s = %v, want refused", port, tt.registry, err)
 			}
 		})
+	}
+}
+
+// get sends a GET of target for a request of the registry, through the
+// client of c, and reads the answer to its end (its connection goes back to
+// the pool).
+func get(t *testing.T, c *Client, registry, target string) error {
+	t.Helper()
+
+	req, err := http.NewRequestWithContext(withRegistry(t.Context(), registry), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+
+	_, _ = io.Copy(io.Discard, resp.Body)
+
+	return resp.Body.Close()
+}
+
+// A connection kept open for one registry is not used for another: a
+// registry on the internet that leads the client to a host of this machine
+// or of a private network the client has a connection to (of a registry
+// there) gets the dial check, not the connection (review 2026-12-01 round
+// 2 C6).
+func TestClient_NoConnectionOfAnotherRegistry(t *testing.T) {
+	t.Parallel()
+
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer local.Close()
+
+	c := NewClient()
+	near := strings.TrimPrefix(local.URL, "http://")
+	far := testRegistry + ":443"
+	c.scopes[far] = scopePublic
+
+	if err := get(t, c, near, local.URL+"/v2/"); err != nil {
+		t.Fatalf("the registry of this machine: %v", err)
+	}
+
+	if err := get(t, c, far, local.URL+"/v2/"); !errors.Is(err, errNearer) {
+		t.Errorf("a request of %s to %s = %v, want refused", far, local.URL, err)
 	}
 }

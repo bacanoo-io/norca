@@ -101,10 +101,11 @@ type Client struct {
 // to the token service it names over https, not to where an upload or a
 // redirect leads. A registry that is not on this machine does not lead the
 // client to it (checkRedirect, tokenService, do), by its names and by the
-// addresses the client dials (dialContext).
+// addresses the client dials (dialContext), and the connections of one
+// registry serve no other (registryTransports).
 func NewClient() *Client {
 	c := &Client{tokens: map[string]string{}, scopes: map[string]addrScope{}}
-	c.http = &http.Client{CheckRedirect: checkRedirect, Transport: c.newTransport()}
+	c.http = &http.Client{CheckRedirect: checkRedirect, Transport: &registryTransports{c: c, m: map[string]*http.Transport{}}}
 
 	return c
 }

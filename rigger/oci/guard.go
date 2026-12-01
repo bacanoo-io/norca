@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -145,6 +146,61 @@ func (c *Client) newTransport() *http.Transport {
 	t.DialContext = c.dialContext
 
 	return t
+}
+
+// registryTransports is the transport of a client: one of newTransport per
+// registry (withRegistry). A transport keeps connections open for the next
+// request, which it does not dial: a connection of one registry, to a host
+// of this machine or of a private network, would serve a request of another
+// registry, on the internet, that leads there, without the check of
+// dialContext.
+type registryTransports struct {
+	c *Client
+
+	mu sync.Mutex
+	m  map[string]*http.Transport
+}
+
+// RoundTrip sends a request through the transport of its registry.
+func (r *registryTransports) RoundTrip(req *http.Request) (*http.Response, error) {
+	registry, _ := req.Context().Value(registryKey{}).(string)
+
+	return r.of(registry).RoundTrip(req)
+}
+
+// of returns the transport of a registry, new for the first request of it.
+// Past maxScopes registries it starts again with none.
+func (r *registryTransports) of(registry string) *http.Transport {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if t, ok := r.m[registry]; ok {
+		return t
+	}
+
+	if len(r.m) >= maxScopes {
+		for _, t := range r.m {
+			t.CloseIdleConnections()
+		}
+
+		clear(r.m)
+	}
+
+	t := r.c.newTransport()
+	r.m[registry] = t
+
+	return t
+}
+
+// CloseIdleConnections closes the connections the transports keep open
+// (http.Client.CloseIdleConnections).
+func (r *registryTransports) CloseIdleConnections() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for _, t := range r.m {
+		t.CloseIdleConnections()
+	}
 }
 
 // dialContext dials addr for a request of a registry (withRegistry): the
