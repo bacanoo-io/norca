@@ -142,20 +142,16 @@ func createBundle(ctx context.Context, logger *slog.Logger, stdout, stderr io.Wr
 	return err
 }
 
-// readBundle reads a bundle file.
-func readBundle(p string) (*bundle.Manifest, map[string]map[string][]byte, error) {
+// inspectBundle writes what a bundle holds: what its manifest says, read
+// without the files.
+func inspectBundle(w io.Writer, p string) error {
 	f, err := os.Open(filepath.Clean(p))
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
 	defer f.Close() //nolint:errcheck // read only
 
-	return bundle.Read(f)
-}
-
-// inspectBundle writes what a bundle holds.
-func inspectBundle(w io.Writer, p string) error {
-	m, _, err := readBundle(p)
+	m, err := bundle.ReadManifest(f)
 	if err != nil {
 		return err
 	}
@@ -179,13 +175,10 @@ func inspectBundle(w io.Writer, p string) error {
 }
 
 // importBundle checks each module of a bundle against the digest of the
-// manifest, then puts the modules into the cache: all of them, or none.
+// manifest, then puts the modules into the cache: all of them, or none. The
+// bundle is unpacked into the staging directory as it is read, not held in
+// memory.
 func importBundle(ctx context.Context, logger *slog.Logger, w io.Writer, p string) error {
-	m, files, err := readBundle(p)
-	if err != nil {
-		return err
-	}
-
 	fetcher, err := newFetcher()
 	if err != nil {
 		return err
@@ -196,29 +189,32 @@ func importBundle(ctx context.Context, logger *slog.Logger, w io.Writer, p strin
 		return err
 	}
 
-	if len(m.Modules) == 0 {
-		return nil
-	}
-
 	// Every module is checked in a directory beside the trees of the cache
 	// first; only a bundle whose modules all have their digests is placed,
 	// so a wrong one leaves nothing in the cache.
 	// Above the key of the module, the commit and the key of the repository.
-	bundles := filepath.Dir(filepath.Dir(filepath.Dir(fetcher.BundleDir(m.Modules[0].Repository, m.Modules[0].Commit, "", ""))))
+	bundles := filepath.Dir(filepath.Dir(filepath.Dir(fetcher.BundleDir("x", "x", "", ""))))
 	if err := os.MkdirAll(bundles, 0o750); err != nil {
 		return err
 	}
 
-	staging, err := os.MkdirTemp(bundles, ".import-")
+	staging, err := os.MkdirTemp(bundles, ".import.tmp-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(staging) //nolint:errcheck // what was not placed goes
 
-	// A cache of its own, so that each repository of a commit has its tree.
-	staged := fetch.New(staging)
+	unpacked := filepath.Join(staging, "unpacked")
 
-	if err := checkBundle(ctx, eng, staged, m, files); err != nil {
+	m, err := unpackBundle(p, unpacked)
+	if err != nil {
+		return err
+	}
+
+	// A cache of its own, so that each repository of a commit has its tree.
+	staged := fetch.New(filepath.Join(staging, "cache"))
+
+	if err := checkBundle(ctx, eng, staged, m, unpacked); err != nil {
 		return err
 	}
 
@@ -236,13 +232,25 @@ func importBundle(ctx context.Context, logger *slog.Logger, w io.Writer, p strin
 	return nil
 }
 
-// checkBundle writes the tree of each module of a bundle into the staging
-// cache and checks that each module has the digest its manifest says.
-func checkBundle(ctx context.Context, eng *rigger.Engine, staged *fetch.Fetcher, m *bundle.Manifest, files map[string]map[string][]byte) error {
+// unpackBundle unpacks the bundle file p into the directory unpacked.
+func unpackBundle(p, unpacked string) (*bundle.Manifest, error) {
+	f, err := os.Open(filepath.Clean(p))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close() //nolint:errcheck // read only
+
+	return bundle.Unpack(f, unpacked, bundle.DefaultMaxBytes)
+}
+
+// checkBundle writes the tree of each module of a bundle unpacked into the
+// staging cache and checks that each module has the digest its manifest
+// says.
+func checkBundle(ctx context.Context, eng *rigger.Engine, staged *fetch.Fetcher, m *bundle.Manifest, unpacked string) error {
 	for _, mod := range m.Modules {
 		dir := staged.BundleDir(mod.Repository, mod.Commit, mod.Path, mod.Digest)
 		if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
-			if err := bundle.WriteTree(dir, bundle.ModuleFiles(mod, files)); err != nil {
+			if err := bundle.ModuleTree(unpacked, mod, dir); err != nil {
 				return err
 			}
 		}

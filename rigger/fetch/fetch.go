@@ -30,7 +30,6 @@ import (
 	git "github.com/go-git/go-git/v5"
 
 	"github.com/bacanoo-io/norca/rigger/builtin"
-	"github.com/bacanoo-io/norca/rigger/internal/readlimit"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
 	"github.com/bacanoo-io/norca/rigger/oci"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -506,9 +505,6 @@ func (f *Fetcher) cachedLayer(req source.Request, dir string, origin source.Orig
 	return source.Fetched{FS: fsys, Dir: dir, Origin: origin}, true
 }
 
-// maxLayerBytes bounds what a layer of a module unpacks to.
-const maxLayerBytes = 256 << 20
-
 // extractLayer writes the files of a layer into dir.
 func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir string) error {
 	blob, err := f.oci.Blob(ctx, repository, digest)
@@ -521,11 +517,6 @@ func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir stri
 		return err
 	}
 	defer gz.Close() //nolint:errcheck // read only
-
-	data, err := readlimit.ReadAll(gz, maxLayerBytes)
-	if err != nil {
-		return fmt.Errorf("layer %s of %s: %w", digest, repository, err)
-	}
 
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
 		return err
@@ -540,10 +531,10 @@ func (f *Fetcher) extractLayer(ctx context.Context, repository, digest, dir stri
 
 	skip := &skippedNames{windows: f.windowsNames}
 
-	if err := untar(data, tmp, skip); err != nil {
+	if err := untar(gz, tmp, f.limits, skip); err != nil {
 		_ = os.RemoveAll(tmp)
 
-		return err
+		return fmt.Errorf("layer %s of %s: %w", digest, repository, err)
 	}
 
 	if err := f.recordAndRename(tmp, dir, skip); err != nil {
@@ -617,16 +608,19 @@ func (f *Fetcher) recordAndRename(tmp, dir string, skip *skippedNames) error {
 }
 
 // untar writes the regular files and directories of a tar archive into
-// dir, through an os.Root: no entry escapes it. An entry whose name this
+// dir, through an os.Root: no entry escapes it. It is bounded by the limits
+// of the fetcher as the tree of a commit is (every entry is counted as a
+// file, the bytes of a file as it unpacks). An entry whose name this
 // machine can't hold is not written; skip records it.
-func untar(data []byte, dir string, skip *skippedNames) error {
+func untar(r io.Reader, dir string, limits Limits, skip *skippedNames) error {
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return err
 	}
 	defer root.Close() //nolint:errcheck // the files are closed one by one
 
-	tr := tar.NewReader(bytes.NewReader(data))
+	tr := tar.NewReader(r)
+	budget := &treeBudget{limits: limits}
 
 	for {
 		h, err := tr.Next()
@@ -644,6 +638,15 @@ func untar(data []byte, dir string, skip *skippedNames) error {
 
 		name := path.Clean(h.Name)
 
+		size := int64(0)
+		if h.Typeflag == tar.TypeReg {
+			size = h.Size
+		}
+
+		if err := budget.file(name, size); err != nil {
+			return err
+		}
+
 		if (h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg) && skip.skip(name) {
 			continue
 		}
@@ -654,7 +657,7 @@ func untar(data []byte, dir string, skip *skippedNames) error {
 				return err
 			}
 		case tar.TypeReg:
-			if err := writeEntry(root, name, tr); err != nil {
+			if err := writeEntry(root, name, budget.reader(name, tr)); err != nil {
 				return err
 			}
 		default:

@@ -184,11 +184,16 @@ func ReadBounded(r io.Reader, maxBytes int64) (*Manifest, map[string]map[string]
 		}
 	}
 
-	if manifest == nil || manifest.Format != format {
-		return nil, nil, fmt.Errorf("%w: no manifest of format %d", ErrBundle, format)
+	sizes := map[string]map[string]int64{}
+
+	for commit, tree := range files {
+		sizes[commit] = make(map[string]int64, len(tree))
+		for p, data := range tree {
+			sizes[commit][p] = int64(len(data))
+		}
 	}
 
-	if err := checkManifest(manifest, files, maxBytes); err != nil {
+	if err := checkManifest(manifest, sizes, maxBytes); err != nil {
 		return nil, nil, err
 	}
 
@@ -205,13 +210,17 @@ const (
 // checkManifest checks what a manifest has written to a disk: each module
 // has a tree of its own (ModuleFiles), so a manifest that names one tree
 // again and again would multiply it past the bound of the archive.
-func checkManifest(manifest *Manifest, files map[string]map[string][]byte, maxBytes int64) error {
+func checkManifest(manifest *Manifest, sizes map[string]map[string]int64, maxBytes int64) error {
+	if manifest == nil || manifest.Format != format {
+		return fmt.Errorf("%w: no manifest of format %d", ErrBundle, format)
+	}
+
 	if len(manifest.Modules) > maxModules {
 		return fmt.Errorf("%w: %d modules, more than %d", ErrBundle, len(manifest.Modules), maxModules)
 	}
 
 	sorted := map[string][]string{}
-	for commit, tree := range files {
+	for commit, tree := range sizes {
 		sorted[commit] = slices.Sorted(maps.Keys(tree))
 	}
 
@@ -224,7 +233,7 @@ func checkManifest(manifest *Manifest, files map[string]map[string][]byte, maxBy
 
 		for _, dir := range m.Dirs {
 			for _, p := range inDir(sorted[m.Commit], dir) {
-				total += int64(len(files[m.Commit][p])) + entryBytes
+				total += sizes[m.Commit][p] + entryBytes
 				if total > maxBytes {
 					return fmt.Errorf("%w (%d bytes, with the tree of each module)", ErrTooLarge, maxBytes)
 				}
@@ -298,9 +307,9 @@ func readEntry(tr *tar.Reader, h *tar.Header, files map[string]map[string][]byte
 		return &m, nil
 	}
 
-	commit, p, ok := strings.Cut(strings.TrimPrefix(h.Name, "trees/"), "/")
-	if !ok || !strings.HasPrefix(h.Name, "trees/") || !commitPattern.MatchString(commit) || !fs.ValidPath(p) {
-		return nil, fmt.Errorf("%w: entry %q", ErrBundle, h.Name)
+	commit, p, err := entryPath(h.Name)
+	if err != nil {
+		return nil, err
 	}
 
 	if files[commit] == nil {
@@ -310,6 +319,17 @@ func readEntry(tr *tar.Reader, h *tar.Header, files map[string]map[string][]byte
 	files[commit][p] = data
 
 	return nil, nil
+}
+
+// entryPath returns the commit and the path in its tree of an entry of a
+// bundle other than its manifest: trees/<commit>/<path>.
+func entryPath(name string) (commit, p string, err error) {
+	commit, p, ok := strings.Cut(strings.TrimPrefix(name, "trees/"), "/")
+	if !ok || !strings.HasPrefix(name, "trees/") || !commitPattern.MatchString(commit) || !fs.ValidPath(p) {
+		return "", "", fmt.Errorf("%w: entry %q", ErrBundle, name)
+	}
+
+	return commit, p, nil
 }
 
 // WriteTree writes the files of a commit as the directory dir, whole or not
