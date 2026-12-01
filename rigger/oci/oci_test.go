@@ -11,6 +11,12 @@ import (
 	"testing"
 )
 
+// robotUser is the user of the credentials of the tests.
+const robotUser = "robot"
+
+// fixtureRepo is the repository of the registries of the tests.
+const fixtureRepo = "fixture"
+
 // A repository is a host and a name. One written with a user and a
 // password is refused before a request, and the error does not repeat them.
 func TestRef_Credentials(t *testing.T) {
@@ -223,7 +229,7 @@ func TestClient_RemoteRegistryToLocalhost(t *testing.T) {
 				return answer(http.StatusOK, `{"tags":[]}`)
 			})
 
-			c.SetCredentials(func(string) (string, string, bool, error) { return "robot", "fixture", true, nil })
+			c.SetCredentials(func(string) (string, string, bool, error) { return robotUser, fixtureRepo, true, nil })
 
 			err := tt.call(c)
 			if err == nil {
@@ -266,7 +272,7 @@ func TestClient_LocalRegistry(t *testing.T) {
 				switch {
 				case r.URL.Scheme != "http":
 					return answer(http.StatusBadGateway, "")
-				case r.URL.Port() == "5001" && r.URL.Path == "/token":
+				case r.URL.Port() == "5001" && r.URL.Path == tokenPath:
 					return answer(http.StatusOK, `{"token":"t"}`)
 				case r.URL.Port() == "5002":
 					uploaded = r.Method == http.MethodPut
@@ -512,7 +518,7 @@ func TestClient_PushBlob_Location(t *testing.T) {
 // own, of the size given; requests counts the requests of tokens.
 func tokenRegistry(size int, requests *int) *Client {
 	return testClient(func(r *http.Request) *http.Response {
-		if r.URL.Path == "/token" {
+		if r.URL.Path == tokenPath {
 			*requests++
 
 			return answer(http.StatusOK, `{"token":"`+strings.Repeat("t", size)+`"}`)

@@ -35,7 +35,7 @@ const SummaryStopped = "Evaluation stopped"
 // operator checks the digits of its result (checkedOps). The text is
 // changed once, as it is parsed, before anyone else holds it.
 func instrument(node hclsyntax.Node) {
-	hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
 		switch e := n.(type) {
 		case *hclsyntax.ForExpr:
 			e.CollExpr = counted(e.CollExpr, true)

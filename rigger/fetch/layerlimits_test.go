@@ -42,7 +42,7 @@ func tarOf(t *testing.T, files map[string]string) []byte {
 func TestUntar_Limits(t *testing.T) {
 	t.Parallel()
 
-	layer := tarOf(t, map[string]string{"a/metadata.hcl": "module {}\n", "a/files/b": "12345678", "a/files/c": "x"})
+	layer := tarOf(t, map[string]string{"a/metadata.hcl": emptyModule, "a/files/b": "12345678", "a/files/c": "x"})
 	settings := LimitSettings{TreeBytes: "tree-bytes", FileBytes: "file-bytes", TreeFiles: "tree-files"}
 
 	tests := []struct {

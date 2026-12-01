@@ -158,7 +158,7 @@ var stackDirs = map[string]bool{"modules": true, valuesDir: true, "keys": true, 
 
 var (
 	stackSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
-		{Type: "rigger"}, {Type: "module", LabelNames: []string{labelName}}, {Type: blockStack, LabelNames: []string{labelName}},
+		{Type: "rigger"}, {Type: blockModule, LabelNames: []string{labelName}}, {Type: blockStack, LabelNames: []string{labelName}},
 	}}
 	secretsSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 		{Type: "secret", LabelNames: []string{labelName}},
@@ -679,7 +679,7 @@ func decodeDependsOn(attr *hcl.Attribute) (modules, parts []string, diags hcl.Di
 
 	for _, e := range exprs {
 		t, moreDiags := hcl.AbsTraversalForExpr(e)
-		if moreDiags.HasErrors() || len(t) != 2 || (t.RootName() != "module" && t.RootName() != blockStack) {
+		if moreDiags.HasErrors() || len(t) != 2 || (t.RootName() != blockModule && t.RootName() != blockStack) {
 			diags = append(diags, errorAt(e.Range(), "Invalid depends_on", detail))
 
 			continue

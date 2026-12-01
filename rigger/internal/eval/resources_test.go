@@ -123,7 +123,7 @@ func TestEvaluate_VariableItems(t *testing.T) {
 			t.Parallel()
 
 			fsys := fstest.MapFS{
-				"metadata.hcl":  {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},
+				metadataFile:    {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},
 				"variables.hcl": {Data: []byte("variable \"count\" {\n  type    = number\n  default = 2\n}\n")},
 				"app.var.hcl":   {Data: []byte("variable \"app\" {\n  path = \"apps/app\"\n\n  items {\n    " + tt.items + "\n  }\n}\n")},
 			}
@@ -271,7 +271,7 @@ func TestEvaluate_DuplicateJobID(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			fsys := fstest.MapFS{"metadata.hcl": {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")}}
+			fsys := fstest.MapFS{metadataFile: {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")}}
 			for name, src := range tt.files {
 				fsys[name] = &fstest.MapFile{Data: []byte(src)}
 			}

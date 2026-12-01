@@ -24,6 +24,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
+// outputsFile is the file of the outputs of a module.
+const outputsFile = "outputs.hcl"
+
 func engine(t *testing.T) *rigger.Engine {
 	t.Helper()
 
@@ -62,7 +65,7 @@ func TestEngine_LoadModule(t *testing.T) {
 // summaryModule is a module with variables of each kind of default, outputs
 // and a README, as rigger show describes one.
 var summaryModule = fstest.MapFS{
-	"metadata.hcl": {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+	metadataFile: {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
 	"variables.hcl": {Data: []byte(`variable "replicas" {
   type        = number
   default     = 2
@@ -88,7 +91,7 @@ variable "extra" {
   default = null
 }
 `)},
-	"outputs.hcl": {Data: []byte(`output "url" {
+	outputsFile: {Data: []byte(`output "url" {
   value       = "http://${var.name}"
   description = "Where it answers"
 }
@@ -157,7 +160,7 @@ func TestModule_Readme(t *testing.T) {
 		t.Errorf("Readme() = %q, %v", readme, err)
 	}
 
-	bare, diags := engine(t).LoadModule(t.Context(), fstest.MapFS{"metadata.hcl": summaryModule["metadata.hcl"]})
+	bare, diags := engine(t).LoadModule(t.Context(), fstest.MapFS{metadataFile: summaryModule[metadataFile]})
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
@@ -250,7 +253,7 @@ func TestEngine_ValidateModule_Defaults(t *testing.T) {
 			m, diags := e.LoadModule(t.Context(), fstest.MapFS{
 				metadataFile:  {Data: []byte(metadata)},
 				variablesFile: {Data: []byte(tt.variables)},
-				"outputs.hcl": {Data: []byte("output \"n\" {\n  value = tonumber(var.n)\n}\n")},
+				outputsFile:   {Data: []byte("output \"n\" {\n  value = tonumber(var.n)\n}\n")},
 			})
 			if diags.HasErrors() {
 				t.Fatal(diags)
@@ -316,7 +319,7 @@ func TestEngine_ValidateModule_Kinds(t *testing.T) {
 			}
 
 			validated := e.ValidateModule(t.Context(), m)
-			_, evaluated := e.Evaluate(t.Context(), m, rigger.Install{Release: "shop", Namespace: "default", Region: "global"})
+			_, evaluated := e.Evaluate(t.Context(), m, rigger.Install{Release: "shop", Namespace: defaultKey, Region: "global"})
 
 			for what, diags := range map[string]hcl.Diagnostics{"ValidateModule": validated, "Evaluate": evaluated} {
 				if tt.expected == "" {

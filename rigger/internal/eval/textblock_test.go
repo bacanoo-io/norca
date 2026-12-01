@@ -77,7 +77,7 @@ func TestTextBlock(t *testing.T) {
 				Functions: moduleFunctions(fstest.MapFS{}, 0, newBudget(t.Context(), StepLimit{})),
 			}
 
-			in := cty.ObjectVal(map[string]cty.Value{"rules": cty.StringVal("node {}"), "name": cty.StringVal("p")})
+			in := cty.ObjectVal(map[string]cty.Value{"rules": cty.StringVal("node {}"), nameAttr: cty.StringVal("p")})
 
 			out, diags := textBlock(f.Body, "rules", in, ctx)
 			if tt.err != "" {

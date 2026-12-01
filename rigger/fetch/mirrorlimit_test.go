@@ -41,7 +41,7 @@ func TestFetcher_MirrorBytes(t *testing.T) {
 	)
 
 	// Random bytes do not pack smaller than they are.
-	src, first := repoOf(t, map[string][]byte{"metadata.hcl": []byte("module {}\n"), "history.bin": randomBytes(t, 256*kib)})
+	src, first := repoOf(t, map[string][]byte{"metadata.hcl": []byte(emptyModule), "history.bin": randomBytes(t, 256*kib)})
 
 	// Over HTTP, as a mirror is made: the file transport of go-git waits
 	// for its git-upload-pack when the client stops reading, and a mirror

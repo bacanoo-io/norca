@@ -82,7 +82,7 @@ func TestRun_OCIPublishTagNeverMoved(t *testing.T) {
 	writeFile(t, filepath.Join(module, "README.md"), "changed\n")
 	riggerRunErr(t, "a tag is never moved", "module", "publish", module, "-to", to)
 
-	if _, ok := pushedFiles(t, registry.Host()+"/rigger/greeter", "1.0.0")["README.md"]; ok {
+	if _, ok := pushedFiles(t, registry.Host()+"/rigger/greeter", bundledVersion)["README.md"]; ok {
 		t.Error("the tag 1.0.0 was moved to the changed module")
 	}
 }
@@ -102,13 +102,15 @@ func TestRun_OCIPublishValidates(t *testing.T) {
 
 	riggerRunErr(t, "var.missing", "module", "publish", module, "-to", to)
 
-	if _, _, err := oci.NewClient().Resolve(t.Context(), registry.Host()+"/rigger/greeter", "1.0.0"); !errors.Is(err, oci.ErrNotFound) {
+	if _, _, err := oci.NewClient().Resolve(t.Context(), registry.Host()+"/rigger/greeter", bundledVersion); !errors.Is(err, oci.ErrNotFound) {
 		t.Errorf("Resolve() = %v, want ErrNotFound: a module that does not validate was pushed", err)
 	}
 }
 
 // A publish to OCI signs nothing: --key with --to is refused, not ignored.
 func TestRun_OCIPublishKeyRefused(t *testing.T) {
+	t.Parallel()
+
 	module := writeTree(t, map[string]string{metadataFile: greeterModule})
 
 	riggerRunErr(t, "--key", "module", "publish", module, "-to", "oci://localhost:1/rigger/greeter", "-key", "release.key")
@@ -123,7 +125,7 @@ func TestRun_OCIPublishCommit(t *testing.T) {
 
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	module := filepath.Join(repo, "modules", "greeter")
 	to := "oci://" + registry.Host() + "/rigger/greeter"
 
@@ -134,7 +136,7 @@ func TestRun_OCIPublishCommit(t *testing.T) {
 	checkedOutWithCRLF(t, repo, "modules/greeter")
 	riggerRun(t, exitOK, []string{"published greeter 1.0.0 to " + to}, "module", "publish", module, "-to", to)
 
-	files := pushedFiles(t, registry.Host()+"/rigger/greeter", "1.0.0")
+	files := pushedFiles(t, registry.Host()+"/rigger/greeter", bundledVersion)
 
 	meta, ok := files["modules/greeter/"+metadataFile]
 	if !ok || strings.Contains(meta, "\r") {

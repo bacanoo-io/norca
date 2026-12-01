@@ -14,6 +14,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
+// siteStack is the name of a stack of the tests.
+const siteStack = "site"
+
+// permissionDenied is the refusal of the servers in the tests of a plan.
+const permissionDenied = "Permission denied"
+
 // A -var of a stack is the value of its variable by the type of the
 // variable, as a -var of a module is.
 func TestRun_StackValidate_VarByType(t *testing.T) {
@@ -35,12 +41,12 @@ func TestRun_StackValidate_VarByType(t *testing.T) {
 func TestWritePlan_DisabledInstalled(t *testing.T) {
 	t.Parallel()
 
-	plan := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{
+	plan := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{
 		{
-			Release: host.ReleaseRef{Namespace: "apps", Name: "app"}, Action: rigger.ActionDisabled, Revision: 3,
-			Module: host.ModuleRef{Name: "app", Version: "1.0.0"},
+			Release: host.ReleaseRef{Namespace: appsNamespace, Name: "app"}, Action: rigger.ActionDisabled, Revision: 3,
+			Module: host.ModuleRef{Name: "app", Version: bundledVersion},
 		},
-		{Release: host.ReleaseRef{Namespace: "apps", Name: "worker"}, Action: rigger.ActionDisabled},
+		{Release: host.ReleaseRef{Namespace: appsNamespace, Name: "worker"}, Action: rigger.ActionDisabled},
 	}}
 
 	var out bytes.Buffer
@@ -67,9 +73,9 @@ func TestWritePlan_DisabledInstalled(t *testing.T) {
 func TestWritePlan_Drifted(t *testing.T) {
 	t.Parallel()
 
-	plan := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
-		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionUpgrade, Revision: 2,
-		Module: host.ModuleRef{Name: "db", Version: "1.0.0"},
+	plan := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionUpgrade, Revision: 2,
+		Module: host.ModuleRef{Name: "db", Version: bundledVersion},
 		Drift:  []host.DriftEntry{{Kind: "job", Name: "db", Detail: "the job was stopped"}},
 	}}}
 
@@ -104,13 +110,13 @@ func TestRun_StackValidate_EnvVar(t *testing.T) {
 func TestWritePlan_ServerNotes(t *testing.T) {
 	t.Parallel()
 
-	plan := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
-		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall,
-		Module:   host.ModuleRef{Name: "db", Version: "1.0.0"},
+	plan := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall,
+		Module:   host.ModuleRef{Name: "db", Version: bundledVersion},
 		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
 		Changes: []host.Change{
 			{Kind: resource.KindJob, Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
-			{Kind: resource.KindJob, Namespace: "apps", Name: riggerRelease, Action: host.ActionCreate, Error: "Permission denied"},
+			{Kind: resource.KindJob, Namespace: appsNamespace, Name: riggerRelease, Action: host.ActionCreate, Error: permissionDenied},
 		},
 	}}}
 
@@ -137,7 +143,7 @@ func TestPlanResult(t *testing.T) {
 	t.Parallel()
 
 	release := func(c ...host.Change) rigger.ReleasePlan {
-		return rigger.ReleasePlan{Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall, Changes: c}
+		return rigger.ReleasePlan{Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall, Changes: c}
 	}
 
 	tests := []struct {
@@ -149,7 +155,7 @@ func TestPlanResult(t *testing.T) {
 		{name: "changes", plan: &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db"})}}, expected: exitChanges},
 		{
 			name:     "refused",
-			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db", Error: "Permission denied"})}},
+			plan:     &rigger.StackPlan{Releases: []rigger.ReleasePlan{release(host.Change{Kind: resource.KindJob, Name: "db", Error: permissionDenied})}},
 			expected: exitError,
 		},
 	}
@@ -175,11 +181,11 @@ func TestPlanResult(t *testing.T) {
 func TestWriteStackPlan(t *testing.T) {
 	t.Parallel()
 
-	refused := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
-		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall,
-		Changes: []host.Change{{Kind: resource.KindJob, Name: "db", Action: host.ActionCreate, Error: "Permission denied"}},
+	refused := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall,
+		Changes: []host.Change{{Kind: resource.KindJob, Name: "db", Action: host.ActionCreate, Error: permissionDenied}},
 	}}}
-	accepted := &rigger.StackPlan{Stack: "site", Region: "eu"}
+	accepted := &rigger.StackPlan{Stack: siteStack, Region: "eu"}
 
 	tests := []struct {
 		name     string
@@ -188,9 +194,9 @@ func TestWriteStackPlan(t *testing.T) {
 		apply    bool
 		expected []string
 	}{
-		{name: "apply --json refused", plan: refused, json: true, apply: true, expected: []string{`"plan"`, `"outcomes": []`, "Permission denied"}},
+		{name: "apply --json refused", plan: refused, json: true, apply: true, expected: []string{`"plan"`, `"outcomes": []`, permissionDenied}},
 		{name: "apply --json accepted", plan: accepted, json: true, apply: true},
-		{name: "plan --json", plan: refused, json: true, expected: []string{`"stack": "site"`, "Permission denied"}},
+		{name: "plan --json", plan: refused, json: true, expected: []string{`"stack": "site"`, permissionDenied}},
 		{name: "apply", plan: refused, apply: true, expected: []string{"stack site, region eu", "refused: Permission denied"}},
 	}
 

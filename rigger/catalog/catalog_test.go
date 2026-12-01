@@ -13,6 +13,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/index"
 )
 
+// webStackEntry is the file of the stack web of the index of the tests.
+const webStackEntry = "stacks/n/norca/web.json"
+
 const (
 	acme   = "acme"
 	norca  = "norca"
@@ -67,7 +70,7 @@ func globalIndex(t *testing.T) fstest.MapFS {
 	return fstest.MapFS{
 		"modules/n/norca/nats.json": entry(t, norca, nats, "1.0.0", "1.2.0", "1.9.0", "1.10.0"),
 		"modules/a/acme/redis.json": entry(t, acme, redis, "0.1.0"),
-		"stacks/n/norca/web.json":   entry(t, norca, "web", "2.0.0"),
+		webStackEntry:               entry(t, norca, "web", "2.0.0"),
 		"namespaces/norca.json":     {Data: []byte("{}")},
 		index.AdvisoriesFile:        {Data: advisories},
 		"README.md":                 {Data: []byte("# the registry\n")},
@@ -119,9 +122,9 @@ func TestGlobal_Skipped(t *testing.T) {
 		skipped string
 	}{
 		{name: "invalid entry", file: "modules/n/norca/nats.json", data: `{"namespace":"norca","name":"nats","versions":[{"version":"x"}]}`, skipped: "modules/n/norca/nats.json"},
-		{name: "a newer format", file: "stacks/n/norca/web.json", data: `{"format":2,"namespace":"norca","name":"web","versions":[]}`, skipped: "stacks/n/norca/web.json"},
+		{name: "a newer format", file: webStackEntry, data: `{"format":2,"namespace":"norca","name":"web","versions":[]}`, skipped: webStackEntry},
 		{name: "wrong letter", file: "modules/x/norca/nats.json", data: `{}`, skipped: "not where an entry of norca/nats belongs"},
-		{name: "unknown field", file: "stacks/n/norca/web.json", data: `{"namespace":"norca","name":"web","versions":[],"extra":1}`},
+		{name: "unknown field", file: webStackEntry, data: `{"namespace":"norca","name":"web","versions":[],"extra":1}`},
 	}
 
 	for _, tt := range tests {

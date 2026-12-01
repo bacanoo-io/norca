@@ -97,7 +97,7 @@ func TestRun_OCITagMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	moved := oci.Module{Name: "greeter", Version: "1.0.0", Path: "."}
+	moved := oci.Module{Name: "greeter", Version: bundledVersion, Path: "."}
 	if _, err := oci.NewClient().Push(t.Context(), strings.TrimPrefix(repo, "oci://"), moved, layer); err != nil {
 		t.Fatal(err)
 	}

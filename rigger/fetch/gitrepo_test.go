@@ -63,7 +63,7 @@ func testRepo(t *testing.T) (dir, first, second string) {
 
 	first = commit("1.0.0")
 
-	if _, err := r.CreateTag("web/v1.0.0", mustHash(t, r), nil); err != nil {
+	if _, err := r.CreateTag(webTag, mustHash(t, r), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -136,7 +136,7 @@ func TestGitLocalRepository(t *testing.T) {
 
 	repo, first, second := testRepo(t)
 	f := New(t.TempDir())
-	req := source.Request{Kind: source.KindGit, Source: repo, Repository: repo, Path: "modules/web", TagPrefix: "web/v"}
+	req := source.Request{Kind: source.KindGit, Source: repo, Repository: repo, Path: webPath, TagPrefix: "web/v"}
 
 	checkVersions(t, f, req, first, second)
 
@@ -425,7 +425,7 @@ func commitInMemory(t *testing.T, files map[string]string) (*git.Repository, str
 func TestWriteTree_NamesByCase(t *testing.T) {
 	t.Parallel()
 
-	r, commit := commitInMemory(t, map[string]string{"README": "upper\n", "readme": "lower\n", "metadata.hcl": "module {}\n"})
+	r, commit := commitInMemory(t, map[string]string{"README": "upper\n", "readme": "lower\n", "metadata.hcl": emptyModule})
 
 	probe := t.TempDir()
 	write(t, filepath.Join(probe, "Probe"), "")

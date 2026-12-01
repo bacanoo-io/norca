@@ -6,6 +6,7 @@ package rigger_test
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -55,6 +56,28 @@ func requiresEngine(t *testing.T, f *fakeCluster, opts ...rigger.Option) *rigger
 	return e
 }
 
+// requiringStack is the stack of TestPlanStack_RequiresModule: a module
+// that requires the store when, with the variable dumps, and the store of
+// the version inStack in the stack (none for "").
+func requiringStack(inStack, when string, dumps bool) fstest.MapFS {
+	stack := needsStack
+	if inStack != "" {
+		stack += storeBlock
+	}
+
+	files := stackFiles(strings.Replace(stack, "%DUMPS%", strconv.FormatBool(dumps), 1))
+	files["s/modules/needs/"+metadataFile] = requiringModule(when)
+	files["s/modules/needs/"+variablesFile] = &fstest.MapFile{Data: []byte("variable \"dumps\" {\n  default = false\n}\n")}
+
+	if inStack != "" {
+		files["s/modules/store/"+metadataFile] = &fstest.MapFile{
+			Data: []byte("module {\n  name    = \"" + storeModule + "\"\n  version = \"" + inStack + "\"\n}\n"),
+		}
+	}
+
+	return files
+}
+
 // A module that requires another is planned only next to one that fits: in
 // the stack, or installed in its namespace.
 func TestPlanStack_RequiresModule(t *testing.T) {
@@ -84,25 +107,7 @@ func TestPlanStack_RequiresModule(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			stack, dumps := needsStack, "false"
-			if tt.dumps {
-				dumps = "true"
-			}
-
-			if tt.inStack != "" {
-				stack += storeBlock
-			}
-
-			files := stackFiles(strings.Replace(stack, "%DUMPS%", dumps, 1))
-			files["s/modules/needs/"+metadataFile] = requiringModule(tt.when)
-			files["s/modules/needs/"+variablesFile] = &fstest.MapFile{Data: []byte("variable \"dumps\" {\n  default = false\n}\n")}
-
-			if tt.inStack != "" {
-				files["s/modules/store/"+metadataFile] = &fstest.MapFile{
-					Data: []byte("module {\n  name    = \"" + storeModule + "\"\n  version = \"" + tt.inStack + "\"\n}\n"),
-				}
-			}
-
+			files := requiringStack(tt.inStack, tt.when, tt.dumps)
 			f := newFakeCluster()
 
 			if tt.installed != "" {

@@ -99,7 +99,7 @@ func TestFetcher_IndexTreesRemoved(t *testing.T) {
 func TestFetcher_StaleTemporariesRemoved(t *testing.T) {
 	t.Parallel()
 
-	repo := repoOnDisk(t, map[string]string{"modules/web/metadata.hcl": "module {}\n"}, "web/v1.0.0")
+	repo := repoOnDisk(t, map[string]string{webMetadata: emptyModule}, webTag)
 	f := New(t.TempDir())
 	parent := filepath.Dir(f.TreeDir(repo, "0123456789abcdef0123456789abcdef01234567"))
 
@@ -112,7 +112,7 @@ func TestFetcher_StaleTemporariesRemoved(t *testing.T) {
 
 	age(t, stale, 25*time.Hour)
 
-	if _, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: "modules/web", Ref: "web/v1.0.0"}); err != nil {
+	if _, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: webPath, Ref: webTag}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -131,13 +131,13 @@ func TestFetcher_StaleTemporariesRemoved(t *testing.T) {
 func TestFetcher_Clean(t *testing.T) {
 	t.Parallel()
 
-	repo := repoOnDisk(t, map[string]string{"modules/web/metadata.hcl": "module {}\n"}, "web/v1.0.0")
+	repo := repoOnDisk(t, map[string]string{webMetadata: emptyModule}, webTag)
 
 	for _, all := range []bool{false, true} {
 		cache := t.TempDir()
 		f := New(cache)
 
-		if _, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: "modules/web", Ref: "web/v1.0.0"}); err != nil {
+		if _, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: webPath, Ref: webTag}); err != nil {
 			t.Fatal(err)
 		}
 

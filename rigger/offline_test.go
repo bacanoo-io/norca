@@ -120,7 +120,7 @@ func TestLoadStack_GlobalWithoutIndex(t *testing.T) {
 
 	listings := map[string]*source.Listing{}
 
-	for name, digest := range map[string]string{"web": moduleDigest, "data": stackDigest} {
+	for name, digest := range map[string]string{webName: moduleDigest, "data": stackDigest} {
 		sig, err := sign.Sign(key, digest, name, publishedVersion)
 		if err != nil {
 			t.Fatal(err)

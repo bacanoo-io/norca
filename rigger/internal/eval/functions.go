@@ -164,7 +164,7 @@ var jsonDecode = function.New(&function.Spec{
 
 // allTrue is true when every item of a list of booleans is true.
 var allTrue = function.New(&function.Spec{
-	Params: []function.Parameter{{Name: "list", Type: cty.List(cty.Bool)}},
+	Params: []function.Parameter{{Name: paramList, Type: cty.List(cty.Bool)}},
 	Type:   function.StaticReturnType(cty.Bool),
 	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 		result := cty.True
@@ -188,7 +188,7 @@ var allTrue = function.New(&function.Spec{
 
 // anyTrue is true when an item of a list of booleans is true.
 var anyTrue = function.New(&function.Spec{
-	Params: []function.Parameter{{Name: "list", Type: cty.List(cty.Bool)}},
+	Params: []function.Parameter{{Name: paramList, Type: cty.List(cty.Bool)}},
 	Type:   function.StaticReturnType(cty.Bool),
 	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 		result := cty.False

@@ -78,18 +78,12 @@ func digestFiles(m *Module, prefix string, lines map[string]string) error {
 			return err
 		}
 
-		f, err := m.FS.Open(p)
+		sum, err := hashFile(m.FS, p)
 		if err != nil {
 			return err
 		}
-		defer f.Close() //nolint:errcheck // read only
 
-		h := sha256.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return err
-		}
-
-		lines[name] = hex.EncodeToString(h.Sum(nil))
+		lines[name] = sum
 
 		return nil
 	})
@@ -104,6 +98,22 @@ func digestFiles(m *Module, prefix string, lines map[string]string) error {
 	}
 
 	return nil
+}
+
+// hashFile is the SHA-256 of the file p of fsys, in hex.
+func hashFile(fsys fs.FS, p string) (string, error) {
+	f, err := fsys.Open(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close() //nolint:errcheck // read only
+
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // StackDigest returns the tree digest of a published stack (design 7.5):

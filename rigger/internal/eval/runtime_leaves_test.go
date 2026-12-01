@@ -39,15 +39,15 @@ func TestRuntimeReferences_DoNotLeave(t *testing.T) {
 		t.Parallel()
 
 		got, err := RecordedValues(cty.ObjectVal(map[string]cty.Value{
-			"dir":  cty.StringVal(envRef),
-			"dirs": cty.TupleVal([]cty.Value{cty.StringVal("x"), cty.StringVal(envRef)}),
-			"size": cty.NumberIntVal(3),
+			dirKey:  cty.StringVal(envRef),
+			"dirs":  cty.TupleVal([]cty.Value{cty.StringVal("x"), cty.StringVal(envRef)}),
+			sizeVar: cty.NumberIntVal(3),
 		}))
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if _, ok := got["size"]; !ok || len(got) != 1 {
+		if _, ok := got[sizeVar]; !ok || len(got) != 1 {
 			t.Errorf("RecordedValues() = %v, want size alone", got)
 		}
 	})

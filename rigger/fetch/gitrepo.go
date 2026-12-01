@@ -352,41 +352,7 @@ func (f *Fetcher) updateMirror(ctx context.Context, url, dir string, auth transp
 	defer endProxy()
 
 	if _, err := git.PlainOpen(dir); err == nil {
-		r, err := boundedRepo(dir, budget)
-		if err != nil {
-			return nil, err
-		}
-
-		err = r.FetchContext(ctx, &git.FetchOptions{
-			RemoteName:   "origin",
-			RefSpecs:     []config.RefSpec{"+refs/*:refs/*"},
-			Auth:         auth,
-			Prune:        true,
-			Force:        true,
-			Tags:         git.AllTags,
-			ProxyOptions: proxyOpts,
-		})
-
-		switch {
-		case budget.wasExceeded():
-			budget.closeFiles()
-			removeTempPacks(dir)
-
-			return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), budget.err())
-		case err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate):
-			return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), err)
-		}
-
-		m, err := git.PlainOpen(dir)
-		if err != nil {
-			return nil, err
-		}
-
-		if err := followHead(ctx, m, auth, proxyOpts); err != nil {
-			return nil, fmt.Errorf("git ls-remote %s: %w", source.Redact(url), err)
-		}
-
-		return m, nil
+		return fetchMirror(ctx, url, dir, auth, proxyOpts, budget)
 	}
 
 	if err := os.MkdirAll(filepath.Dir(dir), 0o750); err != nil {
@@ -531,10 +497,57 @@ func followHead(ctx context.Context, r *git.Repository, auth transport.AuthMetho
 			return r.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, ref.Target()))
 		case plumbing.HashReference:
 			return r.Storer.SetReference(plumbing.NewHashReference(plumbing.HEAD, ref.Hash()))
+		case plumbing.InvalidReference:
 		}
 	}
 
 	return nil
+}
+
+// fetchMirror fetches the existing mirror in dir from url within budget,
+// and makes its HEAD follow that of the origin (updateMirror).
+func fetchMirror(
+	ctx context.Context,
+	url, dir string,
+	auth transport.AuthMethod,
+	proxyOpts transport.ProxyOptions,
+	budget *mirrorBudget,
+) (*git.Repository, error) {
+	r, err := boundedRepo(dir, budget)
+	if err != nil {
+		return nil, err
+	}
+
+	err = r.FetchContext(ctx, &git.FetchOptions{
+		RemoteName:   "origin",
+		RefSpecs:     []config.RefSpec{"+refs/*:refs/*"},
+		Auth:         auth,
+		Prune:        true,
+		Force:        true,
+		Tags:         git.AllTags,
+		ProxyOptions: proxyOpts,
+	})
+
+	switch {
+	case budget.wasExceeded():
+		budget.closeFiles()
+		removeTempPacks(dir)
+
+		return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), budget.err())
+	case err != nil && !errors.Is(err, git.NoErrAlreadyUpToDate):
+		return nil, fmt.Errorf("git fetch %s: %w", source.Redact(url), err)
+	}
+
+	m, err := git.PlainOpen(dir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := followHead(ctx, m, auth, proxyOpts); err != nil {
+		return nil, fmt.Errorf("git ls-remote %s: %w", source.Redact(url), err)
+	}
+
+	return m, nil
 }
 
 // headCommit returns the commit of HEAD.

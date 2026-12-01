@@ -101,7 +101,7 @@ func (m *Module) decodeMetadata(file *hcl.File) hcl.Diagnostics {
 			"metadata.hcl of a module holds a module block with its name and version.")}
 	}
 
-	md2, moreDiags := md.Module.metadata(blockRange(file.Body, "module"), "module")
+	md2, moreDiags := md.Module.metadata(blockRange(file.Body, blockModule), blockModule)
 	m.Metadata, diags = md2, append(diags, moreDiags...)
 
 	if r := md.Module.Requires; r != nil {
@@ -142,29 +142,7 @@ func (b *moduleBlock) metadata(rng hcl.Range, what string) (module.Metadata, hcl
 			fmt.Sprintf("%q is not a category: %s.", b.Category, strings.Join(module.Categories, ", "))))
 	}
 
-	// The servers check requires.norca with the constraints of Rigger, the
-	// ones of required_version.
-	if r := b.Requires; r != nil && r.Norca != "" {
-		if _, err := version.ParseConstraint(r.Norca); err != nil {
-			diags = append(diags, errorAt(rng, "Invalid Norca requirement",
-				fmt.Sprintf("requires.norca %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.", r.Norca, err)))
-		}
-	}
-
-	// A plan reads the version of a required module as requirement does.
-	if r := b.Requires; r != nil {
-		for _, rm := range r.Modules {
-			if rm.Version == "" {
-				continue
-			}
-
-			if _, err := version.ParseConstraint(rm.Version); err != nil {
-				diags = append(diags, errorAt(rangeOf(rm.Body), "Invalid requirement",
-					fmt.Sprintf("requires.module %q: %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.",
-						rm.Name, rm.Version, err)))
-			}
-		}
-	}
+	diags = append(diags, b.requiresDiags(rng)...)
 
 	md := module.Metadata{
 		Name: b.Name, Version: b.Version, Description: b.Description, URL: b.URL,
@@ -180,6 +158,40 @@ func (b *moduleBlock) metadata(rng hcl.Range, what string) (module.Metadata, hcl
 	}
 
 	return md, diags
+}
+
+// requiresDiags checks the constraints of the requires block of b.
+func (b *moduleBlock) requiresDiags(rng hcl.Range) hcl.Diagnostics {
+	r := b.Requires
+	if r == nil {
+		return nil
+	}
+
+	var diags hcl.Diagnostics
+
+	// The servers check requires.norca with the constraints of Rigger, the
+	// ones of required_version.
+	if r.Norca != "" {
+		if _, err := version.ParseConstraint(r.Norca); err != nil {
+			diags = append(diags, errorAt(rng, "Invalid Norca requirement",
+				fmt.Sprintf("requires.norca %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.", r.Norca, err)))
+		}
+	}
+
+	// A plan reads the version of a required module as requirement does.
+	for _, rm := range r.Modules {
+		if rm.Version == "" {
+			continue
+		}
+
+		if _, err := version.ParseConstraint(rm.Version); err != nil {
+			diags = append(diags, errorAt(rangeOf(rm.Body), "Invalid requirement",
+				fmt.Sprintf("requires.module %q: %q is no version constraint such as \">= 0.3.0\" or \"~> 0.3\": %s.",
+					rm.Name, rm.Version, err)))
+		}
+	}
+
+	return diags
 }
 
 // stackMetadataFile is metadata.hcl of a published stack (design 7.5).
@@ -270,7 +282,7 @@ func ReadMetadata(fsys fs.FS, dir string) (module.Metadata, hcl.Diagnostics) {
 
 	switch {
 	case md.Module != nil:
-		return md.Module.metadata(blockRange(file.Body, "module"), "module")
+		return md.Module.metadata(blockRange(file.Body, blockModule), blockModule)
 	case md.Stack != nil:
 		return md.Stack.metadata(blockRange(file.Body, "stack"), "stack")
 	default:

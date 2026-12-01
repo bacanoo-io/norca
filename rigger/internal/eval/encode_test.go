@@ -31,7 +31,7 @@ const (
 	confEscaped = ` | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" | replaceAll "\n" "\\n" | replaceAll "\r" "\\r"` +
 		` | replaceAll "\t" "\\t"`
 	jsonEscaped = ` | toJSON | trimPrefix "\"" | trimSuffix "\""`
-	pwFail      = `{{ sprig_fail "the secret app has no item password" }}`
+	pwFail      = `{{ sprig_fail "the secret app has no item password" }}` //nolint:gosec // G101: the text of a template, no credential
 	routes      = `{{ $first := true }}{{ range nomadService "c" }}{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}{{ if $first }}, {{ else }}, {{ end }}{{ $first = false }}"r://{{ .Address }}:{{ .Port }}"{{ end }}{{ end }}`
 )
 
@@ -63,13 +63,13 @@ const (
 // encodeInput is the value all encoders write.
 func encodeInput() cty.Value {
 	return cty.ObjectVal(map[string]cty.Value{
-		"name":  cty.StringVal(`a "quoted"` + "\nname"),
-		"port":  cty.NumberIntVal(4222),
-		"ratio": cty.NumberFloatVal(0.5),
-		"debug": cty.False,
-		"tls":   cty.NullVal(cty.DynamicPseudoType),
+		nameAttr: cty.StringVal(`a "quoted"` + "\nname"),
+		"port":   cty.NumberIntVal(4222),
+		"ratio":  cty.NumberFloatVal(0.5),
+		"debug":  cty.False,
+		"tls":    cty.NullVal(cty.DynamicPseudoType),
 		"store": cty.ObjectVal(map[string]cty.Value{
-			"dir": cty.StringVal(runref.Part{Kind: runref.KindEnv, Name: "NORCA_ALLOC_DIR"}.String() + "/data"),
+			dirKey: cty.StringVal(runref.Part{Kind: runref.KindEnv, Name: "NORCA_ALLOC_DIR"}.String() + "/data"),
 		}),
 		"my users": cty.TupleVal([]cty.Value{cty.ObjectVal(map[string]cty.Value{
 			"user": cty.StringVal("app"),

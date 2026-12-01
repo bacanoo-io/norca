@@ -25,7 +25,7 @@ import (
 func silentListener(t *testing.T) string {
 	t.Helper()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,9 @@ func silentListener(t *testing.T) string {
 			}
 
 			mu.Lock()
+
 			conns = append(conns, conn)
+
 			mu.Unlock()
 		}
 	}()
@@ -125,7 +127,7 @@ func TestFetcher_HangingSSH(t *testing.T) {
 func TestFetcher_SSHWithoutCredentials(t *testing.T) {
 	t.Parallel()
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +173,7 @@ func TestFetcher_SSHWithoutCredentials(t *testing.T) {
 	}
 
 	_ = ln.Close()
+
 	dialled.Wait()
 
 	if len(accepted) > 0 {
@@ -184,6 +187,7 @@ func TestFetcher_SSHWithoutCredentials(t *testing.T) {
 //nolint:paralleltest // it sets a variable of go-git for the process
 func TestIgnoreSSHConfig(t *testing.T) {
 	saved := gitssh.DefaultSSHConfig
+
 	t.Cleanup(func() { gitssh.DefaultSSHConfig = saved })
 
 	IgnoreSSHConfig()

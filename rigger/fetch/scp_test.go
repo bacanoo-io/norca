@@ -60,7 +60,7 @@ func TestFetcher_SSHAddresses(t *testing.T) {
 		{name: "scp, a host without a dot", address: "git@gitea:org/repo", user: gitUser, host: "gitea", remote: sshPath},
 		{
 			name: "scp, a module", address: "git@example.com:org/repo//modules/web", repository: "git@example.com:org/repo",
-			path: "modules/web", user: gitUser, host: sshHost, remote: sshPath,
+			path: webPath, user: gitUser, host: sshHost, remote: sshPath,
 		},
 		{name: "ssh, a user", address: "ssh://deploy@example.com/org/repo", user: "deploy", host: sshHost, remote: "/org/repo"},
 	}

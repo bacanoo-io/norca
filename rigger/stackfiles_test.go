@@ -405,7 +405,7 @@ func TestModule_ArchiveAndLoadModuleFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, err := loaded.Digest(); err != nil || got != want || loaded.Metadata().Name != "web" {
+	if got, err := loaded.Digest(); err != nil || got != want || loaded.Metadata().Name != webName {
 		t.Errorf("loaded %s digest %s (%v), want web digest %s", loaded.Metadata().Name, got, err, want)
 	}
 

@@ -77,7 +77,7 @@ func writeFile(t *testing.T, p, data string) {
 func publishedRegistry(t *testing.T) (repo, reg, entry, keys string) {
 	t.Helper()
 
-	repo = greeterRepo(t, "1.0.0")
+	repo = greeterRepo(t, bundledVersion)
 	keys = publishEnv(t)
 
 	module := filepath.Join(repo, "modules", "greeter")
@@ -297,6 +297,8 @@ func TestRun_IndexUpdate_ReplacesTheEntry(t *testing.T) {
 // A namespace that fails is reported and the others are updated: one
 // repository that is gone does not stop the registry on every run. The
 // update exits 1, naming it.
+//
+//nolint:paralleltest // publishedRegistry sets the environment of the publish (t.Setenv)
 func TestRun_IndexUpdate_NamespaceFails(t *testing.T) {
 	repo, reg, entry, keys := publishedRegistry(t)
 
@@ -324,6 +326,8 @@ func TestRun_IndexUpdate_NamespaceFails(t *testing.T) {
 // A tag of a version that is a listed one written otherwise (build
 // metadata) is an outcome of the tag, not a failure of every update while
 // the tag is there.
+//
+//nolint:paralleltest // publishedRegistry sets the environment of the publish (t.Setenv)
 func TestRun_IndexUpdate_SameVersionOtherwise(t *testing.T) {
 	repo, reg, entry, keys := publishedRegistry(t)
 

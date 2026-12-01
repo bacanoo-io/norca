@@ -65,7 +65,7 @@ func TestFetcher_SetLimits(t *testing.T) {
 
 	const metadataFile = "metadata.hcl"
 
-	metadata := []byte("module {}\n")
+	metadata := []byte(emptyModule)
 
 	tests := []struct {
 		name    string

@@ -11,6 +11,12 @@ import (
 	"github.com/zclconf/go-cty/cty"
 )
 
+// sizeVar is a variable of a number of the tests.
+const sizeVar = "size"
+
+// namesVar is a variable of a list of names of the tests.
+const namesVar = "names"
+
 // hashedTwo is how the digest holds the sensitive number 2.
 func hashedTwo() string {
 	sum := sha256.Sum256([]byte("2"))
@@ -28,7 +34,7 @@ func TestDigestValues(t *testing.T) {
 		value    cty.Value
 		expected string
 	}{
-		{name: "list", value: cty.ListVal([]cty.Value{one, two}), expected: `[1,2]`},
+		{name: paramList, value: cty.ListVal([]cty.Value{one, two}), expected: `[1,2]`},
 		{name: "empty list", value: cty.ListValEmpty(cty.Number), expected: `[]`},
 		{name: "set", value: cty.SetVal([]cty.Value{two, one}), expected: `[1,2]`},
 		{name: "map", value: cty.MapVal(map[string]cty.Value{"b": two, "a": one}), expected: `{"a":1,"b":2}`},
@@ -87,18 +93,18 @@ func TestTypedValues(t *testing.T) {
 
 	secret := cty.StringVal("pw").Mark(Sensitive)
 	given := cty.ObjectVal(map[string]cty.Value{
-		"size":  cty.StringVal("1"),
-		"names": cty.TupleVal([]cty.Value{cty.StringVal("a"), secret}),
+		sizeVar:  cty.StringVal("1"),
+		namesVar: cty.TupleVal([]cty.Value{cty.StringVal("a"), secret}),
 	})
 	vars := cty.ObjectVal(map[string]cty.Value{
-		"size":    cty.NumberIntVal(1),
-		"names":   cty.ListVal([]cty.Value{cty.StringVal("a"), cty.StringVal("pw")}),
+		sizeVar:   cty.NumberIntVal(1),
+		namesVar:  cty.ListVal([]cty.Value{cty.StringVal("a"), cty.StringVal("pw")}),
 		"default": cty.True,
 	})
 
 	got := TypedValues(given, vars)
 
-	if !got.Type().Equals(cty.Object(map[string]cty.Type{"size": cty.Number, "names": cty.List(cty.String)})) {
+	if !got.Type().Equals(cty.Object(map[string]cty.Type{sizeVar: cty.Number, namesVar: cty.List(cty.String)})) {
 		t.Fatalf("TypedValues() is a %s, want the given attributes with the types of the variables", got.Type().FriendlyName())
 	}
 
@@ -107,7 +113,7 @@ func TestTypedValues(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(recorded) != 1 || recorded["size"] == nil {
+	if len(recorded) != 1 || recorded[sizeVar] == nil {
 		t.Errorf("recorded %v, want size only: names holds a sensitive value", recorded)
 	}
 }

@@ -70,7 +70,7 @@ func TestRun_SensitiveValueFileLine(t *testing.T) {
 func TestStackValidate_FetchedDiagnostics(t *testing.T) {
 	const local = "LOCAL FILE OF THE SAME NAME"
 
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	reg, key := publishedGreeter(t, repo)
 
 	dir := greetingStack(t, repo)

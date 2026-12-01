@@ -79,17 +79,9 @@ func (w *tomlWriter) table(path []string, v cty.Value) error {
 		case isList(item) && isTableArray(item):
 			arrays = append(arrays, k)
 		default:
-			s, err := tomlInline(item)
-			if err != nil {
-				return fmt.Errorf("%s: %w", k, err)
+			if err := w.keyValue(k, item); err != nil {
+				return err
 			}
-
-			key, err := tomlKeyText(k)
-			if err != nil {
-				return fmt.Errorf("%s: %w", k, err)
-			}
-
-			w.b.WriteString(key + " = " + s + "\n")
 		}
 	}
 
@@ -109,23 +101,48 @@ func (w *tomlWriter) table(path []string, v cty.Value) error {
 	}
 
 	for _, k := range arrays {
-		sub := append(append([]string{}, path...), k)
-
-		for it := m[k].ElementIterator(); it.Next(); {
-			_, item := it.Element()
-
-			header, err := tomlPath(sub)
-			if err != nil {
-				return err
-			}
-
-			w.b.WriteString("\n[[" + header + "]]\n")
-
-			if err := w.table(sub, item); err != nil {
-				return fmt.Errorf("%s: %w", k, err)
-			}
+		if err := w.tableArray(append(append([]string{}, path...), k), m[k]); err != nil {
+			return err
 		}
 	}
+
+	return nil
+}
+
+// tableArray writes the tables of the list v, the array of tables at path
+// (a key of the table it is in, the last of path).
+func (w *tomlWriter) tableArray(path []string, v cty.Value) error {
+	header, err := tomlPath(path)
+	if err != nil {
+		return err
+	}
+
+	for it := v.ElementIterator(); it.Next(); {
+		_, item := it.Element()
+
+		w.b.WriteString("\n[[" + header + "]]\n")
+
+		if err := w.table(path, item); err != nil {
+			return fmt.Errorf("%s: %w", path[len(path)-1], err)
+		}
+	}
+
+	return nil
+}
+
+// keyValue writes the key k with its value inline.
+func (w *tomlWriter) keyValue(k string, item cty.Value) error {
+	s, err := tomlInline(item)
+	if err != nil {
+		return fmt.Errorf("%s: %w", k, err)
+	}
+
+	key, err := tomlKeyText(k)
+	if err != nil {
+		return fmt.Errorf("%s: %w", k, err)
+	}
+
+	w.b.WriteString(key + " = " + s + "\n")
 
 	return nil
 }

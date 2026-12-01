@@ -398,16 +398,9 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		commit: s.sourceCommit(),
 	}
 
-	// The generated values of the stack and its parts, by namespace.
-	existing := map[string]map[string]string{}
-
-	for _, ns := range eval.StackNamespaces(s.s) {
-		values, err := e.readGenerated(ctx, plan.Stack, ns)
-		if err != nil {
-			return nil, errorDiags("Generated values not read", fmt.Errorf("namespace %s: %w", ns, err))
-		}
-
-		existing[ns] = values
+	existing, err := e.readAllGenerated(ctx, plan.Stack, eval.StackNamespaces(s.s))
+	if err != nil {
+		return nil, errorDiags("Generated values not read", err)
 	}
 
 	evalCtx, cancel := e.evaluationContext(ctx)
@@ -437,7 +430,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		plan.Outputs = append(plan.Outputs, Output(o))
 	}
 
-	moreDiags, err := e.planReleases(ctx, plan, res)
+	moreDiags, err = e.planReleases(ctx, plan, res)
 	if err != nil {
 		return nil, append(diags, errorDiags("Releases not compared", err)...)
 	}
@@ -453,6 +446,23 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	}
 
 	return plan, diags
+}
+
+// readAllGenerated reads the generated values of the stack and its parts,
+// by namespace.
+func (e *Engine) readAllGenerated(ctx context.Context, stack string, namespaces []string) (map[string]map[string]string, error) {
+	existing := make(map[string]map[string]string, len(namespaces))
+
+	for _, ns := range namespaces {
+		values, err := e.readGenerated(ctx, stack, ns)
+		if err != nil {
+			return nil, fmt.Errorf("namespace %s: %w", ns, err)
+		}
+
+		existing[ns] = values
+	}
+
+	return existing, nil
 }
 
 // readGenerated reads the generated values of the stack in a namespace.
@@ -660,9 +670,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 
 	// A release of the same content that no stack owns becomes the stack's;
 	// one that did not succeed is applied again.
-	unchanged := current.Status == host.StatusDeployed &&
-		current.Digest == req.Digest && current.Module.Digest == req.Module.Digest && current.Owner == owner
-	if unchanged && rp.TakesOver == "" {
+	if sameRelease(current, req, owner) && rp.TakesOver == "" {
 		// The same content may differ in the cluster: a resource changed or
 		// removed there is applied again (design 9.3).
 		drift, err := e.releases.Drift(ctx, ref)
@@ -682,6 +690,14 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 	rp.Action = ActionUpgrade
 
 	return e.serverPlan(ctx, rp)
+}
+
+// sameRelease reports whether the current revision of a release is the
+// request of owner, deployed: the same digests of the release and of its
+// module.
+func sameRelease(current host.Revision, req host.ApplyRequest, owner string) bool {
+	return current.Status == host.StatusDeployed &&
+		current.Digest == req.Digest && current.Module.Digest == req.Module.Digest && current.Owner == owner
 }
 
 // planNewRelease plans a release of a stack that does not exist yet. The servers check

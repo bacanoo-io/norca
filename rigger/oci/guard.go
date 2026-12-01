@@ -52,8 +52,9 @@ func scopeOf(a netip.Addr) addrScope {
 // nearer to this machine than its own.
 var errNearer = errors.New("a registry leads to an address nearer to this machine than its own")
 
-// maxScopes bounds the registries a client keeps the scope of; past it it
-// starts again with none, and a registry is public until it is dialled.
+// maxScopes bounds the registries a client keeps the scope of; past that
+// bound it starts again with none, and a registry is public until it is
+// dialled.
 const maxScopes = 256
 
 // registryKey is the key of the context value of a request: the address
@@ -95,7 +96,7 @@ func dialAddr(u *url.URL) string {
 // as it is: what it connects to the client can't see, and the names are
 // still checked (mayBeLocal).
 func (c *Client) newTransport() *http.Transport {
-	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the type of net/http
+	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:errcheck,forcetypeassert // the type of net/http
 	t.Proxy = func(req *http.Request) (*url.URL, error) {
 		u, err := http.ProxyFromEnvironment(req)
 		if u != nil {

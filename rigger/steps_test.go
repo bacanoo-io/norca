@@ -15,6 +15,9 @@ import (
 	rigger "github.com/bacanoo-io/norca/rigger"
 )
 
+// localsFile is the file of the locals of a module.
+const localsFile = "locals.hcl"
+
 // stepsEngine is an engine with the limits of steps and of time given.
 func stepsEngine(t *testing.T, steps int, d time.Duration) *rigger.Engine {
 	t.Helper()
@@ -79,8 +82,8 @@ func TestEvaluate_Steps(t *testing.T) {
 			t.Parallel()
 
 			diags := evaluateFiles(t, stepsEngine(t, 1000, time.Minute), fstest.MapFS{
-				"locals.hcl": {Data: []byte("locals {\n  x = " + tt.local + "\n}\n")},
-				"files/t":    {Data: []byte("%{for a in range(1000)}%{for b in range(2)}${b}%{endfor}%{endfor}")},
+				localsFile: {Data: []byte("locals {\n  x = " + tt.local + "\n}\n")},
+				"files/t":  {Data: []byte("%{for a in range(1000)}%{for b in range(2)}${b}%{endfor}%{endfor}")},
 			})
 
 			switch {
@@ -103,7 +106,7 @@ func TestEvaluate_TimeInsideAnExpression(t *testing.T) {
 	start := time.Now()
 
 	diags := evaluateFiles(t, e, fstest.MapFS{
-		"locals.hcl": {Data: []byte("locals {\n  big = length(flatten([for a in range(1024) : [for b in range(1024) : a + b]]))\n}\n")},
+		localsFile: {Data: []byte("locals {\n  big = length(flatten([for a in range(1024) : [for b in range(1024) : a + b]]))\n}\n")},
 	})
 
 	if took := time.Since(start); took > 5*time.Second {
@@ -148,7 +151,7 @@ func TestEvaluate_StepsNameTheSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	diags := evaluateFiles(t, e, fstest.MapFS{"locals.hcl": {Data: []byte("locals {\n  x = [for a in range(20) : a]\n}\n")}})
+	diags := evaluateFiles(t, e, fstest.MapFS{localsFile: {Data: []byte("locals {\n  x = [for a in range(20) : a]\n}\n")}})
 
 	if expected := "more than 10 steps, the limit of the engine (the setting steps of the test)"; !strings.Contains(diags.Error(), expected) {
 		t.Errorf("Evaluate() = %.300q, want %q", diags.Error(), expected)

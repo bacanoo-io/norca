@@ -70,7 +70,7 @@ func TestEngine_SyntaxLimits(t *testing.T) {
 		return diags
 	}
 
-	const locals = "locals.hcl"
+	const locals = localsFile
 
 	tests := []struct {
 		name     string
@@ -126,7 +126,7 @@ func TestEngine_ForInConstant(t *testing.T) {
 
 	const notConstant = "Not a constant"
 
-	t.Run("default", func(t *testing.T) {
+	t.Run(defaultKey, func(t *testing.T) {
 		t.Parallel()
 
 		_, diags := engine(t).LoadModule(t.Context(), fstest.MapFS{

@@ -15,6 +15,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/internal/syntax"
 )
 
+// blockModule is the type of a module block.
+const blockModule = "module"
+
 // LockFile is the name of the lock file of a stack (design 8.3).
 const LockFile = "rigger.lock.hcl"
 
@@ -88,7 +91,7 @@ func ParseLock(src []byte) (*Lock, hcl.Diagnostics) {
 
 // lockSchema has the blocks of a lock file, for their labels.
 var lockSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
-	{Type: "module", LabelNames: []string{"source"}}, {Type: "stack", LabelNames: []string{"source"}},
+	{Type: blockModule, LabelNames: []string{"source"}}, {Type: "stack", LabelNames: []string{"source"}},
 }}
 
 // decodeLock decodes the body of a lock file. A second entry of one source
@@ -107,14 +110,14 @@ func decodeLock(body hcl.Body) (*Lock, hcl.Diagnostics) {
 	var modules, stacks []*hcl.Block
 
 	for _, b := range content.Blocks {
-		if b.Type == "module" {
+		if b.Type == blockModule {
 			modules = append(modules, b)
 		} else {
 			stacks = append(stacks, b)
 		}
 	}
 
-	diags = append(diags, duplicateBlocks(modules, "module")...)
+	diags = append(diags, duplicateBlocks(modules, blockModule)...)
 
 	return &l, append(diags, duplicateBlocks(stacks, "stack")...)
 }
@@ -128,7 +131,7 @@ func (l *Lock) Bytes() []byte {
 		Bytes: []byte("# Written by rigger stack sync: the versions of the modules of the stack and\n# where they were found. Kept in version control; not edited.\n"),
 	}})
 
-	writeEntries(body, "module", l.Modules)
+	writeEntries(body, blockModule, l.Modules)
 	writeEntries(body, "stack", l.Stacks)
 
 	return hclwrite.Format(f.Bytes())

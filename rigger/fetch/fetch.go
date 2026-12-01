@@ -617,37 +617,41 @@ func untar(r io.Reader, dir string, limits Limits, skip *skippedNames) error {
 			return err
 		}
 
-		if err := targz.CheckEntry(h); err != nil {
+		if err := untarEntry(root, tr, h, budget, skip); err != nil {
 			return err
 		}
+	}
+}
 
-		name := path.Clean(h.Name)
+// untarEntry writes the entry h of tr into root (untar).
+func untarEntry(root *os.Root, tr *tar.Reader, h *tar.Header, budget *treeBudget, skip *skippedNames) error {
+	if err := targz.CheckEntry(h); err != nil {
+		return err
+	}
 
-		size := int64(0)
-		if h.Typeflag == tar.TypeReg {
-			size = h.Size
-		}
+	name := path.Clean(h.Name)
 
-		if err := budget.file(name, size); err != nil {
-			return err
-		}
+	size := int64(0)
+	if h.Typeflag == tar.TypeReg {
+		size = h.Size
+	}
 
-		if (h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg) && skip.skip(name) {
-			continue
-		}
+	if err := budget.file(name, size); err != nil {
+		return err
+	}
 
-		switch h.Typeflag {
-		case tar.TypeDir:
-			if err := root.MkdirAll(name, 0o750); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := writeEntry(root, name, budget.reader(name, tr)); err != nil {
-				return err
-			}
-		default:
-			// Links and other entries are not part of a module.
-		}
+	if (h.Typeflag == tar.TypeDir || h.Typeflag == tar.TypeReg) && skip.skip(name) {
+		return nil
+	}
+
+	switch h.Typeflag {
+	case tar.TypeDir:
+		return root.MkdirAll(name, 0o750)
+	case tar.TypeReg:
+		return writeEntry(root, name, budget.reader(name, tr))
+	default:
+		// Links and other entries are not part of a module.
+		return nil
 	}
 }
 

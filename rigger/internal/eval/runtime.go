@@ -12,6 +12,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/internal/runtimeval"
 )
 
+// The names of parameters of functions of the standard library.
+const (
+	paramList    = "list"
+	paramReplace = "replace"
+)
+
 // runtimeParams are, by function, the parameters that take a runtime value
 // (design 4.2): those that move a value as it is (into a list, a map, a
 // string, an encoder). Every other parameter, and every parameter of a
@@ -22,16 +28,16 @@ import (
 var runtimeParams = map[string][]string{
 	"can": {"expression"}, "try": {"expressions"}, "issensitive": {attrValue},
 
-	"chunklist": {"list"}, "coalescelist": {"vals"}, "concat": {"seqs"}, "element": {"list"},
-	"flatten": {"list"}, "keys": {"inputMap"}, "lookup": {"inputMap", "default"}, "merge": {"maps"},
-	"reverse": {"list"}, "setproduct": {"sets"}, "setunion": {"first_set", "other_sets"}, "slice": {"list"},
+	"chunklist": {paramList}, "coalescelist": {"vals"}, "concat": {"seqs"}, "element": {paramList},
+	"flatten": {paramList}, "keys": {"inputMap"}, "lookup": {"inputMap", "default"}, "merge": {"maps"},
+	"reverse": {paramList}, "setproduct": {"sets"}, "setunion": {"first_set", "other_sets"}, "slice": {paramList},
 	"values": {"mapping"}, "zipmap": {"keys", "values"},
 
 	// length reads the length of a string itself, and so refuses a runtime
 	// value that is a string.
 	"length": {attrValue},
 
-	"join": {"separator", "lists"}, "replace": {"replace"}, "regex_replace": {"replace"},
+	"join": {"separator", "lists"}, "replace": {paramReplace}, "regex_replace": {paramReplace},
 	"templatefile": {"vars"},
 
 	"tolist": {"v"}, "tomap": {"v"}, "toset": {"v"}, "tostring": {"v"},

@@ -18,6 +18,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
+// emptyModule is the metadata.hcl of a module that has nothing else.
+const emptyModule = "module {}\n"
+
 // The cache serves in the place of a repository or a registry only when
 // that can't be reached. One that answers and refuses the caller, or says
 // that it has no such thing, is the answer, and so is a request that ended:
@@ -91,7 +94,7 @@ func TestFetcher_CacheOnlyWhenUnreachable(t *testing.T) {
 				f := New(t.TempDir())
 				req := kind.req(address)
 
-				write(t, filepath.Join(kind.dir(f, req), testDir, "metadata.hcl"), "module {}\n")
+				write(t, filepath.Join(kind.dir(f, req), testDir, "metadata.hcl"), emptyModule)
 
 				ctx := answer.ctx
 				if ctx == nil {
@@ -137,7 +140,7 @@ func TestFetcher_CacheOfALocalRepository(t *testing.T) {
 			f := New(t.TempDir())
 			req := source.Request{Kind: source.KindGit, Repository: repo, Ref: testRef, Commit: commit, Path: testDir}
 
-			write(t, filepath.Join(f.TreeDir(repo, commit), testDir, "metadata.hcl"), "module {}\n")
+			write(t, filepath.Join(f.TreeDir(repo, commit), testDir, "metadata.hcl"), emptyModule)
 
 			_, err := f.Fetch(t.Context(), req)
 			if served := err == nil; served != tt.served {

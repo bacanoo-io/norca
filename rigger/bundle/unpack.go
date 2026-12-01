@@ -192,6 +192,7 @@ func ModuleTree(unpacked string, m rigger.SourcedModule, dest string) (err error
 	if err != nil {
 		return err
 	}
+
 	defer src.Close() //nolint:errcheck // read only
 
 	if err := os.MkdirAll(filepath.Dir(dest), 0o750); err != nil {

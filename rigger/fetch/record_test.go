@@ -22,9 +22,9 @@ func TestFetcher_CachedTreeChecked(t *testing.T) {
 
 	const cfg = "modules/web/files/app.cfg"
 
-	repo := repoOnDisk(t, map[string]string{"modules/web/metadata.hcl": "module {}\n", cfg: "original\n"}, "web/v1.0.0")
+	repo := repoOnDisk(t, map[string]string{webMetadata: emptyModule, cfg: "original\n"}, webTag)
 	cache := t.TempDir()
-	req := source.Request{Kind: source.KindGit, Repository: repo, Path: "modules/web", Ref: "web/v1.0.0"}
+	req := source.Request{Kind: source.KindGit, Repository: repo, Path: webPath, Ref: webTag}
 
 	fetched, err := New(cache).Fetch(t.Context(), req)
 	if err != nil {

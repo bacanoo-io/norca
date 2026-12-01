@@ -101,7 +101,7 @@ func checkedOutWithCRLF(t *testing.T, repo, dir string) {
 func childRepo(t *testing.T) string {
 	t.Helper()
 
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 
 	writeFile(t, filepath.Join(repo, "modules", "greeter", "modules.hcl"), "module \"x\" {\n  source = \"../../lib/x\"\n}\n")
 	writeFile(t, filepath.Join(repo, "lib", "x", metadataFile), "module {\n  name    = \"x\"\n  version = \"1.0.0\"\n  library = true\n}\n")
@@ -167,7 +167,7 @@ func TestPublishGit_SignsCommittedTree(t *testing.T) {
 				tt.repo = func(t *testing.T) string {
 					t.Helper()
 
-					return greeterRepo(t, "1.0.0")
+					return greeterRepo(t, bundledVersion)
 				}
 			}
 
@@ -217,7 +217,7 @@ func TestPublishGit_ChildNotCommitted(t *testing.T) {
 //
 //nolint:paralleltest // publishEnv sets the environment of the publish (t.Setenv)
 func TestPublishGit_CommitLacksFile(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	keys := publishEnv(t)
 	module := filepath.Join(repo, "modules", "greeter")
 	key := filepath.Join(keys, "acme.key")
@@ -251,7 +251,7 @@ func TestPublishGit_CommitLacksFile(t *testing.T) {
 //
 //nolint:paralleltest // publishEnv sets the environment of the publish (t.Setenv)
 func TestPublishGit_HookChangesSignedTree(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	keys := publishEnv(t)
 	module := filepath.Join(repo, "modules", "greeter")
 
@@ -288,7 +288,7 @@ func preCommitHook(t *testing.T, repo, script string) string {
 //
 //nolint:paralleltest // publishEnv sets the environment of the publish (t.Setenv)
 func TestPublishGit_FailedCommit(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	keys := publishEnv(t)
 	module := filepath.Join(repo, "modules", "greeter")
 	key := filepath.Join(keys, "acme.key")
@@ -328,7 +328,7 @@ func TestPublishGit_FailedCommit(t *testing.T) {
 // The lock file and the files of a published stack are signed as the
 // repository has them too.
 func TestPublishStack_SignsCommittedTree(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	keys := publishEnv(t)
 	key := filepath.Join(keys, "acme.key")
 
@@ -390,7 +390,7 @@ func publishedGreeter(t *testing.T, repo string) (reg, key string) {
 //
 //nolint:paralleltest // publishEnv and publishedGreeter set the environment (t.Setenv)
 func TestPublishStack_ExampleValues(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	reg, key := publishedGreeter(t, repo)
 
 	dir := greetingStack(t, repo)
@@ -410,7 +410,7 @@ func TestPublishStack_ExampleValues(t *testing.T) {
 //
 //nolint:paralleltest // publishEnv and publishedGreeter set the environment (t.Setenv)
 func TestPublishStack_NoValueFile(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	_, key := publishedGreeter(t, repo)
 
 	dir := greetingStack(t, repo)
@@ -432,7 +432,7 @@ func TestPublishStack_NoValueFile(t *testing.T) {
 // git program is missing, or git failed (here: a configuration it can't
 // read), not that the module is in no repository (review 2026-11-28 R74).
 func TestPublishGit_GitFails(t *testing.T) {
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	module := filepath.Join(repo, "modules", "greeter")
 
 	t.Run("git fails", func(t *testing.T) {

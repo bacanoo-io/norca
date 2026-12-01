@@ -15,13 +15,16 @@ import (
 	"github.com/bacanoo-io/norca/rigger/version"
 )
 
+// stackHCL is the stack.hcl of the stack s of the tests.
+const stackHCL = "s/stack.hcl"
+
 // loadStack loads the stack of the stack.hcl given, with one module of its
 // own in modules/m.
 func loadStack(t *testing.T, stack string) (*lang.Stack, string) {
 	t.Helper()
 
 	s, diags := lang.LoadStack(t.Context(), fstest.MapFS{
-		"s/stack.hcl":              {Data: []byte(stack)},
+		stackHCL:                   {Data: []byte(stack)},
 		"s/modules/m/metadata.hcl": {Data: []byte("module {\n  name = \"m\"\n}\n")},
 	}, "s", limits)
 
@@ -282,7 +285,7 @@ func TestLoadStack_UnknownFiles(t *testing.T) {
 			t.Parallel()
 
 			_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
-				"s/stack.hcl":  {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+				stackHCL:       {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
 				"s/" + tt.file: {Data: []byte("x = 1\n")},
 			}, "s", limits)
 

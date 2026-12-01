@@ -17,10 +17,10 @@ import (
 
 // sensitiveModule is a module whose output fails on a sensitive variable.
 var sensitiveModule = fstest.MapFS{
-	"metadata.hcl": {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+	metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
 	"variables.hcl": {Data: []byte("variable \"token\" {\n  type      = string\n  default   = \"not-a-number\"\n" +
 		"  sensitive = true\n}\n")},
-	"outputs.hcl": {Data: []byte("output \"n\" {\n  value = parseint(var.token, 10)\n}\n")},
+	outputsFile: {Data: []byte("output \"n\" {\n  value = parseint(var.token, 10)\n}\n")},
 	"tests/t.riggertest.hcl": {Data: []byte("test \"t\" {\n  assert {\n    condition     = output.n == 1\n" +
 		"    error_message = \"n\"\n  }\n}\n")},
 }
@@ -65,7 +65,7 @@ func TestEngine_DiagnosticsWithoutSensitive(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: "app", Namespace: "default", Region: "global"})
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
 	if !diags.HasErrors() {
 		t.Fatal("no diagnostics; the output is meant to fail")
 	}
@@ -95,10 +95,10 @@ func TestEngine_DuplicateSensitiveKey(t *testing.T) {
 	e := engine(t)
 
 	fsys := fstest.MapFS{
-		"metadata.hcl": sensitiveModule["metadata.hcl"],
+		metadataFile: sensitiveModule[metadataFile],
 		"variables.hcl": {Data: []byte("variable \"token\" {\n  type      = string\n  default   = \"t0ken\"\n" +
 			"  sensitive = true\n}\n")},
-		"outputs.hcl": {Data: []byte("output \"n\" {\n  value     = { for u in [var.token, var.token] : u => 1 }\n" +
+		outputsFile: {Data: []byte("output \"n\" {\n  value     = { for u in [var.token, var.token] : u => 1 }\n" +
 			"  sensitive = true\n}\n")},
 	}
 
@@ -107,7 +107,7 @@ func TestEngine_DuplicateSensitiveKey(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: "app", Namespace: "default", Region: "global"})
+	_, diags = e.Evaluate(t.Context(), m, rigger.Install{Release: appRelease, Namespace: defaultKey, Region: "global"})
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), "Duplicate object key") {
 		t.Fatalf("diagnostics = %v, want the duplicate key", diags)
 	}

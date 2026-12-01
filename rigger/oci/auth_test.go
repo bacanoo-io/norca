@@ -131,7 +131,7 @@ func TestClient_CredentialsStay(t *testing.T) {
 
 			// Credentials for every host: what is checked is where the
 			// client sends those it has.
-			c.SetCredentials(func(string) (string, string, bool, error) { return "robot", "fixture", true, nil })
+			c.SetCredentials(func(string) (string, string, bool, error) { return robotUser, fixtureRepo, true, nil })
 
 			err := tt.call(c)
 
@@ -147,7 +147,7 @@ func TestClient_TokenBounded(t *testing.T) {
 	t.Parallel()
 
 	c := testClient(func(r *http.Request) *http.Response {
-		if strings.HasSuffix(r.URL.Path, "/token") {
+		if strings.HasSuffix(r.URL.Path, tokenPath) {
 			return answer(http.StatusOK, `{"pad":"`+strings.Repeat("x", 2<<20)+`","token":"t"}`)
 		}
 

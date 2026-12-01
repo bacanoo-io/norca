@@ -11,11 +11,20 @@ import (
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
+// passwordItem is the item of a secret of the tests.
+const passwordItem = "password"
+
+// emptyCase is the name of the case of an empty value.
+const emptyCase = "empty"
+
+// cfgFile is the name of a file of the tests.
+const cfgFile = "cfg"
+
 func TestReplace(t *testing.T) {
 	t.Parallel()
 
 	env := runref.Part{Kind: runref.KindEnv, Name: "NORCA_ALLOC_DIR"}
-	secret := runref.Part{Kind: runref.KindSecret, Name: "db/app", Item: "password"}
+	secret := runref.Part{Kind: runref.KindSecret, Name: "db/app", Item: passwordItem}
 
 	tests := []struct {
 		name     string
@@ -90,8 +99,8 @@ func TestPart_Resolve_Items(t *testing.T) {
 	t.Parallel()
 
 	data := runreftest.Data{
-		Secrets:   map[string]map[string]string{"db": {"password": "pw", "empty": ""}},
-		Variables: map[string]map[string]string{"cfg": {"token": "tk", "empty": ""}},
+		Secrets:   map[string]map[string]string{"db": {passwordItem: "pw", emptyCase: ""}},
+		Variables: map[string]map[string]string{cfgFile: {"token": "tk", emptyCase: ""}},
 	}
 
 	tests := []struct {
@@ -100,20 +109,20 @@ func TestPart_Resolve_Items(t *testing.T) {
 		expected string
 		fails    bool
 	}{
-		{name: "a secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "password"}, expected: "pw"},
-		{name: "an empty secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "empty"}},
+		{name: "a secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: passwordItem}, expected: "pw"},
+		{name: "an empty secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: emptyCase}},
 		{name: "a missing secret item", part: runref.Part{Kind: runref.KindSecret, Name: "db", Item: "user"}, fails: true},
 		{name: "a missing secret", part: runref.Part{Kind: runref.KindSecret, Name: "other", Item: "user"}, fails: true},
-		{name: "a Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "token"}, expected: "tk"},
-		{name: "an empty Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "empty"}},
-		{name: "a missing Variable item", part: runref.Part{Kind: runref.KindVariable, Name: "cfg", Item: "cert"}, fails: true},
+		{name: "a Variable item", part: runref.Part{Kind: runref.KindVariable, Name: cfgFile, Item: "token"}, expected: "tk"},
+		{name: "an empty Variable item", part: runref.Part{Kind: runref.KindVariable, Name: cfgFile, Item: emptyCase}},
+		{name: "a missing Variable item", part: runref.Part{Kind: runref.KindVariable, Name: cfgFile, Item: "cert"}, fails: true},
 		{
 			name: "a quoted secret item", expected: `"p\"w"`,
-			part: runref.Part{Kind: runref.KindSecret, Name: "q", Item: "password", Quote: runref.QuoteConf},
+			part: runref.Part{Kind: runref.KindSecret, Name: "q", Item: passwordItem, Quote: runref.QuoteConf},
 		},
 	}
 
-	data.Secrets["q"] = map[string]string{"password": `p"w`}
+	data.Secrets["q"] = map[string]string{passwordItem: `p"w`}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -100,7 +100,7 @@ func TestEvaluate_Stops(t *testing.T) {
 		name  string
 		files fstest.MapFS
 	}{
-		{name: "locals", files: fstest.MapFS{"locals.hcl": {Data: []byte("locals {\n  a = 1\n  b = local.a + 1\n}\n")}}},
+		{name: "locals", files: fstest.MapFS{localsFile: {Data: []byte("locals {\n  a = 1\n  b = local.a + 1\n}\n")}}},
 		{name: "copies", files: fstest.MapFS{"a.norca.hcl": {Data: []byte("job \"a\" {\n  count = 4\n}\n")}}},
 	}
 

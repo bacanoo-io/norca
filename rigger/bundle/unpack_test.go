@@ -24,8 +24,8 @@ func webBundle(t *testing.T) ([]byte, rigger.SourcedModule) {
 		"modules/web/README.md":    {Data: []byte("# web\n")},
 	}
 	mod := rigger.SourcedModule{
-		Source: "acme/web", Version: "1.0.0", Commit: commit, Path: "modules/web",
-		Digest: "sha256:x", Dirs: []string{"modules/web"}, Root: root,
+		Source: "acme/web", Version: moduleVersion, Commit: commit, Path: webModulePath,
+		Digest: "sha256:x", Dirs: []string{webModulePath}, Root: root,
 	}
 
 	var buf bytes.Buffer
@@ -80,7 +80,7 @@ func TestUnpack_Bounds(t *testing.T) {
 
 	mods := make([]rigger.SourcedModule, 100)
 	for i := range mods {
-		mods[i] = rigger.SourcedModule{Source: "acme/x", Version: "1.0.0", Commit: commit, Dirs: []string{treeDir}}
+		mods[i] = rigger.SourcedModule{Source: "acme/x", Version: moduleVersion, Commit: commit, Dirs: []string{treeDir}}
 	}
 
 	repeated := craftBundle(t, mods, make([]byte, 64<<10))

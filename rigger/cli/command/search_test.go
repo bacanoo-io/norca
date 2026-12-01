@@ -222,8 +222,6 @@ func TestRun_Search_BuiltinAndRepository(t *testing.T) {
 
 // An entry of the global registry this rigger can't read is left out of a
 // search with a warning naming its file; the others are found (design 7.3).
-//
-//nolint:paralleltest // the registry is the environment of the program (t.Setenv)
 func TestRun_Search_SkipsUnreadableEntry(t *testing.T) {
 	const listed = `"repository": "github.com/acme/rigger", "path": "modules/web", "tag": "web/v1.0.0", ` +
 		`"commit": "0123456789abcdef0123456789abcdef01234567", ` +

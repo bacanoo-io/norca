@@ -37,9 +37,9 @@ func TestEvaluate_SensitiveNotInErrors(t *testing.T) {
 			t.Parallel()
 
 			fsys := module(map[string]string{
-				variablesHCL:  "variable \"v\" {\n  sensitive = true\n  default   = \"" + sensitiveText + "\"\n}\n",
-				"files/t.tpl": "${parseint(v, 10)}",
-				"y.var.hcl":   "variable \"y\" {\n  path = \"p\"\n\n  items {\n    a = " + tt.expr + "\n  }\n}\n",
+				variablesHCL: "variable \"v\" {\n  sensitive = true\n  default   = \"" + sensitiveText + "\"\n}\n",
+				templateFile: "${parseint(v, 10)}",
+				"y.var.hcl":  "variable \"y\" {\n  path = \"p\"\n\n  items {\n    a = " + tt.expr + "\n  }\n}\n",
 			})
 
 			_, diags := evaluate(t, fsys, "")

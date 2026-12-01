@@ -54,6 +54,7 @@ func sshProxy(ctx context.Context, url string) (transport.ProxyOptions, func()) 
 	}
 
 	var b [16]byte
+
 	_, _ = rand.Read(b[:]) // never fails (crypto/rand)
 
 	id := hex.EncodeToString(b[:])
@@ -79,7 +80,10 @@ func (d sshDialer) DialContext(ctx context.Context, network, addr string) (net.C
 		return nil, errSSHContext
 	}
 
-	fetchCtx := v.(context.Context) //nolint:forcetypeassert // sshProxy stores contexts only
+	fetchCtx, ok := v.(context.Context) // sshProxy stores contexts only
+	if !ok {
+		return nil, errSSHContext
+	}
 
 	dialCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

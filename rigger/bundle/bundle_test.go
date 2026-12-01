@@ -22,6 +22,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/internal/targz/targztest"
 )
 
+// webModulePath is the directory of the module web in its repository.
+const webModulePath = "modules/web"
+
+// moduleVersion is the version of the modules of the tests.
+const moduleVersion = "1.0.0"
+
 const (
 	commit       = "0123456789abcdef0123456789abcdef01234567"
 	manifestFile = "rigger-bundle.json"
@@ -36,8 +42,8 @@ func TestWriteRead(t *testing.T) {
 		"modules/web/README.md":    {Data: []byte("# web\n")},
 	}
 	mod := rigger.SourcedModule{
-		Source: "acme/web", Version: "1.0.0", Commit: commit, Path: "modules/web",
-		Digest: "sha256:x", Dirs: []string{"modules/web"}, Root: root,
+		Source: "acme/web", Version: moduleVersion, Commit: commit, Path: webModulePath,
+		Digest: "sha256:x", Dirs: []string{webModulePath}, Root: root,
 	}
 
 	var buf bytes.Buffer
@@ -193,7 +199,7 @@ func TestRead_Commit(t *testing.T) {
 	t.Parallel()
 
 	manifest := func(commit string) []byte {
-		data, err := json.Marshal(bundle.Manifest{Format: 1, Stack: "s", Modules: []rigger.SourcedModule{{Source: "a/b", Version: "1.0.0", Commit: commit}}})
+		data, err := json.Marshal(bundle.Manifest{Format: 1, Stack: "s", Modules: []rigger.SourcedModule{{Source: "a/b", Version: moduleVersion, Commit: commit}}})
 		if err != nil {
 			t.Fatal(err)
 		}

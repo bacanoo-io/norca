@@ -181,7 +181,7 @@ func TestLoadStack_DuplicateLockEntry(t *testing.T) {
 	t.Parallel()
 
 	_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
-		"s/stack.hcl":       {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+		stackHCL:            {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
 		"s/rigger.lock.hcl": {Data: []byte("module \"norca/redis\" {\n  digest = \"sha256:aa\"\n}\n\nmodule \"norca/redis\" {\n  digest = \"sha256:cc\"\n}\n")},
 	}, "s", limits)
 

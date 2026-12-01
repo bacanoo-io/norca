@@ -16,6 +16,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
+// dirKey is the key of a directory in the encoded values of the tests.
+const dirKey = "dir"
+
 // The encoders leave the quotes of a runtime value that is a whole string
 // to runref (encode.go, format.quote), and write their own around a string a
 // runtime value is a part of. These tests go through both ends of that
@@ -84,7 +87,7 @@ func TestEncoders_QuoteRuntimeValueInTemplate(t *testing.T) {
 
 	input := cty.ObjectVal(map[string]cty.Value{
 		"addr": address,
-		"dir":  dir,
+		dirKey: dir,
 		"url":  cty.StringVal("http://" + address.AsString() + "/x"),
 	})
 
@@ -123,7 +126,7 @@ func TestEncoders_QuoteRuntimeValueInJob(t *testing.T) {
 	dir := call(t, runtimeEnvFunc, cty.StringVal(quoteAllocDir))
 
 	input := cty.ObjectVal(map[string]cty.Value{
-		"dir":  dir,
+		dirKey: dir,
 		"data": cty.StringVal(dir.AsString() + "/data"),
 	})
 
@@ -151,7 +154,7 @@ func TestEncoders_QuoteRuntimeValueInJob(t *testing.T) {
 			t.Fatalf("%s is not JSON: %v", got, err)
 		}
 
-		if decoded["dir"] != quoteJobEnv || decoded["data"] != quoteJobEnv+"/data" {
+		if decoded[dirKey] != quoteJobEnv || decoded["data"] != quoteJobEnv+"/data" {
 			t.Errorf("decoded = %v, want dir %s and data %s/data", decoded, quoteJobEnv, quoteJobEnv)
 		}
 	})

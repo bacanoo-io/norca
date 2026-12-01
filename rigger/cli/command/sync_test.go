@@ -214,7 +214,7 @@ func TestRun_StackSync_ReplacesTheLock(t *testing.T) {
 			"module \"hello\" {\n  source  = \"local/greeter\"\n  version = \"" + version + "\"\n}\n"
 	}
 
-	dir := writeTree(t, map[string]string{stackFile: stack("1.0.0")})
+	dir := writeTree(t, map[string]string{stackFile: stack(bundledVersion)})
 	lock := filepath.Join(dir, lockFile)
 
 	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)

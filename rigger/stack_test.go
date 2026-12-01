@@ -503,7 +503,7 @@ func checkApplied(t *testing.T, f *fakeCluster) {
 		t.Errorf("the revision records %s; the password must be a secret item only", data)
 	}
 
-	app := f.releases[host.ReleaseRef{Namespace: testNamespace, Name: "app"}][0]
+	app := f.releases[host.ReleaseRef{Namespace: testNamespace, Name: appRelease}][0]
 	if !strings.Contains(string(app.Resources[0].Spec), `"db":"db-svc"`) || app.Owner != "apps/shop" {
 		t.Errorf("app = %s, owner %q", app.Resources[0].Spec, app.Owner)
 	}
@@ -718,7 +718,7 @@ func TestStack_DestroyOrder(t *testing.T) {
 	}
 
 	// A release of the stack that it no longer has.
-	if _, err := f.Apply(t.Context(), host.ApplyRequest{Release: host.ReleaseRef{Namespace: testNamespace, Name: "old"}, Owner: host.StackOwner(testNamespace, "shop")}); err != nil {
+	if _, err := f.Apply(t.Context(), host.ApplyRequest{Release: host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}, Owner: host.StackOwner(testNamespace, "shop")}); err != nil {
 		t.Fatal(err)
 	}
 

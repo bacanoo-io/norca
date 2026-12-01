@@ -37,7 +37,7 @@ func TestSync_LocalRepository(t *testing.T) {
 		t.Errorf("Sync() = %s, want the head %s", commit, second)
 	}
 
-	checkTagsAt(t, f, dir, first, "web/v1.0.0")
+	checkTagsAt(t, f, dir, first, webTag)
 	checkTagsAt(t, f, dir, second, "web/v1.0.0 web/v1.1.0")
 
 	tree, err := f.Checkout(ctx, dir, first)
@@ -114,7 +114,7 @@ func TestFetcher_CommitIsAFullHash(t *testing.T) {
 	for commit, served := range map[string]bool{
 		strings.Repeat("a", 40): true, strings.Repeat("a", 64): true, strings.Repeat("a", 41): false, strings.Repeat("a", 63): false,
 	} {
-		write(t, filepath.Join(f.TreeDir(noNetwork, commit), testDir, "metadata.hcl"), "module {}\n")
+		write(t, filepath.Join(f.TreeDir(noNetwork, commit), testDir, "metadata.hcl"), emptyModule)
 
 		if _, ok := f.cachedTree(source.Request{Repository: noNetwork, Commit: commit, Path: testDir}); ok != served {
 			t.Errorf("cachedTree() of a commit of %d digits = %v, want %v", len(commit), ok, served)
@@ -139,7 +139,7 @@ func TestSync_Mirror(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	checkTagsAt(t, f, remote, first, "web/v1.0.0")
+	checkTagsAt(t, f, remote, first, webTag)
 
 	if _, err := f.Checkout(ctx, remote, second); err != nil {
 		t.Fatalf("a commit of the mirror: %v", err)

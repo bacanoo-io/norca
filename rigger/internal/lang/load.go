@@ -147,7 +147,7 @@ var (
 		{Type: "output", LabelNames: []string{labelName}},
 	}}
 	modulesSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
-		{Type: "module", LabelNames: []string{labelName}},
+		{Type: blockModule, LabelNames: []string{labelName}},
 	}}
 )
 

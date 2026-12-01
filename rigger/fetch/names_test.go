@@ -27,7 +27,7 @@ func TestHoldable(t *testing.T) {
 		name    string
 		windows bool
 	}{
-		{name: "modules/web/metadata.hcl", windows: true},
+		{name: webMetadata, windows: true},
 		{name: "files/a.b.c", windows: true},
 		{name: "auxiliary/x", windows: true},
 		{name: "console/x", windows: true},
@@ -118,35 +118,12 @@ func repoOnDisk(t *testing.T, files map[string]string, tag string) string {
 				continue
 			}
 
-			blob := store(plumbing.BlobObject, func(obj plumbing.EncodedObject) error {
-				w, err := obj.Writer()
-				if err != nil {
-					return err
-				}
-
-				if _, err := w.Write([]byte(files[name])); err != nil {
-					return err
-				}
-
-				return w.Close()
-			})
+			blob := store(plumbing.BlobObject, blobOf(files[name]))
 
 			tree.Entries = append(tree.Entries, object.TreeEntry{Name: first, Mode: filemode.Regular, Hash: blob})
 		}
 
-		slices.SortFunc(tree.Entries, func(a, b object.TreeEntry) int {
-			// git sorts a directory as its name with a slash.
-			ka, kb := a.Name, b.Name
-			if a.Mode == filemode.Dir {
-				ka += "/"
-			}
-
-			if b.Mode == filemode.Dir {
-				kb += "/"
-			}
-
-			return strings.Compare(ka, kb)
-		})
+		slices.SortFunc(tree.Entries, gitTreeOrder)
 
 		return store(plumbing.TreeObject, tree.Encode)
 	}
@@ -163,6 +140,37 @@ func repoOnDisk(t *testing.T, files map[string]string, tag string) string {
 	return dir
 }
 
+// blobOf encodes a blob of data.
+func blobOf(data string) func(plumbing.EncodedObject) error {
+	return func(obj plumbing.EncodedObject) error {
+		w, err := obj.Writer()
+		if err != nil {
+			return err
+		}
+
+		if _, err := w.Write([]byte(data)); err != nil {
+			return err
+		}
+
+		return w.Close()
+	}
+}
+
+// gitTreeOrder is the order of the entries of a tree of git, which sorts a
+// directory as its name with a slash.
+func gitTreeOrder(a, b object.TreeEntry) int {
+	ka, kb := a.Name, b.Name
+	if a.Mode == filemode.Dir {
+		ka += "/"
+	}
+
+	if b.Mode == filemode.Dir {
+		kb += "/"
+	}
+
+	return strings.Compare(ka, kb)
+}
+
 // One name Windows can't hold, anywhere in a repository, made each of its
 // modules unfetchable there, and a name that ends in a dot was written
 // without it. The tree is written without such names, and a directory that
@@ -172,18 +180,18 @@ func TestFetcher_NamesWindowsCannotHold(t *testing.T) {
 	t.Parallel()
 
 	repo := repoOnDisk(t, map[string]string{
-		"modules/web/metadata.hcl":  "module {}\n",
+		webMetadata:                 emptyModule,
 		"modules/web/files/app.cfg": "a\n",
-		"modules/db/metadata.hcl":   "module {}\n",
+		"modules/db/metadata.hcl":   emptyModule,
 		"modules/db/files/aux":      "device\n",
 		"other/q?":                  "x\n",
 		"trail./x":                  "x\n",
-	}, "web/v1.0.0")
+	}, webTag)
 
 	f := New(t.TempDir())
 	f.windowsNames = true
 
-	fetched, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: "modules/web", Ref: "web/v1.0.0"})
+	fetched, err := f.Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: webPath, Ref: webTag})
 	if err != nil {
 		t.Fatalf("Fetch() of a module without such names = %v", err)
 	}
@@ -204,7 +212,7 @@ func TestFetcher_NamesWindowsCannotHold(t *testing.T) {
 	}
 
 	// From the cache, as in the next run.
-	again, err := New(f.cache).Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: "modules/web", Ref: "web/v1.0.0"})
+	again, err := New(f.cache).Fetch(t.Context(), source.Request{Kind: source.KindGit, Repository: repo, Path: webPath, Ref: webTag})
 	if err != nil {
 		t.Fatal(err)
 	}

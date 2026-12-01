@@ -23,6 +23,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
+// metadataFile is the file of the metadata of a module.
+const metadataFile = "metadata.hcl"
+
+// templateFile is the template of the modules of the tests.
+const templateFile = "files/t.tpl"
+
 var facts = eval.Facts{Release: "cache", Namespace: "apps", Region: "eu", ModuleName: "redis", ModuleVersion: "0.3.0"}
 
 func evaluate(t *testing.T, fsys fs.FS, src string) (*eval.Result, hcl.Diagnostics) {
@@ -158,7 +164,7 @@ func TestEvaluate_Web(t *testing.T) {
 
 // module returns a module of one job file and the files given.
 func module(files map[string]string) fstest.MapFS {
-	fsys := fstest.MapFS{"metadata.hcl": {Data: []byte(metadata)}}
+	fsys := fstest.MapFS{metadataFile: {Data: []byte(metadata)}}
 	for name, src := range files {
 		fsys[name] = &fstest.MapFile{Data: []byte(src)}
 	}
@@ -285,9 +291,9 @@ func evaluateCases() []evaluateCase {
 		{
 			name: "a sensitive object as the vars of a template",
 			files: map[string]string{
-				variablesHCL:  "variable \"db\" {\n  sensitive = true\n  default   = { password = \"pw\" }\n}\n",
-				"files/t.tpl": "password=${password}",
-				xVar:          "variable \"x\" {\n  path = \"p\"\n\n  items {\n    conf = templatefile(\"files/t.tpl\", var.db)\n  }\n}\n",
+				variablesHCL: "variable \"db\" {\n  sensitive = true\n  default   = { password = \"pw\" }\n}\n",
+				templateFile: "password=${password}",
+				xVar:         "variable \"x\" {\n  path = \"p\"\n\n  items {\n    conf = templatefile(\"files/t.tpl\", var.db)\n  }\n}\n",
 			},
 			contains: `"items":{}`,
 		},
@@ -314,7 +320,7 @@ func functionCases() []evaluateCase {
 		},
 		{
 			name:     "templatefile",
-			files:    map[string]string{"files/t.tpl": "hello ${who}", xACL: `policy "x" { rules = templatefile("files/t.tpl", { who = rigger.release }) }`},
+			files:    map[string]string{templateFile: "hello ${who}", xACL: `policy "x" { rules = templatefile("files/t.tpl", { who = rigger.release }) }`},
 			contains: `"rules":"hello cache"`,
 		},
 		{

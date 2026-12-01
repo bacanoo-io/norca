@@ -12,8 +12,6 @@ import (
 
 // rigger cache clean removes the extracted trees and keeps the mirrors and
 // the bundles; --all removes everything in the cache.
-//
-//nolint:paralleltest // the cache is the environment of the program (t.Setenv)
 func TestRun_CacheClean(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("RIGGER_CACHE_DIR", cache)

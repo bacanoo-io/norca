@@ -21,6 +21,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
+// webMetadata is the metadata.hcl of the module at webPath.
+const webMetadata = "modules/web/metadata.hcl"
+
 // The module of the tests of the global registry: norca/web, in modules/web
 // of the repository of testRepo.
 const (

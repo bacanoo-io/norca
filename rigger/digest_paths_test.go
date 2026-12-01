@@ -63,7 +63,7 @@ func TestEvaluate_HiddenFiles(t *testing.T) {
 
 			files := fstest.MapFS{
 				metadataFile:                  pathsMetadata("m"),
-				"locals.hcl":                  {Data: []byte("locals {\n  x = " + tt.expr + "\n}\n")},
+				localsFile:                    {Data: []byte("locals {\n  x = " + tt.expr + "\n}\n")},
 				".payload":                    {Data: []byte("unchecked")},
 				".rigger-signatures/one.json": {Data: []byte("{}")},
 				"files/.payload":              {Data: []byte("unchecked")},

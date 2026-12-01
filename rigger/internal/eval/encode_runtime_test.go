@@ -15,11 +15,14 @@ import (
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
+// certItem is an item of a secret of the tests of the encoders.
+const certItem = "cert"
+
 // What the node and the cluster hold when the templates of these tests
 // render: values with line breaks, quotes and backslashes.
 var runtimeData = runreftest.Data{
 	Env:       map[string]string{"TOKEN": `a"b\c`, "KEY": `k"1`},
-	Variables: map[string]map[string]string{"tls": {"cert": "-----BEGIN\nX\"Y\n-----END\n"}},
+	Variables: map[string]map[string]string{"tls": {certItem: "-----BEGIN\nX\"Y\n-----END\n"}},
 }
 
 // rendered encodes v with fn and renders the result as the task template
@@ -71,22 +74,22 @@ func quotedLine(t *testing.T, text, key, sep string) string {
 func TestEncoders_RuntimeValueEscaped(t *testing.T) {
 	t.Parallel()
 
-	cert := cty.StringVal(runref.Part{Kind: runref.KindVariable, Name: "tls", Item: "cert"}.String())
+	cert := cty.StringVal(runref.Part{Kind: runref.KindVariable, Name: "tls", Item: certItem}.String())
 	token := cty.StringVal(runref.Part{Kind: runref.KindEnv, Name: "TOKEN"}.String())
 	key := runref.Part{Kind: runref.KindEnv, Name: "KEY"}.String()
-	pem := runtimeData.Variables["tls"]["cert"]
+	pem := runtimeData.Variables["tls"][certItem]
 
 	t.Run("a certificate in JSON", func(t *testing.T) {
 		t.Parallel()
 
-		out := rendered(t, jsonEncode, cty.ObjectVal(map[string]cty.Value{"cert": cert, "part": cty.StringVal("x-" + cert.AsString())}))
+		out := rendered(t, jsonEncode, cty.ObjectVal(map[string]cty.Value{certItem: cert, "part": cty.StringVal("x-" + cert.AsString())}))
 
 		var decoded map[string]string
 		if err := json.Unmarshal([]byte(out), &decoded); err != nil {
 			t.Fatalf("%s is not JSON: %v", out, err)
 		}
 
-		if decoded["cert"] != pem || decoded["part"] != "x-"+pem {
+		if decoded[certItem] != pem || decoded["part"] != "x-"+pem {
 			t.Errorf("decoded = %q, want the certificate", decoded)
 		}
 	})
@@ -103,9 +106,9 @@ func TestEncoders_RuntimeValueEscaped(t *testing.T) {
 		t.Run("a certificate in "+tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			out := rendered(t, tt.fn, cty.ObjectVal(map[string]cty.Value{"cert": cert, "part": cty.StringVal("x-" + cert.AsString())}))
+			out := rendered(t, tt.fn, cty.ObjectVal(map[string]cty.Value{certItem: cert, "part": cty.StringVal("x-" + cert.AsString())}))
 
-			if got := quotedLine(t, out, "cert", tt.sep); got != pem {
+			if got := quotedLine(t, out, certItem, tt.sep); got != pem {
 				t.Errorf("cert = %q, want %q", got, pem)
 			}
 

@@ -375,6 +375,7 @@ func inlineList(items []cty.Value, services *runref.Part, sep string, item func(
 
 		p.Placed = true
 		p.Sep = sep
+
 		if len(items) > 0 {
 			p.Lead = sep
 		}

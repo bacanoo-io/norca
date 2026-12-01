@@ -69,8 +69,8 @@ func TestEvaluate_RuntimeValueNotReadInTemplateFile(t *testing.T) {
 	t.Parallel()
 
 	_, diags := evaluate(t, module(map[string]string{
-		"files/t.tpl": `%{ if dc == "dc1" }primary%{ endif }`,
-		outputsHCL:    "output \"o\" {\n  value = templatefile(\"files/t.tpl\", { dc = runtime(\"node.datacenter\") })\n}\n",
+		templateFile: `%{ if dc == "dc1" }primary%{ endif }`,
+		outputsHCL:   "output \"o\" {\n  value = templatefile(\"files/t.tpl\", { dc = runtime(\"node.datacenter\") })\n}\n",
 	}), "")
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), `runtime("node.datacenter")`) {
 		t.Errorf("diagnostics = %v, want the comparison refused", diags)

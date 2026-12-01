@@ -41,17 +41,17 @@ func TestVariables_ForgedReference(t *testing.T) {
 		inputs map[string]Input
 		fails  bool
 	}{
-		{name: "a forged reference", inputs: map[string]Input{"name": {Value: cty.StringVal("db-" + forged)}}, fails: true},
+		{name: "a forged reference", inputs: map[string]Input{nameAttr: {Value: cty.StringVal("db-" + forged)}}, fails: true},
 		{
 			name: "a forged reference in a list", fails: true,
 			inputs: map[string]Input{
-				"name":  {Value: cty.StringVal("db")},
-				"names": {Value: cty.TupleVal([]cty.Value{cty.StringVal("a"), cty.StringVal(forged)})},
+				nameAttr: {Value: cty.StringVal("db")},
+				namesVar: {Value: cty.TupleVal([]cty.Value{cty.StringVal("a"), cty.StringVal(forged)})},
 			},
 		},
-		{name: "half a reference", inputs: map[string]Input{"name": {Value: cty.StringVal("db\uE001")}}, fails: true},
-		{name: "a plain value", inputs: map[string]Input{"name": {Value: cty.StringVal("db")}}},
-		{name: "a value the stack computed", inputs: map[string]Input{"name": {Value: cty.StringVal(forged), Derived: true}}},
+		{name: "half a reference", inputs: map[string]Input{nameAttr: {Value: cty.StringVal("db\uE001")}}, fails: true},
+		{name: "a plain value", inputs: map[string]Input{nameAttr: {Value: cty.StringVal("db")}}},
+		{name: "a value the stack computed", inputs: map[string]Input{nameAttr: {Value: cty.StringVal(forged), Derived: true}}},
 	}
 
 	for _, tt := range tests {

@@ -174,7 +174,7 @@ func TestModule_FormSchema(t *testing.T) {
 	expect("count", "type", "integer")
 	expect("count", "minimum", float64(1))
 	expect("count", "maximum", float64(9))
-	expect("count", "default", float64(2))
+	expect("count", defaultKey, float64(2))
 	expect("count", "title", "Instances")
 	expect("count", "x-ui-widget", "slider")
 	expect("count", "x-ui-tab", "general")
@@ -209,7 +209,7 @@ func TestModule_FormSchema(t *testing.T) {
 
 	// A sensitive variable: no default in the form; a condition the form
 	// can't evaluate is kept as written.
-	expect("token", "default", nil)
+	expect("token", defaultKey, nil)
 	expect("token", "x-ui-secret", true)
 	expect("token", "x-ui-show-if", nil)
 	expect("token", "x-ui-show-if-hcl", "length(users) > 0")

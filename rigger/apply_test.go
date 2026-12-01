@@ -20,6 +20,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
+// webName is the name of the web module and release of the tests.
+const webName = "web"
+
+// oldRelease is a release the stack no longer has.
+const oldRelease = "old"
+
 // otherStack is the stack that owns the releases the tests find taken.
 const otherStack = "apps/other"
 
@@ -60,7 +66,7 @@ func TestApplyStack_AdoptOnlyPlanned(t *testing.T) {
 	f := newFakeCluster()
 	e := ownedEngine(t, f)
 	db := host.ReleaseRef{Namespace: testNamespace, Name: "db"}
-	app := host.ReleaseRef{Namespace: testNamespace, Name: "app"}
+	app := host.ReleaseRef{Namespace: testNamespace, Name: appRelease}
 
 	// The plan sees db as of another stack, and no app.
 	if _, err := f.Apply(t.Context(), host.ApplyRequest{Release: db, Owner: otherStack}); err != nil {
@@ -98,7 +104,7 @@ func TestApplyInstall_AdoptOnlyPlanned(t *testing.T) {
 
 	f := newFakeCluster()
 	e := ownedEngine(t, f)
-	app := host.ReleaseRef{Namespace: testNamespace, Name: "app"}
+	app := host.ReleaseRef{Namespace: testNamespace, Name: appRelease}
 
 	m, diags := e.LoadModule(t.Context(), fstest.MapFS{metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")}})
 	if diags.HasErrors() {
@@ -185,7 +191,7 @@ func TestPlanInstall_DigestOfTypedValuesAndSettings(t *testing.T) {
 type specJobs struct{ spec string }
 
 func (j specJobs) DecodeJob(context.Context, host.JobSpec) (host.Job, hcl.Diagnostics) {
-	return host.Job{ID: "web", Spec: json.RawMessage(j.spec)}, nil
+	return host.Job{ID: webName, Spec: json.RawMessage(j.spec)}, nil
 }
 
 // The digest of a release covers its rendered resources: a host whose
@@ -215,7 +221,7 @@ func TestPlanInstall_DigestOfRenderedResources(t *testing.T) {
 			t.Fatal(diags)
 		}
 
-		rp, diags := e.PlanInstall(t.Context(), m, rigger.Install{Release: "web", Namespace: testNamespace, Region: "eu"}, host.Settings{})
+		rp, diags := e.PlanInstall(t.Context(), m, rigger.Install{Release: webName, Namespace: testNamespace, Region: "eu"}, host.Settings{})
 		if diags.HasErrors() {
 			t.Fatal(diags)
 		}
@@ -254,8 +260,8 @@ func TestPlanInstall_NextSteps(t *testing.T) {
 			e := ownedEngine(t, newFakeCluster())
 
 			m, diags := e.LoadModule(t.Context(), fstest.MapFS{
-				metadataFile:  {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
-				"outputs.hcl": {Data: []byte(tt.outputs)},
+				metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+				outputsFile:  {Data: []byte(tt.outputs)},
 			})
 			if diags.HasErrors() {
 				t.Fatal(diags)
@@ -324,6 +330,17 @@ func TestApplyStack_CancelLetsTheReleaseFinish(t *testing.T) {
 		t.Fatalf("ApplyStack() = %+v, %v; want db applied and app skipped", out, diags)
 	}
 
+	cancelledPruneAndDestroy(t, e, c)
+}
+
+// cancelledPruneAndDestroy is the second half of
+// TestApplyStack_CancelLetsTheReleaseFinish: a prune and a destroy cut by
+// a cancel.
+func cancelledPruneAndDestroy(t *testing.T, e *rigger.Engine, c *cancelDuringWrite) {
+	t.Helper()
+
+	f := c.fakeCluster
+
 	// The rest applied; then a release the stack no longer has, pruned by an
 	// apply that is cancelled while it is uninstalled.
 	c.cancel = func() {}
@@ -333,16 +350,16 @@ func TestApplyStack_CancelLetsTheReleaseFinish(t *testing.T) {
 	}
 
 	if _, err := f.Apply(t.Context(), host.ApplyRequest{
-		Release: host.ReleaseRef{Namespace: testNamespace, Name: "old"}, Owner: host.StackOwner(testNamespace, "shop"),
+		Release: host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}, Owner: host.StackOwner(testNamespace, "shop"),
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	ctx, cancel = context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
 	c.cancel = cancel
 
-	out, diags = e.ApplyStack(ctx, planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{Prune: true})
-	if diags.HasErrors() || len(f.removed) != 1 || f.removed[0] != "old" || out[len(out)-1].Failed {
+	out, diags := e.ApplyStack(ctx, planOf(t, e, stackFiles(twoReleases), nil), rigger.ApplyOptions{Prune: true})
+	if diags.HasErrors() || len(f.removed) != 1 || f.removed[0] != oldRelease || out[len(out)-1].Failed {
 		t.Fatalf("apply with prune = %+v, %v, removed %v; want old removed", out, diags, f.removed)
 	}
 
@@ -389,7 +406,7 @@ func TestApplyStack_UninstallOfAReleaseGone(t *testing.T) {
 	}
 
 	if _, err := f.Apply(t.Context(), host.ApplyRequest{
-		Release: host.ReleaseRef{Namespace: testNamespace, Name: "old"}, Owner: host.StackOwner(testNamespace, "shop"),
+		Release: host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}, Owner: host.StackOwner(testNamespace, "shop"),
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,9 @@ import (
 	"testing"
 )
 
+// tokenPath is the path of the token service of the registries of the tests.
+const tokenPath = "/token"
+
 // The token service is asked once: a redirect of the token request is not
 // followed, to this machine or elsewhere. What a redirect leads to would
 // go back to the registry as its token.
@@ -23,7 +26,7 @@ func TestClient_TokenNotRedirected(t *testing.T) {
 			redirected = append(redirected, r.URL.String())
 
 			return answer(http.StatusOK, `{"token":"INTERNAL"}`)
-		case r.URL.Path == "/token":
+		case r.URL.Path == tokenPath:
 			return answer(http.StatusFound, "", "Location", "https://internal.example.net/latest/meta-data")
 		case r.Header.Get("Authorization") == "":
 			return answer(http.StatusUnauthorized, "", "WWW-Authenticate", `Bearer realm="https://auth.example.com/token"`)
@@ -61,7 +64,7 @@ func TestClient_ChallengeOfAnotherOrigin(t *testing.T) {
 		}
 	})
 
-	c.SetCredentials(func(string) (string, string, bool, error) { return "robot", "fixture", true, nil })
+	c.SetCredentials(func(string) (string, string, bool, error) { return robotUser, fixtureRepo, true, nil })
 
 	if _, err := c.Tags(t.Context(), testRegistry+"/acme/web"); err == nil {
 		t.Error("Tags() = nil, want an error")
@@ -84,7 +87,7 @@ func TestClient_TokenNamesExact(t *testing.T) {
 			var sent []string
 
 			c := testClient(func(r *http.Request) *http.Response {
-				if r.URL.Path == "/token" {
+				if r.URL.Path == tokenPath {
 					return answer(http.StatusOK, body)
 				}
 

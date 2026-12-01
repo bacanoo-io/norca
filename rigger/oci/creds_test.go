@@ -35,7 +35,7 @@ func TestClient_CredentialsOfAHost(t *testing.T) {
 	c.SetCredentials(func(host string) (string, string, bool, error) {
 		asked = append(asked, host)
 		if host == testRegistry {
-			return "robot", "fixture", true, nil
+			return robotUser, fixtureRepo, true, nil
 		}
 
 		return "", "", false, nil

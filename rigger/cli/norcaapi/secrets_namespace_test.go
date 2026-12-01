@@ -28,7 +28,9 @@ func TestSecrets_Namespace(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
+
 		seen = append(seen, r.Method+" "+r.URL.Query().Get("namespace"))
+
 		mu.Unlock()
 
 		if r.Method != http.MethodGet {

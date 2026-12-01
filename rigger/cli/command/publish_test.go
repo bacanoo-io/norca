@@ -17,7 +17,7 @@ func TestRunPublish_DirectoryAfterFlags(t *testing.T) {
 	registry := ocitest.New()
 	defer registry.Close()
 
-	repo := greeterRepo(t, "1.0.0")
+	repo := greeterRepo(t, bundledVersion)
 	keys := publishEnv(t)
 	module := filepath.Join(repo, "modules", "greeter")
 	to := "oci://" + registry.Host() + "/rigger/greeter"

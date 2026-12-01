@@ -203,7 +203,7 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 
 	for name, content := range files {
 		p := filepath.Join(dir, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
 		}
 
@@ -213,12 +213,12 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 	}
 }
 
-// symlink makes the symbolic link link to target, or skips the test where
+// symlink makes link a symbolic link to target, or skips the test where
 // the system does not let it (Windows without the right).
 func symlink(t *testing.T, target, link string) {
 	t.Helper()
 
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(link), 0o750); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,7 +312,7 @@ func TestLoad_SymbolicLinks(t *testing.T) {
 		t.Parallel()
 
 		dir := t.TempDir()
-		writeFiles(t, dir, map[string]string{"s/stack.hcl": "rigger {\n  name = \"s\"\n}\n"})
+		writeFiles(t, dir, map[string]string{stackHCL: "rigger {\n  name = \"s\"\n}\n"})
 		symlink(t, filepath.Join(outside, "stack", "variables.hcl"), filepath.Join(dir, "s", "variables.hcl"))
 
 		_, diags := lang.LoadStack(t.Context(), os.DirFS(dir), "s", limits)
@@ -361,7 +361,7 @@ func TestLoad_DuplicateBlocks(t *testing.T) {
 			t.Parallel()
 
 			_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
-				"s/stack.hcl":  {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+				stackHCL:       {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
 				"s/" + tt.file: {Data: []byte(tt.src)},
 			}, "s", limits)
 			if !strings.Contains(diags.Error(), tt.expected) {

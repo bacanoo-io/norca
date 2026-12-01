@@ -362,34 +362,34 @@ const (
 // filters returns the template pipeline that trims and escapes the value,
 // for its Quote and then for each of its Outer.
 func (p Part) filters() string {
-	var f string
+	var f strings.Builder
 	if p.Trim {
-		f += " | trimSpace"
+		f.WriteString(" | trimSpace")
 	}
 
 	switch p.Quote {
 	case QuoteConf, QuoteConfEscape:
-		f += confFilters
+		f.WriteString(confFilters)
 	case QuoteJSON:
-		f += jsonFilters
+		f.WriteString(jsonFilters)
 	case QuoteJSONEscape:
-		f += jsonEscapeFilters
+		f.WriteString(jsonEscapeFilters)
 	case QuoteSQL:
-		f += ` | replaceAll "'" "''"`
+		f.WriteString(` | replaceAll "'" "''"`)
 	case QuoteAuto, QuoteNone:
 	}
 
 	for _, o := range p.Outer {
 		switch o {
 		case QuoteJSON, QuoteJSONEscape:
-			f += jsonEscapeFilters
+			f.WriteString(jsonEscapeFilters)
 		case QuoteConf, QuoteConfEscape:
-			f += confFilters
+			f.WriteString(confFilters)
 		case QuoteAuto, QuoteNone, QuoteSQL:
 		}
 	}
 
-	return f
+	return f.String()
 }
 
 // confText escapes text written around a value for QuoteConfEscape.

@@ -46,7 +46,7 @@ func TestRun_ModuleRender(t *testing.T) {
 			name: "values from a file and flags",
 			args: []string{
 				cmdModule, cmdRender, redisDir, "-f", redisDir + "/examples/auth.vars.hcl",
-				flagVar, "memory=512", "-release", "cache", "-namespace", "apps", "-region", "eu",
+				flagVar, "memory=512", "-release", "cache", "-namespace", appsNamespace, "-region", "eu",
 			},
 			expectedCode: exitOK,
 			expectedStdout: []string{

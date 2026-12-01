@@ -15,6 +15,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
+// defaultKey is the attribute and the key of a default.
+const defaultKey = "default"
+
 // repoFetcher serves one tagged version of a repository tree: every git
 // request reads the tree.
 type repoFetcher struct {
@@ -207,11 +210,11 @@ func TestStack_PartSecretsInItsNamespace(t *testing.T) {
 		t.Errorf("namespace data: generated %q, secret admin %v; want one value in both", pw, cluster.secrets[secretKey("data", "admin")])
 	}
 
-	if _, ok := cluster.secrets[secretKey("default", generated)]["data-pw"]; ok {
+	if _, ok := cluster.secrets[secretKey(defaultKey, generated)]["data-pw"]; ok {
 		t.Error("the generated value of the part is in the namespace of the stack")
 	}
 
-	if _, ok := cluster.secrets[secretKey("default", generated)]["db"]; !ok {
+	if _, ok := cluster.secrets[secretKey(defaultKey, generated)]["db"]; !ok {
 		t.Error("the generated value of the stack is not in its namespace")
 	}
 
@@ -221,7 +224,7 @@ func TestStack_PartSecretsInItsNamespace(t *testing.T) {
 	}
 
 	for _, s := range again.Secrets {
-		if want := map[string]string{"admin": "data", "apps/db": "default"}[s.Path]; s.Namespace != want {
+		if want := map[string]string{"admin": "data", "apps/db": defaultKey}[s.Path]; s.Namespace != want {
 			t.Errorf("the secret %s is planned in the namespace %q, want %q", s.Path, s.Namespace, want)
 		}
 	}
@@ -267,8 +270,8 @@ func TestStack_PartReleaseCommit(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	for name, want := range map[string]string{"data-db": partCommit, "app": stackCommit} {
-		reqs := cluster.releases[host.ReleaseRef{Namespace: "default", Name: name}]
+	for name, want := range map[string]string{"data-db": partCommit, appRelease: stackCommit} {
+		reqs := cluster.releases[host.ReleaseRef{Namespace: defaultKey, Name: name}]
 		if len(reqs) != 1 || reqs[0].Module.Commit != want {
 			t.Errorf("the release %s records %+v, want the commit %s", name, reqs, want)
 		}

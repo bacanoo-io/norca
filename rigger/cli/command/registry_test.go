@@ -46,7 +46,7 @@ func newFakeRegistries() *fakeRegistries {
 			Status: map[string]any{
 				"phase": "Ready", "commit": "0123456789abcdef0123456789abcdef01234567", "source": "github.com/bacanoo-io/norca-global-registry",
 				"modules": 2, "stacks": 1, "lastSyncedAt": "2026-11-22T10:00:00Z", "lastGoodSyncAt": "2026-11-22T10:00:00Z",
-				"shown":   []any{map[string]any{fakeKind: fakeModule, "namespace": "norca", fakeName: "nats", "versions": []any{"1.1.0", "1.0.0"}}},
+				"shown":   []any{map[string]any{fakeKind: fakeModule, "namespace": "norca", fakeName: "nats", "versions": []any{"1.1.0", bundledVersion}}},
 				"missing": []any{map[string]any{fakeKind: fakeModule, "namespace": "acme", fakeName: "gone"}},
 			},
 		},
@@ -84,7 +84,7 @@ func (f *fakeRegistries) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		writeJSON(w, map[string]any{
 			"Items": []any{
-				map[string]any{fakeKind: fakeModule, fakeName: "web-app", "versions": []any{"2.0.0", "1.0.0"}},
+				map[string]any{fakeKind: fakeModule, fakeName: "web-app", "versions": []any{"2.0.0", bundledVersion}},
 				map[string]any{fakeKind: fakeModule, fakeName: "web-app-draft", "versions": []any{}},
 			},
 			"Total": 5, "Commit": "fedcba9876543210fedcba9876543210fedcba98",

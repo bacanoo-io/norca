@@ -45,6 +45,8 @@ func layerNames(t *testing.T, layer []byte) []string {
 // no hidden file, and no .git of a module at the root of its repository,
 // whose config may hold the token of a CI job.
 func TestLayer_HiddenFiles(t *testing.T) {
+	t.Parallel()
+
 	root := fstest.MapFS{
 		"module.norca.hcl":                   {Data: []byte("module {}")},
 		"files/app.conf":                     {Data: []byte("a")},

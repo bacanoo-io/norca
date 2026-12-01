@@ -19,7 +19,7 @@ import (
 const (
 	acmeGreeter  = "acme/greeter"
 	acmeGreeting = "acme/greeting"
-	greeterV1    = "1.0.0"
+	greeterV1    = bundledVersion
 	greeterV12   = "1.2.0"
 	saysHello    = "Says hello"
 	optVersion   = "-version"

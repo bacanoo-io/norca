@@ -38,18 +38,8 @@ func Find(address string) (scheme, info string, start int, ok bool) {
 	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
 		authority = rest[:i]
 
-		// A password with a slash, written as it is (user:pa/ss@host):
-		// net/url does not read it, and the address would be printed and
-		// kept with it.
-		if rest[i] == '/' && !strings.Contains(authority, "@") && passwordBefore(authority) {
-			end := len(rest)
-			if j := strings.IndexAny(rest, "?#"); j >= 0 {
-				end = j
-			}
-
-			if at := strings.LastIndex(rest[:end], "@"); at > i {
-				return scheme, rest[:at], start, true
-			}
+		if info, ok := slashedPassword(rest, i); ok {
+			return scheme, info, start, true
 		}
 	}
 
@@ -59,6 +49,28 @@ func Find(address string) (scheme, info string, start int, ok bool) {
 	}
 
 	return scheme, authority[:at], start, true
+}
+
+// slashedPassword finds a user and a password with a slash, written as
+// it is (user:pa/ss@host): net/url does not read it, and the address would
+// be printed and kept with it. rest is the address after its scheme and i
+// where its first slash, question mark or hash is.
+func slashedPassword(rest string, i int) (string, bool) {
+	authority := rest[:i]
+	if rest[i] != '/' || strings.Contains(authority, "@") || !passwordBefore(authority) {
+		return "", false
+	}
+
+	end := len(rest)
+	if j := strings.IndexAny(rest, "?#"); j >= 0 {
+		end = j
+	}
+
+	if at := strings.LastIndex(rest[:end], "@"); at > i {
+		return rest[:at], true
+	}
+
+	return "", false
 }
 
 // passwordBefore reports whether what an address has before its first
