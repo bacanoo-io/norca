@@ -44,7 +44,7 @@ func order(t *testing.T, app, locals string) string {
 		t.Fatal(diags)
 	}
 
-	res, diags := eval.EvaluateStack(t.Context(), s, vars, func(string) (string, bool) { return "", false }, eval.Config{
+	res, diags := eval.EvaluateStack(t.Context(), s, vars, func(string, string) (string, bool) { return "", false }, eval.Config{
 		FileBytes: 1 << 20, Resources: 10, Jobs: eval.GenericJobs,
 	})
 	if diags.HasErrors() {

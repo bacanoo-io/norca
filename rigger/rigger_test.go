@@ -67,7 +67,7 @@ type fakeSecrets struct{ id int }
 
 func (fakeSecrets) Ensure(context.Context, host.Secret) (bool, error) { return false, nil }
 
-func (fakeSecrets) Read(context.Context, string) (map[string]host.Sensitive, error) {
+func (fakeSecrets) Read(context.Context, string, string) (map[string]host.Sensitive, error) {
 	return nil, host.ErrNotFound
 }
 

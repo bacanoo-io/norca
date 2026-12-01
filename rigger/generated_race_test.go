@@ -22,13 +22,13 @@ func (o otherRunSecrets) Ensure(ctx context.Context, s host.Secret) (bool, error
 	if strings.HasSuffix(s.Path, "/generated") {
 		o.mu.Lock()
 
-		items := maps.Clone(o.secrets[s.Path])
+		items := maps.Clone(o.secrets[secretKey(s.Namespace, s.Path)])
 		if items == nil {
 			items = map[string]host.Sensitive{}
 		}
 
 		items["db"] = host.NewSensitive("of the other run")
-		o.secrets[s.Path] = items
+		o.secrets[secretKey(s.Namespace, s.Path)] = items
 		o.mu.Unlock()
 	}
 
@@ -41,7 +41,7 @@ func (o otherRunSecrets) Ensure(ctx context.Context, s host.Secret) (bool, error
 func TestApplyStack_GeneratedMeanwhile(t *testing.T) {
 	t.Parallel()
 
-	const stored = "rigger/stacks/shop/generated"
+	stored := secretKey(testNamespace, "rigger/stacks/shop/generated")
 
 	tests := []struct {
 		name string

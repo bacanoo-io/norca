@@ -86,6 +86,10 @@ func (Sensitive) MarshalText() ([]byte, error) {
 // generated passwords and keys of a stack, and the secrets of its secret
 // blocks.
 type Secret struct {
+	// Namespace is the namespace of the secret: of the stack, or of a part
+	// of it that names its own. Empty is the namespace the host was made
+	// for.
+	Namespace string
 	// Path is the path of the secret in the secret store.
 	Path string
 	// Items are the items of the secret.
@@ -105,13 +109,14 @@ func (s Secret) ReplacesOnly(now map[string]Sensitive) bool {
 	return maps.EqualFunc(s.Replaces, now, func(a, b Sensitive) bool { return a.Reveal() == b.Reveal() })
 }
 
-// Secrets is the secret store of the cluster.
+// Secrets is the secret store of the cluster, in its namespaces.
 type Secrets interface {
 	// Ensure creates the secret unless it exists, or replaces its items
 	// with Overwrite. It reports whether it wrote.
 	Ensure(ctx context.Context, secret Secret) (written bool, err error)
-	// Read returns the items of a secret, or an error matching ErrNotFound.
-	// The engine reads back a generated value whose local copy is lost
-	// (design 12.6).
-	Read(ctx context.Context, path string) (map[string]Sensitive, error)
+	// Read returns the items of the secret of a path in a namespace (empty:
+	// the namespace the host was made for), or an error matching
+	// ErrNotFound. The engine reads the generated values of a stack and its
+	// secrets to plan them.
+	Read(ctx context.Context, namespace, path string) (map[string]Sensitive, error)
 }

@@ -556,7 +556,7 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 	}
 
 	for _, s := range plan.Secrets {
-		_, _ = fmt.Fprintf(tw, "  secret %s\t\t%s\t\n", s.Path, s.Action)
+		_, _ = fmt.Fprintf(tw, "  secret %s\t%s\t%s\t\n", s.Path, s.Namespace, s.Action)
 	}
 
 	if len(plan.Generate) > 0 {

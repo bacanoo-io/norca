@@ -272,7 +272,10 @@ func nextSteps(outputs []eval.Output) string {
 
 // SecretPlan is the plan of a secret of the stack.
 type SecretPlan struct {
-	Path string `json:"path"`
+	// Namespace is the namespace of the secret: of the stack, or of the part
+	// whose secret it is when the part names its own.
+	Namespace string `json:"namespace"`
+	Path      string `json:"path"`
 	// Action is create, keep or overwrite.
 	Action string `json:"action"`
 }
@@ -288,7 +291,9 @@ type StackPlan struct {
 	Outputs  []Output `json:"outputs"`
 
 	namespace string
-	generated map[string]string
+	// generated are the values of Generate by name; generatedIn the
+	// namespace each lives in (the stack's, or a part's).
+	generated, generatedIn map[string]string
 	// commit is the commit of the files of the stack (Stack.sourceCommit).
 	commit  string
 	secrets []eval.StackSecret
@@ -323,7 +328,9 @@ func (p *StackPlan) HasChanges(prune bool) bool {
 	return false
 }
 
-// generatedPath is the secret that holds the generated values of a stack.
+// generatedPath is the secret that holds the generated values of a stack,
+// in each namespace that has some (eval.StackNamespaces): those of a part
+// that names its own namespace live in it, as its secrets do.
 func generatedPath(stack string) string {
 	return "rigger/stacks/" + stack + "/generated"
 }
@@ -367,16 +374,23 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		commit: s.sourceCommit(),
 	}
 
-	existing, err := e.readGenerated(ctx, plan)
-	if err != nil {
-		return nil, errorDiags("Generated values not read", err)
+	// The generated values of the stack and its parts, by namespace.
+	existing := map[string]map[string]string{}
+
+	for _, ns := range eval.StackNamespaces(s.s) {
+		values, err := e.readGenerated(ctx, plan.Stack, ns)
+		if err != nil {
+			return nil, errorDiags("Generated values not read", fmt.Errorf("namespace %s: %w", ns, err))
+		}
+
+		existing[ns] = values
 	}
 
 	evalCtx, cancel := e.evaluationContext(ctx)
 	defer cancel()
 
-	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(name string) (string, bool) {
-		if v, ok := existing[name]; ok {
+	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(namespace, name string) (string, bool) {
+		if v, ok := existing[namespace][name]; ok {
 			return v, true
 		}
 
@@ -392,14 +406,14 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		return nil, diags
 	}
 
-	plan.Generate = res.Missing
+	plan.Generate, plan.generatedIn = res.Missing, res.Namespaces
 	plan.secrets = res.Secrets
 
 	for _, o := range res.Outputs {
 		plan.Outputs = append(plan.Outputs, Output(o))
 	}
 
-	moreDiags, err = e.planReleases(ctx, plan, res)
+	moreDiags, err := e.planReleases(ctx, plan, res)
 	if err != nil {
 		return nil, append(diags, errorDiags("Releases not compared", err)...)
 	}
@@ -417,9 +431,9 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	return plan, diags
 }
 
-// readGenerated reads the generated values of the stack.
-func (e *Engine) readGenerated(ctx context.Context, plan *StackPlan) (map[string]string, error) {
-	items, err := e.secrets.Read(ctx, generatedPath(plan.Stack))
+// readGenerated reads the generated values of the stack in a namespace.
+func (e *Engine) readGenerated(ctx context.Context, stack, namespace string) (map[string]string, error) {
+	items, err := e.secrets.Read(ctx, namespace, generatedPath(stack))
 	if errors.Is(err, host.ErrNotFound) {
 		return map[string]string{}, nil
 	}
@@ -774,18 +788,19 @@ const (
 // from the store's. The plans are in the order of plan.secrets.
 func (e *Engine) planSecrets(ctx context.Context, plan *StackPlan) error {
 	for _, s := range plan.secrets {
-		now, err := e.secrets.Read(ctx, s.Path)
+		now, err := e.secrets.Read(ctx, s.Namespace, s.Path)
+		sp := SecretPlan{Namespace: s.Namespace, Path: s.Path, Action: secretKeep}
 
 		switch {
 		case errors.Is(err, host.ErrNotFound):
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretCreate})
+			sp.Action = secretCreate
 		case err != nil:
-			return fmt.Errorf("secret %s: %w", s.Path, err)
+			return fmt.Errorf("secret %s/%s: %w", s.Namespace, s.Path, err)
 		case s.Overwrite && !sameItems(s.Items, now):
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretOverwrite})
-		default:
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretKeep})
+			sp.Action = secretOverwrite
 		}
+
+		plan.Secrets = append(plan.Secrets, sp)
 	}
 
 	return nil
@@ -857,7 +872,7 @@ func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (re
 		evalCtx, cancel := e.evaluationContext(ctx)
 		defer cancel()
 
-		_, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(string) (string, bool) { return generate(), false }, e.evalConfig())
+		_, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(string, string) (string, bool) { return generate(), false }, e.evalConfig())
 		diags = append(diags, moreDiags...)
 	}
 

@@ -22,9 +22,10 @@ import (
 // keeps in the secret store of the cluster.
 const generatePrefix = "!generate:"
 
-// Generated gives the generated values of a stack by name; ok is false for a
-// value that is not generated yet.
-type Generated func(name string) (value string, ok bool)
+// Generated gives the generated values of a stack by the namespace they live
+// in (StackNamespaces) and their name; ok is false for a value that is not
+// generated yet.
+type Generated func(namespace, name string) (value string, ok bool)
 
 // StackResult is an evaluated stack.
 type StackResult struct {
@@ -34,10 +35,12 @@ type StackResult struct {
 	// Secrets are the secrets the stack creates once.
 	Secrets []StackSecret
 	// Generated are the names of the generated values the stack uses;
-	// Missing those not generated yet.
-	Generated []string
-	Missing   []string
-	Outputs   []Output
+	// Missing those not generated yet. Namespaces are the namespaces they
+	// live in by name: the stack's, or that of the part a value is of.
+	Generated  []string
+	Missing    []string
+	Namespaces map[string]string
+	Outputs    []Output
 }
 
 // ReleaseResult is an evaluated release of a stack.
@@ -67,8 +70,10 @@ type ReleaseResult struct {
 }
 
 // StackSecret is a secret of secrets.hcl: created once, its items replaced
-// only with overwrite.
+// only with overwrite. Namespace is the namespace of the stack whose
+// secrets.hcl it is, or of the part.
 type StackSecret struct {
+	Namespace string
 	Path      string
 	Items     map[string]string
 	Overwrite bool
@@ -83,10 +88,8 @@ type stackRun struct {
 	generated Generated
 	base      *hcl.EvalContext
 	res       *StackResult
-	// used are the generated values the stack and its parts use, by name:
-	// the part whose value it is (<part>-<name>), empty for the stack's
-	// own.
-	used map[string]string
+	// used are the generated values the stack and its parts use, by name.
+	used map[string]generatedUse
 	// twice are the errors of a name used by the stack and a part, or by
 	// two parts: they would share one value.
 	twice hcl.Diagnostics
@@ -96,6 +99,13 @@ type stackRun struct {
 	partReleases map[string][]string
 	// all are the locals, releases and parts of the stack by key.
 	all map[string]*node
+}
+
+// generatedUse is a generated value a stack uses: of the part whose value
+// it is (<part>-<name>), empty for the stack's own, and the namespace it
+// lives in.
+type generatedUse struct {
+	part, namespace string
 }
 
 // EvaluateStack evaluates a stack with the values of its variables (from
@@ -154,7 +164,7 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 
 func newStackRun(ctx context.Context, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
 	return &stackRun{
-		ctx: ctx, stack: s, cfg: cfg, generated: generated, res: &StackResult{}, used: map[string]string{},
+		ctx: ctx, stack: s, cfg: cfg, generated: generated, res: &StackResult{Namespaces: map[string]string{}}, used: map[string]generatedUse{},
 		prefix: prefix, partReleases: map[string][]string{},
 		base: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
@@ -194,9 +204,11 @@ func (r *stackRun) run() (*StackResult, cty.Value, hcl.Diagnostics) {
 
 	r.res.Outputs = outputs
 
-	for name := range r.used {
+	for name, u := range r.used {
 		r.res.Generated = append(r.res.Generated, name)
-		if _, ok := r.generated(name); !ok {
+		r.res.Namespaces[name] = u.namespace
+
+		if _, ok := r.generated(u.namespace, name); !ok {
 			r.res.Missing = append(r.res.Missing, name)
 		}
 	}
@@ -227,9 +239,35 @@ func StackRegion(s *lang.Stack) string {
 	return or(s.Rigger.Region, "global")
 }
 
-// StackNamespace is the namespace of a release that names none.
+// StackNamespace is the namespace of a release that names none, and of the
+// secrets and generated values of the stack.
 func StackNamespace(s *lang.Stack) string {
 	return or(s.Rigger.Namespace, "default")
+}
+
+// partNamespace is the namespace of a part of the stack s: its own, else
+// that of s.
+func partNamespace(s *lang.Stack, p *lang.StackPart) string {
+	return or(p.Stack.Rigger.Namespace, StackNamespace(s))
+}
+
+// StackNamespaces are the namespaces the secrets and generated values of a
+// stack live in: its own and those of its parts that name another (design
+// 7.5), each once, its own first.
+func StackNamespaces(s *lang.Stack) []string {
+	out := []string{StackNamespace(s)}
+
+	for _, p := range s.Parts {
+		if p.Stack == nil {
+			continue
+		}
+
+		if ns := partNamespace(s, p); !slices.Contains(out, ns) {
+			out = append(out, ns)
+		}
+	}
+
+	return out
 }
 
 // nodes gathers the locals, releases and parts of the stack.
@@ -463,13 +501,11 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 
 	view := *p.Stack
 	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
+	view.Rigger.Namespace = partNamespace(r.stack, p)
 
-	if view.Rigger.Namespace == "" {
-		view.Rigger.Namespace = StackNamespace(r.stack)
-	}
-
-	sub := newStackRun(r.ctx, &view, vars, func(name string) (string, bool) { return r.generated(p.Name + "-" + name) },
-		r.cfg, r.prefix+p.Name+"-")
+	sub := newStackRun(r.ctx, &view, vars, func(namespace, name string) (string, bool) {
+		return r.generated(namespace, p.Name+"-"+name)
+	}, r.cfg, r.prefix+p.Name+"-")
 
 	res, outputs, moreDiags := sub.run()
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
@@ -487,25 +523,26 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	r.res.Releases = append(r.res.Releases, res.Releases...)
 	r.res.Secrets = append(r.res.Secrets, res.Secrets...)
 
-	for name := range sub.used {
-		r.use(p.Name+"-"+name, p.Name)
+	for name, u := range sub.used {
+		r.use(p.Name+"-"+name, generatedUse{part: p.Name, namespace: u.namespace})
 	}
 
 	return outputs, diags
 }
 
-// use records that the stack (part empty) or one of its parts uses the
+// use records that the stack (u.part empty) or one of its parts uses the
 // generated value of a name. A name the stack and a part, or two parts,
 // use is an error: the separator - may be in a name of the stack's own, so
 // the stack's data-pw and the value pw of its part data would share one
 // value (decided 2026-12-01: the separator stays).
-func (r *stackRun) use(name, part string) {
-	other, ok := r.used[name]
+func (r *stackRun) use(name string, u generatedUse) {
+	was, ok := r.used[name]
 	if !ok {
-		r.used[name] = part
+		r.used[name] = u
 		return
 	}
 
+	part, other := u.part, was.part
 	if other == part {
 		return
 	}
@@ -691,9 +728,10 @@ func (r *stackRun) forms(v cty.Value) (cty.Value, bool, error) {
 			return cty.NilVal, fmt.Errorf("%s is not a name of a generated value: letters, digits, - and _", shown)
 		}
 
-		r.use(name, "")
+		ns := StackNamespace(r.stack)
+		r.use(name, generatedUse{namespace: ns})
 
-		value, ok := r.generated(name)
+		value, ok := r.generated(ns, name)
 		if !ok {
 			pending = true
 		}
@@ -748,7 +786,9 @@ func (r *stackRun) secrets() hcl.Diagnostics {
 			continue
 		}
 
-		secret := StackSecret{Path: b.Labels[0], Items: map[string]string{}, Overwrite: s.Overwrite != nil && *s.Overwrite}
+		secret := StackSecret{
+			Namespace: StackNamespace(r.stack), Path: b.Labels[0], Items: map[string]string{}, Overwrite: s.Overwrite != nil && *s.Overwrite,
+		}
 
 		for name, v := range items {
 			v, _ = v.UnmarkDeep()

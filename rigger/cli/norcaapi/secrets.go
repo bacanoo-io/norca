@@ -4,6 +4,7 @@
 package norcaapi
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -13,7 +14,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
-// Secrets is the secret store of Norca (host.Secrets) in one namespace.
+// Secrets is the secret store of Norca (host.Secrets): of the namespace it
+// was made for, and of the namespace a secret names (host.Secret.Namespace,
+// a part of a stack that names its own).
 type Secrets struct {
 	client    *api.Client
 	namespace string
@@ -26,9 +29,14 @@ func NewSecrets(client *api.Client, namespace string) *Secrets {
 	return &Secrets{client: client, namespace: namespace}
 }
 
+// in is the namespace of a secret: the one it names, else that of s.
+func (s *Secrets) in(namespace string) string { return cmp.Or(namespace, s.namespace) }
+
 // Ensure creates the secret unless it exists, or replaces its items with
 // Overwrite. A secret made meanwhile by another is left as it is.
 func (s *Secrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) {
+	ns := s.in(secret.Namespace)
+
 	items := make(map[string]string, len(secret.Items))
 	for k, v := range secret.Items {
 		items[k] = v.Reveal()
@@ -37,22 +45,22 @@ func (s *Secrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) 
 	w := &api.SecretWrite{Items: items}
 
 	if secret.Overwrite && secret.Replaces != nil {
-		return s.replace(ctx, secret, w)
+		return s.replace(ctx, ns, secret, w)
 	}
 
 	if secret.Overwrite {
-		_, _, err := s.client.Secrets().Write(secret.Path, w, write(ctx, s.namespace))
+		_, _, err := s.client.Secrets().Write(secret.Path, w, write(ctx, ns))
 
 		return err == nil, err
 	}
 
-	_, _, err := s.client.Secrets().CheckedWrite(secret.Path, 0, w, write(ctx, s.namespace))
+	_, _, err := s.client.Secrets().CheckedWrite(secret.Path, 0, w, write(ctx, ns))
 
 	var resp api.UnexpectedResponseError
 	if errors.As(err, &resp) && resp.StatusCode() == http.StatusConflict {
 		// Made meanwhile by another is left as it is. Without a secret
 		// there, the conflict is another one: the write failed.
-		if _, readErr := s.Read(ctx, secret.Path); readErr == nil {
+		if _, readErr := s.Read(ctx, ns, secret.Path); readErr == nil {
 			return false, nil
 		}
 	}
@@ -60,10 +68,10 @@ func (s *Secrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) 
 	return err == nil, err
 }
 
-// replace writes over the items the caller read (host.Secret.Replaces),
-// checked by the index they have now.
-func (s *Secrets) replace(ctx context.Context, secret host.Secret, w *api.SecretWrite) (bool, error) {
-	v, _, err := s.client.Secrets().Read(secret.Path, 0, query(ctx, s.namespace))
+// replace writes over the items the caller read (host.Secret.Replaces) of
+// the secret in the namespace ns, checked by the index they have now.
+func (s *Secrets) replace(ctx context.Context, ns string, secret host.Secret, w *api.SecretWrite) (bool, error) {
+	v, _, err := s.client.Secrets().Read(secret.Path, 0, query(ctx, ns))
 	if err != nil {
 		return false, err
 	}
@@ -77,14 +85,15 @@ func (s *Secrets) replace(ctx context.Context, secret host.Secret, w *api.Secret
 		return false, nil
 	}
 
-	_, _, err = s.client.Secrets().CheckedWrite(secret.Path, v.Secret.ModifyIndex, w, write(ctx, s.namespace))
+	_, _, err = s.client.Secrets().CheckedWrite(secret.Path, v.Secret.ModifyIndex, w, write(ctx, ns))
 
 	return err == nil, err
 }
 
-// Read returns the items of the current version of a secret.
-func (s *Secrets) Read(ctx context.Context, path string) (map[string]host.Sensitive, error) {
-	v, _, err := s.client.Secrets().Read(path, 0, query(ctx, s.namespace))
+// Read returns the items of the current version of the secret of a path in
+// a namespace (empty: that of s).
+func (s *Secrets) Read(ctx context.Context, namespace, path string) (map[string]host.Sensitive, error) {
+	v, _, err := s.client.Secrets().Read(path, 0, query(ctx, s.in(namespace)))
 	if err != nil {
 		if errors.Is(err, api.ErrSecretNotFound) {
 			return nil, errors.Join(host.ErrNotFound, err)

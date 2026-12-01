@@ -141,24 +141,29 @@ func (f *fakeCluster) Uninstall(_ context.Context, ref host.ReleaseRef) error {
 	return nil
 }
 
+// secretKey is the key of the secret of a path in a namespace in the fake
+// cluster.
+func secretKey(namespace, path string) string { return namespace + ":" + path }
+
 func (f *fakeCluster) Ensure(_ context.Context, s host.Secret) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if now, ok := f.secrets[s.Path]; ok && (!s.Overwrite || (s.Replaces != nil && !s.ReplacesOnly(now))) {
+	key := secretKey(s.Namespace, s.Path)
+	if now, ok := f.secrets[key]; ok && (!s.Overwrite || (s.Replaces != nil && !s.ReplacesOnly(now))) {
 		return false, nil
 	}
 
-	f.secrets[s.Path] = maps.Clone(s.Items)
+	f.secrets[key] = maps.Clone(s.Items)
 
 	return true, nil
 }
 
-func (f *fakeCluster) Read(_ context.Context, path string) (map[string]host.Sensitive, error) {
+func (f *fakeCluster) Read(_ context.Context, namespace, path string) (map[string]host.Sensitive, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	if items, ok := f.secrets[path]; ok {
+	if items, ok := f.secrets[secretKey(namespace, path)]; ok {
 		return maps.Clone(items), nil
 	}
 
@@ -488,10 +493,10 @@ func checkApplied(t *testing.T, f *fakeCluster) {
 	t.Helper()
 
 	db := f.releases[host.ReleaseRef{Namespace: testNamespace, Name: "db"}][0]
-	generated := f.secrets["rigger/stacks/shop/generated"]["db"].Reveal()
+	generated := f.secrets[secretKey(testNamespace, "rigger/stacks/shop/generated")]["db"].Reveal()
 
-	if len(generated) != 32 || f.secrets["apps/db"]["password"].Reveal() != generated {
-		t.Errorf("generated %q, secret %q: want one value of 32 characters in both", generated, f.secrets["apps/db"]["password"].Reveal())
+	if len(generated) != 32 || f.secrets[secretKey(testNamespace, "apps/db")]["password"].Reveal() != generated {
+		t.Errorf("generated %q, secret %q: want one value of 32 characters in both", generated, f.secrets[secretKey(testNamespace, "apps/db")]["password"].Reveal())
 	}
 
 	if data, _ := json.Marshal(db.Values); strings.Contains(string(data), generated) || db.Secrets["db"]["password"].Reveal() != generated {
@@ -784,7 +789,7 @@ func TestPlanStack_SensitiveObjects(t *testing.T) {
 			t.Errorf("secret items = %q, %q, want 2 and pw", size.Reveal(), password.Reveal())
 		}
 
-		if got := f.secrets["apps/db"]["password"]; got.Reveal() != "pw" {
+		if got := f.secrets[secretKey(testNamespace, "apps/db")]["password"]; got.Reveal() != "pw" {
 			t.Errorf("the secret holds %q, want pw", got.Reveal())
 		}
 	})

@@ -40,7 +40,7 @@ func TestRiggerHosts_EnsureReplaces(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, written, must.Sprint("the write of another run was overwritten"))
 
-	stored, err := secrets.Read(t.Context(), path)
+	stored, err := secrets.Read(t.Context(), "", path)
 	must.NoError(t, err)
 	must.Eq(t, "now", stored["db"].Reveal())
 

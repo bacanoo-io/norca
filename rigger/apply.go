@@ -226,13 +226,30 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 }
 
 // applyGenerated writes the values the plan generated into the secret of
-// the generated values, keeping those already there.
+// the generated values of each namespace they live in, keeping those
+// already there.
 func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
-	if len(plan.Generate) == 0 {
-		return nil
+	byNamespace := map[string][]string{}
+
+	for _, name := range plan.Generate {
+		ns := cmp.Or(plan.generatedIn[name], plan.namespace)
+		byNamespace[ns] = append(byNamespace[ns], name)
 	}
 
-	existing, err := e.readGenerated(ctx, plan)
+	for _, ns := range slices.Sorted(maps.Keys(byNamespace)) {
+		if err := e.writeGenerated(ctx, plan, ns, byNamespace[ns]); err != nil {
+			return fmt.Errorf("namespace %s: %w", ns, err)
+		}
+	}
+
+	return nil
+}
+
+// writeGenerated writes the values of names the plan generated into the
+// secret of the generated values of a namespace: a check and set on the
+// values it read, so that of two runs only one stores its values.
+func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace string, names []string) error {
+	existing, err := e.readGenerated(ctx, plan.Stack, namespace)
 	if err != nil {
 		return err
 	}
@@ -242,7 +259,7 @@ func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 		items[k], read[k] = host.NewSensitive(v), host.NewSensitive(v)
 	}
 
-	for _, name := range plan.Generate {
+	for _, name := range names {
 		if _, ok := existing[name]; ok {
 			return ErrGeneratedMeanwhile
 		}
@@ -250,7 +267,7 @@ func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 		items[name] = host.NewSensitive(plan.generated[name])
 	}
 
-	secret := host.Secret{Path: generatedPath(plan.Stack), Items: items}
+	secret := host.Secret{Namespace: namespace, Path: generatedPath(plan.Stack), Items: items}
 	if len(existing) > 0 {
 		secret.Overwrite, secret.Replaces = true, read
 	}
@@ -281,8 +298,9 @@ func (e *Engine) applySecrets(ctx context.Context, plan *StackPlan) error {
 
 		overwrite := s.Overwrite && (i >= len(plan.Secrets) || plan.Secrets[i].Action != secretKeep)
 
-		if _, err := e.secrets.Ensure(ctx, host.Secret{Path: s.Path, Items: items, Overwrite: overwrite}); err != nil {
-			return fmt.Errorf("secret %s: %w", s.Path, err)
+		secret := host.Secret{Namespace: s.Namespace, Path: s.Path, Items: items, Overwrite: overwrite}
+		if _, err := e.secrets.Ensure(ctx, secret); err != nil {
+			return fmt.Errorf("secret %s/%s: %w", s.Namespace, s.Path, err)
 		}
 	}
 

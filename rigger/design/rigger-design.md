@@ -2060,7 +2060,11 @@ Phase 6 as built (2026-11-18), the global registry:
   `<part>-<release>`, its generated values `<part>-<name>` (a validation
   refuses a stack that generates such a name itself: the two would share one
   value; decided 2026-12-01); it runs in the
-  region of the stack and in its namespace unless the part names one; a
+  region of the stack and in its namespace unless the part names one. Its
+  secrets and generated values live in the namespace it runs in, as when it
+  is applied on its own: a part that names its own namespace keeps them in
+  `rigger/stacks/<stack>/generated` of that namespace (decided 2026-12-01;
+  `host.Secret` and `Secrets.Read` name the namespace). A
   release of the stack reads its outputs as `stack.<part>.<output>` and
   waits for all its releases, and the releases of the part wait for what
   the part reads.

@@ -404,17 +404,23 @@ func (r riggerReleases) Uninstall(ctx context.Context, ref host.ReleaseRef) erro
 	}, &resp))
 }
 
-// riggerSecrets is host.Secrets over the secret store of the namespace of
-// the engine.
+// riggerSecrets is host.Secrets over the secret store: of the namespace of
+// the engine, and of the namespace a secret names (host.Secret.Namespace, a
+// part of a stack that names its own), with the token of the caller.
 type riggerSecrets struct{ h *riggerHosts }
 
+// in is the namespace of a secret: the one it names, else the engine's.
+func (s riggerSecrets) in(namespace string) string { return cmp.Or(namespace, s.h.namespace) }
+
 func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, error) {
+	ns := s.in(secret.Namespace)
+
 	items := make(structs.SecretItems, len(secret.Items))
 	for k, v := range secret.Items {
 		items[k] = v.Reveal()
 	}
 
-	req := &structs.SecretUpsertRequest{Path: secret.Path, Items: items, WriteRequest: s.h.write(s.h.namespace)}
+	req := &structs.SecretUpsertRequest{Path: secret.Path, Items: items, WriteRequest: s.h.write(ns)}
 	switch {
 	case !secret.Overwrite:
 		zero := uint64(0)
@@ -422,7 +428,7 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 	case secret.Replaces != nil:
 		// A check and set on the items the caller read.
 		var now structs.SecretReadResponse
-		if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: secret.Path, QueryOptions: s.h.query(s.h.namespace)}, &now); err != nil {
+		if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: secret.Path, QueryOptions: s.h.query(ns)}, &now); err != nil {
 			return false, err
 		}
 
@@ -439,7 +445,7 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 	if !secret.Overwrite && rpcErrorCode(err) == http.StatusConflict {
 		// Made meanwhile by another is left as it is. Without a secret
 		// there, the conflict is another one: the write failed.
-		if _, readErr := s.Read(ctx, secret.Path); readErr == nil {
+		if _, readErr := s.Read(ctx, ns, secret.Path); readErr == nil {
 			return false, nil
 		}
 	}
@@ -447,9 +453,9 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 	return err == nil, err
 }
 
-func (s riggerSecrets) Read(ctx context.Context, path string) (map[string]host.Sensitive, error) {
+func (s riggerSecrets) Read(ctx context.Context, namespace, path string) (map[string]host.Sensitive, error) {
 	var resp structs.SecretReadResponse
-	if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: path, QueryOptions: s.h.query(s.h.namespace)}, &resp); err != nil {
+	if err := s.h.srv.RPC("Secret.Read", &structs.SecretReadRequest{Path: path, QueryOptions: s.h.query(s.in(namespace))}, &resp); err != nil {
 		return nil, notFoundErr(err)
 	}
 

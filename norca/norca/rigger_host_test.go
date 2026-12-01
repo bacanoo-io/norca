@@ -13,6 +13,7 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -55,7 +56,7 @@ func TestRiggerHosts_ClusterSecretsStore(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, written)
 
-	items, err := secrets.Read(ctx, "rigger/test")
+	items, err := secrets.Read(ctx, "", "rigger/test")
 	must.NoError(t, err)
 	must.Eq(t, "one", items["token"].Reveal())
 
@@ -63,12 +64,12 @@ func TestRiggerHosts_ClusterSecretsStore(t *testing.T) {
 	must.NoError(t, err)
 	must.True(t, written)
 
-	_, err = secrets.Read(ctx, "rigger/missing")
+	_, err = secrets.Read(ctx, "", "rigger/missing")
 	must.True(t, errors.Is(err, host.ErrNotFound), must.Sprintf("err %v", err))
 
 	// A token without rights on the secret store is refused.
 	weak := mock.CreatePolicyAndToken(t, s.State(), 1100, "jobs-only", `namespace "default" { capabilities = ["read-job"] }`)
-	_, err = riggerSecrets{&riggerHosts{srv: s, token: weak.SecretID, namespace: structs.DefaultNamespace}}.Read(ctx, "rigger/test")
+	_, err = riggerSecrets{&riggerHosts{srv: s, token: weak.SecretID, namespace: structs.DefaultNamespace}}.Read(ctx, "", "rigger/test")
 	must.ErrorContains(t, err, "Permission denied")
 
 	// The local store of the engine: keys under its directory only.
@@ -87,6 +88,44 @@ func TestRiggerHosts_ClusterSecretsStore(t *testing.T) {
 	// is no engine.
 	_, err = s.RiggerEngine(root.SecretID, structs.DefaultNamespace)
 	must.ErrorContains(t, err, "can't be converted")
+}
+
+// A secret that names a namespace is written and read there, with the token
+// of the caller; one that names none in the namespace of the engine (review
+// 2026-11-28 R16: the secrets of a part that names its own namespace live in
+// it).
+func TestRiggerHosts_SecretNamespace(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+
+	must.NoError(t, s.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{{Name: "data"}}))
+
+	secrets := riggerSecrets{&riggerHosts{srv: s, token: root.SecretID, namespace: structs.DefaultNamespace}}
+	ctx := t.Context()
+
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		_, err := secrets.Ensure(ctx, host.Secret{Namespace: "data", Path: "admin", Items: map[string]host.Sensitive{"pw": host.NewSensitive("of data")}})
+
+		return err
+	})))
+
+	items, err := secrets.Read(ctx, "data", "admin")
+	must.NoError(t, err)
+	must.Eq(t, "of data", items["pw"].Reveal())
+
+	_, err = secrets.Read(ctx, "", "admin")
+	must.True(t, errors.Is(err, host.ErrNotFound), must.Sprintf("the secret of data is in the namespace of the engine: %v", err))
+
+	// Only the namespace a token may write: one of default only is refused
+	// in data.
+	weak := mock.CreatePolicyAndToken(t, s.State(), 1100, "default-secrets",
+		`namespace "default" { policy = "write" }`)
+	_, err = riggerSecrets{&riggerHosts{srv: s, token: weak.SecretID, namespace: structs.DefaultNamespace}}.Ensure(ctx,
+		host.Secret{Namespace: "data", Path: "other", Items: map[string]host.Sensitive{"pw": host.NewSensitive("x")}})
+	must.ErrorContains(t, err, "Permission denied")
 }
 
 // The data of Rigger is in <data_dir>/rigger, or for a server without a data

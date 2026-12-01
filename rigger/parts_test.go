@@ -164,6 +164,69 @@ func TestPlanStack_SensitivePartValues(t *testing.T) {
 	})
 }
 
+// The secrets and generated values of a part that names its namespace live
+// in it, as when the part is applied on its own: the stack site (namespace
+// default) writes the secret admin and the generated value data-pw of its
+// part data into the namespace data, its own into default (review
+// 2026-11-28 R16, decided 2026-12-01). A plan after the apply reads them
+// there and has nothing to do.
+func TestStack_PartSecretsInItsNamespace(t *testing.T) {
+	t.Parallel()
+
+	tree := publishedData()
+	tree["stacks/data/stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(string(tree["stacks/data/stack.hcl"].Data),
+		"rigger {\n  name = \"data\"\n", "rigger {\n  name      = \"data\"\n  namespace = \"data\"\n", 1))}
+	tree["stacks/data/secrets.hcl"] = &fstest.MapFile{Data: []byte("secret \"admin\" {\n  items = { password = \"!generate:pw\" }\n}\n")}
+
+	cluster := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(cluster), rigger.WithSecrets(cluster), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: tree, version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := stackFiles(siteStack)
+
+	_, lock, diags := e.SyncStack(t.Context(), files, "s", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	plan := planOf(t, e, files, nil)
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	const generated = "rigger/stacks/site/generated"
+
+	pw := cluster.secrets[secretKey("data", generated)]["data-pw"].Reveal()
+	if len(pw) != 32 || cluster.secrets[secretKey("data", "admin")]["password"].Reveal() != pw {
+		t.Errorf("namespace data: generated %q, secret admin %v; want one value in both", pw, cluster.secrets[secretKey("data", "admin")])
+	}
+
+	if _, ok := cluster.secrets[secretKey("default", generated)]["data-pw"]; ok {
+		t.Error("the generated value of the part is in the namespace of the stack")
+	}
+
+	if _, ok := cluster.secrets[secretKey("default", generated)]["db"]; !ok {
+		t.Error("the generated value of the stack is not in its namespace")
+	}
+
+	again := planOf(t, e, files, nil)
+	if got := actions(again); again.HasChanges(false) || len(again.Generate) != 0 {
+		t.Errorf("plan after the apply = %s, generate %v, secrets %+v; want nothing to do", got, again.Generate, again.Secrets)
+	}
+
+	for _, s := range again.Secrets {
+		if want := map[string]string{"admin": "data", "apps/db": "default"}[s.Path]; s.Namespace != want {
+			t.Errorf("the secret %s is planned in the namespace %q, want %q", s.Path, s.Namespace, want)
+		}
+	}
+}
+
 // A release of a module of the part's own directory records the commit the
 // part was fetched at, which its lock pins; the stack's own modules record
 // the commit of the stack (review 2026-11-28 R37).
