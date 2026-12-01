@@ -536,6 +536,11 @@ module loads. The hints of the form (`ui`) are `tab`, `group`, `order`,
   the redis pack). The mark goes with the value, so an item of a Variable
   resource that takes it becomes a secret item of the release
   (`SecretKeys`, `Secrets` of the release API), never stored in a revision.
+  The mark goes with what the value decides too (since 2026-12-01, review
+  of fix/rigger-review-2026-12-01, A6): the result of a conditional or of
+  the `if` of a template whose condition is sensitive, `can()` and `try()`
+  of an expression that reads a sensitive value, and the items and keys a
+  for expression or a splat takes from a sensitive collection.
   Anywhere else a sensitive value is an error: in a job (the decoder would
   write it into the job, which is stored), in another kind, in a
   meta-argument, and in an output that does not say `sensitive = true`.

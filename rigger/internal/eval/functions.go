@@ -7,7 +7,6 @@ import (
 	"errors"
 	"math"
 
-	"github.com/hashicorp/hcl/v2/ext/tryfunc"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	"github.com/zclconf/go-cty/cty/function"
@@ -120,7 +119,7 @@ func standardFunctions() map[string]function.Function {
 		"timeadd": stdlib.TimeAddFunc,
 
 		"alltrue": allTrue, "anytrue": anyTrue,
-		"can": tryfunc.CanFunc, "try": tryfunc.TryFunc,
+		"can": canFunc, "try": tryFunc,
 
 		"tobool": toType(cty.Bool), "tonumber": toType(cty.Number), "tostring": toType(cty.String),
 		"tolist": toType(cty.List(cty.DynamicPseudoType)), "toset": toType(cty.Set(cty.DynamicPseudoType)),

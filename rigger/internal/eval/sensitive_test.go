@@ -54,6 +54,51 @@ func TestEvaluate_SensitiveNotInErrors(t *testing.T) {
 	}
 }
 
+// What a sensitive value decides is sensitive: the result of a condition
+// over it, of a template if over it, and of can() and try() of an
+// expression that reads it (review of fix/rigger-review-2026-12-01, item
+// A6: they went into a plain output). What only a value that is not
+// sensitive decides is not.
+func TestEvaluate_SensitiveDecisions(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		expr      string
+		sensitive bool
+	}{
+		{name: "a condition", expr: `var.v == "abc" ? "yes" : "no"`, sensitive: true},
+		{name: "a condition with a null result", expr: `var.v == "abc" ? null : "no"`, sensitive: true},
+		{name: "the if of a template", expr: `"%{ if var.v == "abc" }yes%{ endif }"`, sensitive: true},
+		{name: "can", expr: `can(regex("^a", var.v))`, sensitive: true},
+		{name: "can of an error", expr: `can(tonumber(var.v))`, sensitive: true},
+		{name: "try", expr: `try(tonumber(var.v), "x")`, sensitive: true},
+		{name: "a condition of a plain value", expr: `var.p == "abc" ? var.p : "no"`},
+		{name: "nested conditions", expr: `var.p == "a" ? 1 : (var.p == "b" ? 2 : 3)`},
+		{name: "can of a plain value", expr: `can(regex("^a", var.p))`},
+		{name: "try of plain values", expr: `try(tonumber(var.p), var.p)`},
+		{name: "try past a sensitive value it does not read", expr: `try(var.p, var.v)`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := module(map[string]string{
+				variablesHCL: "variable \"v\" {\n  sensitive = true\n  default   = \"abc\"\n}\n\n" +
+					"variable \"p\" {\n  default = \"abc\"\n}\n",
+				outputsHCL: "output \"o\" {\n  value = " + tt.expr + "\n}\n",
+			})
+
+			_, diags := evaluate(t, fsys, "")
+
+			if got := strings.Contains(diags.Error(), "Output takes a sensitive value"); got != tt.sensitive {
+				t.Errorf("diagnostics = %q, want the output sensitive: %v", diags.Error(), tt.sensitive)
+			}
+		})
+	}
+}
+
 // A value that is sensitive where it comes from is hidden in the message of
 // a validation, whatever the variable it is given to says.
 func TestVariables_SensitiveNotInErrors(t *testing.T) {

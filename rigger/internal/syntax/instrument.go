@@ -34,9 +34,11 @@ const SummaryStopped = "Evaluation stopped"
 // that the items they iterate over are counted as steps before the
 // iteration, an item of a for as many steps as its body has nodes, and a
 // for is refused where a constant is read; the body of a for looks at the
-// time with each item (clockedExpr); an arithmetic operator, the minus
-// before an operand too, checks the digits of its result (checkedOps). The
-// text is changed once, as it is parsed, before anyone else holds it.
+// time with each item (clockedExpr); a conditional gives the marks of its
+// condition to its result (markedByCondition); an arithmetic operator, the
+// minus before an operand too, checks the digits of its result
+// (checkedOps). The text is changed once, as it is parsed, before anyone
+// else holds it.
 func instrument(node hclsyntax.Node) {
 	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
 		switch e := n.(type) {
@@ -57,6 +59,8 @@ func instrument(node hclsyntax.Node) {
 			}
 		case *hclsyntax.SplatExpr:
 			e.Source = counted(e.Source, false, 1)
+		case *hclsyntax.ConditionalExpr:
+			markedByCondition(e)
 		case *hclsyntax.BinaryOpExpr:
 			if op, ok := checkedOps[e.Op]; ok {
 				e.Op = op
