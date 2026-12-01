@@ -16,13 +16,15 @@ import (
 
 // A variable that only a rule reads is used: its value decides whether the
 // module evaluates. Such a variable is a gate the installer sets, for
-// example the acceptance of a license.
+// example the acceptance of a license. var["a"] reads a as var.a does
+// (review 2026-11-28 R51).
 func TestUnusedVariables(t *testing.T) {
 	t.Parallel()
 
 	m, diags := lang.Load(t.Context(), fstest.MapFS{
 		"metadata.hcl": {Data: []byte(metadata)},
 		"variables.hcl": {Data: []byte(`variable "in_local" {}
+variable "in_index" {}
 variable "in_dynamic" {}
 variable "in_output" {}
 variable "in_rule" {}
@@ -33,7 +35,7 @@ rule "r" {
   error_message = "x"
 }
 `)},
-		"locals.hcl":  {Data: []byte("locals {\n  a = var.in_local\n}\n")},
+		"locals.hcl":  {Data: []byte("locals {\n  a = var.in_local\n  b = var[\"in_index\"]\n}\n")},
 		"outputs.hcl": {Data: []byte("output \"o\" {\n  value = upper(var.in_output)\n}\n")},
 		"x.object.hcl": {Data: []byte(`object "x" {
   dynamic "y" {

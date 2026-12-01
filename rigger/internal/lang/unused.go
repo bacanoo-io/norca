@@ -8,6 +8,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/zclconf/go-cty/cty"
 )
 
 // varReads are the variables the expressions of a module read.
@@ -32,8 +33,16 @@ func (r *varReads) node(n hclsyntax.Node) {
 			return nil
 		}
 
-		if attr, ok := expr.Traversal[1].(hcl.TraverseAttr); ok {
-			r.names[attr.Name] = true
+		switch step := expr.Traversal[1].(type) {
+		case hcl.TraverseAttr:
+			r.names[step.Name] = true
+		case hcl.TraverseIndex:
+			// var["a"] reads a as var.a does.
+			if k := step.Key; k.IsKnown() && !k.IsNull() && k.Type() == cty.String {
+				r.names[k.AsString()] = true
+			} else {
+				r.all = true
+			}
 		}
 
 		return nil
