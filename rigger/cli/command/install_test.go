@@ -346,3 +346,23 @@ func TestInstall_RegionOfCluster(t *testing.T) {
 		t.Errorf("install with --region: stderr %q", stderr)
 	}
 }
+
+// install with an argument too many says so, not that --name is missing;
+// a RIGGER_SERVER that is no true or false value is an error, not off
+// (review 2026-11-28 R74).
+func TestInstall_ArgumentsAndServerEnv(t *testing.T) {
+	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
+	t.Setenv(serverEnv, "")
+
+	code, _, stderr := runInstallCommand(t, "a", "b", flagName, "x")
+	if code != exitError || strings.Contains(stderr, "--name") || !strings.Contains(stderr, `"b"`) {
+		t.Errorf("install a b = %d, stderr %q; want the argument too many", code, stderr)
+	}
+
+	t.Setenv(serverEnv, "yes")
+
+	code, _, stderr = runInstallCommand(t, builtinRedis, flagName, "x")
+	if code != exitError || !strings.Contains(stderr, serverEnv) || !strings.Contains(stderr, `"yes"`) {
+		t.Errorf("install with %s=yes = %d, stderr %q; want an error of the variable", serverEnv, code, stderr)
+	}
+}

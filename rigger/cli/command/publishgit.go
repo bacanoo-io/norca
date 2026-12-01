@@ -27,10 +27,13 @@ import (
 )
 
 var (
-	errNotGit    = errors.New("module publish without --to tags the module in its git repository; it is in none")
-	errDirty     = errors.New("the module has changes that are not committed")
-	errTagExists = errors.New("the version is tagged already; a tag is never moved, publish a new version")
-	errOutside   = errors.New("the module is not in the repository")
+	errNotGit = errors.New("module publish without --to tags the module in its git repository; it is in none")
+	// errNoGitProgram: publishing to git runs the git program (the fetcher
+	// does not need it).
+	errNoGitProgram = errors.New("module publish and stack publish without --to run the git program, which is not on the PATH")
+	errDirty        = errors.New("the module has changes that are not committed")
+	errTagExists    = errors.New("the version is tagged already; a tag is never moved, publish a new version")
+	errOutside      = errors.New("the module is not in the repository")
 	// errCommitted follows the diagnostics of the files of the commit.
 	errCommitted = errors.New("the files on disk are valid, those of the commit are not: a file the module needs is not committed " +
 		"(git status --ignored shows the files that git ignores); nothing is tagged")
@@ -319,8 +322,14 @@ func checkCommitted(ctx context.Context, top string, dirs ...string) error {
 // directory of dir in it, slash separated.
 func repositoryOf(ctx context.Context, dir string) (top, rel string, err error) {
 	top, err = gitOut(ctx, dir, "rev-parse", "--show-toplevel")
-	if err != nil {
+
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return "", "", fmt.Errorf("%w: %w", errNoGitProgram, err)
+	case err != nil && strings.Contains(err.Error(), "not a git repository"):
 		return "", "", errNotGit
+	case err != nil:
+		return "", "", err
 	}
 
 	abs, err := filepath.Abs(dir)

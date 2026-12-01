@@ -163,7 +163,11 @@ func (a *app) newRoot() *cobra.Command {
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: !a.prog.Completion},
-		PersistentPreRunE: func(*cobra.Command, []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if err := checkServerEnv(cmd); err != nil {
+				return err
+			}
+
 			logger, err := newLogger(a.stderr, logFormat, logLevel)
 			if err != nil {
 				return err

@@ -420,3 +420,29 @@ func TestPublishStack_NoValueFile(t *testing.T) {
 			code, stdout, stderr)
 	}
 }
+
+// A publish says why git did not tell the repository of the module: the
+// git program is missing, or git failed (here: a configuration it can't
+// read), not that the module is in no repository (review 2026-11-28 R74).
+func TestPublishGit_GitFails(t *testing.T) {
+	repo := greeterRepo(t, "1.0.0")
+	module := filepath.Join(repo, "modules", "greeter")
+
+	t.Run("git fails", func(t *testing.T) {
+		t.Setenv("GIT_CONFIG_PARAMETERS", "bogus")
+
+		code, _, stderr := riggerRunAll(t, "module", "publish", module)
+		if code != exitError || strings.Contains(stderr, "it is in none") || !strings.Contains(stderr, "git rev-parse") {
+			t.Errorf("publish = %d, stderr %q; want the error of git", code, stderr)
+		}
+	})
+
+	t.Run("no git", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+
+		code, _, stderr := riggerRunAll(t, "module", "publish", module)
+		if code != exitError || strings.Contains(stderr, "it is in none") || !strings.Contains(stderr, "git program") {
+			t.Errorf("publish = %d, stderr %q; want the missing git program", code, stderr)
+		}
+	})
+}

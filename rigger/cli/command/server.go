@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
+	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
@@ -39,11 +40,28 @@ import (
 const serverEnv = "RIGGER_SERVER"
 
 // serverDefault is the default of -server where it works: RIGGER_SERVER
-// set to a true value (1, true).
+// set to a true value (1, true). A value that is neither true nor false is
+// refused by checkServerEnv.
 func serverDefault() bool {
 	on, err := strconv.ParseBool(os.Getenv(serverEnv))
 
 	return err == nil && on
+}
+
+// checkServerEnv refuses a RIGGER_SERVER that is neither true nor false
+// for a command whose --server it would set, rather than taking it as off
+// without a word (review 2026-11-28 R74).
+func checkServerEnv(cmd *cobra.Command) error {
+	v := os.Getenv(serverEnv)
+	if v == "" || cmd.Flags().Lookup(serverFlag) == nil || cmd.Flags().Changed(serverFlag) {
+		return nil
+	}
+
+	if _, err := strconv.ParseBool(v); err != nil {
+		return fmt.Errorf("%s is %q, which is neither true nor false (1, true, 0, false)", serverEnv, v)
+	}
+
+	return nil
 }
 
 const serverUsage = "send the command to the servers of the cluster, which evaluate it (default: RIGGER_SERVER)"

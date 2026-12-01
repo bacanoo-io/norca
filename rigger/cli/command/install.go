@@ -116,7 +116,11 @@ func addInstallFlags(cmd *cobra.Command) *installFlags {
 // else the address of a module (isModuleAddress); with --registry it is the
 // name of a module of that registry.
 func (f *installFlags) setArg(args []string) error {
-	if f.name == "" || len(args) > 1 {
+	if len(args) > 1 {
+		return fmt.Errorf("install takes one directory or source: %q is one argument too many", args[1])
+	}
+
+	if f.name == "" {
 		return errInstallName
 	}
 
