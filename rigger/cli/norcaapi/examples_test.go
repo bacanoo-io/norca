@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"slices"
 	"testing"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
@@ -186,12 +185,7 @@ func TestEngine_ValidateStack_Examples(t *testing.T) {
 				return
 			}
 
-			examples, err := fs.Glob(os.DirFS(path.Join(examplesDir, dir)), "examples/*.vars.hcl")
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			files := slices.Concat(s.ValueFiles(), examples)
+			files := s.ValueFiles()
 			if len(files) == 0 {
 				for _, d := range eng.ValidateStack(t.Context(), s, nil) {
 					t.Errorf("without values: %s", d)

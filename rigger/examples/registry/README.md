@@ -53,15 +53,17 @@ rigger module publish  modules/nats --key registry.key # the signature of its tr
 
 rigger stack sync stacks/data-platform               # resolve the modules, write the lock
 cd stacks/data-platform
-rigger stack validate --values examples/shop.vars.hcl # evaluate with the example values
-rigger stack publish  --values examples/shop.vars.hcl --key ../../registry.key # validate, sign, tag data-platform/v1.2.0
+rigger stack validate                                # evaluate with each value file of examples/
+rigger stack publish  --key ../../registry.key       # validate, sign, tag data-platform/v1.2.0
 ```
 
-`rigger stack validate` and `publish` evaluate a stack with the files of its
-`values/`, or with those given with `--values`. A published stack keeps its value
-files in `examples/`, and one with a variable without a default
-(`data-platform`) is validated and published only with `--values`. Nothing is pushed: the tags
-and the commits of the signatures are pushed by hand.
+`rigger stack validate` and `rigger stack publish` evaluate a published
+stack with the values of `--values` and `--var`, or without them with each of
+its value files, `examples/*.vars.hcl`. `publish` then validates the commit of
+HEAD as the registry does, with the value files of the commit only: a variable
+without a default (`database_node` of `data-platform`) needs a committed
+value file that gives it. Nothing is pushed: the tags and the commits of the signatures
+are pushed by hand.
 
 A signature is a file `.rigger-signatures/<key ID>.json` in the module or the
 stack. The directory is hidden, so the tree digest it signs leaves it out.

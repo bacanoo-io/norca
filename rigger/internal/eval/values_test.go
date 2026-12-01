@@ -6,7 +6,6 @@ package eval_test
 import (
 	"io/fs"
 	"os"
-	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -226,13 +225,8 @@ func TestVariables_ExampleStacks(t *testing.T) {
 			t.Fatalf("%s: %s", dir, diags)
 		}
 
-		examples, err := fs.Glob(s.FS, "examples/*.vars.hcl")
-		if err != nil {
-			t.Fatal(err)
-		}
-
 		// A stack without a value file is one that needs no value.
-		files := slices.Concat(examples, s.ValueFiles)
+		files := s.ValueFiles
 		if len(files) == 0 {
 			if _, diags := eval.Variables(s.Vars, nil); diags.HasErrors() {
 				t.Errorf("%s has no value file, neither in values/ nor in examples/, and needs values: %s", dir, diags)

@@ -61,7 +61,11 @@ func (s *Stack) Name() string { return s.s.Rigger.Name }
 // Region is the region of the stack.
 func (s *Stack) Region() string { return eval.StackRegion(s.s) }
 
-// ValueFiles are the paths of the value files under values/ of the stack.
+// ValueFiles are the paths of the value files the stack is validated with,
+// by rigger stack validate, stack publish and a registry alike:
+// values/*.vars.hcl of a stack of one's own and examples/*.vars.hcl of a
+// published one (design 7.5). A stack without one is validated without
+// values.
 func (s *Stack) ValueFiles() []string { return slices.Clone(s.s.ValueFiles) }
 
 // ReadValueFile reads a value file of the stack, such as values/dev.vars.hcl.

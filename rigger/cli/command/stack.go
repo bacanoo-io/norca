@@ -14,6 +14,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -94,8 +96,9 @@ its constraint; --upgrade takes the newest version that meets it.`,
 		use:   "validate [dir|source]",
 		short: "Evaluate a stack without a cluster",
 		long: `Evaluate a stack without a cluster: with the values of --values and --var,
-or, without them, with each file of values under its values/ directory (or
-none, when it has none).`,
+or, without them, with each value file of the stack: values/*.vars.hcl, and
+examples/*.vars.hcl of a published stack (or with none, when it has none).
+A registry validates a published stack the same way.`,
 		example: `  rigger stack validate
   rigger stack validate stacks/platform --values values/dev.vars.hcl
   rigger stack validate acme/data-platform --version "~> 1.2"`,
@@ -151,11 +154,13 @@ servers do it, as an operation whose log the command follows.`,
 		use:   "publish [dir]",
 		short: "Sign a stack, commit the signature and tag its version",
 		long: `Validate a stack with metadata.hcl and its lock file, as stack validate
-does (with the values of --values and --var, or, without them, with each
-file of values under its values/ directory), sign it with the private key
-of --key (its password in RIGGER_KEY_PASSWORD), commit the signature and tag
+does (with the values of --values and --var, or, without them, with each of
+its value files), then the commit of HEAD as a registry does: with the
+value files of the commit only, examples/*.vars.hcl of a published stack,
+since --values and --var are not published. Sign it with the private key of
+--key (its password in RIGGER_KEY_PASSWORD), commit the signature and tag
 the version in its git repository. Nothing is pushed. A stack with a
-variable without a default is published with --values.`,
+variable without a default needs a value file under examples/ that gives it.`,
 		example: `  rigger stack publish --key release.key
   rigger stack publish stacks/data-platform --values examples/shop.vars.hcl --key registry.key`,
 		flags: []string{valuesFlag, varFlag, keyFlag},
@@ -374,7 +379,8 @@ func stackClusterEngine(ctx context.Context, logger *slog.Logger, f *stackFlags)
 }
 
 // validateStack evaluates a stack without a cluster: with the values of
-// the flags, or with each value file under values/ when none are given.
+// the flags, or with each of its value files (Stack.ValueFiles) when none
+// are given.
 func validateStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
 	eng, err := offlineEngine(logger)
 	if err != nil {
@@ -418,9 +424,10 @@ func validateStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.W
 	return err
 }
 
-// validateValueFiles evaluates a stack with each value file under its
-// values/, or without one when it has none. The values of over win over
-// those of a file; nil for none.
+// validateValueFiles evaluates a stack with each of its value files
+// (Stack.ValueFiles: values/ and examples/), or without one when it has
+// none: the rule of stack validate, stack publish and the indexer. The
+// values of over win over those of a file; nil for none.
 func validateValueFiles(ctx context.Context, eng *rigger.Engine, s *rigger.Stack, over rigger.Values) (hcl.Diagnostics, error) {
 	files := s.ValueFiles()
 	if len(files) == 0 {
@@ -464,6 +471,65 @@ func planResult(plan *rigger.StackPlan, prune bool) error {
 	default:
 		return nil
 	}
+}
+
+// unvalued tells which variables of s without a default its value files do
+// not give: `"who" (the stack has no value file)`, or `"who" in
+// examples/a.vars.hcl` for each file that lacks one. A file that does not
+// parse is left out: its own diagnostics say why.
+func unvalued(s *rigger.Stack) ([]string, error) {
+	var required []string
+
+	for _, v := range s.Variables() {
+		if v.Required {
+			required = append(required, v.Name)
+		}
+	}
+
+	files := s.ValueFiles()
+
+	switch {
+	case len(required) == 0:
+		return nil, nil
+	case len(files) == 0:
+		return []string{quotedList(required) + " (the stack has no value file)"}, nil
+	}
+
+	var missing []string
+
+	for _, p := range files {
+		src, err := s.ReadValueFile(p)
+		if err != nil {
+			return nil, err
+		}
+
+		vals, diags := rigger.ParseValues(p, src)
+		if diags.HasErrors() {
+			continue
+		}
+
+		lacks := slices.DeleteFunc(slices.Clone(required), func(name string) bool {
+			_, ok := vals[name]
+
+			return ok
+		})
+
+		if len(lacks) > 0 {
+			missing = append(missing, quotedList(lacks)+" in "+p)
+		}
+	}
+
+	return missing, nil
+}
+
+// quotedList is names quoted and separated by commas.
+func quotedList(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = strconv.Quote(name)
+	}
+
+	return strings.Join(quoted, ", ")
 }
 
 // planApplyStack plans a stack and, with apply, applies the plan. A plan

@@ -5,6 +5,7 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"errors"
@@ -34,6 +35,11 @@ var (
 	errCommitted = errors.New("the files on disk are valid, those of the commit are not: a file the module needs is not committed " +
 		"(git status --ignored shows the files that git ignores); nothing is tagged")
 	errSignedTree = errors.New("the commit of the signature changed more of the version than its signatures; nothing is tagged")
+	// errNoValues: a published stack is validated with the value files of
+	// its commit (Stack.ValueFiles), as a registry validates it; what
+	// --values and --var give is not published.
+	errNoValues = errors.New("a variable without a default has no value in the value files of the commit " +
+		"(examples/*.vars.hcl of a published stack); --values and --var are not published, commit a value file under examples/; nothing is tagged")
 )
 
 // publishGit publishes the module in dir in its git repository (design
@@ -195,16 +201,19 @@ func readTree(ctx context.Context, logger *slog.Logger, stderr io.Writer, dir, t
 	}
 
 	t, dirs, diags, err := readCommitted(ctx, eng, fetch.TreeFS(tree), rel)
-	if err != nil {
-		return head{}, err
-	}
 
 	if diags.HasErrors() {
 		if err := writeDiagsOf(stderr, fmt.Sprintf("%s as the commit %s has it", dir, commit[:12]), tree, rel, diags); err != nil {
 			return head{}, err
 		}
 
-		return head{}, errCommitted
+		// The cause readCommitted found, or else a file that is not
+		// committed: the files on disk were valid.
+		return head{}, cmp.Or(err, errCommitted)
+	}
+
+	if err != nil {
+		return head{}, err
 	}
 
 	return head{signed: t, commit: commit, dirs: dirs}, nil
@@ -236,7 +245,8 @@ func readCommitted(ctx context.Context, eng *rigger.Engine, root fs.FS, rel stri
 }
 
 // readCommittedStack is readCommitted of a stack: validated with each of
-// its value files, as a registry validates it.
+// its value files, as a registry validates it. With the diagnostics of a
+// variable that has no value it returns errNoValues too, naming where.
 func readCommittedStack(ctx context.Context, eng *rigger.Engine, root fs.FS, rel string) (signed, []string, hcl.Diagnostics, error) {
 	s, diags := eng.LoadStack(ctx, root, rel)
 	if diags.HasErrors() {
@@ -251,7 +261,16 @@ func readCommittedStack(ctx context.Context, eng *rigger.Engine, root fs.FS, rel
 	// With the value files of the commit alone: what a registry validates
 	// has no environment of the one who publishes.
 	diags, err := validateValueFiles(ctx, eng, s, nil)
-	if err != nil || diags.HasErrors() {
+	if err != nil {
+		return signed{}, nil, nil, err
+	}
+
+	if diags.HasErrors() {
+		missing, err := unvalued(s)
+		if err == nil && len(missing) > 0 {
+			err = fmt.Errorf("%w: %s", errNoValues, strings.Join(missing, "; "))
+		}
+
 		return signed{}, nil, diags, err
 	}
 

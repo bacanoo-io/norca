@@ -346,3 +346,77 @@ func TestPublishStack_SignsCommittedTree(t *testing.T) {
 	riggerRun(t, exitOK, []string{"tagged stack greeting 1.0.0 as greeting/v1.0.0"}, "stack", "publish", dir, "-key", key)
 	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
 }
+
+// greetingStack writes the published stack greeting into repo, whose
+// variable who has no default, and its lock file; the value files are the
+// test's.
+func greetingStack(t *testing.T, repo string) string {
+	t.Helper()
+
+	dir := filepath.Join(repo, "stacks", "greeting")
+	writeFile(t, filepath.Join(dir, metadataFile), "stack {\n  name    = \"greeting\"\n  version = \"1.0.0\"\n}\n")
+	writeFile(t, filepath.Join(dir, "variables.hcl"), "variable \"who\" {\n  type = string\n}\n")
+	writeFile(t, filepath.Join(dir, stackFile), "rigger {\n  name = \"greeting\"\n}\n\nmodule \"hello\" {\n  source  = \"acme/greeter\"\n"+
+		"  version = \"~> 1.0\"\n\n  values = {\n    text = \"hello ${var.who}\"\n  }\n}\n")
+	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
+
+	return dir
+}
+
+// publishedGreeter publishes the greeter 1.0.0 of repo into a registry of
+// the shape of the global one, which the test then uses as such, and
+// returns the registry and the key.
+func publishedGreeter(t *testing.T, repo string) (reg, key string) {
+	t.Helper()
+
+	keys := publishEnv(t)
+	key = filepath.Join(keys, "acme.key")
+
+	riggerRun(t, exitOK, []string{taggedGreeter}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", key)
+
+	reg = acmeRegistry(t, repo, keys)
+	riggerRun(t, exitOK, []string{listedGreeter}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+	t.Setenv("RIGGER_GLOBAL_REGISTRY", reg)
+
+	return reg, key
+}
+
+// A published stack keeps its value files in examples/ (design 7.5):
+// validate, publish and the registry evaluate it with them, as the README
+// of examples/registry publishes data-platform (review 2026-11-28 R2).
+func TestPublishStack_ExampleValues(t *testing.T) {
+	repo := greeterRepo(t, "1.0.0")
+	reg, key := publishedGreeter(t, repo)
+
+	dir := greetingStack(t, repo)
+	writeFile(t, filepath.Join(dir, "examples", "world.vars.hcl"), "who = \"world\"\n")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "--quiet", "-m", "greeting 1.0.0")
+
+	riggerRun(t, exitOK, []string{isValid}, "stack", "validate", dir)
+	riggerRun(t, exitOK, []string{"tagged stack greeting 1.0.0 as greeting/v1.0.0"},
+		"stack", "publish", dir, "-values", filepath.Join(dir, "examples", "world.vars.hcl"), "-key", key)
+	riggerRun(t, exitOK, []string{"listed stack acme/greeting 1.0.0"}, "index", "update", "-dir", reg, "-today", "2026-11-18")
+}
+
+// A published stack whose commit has no value file for a variable without
+// a default is refused with that cause, not with a file that is not
+// committed: the values of --values are not published.
+func TestPublishStack_NoValueFile(t *testing.T) {
+	repo := greeterRepo(t, "1.0.0")
+	_, key := publishedGreeter(t, repo)
+
+	dir := greetingStack(t, repo)
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "--quiet", "-m", "greeting 1.0.0")
+
+	values := filepath.Join(t.TempDir(), "mine.vars.hcl")
+	writeFile(t, values, "who = \"me\"\n")
+
+	code, stdout, stderr := riggerRunAll(t, "stack", "publish", dir, "-values", values, "-key", key)
+	if code != exitError || !strings.Contains(stderr, `"who"`) || !strings.Contains(stderr, "examples/") ||
+		strings.Contains(stderr, "not committed") {
+		t.Fatalf("publish without a committed value file = %d, want a refusal that names the variable and examples/\nstdout:\n%s\nstderr:\n%s",
+			code, stdout, stderr)
+	}
+}

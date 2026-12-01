@@ -317,7 +317,9 @@ func (ix *Indexer) inspectModule(ctx context.Context, t tree) (module.Metadata, 
 var ErrOutside = errors.New("a stack of the registry uses only modules of the registry, its own and built-in ones")
 
 // inspectStack loads a published stack with the modules its lock pins,
-// from the registry itself, and validates it with each of its value files.
+// from the registry itself, and validates it with each of its value files
+// (Stack.ValueFiles: examples/*.vars.hcl of a published stack), as stack
+// validate and stack publish do.
 func (ix *Indexer) inspectStack(ctx context.Context, t tree) (module.Metadata, string, []index.LockedModule, error) {
 	s, diags := ix.Engine.LoadStack(ctx, t.fsys, t.dir)
 	if diags.HasErrors() {

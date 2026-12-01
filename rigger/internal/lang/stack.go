@@ -41,7 +41,9 @@ type Stack struct {
 	Parts []*StackPart
 	// Secrets are the secret blocks of secrets.hcl.
 	Secrets []*hcl.Block
-	// ValueFiles are the paths of the value files under values/.
+	// ValueFiles are the paths of the value files the stack is validated
+	// with: values/*.vars.hcl (also in directories under values/) of a stack
+	// of one's own and examples/*.vars.hcl of a published one (design 7.5).
 	ValueFiles []string
 	// Metadata is the stack block of metadata.hcl of a published stack
 	// (design 7.5); nil for a stack that has none.
@@ -305,11 +307,15 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 			return nil
 		case d.IsDir():
 			if stackDirs[p] {
-				if p == "values" {
+				if p == "values" || p == "examples" {
 					return nil
 				}
 
 				return fs.SkipDir
+			}
+
+			if strings.HasPrefix(p, "examples/") {
+				return fs.SkipDir // as a module's: the files of examples/ itself
 			}
 
 			if strings.HasPrefix(p, "values/") {
@@ -338,7 +344,7 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 // readFile reads one file of the stack by its name.
 func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 	switch {
-	case strings.HasPrefix(p, "values/"):
+	case strings.HasPrefix(p, "values/"), strings.HasPrefix(p, "examples/"):
 		if strings.HasSuffix(p, ".vars.hcl") {
 			s.ValueFiles = append(s.ValueFiles, p)
 		}
