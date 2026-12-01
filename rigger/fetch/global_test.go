@@ -140,13 +140,24 @@ func TestFetcher_GlobalFetch_IndexUnreadable(t *testing.T) {
 		expected error
 	}{
 		{
-			name: "advisories with a field of a later format",
+			// A field this rigger does not know, of the format it reads, is
+			// ignored (design 7.3): the block is read and holds.
+			name: "advisories with a field added to the format",
 			registry: func(t *testing.T, repository, commit string) string {
 				t.Helper()
 
 				return registryDir(t, registryFiles(t, repository, commit, strings.Replace(blockedWeb, `"decision"`, `"added":"2026-11-23","decision"`, 1)))
 			},
-			expected: index.ErrInvalid,
+			expected: ErrBlocked,
+		},
+		{
+			name: "advisories of a newer format",
+			registry: func(t *testing.T, repository, commit string) string {
+				t.Helper()
+
+				return registryDir(t, registryFiles(t, repository, commit, strings.Replace(blockedWeb, `{`, `{"format":2,`, 1)))
+			},
+			expected: index.ErrNewerFormat,
 		},
 		{
 			name: "advisories that are no JSON",
