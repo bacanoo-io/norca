@@ -5,7 +5,8 @@ package host
 
 import "time"
 
-// Clock tells the time. Tests give the engine a clock they control.
+// Clock tells the time. It is reserved: the engine reads no time through it
+// yet (rigger.WithClock).
 type Clock interface {
 	Now() time.Time
 }

@@ -7,6 +7,7 @@ import "context"
 
 // Store keeps the data of the engine that must outlive a run: the cache of
 // modules by digest, copies of registry entries, saved plans (design 12.6).
+// It is reserved: the engine does not use it yet (rigger.WithStore).
 // It never holds the record of what is installed; that is the releases of
 // the cluster (design 9.3).
 //

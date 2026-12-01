@@ -1446,6 +1446,16 @@ leader's rights. So the core:
 
 ### 12.6 Local data of the standalone program
 
+State (decided 2026-12-01, review of 2026-11-28 D6.9, D6.14): of this
+section the program keeps the module cache, the copies of the global
+registry and the credentials. The `.rigger/` directory next to a stack, its
+lock against a second run, the local copy of generated values, saved plans
+and the journal are **reserved**: nothing writes `.rigger/` yet, and the
+`Store` and `Clock` ports (`rigger.WithStore`, `rigger.WithClock`) are
+taken but not used. The generated values live in the secret store of the
+cluster only (section 15, phase 2). The rest of this section is the design
+for when they are built.
+
 Embedded, Rigger keeps everything in the server. As an external application it
 has to keep data on the machine it runs on. The rule from section 9.3 stays:
 **local data is never the record of what is installed** (that is the

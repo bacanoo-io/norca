@@ -55,10 +55,11 @@ type riggerHosts struct {
 
 // RiggerEngine returns an engine of Rigger with the hosts of this server:
 // the token authorizes every operation through the endpoints of the server,
-// and namespace is where the secrets of a stack live. The local data of
-// the engine is kept in <data_dir>/rigger/store. It has no fetcher of its
-// own: a server fetches through the sources of a request only
-// (rigger_sources.go).
+// and namespace is where the secrets of a stack live (a part that names its
+// own namespace keeps them there). The engine is given a store in
+// <data_dir>/rigger/store, which it does not use yet (rigger.WithStore is
+// reserved, design 12.6). It has no fetcher of its own: a server fetches
+// through the sources of a request only (rigger_sources.go).
 func (s *Server) RiggerEngine(token, namespace string, opts ...rigger.Option) (*rigger.Engine, error) {
 	h := &riggerHosts{srv: s, token: token, namespace: namespace}
 

@@ -168,7 +168,10 @@ func WithSecrets(s host.Secrets) Option {
 	}
 }
 
-// WithStore gives the engine the storage of the host.
+// WithStore gives the engine the storage of the host. It is reserved: the
+// engine does not use it yet (design 12.6), stores nothing through it and
+// writes nothing to the .rigger/ directory of a stack. The cache of
+// modules is the fetcher's (WithFetcher).
 func WithStore(s host.Store) Option {
 	return func(e *Engine) error {
 		if s == nil {
@@ -181,8 +184,11 @@ func WithStore(s host.Store) Option {
 	}
 }
 
-// WithFetcher gives the engine the host's own fetcher of modules. The engine
-// asks it first and uses its built-in sources for what it does not have.
+// WithFetcher gives the engine the fetcher of modules and stacks of the
+// host (the rigger program's fetch package, or the server's): the engine
+// fetches every module of a source through it. Without one, what needs a
+// fetch fails with ErrNoFetcher; a stack whose modules are its own needs
+// none.
 func WithFetcher(f source.Fetcher) Option {
 	return func(e *Engine) error {
 		if f == nil {
@@ -195,7 +201,9 @@ func WithFetcher(f source.Fetcher) Option {
 	}
 }
 
-// WithClock replaces the clock of the operating system, for tests.
+// WithClock replaces the clock of the operating system. It is reserved: the
+// engine reads no time through it yet (the times of its log are the
+// handler's).
 func WithClock(c host.Clock) Option {
 	return func(e *Engine) error {
 		if c == nil {

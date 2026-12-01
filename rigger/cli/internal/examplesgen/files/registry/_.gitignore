@@ -2,6 +2,6 @@
 # (../keys/) or in a secret store of the CI.
 *.key
 
-# Local data of rigger for a stack: values it generated, saved plans, the
-# journal of the last apply.
+# Reserved for the local data of rigger for a stack (design 12.6): rigger
+# writes nothing there yet.
 .rigger/
