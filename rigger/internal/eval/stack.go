@@ -704,7 +704,8 @@ func (r *stackRun) inputs(rr *ReleaseResult) (map[string]Input, cty.Value, hcl.D
 
 // forms replaces the value forms of v: a string "!generate:<name>" is the
 // generated value of that name, sensitive. pending reports a value that is
-// not generated yet; it stands as the empty string until apply.
+// not generated yet: it stands as the value the Generated of the run gives
+// for it (the engine gives a fresh value, which an apply stores).
 func (r *stackRun) forms(v cty.Value) (cty.Value, bool, error) {
 	pending := false
 

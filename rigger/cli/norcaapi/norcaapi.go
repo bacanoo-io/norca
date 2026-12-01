@@ -5,5 +5,7 @@
 // its HTTP API and its job decoder (design 12.1, 12.2). It is public so
 // that the deployer can link it.
 //
-// Phase 0 holds the job decoder; the adapters over the HTTP API follow.
+// It holds the decoders of jobs and resources by Norca's own parsers
+// (jobspec2, resourcespec) and the kinds they apply, and the adapters of
+// the cluster, the release API and the secret store over the HTTP API.
 package norcaapi
