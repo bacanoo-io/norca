@@ -1175,6 +1175,9 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 		"rigger": func() (cli.Command, error) {
 			return &RiggerCommand{}, nil
 		},
+		"rigger-evaluate": func() (cli.Command, error) {
+			return &RiggerEvaluateCommand{}, nil
+		},
 		"run": func() (cli.Command, error) {
 			return &JobRunCommand{
 				Meta: meta,

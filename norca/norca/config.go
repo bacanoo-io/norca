@@ -541,6 +541,12 @@ type Config struct {
 	// is not positive takes the default of the library (riggerLimits).
 	RiggerEvaluationSteps int
 
+	// RiggerProcessLimits bound the process this server evaluates the
+	// modules and stacks of a Rigger operation in: its memory (Linux) and
+	// the time of one evaluation. A limit that is not positive takes the
+	// default (rigger_child.go).
+	RiggerProcessLimits RiggerProcessLimits
+
 	// TelemetrySink is the in-memory sink of the agent's telemetry (what
 	// /v1/metrics shows). The metrics store reads the Raft commit and
 	// AppendEntries times from it; nil leaves them out.
