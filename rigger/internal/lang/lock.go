@@ -83,9 +83,40 @@ func ParseLock(src []byte) (*Lock, hcl.Diagnostics) {
 		return nil, diags
 	}
 
+	return decodeLock(file.Body)
+}
+
+// lockSchema has the blocks of a lock file, for their labels.
+var lockSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
+	{Type: "module", LabelNames: []string{"source"}}, {Type: "stack", LabelNames: []string{"source"}},
+}}
+
+// decodeLock decodes the body of a lock file. A second entry of one source
+// is an error, as a merge of two branches leaves it: Module and Stack would
+// take the first.
+func decodeLock(body hcl.Body) (*Lock, hcl.Diagnostics) {
 	var l Lock
 
-	return &l, gohcl.DecodeBody(file.Body, nil, &l)
+	diags := gohcl.DecodeBody(body, nil, &l)
+	if diags.HasErrors() {
+		return &l, diags
+	}
+
+	content, _, _ := body.PartialContent(lockSchema) // the decoding above reported what is wrong
+
+	var modules, stacks []*hcl.Block
+
+	for _, b := range content.Blocks {
+		if b.Type == "module" {
+			modules = append(modules, b)
+		} else {
+			stacks = append(stacks, b)
+		}
+	}
+
+	diags = append(diags, duplicateBlocks(modules, "module")...)
+
+	return &l, append(diags, duplicateBlocks(stacks, "stack")...)
 }
 
 // Bytes writes the lock file, the entries by source.

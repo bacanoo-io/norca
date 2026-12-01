@@ -411,9 +411,7 @@ func (s *Stack) decodeFile(p string, src []byte, file *hcl.File) hcl.Diagnostics
 	case "stack.hcl":
 		return s.decodeStack(file)
 	case LockFile:
-		lock := &Lock{}
-		diags = gohcl.DecodeBody(file.Body, nil, lock)
-		s.Lock = lock
+		s.Lock, diags = decodeLock(file.Body)
 
 		return diags
 	case "variables.hcl":

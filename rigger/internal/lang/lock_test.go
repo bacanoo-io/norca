@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 )
@@ -102,6 +103,18 @@ func TestParseLock_Errors(t *testing.T) {
 			src:      "module \"norca/redis\" {\n  digest = \"sha256:aa\"\n  checksum = \"x\"\n}\n",
 			expected: `An argument named "checksum" is not expected here`,
 		},
+		{
+			// As a merge of two branches leaves them (review 2026-11-28 R50).
+			name: "two entries of one module",
+			src: "module \"norca/redis\" {\n  digest = \"sha256:aa\"\n}\n\nmodule \"norca/nats\" {\n  digest = \"sha256:bb\"\n}\n\n" +
+				"module \"norca/redis\" {\n  digest = \"sha256:cc\"\n}\n",
+			expected: `Duplicate module; module "norca/redis" is declared already at rigger.lock.hcl:1,1-21`,
+		},
+		{
+			name:     "two entries of one stack",
+			src:      "stack \"acme/data\" {\n  digest = \"sha256:aa\"\n}\n\nstack \"acme/data\" {\n  digest = \"sha256:cc\"\n}\n",
+			expected: `Duplicate stack; stack "acme/data" is declared already at`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -160,5 +173,19 @@ func TestParseLock_Examples(t *testing.T) {
 				t.Errorf("the lock file is not what Bytes writes of it:\n%s\nthe file:\n%s", written, src)
 			}
 		})
+	}
+}
+
+// A stack reads its lock file as ParseLock does.
+func TestLoadStack_DuplicateLockEntry(t *testing.T) {
+	t.Parallel()
+
+	_, diags := lang.LoadStack(t.Context(), fstest.MapFS{
+		"s/stack.hcl":       {Data: []byte("rigger {\n  name = \"s\"\n}\n")},
+		"s/rigger.lock.hcl": {Data: []byte("module \"norca/redis\" {\n  digest = \"sha256:aa\"\n}\n\nmodule \"norca/redis\" {\n  digest = \"sha256:cc\"\n}\n")},
+	}, "s", limits)
+
+	if expected := `Duplicate module; module "norca/redis" is declared already at`; !strings.Contains(diags.Error(), expected) {
+		t.Errorf("LoadStack() = %q, want %q", diags.Error(), expected)
 	}
 }
