@@ -559,12 +559,8 @@ func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.
 		return err
 	}
 
-	// With --json an apply writes the plan with its outcomes, as one
-	// document.
-	if !apply || !f.json {
-		if err := writePlan(stdout, plan, f.json, f.prune); err != nil {
-			return err
-		}
+	if err := writeStackPlan(stdout, plan, f, apply); err != nil {
+		return err
 	}
 
 	if result := planResult(plan, f.prune); !apply || errors.Is(result, errRefused) {
@@ -599,6 +595,21 @@ type appliedJSON struct {
 	Operation string                  `json:"operation,omitempty"`
 	Plan      any                     `json:"plan"`
 	Outcomes  []rigger.ReleaseOutcome `json:"outcomes"`
+}
+
+// writeStackPlan writes the plan of stack plan and stack apply. With --json
+// an apply writes the plan with its outcomes as one document after the
+// apply (writeApplied); an apply the servers would refuse a change of
+// writes that document here, with no outcomes, as nothing is applied.
+func writeStackPlan(w io.Writer, plan *rigger.StackPlan, f *stackFlags, apply bool) error {
+	switch {
+	case !apply || !f.json:
+		return writePlan(w, plan, f.json, f.prune)
+	case plan.Refused():
+		return writeApplied(w, plan, nil)
+	default:
+		return nil
+	}
 }
 
 // writeApplied writes the plan of a stack and the outcomes of its apply as

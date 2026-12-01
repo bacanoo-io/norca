@@ -5,6 +5,7 @@ package command
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -162,6 +163,63 @@ func TestPlanResult(t *testing.T) {
 			a := &app{stderr: &stderr}
 			if got := a.exitCode(planResult(tt.plan, false)); got != tt.expected {
 				t.Errorf("exit code %d, want %d (%s)", got, tt.expected, stderr.String())
+			}
+		})
+	}
+}
+
+// stack apply --json writes one document, also when the servers would
+// refuse a change and nothing is applied: the plan, with the lines that
+// are refused, and no outcomes. Otherwise the document comes after the
+// apply, and the plan is written before it only as text or by stack plan.
+func TestWriteStackPlan(t *testing.T) {
+	t.Parallel()
+
+	refused := &rigger.StackPlan{Stack: "site", Region: "eu", Releases: []rigger.ReleasePlan{{
+		Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall,
+		Changes: []host.Change{{Kind: resource.KindJob, Name: "db", Action: host.ActionCreate, Error: "Permission denied"}},
+	}}}
+	accepted := &rigger.StackPlan{Stack: "site", Region: "eu"}
+
+	tests := []struct {
+		name     string
+		plan     *rigger.StackPlan
+		json     bool
+		apply    bool
+		expected []string
+	}{
+		{name: "apply --json refused", plan: refused, json: true, apply: true, expected: []string{`"plan"`, `"outcomes": []`, "Permission denied"}},
+		{name: "apply --json accepted", plan: accepted, json: true, apply: true},
+		{name: "plan --json", plan: refused, json: true, expected: []string{`"stack": "site"`, "Permission denied"}},
+		{name: "apply", plan: refused, apply: true, expected: []string{"stack site, region eu", "refused: Permission denied"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var out bytes.Buffer
+			if err := writeStackPlan(&out, tt.plan, &stackFlags{json: tt.json}, tt.apply); err != nil {
+				t.Fatal(err)
+			}
+
+			if len(tt.expected) == 0 && out.Len() != 0 {
+				t.Errorf("wrote %q, want nothing before the apply", out.String())
+			}
+
+			for _, want := range tt.expected {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("the output does not have %q:\n%s", want, out.String())
+				}
+			}
+
+			if tt.json && out.Len() > 0 {
+				dec := json.NewDecoder(&out)
+
+				var doc map[string]any
+				if err := dec.Decode(&doc); err != nil || dec.More() {
+					t.Errorf("not one JSON document (%v)", err)
+				}
 			}
 		})
 	}
