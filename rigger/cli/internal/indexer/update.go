@@ -28,7 +28,7 @@ func (ix *Indexer) Update(ctx context.Context, namespaces []string) ([]Outcome, 
 		namespaces = all
 	}
 
-	advisories, err := index.ReadAdvisories(ix.fsys())
+	advisories, err := index.Strict().ReadAdvisories(ix.fsys())
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +48,7 @@ func (ix *Indexer) Update(ctx context.Context, namespaces []string) ([]Outcome, 
 }
 
 func (ix *Indexer) updateNamespace(ctx context.Context, name string, advisories *index.Advisories) ([]Outcome, error) {
-	ns, err := index.ReadNamespace(ix.fsys(), name)
+	ns, err := index.Strict().ReadNamespace(ix.fsys(), name)
 	if err != nil {
 		return nil, err
 	}

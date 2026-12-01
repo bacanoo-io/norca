@@ -46,7 +46,7 @@ func (ix *Indexer) Check(ctx context.Context, base string) ([]string, error) {
 	keys := map[string][]sign.PublicKey{}
 
 	for _, name := range namespaces {
-		ns, err := index.ReadNamespace(ix.fsys(), name)
+		ns, err := index.Strict().ReadNamespace(ix.fsys(), name)
 		if err != nil {
 			report("%v", err)
 
@@ -64,7 +64,7 @@ func (ix *Indexer) Check(ctx context.Context, base string) ([]string, error) {
 
 	entries := ix.readEntries(nsFiles, report)
 
-	advisories, err := index.ReadAdvisories(ix.fsys())
+	advisories, err := index.Strict().ReadAdvisories(ix.fsys())
 	if err != nil {
 		report("%v", err)
 
@@ -136,7 +136,7 @@ func (ix *Indexer) readEntries(namespaces map[string]*index.Namespace, report fu
 				return nil
 			}
 
-			e, err := index.ReadEntry(ix.fsys(), kind, parts[2], name)
+			e, err := index.Strict().ReadEntry(ix.fsys(), kind, parts[2], name)
 			if err != nil {
 				report("%v", err)
 

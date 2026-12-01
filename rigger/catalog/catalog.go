@@ -58,52 +58,61 @@ type Item struct {
 
 // Global lists the modules and stacks of the index of the global registry
 // (a registry of its shape): every entry, checked as the CI of the registry
-// checks it, without the versions its advisories block. An entry that does
-// not pass is an error naming its file.
-func Global(fsys fs.FS) ([]Item, error) {
+// checks it, without the versions its advisories block. An entry this
+// rigger can't read (a newer format, a file that breaks the format, one out
+// of its place) is left out and returned in skipped, as an error naming its
+// file: one entry does not keep the others from a catalog (design 7.3).
+// Advisories that can't be read are an error: a blocked version would be
+// offered.
+func Global(fsys fs.FS) (items []Item, skipped []error, err error) {
 	adv, err := index.ReadAdvisories(fsys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-
-	var out []Item
 
 	for _, kind := range []index.Kind{index.KindModule, index.KindStack} {
-		items, err := globalKind(fsys, kind, adv)
+		kindItems, kindSkipped, err := globalKind(fsys, kind, adv)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
-		out = append(out, items...)
+		items = append(items, kindItems...)
+		skipped = append(skipped, kindSkipped...)
 	}
 
-	sortItems(out)
+	sortItems(items)
 
-	return out, nil
+	return items, skipped, nil
 }
 
 // globalKind lists the entries of a kind: <dir>/<letter>/<namespace>/<name>.json.
-func globalKind(fsys fs.FS, kind index.Kind, adv *index.Advisories) ([]Item, error) {
+func globalKind(fsys fs.FS, kind index.Kind, adv *index.Advisories) ([]Item, []error, error) {
 	top := path.Dir(path.Dir(path.Dir(index.EntryPath(kind, "x", "x"))))
 
 	files, err := fs.Glob(fsys, top+"/*/*/*.json")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	out := make([]Item, 0, len(files))
+
+	var skipped []error
 
 	for _, file := range files {
 		namespace := path.Base(path.Dir(file))
 		name := strings.TrimSuffix(path.Base(file), ".json")
 
 		if index.EntryPath(kind, namespace, name) != file {
-			return nil, fmt.Errorf("%s: %w: not where an entry of %s/%s belongs", file, index.ErrInvalid, namespace, name)
+			skipped = append(skipped, fmt.Errorf("%s: %w: not where an entry of %s/%s belongs", file, index.ErrInvalid, namespace, name))
+
+			continue
 		}
 
 		entry, err := index.ReadEntry(fsys, kind, namespace, name)
 		if err != nil {
-			return nil, err // it names the file
+			skipped = append(skipped, err) // it names the file
+
+			continue
 		}
 
 		item := Item{Kind: kind, Namespace: namespace, Name: name}
@@ -126,7 +135,7 @@ func globalKind(fsys fs.FS, kind index.Kind, adv *index.Advisories) ([]Item, err
 		}
 	}
 
-	return out, nil
+	return out, skipped, nil
 }
 
 // Repository lists the modules and stacks of a registry repository at a

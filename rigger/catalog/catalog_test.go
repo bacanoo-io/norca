@@ -81,7 +81,7 @@ func globalIndex(t *testing.T) fstest.MapFS {
 func TestGlobal(t *testing.T) {
 	t.Parallel()
 
-	items, err := catalog.Global(globalIndex(t))
+	items, _, err := catalog.Global(globalIndex(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,29 +94,57 @@ func TestGlobal(t *testing.T) {
 	}
 }
 
+// The advisories are read or the catalog fails: a blocked version must not
+// be offered.
 func TestGlobal_Errors(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{index.AdvisoriesFile: {Data: []byte(`{"advisories":[{"kind":"module"}]}`)}}
+
+	if _, _, err := catalog.Global(fsys); err == nil || !strings.Contains(err.Error(), index.AdvisoriesFile) {
+		t.Errorf("Global() = %v, want an error naming %s", err, index.AdvisoriesFile)
+	}
+}
+
+// An entry this rigger can't read is left out and reported, by its file;
+// the others are listed (design 7.3). A field it does not know is read.
+func TestGlobal_Skipped(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name string
 		file string
 		data string
-		err  string
+		// skipped is in the report; empty for an entry that is read.
+		skipped string
 	}{
-		{name: "invalid entry", file: "modules/n/norca/nats.json", data: `{"namespace":"norca","name":"nats","versions":[{"version":"x"}]}`, err: "modules/n/norca/nats.json"},
-		{name: "unknown field", file: "stacks/n/norca/web.json", data: `{"namespace":"norca","name":"web","versions":[],"extra":1}`, err: "stacks/n/norca/web.json"},
-		{name: "wrong letter", file: "modules/x/norca/nats.json", data: `{}`, err: "not where an entry of norca/nats belongs"},
-		{name: "invalid advisories", file: index.AdvisoriesFile, data: `{"advisories":[{"kind":"module"}]}`, err: index.AdvisoriesFile},
+		{name: "invalid entry", file: "modules/n/norca/nats.json", data: `{"namespace":"norca","name":"nats","versions":[{"version":"x"}]}`, skipped: "modules/n/norca/nats.json"},
+		{name: "a newer format", file: "stacks/n/norca/web.json", data: `{"format":2,"namespace":"norca","name":"web","versions":[]}`, skipped: "stacks/n/norca/web.json"},
+		{name: "wrong letter", file: "modules/x/norca/nats.json", data: `{}`, skipped: "not where an entry of norca/nats belongs"},
+		{name: "unknown field", file: "stacks/n/norca/web.json", data: `{"namespace":"norca","name":"web","versions":[],"extra":1}`},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			fsys := fstest.MapFS{tt.file: {Data: []byte(tt.data)}}
+			fsys := globalIndex(t)
+			fsys[tt.file] = &fstest.MapFile{Data: []byte(tt.data)}
 
-			if _, err := catalog.Global(fsys); err == nil || !strings.Contains(err.Error(), tt.err) {
-				t.Errorf("Global() = %v, want an error naming %q", err, tt.err)
+			items, skipped, err := catalog.Global(fsys)
+			if err != nil {
+				t.Fatalf("Global() = %v, want the other entries listed", err)
+			}
+
+			if !strings.Contains(describe(items), "module acme/redis 0.1.0") {
+				t.Errorf("Global() = %s, want acme/redis listed", describe(items))
+			}
+
+			switch {
+			case tt.skipped == "" && len(skipped) > 0:
+				t.Errorf("Global() skipped %v, want none", skipped)
+			case tt.skipped != "" && (len(skipped) != 1 || !strings.Contains(skipped[0].Error(), tt.skipped)):
+				t.Errorf("Global() skipped %v, want one naming %q", skipped, tt.skipped)
 			}
 		})
 	}
@@ -127,7 +155,7 @@ func TestGlobal_Errors(t *testing.T) {
 func TestGlobal_Summary(t *testing.T) {
 	t.Parallel()
 
-	items, err := catalog.Global(globalIndex(t))
+	items, _, err := catalog.Global(globalIndex(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +239,7 @@ func TestBuiltin(t *testing.T) {
 func TestSearch(t *testing.T) {
 	t.Parallel()
 
-	items, err := catalog.Global(globalIndex(t))
+	items, _, err := catalog.Global(globalIndex(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +292,7 @@ func TestSearch(t *testing.T) {
 func TestSelect(t *testing.T) {
 	t.Parallel()
 
-	items, err := catalog.Global(globalIndex(t))
+	items, _, err := catalog.Global(globalIndex(t))
 	if err != nil {
 		t.Fatal(err)
 	}

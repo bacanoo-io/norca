@@ -67,8 +67,18 @@ const (
 // ErrInvalid is the error of a file of the index that breaks its format.
 var ErrInvalid = errors.New("invalid index file")
 
+// Format is the format of the files of the index this rigger reads and
+// writes. A file says its format in the field format, absent for format 1.
+// A field added to a format is ignored by the readers that do not know it
+// (a program or a server already out); a change they would misread is a
+// new format, which they refuse file by file (ErrNewerFormat).
+const Format = 1
+
 // Entry is the file of one module or stack: its versions, oldest first.
 type Entry struct {
+	// Format is the format of the file; 0 is format 1, which is written
+	// without the field (programs before the field refuse it).
+	Format    int       `json:"format,omitempty"`
 	Namespace string    `json:"namespace"`
 	Name      string    `json:"name"`
 	Versions  []Version `json:"versions"`
@@ -135,7 +145,9 @@ type LockedModule struct {
 // Namespace is the file of a namespace: who owns it and which repositories
 // its entries are generated from.
 type Namespace struct {
-	Name string `json:"name"`
+	// Format is the format of the file, as of an Entry.
+	Format int    `json:"format,omitempty"`
+	Name   string `json:"name"`
 	// Owner is the user or organization that owns the source repositories.
 	Owner        string       `json:"owner"`
 	Repositories []Repository `json:"repositories"`
@@ -150,6 +162,8 @@ type Repository struct {
 
 // Advisories is the file of advisories and blocked versions.
 type Advisories struct {
+	// Format is the format of the file, as of an Entry.
+	Format     int        `json:"format,omitempty"`
 	Advisories []Advisory `json:"advisories"`
 }
 
@@ -282,9 +296,38 @@ var (
 	dayPattern    = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 )
 
+// Reader reads the files of the index: as a program or a server reads them
+// (the zero Reader), or as the indexer that writes them does (Strict).
+type Reader struct {
+	strict bool
+}
+
+// Strict is the Reader of the indexer.
+func Strict() Reader { return Reader{strict: true} }
+
+// ErrNewerFormat is the error of a file of a format newer than this rigger
+// reads.
+var ErrNewerFormat = errors.New("a newer format of the index")
+
+// ReadEntry reads the entry of a module or stack as a program reads it
+// (Reader.ReadEntry).
+func ReadEntry(fsys fs.FS, kind Kind, namespace, name string) (*Entry, error) {
+	return Reader{}.ReadEntry(fsys, kind, namespace, name)
+}
+
+// ReadNamespace reads the file of a namespace as a program reads it.
+func ReadNamespace(fsys fs.FS, namespace string) (*Namespace, error) {
+	return Reader{}.ReadNamespace(fsys, namespace)
+}
+
+// ReadAdvisories reads the advisories as a program reads them.
+func ReadAdvisories(fsys fs.FS) (*Advisories, error) {
+	return Reader{}.ReadAdvisories(fsys)
+}
+
 // ReadEntry reads the entry of a module or stack. The error matches
 // fs.ErrNotExist when it is not listed.
-func ReadEntry(fsys fs.FS, kind Kind, namespace, name string) (*Entry, error) {
+func (r Reader) ReadEntry(fsys fs.FS, kind Kind, namespace, name string) (*Entry, error) {
 	if !ValidName(namespace) || !ValidName(name) {
 		return nil, fmt.Errorf("%w: %s/%s is not a namespace and a name", ErrInvalid, namespace, name)
 	}
@@ -297,7 +340,7 @@ func ReadEntry(fsys fs.FS, kind Kind, namespace, name string) (*Entry, error) {
 	}
 
 	var e Entry
-	if err := decode(data, &e); err != nil {
+	if err := r.decode(data, &e); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 
@@ -313,7 +356,7 @@ func ReadEntry(fsys fs.FS, kind Kind, namespace, name string) (*Entry, error) {
 }
 
 // ReadNamespace reads the file of a namespace.
-func ReadNamespace(fsys fs.FS, namespace string) (*Namespace, error) {
+func (r Reader) ReadNamespace(fsys fs.FS, namespace string) (*Namespace, error) {
 	p := NamespacePath(namespace)
 
 	data, err := fs.ReadFile(fsys, p)
@@ -322,7 +365,7 @@ func ReadNamespace(fsys fs.FS, namespace string) (*Namespace, error) {
 	}
 
 	var ns Namespace
-	if err := decode(data, &ns); err != nil {
+	if err := r.decode(data, &ns); err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 
@@ -368,7 +411,7 @@ func ReadKeys(fsys fs.FS, namespace string) ([][]byte, error) {
 }
 
 // ReadAdvisories reads the advisories; none when the file is missing.
-func ReadAdvisories(fsys fs.FS) (*Advisories, error) {
+func (r Reader) ReadAdvisories(fsys fs.FS) (*Advisories, error) {
 	data, err := fs.ReadFile(fsys, AdvisoriesFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return &Advisories{}, nil
@@ -379,7 +422,7 @@ func ReadAdvisories(fsys fs.FS) (*Advisories, error) {
 	}
 
 	var a Advisories
-	if err := decode(data, &a); err != nil {
+	if err := r.decode(data, &a); err != nil {
 		return nil, fmt.Errorf("%s: %w", AdvisoriesFile, err)
 	}
 
@@ -390,11 +433,30 @@ func ReadAdvisories(fsys fs.FS) (*Advisories, error) {
 	return &a, nil
 }
 
-// decode reads a file of the index: one JSON value that has only known
-// fields, and nothing but white space after it.
-func decode(data []byte, v any) error {
+// decode reads a file of the index: one JSON value of a format this rigger
+// reads, and nothing but white space after it. A field it does not know is
+// ignored, but by the strict Reader of the indexer, which refuses it: what
+// the indexer writes, every reader of the format reads.
+func (r Reader) decode(data []byte, v any) error {
+	var f struct {
+		Format int `json:"format"`
+	}
+
+	// The format first: a newer one is not read as this one, with its
+	// fields ignored or refused.
+	if err := json.Unmarshal(data, &f); err == nil {
+		switch {
+		case f.Format > Format:
+			return fmt.Errorf("%w (%d): this rigger reads format %d; a newer rigger reads it", ErrNewerFormat, f.Format, Format)
+		case f.Format < 0:
+			return fmt.Errorf("%w: format %d", ErrInvalid, f.Format)
+		}
+	}
+
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
+	if r.strict {
+		dec.DisallowUnknownFields()
+	}
 
 	if err := dec.Decode(v); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalid, err)

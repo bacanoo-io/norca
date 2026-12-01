@@ -2039,7 +2039,17 @@ Phase 6 as built (2026-11-18), the global registry:
   `module`: one module or stack at the root, tags `v<version>`);
   `keys/<ns>/*.pub`; `advisories.json` (kind, namespace, name, version,
   level `warning` or `blocked`, reason, and the decision of a block).
-  Unknown fields are refused. An entry keeps only the signature: the signed
+  The files may grow (since 2026-12-01, review R13): each says its format
+  in a field `format`, absent for format 1, which is how format 1 is
+  written. A reader (the program, the servers) ignores a field it does not
+  know of the format it reads, and refuses a file of a newer format, file by
+  file: a catalog leaves such an entry out and reports it, and only an
+  install of that entry fails. The indexer (`rigger index update|check`),
+  which writes the files, refuses unknown fields, so a field is added to the
+  format by a rigger that knows it. A field nobody may misread is added
+  within the format; a change a reader of the format would misread is a new
+  format. Riggers before this rule refuse every unknown field: a new field
+  is written only when no reader of the index is older. An entry keeps only the signature: the signed
   statement is that of 8.1 and is built again from the digest, the name and
   the version (`sign.Statement`).
 - **`<namespace>/<name>` resolves through the global registry** when the

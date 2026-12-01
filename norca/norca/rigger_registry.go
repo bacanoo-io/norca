@@ -375,7 +375,15 @@ func (r *riggerRegistries) read(ctx context.Context, registryType, source, commi
 
 	switch registryType {
 	case riggerRegistryTypeGlobal:
-		items, err = catalog.Global(os.DirFS(dir))
+		var skipped []error
+
+		items, skipped, err = catalog.Global(os.DirFS(dir))
+
+		// An entry this server can't read (a newer format of the index) is
+		// left out of the catalog, the others are offered.
+		for _, e := range skipped {
+			r.srv.logger.Named("rigger_registry").Warn("an entry of the global registry is left out", "source", source, "commit", commit, "error", e)
+		}
 	default:
 		var tags []fetch.Tag
 

@@ -404,7 +404,7 @@ func signatures(fsys fs.FS, dir, digest, name, v string, keys []sign.PublicKey) 
 
 // readEntry reads an entry of the registry, nil when there is none.
 func (ix *Indexer) readEntry(kind index.Kind, namespace, name string) (*index.Entry, error) {
-	e, err := index.ReadEntry(ix.fsys(), kind, namespace, name)
+	e, err := index.Strict().ReadEntry(ix.fsys(), kind, namespace, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil //nolint:nilnil // no entry yet
 	}

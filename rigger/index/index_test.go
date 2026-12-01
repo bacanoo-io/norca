@@ -329,3 +329,85 @@ func TestAdvisories_For(t *testing.T) {
 		})
 	}
 }
+
+// The files of the index may grow (design 7.3): a reader takes a field it
+// does not know, of the format it reads, and refuses a newer format, file
+// by file. The indexer, which writes them, reads them strictly.
+func TestRead_Format(t *testing.T) {
+	t.Parallel()
+
+	const (
+		entryPath     = "modules/n/norca/nats.json"
+		namespacePath = "namespaces/norca.json"
+		v             = `"version": "1.0.0", "repository": "github.com/acme/rigger", "path": "modules/nats", "tag": "nats/v1.0.0", ` +
+			`"commit": "` + commit + `", "digest": "` + digest + `", "signatures": [{"key_id": "` + digest + `", "signature": "MEUCIQ=="}], ` +
+			`"listed": "2026-11-18"`
+	)
+
+	read := func(r index.Reader, file string) func(fs.FS) error {
+		switch file {
+		case entryPath:
+			return func(fsys fs.FS) error { _, err := r.ReadEntry(fsys, index.KindModule, norca, nats); return err }
+		case namespacePath:
+			return func(fsys fs.FS) error { _, err := r.ReadNamespace(fsys, norca); return err }
+		default:
+			return func(fsys fs.FS) error { _, err := r.ReadAdvisories(fsys); return err }
+		}
+	}
+
+	tests := []struct {
+		name string
+		file string
+		data string
+		// reader and strict are the errors of a reader and of the indexer;
+		// nil is none.
+		reader, strict error
+	}{
+		{name: "an entry of the format", file: entryPath, data: `{"namespace": "norca", "name": "nats", "versions": [{` + v + `}]}`},
+		{name: "an entry of format 1, written", file: entryPath, data: `{"format": 1, "namespace": "norca", "name": "nats", "versions": []}`},
+		{
+			name: "a field of a version a reader does not know", file: entryPath,
+			data:   `{"namespace": "norca", "name": "nats", "versions": [{` + v + `, "homepage": "https://example.com"}]}`,
+			strict: index.ErrInvalid,
+		},
+		{
+			name: "a field of an entry a reader does not know", file: entryPath,
+			data: `{"namespace": "norca", "name": "nats", "maintainers": ["a"], "versions": []}`, strict: index.ErrInvalid,
+		},
+		{
+			name: "a newer format", file: entryPath, data: `{"format": 2, "namespace": "norca", "name": "nats", "versions": []}`,
+			reader: index.ErrNewerFormat, strict: index.ErrNewerFormat,
+		},
+		{
+			name: "a namespace with a field a reader does not know", file: namespacePath,
+			data: `{"name": "norca", "owner": "o", "repositories": [], "website": "x"}`, strict: index.ErrInvalid,
+		},
+		{
+			name: "advisories of a newer format", file: index.AdvisoriesFile, data: `{"format": 3, "advisories": []}`,
+			reader: index.ErrNewerFormat, strict: index.ErrNewerFormat,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fsys := fstest.MapFS{tt.file: {Data: []byte(tt.data)}}
+
+			for _, c := range []struct {
+				who  string
+				r    index.Reader
+				want error
+			}{{"a reader", index.Reader{}, tt.reader}, {"the indexer", index.Strict(), tt.strict}} {
+				err := read(c.r, tt.file)(fsys)
+
+				switch {
+				case c.want == nil && err != nil:
+					t.Errorf("%s: read = %v, want no error", c.who, err)
+				case c.want != nil && !errors.Is(err, c.want):
+					t.Errorf("%s: read = %v, want %v", c.who, err, c.want)
+				}
+			}
+		})
+	}
+}

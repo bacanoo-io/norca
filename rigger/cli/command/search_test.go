@@ -219,3 +219,30 @@ func TestRun_Search_BuiltinAndRepository(t *testing.T) {
 
 	riggerRunErr(t, "git repository", cmdSearch, "-registry", filepath.Join(t.TempDir(), "none"))
 }
+
+// An entry of the global registry this rigger can't read is left out of a
+// search with a warning naming its file; the others are found (design 7.3).
+//
+//nolint:paralleltest // the registry is the environment of the program (t.Setenv)
+func TestRun_Search_SkipsUnreadableEntry(t *testing.T) {
+	const listed = `"repository": "github.com/acme/rigger", "path": "modules/web", "tag": "web/v1.0.0", ` +
+		`"commit": "0123456789abcdef0123456789abcdef01234567", ` +
+		`"digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", ` +
+		`"signatures": [{"key_id": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "signature": "MEUCIQ=="}], ` +
+		`"listed": "2026-12-01"`
+
+	reg := writeTree(t, map[string]string{
+		"modules/a/acme/web.json": `{"namespace": "acme", "name": "web", "versions": [{"version": "1.0.0", ` + listed + `, "homepage": "x"}]}`,
+		"modules/a/acme/new.json": `{"format": 2, "namespace": "acme", "name": "new", "versions": []}`,
+	})
+	t.Setenv("RIGGER_GLOBAL_REGISTRY", reg)
+
+	code, stdout, stderr := riggerRunAll(t, cmdSearch)
+	if code != exitOK || !strings.Contains(stdout, "acme/web") {
+		t.Fatalf("rigger search = %d, want acme/web found\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+	}
+
+	if !strings.Contains(stderr, "modules/a/acme/new.json") || !strings.Contains(stderr, "a newer format of the index") {
+		t.Errorf("rigger search warns:\n%s\nwant the entry of a newer format named", stderr)
+	}
+}

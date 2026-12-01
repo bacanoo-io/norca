@@ -67,7 +67,7 @@ which rigger show and rigger install take it.`,
   rigger search --kind stack --category database
   rigger search --registry https://git.example.com/acme/registry.git --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return search(cmd.Context(), a.logger, a.stdout, strings.Join(args, " "), f)
+			return search(cmd.Context(), a.logger, a.stdout, a.stderr, strings.Join(args, " "), f)
 		},
 	}
 
@@ -95,6 +95,9 @@ type searched struct {
 	// builtin the modules built into the program.
 	global, builtin bool
 	items           []catalog.Item
+	// skipped are the entries of the global registry this rigger can't
+	// read, left out of items.
+	skipped []error
 }
 
 // searchResult is what rigger search -json writes: a page of the items that
@@ -115,7 +118,7 @@ type searchMatch struct {
 	Source string `json:"source"`
 }
 
-func search(ctx context.Context, logger *slog.Logger, w io.Writer, text string, f searchFlags) error {
+func search(ctx context.Context, logger *slog.Logger, w, stderr io.Writer, text string, f searchFlags) error {
 	if f.maxWidth < 0 {
 		return errMaxWidth
 	}
@@ -126,6 +129,10 @@ func search(ctx context.Context, logger *slog.Logger, w io.Writer, text string, 
 	}
 
 	logger.InfoContext(ctx, "registry read", "registry", source.Redact(reg.registry), "commit", reg.commit, "items", len(reg.items))
+
+	for _, err := range reg.skipped {
+		warn(stderr, "left out of the search, this rigger can't read it: %v", err)
+	}
 
 	page, total, err := catalog.Search(reg.items, catalog.Query{
 		Kind: index.Kind(f.kind), Text: text, Category: f.category, Keyword: f.keyword, Offset: f.offset, Limit: f.limit,
@@ -176,7 +183,7 @@ func readRegistry(ctx context.Context, registry string) (*searched, error) {
 
 		// A directory is read as it is, as an install reads it.
 		if fetch.GlobalDirectory(reg.registry) {
-			reg.items, err = catalog.Global(os.DirFS(reg.registry))
+			reg.items, reg.skipped, err = catalog.Global(os.DirFS(reg.registry))
 
 			return reg, err
 		}
@@ -186,7 +193,7 @@ func readRegistry(ctx context.Context, registry string) (*searched, error) {
 			return nil, err
 		}
 
-		if reg.items, err = catalog.Global(os.DirFS(dir)); err != nil {
+		if reg.items, reg.skipped, err = catalog.Global(os.DirFS(dir)); err != nil {
 			return nil, fmt.Errorf("the global registry %s at %s: %w", source.Redact(reg.registry), reg.commit, err)
 		}
 
