@@ -6,16 +6,15 @@ package host
 import "context"
 
 // ClusterInfo holds the facts of the cluster that an evaluation needs: the
-// rigger.region fact and the check of the requires block of a module
-// (design 4.2, 4.4).
+// rigger.region fact and the version for the required_version of a stack
+// (design 4.2, 4.4). It has no features: the servers check the requires
+// block of a module (norca, features) in the dry run of every plan and in
+// the apply, against their own features (decided 2026-12-01).
 type ClusterInfo struct {
 	// Version is the version of Norca, in semver.
 	Version string `json:"version"`
 	// Region is the region the host installs into.
 	Region string `json:"region"`
-	// Features are the features the cluster announces, for example
-	// "releases".
-	Features []string `json:"features"`
 }
 
 // Cluster reports the facts of the cluster.

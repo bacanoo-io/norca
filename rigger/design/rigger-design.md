@@ -1324,7 +1324,7 @@ norca-rig/
 
 | Interface | The core asks | Standalone | Embedded in the server |
 | --- | --- | --- | --- |
-| `Cluster` | version, features, region, namespaces (for `requires` and `rigger.*`) | HTTP API | its own state |
+| `Cluster` | version, region, namespaces (for `required_version` and `rigger.*`; `requires { norca, features }` of a module is checked by the servers in the dry run of every plan and in the apply, so the port has no features: decided 2026-12-01) | HTTP API | its own state |
 | `JobDecoder` | turn an evaluated `job` block into a job the cluster accepts | the jobspec decoder, linked into `cli/norcaapi` | its own decoder |
 | `ResourceDecoder` (optional) | decode the kinds that have a file format of the host from their block written as HCL | Norca's parsers of object kinds, objects, quotas and external services (`norca/helper/resourcespec`), in `cli/norcaapi` | the same |
 | `ResourceChecker` (optional) | check an evaluated resource as the host takes it into a release, without a cluster: every evaluation (validate, render, test, publish, plan) refuses what the mapping onto the release API would (added 2026-12-01) | the mapping of `cli/norcaapi` | the same |
@@ -1544,7 +1544,7 @@ What has to hold for it:
    digests of the evaluated resources differ; a server refuses to evaluate
    for a leader that reports another version, and forwards instead.
 4. **The install facts come from the leader** (the namespace, the region,
-   the features): the observer asks for them with the request it prepares,
+   the version): the observer asks for them with the request it prepares,
    so a lagging state can't change the result.
 
 What it gives: the fetching, verifying and evaluating of many modules, the
@@ -1618,7 +1618,8 @@ and nothing of it is built.
   bus is a port of the host. The server implements it over its system bus;
   the standalone host has no such port, and the module then takes the leaf
   node way. The module sees which way it has from the install facts
-  (features).
+  (a fact the host adds when this is built: `ClusterInfo` has no features
+  since 2026-12-01).
 - **The rules of change data capture hold in both ways**: one way only, the
   reader can neither overload the bus nor write to it, job events stay
   redacted, and what a reader gets is bounded by its rights.

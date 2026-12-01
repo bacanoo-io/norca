@@ -41,7 +41,6 @@ func TestRiggerHosts_ClusterSecretsStore(t *testing.T) {
 	info, err := riggerCluster{h}.Info(ctx)
 	must.NoError(t, err)
 	must.Eq(t, s.Region(), info.Region)
-	must.SliceContains(t, info.Features, "releases")
 
 	names, err := riggerCluster{h}.Namespaces(ctx)
 	must.NoError(t, err)

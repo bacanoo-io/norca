@@ -169,16 +169,13 @@ func rpcErrorCode(err error) int {
 	return code
 }
 
-// riggerCluster is host.Cluster: the version, region and features of this
-// server, and the namespaces the token may see.
+// riggerCluster is host.Cluster: the version and region of this server, and
+// the namespaces the token may see. The features are checked by the release
+// API (checkReleaseRequirements), not reported here.
 type riggerCluster struct{ h *riggerHosts }
 
 func (c riggerCluster) Info(context.Context) (host.ClusterInfo, error) {
-	return host.ClusterInfo{
-		Version:  norcaversion.NorcaVersion,
-		Region:   c.h.srv.Region(),
-		Features: slices.Clone(releaseFeatures),
-	}, nil
+	return host.ClusterInfo{Version: norcaversion.NorcaVersion, Region: c.h.srv.Region()}, nil
 }
 
 func (c riggerCluster) Namespaces(context.Context) ([]string, error) {
