@@ -202,16 +202,48 @@ const (
 	PlaceTemplate
 )
 
+// Delims are the delimiters of the actions of a task template. An empty one
+// is that of Norca when a template names none: {{ or }}.
+type Delims struct {
+	Left, Right string
+}
+
+// acts writes actions of a template, one after the other.
+func (d Delims) acts(actions ...string) string {
+	left, right := d.Left, d.Right
+	if left == "" {
+		left = "{{"
+	}
+
+	if right == "" {
+		right = "}}"
+	}
+
+	var b strings.Builder
+	for _, a := range actions {
+		b.WriteString(left + " " + a + " " + right)
+	}
+
+	return b.String()
+}
+
 // Resolve returns the text of the part where it lands, in the quotes of its
 // Quote: an encoder that found the part to be the whole value of a string
 // wrote no quotes of its own and set QuoteConf, for every kind and in both
-// places.
+// places. In a task template the actions have the delimiters {{ and }};
+// ResolveIn takes those of the template.
 //
 // Outside a task template the client writes the value in place of ${...}
 // and has nothing to escape it with. So there the value is quoted, never
 // escaped: one with a \ or a quote of its own is not what the configuration
 // it lands in reads.
 func (p Part) Resolve(place Place) (string, error) {
+	return p.ResolveIn(place, Delims{})
+}
+
+// ResolveIn is Resolve with the delimiters of the task template the part
+// lands in (left_delimiter and right_delimiter of a template block).
+func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 	if place == PlaceJob {
 		if p.Kind != KindEnv {
 			return "", fmt.Errorf("%s: %w", p.function(), ErrTemplateOnly)
@@ -222,17 +254,16 @@ func (p Part) Resolve(place Place) (string, error) {
 
 	switch p.Kind {
 	case KindEnv:
-		return p.quoted(fmt.Sprintf(`{{ env %s%s }}`, strconv.Quote(p.Name), p.filters())), nil
+		return p.quoted(d.acts("env " + strconv.Quote(p.Name) + p.filters())), nil
 	case KindSecret:
 		// The item is looked up by its key: an item that is there and empty
 		// renders empty, one that is not there fails. norcaSecret gives a
 		// map of strings, which index reads as "" for both.
-		fail := fmt.Sprintf(`{{ sprig_fail %s }}`, strconv.Quote(fmt.Sprintf("the secret %s has no item %s", p.Name, p.Item)))
+		fail := d.acts("sprig_fail " + strconv.Quote(fmt.Sprintf("the secret %s has no item %s", p.Name, p.Item)))
 
-		return p.quoted(fmt.Sprintf(`{{ with norcaSecret %s }}{{ $found := false }}{{ range $key, $value := . }}`+
-			`{{ if eq $key %s }}{{ $found = true }}{{ $value%s }}{{ end }}{{ end }}{{ if not $found }}%s{{ end }}`+
-			`{{ else }}%s{{ end }}`,
-			strconv.Quote(p.Name), strconv.Quote(p.Item), p.filters(), fail, fail)), nil
+		return p.quoted(d.acts("with norcaSecret "+strconv.Quote(p.Name), "$found := false", "range $key, $value := .",
+			"if eq $key "+strconv.Quote(p.Item), "$found = true", "$value"+p.filters(), "end", "end", "if not $found") +
+			fail + d.acts("end", "else") + fail + d.acts("end")), nil
 	case KindVariable:
 		// index gives an empty item for a key that is not there, which with
 		// takes as true; the key of an item that is there is never empty.
@@ -240,15 +271,15 @@ func (p Part) Resolve(place Place) (string, error) {
 		// template once before it has read the Variable, with nomadVar
 		// giving nil, and a failure there would end the task; it then waits
 		// until the Variable is there.
-		return p.quoted(fmt.Sprintf(`{{ with nomadVar %s }}{{ with index . %s }}{{ if .Key }}{{ .Value%s }}`+
-			`{{ else }}{{ sprig_fail %s }}{{ end }}{{ end }}{{ end }}`,
-			strconv.Quote(p.Name), strconv.Quote(p.Item), p.filters(),
-			strconv.Quote(fmt.Sprintf("the Variable %s has no item %s", p.Name, p.Item)))), nil
+		return p.quoted(d.acts("with nomadVar "+strconv.Quote(p.Name), "with index . "+strconv.Quote(p.Item), "if .Key",
+			".Value"+p.filters(), "else",
+			"sprig_fail "+strconv.Quote(fmt.Sprintf("the Variable %s has no item %s", p.Name, p.Item)),
+			"end", "end", "end")), nil
 	case KindService:
-		return p.quoted(fmt.Sprintf(`{{ with nomadService %s }}{{ with index . 0 }}%s{{ end }}{{ end }}`,
-			strconv.Quote(p.Name), p.address())), nil
+		return p.quoted(d.acts("with nomadService "+strconv.Quote(p.Name), "with index . 0") + p.address(d) +
+			d.acts("end", "end")), nil
 	case KindServices:
-		return p.services(), nil
+		return p.services(d), nil
 	default:
 		return "", fmt.Errorf("%w: kind %q", ErrInvalid, p.Kind)
 	}
@@ -309,15 +340,15 @@ func (p Part) quoted(action string) string {
 }
 
 // address is the address of a service registration, the dot of a template.
-func (p Part) address() string {
+func (p Part) address(d Delims) string {
 	a := p.Scheme
 	if a != "" {
 		a += "://"
 	}
 
-	a += "{{ .Address }}"
+	a += d.acts(".Address")
 	if !p.NoPort {
-		a += ":{{ .Port }}"
+		a += ":" + d.acts(".Port")
 	}
 
 	return a
@@ -326,7 +357,7 @@ func (p Part) address() string {
 // services is the list of the addresses of a service: Lead before the
 // first, Sep (a comma by default) between two, each double-quoted with
 // QuoteConf, as the items of a list of an encoded configuration.
-func (p Part) services() string {
+func (p Part) services(d Delims) string {
 	sep, prefix, suffix := ",", "", ""
 	if p.Sep != "" {
 		sep = p.Sep
@@ -338,22 +369,20 @@ func (p Part) services() string {
 
 	var b strings.Builder
 
-	b.WriteString(`{{ $first := true }}{{ range nomadService `)
-	b.WriteString(strconv.Quote(p.Name))
-	b.WriteString(` }}`)
+	b.WriteString(d.acts("$first := true", "range nomadService "+strconv.Quote(p.Name)))
 
 	if p.ExcludeSelf {
-		b.WriteString(`{{ if ne .AllocID (env "NORCA_ALLOC_ID") }}`)
+		b.WriteString(d.acts(`if ne .AllocID (env "NORCA_ALLOC_ID")`))
 	}
 
-	b.WriteString(`{{ if $first }}` + p.Lead + `{{ else }}` + sep + `{{ end }}{{ $first = false }}`)
-	b.WriteString(prefix + p.address() + suffix)
+	b.WriteString(d.acts("if $first") + p.Lead + d.acts("else") + sep + d.acts("end", "$first = false"))
+	b.WriteString(prefix + p.address(d) + suffix)
 
 	if p.ExcludeSelf {
-		b.WriteString(`{{ end }}`)
+		b.WriteString(d.acts("end"))
 	}
 
-	b.WriteString(`{{ end }}`)
+	b.WriteString(d.acts("end"))
 
 	return b.String()
 }

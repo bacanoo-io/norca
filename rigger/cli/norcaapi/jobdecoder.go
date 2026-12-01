@@ -92,8 +92,19 @@ func encodeJob(job *api.Job) ([]byte, error) {
 					continue
 				}
 
+				// In the delimiters of the template: with {{ }} in one of
+				// [[ ]] the task reads the reference as text.
+				var delims runref.Delims
+				if tmpl.LeftDelim != nil {
+					delims.Left = *tmpl.LeftDelim
+				}
+
+				if tmpl.RightDelim != nil {
+					delims.Right = *tmpl.RightDelim
+				}
+
 				data, err := runref.Replace(*tmpl.EmbeddedTmpl, func(p runref.Part) (string, error) {
-					return p.Resolve(runref.PlaceTemplate)
+					return p.ResolveIn(runref.PlaceTemplate, delims)
 				})
 				if err != nil {
 					return nil, fmt.Errorf("template of task %s: %w", task.Name, err)
