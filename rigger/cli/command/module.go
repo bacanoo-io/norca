@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/spf13/cobra"
@@ -197,23 +198,38 @@ func writeDiagsOf(w io.Writer, heading, root, rel string, diags hcl.Diagnostics)
 }
 
 // sources reads the files diagnostics name, for the lines they show: the
-// files of the module and of its children, named from dir, inside the root
-// of the module; the files of values inside the working directory. A file
-// that can't be read is shown without its lines.
+// files of the module or stack in the directory dir and of its children,
+// inside the root of the module. A file that is not read is shown without
+// its lines (review 2026-11-28 R70): a file of values of the user
+// (privateValues), whose line of a value is the value, also that of a
+// sensitive variable; and every file of a stack fetched by its address (a
+// dir that is no directory), for a file of the working directory with the
+// name of one of its files is another file.
 func sources(dir string, diags hcl.Diagnostics) map[string]*hcl.File {
 	files := map[string]*hcl.File{}
+
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return files
+	}
 
 	if root, rel, err := moduleRoot(dir); err == nil {
 		readSources(files, root, rel, diags)
 	}
 
-	readSources(files, ".", ".", diags)
-
 	return files
 }
 
+// privateValues reports whether name is a file of values that may hold
+// what the user does not publish: a *.vars.hcl outside examples/ (the
+// values/ of a stack, a file of --values). The example values of a module
+// or a published stack are published with it.
+func privateValues(name string) bool {
+	return strings.HasSuffix(name, ".vars.hcl") && !strings.HasPrefix(filepath.ToSlash(name), "examples/")
+}
+
 // readSources reads into files the files of diags not read yet, named from
-// the directory rel of root, if they are inside root.
+// the directory rel of root, if they are inside root; not the private files
+// of values.
 func readSources(files map[string]*hcl.File, root, rel string, diags hcl.Diagnostics) {
 	r, err := os.OpenRoot(root)
 	if err != nil {
@@ -222,7 +238,7 @@ func readSources(files map[string]*hcl.File, root, rel string, diags hcl.Diagnos
 	defer r.Close() //nolint:errcheck // read only: closing can lose nothing
 
 	for _, d := range diags {
-		if d.Subject == nil || files[d.Subject.Filename] != nil {
+		if d.Subject == nil || files[d.Subject.Filename] != nil || privateValues(d.Subject.Filename) {
 			continue
 		}
 
