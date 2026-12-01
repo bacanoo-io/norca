@@ -52,9 +52,12 @@ type Fetcher struct {
 
 	// A run is the life of a fetcher; of a host that serves requests, a
 	// request (WithGlobalRegistry).
-	mu       sync.Mutex      // guards updated and verified, never held over the network
+	mu       sync.Mutex      // guards updated, verified and away, never held over the network
 	updated  map[string]bool // mirrors fetched in this run
 	verified map[string]bool // trees of the cache checked or extracted in this run
+	// away are the mirrors whose repositories could not be reached in this
+	// run, and the error of the dial (fetchMirror).
+	away map[string]error
 }
 
 // shared is what the fetchers of one cache share (WithGlobalRegistry).

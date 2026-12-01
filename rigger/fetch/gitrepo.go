@@ -245,7 +245,7 @@ func (f *Fetcher) openRepo(ctx context.Context, repo string) (*git.Repository, e
 		return nil, err
 	}
 
-	r, err := f.updateMirror(ctx, url, dir, auth)
+	r, err := f.fetchMirror(ctx, url, dir, auth)
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +253,34 @@ func (f *Fetcher) openRepo(ctx context.Context, repo string) (*git.Repository, e
 	f.setUpdated(dir)
 
 	return r, nil
+}
+
+// fetchMirror is updateMirror once per run for a repository that can't be
+// reached: the error of the dial that failed is the answer for the rest of
+// the run, without a dial (a network that drops packets makes each wait
+// long). It is still an error the cache serves for (unreachable). A sync
+// (refresh) dials whatever was before.
+func (f *Fetcher) fetchMirror(ctx context.Context, url, dir string, auth transport.AuthMethod) (*git.Repository, error) {
+	f.mu.Lock()
+	away := f.away[dir]
+	f.mu.Unlock()
+
+	if away != nil {
+		return nil, fmt.Errorf("%w (not dialled again in this run)", away)
+	}
+
+	r, err := f.updateMirror(ctx, url, dir, auth)
+	if err != nil && unreachable(ctx, err) {
+		f.mu.Lock()
+		if f.away == nil {
+			f.away = map[string]error{}
+		}
+
+		f.away[dir] = err
+		f.mu.Unlock()
+	}
+
+	return r, err
 }
 
 // isUpdated reports whether the mirror in dir was fetched in this run.

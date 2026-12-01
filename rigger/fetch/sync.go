@@ -134,6 +134,8 @@ func (f *Fetcher) refresh(ctx context.Context, repository string) (*git.Reposito
 		return nil, err
 	}
 
+	// Now, also when it could not be reached earlier in the run: a sync
+	// is asked for, and the base fetcher of a server lives as long as it.
 	r, err := f.updateMirror(ctx, url, dir, auth)
 	if err != nil {
 		return nil, err
