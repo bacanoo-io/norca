@@ -393,7 +393,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 
 	diags = append(diags, moreDiags...)
 
-	if moreDiags := e.checkRequires(ctx, stackRequirers(res), plannedReleases(plan)); moreDiags.HasErrors() {
+	if moreDiags := e.checkRequires(ctx, stackRequirers(res), replacedReleases(plan)); moreDiags.HasErrors() {
 		return nil, append(diags, moreDiags...)
 	}
 

@@ -235,3 +235,39 @@ func TestPlanStack_RequiredVersionOfAPart(t *testing.T) {
 		t.Errorf("plan = %v, want the version of the part refused", diags)
 	}
 }
+
+// A release that is installed and then disabled stays installed (design
+// 6.4), so it still meets what another release of the stack requires: the
+// plan after store is disabled has no "Required module missing" (review
+// 2026-11-28 R15).
+func TestPlanStack_RequiresMetByDisabledInstalled(t *testing.T) {
+	t.Parallel()
+
+	stack := strings.Replace(needsStack, "%DUMPS%", "false", 1) + storeBlock
+
+	files := stackFiles(stack)
+	files["s/modules/needs/"+metadataFile] = requiringModule("")
+	files["s/modules/needs/"+variablesFile] = &fstest.MapFile{Data: []byte("variable \"dumps\" {\n  default = false\n}\n")}
+	files["s/modules/store/"+metadataFile] = &fstest.MapFile{
+		Data: []byte("module {\n  name    = \"" + storeModule + "\"\n  version = \"0.2.1\"\n}\n"),
+	}
+
+	f := newFakeCluster()
+	e := requiresEngine(t, f)
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, files, nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(stack,
+		"source = \"./modules/store\"", "source = \"./modules/store\"\n  enabled = false", 1))}
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if _, diags := e.PlanStack(t.Context(), s, nil); diags.HasErrors() {
+		t.Errorf("plan with the installed store disabled = %v, want none: it stays installed", diags)
+	}
+}

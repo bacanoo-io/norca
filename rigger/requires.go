@@ -127,11 +127,19 @@ func stackRequirers(res *eval.StackResult) []requirer {
 	return out
 }
 
-// plannedReleases are the releases a plan changes, keeps or removes.
-func plannedReleases(plan *StackPlan) []host.ReleaseRef {
+// replacedReleases are the releases a plan installs, upgrades or removes:
+// as they are now, they meet nothing. An unchanged release and one that is
+// disabled stay as they are installed (design 6.4), so they still meet a
+// requirement.
+func replacedReleases(plan *StackPlan) []host.ReleaseRef {
 	out := make([]host.ReleaseRef, 0, len(plan.Releases))
+
 	for _, rp := range plan.Releases {
-		out = append(out, rp.Release)
+		switch rp.Action {
+		case ActionInstall, ActionUpgrade, ActionRemove:
+			out = append(out, rp.Release)
+		case ActionUnchanged, ActionDisabled:
+		}
 	}
 
 	return out
