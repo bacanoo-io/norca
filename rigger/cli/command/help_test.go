@@ -365,3 +365,48 @@ func firstLine(s string) string {
 
 	return line
 }
+
+// Every example of the help that installs a built-in module gives it values
+// the module has: its --var values render the module (review 2026-11-28
+// D6.12, an example with a variable redis does not have).
+func TestHelpExamples_BuiltinValues(t *testing.T) {
+	t.Parallel()
+
+	var lines []string
+
+	var walk func(*cobra.Command)
+
+	walk = func(c *cobra.Command) {
+		for line := range strings.SplitSeq(c.Example, "\n") {
+			if strings.Contains(line, "builtin/redis") && strings.Contains(line, "--var") {
+				lines = append(lines, line)
+			}
+		}
+
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+
+	walk(newTestRoot())
+
+	if len(lines) == 0 {
+		t.Fatal("no example installs builtin/redis with --var")
+	}
+
+	for _, line := range lines {
+		args := []string{cmdModule, cmdRender, filepath.Join("..", "..", "builtin", "modules", "redis")}
+
+		words := strings.Fields(line)
+		for i, w := range words {
+			if w == "--var" && i+1 < len(words) {
+				args = append(args, "--var", words[i+1])
+			}
+		}
+
+		var stdout, stderr bytes.Buffer
+		if code := Run(t.Context(), args, &stdout, &stderr); code != exitOK {
+			t.Errorf("the example %q: rigger %s = %d\n%s", strings.TrimSpace(line), strings.Join(args, " "), code, stderr.String())
+		}
+	}
+}

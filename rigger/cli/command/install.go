@@ -70,7 +70,7 @@ another, or builtin/<name> from their own; they take no git or oci://
 address.`,
 		Example: `  rigger install modules/web --name web --values values/dev.vars.hcl
   rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
-  rigger install builtin/redis --name cache --var replicas=2
+  rigger install builtin/redis --name cache --var memory=512
   rigger install web --registry acme --name web --server`,
 	}
 
