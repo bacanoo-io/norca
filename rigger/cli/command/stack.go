@@ -295,9 +295,10 @@ func (f *stackFlags) setDir(args []string) error {
 var errOneStackDir = errors.New("a stack command takes one directory or the source of a published stack")
 
 // isStackAddress reports whether arg is the source of a published stack
-// rather than a directory: <namespace>/<name> or a git address.
+// rather than a directory: <namespace>/<name> or a git address, and not a
+// path (localPath).
 func isStackAddress(arg string) bool {
-	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") {
+	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") || localPath(arg) {
 		return false
 	}
 

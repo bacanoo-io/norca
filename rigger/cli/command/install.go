@@ -152,10 +152,11 @@ func (f *installFlags) setArg(args []string) error {
 }
 
 // isModuleAddress reports whether arg is the address of a module rather
-// than a directory: no path that exists, and an address source.Parse
-// reads (<namespace>/<name>, builtin/<name>, git, oci://, dir://).
+// than a directory: no path that exists or whose first part is a directory
+// here (localPath), and an address source.Parse reads (<namespace>/<name>,
+// builtin/<name>, git, oci://, dir://).
 func isModuleAddress(arg string) bool {
-	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") {
+	if strings.HasPrefix(arg, ".") || filepath.IsAbs(arg) || !strings.Contains(arg, "/") || localPath(arg) {
 		return false
 	}
 
@@ -166,6 +167,21 @@ func isModuleAddress(arg string) bool {
 	_, err := source.Parse(arg, nil)
 
 	return err == nil
+}
+
+// localPath reports whether the first part of arg, a relative path, is a
+// directory here: stacks/platfrom, a directory misspelt under stacks/, is a
+// directory that is missing, not an address to fetch (review 2026-11-28
+// R73). A scheme (https://, oci://) is never a directory.
+func localPath(arg string) bool {
+	if strings.Contains(arg, "://") {
+		return false
+	}
+
+	first, _, _ := strings.Cut(filepath.ToSlash(arg), "/")
+	info, err := os.Stat(first)
+
+	return err == nil && info.IsDir()
 }
 
 // target is what the messages of an install name: the directory, or the
