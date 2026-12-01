@@ -222,13 +222,14 @@ func containsValue(values []cty.Value, v cty.Value) bool {
 // index returns the index expression of a key: [1] or ["name"], the name
 // hidden in a sensitive map. The key of an item of a set is the item: one
 // that is neither a string nor a number is named by its place in the order
-// of the set.
+// of the set, and so is a number in a sensitive value (the index of a list
+// is its place too).
 func (k *checker) index(key cty.Value, place int) string {
 	if inner, _ := key.Unmark(); !inner.IsNull() && inner.IsKnown() {
-		switch inner.Type() {
-		case cty.String:
+		switch {
+		case inner.Type() == cty.String:
 			return "[" + k.show(key) + "]"
-		case cty.Number:
+		case inner.Type() == cty.Number && !k.sensitive && !key.IsMarked():
 			return "[" + inner.AsBigFloat().Text('f', -1) + "]"
 		}
 	}

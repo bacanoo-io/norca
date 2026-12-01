@@ -4,7 +4,10 @@
 package eval
 
 import (
+	"math/big"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/zclconf/go-cty/cty"
@@ -164,6 +167,42 @@ func TestChecker_OneOfCollections(t *testing.T) {
 
 			if got := checked(tt.c, tt.v); !slices.Equal(got, tt.expected) {
 				t.Errorf("check() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+// An item of a set is its own key: in a sensitive set of numbers the path
+// of an item names its place, never the number (review 2026-11-28 R41).
+func TestChecker_SensitiveSetOfNumbers(t *testing.T) {
+	t.Parallel()
+
+	const pin = 123456
+
+	limit := big.NewFloat(1000000)
+	v := cty.SetVal([]cty.Value{cty.NumberIntVal(pin)})
+
+	tests := []struct {
+		name string
+		k    *checker
+		v    cty.Value
+	}{
+		{name: "a sensitive variable", k: &checker{sensitive: true}, v: v},
+		{name: "a marked value", k: &checker{}, v: v.Mark(Sensitive)},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tt.k.check(&lang.Constraint{Item: &lang.Constraint{Min: limit}}, tt.v, "var.pins")
+
+			if len(tt.k.diags) != 1 {
+				t.Fatalf("check() = %v, want one error", tt.k.diags)
+			}
+
+			if detail := tt.k.diags[0].Detail; strings.Contains(detail, strconv.Itoa(pin)) || !strings.HasPrefix(detail, "var.pins[0] ") {
+				t.Errorf("check() = %q, want the place of the item without its number", detail)
 			}
 		})
 	}
