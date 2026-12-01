@@ -121,12 +121,54 @@ func orList(words []string) string {
 // showOnly hides in the help and the completion of cmd its flags but
 // those named: the commands of a group parse the flags they always took,
 // and show those that do something for them.
+//
+// A hidden flag that is given is an error: it would do nothing (review
+// 2026-11-28 R72).
 func showOnly(cmd *cobra.Command, names ...string) {
+	var hidden []string
+
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
 		if !slices.Contains(names, f.Name) {
 			f.Hidden = true
+			hidden = append(hidden, f.Name)
 		}
 	})
+
+	next := cmd.PreRunE
+	cmd.PreRunE = func(c *cobra.Command, args []string) error {
+		for _, name := range hidden {
+			switch {
+			case !c.Flags().Changed(name):
+			case name == serverFlag:
+				return errServerOnly
+			default:
+				return fmt.Errorf("--%s does nothing for %s", name, c.CommandPath())
+			}
+		}
+
+		if next == nil {
+			return nil
+		}
+
+		return next(c, args)
+	}
+}
+
+// usageArgs is the cobra.PositionalArgs of a command whose Use line names
+// its arguments after its name (<name>, [dir], module|stack): it takes at
+// most that many, and any number after one with "..." ([text...]). An
+// argument more is an error, not dropped (review 2026-11-28 R72).
+func usageArgs(cmd *cobra.Command, args []string) error {
+	words := strings.Fields(cmd.Use)[1:]
+
+	switch {
+	case len(words) > 0 && strings.Contains(words[len(words)-1], "..."), len(args) <= len(words):
+		return nil
+	case len(words) == 0:
+		return fmt.Errorf("%s takes no argument: %q", cmd.CommandPath(), args[0])
+	}
+
+	return fmt.Errorf("%s takes %s: %q is one argument too many", cmd.CommandPath(), strings.Join(words, " "), args[len(words)])
 }
 
 // The values a flag takes from a fixed set, completed by the shell.

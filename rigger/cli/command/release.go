@@ -109,6 +109,7 @@ func (a *app) newReleaseSubcommand(doc [4]string) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use: doc[0], Short: doc[1], Long: doc[2], Example: doc[3],
+		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(region)
 			if err != nil {

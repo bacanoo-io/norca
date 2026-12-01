@@ -128,6 +128,7 @@ func (a *app) newRegistrySubcommand(doc registryDoc) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use: doc.use, Short: doc.short, Long: doc.long, Example: doc.example,
+		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newClient(f.region)
 			if err != nil {

@@ -64,6 +64,7 @@ func (a *app) newKeySubcommand(use, short, long, example string) *cobra.Command 
 
 	cmd := &cobra.Command{
 		Use: use, Short: short, Long: long, Example: example,
+		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) > 0 {

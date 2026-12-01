@@ -72,6 +72,7 @@ func (a *app) newBundleSubcommand(use, short, long, example string) *cobra.Comma
 
 	cmd := &cobra.Command{
 		Use: use, Short: short, Long: long, Example: example,
+		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if server && name != "import" {
 				return errServerOnly

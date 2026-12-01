@@ -6,6 +6,8 @@ package command
 import (
 	"io"
 	"log/slog"
+	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -173,5 +175,55 @@ func TestRun_UnknownFlag(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", got, tt.expected)
 			}
 		})
+	}
+}
+
+// An argument more than a command takes, and a flag that does nothing for
+// the command (hidden in its help), end it with an error before it does
+// anything (review 2026-11-28 R72).
+func TestRun_ExtraArgumentsAndHiddenFlags(t *testing.T) {
+	fake := &uriRecorder{}
+
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_NAMESPACE", "")
+	t.Setenv(passwordEnv, "")
+	t.Chdir(t.TempDir())
+
+	stackDir := writeTree(t, map[string]string{stackFile: "rigger {\n  name = \"s\"\n}\n"})
+
+	tests := []struct {
+		name     string
+		args     []string
+		expected string
+	}{
+		{name: "release uninstall of two", args: []string{cmdRelease, "uninstall", "web", "api"}, expected: `"api"`},
+		{name: "key generate with a name", args: []string{"key", "generate", "mykey"}, expected: `"mykey"`},
+		{name: "registry status of two", args: []string{"registry", cmdStatus, "a", "b"}, expected: `"b"`},
+		{name: "a hidden flag of a stack command", args: []string{cmdStack, "sync", stackDir, "-f", "nosuch.vars.hcl"}, expected: "--values"},
+		{name: "a hidden flag of a release command", args: []string{cmdRelease, "uninstall", "web", "--adopt"}, expected: "--adopt"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+
+			if code := Run(t.Context(), tt.args, &stdout, &stderr); code != exitError || !strings.Contains(stderr.String(), tt.expected) {
+				t.Errorf("rigger %s = %d, stderr %q; want %d and %s", strings.Join(tt.args, " "), code, stderr.String(), exitError, tt.expected)
+			}
+		})
+	}
+
+	if _, err := os.Stat("rigger.key"); err == nil {
+		t.Error("key generate mykey wrote rigger.key")
+	}
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+
+	if len(fake.uris) > 0 {
+		t.Errorf("requests %v, want none", fake.uris)
 	}
 }

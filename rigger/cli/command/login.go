@@ -38,6 +38,7 @@ A credential goes to its host only, over https. Without one of login the
 variables RIGGER_GIT_* and RIGGER_OCI_* apply (rigger help environment).`,
 		Example: `  echo "$TOKEN" | rigger login git.example.com
   rigger login registry.example.com --username ci < password.txt`,
+		Args: usageArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
 			host := firstArg(args)
 			if host == "" {
@@ -76,6 +77,7 @@ func (a *app) newLogoutCommand() *cobra.Command {
 		Short:   "Forget the credentials of a host",
 		Long:    `Forget the credentials rigger login keeps for a host.`,
 		Example: `  rigger logout git.example.com`,
+		Args:    usageArgs,
 		RunE: func(_ *cobra.Command, args []string) error {
 			host := firstArg(args)
 			if host == "" {
