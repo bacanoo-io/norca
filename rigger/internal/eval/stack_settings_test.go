@@ -36,7 +36,7 @@ func evaluateStack(t *testing.T, release, variables string) hcl.Diagnostics {
 		t.Fatal(diags)
 	}
 
-	_, diags = eval.EvaluateStack(t.Context(), s, vars, func(string) (string, bool) { return "", false }, eval.Config{
+	_, diags = eval.EvaluateStack(t.Context(), s, vars, func(string, string) (string, bool) { return "", false }, eval.Config{
 		FileBytes: 1 << 20, Resources: 10, Jobs: eval.GenericJobs,
 	})
 
