@@ -21,8 +21,9 @@ of other releases only where the plan lists them.
 2026-12-01: the limits of the review of 2026-11-28 are fixed (R3, R5, R6,
 R8, R48 to R53); what changed holds over what is below. An evaluation
 counts its steps (`Limits.Steps`, 1,000,000; on the servers
-`rigger.evaluation_max_steps`): each call of a function, each item a
-function returns or a splat iterates over, each item a for expression
+`rigger.evaluation_max_steps`): each call of a function, each value an
+argument or an operand of `==` and `!=` holds, each item a function
+returns or a splat iterates over, each item a for expression
 iterates over as many steps as its body has nodes, and for
 `setproduct`, `format`, `formatlist` and `indent` what they would make,
 before they make it; its time is looked at with each step, inside one

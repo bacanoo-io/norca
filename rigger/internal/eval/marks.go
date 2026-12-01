@@ -35,27 +35,6 @@ func attributeValues(v cty.Value) map[string]cty.Value {
 // argument: the error of the function may quote it.
 var errHidden = errors.New("it failed on a sensitive value, so the reason is not shown")
 
-// hideSensitive returns f with the error of a call hidden when an argument
-// is sensitive. The errors of the standard functions quote their arguments,
-// and a diagnostic goes to the response and the log of a server.
-func hideSensitive(f function.Function) function.Function {
-	spec := wrapperSpec(f)
-
-	spec.Type = func(args []cty.Value) (cty.Type, error) {
-		ty, err := f.ReturnTypeForValues(args)
-
-		return ty, hiddenError(args, err)
-	}
-
-	spec.Impl = func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		v, err := f.Call(args)
-
-		return v, hiddenError(args, err)
-	}
-
-	return function.New(spec)
-}
-
 // wrapperSpec returns the start of the spec of a function that calls f:
 // the description and the parameters of f. The parameters let everything
 // through: f keeps its own rules for null, unknown and marked arguments.

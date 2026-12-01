@@ -1521,8 +1521,13 @@ leader's rights. So the core:
     are checked.
   - **Steps** (`Limits.Steps`, 1,000,000 unless the host sets another; on
     the servers `rigger.evaluation_max_steps` of the `rigger` block, named
-    in the error): a call of a function, an item of the collection a
-    function returns, an item a splat iterates over, and for an item a
+    in the error): a call of a function, each value an argument of a call
+    or an operand of `==` and `!=` holds at any depth when it is a
+    collection (counted before anything walks it: a value whose parts are
+    shared is cheap to make and as large as its items to walk; since
+    2026-12-01, review of fix/rigger-review-2026-12-01, A7), an item of the
+    collection a function returns, an item a splat iterates over, and for
+    an item a
     for expression iterates over one step and one for each node of its
     body as it is written (the key, the value and the condition, since
     2026-12-01, review of fix/rigger-review-2026-12-01, A4: a body of
@@ -1554,8 +1559,9 @@ leader's rights. So the core:
     100,000 files, 1 GiB a mirror), and the `rigger` block of the server
     configuration changes them.
   - **Not bounded:** the work inside one step beyond what it counts (a
-    function over a large value that earlier steps made, such as `sort` of
-    a list of a million items), the length of strings (a string doubled by
+    function over a large value is counted by its size, not by what the
+    function does with it, such as `sort` or a comparison that compares
+    each level again), the length of strings (a string doubled by
     a template in each of many locals), operators and templates without a
     for or a call (the text bounds them: 20,000 operators), and the memory
     and the stack of the process, which wait for an evaluation in a process

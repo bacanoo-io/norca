@@ -20,71 +20,27 @@ import (
 // Functions returns the standard set of functions of Rigger (design 11): those
 // of the HCL standard library under the names module authors know from
 // other HCL tools. None of them reads a file, the environment or the
-// network, and none reads a runtime value (refuseRuntime). Each refuses a
-// number of more digits than the bound (checkedNumbers).
+// network, and none reads a runtime value. Each refuses a number of more
+// digits than the bound (guard). They count no steps.
 func Functions() map[string]function.Function {
-	return functions(false)
+	return standardSet(nil, false)
 }
 
-// functions returns the functions of Functions; with readRuntime, they
-// read a runtime value as the placeholder it is: an assertion of a test
-// reads what a module rendered, where the placeholder is a known string.
-func functions(readRuntime bool) map[string]function.Function {
+// standardSet returns the functions of Functions, counting their steps
+// against b when b is not nil; with readRuntime, they read a runtime value
+// as the placeholder it is: an assertion of a test reads what a module
+// rendered, where the placeholder is a known string.
+func standardSet(b *budget, readRuntime bool) map[string]function.Function {
 	funcs := standardFunctions()
 	if readRuntime {
 		funcs["length"] = lengthFunc(true)
 	}
 
 	for name, f := range funcs {
-		funcs[name] = guardRuntime(name, hideSensitive(checkedNumbers(f, writesStringsAsNumbers[name])), readRuntime)
+		funcs[name] = guard(b, name, f, rules{numbers: true, readRuntime: readRuntime})
 	}
 
 	return funcs
-}
-
-// writesStringsAsNumbers are the functions that take any value and write a
-// string as a number: format and formatlist with %d.
-var writesStringsAsNumbers = map[string]bool{"format": true, "formatlist": true}
-
-// checkedNumbers returns f, which refuses a number of more digits than the
-// bound among its arguments (a string HCL made a number for a parameter
-// that takes one) and as its result: a function is where a number grows or
-// is read from a text, and a number is written wherever it becomes a
-// string, which takes time by the square of its digits. With strings, a
-// string of an argument that is such a number once converted is refused
-// too: f writes it as a number.
-func checkedNumbers(f function.Function, strings bool) function.Function {
-	spec := wrapperSpec(f)
-	spec.Type = f.ReturnTypeForValues
-
-	spec.Impl = func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		for i, a := range args {
-			if err := syntax.CheckNumber(a); err != nil {
-				return cty.NilVal, function.NewArgError(i, err)
-			}
-
-			if !strings {
-				continue
-			}
-
-			if err := syntax.CheckStringNumbers(a); err != nil {
-				return cty.NilVal, function.NewArgError(i, err)
-			}
-		}
-
-		v, err := f.Call(args)
-		if err != nil {
-			return v, err
-		}
-
-		if err := syntax.CheckNumber(v); err != nil {
-			return cty.NilVal, err
-		}
-
-		return v, nil
-	}
-
-	return function.New(spec)
 }
 
 // standardFunctions are the functions of Functions, as they are written.
@@ -322,7 +278,7 @@ var isSensitive = function.New(&function.Spec{
 // tools: the items of a list, a set, a tuple or a map, the attributes of an
 // object, the characters of a string. stdlib.LengthFunc takes collections
 // and tuples only. The length of a string that holds a runtime value is
-// refused unless readRuntime is set (functions).
+// refused unless readRuntime is set (standardSet).
 func lengthFunc(readRuntime bool) function.Function {
 	return function.New(&function.Spec{
 		Params: []function.Parameter{{Name: attrValue, Type: cty.DynamicPseudoType, AllowDynamicType: true, AllowUnknown: true}},

@@ -41,17 +41,11 @@ var canFunc = function.New(&function.Spec{
 // tryFunc is try(expressions...): the value of the first expression that
 // evaluates without an error, with the marks of what it and the
 // expressions before it read. When none does, the error is that of hcl's
-// try.
+// try. Its type is that of the value: hcl's try evaluated its expressions
+// once for the type and once more for the value.
 var tryFunc = function.New(&function.Spec{
 	VarParam: &function.Parameter{Name: "expressions", Type: customdecode.ExpressionClosureType},
-	Type: func(args []cty.Value) (cty.Type, error) {
-		v, err := try(args)
-		if err != nil {
-			return cty.NilType, err
-		}
-
-		return v.Type(), nil
-	},
+	Type:     function.StaticReturnType(cty.DynamicPseudoType),
 	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 		return try(args)
 	},

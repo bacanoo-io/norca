@@ -11,6 +11,8 @@ import (
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/function"
+
+	"github.com/bacanoo-io/norca/rigger/internal/runtimeval"
 )
 
 // StepFunction is the name, among the functions of an evaluation, of the
@@ -34,7 +36,9 @@ const SummaryStopped = "Evaluation stopped"
 // that the items they iterate over are counted as steps before the
 // iteration, an item of a for as many steps as its body has nodes, and a
 // for is refused where a constant is read; the body of a for looks at the
-// time with each item (clockedExpr); a conditional gives the marks of its
+// time with each item (clockedExpr); an argument of a function and an
+// operand of == and != take a step for each value they hold (sizedExpr),
+// before cty walks them; a conditional gives the marks of its
 // condition to its result (markedByCondition); an arithmetic operator, the
 // minus before an operand too, checks the digits of its result
 // (checkedOps). The text is changed once, as it is parsed, before anyone
@@ -61,9 +65,17 @@ func instrument(node hclsyntax.Node) {
 			e.Source = counted(e.Source, false, 1)
 		case *hclsyntax.ConditionalExpr:
 			markedByCondition(e)
+		case *hclsyntax.FunctionCallExpr:
+			for i, arg := range e.Args {
+				e.Args[i] = sized(arg)
+			}
 		case *hclsyntax.BinaryOpExpr:
 			if op, ok := checkedOps[e.Op]; ok {
 				e.Op = op
+			}
+
+			if runtimeval.IsComparison(e.Op) {
+				e.LHS, e.RHS = sized(e.LHS), sized(e.RHS)
 			}
 		case *hclsyntax.UnaryOpExpr:
 			if op, ok := checkedOps[e.Op]; ok {

@@ -330,7 +330,8 @@ func comparison(e *hclsyntax.BinaryOpExpr) ([]any, bool) {
 		return nil, false
 	}
 
-	t, ok := e.LHS.(*hclsyntax.ScopeTraversalExpr)
+	// The engine wraps an operand of a comparison to count its steps.
+	t, ok := hcl.UnwrapExpression(e.LHS).(*hclsyntax.ScopeTraversalExpr)
 	if !ok || len(e.RHS.Variables()) > 0 {
 		return nil, false
 	}

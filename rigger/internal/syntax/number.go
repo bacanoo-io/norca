@@ -58,13 +58,31 @@ func CheckNumber(v cty.Value) error {
 	}
 
 	n := v.AsBigFloat()
-	if n.IsInf() {
+	if n.IsInf() || digitsAtMost(n) <= MaxNumberDigits {
 		return nil
 	}
 
 	_, err := NumberText(n)
 
 	return err
+}
+
+// digitsAtMost is a bound of the digits NumberText counts for a finite n,
+// read from its exponent and the bits of its mantissa, without writing it:
+// an operator checks each result, and writing a number is most of the time
+// of an arithmetic operator (review of fix/rigger-review-2026-12-01, A7).
+// A number under 2^exp has at most exp*log10(2)+1 digits before the point;
+// one of m bits of mantissa has at most m-exp bits after it, each of which
+// is a decimal digit (2^-k is 5^k/10^k), and the shortest text has no more.
+func digitsAtMost(n *big.Float) int {
+	exp := n.MantExp(nil)
+
+	whole := 0
+	if exp > 0 {
+		whole = exp*30103/100000 + 1
+	}
+
+	return whole + max(0, int(n.MinPrec())-exp)
 }
 
 // CheckNumbers returns ErrDigits for the first known number of v over the

@@ -325,7 +325,7 @@ func check(v *lang.Variable, val cty.Value, rng hcl.Range) hcl.Diagnostics {
 func checkRules(b *budget, rules []*lang.Rule, vars cty.Value) hcl.Diagnostics {
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{varRoot: vars},
-		Functions: b.counted(Functions()),
+		Functions: b.functions(),
 	}
 
 	var diags hcl.Diagnostics

@@ -124,25 +124,34 @@ func guarded(op *hclsyntax.Operation, symbol string) *hclsyntax.Operation {
 // read: none when neither holds one, when one is not known yet (the
 // comparison is not known either), when a and b are the same, or when the
 // parts known at install time decide (an object that holds a runtime value
-// is not null, two lists of other lengths differ).
+// is not null, two lists of other lengths differ). Whether one holds a
+// runtime value is looked at first: most comparisons hold none, and each
+// look is a walk of both values (review of fix/rigger-review-2026-12-01,
+// A7).
 func readsRuntime(a, b cty.Value) (runref.Part, bool) {
-	a, _ = a.UnmarkDeep()
-	b, _ = b.UnmarkDeep()
-
-	if !a.IsWhollyKnown() || !b.IsWhollyKnown() || a.RawEquals(b) {
-		return runref.Part{}, false
-	}
-
 	p, ok := First(a)
 	if !ok {
 		p, ok = First(b)
 	}
 
-	if !ok || withoutRuntime(a).Equals(withoutRuntime(b)).IsKnown() {
+	if !ok {
+		return runref.Part{}, false
+	}
+
+	a, _ = a.UnmarkDeep()
+	b, _ = b.UnmarkDeep()
+
+	if !a.IsWhollyKnown() || !b.IsWhollyKnown() || a.RawEquals(b) ||
+		withoutRuntime(a).Equals(withoutRuntime(b)).IsKnown() {
 		return runref.Part{}, false
 	}
 
 	return p, true
+}
+
+// IsComparison reports whether op is == or !=, guarded or not.
+func IsComparison(op *hclsyntax.Operation) bool {
+	return op == opEqual || op == opNotEqual || op == hclsyntax.OpEqual || op == hclsyntax.OpNotEqual
 }
 
 // withoutRuntime returns v with each string that holds a runtime value as a

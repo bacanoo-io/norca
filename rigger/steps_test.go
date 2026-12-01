@@ -4,6 +4,7 @@
 package rigger_test
 
 import (
+	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -181,6 +182,68 @@ func TestEvaluate_TimeInsideTheBodyOfAFor(t *testing.T) {
 
 	if !strings.Contains(diags.Error(), "deadline exceeded") {
 		t.Errorf("Evaluate() = %.300q, want the evaluation stopped by its time", diags.Error())
+	}
+}
+
+// sharedLocals are locals whose last is a value of 2^n strings made of n
+// lists of two, each holding the one before it twice: cheap to make, and
+// as large as its items to walk.
+func sharedLocals(n int) string {
+	var b strings.Builder
+
+	b.WriteString("locals {\n  l0 = [\"a\"]\n")
+
+	for i := 1; i <= n; i++ {
+		fmt.Fprintf(&b, "  l%d = [local.l%d, local.l%d]\n", i, i-1, i-1)
+	}
+
+	b.WriteString("}\n")
+
+	return b.String()
+}
+
+// A function takes a step for each value its arguments hold, at any depth:
+// what it and the checks around it walk; so does an operand of == and !=,
+// which the guard of runtime values walks. A value that shares its parts is
+// cheap to make and costs its size to walk: contains() of 2^20 strings
+// took ten seconds and 2^22 more than the time limit, in a few steps
+// (review of fix/rigger-review-2026-12-01, item A7).
+func TestEvaluate_StepsOfLargeArguments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		levels   int
+		output   string
+		expected string
+	}{
+		{name: "a small value", levels: 5, output: `contains(local.l5, "x")`},
+		{name: "a large value", levels: 20, output: `contains(local.l20, "x")`, expected: "more than 100000 steps"},
+		{name: "a comparison of small values", levels: 5, output: "local.l5 == local.l5"},
+		{name: "a comparison of large values", levels: 20, output: "local.l20 == local.l20", expected: "more than 100000 steps"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			start := time.Now()
+			diags := evaluateFiles(t, stepsEngine(t, 100000, time.Minute), fstest.MapFS{
+				localsFile:  {Data: []byte(sharedLocals(tt.levels))},
+				outputsFile: {Data: []byte("output \"x\" {\n  value = " + tt.output + "\n}\n")},
+			})
+
+			if took := time.Since(start); took > 5*time.Second {
+				t.Errorf("Evaluate() took %s", took)
+			}
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("Evaluate() = %v", diags)
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("Evaluate() = %.300q, want %q", diags.Error(), tt.expected)
+			}
+		})
 	}
 }
 

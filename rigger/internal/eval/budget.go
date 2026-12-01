@@ -145,50 +145,13 @@ func (b *budget) stepFunction() function.Function {
 	})
 }
 
-// counted returns funcs, each counting its steps against b, and the step
-// function of package syntax.
-func (b *budget) counted(funcs map[string]function.Function) map[string]function.Function {
-	out := make(map[string]function.Function, len(funcs)+1)
+// functions returns the standard set of functions (Functions), each
+// counting its steps against b, and the step function of package syntax.
+func (b *budget) functions() map[string]function.Function {
+	funcs := standardSet(b, false)
+	funcs[syntax.StepFunction] = b.stepFunction()
 
-	for name, f := range funcs {
-		out[name] = b.countedFunction(f, costs[name])
-	}
-
-	out[syntax.StepFunction] = b.stepFunction()
-
-	return out
-}
-
-// countedFunction returns f, which takes a step for its call and one for
-// each item of the collection it returns; with a cost, it takes the cost of
-// its arguments before the call instead.
-func (b *budget) countedFunction(f function.Function, cost func(args []cty.Value) int64) function.Function {
-	spec := wrapperSpec(f)
-	spec.Type = f.ReturnTypeForValues
-
-	spec.Impl = func(args []cty.Value, retType cty.Type) (cty.Value, error) {
-		before := int64(1)
-		if cost != nil {
-			before = addSteps(before, cost(args))
-		}
-
-		if err := b.charge(before); err != nil {
-			return stoppedCall(retType, err)
-		}
-
-		v, err := f.Call(args)
-		if err != nil || cost != nil {
-			return v, err
-		}
-
-		if err := b.charge(syntax.Items(v)); err != nil {
-			return stoppedCall(retType, err)
-		}
-
-		return v, nil
-	}
-
-	return function.New(spec)
+	return funcs
 }
 
 // stoppedCall is the result of a call past the bound: the error the first

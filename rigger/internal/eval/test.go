@@ -228,7 +228,7 @@ func testInputs(b *budget, t *Test) (map[string]Input, hcl.Diagnostics) {
 		return nil, nil
 	}
 
-	v, diags := t.Values.Value(&hcl.EvalContext{Functions: b.counted(Functions())})
+	v, diags := t.Values.Value(&hcl.EvalContext{Functions: b.functions()})
 	if diags = append(diags, b.within(diags)...); diags.HasErrors() {
 		return nil, diags
 	}

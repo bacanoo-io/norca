@@ -36,9 +36,9 @@ func assertFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function
 }
 
 // moduleFunctionsReading returns the functions of moduleFunctions; with
-// readRuntime, they read a runtime value (functions).
+// readRuntime, they read a runtime value (standardSet).
 func moduleFunctionsReading(fsys fs.FS, fileBytes int64, b *budget, readRuntime bool) map[string]function.Function {
-	funcs := functions(readRuntime)
+	funcs := standardSet(b, readRuntime)
 	for name, f := range map[string]function.Function{
 		"file":              fileFunc(fsys, fileBytes),
 		"image_ref":         imageRef,
@@ -49,16 +49,16 @@ func moduleFunctionsReading(fsys fs.FS, fileBytes int64, b *budget, readRuntime 
 		"service_address":   serviceAddress,
 		"service_addresses": serviceAddresses,
 	} {
-		funcs[name] = guardRuntime(name, hideSensitive(f), readRuntime)
+		funcs[name] = guard(b, name, f, rules{readRuntime: readRuntime})
 	}
 
-	funcs = b.counted(funcs)
+	funcs[syntax.StepFunction] = b.stepFunction()
 
 	// Last, with a copy of the functions before it: a template has no
 	// templatefile. A template that renders itself would end the process
 	// with a stack overflow, which no recover catches.
-	funcs["templatefile"] = b.countedFunction(
-		guardRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs))), readRuntime), nil)
+	funcs["templatefile"] = guard(b, "templatefile",
+		templateFileFunc(fsys, fileBytes, maps.Clone(funcs)), rules{readRuntime: readRuntime})
 
 	return funcs
 }
