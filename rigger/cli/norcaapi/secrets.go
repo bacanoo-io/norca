@@ -87,6 +87,13 @@ func (s *Secrets) replace(ctx context.Context, ns string, secret host.Secret, w 
 
 	_, _, err = s.client.Secrets().CheckedWrite(secret.Path, v.Secret.ModifyIndex, w, write(ctx, ns))
 
+	// A conflict is a write by another since the read: this one wrote
+	// nothing, which is not an error of the port.
+	var resp api.UnexpectedResponseError
+	if errors.As(err, &resp) && resp.StatusCode() == http.StatusConflict {
+		return false, nil
+	}
+
 	return err == nil, err
 }
 
