@@ -178,7 +178,9 @@ directory dir (default: the current one).
 
 Every stack command but sync and publish takes, instead of a directory, a
 published stack: <namespace>/<name> of the global registry or a git address,
-with --version "~> 1.2".
+with --version "~> 1.2". Nothing records the version a run took: --version is
+the pin (an exact version, "1.2.3", runs that version each time). A version
+of a git repository that no key signed is taken with a warning.
 
 With --server (or RIGGER_SERVER=1), plan, apply, status and destroy go to the
 servers of the cluster, which fetch and evaluate; an apply or a destroy runs

@@ -72,6 +72,14 @@ func (e *Engine) fetchStack(ctx context.Context, address, constraint string) (*S
 	diags := e.resolveLocked(ctx, fs.stack)
 	diags = append(diags, fs.advisories(hcl.Range{})...)
 
+	// A stack of the global registry is signed by a key of its namespace or
+	// refused; one of git may be signed by no key, as a module may be
+	// (FetchNewestModule).
+	if o := fs.origin; len(o.Signers) == 0 {
+		summary, detail := UnsignedWarning("stack", o.Source, o.Version, o.Signatures)
+		diags = append(diags, &hcl.Diagnostic{Severity: hcl.DiagWarning, Summary: summary, Detail: detail + "."})
+	}
+
 	return &Stack{s: fs.stack, origin: fs.origin}, diags
 }
 

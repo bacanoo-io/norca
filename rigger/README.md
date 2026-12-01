@@ -48,6 +48,12 @@ rigger stack apply my-stack -f values/dev.vars.hcl
 rigger stack plan acme/data-platform --version "~> 1.2" -f my.vars.hcl
 ```
 
+A published stack run by its address has no lock on the side of the user:
+`--version` is the pin (an exact version runs that version each time), and
+the newest version that meets it is taken. A version of the global registry
+is taken only listed and signed by a key of its namespace; one of a git
+repository that no key signed is taken with a warning, as a module is.
+
 What a registry offers is listed and shown without a cluster: the program
 fetches the registry into its cache, and a module or stack as an install
 would fetch and verify it (`--json` for scripts):
