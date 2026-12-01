@@ -134,9 +134,7 @@ var ErrDirectorySource = errors.New("a module in a directory is loaded from its 
 // (rigger install <address> -version <constraint>). The version is verified
 // as FetchModule verifies it, without keys of the host: one of the global
 // registry only with the digest its index lists and signed by a key of its
-// namespace; one of git or OCI that no key signed with a warning. A
-// built-in module has one version, the one the program ships: it must meet
-// the constraint, and needs no signature (the program is its source). The
+// namespace; one of git or OCI that no key signed with a warning. The
 // diagnostics have the advisories of the global registry on the version and
 // the warning of an unsigned version as warnings; the origin of the module
 // (Module.Origin) has them too. An address of a directory is refused
@@ -169,7 +167,7 @@ func (e *Engine) fetchNewestModule(ctx context.Context, address, constraint stri
 
 	diags := advisories(hcl.Range{}, req.Source, fm)
 
-	if o := m.fetched; req.Kind != source.KindBuiltin && len(o.Signers) == 0 {
+	if o := m.fetched; len(o.Signers) == 0 {
 		summary, detail := UnsignedWarning("module", req.Source, o.Version, o.Signatures)
 		diags = append(diags, &hcl.Diagnostic{Severity: hcl.DiagWarning, Summary: summary, Detail: detail + "."})
 	}
@@ -201,28 +199,15 @@ func (e *Engine) fetchNewest(ctx context.Context, req source.Request, constraint
 		return nil, nil, err
 	}
 
-	if req.Kind != source.KindBuiltin {
-		m, err := verifiedModule(req, fm, nil)
+	m, err := verifiedModule(req, fm, nil)
 
-		return m, fm, err
-	}
-
-	// The one version of a built-in module is the one its metadata says.
-	if err := builtinMeets(req.Source, fm.origin.Version, constraint); err != nil {
-		return nil, nil, err
-	}
-
-	o := &ModuleOrigin{Source: req.Source, Version: fm.origin.Version, Digest: fm.origin.Digest}
-	mo := moduleOrigin{module: fm.module, source: req.Source}
-
-	return &Module{mod: fm.module, fsys: fm.module.FS, origin: &mo, fetched: o}, fm, nil
+	return m, fm, err
 }
 
 // ModuleVersions returns the versions of the module of an address that
 // FetchNewestModule chooses among, the newest first: of the global
 // registry those its index lists but the blocked ones, of git and OCI the
-// tags that are versions. A built-in module has one, the version the
-// program ships. An address of a directory is refused (ErrDirectorySource);
+// tags that are versions. An address of a directory is refused (ErrDirectorySource);
 // a module the global registry does not list is an error that matches
 // fs.ErrNotExist.
 func (e *Engine) ModuleVersions(ctx context.Context, address string) (_ []string, retErr error) {
@@ -248,15 +233,6 @@ func (e *Engine) moduleVersions(ctx context.Context, address string) ([]string, 
 
 	if e.fetcher == nil {
 		return nil, ErrNoFetcher
-	}
-
-	if req.Kind == source.KindBuiltin {
-		fm, err := e.fetchModule(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-
-		return []string{fm.origin.Version}, nil
 	}
 
 	available, err := e.fetcher.Versions(ctx, req)
@@ -294,30 +270,6 @@ func versionsNewestFirst(available []source.Available) []string {
 	}
 
 	return out
-}
-
-// builtinMeets checks that the version of a built-in module meets a
-// constraint; an empty constraint takes it.
-func builtinMeets(src, v, constraint string) error {
-	if constraint == "" {
-		return nil
-	}
-
-	c, err := version.ParseConstraint(constraint)
-	if err != nil {
-		return err
-	}
-
-	parsed, err := version.Parse(v)
-	if err != nil {
-		return fmt.Errorf("%s: %w", src, err)
-	}
-
-	if !c.Check(parsed) {
-		return fmt.Errorf("%s is version %s in this program: %w %q", src, v, errNoVersion, constraint)
-	}
-
-	return nil
 }
 
 // Origin returns where a fetched module came from and what verified it; nil

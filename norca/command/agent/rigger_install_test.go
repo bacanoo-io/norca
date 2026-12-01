@@ -29,7 +29,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	rigger "github.com/bacanoo-io/norca/rigger"
 	riggercmd "github.com/bacanoo-io/norca/rigger/cli/command"
-	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/sign"
 )
 
@@ -229,23 +228,12 @@ func TestHTTP_RiggerInstall(t *testing.T) {
 	})
 }
 
-// A module built into the servers (builtin/<name>, no registry) is
-// installed by its name: of the one version the servers have, which must
-// meet the constraint, with no signature and no registry, so a token that
-// writes releases but can't read registries installs it; its release is
-// applied as rendered by the server. A module that names no registry and is
-// no built-in one, and a built-in module the servers don't have, are
-// refused.
+// The servers have no built-in modules (the decision of 2026-12-01): an
+// install of builtin/<name>, with no registry or of the global one, is
+// refused, and the error names the module of the global registry to
+// install instead. A module that names no registry is refused as before.
 func TestHTTP_RiggerInstallBuiltin(t *testing.T) {
 	ci.Parallel(t)
-
-	local, err := rigger.New(rigger.WithFetcher(fetch.New(t.TempDir())))
-	must.NoError(t, err)
-
-	redis, diags := local.FetchNewestModule(t.Context(), "builtin/redis", "")
-	must.False(t, diags.HasErrors(), must.Sprint(diags))
-
-	version := redis.Metadata().Version
 
 	httpACLTest(t, nil, func(s *TestAgent) {
 		testutil.WaitForLeader(t, s.RPC)
@@ -253,61 +241,26 @@ func TestHTTP_RiggerInstallBuiltin(t *testing.T) {
 		client := s.Client()
 		client.SetSecretID(s.RootToken.SecretID)
 
-		req := &api.RiggerInstallRequest{Release: "cache", Module: "builtin/redis", Version: ">= " + version}
-
-		var plan *api.RiggerInstallResponse
+		var err error
 
 		// The kinds of Rigger are registered when the leader starts.
 		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
-			plan, _, err = client.Rigger().Install(req, true, nil)
+			_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache", Module: "builtin/redis"}, true, nil)
+			if err == nil || !strings.Contains(err.Error(), "rigger has no built-in modules") {
+				return fmt.Errorf("install of builtin/redis: %w", err)
+			}
 
-			return err
+			return nil
 		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
 
-		must.Eq(t, "install", plan.Action)
-		must.Eq(t, "builtin/redis", plan.Module.Source)
-		must.Eq(t, version, plan.Module.Version)
-		must.NotNil(t, plan.Origin)
-		must.Eq(t, "builtin/redis", plan.Origin.Source)
-		must.SliceEmpty(t, plan.Origin.Signers)
-		must.StrNotContains(t, strings.Join(plan.Warnings, "; "), "not signed")
+		must.ErrorContains(t, err, "norca/redis of the global registry")
+		must.ErrorContains(t, err, "400")
 
-		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache", Module: "builtin/redis", Version: ">= 99.0.0"}, true, nil)
-		must.ErrorContains(t, err, `no version meets the constraint ">= 99.0.0"`)
-
-		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache", Module: "builtin/nope"}, true, nil)
-		must.ErrorContains(t, err, "the servers have no built-in module builtin/nope")
+		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache", Registry: api.RiggerGlobalRegistry, Module: "builtin/redis"}, true, nil)
+		must.ErrorContains(t, err, "rigger has no built-in modules")
 
 		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache", Module: "web"}, true, nil)
 		must.ErrorContains(t, err, `the module "web" names no registry`)
-
-		// The release, applied as rendered by the server. The job of Redis
-		// needs docker, which the client of the test has not: the wait for
-		// it ends with the timeout, the release is written before.
-		applied := *req
-		applied.Timeout = 2 * time.Second
-		_, _, _ = client.Rigger().Install(&applied, false, nil)
-
-		var srel structs.SingleReleaseResponse
-		must.NoError(t, s.RPC("Release.GetRelease", &structs.ReleaseSpecificRequest{
-			Name: "cache", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: s.RootToken.SecretID},
-		}, &srel))
-		must.NotNil(t, srel.Release)
-		must.True(t, srel.Release.Spec.Pack.ServerRendered, must.Sprint("a built-in module is applied as rendered by the server"))
-		must.Eq(t, "builtin/redis", srel.Release.Spec.Pack.Source)
-		must.Eq(t, "", srel.Release.Spec.Pack.Registry, must.Sprint("a built-in module is of no registry"))
-
-		// A token that writes releases but can't read registries.
-		releasesOnly := mock.CreatePolicyAndToken(t, s.Agent.Server().State(), 1600, "releases-only",
-			`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read", "write"] } }`)
-		client.SetSecretID(releasesOnly.SecretID)
-
-		other, _, err := client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache-2", Module: "builtin/redis"}, true, nil)
-		must.NoError(t, err)
-		must.Eq(t, "install", other.Action)
-
-		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "cache-2", Registry: api.RiggerGlobalRegistry, Module: "acme/web"}, true, nil)
-		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
 	})
 }
 

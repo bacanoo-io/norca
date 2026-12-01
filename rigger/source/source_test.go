@@ -27,7 +27,6 @@ func TestParse(t *testing.T) {
 		{address: "github.com/acme/rigger-modules//nats", expected: source.Request{Kind: source.KindGit, Repository: "github.com/acme/rigger-modules", Path: "nats", TagPrefix: "nats/v"}},
 		{address: "github.com/acme/redis", expected: source.Request{Kind: source.KindGit, Repository: "github.com/acme/redis", Path: ".", TagPrefix: "v"}},
 		{address: "https://git.internal/rigger.git//modules/db", expected: source.Request{Kind: source.KindGit, Repository: "https://git.internal/rigger.git", Path: "modules/db", TagPrefix: "db/v"}},
-		{address: "builtin/redis", expected: source.Request{Kind: source.KindBuiltin, Path: "modules/redis"}},
 		{address: "dir:///opt/rigger/worker", expected: source.Request{Kind: source.KindDirectory, Repository: "/opt/rigger/worker", Path: "."}},
 		{address: "oci://registry.internal/rigger/nats", expected: source.Request{Kind: source.KindOCI, Repository: "registry.internal/rigger/nats"}},
 		{address: "oci://registry.internal", err: source.ErrAddress},
@@ -44,6 +43,24 @@ func TestParse(t *testing.T) {
 		tt.expected.Source = tt.address
 		if tt.err == nil && got != tt.expected {
 			t.Errorf("Parse(%q) = %+v, want %+v", tt.address, got, tt.expected)
+		}
+	}
+}
+
+// Rigger has no built-in modules (the decision of 2026-12-01): an address
+// builtin/<name> is refused, also where a registry of the stack has the
+// name, and the error says where a module comes from instead.
+func TestParse_Builtin(t *testing.T) {
+	t.Parallel()
+
+	registries := map[string]string{"builtin": "github.com/acme/rigger-registry"}
+
+	for _, address := range []string{"builtin/redis", "builtin/audit", "builtin/"} {
+		for _, regs := range []map[string]string{nil, registries} {
+			got, err := source.Parse(address, regs)
+			if !errors.Is(err, source.ErrBuiltin) || !errors.Is(err, source.ErrAddress) || !strings.Contains(err.Error(), "norca/redis of the global registry") {
+				t.Errorf("Parse(%q, %v) = %+v, %v; want ErrBuiltin naming norca/redis of the global registry", address, regs, got, err)
+			}
 		}
 	}
 }

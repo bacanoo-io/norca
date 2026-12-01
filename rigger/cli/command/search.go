@@ -16,7 +16,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/bacanoo-io/norca/rigger/builtin"
 	"github.com/bacanoo-io/norca/rigger/catalog"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/index"
@@ -28,12 +27,14 @@ import (
 // cluster: the program fetches the registry itself, as the servers sync one
 // (rigger registry sync), into its cache, and searches what it read.
 
-// The registries rigger search names by a word; anything else is the
-// address of a registry repository.
-const (
-	searchGlobal  = "global"
-	searchBuiltin = "builtin"
-)
+// searchGlobal is the registry rigger search names by a word, the global
+// one; anything else is the address of a registry repository.
+const searchGlobal = "global"
+
+// noBuiltinRegistry named the modules built into the program, which rigger
+// does not have (source.ErrBuiltin): --registry builtin is refused, unless
+// a directory of that name is there to be read as a registry repository.
+const noBuiltinRegistry = "builtin"
 
 // searchFlags are the flags of rigger search.
 type searchFlags struct {
@@ -55,15 +56,14 @@ func (a *app) newSearchCommand() *cobra.Command {
 		Short: "Search the modules and stacks of a registry, without a cluster",
 		Long: `List the modules and stacks of a registry that match the text, without a
 cluster: of the global registry (the default; RIGGER_GLOBAL_REGISTRY names
-another), of the modules built into the program (--registry builtin), or of
-a registry repository (--registry with a git address or a directory of one)
-at the newest commit of its default branch, fetched into the cache.
+another), or of a registry repository (--registry with a git address or a
+directory of one) at the newest commit of its default branch, fetched into
+the cache.
 
 The table shows the kind, the name, the newest version and the description,
 cut to --max-width characters; --json adds the source of each match, by
 which rigger show and rigger install take it.`,
 		Example: `  rigger search redis
-  rigger search --registry builtin
   rigger search --kind stack --category database
   rigger search --registry https://git.example.com/acme/registry.git --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -73,7 +73,7 @@ which rigger show and rigger install take it.`,
 
 	flags := cmd.Flags()
 	flags.StringVar(&f.registry, "registry", searchGlobal,
-		"what is searched: global (the global registry), builtin (the modules built into the program), or the address of a registry repository (git, or a directory of one)")
+		"what is searched: global (the global registry), or the address of a registry repository (git, or a directory of one)")
 	flags.StringVar(&f.kind, "kind", "", "module or stack")
 	flags.StringVar(&f.category, "category", "", "one category ("+strings.Join(module.Categories, ", ")+")")
 	flags.StringVar(&f.keyword, "keyword", "", "the modules and stacks with the keyword")
@@ -86,15 +86,13 @@ which rigger show and rigger install take it.`,
 }
 
 // searched is a registry as rigger search read it: its items, the address
-// they were read from and its commit (empty for a directory read as it is
-// and for the modules built into the program).
+// they were read from and its commit (empty for a directory read as it is).
 type searched struct {
 	registry string
 	commit   string
-	// global reports the global registry, whose items have a namespace;
-	// builtin the modules built into the program.
-	global, builtin bool
-	items           []catalog.Item
+	// global reports the global registry, whose items have a namespace.
+	global bool
+	items  []catalog.Item
 	// skipped are the entries of the global registry this rigger can't
 	// read, left out of items.
 	skipped []error
@@ -159,20 +157,10 @@ func search(ctx context.Context, logger *slog.Logger, w, stderr io.Writer, text 
 
 // readRegistry reads the items of the registry rigger search names: the
 // global registry of the program (RIGGER_GLOBAL_REGISTRY or the default)
-// as the fetcher reads it for an install, the modules built into the
-// program, or a registry repository at the commit of its default branch.
-// A git repository is fetched into the cache of the program now; one on
-// the local file system is read in place.
+// as the fetcher reads it for an install, or a registry repository at the
+// commit of its default branch. A git repository is fetched into the cache
+// of the program now; one on the local file system is read in place.
 func readRegistry(ctx context.Context, registry string) (*searched, error) {
-	if registry == searchBuiltin {
-		items, err := catalog.Builtin(builtin.FS())
-		if err != nil {
-			return nil, err
-		}
-
-		return &searched{registry: searchBuiltin, builtin: true, items: items}, nil
-	}
-
 	fetcher, err := newFetcher()
 	if err != nil {
 		return nil, err
@@ -201,6 +189,10 @@ func readRegistry(ctx context.Context, registry string) (*searched, error) {
 	}
 
 	reg := &searched{registry: localRepository(registry)}
+	if reg.registry == noBuiltinRegistry {
+		return nil, fmt.Errorf("--registry %s: %w: search the global registry (--registry %s), where redis is norca/redis",
+			noBuiltinRegistry, source.ErrBuiltin, searchGlobal)
+	}
 
 	dir, err := syncRegistry(ctx, fetcher, reg)
 	if err != nil {
@@ -256,14 +248,12 @@ func localRepository(registry string) string {
 }
 
 // address is the address an item of the registry is fetched by:
-// <namespace>/<name> of the global registry, builtin/<name>, or the module
-// or stack directory of a registry repository.
+// <namespace>/<name> of the global registry, or the module or stack
+// directory of a registry repository.
 func (s *searched) address(item catalog.Item) string {
 	switch {
 	case s.global:
 		return item.Namespace + "/" + item.Name
-	case s.builtin:
-		return "builtin/" + item.Name
 	case item.Kind == index.KindStack:
 		return s.registry + "//stacks/" + item.Name
 	default:
@@ -287,7 +277,7 @@ func writeFound(w io.Writer, reg *searched, result searchResult, maxWidth int) e
 
 	for _, m := range result.Items {
 		name := m.Name
-		if reg.global || reg.builtin {
+		if reg.global {
 			name = m.Source
 		}
 

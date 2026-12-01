@@ -59,20 +59,19 @@ func (a *app) newInstallCommand() *cobra.Command {
 		Short: "Install or upgrade one release of a module",
 		Long: `Install or upgrade one release of a module, owned by no stack: the module in
 the directory dir (default: the current one), or the module of a source:
-<namespace>/<name> of the global registry, builtin/<name> (a module built
-into the program), a git address or oci://<host>/<repository>, at the newest
-version that meets --version. An argument is a directory when it is there or
-starts with ./, ../ or /; else one that reads as a source is a source
-(./norca/redis is the directory, norca/redis the module).
+<namespace>/<name> of the global registry, a git address or
+oci://<host>/<repository>, at the newest version that meets --version. An
+argument is a directory when it is there or starts with ./, ../ or /; else one
+that reads as a source is a source (./norca/redis is the directory,
+norca/redis the module).
 
 With --server (or RIGGER_SERVER=1) the servers of the cluster fetch the
 module from a registry they have synced (rigger registry sync):
-<namespace>/<name> from the global one, <name> --registry <registry> from
-another, or builtin/<name> from their own; they take no git or oci://
-address.`,
+<namespace>/<name> from the global one, or <name> --registry <registry>
+from another; they take no git or oci:// address.`,
 		Example: `  rigger install modules/web --name web --values values/dev.vars.hcl
   rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
-  rigger install builtin/redis --name cache --var memory=512
+  rigger install norca/redis --name cache --var memory=512
   rigger install web --registry acme --name web --server`,
 	}
 
@@ -159,7 +158,10 @@ func (f *installFlags) setArg(args []string) error {
 
 // isModuleAddress reports whether arg is the address of a module rather
 // than a directory: no path (explicitPath), and an address source.Parse
-// reads (<namespace>/<name>, builtin/<name>, git, oci://, dir://).
+// reads (<namespace>/<name>, git, oci://, dir://). builtin/<name> is taken
+// as an address too, so that its install fails with what the address says
+// (source.ErrBuiltin: rigger has no built-in modules), not with a directory
+// that is missing.
 func isModuleAddress(arg string) bool {
 	if !strings.Contains(arg, "/") || explicitPath(arg) {
 		return false
@@ -167,7 +169,7 @@ func isModuleAddress(arg string) bool {
 
 	_, err := source.Parse(arg, nil)
 
-	return err == nil
+	return err == nil || errors.Is(err, source.ErrBuiltin)
 }
 
 // explicitPath reports whether arg is a path whatever else it reads as: it
@@ -306,14 +308,13 @@ func installModule(ctx context.Context, eng *rigger.Engine, f *installFlags) (*r
 
 // errServerSource is the error of -server with an address the servers do
 // not fetch from: they read only the registries they synced.
-var errServerSource = errors.New("the servers fetch modules only from the registries of the cluster they have synced (rigger registry sync <name>) " +
-	"and their built-in modules: install a module of a registered repository with --registry <name>, or install without --server")
+var errServerSource = errors.New("the servers fetch modules only from the registries of the cluster they have synced (rigger registry sync <name>): " +
+	"install a module of a registered repository with --registry <name>, or install without --server")
 
 // moduleInstallRequest is the request of rigger install -server for a
 // module the servers fetch: a module of a registry of the cluster
-// (-registry), of the global registry by its address <namespace>/<name>,
-// or a built-in module (builtin/<name>, no registry). The values are the
-// caller's to add.
+// (-registry), or of the global registry by its address <namespace>/<name>.
+// The values are the caller's to add.
 func moduleInstallRequest(f *installFlags) (*api.RiggerInstallRequest, error) {
 	req := &api.RiggerInstallRequest{Release: f.name, Version: f.version, Adopt: f.adopt, Timeout: f.timeout}
 
@@ -331,8 +332,6 @@ func moduleInstallRequest(f *installFlags) (*api.RiggerInstallRequest, error) {
 	switch src.Kind {
 	case source.KindGlobal:
 		req.Registry, req.Module = api.RiggerGlobalRegistry, f.address
-	case source.KindBuiltin:
-		req.Module = f.address
 	case source.KindDirectory:
 		return nil, fmt.Errorf("%s: %w", source.Redact(f.address), rigger.ErrDirectorySource)
 	case source.KindGit, source.KindOCI:

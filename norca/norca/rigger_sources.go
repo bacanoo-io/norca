@@ -24,7 +24,6 @@ import (
 // What the servers fetch from. A request names addresses, and a server
 // reads none of them because it was named: it fetches
 //
-//   - a module built into it (builtin/<name>);
 //   - what the global registry lists at the commit of its last sync, from a
 //     repository that is no path on the servers;
 //   - a git repository registered as a registry, the versions tagged in
@@ -35,7 +34,7 @@ import (
 //     such a module, which no index of the servers vouches for, is not
 //     rendered by the server.
 //
-// All but the first need read on the kind of registries, and a private
+// All need read on the kind of registries, and a private
 // repository read on its Variable (rigger_access.go). A directory, an OCI
 // registry and any other repository are refused. The modules inside a
 // stack that was sent (./modules/x) are not fetched at all.
@@ -204,8 +203,8 @@ func (src *riggerSources) refusal() error {
 	return src.refused
 }
 
-// indexed reports whether everything the request fetched is of the program
-// or of an index the servers synced.
+// indexed reports whether everything the request fetched is of an index
+// the servers synced.
 func (src *riggerSources) indexed() bool {
 	src.mu.Lock()
 	defer src.mu.Unlock()
@@ -213,7 +212,7 @@ func (src *riggerSources) indexed() bool {
 	return !src.unindexed
 }
 
-// authorize checks what every source but builtin/ needs.
+// authorize checks what every source needs.
 func (src *riggerSources) authorize(req source.Request) error {
 	if src.aclObj == nil ||
 		src.aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, structs.RiggerRegistryKindRef, acl.ObjectCapabilityRead) {
@@ -241,8 +240,6 @@ func (src *riggerSources) refuseRepository(req source.Request) error {
 // Versions lists the versions of a source a server may fetch from.
 func (src *riggerSources) Versions(ctx context.Context, req source.Request) ([]source.Available, error) {
 	switch req.Kind {
-	case source.KindBuiltin:
-		return src.fetcher.Versions(ctx, req)
 	case source.KindGit:
 		return src.gitVersions(ctx, req)
 	case source.KindGlobal:
@@ -267,8 +264,6 @@ func (src *riggerSources) Versions(ctx context.Context, req source.Request) ([]s
 // Fetch returns a version of a source a server may fetch from.
 func (src *riggerSources) Fetch(ctx context.Context, req source.Request) (source.Fetched, error) {
 	switch req.Kind {
-	case source.KindBuiltin:
-		return src.fetcher.Fetch(ctx, req)
 	case source.KindGit:
 		return src.gitFetch(ctx, req)
 	case source.KindGlobal:

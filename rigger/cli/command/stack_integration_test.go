@@ -18,8 +18,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 )
 
-// integrationStack is a stack of two releases: a Variable with a generated
-// token, and a job that reads the path of the Variable.
+// integrationStack is a stack of a Variable with a generated token, a job
+// that reads the path of the Variable, and a Redis server (the redis module
+// of the examples, which TestIntegration_Stack copies into the stack).
 var integrationStack = map[string]string{
 	stackFile: `rigger {
   name      = "riggerit"
@@ -39,7 +40,7 @@ module "worker" {
 }
 
 module "cache" {
-  source = "builtin/redis"
+  source = "./modules/redis"
   values = { job_name = "riggerit-cache", auth_enabled = true, redis_password = "!generate:cache" }
   wait   = false
 }
@@ -82,6 +83,9 @@ module "cache" {
 
 func TestIntegration_Stack(t *testing.T) {
 	dir := writeTree(t, integrationStack)
+	if err := os.CopyFS(filepath.Join(dir, "modules", "redis"), os.DirFS(filepath.Join("..", "..", "examples", "registry", "modules", "redis"))); err != nil {
+		t.Fatal(err)
+	}
 
 	client, err := api.NewClient(api.DefaultConfig())
 	if err != nil {

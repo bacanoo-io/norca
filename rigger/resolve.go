@@ -179,14 +179,9 @@ var ErrNotTrusted = errors.New("not signed by a key the stack trusts")
 // trust checks the signatures of a fetched module against the trust of the
 // stack: the rule of its registry, else the default rule. A version an
 // index lists needs a signature of a key of its namespace or of the rule.
-// A built-in module is part of the program and needs none. locked are the
-// signers the lock file records, which must still sign. It sets the
-// signatures and signers of the release.
+// locked are the signers the lock file records, which must still sign. It
+// sets the signatures and signers of the release.
 func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetchedModule, locked []string) error {
-	if r.Address.Kind == source.KindBuiltin {
-		return nil
-	}
-
 	signers, err := verifyTrust(trustRule(rules, r.Address.Registry), signedContent{
 		source: r.Source, version: fm.origin.Version, digest: fm.origin.Digest,
 		signatures: fm.signatures, keys: fm.keys, listed: fm.listed,
@@ -412,15 +407,10 @@ func fetchedFrom(req source.Request, o source.Origin) string {
 func (fm *fetchedModule) checkVersion(req source.Request) error {
 	said := fm.module.Metadata.Version
 
-	switch {
-	case fm.origin.Version == "":
+	switch fm.origin.Version {
+	case "":
 		fm.origin.Version = said
-	case fm.origin.Version == said:
-	case req.Kind == source.KindBuiltin:
-		// A built-in module has no tag: it is of the version the program
-		// ships, and only a lock file names another.
-		return fmt.Errorf("%s is version %s in this program, not %s: a lock file that records %s is written again with rigger stack sync --upgrade",
-			req.Source, said, fm.origin.Version, fm.origin.Version)
+	case said:
 	default:
 		return fmt.Errorf("%s: the tag %s is version %s, the metadata of the module says %q",
 			req.Source, fm.origin.Ref, fm.origin.Version, said)
@@ -459,8 +449,8 @@ func (fm *fetchedModule) checkListing(req source.Request, l *source.Listing) err
 }
 
 // moduleName is the name a module of a source must have: the last element
-// of its path in a repository, the name of a built-in module; empty when
-// the address does not say.
+// of its path in a repository, the name of a module of the global
+// registry; empty when the address does not say.
 func moduleName(req source.Request) string {
 	if req.Kind == source.KindGlobal {
 		return req.Name
@@ -688,8 +678,8 @@ func (e *Engine) syncRelease(ctx context.Context, s *lang.Stack, r *lang.StackRe
 var errNoVersion = errors.New("no version meets the constraint")
 
 // newest picks the newest available version that meets the constraint. A
-// source of one version without a number (a directory, a built-in module)
-// is taken as it is; its metadata says the version.
+// source of one version without a number (a directory) is taken as it is;
+// its metadata says the version.
 func newest(available []source.Available, constraint string) (source.Available, error) {
 	if len(available) == 1 && available[0].Version == "" {
 		return available[0], nil

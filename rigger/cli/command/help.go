@@ -176,7 +176,7 @@ var (
 	kindValues      = []string{"module", "stack"}
 	logFormatValues = []string{"text", "json"}
 	logLevelValues  = []string{"debug", "info", "warn", "error"}
-	searchRegistry  = []string{searchGlobal, searchBuiltin}
+	searchRegistry  = []string{searchGlobal}
 )
 
 // registerCompletions completes the values of the flags that take one of a

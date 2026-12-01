@@ -11,6 +11,8 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,10 +105,16 @@ func TestStack_ArchiveAndLoadStackFiles(t *testing.T) {
 	}
 }
 
-// A stack whose modules are partly of a source (here built in) packs only
-// its own files and its local modules: the server fetches the others.
+// A stack whose modules are partly of a source (here a directory outside
+// the stack) packs only its own files and its local modules: the server
+// fetches the others.
 func TestStack_ArchiveWithSourcedModule(t *testing.T) {
 	t.Parallel()
+
+	cache := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cache, "metadata.hcl"), []byte("module {\n  name    = \"cache\"\n  version = \"1.0.0\"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	root := fstest.MapFS{
 		stackPath: {Data: []byte(`rigger {
@@ -116,7 +124,7 @@ func TestStack_ArchiveWithSourcedModule(t *testing.T) {
 }
 
 module "cache" {
-  source = "builtin/redis"
+  source = "dir://` + filepath.ToSlash(cache) + `"
 }
 
 module "app" {

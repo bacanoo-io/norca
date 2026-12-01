@@ -166,47 +166,47 @@ func TestRun_Show_Stack(t *testing.T) {
 	riggerRunErr(t, acmeGreeting, cmdShow, acmeGreeting, optKind, "module")
 }
 
-// A built-in module has one version, the one the program ships, and no
-// signature: the program is its source. -readme prints its README.
-func TestRun_Show_Builtin(t *testing.T) {
+// A module of a registry repository by its address: its metadata, its
+// variables with their descriptions cut, and with -readme its README.
+// Rigger has no built-in module to show (the decision of 2026-12-01).
+func TestRun_Show_Module(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
-	v := builtinVersion(t)
+	redis := redisRepo(t) + "//modules/redis"
 
-	code, out, stderr := riggerRunAll(t, cmdShow, "builtin/redis")
-	if code != exitOK || stderr != "" {
-		t.Fatalf("rigger show builtin/redis = %d\nstdout:\n%s\nstderr:\n%s", code, out, stderr)
+	code, out, stderr := riggerRunAll(t, cmdShow, redis)
+	if code != exitOK {
+		t.Fatalf("rigger show %s = %d\nstdout:\n%s\nstderr:\n%s", redis, code, out, stderr)
 	}
 
-	matchAll(t, "rigger show builtin/redis", out,
-		regexp.MustCompile(`(?m)^module builtin/redis `+regexp.QuoteMeta(v)+`$`),
-		tableRow("versions", v),
-		tableRow("signed by", "not signed: built into the program"),
+	matchAll(t, "rigger show "+redis, out,
+		regexp.MustCompile(`(?m)^module `+regexp.QuoteMeta(redis)+` `+regexp.QuoteMeta(redisVersion)+`$`),
+		tableRow("versions", redisVersion),
+		tableRow("signed by", "not verified: 1 signature, by no key trusted here"),
 		tableRow("requires", "norca >= 0.1.0; features releases, secret-store"),
 		tableRow("port", "no", "Port Redis listens on in the network namespace of the..."),
 	)
 
 	// The descriptions of the variables and outputs are cut as rigger search
 	// cuts them; -max-width 0 keeps them whole.
-	if whole := riggerRun(t, exitOK, nil, cmdShow, "builtin/redis", "-max-width", "0"); !tableRow("port", "no",
+	if whole := riggerRun(t, exitOK, nil, cmdShow, redis, "-max-width", "0"); !tableRow("port", "no",
 		"Port Redis listens on in the network namespace of the group (bridge mode).").MatchString(whole) {
-		t.Errorf("rigger show builtin/redis -max-width 0:\n%s", whole)
+		t.Errorf("rigger show %s -max-width 0:\n%s", redis, whole)
 	}
 
 	if strings.Contains(out, "# redis") {
 		t.Errorf("rigger show without -readme prints the README:\n%s", out)
 	}
 
-	riggerRun(t, exitOK, []string{"README.md:", "# redis"}, cmdShow, "builtin/redis", "-readme")
+	riggerRun(t, exitOK, []string{"README.md:", "# redis"}, cmdShow, redis, "-readme")
 
-	got := showJSON(t, "builtin/redis", "-readme")
-	if strings.Join(got.Versions, " ") != v || len(got.Signers) != 0 || len(got.Warnings) != 0 || !strings.HasPrefix(got.Readme, "# redis") || len(got.Outputs) != 3 {
-		t.Errorf("rigger show builtin/redis -json = %+v", got)
+	got := showJSON(t, redis, "-readme")
+	if strings.Join(got.Versions, " ") != redisVersion || len(got.Signers) != 0 || !strings.HasPrefix(got.Readme, "# redis") || len(got.Outputs) != 3 {
+		t.Errorf("rigger show %s -json = %+v", redis, got)
 	}
 
-	riggerRunErr(t, "builtin/redis is version "+v+" in this program", cmdShow, "builtin/redis", optVersion, ">= 99.0.0")
-	riggerRunErr(t, "no built-in module nothing", cmdShow, "builtin/nothing")
-	riggerRunErr(t, "a published stack comes from the global registry", cmdShow, "builtin/redis", optKind, kindStack)
+	riggerRunErr(t, "no version meets", cmdShow, redis, optVersion, ">= 99.0.0")
+	riggerRunErr(t, "rigger has no built-in modules", cmdShow, "builtin/redis")
 }
 
 // A signed module of a git repository by its address: no key of this

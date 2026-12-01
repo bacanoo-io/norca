@@ -249,14 +249,14 @@ func TestModule_FormSchemaOfExamples(t *testing.T) {
 	}
 }
 
-// The built-in redis module shows the host volume with persistence and the
-// password with authentication: its conditions are conditions the form
-// evaluates. Written in the form of the packs (0.4.1) they were dropped and
+// The redis module of the examples (norca/redis of the global registry)
+// shows the host volume with persistence and the password with
+// authentication: its conditions are conditions the form evaluates. Written in the form of the packs (0.4.1) they were dropped and
 // both fields were always shown.
-func TestModule_FormSchemaOfBuiltinRedis(t *testing.T) {
+func TestModule_FormSchemaOfRedis(t *testing.T) {
 	t.Parallel()
 
-	m, diags := engine(t).LoadModuleAt(t.Context(), os.DirFS("builtin/modules"), "redis")
+	m, diags := engine(t).LoadModuleAt(t.Context(), os.DirFS("examples/registry/modules"), "redis")
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}

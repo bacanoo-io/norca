@@ -4,11 +4,9 @@
 package command
 
 import (
-	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -59,8 +57,38 @@ func registryRepo(t *testing.T) string {
 	return filepath.ToSlash(repo)
 }
 
+// redisVersion is the version of the redis module of the examples, which
+// the global registry lists as norca/redis.
+const redisVersion = "0.4.2"
+
+// redisRepo makes a git registry with the redis module of the examples
+// (examples/registry/modules/redis, signed by a key nothing here trusts) at
+// modules/redis, tagged redis/v0.4.2, and returns its directory: a module
+// of some size, with a README, requirements and long descriptions.
+func redisRepo(t *testing.T) string {
+	t.Helper()
+
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+
+	repo := t.TempDir()
+	if err := os.CopyFS(filepath.Join(repo, "modules", "redis"), os.DirFS(filepath.Join("..", "..", "examples", "registry", "modules", "redis"))); err != nil {
+		t.Fatal(err)
+	}
+
+	gitIn(t, repo, "init", "--quiet", "-b", "main")
+	gitIn(t, repo, "add", "-A")
+	gitIn(t, repo, "commit", "--quiet", "-m", "redis "+redisVersion)
+	gitIn(t, repo, "tag", "redis/v"+redisVersion)
+
+	// With slashes: the tests write it into HCL, where \ starts an escape.
+	return filepath.ToSlash(repo)
+}
+
 func TestRun_StackSync(t *testing.T) {
 	repo := registryRepo(t)
+	redisSource := redisRepo(t) + "//modules/redis"
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
 	dir := writeTree(t, map[string]string{
@@ -78,7 +106,7 @@ module "hello" {
 }
 
 module "redis" {
-  source = "builtin/redis"
+  source = "` + redisSource + `"
 }
 `,
 	})
@@ -90,7 +118,7 @@ module "redis" {
 		t.Fatal(err)
 	}
 
-	for _, want := range []string{`module "local/greeter"`, `version    = "1.0.0"`, `ref        = "greeter/v1.0.0"`, `module "builtin/redis"`, `version = "0.4.2"`, `digest`} {
+	for _, want := range []string{`module "local/greeter"`, `version    = "1.0.0"`, `ref        = "greeter/v1.0.0"`, `module "` + redisSource + `"`, `ref        = "redis/v` + redisVersion + `"`, `digest`} {
 		if !strings.Contains(string(lock), want) {
 			t.Fatalf("lock file does not hold %q:\n%s\n%s", want, lock, out)
 		}
@@ -131,7 +159,7 @@ module "redis" {
 	riggerRunErr(t, "the tag points to another commit", "stack", "validate", dir)
 
 	// Content that is not what the lock records is refused.
-	redis := strings.Index(string(lock), `module "builtin/redis"`)
+	redis := strings.Index(string(lock), `module "`+redisSource+`"`)
 	tampered := string(lock[:redis]) + strings.Replace(string(lock[redis:]), "\"sha256:", "\"sha256:00", 1)
 
 	if err := os.WriteFile(filepath.Join(dir, lockFile), []byte(tampered), 0o600); err != nil {
@@ -156,50 +184,19 @@ func riggerRunErr(t *testing.T, want string, args ...string) {
 	}
 }
 
-// A built-in module is of the version the program ships. A lock file that a
-// program with another version of the module wrote no longer fits: the
-// message says which version the program has and how the lock is written
-// again.
-func TestRun_StackSync_BuiltinOfAnotherVersion(t *testing.T) {
+// Rigger has no built-in modules (the decision of 2026-12-01): a stack that
+// names builtin/<name> is refused by sync and validate, and the error names
+// the module of the global registry instead.
+func TestRun_StackSync_Builtin(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
 	dir := writeTree(t, map[string]string{
-		stackFile: `rigger {
-  name = "cache"
-}
-
-module "redis" {
-  source = "builtin/redis"
-}
-`,
+		stackFile: "rigger {\n  name = \"cache\"\n}\n\nmodule \"redis\" {\n  source = \"builtin/redis\"\n}\n",
 	})
 
-	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
-
-	lock := filepath.Join(dir, lockFile)
-
-	src, err := os.ReadFile(lock)
-	if err != nil {
-		t.Fatal(err)
+	for _, cmd := range []string{cmdSync, cmdValidate} {
+		riggerRunErr(t, "rigger has no built-in modules: a module comes from a registry (redis is norca/redis of the global registry)", "stack", cmd, dir)
 	}
-
-	m := regexp.MustCompile(`version = "([^"]+)"`).FindSubmatch(src)
-	if m == nil {
-		t.Fatalf("the lock file names no version:\n%s", src)
-	}
-
-	shipped := string(m[1])
-
-	if err := os.WriteFile(lock, bytes.Replace(src, m[0], []byte(`version = "0.0.1"`), 1), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	want := "builtin/redis is version " + shipped + " in this program, not 0.0.1: a lock file that records 0.0.1 is written again with rigger stack sync --upgrade"
-	riggerRunErr(t, want, "stack", "validate", dir)
-	riggerRunErr(t, want, "stack", "sync", dir)
-
-	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir, "-upgrade")
-	riggerRun(t, exitOK, []string{"stack cache"}, "stack", "validate", dir)
 }
 
 // A lock file that changes is written beside the old one and takes its

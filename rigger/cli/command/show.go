@@ -28,7 +28,7 @@ import (
 // install verifies it.
 
 var (
-	errShowSource = errors.New("show needs one module or stack: <namespace>/<name> of the global registry, builtin/<name>, a git or oci:// address")
+	errShowSource = errors.New("show needs one module or stack: <namespace>/<name> of the global registry, a git or oci:// address")
 	errShowKind   = errors.New("--kind is module or stack")
 )
 
@@ -53,12 +53,12 @@ func (a *app) newShowCommand() *cobra.Command {
 the versions, the digest, the signers, the variables, the outputs and, of a
 stack, its modules; --readme adds the README.
 
-The source is <namespace>/<name> of the global registry, builtin/<name>, a
-git address (a module of a registry repository:
-<repository>//modules/<name>) or oci://<host>/<repository>.`,
+The source is <namespace>/<name> of the global registry, a git address (a
+module of a registry repository: <repository>//modules/<name>) or
+oci://<host>/<repository>.`,
 		Example: `  rigger show norca/redis
   rigger show norca/nats --version "~> 1.2" --readme
-  rigger show builtin/redis --json`,
+  rigger show norca/redis --json`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if f.maxWidth < 0 {
 				return errMaxWidth
@@ -113,8 +113,6 @@ type shownSource struct {
 	// Signatures is how many signatures the version carries, verified or
 	// not: with no Signers, signed by keys that nothing here trusts.
 	Signatures int `json:"signatures"`
-	// Builtin reports a module built into the program, which is not signed.
-	Builtin bool `json:"builtin,omitempty"`
 	// Warnings are the advisories of the version and that it is not signed.
 	Warnings  []string             `json:"warnings"`
 	Variables []module.Variable    `json:"variables"`
@@ -192,10 +190,6 @@ func showModule(ctx context.Context, eng *rigger.Engine, stderr io.Writer, addre
 		Repository: o.Repository, Ref: o.Ref, Commit: o.Commit, Digest: o.Digest,
 		Signers: nonNil(o.Signers), Signatures: o.Signatures, Warnings: nonNil(o.Warnings),
 		Variables: m.Variables(), Outputs: m.Outputs(),
-	}
-
-	if req, err := source.Parse(address, nil); err == nil && req.Kind == source.KindBuiltin {
-		shown.Builtin = true
 	}
 
 	if f.readme {
@@ -353,8 +347,6 @@ func signersText(s *shownSource) string {
 	switch {
 	case len(s.Signers) > 0:
 		return strings.Join(s.Signers, " ")
-	case s.Builtin:
-		return "not signed: built into the program"
 	case s.Signatures == 1:
 		return "not verified: 1 signature, by no key trusted here"
 	case s.Signatures > 1:

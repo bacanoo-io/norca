@@ -61,7 +61,6 @@ would fetch and verify it (`--json` for scripts):
 ```shell
 rigger search                                   # the global registry
 rigger search nats --kind module --limit 10
-rigger search --registry builtin                 # the modules built into the program
 rigger search --registry github.com/acme/rigger-modules
 rigger search --max-width 0                      # the descriptions whole (default: 60 characters)
 rigger show norca/redis                         # versions, signers, variables, outputs
@@ -72,24 +71,25 @@ rigger show github.com/acme/rigger-modules//modules/web
 One release of a module, without a stack, comes from a directory or by its
 source: the newest version that meets `--version`, verified as a stack's
 modules are (a version of the global registry only listed and signed, its
-advisories shown as warnings), a built-in module of the version the
-program ships. An argument is a directory when it is there or starts with
+advisories shown as warnings). Rigger has no built-in modules: a module
+comes from a registry, git, OCI, a bundle or a directory, and
+`builtin/<name>` is refused (redis is `norca/redis` of the global
+registry). An argument is a directory when it is there or starts with
 `./`, `../` or `/`; else one that reads as a source is a source:
 
 ```shell
 rigger install ./modules/web --name shop -f values.vars.hcl
 rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
-rigger install builtin/redis --name cache --var memory=512
+rigger install norca/redis --name cache --var memory=512
 rigger install norca/nats --name nats --server              # the servers fetch from the global registry
 rigger install web --registry acme --name shop --server      # a registry of the cluster, by the module's name
-rigger install builtin/redis --name cache --server          # built into the servers
 ```
 
 With `--server` the servers fetch only from what they have: a registry of
 the cluster they synced (`rigger registry sync <name>`; the global one is
-`global`) and their built-in modules. A git or `oci://` address is
-refused there; register its repository as a registry, or install without
-`--server`. A directory is sent as files.
+`global`). A git or `oci://` address is refused there; register its
+repository as a registry, or install without `--server`. A directory is
+sent as files.
 
 What the program fetches is kept in its cache (`RIGGER_CACHE_DIR`, else
 the cache directory of the user): mirrors of repositories, the trees of
@@ -179,7 +179,7 @@ Two Go modules in one repository (design 12.1):
 
 | Path | Module | Holds |
 | --- | --- | --- |
-| `/` | `github.com/bacanoo-io/norca/rigger` | the library: package `rigger` (the engine), `host` (the ports a host implements), `source` (the port of a fetcher), `module` (the metadata of a module as plain data), `resource` (evaluated resources and hooks), `runref` (runtime references a host resolves), `oplog` (the log as a tree of operations), `sign` (keys, signatures), `version` (semver and constraints), `index` (the format of the global registry), `fetch` (the fetcher of modules: git, OCI, directories, the global registry, built-in modules), `oci` (OCI registries), `bundle` (bundles for a cluster without a network), `builtin` (the built-in modules); `internal/lang` loads modules, `internal/eval` evaluates them |
+| `/` | `github.com/bacanoo-io/norca/rigger` | the library: package `rigger` (the engine), `host` (the ports a host implements), `source` (the port of a fetcher), `module` (the metadata of a module as plain data), `resource` (evaluated resources and hooks), `runref` (runtime references a host resolves), `oplog` (the log as a tree of operations), `sign` (keys, signatures), `version` (semver and constraints), `index` (the format of the global registry), `fetch` (the fetcher of modules: git, OCI, directories, the global registry), `oci` (OCI registries), `bundle` (bundles for a cluster without a network); `internal/lang` loads modules, `internal/eval` evaluates them |
 | `cli/` | `github.com/bacanoo-io/norca/rigger/cli` | the `rigger` program, the first host of the library; `command` (the commands, shared with `norca rigger`), `norcaapi` (the ports over Norca, with norca's decoders `norca/jobspec2` and `norca/helper/resourcespec`) |
 
 The library imports nothing of Norca. A host builds the engine from its

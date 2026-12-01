@@ -203,30 +203,28 @@ func TestModules_ReadNoNomadEnvironment(t *testing.T) {
 
 	nomadEnv := regexp.MustCompile(`\bNOMAD_[A-Z]`)
 
-	for _, root := range []string{"builtin/modules", "examples"} {
-		fsys := os.DirFS(root)
+	fsys := os.DirFS("examples")
 
-		err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || path.Ext(p) != ".hcl" {
-				return err
-			}
-
-			data, err := fs.ReadFile(fsys, p)
-			if err != nil {
-				return err
-			}
-
-			for i, line := range strings.Split(string(data), "\n") {
-				if nomadEnv.MatchString(line) {
-					t.Errorf("%s/%s:%d names a NOMAD_ variable, which no task has (NORCA_ is the prefix): %s", root, p, i+1, strings.TrimSpace(line))
-				}
-			}
-
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Ext(p) != ".hcl" {
+			return err
 		}
+
+		data, err := fs.ReadFile(fsys, p)
+		if err != nil {
+			return err
+		}
+
+		for i, line := range strings.Split(string(data), "\n") {
+			if nomadEnv.MatchString(line) {
+				t.Errorf("examples/%s:%d names a NOMAD_ variable, which no task has (NORCA_ is the prefix): %s", p, i+1, strings.TrimSpace(line))
+			}
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -64,8 +64,8 @@ func TestNormalizeArgs(t *testing.T) {
 		{name: "a flag of the program before the command", args: []string{flagLogLevel, levelOfTheTests, cmdStack, cmdPlan}, expected: []string{"--log-level", levelOfTheTests, cmdStack, cmdPlan}},
 		{name: "a flag of the program with =", args: []string{"-log-format=json", cmdVersion}, expected: []string{"--log-format=json", cmdVersion}},
 		{name: "a flag of the program after the command", args: []string{cmdSearch, searchText, flagLogLevel, levelOfTheTests}, expected: []string{cmdSearch, searchText, "--log-level", levelOfTheTests}},
-		{name: "flags before the argument", args: []string{cmdShow, "-max-width", "0", builtinRedis}, expected: []string{cmdShow, optMaxWidth, "0", builtinRedis}},
-		{name: "flags after the argument", args: []string{cmdShow, builtinRedis, "-max-width", "0", "-json"}, expected: []string{cmdShow, builtinRedis, optMaxWidth, "0", "--json"}},
+		{name: "flags before the argument", args: []string{cmdShow, "-max-width", "0", registryRedis}, expected: []string{cmdShow, optMaxWidth, "0", registryRedis}},
+		{name: "flags after the argument", args: []string{cmdShow, registryRedis, "-max-width", "0", "-json"}, expected: []string{cmdShow, registryRedis, optMaxWidth, "0", "--json"}},
 		{name: "a value that starts with a dash", args: []string{cmdInstall, "x", flagName, "-check"}, expected: []string{cmdInstall, "x", "--name", "-check"}},
 		{name: "a negative value", args: []string{cmdInstall, "x", flagVersion, "-1"}, expected: []string{cmdInstall, "x", optVersionLong, "-1"}},
 		{name: "a var whose value has a dash", args: []string{cmdModule, cmdRender, flagVar, "x=-y"}, expected: []string{cmdModule, cmdRender, "--var", "x=-y"}},
@@ -79,7 +79,7 @@ func TestNormalizeArgs(t *testing.T) {
 		{name: "help", args: []string{cmdStack, cmdApply, optHelpOneDash}, expected: []string{cmdStack, cmdApply, optHelp}},
 		{name: "the shorthand of help", args: []string{cmdStack, cmdApply, "-h"}, expected: []string{cmdStack, cmdApply, "-h"}},
 		{name: "the version of the program", args: []string{flagVersion}, expected: []string{optVersionLong}},
-		{name: "the version of install", args: []string{cmdInstall, builtinRedis, flagVersion, ">= 9"}, expected: []string{cmdInstall, builtinRedis, optVersionLong, ">= 9"}},
+		{name: "the version of install", args: []string{cmdInstall, registryRedis, flagVersion, ">= 9"}, expected: []string{cmdInstall, registryRedis, optVersionLong, ">= 9"}},
 		{
 			// A word after an argument is an argument, not a command: the
 			// flags are those of stack plan.

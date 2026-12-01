@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // The flags and modules of the tests of install.
@@ -29,6 +30,7 @@ const (
 	flagRegistry   = "-registry"
 	globalModule   = "acme/web"
 	builtinRedis   = "builtin/redis"
+	registryRedis  = "norca/redis"
 	gitModule      = "github.com/acme/modules//web"
 	ociModule      = "oci://registry.example.com/acme/web"
 	riggerRelease  = "web"
@@ -103,10 +105,10 @@ func TestParseInstallFlags(t *testing.T) {
 	}
 }
 
-// The servers install a module of a registry they synced or one built into
-// them: a module of the global registry names the registry global, one of
-// another registry of the cluster names it (-registry), a built-in module
-// none. Git and OCI addresses and directories are not sent.
+// The servers install a module of a registry they synced: a module of the
+// global registry names the registry global, one of another registry of the
+// cluster names it (-registry). Git and OCI addresses, directories and
+// builtin/<name> (rigger has no built-in modules) are not sent.
 func TestModuleInstallRequest(t *testing.T) {
 	t.Parallel()
 
@@ -127,7 +129,7 @@ func TestModuleInstallRequest(t *testing.T) {
 	}{
 		{name: "the global registry", address: globalModule, want: of(api.RiggerGlobalRegistry, globalModule)},
 		{name: "a registry of the cluster", address: riggerRelease, registry: fakeAcme, want: of(fakeAcme, riggerRelease)},
-		{name: "builtin", address: builtinRedis, want: of("", builtinRedis)},
+		{name: "builtin", address: builtinRedis, err: source.ErrBuiltin.Error()},
 		{name: "a git address", address: gitModule, err: "rigger registry sync"},
 		{name: "an oci address", address: ociModule, err: "rigger registry sync"},
 		{name: "a directory", address: "dir:///srv/web", err: rigger.ErrDirectorySource.Error()},
@@ -278,17 +280,20 @@ func TestServerInstall_ByAddress(t *testing.T) {
 	}
 }
 
-// Without -server an address is fetched here: a built-in module whose
-// version does not meet -version is refused before the cluster is asked
-// anything.
-func TestInstall_BuiltinVersion(t *testing.T) {
+// Rigger has no built-in modules (the decision of 2026-12-01): an install
+// of builtin/<name>, here or by the servers, is refused before the cluster
+// is asked anything, and the error names the module of the global registry
+// to install instead; it is not read as a directory.
+func TestInstall_Builtin(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
 	t.Setenv(serverEnv, "")
 
-	code, _, stderr := runInstallCommand(t, builtinRedis, flagName, "kv", flagVersion, ">= 99.0.0")
-	if code != exitError || !strings.Contains(stderr, "builtin/redis is version") || !strings.Contains(stderr, `>= 99.0.0`) {
-		t.Errorf("install = %d, stderr %q", code, stderr)
+	for _, args := range [][]string{{builtinRedis, flagName, "kv"}, {builtinRedis, flagName, "kv", flagServer}} {
+		code, _, stderr := runInstallCommand(t, args...)
+		if code != exitError || !strings.Contains(stderr, "rigger has no built-in modules") || !strings.Contains(stderr, "norca/redis of the global registry") {
+			t.Errorf("install %s = %d, stderr %q; want the error of a built-in module", strings.Join(args, " "), code, stderr)
+		}
 	}
 }
 
@@ -336,12 +341,14 @@ func TestInstall_RegionOfCluster(t *testing.T) {
 	t.Setenv("NORCA_NAMESPACE", "")
 	t.Setenv(serverEnv, "")
 
-	code, _, stderr := runInstallCommand(t, builtinRedis, flagName, "kv")
+	dir := writeTree(t, map[string]string{metadataFile: "module {\n  name    = \"kv\"\n  version = \"1.0.0\"\n}\n"})
+
+	code, _, stderr := runInstallCommand(t, dir, flagName, "kv")
 	if code != exitError || !strings.Contains(stderr, "the region of the cluster") || !strings.Contains(stderr, "--region") {
 		t.Errorf("install without --region = %d, stderr %q; want the error of the region and --region", code, stderr)
 	}
 
-	_, _, stderr = runInstallCommand(t, builtinRedis, flagName, "kv", "--region", "eu")
+	_, _, stderr = runInstallCommand(t, dir, flagName, "kv", "--region", "eu")
 	if strings.Contains(stderr, "the region of the cluster") {
 		t.Errorf("install with --region: stderr %q", stderr)
 	}
@@ -361,7 +368,7 @@ func TestInstall_ArgumentsAndServerEnv(t *testing.T) {
 
 	t.Setenv(serverEnv, "yes")
 
-	code, _, stderr = runInstallCommand(t, builtinRedis, flagName, "x")
+	code, _, stderr = runInstallCommand(t, globalModule, flagName, "x")
 	if code != exitError || !strings.Contains(stderr, serverEnv) || !strings.Contains(stderr, `"yes"`) {
 		t.Errorf("install with %s=yes = %d, stderr %q; want an error of the variable", serverEnv, code, stderr)
 	}

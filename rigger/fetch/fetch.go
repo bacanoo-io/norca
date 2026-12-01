@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Package fetch is the fetcher of Rigger (source.Fetcher): git repositories
-// through go-git (no git program), OCI registries, directories, the global
-// registry, and the built-in modules. What it fetches is kept in a cache directory, a version
+// through go-git (no git program), OCI registries, directories and the
+// global registry. What it fetches is kept in a cache directory, a version
 // of a repository by its commit (design 12.6).
 package fetch
 
@@ -29,7 +29,6 @@ import (
 
 	git "github.com/go-git/go-git/v5"
 
-	"github.com/bacanoo-io/norca/rigger/builtin"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
 	"github.com/bacanoo-io/norca/rigger/oci"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -104,7 +103,7 @@ func (f *Fetcher) Versions(ctx context.Context, req source.Request) ([]source.Av
 	switch req.Kind {
 	case source.KindGit:
 		return f.gitVersions(ctx, req)
-	case source.KindDirectory, source.KindBuiltin:
+	case source.KindDirectory:
 		return []source.Available{{}}, nil
 	case source.KindOCI:
 		return f.ociVersions(ctx, req)
@@ -137,13 +136,6 @@ func (f *Fetcher) Fetch(ctx context.Context, req source.Request) (source.Fetched
 		}
 
 		return source.Fetched{FS: os.DirFS(req.Repository), Dir: ".", Origin: origin}, nil
-	case source.KindBuiltin:
-		dir := path.Clean(req.Path)
-		if _, err := fs.Stat(builtin.FS(), dir+"/metadata.hcl"); err != nil {
-			return source.Fetched{}, fmt.Errorf("rigger has no built-in module %s: %w", path.Base(dir), fs.ErrNotExist)
-		}
-
-		return source.Fetched{FS: builtin.FS(), Dir: dir, Origin: origin}, nil
 	default:
 		return source.Fetched{}, fmt.Errorf("%w: kind %q", source.ErrAddress, req.Kind)
 	}

@@ -5,13 +5,10 @@ package command
 
 import (
 	"encoding/json"
-	"io/fs"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
-
-	"github.com/bacanoo-io/norca/rigger/builtin"
 )
 
 // searchedRegistry is a registry of the shape of the global one, a
@@ -33,24 +30,6 @@ func searchedRegistry(t *testing.T) string {
 	gitIn(t, reg, "commit", "--quiet", "-m", "acme/greeter 1.2.0")
 
 	return reg
-}
-
-// builtinVersion is the version of the built-in module redis, as its
-// metadata says.
-func builtinVersion(t *testing.T) string {
-	t.Helper()
-
-	data, err := fs.ReadFile(builtin.FS(), "modules/redis/metadata.hcl")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	m := regexp.MustCompile(`version\s*=\s*"([^"]+)"`).FindSubmatch(data)
-	if m == nil {
-		t.Fatalf("the metadata of redis names no version:\n%s", data)
-	}
-
-	return string(m[1])
 }
 
 // searchOutput is what rigger search -json writes.
@@ -178,32 +157,34 @@ func TestRun_Search_GlobalRepository(t *testing.T) {
 	}
 }
 
-// The modules built into the program, and those of a registry repository
-// by their tags; the source of each is the address rigger show and rigger
-// install take.
-func TestRun_Search_BuiltinAndRepository(t *testing.T) {
+// The modules of a registry repository by their tags; the source of each
+// is the address rigger show and rigger install take. Rigger has no
+// built-in modules to search (the decision of 2026-12-01).
+func TestRun_Search_Repository(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
-	v := builtinVersion(t)
-	out := riggerRun(t, exitOK, nil, cmdSearch, "-registry", "builtin")
+	redis := redisRepo(t)
+	out := riggerRun(t, exitOK, nil, cmdSearch, "-registry", redis)
 
 	// The description is cut to -max-width (60) at a word, so a row stays
 	// on one line of a terminal; -max-width 0 keeps it whole.
-	if !tableRow("module", "builtin/redis", v, "One Redis server: a service in the catalog, a password...").MatchString(out) {
-		t.Errorf("rigger search -registry builtin:\n%s", out)
+	if !tableRow("module", "redis", redisVersion, "One Redis server: a service in the catalog, a password...").MatchString(out) {
+		t.Errorf("rigger search -registry %s:\n%s", redis, out)
 	}
 
-	whole := riggerRun(t, exitOK, nil, cmdSearch, "-registry", "builtin", "-max-width", "0")
-	if !tableRow("module", "builtin/redis", v, "One Redis server: a service in the catalog, a password from a Norca Variable that the server requires, "+
+	whole := riggerRun(t, exitOK, nil, cmdSearch, "-registry", redis, "-max-width", "0")
+	if !tableRow("module", "redis", redisVersion, "One Redis server: a service in the catalog, a password from a Norca Variable that the server requires, "+
 		"optional persistence on a host volume.").MatchString(whole) {
-		t.Errorf("rigger search -registry builtin -max-width 0:\n%s", whole)
+		t.Errorf("rigger search -registry %s -max-width 0:\n%s", redis, whole)
 	}
 
-	riggerRunErr(t, "-max-width", cmdSearch, "-registry", "builtin", "-max-width", "-1")
+	riggerRunErr(t, "-max-width", cmdSearch, "-registry", redis, "-max-width", "-1")
 
-	if got := searchJSON(t, "-registry", "builtin", "-category", "database"); got.Total != 1 || got.Items[0].Source != "builtin/redis" {
-		t.Errorf("rigger search -registry builtin -category database = %+v", got)
+	if got := searchJSON(t, "-registry", redis, "-category", "database"); got.Total != 1 || got.Items[0].Source != redis+"//modules/redis" {
+		t.Errorf("rigger search -registry %s -category database = %+v", redis, got)
 	}
+
+	riggerRunErr(t, "rigger has no built-in modules", cmdSearch, "-registry", "builtin")
 
 	repo := registryRepo(t)
 

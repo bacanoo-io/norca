@@ -175,8 +175,8 @@ func TestRun_ErrorsNameFlagsWithTwoDashes(t *testing.T) {
 		want string
 	}{
 		{name: "install without a name", args: []string{cmdInstall, globalModule}, want: "install needs --name,"},
-		{name: "show of a negative width", args: []string{cmdShow, builtinRedis, optMaxWidth, "-1"}, want: "--max-width is 0 (no limit) or more"},
-		{name: "show of an unknown kind", args: []string{cmdShow, builtinRedis, "--kind", "job"}, want: "--kind is module or stack"},
+		{name: "show of a negative width", args: []string{cmdShow, registryRedis, optMaxWidth, "-1"}, want: "--max-width is 0 (no limit) or more"},
+		{name: "show of an unknown kind", args: []string{cmdShow, registryRedis, "--kind", "job"}, want: "--kind is module or stack"},
 	}
 
 	for _, tt := range tests {

@@ -3,8 +3,7 @@
 
 // Package source fetches versions of modules and stacks (design 7.1): the
 // address of a source, and the port a host implements to list and fetch
-// versions (git, a directory, the modules built into the program; OCI and
-// bundles in phase 4).
+// versions (git, OCI, a directory, the global registry, bundles).
 package source
 
 import (
@@ -27,8 +26,6 @@ const (
 	// KindDirectory is a directory outside the stack: one version, the one
 	// its metadata says.
 	KindDirectory Kind = "dir"
-	// KindBuiltin is a module built into the program.
-	KindBuiltin Kind = "builtin"
 	// KindOCI is a repository of an OCI registry: versions are tags, the
 	// manifest digest of a tag stands for its commit.
 	KindOCI Kind = "oci"
@@ -41,7 +38,7 @@ const (
 // Request names a module of a source, and a version to fetch.
 type Request struct {
 	// Source is the address as written in a stack: "example/postgres",
-	// "github.com/acme/rigger-modules//nats", "builtin/redis".
+	// "github.com/acme/rigger-modules//nats", "norca/redis".
 	Source string `json:"source"`
 	Kind   Kind   `json:"kind"`
 	// Registry is the name of the registry of the stack the address names;
@@ -53,8 +50,8 @@ type Request struct {
 	// Stack is set for a published stack (design 7.5): the stacks of the
 	// global registry, stacks/<name> of a registry repository.
 	Stack bool `json:"stack,omitempty"`
-	// Repository is the git repository or the directory; empty for a
-	// built-in module.
+	// Repository is the git repository, the OCI repository or the
+	// directory; empty for a module of the global registry.
 	Repository string `json:"repository,omitempty"`
 	// Path is the directory of the module in the repository: modules/nats
 	// in a registry (design 7.4), "." for a repository of one module.
@@ -75,8 +72,8 @@ type Request struct {
 
 // Available is a version a source has.
 type Available struct {
-	// Version is empty for a source of one version (a directory, a built-in
-	// module): the version is the one its metadata says.
+	// Version is empty for a source of one version (a directory): the
+	// version is the one its metadata says.
 	Version string `json:"version"`
 	Ref     string `json:"ref,omitempty"`
 	Commit  string `json:"commit,omitempty"`
@@ -142,8 +139,8 @@ type ListedSignature struct {
 }
 
 // Fetcher lists and fetches the versions of a source. A host implements
-// it; the rigger program fetches with git, from directories and from the
-// modules built into it.
+// it; the rigger program fetches with git, from OCI registries, from
+// directories and from the global registry.
 type Fetcher interface {
 	// Versions returns the versions of the module of req.
 	Versions(ctx context.Context, req Request) ([]Available, error)
@@ -155,9 +152,13 @@ type Fetcher interface {
 // ErrAddress is the error of an address that names no source.
 var ErrAddress = errors.New("invalid source")
 
+// ErrBuiltin is the error of an address builtin/<name>: rigger has no
+// modules built into it (the decision of 2026-12-01), a module comes from a
+// registry, git, OCI, a bundle or a directory.
+var ErrBuiltin = errors.New("rigger has no built-in modules")
+
 // Parse parses the address of a module that is not a local path (./x):
 //
-//   - builtin/<name>: a module built into the program;
 //   - dir://<path>: a directory;
 //   - oci://<host>/<repository>: a repository of an OCI registry, tagged
 //     by version;
@@ -167,7 +168,8 @@ var ErrAddress = errors.New("invalid source")
 //     stack, registries giving the repository of each registry by name;
 //   - <namespace>/<name> of no registry of the stack: the global registry.
 //
-// An address that carries credentials is refused (ErrCredentials).
+// An address that carries credentials is refused (ErrCredentials), and so
+// is builtin/<name> (ErrBuiltin): rigger has no built-in modules.
 func Parse(address string, registries map[string]string) (Request, error) {
 	if req, ok, err := parseScheme(address); ok {
 		return req, err
@@ -194,21 +196,16 @@ func Parse(address string, registries map[string]string) (Request, error) {
 	return parseRegistry(address, registries)
 }
 
-// parseScheme parses the addresses with a prefix of their own: builtin/,
-// dir://, oci://.
+// parseScheme parses the addresses with a prefix of their own: dir://,
+// oci://; it refuses builtin/ (ErrBuiltin), before a registry of the stack
+// or the global registry could read it as a module of another.
 func parseScheme(address string) (Request, bool, error) {
 	req := Request{Source: address}
 
 	switch {
 	case strings.HasPrefix(address, "builtin/"):
-		name := strings.TrimPrefix(address, "builtin/")
-		if !validName(name) {
-			return Request{}, true, fmt.Errorf("%w: %q", ErrAddress, Redact(address))
-		}
-
-		req.Kind, req.Path = KindBuiltin, "modules/"+name
-
-		return req, true, nil
+		return Request{}, true, fmt.Errorf("%w %q: %w: a module comes from a registry (redis is norca/redis of the global registry), git, OCI, a bundle or a directory",
+			ErrAddress, Redact(address), ErrBuiltin)
 	case strings.HasPrefix(address, "dir://"):
 		req.Kind, req.Repository, req.Path = KindDirectory, strings.TrimPrefix(address, "dir://"), "."
 

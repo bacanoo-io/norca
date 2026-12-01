@@ -271,8 +271,7 @@ func writeExample(t *testing.T, p string, data []byte) {
 
 // exampleRegistry serves the example registry to an engine: the requests
 // for exampleRepository go to a git repository on the disk, through the
-// fetcher of Rigger, and the built-in modules to the fetcher as they are.
-// Nothing else is fetched: the tests of the examples use no network.
+// fetcher of Rigger. Nothing else is fetched: the tests of the examples use no network.
 type exampleRegistry struct {
 	// dir is the repository on the disk.
 	dir   string
@@ -281,8 +280,6 @@ type exampleRegistry struct {
 
 func (r exampleRegistry) local(req source.Request) (source.Request, error) {
 	switch {
-	case req.Kind == source.KindBuiltin:
-		return req, nil
 	case req.Kind == source.KindGit && req.Repository == exampleRepository:
 		req.Repository = r.dir
 

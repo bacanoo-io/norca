@@ -46,7 +46,7 @@ address names the namespace `<% .Owner %>` of the real global registry.
 
 `rigger index update` lists the modules and leaves the stack
 `web-platform` out, saying why: **a stack of the global registry uses only
-modules of the global registry** (and its own and built-in ones), so that
+modules of the global registry** (and its own ones), so that
 everything it installs can be found and verified in one place.
 `web-platform` names its modules through its `registry` block. A stack
 meant for the global registry leaves that block out and names

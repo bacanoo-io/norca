@@ -257,23 +257,26 @@ func TestRun_GroupNeedsACommand(t *testing.T) {
 func TestRun_FlagsAnywhere(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 
+	repo := redisRepo(t)
+	redis := repo + "//modules/redis"
+
 	for _, args := range [][]string{
-		{cmdSearch, searchText, "-registry", builtinRegistry},
-		{cmdSearch, "--registry", builtinRegistry, searchText},
-		{cmdSearch, "-registry=builtin", searchText, optMaxWidth, "0"},
+		{cmdSearch, searchText, "-registry", repo},
+		{cmdSearch, "--registry", repo, searchText},
+		{cmdSearch, "-registry=" + repo, searchText, optMaxWidth, "0"},
 	} {
 		code, stdout, stderr := runProgram(t, riggerProgram, args...)
-		if code != exitOK || !strings.Contains(stdout, builtinRedis) {
+		if code != exitOK || !strings.Contains(stdout, "One Redis server") {
 			t.Errorf("%q: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
 	}
 
 	for _, args := range [][]string{
-		{cmdShow, "-max-width", "0", builtinRedis},
-		{cmdShow, builtinRedis, optMaxWidth, "0"},
+		{cmdShow, "-max-width", "0", redis},
+		{cmdShow, redis, optMaxWidth, "0"},
 	} {
 		code, stdout, stderr := runProgram(t, riggerProgram, args...)
-		if code != exitOK || !strings.Contains(stdout, "module builtin/redis") {
+		if code != exitOK || !strings.Contains(stdout, "module "+redis) {
 			t.Errorf("%q: exit code %d, stdout %q, stderr %q", args, code, stdout, stderr)
 		}
 	}
@@ -296,10 +299,6 @@ func TestRun_FlagsAnywhere(t *testing.T) {
 		t.Errorf("fmt --check wrote the file: %q, %v", src, err)
 	}
 }
-
-// builtinRegistry is the registry of the modules built into the program,
-// as rigger search names it.
-const builtinRegistry = searchBuiltin
 
 // rigger completion writes the script of each shell; the program completes
 // its commands and the values of the flags that take one of a fixed set.
@@ -330,7 +329,7 @@ func TestRun_Completion(t *testing.T) {
 		{name: "stack commands", args: []string{cmdStack, ""}, expected: []string{"sync\t", "apply\t", "publish\t"}},
 		{name: "kind", args: []string{cmdSearch, "--kind", ""}, expected: []string{"module\n", "stack\n", ":4\n"}},
 		{name: "kind of one dash", args: []string{cmdShow, "x", "-kind", ""}, expected: []string{"module\n", "stack\n"}},
-		{name: "registry", args: []string{cmdSearch, "--registry", ""}, expected: []string{"global\n", "builtin\n"}},
+		{name: "registry", args: []string{cmdSearch, "--registry", ""}, expected: []string{"global\n"}},
 		{name: "category", args: []string{cmdRegistry, cmdRegistrySearch, "global", "--category", ""}, expected: []string{"database\n"}},
 		{name: "log level", args: []string{"--log-level", ""}, expected: []string{"debug\n", "error\n"}},
 		{name: "log format", args: []string{cmdInstall, "--log-format", ""}, expected: []string{"text\n", "json\n"}},
@@ -366,10 +365,11 @@ func firstLine(s string) string {
 	return line
 }
 
-// Every example of the help that installs a built-in module gives it values
-// the module has: its --var values render the module (review 2026-11-28
-// D6.12, an example with a variable redis does not have).
-func TestHelpExamples_BuiltinValues(t *testing.T) {
+// Every example of the help that installs the redis module of the global
+// registry gives it values the module has: its --var values render the
+// module, as the examples hold it (review 2026-11-28 D6.12, an example with
+// a variable redis does not have).
+func TestHelpExamples_RedisValues(t *testing.T) {
 	t.Parallel()
 
 	var lines []string
@@ -378,7 +378,7 @@ func TestHelpExamples_BuiltinValues(t *testing.T) {
 
 	walk = func(c *cobra.Command) {
 		for line := range strings.SplitSeq(c.Example, "\n") {
-			if strings.Contains(line, "builtin/redis") && strings.Contains(line, "--var") {
+			if strings.Contains(line, "norca/redis") && strings.Contains(line, "--var") {
 				lines = append(lines, line)
 			}
 		}
@@ -391,11 +391,11 @@ func TestHelpExamples_BuiltinValues(t *testing.T) {
 	walk(newTestRoot())
 
 	if len(lines) == 0 {
-		t.Fatal("no example installs builtin/redis with --var")
+		t.Fatal("no example installs norca/redis with --var")
 	}
 
 	for _, line := range lines {
-		args := []string{cmdModule, cmdRender, filepath.Join("..", "..", "builtin", "modules", "redis")}
+		args := []string{cmdModule, cmdRender, filepath.Join("..", "..", "examples", "registry", "modules", "redis")}
 
 		words := strings.Fields(line)
 		for i, w := range words {

@@ -326,7 +326,7 @@ func TestEngine_ReadStack_Examples(t *testing.T) {
 func TestStack_Summary(t *testing.T) {
 	t.Parallel()
 
-	fsys := stackFiles(twoReleases + "\nmodule \"cache\" {\n  source  = \"builtin/redis\"\n  version = \"~> 0.4\"\n}\n")
+	fsys := stackFiles(twoReleases + "\nmodule \"cache\" {\n  source  = \"norca/redis\"\n  version = \"~> 0.4\"\n}\n")
 	fsys["s/outputs.hcl"] = &fstest.MapFile{Data: []byte("output \"service\" {\n  value       = module.db.service\n  description = \"The database\"\n}\n")}
 
 	s, diags := engine(t).ReadStack(t.Context(), fsys, "s")
@@ -343,7 +343,7 @@ func TestStack_Summary(t *testing.T) {
 	}
 
 	want := "[{Release:app Source:./modules/app Constraint: Version:} {Release:db Source:./modules/db Constraint: Version:} " +
-		"{Release:cache Source:builtin/redis Constraint:~> 0.4 Version:}]"
+		"{Release:cache Source:norca/redis Constraint:~> 0.4 Version:}]"
 	if got := fmt.Sprintf("%+v", s.Modules()); got != want {
 		t.Errorf("Modules() = %s, want %s", got, want)
 	}

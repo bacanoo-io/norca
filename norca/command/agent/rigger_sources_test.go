@@ -181,10 +181,10 @@ func testPublicKey(t *testing.T) string {
 	return string(pub)
 }
 
-// The servers fetch only from builtin/, the synced global registry and
-// registered git registries, at the commit of their sync and with their
-// keys, for a stack sent as files and a published one: no directory of the
-// servers, no OCI registry, no repository a request names.
+// The servers fetch only from the synced global registry and registered
+// git registries, at the commit of their sync and with their keys, for a
+// stack sent as files and a published one: no directory of the servers, no
+// OCI registry, no repository a request names.
 func TestHTTP_RiggerSources(t *testing.T) {
 	ci.Parallel(t)
 

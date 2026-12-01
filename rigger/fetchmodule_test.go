@@ -210,18 +210,13 @@ func webAt(v string) fstest.MapFS {
 
 // newestFetcher has the versions of the module web: those of versions for
 // a source with versions, each at a commit of its own and, in listings, as
-// an index lists it; one version, 1.0.0, for a built-in module, as the
-// fetcher of the program has it (no version, no tag).
+// an index lists it.
 type newestFetcher struct {
 	versions []string
 	listings map[string]*source.Listing
 }
 
-func (f newestFetcher) Versions(_ context.Context, req source.Request) ([]source.Available, error) {
-	if req.Kind == source.KindBuiltin {
-		return []source.Available{{}}, nil
-	}
-
+func (f newestFetcher) Versions(_ context.Context, _ source.Request) ([]source.Available, error) {
 	out := make([]source.Available, 0, len(f.versions))
 	for _, v := range f.versions {
 		out = append(out, source.Available{Version: v, Ref: "web/v" + v, Commit: webCommit(v)})
@@ -231,10 +226,6 @@ func (f newestFetcher) Versions(_ context.Context, req source.Request) ([]source
 }
 
 func (f newestFetcher) Fetch(_ context.Context, req source.Request) (source.Fetched, error) {
-	if req.Kind == source.KindBuiltin {
-		return source.Fetched{FS: webModule, Dir: webDir, Origin: source.Origin{Source: req.Source}}, nil
-	}
-
 	return source.Fetched{
 		FS: webAt(req.Version), Dir: webDir, Listing: f.listings[req.Version],
 		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.Ref, Commit: req.Commit},
@@ -249,9 +240,8 @@ func webCommit(v string) string {
 // FetchNewestModule takes the newest version of a source that meets a
 // constraint, verified as FetchModule verifies it: of the global registry
 // only listed and signed, with its advisories as warnings; of git unsigned
-// with a warning; a built-in module of its one version, without
-// signatures. The release of its install records where it came from. A
-// directory is not fetched.
+// with a warning. The release of its install records where it came from.
+// A directory is not fetched, and rigger has no built-in module to fetch.
 func TestEngine_FetchNewestModule(t *testing.T) {
 	t.Parallel()
 
@@ -297,9 +287,7 @@ func TestEngine_FetchNewestModule(t *testing.T) {
 		{name: "no version meets", address: webSource, constraint: ">= 3.0.0", listings: listings, err: "no version meets"},
 		{name: "an advisory", address: webSource, listings: advised, version: webV2, ref: webTag2, signers: []string{nsID}, warning: "acme/web 2.0.0: an advisory"},
 		{name: "git, unsigned", address: "example.com/acme/modules//web", version: webV2, ref: webTag2, warning: "is not signed"},
-		{name: "builtin meets", address: webBuiltin, constraint: ">= 1.0.0", version: webV1},
-		{name: "builtin, no constraint", address: webBuiltin, version: webV1},
-		{name: "builtin does not meet", address: webBuiltin, constraint: ">= 2.0.0", err: `builtin/web is version 1.0.0 in this program: no version meets the constraint ">= 2.0.0"`},
+		{name: "builtin", address: webBuiltin, err: source.ErrBuiltin.Error()},
 		{name: "a directory", address: "dir://modules/web", err: ErrDirectorySource.Error()},
 		{name: "no address", address: "not an address", err: "Invalid module source"},
 	}
@@ -396,8 +384,8 @@ func checkNewest(t *testing.T, e *Engine, m *Module, address, version, ref strin
 
 // The versions of a module by its address, the newest first, are those an
 // install chooses among: what is no version is left out, a version listed
-// twice is listed once; a built-in module has the one the program ships. A
-// directory has none to list.
+// twice is listed once. A directory has none to list, and rigger has no
+// built-in module.
 func TestEngine_ModuleVersions(t *testing.T) {
 	t.Parallel()
 
@@ -413,7 +401,7 @@ func TestEngine_ModuleVersions(t *testing.T) {
 	}{
 		{name: "the global registry", address: webSource, expected: "2.0.0 1.4.0 1.0.0"},
 		{name: "git", address: "example.com/acme/modules//web", expected: "2.0.0 1.4.0 1.0.0"},
-		{name: "builtin", address: webBuiltin, expected: webV1},
+		{name: "builtin", address: webBuiltin, err: source.ErrBuiltin.Error()},
 		{name: "a directory", address: "dir://modules/web", err: ErrDirectorySource.Error()},
 		{name: "no address", address: "not an address", err: source.ErrAddress.Error()},
 	}
@@ -479,8 +467,8 @@ func TestEngine_StackVersions(t *testing.T) {
 		t.Errorf("ModuleVersions() of a stack = %v, want fs.ErrNotExist", err)
 	}
 
-	if _, err := e.StackVersions(t.Context(), webBuiltin); !errors.Is(err, ErrNotStackSource) {
-		t.Errorf("StackVersions() of a built-in module = %v, want ErrNotStackSource", err)
+	if _, err := e.StackVersions(t.Context(), "oci://registry.internal/acme/web"); !errors.Is(err, ErrNotStackSource) {
+		t.Errorf("StackVersions() of an OCI repository = %v, want ErrNotStackSource", err)
 	}
 }
 

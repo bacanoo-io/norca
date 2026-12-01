@@ -314,7 +314,7 @@ func (ix *Indexer) inspectModule(ctx context.Context, t tree) (module.Metadata, 
 
 // ErrOutside is the error of a stack that uses a module outside the
 // registry.
-var ErrOutside = errors.New("a stack of the registry uses only modules of the registry, its own and built-in ones")
+var ErrOutside = errors.New("a stack of the registry uses only modules of the registry and its own")
 
 // inspectStack loads a published stack with the modules its lock pins,
 // from the registry itself, and validates it with each of its value files
@@ -334,7 +334,7 @@ func (ix *Indexer) inspectStack(ctx context.Context, t tree) (module.Metadata, s
 	var pins []index.LockedModule
 
 	for _, m := range s.LockedModules() {
-		if m.Kind != source.KindGlobal && m.Kind != source.KindBuiltin {
+		if m.Kind != source.KindGlobal {
 			return module.Metadata{}, "", nil, fmt.Errorf("%s: %w", m.Source, ErrOutside)
 		}
 

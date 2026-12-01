@@ -1,5 +1,5 @@
 # The digest of a module is over the bytes of its files, and the program
-# embeds the built-in modules and the files it writes: keep line ends LF on
-# every machine, also with core.autocrlf=true (the default of Git for Windows).
+# embeds the files it writes: keep line ends LF on every machine, also with
+# core.autocrlf=true (the default of Git for Windows).
 * text=auto eol=lf
 *.png binary

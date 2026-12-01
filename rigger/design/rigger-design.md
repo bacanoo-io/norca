@@ -105,7 +105,7 @@ signed); only the server's release API and the key format are given.
 | A signature covers the OCI manifest | git and dir packages have nothing a signature binds to; a client-rendered release claims a digest the server can't check | the signature covers the tree digest of the package, whatever carried it; the release records that digest |
 | The registry is versioned as a whole (`v0.2.0` of everything); the default ref is a moving `latest` | a package version can't be asked for; changing the ref redeploys nothing in the deployer | every module version has its own tag and an index entry; a stack locks digests |
 | Dependencies are sub-packs rendered into the same release | forgejo needs rustfs, otel needs openobserve: only in READMEs; no order between releases | `requires { module ... }` and stack-level dependencies with order and wait (section 6.5) |
-| Built-in packs as Go string maps (1356 lines) | not testable as packages | ordinary module directories embedded with `go:embed` |
+| Built-in packs as Go string maps (1356 lines) | not testable as packages | ordinary module directories, published in a registry (Rigger has no built-in modules: 7.1) |
 | "Unchanged" decided by marker files next to the deployer | no drift check, removing an entry uninstalls nothing, markers hold resolved secrets | the release on the server records what was applied; Rigger compares digests with it (section 9) |
 | Secret redaction by name patterns (`password`, `token`) | a secret under another name leaks into history | `sensitive = true` and `secret {}` are part of the type; sensitive values never enter a revision |
 | Left-overs: parser v1, `nomad/packs` cache path, `integration {}`, upstream TODOs | dead weight | not carried over |
@@ -655,9 +655,18 @@ module "worker" {
 | OCI | `oci://registry.internal/rigger/nats` | internal registries, air-gapped |
 | directory | `./modules/worker`, `dir:///opt/rigger/modules` | development, shipped with a product |
 | bundle | `bundle://./platform.riggerbundle` | air-gapped transfer |
-| built-in | `builtin/redis`, `builtin/audit` | modules embedded in the binary (the audit base: section 12.8) |
 
 Registry backends are an interface (section 11).
+
+Since 2026-12-01 (the maintainer's decision) **Rigger has no built-in
+modules**: nothing is embedded in the program or the servers, and a module
+always comes from one of the sources above. The address `builtin/<name>`
+is refused (`source.ErrBuiltin`, before a registry could read it as a
+namespace of its own), with an error that names the registry form: the
+redis that was built in is `norca/redis` of the global registry. Until then
+`builtin/redis` was embedded in both, a second copy of the module of the
+global registry whose README and digest differed (review 2026-11-28
+D6.12, D6.13).
 
 Since 2026-11-24 (bug report of 2026-11-23, F1, F5): **an address carries
 no credentials.** A user or a password in an http(s) address
@@ -1149,7 +1158,7 @@ commands are a tree of `spf13/cobra` commands with `spf13/pflag` flags
   -server=false`, the lab and the documentation keep working unchanged.
 - **Completion.** `rigger completion bash|zsh|fish|powershell` (cobra's)
   completes the commands and the flags that take one of a fixed set:
-  `--kind module|stack`, `--registry global|builtin` of search,
+  `--kind module|stack`, `--registry global` of search,
   `--category` (`module.Categories`), `--log-level`, `--log-format`, and
   `module|stack` of `registry select|unselect`. `norca rigger` has no
   completion command: norca completes its own command line.
@@ -1188,19 +1197,18 @@ registry they synced; `rigger search` and `rigger show` (also `norca rigger
 search|show`) need neither a cluster nor `NORCA_ADDR`. One `rigger show`
 replaces the `module show` and `stack show` of the sketch above.
 
-- `rigger search [text] [--registry global|builtin|<repository>] [--kind
+- `rigger search [text] [--registry global|<repository>] [--kind
   module|stack] [--category c] [--keyword k] [--offset n] [--limit n]
   [--max-width n] [--json]`
   reads the registry as the servers sync one (design/rig-integration.md
   4.5 of norca), into the cache of the program: the global registry
   (`RIGGER_GLOBAL_REGISTRY` or the default; a directory is read as it is,
   as an install reads it, a git address at the newest commit of its default
-  branch: `Fetcher.Sync`, `Checkout`, `catalog.Global`), the modules built
-  into the program (`catalog.Builtin`, each of its one version), or a
+  branch: `Fetcher.Sync`, `Checkout`, `catalog.Global`), or a
   registry repository, a git address or a directory of one (`Sync`,
   `Checkout`, `TagsAt`, `catalog.Repository`). The query is
   `catalog.Search`, as the servers run it. The table shows kind, name
-  (`<namespace>/<name>`, `builtin/<name>`, the name in a repository),
+  (`<namespace>/<name>`, the name in a repository),
   the newest version and the description (cut to `--max-width`
   characters at a word, default 60, 0 whole, so a row fits a line of a
   terminal), and `first-last of total` when
@@ -1213,8 +1221,7 @@ replaces the `module show` and `stack show` of the sketch above.
   verifies it as an install does (`Engine.FetchNewestModule`,
   `Engine.FetchStack`), and lists the versions an install chooses among
   (`Engine.ModuleVersions`, `Engine.StackVersions`: the index of the global
-  registry but its blocked versions, the tags of git and OCI, the one
-  version of a built-in module). It shows the metadata (description, url,
+  registry but its blocked versions, the tags of git and OCI). It shows the metadata (description, url,
   license, category, keywords, requires), the versions, repository, tag,
   commit, digest and the key IDs of the signers (or "not signed"), the
   variables (`Module.Variables`, with the default as JSON text, never of a
@@ -1256,7 +1263,7 @@ version registers the built-in ones at compile time.
 | --- | --- | --- |
 | Functions | the HCL standard set, encoders (`jsonencode`, `yamlencode`, `tomlencode`, `natsconf`), `image_ref`, `file` | Go functions (`cty` function) |
 | Resource kinds | the nine of section 5 | a schema + a mapping to a release resource |
-| Registry backends | git, OCI, directory, bundle, built-in, the global registry | any fetcher (S3, an internal catalog) |
+| Registry backends | git, OCI, directory, bundle, the global registry | any fetcher (S3, an internal catalog) |
 | Signers / verifiers | cosign-format keys | keyless, KMS, PGP |
 | Value forms | `!generate`, `!nkey-*`, `!enc:`, `@file` | new prefixes |
 | Form widgets | those of the UI today | by name; unknown ones fall back to a text field |
@@ -1316,7 +1323,7 @@ rigger/                   (in the norca repository since 2026-11-21)
   resource/               the evaluated resources and hooks: plain, serializable data
   host/                   ports a host implements: Cluster, JobDecoder, Releases, Secrets, Store, Clock
   source/                 port Fetcher and the addresses of sources
-  fetch/                  the fetcher: git (go-git), OCI, directories, the global registry, built-in modules, the cache
+  fetch/                  the fetcher: git (go-git), OCI, directories, the global registry, the cache
   index/                  the format of the global registry
   catalog/                what a registry offers, for search and show
   oci/                    OCI registries
@@ -1325,7 +1332,6 @@ rigger/                   (in the norca repository since 2026-11-21)
   version/                semver and constraints
   runref/                 runtime references a host resolves
   oplog/                  the log as a tree of operations
-  builtin/                the built-in modules, embedded with go:embed
 
   internal/               private to the core
     lang/                   loading HCL, schemas, file-name rules, lock files, digests
@@ -1375,7 +1381,7 @@ section of norca-doc). README.md has the same layout as a table.
 | `ResourceChecker` (optional) | check an evaluated resource as the host takes it into a release, without a cluster: every evaluation (validate, render, test, publish, plan) refuses what the mapping onto the release API would (added 2026-12-01) | the mapping of `cli/norcaapi` | the same |
 | `Releases` | current revision and its digest, plan, apply, history, rollback, uninstall, drift; composed of small interfaces (`ReleaseReader`, `ReleasePlanner`, `ReleaseWriter`; decided by the maintainer, 2026-11-17) | release API | release endpoints, in process |
 | `Secrets` | create-once secrets of a stack | secret API | secret store |
-| `Fetcher` (optional) | bytes of a module version, when the host has its own cache | the built-in sources | the leader's registry cache |
+| `Fetcher` (optional) | bytes of a module version, when the host has its own cache | package `fetch` (git, OCI, directories, the global registry) | the leader's registry cache |
 | `Store` | the cache of modules, the configuration, values that must outlive a run (section 12.6) | a directory of the user and of the stack | the leader's data directory and objects in Raft |
 | `Clock` | time | the system clock | the system clock |
 | logging | a `*slog.Logger` of the standard library, not a port of Rigger (decided by the maintainer, 2026-11-17; the controller SDK of norca takes one the same way); `slog.Default()` when the host gives none; the engine wraps its handler so that the log is a tree of operations (section 9.5) | a tree (text) or JSON on standard error | a handler that writes into the server's hclog |
@@ -1670,16 +1676,17 @@ The interfaces of 12.2 already allow it (the `Fetcher`, `Store` and
 `Releases` of a host need not be on the same server); nothing in the core
 has to know.
 
-### 12.8 The audit module: a base in Rigger, on the internal bus when embedded
+### 12.8 The audit module: a base in a registry, on the internal bus when embedded
 
 The maintainer's direction (2026-11-15); the details below are a proposal
 and nothing of it is built.
 
-- **The base of audit is a module of Rigger**, embedded in the binary as the
-  other built-in modules (`builtin/audit`, section 7.1). A stack imports it
+- **The base of audit is a module of the global registry** (`norca/audit`,
+  a name not taken yet). Until 2026-12-01 it was to be embedded in the
+  binary as `builtin/audit`; Rigger has no built-in modules since (7.1), so
+  the base is published, signed and locked as any module. A stack imports it
   like any module, next to its other modules, and wires it with values and
-  outputs. It is versioned with Rigger and needs no signature or lock entry,
-  being part of the binary.
+  outputs.
 - **Audit is declared, not wired** (the maintainer, 2026-11-15: the first
   sketch read like direct JetStream events, technical and not declarative).
   The author says **what** is audited, in the words of Norca, in a
@@ -1701,8 +1708,8 @@ and nothing of it is built.
   It is a resource of a module: it takes `enabled`, `for_each` and
   expressions as the others do, it is part of the release, planned, applied
   and pruned with it, and any module may carry one for what it installs.
-  The built-in module `builtin/audit` is the base these declarations stand
-  on; a stack imports it once.
+  The module `norca/audit` is the base these declarations stand on; a stack
+  imports it once.
 
   Subjects, streams, consumers, JetStream domains, accounts, tokens and
   inboxes appear nowhere in what an author writes: the module derives them,
@@ -1783,7 +1790,7 @@ Rigger keeps both ways, with one stack schema:
 
 | Repository (local) | Content | Later |
 | --- | --- | --- |
-| `norca-rig` | the library, the `rigger` CLI, built-in modules, this design, the documentation site in `doc/` (Hugo, Hextra) | stays its own repository; norca and the deployer import the library |
+| `norca-rig` | the library, the `rigger` CLI, this design, the documentation site in `doc/` (Hugo, Hextra) | stays its own repository; norca and the deployer import the library |
 | `norca-rigger-registry` | modules converted from the packs, examples, tests, CI scripts | merged into norca-registry |
 | `norca-global-registry` | the global registry (section 7.3): namespaces, keys, generated entries, the checks; `github.com/bacanoo-io/norca-global-registry` | filled from phase 6 on |
 | `norca-rigger-deployer` | the deployer with a `rigger:` section next to `packs:`; during development it runs the stack through the standalone `rigger` | merged into norca-deployer, in the form the final decision gives (question 12) |
@@ -1866,7 +1873,7 @@ Two of them are of a kind `rigger module validate` finds by itself: **a variable
 that no expression of the module reads is a warning.**
 
 Fixed in redis 0.4.0 (2026-11-25), in `examples/`, in the built-in module
-and in norca-registry. The module is one server: `mode` and `count` are gone
+(removed 2026-12-01, 7.1) and in norca-registry. The module is one server: `mode` and `count` are gone
 (a count above one gave unrelated servers behind one name), the job
 registers a service with `service_tags` and passes `extra_env`, Redis
 requires the password (a configuration file of the task, read from the
@@ -1974,7 +1981,8 @@ Phase 3 as built (2026-11-18):
   of a registry of the stack (`rigger { registry "<name>" { source } }`),
   tagged `<name>/v<version>`; a git address (`<host>/<path>[//<dir>]`,
   `https://`, `file://`, an absolute path) tagged `<dir>/v<version>` or
-  `v<version>`; `builtin/<name>`; `dir://<path>`. Any other `<a>/<b>` is the
+  `v<version>`; `builtin/<name>` (removed 2026-12-01, 7.1);
+  `dir://<path>`. Any other `<a>/<b>` is the
   global registry, refused until phase 6, which resolves it. OCI and
   bundles come with phase 4.
 - **Versions** (package `version`, Rigger's own): semver with pre-releases,
@@ -1991,8 +1999,8 @@ Phase 3 as built (2026-11-18):
   "through the `git` program" until 2026-12-01, which was the plan of
   phase 3, not what was built); the tree of the whole
   repository is fetched, so that a child module of the same repository
-  (`../lib/placement`) is found. The built-in modules are embedded in the
-  program (`builtin/redis` for now; the audit base of 12.8 later).
+  (`../lib/placement`) is found. The built-in modules were embedded in the
+  program (`builtin/redis`) until 2026-12-01 (7.1).
 - **The lock file** `rigger.lock.hcl`: per source the version, the constraint,
   the repository and path, the tag, its commit and the tree digest.
   `rigger stack sync` writes it, keeping a locked version that still meets the
@@ -2019,8 +2027,7 @@ Phase 4 as built (2026-11-18), signatures and trust:
 - **Trust:** `trust { registry, require_signature, public_keys }` in the
   `rigger` block of a stack, the rule of a registry or, without `registry`,
   the default. Checked at `sync` and at every load from the lock; the lock
-  records the signers, which must still sign. A built-in module is part of
-  the program and needs no signature. The request of a release carries the
+  records the signers, which must still sign. The request of a release carries the
   signatures (`Pack.Signatures`), so the admission of the server checks
   them against its `trusted_keys` (checked against a dev agent).
 - A tag whose version is not the version of the module's metadata is
@@ -2035,7 +2042,7 @@ Phase 4 as built (2026-11-18), signatures and trust:
   the fetcher takes the one of the locked repository, commit, directory and
   digest when the repository can't be reached. A bundle is therefore not an address of
   its own: the lock file says what to install, the bundle only brings it.
-  Built-in modules and directories need no bundle.
+  Directories need no bundle.
 - **OCI** (`oci://<host>/<repository>`): a module version is an OCI image
   manifest of the artifact type `application/vnd.norca.rigger.module.v1`,
   tagged with the version, with one layer: the tar.gz of the directories of
@@ -2216,8 +2223,8 @@ Phase 6 as built (2026-11-18), the global registry:
   covers its directory with the lock file. `rigger key sign|verify` take it
   like a module. The stack commands but `sync` and `publish` take the
   source of a published stack instead of a directory, with `-version`.
-  A stack of the global registry uses only modules of the global registry,
-  its own and built-in ones; `rigger index` resolves them from the checkout it
+  A stack of the global registry uses only modules of the global registry
+  and its own; `rigger index` resolves them from the checkout it
   works on, so a stack and the modules it pins are checked together.
 - **Parts:** a local stack takes a published stack as a part, `stack
   "<part>" { source, version, values, depends_on }`, one level (a published
