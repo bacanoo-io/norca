@@ -242,6 +242,82 @@ func TestRunTest_ExpectErrorOfSeveral(t *testing.T) {
 	}
 }
 
+// An assertion reads what the module rendered, where a runtime value is a
+// placeholder, a known string: it compares it and looks for an item beside
+// it, which the module itself may not (review of fix/rigger-review-2026-12-01,
+// item A1: the registry modules loadbalancer-operator and norca-acme failed
+// their tests).
+func TestRunTest_AssertsReadRuntimeValues(t *testing.T) {
+	t.Parallel()
+
+	const job = `job "app" {
+  group "app" {
+    task "app" {
+      config {
+        args = ["-metrics", runtime_env("NORCA_ADDR_metrics"), "-port", ":${runtime_env("NORCA_PORT_http")}", "-leader-election"]
+      }
+    }
+  }
+}
+`
+
+	tests := []struct {
+		name     string
+		locals   string
+		src      string
+		failures string
+	}{
+		{name: "asserts over a rendered placeholder", src: `test "t" {
+  assert {
+    condition = [
+      for i, arg in resource.job.app.group.app.task.app.config.args :
+      resource.job.app.group.app.task.app.config.args[i + 1] if arg == "-port"
+    ] == [":${runtime_env("NORCA_PORT_http")}"]
+    error_message = "the item after -port"
+  }
+
+  assert {
+    condition     = contains(resource.job.app.group.app.task.app.config.args, "-leader-election")
+    error_message = "contains"
+  }
+
+  assert {
+    condition     = resource.job.app.group.app.task.app.config.args[1] != "x" && length(resource.job.app.group.app.task.app.config.args[1]) > 0
+    error_message = "a placeholder is a known string"
+  }
+}
+`},
+		{
+			// The module itself still may not read one.
+			name: "a module that reads a runtime value", locals: "locals {\n  a = runtime_env(\"X\") == \"a\"\n}\n",
+			src: "test \"t\" {\n  expect_error = \"so == can't read it at install time\"\n}\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]string{appNorca: job}
+			if tt.locals != "" {
+				files[localsHCL] = tt.locals
+			}
+
+			m := load(t, module(files))
+
+			parsed, diags := eval.ParseTests("test.riggertest.hcl", []byte(tt.src))
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			out := eval.RunTest(t.Context(), m, parsed[0], eval.Config{FileBytes: 1 << 20, Resources: 20, Jobs: eval.GenericJobs})
+			if got := strings.Join(out.Failures, "; "); got != tt.failures {
+				t.Errorf("failures = %q (%v), want %q", got, out.Diagnostics, tt.failures)
+			}
+		})
+	}
+}
+
 func TestParseTests_Errors(t *testing.T) {
 	t.Parallel()
 

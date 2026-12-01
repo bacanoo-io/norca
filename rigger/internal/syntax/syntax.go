@@ -66,6 +66,14 @@ func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 // When take returns an error, the text is not parsed. A nil take takes
 // every text.
 func ParseConfigWithin(src []byte, filename string, take func(tokens int) hcl.Diagnostics) (*hcl.File, hcl.Diagnostics) {
+	return parseConfig(src, filename, take, true)
+}
+
+// parseConfig parses a file within the bounds; its comparisons refuse a
+// runtime value when guardComparisons is set.
+func parseConfig(
+	src []byte, filename string, take func(tokens int) hcl.Diagnostics, guardComparisons bool,
+) (*hcl.File, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexConfig(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
 		return nil, diags
@@ -79,11 +87,23 @@ func ParseConfigWithin(src []byte, filename string, take func(tokens int) hcl.Di
 
 	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 	if body, ok := hclBody(file); ok {
-		guard(body)
+		if guardComparisons {
+			runtimeval.GuardComparisons(body)
+		}
+
+		indexmark.Rewrite(body)
 		instrument(body)
 	}
 
 	return file, diags
+}
+
+// ParseTestConfig is ParseConfig for a file of tests, whose comparisons
+// read a runtime value: an assertion reads what a module rendered, where a
+// runtime value is a placeholder, a known string. The rest of guard and
+// instrument hold.
+func ParseTestConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
+	return parseConfig(src, filename, nil, false)
 }
 
 // guard changes what the language does, once, on a tree a module or a stack

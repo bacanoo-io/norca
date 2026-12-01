@@ -62,9 +62,10 @@ type assertBlock struct {
 	ErrorMessage string         `hcl:"error_message"`
 }
 
-// ParseTests parses a test file.
+// ParseTests parses a test file. Its assertions read a runtime value as the
+// placeholder it is (checkAsserts).
 func ParseTests(filename string, src []byte) ([]*Test, hcl.Diagnostics) {
-	file, diags := syntax.ParseConfig(src, filename)
+	file, diags := syntax.ParseTestConfig(src, filename)
 	if diags.HasErrors() {
 		return nil, diags
 	}
@@ -249,7 +250,10 @@ func testInputs(b *budget, t *Test) (map[string]Input, hcl.Diagnostics) {
 	return inputs, nil
 }
 
-// checkAsserts evaluates the assertions of a test.
+// checkAsserts evaluates the assertions of a test. They read what the
+// module rendered, where a runtime value is a placeholder, a known string:
+// unlike the module, they compare one and pass it to any function
+// (assertFunctions).
 func checkAsserts(b *budget, m *lang.Module, t *Test, vars cty.Value, facts Facts, res *Result, cfg Config) Outcome {
 	ctx := &hcl.EvalContext{
 		Variables: map[string]cty.Value{
@@ -258,7 +262,7 @@ func checkAsserts(b *budget, m *lang.Module, t *Test, vars cty.Value, facts Fact
 			"resource": asLiterals(resourceObject(res.Resources)),
 			"output":   asLiterals(res.OutputValues),
 		},
-		Functions: moduleFunctions(m.FS, cfg.FileBytes, b),
+		Functions: assertFunctions(m.FS, cfg.FileBytes, b),
 	}
 
 	var out Outcome

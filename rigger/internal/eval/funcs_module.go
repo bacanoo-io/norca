@@ -24,7 +24,21 @@ import (
 // (design 4.2). A file is read from fsys, the module's own files, and from
 // nowhere else (design 12.4). Each counts its steps against b.
 func moduleFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function.Function {
-	funcs := Functions()
+	return moduleFunctionsReading(fsys, fileBytes, b, false)
+}
+
+// assertFunctions returns the functions of the assertions of a test: those
+// of a module, which read a runtime value as the placeholder it is. An
+// assertion reads what the module rendered, where a placeholder is a known
+// string: it may compare one and look for an item beside it.
+func assertFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function.Function {
+	return moduleFunctionsReading(fsys, fileBytes, b, true)
+}
+
+// moduleFunctionsReading returns the functions of moduleFunctions; with
+// readRuntime, they read a runtime value (functions).
+func moduleFunctionsReading(fsys fs.FS, fileBytes int64, b *budget, readRuntime bool) map[string]function.Function {
+	funcs := functions(readRuntime)
 	for name, f := range map[string]function.Function{
 		"file":              fileFunc(fsys, fileBytes),
 		"image_ref":         imageRef,
@@ -35,7 +49,7 @@ func moduleFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function
 		"service_address":   serviceAddress,
 		"service_addresses": serviceAddresses,
 	} {
-		funcs[name] = refuseRuntime(name, hideSensitive(f))
+		funcs[name] = guardRuntime(name, hideSensitive(f), readRuntime)
 	}
 
 	funcs = b.counted(funcs)
@@ -44,7 +58,7 @@ func moduleFunctions(fsys fs.FS, fileBytes int64, b *budget) map[string]function
 	// templatefile. A template that renders itself would end the process
 	// with a stack overflow, which no recover catches.
 	funcs["templatefile"] = b.countedFunction(
-		refuseRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs)))), nil)
+		guardRuntime("templatefile", hideSensitive(templateFileFunc(fsys, fileBytes, maps.Clone(funcs))), readRuntime), nil)
 
 	return funcs
 }

@@ -45,6 +45,16 @@ var runtimeParams = map[string][]string{
 	"jsonencode": {attrValue}, "natsconf": {attrValue}, "tomlencode": {attrValue}, "yamlencode": {attrValue},
 }
 
+// guardRuntime returns f, the function name, refusing a runtime value
+// (refuseRuntime) unless readRuntime is set: then f as it is.
+func guardRuntime(name string, f function.Function, readRuntime bool) function.Function {
+	if readRuntime {
+		return f
+	}
+
+	return refuseRuntime(name, f)
+}
+
 // refuseRuntime returns f, the function name, refusing a runtime value in
 // the parameters runtimeParams does not name. The error names the value and
 // the function.

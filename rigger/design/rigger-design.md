@@ -225,7 +225,11 @@ function (`coalesce`, `upper`, `length` of a string, `format`, `contains`,
 `runtime_env("X") == "a"` is refused, an object that holds one compared
 with `null` is false, and the same reference on both sides is equal. A
 value from outside the module (a value given for a variable, a file,
-`jsondecode`) may not hold the characters of a placeholder.
+`jsondecode`) may not hold the characters of a placeholder. The
+assertions of a test (`tests/*.riggertest.hcl`) are not held to this
+(review of fix/rigger-review-2026-12-01, A1): they read what the module
+rendered, where a placeholder is a known string, and compare it or pass
+it to any function; the module they test is.
 
 ### 4.3 What replaces what
 
