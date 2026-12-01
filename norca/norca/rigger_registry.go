@@ -124,8 +124,11 @@ func riggerFetchLimits(set fetch.Limits) fetch.Limits {
 // newRiggerRegistries returns the registries of a server with their cache
 // in dir. Its fetcher, and the fetchers of the requests made of it
 // (riggerRequestFetcher), have the limits of the configuration of the
-// server.
+// server. A server is not the machine of a user: the ~/.ssh/config of its
+// process does not apply to git over ssh (fetch.IgnoreSSHConfig).
 func newRiggerRegistries(srv *Server, dir string) *riggerRegistries {
+	fetch.IgnoreSSHConfig()
+
 	r := &riggerRegistries{
 		srv:      srv,
 		fetcher:  fetch.New(filepath.Join(dir, "cache")),

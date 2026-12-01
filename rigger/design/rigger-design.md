@@ -1434,7 +1434,17 @@ leader's rights. So the core:
   `context` and stops when it is cancelled;
 - reads **only what it is given**: modules as `fs.FS`, values as data; no
   environment variables, no working directory, no home directory inside the
-  core (the CLI reads those and passes them in);
+  core (the CLI reads those and passes them in); since 2026-12-01 (review
+  R63): the cache directory (`RIGGER_CACHE_DIR`) is the program's, and a
+  repository over ssh is read with the credentials the host gives (a key,
+  or the agent the program gives), never with the agent of the process,
+  which go-git would take. go-git keeps two settings of the process the
+  core can't take apart per call: the known hosts of the user when the host
+  gives none, and `~/.ssh/config` (host name and port of an alias), which
+  the program uses and a Norca server switches off at its start
+  (`fetch.IgnoreSSHConfig`). go-git's dial of ssh, which has no context,
+  is given one through a proxy of its own (R11), the one registration the
+  fetcher makes for the process;
 - lets a module reach **nothing outside itself**: `file()` stays inside the
   module, there is no function that runs a program, opens a connection or
   reads the host's files; a host may add functions, a module can't;

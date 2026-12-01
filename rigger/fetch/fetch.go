@@ -99,21 +99,6 @@ func (f *Fetcher) SetOCICredentials(fn oci.CredentialsFunc) {
 	f.oci.SetCredentials(fn)
 }
 
-// CacheDir is the cache of the rigger program: RIGGER_CACHE_DIR, else rigger in the
-// cache directory of the user.
-func CacheDir() (string, error) {
-	if dir := os.Getenv("RIGGER_CACHE_DIR"); dir != "" {
-		return dir, nil
-	}
-
-	dir, err := os.UserCacheDir()
-	if err != nil {
-		return "", err
-	}
-
-	return filepath.Join(dir, "rigger"), nil
-}
-
 // Versions returns the versions of the module of req.
 func (f *Fetcher) Versions(ctx context.Context, req source.Request) ([]source.Available, error) {
 	switch req.Kind {

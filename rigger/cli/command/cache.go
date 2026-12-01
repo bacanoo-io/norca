@@ -45,7 +45,7 @@ while it is cleaned may fail.`,
 			return nil
 		},
 		RunE: func(*cobra.Command, []string) error {
-			dir, err := fetch.CacheDir()
+			dir, err := cacheDir()
 			if err != nil {
 				return err
 			}

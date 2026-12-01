@@ -103,12 +103,15 @@ rigger cache clean --all    # every repository is cloned again
 ```
 
 Git repositories are read with go-git, not with the git program, so the
-credential helpers and `~/.ssh/config` of git do not apply. An `ssh://`
-or `user@host:path` repository authenticates with the keys of the ssh
-agent and the known hosts of the user (`SSH_KNOWN_HOSTS`, else `~/.ssh/known_hosts`); an https
-repository with the credentials of its host, else anonymously. A
-repository on the local file system (`file://` or an absolute path) is
-read where it is.
+credential helpers of git do not apply. An `ssh://` or `user@host:path`
+repository authenticates with the keys of the ssh agent
+(`SSH_AUTH_SOCK`) and the known hosts of the user (`SSH_KNOWN_HOSTS`,
+else `~/.ssh/known_hosts`), and `~/.ssh/config` gives the host name and
+the port of a host alias (`Hostname`, `Port`; nothing else of it applies);
+an https repository with the credentials of its host, else anonymously.
+A repository on the local file system (`file://` or an absolute path) is
+read where it is. The Norca servers use none of the ssh configuration of
+their process: they read a repository with the credentials of a registry.
 
 **A credential goes to its host only, over https** (http on localhost),
 for git and OCI sources alike: a stack, a lock file or an entry of an

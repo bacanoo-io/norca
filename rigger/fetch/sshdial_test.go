@@ -7,11 +7,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"sync"
 	"testing"
 	"time"
 
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
@@ -114,4 +116,79 @@ func TestFetcher_HangingSSH(t *testing.T) {
 	}
 
 	wg.Wait()
+}
+
+// The core reads no credential of the environment (design 12.4): an ssh
+// repository without credentials of the host is refused before it is
+// dialled, not read with the ssh agent of the process, as go-git does with
+// no authentication. The program gives the agent as its credentials.
+func TestFetcher_SSHWithoutCredentials(t *testing.T) {
+	t.Parallel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer ln.Close() //nolint:errcheck // a test listener
+
+	var dialled sync.WaitGroup
+
+	accepted := make(chan struct{}, 4)
+
+	dialled.Go(func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+
+			accepted <- struct{}{}
+
+			_ = conn.Close()
+		}
+	})
+
+	req := source.Request{Kind: source.KindGit, Repository: "ssh://git@" + ln.Addr().String() + "/org/repo.git"}
+
+	for name, creds := range map[string]CredentialsFunc{
+		"no credentials function": nil,
+		"no credentials":          func(context.Context, string) (*Credentials, error) { return nil, nil },
+		"neither key nor agent":   func(context.Context, string) (*Credentials, error) { return &Credentials{SSHUser: "git"}, nil },
+	} {
+		f := New(t.TempDir())
+		if creds != nil {
+			f.SetCredentials(creds)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+
+		if _, err := f.Versions(ctx, req); !errors.Is(err, errNoSSHCredentials) {
+			t.Errorf("%s: Versions() = %v, want errNoSSHCredentials", name, err)
+		}
+
+		cancel()
+	}
+
+	_ = ln.Close()
+	dialled.Wait()
+
+	if len(accepted) > 0 {
+		t.Errorf("the repository was dialled %d times without credentials", len(accepted))
+	}
+}
+
+// A server is not the machine of a user: its host ignores ~/.ssh/config,
+// which go-git reads for the host and the port of every ssh address.
+//
+//nolint:paralleltest // it sets a variable of go-git for the process
+func TestIgnoreSSHConfig(t *testing.T) {
+	saved := gitssh.DefaultSSHConfig
+	t.Cleanup(func() { gitssh.DefaultSSHConfig = saved })
+
+	IgnoreSSHConfig()
+
+	if gitssh.DefaultSSHConfig != nil {
+		t.Errorf("DefaultSSHConfig = %v, want none", gitssh.DefaultSSHConfig)
+	}
 }

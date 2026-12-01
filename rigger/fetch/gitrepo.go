@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -106,18 +107,51 @@ func remoteURL(repo string) (string, error) {
 	return url, nil
 }
 
-// auth returns the authentication of a repository, nil for anonymous.
+// errNoSSHCredentials is the error of an ssh repository its host gives no
+// credentials for: neither a key nor the agent. The core reads no
+// credential of its own (design 12.4); go-git, given none, would read the
+// ssh agent of the process.
+var errNoSSHCredentials = errors.New("no ssh credentials: the host gives a key or the ssh agent for it")
+
+// IgnoreSSHConfig makes the git of the process ignore ~/.ssh/config, which
+// go-git reads for the host and the port of every ssh address, whatever
+// the credentials. A host that is not the machine of a user (a server)
+// calls it once, before it fetches; it holds for the process, as the
+// variable of go-git it sets (plumbing/transport/ssh.DefaultSSHConfig).
+// The rigger program does not: the configuration of its user applies. It
+// sets the variable once, however often it is called.
+func IgnoreSSHConfig() { ignoreSSHConfig() }
+
+var ignoreSSHConfig = sync.OnceFunc(func() { gitssh.DefaultSSHConfig = nil })
+
+// auth returns the authentication of a repository, nil for anonymous. An
+// ssh repository always has one: without credentials it is refused
+// (errNoSSHCredentials).
 func (f *Fetcher) auth(ctx context.Context, repo, url string) (transport.AuthMethod, error) {
+	ssh := SSHRepository(url)
+
 	if f.credentials == nil {
+		if ssh {
+			return nil, fmt.Errorf("%s: %w", source.Redact(repo), errNoSSHCredentials)
+		}
+
 		return nil, nil
 	}
 
 	c, err := f.credentials(ctx, repo)
-	if err != nil || c == nil {
+	if err != nil {
 		return nil, err
 	}
 
-	if !SSHRepository(url) {
+	if c == nil {
+		if ssh {
+			return nil, fmt.Errorf("%s: %w", source.Redact(repo), errNoSSHCredentials)
+		}
+
+		return nil, nil
+	}
+
+	if !ssh {
 		if c.Password == "" {
 			return nil, nil
 		}
@@ -139,8 +173,8 @@ func (f *Fetcher) auth(ctx context.Context, repo, url string) (transport.AuthMet
 }
 
 // sshAuth returns the ssh authentication of credentials: a key, else the
-// agent, with the known hosts given; nil without either. The user is that
-// of the credentials, else of the address, else git.
+// agent, with the known hosts given; errNoSSHCredentials without either.
+// The user is that of the credentials, else of the address, else git.
 func sshAuth(repo, addressUser string, c *Credentials) (transport.AuthMethod, error) {
 	user := cmp.Or(c.SSHUser, addressUser, "git")
 
@@ -177,7 +211,7 @@ func sshAuth(repo, addressUser string, c *Credentials) (transport.AuthMethod, er
 
 		return agent, nil
 	default:
-		return nil, nil
+		return nil, fmt.Errorf("%s: %w", source.Redact(repo), errNoSSHCredentials)
 	}
 }
 

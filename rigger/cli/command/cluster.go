@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
@@ -59,11 +60,27 @@ func clusterEngine(logger *slog.Logger, client *api.Client, namespace string) (*
 	)
 }
 
+// cacheDir is the cache of the rigger program: RIGGER_CACHE_DIR, else
+// rigger in the cache directory of the user. The program reads it; the
+// core reads no environment (design 12.4).
+func cacheDir() (string, error) {
+	if dir := os.Getenv("RIGGER_CACHE_DIR"); dir != "" {
+		return dir, nil
+	}
+
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.Join(dir, "rigger"), nil
+}
+
 // newFetcher returns the fetcher of modules with its cache (RIGGER_CACHE_DIR)
 // and the global registry (RIGGER_GLOBAL_REGISTRY, a git address or a
 // directory).
 func newFetcher() (*fetch.Fetcher, error) {
-	dir, err := fetch.CacheDir()
+	dir, err := cacheDir()
 	if err != nil {
 		return nil, err
 	}
