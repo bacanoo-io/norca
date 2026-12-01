@@ -1564,8 +1564,13 @@ leader's rights. So the core:
     each level again), the length of strings (a string doubled by
     a template in each of many locals), operators and templates without a
     for or a call (the text bounds them: 20,000 operators), and the memory
-    and the stack of the process, which wait for an evaluation in a process
-    of its own (norca's design/rig-integration.md, 4.6d);
+    and the stack of the process. A host bounds those by evaluating in a
+    process of its own (`WithChildEvaluation`, `ServeEvaluations`): the
+    servers of Norca plan each operation so, in `norca rigger-evaluate`,
+    which lowers its maximum stack, on Linux bounds its memory
+    (`rigger.evaluation_max_memory`, 1 GiB), and is killed after
+    `rigger.evaluation_max_time` (60 s) (norca's
+    design/rig-integration.md, 4.6d);
 - touches the network only through `Source` / `Fetcher` and the cluster only
   through the host;
 - keeps a **stable, versioned API** (semver of the Go module); a host built

@@ -33,7 +33,10 @@ parses at most one token for each 16 bytes of the module bound, and a
 symbolic link in a directory on disk is refused. What the steps do not
 bound (the work inside one step over a large value, the length of
 strings, the memory and the stack of the process) is listed in design
-12.4; the memory waits for an evaluation in a process of its own. A
+12.4; the servers of Norca bound the memory and the stack by evaluating
+the plans of each operation in a process of their own (4.6d-2, 2026-12-01:
+`norca rigger-evaluate`, `rigger.evaluation_max_memory` and
+`rigger.evaluation_max_time`). A
 required module's version and `when`, two outputs or checks of one name,
 two lock entries of one source are errors of the load; `var["a"]` is a
 use of `a`. A module takes any file under `examples/` and `tests/`; a

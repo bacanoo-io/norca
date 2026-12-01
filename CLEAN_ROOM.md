@@ -643,3 +643,52 @@ published as a deleted custom object, as a deletion through the object API
 is (`TestStateStore_DeleteNamespaceWithRiggerOperationsEvents`, which got no
 event before). The namespace itself has no topic and publishes nothing, as
 before.
+
+## The process of the evaluations of Rigger
+
+Norca's servers evaluate the modules and stacks of a Rigger operation in a
+process of their own (`design/rig-integration.md` 4.6d, step 4.6d-2): the
+norca binary run again as the hidden command `norca rigger-evaluate`, which
+bounds its own memory and stack, and which the server kills after the time
+limit, so that a stack overflow or an allocation past the memory fails the
+operation instead of ending the server. The work is in Norca files
+(`norca/rigger_child.go`, `norca/rigger_child_linux.go`,
+`norca/rigger_child_other.go`, `command/rigger_evaluate.go`,
+`command/agent/config_rigger.go` and the Rigger files of the operations).
+It adds lines to four files that come from Nomad v1.6.5 (MPL 2.0); the
+commits carry `Source-Rule: independent-development`:
+
+| Commit | File | What changed |
+| --- | --- | --- |
+| `42568d658` | `command/commands.go` | The command `rigger-evaluate` is registered after the command `rigger` |
+| `42568d658` | `main.go` | `rigger-evaluate` is in the list of hidden commands |
+| `42568d658` | `norca/config.go` | The field `RiggerProcessLimits` (the memory and the time of the process) after `RiggerEvaluationSteps` |
+| `e9ee64012` | `command/agent/agent.go` | The limits of the `rigger` block reach the configuration of the server, in a line after that of the steps |
+
+Each line follows the Norca lines next to it (the command `rigger`, the
+hidden commands, the Rigger fields of the configuration of the server and
+their line in `convertServerConfig`) and was written from the Norca tree
+alone. Whether a later Nomad release changed these places was not looked
+up; no HashiCorp source or documentation of a BSL release was opened or
+used. The changed lines are in files of the `bugfix` set of the audit.
+
+What the tests showed before the change (2026-12-01):
+
+```text
+--- FAIL: TestRun_RiggerEvaluateHidden
+    rigger-evaluate is not hidden: ["alloc-status" "check" ... "operator snapshot _state"]
+    Run(rigger-evaluate) = 127, want 1
+--- FAIL: TestRiggerEvaluateCommand
+    rigger-evaluate is a command of norca: expected condition to be true; is false
+--- FAIL: TestHTTP_RiggerChild_Plans
+    expected non-nil error; got nil
+```
+
+What they show after: `TestRun_RiggerEvaluateHidden` and
+`TestRiggerEvaluateCommand` (the command is registered, left out of the
+help, and refuses a command line without its memory),
+`TestAgent_ServerConfig_RiggerProcessLimits` (the limits of the block reach
+the configuration of the server), and `TestHTTP_RiggerChild_Plans` (a plan
+with `evaluation_max_time = "1ns"` fails with "the evaluation process
+ended: it was killed after the time limit of 1ns (rigger.evaluation_max_time
+of the server configuration)").
