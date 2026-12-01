@@ -51,6 +51,9 @@ type riggerHosts struct {
 	// apply applies a release request (a dry run too); Release.Apply in
 	// the process unless set.
 	apply func(*structs.ReleaseApplyRequest, *structs.ReleaseApplyResponse) error
+	// secretUpsert writes a secret; Secret.Upsert in the process unless
+	// set.
+	secretUpsert func(*structs.SecretUpsertRequest, *structs.SecretWriteResponse) error
 }
 
 // RiggerEngine returns an engine of Rigger with the hosts of this server:
@@ -463,10 +466,26 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 		req.CheckIndex = &now.Secret.ModifyIndex
 	}
 
+	upsert := s.h.secretUpsert
+	if upsert == nil {
+		upsert = func(args *structs.SecretUpsertRequest, reply *structs.SecretWriteResponse) error {
+			return s.h.srv.RPC("Secret.Upsert", args, reply)
+		}
+	}
+
 	var resp structs.SecretWriteResponse
 
-	err := s.h.srv.RPC("Secret.Upsert", req, &resp)
-	if !secret.Overwrite && rpcErrorCode(err) == http.StatusConflict {
+	err := upsert(req, &resp)
+	if rpcErrorCode(err) != http.StatusConflict {
+		return err == nil, err
+	}
+
+	switch {
+	case secret.Overwrite && secret.Replaces != nil:
+		// A check and set lost to a write by another since the read: this
+		// one wrote nothing, which is not an error of the port.
+		return false, nil
+	case !secret.Overwrite:
 		// Made meanwhile by another is left as it is. Without a secret
 		// there, the conflict is another one: the write failed.
 		if _, readErr := s.Read(ctx, ns, secret.Path); readErr == nil {
@@ -474,7 +493,7 @@ func (s riggerSecrets) Ensure(ctx context.Context, secret host.Secret) (bool, er
 		}
 	}
 
-	return err == nil, err
+	return false, err
 }
 
 func (s riggerSecrets) Read(ctx context.Context, namespace, path string) (host.Secret, error) {
