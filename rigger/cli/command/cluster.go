@@ -4,6 +4,7 @@
 package command
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"os"
@@ -28,6 +29,13 @@ func newClient(region string) (*api.Client, error) {
 
 	return api.NewClient(cfg)
 }
+
+// namespaceEnv is the namespace of the norca command and of rigger.
+const namespaceEnv = "NORCA_NAMESPACE"
+
+// defaultNamespace is the default of --namespace: NORCA_NAMESPACE, or else
+// default (rigger help environment).
+func defaultNamespace() string { return cmp.Or(os.Getenv(namespaceEnv), "default") }
 
 // queryOptions and writeOptions are the options of a request of the API that
 // ends when ctx is done.

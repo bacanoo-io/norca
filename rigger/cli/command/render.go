@@ -69,7 +69,7 @@ their values not shown. No cluster is needed.`,
 	flags.StringArrayVarP(&f.files, valuesFlag, "f", nil, "a `file` of values (*.vars.hcl); may be given more than once, a later one wins")
 	flags.StringArrayVar(&f.vars, varFlag, nil, "a value, `name=value`; wins over the files; may be given more than once"+varSyntax)
 	flags.StringVar(&f.release, "release", "", "name of the release (default: the name of the module)")
-	flags.StringVar(&f.namespace, namespaceFlag, "default", "namespace of the release")
+	flags.StringVar(&f.namespace, namespaceFlag, defaultNamespace(), "namespace of the release (NORCA_NAMESPACE sets the default)")
 	flags.StringVar(&f.region, regionFlag, "global", "region of the release")
 
 	return cmd

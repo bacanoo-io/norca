@@ -120,7 +120,7 @@ func (a *app) newReleaseSubcommand(doc [4]string) *cobra.Command {
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&namespace, namespaceFlag, "default", "namespace of the release (list: * for all)")
+	flags.StringVar(&namespace, namespaceFlag, defaultNamespace(), "namespace of the release (list: * for all; NORCA_NAMESPACE sets the default)")
 	flags.StringVar(&region, regionFlag, "", "the region to talk to")
 	flags.BoolVar(&opts.adopt, adoptFlag, false, "restore a revision of another manager or stack")
 	flags.DurationVar(&opts.timeout, timeoutFlag, 0, "how long to wait for the tests (default: the servers')")

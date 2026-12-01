@@ -67,7 +67,7 @@ func (a *app) newOperationSubcommand(name, short, long, example string) *cobra.C
 	}
 
 	flags := cmd.Flags()
-	flags.StringVar(&namespace, namespaceFlag, "default", "the namespace of the stack of the operation")
+	flags.StringVar(&namespace, namespaceFlag, defaultNamespace(), "the namespace of the stack of the operation (NORCA_NAMESPACE sets the default)")
 	flags.StringVar(&region, regionFlag, "", "the region of the operation (default: the region of the cluster)")
 	flags.BoolVar(&asJSON, jsonFlag, false, "write the operation as JSON")
 

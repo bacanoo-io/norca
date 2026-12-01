@@ -100,7 +100,7 @@ func addInstallFlags(cmd *cobra.Command) *installFlags {
 	flags.StringArrayVarP(&f.files, valuesFlag, "f", nil, "a `file` of values (*.vars.hcl); may be given more than once")
 	flags.StringArrayVar(&f.vars, varFlag, nil, "a value, `name=value`; may be given more than once"+varSyntax)
 	flags.StringVar(&f.name, "name", "", "name of the release")
-	flags.StringVar(&f.namespace, namespaceFlag, "default", "namespace of the release")
+	flags.StringVar(&f.namespace, namespaceFlag, defaultNamespace(), "namespace of the release (NORCA_NAMESPACE sets the default)")
 	flags.StringVar(&f.region, regionFlag, "", "region of the release (default: the region of the cluster)")
 	flags.StringVar(&f.version, versionFlag, "", `a module by its address: the version `+"`constraint`"+` ("~> 1.2"); none takes the newest`)
 	flags.StringVar(&f.registry, "registry", "", "with --server: a registry of the cluster to install from; the argument is the module as it lists it")

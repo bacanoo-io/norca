@@ -36,7 +36,7 @@ const environmentHelp = `The commands read these variables of the environment.
 The cluster:
   NORCA_ADDR, NORCA_TOKEN, NORCA_REGION, NORCA_NAMESPACE and the TLS
   settings of the norca command (NORCA_CACERT, ...): the cluster the
-  commands talk to.
+  commands talk to. NORCA_NAMESPACE is the default of --namespace.
   RIGGER_SERVER=1      the stack commands plan, apply, status and destroy,
                        install and bundle import go to the servers of the
                        cluster, as with --server.

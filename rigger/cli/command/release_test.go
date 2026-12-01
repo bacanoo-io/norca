@@ -152,3 +152,54 @@ func TestReleaseTest_Help(t *testing.T) {
 		t.Errorf("help = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
 }
+
+// uriRecorder answers every request with 404 and records its method and
+// URI.
+type uriRecorder struct {
+	mu   sync.Mutex
+	uris []string
+}
+
+func (s *uriRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	s.uris = append(s.uris, r.Method+" "+r.URL.RequestURI())
+	s.mu.Unlock()
+
+	http.NotFound(w, r)
+}
+
+// --namespace defaults to NORCA_NAMESPACE, as rigger help environment says,
+// in every command that has it (review 2026-11-28 R29).
+func TestNamespaceFlag_Environment(t *testing.T) {
+	fake := &uriRecorder{}
+
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_NAMESPACE", appsNamespace)
+	t.Setenv(serverEnv, "")
+
+	for _, args := range [][]string{
+		{cmdRelease, "uninstall", riggerRelease},
+		{cmdRelease, cmdTest, riggerRelease},
+		{"operation", cmdStatus, "op1"},
+		{cmdInstall, "web", "--registry", "acme", flagName, riggerRelease, flagServer},
+	} {
+		fake.mu.Lock()
+		fake.uris = nil
+		fake.mu.Unlock()
+
+		var stdout, stderr bytes.Buffer
+
+		_ = Run(t.Context(), args, &stdout, &stderr)
+
+		fake.mu.Lock()
+		uris := strings.Join(fake.uris, ", ")
+		fake.mu.Unlock()
+
+		if !strings.Contains(uris, "namespace="+appsNamespace) || strings.Contains(uris, "namespace=default") {
+			t.Errorf("rigger %s: requests %q, want the namespace %s\nstderr:\n%s", strings.Join(args, " "), uris, appsNamespace, stderr.String())
+		}
+	}
+}
