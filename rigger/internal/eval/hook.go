@@ -70,8 +70,9 @@ func decodeHook(b *hcl.Block, ctx *hcl.EvalContext) (*resource.Hook, hcl.Diagnos
 	}
 
 	if h.Timeout != nil {
-		if _, err := time.ParseDuration(*h.Timeout); err != nil {
-			return nil, hcl.Diagnostics{hookDiag(b.DefRange, fmt.Sprintf("timeout %q is not a duration such as \"5m\".", *h.Timeout))}
+		// The servers refuse a timeout that is not above zero.
+		if d, err := time.ParseDuration(*h.Timeout); err != nil || d <= 0 {
+			return nil, hcl.Diagnostics{hookDiag(b.DefRange, fmt.Sprintf("timeout %q is not a duration above zero, such as \"5m\".", *h.Timeout))}
 		}
 
 		hook.Timeout = *h.Timeout

@@ -442,7 +442,7 @@ written with the quota it names).
 - Hooks stay jobs with a `hook { on = "post-install", weight, timeout,
   delete }` block instead of meta keys. `on` is a phase or a list of them
   (`pre-install`, `post-install`, `pre-upgrade`, `post-upgrade`,
-  `pre-delete`, `post-delete`, `test`), `timeout` a duration, `delete` one
+  `pre-delete`, `post-delete`, `test`), `timeout` a duration above zero, `delete` one
   of `on-success`, `always`, `never`. Rigger takes the block off the job, checks
   it and hands it to the host, which writes it the way its release API reads
   hooks: for Norca today the meta keys `pack.hook`, `pack.hook_weight`,

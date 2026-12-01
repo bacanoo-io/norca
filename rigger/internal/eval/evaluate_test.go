@@ -359,6 +359,17 @@ func functionCases() []evaluateCase {
 			expected: `timeout "soon" is not a duration`,
 		},
 		{
+			// The servers refuse a hook timeout that is not positive.
+			name:     "a hook with a timeout of zero",
+			files:    map[string]string{appNorca: "job \"app\" {\n  hook {\n    on      = \"test\"\n    timeout = \"0s\"\n  }\n}\n"},
+			expected: `timeout "0s" is not a duration above zero`,
+		},
+		{
+			name:     "a hook with a negative timeout",
+			files:    map[string]string{appNorca: "job \"app\" {\n  hook {\n    on      = \"test\"\n    timeout = \"-1m\"\n  }\n}\n"},
+			expected: `timeout "-1m" is not a duration above zero`,
+		},
+		{
 			name:     "a hook on a policy",
 			files:    map[string]string{xACL: "policy \"x\" {\n  hook {\n    on = \"test\"\n  }\n}\n"},
 			expected: "A hook is a job with a hook block, not a resource of kind acl-policy",
