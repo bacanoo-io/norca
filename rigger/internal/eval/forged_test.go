@@ -79,7 +79,6 @@ func TestFunctions_ForgedReference(t *testing.T) {
 		"files/forged.txt": {Data: []byte(forged)},
 		"files/plain.tpl":  {Data: []byte("x=${v}")},
 	}
-	funcs := moduleFunctions(fsys, 1<<20, newBudget(t.Context(), StepLimit{}))
 	escaped := strings.NewReplacer(string(rune(0xE000)), `\ue000`, string(rune(0xE001)), `\ue001`).Replace(forged)
 
 	tests := []struct {
@@ -108,6 +107,9 @@ func TestFunctions_ForgedReference(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
+			// A budget is of one evaluation, which runs in one goroutine.
+			funcs := moduleFunctions(fsys, 1<<20, newBudget(t.Context(), StepLimit{}))
 
 			_, err := funcs[tt.fn].Call(tt.args)
 			if (err != nil) != tt.fails {
