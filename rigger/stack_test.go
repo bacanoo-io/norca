@@ -938,3 +938,62 @@ func TestStack_DisabledNotInstalled(t *testing.T) {
 		t.Errorf("warnings = %q, want none", warnings)
 	}
 }
+
+// countingSecrets is the secret store of the stack tests that counts the
+// writes of each secret.
+type countingSecrets struct {
+	*fakeCluster
+
+	writes map[string]int
+}
+
+func (c *countingSecrets) Ensure(ctx context.Context, s host.Secret) (bool, error) {
+	written, err := c.fakeCluster.Ensure(ctx, s)
+	if written {
+		c.writes[s.Path]++
+	}
+
+	return written, err
+}
+
+// A secret with overwrite = true whose items are those of the store is
+// kept: the plan after an apply has nothing to do, and an apply does not
+// write a new version of it (review 2026-11-28 R18). Other items are an
+// overwrite.
+func TestStack_OverwriteSecretKeptWhenEqual(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	c := &countingSecrets{fakeCluster: f, writes: map[string]int{}}
+
+	e, err := rigger.New(rigger.WithReleases(f), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := stackFiles(twoReleases)
+	files["s/secrets.hcl"] = &fstest.MapFile{Data: []byte(
+		"secret \"apps/db\" {\n  items     = { password = \"!generate:db\", size = var.size }\n  overwrite = true\n}\n")}
+
+	if _, diags := e.ApplyStack(t.Context(), planOf(t, e, files, nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	again := planOf(t, e, files, nil)
+	if len(again.Secrets) != 1 || again.Secrets[0].Action != "keep" || again.HasChanges() {
+		t.Errorf("plan after apply: secrets %+v, has changes %t; want the secret kept and nothing to do", again.Secrets, again.HasChanges())
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), again, rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if got := c.writes["apps/db"]; got != 1 {
+		t.Errorf("the secret was written %d times, want once", got)
+	}
+
+	bigger := planOf(t, e, files, rigger.Values{"size": {Value: ctyNumber(3)}})
+	if len(bigger.Secrets) != 1 || bigger.Secrets[0].Action != "overwrite" {
+		t.Errorf("plan with another size: secrets %+v, want the secret overwritten", bigger.Secrets)
+	}
+}

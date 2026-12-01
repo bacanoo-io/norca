@@ -227,15 +227,19 @@ func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 }
 
 // applySecrets creates the secrets of the stack, or overwrites those that
-// say so.
+// say so and whose items the plan found to differ. A secret the plan keeps
+// is only created again when it is gone since: its items are not written
+// as a new version.
 func (e *Engine) applySecrets(ctx context.Context, plan *StackPlan) error {
-	for _, s := range plan.secrets {
+	for i, s := range plan.secrets {
 		items := make(map[string]host.Sensitive, len(s.Items))
 		for _, k := range slices.Sorted(maps.Keys(s.Items)) {
 			items[k] = host.NewSensitive(s.Items[k])
 		}
 
-		if _, err := e.secrets.Ensure(ctx, host.Secret{Path: s.Path, Items: items, Overwrite: s.Overwrite}); err != nil {
+		overwrite := s.Overwrite && (i >= len(plan.Secrets) || plan.Secrets[i].Action != secretKeep)
+
+		if _, err := e.secrets.Ensure(ctx, host.Secret{Path: s.Path, Items: items, Overwrite: overwrite}); err != nil {
 			return fmt.Errorf("secret %s: %w", s.Path, err)
 		}
 	}

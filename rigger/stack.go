@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math/big"
 	"slices"
 
@@ -296,7 +297,7 @@ func (p *StackPlan) HasChanges() bool {
 	}
 
 	for _, s := range p.Secrets {
-		if s.Action != "keep" {
+		if s.Action != secretKeep {
 			return true
 		}
 	}
@@ -701,25 +702,39 @@ func releaseDigest(req host.ApplyRequest, region string, values cty.Value) (stri
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
+// The actions of the plan of a secret (SecretPlan.Action).
+const (
+	secretCreate    = "create"
+	secretKeep      = "keep"
+	secretOverwrite = "overwrite"
+)
+
 // planSecrets reads the secrets of the stack: create the missing ones,
-// keep or overwrite the others.
+// keep the others, and overwrite those that say so and whose items differ
+// from the store's. The plans are in the order of plan.secrets.
 func (e *Engine) planSecrets(ctx context.Context, plan *StackPlan) error {
 	for _, s := range plan.secrets {
-		_, err := e.secrets.Read(ctx, s.Path)
+		now, err := e.secrets.Read(ctx, s.Path)
 
 		switch {
 		case errors.Is(err, host.ErrNotFound):
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: "create"})
+			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretCreate})
 		case err != nil:
 			return fmt.Errorf("secret %s: %w", s.Path, err)
-		case s.Overwrite:
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: "overwrite"})
+		case s.Overwrite && !sameItems(s.Items, now):
+			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretOverwrite})
 		default:
-			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: "keep"})
+			plan.Secrets = append(plan.Secrets, SecretPlan{Path: s.Path, Action: secretKeep})
 		}
 	}
 
 	return nil
+}
+
+// sameItems reports whether the items of a secret of the stack are those
+// the store holds.
+func sameItems(items map[string]string, now map[string]host.Sensitive) bool {
+	return maps.EqualFunc(items, now, func(a string, b host.Sensitive) bool { return a == b.Reveal() })
 }
 
 // generateAlphabet are the characters of a generated value.
