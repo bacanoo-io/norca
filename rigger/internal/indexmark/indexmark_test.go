@@ -104,3 +104,20 @@ func TestRewrite_NestedKeys(t *testing.T) {
 		t.Fatalf("Value() = %#v, %v", v, diags)
 	}
 }
+
+// An error of the key is reported once: the key is evaluated with the
+// collection too, and its diagnostics there are the same as those of the
+// index (review of fix/rigger-review-2026-12-01, item A8).
+func TestRewrite_KeyErrorsOnce(t *testing.T) {
+	t.Parallel()
+
+	ctx := &hcl.EvalContext{Variables: map[string]cty.Value{
+		"table": cty.ObjectVal(map[string]cty.Value{"k": cty.StringVal("v")}),
+		"var":   cty.EmptyObjectVal,
+	}}
+
+	_, diags := eval(t, `table[var.nope]`, ctx)
+	if len(diags) != 1 || !strings.Contains(diags.Error(), "Unsupported attribute") {
+		t.Errorf("Value() = %v, want the one error of the key", diags)
+	}
+}

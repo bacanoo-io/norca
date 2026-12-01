@@ -42,7 +42,8 @@ func passAll(name string) function.Parameter {
 // The operations of the rewritten index expressions. They never change, as
 // the operations of hclsyntax.
 var (
-	// markByKey gives the collection with the marks of the key.
+	// markByKey gives the collection with the marks of the key; markedByKey
+	// does what it does without the diagnostics of the key.
 	markByKey = &hclsyntax.Operation{
 		Type: cty.DynamicPseudoType,
 		Impl: function.New(&function.Spec{
@@ -95,8 +96,29 @@ func Rewrite(n hclsyntax.Node) {
 			continue
 		}
 
-		e.Collection = &hclsyntax.BinaryOpExpr{LHS: e.Collection, Op: markByKey, RHS: e.Key, SrcRange: e.Collection.Range()}
+		e.Collection = &markedByKey{BinaryOpExpr: &hclsyntax.BinaryOpExpr{
+			LHS: e.Collection, Op: markByKey, RHS: e.Key, SrcRange: e.Collection.Range(),
+		}}
 	}
+}
+
+// markedByKey is the operation of the collection and the key of an index,
+// whose diagnostics are those of the collection: the index evaluates the
+// key again and reports its errors, which were reported twice (review of
+// fix/rigger-review-2026-12-01, A8). A walk of the syntax sees the
+// collection and the key.
+type markedByKey struct {
+	*hclsyntax.BinaryOpExpr
+}
+
+// Value evaluates the operation without the diagnostics of the key.
+func (e *markedByKey) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
+	coll, diags := e.LHS.Value(ctx)
+	key, _ := e.RHS.Value(ctx) // the index reports what the key gives
+
+	_, marks := key.UnmarkDeep()
+
+	return coll.WithMarks(marks), diags
 }
 
 // holdsIndex reports an index expression under n.
