@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/rigger/index"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -171,8 +172,8 @@ func TestFetcher_IndexTreeInUseKept(t *testing.T) {
 	t.Parallel()
 
 	cache := t.TempDir()
-	first := repoOnDisk(t, map[string]string{"advisories.json": `{"advisories": []}`}, "v1")
-	second := repoOnDisk(t, map[string]string{"advisories.json": `{"advisories": []}` + "\n"}, "v1")
+	first := repoOnDisk(t, map[string]string{index.AdvisoriesFile: `{"advisories": []}`}, "v1")
+	second := repoOnDisk(t, map[string]string{index.AdvisoriesFile: `{"advisories": []}` + "\n"}, "v1")
 
 	f := New(cache)
 	f.SetGlobalRegistry("file://" + filepath.ToSlash(first))

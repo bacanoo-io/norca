@@ -247,6 +247,9 @@ func TestPathOrAddress(t *testing.T) {
 		"norca/README.md":           "a directory named as a namespace\n",
 	}))
 
+	// noSuch is no directory here and no address.
+	const noSuch = "stacks/no/such"
+
 	tests := []struct {
 		args []string
 		// fetched is set for an argument taken as an address: the global
@@ -256,14 +259,15 @@ func TestPathOrAddress(t *testing.T) {
 		missing string
 	}{
 		{args: []string{cmdInstall, "norca/redis", flagName, "x"}, fetched: true},
-		{args: []string{cmdStack, "validate", "norca/platform"}, fetched: true},
-		{args: []string{cmdStack, "validate", "stacks/nosuch"}, fetched: true},
+		{args: []string{cmdStack, cmdValidate, "norca/platform"}, fetched: true},
+		{args: []string{cmdStack, cmdValidate, "stacks/nosuch"}, fetched: true},
 		{args: []string{cmdInstall, "./norca/redis", flagName, "x"}, missing: "norca/redis"},
-		{args: []string{cmdStack, "validate", "./stacks/nosuch"}, missing: "stacks/nosuch"},
-		{args: []string{cmdStack, "validate", "stacks/no/such"}, missing: "stacks/no/such"},
-		{args: []string{cmdInstall, "stacks/no/such", flagName, "x"}, missing: "stacks/no/such"},
+		{args: []string{cmdStack, cmdValidate, "./stacks/nosuch"}, missing: "stacks/nosuch"},
+		{args: []string{cmdStack, cmdValidate, noSuch}, missing: noSuch},
+		{args: []string{cmdInstall, noSuch, flagName, "x"}, missing: noSuch},
 	}
 
+	//nolint:paralleltest // the subtests share the environment and the working directory (t.Setenv, t.Chdir)
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			code, stdout, stderr := riggerRunAll(t, tt.args...)

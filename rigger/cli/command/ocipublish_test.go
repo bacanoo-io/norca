@@ -160,7 +160,10 @@ func TestRun_OCIPublishWithoutRepository(t *testing.T) {
 
 	outside := writeTree(t, map[string]string{metadataFile: greeterModule})
 	inside := filepath.Join(greeterRepo(t, bundledVersion), "modules", "greeter")
-	noGit := func(t *testing.T) { t.Setenv("PATH", t.TempDir()) }
+	noGit := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("PATH", t.TempDir())
+	}
 
 	tests := []struct {
 		name   string
@@ -175,6 +178,7 @@ func TestRun_OCIPublishWithoutRepository(t *testing.T) {
 		{name: "no git in a repository", module: inside, path: noGit, warns: true},
 	}
 
+	//nolint:paralleltest // the subtests set the PATH (t.Setenv)
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.path(t)
@@ -230,6 +234,7 @@ func TestRun_OCIPublishFirstWhereReadsAreDenied(t *testing.T) {
 
 	module := writeTree(t, map[string]string{metadataFile: greeterModule})
 
+	//nolint:paralleltest // the subtests share the cache of the program (t.Setenv)
 	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			var pushed atomic.Bool

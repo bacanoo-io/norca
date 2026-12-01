@@ -22,6 +22,9 @@ const (
 	// listedGreeting is what rigger index update says of the stack
 	// greeting 1.0.0.
 	listedGreeting = "listed stack acme/greeting 1.0.0"
+	// taggedGreeter12 is what a publish of the greeter 1.2.0 says of its
+	// tag.
+	taggedGreeter12 = "as greeter/v1.2.0"
 	// childOutputs is a file of the child module of childRepo.
 	childOutputs = "lib/x/outputs.hcl"
 )
@@ -429,9 +432,13 @@ func TestPublishStack_NoValueFile(t *testing.T) {
 	}
 }
 
-// germanNotGit is what git says in German outside a repository (LANGUAGE=de
-// with its translations installed).
-const germanNotGit = "Schwerwiegend: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git"
+const (
+	// germanNotGit is what git says in German outside a repository
+	// (LANGUAGE=de with its translations installed).
+	germanNotGit = "Schwerwiegend: Kein Git-Repository (oder irgendeines der Elternverzeichnisse): .git"
+	// gitProgram is the name of the git program.
+	gitProgram = "git"
+)
 
 // fakeGit puts a git program first on the PATH that answers every command
 // as git does outside a repository, in German: the text on stderr and the
@@ -441,9 +448,9 @@ func fakeGit(t *testing.T) {
 
 	dir := t.TempDir()
 
-	name, script := "git", "#!/bin/sh\necho '"+germanNotGit+"' >&2\nexit 128\n"
+	name, script := gitProgram, "#!/bin/sh\necho '"+germanNotGit+"' >&2\nexit 128\n"
 	if runtime.GOOS == "windows" {
-		name, script = "git.bat", "@echo "+germanNotGit+" 1>&2\r\n@exit /b 128\r\n"
+		name, script = gitProgram+".bat", "@echo "+germanNotGit+" 1>&2\r\n@exit /b 128\r\n"
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil { //nolint:gosec // G306: a program of the test
@@ -455,6 +462,8 @@ func fakeGit(t *testing.T) {
 
 // A module in no repository is told so whatever language git speaks: the
 // text of git is not read (review 2026-12-01 round 2 C1).
+//
+//nolint:paralleltest // fakeGit sets the PATH (t.Setenv)
 func TestPublishGit_NotGitInAnyLanguage(t *testing.T) {
 	module := writeTree(t, map[string]string{metadataFile: greeterModule})
 

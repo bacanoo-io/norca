@@ -343,7 +343,7 @@ func TestRun_IndexUpdate_NotWrittenNotListed(t *testing.T) {
 	writeFile(t, nsFile, ns)
 
 	setVersion(t, repo, "1.2.0")
-	riggerRun(t, exitOK, []string{"as greeter/v1.2.0"}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", filepath.Join(keys, "acme.key"))
+	riggerRun(t, exitOK, []string{taggedGreeter12}, "module", "publish", filepath.Join(repo, "modules", "greeter"), "-key", filepath.Join(keys, "acme.key"))
 
 	code, stdout, stderr := riggerRunAll(t, "index", "update", "-dir", reg, "-today", "2026-11-19")
 	if code != exitError || !strings.Contains(stderr, "namespace acme") {
