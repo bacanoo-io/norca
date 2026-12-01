@@ -3,7 +3,9 @@
 2026-12-01, a review of the fixes found more (engine, hosts, servers); what
 changed holds over what is below. The generated values of a part that
 names its own namespace are kept in
-`rigger/stacks/<stack namespace>/<stack>/generated` there, and a secret
+`rigger/stacks/<stack namespace>/<stack>/generated` there (one kept in
+the namespace of the stack before is read there and carried over by the
+next apply), and a secret
 belongs to the stack that created it (in Norca the label `rigger.stack`):
 a plan refuses a secret of another stack, and adopt does not take one
 over.

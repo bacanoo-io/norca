@@ -299,6 +299,55 @@ func TestStack_PartGeneratedValuesOfItsStack(t *testing.T) {
 	}
 }
 
+// The generated values of a part that names its own namespace were kept in
+// the namespace of the stack before (<part>-<name> in
+// rigger/stacks/<stack>/generated): a plan reads them there when its own
+// place has none, and the apply carries them over, instead of generating
+// another password for a database that has the old one (review of
+// fix/rigger-review-2026-12-01, item B2).
+func TestStack_PartGeneratedValuesOfBefore(t *testing.T) {
+	t.Parallel()
+
+	cluster := newFakeCluster()
+	cluster.secrets[secretKey(defaultKey, "rigger/stacks/site/generated")] = map[string]host.Sensitive{
+		"data-pw": host.NewSensitive("of before"), "db": host.NewSensitive("of the stack"),
+	}
+
+	e, err := rigger.New(rigger.WithReleases(cluster), rigger.WithSecrets(cluster), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithFetcher(repoFetcher{tree: dataInItsNamespace(true), version: publishedVersion}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	files := syncedStack(t, e, siteStack)
+
+	plan := planOf(t, e, files, nil)
+	if len(plan.Generate) != 0 {
+		t.Errorf("the plan generates %v, want the values of before", plan.Generate)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	db := cluster.releases[host.ReleaseRef{Namespace: "data", Name: "data-db"}]
+	if len(db) != 1 || db[0].Secrets["db"]["password"].Reveal() != "of before" {
+		t.Errorf("the release data-db was applied without the password of before")
+	}
+
+	if got := cluster.secrets[secretKey("data", "admin")]["password"].Reveal(); got != "of before" {
+		t.Errorf("the secret data/admin holds %q, want the password of before", got)
+	}
+
+	if got := cluster.secrets[secretKey("data", "rigger/stacks/default/site/generated")]["data-pw"].Reveal(); got != "of before" {
+		t.Errorf("the apply carried %q over into the namespace of the part, want the password of before", got)
+	}
+
+	if again := planOf(t, e, files, nil); again.HasChanges(false) {
+		t.Errorf("a plan after the apply has changes: %s, generate %v, secrets %+v", actions(again), again.Generate, again.Secrets)
+	}
+}
+
 // A secret of a part that another stack holds is refused at the plan, with
 // the stack that holds it: the stack site of the namespace other would
 // write, or keep, the secret admin of the namespace data that the stack

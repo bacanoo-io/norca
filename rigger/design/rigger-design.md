@@ -2240,7 +2240,9 @@ Phase 6 as built (2026-11-18), the global registry:
   `rigger/stacks/<stack namespace>/<stack>/generated` of that namespace,
   since two stacks of one name in two namespaces may each have a part there
   (decided 2026-12-01; `host.Secret` and `Secrets.Read` name the
-  namespace). A secret belongs to the stack that created it
+  namespace). A value of such a part that is not there yet is read where it
+  was kept before, as `<part>-<name>` of the stack's own namespace, and the
+  next apply carries it over. A secret belongs to the stack that created it
   (`host.Secret.Owner`; in Norca the label `rigger.stack` of the secret): a
   plan refuses a secret another stack owns and names it, and adopt does not
   take a secret over (a person hands one over by changing the label); a

@@ -303,9 +303,13 @@ type StackPlan struct {
 	Outputs  []Output `json:"outputs"`
 
 	namespace string
-	// generated are the values of Generate by name; generatedIn the
-	// namespace each lives in (the stack's, or a part's).
+	// generated are the values of Generate and carry by name; generatedIn
+	// the namespace each lives in (the stack's, or a part's).
 	generated, generatedIn map[string]string
+	// carry are the values of parts read in the namespace of the stack,
+	// where they were kept before: the apply writes them into the
+	// namespace of their part.
+	carry []string
 	// commit is the commit of the files of the stack (Stack.sourceCommit).
 	commit  string
 	secrets []eval.StackSecret
@@ -418,6 +422,19 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 
 	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(namespace, name string) (string, bool) {
 		if v, ok := existing[namespace][name]; ok {
+			return v, true
+		}
+
+		// A value of a part that names its own namespace was kept in the
+		// namespace of the stack before (<part>-<name>): it is read there
+		// and the apply carries it over (review of
+		// fix/rigger-review-2026-12-01, item B2).
+		if v, ok := existing[plan.namespace][name]; ok && namespace != plan.namespace {
+			if _, ok := plan.generated[name]; !ok {
+				plan.generated[name] = v
+				plan.carry = append(plan.carry, name)
+			}
+
 			return v, true
 		}
 

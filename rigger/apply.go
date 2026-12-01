@@ -257,13 +257,13 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 	return outcome, nil
 }
 
-// applyGenerated writes the values the plan generated into the secret of
-// the generated values of each namespace they live in, keeping those
-// already there.
+// applyGenerated writes the values the plan generated, and those it carries
+// over into the namespace of their part, into the secret of the generated
+// values of each namespace they live in, keeping those already there.
 func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 	byNamespace := map[string][]string{}
 
-	for _, name := range plan.Generate {
+	for _, name := range slices.Concat(plan.Generate, plan.carry) {
 		ns := cmp.Or(plan.generatedIn[name], plan.namespace)
 		byNamespace[ns] = append(byNamespace[ns], name)
 	}
@@ -277,9 +277,11 @@ func (e *Engine) applyGenerated(ctx context.Context, plan *StackPlan) error {
 	return nil
 }
 
-// writeGenerated writes the values of names the plan generated into the
-// secret of the generated values of a namespace: a check and set on the
-// values it read, so that of two runs only one stores its values.
+// writeGenerated writes the values of names the plan generated or carries
+// over into the secret of the generated values of a namespace: a check and
+// set on the values it read, so that of two runs only one stores its
+// values. A value carried over that another run stored already is no
+// conflict.
 func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace string, names []string) error {
 	existing, err := e.readGenerated(ctx, plan.namespace, plan.Stack, namespace)
 	if err != nil {
@@ -291,12 +293,23 @@ func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace 
 		items[k], read[k] = host.NewSensitive(v), host.NewSensitive(v)
 	}
 
+	written := 0
+
 	for _, name := range names {
-		if _, ok := existing[name]; ok {
+		if v, ok := existing[name]; ok {
+			if slices.Contains(plan.carry, name) && v == plan.generated[name] {
+				continue
+			}
+
 			return ErrGeneratedMeanwhile
 		}
 
 		items[name] = host.NewSensitive(plan.generated[name])
+		written++
+	}
+
+	if written == 0 {
+		return nil
 	}
 
 	secret := host.Secret{
@@ -306,13 +319,13 @@ func (e *Engine) writeGenerated(ctx context.Context, plan *StackPlan, namespace 
 		secret.Overwrite, secret.Replaces = true, read
 	}
 
-	written, err := e.secrets.Ensure(ctx, secret)
+	stored, err := e.secrets.Ensure(ctx, secret)
 	if err != nil {
 		return err
 	}
 
 	// The values of this plan are stored, or none of it is applied.
-	if !written {
+	if !stored {
 		return ErrGeneratedMeanwhile
 	}
 
