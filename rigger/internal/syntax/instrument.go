@@ -5,6 +5,7 @@ package syntax
 
 import (
 	"errors"
+	"math"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
@@ -31,17 +32,31 @@ const SummaryStopped = "Evaluation stopped"
 // within bounds, where HCL itself has no hook: the collection of each for
 // expression and the source of each splat are wrapped (countedExpr), so
 // that the items they iterate over are counted as steps before the
-// iteration, and a for is refused where a constant is read; an arithmetic
-// operator, the minus before an operand too, checks the digits of its
-// result (checkedOps). The text is
-// changed once, as it is parsed, before anyone else holds it.
+// iteration, an item of a for as many steps as its body has nodes, and a
+// for is refused where a constant is read; the body of a for looks at the
+// time with each item (clockedExpr); an arithmetic operator, the minus
+// before an operand too, checks the digits of its result (checkedOps). The
+// text is changed once, as it is parsed, before anyone else holds it.
 func instrument(node hclsyntax.Node) {
 	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
 		switch e := n.(type) {
 		case *hclsyntax.ForExpr:
-			e.CollExpr = counted(e.CollExpr, true)
+			// The body is counted as it is written, before the nodes of
+			// the instrumentation are added to it.
+			perItem := 1 + nodes(e.KeyExpr) + nodes(e.ValExpr) + nodes(e.CondExpr)
+			e.CollExpr = counted(e.CollExpr, true, perItem)
+
+			// The expression evaluated first for each item.
+			switch {
+			case e.CondExpr != nil:
+				e.CondExpr = clocked(e.CondExpr)
+			case e.KeyExpr != nil:
+				e.KeyExpr = clocked(e.KeyExpr)
+			default:
+				e.ValExpr = clocked(e.ValExpr)
+			}
 		case *hclsyntax.SplatExpr:
-			e.Source = counted(e.Source, false)
+			e.Source = counted(e.Source, false, 1)
 		case *hclsyntax.BinaryOpExpr:
 			if op, ok := checkedOps[e.Op]; ok {
 				e.Op = op
@@ -56,8 +71,26 @@ func instrument(node hclsyntax.Node) {
 	})
 }
 
-// counted wraps expr in a countedExpr, once.
-func counted(expr hclsyntax.Expression, isFor bool) hclsyntax.Expression {
+// nodes is the number of the nodes of the syntax of expr, 0 for none.
+func nodes(expr hclsyntax.Expression) int64 {
+	if expr == nil {
+		return 0
+	}
+
+	var n int64
+
+	_ = hclsyntax.VisitAll(expr, func(hclsyntax.Node) hcl.Diagnostics {
+		n++
+
+		return nil
+	})
+
+	return n
+}
+
+// counted wraps expr in a countedExpr that counts perItem steps for each
+// item, once.
+func counted(expr hclsyntax.Expression, isFor bool, perItem int64) hclsyntax.Expression {
 	if _, done := expr.(*countedExpr); done {
 		return expr
 	}
@@ -65,6 +98,7 @@ func counted(expr hclsyntax.Expression, isFor bool) hclsyntax.Expression {
 	return &countedExpr{
 		ParenthesesExpr: &hclsyntax.ParenthesesExpr{Expression: expr, SrcRange: expr.Range()},
 		isFor:           isFor,
+		perItem:         perItem,
 	}
 }
 
@@ -76,6 +110,9 @@ type countedExpr struct {
 
 	// isFor is set for the collection of a for expression.
 	isFor bool
+	// perItem is the steps of an item: 1 and the nodes of the body of a
+	// for, which takes no step of its own when it is operators only.
+	perItem int64
 }
 
 // Value counts the items of the collection with the step function of ctx,
@@ -106,19 +143,68 @@ func (e *countedExpr) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
 		return v, diags
 	}
 
-	_, err := step.Call([]cty.Value{cty.NumberIntVal(Items(v))})
+	if stopped, more := takeSteps(step, mulSteps(Items(v), e.perItem), e.SrcRange); stopped {
+		return cty.DynamicVal, append(diags, more...)
+	}
+
+	return v, diags
+}
+
+// takeSteps takes n steps with the step function: past the bound it reports
+// that the evaluation is stopped, with the diagnostic of why the first time.
+func takeSteps(step function.Function, n int64, rng hcl.Range) (bool, hcl.Diagnostics) {
+	_, err := step.Call([]cty.Value{cty.NumberIntVal(n)})
 
 	switch {
 	case err == nil:
-		return v, diags
+		return false, nil
 	case errors.Is(err, ErrStopped):
-		return cty.DynamicVal, diags
+		return true, nil
 	}
 
-	return cty.DynamicVal, append(diags, &hcl.Diagnostic{
+	return true, hcl.Diagnostics{{
 		Severity: hcl.DiagError, Summary: SummaryStopped,
-		Detail: "The evaluation was stopped: " + err.Error() + ".", Subject: e.SrcRange.Ptr(),
-	})
+		Detail: "The evaluation was stopped: " + err.Error() + ".", Subject: rng.Ptr(),
+	}}
+}
+
+// mulSteps multiplies two counts that are not negative without overflow.
+func mulSteps(a, b int64) int64 {
+	if a != 0 && b > math.MaxInt64/a {
+		return math.MaxInt64
+	}
+
+	return a * b
+}
+
+// clocked wraps expr in a clockedExpr, once.
+func clocked(expr hclsyntax.Expression) hclsyntax.Expression {
+	if _, done := expr.(*clockedExpr); done {
+		return expr
+	}
+
+	return &clockedExpr{ParenthesesExpr: &hclsyntax.ParenthesesExpr{Expression: expr, SrcRange: expr.Range()}}
+}
+
+// clockedExpr is the expression of the body of a for evaluated first for
+// each item. Its steps were counted before the iteration (countedExpr); it
+// looks at the time, with a step of none, so that a body of operators only,
+// which calls no function, stops at the time of the evaluation too. Once
+// the evaluation is stopped it is not evaluated: the items left are skipped
+// at once.
+type clockedExpr struct {
+	*hclsyntax.ParenthesesExpr
+}
+
+// Value evaluates the expression unless the evaluation is past its bound.
+func (e *clockedExpr) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
+	if step, ok := stepFunction(ctx); ok {
+		if stopped, diags := takeSteps(step, 0, e.SrcRange); stopped {
+			return cty.DynamicVal, diags
+		}
+	}
+
+	return e.Expression.Value(ctx)
 }
 
 // stepFunction is the step function of ctx or of a context around it.

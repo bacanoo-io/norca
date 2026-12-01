@@ -1517,12 +1517,17 @@ leader's rights. So the core:
   - **Steps** (`Limits.Steps`, 1,000,000 unless the host sets another; on
     the servers `rigger.evaluation_max_steps` of the `rigger` block, named
     in the error): a call of a function, an item of the collection a
-    function returns, an item a for expression or a splat iterates over,
-    counted before the iteration; `setproduct`, `format`, `formatlist` and
+    function returns, an item a splat iterates over, and for an item a
+    for expression iterates over one step and one for each node of its
+    body as it is written (the key, the value and the condition, since
+    2026-12-01, review of fix/rigger-review-2026-12-01, A4: a body of
+    operators only takes no step of its own), counted before the
+    iteration; `setproduct`, `format`, `formatlist` and
     `indent` are counted by the items and the characters of padding they
     would make, before they make them (`range` makes at most 1024).
   - **Time** (`Limits.Duration`, 30 s): looked at with each step, inside
-    one expression too, and between locals, resources and copies;
+    one expression too, with each item of a for expression, and between
+    locals, resources and copies;
     `ValidateStack` holds it too. Steps and time are of one evaluation: a
     module with its child modules, a stack with its parts and releases, a
     test, the rules of the variables, the trust blocks of a stack.

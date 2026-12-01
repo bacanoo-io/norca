@@ -118,6 +118,72 @@ func TestEvaluate_TimeInsideAnExpression(t *testing.T) {
 	}
 }
 
+// operators is a sum of n terms of a, an expression of operators only.
+func operators(n int) string {
+	return strings.Repeat("a + ", n-1) + "a"
+}
+
+// The body of a for expression is counted with its items: each item
+// takes a step for each node of the body, before the iteration. A body of
+// operators only took no step of its own, and 100,000 items of 2000
+// operators each ran three minutes (review of fix/rigger-review-2026-12-01,
+// item A4).
+func TestEvaluate_StepsOfTheBody(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		local    string
+		expected string
+	}{
+		{name: "a small body", local: "[for a in range(100) : a + 1]"},
+		{name: "a body of operators", local: "[for a in range(1000) : " + operators(20) + "]", expected: "more than 10000 steps"},
+		{name: "a condition of operators", local: "[for a in range(1000) : a if " + operators(20) + " > 0]", expected: "more than 10000 steps"},
+		{name: "a key of operators", local: "{ for a in range(1000) : " + operators(20) + " => a... }", expected: "more than 10000 steps"},
+		{name: "in a template", local: "\"%{for a in range(1000)}${" + operators(20) + "}%{endfor}\"", expected: "more than 10000 steps"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			diags := evaluateFiles(t, stepsEngine(t, 10000, time.Minute), fstest.MapFS{
+				localsFile: {Data: []byte("locals {\n  x = " + tt.local + "\n}\n")},
+			})
+
+			switch {
+			case tt.expected == "" && diags.HasErrors():
+				t.Errorf("Evaluate() = %v", diags)
+			case tt.expected != "" && !strings.Contains(diags.Error(), tt.expected):
+				t.Errorf("Evaluate() = %.300q, want %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}
+
+// The time is looked at with each item of a for expression, whose body may
+// take no step: with steps hardly bounded, the evaluation stops at its
+// time (review of fix/rigger-review-2026-12-01, item A4).
+func TestEvaluate_TimeInsideTheBodyOfAFor(t *testing.T) {
+	t.Parallel()
+
+	e := stepsEngine(t, 1<<40, 500*time.Millisecond)
+	start := time.Now()
+
+	diags := evaluateFiles(t, e, fstest.MapFS{
+		localsFile: {Data: []byte("locals {\n  items = setproduct(range(1000), range(100))\n" +
+			"  big   = length([for p in local.items : " + strings.ReplaceAll(operators(200), "a", "p[0]") + "])\n}\n")},
+	})
+
+	if took := time.Since(start); took > 5*time.Second {
+		t.Errorf("Evaluate() took %s against a limit of 500ms", took)
+	}
+
+	if !strings.Contains(diags.Error(), "deadline exceeded") {
+		t.Errorf("Evaluate() = %.300q, want the evaluation stopped by its time", diags.Error())
+	}
+}
+
 // The rules of the variables are bounded as the evaluation is.
 func TestCheckValues_Steps(t *testing.T) {
 	t.Parallel()

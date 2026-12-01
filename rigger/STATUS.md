@@ -22,10 +22,11 @@ of other releases only where the plan lists them.
 R8, R48 to R53); what changed holds over what is below. An evaluation
 counts its steps (`Limits.Steps`, 1,000,000; on the servers
 `rigger.evaluation_max_steps`): each call of a function, each item a
-function returns or a for expression or a splat iterates over, and for
+function returns or a splat iterates over, each item a for expression
+iterates over as many steps as its body has nodes, and for
 `setproduct`, `format`, `formatlist` and `indent` what they would make,
 before they make it; its time is looked at with each step, inside one
-expression too. A for expression where a constant is read is refused. A
+expression too, and with each item of a for expression. A for expression where a constant is read is refused. A
 number of more than 1000 digits is an error where it is computed. A load
 parses at most one token for each 16 bytes of the module bound, and a
 symbolic link in a directory on disk is refused. What the steps do not
