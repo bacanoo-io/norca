@@ -97,6 +97,49 @@ func TestParseConfig_AtBound(t *testing.T) {
 	}
 }
 
+// nestedFor is a for expression nested n deep over ten items: ten times the
+// work for each level, in a few dozen bytes.
+func nestedFor(n int) string {
+	return strings.Repeat("[for a in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] : ", n) + "0" + strings.Repeat("]", n)
+}
+
+// Where a constant is read, an expression is evaluated without a context:
+// a for expression is refused there, before it iterates (review 2026-11-28
+// R3), in a text and in a template alike. With a context it evaluates.
+func TestParse_ForInConstant(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		src  string
+	}{
+		{name: "nested", src: "a = " + nestedFor(4)},
+		{name: "in an object", src: `a = { b = { for k in ["x"] : k => 1 } }`},
+		{name: "in a template", src: `a = "%{for x in [1, 2]}${x}%{endfor}"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			f, diags := syntax.ParseConfig([]byte(tt.src), "x.hcl")
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			attrs, _ := f.Body.JustAttributes()
+
+			if _, diags := attrs["a"].Expr.Value(nil); !diags.HasErrors() || diags[0].Summary != syntax.SummaryConstant {
+				t.Errorf("Value(nil) = %v, want %q", diags, syntax.SummaryConstant)
+			}
+
+			if _, diags := attrs["a"].Expr.Value(&hcl.EvalContext{}); diags.HasErrors() {
+				t.Errorf("Value() with a context = %v", diags)
+			}
+		})
+	}
+}
+
 // A number literal is bounded by the digits it has written without its
 // exponent: a few characters of exponent make a number that takes seconds
 // and megabytes to write.

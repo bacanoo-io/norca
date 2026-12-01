@@ -43,6 +43,10 @@ const (
 // Summary is the summary of the diagnostic of a text over a bound.
 const Summary = "Text too complex"
 
+// SummaryConstant is the summary of the diagnostic of a for expression
+// where a constant is read.
+const SummaryConstant = "Not a constant"
+
 var (
 	errDepth     = fmt.Errorf("it is nested more than %d deep, the limit of the engine", MaxDepth)
 	errOperators = fmt.Errorf("it has more than %d operators and brackets, the limit of the engine", MaxOperators)
@@ -50,7 +54,8 @@ var (
 )
 
 // ParseConfig is hclsyntax.ParseConfig within the bounds. A text over one
-// gives no file. The tree is guarded (guard).
+// gives no file. The tree is guarded (guard), and its expressions are
+// prepared for an evaluation within bounds (instrument).
 func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexConfig(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
@@ -60,6 +65,7 @@ func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 	file, diags := hclsyntax.ParseConfig(src, filename, hcl.InitialPos)
 	if body, ok := hclBody(file); ok {
 		guard(body)
+		instrument(body)
 	}
 
 	return file, diags
@@ -68,7 +74,7 @@ func ParseConfig(src []byte, filename string) (*hcl.File, hcl.Diagnostics) {
 // guard changes what the language does, once, on a tree a module or a stack
 // is evaluated from: its comparisons refuse a runtime value
 // (runtimeval.GuardComparisons), and an index keeps the marks of its key
-// (indexmark.Rewrite). ParseExpression leaves its tree as it is: it parses
+// (indexmark.Rewrite). ParseExpression does not guard its tree: it parses
 // the show_if of a form, which the form reads.
 func guard(n hclsyntax.Node) {
 	runtimeval.GuardComparisons(n)
@@ -93,11 +99,17 @@ func ParseExpression(src []byte, filename string) (hclsyntax.Expression, hcl.Dia
 		return nil, diags
 	}
 
-	return hclsyntax.ParseExpression(src, filename, hcl.InitialPos)
+	expr, diags := hclsyntax.ParseExpression(src, filename, hcl.InitialPos)
+	if expr != nil {
+		instrument(expr)
+	}
+
+	return expr, diags
 }
 
 // ParseTemplate is hclsyntax.ParseTemplate within the bounds. The tree is
-// guarded (guard).
+// guarded (guard) and prepared for an evaluation within bounds
+// (instrument).
 func ParseTemplate(src []byte, filename string) (hclsyntax.Expression, hcl.Diagnostics) {
 	tokens, _ := hclsyntax.LexTemplate(src, filename, hcl.InitialPos) // the parser reports what does not scan
 	if diags := check(tokens); diags.HasErrors() {
@@ -107,6 +119,7 @@ func ParseTemplate(src []byte, filename string) (hclsyntax.Expression, hcl.Diagn
 	expr, diags := hclsyntax.ParseTemplate(src, filename, hcl.InitialPos)
 	if expr != nil {
 		guard(expr)
+		instrument(expr)
 	}
 
 	return expr, diags

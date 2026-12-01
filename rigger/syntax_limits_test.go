@@ -110,6 +110,62 @@ func TestEngine_SyntaxLimits(t *testing.T) {
 	}
 }
 
+// nestedFor is a for expression nested n deep over ten items: ten times the
+// work for each level, in a few dozen bytes.
+func nestedFor(n int) string {
+	return strings.Repeat("[for a in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] : ", n) + "0" + strings.Repeat("]", n)
+}
+
+// What the engine reads as a constant (a default, a file of values, the
+// right side of a show_if) holds no for expression: its work grows by the
+// power of its nesting, and no limit of an evaluation holds where a module
+// is loaded, before its digest and signatures are checked (review
+// 2026-11-28 R3).
+func TestEngine_ForInConstant(t *testing.T) {
+	t.Parallel()
+
+	const notConstant = "Not a constant"
+
+	t.Run("default", func(t *testing.T) {
+		t.Parallel()
+
+		_, diags := engine(t).LoadModule(t.Context(), fstest.MapFS{
+			metadataFile:  {Data: []byte("module {\n  name    = \"m\"\n  version = \"0.1.0\"\n}\n")},
+			variablesFile: {Data: []byte("variable \"x\" {\n  type    = any\n  default = " + nestedFor(6) + "\n}\n")},
+		})
+		if !strings.Contains(diags.Error(), notConstant) {
+			t.Errorf("diagnostics = %.220q, want %q", diags.Error(), notConstant)
+		}
+	})
+
+	t.Run("values", func(t *testing.T) {
+		t.Parallel()
+
+		_, diags := rigger.ParseValues("v.vars.hcl", []byte("x = "+nestedFor(6)+"\n"))
+		if !strings.Contains(diags.Error(), notConstant) {
+			t.Errorf("diagnostics = %.220q, want %q", diags.Error(), notConstant)
+		}
+	})
+
+	t.Run("show_if", func(t *testing.T) {
+		t.Parallel()
+
+		m, diags := engine(t).LoadModule(t.Context(), fstest.MapFS{
+			metadataFile: {Data: []byte("module {\n  name    = \"m\"\n  version = \"0.1.0\"\n}\n")},
+			variablesFile: {Data: []byte("variable \"on\" {\n  type    = any\n  default = 1\n}\n\nvariable \"x\" {\n  default = 1\n\n" +
+				"  ui {\n    show_if = \"on == " + nestedFor(6) + "\"\n  }\n}\n")},
+		})
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		props, _ := m.FormSchema()["properties"].(map[string]any)
+		if x, _ := props["x"].(map[string]any); x["x-ui-show-if-hcl"] == nil {
+			t.Error("the condition of x was evaluated; it is kept as written")
+		}
+	})
+}
+
 // The condition of a ui block is a string the module parses when it loads
 // (checkShowIf, a warning) and FormSchema parses again: one nested deeper
 // than the engine reads is kept as written, never a stack the parser
