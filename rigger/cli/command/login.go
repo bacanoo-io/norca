@@ -150,9 +150,10 @@ func (c credentials) oci(host string) (user, password string, ok bool, err error
 
 // gitCredentials are the credentials of the rigger program for git
 // repositories (the fetcher reads them with go-git, not with the git
-// program, so the credential helpers and ~/.ssh/config of git do not
-// apply): an ssh URL and user@host:path authenticate with the keys of the
-// ssh agent and the known hosts of the user; an https repository with the
+// program, so the credential helpers of git do not apply; ~/.ssh/config
+// gives the host and the port of an alias): an ssh URL and user@host:path
+// authenticate with the keys of the ssh agent and the known hosts of the
+// user; the core uses no agent it is not given. An https repository with the
 // credentials of its host (rigger login, else RIGGER_GIT_USERNAME and
 // RIGGER_GIT_PASSWORD for the host of RIGGER_GIT_HOST), else anonymously.
 func gitCredentials(_ context.Context, repository string) (*fetch.Credentials, error) {
