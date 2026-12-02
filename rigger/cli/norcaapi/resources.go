@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -44,33 +45,49 @@ func defaultName(v reflect.Value, name string) error {
 	return nil
 }
 
+// clientSecretItem is the secret of an auth method (Resource.Secrets of the
+// engine): its OIDC client secret.
+const clientSecretItem = "oidc_client_secret" //nolint:gosec // G101: the name of an attribute, not a credential
+
+// releaseSecrets are the secrets of a resource that a release request
+// carries next to it: the secret items of a Variable, the client secret of
+// an auth method.
+type releaseSecrets struct {
+	variable   *api.ReleaseVariableSecret
+	authMethod *api.ReleaseAuthMethodSecret
+}
+
 // releaseResource maps an evaluated resource onto the resource of the
 // release API. A job is the API job the decoder made. Every other kind is
 // the value of its block (design 4.5), mapped onto Norca's API type of the
 // kind by the hcl tags of the type, else by its field names (job_acl:
 // JobACL): the format Norca reads for the kind is its schema. A Name or
 // Path left out is the name of the resource, a Namespace left out the
-// namespace of the release.
-func releaseResource(r resource.Resource, namespace string, secrets map[string]host.Sensitive) (*api.ReleaseResource, *api.ReleaseVariableSecret, error) {
+// namespace of the release. The policies of an ACL role are their names.
+func releaseResource(r resource.Resource, namespace string, secrets map[string]host.Sensitive) (*api.ReleaseResource, releaseSecrets, error) {
 	out := &api.ReleaseResource{Type: string(r.Kind)}
 
 	payload, ok := payloads[r.Kind]
 	if !ok {
-		return nil, nil, fmt.Errorf("%s %s: the release API has no kind %s", r.Kind, r.Name, r.Kind)
+		return nil, releaseSecrets{}, fmt.Errorf("%s %s: the release API has no kind %s", r.Kind, r.Name, r.Kind)
 	}
 
 	target := payload(out)
 
 	if err := decodeSpec(r, target); err != nil {
-		return nil, nil, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+		return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
 	}
 
 	if err := defaults(reflect.ValueOf(target).Elem(), r, namespace); err != nil {
-		return nil, nil, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+		return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+	}
+
+	if r.Kind == resource.KindACLAuthMethod {
+		return authMethodSecret(r, out, secrets)
 	}
 
 	if r.Kind != resource.KindVariable || len(secrets) == 0 {
-		return out, nil, nil
+		return out, releaseSecrets{}, nil
 	}
 
 	secret := &api.ReleaseVariableSecret{Namespace: out.Variable.Namespace, Path: out.Variable.Path, Items: map[string]string{}}
@@ -79,7 +96,29 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 		secret.Items[name] = s.Reveal()
 	}
 
-	return out, secret, nil
+	return out, releaseSecrets{variable: secret}, nil
+}
+
+// authMethodSecret checks the auth method of a release and returns its
+// client secret, which the release applies and never stores. Its
+// max_token_ttl is required: Norca refuses a method without one.
+func authMethodSecret(r resource.Resource, out *api.ReleaseResource, secrets map[string]host.Sensitive) (*api.ReleaseResource, releaseSecrets, error) {
+	if out.ACLAuthMethod.MaxTokenTTL == 0 {
+		return nil, releaseSecrets{}, fmt.Errorf("%s %s: max_token_ttl is required (a duration, as \"1h\")", r.Kind, r.Name)
+	}
+
+	s, ok := secrets[clientSecretItem]
+	if len(secrets) > 1 || len(secrets) == 1 && !ok {
+		return nil, releaseSecrets{}, fmt.Errorf("%s %s: an auth method has no secret but its %s", r.Kind, r.Name, clientSecretItem)
+	}
+
+	if !ok {
+		return out, releaseSecrets{}, nil
+	}
+
+	return out, releaseSecrets{authMethod: &api.ReleaseAuthMethodSecret{
+		Name: out.ACLAuthMethod.Name, OIDCClientSecret: s.Reveal(),
+	}}, nil
 }
 
 // ResourceChecker checks a resource as the release API of Norca takes it
@@ -110,12 +149,18 @@ var payloads = map[resource.Kind]func(*api.ReleaseResource) any{
 	resource.KindNamespace:       func(r *api.ReleaseResource) any { r.Namespace = &api.Namespace{}; return r.Namespace },
 	resource.KindQuota:           func(r *api.ReleaseResource) any { r.Quota = &api.QuotaSpec{}; return r.Quota },
 	resource.KindACLPolicy:       func(r *api.ReleaseResource) any { r.ACLPolicy = &api.ACLPolicy{}; return r.ACLPolicy },
+	resource.KindACLRole:         func(r *api.ReleaseResource) any { r.ACLRole = &api.ACLRole{}; return r.ACLRole },
+	resource.KindACLAuthMethod:   func(r *api.ReleaseResource) any { r.ACLAuthMethod = &api.ACLAuthMethod{}; return r.ACLAuthMethod },
 	resource.KindVariable:        func(r *api.ReleaseResource) any { r.Variable = &api.Variable{}; return r.Variable },
 	resource.KindObjectKind:      func(r *api.ReleaseResource) any { r.ObjectKind = &api.ObjectKind{}; return r.ObjectKind },
 	resource.KindAdmissionPolicy: func(r *api.ReleaseResource) any { r.AdmissionPolicy = &api.AdmissionPolicy{}; return r.AdmissionPolicy },
 	resource.KindExternalService: func(r *api.ReleaseResource) any {
 		r.ExternalService = &api.ExternalServiceItem{}
 		return r.ExternalService
+	},
+	resource.KindACLBindingRule: func(r *api.ReleaseResource) any {
+		r.ACLBindingRule = &api.ACLBindingRule{}
+		return r.ACLBindingRule
 	},
 	resource.KindObject: func(r *api.ReleaseResource) any { r.Object = &api.CustomObject{}; return r.Object },
 }
@@ -156,6 +201,12 @@ func decodeSpec(r resource.Resource, target any) error {
 		return err
 	}
 
+	if r.Kind == resource.KindACLRole {
+		if err := policyLinks(value); err != nil {
+			return err
+		}
+	}
+
 	mapped, err := mapKeys(value, reflect.TypeOf(target))
 	if err != nil {
 		return err
@@ -170,6 +221,40 @@ func decodeSpec(r resource.Resource, target any) error {
 	dec.DisallowUnknownFields()
 
 	return dec.Decode(target)
+}
+
+// policyLinks turns the policies of an ACL role, a list of policy names,
+// into the links of the API type, in place.
+func policyLinks(value any) error {
+	role, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+
+	raw, ok := role["policies"]
+	if !ok {
+		return nil
+	}
+
+	names, ok := raw.([]any)
+	if !ok {
+		return errors.New("policies: a list of policy names is expected")
+	}
+
+	links := make([]any, 0, len(names))
+
+	for i, n := range names {
+		name, ok := n.(string)
+		if !ok {
+			return fmt.Errorf("policies: [%d] is not a policy name", i)
+		}
+
+		links = append(links, map[string]any{"name": name})
+	}
+
+	role["policies"] = links
+
+	return nil
 }
 
 // mapKeys renames the keys of the objects of value to the JSON names of the
@@ -323,7 +408,9 @@ func jsonName(f reflect.StructField) string {
 // where the spec leaves them out, the namespace of the job of a job_acl
 // too.
 func defaults(v reflect.Value, r resource.Resource, namespace string) error {
-	if r.Kind != resource.KindJob {
+	// A job is named by its decoder; a binding rule has no name, its ID is
+	// the server's.
+	if r.Kind != resource.KindJob && r.Kind != resource.KindACLBindingRule {
 		if err := defaultName(v, r.Name); err != nil {
 			return err
 		}

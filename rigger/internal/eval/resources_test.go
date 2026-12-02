@@ -205,6 +205,79 @@ func TestEvaluate_VariableItemsAttribute(t *testing.T) {
 	}
 }
 
+// The OIDC client secret of an auth method is always secret, whether the
+// value is sensitive in the module or not: it is taken out of the spec and
+// becomes a secret of the release, never stored by it. A sensitive value
+// elsewhere in an auth method is refused, as in other kinds.
+func TestEvaluate_AuthMethodClientSecret(t *testing.T) {
+	t.Parallel()
+
+	const plain = "plain-s3cret"
+
+	tests := []struct {
+		name   string
+		config string
+		secret string // the secret, "" for none
+		err    string // in the diagnostics
+	}{
+		{name: "sensitive", config: "oidc_client_id = \"norca\"\n    oidc_client_secret = var.token", secret: "s3cret"},
+		{name: "plain", config: "oidc_client_id = \"norca\"\n    oidc_client_secret = \"" + plain + "\"", secret: plain},
+		{name: "a null secret", config: "oidc_client_id = \"norca\"\n    oidc_client_secret = null"},
+		{name: "none", config: "oidc_client_id = \"norca\""},
+		{name: "sensitive elsewhere", config: "oidc_client_id = var.token", err: "Sensitive value"},
+		{name: "not a string", config: "oidc_client_secret = 3", err: "oidc_client_secret"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			res, diags := evaluate(t, module(map[string]string{
+				variablesHCL:   tokenVariable,
+				"sso.auth.hcl": "auth_method \"sso\" {\n  type = \"OIDC\"\n\n  config {\n    " + tt.config + "\n  }\n}\n",
+			}), "")
+
+			if tt.err != "" {
+				if !strings.Contains(diags.Error(), tt.err) {
+					t.Fatalf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
+				}
+
+				if strings.Contains(diags.Error(), "s3cret") {
+					t.Errorf("diagnostics = %q, they show the secret", diags.Error())
+				}
+
+				return
+			}
+
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			r := res.Resources[0]
+			if spec := string(r.Spec); strings.Contains(spec, "s3cret") || strings.Contains(spec, "oidc_client_secret") {
+				t.Errorf("spec = %s, it holds the client secret", spec)
+			}
+
+			if !strings.Contains(string(r.Spec), `"oidc_client_id":"norca"`) {
+				t.Errorf("spec = %s, want the rest of the config", r.Spec)
+			}
+
+			s, ok := r.Secrets["oidc_client_secret"]
+			if tt.secret == "" {
+				if ok {
+					t.Errorf("secrets = %v, want none", r.Secrets)
+				}
+
+				return
+			}
+
+			if !ok || s.Reveal() != tt.secret {
+				t.Errorf("secrets = %v, want the client secret", r.Secrets)
+			}
+		})
+	}
+}
+
 // idJobs is a job decoder that returns the ID and namespace of a job as
 // the decoder of Norca does: the id attribute, else the label of the block.
 type idJobs struct{}

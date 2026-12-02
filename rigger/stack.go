@@ -787,7 +787,7 @@ func applyRequest(ref host.ReleaseRef, owner, region string, m moduleOrigin, val
 	for _, r := range res.Resources {
 		req.Resources = append(req.Resources, resource.Resource{Kind: r.Kind, Name: r.Name, Spec: r.Spec, Hook: r.Hook})
 		if len(r.Secrets) > 0 {
-			req.Secrets[r.Name] = r.Secrets
+			req.Secrets[host.SecretsKey(r.Kind, r.Name)] = r.Secrets
 		}
 	}
 

@@ -29,6 +29,11 @@ const (
 	metaHook    = "hook"
 	// itemsName is the attribute of a Variable that holds its items.
 	itemsName = "items"
+	// configName is the block of an auth method that holds its
+	// configuration, and clientSecretName the attribute of the
+	// configuration that holds the OIDC client secret.
+	configName       = "config"
+	clientSecretName = "oidc_client_secret" //nolint:gosec // G101: the name of an attribute, not a credential
 )
 
 var metaSchema = &hcl.BodySchema{
@@ -261,13 +266,7 @@ func (e *evaluator) instance(r *lang.Resource, body hcl.Body, hook *hcl.Block, c
 		res.Value, _ = tw.value(r.Block.Body, ctx)
 	}
 
-	for _, m := range w.marked {
-		if r.Type.Kind == resource.KindVariable && m.path[0] == itemsName && len(m.path) <= 2 {
-			continue
-		}
-
-		diags = append(diags, sensitiveDiag(fmt.Sprintf("a %s, except in its items", r.Type.Kind), m.rng))
-	}
+	diags = append(diags, sensitiveInResource(r.Type.Kind, w.marked)...)
 
 	var moreDiags hcl.Diagnostics
 
@@ -288,14 +287,38 @@ func (e *evaluator) instance(r *lang.Resource, body hcl.Body, hook *hcl.Block, c
 	return res, diags
 }
 
+// sensitiveInResource reports the sensitive values of a resource of kind
+// (marked) that are not where the kind takes one: in an item of a
+// Variable, in the client secret of an auth method.
+func sensitiveInResource(kind resource.Kind, marked []markedAttr) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	for _, m := range marked {
+		switch {
+		case kind == resource.KindVariable && m.path[0] == itemsName && len(m.path) <= 2:
+		case kind == resource.KindACLAuthMethod && slices.Equal(m.path, []string{configName, clientSecretName}):
+		case kind == resource.KindACLAuthMethod:
+			diags = append(diags, sensitiveDiag("an acl-auth-method, except in its config.oidc_client_secret", m.rng))
+		default:
+			diags = append(diags, sensitiveDiag(fmt.Sprintf("a %s, except in its items", kind), m.rng))
+		}
+	}
+
+	return diags
+}
+
 // byKind does what a kind asks of the value of its block: the secret items
-// of a Variable, the text of a block that holds a document of the host
-// (textBlocks).
+// of a Variable, the client secret of an auth method, the text of a block
+// that holds a document of the host (textBlocks).
 func (e *evaluator) byKind(r *lang.Resource, v cty.Value, res *Resource, ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
 	var diags hcl.Diagnostics
 
 	if r.Type.Kind == resource.KindVariable {
 		v, res.Secrets, diags = secretItems(v, r.Block.DefRange)
+	}
+
+	if r.Type.Kind == resource.KindACLAuthMethod {
+		v, res.Secrets, diags = clientSecret(v, r.Block.DefRange)
 	}
 
 	if name, ok := textBlocks[r.Type.Kind]; ok {
@@ -483,6 +506,77 @@ func secretItems(v cty.Value, rng hcl.Range) (cty.Value, map[string]host.Sensiti
 	attrs[itemsName] = cty.ObjectVal(plain)
 
 	return cty.ObjectVal(attrs), secrets, diags
+}
+
+// clientSecret takes the OIDC client secret out of the configuration of an
+// auth method: it is always a secret of the release, sensitive in the module
+// or not, which the release applies and never stores (design 6.3). The
+// configuration is the config block, or the one block a dynamic block
+// makes; another value is left for the host to refuse.
+func clientSecret(v cty.Value, rng hcl.Range) (cty.Value, map[string]host.Sensitive, hcl.Diagnostics) {
+	config, inTuple, ok := authMethodConfig(v)
+	if !ok || !config.Type().HasAttribute(clientSecretName) {
+		return v, nil, nil
+	}
+
+	attrs := config.AsValueMap()
+	secret, _ := attrs[clientSecretName].UnmarkDeep()
+	delete(attrs, clientSecretName)
+
+	config = cty.ObjectVal(attrs)
+	if inTuple {
+		config = cty.TupleVal([]cty.Value{config})
+	}
+
+	top := v.AsValueMap()
+	top[configName] = config
+	v = cty.ObjectVal(top)
+
+	if secret.IsNull() {
+		return v, nil, nil
+	}
+
+	detail := ""
+
+	switch {
+	case holdsReference(secret):
+		detail = "The oidc_client_secret of an auth method takes a runtime value: it is known at install time."
+	case !secret.IsKnown() || secret.Type() != cty.String:
+		detail = "The oidc_client_secret of an auth method is a string known at install time."
+	default:
+		return v, map[string]host.Sensitive{clientSecretName: host.NewSensitive(secret.AsString())}, nil
+	}
+
+	return v, nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Invalid client secret", Detail: detail, Subject: rng.Ptr()}}
+}
+
+// authMethodConfig returns the configuration of the value of an auth
+// method: the object of its config block, or of the one block a dynamic
+// block makes (inTuple). ok is false for none, and for a value that is not
+// known, null or sensitive as a whole.
+func authMethodConfig(v cty.Value) (config cty.Value, inTuple, ok bool) {
+	if !v.Type().IsObjectType() || !v.Type().HasAttribute(configName) {
+		return cty.NilVal, false, false
+	}
+
+	config = v.GetAttr(configName)
+	if config.IsMarked() || !config.IsKnown() || config.IsNull() {
+		return cty.NilVal, false, false
+	}
+
+	if config.Type().IsTupleType() {
+		if config.LengthInt() != 1 {
+			return cty.NilVal, false, false
+		}
+
+		config, inTuple = config.Index(cty.NumberIntVal(0)), true
+	}
+
+	if config.IsMarked() || !config.IsKnown() || config.IsNull() || !config.Type().IsObjectType() {
+		return cty.NilVal, false, false
+	}
+
+	return config, inTuple, true
 }
 
 // readableItems reports whether the items of a Variable are an object or a

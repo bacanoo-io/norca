@@ -161,7 +161,7 @@ func TestChildEvaluation_Sensitive(t *testing.T) {
 		t.Errorf("the revision records %v, want none of a sensitive object", db.Values)
 	}
 
-	if size, password := db.Secrets["db"]["size"], db.Secrets["db"]["password"]; size.Reveal() != "2" || password.Reveal() != "pw" {
+	if size, password := db.Secrets[host.SecretsKey(resource.KindVariable, "db")]["size"], db.Secrets[host.SecretsKey(resource.KindVariable, "db")]["password"]; size.Reveal() != "2" || password.Reveal() != "pw" {
 		t.Errorf("secret items = %q, %q, want 2 and pw", size.Reveal(), password.Reveal())
 	}
 

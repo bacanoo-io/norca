@@ -4,6 +4,7 @@
 package lang_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing/fstest"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 var limits = lang.Limits{ModuleBytes: 16 << 20, FileBytes: 1 << 20}
@@ -205,6 +207,48 @@ func TestLoad_Errors(t *testing.T) {
 				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.expected)
 			}
 		})
+	}
+}
+
+// The ACL roles, auth methods and binding rules of a module are in files
+// of their own, as the ACL policies are: <name>.role.hcl with a role block,
+// <name>.auth.hcl with an auth_method block and <name>.binding.hcl with a
+// binding_rule block.
+func TestLoad_ACLKinds(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataHCL:          {Data: []byte(metadata)},
+		"ops.role.hcl":       {Data: []byte("role \"ops\" {\n  policies = [\"read\"]\n}\n")},
+		"sso.auth.hcl":       {Data: []byte("auth_method \"sso\" {\n  type = \"OIDC\"\n}\n")},
+		"admins.binding.hcl": {Data: []byte("binding_rule \"admins\" {\n  auth_method = \"sso\"\n}\n")},
+	}
+
+	m, diags := lang.Load(t.Context(), files, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	got := map[string]resource.Kind{}
+	for _, r := range m.Resources {
+		got[r.Name] = r.Type.Kind
+	}
+
+	want := map[string]resource.Kind{
+		"ops": resource.KindACLRole, "sso": resource.KindACLAuthMethod, "admins": resource.KindACLBindingRule,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
+	}
+
+	// Each file holds its own block only.
+	wrong := fstest.MapFS{
+		metadataHCL:    {Data: []byte(metadata)},
+		"sso.auth.hcl": {Data: []byte("role \"sso\" {}\n")},
+	}
+
+	if _, diags := lang.Load(t.Context(), wrong, limits); !strings.Contains(diags.Error(), `Blocks of type "role" are not expected here`) {
+		t.Errorf("diagnostics = %q, want the role block refused", diags.Error())
 	}
 }
 

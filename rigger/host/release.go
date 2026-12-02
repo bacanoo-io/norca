@@ -118,8 +118,9 @@ type ApplyRequest struct {
 	Values map[string]any `json:"values,omitempty"`
 	// Resources are the evaluated resources of the release.
 	Resources []resource.Resource `json:"resources"`
-	// Secrets are the secret items of the Variable resources, by the name
-	// of the resource: never recorded in a revision (design 6.3).
+	// Secrets are the secret items of the Variable resources and the
+	// client secrets of the auth methods, by the kind and name of the
+	// resource (SecretsKey): never recorded in a revision (design 6.3).
 	Secrets  map[string]map[string]Sensitive `json:"-"`
 	Settings Settings                        `json:"settings"`
 	// Adopt takes over a release whose newest revision another package
@@ -132,6 +133,13 @@ type ApplyRequest struct {
 	// release owns (Change.Owner); without it the server refuses the apply.
 	// As Adopt, a choice of one run that a plan asks with.
 	TakeOwnership bool `json:"-"`
+}
+
+// SecretsKey is the key of the secrets of a resource in
+// ApplyRequest.Secrets: "<kind>/<name>". A Variable and an auth method of
+// one name each have their own.
+func SecretsKey(kind resource.Kind, name string) string {
+	return string(kind) + "/" + name
 }
 
 // Action is what a plan does to a resource.

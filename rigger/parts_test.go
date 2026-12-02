@@ -14,6 +14,7 @@ import (
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -331,7 +332,7 @@ func TestStack_PartGeneratedValuesOfBefore(t *testing.T) {
 	}
 
 	db := cluster.releases[host.ReleaseRef{Namespace: "data", Name: "data-db"}]
-	if len(db) != 1 || db[0].Secrets["db"]["password"].Reveal() != "of before" {
+	if len(db) != 1 || db[0].Secrets[host.SecretsKey(resource.KindVariable, "db")]["password"].Reveal() != "of before" {
 		t.Errorf("the release data-db was applied without the password of before")
 	}
 

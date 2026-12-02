@@ -391,6 +391,9 @@ the decoder can take its values from outside is a spike of phase 0
 | `<name>.namespace.hcl` | one namespace | `.namespace.hcl.tpl` |
 | `<name>.quota.hcl` | one quota | `.quota.hcl.tpl` |
 | `<name>.acl.hcl` | one ACL policy | `.acl.hcl.tpl` |
+| `<name>.role.hcl` | one ACL role (`role` block) | new |
+| `<name>.auth.hcl` | one ACL auth method (`auth_method` block) | new |
+| `<name>.binding.hcl` | one ACL binding rule (`binding_rule` block) | new |
 | `<name>.var.hcl` | one Norca Variable | `.var.hcl.tpl` |
 | `<name>.kind.hcl` | one object kind | `.kind.hcl.tpl` |
 | `<name>.admission.hcl` | one admission policy | `.admission.hcl.tpl` |
@@ -442,10 +445,54 @@ the decoder can take its values from outside is a spike of phase 0
 ## 5. Resources of a module
 
 One file per resource (section 4.5), of the kinds the releases know, applied
-in the server's fixed order: quota, namespace, ACL policy, Variable, object
-kind, admission policy, external service, object, job (a quota before the
-namespaces since 2026-11-24, as the servers apply them: a namespace is
-written with the quota it names).
+in the server's fixed order: quota, namespace, ACL policy, ACL role, ACL auth
+method, ACL binding rule, Variable, object kind, admission policy, external
+service, object, job (a quota before the namespaces since 2026-11-24, as the
+servers apply them: a namespace is written with the quota it names; the ACL
+roles, auth methods and binding rules since 2026-12-03). Deletion is the
+reverse order.
+
+The ACL kinds (built 2026-12-03, step T5 of the deployer's tree plan) are
+cluster-scoped like the ACL policies, and written to the authoritative region
+the way an ACL policy is. Their attributes are the fields of Norca's API types
+in snake case:
+
+- `role "<name>" { description, policies = ["<policy>", ...] }`: the
+  policies by their names. The release updates a role of its name in place,
+  so the role keeps its ID and the tokens linked to it.
+- `auth_method "<name>" { type, token_locality, max_token_ttl, default,
+  config { ... } }`: `max_token_ttl` is a duration and required; the config
+  block has the fields of the configuration of an auth method
+  (`oidc_discovery_url`, `oidc_client_id`, `oidc_client_secret`,
+  `oidc_scopes`, `bound_audiences`, `bound_issuer`, `allowed_redirect_uris`,
+  `discovery_ca_pem`, `signing_algs`, `jwt_validation_pub_keys`, `jwks_url`,
+  `jwks_ca_cert`, `expiration_leeway`, `not_before_leeway`,
+  `clock_skew_leeway`, `claim_mappings`, `list_claim_mappings`).
+  **`oidc_client_secret` is always a secret**, whether its value is sensitive
+  in the module or not: it is taken out of the resource and goes with the
+  request (`AuthMethodSecrets`), the way a secret item of a Variable does
+  (6.3). The servers apply it and never store it in a revision or a status;
+  an apply without one keeps the secret the method has, and the status holds
+  a keyed hash of the method with its secret, so that a changed secret is
+  drift and the status tells nothing about it. A sensitive value anywhere
+  else in an auth method is refused, as in the other kinds.
+- `binding_rule "<name>" { description, auth_method, selector, bind_type,
+  bind_name }`: a binding rule has no name in Norca, so **its content is its
+  identity**: the release names it `<auth method>/<bind type>/<bind
+  name>/<16 hex digits of the SHA-256 of the selector>`, and the label of the
+  block only names it in the module. A change of any of these four is
+  another rule: the release creates the new one before it deletes the old
+  one (every apply deletes after it wrote), so a login always finds one.
+  Only the description changes in place. An existing rule of the same
+  content becomes the release's, as an existing policy does.
+- The secrets of a release request (`host.ApplyRequest.Secrets`) are by the
+  kind and name of their resource (`host.SecretsKey`), so that a Variable and
+  an auth method of one name each get their own.
+- Not covered by the release: Norca stores a change of an auth method only
+  when its hash of the method changes, and that hash leaves out several
+  fields of the configuration (the JWT validation keys, the JWKS URL and CA,
+  the OIDC scopes, the bound issuer, the leeways). A change of only those is
+  planned as an update and then not stored by the servers.
 
 - The kind comes from the file extension, so the `variable` block of a
   `.var.hcl` file (a Norca Variable) and the `variable` block of

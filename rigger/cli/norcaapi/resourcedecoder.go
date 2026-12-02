@@ -40,7 +40,9 @@ import (
 // mapped onto Norca's API type by the hcl tags and the names of its fields
 // (releaseResource), which reads their format the same way: a namespace, an
 // ACL policy, a Variable (whose secret items must not be written into a
-// text) and an admission policy.
+// text) and an admission policy. So do the ACL roles, auth methods (whose
+// client secret must not be written into a text either) and binding rules,
+// whose attributes are the fields of their API types in snake case.
 type ResourceDecoder struct{}
 
 var _ host.ResourceDecoder = ResourceDecoder{}
@@ -84,7 +86,8 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 		spec, err = externalService(block, label, name)
 	case resource.KindObject:
 		spec, err = object(block, label, name)
-	case resource.KindNamespace, resource.KindACLPolicy, resource.KindVariable, resource.KindAdmissionPolicy, resource.KindJob:
+	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
+		resource.KindACLBindingRule, resource.KindVariable, resource.KindAdmissionPolicy, resource.KindJob:
 		err = notDecoded(kind)
 	default:
 		err = notDecoded(kind)

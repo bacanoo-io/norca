@@ -22,6 +22,7 @@ import (
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 // fakeCluster is a release API and a secret store in memory.
@@ -514,7 +515,7 @@ func checkApplied(t *testing.T, f *fakeCluster) {
 		t.Errorf("generated %q, secret %q: want one value of 32 characters in both", generated, f.secrets[secretKey(testNamespace, "apps/db")]["password"].Reveal())
 	}
 
-	if data, _ := json.Marshal(db.Values); strings.Contains(string(data), generated) || db.Secrets["db"]["password"].Reveal() != generated {
+	if data, _ := json.Marshal(db.Values); strings.Contains(string(data), generated) || db.Secrets[host.SecretsKey(resource.KindVariable, "db")]["password"].Reveal() != generated {
 		t.Errorf("the revision records %s; the password must be a secret item only", data)
 	}
 
@@ -799,7 +800,7 @@ func TestPlanStack_SensitiveObjects(t *testing.T) {
 			t.Errorf("the revision records %v, want none of a sensitive object", db.Values)
 		}
 
-		size, password := db.Secrets["db"]["size"], db.Secrets["db"]["password"]
+		size, password := db.Secrets[host.SecretsKey(resource.KindVariable, "db")]["size"], db.Secrets[host.SecretsKey(resource.KindVariable, "db")]["password"]
 		if size.Reveal() != "2" || password.Reveal() != "pw" {
 			t.Errorf("secret items = %q, %q, want 2 and pw", size.Reveal(), password.Reveal())
 		}

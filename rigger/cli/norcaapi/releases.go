@@ -394,15 +394,19 @@ func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 	}
 
 	for _, r := range req.Resources {
-		rr, secret, err := releaseResource(r, req.Release.Namespace, req.Secrets[r.Name])
+		rr, secrets, err := releaseResource(r, req.Release.Namespace, req.Secrets[host.SecretsKey(r.Kind, r.Name)])
 		if err != nil {
 			return nil, err
 		}
 
 		out.Resources = append(out.Resources, rr)
 
-		if secret != nil {
-			out.Secrets = append(out.Secrets, secret)
+		if secrets.variable != nil {
+			out.Secrets = append(out.Secrets, secrets.variable)
+		}
+
+		if secrets.authMethod != nil {
+			out.AuthMethodSecrets = append(out.AuthMethodSecrets, secrets.authMethod)
 		}
 	}
 

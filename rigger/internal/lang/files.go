@@ -50,13 +50,17 @@ const KindAudit resource.Kind = "audit"
 
 // resourceTypes maps the extension of a resource file to its type. The block
 // of a kind is the one Norca reads for it where the design names it (a job,
-// an ACL policy, a Variable); for the others it is the extension, until the
-// kind is implemented (design 4.5).
+// an ACL policy, a Variable), the name of the object in snake case for an
+// ACL role, auth method and binding rule; for the others it is the
+// extension, until the kind is implemented (design 4.5).
 var resourceTypes = map[string]ResourceType{
 	"norca":       {Kind: resource.KindJob, Block: "job"},
 	attrNamespace: {Kind: resource.KindNamespace, Block: attrNamespace},
 	"quota":       {Kind: resource.KindQuota, Block: "quota"},
 	"acl":         {Kind: resource.KindACLPolicy, Block: "policy"},
+	"role":        {Kind: resource.KindACLRole, Block: "role"},
+	"auth":        {Kind: resource.KindACLAuthMethod, Block: "auth_method"},
+	"binding":     {Kind: resource.KindACLBindingRule, Block: "binding_rule"},
 	"var":         {Kind: resource.KindVariable, Block: "variable"},
 	"kind":        {Kind: resource.KindObjectKind, Block: "kind"},
 	"admission":   {Kind: resource.KindAdmissionPolicy, Block: "admission"},
