@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/hashicorp/go-multierror"
-
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -128,6 +126,10 @@ type applyInput struct {
 
 	// secrets are secret Variables items by "namespace/path".
 	secrets map[string]map[string]string
+
+	// authSecrets are the OIDC client secrets of auth methods by the name
+	// of the method.
+	authSecrets map[string]string
 
 	atomic        *bool
 	wait          bool
@@ -252,8 +254,10 @@ func checkReleaseRequirementsAt(req *structs.ReleasePackRequires, server string)
 // prepareResources validates the resources of a request and returns
 // normalized copies in application order: namespaces of namespaced
 // resources are filled in, jobs are marked with the release and objects get
-// an owner reference to it.
-func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *releaseOp, in []*structs.ReleaseResource, releaseID string) ([]*structs.ReleaseResource, error) {
+// an owner reference to it. The client secret an auth method carries itself
+// is taken out into authSecrets (takeAuthMethodSecret).
+func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *releaseOp, in []*structs.ReleaseResource,
+	releaseID string, authSecrets map[string]string) ([]*structs.ReleaseResource, error) {
 	if len(in) > structs.MaxReleaseResources {
 		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "a release can have at most %d resources", structs.MaxReleaseResources)
 	}
@@ -290,6 +294,8 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 			for _, k := range res.SecretKeys {
 				delete(res.Variable.Items, k)
 			}
+		case structs.ReleaseResourceACLAuthMethod:
+			takeAuthMethodSecret(res, authSecrets)
 		case structs.ReleaseResourceExternalService:
 			if res.ExternalService.Namespace == "" {
 				res.ExternalService.Namespace = op.namespace
@@ -490,7 +496,10 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	if err := checkReleaseRequirements(in.pack.Requires); err != nil {
 		return err
 	}
-	resources, err := m.prepareResources(snap, op, in.resources, releaseID)
+	if in.authSecrets == nil {
+		in.authSecrets = map[string]string{}
+	}
+	resources, err := m.prepareResources(snap, op, in.resources, releaseID, in.authSecrets)
 	if err != nil {
 		return err
 	}
@@ -518,7 +527,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		}
 	}
 	if !in.dryRun {
-		if err := m.authorizeReleaseResources(snap, aclObj, ownedKeys, resources); err != nil {
+		if err := m.authorizeReleaseResources(snap, aclObj, ownedKeys, resources, in.authSecrets); err != nil {
 			return err
 		}
 		// A job with ACL policies bound to it changes only with a token
@@ -628,7 +637,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, taken, ownedKeys)
+		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.authSecrets)
 		if err != nil {
 			return err
 		}
@@ -1133,13 +1142,13 @@ func (op *releaseOp) resolveACL() (*acl.ACL, error) {
 // resource the release owns and the apply leaves unchanged needs no right
 // (ownedUnchanged).
 func (m *releaseManager) authorizeReleaseResources(snap *state.StateSnapshot, aclObj *acl.ACL,
-	owned map[string]bool, resources []*structs.ReleaseResource) error {
+	owned map[string]bool, resources []*structs.ReleaseResource, authSecrets map[string]string) error {
 
 	for _, res := range resources {
 		if allowReleaseResourceApply(aclObj, res) {
 			continue
 		}
-		exempt, err := m.ownedUnchanged(snap, owned, res)
+		exempt, err := m.ownedUnchanged(snap, owned, res, authSecrets)
 		if err != nil {
 			return err
 		}
@@ -1170,14 +1179,20 @@ func releaseComparesItself(resourceType string) bool {
 // The live state of a resource that is not owned is never compared here.
 // For an owned one the answer says whether the live content is the
 // submitted one; a reader of the release has the hash of that content in
-// the status of the release and its drift report already.
-func (m *releaseManager) ownedUnchanged(snap *state.StateSnapshot, owned map[string]bool, res *structs.ReleaseResource) (bool, error) {
+// the status of the release and its drift report already. An auth method is
+// compared with the client secret of the request (authSecrets).
+func (m *releaseManager) ownedUnchanged(snap *state.StateSnapshot, owned map[string]bool, res *structs.ReleaseResource,
+	authSecrets map[string]string) (bool, error) {
+
 	if res.IsHook() || !releaseComparesItself(res.Type) || !owned[res.Ref().Key()] {
 		return false, nil
 	}
 	live, err := m.readLive(snap, res.Ref())
 	if err != nil {
 		return false, err
+	}
+	if res.Type == structs.ReleaseResourceACLAuthMethod {
+		res = withAuthMethodSecret(res, live, authSecrets)
 	}
 	return !resourceChanged(res, live), nil
 }
@@ -1202,7 +1217,8 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		return true
 	}
 	switch res.Type {
-	case structs.ReleaseResourceNamespace, structs.ReleaseResourceACLPolicy:
+	case structs.ReleaseResourceNamespace, structs.ReleaseResourceACLPolicy, structs.ReleaseResourceACLRole,
+		structs.ReleaseResourceACLAuthMethod, structs.ReleaseResourceACLBindingRule:
 		return aclObj.IsManagement()
 	case structs.ReleaseResourceQuota:
 		return aclObj.AllowQuotaWrite()
@@ -1238,7 +1254,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 	switch res.Type {
 	case structs.ReleaseResourceNamespace:
 		return aclObj.IsManagement() || aclObj.AllowNamespace(res.Namespace.Name)
-	case structs.ReleaseResourceACLPolicy:
+	case structs.ReleaseResourceACLPolicy, structs.ReleaseResourceACLRole, structs.ReleaseResourceACLAuthMethod,
+		structs.ReleaseResourceACLBindingRule:
 		return aclObj.IsManagement()
 	case structs.ReleaseResourceQuota:
 		return aclObj.AllowQuotaRead()
@@ -1380,9 +1397,11 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 	return false, nil
 }
 
-// plan computes the changes an apply would make, without writing.
+// plan computes the changes an apply would make, without writing. An auth
+// method is compared with the client secret of the request (authSecrets).
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
-	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool) ([]*structs.ReleaseResourceChange, error) {
+	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
+	authSecrets map[string]string) ([]*structs.ReleaseResourceChange, error) {
 
 	var aclObj *acl.ACL
 	if op.m.srv.config.ACLEnabled {
@@ -1415,7 +1434,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		// (gitops-rigger-design.md 6.7). What it may not write is marked
 		// below.
 		if !allowReleaseResourceRead(aclObj, res) {
-			exempt, err := op.m.ownedUnchanged(snap, owned, res)
+			exempt, err := op.m.ownedUnchanged(snap, owned, res, authSecrets)
 			switch {
 			case err != nil:
 				return nil, err
@@ -1545,30 +1564,22 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 				change.Action = structs.ReleaseChangeUpdate
 			}
 		default:
+			compared := res
+			if res.Type == structs.ReleaseResourceACLAuthMethod {
+				compared = withAuthMethodSecret(res, live, authSecrets)
+			}
 			switch {
 			case !live.exists():
 				change.Action = structs.ReleaseChangeCreate
-			case resourceChanged(res, live):
+			case resourceChanged(compared, live):
 				change.Action = structs.ReleaseChangeUpdate
 			default:
 				change.Action = structs.ReleaseChangeUnchanged
 			}
-			// An ACL policy is checked as ACL.UpsertPolicies checks it at the
-			// apply: its name, its rules, its job binding.
-			if res.Type == structs.ReleaseResourceACLPolicy {
-				if err := res.ACLPolicy.Validate(); err != nil {
-					change.Error = err.Error()
-					// One line for a plan: the errors of the list joined.
-					var mErr *multierror.Error
-					if errors.As(err, &mErr) {
-						texts := make([]string, 0, len(mErr.Errors))
-						for _, e := range mErr.Errors {
-							texts = append(texts, e.Error())
-						}
-						change.Error = strings.Join(texts, "; ")
-					}
-				}
-			}
+			// An ACL policy, role, auth method or binding rule is checked as
+			// its endpoint checks it at the apply: an ACL policy its name,
+			// its rules, its job binding.
+			change.Error = op.aclResourceError(res, live)
 		}
 		// An apply with this token would be refused, unless the release
 		// owns the resource and leaves it as it is (ownedUnchanged).
@@ -1635,10 +1646,13 @@ func (op *releaseOp) execute(in *applyInput, aclObj *acl.ACL, owned map[string]b
 		}
 
 		toApply := res
-		if res.Type == structs.ReleaseResourceVariable {
+		switch res.Type {
+		case structs.ReleaseResourceVariable:
 			if toApply, err = op.withSecrets(res, before, in.secrets); err != nil {
 				return err
 			}
+		case structs.ReleaseResourceACLAuthMethod:
+			toApply = withAuthMethodSecret(res, before, in.authSecrets)
 		}
 
 		action := structs.ReleaseChangeCreate

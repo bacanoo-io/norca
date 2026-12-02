@@ -26,6 +26,9 @@ const (
 	ReleaseResourceQuota           = "quota"
 	ReleaseResourceNamespace       = "namespace"
 	ReleaseResourceACLPolicy       = "acl-policy"
+	ReleaseResourceACLRole         = "acl-role"
+	ReleaseResourceACLAuthMethod   = "acl-auth-method"
+	ReleaseResourceACLBindingRule  = "acl-binding-rule"
 	ReleaseResourceVariable        = "variable"
 	ReleaseResourceObjectKind      = "object-kind"
 	ReleaseResourceAdmissionPolicy = "admission-policy"
@@ -279,6 +282,9 @@ type ReleaseResource struct {
 	Namespace       *Namespace           `json:",omitempty"`
 	Quota           *QuotaSpec           `json:",omitempty"`
 	ACLPolicy       *ACLPolicy           `json:",omitempty"`
+	ACLRole         *ACLRole             `json:",omitempty"`
+	ACLAuthMethod   *ACLAuthMethod       `json:",omitempty"`
+	ACLBindingRule  *ACLBindingRule      `json:",omitempty"`
 	Variable        *Variable            `json:",omitempty"`
 	ObjectKind      *ObjectKind          `json:",omitempty"`
 	AdmissionPolicy *AdmissionPolicy     `json:",omitempty"`
@@ -299,6 +305,14 @@ type ReleaseVariableSecret struct {
 	Items     map[string]string
 }
 
+// ReleaseAuthMethodSecret carries the OIDC client secret of an ACL auth
+// method of a release (by its name). The servers apply it and never store
+// it in the release.
+type ReleaseAuthMethodSecret struct {
+	Name             string
+	OIDCClientSecret string
+}
+
 // ReleaseApplyRequest installs, upgrades or plans a release in the region
 // of the request.
 type ReleaseApplyRequest struct {
@@ -308,6 +322,10 @@ type ReleaseApplyRequest struct {
 	ValuesHash  string
 	Resources   []*ReleaseResource
 	Secrets     []*ReleaseVariableSecret
+
+	// AuthMethodSecrets are the OIDC client secrets of the auth methods of
+	// Resources; an auth method without one keeps the secret it has.
+	AuthMethodSecrets []*ReleaseAuthMethodSecret `json:",omitempty"`
 
 	// Atomic restores the previous state on failure; nil lets the
 	// namespace decide (production namespaces are atomic).

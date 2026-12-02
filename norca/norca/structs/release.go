@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -113,6 +114,9 @@ const (
 	ReleaseResourceQuota           = "quota"
 	ReleaseResourceNamespace       = "namespace"
 	ReleaseResourceACLPolicy       = "acl-policy"
+	ReleaseResourceACLRole         = "acl-role"
+	ReleaseResourceACLAuthMethod   = "acl-auth-method"
+	ReleaseResourceACLBindingRule  = "acl-binding-rule"
 	ReleaseResourceVariable        = "variable"
 	ReleaseResourceObjectKind      = "object-kind"
 	ReleaseResourceAdmissionPolicy = "admission-policy"
@@ -125,17 +129,23 @@ const (
 // deletion uses the reverse order. A quota comes before the namespaces, so
 // that a namespace is written with the quota it names in one write and is
 // deleted before that quota: a namespace never exists without its quota, and
-// no quota has to be taken off a namespace to be deleted.
+// no quota has to be taken off a namespace to be deleted. The ACL roles come
+// after the ACL policies they name, the binding rules after the auth methods
+// they belong to. The numbers are not stored anywhere: a revision and the
+// status of a release record the types by name.
 var releaseResourceOrder = map[string]int{
 	ReleaseResourceQuota:           1,
 	ReleaseResourceNamespace:       2,
 	ReleaseResourceACLPolicy:       3,
-	ReleaseResourceVariable:        4,
-	ReleaseResourceObjectKind:      5,
-	ReleaseResourceAdmissionPolicy: 6,
-	ReleaseResourceExternalService: 7,
-	ReleaseResourceObject:          8,
-	ReleaseResourceJob:             9,
+	ReleaseResourceACLRole:         4,
+	ReleaseResourceACLAuthMethod:   5,
+	ReleaseResourceACLBindingRule:  6,
+	ReleaseResourceVariable:        7,
+	ReleaseResourceObjectKind:      8,
+	ReleaseResourceAdmissionPolicy: 9,
+	ReleaseResourceExternalService: 10,
+	ReleaseResourceObject:          11,
+	ReleaseResourceJob:             12,
 }
 
 // Job meta keys of releases. The pack.release keys mark the jobs a release
@@ -676,6 +686,9 @@ type ReleaseResource struct {
 	Namespace       *Namespace
 	Quota           *QuotaSpec
 	ACLPolicy       *ACLPolicy
+	ACLRole         *ACLRole
+	ACLAuthMethod   *ACLAuthMethod
+	ACLBindingRule  *ACLBindingRule
 	Variable        *VariableDecrypted
 	ObjectKind      *ObjectKind
 	AdmissionPolicy *AdmissionPolicy
@@ -700,6 +713,25 @@ type ReleaseVariableSecret struct {
 	Items     map[string]string
 }
 
+// ReleaseAuthMethodSecret carries the OIDC client secret of an ACL auth
+// method of a release. It is applied but never stored in the release: the
+// stored auth method of a release never has one.
+type ReleaseAuthMethodSecret struct {
+	// Name is the name of the auth method.
+	Name             string
+	OIDCClientSecret string
+}
+
+// ReleaseBindingRuleKey is the name of an ACL binding rule in a release:
+// its auth method, bind type and bind name and the first 16 hex digits of
+// the SHA-256 of its selector, joined by "/". A binding rule has no name of
+// its own, so what it does is what it is: a rule that changes any of these
+// is another rule. Only its description changes in place.
+func ReleaseBindingRuleKey(rule *ACLBindingRule) string {
+	sum := sha256.Sum256([]byte(rule.Selector))
+	return rule.AuthMethod + "/" + rule.BindType + "/" + rule.BindName + "/" + hex.EncodeToString(sum[:])[:16]
+}
+
 // Order returns the application order of the resource.
 func (r *ReleaseResource) Order() int {
 	return releaseResourceOrder[r.Type]
@@ -721,6 +753,18 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 	case ReleaseResourceACLPolicy:
 		if r.ACLPolicy != nil {
 			ref.Name = r.ACLPolicy.Name
+		}
+	case ReleaseResourceACLRole:
+		if r.ACLRole != nil {
+			ref.Name = r.ACLRole.Name
+		}
+	case ReleaseResourceACLAuthMethod:
+		if r.ACLAuthMethod != nil {
+			ref.Name = r.ACLAuthMethod.Name
+		}
+	case ReleaseResourceACLBindingRule:
+		if r.ACLBindingRule != nil {
+			ref.Name = ReleaseBindingRuleKey(r.ACLBindingRule)
 		}
 	case ReleaseResourceVariable:
 		if r.Variable != nil {
@@ -821,8 +865,9 @@ func splitReleaseHooks(v string) []string {
 func (r *ReleaseResource) Validate() error {
 	payloads := 0
 	for _, set := range []bool{
-		r.Namespace != nil, r.Quota != nil, r.ACLPolicy != nil, r.Variable != nil,
-		r.ObjectKind != nil, r.AdmissionPolicy != nil, r.ExternalService != nil, r.Object != nil, r.Job != nil,
+		r.Namespace != nil, r.Quota != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
+		r.ACLBindingRule != nil, r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
+		r.ExternalService != nil, r.Object != nil, r.Job != nil,
 	} {
 		if set {
 			payloads++
@@ -840,6 +885,15 @@ func (r *ReleaseResource) Validate() error {
 		missing = r.Quota == nil || r.Quota.Name == ""
 	case ReleaseResourceACLPolicy:
 		missing = r.ACLPolicy == nil || r.ACLPolicy.Name == ""
+	case ReleaseResourceACLRole:
+		missing = r.ACLRole == nil || r.ACLRole.Name == ""
+	case ReleaseResourceACLAuthMethod:
+		missing = r.ACLAuthMethod == nil || r.ACLAuthMethod.Name == ""
+	case ReleaseResourceACLBindingRule:
+		missing = r.ACLBindingRule == nil
+		if !missing && (r.ACLBindingRule.AuthMethod == "" || r.ACLBindingRule.BindType == "") {
+			return fmt.Errorf("binding rule %q has no auth method or no bind type", ReleaseBindingRuleKey(r.ACLBindingRule))
+		}
 	case ReleaseResourceVariable:
 		missing = r.Variable == nil || r.Variable.Path == ""
 	case ReleaseResourceObjectKind:
@@ -922,6 +976,25 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 		}
 		p.Hash = slices.Clone(r.ACLPolicy.Hash)
 		nr.ACLPolicy = &p
+	}
+	if r.ACLRole != nil {
+		nr.ACLRole = r.ACLRole.Copy()
+		for i, link := range nr.ACLRole.Policies {
+			if link != nil {
+				l := *link
+				nr.ACLRole.Policies[i] = &l
+			}
+		}
+	}
+	if r.ACLAuthMethod != nil {
+		nr.ACLAuthMethod = r.ACLAuthMethod.Copy()
+		if c := nr.ACLAuthMethod.Config; c != nil {
+			c.ClaimMappings = maps.Clone(c.ClaimMappings)
+			c.ListClaimMappings = maps.Clone(c.ListClaimMappings)
+		}
+	}
+	if r.ACLBindingRule != nil {
+		nr.ACLBindingRule = r.ACLBindingRule.Copy()
 	}
 	if r.Variable != nil {
 		v := r.Variable.Copy()
@@ -1196,6 +1269,11 @@ type ReleaseApplyRequest struct {
 
 	// Secrets are secret Variables items; they are applied but not stored.
 	Secrets []*ReleaseVariableSecret
+
+	// AuthMethodSecrets are the OIDC client secrets of the ACL auth methods
+	// of the resources; they are applied but not stored. An auth method
+	// without one keeps the secret it has.
+	AuthMethodSecrets []*ReleaseAuthMethodSecret
 
 	// Atomic restores the previous state if the operation fails. Unset, the
 	// namespace decides (see ReleaseAtomicDefault).

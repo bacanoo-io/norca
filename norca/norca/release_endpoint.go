@@ -141,6 +141,10 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 	if err := checkSecretsHaveVariables(secrets, args.Resources, namespace); err != nil {
 		return err
 	}
+	authSecrets, err := authMethodSecretsByName(args.AuthMethodSecrets, args.Resources)
+	if err != nil {
+		return err
+	}
 
 	op, cancel, err := r.srv.releases.newOp(args, args.AuthToken, namespace, args.Name, args.Timeout)
 	if err != nil {
@@ -154,6 +158,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		valuesHash:     args.ValuesHash,
 		resources:      args.Resources,
 		secrets:        secrets,
+		authSecrets:    authSecrets,
 		atomic:         args.Atomic,
 		wait:           args.Wait,
 		timeout:        args.Timeout,

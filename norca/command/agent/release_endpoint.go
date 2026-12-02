@@ -18,13 +18,15 @@ import (
 // in the API form; the other resources decode into their server types like
 // the bodies of their own endpoints.
 type releaseApplyBody struct {
-	Pack          *structs.ReleasePack
-	Description   string
-	Values        map[string]any
-	ValuesHash    string
-	Resources     []*releaseResourceBody
-	Secrets       []*structs.ReleaseVariableSecret
-	Atomic        *bool
+	Pack              *structs.ReleasePack
+	Description       string
+	Values            map[string]any
+	ValuesHash        string
+	Resources         []*releaseResourceBody
+	Secrets           []*structs.ReleaseVariableSecret
+	AuthMethodSecrets []*structs.ReleaseAuthMethodSecret
+	Atomic            *bool
+
 	Wait          bool
 	Timeout       time.Duration
 	TakeOwnership bool
@@ -45,6 +47,9 @@ type releaseResourceBody struct {
 	Namespace       *structs.Namespace
 	Quota           *structs.QuotaSpec
 	ACLPolicy       *structs.ACLPolicy
+	ACLRole         *structs.ACLRole
+	ACLAuthMethod   *structs.ACLAuthMethod
+	ACLBindingRule  *structs.ACLBindingRule
 	Variable        *structs.VariableDecrypted
 	ObjectKind      *structs.ObjectKind
 	AdmissionPolicy *structs.AdmissionPolicy
@@ -199,13 +204,15 @@ func releaseRequestFromRendered(name string, rendered *api.ReleaseApplyRequest, 
 // namespace belong to the namespace of the release.
 func releaseRequestFromBody(name string, body *releaseApplyBody, namespace string) (*structs.ReleaseApplyRequest, error) {
 	args := &structs.ReleaseApplyRequest{
-		Name:          name,
-		Pack:          body.Pack,
-		Description:   body.Description,
-		Values:        body.Values,
-		ValuesHash:    body.ValuesHash,
-		Secrets:       body.Secrets,
-		Atomic:        body.Atomic,
+		Name:              name,
+		Pack:              body.Pack,
+		Description:       body.Description,
+		Values:            body.Values,
+		ValuesHash:        body.ValuesHash,
+		Secrets:           body.Secrets,
+		AuthMethodSecrets: body.AuthMethodSecrets,
+		Atomic:            body.Atomic,
+
 		Wait:          body.Wait,
 		Timeout:       body.Timeout,
 		TakeOwnership: body.TakeOwnership,
@@ -233,6 +240,9 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			Namespace:       r.Namespace,
 			Quota:           r.Quota,
 			ACLPolicy:       r.ACLPolicy,
+			ACLRole:         r.ACLRole,
+			ACLAuthMethod:   r.ACLAuthMethod,
+			ACLBindingRule:  r.ACLBindingRule,
 			Variable:        r.Variable,
 			ObjectKind:      r.ObjectKind,
 			AdmissionPolicy: r.AdmissionPolicy,

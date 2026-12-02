@@ -11,6 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
+
+	"github.com/hashicorp/go-memdb"
 
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -89,6 +92,33 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 		cp := *p
 		res.ACLPolicy = &cp
 		live.modifyIndex, live.createIndex = p.ModifyIndex, p.CreateIndex
+	case structs.ReleaseResourceACLRole:
+		role, err := snap.GetACLRoleByName(nil, ref.Name)
+		if err != nil || role == nil {
+			return live, err
+		}
+		res.ACLRole = role
+		res = res.Copy()
+		live.modifyIndex, live.createIndex = role.ModifyIndex, role.CreateIndex
+	case structs.ReleaseResourceACLAuthMethod:
+		method, err := snap.GetACLAuthMethodByName(nil, ref.Name)
+		if err != nil || method == nil {
+			return live, err
+		}
+		res.ACLAuthMethod = method
+		res = res.Copy()
+		live.modifyIndex, live.createIndex = method.ModifyIndex, method.CreateIndex
+		if live.refHash, err = m.releaseAuthMethodHash(snap, ref, res.ACLAuthMethod); err != nil {
+			return nil, err
+		}
+	case structs.ReleaseResourceACLBindingRule:
+		rule, err := bindingRuleByKey(snap, ref.Name)
+		if err != nil || rule == nil {
+			return live, err
+		}
+		res.ACLBindingRule = rule
+		res = res.Copy()
+		live.modifyIndex, live.createIndex = rule.ModifyIndex, rule.CreateIndex
 	case structs.ReleaseResourceVariable:
 		v, err := snap.GetVariable(nil, ref.Namespace, ref.Name)
 		if err != nil || v == nil {
@@ -182,6 +212,41 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 // the keyring (which then compares as modified until the release is
 // applied again), uses the key the Variable is encrypted with.
 func (m *releaseManager) releaseVariableHash(ref *structs.ReleaseResourceRef, keyID string, items map[string]string) (string, error) {
+	// encoding/json writes the keys of a map sorted.
+	data, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	return m.releaseKeyedHash(ref, keyID, "norca release variable hash v1", data)
+}
+
+// releaseAuthMethodHash is the hash of an ACL auth method that the status of
+// a release records, keyed as releaseVariableHash is: the method holds the
+// OIDC client secret, which the release never stores, and a plain hash of it
+// could be tried offline against a guessed secret. A new hash uses the
+// active root key; a recorded hash is computed again with its own key while
+// the keyring has it.
+func (m *releaseManager) releaseAuthMethodHash(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, method *structs.ACLAuthMethod) (string, error) {
+	meta, err := snap.GetActiveRootKeyMeta(nil)
+	if err != nil {
+		return "", err
+	}
+	if meta == nil {
+		return "", fmt.Errorf("failed to hash %s: the keyring has not been initialized yet", ref)
+	}
+	data, err := json.Marshal(authMethodContent(method))
+	if err != nil {
+		return "", err
+	}
+	return m.releaseKeyedHash(ref, meta.KeyID, "norca release auth method hash v1", data)
+}
+
+// releaseKeyedHash is the HMAC-SHA256 of data that the status of a release
+// records for a resource whose content is secret in part (see
+// releaseVariableHash), with a key that purpose derives from a root key:
+// the root key of the hash recorded in ref while the keyring has it, else
+// the root key keyID.
+func (m *releaseManager) releaseKeyedHash(ref *structs.ReleaseResourceRef, keyID, purpose string, data []byte) (string, error) {
 	var key []byte
 	if rest, ok := strings.CutPrefix(ref.Hash, releaseVariableHashPrefix); ok {
 		if id, _, ok := strings.Cut(rest, ":"); ok && id != "" {
@@ -193,23 +258,18 @@ func (m *releaseManager) releaseVariableHash(ref *structs.ReleaseResourceRef, ke
 	if key == nil {
 		k, err := m.srv.encrypter.GetKey(keyID)
 		if err != nil {
-			return "", fmt.Errorf("failed to hash variable %q: %w", ref.Name, err)
+			return "", fmt.Errorf("failed to hash %s: %w", ref, err)
 		}
 		key = k
 	}
 	// The root key encrypts the Variables: the hash gets its own key.
 	derive := hmac.New(sha256.New, key)
-	derive.Write([]byte("norca release variable hash v1"))
+	derive.Write([]byte(purpose))
 	mac := hmac.New(sha256.New, derive.Sum(nil))
 	mac.Write([]byte(ref.Namespace))
 	mac.Write([]byte{0})
 	mac.Write([]byte(ref.Name))
 	mac.Write([]byte{0})
-	// encoding/json writes the keys of a map sorted.
-	data, err := json.Marshal(items)
-	if err != nil {
-		return "", err
-	}
 	mac.Write(data)
 	return releaseVariableHashPrefix + keyID + ":" + hex.EncodeToString(mac.Sum(nil)), nil
 }
@@ -244,6 +304,26 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 		// RulesJSON is made from Rules when a policy is read, not written.
 		p.RulesJSON = nil
 		v = p
+	case structs.ReleaseResourceACLRole:
+		r := res.ACLRole.Copy()
+		r.ID, r.Hash, r.CreateIndex, r.ModifyIndex = "", nil, 0, 0
+		// The endpoint stores each policy once, in the order of the request.
+		r.Policies = nil
+		seen := map[string]bool{}
+		for _, link := range res.ACLRole.Policies {
+			if link != nil && !seen[link.Name] {
+				seen[link.Name] = true
+				r.Policies = append(r.Policies, &structs.ACLRolePolicyLink{Name: link.Name})
+			}
+		}
+		v = r
+	case structs.ReleaseResourceACLAuthMethod:
+		v = authMethodContent(res.ACLAuthMethod)
+	case structs.ReleaseResourceACLBindingRule:
+		r := res.ACLBindingRule.Copy()
+		r.ID, r.Hash, r.CreateIndex, r.ModifyIndex = "", nil, 0, 0
+		r.CreateTime, r.ModifyTime = time.Time{}, time.Time{}
+		v = r
 	case structs.ReleaseResourceVariable:
 		v = res.Variable.Items
 	case structs.ReleaseResourceObjectKind:
@@ -293,6 +373,62 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// authMethodContent returns what the user controls of an auth method: a
+// copy without its hash, times and indexes, and with empty lists and maps
+// left out, as the endpoint may store them either way.
+func authMethodContent(method *structs.ACLAuthMethod) *structs.ACLAuthMethod {
+	m := method.Copy()
+	m.Hash, m.CreateIndex, m.ModifyIndex = nil, 0, 0
+	m.CreateTime, m.ModifyTime = time.Time{}, time.Time{}
+	if c := m.Config; c != nil {
+		for _, list := range []*[]string{
+			&c.JWTValidationPubKeys, &c.OIDCScopes, &c.BoundAudiences, &c.BoundIssuer,
+			&c.AllowedRedirectURIs, &c.DiscoveryCaPem, &c.SigningAlgs,
+		} {
+			if len(*list) == 0 {
+				*list = nil
+			}
+		}
+		if len(c.ClaimMappings) == 0 {
+			c.ClaimMappings = nil
+		}
+		if len(c.ListClaimMappings) == 0 {
+			c.ListClaimMappings = nil
+		}
+	}
+	return m
+}
+
+// bindingRulesReader reads the binding rules of an auth method.
+type bindingRulesReader interface {
+	GetACLBindingRulesByAuthMethod(ws memdb.WatchSet, authMethod string) (memdb.ResultIterator, error)
+}
+
+// bindingRuleByKey returns the ACL binding rule whose key
+// (structs.ReleaseBindingRuleKey) is key, nil if there is none: of the rules
+// of its auth method, the first part of the key. Of rules with the same
+// content the oldest one is the release's.
+func bindingRuleByKey(store bindingRulesReader, key string) (*structs.ACLBindingRule, error) {
+	method, _, _ := strings.Cut(key, "/")
+	iter, err := store.GetACLBindingRulesByAuthMethod(nil, method)
+	if err != nil {
+		return nil, err
+	}
+	var found *structs.ACLBindingRule
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		rule, ok := raw.(*structs.ACLBindingRule)
+		if !ok || structs.ReleaseBindingRuleKey(rule) != key {
+			continue
+		}
+		older := found == nil || rule.CreateIndex < found.CreateIndex ||
+			rule.CreateIndex == found.CreateIndex && rule.ID < found.ID
+		if older {
+			found = rule
+		}
+	}
+	return found, nil
+}
+
 // releaseWriteRequest returns the write request of an internal call made on
 // behalf of the caller.
 func (op *releaseOp) writeRequest(namespace string) structs.WriteRequest {
@@ -332,8 +468,8 @@ func (e *changedError) Unwrap() []error { return []error{errReleaseResourceChang
 func releaseWritesChecked(resourceType string) bool {
 	switch resourceType {
 	case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
-		structs.ReleaseResourceVariable, structs.ReleaseResourceObjectKind, structs.ReleaseResourceObject,
-		structs.ReleaseResourceJob:
+		structs.ReleaseResourceACLRole, structs.ReleaseResourceVariable, structs.ReleaseResourceObjectKind,
+		structs.ReleaseResourceObject, structs.ReleaseResourceJob:
 		return true
 	}
 	return false
@@ -370,7 +506,8 @@ func (op *releaseOp) applyResourceAt(res *structs.ReleaseResource, index *uint64
 	out, err := op.applyResourceRPC(res, index)
 	if index != nil && err != nil && !errors.Is(err, errReleaseResourceChanged) {
 		switch res.Type {
-		case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy:
+		case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
+			structs.ReleaseResourceACLRole:
 			if structs.IsIndexConflictError(err) {
 				err = &changedError{err}
 			}
@@ -423,6 +560,12 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 		err := srv.RPC("ACL.UpsertPolicies", req, &generic)
 		out.index = generic.Index
 		return out, err
+	case structs.ReleaseResourceACLRole:
+		return op.applyACLRole(res.ACLRole, index)
+	case structs.ReleaseResourceACLAuthMethod:
+		return op.applyACLAuthMethod(res.ACLAuthMethod)
+	case structs.ReleaseResourceACLBindingRule:
+		return op.applyACLBindingRule(res.ACLBindingRule)
 	case structs.ReleaseResourceVariable:
 		v := res.Variable.Copy()
 		v.CreateIndex, v.ModifyIndex, v.CreateTime, v.ModifyTime = 0, 0, 0, 0
@@ -548,6 +691,31 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		err = srv.RPC("ACL.DeletePolicies", &structs.ACLPolicyDeleteRequest{
 			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
 		}, &generic)
+	case structs.ReleaseResourceACLRole:
+		// Roles are deleted by their IDs.
+		role, lookupErr := srv.State().GetACLRoleByName(nil, ref.Name)
+		if lookupErr != nil || role == nil {
+			return lookupErr
+		}
+		var reply structs.ACLRolesDeleteByIDResponse
+		err = srv.RPC(structs.ACLDeleteRolesByIDRPCMethod, &structs.ACLRolesDeleteByIDRequest{
+			ACLRoleIDs: []string{role.ID}, WriteRequest: op.writeRequest(""),
+		}, &reply)
+	case structs.ReleaseResourceACLAuthMethod:
+		var reply structs.ACLAuthMethodDeleteResponse
+		err = srv.RPC(structs.ACLDeleteAuthMethodsRPCMethod, &structs.ACLAuthMethodDeleteRequest{
+			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
+		}, &reply)
+	case structs.ReleaseResourceACLBindingRule:
+		// Binding rules are deleted by their IDs.
+		rule, lookupErr := bindingRuleByKey(srv.State(), ref.Name)
+		if lookupErr != nil || rule == nil {
+			return lookupErr
+		}
+		var reply structs.ACLBindingRulesDeleteResponse
+		err = srv.RPC(structs.ACLDeleteBindingRulesRPCMethod, &structs.ACLBindingRulesDeleteRequest{
+			ACLBindingRuleIDs: []string{rule.ID}, WriteRequest: op.writeRequest(""),
+		}, &reply)
 	case structs.ReleaseResourceVariable:
 		v := &structs.VariableDecrypted{VariableMetadata: structs.VariableMetadata{Namespace: ref.Namespace, Path: ref.Name}}
 		varOp := structs.VarOpDelete
@@ -674,6 +842,8 @@ func resourceChanged(res *structs.ReleaseResource, live *liveResource) bool {
 		}
 	case structs.ReleaseResourceNamespace:
 		normalizeNamespace(desired.Namespace, live.res.Namespace)
+	case structs.ReleaseResourceACLAuthMethod:
+		desired.ACLAuthMethod = mergeAuthMethod(desired.ACLAuthMethod, live.res.ACLAuthMethod)
 	case structs.ReleaseResourceExternalService:
 		// the datacenter of a service without one is the one of the node
 		// that runs its checks
