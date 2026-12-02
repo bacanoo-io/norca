@@ -15,10 +15,11 @@ import (
 const chainLength = 30000
 
 // chainBound is the time a chain of chainLength locals may take: far above
-// what it takes when each local costs the same (well under a second, a few
-// with -race), far below what it took when each local cost as much as all
-// the locals before it (a minute).
-const chainBound = 10 * time.Second
+// what it takes when each local costs the same (well under a second), far
+// below what it took when each local cost as much as all the locals before
+// it (a minute). The race detector slows both down several times: with
+// -race the chain took 11 s on a busy machine, so the bound is wider there.
+const chainBound = 10 * time.Second * raceSlowdown
 
 // localChain is a locals block of n locals, each reading the one before:
 // a0 = "x", a1 = local.a0, and so on.
