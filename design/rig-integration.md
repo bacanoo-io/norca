@@ -218,7 +218,8 @@ On a branch of a norca worktree, as a series of commits:
    `rigger.*`, file names (`rigger.lock.hcl`, `*.riggertest.hcl`,
    `.rigger/`, `.rigger-signatures/`, `rigger_decode.go`), environment
    variables `RIGGER_*`, the design (`design/rigger-design.md`), README,
-   STATUS, examples and builtin modules. Tree digests change with the file
+   STATUS, examples and builtin modules (the builtin modules are gone since
+   2026-12-01, see 4.2). Tree digests change with the file
    names: digests in lock files and test fixtures are written again, nothing
    that is published is signed yet.
 4. **The rules of the repository cover `rigger/`:** REUSE (Rigger's
@@ -294,6 +295,12 @@ form from the language's own data (a `show_if` the form can't evaluate is
 kept in `x-ui-show-if-hcl`). `Stack.Archive` / `Engine.LoadStackFiles` send
 a local stack as the files it reads (its directory without dot
 directories, its local modules wherever they are in the root).
+
+**Since 2026-12-01 there are no built-in modules:** the package `builtin`
+is removed from the library, and an address `builtin/<name>` is refused.
+The modules are those of the registries (the global one, norca/redis among
+them); the examples name none. `builtin` in this section and in the list
+below is the state of 2026-11-22.
 
 - `command`, `fetch`, `oci`, `bundle`, `indexer`, `builtin`, `convert` move
   from `rigger/cli/internal` into the library, public; `command` gets its
@@ -711,22 +718,106 @@ The maintainer's decisions of that day:
 7. `requires { module }` is checked before a plan: in the stack, or
    installed in the namespace.
 8. The limits are in now; evaluation in a child process is a step of its
-   own (4.6d).
+   own (4.6d, built 2026-12-02).
 
 Beside them: an install by the servers waits until the release is ready;
 the log of an operation answers with the phase where the bus can't be
 read, and is purged with its operation; the end of an operation is written
 again for up to a minute.
 
-**4.6d Evaluation in a child process (planned, not built).** A server
-evaluates the code of others in its own process. The limits bound nesting,
-sizes, counts, modules and time, and a panic becomes the error of its
-operation. They can't hold a stack overflow or an allocation past the
-memory of the server: Go ends the process for both, and with it the
-leader. Until this step that is the residual risk of `-server`, open to
-whoever may write a release. The step evaluates in a child process with a
+**4.6d Evaluation in a child process (built 2026-12-02).** Before this
+step a server evaluated the code of others in its own process. The limits
+bound nesting, sizes, counts, modules and time, and a panic becomes the
+error of its operation. They can't hold a stack overflow or an allocation
+past the memory of the server: Go ends the process for both, and with it
+the leader. Until this step that was the residual risk of `-server`, open
+to whoever may write a release. The step evaluates in a child process with a
 bound of memory and time, the host ports answered over a pipe, so that
 only the child dies.
+
+**4.6d decided (maintainer, 2026-11-28):**
+
+1. **Only the evaluation goes into the child.** The child parses and
+   evaluates: `lang.Load`/`LoadStack` of the files it is sent,
+   `eval.Variables` (with the validations), `eval.EvaluateStack` and
+   `eval.Evaluate`. Fetching, verifying, planning against the cluster and
+   applying stay in the server. The generated values need no live call:
+   the server reads the existing ones before, sends them, and the child
+   answers the names it generated. The job decoder is Norca's own code and
+   is in the child too (the child is the same `norca` binary).
+2. **One child per operation:** a stack plan or apply, or an install,
+   starts one child, which serves all its evaluations and exits at the end
+   of the operation. A child that died fails the operation; the next one
+   starts a new child.
+3. **Memory on Linux: `RLIMIT_AS` and `GOMEMLIMIT`.** The child sets both
+   for itself before it reads a request; the server stops it after the
+   time limit. Both limits are settings of the server's `rigger` block
+   (default 1 GiB and 60 s), no cgroup rights needed.
+4. **Elsewhere, or when the child can't start:** on a server that is not
+   Linux the child runs with the time limit only. A child that can't be
+   started fails the operation with its error; there is no silent fallback
+   to the evaluation in the server's process.
+
+**4.6d plan (proposed 2026-11-28; built as below, the differences under
+"As built"):**
+
+| Step | What | Where |
+| --- | --- | --- |
+| 4.6d-1 | The seam in the engine: an `Evaluator` the engine calls for a module, a stack and the variables; the in-process one is today's code. The protocol: length-prefixed JSON frames over the child's stdin and stdout (a request with the file tree, the values, the facts, the kinds, the limits and the existing generated values; an answer with the resources, outputs, newly generated names and the diagnostics with their ranges). `rigger.ServeEvaluations(r, w, opts)` is the child side, `rigger.WithChildEvaluation(start)` the server side. Tests over an in-memory pipe: the same results both ways | rigger |
+| 4.6d-2 | The child in Norca: a hidden command (`norca rigger-evaluate`, `os.Executable()` re-run) that sets `RLIMIT_AS`, `GOMEMLIMIT` and a lower maximum stack, then serves; the server's engine starts it per operation; the settings in the `rigger` block of the server configuration; the error of a child that died names the cause (killed by the time limit, out of memory, a stack overflow) | norca |
+| 4.6d-3 | Proof: a module that recurses without end and one that allocates without end each fail their operation while the leader stays up; a Linux lab case; the servers report the isolated evaluation (a feature of `/v1/agent/self` or the features endpoint) so that clients can tell | norca, lab |
+| 4.6d-4 | The consumers: the deployer drops G12 and lifts the `verify` requirement of mode `apply` for servers that report the isolated evaluation (gitops-rigger-design.md 6.4); docs in norca-doc | deployer, doc |
+
+**4.6d as built (2026-12-02, norca main up to baf02b0ff; deployer, lab and
+norca-doc merged the same day):**
+
+- **4.6d-1, the seam** (`rigger/childeval.go`, `rigger/internal/evalwire`):
+  `rigger.WithChildEvaluation(start, opts...)` on the server side,
+  `rigger.ServeEvaluations(ctx, r, w, opts...)` on the child side,
+  `Engine.Close` ends the child at the end of the operation. A frame is its
+  length (four bytes, big endian) and its JSON, at most 256 MiB; the values
+  in it are go-cty msgpack (unknown values survive) with the paths of their
+  marks. A module travels as a `ModuleTree` (the files of its directory and
+  of its child modules, its directory and its load prefix), a stack as a
+  `StackTree` (its files and local modules, the modules of its other
+  sources by release, its parts). The object kinds are not sent: the child
+  is the same `norca` binary and has Norca's decoders and kinds. The child
+  carries the limits of the engine (steps too), the generated values per
+  namespace and the checker. Tests compare a plan in the child with the plan
+  in the process. The parse of a module in the server for its metadata and
+  digest stayed there: the nesting and size limits bound it.
+- **4.6d-2, the child in Norca:** the hidden command `norca rigger-evaluate`
+  (`os.Executable()` started again). On Linux it sets `RLIMIT_AS` to the
+  address space it has when it starts plus the setting, and `GOMEMLIMIT` to
+  the setting; on every system its maximum Go stack is an eighth of the
+  setting, at least 8 MiB and at most 256 MiB. The settings are in the
+  `rigger` block of the server: `evaluation_max_memory` (1 GiB),
+  `evaluation_max_time` (60 s) and `evaluation_max_steps` (1000000). The time
+  limit holds for **one evaluation** (from the request to the first byte of
+  its answer), not for the operation; the library waits for the child
+  `evaluation_max_time` plus 15 s (`WithChildTimeLimit`). The engine's own
+  limit of one evaluation is 30 s, so with the defaults the engine ends a
+  long evaluation first. The error of a child that died names the cause
+  (time limit, out of memory, stack overflow). The environment of the
+  server is inherited.
+- **4.6d-3, proof and report:** tests show that an evaluation past the
+  memory, the stack (through a test hook: no module written in the Rigger
+  language was found that overflows the stack before another limit stops
+  it) and the time
+  fails only its operation and the leader stays the same; the lab case
+  `rigger-child` runs it on Linux with the real binary. The servers report
+  it at a new route, `GET /v1/rigger/info` (not `/v1/agent/self`; read on
+  releases in the namespace of the query): `Evaluation.Mode` is `process`,
+  with the limits (`MaxMemory`, `MemoryEnforced` on Linux, `MaxTime`,
+  `EngineMaxTime`, `MaxSteps`), the fetch limits and the version of the
+  leader; a follower forwards the query to the leader. On the way, the
+  time of the locals of a module grows with their number, not with its
+  square (a chain of 38,000 locals had hit the time limit).
+- **4.6d-4, the consumers:** the deployer dropped G12; its validation warns
+  instead of refusing an `apply` binding without `verify`, and at run time
+  it asks `GET /v1/rigger/info` and applies only when `Evaluation.Mode` is
+  `process` (a 404 or another mode refuses). norca-doc describes the child,
+  the settings and the route.
 
 
 `command/rigger.go` registers the commands of `rigger/command` under `norca rigger`
