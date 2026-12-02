@@ -57,6 +57,14 @@ type RiggerEvaluationInfo struct {
 	// MaxTime is rigger.evaluation_max_time: the time one evaluation may
 	// take before the server kills its process.
 	MaxTime time.Duration
+	// EngineMaxTime is the time limit of Rigger itself for one evaluation
+	// (rigger.Limits.Duration, 30 s; not a setting): past it the engine
+	// stops the evaluation with an error of its own, and the process goes
+	// on. Whichever of EngineMaxTime and MaxTime is shorter ends an
+	// evaluation first; with the defaults (30 s, 60 s) it is the engine,
+	// and MaxTime holds for what the engine can't stop, such as the work
+	// inside one step.
+	EngineMaxTime time.Duration
 	// MaxSteps is rigger.evaluation_max_steps: the steps of one evaluation.
 	MaxSteps int
 }
@@ -73,6 +81,7 @@ type RiggerFetchInfo struct {
 // riggerInfo returns the facts of Rigger on this server.
 func (s *Server) riggerInfo() RiggerInfo {
 	process := riggerProcessDefaults(s.config.RiggerProcessLimits)
+	engine := riggerLimits(s.config.RiggerEvaluationSteps)
 	fetch := riggerFetchLimits(s.config.RiggerFetchLimits)
 
 	return RiggerInfo{
@@ -82,7 +91,8 @@ func (s *Server) riggerInfo() RiggerInfo {
 			MaxMemory:      process.Memory,
 			MemoryEnforced: riggerMemoryLimited,
 			MaxTime:        process.Time,
-			MaxSteps:       riggerLimits(s.config.RiggerEvaluationSteps).Steps,
+			EngineMaxTime:  engine.Duration,
+			MaxSteps:       engine.Steps,
 		},
 		Fetch: RiggerFetchInfo{
 			TreeMaxBytes: fetch.TreeBytes, FileMaxBytes: fetch.FileBytes,

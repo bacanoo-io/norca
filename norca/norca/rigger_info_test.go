@@ -36,7 +36,7 @@ func TestRigger_Info(t *testing.T) {
 				Version: norcaversion.NorcaVersion,
 				Evaluation: RiggerEvaluationInfo{
 					Mode: RiggerEvaluationProcess, MaxMemory: 1 << 30, MemoryEnforced: riggerMemoryLimited,
-					MaxTime: time.Minute, MaxSteps: rigger.DefaultLimits().Steps,
+					MaxTime: time.Minute, EngineMaxTime: 30 * time.Second, MaxSteps: rigger.DefaultLimits().Steps,
 				},
 				Fetch: RiggerFetchInfo{
 					TreeMaxBytes: 1 << 30, FileMaxBytes: 128 << 20, TreeMaxFiles: 100_000, MirrorMaxBytes: 1 << 30,
@@ -54,7 +54,7 @@ func TestRigger_Info(t *testing.T) {
 				Version: norcaversion.NorcaVersion,
 				Evaluation: RiggerEvaluationInfo{
 					Mode: RiggerEvaluationProcess, MaxMemory: 256 << 20, MemoryEnforced: riggerMemoryLimited,
-					MaxTime: 90 * time.Second, MaxSteps: 5000,
+					MaxTime: 90 * time.Second, EngineMaxTime: 30 * time.Second, MaxSteps: 5000,
 				},
 				Fetch: RiggerFetchInfo{TreeMaxBytes: 2 << 20, FileMaxBytes: 1 << 20, TreeMaxFiles: 50, MirrorMaxBytes: 4 << 20},
 			},

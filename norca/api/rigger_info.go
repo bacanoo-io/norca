@@ -37,6 +37,11 @@ type RiggerEvaluationInfo struct {
 	// MaxTime is rigger.evaluation_max_time: the time one evaluation may
 	// take before the server kills its process.
 	MaxTime time.Duration
+	// EngineMaxTime is the time limit of Rigger itself for one evaluation
+	// (30 s, not a setting): past it the engine stops the evaluation with an
+	// error of its own. Whichever of EngineMaxTime and MaxTime is shorter
+	// ends an evaluation first; with the defaults (30 s, 60 s) the engine.
+	EngineMaxTime time.Duration
 	// MaxSteps is rigger.evaluation_max_steps.
 	MaxSteps int
 }

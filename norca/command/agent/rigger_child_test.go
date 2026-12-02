@@ -50,7 +50,8 @@ const overflowPath = "child/overflow"
 // the deepest recursion left, the order of a chain of locals (one file of
 // 1 MiB holds about 75,000, which take under 4 MiB of stack), stays under
 // the stack of the process, at least 8 MiB and 128 MiB at the default
-// memory.
+// memory. That walk stays recursive (decided 2026-12-02): its worst case,
+// about 4 MiB, is under the stack floor of 8 MiB.
 // So the stack overflow of an evaluation is this checker's, which runs in
 // the evaluation of the module as the checker of Norca does.
 type overflowChecker struct{}

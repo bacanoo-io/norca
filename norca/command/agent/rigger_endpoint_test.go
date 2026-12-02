@@ -170,6 +170,7 @@ func TestHTTP_RiggerInfo(t *testing.T) {
 		must.Eq(t, int64(256<<20), info.Evaluation.MaxMemory)
 		must.Eq(t, runtime.GOOS == "linux", info.Evaluation.MemoryEnforced)
 		must.Eq(t, 90*time.Second, info.Evaluation.MaxTime)
+		must.Eq(t, 30*time.Second, info.Evaluation.EngineMaxTime)
 		must.Eq(t, 5000, info.Evaluation.MaxSteps)
 		must.Eq(t, int64(1<<30), info.Fetch.TreeMaxBytes)
 		must.NotEq(t, "", info.Version)
