@@ -6,6 +6,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -141,5 +142,36 @@ func TestHTTP_RiggerRegistry(t *testing.T) {
 		}
 
 		must.MapContainsKeys(t, names, []string{"acme", api.RiggerGlobalRegistry})
+	})
+}
+
+// GET /v1/rigger/info answers how the servers evaluate the modules and
+// stacks of the operations of Rigger, within the limits of their rigger
+// block; a token that may not plan a stack in the namespace reads nothing.
+func TestHTTP_RiggerInfo(t *testing.T) {
+	ci.Parallel(t)
+
+	httpACLTest(t, func(c *Config) {
+		c.Server.Rigger = &RiggerConfig{EvaluationMaxMemory: "256MiB", EvaluationMaxTime: "90s", EvaluationMaxSteps: 5000}
+	}, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+
+		_, _, err := client.Rigger().Info(nil)
+		must.ErrorContains(t, err, "403")
+
+		client.SetSecretID(s.RootToken.SecretID)
+
+		info, meta, err := client.Rigger().Info(nil)
+		must.NoError(t, err)
+		must.Positive(t, meta.LastIndex)
+		must.Eq(t, "process", info.Evaluation.Mode)
+		must.Eq(t, int64(256<<20), info.Evaluation.MaxMemory)
+		must.Eq(t, runtime.GOOS == "linux", info.Evaluation.MemoryEnforced)
+		must.Eq(t, 90*time.Second, info.Evaluation.MaxTime)
+		must.Eq(t, 5000, info.Evaluation.MaxSteps)
+		must.Eq(t, int64(1<<30), info.Fetch.TreeMaxBytes)
+		must.NotEq(t, "", info.Version)
 	})
 }

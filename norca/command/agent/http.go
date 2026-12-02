@@ -517,6 +517,7 @@ func (s *HTTPServer) registerHandlers(enableDebug bool) {
 	s.mux.HandleFunc("/v1/rigger/bundles", s.wrap(s.RiggerBundlesRequest))
 	s.mux.HandleFunc("/v1/rigger/bundle", s.wrap(s.RiggerBundleRequest))
 	s.mux.HandleFunc("/v1/rigger/bundle/", s.wrap(s.RiggerBundleRequest))
+	s.mux.HandleFunc("/v1/rigger/info", s.wrap(s.RiggerInfoRequest))
 
 	s.mux.HandleFunc("/v1/allocations", s.wrap(s.AllocsRequest))
 	s.mux.HandleFunc("/v1/allocation/", s.wrap(s.AllocSpecificRequest))

@@ -408,3 +408,26 @@ func (s *HTTPServer) RiggerBundleRequest(resp http.ResponseWriter, req *http.Req
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}
 }
+
+// RiggerInfoRequest handles GET /v1/rigger/info: how the servers evaluate
+// the modules and stacks of the operations of Rigger, within which limits,
+// and their version (the leader answers).
+func (s *HTTPServer) RiggerInfoRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodGet {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+
+	var args norca.RiggerInfoRequest
+	if s.parse(resp, req, &args.Region, &args.QueryOptions) {
+		return nil, nil
+	}
+
+	var out norca.RiggerInfoResponse
+	if err := s.agent.RPC("Rigger.Info", &args, &out); err != nil {
+		return nil, err
+	}
+
+	setMeta(resp, &out.QueryMeta)
+
+	return &out.Info, nil
+}
