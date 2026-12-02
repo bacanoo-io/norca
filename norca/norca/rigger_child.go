@@ -456,8 +456,11 @@ func RunRiggerEvaluations(ctx context.Context, args []string, stdin io.Reader, s
 
 // ServeRiggerEvaluations is RunRiggerEvaluations on the standard streams of
 // this process: the hidden command. What writes to os.Stdout once it serves
-// goes to stderr, so that nothing but the answers reaches the server.
-func ServeRiggerEvaluations(args []string) int {
+// goes to stderr, so that nothing but the answers reaches the server. The
+// options opts come after those of the engines of the servers
+// (riggerEvaluationOptions): the hidden command gives none, a test may give
+// a checker of its own.
+func ServeRiggerEvaluations(args []string, opts ...rigger.Option) int {
 	memory, ok := parseRiggerChildArgs(args, os.Stderr)
 	if !ok {
 		return 1
@@ -466,7 +469,7 @@ func ServeRiggerEvaluations(args []string) int {
 	out := os.Stdout
 	os.Stdout = os.Stderr
 
-	return serveRiggerChild(context.Background(), memory, os.Stdin, out, os.Stderr)
+	return serveRiggerChild(context.Background(), memory, os.Stdin, out, os.Stderr, opts...)
 }
 
 // parseRiggerChildArgs reads the command line of the hidden command: the
@@ -495,8 +498,9 @@ func parseRiggerChildArgs(args []string, stderr io.Writer) (int64, bool) {
 	return *memory, true
 }
 
-// serveRiggerChild sets the limits of this process and serves.
-func serveRiggerChild(ctx context.Context, memory int64, stdin io.Reader, stdout, stderr io.Writer) int {
+// serveRiggerChild sets the limits of this process and serves, with the
+// options of the engines of the servers and then opts.
+func serveRiggerChild(ctx context.Context, memory int64, stdin io.Reader, stdout, stderr io.Writer, opts ...rigger.Option) int {
 	if err := limitRiggerChild(memory); err != nil {
 		fmt.Fprintf(stderr, "setting the limits of the evaluation process: %v\n", err)
 
@@ -505,9 +509,10 @@ func serveRiggerChild(ctx context.Context, memory int64, stdin io.Reader, stdout
 
 	// The process logs nothing: its error stream is where the server reads
 	// why it ended.
-	opts := append(riggerEvaluationOptions(), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	served := append(riggerEvaluationOptions(), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	served = append(served, opts...)
 
-	if err := rigger.ServeEvaluations(ctx, stdin, stdout, opts...); err != nil {
+	if err := rigger.ServeEvaluations(ctx, stdin, stdout, served...); err != nil {
 		fmt.Fprintln(stderr, err)
 
 		return 1
@@ -520,11 +525,12 @@ func serveRiggerChild(ctx context.Context, memory int64, stdin io.Reader, stdout
 // (the command line after the binary) name the hidden command, and returns
 // its exit code. The TestMain of a package whose tests start servers that
 // run Rigger operations calls it: os.Executable is the test binary there.
-func RiggerEvaluationChild(args []string) (int, bool) {
+// The options opts come after those of the servers (ServeRiggerEvaluations).
+func RiggerEvaluationChild(args []string, opts ...rigger.Option) (int, bool) {
 	i := slices.Index(args, RiggerChildCommand)
 	if i < 0 {
 		return 0, false
 	}
 
-	return ServeRiggerEvaluations(args[i+1:]), true
+	return ServeRiggerEvaluations(args[i+1:], opts...), true
 }

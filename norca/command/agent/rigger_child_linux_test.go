@@ -17,8 +17,8 @@ import (
 )
 
 // A module that allocates without end fails the plan of its stack with the
-// cause and the setting, and only that: the server goes on and plans the
-// next stack in a new process. The server's half of what 4.6d-3 proves.
+// cause and the setting, and only that: the server stays the leader of the
+// same term and plans the next stack in a new process.
 func TestHTTP_RiggerChild_OutOfMemory(t *testing.T) {
 	ci.Parallel(t)
 
@@ -29,6 +29,8 @@ func TestHTTP_RiggerChild_OutOfMemory(t *testing.T) {
 
 		client := s.Client()
 		client.SetSecretID(s.RootToken.SecretID)
+
+		leader, term, _ := riggerLeader(t, s)
 
 		// Each local doubles the one before it: 16 bytes doubled 28 times
 		// are 4 GiB. A template without a call or a for takes no step.
@@ -51,8 +53,12 @@ func TestHTTP_RiggerChild_OutOfMemory(t *testing.T) {
 			"the evaluation process ended: out of memory: the evaluation needed more than 256 MiB (rigger.evaluation_max_memory of the server configuration)")
 		t.Logf("the plan failed after %s", time.Since(start))
 
+		riggerLeaderStays(t, s, leader, term)
+
 		plan, _, err := client.Rigger().StackPlan(&api.RiggerStackRequest{Files: riggerChildStack(t, "shop", nil)}, nil)
 		must.NoError(t, err)
 		must.Len(t, 1, plan.Plan.Releases)
+
+		riggerLeaderStays(t, s, leader, term)
 	})
 }
