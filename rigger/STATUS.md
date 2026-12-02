@@ -36,7 +36,8 @@ strings, the memory and the stack of the process) is listed in design
 12.4; the servers of Norca bound the memory and the stack by evaluating
 the plans of each operation in a process of their own (4.6d-2, 2026-12-01:
 `norca rigger-evaluate`, `rigger.evaluation_max_memory` and
-`rigger.evaluation_max_time`). A
+`rigger.evaluation_max_time`), and report it at `GET /v1/rigger/info`
+(4.6d-3, 2026-12-02). A
 required module's version and `when`, two outputs or checks of one name,
 two lock entries of one source are errors of the load; `var["a"]` is a
 use of `a`. A module takes any file under `examples/` and `tests/`; a
@@ -75,8 +76,8 @@ registered sources and bundles, with credentials that go with the right to
 read their Variable. Hidden paths are no content of a module. A plan
 checks `required_version` and `requires { module }`. Archives, syntax,
 values, loads and evaluations are bounded; what those bounds can't hold (a
-stack overflow, the memory of the process) waits for evaluation in a
-process of its own.
+stack overflow, the memory of the process) is held by the process of
+its own the servers of Norca evaluate in (4.6d).
 
 2026-11-24: the findings of the bug report of 2026-11-23 are fixed, all
 55. The last three were decided by the maintainer on 2026-11-24: an upper

@@ -692,3 +692,35 @@ the configuration of the server), and `TestHTTP_RiggerChild_Plans` (a plan
 with `evaluation_max_time = "1ns"` fails with "the evaluation process
 ended: it was killed after the time limit of 1ns (rigger.evaluation_max_time
 of the server configuration)").
+
+The servers tell a client how they evaluate (step 4.6d-3): `GET
+/v1/rigger/info` answers the mode of the evaluations (`process`), the
+limits of the `rigger` block as the server applies them and the version of
+Norca of the leader. The endpoint is in Norca files (`norca/rigger_info.go`,
+`command/agent/rigger_endpoint.go`, `api/rigger_info.go`); its route adds
+one line to a fifth file of Nomad v1.6.5; the commit carries
+`Source-Rule: independent-development`:
+
+| Commit | File | What changed |
+| --- | --- | --- |
+| `b922791dc` | `command/agent/http.go` | The route `/v1/rigger/info` after the routes of the Rigger bundles |
+
+The line follows the Rigger routes above it and was written from the Norca
+tree alone, as the lines of the table above. Whether a later Nomad release
+changed this place was not looked up; no HashiCorp source or documentation
+of a BSL release was opened or used.
+
+What the test showed without the line (2026-12-02):
+
+```text
+--- FAIL: TestHTTP_RiggerInfo (6.79s)
+    rigger_endpoint_test.go:162: expected error to contain substring
+        ↪ substring: 403
+        ↪       err: Unexpected response code: 404
+```
+
+What it shows with it: `TestHTTP_RiggerInfo` (a request without a token is
+refused with 403; with the management token the answer has the mode
+`process` and the limits of the `rigger` block of the agent: 256 MiB,
+90 s, 5000 steps), with `TestRigger_Info` and `TestRigger_InfoACL` of the
+endpoint itself.
