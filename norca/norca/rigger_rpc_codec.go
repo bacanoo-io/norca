@@ -34,6 +34,10 @@ func (r *RiggerDetailResponse) CodecEncodeSelf(e *codec.Encoder)  { encodeFields
 func (r *RiggerDetailResponse) CodecDecodeSelf(d *codec.Decoder)  { decodeFields(d, r) }
 func (r *RiggerIconResponse) CodecEncodeSelf(e *codec.Encoder)    { encodeFields(e, r) }
 func (r *RiggerIconResponse) CodecDecodeSelf(d *codec.Decoder)    { decodeFields(d, r) }
+func (r *RiggerInfoRequest) CodecEncodeSelf(e *codec.Encoder)     { encodeFields(e, r) }
+func (r *RiggerInfoRequest) CodecDecodeSelf(d *codec.Decoder)     { decodeFields(d, r) }
+func (r *RiggerInfoResponse) CodecEncodeSelf(e *codec.Encoder)    { encodeFields(e, r) }
+func (r *RiggerInfoResponse) CodecDecodeSelf(d *codec.Decoder)    { decodeFields(d, r) }
 func (r *RiggerInstallRequest) CodecEncodeSelf(e *codec.Encoder)  { encodeFields(e, r) }
 func (r *RiggerInstallRequest) CodecDecodeSelf(d *codec.Decoder)  { decodeFields(d, r) }
 func (r *RiggerInstallResponse) CodecEncodeSelf(e *codec.Encoder) { encodeFields(e, r) }

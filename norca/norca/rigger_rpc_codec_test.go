@@ -29,6 +29,7 @@ func riggerRPCTypes() []any {
 		&RiggerBundleNameRequest{}, &RiggerBundleResponse{},
 		&RiggerDetailRequest{}, &RiggerDetailResponse{}, &RiggerIconResponse{},
 		&RiggerInstallRequest{}, &RiggerInstallResponse{},
+		&RiggerInfoRequest{}, &RiggerInfoResponse{},
 		&RiggerOperationLogRequest{}, &RiggerOperationLogResponse{},
 		&RiggerOperationNameRequest{}, &RiggerOperationResponse{},
 		&RiggerRegistryNameRequest{}, &RiggerRegistryResponse{},
