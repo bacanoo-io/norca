@@ -258,6 +258,9 @@ func TestCommand_NullCharInRegion(t *testing.T) {
 func TestIsValidConfig(t *testing.T) {
 	ci.Parallel(t)
 
+	// The data dir must be absolute, and "/tmp" is not on Windows.
+	dataDir := t.TempDir()
+
 	cases := []struct {
 		name string
 		conf Config // merged into DefaultConfig()
@@ -269,7 +272,7 @@ func TestIsValidConfig(t *testing.T) {
 		{
 			name: "Default",
 			conf: Config{
-				DataDir: "/tmp",
+				DataDir: dataDir,
 				Client:  &ClientConfig{Enabled: true},
 			},
 		},
@@ -426,7 +429,7 @@ func TestIsValidConfig(t *testing.T) {
 		{
 			name: "DynamicPortOk",
 			conf: Config{
-				DataDir: "/tmp",
+				DataDir: dataDir,
 				Client: &ClientConfig{
 					Enabled:        true,
 					MinDynamicPort: 4000,
@@ -476,7 +479,7 @@ func TestIsValidConfig(t *testing.T) {
 		{
 			name: "BadHostVolumeConfig",
 			conf: Config{
-				DataDir: "/tmp",
+				DataDir: dataDir,
 				Client: &ClientConfig{
 					Enabled: true,
 					HostVolumes: []*structs.ClientHostVolumeConfig{
@@ -497,7 +500,7 @@ func TestIsValidConfig(t *testing.T) {
 		{
 			name: "ValidHostVolumeConfig",
 			conf: Config{
-				DataDir: "/tmp",
+				DataDir: dataDir,
 				Client: &ClientConfig{
 					Enabled: true,
 					HostVolumes: []*structs.ClientHostVolumeConfig{

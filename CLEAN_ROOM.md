@@ -724,3 +724,28 @@ refused with 403; with the management token the answer has the mode
 `process` and the limits of the `rigger` block of the agent: 256 MiB,
 90 s, 5000 steps), with `TestRigger_Info` and `TestRigger_InfoACL` of the
 endpoint itself.
+
+## The data dir of a test of the agent configuration on Windows
+
+`TestIsValidConfig` (`command/agent/command_test.go`, from v1.6.5,
+MPL 2.0) gives four of its cases the data dir `/tmp`. The agent refuses a
+data dir that is not an absolute path, and on Windows `/tmp` is not one,
+so these cases failed there for a reason that is not theirs (2026-12-02,
+`Source-Rule: independent-development`):
+
+```text
+--- FAIL: TestIsValidConfig/Default
+    command_test.go:528: Should be true
+        data-dir must be given as an absolute path: got /tmp
+--- FAIL: TestIsValidConfig/DynamicPortOk
+--- FAIL: TestIsValidConfig/BadHostVolumeConfig
+--- FAIL: TestIsValidConfig/ValidHostVolumeConfig
+```
+
+The test now takes its data dir from `t.TempDir()`, which is absolute on
+every platform. Only the test changed. It was found by running the tests of
+the Norca tree on Windows and written from the Norca tree alone; whether a
+later Nomad release changed this test was not looked up, and no HashiCorp
+source or documentation of a BSL release was opened or used. The change is
+in lines added to a file that comes from v1.6.5, which is in the `bugfix`
+set of the audit. `TestIsValidConfig` passes on Windows and on Linux.
