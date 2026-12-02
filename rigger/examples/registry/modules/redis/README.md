@@ -46,7 +46,8 @@ reads the password from the Variable by its workload identity when it
 starts, into a configuration file in the secrets directory of the task that
 only the user of the server can read. The password is not in the job and
 not in the release history. A changed password restarts the server. Without
-the Variable the task fails instead of starting a server without a password.
+the Variable the task waits for it and does not start a server without a
+password.
 
 `auth_enabled = true` with an empty `redis_password` is refused, and so is a
 password with `auth_enabled = false`.
@@ -95,3 +96,8 @@ Version 0.4.2 writes the conditions of the form as conditions
 (`show_if = "persistence_enabled"`). 0.4.1 wrote them in the form of the
 packs, which the install form did not read: the host volume and the
 password were always shown. The resources are the same.
+
+Version 0.4.3 starts the server with `auth_enabled = true`. In 0.4.2 the
+template of the configuration failed when `nomadVar` gave nothing, which it
+does on the first render, before the Variable is fetched: every start
+ended with "Template failed". Now the template waits for the Variable.

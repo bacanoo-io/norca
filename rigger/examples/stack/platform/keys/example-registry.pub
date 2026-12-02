@@ -3,6 +3,6 @@ signed with. The tests write it, with the signatures and the lock files
 (examples/README.md); its private key was thrown away.
 
 -----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE2R2FW7YNJSVfHfGFBlJ5DIkcFgNz
-hy/fHUQm/NHyOLRsQazm6AhjY3RafTala/OXW276DgCMjJyCLjufujCXwA==
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoz9kGywP8BOktaC4vncFyYIqCvVF
+RQDDGF3Bu9QILACpSYcMRXvZl3rL5JVym/93qhCZinWnz9n5iI/BBK1oDg==
 -----END PUBLIC KEY-----

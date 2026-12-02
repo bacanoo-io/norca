@@ -7,10 +7,12 @@ locals {
   auth_path = "nomad/jobs/${var.job_name}"
 
   # The password as a quoted value of redis.conf: a backslash and a double
-  # quote in it are escaped. Without the Variable the task fails instead of
-  # starting a server that asks for no password.
+  # quote in it are escaped. Without the Variable the template waits for it,
+  # and the task does not start a server that asks for no password. No
+  # failure in an else branch: the first render runs before the Variable is
+  # fetched, when nomadVar gives nothing, and would stop every start.
   auth_line = trimspace(<<-EOT
-    requirepass "{{ with nomadVar "PATH" }}{{ .password.Value | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" }}{{ else }}{{ sprig_fail "the Variable PATH is missing: Redis is not started without its password" }}{{ end }}"
+    requirepass "{{ with nomadVar "PATH" }}{{ .password.Value | replaceAll "\\" "\\\\" | replaceAll "\"" "\\\"" }}{{ end }}"
   EOT
   )
 

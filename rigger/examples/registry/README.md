@@ -9,7 +9,7 @@ registry/
     lib/placement/     a child module other modules use (no resources, only outputs)
     nats/              a NATS cluster: users in accounts, TLS, the changes of the region
     postgres/          a PostgreSQL server: databases, an init hook, periodic backups
-    redis/             the built-in pack redis of norca as a module, its faults kept
+    redis/             one Redis server with a password and optional persistence
       .rigger-signatures/  in every published module: its signatures, one file per key
   stacks/
     data-platform/     postgres + nats of this registry, with their secrets

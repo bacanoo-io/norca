@@ -90,6 +90,14 @@ test "authentication" {
     error_message = "the server requires the password of the Variable"
   }
 
+  # The first render runs before the Variable is fetched: nomadVar gives
+  # nothing then, and a failure in the else branch would stop the task on
+  # every start. Without one the template waits for the Variable.
+  assert {
+    condition     = length(split("sprig_fail", resource.job.redis.group.redis.task.redis.template.data)) == 1
+    error_message = "the template does not fail while the Variable is not fetched yet"
+  }
+
   assert {
     condition     = length(split("test", resource.job.redis.group.redis.task.redis.template.data)) == 1
     error_message = "the password is not in the job"

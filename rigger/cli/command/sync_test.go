@@ -59,11 +59,11 @@ func registryRepo(t *testing.T) string {
 
 // redisVersion is the version of the redis module of the examples, which
 // the global registry lists as norca/redis.
-const redisVersion = "0.4.2"
+const redisVersion = "0.4.3"
 
 // redisRepo makes a git registry with the redis module of the examples
 // (examples/registry/modules/redis, signed by a key nothing here trusts) at
-// modules/redis, tagged redis/v0.4.2, and returns its directory: a module
+// modules/redis, tagged redis/v0.4.3, and returns its directory: a module
 // of some size, with a README, requirements and long descriptions.
 func redisRepo(t *testing.T) string {
 	t.Helper()
