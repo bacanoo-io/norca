@@ -390,6 +390,7 @@ the decoder can take its values from outside is a spike of phase 0
 | `<name>.norca.hcl` | one job | `<name>.nomad.tpl` |
 | `<name>.namespace.hcl` | one namespace | `.namespace.hcl.tpl` |
 | `<name>.quota.hcl` | one quota | `.quota.hcl.tpl` |
+| `<name>.pool.hcl` | one node pool (`node_pool` block, as `norca node pool apply` reads it) | new |
 | `<name>.acl.hcl` | one ACL policy | `.acl.hcl.tpl` |
 | `<name>.role.hcl` | one ACL role (`role` block) | new |
 | `<name>.auth.hcl` | one ACL auth method (`auth_method` block) | new |
@@ -445,12 +446,34 @@ the decoder can take its values from outside is a spike of phase 0
 ## 5. Resources of a module
 
 One file per resource (section 4.5), of the kinds the releases know, applied
-in the server's fixed order: quota, namespace, ACL policy, ACL role, ACL auth
-method, ACL binding rule, Variable, object kind, admission policy, external
-service, object, job (a quota before the namespaces since 2026-11-24, as the
-servers apply them: a namespace is written with the quota it names; the ACL
-roles, auth methods and binding rules since 2026-12-03). Deletion is the
-reverse order.
+in the server's fixed order: quota, node pool, namespace, ACL policy, ACL
+role, ACL auth method, ACL binding rule, Variable, object kind, admission
+policy, external service, object, job (a quota before the namespaces since
+2026-11-24, as the servers apply them: a namespace is written with the quota
+it names; the ACL roles, auth methods and binding rules and the node pools
+since 2026-12-03). Deletion is the reverse order.
+
+A node pool (built 2026-12-03, step T5) is cluster-scoped and named by its
+name; the servers write it to the authoritative region, as `norca node pool
+apply` does. Its file is the one of `norca node pool apply`: `node_pool
+"<name>" { description, meta { ... }, scheduler_config { ... } }`, decoded the
+same way; a `name` attribute names it otherwise than the label (needed by the
+copies of `for_each` or `count`). It comes before the namespaces and the jobs,
+which run in it, and it is deleted after them.
+
+- Writing and planning it takes the node pool capabilities of the token
+  (`write`, `read`; deleting `delete`), not a management token.
+- The built-in pools `all` and `default` are the cluster's: a module that
+  has one is refused, in a plan too, and a release never deletes them.
+- The servers refuse to delete a pool that still has nodes or jobs that are
+  not dead, in any region, and the operation of the release fails with their
+  message: a pool leaves a release only after its nodes and jobs left the
+  pool. The release keeps listing it until then.
+- `scheduler_config` is passed through; this build of the servers (the
+  community edition of Nomad 1.6.5 it comes from) refuses it ("node pool
+  scheduler_config is not supported"), and a plan shows that refusal. So does
+  the `node_pool_config` of a namespace ("namespace node_pool_config is not
+  supported"): a namespace can't name a pool here, only a job can run in one.
 
 The ACL kinds (built 2026-12-03, step T5 of the deployer's tree plan) are
 cluster-scoped like the ACL policies, and written to the authoritative region

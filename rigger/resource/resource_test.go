@@ -20,7 +20,7 @@ func TestBuiltin(t *testing.T) {
 	got := resource.Builtin()
 
 	want := []resource.Kind{
-		resource.KindQuota, resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole,
+		resource.KindQuota, resource.KindNodePool, resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole,
 		resource.KindACLAuthMethod, resource.KindACLBindingRule, resource.KindVariable, resource.KindObjectKind,
 		resource.KindAdmissionPolicy, resource.KindExternalService, resource.KindObject, resource.KindJob,
 	}

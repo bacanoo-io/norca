@@ -148,6 +148,7 @@ var payloads = map[resource.Kind]func(*api.ReleaseResource) any{
 	resource.KindJob:             func(r *api.ReleaseResource) any { r.Job = &api.Job{}; return r.Job },
 	resource.KindNamespace:       func(r *api.ReleaseResource) any { r.Namespace = &api.Namespace{}; return r.Namespace },
 	resource.KindQuota:           func(r *api.ReleaseResource) any { r.Quota = &api.QuotaSpec{}; return r.Quota },
+	resource.KindNodePool:        func(r *api.ReleaseResource) any { r.NodePool = &api.NodePool{}; return r.NodePool },
 	resource.KindACLPolicy:       func(r *api.ReleaseResource) any { r.ACLPolicy = &api.ACLPolicy{}; return r.ACLPolicy },
 	resource.KindACLRole:         func(r *api.ReleaseResource) any { r.ACLRole = &api.ACLRole{}; return r.ACLRole },
 	resource.KindACLAuthMethod:   func(r *api.ReleaseResource) any { r.ACLAuthMethod = &api.ACLAuthMethod{}; return r.ACLAuthMethod },

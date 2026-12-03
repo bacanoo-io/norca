@@ -20,13 +20,15 @@ import (
 type Kind string
 
 // The built-in kinds. The file of a resource is named by its kind
-// (design 4.5): <name>.namespace.hcl, <name>.quota.hcl, <name>.acl.hcl,
+// (design 4.5): <name>.namespace.hcl, <name>.quota.hcl, <name>.pool.hcl,
+// <name>.acl.hcl,
 // <name>.role.hcl, <name>.auth.hcl, <name>.binding.hcl, <name>.var.hcl,
 // <name>.kind.hcl, <name>.admission.hcl, <name>.external.hcl,
 // <name>.object.hcl and <name>.norca.hcl.
 const (
 	KindNamespace       Kind = "namespace"
 	KindQuota           Kind = "quota"
+	KindNodePool        Kind = "node-pool"
 	KindACLPolicy       Kind = "acl-policy"
 	KindACLRole         Kind = "acl-role"
 	KindACLAuthMethod   Kind = "acl-auth-method"
@@ -42,10 +44,12 @@ const (
 // builtin is the order in which the server applies the kinds of a release
 // (releaseResourceOrder of norca). A quota comes before the namespaces: a
 // namespace is written with the quota it names, and is deleted before it.
-// An ACL role comes after the policies it names, a binding rule after its
-// auth method.
+// A node pool comes before the namespaces, which can name it, and the jobs
+// that run in it. An ACL role comes after the policies it names, a binding
+// rule after its auth method.
 var builtin = []Kind{
 	KindQuota,
+	KindNodePool,
 	KindNamespace,
 	KindACLPolicy,
 	KindACLRole,

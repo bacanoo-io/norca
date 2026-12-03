@@ -252,6 +252,26 @@ func TestLoad_ACLKinds(t *testing.T) {
 	}
 }
 
+// A node pool is in a file of its own, <name>.pool.hcl, with a node_pool
+// block, as norca node pool apply reads it.
+func TestLoad_NodePool(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataHCL:    {Data: []byte(metadata)},
+		"gpu.pool.hcl": {Data: []byte("node_pool \"gpu\" {\n  description = \"GPU nodes\"\n}\n")},
+	}
+
+	m, diags := lang.Load(t.Context(), files, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	if len(m.Resources) != 1 || m.Resources[0].Name != "gpu" || m.Resources[0].Type.Kind != resource.KindNodePool {
+		t.Errorf("resources = %+v", m.Resources)
+	}
+}
+
 // writeFiles writes the files into dir.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()

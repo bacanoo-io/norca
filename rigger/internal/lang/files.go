@@ -57,6 +57,7 @@ var resourceTypes = map[string]ResourceType{
 	"norca":       {Kind: resource.KindJob, Block: "job"},
 	attrNamespace: {Kind: resource.KindNamespace, Block: attrNamespace},
 	"quota":       {Kind: resource.KindQuota, Block: "quota"},
+	"pool":        {Kind: resource.KindNodePool, Block: "node_pool"},
 	"acl":         {Kind: resource.KindACLPolicy, Block: "policy"},
 	"role":        {Kind: resource.KindACLRole, Block: "role"},
 	"auth":        {Kind: resource.KindACLAuthMethod, Block: "auth_method"},

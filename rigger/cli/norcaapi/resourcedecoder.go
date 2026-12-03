@@ -14,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper/resourcespec"
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsimple"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
@@ -27,7 +28,8 @@ import (
 // resource of a module is the one the same file makes with norca
 // object-kind apply, norca quota apply and norca service apply, the
 // columns and webhooks of a kind in their order (design 4.5: each kind
-// keeps the format Norca reads for it).
+// keeps the format Norca reads for it). A node pool is decoded as norca
+// node pool apply decodes its file: a node_pool block into the API type.
 //
 // A module names a resource by the label of its block; the file of Norca
 // names a kind and an external service by the label, and an object and a
@@ -47,9 +49,12 @@ type ResourceDecoder struct{}
 
 var _ host.ResourceDecoder = ResourceDecoder{}
 
-// Kinds are object kinds, objects, quotas and external services.
+// Kinds are object kinds, objects, quotas, node pools and external
+// services.
 func (ResourceDecoder) Kinds() []resource.Kind {
-	return []resource.Kind{resource.KindQuota, resource.KindObjectKind, resource.KindExternalService, resource.KindObject}
+	return []resource.Kind{
+		resource.KindQuota, resource.KindNodePool, resource.KindObjectKind, resource.KindExternalService, resource.KindObject,
+	}
 }
 
 // DecodeResource decodes the block in src.
@@ -84,6 +89,8 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 		spec, err = quota(block)
 	case resource.KindExternalService:
 		spec, err = externalService(block, label, name)
+	case resource.KindNodePool:
+		spec, err = nodePool(block, label, name)
 	case resource.KindObject:
 		spec, err = object(block, label, name)
 	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
@@ -159,6 +166,35 @@ func externalService(block *hclwrite.Block, label, name string) (*api.ExternalSe
 	out.Body().AppendBlock(block)
 
 	return resourcespec.ParseExternalService(name+".external.hcl", out.Bytes())
+}
+
+// nodePool decodes a node pool: the block as norca node pool apply reads
+// it, a node_pool block named by its label, which is label. Without a name
+// attribute the pool is named by the release mapping (releaseResource), as a
+// quota is: the copies of for_each or count have no name of their own to
+// give.
+func nodePool(block *hclwrite.Block, label, name string) (*api.NodePool, error) {
+	named := block.Body().GetAttribute("name") != nil
+
+	block.Body().RemoveAttribute("name")
+	block.SetType("node_pool")
+	block.SetLabels([]string{label})
+
+	out := hclwrite.NewEmptyFile()
+	out.Body().AppendBlock(block)
+
+	var spec struct {
+		NodePool *api.NodePool `hcl:"node_pool,block"`
+	}
+	if err := hclsimple.Decode(name+".pool.hcl", out.Bytes(), nil, &spec); err != nil {
+		return nil, err
+	}
+
+	if !named {
+		spec.NodePool.Name = ""
+	}
+
+	return spec.NodePool, nil
 }
 
 // topLevel writes the attributes and blocks of block at the top of a new
