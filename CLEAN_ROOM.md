@@ -780,3 +780,36 @@ HashiCorp source or documentation of a BSL release was opened or used. The
 change is in lines of a file that comes from v1.6.5, which is in the
 `bugfix` set of the audit, and in its test file. A stored method keeps its
 old hash until it is written again; the next write stores the new one.
+
+## Data races in the tests of the CSI endpoint
+
+Five tests of `norca/csi_endpoint_test.go` (from v1.6.5, MPL 2.0) raced
+with the server they test, which `go test -race` reports and fails
+(2026-12-03, `Source-Rule: independent-development`). Four of them,
+`TestCSIVolumeEndpoint_Get_ACL`, `TestCSIVolumeEndpoint_List`,
+`TestCSIPluginEndpoint_RegisterViaFingerprint` and
+`TestCSIPluginEndpoint_DeleteViaGC`, switched ACLs on by writing
+`srv.config.ACLEnabled` after the server had started, while the server read
+it. `TestCSIVolumeEndpoint_Unpublish` changed the state of a claim after it
+had put the claim into the state store, while the volume watcher read it.
+
+```text
+WARNING: DATA RACE
+--- FAIL: TestCSIPluginEndpoint_DeleteViaGC
+      /src/norca/norca/csi_endpoint_test.go:2190
+WARNING: DATA RACE
+--- FAIL: TestCSIVolumeEndpoint_Unpublish
+      /src/norca/norca/csi_endpoint_test.go:702
+```
+
+The four tests now switch ACLs on in the configuration of the test server,
+before it starts; until then they only write to the state store, so
+nothing else changes. The fifth sends a copy of the claim with the request
+and leaves the stored claim alone. Only the tests changed. They were found
+by running the release tests of Norca with `-race` and written from the
+Norca tree alone; whether a later Nomad release changed these tests was
+not looked up, and no HashiCorp source or documentation of a BSL release
+was opened or used. The change is in lines of a file that comes from
+v1.6.5, which is in the `bugfix` set of the audit. With `-race`, the four
+tests pass 20 times and `TestCSIVolumeEndpoint_Unpublish` 10 times in a
+row, and all tests named CSI pass twice.

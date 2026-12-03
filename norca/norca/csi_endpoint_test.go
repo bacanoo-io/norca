@@ -82,6 +82,9 @@ func TestCSIVolumeEndpoint_Get_ACL(t *testing.T) {
 	ci.Parallel(t)
 	srv, shutdown := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0 // Prevent automatic dequeue
+		// ACLs from the start: switching them on later races with the
+		// server's own reads of the configuration.
+		c.ACLEnabled = true
 	})
 	defer shutdown()
 	testutil.WaitForLeader(t, srv.RPC)
@@ -90,7 +93,6 @@ func TestCSIVolumeEndpoint_Get_ACL(t *testing.T) {
 
 	state := srv.fsm.State()
 	state.BootstrapACLTokens(structs.MsgTypeTestSetup, 1, 0, mock.ACLManagementToken())
-	srv.config.ACLEnabled = true
 	policy := mock.NamespacePolicy(ns, "", []string{acl.NamespaceCapabilityCSIReadVolume})
 	validToken := mock.CreatePolicyAndToken(t, state, 1001, "csi-access", policy)
 
@@ -696,11 +698,14 @@ func TestCSIVolumeEndpoint_Unpublish(t *testing.T) {
 			err = state.CSIVolumeClaim(index, ns, volID, otherClaim)
 			must.NoError(t, err)
 
-			// test: unpublish and check the results
-			claim.State = tc.startingState
+			// test: unpublish and check the results. The request takes a
+			// copy of the claim: the state store holds the claim itself, and
+			// the volume watcher reads it meanwhile.
+			unpublish := *claim
+			unpublish.State = tc.startingState
 			req := &structs.CSIVolumeUnpublishRequest{
 				VolumeID: volID,
-				Claim:    claim,
+				Claim:    &unpublish,
 				WriteRequest: structs.WriteRequest{
 					Region:    "global",
 					Namespace: ns,
@@ -746,13 +751,15 @@ func TestCSIVolumeEndpoint_List(t *testing.T) {
 	ci.Parallel(t)
 	srv, shutdown := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0 // Prevent automatic dequeue
+		// ACLs from the start: switching them on later races with the
+		// server's own reads of the configuration.
+		c.ACLEnabled = true
 	})
 	defer shutdown()
 	testutil.WaitForLeader(t, srv.RPC)
 
 	state := srv.fsm.State()
 	state.BootstrapACLTokens(structs.MsgTypeTestSetup, 1, 0, mock.ACLManagementToken())
-	srv.config.ACLEnabled = true
 	codec := rpcClient(t, srv)
 
 	nsPolicy := mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityCSIReadVolume}) +
@@ -2029,6 +2036,9 @@ func TestCSIPluginEndpoint_RegisterViaFingerprint(t *testing.T) {
 	ci.Parallel(t)
 	srv, shutdown := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0 // Prevent automatic dequeue
+		// ACLs from the start: switching them on later races with the
+		// server's own reads of the configuration.
+		c.ACLEnabled = true
 	})
 	defer shutdown()
 	testutil.WaitForLeader(t, srv.RPC)
@@ -2038,7 +2048,6 @@ func TestCSIPluginEndpoint_RegisterViaFingerprint(t *testing.T) {
 
 	state := srv.fsm.State()
 	state.BootstrapACLTokens(structs.MsgTypeTestSetup, 1, 0, mock.ACLManagementToken())
-	srv.config.ACLEnabled = true
 	codec := rpcClient(t, srv)
 
 	// Get the plugin back out
@@ -2178,6 +2187,9 @@ func TestCSIPluginEndpoint_DeleteViaGC(t *testing.T) {
 	ci.Parallel(t)
 	srv, shutdown := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0 // Prevent automatic dequeue
+		// ACLs from the start: switching them on later races with the
+		// server's own reads of the configuration.
+		c.ACLEnabled = true
 	})
 	defer shutdown()
 	testutil.WaitForLeader(t, srv.RPC)
@@ -2187,7 +2199,6 @@ func TestCSIPluginEndpoint_DeleteViaGC(t *testing.T) {
 
 	state := srv.fsm.State()
 	state.BootstrapACLTokens(structs.MsgTypeTestSetup, 1, 0, mock.ACLManagementToken())
-	srv.config.ACLEnabled = true
 	codec := rpcClient(t, srv)
 
 	// Get the plugin back out
