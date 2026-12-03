@@ -33,11 +33,20 @@ const (
 	kvValueBase64Name = "value_base64"
 	kvFlagsName       = "flags"
 	kvCreateOnlyName  = "create_only"
+	kvNamespaceName   = "namespace"
+	kvPathName        = "path"
+	kvBackendName     = "backend"
 )
 
 // kvAttributes are the attributes a kv_entry takes.
 var kvAttributes = []string{
-	"backend", kvCreateOnlyName, kvFlagsName, kvKeyName, "namespace", "path", kvValueName, kvValueBase64Name,
+	kvBackendName, kvCreateOnlyName, kvFlagsName, kvKeyName, kvNamespaceName, kvPathName, kvValueName, kvValueBase64Name,
+}
+
+// kvTypedAttributes are the attributes of a kv_entry that are known values
+// of one type.
+var kvTypedAttributes = map[string]cty.Type{
+	kvNamespaceName: cty.String, kvPathName: cty.String, kvBackendName: cty.String, kvCreateOnlyName: cty.Bool,
 }
 
 // kvEntryValue checks the value of a kv_entry block and returns it with its
@@ -71,21 +80,7 @@ func kvEntryValue(r *lang.Resource, v cty.Value, ctx *hcl.EvalContext) (cty.Valu
 	value, moreDiags := kvEntryBytes(attrs, rng)
 	diags = append(diags, moreDiags...)
 
-	for name, want := range map[string]cty.Type{
-		"namespace": cty.String, "path": cty.String, "backend": cty.String, kvCreateOnlyName: cty.Bool,
-	} {
-		if a, ok := attrs[name]; ok {
-			c, err := convert.Convert(a, want)
-			if err != nil || !c.IsWhollyKnown() || holdsReference(a) {
-				diags = append(diags, kvDiag(fmt.Sprintf("The %s of a kv_entry is a %s known at install time.",
-					name, want.FriendlyName()), rng))
-
-				continue
-			}
-
-			attrs[name] = c
-		}
-	}
+	diags = append(diags, kvConvertTyped(attrs, rng)...)
 
 	if a, ok := attrs[kvFlagsName]; ok {
 		if diag := kvFlags(a, rng); diag != nil {
@@ -102,6 +97,34 @@ func kvEntryValue(r *lang.Resource, v cty.Value, ctx *hcl.EvalContext) (cty.Valu
 	attrs[kvValueBase64Name] = cty.StringVal(base64.StdEncoding.EncodeToString(value))
 
 	return cty.ObjectVal(attrs), diags
+}
+
+// kvConvertTyped converts the typed attributes of attrs in place, each to
+// its type, and reports one that is not a value of it known at install
+// time.
+func kvConvertTyped(attrs map[string]cty.Value, rng hcl.Range) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	for _, name := range slices.Sorted(maps.Keys(kvTypedAttributes)) {
+		a, ok := attrs[name]
+		if !ok {
+			continue
+		}
+
+		want := kvTypedAttributes[name]
+
+		c, err := convert.Convert(a, want)
+		if err != nil || !c.IsWhollyKnown() || holdsReference(a) {
+			diags = append(diags, kvDiag(fmt.Sprintf("The %s of a kv_entry is a %s known at install time.",
+				name, want.FriendlyName()), rng))
+
+			continue
+		}
+
+		attrs[name] = c
+	}
+
+	return diags
 }
 
 // kvEntryKey returns the key of a kv_entry: its key attribute, else the

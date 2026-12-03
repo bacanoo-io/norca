@@ -96,29 +96,9 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 
 	target := payload(out)
 
-	// The scheduler and the autopilot configuration are owned in part: the
-	// fields their block sets.
-	if r.Kind == resource.KindSchedulerConfig || r.Kind == resource.KindAutopilotConfig {
-		if len(secrets) > 0 {
-			return nil, releaseSecrets{}, fmt.Errorf("%s %s: a %s has no secret", r.Kind, r.Name, r.Kind)
-		}
-
-		if err := operatorConfig(r, out); err != nil {
-			return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
-		}
-
-		return out, releaseSecrets{}, nil
-	}
-
-	// A key of the Consul KV: its key and its value as the evaluation
-	// gives them (value_base64).
-	if r.Kind == resource.KindKVEntry {
-		if len(secrets) > 0 {
-			return nil, releaseSecrets{}, fmt.Errorf("%s %s: a %s has no secret", r.Kind, r.Name, r.Kind)
-		}
-
-		if err := kvEntry(r, out, namespace); err != nil {
-			return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+	if handled, err := ownDecoding(r, out, namespace, secrets); handled {
+		if err != nil {
+			return nil, releaseSecrets{}, err
 		}
 
 		return out, releaseSecrets{}, nil
@@ -151,6 +131,34 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 	}
 
 	return out, releaseSecrets{variable: secret}, nil
+}
+
+// ownDecoding builds the resources whose kind is not decoded by its schema;
+// handled is false for the other kinds. The scheduler and the autopilot
+// configuration are owned in part: the fields their block sets. A key of
+// the Consul KV is its key and its value as the evaluation gives them
+// (value_base64). None of them has a secret.
+func ownDecoding(r resource.Resource, out *api.ReleaseResource, namespace string, secrets map[string]host.Sensitive) (handled bool, err error) {
+	operator := r.Kind == resource.KindSchedulerConfig || r.Kind == resource.KindAutopilotConfig
+	if !operator && r.Kind != resource.KindKVEntry {
+		return false, nil
+	}
+
+	if len(secrets) > 0 {
+		return true, fmt.Errorf("%s %s: a %s has no secret", r.Kind, r.Name, r.Kind)
+	}
+
+	if operator {
+		err = operatorConfig(r, out)
+	} else {
+		err = kvEntry(r, out, namespace)
+	}
+
+	if err != nil {
+		return true, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+	}
+
+	return true, nil
 }
 
 // authMethodSecret checks the auth method of a release and returns its

@@ -69,7 +69,7 @@ func TestReleaseResource_KVEntrySensitive(t *testing.T) {
 
 	msg := applyRequestError(t, map[string]string{
 		variablesFile: "variable \"x\" {\n  type      = string\n  default   = \"kv-s3cret\"\n  sensitive = true\n}\n",
-		"pw.kv.hcl":   "kv_entry \"db/password\" {\n  value = var.x\n}\n",
+		"conn.kv.hcl": "kv_entry \"db/conn\" {\n  value = var.x\n}\n",
 	})
 	if !strings.Contains(msg, "Sensitive value") || strings.Contains(msg, "kv-s3cret") {
 		t.Fatalf("error = %q, want a sensitive value refused without the value", msg)

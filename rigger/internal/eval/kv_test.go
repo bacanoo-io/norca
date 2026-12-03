@@ -12,6 +12,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
+// The attributes of a kv_entry the tests compare.
+const (
+	keyAttr         = "key"
+	valueBase64Attr = "value_base64"
+)
+
 // A kv_entry is labelled with its key; its value is a text or any bytes in
 // base64, which the evaluation gives as value_base64. Its key, namespace,
 // path, backend, flags and create_only pass as they are; what is not an
@@ -30,23 +36,23 @@ func TestEvaluate_KVEntry(t *testing.T) {
 	}{
 		{
 			name: "a text", label: "app/config.json", body: `value = "{\"a\":1}"`,
-			want: map[string]any{"key": "app/config.json", "value_base64": "eyJhIjoxfQ=="},
+			want: map[string]any{keyAttr: "app/config.json", valueBase64Attr: "eyJhIjoxfQ=="},
 		},
 		{
 			name: "bytes", label: "bin", body: `value_base64 = "AAEC/w=="`,
-			want: map[string]any{"key": "bin", "value_base64": "AAEC/w=="},
+			want: map[string]any{keyAttr: "bin", valueBase64Attr: "AAEC/w=="},
 		},
 		{
 			name: "every attribute", label: "x", body: "value = \"v\"\n  namespace = \"prod\"\n  path = \"apps/kv\"\n" +
 				"  backend = \"variables\"\n  flags = 42\n  create_only = true",
 			want: map[string]any{
-				"key": "x", "value_base64": "dg==", "namespace": "prod", "path": "apps/kv",
+				keyAttr: "x", valueBase64Attr: "dg==", "namespace": "prod", "path": "apps/kv",
 				"backend": "variables", "flags": float64(42), "create_only": true,
 			},
 		},
 		{
 			name: "a key attribute", label: "ignored", body: "key = \"from/attr\"\n  value = \"\"",
-			want: map[string]any{"key": "from/attr", "value_base64": ""},
+			want: map[string]any{keyAttr: "from/attr", valueBase64Attr: ""},
 		},
 		{name: "both values", label: "x", body: "value = \"a\"\n  value_base64 = \"YQ==\"", err: "not both"},
 		{name: "no value", label: "x", body: "flags = 1", err: "needs value"},
