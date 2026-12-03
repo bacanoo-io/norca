@@ -300,6 +300,20 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 			if res.ExternalService.Namespace == "" {
 				res.ExternalService.Namespace = op.namespace
 			}
+		case structs.ReleaseResourceNetworkPolicy:
+			if res.NetworkPolicy.Namespace == "" {
+				res.NetworkPolicy.Namespace = op.namespace
+			}
+		case structs.ReleaseResourceServiceIntention:
+			// The namespace of the destination, and the source in it
+			// when the intention names no other.
+			i := res.ServiceIntention
+			if i.Namespace == "" {
+				i.Namespace = op.namespace
+			}
+			if i.SourceNamespace == "" {
+				i.SourceNamespace = i.Namespace
+			}
 		case structs.ReleaseResourceObject:
 			obj := res.Object
 			namespaced, ok := kinds[obj.KindRef()]
@@ -1224,6 +1238,10 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		return aclObj.AllowQuotaWrite()
 	case structs.ReleaseResourceNodePool:
 		return aclObj.AllowNodePoolOperation(res.NodePool.Name, acl.NodePoolCapabilityWrite)
+	case structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceAdminNetworkPolicy,
+		structs.ReleaseResourceServiceIntention:
+		allowed, _ := allowNetworkResource(aclObj, res, true)
+		return allowed
 	case structs.ReleaseResourceVariable:
 		// Adopting records the hash of the items, so reading is needed too.
 		v := res.Variable
@@ -1263,6 +1281,10 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 		return aclObj.AllowQuotaRead()
 	case structs.ReleaseResourceNodePool:
 		return aclObj.AllowNodePoolOperation(res.NodePool.Name, acl.NodePoolCapabilityRead)
+	case structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceAdminNetworkPolicy,
+		structs.ReleaseResourceServiceIntention:
+		allowed, _ := allowNetworkResource(aclObj, res, false)
+		return allowed
 	case structs.ReleaseResourceVariable:
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)

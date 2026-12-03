@@ -191,7 +191,8 @@ func authMethodSecretsByName(secrets []*structs.ReleaseAuthMethodSecret, resourc
 }
 
 // resourceCheckError returns, as one line, why the endpoint of an ACL
-// policy, role, auth method or binding rule or of a node pool would refuse
+// policy, role, auth method or binding rule, of a node pool, a network
+// policy, an admin network policy or a service intention would refuse
 // res for what it checks without the state; "" when it would not, and for
 // the other types. An auth method is checked as it would be stored over
 // live. A node pool is checked as NodePool.UpsertNodePools checks it,
@@ -217,6 +218,9 @@ func (op *releaseOp) resourceCheckError(res *structs.ReleaseResource, live *live
 		err = method.Validate(cfg.ACLTokenMinExpirationTTL, cfg.ACLTokenMaxExpirationTTL)
 	case structs.ReleaseResourceACLBindingRule:
 		err = res.ACLBindingRule.Validate()
+	case structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceAdminNetworkPolicy,
+		structs.ReleaseResourceServiceIntention:
+		err = networkResourceError(res)
 	}
 	if err == nil {
 		return ""

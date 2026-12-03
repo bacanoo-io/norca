@@ -91,6 +91,31 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 		}
 		res.NodePool = pool.Copy()
 		live.modifyIndex, live.createIndex = pool.ModifyIndex, pool.CreateIndex
+	case structs.ReleaseResourceNetworkPolicy:
+		p, err := snap.NetworkPolicyByName(nil, ref.Namespace, ref.Name)
+		if err != nil || p == nil {
+			return live, err
+		}
+		res.NetworkPolicy = p.Copy()
+		live.modifyIndex, live.createIndex = p.ModifyIndex, p.CreateIndex
+	case structs.ReleaseResourceAdminNetworkPolicy:
+		p, err := snap.AdminNetworkPolicyByName(nil, ref.Name)
+		if err != nil || p == nil {
+			return live, err
+		}
+		res.AdminNetworkPolicy = p.Copy()
+		live.modifyIndex, live.createIndex = p.ModifyIndex, p.CreateIndex
+	case structs.ReleaseResourceServiceIntention:
+		key, err := intentionKey(ref)
+		if err != nil {
+			return nil, err
+		}
+		i, err := snap.ServiceIntentionByKey(nil, key.Namespace, key.Destination, key.SourceNamespace, key.Source)
+		if err != nil || i == nil {
+			return live, err
+		}
+		res.ServiceIntention = i.Copy()
+		live.modifyIndex, live.createIndex = i.ModifyIndex, i.CreateIndex
 	case structs.ReleaseResourceACLPolicy:
 		p, err := snap.ACLPolicyByName(nil, ref.Name)
 		if err != nil || p == nil {
@@ -312,6 +337,9 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 			p.Meta = nil
 		}
 		v = p
+	case structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceAdminNetworkPolicy,
+		structs.ReleaseResourceServiceIntention:
+		v = networkContent(res)
 	case structs.ReleaseResourceACLPolicy:
 		p := *res.ACLPolicy
 		p.CreateIndex, p.ModifyIndex, p.Hash = 0, 0, nil
@@ -488,7 +516,8 @@ func (e *changedError) Unwrap() []error { return []error{errReleaseResourceChang
 func releaseWritesChecked(resourceType string) bool {
 	switch resourceType {
 	case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
-		structs.ReleaseResourceACLRole, structs.ReleaseResourceVariable, structs.ReleaseResourceObjectKind,
+		structs.ReleaseResourceACLRole, structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceVariable,
+		structs.ReleaseResourceObjectKind,
 		structs.ReleaseResourceObject, structs.ReleaseResourceJob:
 		return true
 	}
@@ -527,7 +556,7 @@ func (op *releaseOp) applyResourceAt(res *structs.ReleaseResource, index *uint64
 	if index != nil && err != nil && !errors.Is(err, errReleaseResourceChanged) {
 		switch res.Type {
 		case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
-			structs.ReleaseResourceACLRole:
+			structs.ReleaseResourceACLRole, structs.ReleaseResourceNetworkPolicy:
 			if structs.IsIndexConflictError(err) {
 				err = &changedError{err}
 			}
@@ -579,6 +608,12 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 		}, &generic)
 		out.index = generic.Index
 		return out, err
+	case structs.ReleaseResourceNetworkPolicy:
+		return op.applyNetworkPolicy(res.NetworkPolicy, index)
+	case structs.ReleaseResourceAdminNetworkPolicy:
+		return op.applyAdminNetworkPolicy(res.AdminNetworkPolicy)
+	case structs.ReleaseResourceServiceIntention:
+		return op.applyServiceIntention(res.ServiceIntention)
 	case structs.ReleaseResourceACLPolicy:
 		p := *res.ACLPolicy
 		p.CreateIndex, p.ModifyIndex, p.Hash = 0, 0, nil
@@ -726,6 +761,22 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		}
 		err = srv.RPC("NodePool.DeleteNodePools", &structs.NodePoolDeleteRequest{
 			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
+		}, &generic)
+	case structs.ReleaseResourceNetworkPolicy:
+		err = srv.RPC("NetworkPolicy.DeleteNetworkPolicies", &structs.NetworkPolicyDeleteRequest{
+			Names: []string{ref.Name}, WriteRequest: op.writeRequest(ref.Namespace),
+		}, &generic)
+	case structs.ReleaseResourceAdminNetworkPolicy:
+		err = srv.RPC("NetworkPolicy.DeleteAdminNetworkPolicies", &structs.AdminNetworkPolicyDeleteRequest{
+			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
+		}, &generic)
+	case structs.ReleaseResourceServiceIntention:
+		key, perr := intentionKey(ref)
+		if perr != nil {
+			return perr
+		}
+		err = srv.RPC("ServiceIntention.Delete", &structs.ServiceIntentionDeleteRequest{
+			Intentions: []*structs.ServiceIntention{key}, WriteRequest: op.writeRequest(ref.Namespace),
 		}, &generic)
 	case structs.ReleaseResourceACLPolicy:
 		err = srv.RPC("ACL.DeletePolicies", &structs.ACLPolicyDeleteRequest{

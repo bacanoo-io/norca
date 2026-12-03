@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/resourcespec"
 	"github.com/posener/complete"
 )
 
@@ -160,7 +161,7 @@ func (c *NetworkPolicyApplyCommand) Run(args []string) int {
 	}
 
 	if admin {
-		policy, err := parseAdminNetworkPolicy(path, content, jsonInput)
+		policy, err := resourcespec.ParseAdminNetworkPolicy(path, content, jsonInput)
 		if err != nil {
 			c.Ui.Error(fmt.Sprintf("Failed to parse input content: %v", err))
 			return 1
@@ -173,7 +174,7 @@ func (c *NetworkPolicyApplyCommand) Run(args []string) int {
 		return 0
 	}
 
-	policy, err := parseNetworkPolicy(path, content, jsonInput)
+	policy, err := resourcespec.ParseNetworkPolicy(path, content, jsonInput)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Failed to parse input content: %v", err))
 		return 1

@@ -23,19 +23,22 @@ const (
 	ReleaseRevisionKind = "ReleaseRevision"
 
 	// Resource types of releases, in application order.
-	ReleaseResourceQuota           = "quota"
-	ReleaseResourceNodePool        = "node-pool"
-	ReleaseResourceNamespace       = "namespace"
-	ReleaseResourceACLPolicy       = "acl-policy"
-	ReleaseResourceACLRole         = "acl-role"
-	ReleaseResourceACLAuthMethod   = "acl-auth-method"
-	ReleaseResourceACLBindingRule  = "acl-binding-rule"
-	ReleaseResourceVariable        = "variable"
-	ReleaseResourceObjectKind      = "object-kind"
-	ReleaseResourceAdmissionPolicy = "admission-policy"
-	ReleaseResourceExternalService = "external-service"
-	ReleaseResourceObject          = "object"
-	ReleaseResourceJob             = "job"
+	ReleaseResourceQuota              = "quota"
+	ReleaseResourceNodePool           = "node-pool"
+	ReleaseResourceNamespace          = "namespace"
+	ReleaseResourceACLPolicy          = "acl-policy"
+	ReleaseResourceACLRole            = "acl-role"
+	ReleaseResourceACLAuthMethod      = "acl-auth-method"
+	ReleaseResourceACLBindingRule     = "acl-binding-rule"
+	ReleaseResourceAdminNetworkPolicy = "admin-network-policy"
+	ReleaseResourceNetworkPolicy      = "network-policy"
+	ReleaseResourceServiceIntention   = "service-intention"
+	ReleaseResourceVariable           = "variable"
+	ReleaseResourceObjectKind         = "object-kind"
+	ReleaseResourceAdmissionPolicy    = "admission-policy"
+	ReleaseResourceExternalService    = "external-service"
+	ReleaseResourceObject             = "object"
+	ReleaseResourceJob                = "job"
 
 	// Release phases.
 	ReleasePhasePending      = "pending"
@@ -280,20 +283,23 @@ type ReleaseResource struct {
 	Type   string
 	Source string `json:",omitempty"`
 
-	Namespace       *Namespace           `json:",omitempty"`
-	Quota           *QuotaSpec           `json:",omitempty"`
-	NodePool        *NodePool            `json:",omitempty"`
-	ACLPolicy       *ACLPolicy           `json:",omitempty"`
-	ACLRole         *ACLRole             `json:",omitempty"`
-	ACLAuthMethod   *ACLAuthMethod       `json:",omitempty"`
-	ACLBindingRule  *ACLBindingRule      `json:",omitempty"`
-	Variable        *Variable            `json:",omitempty"`
-	ObjectKind      *ObjectKind          `json:",omitempty"`
-	AdmissionPolicy *AdmissionPolicy     `json:",omitempty"`
-	ExternalService *ExternalServiceItem `json:",omitempty"`
-	Object          *CustomObject        `json:",omitempty"`
-	Job             *Job                 `json:",omitempty"`
-	Submission      *JobSubmission       `json:",omitempty"`
+	Namespace          *Namespace           `json:",omitempty"`
+	Quota              *QuotaSpec           `json:",omitempty"`
+	NodePool           *NodePool            `json:",omitempty"`
+	ACLPolicy          *ACLPolicy           `json:",omitempty"`
+	ACLRole            *ACLRole             `json:",omitempty"`
+	ACLAuthMethod      *ACLAuthMethod       `json:",omitempty"`
+	ACLBindingRule     *ACLBindingRule      `json:",omitempty"`
+	AdminNetworkPolicy *AdminNetworkPolicy  `json:",omitempty"`
+	NetworkPolicy      *NetworkPolicy       `json:",omitempty"`
+	ServiceIntention   *ServiceIntention    `json:",omitempty"`
+	Variable           *Variable            `json:",omitempty"`
+	ObjectKind         *ObjectKind          `json:",omitempty"`
+	AdmissionPolicy    *AdmissionPolicy     `json:",omitempty"`
+	ExternalService    *ExternalServiceItem `json:",omitempty"`
+	Object             *CustomObject        `json:",omitempty"`
+	Job                *Job                 `json:",omitempty"`
+	Submission         *JobSubmission       `json:",omitempty"`
 
 	// SecretKeys are Variables items whose values are not stored in the
 	// release; supply them with ReleaseApplyRequest.Secrets.

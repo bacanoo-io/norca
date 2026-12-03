@@ -42,23 +42,26 @@ type releaseApplyBody struct {
 }
 
 type releaseResourceBody struct {
-	Type            string
-	Source          string
-	Namespace       *structs.Namespace
-	Quota           *structs.QuotaSpec
-	NodePool        *structs.NodePool
-	ACLPolicy       *structs.ACLPolicy
-	ACLRole         *structs.ACLRole
-	ACLAuthMethod   *structs.ACLAuthMethod
-	ACLBindingRule  *structs.ACLBindingRule
-	Variable        *structs.VariableDecrypted
-	ObjectKind      *structs.ObjectKind
-	AdmissionPolicy *structs.AdmissionPolicy
-	ExternalService *structs.ReleaseExternalService
-	Object          *structs.CustomObject
-	Job             *api.Job
-	Submission      *api.JobSubmission
-	SecretKeys      []string
+	Type               string
+	Source             string
+	Namespace          *structs.Namespace
+	Quota              *structs.QuotaSpec
+	NodePool           *structs.NodePool
+	ACLPolicy          *structs.ACLPolicy
+	ACLRole            *structs.ACLRole
+	ACLAuthMethod      *structs.ACLAuthMethod
+	ACLBindingRule     *structs.ACLBindingRule
+	AdminNetworkPolicy *structs.AdminNetworkPolicy
+	NetworkPolicy      *structs.NetworkPolicy
+	ServiceIntention   *structs.ServiceIntention
+	Variable           *structs.VariableDecrypted
+	ObjectKind         *structs.ObjectKind
+	AdmissionPolicy    *structs.AdmissionPolicy
+	ExternalService    *structs.ReleaseExternalService
+	Object             *structs.CustomObject
+	Job                *api.Job
+	Submission         *api.JobSubmission
+	SecretKeys         []string
 }
 
 // releaseRollbackBody is the body of release rollbacks.
@@ -236,21 +239,24 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			return nil, CodedError(http.StatusBadRequest, "empty resource")
 		}
 		res := &structs.ReleaseResource{
-			Type:            r.Type,
-			Source:          r.Source,
-			Namespace:       r.Namespace,
-			Quota:           r.Quota,
-			NodePool:        r.NodePool,
-			ACLPolicy:       r.ACLPolicy,
-			ACLRole:         r.ACLRole,
-			ACLAuthMethod:   r.ACLAuthMethod,
-			ACLBindingRule:  r.ACLBindingRule,
-			Variable:        r.Variable,
-			ObjectKind:      r.ObjectKind,
-			AdmissionPolicy: r.AdmissionPolicy,
-			ExternalService: r.ExternalService,
-			Object:          r.Object,
-			SecretKeys:      r.SecretKeys,
+			Type:               r.Type,
+			Source:             r.Source,
+			Namespace:          r.Namespace,
+			Quota:              r.Quota,
+			NodePool:           r.NodePool,
+			ACLPolicy:          r.ACLPolicy,
+			ACLRole:            r.ACLRole,
+			ACLAuthMethod:      r.ACLAuthMethod,
+			ACLBindingRule:     r.ACLBindingRule,
+			AdminNetworkPolicy: r.AdminNetworkPolicy,
+			NetworkPolicy:      r.NetworkPolicy,
+			ServiceIntention:   r.ServiceIntention,
+			Variable:           r.Variable,
+			ObjectKind:         r.ObjectKind,
+			AdmissionPolicy:    r.AdmissionPolicy,
+			ExternalService:    r.ExternalService,
+			Object:             r.Object,
+			SecretKeys:         r.SecretKeys,
 		}
 		if r.Job != nil {
 			// Jobs without a namespace belong to the namespace of the

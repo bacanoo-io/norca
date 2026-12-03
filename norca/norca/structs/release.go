@@ -111,19 +111,22 @@ const (
 // Resource types of a release, in the order they are applied (deletion uses
 // the reverse order).
 const (
-	ReleaseResourceQuota           = "quota"
-	ReleaseResourceNodePool        = "node-pool"
-	ReleaseResourceNamespace       = "namespace"
-	ReleaseResourceACLPolicy       = "acl-policy"
-	ReleaseResourceACLRole         = "acl-role"
-	ReleaseResourceACLAuthMethod   = "acl-auth-method"
-	ReleaseResourceACLBindingRule  = "acl-binding-rule"
-	ReleaseResourceVariable        = "variable"
-	ReleaseResourceObjectKind      = "object-kind"
-	ReleaseResourceAdmissionPolicy = "admission-policy"
-	ReleaseResourceExternalService = "external-service"
-	ReleaseResourceObject          = "object"
-	ReleaseResourceJob             = "job"
+	ReleaseResourceQuota              = "quota"
+	ReleaseResourceNodePool           = "node-pool"
+	ReleaseResourceNamespace          = "namespace"
+	ReleaseResourceACLPolicy          = "acl-policy"
+	ReleaseResourceACLRole            = "acl-role"
+	ReleaseResourceACLAuthMethod      = "acl-auth-method"
+	ReleaseResourceACLBindingRule     = "acl-binding-rule"
+	ReleaseResourceAdminNetworkPolicy = "admin-network-policy"
+	ReleaseResourceNetworkPolicy      = "network-policy"
+	ReleaseResourceServiceIntention   = "service-intention"
+	ReleaseResourceVariable           = "variable"
+	ReleaseResourceObjectKind         = "object-kind"
+	ReleaseResourceAdmissionPolicy    = "admission-policy"
+	ReleaseResourceExternalService    = "external-service"
+	ReleaseResourceObject             = "object"
+	ReleaseResourceJob                = "job"
 )
 
 // releaseResourceOrder is the application order of the resource types;
@@ -133,23 +136,27 @@ const (
 // no quota has to be taken off a namespace to be deleted. A node pool comes
 // before the namespaces, which can name it, and so before the jobs that run
 // in it. The ACL roles come after the ACL policies they name, the binding
-// rules after the auth methods they belong to. The numbers are not stored
-// anywhere: a revision and the status of a release record the types by
-// name.
+// rules after the auth methods they belong to. The network policies and the
+// service intentions come before the jobs they restrict. The numbers are not
+// stored anywhere: a revision and the status of a release record the types
+// by name.
 var releaseResourceOrder = map[string]int{
-	ReleaseResourceQuota:           1,
-	ReleaseResourceNodePool:        2,
-	ReleaseResourceNamespace:       3,
-	ReleaseResourceACLPolicy:       4,
-	ReleaseResourceACLRole:         5,
-	ReleaseResourceACLAuthMethod:   6,
-	ReleaseResourceACLBindingRule:  7,
-	ReleaseResourceVariable:        8,
-	ReleaseResourceObjectKind:      9,
-	ReleaseResourceAdmissionPolicy: 10,
-	ReleaseResourceExternalService: 11,
-	ReleaseResourceObject:          12,
-	ReleaseResourceJob:             13,
+	ReleaseResourceQuota:              1,
+	ReleaseResourceNodePool:           2,
+	ReleaseResourceNamespace:          3,
+	ReleaseResourceACLPolicy:          4,
+	ReleaseResourceACLRole:            5,
+	ReleaseResourceACLAuthMethod:      6,
+	ReleaseResourceACLBindingRule:     7,
+	ReleaseResourceAdminNetworkPolicy: 8,
+	ReleaseResourceNetworkPolicy:      9,
+	ReleaseResourceServiceIntention:   10,
+	ReleaseResourceVariable:           11,
+	ReleaseResourceObjectKind:         12,
+	ReleaseResourceAdmissionPolicy:    13,
+	ReleaseResourceExternalService:    14,
+	ReleaseResourceObject:             15,
+	ReleaseResourceJob:                16,
 }
 
 // Job meta keys of releases. The pack.release keys mark the jobs a release
@@ -687,19 +694,22 @@ type ReleaseResource struct {
 	// Source is the template the resource was rendered from.
 	Source string
 
-	Namespace       *Namespace
-	Quota           *QuotaSpec
-	NodePool        *NodePool
-	ACLPolicy       *ACLPolicy
-	ACLRole         *ACLRole
-	ACLAuthMethod   *ACLAuthMethod
-	ACLBindingRule  *ACLBindingRule
-	Variable        *VariableDecrypted
-	ObjectKind      *ObjectKind
-	AdmissionPolicy *AdmissionPolicy
-	ExternalService *ReleaseExternalService
-	Object          *CustomObject
-	Job             *Job
+	Namespace          *Namespace
+	Quota              *QuotaSpec
+	NodePool           *NodePool
+	ACLPolicy          *ACLPolicy
+	ACLRole            *ACLRole
+	ACLAuthMethod      *ACLAuthMethod
+	ACLBindingRule     *ACLBindingRule
+	AdminNetworkPolicy *AdminNetworkPolicy
+	NetworkPolicy      *NetworkPolicy
+	ServiceIntention   *ServiceIntention
+	Variable           *VariableDecrypted
+	ObjectKind         *ObjectKind
+	AdmissionPolicy    *AdmissionPolicy
+	ExternalService    *ReleaseExternalService
+	Object             *CustomObject
+	Job                *Job
 
 	// SecretKeys are the items of a Variable whose values are secret: they
 	// are never stored in the release; their values come from the request
@@ -725,6 +735,19 @@ type ReleaseAuthMethodSecret struct {
 	// Name is the name of the auth method.
 	Name             string
 	OIDCClientSecret string
+}
+
+// ReleaseIntentionName is the name of a service intention in a release:
+// its source namespace (its namespace when it has none), source and
+// destination, joined by "/". With its namespace, the namespace of the
+// destination, it is the key of the intention: an intention has no name of
+// its own, and its action and description change in place.
+func ReleaseIntentionName(i *ServiceIntention) string {
+	srcNamespace := i.SourceNamespace
+	if srcNamespace == "" {
+		srcNamespace = i.Namespace
+	}
+	return srcNamespace + "/" + i.Source + "/" + i.Destination
 }
 
 // ReleaseBindingRuleKey is the name of an ACL binding rule in a release:
@@ -774,6 +797,18 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 	case ReleaseResourceACLBindingRule:
 		if r.ACLBindingRule != nil {
 			ref.Name = ReleaseBindingRuleKey(r.ACLBindingRule)
+		}
+	case ReleaseResourceAdminNetworkPolicy:
+		if r.AdminNetworkPolicy != nil {
+			ref.Name = r.AdminNetworkPolicy.Name
+		}
+	case ReleaseResourceNetworkPolicy:
+		if r.NetworkPolicy != nil {
+			ref.Namespace, ref.Name = r.NetworkPolicy.Namespace, r.NetworkPolicy.Name
+		}
+	case ReleaseResourceServiceIntention:
+		if i := r.ServiceIntention; i != nil {
+			ref.Namespace, ref.Name = i.Namespace, ReleaseIntentionName(i)
 		}
 	case ReleaseResourceVariable:
 		if r.Variable != nil {
@@ -875,7 +910,8 @@ func (r *ReleaseResource) Validate() error {
 	payloads := 0
 	for _, set := range []bool{
 		r.Namespace != nil, r.Quota != nil, r.NodePool != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
-		r.ACLBindingRule != nil, r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
+		r.ACLBindingRule != nil, r.AdminNetworkPolicy != nil, r.NetworkPolicy != nil, r.ServiceIntention != nil,
+		r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
 		r.ExternalService != nil, r.Object != nil, r.Job != nil,
 	} {
 		if set {
@@ -907,6 +943,15 @@ func (r *ReleaseResource) Validate() error {
 		missing = r.ACLBindingRule == nil
 		if !missing && (r.ACLBindingRule.AuthMethod == "" || r.ACLBindingRule.BindType == "") {
 			return fmt.Errorf("binding rule %q has no auth method or no bind type", ReleaseBindingRuleKey(r.ACLBindingRule))
+		}
+	case ReleaseResourceAdminNetworkPolicy:
+		missing = r.AdminNetworkPolicy == nil || r.AdminNetworkPolicy.Name == ""
+	case ReleaseResourceNetworkPolicy:
+		missing = r.NetworkPolicy == nil || r.NetworkPolicy.Name == ""
+	case ReleaseResourceServiceIntention:
+		missing = r.ServiceIntention == nil
+		if !missing && (r.ServiceIntention.Source == "" || r.ServiceIntention.Destination == "") {
+			return fmt.Errorf("service intention %q has no source or no destination", ReleaseIntentionName(r.ServiceIntention))
 		}
 	case ReleaseResourceVariable:
 		missing = r.Variable == nil || r.Variable.Path == ""
@@ -1013,6 +1058,9 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 	if r.ACLBindingRule != nil {
 		nr.ACLBindingRule = r.ACLBindingRule.Copy()
 	}
+	nr.AdminNetworkPolicy = r.AdminNetworkPolicy.Copy()
+	nr.NetworkPolicy = r.NetworkPolicy.Copy()
+	nr.ServiceIntention = r.ServiceIntention.Copy()
 	if r.Variable != nil {
 		v := r.Variable.Copy()
 		nr.Variable = &v
