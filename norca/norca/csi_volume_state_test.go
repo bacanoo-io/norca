@@ -180,9 +180,7 @@ func TestCSIVolumeStates_Server(t *testing.T) {
 	must.Eq(t, 2, fake.GetVolumeCalls)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	events, err := sub.Next(ctx)
-	must.NoError(t, err)
-	ev := events.Events[0]
+	ev := nextCSIVolumeEvents(ctx, t, sub)[0]
 	must.Eq(t, structs.TypeCSIVolumeDrift, ev.Type)
 	payload := ev.Payload.(*structs.CSIVolumeDriftEvent)
 	must.Eq(t, []string{"ext-n1"}, payload.MissingExternalNodeIDs)
@@ -217,9 +215,7 @@ func TestCSIVolumeStates_Server(t *testing.T) {
 	// The next check: the controller's condition changed: VolumeAbnormal
 	// without a node.
 	must.NoError(t, srv.pollCSIVolumeStates(now.Add(6*time.Minute)))
-	events, err = sub.Next(ctx)
-	must.NoError(t, err)
-	ev = events.Events[0]
+	ev = nextCSIVolumeEvents(ctx, t, sub)[0]
 	must.Eq(t, structs.TypeCSIVolumeAbnormal, ev.Type)
 	cond := ev.Payload.(*structs.CSIVolumeConditionEvent)
 	must.Eq(t, "", cond.NodeID)

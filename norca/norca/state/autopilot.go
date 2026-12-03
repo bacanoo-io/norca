@@ -50,7 +50,8 @@ func (s *StateStore) AutopilotConfig() (uint64, *structs.AutopilotConfig, error)
 
 // AutopilotSetConfig is used to set the current Autopilot configuration.
 func (s *StateStore) AutopilotSetConfig(index uint64, config *structs.AutopilotConfig) error {
-	tx := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the write is published.
+	tx := s.db.WriteTxnMsgT(structs.AutopilotRequestType, index)
 	defer tx.Abort()
 
 	if err := s.autopilotSetConfigTxn(index, tx, config); err != nil {
@@ -64,7 +65,8 @@ func (s *StateStore) AutopilotSetConfig(index uint64, config *structs.AutopilotC
 // given Raft index. If the CAS index specified is not equal to the last observed index
 // for the config, then the call is a noop,
 func (s *StateStore) AutopilotCASConfig(index, cidx uint64, config *structs.AutopilotConfig) (bool, error) {
-	tx := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the write is published.
+	tx := s.db.WriteTxnMsgT(structs.AutopilotRequestType, index)
 	defer tx.Abort()
 
 	// Check for an existing config

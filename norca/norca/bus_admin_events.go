@@ -36,6 +36,8 @@ var busAdminTopics = []struct {
 	{structs.TopicAdmissionPolicy, (*acl.ACL).AllowAdmissionRead},
 	{structs.TopicSecretAccess, (*acl.ACL).AllowOperatorRead},
 	{structs.TopicServer, (*acl.ACL).AllowOperatorRead},
+	{structs.TopicSchedulerConfig, (*acl.ACL).AllowOperatorRead},
+	{structs.TopicAutopilotConfig, (*acl.ACL).AllowOperatorRead},
 	{structs.TopicBackup, (*acl.ACL).AllowBackupRead},
 	// Only the admin network policies; those of a namespace stay in the
 	// event stream (busAdminEvent).

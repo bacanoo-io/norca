@@ -142,10 +142,9 @@ func TestServer_RecordVolumeUsage(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	events, err := sub.Next(ctx)
-	must.NoError(t, err)
-	must.Len(t, 1, events.Events)
-	ev := events.Events[0]
+	events := nextCSIVolumeEvents(ctx, t, sub)
+	must.Len(t, 1, events)
+	ev := events[0]
 	must.Eq(t, structs.TypeCSIVolumeAbnormal, ev.Type)
 	must.Eq(t, claimed, ev.Key)
 	payload := ev.Payload.(*structs.CSIVolumeConditionEvent)
@@ -164,12 +163,32 @@ func TestServer_RecordVolumeUsage(t *testing.T) {
 
 	// A report without volumes: the volume is gone from the node.
 	srv.recordVolumeUsage(&structs.TaskGroupUsageReport{NodeID: node.ID, VolumesReported: true}, now.Add(time.Minute))
-	events, err = sub.Next(ctx)
-	must.NoError(t, err)
-	must.Eq(t, structs.TypeCSIVolumeRecovered, events.Events[0].Type)
+	events = nextCSIVolumeEvents(ctx, t, sub)
+	must.Eq(t, structs.TypeCSIVolumeRecovered, events[0].Type)
 
 	// A later part of a split report (no volumes reported) changes nothing.
 	srv.recordVolumeUsage(report, now.Add(2*time.Minute))
 	srv.recordVolumeUsage(&structs.TaskGroupUsageReport{NodeID: node.ID}, now.Add(3*time.Minute))
 	must.Len(t, 1, srv.csiVolumeUsage.forVolume(structs.DefaultNamespace, claimed))
+}
+
+// nextCSIVolumeEvents returns the next events of a subscription to the
+// CSIVolume topic, without the registrations of volumes: a test registers
+// its volumes before it subscribes, and the broker may publish them after
+// the subscription started.
+func nextCSIVolumeEvents(ctx context.Context, t *testing.T, sub *stream.Subscription) []structs.Event {
+	t.Helper()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		var out []structs.Event
+		for _, ev := range events.Events {
+			if ev.Type != structs.TypeCSIVolumeRegistered {
+				out = append(out, ev)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 }

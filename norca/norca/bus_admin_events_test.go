@@ -38,6 +38,10 @@ func TestBusAdminEvent(t *testing.T) {
 		{name: "node", event: structs.Event{Topic: structs.TopicNode}, expected: true},
 		{name: "secret access audit", event: structs.Event{Topic: structs.TopicSecretAccess}, expected: true},
 		{name: "server", event: structs.Event{Topic: structs.TopicServer}, expected: true},
+		{name: "scheduler config", event: structs.Event{Topic: structs.TopicSchedulerConfig}, expected: true},
+		{name: "autopilot config", event: structs.Event{Topic: structs.TopicAutopilotConfig}, expected: true},
+		{name: "namespace", event: structs.Event{Topic: structs.TopicNamespace, Namespace: "prod"}},
+		{name: "csi volume", event: structs.Event{Topic: structs.TopicCSIVolume, Namespace: "prod"}},
 		{name: "backup", event: structs.Event{Topic: structs.TopicBackup}, expected: true},
 		{
 			name:     "admin network policy",

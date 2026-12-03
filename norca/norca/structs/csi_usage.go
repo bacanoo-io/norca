@@ -53,8 +53,9 @@ func (u *CSIVolumeNodeUsage) Copy() *CSIVolumeNodeUsage {
 }
 
 const (
-	// TopicCSIVolume is the event stream topic of CSI volumes: the changes
-	// of their condition (Norca).
+	// TopicCSIVolume is the event stream topic of CSI volumes: their
+	// registrations and deregistrations, and the changes of their condition
+	// (Norca).
 	TopicCSIVolume Topic = "CSIVolume"
 
 	// TypeCSIVolumeAbnormal: a node plugin reports a volume abnormal.
@@ -63,7 +64,25 @@ const (
 	// TypeCSIVolumeRecovered: a volume reported abnormal is normal again, or
 	// is no longer published on the node.
 	TypeCSIVolumeRecovered = "VolumeRecovered"
+
+	// TypeCSIVolumeRegistered: a volume is registered or created, or its
+	// registration is updated (CSIVolume.Register, CSIVolume.Create).
+	TypeCSIVolumeRegistered = "VolumeRegistered"
+
+	// TypeCSIVolumeDeregistered: a volume is deregistered or deleted
+	// (CSIVolume.Deregister, CSIVolume.Delete).
+	TypeCSIVolumeDeregistered = "VolumeDeregistered"
 )
+
+// CSIVolumeEvent is the payload of the VolumeRegistered and
+// VolumeDeregistered events: the list stub of the volume as it is stored
+// (deregistered: as it was). The stub never carries the secrets, the mount
+// options (their flags may hold credentials), the parameters or the context
+// of the volume; a consumer that needs them reads the volume through its
+// API.
+type CSIVolumeEvent struct {
+	Volume *CSIVolListStub
+}
 
 // CSIVolumeConditionEvent is the payload of a CSIVolume event.
 type CSIVolumeConditionEvent struct {

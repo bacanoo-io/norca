@@ -813,3 +813,68 @@ was opened or used. The change is in lines of a file that comes from
 v1.6.5, which is in the `bugfix` set of the audit. With `-race`, the four
 tests pass 20 times and `TestCSIVolumeEndpoint_Unpublish` 10 times in a
 row, and all tests named CSI pass twice.
+
+## Events of the writes of the release kinds
+
+Every change of the state of Norca has to publish its events on the event
+stream, which feeds the export of events to OpenTelemetry, the controllers
+and the user interfaces. Several writes that the releases of Rigger make
+published nothing (2026-12-03, `Source-Rule: independent-development`): the
+registration and deregistration of a CSI volume, the scheduler and the
+autopilot configuration, and the upsert and deletion of a namespace. Their
+message types were not in `MsgTypeEvents`, `eventFromChange` had no case for
+their tables, and their state store functions (from v1.6.5, MPL 2.0) opened
+their transactions without a message type, so nothing would have reached the
+event builder anyway. The audit of the other kinds of a release found one
+more write of the same kind: the deletion of nodes (node GC and
+`Node.Deregister` use the batch message type, which was not mapped, and
+`DeleteNode` dropped the message type it was given), so the
+`NodeDeregistration` events that `eventFromChange` can build never came out.
+
+```text
+subscription to the CSIVolume, Namespace, SchedulerConfig and AutopilotConfig
+topics: no event after CSIVolume.Register, CSIVolume.Deregister,
+Namespace.UpsertNamespaces, Namespace.DeleteNamespaces,
+Operator.SchedulerSetConfiguration and Operator.AutopilotSetConfiguration
+```
+
+The changes in the files that come from v1.6.5:
+
+- `norca/state/events.go`: the two lines that ended `eventFromChange` with
+  "no event" now ask `tableEventFromChange`, a map of event builders by
+  table that Norca files fill in an `init` function; the existing cases are
+  unchanged. A comment that said the namespace has no topic is corrected.
+- `norca/state/state_store.go`: `DeleteNode` opens its transaction with the
+  message type it is given; `UpsertCSIVolumeExpected`, `CSIVolumeDeregister`,
+  `SchedulerSetConfig`, `SchedulerCASConfig` and `UpsertNamespacesExpected`
+  open theirs with their own message type, as `DeleteNamespaces` and the
+  ACL auth method and binding rule functions already did. The default
+  namespace of a new state store is written as a system initialization,
+  like the built-in node pools, so a new state store publishes no event.
+- `norca/state/autopilot.go`: `AutopilotSetConfig` and `AutopilotCASConfig`
+  open their transactions with their message type.
+- `norca/structs/structs.generated.go` is generated again for the new
+  payload types (additions only).
+
+The rest is in Norca files: the event builders and the message types
+(`norca/state/events_norca.go`), the topics, types and payloads
+(`norca/structs/event_topics.go`, `norca/structs/csi_usage.go`), the topic
+policies (`norca/stream/topics_namespace.go`,
+`norca/stream/topics_operator_config.go`), the admin topics of the system
+bus and the constants and decoders of the api module
+(`api/event_topics.go`). The payload of a volume event is the list stub of
+the volume, which never carries its secrets, mount options, parameters or
+context. It was written from the Norca tree alone; whether a later Nomad
+release changed these functions was not looked up, and no HashiCorp source
+or documentation of a BSL release was opened or used. The changes are in
+lines of files that come from v1.6.5, which are in the `bugfix` set of the
+audit.
+
+New state tests subscribe to the event broker and see each write
+publish exactly its event, in the right namespace, and a failed
+check-and-set or a claim of a volume publish nothing; a test proves that a
+secret, a mount flag, a parameter and a context value of a volume do not
+reach its events. With `-race` the packages `norca/state/...` and
+`norca/stream/...` pass, and the tests of `norca/` named CSI, Operator,
+Namespace or Event pass; the whole `norca/` package passes without
+`-race`.

@@ -220,7 +220,9 @@ func (s *StateStore) namespaceInit() error {
 		Description: structs.DefaultNamespaceDescription,
 	}
 
-	if err := s.UpsertNamespaces(1, []*structs.Namespace{defaultNs}); err != nil {
+	// Norca: like the built-in node pools, as a system initialization,
+	// which publishes no event.
+	if err := s.upsertNamespacesMsgT(structs.SystemInitializationType, 1, []*structs.Namespace{defaultNs}, nil); err != nil {
 		return fmt.Errorf("inserting default namespace failed: %v", err)
 	}
 
@@ -1029,7 +1031,8 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node) error {
 
 // DeleteNode deregisters a batch of nodes
 func (s *StateStore) DeleteNode(msgType structs.MessageType, index uint64, nodes []string) error {
-	txn := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the deletions are published.
+	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
 	err := deleteNodeTxn(txn, index, nodes)
@@ -2427,7 +2430,8 @@ func (s *StateStore) UpsertCSIVolume(index uint64, volumes []*structs.CSIVolume)
 // (structs.IsCSIVolumeConflictError). The outcome depends on the arguments
 // and the state alone.
 func (s *StateStore) UpsertCSIVolumeExpected(index uint64, volumes []*structs.CSIVolume, expected map[string]uint64) error {
-	txn := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the registrations are published.
+	txn := s.db.WriteTxnMsgT(structs.CSIVolumeRegisterRequestType, index)
 	defer txn.Abort()
 
 	for _, v := range volumes {
@@ -2735,7 +2739,8 @@ func (s *StateStore) CSIVolumeClaim(index uint64, namespace, id string, claim *s
 
 // CSIVolumeDeregister removes the volume from the server
 func (s *StateStore) CSIVolumeDeregister(index uint64, namespace string, ids []string, force bool) error {
-	txn := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the deregistrations are published.
+	txn := s.db.WriteTxnMsgT(structs.CSIVolumeDeregisterRequestType, index)
 	defer txn.Abort()
 
 	for _, id := range ids {
@@ -6499,7 +6504,8 @@ func (s *StateStore) schedulerConfigTxn(txn *txn) (uint64, *structs.SchedulerCon
 
 // SchedulerSetConfig is used to set the current Scheduler configuration.
 func (s *StateStore) SchedulerSetConfig(index uint64, config *structs.SchedulerConfiguration) error {
-	tx := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the write is published.
+	tx := s.db.WriteTxnMsgT(structs.SchedulerConfigRequestType, index)
 	defer tx.Abort()
 
 	s.schedulerSetConfigTxn(index, tx, config)
@@ -6554,7 +6560,8 @@ func (s *StateStore) WithWriteTransaction(msgType structs.MessageType, index uin
 // given Raft index. If the CAS index specified is not equal to the last observed index
 // for the config, then the call is a noop.
 func (s *StateStore) SchedulerCASConfig(index, cidx uint64, config *structs.SchedulerConfiguration) (bool, error) {
-	tx := s.db.WriteTxn(index)
+	// Norca: with its message type, so that the write is published.
+	tx := s.db.WriteTxnMsgT(structs.SchedulerConfigRequestType, index)
 	defer tx.Abort()
 
 	// Check for an existing config
@@ -6782,7 +6789,14 @@ func (s *StateStore) UpsertNamespaces(index uint64, namespaces []*structs.Namesp
 // NamespaceUpsertRequest.ExpectedModifyIndex: if one namespace fails it,
 // nothing is written (structs.IsIndexConflictError).
 func (s *StateStore) UpsertNamespacesExpected(index uint64, namespaces []*structs.Namespace, expected map[string]uint64) error {
-	txn := s.db.WriteTxn(index)
+	return s.upsertNamespacesMsgT(structs.NamespaceUpsertRequestType, index, namespaces, expected)
+}
+
+// upsertNamespacesMsgT is UpsertNamespacesExpected with the message type of
+// its transaction (Norca): NamespaceUpsertRequestType publishes the
+// namespaces.
+func (s *StateStore) upsertNamespacesMsgT(msgType structs.MessageType, index uint64, namespaces []*structs.Namespace, expected map[string]uint64) error {
+	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
 	for _, ns := range namespaces {

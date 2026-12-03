@@ -51,7 +51,8 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.CustomObjectUpsertRequestType:                structs.TypeCustomObjectUpserted,
 	structs.CustomObjectDeleteRequestType:                structs.TypeCustomObjectDeleted,
 	// The deletion of a namespace publishes the objects deleted with it (the
-	// ended operations of Rigger); the namespace itself has no topic.
+	// ended operations of Rigger) and the namespace, whose event sets its
+	// own type (events_norca.go).
 	structs.NamespaceDeleteRequestType:          structs.TypeCustomObjectDeleted,
 	structs.CustomObjectEventsRequestType:       structs.TypeCustomObjectEventRecorded,
 	structs.BackupUpsertRequestType:             structs.TypeBackupUpdated,
@@ -243,7 +244,8 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 		case TableSecretEngines, TableSecretLeases:
 			return secretEngineEventFromChange(change)
 		}
-		return structs.Event{}, false
+		// Norca: the tables of tableEventFuncs (events_norca.go).
+		return tableEventFromChange(change)
 	}
 
 	switch change.Table {
@@ -443,7 +445,8 @@ func eventFromChange(change memdb.Change) (structs.Event, bool) {
 		return secretEngineEventFromChange(change)
 	}
 
-	return structs.Event{}, false
+	// Norca: the tables of tableEventFuncs (events_norca.go).
+	return tableEventFromChange(change)
 }
 
 // variableEvent builds the event of a variable change. Only the metadata is
