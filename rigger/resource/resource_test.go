@@ -24,7 +24,7 @@ func TestBuiltin(t *testing.T) {
 		resource.KindQuota, resource.KindNodePool, resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole,
 		resource.KindACLAuthMethod, resource.KindACLBindingRule,
 		resource.KindAdminNetworkPolicy, resource.KindNetworkPolicy, resource.KindServiceIntention, resource.KindVariable,
-		resource.KindVolume, resource.KindObjectKind,
+		resource.KindKVEntry, resource.KindVolume, resource.KindObjectKind,
 		resource.KindAdmissionPolicy, resource.KindExternalService, resource.KindObject, resource.KindJob,
 	}
 	if !slices.Equal(got, want) {

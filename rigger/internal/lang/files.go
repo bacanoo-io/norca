@@ -46,6 +46,10 @@ type ResourceType struct {
 	// region (the scheduler and the autopilot configuration), named in
 	// the module by its file alone.
 	Unlabelled bool
+	// KeyLabel is a block whose label is the key of the object, not the
+	// name of the file: a key of the Consul KV, which holds slashes and
+	// dots no file name has. The resource is named by its file.
+	KeyLabel bool
 }
 
 // KindAudit is the kind of an audit declaration (design 12.8). It is not
@@ -70,6 +74,7 @@ var resourceTypes = map[string]ResourceType{
 	"intention":   {Kind: resource.KindServiceIntention, Block: "intention"},
 	"var":         {Kind: resource.KindVariable, Block: "variable"},
 	"volume":      {Kind: resource.KindVolume, Block: "volume"},
+	"kv":          {Kind: resource.KindKVEntry, Block: "kv_entry", KeyLabel: true},
 	"kind":        {Kind: resource.KindObjectKind, Block: "kind"},
 	"admission":   {Kind: resource.KindAdmissionPolicy, Block: "admission"},
 	"external":    {Kind: resource.KindExternalService, Block: "external"},

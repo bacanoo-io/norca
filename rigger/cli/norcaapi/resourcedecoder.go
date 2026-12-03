@@ -116,7 +116,8 @@ func decodeKind(f *hclwrite.File, kind resource.Kind, block *hclwrite.Block, lab
 		return object(block, label, name)
 	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
 		resource.KindACLBindingRule, resource.KindServiceIntention, resource.KindVariable,
-		resource.KindAdmissionPolicy, resource.KindJob, resource.KindSchedulerConfig, resource.KindAutopilotConfig:
+		resource.KindAdmissionPolicy, resource.KindJob, resource.KindSchedulerConfig, resource.KindAutopilotConfig,
+		resource.KindKVEntry:
 		return nil, notDecoded(kind)
 	default:
 		return nil, notDecoded(kind)

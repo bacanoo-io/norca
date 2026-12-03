@@ -25,7 +25,7 @@ type Kind string
 // <name>.acl.hcl,
 // <name>.role.hcl, <name>.auth.hcl, <name>.binding.hcl,
 // <name>.admin-network.hcl, <name>.network.hcl, <name>.intention.hcl,
-// <name>.var.hcl, <name>.volume.hcl,
+// <name>.var.hcl, <name>.kv.hcl, <name>.volume.hcl,
 // <name>.kind.hcl, <name>.admission.hcl, <name>.external.hcl,
 // <name>.object.hcl and <name>.norca.hcl.
 const (
@@ -50,6 +50,7 @@ const (
 	KindSchedulerConfig Kind = "scheduler-config"
 	KindAutopilotConfig Kind = "autopilot-config"
 	KindVolume          Kind = "volume"
+	KindKVEntry         Kind = "kv-entry"
 )
 
 // builtin is the order in which the server applies the kinds of a release
@@ -59,8 +60,9 @@ const (
 // that run in it. An ACL role comes after the policies it names, a binding
 // rule after its auth method. The network policies and the service
 // intentions come before the jobs they restrict, the CSI volumes before
-// the jobs that claim them. The scheduler and the autopilot configuration
-// of the region come first.
+// the jobs that claim them. The keys of the Consul KV come right after the
+// Variables. The scheduler and the autopilot configuration of the region
+// come first.
 var builtin = []Kind{
 	KindSchedulerConfig,
 	KindAutopilotConfig,
@@ -75,6 +77,7 @@ var builtin = []Kind{
 	KindNetworkPolicy,
 	KindServiceIntention,
 	KindVariable,
+	KindKVEntry,
 	KindVolume,
 	KindObjectKind,
 	KindAdmissionPolicy,

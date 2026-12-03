@@ -401,6 +401,7 @@ the decoder can take its values from outside is a spike of phase 0
 | `<name>.network.hcl` | one network policy (`network_policy` block, as `norca network-policy apply` reads it) | new |
 | `<name>.intention.hcl` | one service intention (`intention` block) | new |
 | `<name>.var.hcl` | one Norca Variable | `.var.hcl.tpl` |
+| `<name>.kv.hcl` | one key of the built-in Consul KV (`kv_entry` block, labelled with the key) | new |
 | `<name>.volume.hcl` | one CSI volume (`volume` block, as `norca volume register` reads it) | new |
 | `<name>.kind.hcl` | one object kind | `.kind.hcl.tpl` |
 | `<name>.admission.hcl` | one admission policy | `.admission.hcl.tpl` |
@@ -422,7 +423,9 @@ the decoder can take its values from outside is a spike of phase 0
 - **One resource per resource file.** The label of its block is the name the
   module refers to it by; the file name before the extension is the same.
   The scheduler and the autopilot configuration exist once in a region: their
-  blocks have no label, and the file name alone names them in the module.
+  blocks have no label, and the file name alone names them in the module. A
+  key of the Consul KV is labelled with the key, which holds slashes and dots
+  no file name has; the file name names it in the module.
 - **The ID of a job is its `id` attribute**, the label when it has none (as
   Norca's decoder does). A module that can be installed twice in a namespace
   sets it from the release (`id = local.job`), or two releases would write
@@ -457,14 +460,69 @@ One file per resource (section 4.5), of the kinds the releases know, applied
 in the server's fixed order: scheduler configuration, autopilot
 configuration, quota, node pool, namespace, ACL policy, ACL role, ACL auth
 method, ACL binding rule, admin network policy, network policy, service
-intention, Variable, CSI volume, object kind, admission policy, external
-service, object, job (a quota before the namespaces since 2026-11-24, as the
-servers apply them: a namespace is written with the quota it names; the ACL
-roles, auth methods and binding rules, the node pools, the network policies
-and the service intentions since 2026-12-03, before the jobs they restrict;
-the operator configurations and the CSI volumes since 2026-12-03, the
-configurations first, the volumes before the jobs that claim them).
-Deletion is the reverse order.
+intention, Variable, Consul KV entry, CSI volume, object kind, admission
+policy, external service, object, job (a quota before the namespaces since
+2026-11-24, as the servers apply them: a namespace is written with the quota
+it names; the ACL roles, auth methods and binding rules, the node pools, the
+network policies and the service intentions since 2026-12-03, before the
+jobs they restrict; the operator configurations and the CSI volumes since
+2026-12-03, the configurations first, the volumes before the jobs that claim
+them; the keys of the Consul KV since 2026-12-03, right after the Variables,
+so that a job finds the keys it reads). Deletion is the reverse order.
+
+A key of the built-in Consul KV of Norca (built 2026-12-03, step T5): the
+keys the Consul-compatible API of the clients serves, which the servers keep
+in the bucket of the system bus (backend `bus`) or in Variables (backend
+`variables`). An external NATS and a real Consul are not managed.
+
+```hcl
+# app-config.kv.hcl
+kv_entry "app/config/db.json" {
+  value = jsonencode({ host = "db.${rigger.release}" })  # or value_base64 = "..." (any bytes)
+  # namespace   = "default"    # the key space: the namespace and the Variables
+  # path        = "consul/kv"  # path of the kv block of the clients that read the key
+  # backend     = "auto"       # auto (bus when the servers run a system bus) | bus | variables
+  # flags       = 0            # kept by the variables backend only
+  # create_only = false        # created when missing, then left to the application
+}
+```
+
+- **The label is the key** (`[A-Za-z0-9._/-]`, no leading slash, no `..`
+  segment); a copy of `for_each` or `count` writes it in a `key` attribute.
+  The key space is the namespace of the release and `consul/kv` unless the
+  block names others; it must be the one of the `kv` block of the clients
+  that read the key. The release names the key `<path>/<key>` in its
+  namespace; the backend is resolved by the servers (auto as the clients
+  resolve it) and is not part of that identity. A key the release owns
+  keeps the backend it was written to: an apply that would write it to the
+  other store is refused.
+- **The value** is a text (`value`) or any bytes in base64 (`value_base64`),
+  one of the two. It is stored in the key and in the revisions of the
+  release (shown only to a reader that may read every key of a revision),
+  so **a kv_entry takes no sensitive value**: the evaluation refuses one,
+  without the value in the diagnostic.
+- **Writes and deletions are check-and-set** against what the release read,
+  through the servers' own stores: on `bus` the `ConsulKV` endpoint (the
+  value sealed with the keyring), on `variables` the Variable
+  `<path>/<encoded key>` (items `value` or `value_base64`, and `flags`, as
+  the clients write them). A key that changed since the plan stops the
+  operation.
+- **Limits** refused before anything is written: a value of at most 512 KiB
+  on `bus` and a Variable of at most 64 KiB on `variables`; `flags` refused
+  on `bus`; on `variables` a Variables path of at most 128 characters, and a
+  key whose Variable is a `variable` resource of a release (or the other way
+  round) is refused, so that two kinds never own one object.
+- **`create_only`**: created when missing and never written again; its value
+  and its absence are no drift. Leaving the release deletes it like any key.
+- **Drift**: a keyed hash of the value and the flags; a changed or missing
+  key is drift.
+- Rights: the Variables rules of the key's path (`consulkv.ACLPath`,
+  `<path>/<key>` with the characters the Variables path escapes as `~XX`) in
+  its namespace: `write` and `read` to apply, `read` to plan, `destroy` to
+  delete, as the Consul-compatible API checks them.
+- Events: a write on `bus` publishes `KeySet` / `KeyDeleted` on the
+  `ConsulKV` topic of the event stream (key, namespace, path and revision,
+  never the value); on `variables` the Variables events.
 
 A CSI volume (built 2026-12-03, step T5) is registered, never created:
 `volume "<name>" { ... }` holds what `norca volume register` reads in its

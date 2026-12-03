@@ -348,6 +348,40 @@ func TestLoad_VolumeAndOperatorKinds(t *testing.T) {
 	}
 }
 
+// A key of the Consul KV is in a file <name>.kv.hcl with a kv_entry block
+// labelled with the key, which need not be the name of the file: a key
+// holds slashes and dots.
+func TestLoad_KVEntry(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataHCL:        {Data: []byte(metadata)},
+		"db-config.kv.hcl": {Data: []byte("kv_entry \"app/config/db.json\" {\n  value = \"{}\"\n}\n")},
+	}
+
+	m, diags := lang.Load(t.Context(), files, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	if len(m.Resources) != 1 {
+		t.Fatalf("resources = %d, want 1", len(m.Resources))
+	}
+
+	r := m.Resources[0]
+	if r.Type.Kind != resource.KindKVEntry || r.Name != "db-config" || r.Block.Labels[0] != "app/config/db.json" {
+		t.Errorf("resource = %s %s labelled %v, want kv-entry db-config labelled app/config/db.json", r.Type.Kind, r.Name, r.Block.Labels)
+	}
+
+	_, diags = lang.Load(t.Context(), fstest.MapFS{
+		metadataHCL:        {Data: []byte(metadata)},
+		"db-config.kv.hcl": {Data: []byte("kv_entry {\n  value = \"{}\"\n}\n")},
+	}, limits)
+	if !diags.HasErrors() {
+		t.Error("a kv_entry without its key is taken")
+	}
+}
+
 // writeFiles writes the files into dir.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()

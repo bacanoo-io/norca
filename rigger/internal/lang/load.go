@@ -432,7 +432,8 @@ func (l *loader) decode(file *hcl.File, kind FileKind, rt ResourceType, name str
 
 // decodeResource checks that a resource file holds one block of its kind,
 // labelled with the name of the file (design 4.5), or without a label for a
-// kind that exists once in a region (ResourceType.Unlabelled).
+// kind that exists once in a region (ResourceType.Unlabelled), or labelled
+// with the key of the object (ResourceType.KeyLabel).
 func (m *Module) decodeResource(file *hcl.File, rt ResourceType, name string) hcl.Diagnostics {
 	header := hcl.BlockHeaderSchema{Type: rt.Block, LabelNames: []string{labelName}}
 	if rt.Unlabelled {
@@ -450,7 +451,7 @@ func (m *Module) decodeResource(file *hcl.File, rt ResourceType, name string) hc
 	}
 
 	b := content.Blocks[0]
-	if !rt.Unlabelled && b.Labels[0] != name {
+	if !rt.Unlabelled && !rt.KeyLabel && b.Labels[0] != name {
 		return append(diags, errorAt(b.LabelRanges[0], "Label and file name differ",
 			fmt.Sprintf("The %s block of this file is labelled %q; the file says %q.", rt.Block, b.Labels[0], name)))
 	}

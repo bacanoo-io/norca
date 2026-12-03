@@ -110,6 +110,20 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 		return out, releaseSecrets{}, nil
 	}
 
+	// A key of the Consul KV: its key and its value as the evaluation
+	// gives them (value_base64).
+	if r.Kind == resource.KindKVEntry {
+		if len(secrets) > 0 {
+			return nil, releaseSecrets{}, fmt.Errorf("%s %s: a %s has no secret", r.Kind, r.Name, r.Kind)
+		}
+
+		if err := kvEntry(r, out, namespace); err != nil {
+			return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+		}
+
+		return out, releaseSecrets{}, nil
+	}
+
 	if err := decodeSpec(r, target); err != nil {
 		return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
 	}
@@ -215,7 +229,8 @@ var payloads = map[resource.Kind]func(*api.ReleaseResource) any{
 		r.ServiceIntention = &api.ServiceIntention{}
 		return r.ServiceIntention
 	},
-	resource.KindVolume: func(r *api.ReleaseResource) any { r.Volume = &api.CSIVolume{}; return r.Volume },
+	resource.KindVolume:  func(r *api.ReleaseResource) any { r.Volume = &api.CSIVolume{}; return r.Volume },
+	resource.KindKVEntry: func(r *api.ReleaseResource) any { r.KVEntry = &api.ReleaseKVEntry{}; return r.KVEntry },
 	resource.KindSchedulerConfig: func(r *api.ReleaseResource) any {
 		r.SchedulerConfig = &api.ReleaseSchedulerConfig{}
 		return r.SchedulerConfig

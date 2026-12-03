@@ -302,6 +302,8 @@ func sensitiveInResource(kind resource.Kind, marked []markedAttr) hcl.Diagnostic
 		case kind == resource.KindVolume && m.path[0] == volumeSecretsName && len(m.path) <= 2:
 		case kind == resource.KindVolume:
 			diags = append(diags, sensitiveDiag("a volume, except in its secrets", m.rng))
+		case kind == resource.KindKVEntry:
+			diags = append(diags, sensitiveDiag("a kv-entry, whose value is stored in the key and in the revisions of the release", m.rng))
 		default:
 			diags = append(diags, sensitiveDiag(fmt.Sprintf("a %s, except in its items", kind), m.rng))
 		}
@@ -326,6 +328,10 @@ func (e *evaluator) byKind(r *lang.Resource, v cty.Value, res *Resource, ctx *hc
 
 	if r.Type.Kind == resource.KindVolume {
 		v, res.Secrets, diags = volumeSecretsOfValue(v, r.Block.DefRange)
+	}
+
+	if r.Type.Kind == resource.KindKVEntry {
+		v, diags = kvEntryValue(r, v, ctx)
 	}
 
 	if name, ok := textBlocks[r.Type.Kind]; ok {
