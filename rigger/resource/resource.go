@@ -22,7 +22,9 @@ type Kind string
 // The built-in kinds. The file of a resource is named by its kind
 // (design 4.5): <name>.namespace.hcl, <name>.quota.hcl, <name>.pool.hcl,
 // <name>.acl.hcl,
-// <name>.role.hcl, <name>.auth.hcl, <name>.binding.hcl, <name>.var.hcl,
+// <name>.role.hcl, <name>.auth.hcl, <name>.binding.hcl,
+// <name>.admin-network.hcl, <name>.network.hcl, <name>.intention.hcl,
+// <name>.var.hcl,
 // <name>.kind.hcl, <name>.admission.hcl, <name>.external.hcl,
 // <name>.object.hcl and <name>.norca.hcl.
 const (
@@ -39,6 +41,10 @@ const (
 	KindExternalService Kind = "external-service"
 	KindObject          Kind = "object"
 	KindJob             Kind = "job"
+
+	KindAdminNetworkPolicy Kind = "admin-network-policy"
+	KindNetworkPolicy      Kind = "network-policy"
+	KindServiceIntention   Kind = "service-intention"
 )
 
 // builtin is the order in which the server applies the kinds of a release
@@ -46,7 +52,8 @@ const (
 // namespace is written with the quota it names, and is deleted before it.
 // A node pool comes before the namespaces, which can name it, and the jobs
 // that run in it. An ACL role comes after the policies it names, a binding
-// rule after its auth method.
+// rule after its auth method. The network policies and the service
+// intentions come before the jobs they restrict.
 var builtin = []Kind{
 	KindQuota,
 	KindNodePool,
@@ -55,6 +62,9 @@ var builtin = []Kind{
 	KindACLRole,
 	KindACLAuthMethod,
 	KindACLBindingRule,
+	KindAdminNetworkPolicy,
+	KindNetworkPolicy,
+	KindServiceIntention,
 	KindVariable,
 	KindObjectKind,
 	KindAdmissionPolicy,

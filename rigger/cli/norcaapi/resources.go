@@ -163,6 +163,18 @@ var payloads = map[resource.Kind]func(*api.ReleaseResource) any{
 		r.ACLBindingRule = &api.ACLBindingRule{}
 		return r.ACLBindingRule
 	},
+	resource.KindAdminNetworkPolicy: func(r *api.ReleaseResource) any {
+		r.AdminNetworkPolicy = &api.AdminNetworkPolicy{}
+		return r.AdminNetworkPolicy
+	},
+	resource.KindNetworkPolicy: func(r *api.ReleaseResource) any {
+		r.NetworkPolicy = &api.NetworkPolicy{}
+		return r.NetworkPolicy
+	},
+	resource.KindServiceIntention: func(r *api.ReleaseResource) any {
+		r.ServiceIntention = &api.ServiceIntention{}
+		return r.ServiceIntention
+	},
 	resource.KindObject: func(r *api.ReleaseResource) any { r.Object = &api.CustomObject{}; return r.Object },
 }
 

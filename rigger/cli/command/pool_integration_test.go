@@ -19,8 +19,8 @@ import (
 // poolModule is a module of a node pool, in the format of norca node pool
 // apply.
 var poolModule = map[string]string{
-	"metadata.hcl": "module {\n  name    = \"poolit\"\n  version = \"1.0.0\"\n}\n",
-	variablesFile:  "variable \"description\" {\n  default = \"first\"\n}\n",
+	metadataFile:  "module {\n  name    = \"poolit\"\n  version = \"1.0.0\"\n}\n",
+	variablesFile: "variable \"description\" {\n  default = \"first\"\n}\n",
 	"gpu.pool.hcl": `node_pool "gpu" {
   name        = "poolit-gpu"
   description = var.description
@@ -81,7 +81,7 @@ func TestIntegration_NodePool(t *testing.T) {
 
 	// A built-in pool is the cluster's.
 	builtin := writeTree(t, map[string]string{
-		"metadata.hcl":     poolModule["metadata.hcl"],
+		metadataFile:       poolModule[metadataFile],
 		"default.pool.hcl": "node_pool \"default\" {\n  description = \"mine\"\n}\n",
 	})
 

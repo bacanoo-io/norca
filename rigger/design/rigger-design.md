@@ -395,6 +395,9 @@ the decoder can take its values from outside is a spike of phase 0
 | `<name>.role.hcl` | one ACL role (`role` block) | new |
 | `<name>.auth.hcl` | one ACL auth method (`auth_method` block) | new |
 | `<name>.binding.hcl` | one ACL binding rule (`binding_rule` block) | new |
+| `<name>.admin-network.hcl` | one admin network policy (`admin_network_policy` block, as `norca network-policy apply -admin` reads it) | new |
+| `<name>.network.hcl` | one network policy (`network_policy` block, as `norca network-policy apply` reads it) | new |
+| `<name>.intention.hcl` | one service intention (`intention` block) | new |
 | `<name>.var.hcl` | one Norca Variable | `.var.hcl.tpl` |
 | `<name>.kind.hcl` | one object kind | `.kind.hcl.tpl` |
 | `<name>.admission.hcl` | one admission policy | `.admission.hcl.tpl` |
@@ -447,11 +450,42 @@ the decoder can take its values from outside is a spike of phase 0
 
 One file per resource (section 4.5), of the kinds the releases know, applied
 in the server's fixed order: quota, node pool, namespace, ACL policy, ACL
-role, ACL auth method, ACL binding rule, Variable, object kind, admission
-policy, external service, object, job (a quota before the namespaces since
-2026-11-24, as the servers apply them: a namespace is written with the quota
-it names; the ACL roles, auth methods and binding rules and the node pools
-since 2026-12-03). Deletion is the reverse order.
+role, ACL auth method, ACL binding rule, admin network policy, network
+policy, service intention, Variable, object kind, admission policy, external
+service, object, job (a quota before the namespaces since 2026-11-24, as the
+servers apply them: a namespace is written with the quota it names; the ACL
+roles, auth methods and binding rules, the node pools, the network policies
+and the service intentions since 2026-12-03, before the jobs they restrict).
+Deletion is the reverse order.
+
+The network kinds (built 2026-12-03, step T5) are stored by the servers of
+the region they are written to, as their endpoints do; they are not
+replicated to other regions.
+
+- `network_policy "<name>" { ... }` holds what `norca network-policy apply`
+  reads at the top of its file (`namespace`, `description`, `selector`,
+  `ingress`, `egress`, `default_deny`, `enforcement`), decoded by the same
+  parser (`helper/resourcespec`). It is named by the label unless it has a
+  `name` (which the copies of `for_each` or `count` need), and is in the
+  namespace of the release unless it names one. It needs the
+  `write-network-policy` capability of its namespace (`read-network-policy`
+  to plan it); its endpoint has a check-and-set, which the release uses where
+  it asks for one.
+- `admin_network_policy "<name>" { ... }` holds what `norca network-policy
+  apply -admin` reads (`priority`, `namespaces`, `selector`, `ingress`,
+  `egress` with actions, `enforcement`). It is cluster-scoped and needs
+  `operator` write (read to plan it), as its endpoint does.
+- `intention "<name>" { source, source_namespace, destination, action,
+  description }`: a service intention of the mTLS of Norca, in the namespace
+  of its destination (the namespace of the release unless it names one).
+  `source_namespace` defaults to that namespace. An intention has no name,
+  so **its key is its identity**: the release names it
+  `<source namespace>/<source>/<destination>` in its namespace, and the label
+  of the block only names it in the module. The action and the description
+  change in place; another key is another intention, which the release
+  creates before it deletes the old one (every apply deletes after it
+  wrote). It needs the `write-intention` capability of its namespace
+  (`read-job` to plan it).
 
 A node pool (built 2026-12-03, step T5) is cluster-scoped and named by its
 name; the servers write it to the authoritative region, as `norca node pool

@@ -29,7 +29,9 @@ import (
 // object-kind apply, norca quota apply and norca service apply, the
 // columns and webhooks of a kind in their order (design 4.5: each kind
 // keeps the format Norca reads for it). A node pool is decoded as norca
-// node pool apply decodes its file: a node_pool block into the API type.
+// node pool apply decodes its file: a node_pool block into the API type. A
+// network policy and an admin network policy are decoded as norca
+// network-policy apply reads their files (with -admin for the latter).
 //
 // A module names a resource by the label of its block; the file of Norca
 // names a kind and an external service by the label, and an object and a
@@ -49,11 +51,12 @@ type ResourceDecoder struct{}
 
 var _ host.ResourceDecoder = ResourceDecoder{}
 
-// Kinds are object kinds, objects, quotas, node pools and external
-// services.
+// Kinds are object kinds, objects, quotas, node pools, network policies,
+// admin network policies and external services.
 func (ResourceDecoder) Kinds() []resource.Kind {
 	return []resource.Kind{
-		resource.KindQuota, resource.KindNodePool, resource.KindObjectKind, resource.KindExternalService, resource.KindObject,
+		resource.KindQuota, resource.KindNodePool, resource.KindAdminNetworkPolicy, resource.KindNetworkPolicy,
+		resource.KindObjectKind, resource.KindExternalService, resource.KindObject,
 	}
 }
 
@@ -80,26 +83,7 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 		return nil, decodeDiag(kind, name, err)
 	}
 
-	var spec any
-
-	switch kind {
-	case resource.KindObjectKind:
-		spec, err = objectKind(f, block, label, name)
-	case resource.KindQuota:
-		spec, err = quota(block)
-	case resource.KindExternalService:
-		spec, err = externalService(block, label, name)
-	case resource.KindNodePool:
-		spec, err = nodePool(block, label, name)
-	case resource.KindObject:
-		spec, err = object(block, label, name)
-	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
-		resource.KindACLBindingRule, resource.KindVariable, resource.KindAdmissionPolicy, resource.KindJob:
-		err = notDecoded(kind)
-	default:
-		err = notDecoded(kind)
-	}
-
+	spec, err := decodeKind(f, kind, block, label, name)
 	if err != nil {
 		return nil, decodeDiag(kind, name, err)
 	}
@@ -110,6 +94,30 @@ func (ResourceDecoder) DecodeResource(_ context.Context, kind resource.Kind, nam
 	}
 
 	return data, nil
+}
+
+// decodeKind decodes the block of a kind with the parser of Norca for it.
+func decodeKind(f *hclwrite.File, kind resource.Kind, block *hclwrite.Block, label, name string) (any, error) {
+	switch kind {
+	case resource.KindObjectKind:
+		return objectKind(f, block, label, name)
+	case resource.KindQuota:
+		return quota(block)
+	case resource.KindExternalService:
+		return externalService(block, label, name)
+	case resource.KindNodePool:
+		return nodePool(block, label, name)
+	case resource.KindNetworkPolicy, resource.KindAdminNetworkPolicy:
+		return networkPolicy(kind, block, label, name)
+	case resource.KindObject:
+		return object(block, label, name)
+	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
+		resource.KindACLBindingRule, resource.KindServiceIntention, resource.KindVariable,
+		resource.KindAdmissionPolicy, resource.KindJob:
+		return nil, notDecoded(kind)
+	default:
+		return nil, notDecoded(kind)
+	}
 }
 
 // objectKind decodes an object kind: kind "<Kind>" { group = ..., ... }.
@@ -195,6 +203,37 @@ func nodePool(block *hclwrite.Block, label, name string) (*api.NodePool, error) 
 	}
 
 	return spec.NodePool, nil
+}
+
+// networkPolicy decodes a network policy or an admin network policy: the
+// attributes and blocks of the block at the top of the file, as norca
+// network-policy apply reads them, named by the name attribute or else by
+// label. Without a name attribute the release mapping names it
+// (releaseResource), so that the copies of for_each or count, which have no
+// name of their own to give, are refused.
+func networkPolicy(kind resource.Kind, block *hclwrite.Block, label, name string) (any, error) {
+	named := block.Body().GetAttribute("name") != nil
+	if !named {
+		block.Body().SetAttributeValue("name", cty.StringVal(label))
+	}
+
+	src := topLevel(block, true).Bytes()
+
+	if kind == resource.KindAdminNetworkPolicy {
+		policy, err := resourcespec.ParseAdminNetworkPolicy(name+".admin-network.hcl", src, false)
+		if err == nil && !named {
+			policy.Name = ""
+		}
+
+		return policy, err
+	}
+
+	policy, err := resourcespec.ParseNetworkPolicy(name+".network.hcl", src, false)
+	if err == nil && !named {
+		policy.Name = ""
+	}
+
+	return policy, err
 }
 
 // topLevel writes the attributes and blocks of block at the top of a new

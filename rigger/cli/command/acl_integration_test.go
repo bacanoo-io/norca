@@ -32,7 +32,7 @@ import (
 // with a static key, an OIDC auth method with a client secret and a binding
 // rule of the OIDC method to the role.
 var aclModule = map[string]string{
-	"metadata.hcl": "module {\n  name    = \"aclit\"\n  version = \"1.0.0\"\n}\n",
+	metadataFile: "module {\n  name    = \"aclit\"\n  version = \"1.0.0\"\n}\n",
 	variablesFile: `variable "client_secret" {
   sensitive = true
 }

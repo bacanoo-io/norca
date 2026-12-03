@@ -272,6 +272,38 @@ func TestLoad_NodePool(t *testing.T) {
 	}
 }
 
+// The network policies, admin network policies and service intentions of
+// a module are in files of their own: <name>.network.hcl with a
+// network_policy block, <name>.admin-network.hcl with an
+// admin_network_policy block, <name>.intention.hcl with an intention block.
+func TestLoad_NetworkKinds(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataHCL:                     {Data: []byte(metadata)},
+		"db.network.hcl":                {Data: []byte("network_policy \"db\" {\n  default_deny = [\"ingress\"]\n}\n")},
+		"no-metadata.admin-network.hcl": {Data: []byte("admin_network_policy \"no-metadata\" {\n  priority = 1\n}\n")},
+		"web-db.intention.hcl":          {Data: []byte("intention \"web-db\" {\n  source = \"web\"\n}\n")},
+	}
+
+	m, diags := lang.Load(t.Context(), files, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	got := map[string]resource.Kind{}
+	for _, r := range m.Resources {
+		got[r.Name] = r.Type.Kind
+	}
+
+	want := map[string]resource.Kind{
+		"db": resource.KindNetworkPolicy, "no-metadata": resource.KindAdminNetworkPolicy, "web-db": resource.KindServiceIntention,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
+	}
+}
+
 // writeFiles writes the files into dir.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()

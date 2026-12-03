@@ -62,12 +62,16 @@ var resourceTypes = map[string]ResourceType{
 	"role":        {Kind: resource.KindACLRole, Block: "role"},
 	"auth":        {Kind: resource.KindACLAuthMethod, Block: "auth_method"},
 	"binding":     {Kind: resource.KindACLBindingRule, Block: "binding_rule"},
+	"network":     {Kind: resource.KindNetworkPolicy, Block: "network_policy"},
+	"intention":   {Kind: resource.KindServiceIntention, Block: "intention"},
 	"var":         {Kind: resource.KindVariable, Block: "variable"},
 	"kind":        {Kind: resource.KindObjectKind, Block: "kind"},
 	"admission":   {Kind: resource.KindAdmissionPolicy, Block: "admission"},
 	"external":    {Kind: resource.KindExternalService, Block: "external"},
 	"object":      {Kind: resource.KindObject, Block: "object"},
 	"audit":       {Kind: KindAudit, Block: "audit"},
+
+	"admin-network": {Kind: resource.KindAdminNetworkPolicy, Block: "admin_network_policy"},
 }
 
 // ResourceBlocks returns the block types of the resource files, sorted.
