@@ -25,6 +25,7 @@ type releaseApplyBody struct {
 	Resources         []*releaseResourceBody
 	Secrets           []*structs.ReleaseVariableSecret
 	AuthMethodSecrets []*structs.ReleaseAuthMethodSecret
+	VolumeSecrets     []*structs.ReleaseVolumeSecret
 	Atomic            *bool
 
 	Wait          bool
@@ -44,6 +45,8 @@ type releaseApplyBody struct {
 type releaseResourceBody struct {
 	Type               string
 	Source             string
+	SchedulerConfig    *structs.ReleaseSchedulerConfig
+	AutopilotConfig    *api.ReleaseAutopilotConfig
 	Namespace          *structs.Namespace
 	Quota              *structs.QuotaSpec
 	NodePool           *structs.NodePool
@@ -55,6 +58,7 @@ type releaseResourceBody struct {
 	NetworkPolicy      *structs.NetworkPolicy
 	ServiceIntention   *structs.ServiceIntention
 	Variable           *structs.VariableDecrypted
+	Volume             *structs.CSIVolume
 	ObjectKind         *structs.ObjectKind
 	AdmissionPolicy    *structs.AdmissionPolicy
 	ExternalService    *structs.ReleaseExternalService
@@ -215,6 +219,7 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 		ValuesHash:        body.ValuesHash,
 		Secrets:           body.Secrets,
 		AuthMethodSecrets: body.AuthMethodSecrets,
+		VolumeSecrets:     body.VolumeSecrets,
 		Atomic:            body.Atomic,
 
 		Wait:          body.Wait,
@@ -241,6 +246,8 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 		res := &structs.ReleaseResource{
 			Type:               r.Type,
 			Source:             r.Source,
+			SchedulerConfig:    r.SchedulerConfig,
+			AutopilotConfig:    releaseAutopilotConfig(r.AutopilotConfig),
 			Namespace:          r.Namespace,
 			Quota:              r.Quota,
 			NodePool:           r.NodePool,
@@ -252,6 +259,7 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			NetworkPolicy:      r.NetworkPolicy,
 			ServiceIntention:   r.ServiceIntention,
 			Variable:           r.Variable,
+			Volume:             r.Volume,
 			ObjectKind:         r.ObjectKind,
 			AdmissionPolicy:    r.AdmissionPolicy,
 			ExternalService:    r.ExternalService,
@@ -270,6 +278,31 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 		args.Resources = append(args.Resources, res)
 	}
 	return args, nil
+}
+
+// releaseAutopilotConfig converts the autopilot configuration of a release
+// in the API form, whose durations may be texts ("10s").
+func releaseAutopilotConfig(in *api.ReleaseAutopilotConfig) *structs.ReleaseAutopilotConfig {
+	if in == nil {
+		return nil
+	}
+	out := &structs.ReleaseAutopilotConfig{Fields: in.Fields}
+	if c := in.Config; c != nil {
+		out.Config = &structs.AutopilotConfig{
+			CleanupDeadServers:      c.CleanupDeadServers,
+			LastContactThreshold:    c.LastContactThreshold,
+			MaxTrailingLogs:         c.MaxTrailingLogs,
+			MinQuorum:               c.MinQuorum,
+			ServerStabilizationTime: c.ServerStabilizationTime,
+			EnableRedundancyZones:   c.EnableRedundancyZones,
+			DisableUpgradeMigration: c.DisableUpgradeMigration,
+			EnableCustomUpgrades:    c.EnableCustomUpgrades,
+			TargetVoters:            c.TargetVoters,
+			StandbyFailoverAfter:    c.StandbyFailoverAfter,
+			StandbyCooldown:         c.StandbyCooldown,
+		}
+	}
+	return out
 }
 
 func (s *HTTPServer) releaseDelete(resp http.ResponseWriter, req *http.Request, name string) (any, error) {

@@ -141,7 +141,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 	if err := checkSecretsHaveVariables(secrets, args.Resources, namespace); err != nil {
 		return err
 	}
-	authSecrets, err := authMethodSecretsByName(args.AuthMethodSecrets, args.Resources)
+	writeOnly, err := writeOnlySecretsOf(args, namespace)
 	if err != nil {
 		return err
 	}
@@ -158,7 +158,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		valuesHash:     args.ValuesHash,
 		resources:      args.Resources,
 		secrets:        secrets,
-		authSecrets:    authSecrets,
+		writeOnly:      writeOnly,
 		atomic:         args.Atomic,
 		wait:           args.Wait,
 		timeout:        args.Timeout,

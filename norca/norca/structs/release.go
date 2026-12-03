@@ -111,6 +111,8 @@ const (
 // Resource types of a release, in the order they are applied (deletion uses
 // the reverse order).
 const (
+	ReleaseResourceSchedulerConfig    = "scheduler-config"
+	ReleaseResourceAutopilotConfig    = "autopilot-config"
 	ReleaseResourceQuota              = "quota"
 	ReleaseResourceNodePool           = "node-pool"
 	ReleaseResourceNamespace          = "namespace"
@@ -122,6 +124,7 @@ const (
 	ReleaseResourceNetworkPolicy      = "network-policy"
 	ReleaseResourceServiceIntention   = "service-intention"
 	ReleaseResourceVariable           = "variable"
+	ReleaseResourceVolume             = "volume"
 	ReleaseResourceObjectKind         = "object-kind"
 	ReleaseResourceAdmissionPolicy    = "admission-policy"
 	ReleaseResourceExternalService    = "external-service"
@@ -130,33 +133,38 @@ const (
 )
 
 // releaseResourceOrder is the application order of the resource types;
-// deletion uses the reverse order. A quota comes before the namespaces, so
-// that a namespace is written with the quota it names in one write and is
-// deleted before that quota: a namespace never exists without its quota, and
-// no quota has to be taken off a namespace to be deleted. A node pool comes
-// before the namespaces, which can name it, and so before the jobs that run
-// in it. The ACL roles come after the ACL policies they name, the binding
-// rules after the auth methods they belong to. The network policies and the
-// service intentions come before the jobs they restrict. The numbers are not
-// stored anywhere: a revision and the status of a release record the types
-// by name.
+// deletion uses the reverse order. The scheduler and the autopilot
+// configuration of the region come first: the rest is scheduled with them. A
+// quota comes before the namespaces, so that a namespace is written with the
+// quota it names in one write and is deleted before that quota: a namespace
+// never exists without its quota, and no quota has to be taken off a
+// namespace to be deleted. A node pool comes before the namespaces, which
+// can name it, and so before the jobs that run in it. The ACL roles come
+// after the ACL policies they name, the binding rules after the auth methods
+// they belong to. The network policies and the service intentions come
+// before the jobs they restrict, and the CSI volumes before the jobs that
+// claim them. The numbers are not stored anywhere: a revision and the status
+// of a release record the types by name.
 var releaseResourceOrder = map[string]int{
-	ReleaseResourceQuota:              1,
-	ReleaseResourceNodePool:           2,
-	ReleaseResourceNamespace:          3,
-	ReleaseResourceACLPolicy:          4,
-	ReleaseResourceACLRole:            5,
-	ReleaseResourceACLAuthMethod:      6,
-	ReleaseResourceACLBindingRule:     7,
-	ReleaseResourceAdminNetworkPolicy: 8,
-	ReleaseResourceNetworkPolicy:      9,
-	ReleaseResourceServiceIntention:   10,
-	ReleaseResourceVariable:           11,
-	ReleaseResourceObjectKind:         12,
-	ReleaseResourceAdmissionPolicy:    13,
-	ReleaseResourceExternalService:    14,
-	ReleaseResourceObject:             15,
-	ReleaseResourceJob:                16,
+	ReleaseResourceSchedulerConfig:    1,
+	ReleaseResourceAutopilotConfig:    2,
+	ReleaseResourceQuota:              3,
+	ReleaseResourceNodePool:           4,
+	ReleaseResourceNamespace:          5,
+	ReleaseResourceACLPolicy:          6,
+	ReleaseResourceACLRole:            7,
+	ReleaseResourceACLAuthMethod:      8,
+	ReleaseResourceACLBindingRule:     9,
+	ReleaseResourceAdminNetworkPolicy: 10,
+	ReleaseResourceNetworkPolicy:      11,
+	ReleaseResourceServiceIntention:   12,
+	ReleaseResourceVariable:           13,
+	ReleaseResourceVolume:             14,
+	ReleaseResourceObjectKind:         15,
+	ReleaseResourceAdmissionPolicy:    16,
+	ReleaseResourceExternalService:    17,
+	ReleaseResourceObject:             18,
+	ReleaseResourceJob:                19,
 }
 
 // Job meta keys of releases. The pack.release keys mark the jobs a release
@@ -516,6 +524,11 @@ type ReleaseResourceRef struct {
 	// Hash is the hash of the resource after it was applied, used for drift
 	// detection.
 	Hash string `json:"hash,omitempty"`
+
+	// Fields are the fields of the scheduler or the autopilot configuration
+	// the release owns (ReleaseSchedulerConfig.Fields): its hash covers
+	// them only.
+	Fields []string `json:"fields,omitempty"`
 }
 
 // Key returns the identity of the resource: "type/namespace/name".
@@ -694,6 +707,8 @@ type ReleaseResource struct {
 	// Source is the template the resource was rendered from.
 	Source string
 
+	SchedulerConfig    *ReleaseSchedulerConfig
+	AutopilotConfig    *ReleaseAutopilotConfig
 	Namespace          *Namespace
 	Quota              *QuotaSpec
 	NodePool           *NodePool
@@ -705,6 +720,7 @@ type ReleaseResource struct {
 	NetworkPolicy      *NetworkPolicy
 	ServiceIntention   *ServiceIntention
 	Variable           *VariableDecrypted
+	Volume             *CSIVolume
 	ObjectKind         *ObjectKind
 	AdmissionPolicy    *AdmissionPolicy
 	ExternalService    *ReleaseExternalService
@@ -735,6 +751,15 @@ type ReleaseAuthMethodSecret struct {
 	// Name is the name of the auth method.
 	Name             string
 	OIDCClientSecret string
+}
+
+// ReleaseVolumeSecret carries the secrets of a CSI volume of a release (by
+// its namespace and ID). They are applied but never stored in the release:
+// the stored volume of a release never has any.
+type ReleaseVolumeSecret struct {
+	Namespace string
+	ID        string
+	Secrets   CSISecrets
 }
 
 // ReleaseIntentionName is the name of a service intention in a release:
@@ -770,6 +795,16 @@ func (r *ReleaseResource) Order() int {
 func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 	ref := &ReleaseResourceRef{Type: r.Type}
 	switch r.Type {
+	case ReleaseResourceSchedulerConfig:
+		ref.Name = ReleaseOperatorConfigName
+		if r.SchedulerConfig != nil {
+			ref.Fields = slices.Clone(r.SchedulerConfig.Fields)
+		}
+	case ReleaseResourceAutopilotConfig:
+		ref.Name = ReleaseOperatorConfigName
+		if r.AutopilotConfig != nil {
+			ref.Fields = slices.Clone(r.AutopilotConfig.Fields)
+		}
 	case ReleaseResourceNamespace:
 		if r.Namespace != nil {
 			ref.Name = r.Namespace.Name
@@ -813,6 +848,10 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 	case ReleaseResourceVariable:
 		if r.Variable != nil {
 			ref.Namespace, ref.Name = r.Variable.Namespace, r.Variable.Path
+		}
+	case ReleaseResourceVolume:
+		if r.Volume != nil {
+			ref.Namespace, ref.Name = r.Volume.Namespace, r.Volume.ID
 		}
 	case ReleaseResourceObjectKind:
 		if r.ObjectKind != nil {
@@ -909,7 +948,7 @@ func splitReleaseHooks(v string) []string {
 func (r *ReleaseResource) Validate() error {
 	payloads := 0
 	for _, set := range []bool{
-		r.Namespace != nil, r.Quota != nil, r.NodePool != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
+		r.SchedulerConfig != nil, r.AutopilotConfig != nil, r.Volume != nil, r.Namespace != nil, r.Quota != nil, r.NodePool != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
 		r.ACLBindingRule != nil, r.AdminNetworkPolicy != nil, r.NetworkPolicy != nil, r.ServiceIntention != nil,
 		r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
 		r.ExternalService != nil, r.Object != nil, r.Job != nil,
@@ -924,6 +963,22 @@ func (r *ReleaseResource) Validate() error {
 
 	var missing bool
 	switch r.Type {
+	case ReleaseResourceSchedulerConfig:
+		if r.SchedulerConfig == nil {
+			missing = true
+			break
+		}
+		if err := r.SchedulerConfig.Validate(); err != nil {
+			return err
+		}
+	case ReleaseResourceAutopilotConfig:
+		if r.AutopilotConfig == nil {
+			missing = true
+			break
+		}
+		if err := r.AutopilotConfig.Validate(); err != nil {
+			return err
+		}
 	case ReleaseResourceNamespace:
 		missing = r.Namespace == nil || r.Namespace.Name == ""
 	case ReleaseResourceQuota:
@@ -955,6 +1010,8 @@ func (r *ReleaseResource) Validate() error {
 		}
 	case ReleaseResourceVariable:
 		missing = r.Variable == nil || r.Variable.Path == ""
+	case ReleaseResourceVolume:
+		missing = r.Volume == nil || r.Volume.ID == ""
 	case ReleaseResourceObjectKind:
 		missing = r.ObjectKind == nil || r.ObjectKind.Group == "" || r.ObjectKind.Kind == ""
 	case ReleaseResourceAdmissionPolicy:
@@ -1021,6 +1078,11 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 		return nil
 	}
 	nr := *r
+	nr.SchedulerConfig = r.SchedulerConfig.Copy()
+	nr.AutopilotConfig = r.AutopilotConfig.Copy()
+	if r.Volume != nil {
+		nr.Volume = r.Volume.Copy()
+	}
 	if r.Namespace != nil {
 		nr.Namespace = r.Namespace.Copy()
 	}
@@ -1339,6 +1401,11 @@ type ReleaseApplyRequest struct {
 	// of the resources; they are applied but not stored. An auth method
 	// without one keeps the secret it has.
 	AuthMethodSecrets []*ReleaseAuthMethodSecret
+
+	// VolumeSecrets are the secrets of the CSI volumes of the resources;
+	// they are applied but not stored. A volume without them keeps the
+	// secrets it has.
+	VolumeSecrets []*ReleaseVolumeSecret
 
 	// Atomic restores the previous state if the operation fails. Unset, the
 	// namespace decides (see ReleaseAtomicDefault).

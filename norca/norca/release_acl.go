@@ -192,10 +192,11 @@ func authMethodSecretsByName(secrets []*structs.ReleaseAuthMethodSecret, resourc
 
 // resourceCheckError returns, as one line, why the endpoint of an ACL
 // policy, role, auth method or binding rule, of a node pool, a network
-// policy, an admin network policy or a service intention would refuse
-// res for what it checks without the state; "" when it would not, and for
-// the other types. An auth method is checked as it would be stored over
-// live. A node pool is checked as NodePool.UpsertNodePools checks it,
+// policy, an admin network policy, a service intention, the scheduler or the
+// autopilot configuration or a CSI volume would refuse res for what it
+// checks without the state; "" when it would not, and for the other types.
+// An auth method and an operator configuration are checked as they would be
+// stored over live, a volume as volumeCheckError checks it. A node pool is checked as NodePool.UpsertNodePools checks it,
 // scheduler configuration included, which this build of the servers does
 // not take.
 func (op *releaseOp) resourceCheckError(res *structs.ReleaseResource, live *liveResource) string {
@@ -221,6 +222,10 @@ func (op *releaseOp) resourceCheckError(res *structs.ReleaseResource, live *live
 	case structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceAdminNetworkPolicy,
 		structs.ReleaseResourceServiceIntention:
 		err = networkResourceError(res)
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		err = operatorConfigCheckError(res, live)
+	case structs.ReleaseResourceVolume:
+		err = op.volumeCheckError(res.Volume, live)
 	}
 	if err == nil {
 		return ""

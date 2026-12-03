@@ -23,6 +23,8 @@ const (
 	ReleaseRevisionKind = "ReleaseRevision"
 
 	// Resource types of releases, in application order.
+	ReleaseResourceSchedulerConfig    = "scheduler-config"
+	ReleaseResourceAutopilotConfig    = "autopilot-config"
 	ReleaseResourceQuota              = "quota"
 	ReleaseResourceNodePool           = "node-pool"
 	ReleaseResourceNamespace          = "namespace"
@@ -34,6 +36,7 @@ const (
 	ReleaseResourceNetworkPolicy      = "network-policy"
 	ReleaseResourceServiceIntention   = "service-intention"
 	ReleaseResourceVariable           = "variable"
+	ReleaseResourceVolume             = "volume"
 	ReleaseResourceObjectKind         = "object-kind"
 	ReleaseResourceAdmissionPolicy    = "admission-policy"
 	ReleaseResourceExternalService    = "external-service"
@@ -190,6 +193,10 @@ type ReleaseResourceRef struct {
 	ModifyIndex uint64 `json:"modifyIndex,omitempty"`
 	Version     uint64 `json:"version,omitempty"`
 	Hash        string `json:"hash,omitempty"`
+
+	// Fields are the fields of a scheduler or autopilot configuration the
+	// release owns.
+	Fields []string `json:"fields,omitempty"`
 }
 
 // ReleaseCondition is a condition of a release.
@@ -283,23 +290,26 @@ type ReleaseResource struct {
 	Type   string
 	Source string `json:",omitempty"`
 
-	Namespace          *Namespace           `json:",omitempty"`
-	Quota              *QuotaSpec           `json:",omitempty"`
-	NodePool           *NodePool            `json:",omitempty"`
-	ACLPolicy          *ACLPolicy           `json:",omitempty"`
-	ACLRole            *ACLRole             `json:",omitempty"`
-	ACLAuthMethod      *ACLAuthMethod       `json:",omitempty"`
-	ACLBindingRule     *ACLBindingRule      `json:",omitempty"`
-	AdminNetworkPolicy *AdminNetworkPolicy  `json:",omitempty"`
-	NetworkPolicy      *NetworkPolicy       `json:",omitempty"`
-	ServiceIntention   *ServiceIntention    `json:",omitempty"`
-	Variable           *Variable            `json:",omitempty"`
-	ObjectKind         *ObjectKind          `json:",omitempty"`
-	AdmissionPolicy    *AdmissionPolicy     `json:",omitempty"`
-	ExternalService    *ExternalServiceItem `json:",omitempty"`
-	Object             *CustomObject        `json:",omitempty"`
-	Job                *Job                 `json:",omitempty"`
-	Submission         *JobSubmission       `json:",omitempty"`
+	SchedulerConfig    *ReleaseSchedulerConfig `json:",omitempty"`
+	AutopilotConfig    *ReleaseAutopilotConfig `json:",omitempty"`
+	Namespace          *Namespace              `json:",omitempty"`
+	Quota              *QuotaSpec              `json:",omitempty"`
+	NodePool           *NodePool               `json:",omitempty"`
+	ACLPolicy          *ACLPolicy              `json:",omitempty"`
+	ACLRole            *ACLRole                `json:",omitempty"`
+	ACLAuthMethod      *ACLAuthMethod          `json:",omitempty"`
+	ACLBindingRule     *ACLBindingRule         `json:",omitempty"`
+	AdminNetworkPolicy *AdminNetworkPolicy     `json:",omitempty"`
+	NetworkPolicy      *NetworkPolicy          `json:",omitempty"`
+	ServiceIntention   *ServiceIntention       `json:",omitempty"`
+	Variable           *Variable               `json:",omitempty"`
+	Volume             *CSIVolume              `json:",omitempty"`
+	ObjectKind         *ObjectKind             `json:",omitempty"`
+	AdmissionPolicy    *AdmissionPolicy        `json:",omitempty"`
+	ExternalService    *ExternalServiceItem    `json:",omitempty"`
+	Object             *CustomObject           `json:",omitempty"`
+	Job                *Job                    `json:",omitempty"`
+	Submission         *JobSubmission          `json:",omitempty"`
 
 	// SecretKeys are Variables items whose values are not stored in the
 	// release; supply them with ReleaseApplyRequest.Secrets.
@@ -321,6 +331,15 @@ type ReleaseAuthMethodSecret struct {
 	OIDCClientSecret string
 }
 
+// ReleaseVolumeSecret carries the secrets of a CSI volume of a release (by
+// its namespace and ID). The servers apply them and never store them in the
+// release.
+type ReleaseVolumeSecret struct {
+	Namespace string
+	ID        string
+	Secrets   CSISecrets
+}
+
 // ReleaseApplyRequest installs, upgrades or plans a release in the region
 // of the request.
 type ReleaseApplyRequest struct {
@@ -334,6 +353,10 @@ type ReleaseApplyRequest struct {
 	// AuthMethodSecrets are the OIDC client secrets of the auth methods of
 	// Resources; an auth method without one keeps the secret it has.
 	AuthMethodSecrets []*ReleaseAuthMethodSecret `json:",omitempty"`
+
+	// VolumeSecrets are the secrets of the CSI volumes of Resources; a
+	// volume without them keeps the secrets it has.
+	VolumeSecrets []*ReleaseVolumeSecret `json:",omitempty"`
 
 	// Atomic restores the previous state on failure; nil lets the
 	// namespace decide (production namespaces are atomic).

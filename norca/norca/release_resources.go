@@ -70,6 +70,10 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 	live := &liveResource{ref: ref}
 	res := &structs.ReleaseResource{Type: ref.Type}
 	switch ref.Type {
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		if found, err := readOperatorConfig(snap, ref, res, live); err != nil || !found {
+			return live, err
+		}
 	case structs.ReleaseResourceNamespace:
 		ns, err := snap.NamespaceByName(nil, ref.Name)
 		if err != nil || ns == nil {
@@ -167,6 +171,16 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 		res.Variable = dv
 		live.modifyIndex, live.createIndex = v.ModifyIndex, v.CreateIndex
 		if live.refHash, err = m.releaseVariableHash(ref, v.KeyID, dv.Items); err != nil {
+			return nil, err
+		}
+	case structs.ReleaseResourceVolume:
+		vol, err := snap.CSIVolumeByID(nil, ref.Namespace, ref.Name)
+		if err != nil || vol == nil {
+			return live, err
+		}
+		res.Volume = vol.Copy()
+		live.modifyIndex, live.createIndex = vol.ModifyIndex, vol.CreateIndex
+		if live.refHash, err = m.releaseVolumeHash(snap, ref, res.Volume); err != nil {
 			return nil, err
 		}
 	case structs.ReleaseResourceObjectKind:
@@ -312,6 +326,9 @@ func (m *releaseManager) releaseKeyedHash(ref *structs.ReleaseResourceRef, keyID
 func releaseResourceHash(res *structs.ReleaseResource) string {
 	var v any
 	switch res.Type {
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		// The fields the release owns only.
+		v = operatorConfigContent(res)
 	case structs.ReleaseResourceNamespace:
 		ns := res.Namespace.Copy()
 		ns.CreateIndex, ns.ModifyIndex, ns.Hash = 0, 0, nil
@@ -368,6 +385,10 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 		v = r
 	case structs.ReleaseResourceVariable:
 		v = res.Variable.Items
+	case structs.ReleaseResourceVolume:
+		// Without what the servers control; with the secrets, which only
+		// the keyed hash of the status covers (releaseVolumeHash).
+		v = releaseVolumeSpec(res.Volume)
 	case structs.ReleaseResourceObjectKind:
 		// Approvals of webhooks are server state, and the servers fill in
 		// the defaults of the ecosystem fields.
@@ -515,9 +536,10 @@ func (e *changedError) Unwrap() []error { return []error{errReleaseResourceChang
 // with check-and-set (applyResourceAt).
 func releaseWritesChecked(resourceType string) bool {
 	switch resourceType {
-	case structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig,
+		structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
 		structs.ReleaseResourceACLRole, structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceVariable,
-		structs.ReleaseResourceObjectKind,
+		structs.ReleaseResourceVolume, structs.ReleaseResourceObjectKind,
 		structs.ReleaseResourceObject, structs.ReleaseResourceJob:
 		return true
 	}
@@ -564,6 +586,10 @@ func (op *releaseOp) applyResourceAt(res *structs.ReleaseResource, index *uint64
 			if structs.IsObjectConflictError(err) {
 				err = &changedError{err}
 			}
+		case structs.ReleaseResourceVolume:
+			if structs.IsCSIVolumeConflictError(err) {
+				err = &changedError{err}
+			}
 		case structs.ReleaseResourceJob:
 			if strings.Contains(err.Error(), RegisterEnforceIndexErrPrefix) {
 				err = &changedError{err}
@@ -579,6 +605,10 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 	out := &applyResult{}
 	var generic structs.GenericResponse
 	switch res.Type {
+	case structs.ReleaseResourceSchedulerConfig:
+		return op.applySchedulerConfig(res.SchedulerConfig, index)
+	case structs.ReleaseResourceAutopilotConfig:
+		return op.applyAutopilotConfig(res.AutopilotConfig, index)
 	case structs.ReleaseResourceNamespace:
 		ns := res.Namespace.Copy()
 		ns.CreateIndex, ns.ModifyIndex, ns.Hash = 0, 0, nil
@@ -651,6 +681,8 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 			out.index = reply.Output.ModifyIndex
 		}
 		return out, err
+	case structs.ReleaseResourceVolume:
+		return op.applyVolume(res.Volume, index)
 	case structs.ReleaseResourceObjectKind:
 		k := res.ObjectKind.Copy()
 		k.CreateIndex, k.ModifyIndex = 0, 0
@@ -743,6 +775,9 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 	var generic structs.GenericResponse
 	var err error
 	switch ref.Type {
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		// Leaving the release writes nothing (release_operator.go).
+		return nil
 	case structs.ReleaseResourceNamespace:
 		err = srv.RPC("Namespace.DeleteNamespaces", &structs.NamespaceDeleteRequest{
 			Namespaces: []string{ref.Name}, WriteRequest: op.writeRequest(""),
@@ -824,6 +859,8 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		case reply.IsConflict():
 			err = fmt.Errorf("the variable %q (namespace %q) %w", ref.Name, ref.Namespace, errReleaseResourceChanged)
 		}
+	case structs.ReleaseResourceVolume:
+		err = op.deleteVolume(ref)
 	case structs.ReleaseResourceObjectKind:
 		group, kind, perr := structs.ParseObjectKindRef(ref.Name)
 		if perr != nil {
@@ -935,6 +972,8 @@ func resourceChanged(res *structs.ReleaseResource, live *liveResource) bool {
 		normalizeNamespace(desired.Namespace, live.res.Namespace)
 	case structs.ReleaseResourceACLAuthMethod:
 		desired.ACLAuthMethod = mergeAuthMethod(desired.ACLAuthMethod, live.res.ACLAuthMethod)
+	case structs.ReleaseResourceVolume:
+		desired.Volume = mergeVolume(desired.Volume, live.res.Volume)
 	case structs.ReleaseResourceExternalService:
 		// the datacenter of a service without one is the one of the node
 		// that runs its checks

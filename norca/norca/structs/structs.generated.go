@@ -206930,9 +206930,9 @@ func (x *ReleaseResourceRef) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(8)
+				r.WriteArrayStart(9)
 			} else {
-				r.WriteMapStart(8)
+				r.WriteMapStart(9)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -207135,6 +207135,33 @@ func (x *ReleaseResourceRef) CodecEncodeSelf(e *codec1978.Encoder) {
 				}
 			}
 			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Fields\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Fields`)
+				}
+				r.WriteMapElemValue()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			}
+			if yyr2 || yy2arr2 {
 				r.WriteArrayEnd()
 			} else {
 				r.WriteMapEnd()
@@ -207239,6 +207266,15 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromMap(l int, d *codec1978.Decoder)
 			} else {
 				x.Hash = (string)(r.DecodeString())
 			}
+		case "Fields":
+			if r.TryDecodeAsNil() {
+				x.Fields = nil
+			} else {
+				if false {
+				} else {
+					z.F.DecSliceStringX(&x.Fields, d)
+				}
+			}
 		default:
 			z.DecStructFieldNotFound(-1, yys3)
 		} // end switch yys3
@@ -207250,16 +207286,16 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj12 int
-	var yyb12 bool
-	var yyhl12 bool = l >= 0
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	var yyj14 int
+	var yyb14 bool
+	var yyhl14 bool = l >= 0
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207269,13 +207305,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Type = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207285,13 +207321,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Namespace = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207301,13 +207337,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Name = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207317,13 +207353,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Hook = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207333,13 +207369,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.JobType = (string)(r.DecodeString())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207349,13 +207385,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.ModifyIndex = (uint64)(r.DecodeUint64())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207365,13 +207401,13 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Version = (uint64)(r.DecodeUint64())
 	}
-	yyj12++
-	if yyhl12 {
-		yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
 	} else {
-		yyb12 = r.CheckBreak()
+		yyb14 = r.CheckBreak()
 	}
-	if yyb12 {
+	if yyb14 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -207381,18 +207417,37 @@ func (x *ReleaseResourceRef) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Hash = (string)(r.DecodeString())
 	}
-	for {
-		yyj12++
-		if yyhl12 {
-			yyb12 = yyj12 > l
+	yyj14++
+	if yyhl14 {
+		yyb14 = yyj14 > l
+	} else {
+		yyb14 = r.CheckBreak()
+	}
+	if yyb14 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.Fields = nil
+	} else {
+		if false {
 		} else {
-			yyb12 = r.CheckBreak()
+			z.F.DecSliceStringX(&x.Fields, d)
 		}
-		if yyb12 {
+	}
+	for {
+		yyj14++
+		if yyhl14 {
+			yyb14 = yyj14 > l
+		} else {
+			yyb14 = r.CheckBreak()
+		}
+		if yyb14 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj12-1, "")
+		z.DecStructFieldNotFound(yyj14-1, "")
 	}
 	r.ReadArrayEnd()
 }
@@ -210715,9 +210770,9 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(20)
+				r.WriteArrayStart(23)
 			} else {
-				r.WriteMapStart(20)
+				r.WriteMapStart(23)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -210774,13 +210829,85 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 				}
 			}
 			var yyn9 bool
-			if x.Namespace == nil {
+			if x.SchedulerConfig == nil {
 				yyn9 = true
 				goto LABEL9
 			}
 		LABEL9:
 			if yyr2 || yy2arr2 {
 				if yyn9 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.SchedulerConfig == nil {
+						r.EncodeNil()
+					} else {
+						x.SchedulerConfig.CodecEncodeSelf(e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"SchedulerConfig\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `SchedulerConfig`)
+				}
+				r.WriteMapElemValue()
+				if yyn9 {
+					r.EncodeNil()
+				} else {
+					if x.SchedulerConfig == nil {
+						r.EncodeNil()
+					} else {
+						x.SchedulerConfig.CodecEncodeSelf(e)
+					}
+				}
+			}
+			var yyn12 bool
+			if x.AutopilotConfig == nil {
+				yyn12 = true
+				goto LABEL12
+			}
+		LABEL12:
+			if yyr2 || yy2arr2 {
+				if yyn12 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.AutopilotConfig == nil {
+						r.EncodeNil()
+					} else {
+						x.AutopilotConfig.CodecEncodeSelf(e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"AutopilotConfig\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `AutopilotConfig`)
+				}
+				r.WriteMapElemValue()
+				if yyn12 {
+					r.EncodeNil()
+				} else {
+					if x.AutopilotConfig == nil {
+						r.EncodeNil()
+					} else {
+						x.AutopilotConfig.CodecEncodeSelf(e)
+					}
+				}
+			}
+			var yyn15 bool
+			if x.Namespace == nil {
+				yyn15 = true
+				goto LABEL15
+			}
+		LABEL15:
+			if yyr2 || yy2arr2 {
+				if yyn15 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210799,7 +210926,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Namespace`)
 				}
 				r.WriteMapElemValue()
-				if yyn9 {
+				if yyn15 {
 					r.EncodeNil()
 				} else {
 					if x.Namespace == nil {
@@ -210809,14 +210936,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn12 bool
+			var yyn18 bool
 			if x.Quota == nil {
-				yyn12 = true
-				goto LABEL12
+				yyn18 = true
+				goto LABEL18
 			}
-		LABEL12:
+		LABEL18:
 			if yyr2 || yy2arr2 {
-				if yyn12 {
+				if yyn18 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210835,7 +210962,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Quota`)
 				}
 				r.WriteMapElemValue()
-				if yyn12 {
+				if yyn18 {
 					r.EncodeNil()
 				} else {
 					if x.Quota == nil {
@@ -210845,14 +210972,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn15 bool
+			var yyn21 bool
 			if x.NodePool == nil {
-				yyn15 = true
-				goto LABEL15
+				yyn21 = true
+				goto LABEL21
 			}
-		LABEL15:
+		LABEL21:
 			if yyr2 || yy2arr2 {
-				if yyn15 {
+				if yyn21 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210871,7 +210998,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `NodePool`)
 				}
 				r.WriteMapElemValue()
-				if yyn15 {
+				if yyn21 {
 					r.EncodeNil()
 				} else {
 					if x.NodePool == nil {
@@ -210881,14 +211008,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn18 bool
+			var yyn24 bool
 			if x.ACLPolicy == nil {
-				yyn18 = true
-				goto LABEL18
+				yyn24 = true
+				goto LABEL24
 			}
-		LABEL18:
+		LABEL24:
 			if yyr2 || yy2arr2 {
-				if yyn18 {
+				if yyn24 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210907,7 +211034,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ACLPolicy`)
 				}
 				r.WriteMapElemValue()
-				if yyn18 {
+				if yyn24 {
 					r.EncodeNil()
 				} else {
 					if x.ACLPolicy == nil {
@@ -210917,14 +211044,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn21 bool
+			var yyn27 bool
 			if x.ACLRole == nil {
-				yyn21 = true
-				goto LABEL21
+				yyn27 = true
+				goto LABEL27
 			}
-		LABEL21:
+		LABEL27:
 			if yyr2 || yy2arr2 {
-				if yyn21 {
+				if yyn27 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210943,7 +211070,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ACLRole`)
 				}
 				r.WriteMapElemValue()
-				if yyn21 {
+				if yyn27 {
 					r.EncodeNil()
 				} else {
 					if x.ACLRole == nil {
@@ -210953,14 +211080,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn24 bool
+			var yyn30 bool
 			if x.ACLAuthMethod == nil {
-				yyn24 = true
-				goto LABEL24
+				yyn30 = true
+				goto LABEL30
 			}
-		LABEL24:
+		LABEL30:
 			if yyr2 || yy2arr2 {
-				if yyn24 {
+				if yyn30 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -210979,7 +211106,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ACLAuthMethod`)
 				}
 				r.WriteMapElemValue()
-				if yyn24 {
+				if yyn30 {
 					r.EncodeNil()
 				} else {
 					if x.ACLAuthMethod == nil {
@@ -210989,14 +211116,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn27 bool
+			var yyn33 bool
 			if x.ACLBindingRule == nil {
-				yyn27 = true
-				goto LABEL27
+				yyn33 = true
+				goto LABEL33
 			}
-		LABEL27:
+		LABEL33:
 			if yyr2 || yy2arr2 {
-				if yyn27 {
+				if yyn33 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211015,7 +211142,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ACLBindingRule`)
 				}
 				r.WriteMapElemValue()
-				if yyn27 {
+				if yyn33 {
 					r.EncodeNil()
 				} else {
 					if x.ACLBindingRule == nil {
@@ -211025,14 +211152,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn30 bool
+			var yyn36 bool
 			if x.AdminNetworkPolicy == nil {
-				yyn30 = true
-				goto LABEL30
+				yyn36 = true
+				goto LABEL36
 			}
-		LABEL30:
+		LABEL36:
 			if yyr2 || yy2arr2 {
-				if yyn30 {
+				if yyn36 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211051,7 +211178,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `AdminNetworkPolicy`)
 				}
 				r.WriteMapElemValue()
-				if yyn30 {
+				if yyn36 {
 					r.EncodeNil()
 				} else {
 					if x.AdminNetworkPolicy == nil {
@@ -211061,14 +211188,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn33 bool
+			var yyn39 bool
 			if x.NetworkPolicy == nil {
-				yyn33 = true
-				goto LABEL33
+				yyn39 = true
+				goto LABEL39
 			}
-		LABEL33:
+		LABEL39:
 			if yyr2 || yy2arr2 {
-				if yyn33 {
+				if yyn39 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211087,7 +211214,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `NetworkPolicy`)
 				}
 				r.WriteMapElemValue()
-				if yyn33 {
+				if yyn39 {
 					r.EncodeNil()
 				} else {
 					if x.NetworkPolicy == nil {
@@ -211097,14 +211224,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn36 bool
+			var yyn42 bool
 			if x.ServiceIntention == nil {
-				yyn36 = true
-				goto LABEL36
+				yyn42 = true
+				goto LABEL42
 			}
-		LABEL36:
+		LABEL42:
 			if yyr2 || yy2arr2 {
-				if yyn36 {
+				if yyn42 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211123,7 +211250,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ServiceIntention`)
 				}
 				r.WriteMapElemValue()
-				if yyn36 {
+				if yyn42 {
 					r.EncodeNil()
 				} else {
 					if x.ServiceIntention == nil {
@@ -211133,14 +211260,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn39 bool
+			var yyn45 bool
 			if x.Variable == nil {
-				yyn39 = true
-				goto LABEL39
+				yyn45 = true
+				goto LABEL45
 			}
-		LABEL39:
+		LABEL45:
 			if yyr2 || yy2arr2 {
-				if yyn39 {
+				if yyn45 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211159,7 +211286,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Variable`)
 				}
 				r.WriteMapElemValue()
-				if yyn39 {
+				if yyn45 {
 					r.EncodeNil()
 				} else {
 					if x.Variable == nil {
@@ -211169,14 +211296,50 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn42 bool
-			if x.ObjectKind == nil {
-				yyn42 = true
-				goto LABEL42
+			var yyn48 bool
+			if x.Volume == nil {
+				yyn48 = true
+				goto LABEL48
 			}
-		LABEL42:
+		LABEL48:
 			if yyr2 || yy2arr2 {
-				if yyn42 {
+				if yyn48 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.Volume == nil {
+						r.EncodeNil()
+					} else {
+						x.Volume.CodecEncodeSelf(e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Volume\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Volume`)
+				}
+				r.WriteMapElemValue()
+				if yyn48 {
+					r.EncodeNil()
+				} else {
+					if x.Volume == nil {
+						r.EncodeNil()
+					} else {
+						x.Volume.CodecEncodeSelf(e)
+					}
+				}
+			}
+			var yyn51 bool
+			if x.ObjectKind == nil {
+				yyn51 = true
+				goto LABEL51
+			}
+		LABEL51:
+			if yyr2 || yy2arr2 {
+				if yyn51 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211195,7 +211358,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ObjectKind`)
 				}
 				r.WriteMapElemValue()
-				if yyn42 {
+				if yyn51 {
 					r.EncodeNil()
 				} else {
 					if x.ObjectKind == nil {
@@ -211205,14 +211368,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn45 bool
+			var yyn54 bool
 			if x.AdmissionPolicy == nil {
-				yyn45 = true
-				goto LABEL45
+				yyn54 = true
+				goto LABEL54
 			}
-		LABEL45:
+		LABEL54:
 			if yyr2 || yy2arr2 {
-				if yyn45 {
+				if yyn54 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211231,7 +211394,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `AdmissionPolicy`)
 				}
 				r.WriteMapElemValue()
-				if yyn45 {
+				if yyn54 {
 					r.EncodeNil()
 				} else {
 					if x.AdmissionPolicy == nil {
@@ -211241,14 +211404,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn48 bool
+			var yyn57 bool
 			if x.ExternalService == nil {
-				yyn48 = true
-				goto LABEL48
+				yyn57 = true
+				goto LABEL57
 			}
-		LABEL48:
+		LABEL57:
 			if yyr2 || yy2arr2 {
-				if yyn48 {
+				if yyn57 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211267,7 +211430,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `ExternalService`)
 				}
 				r.WriteMapElemValue()
-				if yyn48 {
+				if yyn57 {
 					r.EncodeNil()
 				} else {
 					if x.ExternalService == nil {
@@ -211277,14 +211440,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn51 bool
+			var yyn60 bool
 			if x.Object == nil {
-				yyn51 = true
-				goto LABEL51
+				yyn60 = true
+				goto LABEL60
 			}
-		LABEL51:
+		LABEL60:
 			if yyr2 || yy2arr2 {
-				if yyn51 {
+				if yyn60 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211303,7 +211466,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Object`)
 				}
 				r.WriteMapElemValue()
-				if yyn51 {
+				if yyn60 {
 					r.EncodeNil()
 				} else {
 					if x.Object == nil {
@@ -211313,14 +211476,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn54 bool
+			var yyn63 bool
 			if x.Job == nil {
-				yyn54 = true
-				goto LABEL54
+				yyn63 = true
+				goto LABEL63
 			}
-		LABEL54:
+		LABEL63:
 			if yyr2 || yy2arr2 {
-				if yyn54 {
+				if yyn63 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211339,7 +211502,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Job`)
 				}
 				r.WriteMapElemValue()
-				if yyn54 {
+				if yyn63 {
 					r.EncodeNil()
 				} else {
 					if x.Job == nil {
@@ -211376,14 +211539,14 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn60 bool
+			var yyn69 bool
 			if x.Submission == nil {
-				yyn60 = true
-				goto LABEL60
+				yyn69 = true
+				goto LABEL69
 			}
-		LABEL60:
+		LABEL69:
 			if yyr2 || yy2arr2 {
-				if yyn60 {
+				if yyn69 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -211402,7 +211565,7 @@ func (x *ReleaseResource) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Submission`)
 				}
 				r.WriteMapElemValue()
-				if yyn60 {
+				if yyn69 {
 					r.EncodeNil()
 				} else {
 					if x.Submission == nil {
@@ -211480,6 +211643,30 @@ func (x *ReleaseResource) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 				x.Source = ""
 			} else {
 				x.Source = (string)(r.DecodeString())
+			}
+		case "SchedulerConfig":
+			if r.TryDecodeAsNil() {
+				if true && x.SchedulerConfig != nil {
+					x.SchedulerConfig = nil
+				}
+			} else {
+				if x.SchedulerConfig == nil {
+					x.SchedulerConfig = new(ReleaseSchedulerConfig)
+				}
+
+				x.SchedulerConfig.CodecDecodeSelf(d)
+			}
+		case "AutopilotConfig":
+			if r.TryDecodeAsNil() {
+				if true && x.AutopilotConfig != nil {
+					x.AutopilotConfig = nil
+				}
+			} else {
+				if x.AutopilotConfig == nil {
+					x.AutopilotConfig = new(ReleaseAutopilotConfig)
+				}
+
+				x.AutopilotConfig.CodecDecodeSelf(d)
 			}
 		case "Namespace":
 			if r.TryDecodeAsNil() {
@@ -211613,6 +211800,18 @@ func (x *ReleaseResource) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 
 				x.Variable.CodecDecodeSelf(d)
 			}
+		case "Volume":
+			if r.TryDecodeAsNil() {
+				if true && x.Volume != nil {
+					x.Volume = nil
+				}
+			} else {
+				if x.Volume == nil {
+					x.Volume = new(CSIVolume)
+				}
+
+				x.Volume.CodecDecodeSelf(d)
+			}
 		case "ObjectKind":
 			if r.TryDecodeAsNil() {
 				if true && x.ObjectKind != nil {
@@ -211705,16 +211904,16 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj25 int
-	var yyb25 bool
-	var yyhl25 bool = l >= 0
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	var yyj28 int
+	var yyb28 bool
+	var yyhl28 bool = l >= 0
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211724,13 +211923,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 	} else {
 		x.Type = (string)(r.DecodeString())
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211740,13 +211939,57 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 	} else {
 		x.Source = (string)(r.DecodeString())
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.SchedulerConfig != nil {
+			x.SchedulerConfig = nil
+		}
+	} else {
+		if x.SchedulerConfig == nil {
+			x.SchedulerConfig = new(ReleaseSchedulerConfig)
+		}
+
+		x.SchedulerConfig.CodecDecodeSelf(d)
+	}
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
+	} else {
+		yyb28 = r.CheckBreak()
+	}
+	if yyb28 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.AutopilotConfig != nil {
+			x.AutopilotConfig = nil
+		}
+	} else {
+		if x.AutopilotConfig == nil {
+			x.AutopilotConfig = new(ReleaseAutopilotConfig)
+		}
+
+		x.AutopilotConfig.CodecDecodeSelf(d)
+	}
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
+	} else {
+		yyb28 = r.CheckBreak()
+	}
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211762,13 +212005,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.Namespace.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211784,13 +212027,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.Quota.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211806,13 +212049,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.NodePool.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211828,13 +212071,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ACLPolicy.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211850,13 +212093,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ACLRole.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211872,13 +212115,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ACLAuthMethod.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211894,13 +212137,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ACLBindingRule.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211916,13 +212159,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.AdminNetworkPolicy.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211938,13 +212181,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.NetworkPolicy.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211960,13 +212203,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ServiceIntention.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -211982,13 +212225,35 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.Variable.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.Volume != nil {
+			x.Volume = nil
+		}
+	} else {
+		if x.Volume == nil {
+			x.Volume = new(CSIVolume)
+		}
+
+		x.Volume.CodecDecodeSelf(d)
+	}
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
+	} else {
+		yyb28 = r.CheckBreak()
+	}
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212004,13 +212269,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ObjectKind.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212026,13 +212291,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.AdmissionPolicy.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212048,13 +212313,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.ExternalService.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212070,13 +212335,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.Object.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212092,13 +212357,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 
 		x.Job.CodecDecodeSelf(d)
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212111,13 +212376,13 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 			z.F.DecSliceStringX(&x.SecretKeys, d)
 		}
 	}
-	yyj25++
-	if yyhl25 {
-		yyb25 = yyj25 > l
+	yyj28++
+	if yyhl28 {
+		yyb28 = yyj28 > l
 	} else {
-		yyb25 = r.CheckBreak()
+		yyb28 = r.CheckBreak()
 	}
-	if yyb25 {
+	if yyb28 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -212134,17 +212399,17 @@ func (x *ReleaseResource) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) 
 		x.Submission.CodecDecodeSelf(d)
 	}
 	for {
-		yyj25++
-		if yyhl25 {
-			yyb25 = yyj25 > l
+		yyj28++
+		if yyhl28 {
+			yyb28 = yyj28 > l
 		} else {
-			yyb25 = r.CheckBreak()
+			yyb28 = r.CheckBreak()
 		}
-		if yyb25 {
+		if yyb28 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj25-1, "")
+		z.DecStructFieldNotFound(yyj28-1, "")
 	}
 	r.ReadArrayEnd()
 }
@@ -212614,6 +212879,254 @@ func (x *ReleaseAuthMethodSecret) codecDecodeSelfFromArray(l int, d *codec1978.D
 	r.ReadArrayEnd()
 }
 
+func (x *ReleaseVolumeSecret) CodecEncodeSelf(e *codec1978.Encoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperEncoder(e)
+	_, _, _ = h, z, r
+	if x == nil {
+		r.EncodeNil()
+	} else {
+		if false {
+		} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+			z.EncExtension(x, yyxt1)
+		} else {
+			yysep2 := !z.EncBinary()
+			yy2arr2 := z.EncBasicHandle().StructToArray
+			_, _ = yysep2, yy2arr2
+			const yyr2 bool = false // struct tag has 'toArray'
+			if yyr2 || yy2arr2 {
+				r.WriteArrayStart(3)
+			} else {
+				r.WriteMapStart(3)
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if false {
+				} else {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.Namespace)))
+					} else {
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.Namespace))
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Namespace\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Namespace`)
+				}
+				r.WriteMapElemValue()
+				if false {
+				} else {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.Namespace)))
+					} else {
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.Namespace))
+					}
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if false {
+				} else {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.ID)))
+					} else {
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.ID))
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"ID\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `ID`)
+				}
+				r.WriteMapElemValue()
+				if false {
+				} else {
+					if z.EncBasicHandle().StringToRaw {
+						r.EncodeStringBytesRaw(z.BytesView(string(x.ID)))
+					} else {
+						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.ID))
+					}
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if x.Secrets == nil {
+					r.EncodeNil()
+				} else {
+					x.Secrets.CodecEncodeSelf(e)
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Secrets\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Secrets`)
+				}
+				r.WriteMapElemValue()
+				if x.Secrets == nil {
+					r.EncodeNil()
+				} else {
+					x.Secrets.CodecEncodeSelf(e)
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayEnd()
+			} else {
+				r.WriteMapEnd()
+			}
+		}
+	}
+}
+
+func (x *ReleaseVolumeSecret) CodecDecodeSelf(d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	if false {
+	} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+		z.DecExtension(x, yyxt1)
+	} else {
+		yyct2 := r.ContainerType()
+		if yyct2 == codecSelferValueTypeMap100 {
+			yyl2 := r.ReadMapStart()
+			if yyl2 == 0 {
+				r.ReadMapEnd()
+			} else {
+				x.codecDecodeSelfFromMap(yyl2, d)
+			}
+		} else if yyct2 == codecSelferValueTypeArray100 {
+			yyl2 := r.ReadArrayStart()
+			if yyl2 == 0 {
+				r.ReadArrayEnd()
+			} else {
+				x.codecDecodeSelfFromArray(yyl2, d)
+			}
+		} else {
+			panic(errCodecSelferOnlyMapOrArrayEncodeToStruct100)
+		}
+	}
+}
+
+func (x *ReleaseVolumeSecret) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyhl3 bool = l >= 0
+	for yyj3 := 0; ; yyj3++ {
+		if yyhl3 {
+			if yyj3 >= l {
+				break
+			}
+		} else {
+			if r.CheckBreak() {
+				break
+			}
+		}
+		r.ReadMapElemKey()
+		yys3 := z.StringView(r.DecodeStringAsBytes())
+		r.ReadMapElemValue()
+		switch yys3 {
+		case "Namespace":
+			if r.TryDecodeAsNil() {
+				x.Namespace = ""
+			} else {
+				x.Namespace = (string)(r.DecodeString())
+			}
+		case "ID":
+			if r.TryDecodeAsNil() {
+				x.ID = ""
+			} else {
+				x.ID = (string)(r.DecodeString())
+			}
+		case "Secrets":
+			if r.TryDecodeAsNil() {
+				x.Secrets = nil
+			} else {
+				x.Secrets.CodecDecodeSelf(d)
+			}
+		default:
+			z.DecStructFieldNotFound(-1, yys3)
+		} // end switch yys3
+	} // end for yyj3
+	r.ReadMapEnd()
+}
+
+func (x *ReleaseVolumeSecret) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyj7 int
+	var yyb7 bool
+	var yyhl7 bool = l >= 0
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.Namespace = ""
+	} else {
+		x.Namespace = (string)(r.DecodeString())
+	}
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.ID = ""
+	} else {
+		x.ID = (string)(r.DecodeString())
+	}
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.Secrets = nil
+	} else {
+		x.Secrets.CodecDecodeSelf(d)
+	}
+	for {
+		yyj7++
+		if yyhl7 {
+			yyb7 = yyj7 > l
+		} else {
+			yyb7 = r.CheckBreak()
+		}
+		if yyb7 {
+			break
+		}
+		r.ReadArrayElem()
+		z.DecStructFieldNotFound(yyj7-1, "")
+	}
+	r.ReadArrayEnd()
+}
+
 func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 	var h codecSelfer100
 	z, r := codec1978.GenHelperEncoder(e)
@@ -212630,9 +213143,9 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(26)
+				r.WriteArrayStart(27)
 			} else {
-				r.WriteMapStart(26)
+				r.WriteMapStart(27)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -212859,14 +213372,41 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn27 bool
-			if x.Atomic == nil {
-				yyn27 = true
-				goto LABEL27
-			}
-		LABEL27:
 			if yyr2 || yy2arr2 {
-				if yyn27 {
+				r.WriteArrayElem()
+				if x.VolumeSecrets == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						h.encSlicePtrtoReleaseVolumeSecret(([]*ReleaseVolumeSecret)(x.VolumeSecrets), e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"VolumeSecrets\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `VolumeSecrets`)
+				}
+				r.WriteMapElemValue()
+				if x.VolumeSecrets == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						h.encSlicePtrtoReleaseVolumeSecret(([]*ReleaseVolumeSecret)(x.VolumeSecrets), e)
+					}
+				}
+			}
+			var yyn30 bool
+			if x.Atomic == nil {
+				yyn30 = true
+				goto LABEL30
+			}
+		LABEL30:
+			if yyr2 || yy2arr2 {
+				if yyn30 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -212874,10 +213414,10 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 					if x.Atomic == nil {
 						r.EncodeNil()
 					} else {
-						yy28 := *x.Atomic
+						yy31 := *x.Atomic
 						if false {
 						} else {
-							r.EncodeBool(bool(yy28))
+							r.EncodeBool(bool(yy31))
 						}
 					}
 				}
@@ -212889,16 +213429,16 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Atomic`)
 				}
 				r.WriteMapElemValue()
-				if yyn27 {
+				if yyn30 {
 					r.EncodeNil()
 				} else {
 					if x.Atomic == nil {
 						r.EncodeNil()
 					} else {
-						yy30 := *x.Atomic
+						yy33 := *x.Atomic
 						if false {
 						} else {
-							r.EncodeBool(bool(yy30))
+							r.EncodeBool(bool(yy33))
 						}
 					}
 				}
@@ -212925,8 +213465,8 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
 				if false {
-				} else if yyxt36 := z.Extension(z.I2Rtid(x.Timeout)); yyxt36 != nil {
-					z.EncExtension(x.Timeout, yyxt36)
+				} else if yyxt39 := z.Extension(z.I2Rtid(x.Timeout)); yyxt39 != nil {
+					z.EncExtension(x.Timeout, yyxt39)
 				} else {
 					r.EncodeInt(int64(x.Timeout))
 				}
@@ -212939,8 +213479,8 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 				}
 				r.WriteMapElemValue()
 				if false {
-				} else if yyxt37 := z.Extension(z.I2Rtid(x.Timeout)); yyxt37 != nil {
-					z.EncExtension(x.Timeout, yyxt37)
+				} else if yyxt40 := z.Extension(z.I2Rtid(x.Timeout)); yyxt40 != nil {
+					z.EncExtension(x.Timeout, yyxt40)
 				} else {
 					r.EncodeInt(int64(x.Timeout))
 				}
@@ -213075,14 +213615,14 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 					}
 				}
 			}
-			var yyn56 bool
+			var yyn59 bool
 			if x.Owner == nil {
-				yyn56 = true
-				goto LABEL56
+				yyn59 = true
+				goto LABEL59
 			}
-		LABEL56:
+		LABEL59:
 			if yyr2 || yy2arr2 {
-				if yyn56 {
+				if yyn59 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -213101,7 +213641,7 @@ func (x *ReleaseApplyRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Owner`)
 				}
 				r.WriteMapElemValue()
-				if yyn56 {
+				if yyn59 {
 					r.EncodeNil()
 				} else {
 					if x.Owner == nil {
@@ -213434,6 +213974,15 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromMap(l int, d *codec1978.Decoder
 					h.decSlicePtrtoReleaseAuthMethodSecret((*[]*ReleaseAuthMethodSecret)(&x.AuthMethodSecrets), d)
 				}
 			}
+		case "VolumeSecrets":
+			if r.TryDecodeAsNil() {
+				x.VolumeSecrets = nil
+			} else {
+				if false {
+				} else {
+					h.decSlicePtrtoReleaseVolumeSecret((*[]*ReleaseVolumeSecret)(&x.VolumeSecrets), d)
+				}
+			}
 		case "Atomic":
 			if r.TryDecodeAsNil() {
 				if true && x.Atomic != nil {
@@ -213460,8 +214009,8 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromMap(l int, d *codec1978.Decoder
 				x.Timeout = 0
 			} else {
 				if false {
-				} else if yyxt20 := z.Extension(z.I2Rtid(x.Timeout)); yyxt20 != nil {
-					z.DecExtension(x.Timeout, yyxt20)
+				} else if yyxt22 := z.Extension(z.I2Rtid(x.Timeout)); yyxt22 != nil {
+					z.DecExtension(x.Timeout, yyxt22)
 				} else {
 					x.Timeout = (time.Duration)(r.DecodeInt64())
 				}
@@ -213579,16 +214128,16 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj38 int
-	var yyb38 bool
-	var yyhl38 bool = l >= 0
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	var yyj40 int
+	var yyb40 bool
+	var yyhl40 bool = l >= 0
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213598,13 +214147,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Name = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213620,13 +214169,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 
 		x.Pack.CodecDecodeSelf(d)
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213636,13 +214185,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Description = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213655,13 +214204,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			z.F.DecMapStringIntfX(&x.Values, d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213671,13 +214220,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.ValuesHash = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213690,13 +214239,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			h.decSlicePtrtoReleaseResource((*[]*ReleaseResource)(&x.Resources), d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213709,13 +214258,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			h.decSlicePtrtoReleaseVariableSecret((*[]*ReleaseVariableSecret)(&x.Secrets), d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213728,13 +214277,32 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			h.decSlicePtrtoReleaseAuthMethodSecret((*[]*ReleaseAuthMethodSecret)(&x.AuthMethodSecrets), d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.VolumeSecrets = nil
+	} else {
+		if false {
+		} else {
+			h.decSlicePtrtoReleaseVolumeSecret((*[]*ReleaseVolumeSecret)(&x.VolumeSecrets), d)
+		}
+	}
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
+	} else {
+		yyb40 = r.CheckBreak()
+	}
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213753,13 +214321,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			*x.Atomic = (bool)(r.DecodeBool())
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213769,13 +214337,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Wait = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213784,19 +214352,19 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 		x.Timeout = 0
 	} else {
 		if false {
-		} else if yyxt55 := z.Extension(z.I2Rtid(x.Timeout)); yyxt55 != nil {
-			z.DecExtension(x.Timeout, yyxt55)
+		} else if yyxt59 := z.Extension(z.I2Rtid(x.Timeout)); yyxt59 != nil {
+			z.DecExtension(x.Timeout, yyxt59)
 		} else {
 			x.Timeout = (time.Duration)(r.DecodeInt64())
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213806,13 +214374,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.TakeOwnership = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213822,13 +214390,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.MaxHistory = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize100))
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213838,13 +214406,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.DryRun = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213854,13 +214422,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.RecordOnly = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213873,13 +214441,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			h.decSlicePtrtoReleaseVariablesSchema((*[]*ReleaseVariablesSchema)(&x.VariablesSchemas), d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213892,13 +214460,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 			h.decMapstringMapstringInterface((*map[string]map[string]interface{})(&x.VariableValues), d)
 		}
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213914,13 +214482,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 
 		x.Owner.CodecDecodeSelf(d)
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213930,13 +214498,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.InputDigest = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213946,13 +214514,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Adopt = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213962,13 +214530,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Region = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213978,13 +214546,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Namespace = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -213994,13 +214562,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.AuthToken = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -214010,13 +214578,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.IdempotencyToken = (string)(r.DecodeString())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -214026,13 +214594,13 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 	} else {
 		x.Forwarded = (bool)(r.DecodeBool())
 	}
-	yyj38++
-	if yyhl38 {
-		yyb38 = yyj38 > l
+	yyj40++
+	if yyhl40 {
+		yyb40 = yyj40 > l
 	} else {
-		yyb38 = r.CheckBreak()
+		yyb40 = r.CheckBreak()
 	}
-	if yyb38 {
+	if yyb40 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -214043,17 +214611,17 @@ func (x *ReleaseApplyRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 		x.TraceParent = (string)(r.DecodeString())
 	}
 	for {
-		yyj38++
-		if yyhl38 {
-			yyb38 = yyj38 > l
+		yyj40++
+		if yyhl40 {
+			yyb40 = yyj40 > l
 		} else {
-			yyb38 = r.CheckBreak()
+			yyb40 = r.CheckBreak()
 		}
-		if yyb38 {
+		if yyb40 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj38-1, "")
+		z.DecStructFieldNotFound(yyj40-1, "")
 	}
 	r.ReadArrayEnd()
 }
@@ -223501,6 +224069,470 @@ func (x *ExternalServiceSpec) codecDecodeSelfFromArray(l int, d *codec1978.Decod
 		}
 		r.ReadArrayElem()
 		z.DecStructFieldNotFound(yyj20-1, "")
+	}
+	r.ReadArrayEnd()
+}
+
+func (x *ReleaseSchedulerConfig) CodecEncodeSelf(e *codec1978.Encoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperEncoder(e)
+	_, _, _ = h, z, r
+	if x == nil {
+		r.EncodeNil()
+	} else {
+		if false {
+		} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+			z.EncExtension(x, yyxt1)
+		} else {
+			yysep2 := !z.EncBinary()
+			yy2arr2 := z.EncBasicHandle().StructToArray
+			_, _ = yysep2, yy2arr2
+			const yyr2 bool = false // struct tag has 'toArray'
+			if yyr2 || yy2arr2 {
+				r.WriteArrayStart(2)
+			} else {
+				r.WriteMapStart(2)
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Fields\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Fields`)
+				}
+				r.WriteMapElemValue()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			}
+			var yyn6 bool
+			if x.Config == nil {
+				yyn6 = true
+				goto LABEL6
+			}
+		LABEL6:
+			if yyr2 || yy2arr2 {
+				if yyn6 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.Config == nil {
+						r.EncodeNil()
+					} else {
+						x.Config.CodecEncodeSelf(e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Config\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Config`)
+				}
+				r.WriteMapElemValue()
+				if yyn6 {
+					r.EncodeNil()
+				} else {
+					if x.Config == nil {
+						r.EncodeNil()
+					} else {
+						x.Config.CodecEncodeSelf(e)
+					}
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayEnd()
+			} else {
+				r.WriteMapEnd()
+			}
+		}
+	}
+}
+
+func (x *ReleaseSchedulerConfig) CodecDecodeSelf(d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	if false {
+	} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+		z.DecExtension(x, yyxt1)
+	} else {
+		yyct2 := r.ContainerType()
+		if yyct2 == codecSelferValueTypeMap100 {
+			yyl2 := r.ReadMapStart()
+			if yyl2 == 0 {
+				r.ReadMapEnd()
+			} else {
+				x.codecDecodeSelfFromMap(yyl2, d)
+			}
+		} else if yyct2 == codecSelferValueTypeArray100 {
+			yyl2 := r.ReadArrayStart()
+			if yyl2 == 0 {
+				r.ReadArrayEnd()
+			} else {
+				x.codecDecodeSelfFromArray(yyl2, d)
+			}
+		} else {
+			panic(errCodecSelferOnlyMapOrArrayEncodeToStruct100)
+		}
+	}
+}
+
+func (x *ReleaseSchedulerConfig) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyhl3 bool = l >= 0
+	for yyj3 := 0; ; yyj3++ {
+		if yyhl3 {
+			if yyj3 >= l {
+				break
+			}
+		} else {
+			if r.CheckBreak() {
+				break
+			}
+		}
+		r.ReadMapElemKey()
+		yys3 := z.StringView(r.DecodeStringAsBytes())
+		r.ReadMapElemValue()
+		switch yys3 {
+		case "Fields":
+			if r.TryDecodeAsNil() {
+				x.Fields = nil
+			} else {
+				if false {
+				} else {
+					z.F.DecSliceStringX(&x.Fields, d)
+				}
+			}
+		case "Config":
+			if r.TryDecodeAsNil() {
+				if true && x.Config != nil {
+					x.Config = nil
+				}
+			} else {
+				if x.Config == nil {
+					x.Config = new(SchedulerConfiguration)
+				}
+
+				x.Config.CodecDecodeSelf(d)
+			}
+		default:
+			z.DecStructFieldNotFound(-1, yys3)
+		} // end switch yys3
+	} // end for yyj3
+	r.ReadMapEnd()
+}
+
+func (x *ReleaseSchedulerConfig) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyj7 int
+	var yyb7 bool
+	var yyhl7 bool = l >= 0
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.Fields = nil
+	} else {
+		if false {
+		} else {
+			z.F.DecSliceStringX(&x.Fields, d)
+		}
+	}
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.Config != nil {
+			x.Config = nil
+		}
+	} else {
+		if x.Config == nil {
+			x.Config = new(SchedulerConfiguration)
+		}
+
+		x.Config.CodecDecodeSelf(d)
+	}
+	for {
+		yyj7++
+		if yyhl7 {
+			yyb7 = yyj7 > l
+		} else {
+			yyb7 = r.CheckBreak()
+		}
+		if yyb7 {
+			break
+		}
+		r.ReadArrayElem()
+		z.DecStructFieldNotFound(yyj7-1, "")
+	}
+	r.ReadArrayEnd()
+}
+
+func (x *ReleaseAutopilotConfig) CodecEncodeSelf(e *codec1978.Encoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperEncoder(e)
+	_, _, _ = h, z, r
+	if x == nil {
+		r.EncodeNil()
+	} else {
+		if false {
+		} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+			z.EncExtension(x, yyxt1)
+		} else {
+			yysep2 := !z.EncBinary()
+			yy2arr2 := z.EncBasicHandle().StructToArray
+			_, _ = yysep2, yy2arr2
+			const yyr2 bool = false // struct tag has 'toArray'
+			if yyr2 || yy2arr2 {
+				r.WriteArrayStart(2)
+			} else {
+				r.WriteMapStart(2)
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayElem()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Fields\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Fields`)
+				}
+				r.WriteMapElemValue()
+				if x.Fields == nil {
+					r.EncodeNil()
+				} else {
+					if false {
+					} else {
+						z.F.EncSliceStringV(x.Fields, e)
+					}
+				}
+			}
+			var yyn6 bool
+			if x.Config == nil {
+				yyn6 = true
+				goto LABEL6
+			}
+		LABEL6:
+			if yyr2 || yy2arr2 {
+				if yyn6 {
+					r.WriteArrayElem()
+					r.EncodeNil()
+				} else {
+					r.WriteArrayElem()
+					if x.Config == nil {
+						r.EncodeNil()
+					} else {
+						x.Config.CodecEncodeSelf(e)
+					}
+				}
+			} else {
+				r.WriteMapElemKey()
+				if z.IsJSONHandle() {
+					z.WriteStr("\"Config\"")
+				} else {
+					r.EncodeStringEnc(codecSelferCcUTF8100, `Config`)
+				}
+				r.WriteMapElemValue()
+				if yyn6 {
+					r.EncodeNil()
+				} else {
+					if x.Config == nil {
+						r.EncodeNil()
+					} else {
+						x.Config.CodecEncodeSelf(e)
+					}
+				}
+			}
+			if yyr2 || yy2arr2 {
+				r.WriteArrayEnd()
+			} else {
+				r.WriteMapEnd()
+			}
+		}
+	}
+}
+
+func (x *ReleaseAutopilotConfig) CodecDecodeSelf(d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	if false {
+	} else if yyxt1 := z.Extension(z.I2Rtid(x)); yyxt1 != nil {
+		z.DecExtension(x, yyxt1)
+	} else {
+		yyct2 := r.ContainerType()
+		if yyct2 == codecSelferValueTypeMap100 {
+			yyl2 := r.ReadMapStart()
+			if yyl2 == 0 {
+				r.ReadMapEnd()
+			} else {
+				x.codecDecodeSelfFromMap(yyl2, d)
+			}
+		} else if yyct2 == codecSelferValueTypeArray100 {
+			yyl2 := r.ReadArrayStart()
+			if yyl2 == 0 {
+				r.ReadArrayEnd()
+			} else {
+				x.codecDecodeSelfFromArray(yyl2, d)
+			}
+		} else {
+			panic(errCodecSelferOnlyMapOrArrayEncodeToStruct100)
+		}
+	}
+}
+
+func (x *ReleaseAutopilotConfig) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyhl3 bool = l >= 0
+	for yyj3 := 0; ; yyj3++ {
+		if yyhl3 {
+			if yyj3 >= l {
+				break
+			}
+		} else {
+			if r.CheckBreak() {
+				break
+			}
+		}
+		r.ReadMapElemKey()
+		yys3 := z.StringView(r.DecodeStringAsBytes())
+		r.ReadMapElemValue()
+		switch yys3 {
+		case "Fields":
+			if r.TryDecodeAsNil() {
+				x.Fields = nil
+			} else {
+				if false {
+				} else {
+					z.F.DecSliceStringX(&x.Fields, d)
+				}
+			}
+		case "Config":
+			if r.TryDecodeAsNil() {
+				if true && x.Config != nil {
+					x.Config = nil
+				}
+			} else {
+				if x.Config == nil {
+					x.Config = new(AutopilotConfig)
+				}
+
+				x.Config.CodecDecodeSelf(d)
+			}
+		default:
+			z.DecStructFieldNotFound(-1, yys3)
+		} // end switch yys3
+	} // end for yyj3
+	r.ReadMapEnd()
+}
+
+func (x *ReleaseAutopilotConfig) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+	var yyj7 int
+	var yyb7 bool
+	var yyhl7 bool = l >= 0
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		x.Fields = nil
+	} else {
+		if false {
+		} else {
+			z.F.DecSliceStringX(&x.Fields, d)
+		}
+	}
+	yyj7++
+	if yyhl7 {
+		yyb7 = yyj7 > l
+	} else {
+		yyb7 = r.CheckBreak()
+	}
+	if yyb7 {
+		r.ReadArrayEnd()
+		return
+	}
+	r.ReadArrayElem()
+	if r.TryDecodeAsNil() {
+		if true && x.Config != nil {
+			x.Config = nil
+		}
+	} else {
+		if x.Config == nil {
+			x.Config = new(AutopilotConfig)
+		}
+
+		x.Config.CodecDecodeSelf(d)
+	}
+	for {
+		yyj7++
+		if yyhl7 {
+			yyb7 = yyj7 > l
+		} else {
+			yyb7 = r.CheckBreak()
+		}
+		if yyb7 {
+			break
+		}
+		r.ReadArrayElem()
+		z.DecStructFieldNotFound(yyj7-1, "")
 	}
 	r.ReadArrayEnd()
 }
@@ -450034,6 +451066,106 @@ func (x codecSelfer100) decSlicePtrtoReleaseAuthMethodSecret(v *[]*ReleaseAuthMe
 			yyc1 = true
 		} else if yyj1 == 0 && yyv1 == nil {
 			yyv1 = make([]*ReleaseAuthMethodSecret, 0)
+			yyc1 = true
+		}
+	}
+	yyh1.End()
+	if yyc1 {
+		*v = yyv1
+	}
+}
+
+func (x codecSelfer100) encSlicePtrtoReleaseVolumeSecret(v []*ReleaseVolumeSecret, e *codec1978.Encoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperEncoder(e)
+	_, _, _ = h, z, r
+	r.WriteArrayStart(len(v))
+	for _, yyv1 := range v {
+		r.WriteArrayElem()
+		if yyv1 == nil {
+			r.EncodeNil()
+		} else {
+			yyv1.CodecEncodeSelf(e)
+		}
+	}
+	r.WriteArrayEnd()
+}
+
+func (x codecSelfer100) decSlicePtrtoReleaseVolumeSecret(v *[]*ReleaseVolumeSecret, d *codec1978.Decoder) {
+	var h codecSelfer100
+	z, r := codec1978.GenHelperDecoder(d)
+	_, _, _ = h, z, r
+
+	yyv1 := *v
+	yyh1, yyl1 := z.DecSliceHelperStart()
+	var yyc1 bool
+	_ = yyc1
+	if yyl1 == 0 {
+		if yyv1 == nil {
+			yyv1 = []*ReleaseVolumeSecret{}
+			yyc1 = true
+		} else if len(yyv1) != 0 {
+			yyv1 = yyv1[:0]
+			yyc1 = true
+		}
+	} else {
+		yyhl1 := yyl1 > 0
+		var yyrl1 int
+		_ = yyrl1
+		if yyhl1 {
+			if yyl1 > cap(yyv1) {
+				yyrl1 = z.DecInferLen(yyl1, z.DecBasicHandle().MaxInitLen, 8)
+				if yyrl1 <= cap(yyv1) {
+					yyv1 = yyv1[:yyrl1]
+				} else {
+					yyv1 = make([]*ReleaseVolumeSecret, yyrl1)
+				}
+				yyc1 = true
+			} else if yyl1 != len(yyv1) {
+				yyv1 = yyv1[:yyl1]
+				yyc1 = true
+			}
+		}
+		var yyj1 int
+		// var yydn1 bool
+		for yyj1 = 0; (yyhl1 && yyj1 < yyl1) || !(yyhl1 || r.CheckBreak()); yyj1++ { // bounds-check-elimination
+			if yyj1 == 0 && yyv1 == nil {
+				if yyhl1 {
+					yyrl1 = z.DecInferLen(yyl1, z.DecBasicHandle().MaxInitLen, 8)
+				} else {
+					yyrl1 = 8
+				}
+				yyv1 = make([]*ReleaseVolumeSecret, yyrl1)
+				yyc1 = true
+			}
+			yyh1.ElemContainerState(yyj1)
+
+			var yydb1 bool
+			if yyj1 >= len(yyv1) {
+				yyv1 = append(yyv1, nil)
+				yyc1 = true
+
+			}
+			if yydb1 {
+				z.DecSwallow()
+			} else {
+				if r.TryDecodeAsNil() {
+					yyv1[yyj1] = nil
+				} else {
+					if yyv1[yyj1] == nil {
+						yyv1[yyj1] = new(ReleaseVolumeSecret)
+					}
+					yyv1[yyj1].CodecDecodeSelf(d)
+				}
+
+			}
+
+		}
+		if yyj1 < len(yyv1) {
+			yyv1 = yyv1[:yyj1]
+			yyc1 = true
+		} else if yyj1 == 0 && yyv1 == nil {
+			yyv1 = make([]*ReleaseVolumeSecret, 0)
 			yyc1 = true
 		}
 	}

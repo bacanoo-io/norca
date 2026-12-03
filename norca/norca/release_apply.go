@@ -127,9 +127,10 @@ type applyInput struct {
 	// secrets are secret Variables items by "namespace/path".
 	secrets map[string]map[string]string
 
-	// authSecrets are the OIDC client secrets of auth methods by the name
-	// of the method.
-	authSecrets map[string]string
+	// writeOnly are the secrets of the request that are applied and never
+	// stored: the OIDC client secrets of auth methods and the secrets of
+	// CSI volumes.
+	writeOnly *writeOnlySecrets
 
 	atomic        *bool
 	wait          bool
@@ -255,9 +256,10 @@ func checkReleaseRequirementsAt(req *structs.ReleasePackRequires, server string)
 // normalized copies in application order: namespaces of namespaced
 // resources are filled in, jobs are marked with the release and objects get
 // an owner reference to it. The client secret an auth method carries itself
-// is taken out into authSecrets (takeAuthMethodSecret).
+// and the secrets a volume carries itself are taken out into writeOnly
+// (writeOnlySecrets.take).
 func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *releaseOp, in []*structs.ReleaseResource,
-	releaseID string, authSecrets map[string]string) ([]*structs.ReleaseResource, error) {
+	releaseID string, writeOnly *writeOnlySecrets) ([]*structs.ReleaseResource, error) {
 	if len(in) > structs.MaxReleaseResources {
 		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "a release can have at most %d resources", structs.MaxReleaseResources)
 	}
@@ -295,7 +297,19 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 				delete(res.Variable.Items, k)
 			}
 		case structs.ReleaseResourceACLAuthMethod:
-			takeAuthMethodSecret(res, authSecrets)
+			writeOnly.take(res)
+		case structs.ReleaseResourceVolume:
+			if res.Volume.Namespace == "" {
+				res.Volume.Namespace = op.namespace
+			}
+			res.Volume = releaseVolumeSpec(res.Volume)
+			writeOnly.take(res)
+		case structs.ReleaseResourceSchedulerConfig:
+			slices.Sort(res.SchedulerConfig.Fields)
+			res.SchedulerConfig.Config = res.SchedulerConfig.Over(&structs.SchedulerConfiguration{})
+		case structs.ReleaseResourceAutopilotConfig:
+			slices.Sort(res.AutopilotConfig.Fields)
+			res.AutopilotConfig.Config = res.AutopilotConfig.Over(&structs.AutopilotConfig{})
 		case structs.ReleaseResourceExternalService:
 			if res.ExternalService.Namespace == "" {
 				res.ExternalService.Namespace = op.namespace
@@ -510,10 +524,10 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	if err := checkReleaseRequirements(in.pack.Requires); err != nil {
 		return err
 	}
-	if in.authSecrets == nil {
-		in.authSecrets = map[string]string{}
+	if in.writeOnly == nil {
+		in.writeOnly = newWriteOnlySecrets()
 	}
-	resources, err := m.prepareResources(snap, op, in.resources, releaseID, in.authSecrets)
+	resources, err := m.prepareResources(snap, op, in.resources, releaseID, in.writeOnly)
 	if err != nil {
 		return err
 	}
@@ -541,7 +555,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		}
 	}
 	if !in.dryRun {
-		if err := m.authorizeReleaseResources(snap, aclObj, ownedKeys, resources, in.authSecrets); err != nil {
+		if err := m.authorizeReleaseResources(snap, aclObj, ownedKeys, resources, in.writeOnly); err != nil {
 			return err
 		}
 		// A job with ACL policies bound to it changes only with a token
@@ -651,7 +665,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.authSecrets)
+		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.writeOnly)
 		if err != nil {
 			return err
 		}
@@ -1156,13 +1170,13 @@ func (op *releaseOp) resolveACL() (*acl.ACL, error) {
 // resource the release owns and the apply leaves unchanged needs no right
 // (ownedUnchanged).
 func (m *releaseManager) authorizeReleaseResources(snap *state.StateSnapshot, aclObj *acl.ACL,
-	owned map[string]bool, resources []*structs.ReleaseResource, authSecrets map[string]string) error {
+	owned map[string]bool, resources []*structs.ReleaseResource, writeOnly *writeOnlySecrets) error {
 
 	for _, res := range resources {
 		if allowReleaseResourceApply(aclObj, res) {
 			continue
 		}
-		exempt, err := m.ownedUnchanged(snap, owned, res, authSecrets)
+		exempt, err := m.ownedUnchanged(snap, owned, res, writeOnly)
 		if err != nil {
 			return err
 		}
@@ -1193,10 +1207,10 @@ func releaseComparesItself(resourceType string) bool {
 // The live state of a resource that is not owned is never compared here.
 // For an owned one the answer says whether the live content is the
 // submitted one; a reader of the release has the hash of that content in
-// the status of the release and its drift report already. An auth method is
-// compared with the client secret of the request (authSecrets).
+// the status of the release and its drift report already. An auth method and
+// a volume are compared with the secrets of the request (writeOnly).
 func (m *releaseManager) ownedUnchanged(snap *state.StateSnapshot, owned map[string]bool, res *structs.ReleaseResource,
-	authSecrets map[string]string) (bool, error) {
+	writeOnly *writeOnlySecrets) (bool, error) {
 
 	if res.IsHook() || !releaseComparesItself(res.Type) || !owned[res.Ref().Key()] {
 		return false, nil
@@ -1205,10 +1219,7 @@ func (m *releaseManager) ownedUnchanged(snap *state.StateSnapshot, owned map[str
 	if err != nil {
 		return false, err
 	}
-	if res.Type == structs.ReleaseResourceACLAuthMethod {
-		res = withAuthMethodSecret(res, live, authSecrets)
-	}
-	return !resourceChanged(res, live), nil
+	return !resourceChanged(writeOnly.with(res, live), live), nil
 }
 
 // allowReleaseResourceApply reports whether the ACL object has what the
@@ -1231,6 +1242,8 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		return true
 	}
 	switch res.Type {
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		return allowOperatorConfig(aclObj, true)
 	case structs.ReleaseResourceNamespace, structs.ReleaseResourceACLPolicy, structs.ReleaseResourceACLRole,
 		structs.ReleaseResourceACLAuthMethod, structs.ReleaseResourceACLBindingRule:
 		return aclObj.IsManagement()
@@ -1247,6 +1260,8 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityWrite, nil) &&
 			aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)
+	case structs.ReleaseResourceVolume:
+		return allowVolume(aclObj, res.Volume, true)
 	case structs.ReleaseResourceObjectKind:
 		return aclObj.AllowObjectKindWrite()
 	case structs.ReleaseResourceAdmissionPolicy:
@@ -1272,6 +1287,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 		return true
 	}
 	switch res.Type {
+	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig:
+		return allowOperatorConfig(aclObj, false)
 	case structs.ReleaseResourceNamespace:
 		return aclObj.IsManagement() || aclObj.AllowNamespace(res.Namespace.Name)
 	case structs.ReleaseResourceACLPolicy, structs.ReleaseResourceACLRole, structs.ReleaseResourceACLAuthMethod,
@@ -1288,6 +1305,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 	case structs.ReleaseResourceVariable:
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)
+	case structs.ReleaseResourceVolume:
+		return allowVolume(aclObj, res.Volume, false)
 	case structs.ReleaseResourceObjectKind:
 		return aclObj.AllowObjectKindRead(res.ObjectKind.KindRef())
 	case structs.ReleaseResourceAdmissionPolicy:
@@ -1424,10 +1443,11 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 }
 
 // plan computes the changes an apply would make, without writing. An auth
-// method is compared with the client secret of the request (authSecrets).
+// method and a volume are compared with the secrets of the request
+// (writeOnly).
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
 	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
-	authSecrets map[string]string) ([]*structs.ReleaseResourceChange, error) {
+	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {
 
 	var aclObj *acl.ACL
 	if op.m.srv.config.ACLEnabled {
@@ -1460,7 +1480,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		// (gitops-rigger-design.md 6.7). What it may not write is marked
 		// below.
 		if !allowReleaseResourceRead(aclObj, res) {
-			exempt, err := op.m.ownedUnchanged(snap, owned, res, authSecrets)
+			exempt, err := op.m.ownedUnchanged(snap, owned, res, writeOnly)
 			switch {
 			case err != nil:
 				return nil, err
@@ -1590,10 +1610,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 				change.Action = structs.ReleaseChangeUpdate
 			}
 		default:
-			compared := res
-			if res.Type == structs.ReleaseResourceACLAuthMethod {
-				compared = withAuthMethodSecret(res, live, authSecrets)
-			}
+			compared := writeOnly.with(res, live)
 			switch {
 			case !live.exists():
 				change.Action = structs.ReleaseChangeCreate
@@ -1619,6 +1636,9 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		changes = append(changes, &structs.ReleaseResourceChange{
 			Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeDelete,
 		})
+		if isReleaseOperatorConfig(ref.Type) {
+			op.operatorConfigLeaves(ref)
+		}
 	}
 	return changes, nil
 }
@@ -1677,8 +1697,8 @@ func (op *releaseOp) execute(in *applyInput, aclObj *acl.ACL, owned map[string]b
 			if toApply, err = op.withSecrets(res, before, in.secrets); err != nil {
 				return err
 			}
-		case structs.ReleaseResourceACLAuthMethod:
-			toApply = withAuthMethodSecret(res, before, in.authSecrets)
+		case structs.ReleaseResourceACLAuthMethod, structs.ReleaseResourceVolume:
+			toApply = in.writeOnly.with(res, before)
 		}
 
 		action := structs.ReleaseChangeCreate
@@ -1850,6 +1870,11 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 		}
 		change := &structs.ReleaseResourceChange{Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeDelete}
 		op.changes = append(op.changes, change)
+		if isReleaseOperatorConfig(ref.Type) {
+			// Leaves the release: nothing to write, nothing to restore.
+			op.operatorConfigLeaves(ref)
+			continue
+		}
 		// Deleted as read, where the endpoint can check it; otherwise the
 		// deletion RPC itself is the window left after the read.
 		var index *uint64
