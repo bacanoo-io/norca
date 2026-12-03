@@ -124,6 +124,7 @@ const (
 	ReleaseResourceNetworkPolicy      = "network-policy"
 	ReleaseResourceServiceIntention   = "service-intention"
 	ReleaseResourceVariable           = "variable"
+	ReleaseResourceKVEntry            = "kv-entry"
 	ReleaseResourceVolume             = "volume"
 	ReleaseResourceObjectKind         = "object-kind"
 	ReleaseResourceAdmissionPolicy    = "admission-policy"
@@ -143,8 +144,9 @@ const (
 // after the ACL policies they name, the binding rules after the auth methods
 // they belong to. The network policies and the service intentions come
 // before the jobs they restrict, and the CSI volumes before the jobs that
-// claim them. The numbers are not stored anywhere: a revision and the status
-// of a release record the types by name.
+// claim them. The keys of the Consul KV come right after the Variables, so
+// that a job finds the keys it reads. The numbers are not stored anywhere: a
+// revision and the status of a release record the types by name.
 var releaseResourceOrder = map[string]int{
 	ReleaseResourceSchedulerConfig:    1,
 	ReleaseResourceAutopilotConfig:    2,
@@ -159,12 +161,13 @@ var releaseResourceOrder = map[string]int{
 	ReleaseResourceNetworkPolicy:      11,
 	ReleaseResourceServiceIntention:   12,
 	ReleaseResourceVariable:           13,
-	ReleaseResourceVolume:             14,
-	ReleaseResourceObjectKind:         15,
-	ReleaseResourceAdmissionPolicy:    16,
-	ReleaseResourceExternalService:    17,
-	ReleaseResourceObject:             18,
-	ReleaseResourceJob:                19,
+	ReleaseResourceKVEntry:            14,
+	ReleaseResourceVolume:             15,
+	ReleaseResourceObjectKind:         16,
+	ReleaseResourceAdmissionPolicy:    17,
+	ReleaseResourceExternalService:    18,
+	ReleaseResourceObject:             19,
+	ReleaseResourceJob:                20,
 }
 
 // Job meta keys of releases. The pack.release keys mark the jobs a release
@@ -504,9 +507,9 @@ type ReleaseResourceRef struct {
 	// Namespace is the namespace of namespaced resources.
 	Namespace string `json:"namespace,omitempty"`
 
-	// Name is the job ID, the Variables path, the "group/Kind" of an object
-	// kind, the "group/Kind/name" of an object, or the name of the
-	// resource.
+	// Name is the job ID, the Variables path, the "<path>/<key>" of a key
+	// of the Consul KV, the "group/Kind" of an object kind, the
+	// "group/Kind/name" of an object, or the name of the resource.
 	Name string `json:"name"`
 
 	// Hook is the hook phases of a hook job.
@@ -529,6 +532,10 @@ type ReleaseResourceRef struct {
 	// the release owns (ReleaseSchedulerConfig.Fields): its hash covers
 	// them only.
 	Fields []string `json:"fields,omitempty"`
+
+	// KVEntry is the Variables path, the backend and the create-only mark
+	// of a key of the Consul KV (kv-entry).
+	KVEntry *ReleaseKVEntryRef `json:"kvEntry,omitempty"`
 }
 
 // Key returns the identity of the resource: "type/namespace/name".
@@ -720,6 +727,7 @@ type ReleaseResource struct {
 	NetworkPolicy      *NetworkPolicy
 	ServiceIntention   *ServiceIntention
 	Variable           *VariableDecrypted
+	KVEntry            *ReleaseKVEntry
 	Volume             *CSIVolume
 	ObjectKind         *ObjectKind
 	AdmissionPolicy    *AdmissionPolicy
@@ -849,6 +857,11 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 		if r.Variable != nil {
 			ref.Namespace, ref.Name = r.Variable.Namespace, r.Variable.Path
 		}
+	case ReleaseResourceKVEntry:
+		if e := r.KVEntry; e != nil {
+			ref.Namespace, ref.Name = e.Namespace, e.RefName()
+			ref.KVEntry = &ReleaseKVEntryRef{Path: e.KVPath(), Backend: e.BackendName(), CreateOnly: e.CreateOnly}
+		}
 	case ReleaseResourceVolume:
 		if r.Volume != nil {
 			ref.Namespace, ref.Name = r.Volume.Namespace, r.Volume.ID
@@ -950,7 +963,7 @@ func (r *ReleaseResource) Validate() error {
 	for _, set := range []bool{
 		r.SchedulerConfig != nil, r.AutopilotConfig != nil, r.Volume != nil, r.Namespace != nil, r.Quota != nil, r.NodePool != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
 		r.ACLBindingRule != nil, r.AdminNetworkPolicy != nil, r.NetworkPolicy != nil, r.ServiceIntention != nil,
-		r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
+		r.Variable != nil, r.KVEntry != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
 		r.ExternalService != nil, r.Object != nil, r.Job != nil,
 	} {
 		if set {
@@ -1010,6 +1023,14 @@ func (r *ReleaseResource) Validate() error {
 		}
 	case ReleaseResourceVariable:
 		missing = r.Variable == nil || r.Variable.Path == ""
+	case ReleaseResourceKVEntry:
+		if r.KVEntry == nil {
+			missing = true
+			break
+		}
+		if err := r.KVEntry.Validate(); err != nil {
+			return err
+		}
 	case ReleaseResourceVolume:
 		missing = r.Volume == nil || r.Volume.ID == ""
 	case ReleaseResourceObjectKind:
@@ -1127,6 +1148,7 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 		v := r.Variable.Copy()
 		nr.Variable = &v
 	}
+	nr.KVEntry = r.KVEntry.Copy()
 	if r.ObjectKind != nil {
 		nr.ObjectKind = r.ObjectKind.Copy()
 	}

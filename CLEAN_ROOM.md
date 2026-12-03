@@ -878,3 +878,61 @@ reach its events. With `-race` the packages `norca/state/...` and
 `norca/stream/...` pass, and the tests of `norca/` named CSI, Operator,
 Namespace or Event pass; the whole `norca/` package passes without
 `-race`.
+
+## The keys of the Consul KV as a release kind
+
+The releases of Rigger own the keys of the built-in Consul KV of Norca
+(the release kind `kv-entry`, 2026-12-03, `Source-Rule:
+independent-development`): the keys the Consul-compatible API of the
+clients serves, kept by the servers in the bucket of the system bus or in
+Variables. The writes of the bucket are no Raft writes, so they published
+no event on the event stream, and nothing read the keys of a key space with
+their values for an import.
+
+```text
+subscription to the event stream: no event after ConsulKV.Put,
+ConsulKV.Delete, Operator.ConsulKVRestore, Operator.ConsulKVMigrate or the
+restore of a Consul KV key from a backup
+```
+
+The changes in the files that come from v1.6.5:
+
+- `norca/event_endpoint.go`: the condition that sends a subscription to the
+  leader asks `wantsLeaderEventTopic` (a Norca file) instead of looking for
+  the topic of the audit records of the secret store alone: the leader
+  publishes the events of the Consul KV of the bus too, which are not
+  written to Raft. Two lines and a comment.
+- `command/agent/http.go`: one route, `GET /v1/consul-kv`, whose handler is
+  in a Norca file.
+- `norca/structs/structs.generated.go` is generated again for the new types
+  (the payload of the kind, its reference, the request and answer of
+  `ConsulKV.List`, the payload of the events).
+
+The rest is in Norca files: the kind (`norca/release_kv.go`,
+`norca/structs/release_kv.go`, and the switches of the release engine in
+`norca/release_apply.go`, `norca/release_resources.go`,
+`norca/release_drift.go` and `norca/structs/release.go`), the events
+(`norca/consul_kv_events.go`, the topic policy
+`norca/stream/topics_consul_kv.go`, the writes of `consul_kv_endpoint.go`,
+`bus_kv.go` and `backup_restore.go`, and the deduplication on the bus in
+`bus_redact.go`), the read endpoint (`norca/consul_kv_list.go`,
+`command/agent/consul_kv_endpoint.go`) and the api module
+(`api/consul_kv.go`, `api/event_topics.go`, `api/releases.go`). The events
+carry the key, never the value. It was written from the Norca tree alone;
+whether a later Nomad release changed these functions was not looked up,
+and no HashiCorp source or documentation of a BSL release was opened or
+used. The changes are in lines of files that come from v1.6.5, which are in
+the `bugfix` set of the audit.
+
+Tests on both backends (a server with a system bus and one without) cover
+the plan, the apply, an unchanged and an updated key, the check-and-set of
+a write and of a deletion, a key created only, a key taken out of the
+release and an uninstall, drift (changed and missing), the limits of the
+backends, the rights (write and read to apply, read to plan, destroy to
+delete), the redaction of a revision, the refusal of a key whose Variable
+is a `variable` resource and of a change of the backend of an owned key,
+the events of the writes of the release and of a restore (subscriptions to
+the event broker; no value in them), `ConsulKV.List` with its rules, the
+topic policy, and the HTTP endpoint. With `-race` they pass with the tests
+of `norca/` named Release, ConsulKV, Event, Variable, Bus or Backup and the
+packages `norca/stream/...` and `norca/state/...`.

@@ -61,8 +61,9 @@ func (e *Event) stream(conn io.ReadWriteCloser) {
 	// asks for the topic is served by the leader, or a follower would never
 	// send one. (A subscription to "*" on a follower has every Raft topic
 	// but no audit records; the full audit is the admin event stream of the
-	// system bus.)
-	if _, wantsAudit := args.Topics[structs.TopicSecretAccess]; wantsAudit {
+	// system bus.) The changes of the Consul KV of the bus (topic ConsulKV)
+	// are published so too (wantsLeaderEventTopic).
+	if wantsLeaderEventTopic(args.Topics) {
 		if isLeader, leader := e.srv.getLeader(); !isLeader {
 			if leader == nil {
 				handleJsonResultError(structs.ErrNoLeader, pointer.Of(int64(http.StatusServiceUnavailable)), encoder)

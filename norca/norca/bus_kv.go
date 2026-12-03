@@ -112,7 +112,7 @@ func (s *Server) backupConsulKV(ctx context.Context) ([]byte, error) {
 // the bucket is emptied first (a full restore). The values of the entries
 // are sealed (an export) or clear; they are sealed with the active root key
 // here. Nothing is written when a value does not open with the keyring of
-// the server.
+// the server. Every key written or deleted publishes its event (Norca).
 func (s *Server) importConsulKV(ctx context.Context, entries []*consulkv.Entry, replace bool) error {
 	kv, done, err := s.consulKVBucket(ctx)
 	if err != nil {
@@ -146,16 +146,28 @@ func (s *Server) importConsulKV(ctx context.Context, entries []*consulkv.Entry, 
 		}
 		for k := range lister.Keys() {
 			if !keep[k] {
+				// The revision of the key for its event; one deleted
+				// meanwhile is gone.
+				current, err := kv.Get(ctx, k)
+				if errors.Is(err, jetstream.ErrKeyNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
 				if err := kv.Delete(ctx, k); err != nil && !errors.Is(err, jetstream.ErrKeyNotFound) {
 					return err
 				}
+				s.publishConsulKVNATSEvent(structs.TypeConsulKVKeyDeleted, k, current.Revision())
 			}
 		}
 	}
 	for i, e := range entries {
-		if _, err := kv.Put(ctx, consulKVNATSKey(e), sealed[i]); err != nil {
+		revision, err := kv.Put(ctx, consulKVNATSKey(e), sealed[i])
+		if err != nil {
 			return fmt.Errorf("writing %q: %w", e.Key, err)
 		}
+		s.publishConsulKVEvent(structs.TypeConsulKVKeySet, e.Namespace, e.Path, e.Key, revision)
 	}
 	return nil
 }
@@ -238,9 +250,10 @@ func (s *Server) migrateConsulKV(ctx context.Context, aclObj *acl.ACL, namespace
 			if err != nil {
 				return nil, fmt.Errorf("encrypting %q: %w", key, err)
 			}
-			_, err = kv.Create(ctx, natsKey, sealed)
+			revision, err := kv.Create(ctx, natsKey, sealed)
 			if err == nil {
 				result.Copied = append(result.Copied, key)
+				s.publishConsulKVEvent(structs.TypeConsulKVKeySet, namespace, path, key, revision)
 				continue
 			}
 			if !errors.Is(err, jetstream.ErrKeyExists) {
@@ -329,13 +342,16 @@ func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
 	}
 	copied := 0
 	for _, e := range entries {
-		_, err := kv.Create(ctx, e.Key, e.Value)
+		revision, err := kv.Create(ctx, e.Key, e.Value)
 		if errors.Is(err, jetstream.ErrKeyExists) {
 			continue
 		}
 		if err != nil {
 			return false, fmt.Errorf("writing %q: %w", e.Key, err)
 		}
+		// Published by this server, which need not be the leader: a
+		// subscription served by the leader misses it (Norca).
+		s.publishConsulKVNATSEvent(structs.TypeConsulKVKeySet, e.Key, revision)
 		copied++
 	}
 	if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {

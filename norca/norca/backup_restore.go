@@ -724,5 +724,6 @@ func (r *backupRestorer) restoreConsulKV(item *structs.BackupRestoreItem, result
 		return fmt.Errorf("Consul KV key %q was not restored: %w", item.ID, err)
 	}
 	result.Index = revision
+	r.b.srv.publishConsulKVEvent(structs.TypeConsulKVKeySet, entry.Namespace, entry.Path, entry.Key, revision)
 	return nil
 }

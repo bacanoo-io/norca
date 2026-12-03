@@ -22,7 +22,7 @@ func TestReleaseResourceTypeOrder_VolumeAndOperatorKinds(t *testing.T) {
 		ReleaseResourceQuota, ReleaseResourceNodePool, ReleaseResourceNamespace, ReleaseResourceACLPolicy,
 		ReleaseResourceACLRole, ReleaseResourceACLAuthMethod, ReleaseResourceACLBindingRule,
 		ReleaseResourceAdminNetworkPolicy, ReleaseResourceNetworkPolicy, ReleaseResourceServiceIntention,
-		ReleaseResourceVariable, ReleaseResourceVolume, ReleaseResourceObjectKind, ReleaseResourceAdmissionPolicy,
+		ReleaseResourceVariable, ReleaseResourceKVEntry, ReleaseResourceVolume, ReleaseResourceObjectKind, ReleaseResourceAdmissionPolicy,
 		ReleaseResourceExternalService, ReleaseResourceObject, ReleaseResourceJob,
 	}
 	must.Len(t, len(releaseResourceOrder), order)

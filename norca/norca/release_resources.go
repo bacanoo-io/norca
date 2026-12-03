@@ -173,6 +173,10 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 		if live.refHash, err = m.releaseVariableHash(ref, v.KeyID, dv.Items); err != nil {
 			return nil, err
 		}
+	case structs.ReleaseResourceKVEntry:
+		if found, err := m.readKVEntry(snap, ref, res, live); err != nil || !found {
+			return live, err
+		}
 	case structs.ReleaseResourceVolume:
 		vol, err := snap.CSIVolumeByID(nil, ref.Namespace, ref.Name)
 		if err != nil || vol == nil {
@@ -385,6 +389,9 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 		v = r
 	case structs.ReleaseResourceVariable:
 		v = res.Variable.Items
+	case structs.ReleaseResourceKVEntry:
+		// The status records a keyed hash of it (releaseKVEntryHash).
+		v = kvEntryContent(res.KVEntry)
 	case structs.ReleaseResourceVolume:
 		// Without what the servers control; with the secrets, which only
 		// the keyed hash of the status covers (releaseVolumeHash).
@@ -539,7 +546,7 @@ func releaseWritesChecked(resourceType string) bool {
 	case structs.ReleaseResourceSchedulerConfig, structs.ReleaseResourceAutopilotConfig,
 		structs.ReleaseResourceNamespace, structs.ReleaseResourceQuota, structs.ReleaseResourceACLPolicy,
 		structs.ReleaseResourceACLRole, structs.ReleaseResourceNetworkPolicy, structs.ReleaseResourceVariable,
-		structs.ReleaseResourceVolume, structs.ReleaseResourceObjectKind,
+		structs.ReleaseResourceKVEntry, structs.ReleaseResourceVolume, structs.ReleaseResourceObjectKind,
 		structs.ReleaseResourceObject, structs.ReleaseResourceJob:
 		return true
 	}
@@ -549,7 +556,8 @@ func releaseWritesChecked(resourceType string) bool {
 // releaseDeletesChecked reports whether a resource of the type can be
 // deleted with check-and-set (deleteResourceAt).
 func releaseDeletesChecked(resourceType string) bool {
-	return resourceType == structs.ReleaseResourceVariable || resourceType == structs.ReleaseResourceObject
+	return resourceType == structs.ReleaseResourceVariable || resourceType == structs.ReleaseResourceKVEntry ||
+		resourceType == structs.ReleaseResourceObject
 }
 
 // applyResource creates or updates a resource through the endpoint of its
@@ -681,6 +689,8 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 			out.index = reply.Output.ModifyIndex
 		}
 		return out, err
+	case structs.ReleaseResourceKVEntry:
+		return op.applyKVEntry(res.KVEntry, index)
 	case structs.ReleaseResourceVolume:
 		return op.applyVolume(res.Volume, index)
 	case structs.ReleaseResourceObjectKind:
@@ -859,6 +869,8 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		case reply.IsConflict():
 			err = fmt.Errorf("the variable %q (namespace %q) %w", ref.Name, ref.Namespace, errReleaseResourceChanged)
 		}
+	case structs.ReleaseResourceKVEntry:
+		err = op.deleteKVEntry(ref, index)
 	case structs.ReleaseResourceVolume:
 		err = op.deleteVolume(ref)
 	case structs.ReleaseResourceObjectKind:
@@ -974,6 +986,11 @@ func resourceChanged(res *structs.ReleaseResource, live *liveResource) bool {
 		desired.ACLAuthMethod = mergeAuthMethod(desired.ACLAuthMethod, live.res.ACLAuthMethod)
 	case structs.ReleaseResourceVolume:
 		desired.Volume = mergeVolume(desired.Volume, live.res.Volume)
+	case structs.ReleaseResourceKVEntry:
+		// A key created only is never written again once it exists.
+		if desired.KVEntry.CreateOnly {
+			return false
+		}
 	case structs.ReleaseResourceExternalService:
 		// the datacenter of a service without one is the one of the node
 		// that runs its checks

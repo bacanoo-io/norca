@@ -626,6 +626,8 @@ func (s *HTTPServer) registerHandlers(enableDebug bool) {
 	s.mux.HandleFunc("/v1/operator/metrics-store", s.wrap(s.OperatorMetricsStoreStatus))
 	s.mux.HandleFunc("/v1/operator/consul-kv/migrate", s.wrap(s.OperatorConsulKVMigrate))
 	s.mux.HandleFunc("/v1/operator/consul-kv/restore", s.wrap(s.OperatorConsulKVRestore))
+	// Norca: the keys of the built-in Consul KV, read-only.
+	s.mux.HandleFunc("/v1/consul-kv", s.wrap(s.ConsulKVListRequest))
 	s.mux.HandleFunc("/v1/operator/snapshot", s.wrap(s.SnapshotRequest))
 	s.mux.HandleFunc("/v1/operator/backups", s.wrap(s.BackupsRequest))
 	s.mux.HandleFunc("/v1/operator/backup/", s.wrap(s.BackupSpecificRequest))

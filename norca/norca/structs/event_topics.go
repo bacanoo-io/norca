@@ -60,3 +60,43 @@ type AutopilotConfigEvent struct {
 type NamespaceEvent struct {
 	Namespace *Namespace
 }
+
+// The event stream topic of the Consul KV kept in the bucket of the system
+// bus (the KV backend "bus" of the Consul-compatible API). Its writes are no
+// Raft writes: the server that writes the bucket, the leader, publishes the
+// events in its event broker, and a subscription to the topic is served by
+// the leader. The keys kept in Variables (the backend "variables") publish
+// Variables events. The topic and the types are those of the notice that
+// the system bus stores for every change (bus.ConsulKVNotice), so a reader
+// of both sees the same names.
+const (
+	// TopicConsulKV is the event stream topic of the Consul KV of the bus.
+	// The key of an event is the key of the KV, its namespace the namespace
+	// of the key and its filter key the Variables path of the kv block
+	// (consul/kv by default).
+	TopicConsulKV Topic = "ConsulKV"
+
+	// TypeConsulKVKeySet: a key is written (the Consul-compatible API of
+	// the clients, a release, a restore or a migration).
+	TypeConsulKVKeySet = "KeySet"
+
+	// TypeConsulKVKeyDeleted: a key is deleted.
+	TypeConsulKVKeyDeleted = "KeyDeleted"
+)
+
+// ConsulKVEvent is the payload of the events of the ConsulKV topic. It never
+// carries the value of the key.
+type ConsulKVEvent struct {
+	ConsulKV *ConsulKVChange
+}
+
+// ConsulKVChange is a change of a key of the Consul KV of the bus: the
+// namespace and the Variables path of the key space, the key, and the
+// revision of the value written, or for a deletion the revision the key had
+// when it was deleted.
+type ConsulKVChange struct {
+	Namespace string
+	Path      string
+	Key       string
+	Revision  uint64
+}

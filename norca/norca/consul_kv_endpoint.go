@@ -133,12 +133,13 @@ func (k *ConsulKV) Put(args *structs.ConsulKVPutRequest, reply *structs.ConsulKV
 	if err != nil {
 		return fmt.Errorf("encrypting the value: %w", err)
 	}
-	ok, err := consulkv.Put(k.srv.shutdownCtx, kv, scope, args.Key, sealed, args.CAS)
+	revision, ok, err := consulkv.PutRevision(k.srv.shutdownCtx, kv, scope, args.Key, sealed, args.CAS)
 	if err != nil {
 		return consulKVError(err)
 	}
 	if ok {
 		k.srv.consulKVNotify(args.RequestNamespace(), args.Key, bus.ConsulKVKeySet)
+		k.srv.publishConsulKVEvent(structs.TypeConsulKVKeySet, args.RequestNamespace(), path, args.Key, revision)
 	}
 	reply.Ok = ok
 	return nil
@@ -180,14 +181,15 @@ func (k *ConsulKV) Delete(args *structs.ConsulKVDeleteRequest, reply *structs.Co
 	namespace := args.RequestNamespace()
 	scope := consulkv.ScopePrefix(namespace, path)
 	if !args.Recurse {
-		ok, deleted, err := consulkv.Delete(ctx, kv, scope, args.Key, args.CAS)
+		ok, revision, err := consulkv.DeleteRevision(ctx, kv, scope, args.Key, args.CAS)
 		if err != nil {
 			return consulKVError(err)
 		}
 		// ok is the answer, also for a key that did not exist; the notice
-		// is for a key that was deleted.
-		if deleted {
+		// and the event are for a key that was deleted.
+		if revision != 0 {
 			k.srv.consulKVNotify(namespace, args.Key, bus.ConsulKVKeyDeleted)
+			k.srv.publishConsulKVEvent(structs.TypeConsulKVKeyDeleted, namespace, path, args.Key, revision)
 		}
 		reply.Ok = ok
 		return nil
@@ -205,12 +207,13 @@ func (k *ConsulKV) Delete(args *structs.ConsulKVDeleteRequest, reply *structs.Co
 		if !consulKVAllowed(aclObj, namespace, path, acl.VariablesCapabilityDestroy, e.Key) {
 			return structs.ErrPermissionDenied
 		}
-		_, deleted, err := consulkv.Delete(ctx, kv, scope, e.Key, nil)
+		_, revision, err := consulkv.DeleteRevision(ctx, kv, scope, e.Key, nil)
 		if err != nil {
 			return consulKVError(err)
 		}
-		if deleted {
+		if revision != 0 {
 			k.srv.consulKVNotify(namespace, e.Key, bus.ConsulKVKeyDeleted)
+			k.srv.publishConsulKVEvent(structs.TypeConsulKVKeyDeleted, namespace, path, e.Key, revision)
 		}
 	}
 	reply.Ok = true

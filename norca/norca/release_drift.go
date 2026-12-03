@@ -25,6 +25,11 @@ func (m *releaseManager) computeDrift(snap *state.StateSnapshot, rel *structs.Re
 		if ref == nil || ref.Hook != "" {
 			continue
 		}
+		// A key of the Consul KV created only belongs to the application
+		// once it exists: changed or gone, it is no drift.
+		if ref.KVEntry != nil && ref.KVEntry.CreateOnly {
+			continue
+		}
 		live, err := m.readLive(snap, ref)
 		if err != nil {
 			return nil, err

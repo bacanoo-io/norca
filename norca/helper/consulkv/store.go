@@ -131,22 +131,33 @@ func entries(live map[string]jetstream.KeyValueEntry) []*Entry {
 // revision of the key is *cas (0: the key must not exist) and reports false
 // otherwise.
 func Put(ctx context.Context, kv jetstream.KeyValue, scope, key string, value []byte, cas *uint64) (bool, error) {
+	_, ok, err := PutRevision(ctx, kv, scope, key, value, cas)
+	return ok, err
+}
+
+// PutRevision is Put that also returns the revision of the stored value (0
+// when nothing was stored), which the event of the write carries (Norca).
+func PutRevision(ctx context.Context, kv jetstream.KeyValue, scope, key string, value []byte, cas *uint64) (uint64, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	k := scope + EncodeKey(key)
+	var revision uint64
 	var err error
 	switch {
 	case cas == nil:
-		_, err = kv.Put(ctx, k, value)
+		revision, err = kv.Put(ctx, k, value)
 	case *cas == 0:
-		_, err = kv.Create(ctx, k, value)
+		revision, err = kv.Create(ctx, k, value)
 	default:
-		_, err = kv.Update(ctx, k, value, *cas)
+		revision, err = kv.Update(ctx, k, value, *cas)
 	}
 	if errors.Is(err, jetstream.ErrKeyExists) || errors.Is(err, jetstream.ErrKeyRevisionMismatch) || isWrongLastSequence(err) {
-		return false, nil
+		return 0, false, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return 0, false, err
+	}
+	return revision, true, nil
 }
 
 // Delete deletes key. With cas set it only deletes when the revision of the
@@ -159,6 +170,15 @@ func Put(ctx context.Context, kv jetstream.KeyValue, scope, key string, value []
 // only then is there a change to announce. A tree is deleted by listing its
 // keys with Get and deleting them one by one: not atomic.
 func Delete(ctx context.Context, kv jetstream.KeyValue, scope, key string, cas *uint64) (ok, deleted bool, err error) {
+	ok, revision, err := DeleteRevision(ctx, kv, scope, key, cas)
+	return ok, revision != 0, err
+}
+
+// DeleteRevision is Delete that returns, instead of deleted, the revision
+// the key had when this call deleted it, 0 when it deleted nothing (Norca):
+// the event of the deletion carries it, so that two deletions of a key
+// written again in between are two events.
+func DeleteRevision(ctx context.Context, kv jetstream.KeyValue, scope, key string, cas *uint64) (ok bool, revision uint64, err error) {
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
 	k := scope + EncodeKey(key)
@@ -167,25 +187,31 @@ func Delete(ctx context.Context, kv jetstream.KeyValue, scope, key string, cas *
 	// key like one with a stale revision, so the key is looked up first. A
 	// key deleted between the two calls is answered as stale with cas, and
 	// as deleted here without.
-	switch _, err := kv.Get(ctx, k); {
+	current, err := kv.Get(ctx, k)
+	switch {
 	case errors.Is(err, jetstream.ErrKeyNotFound):
-		return true, false, nil
+		return true, 0, nil
 	case err != nil:
-		return false, false, err
+		return false, 0, err
 	}
 	var opts []jetstream.KVDeleteOpt
 	if cas != nil {
 		if *cas == 0 {
 			// The bucket would take revision 0 as "no check" and delete.
-			return false, false, nil
+			return false, 0, nil
 		}
 		opts = append(opts, jetstream.LastRevision(*cas))
 	}
 	err = kv.Delete(ctx, k, opts...)
 	if errors.Is(err, jetstream.ErrKeyRevisionMismatch) || isWrongLastSequence(err) {
-		return false, false, nil
+		return false, 0, nil
 	}
-	return err == nil, err == nil, err
+	if err != nil {
+		return false, 0, err
+	}
+	// Without cas the key may have been written between the two calls:
+	// the revision read is then the one before it.
+	return true, current.Revision(), nil
 }
 
 // isWrongLastSequence reports a failed check-and-set of the stream.

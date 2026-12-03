@@ -44,7 +44,49 @@ const (
 	CSIVolumeEventAbnormal     = "VolumeAbnormal"
 	CSIVolumeEventRecovered    = "VolumeRecovered"
 	CSIVolumeEventDrift        = "VolumeDrift"
+
+	// TopicConsulKV is the event stream topic of the Consul KV kept in the
+	// bucket of the system bus (the backend "bus" of the Consul-compatible
+	// API; the keys kept in Variables publish Variables events). The key of
+	// an event is the key of the KV, its namespace the namespace of the key
+	// and its filter key the Variables path of the key space. A token sees
+	// the events of the keys it may read (Variables read on the path of the
+	// key). The leader publishes the events, and serves a subscription to
+	// the topic.
+	TopicConsulKV Topic = "ConsulKV"
+
+	// The event types of the ConsulKV topic (payload: ConsulKVEvent), the
+	// types of the notice the system bus stores for every change.
+	ConsulKVEventKeySet     = "KeySet"
+	ConsulKVEventKeyDeleted = "KeyDeleted"
 )
+
+// ConsulKVEvent is the payload of the KeySet and KeyDeleted events. It
+// never carries the value of the key.
+type ConsulKVEvent struct {
+	ConsulKV *ConsulKVChange
+}
+
+// ConsulKVChange is a change of a key of the Consul KV of the bus: the key
+// space (the namespace and the Variables path), the key, and the revision of
+// the value written, or for a deletion the revision the key had when it was
+// deleted.
+type ConsulKVChange struct {
+	Namespace string
+	Path      string
+	Key       string
+	Revision  uint64
+}
+
+// ConsulKVChange returns the change of a KeySet or KeyDeleted event, nil
+// for the events of other topics.
+func (e *Event) ConsulKVChange() (*ConsulKVChange, error) {
+	var out ConsulKVEvent
+	if err := decodeEventPayload(e.Payload, &out); err != nil {
+		return nil, err
+	}
+	return out.ConsulKV, nil
+}
 
 // SchedulerConfigEvent is the payload of a SchedulerConfigUpdated event.
 type SchedulerConfigEvent struct {

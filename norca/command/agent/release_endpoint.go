@@ -58,6 +58,7 @@ type releaseResourceBody struct {
 	NetworkPolicy      *structs.NetworkPolicy
 	ServiceIntention   *structs.ServiceIntention
 	Variable           *structs.VariableDecrypted
+	KVEntry            *structs.ReleaseKVEntry
 	Volume             *structs.CSIVolume
 	ObjectKind         *structs.ObjectKind
 	AdmissionPolicy    *structs.AdmissionPolicy
@@ -259,6 +260,7 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			NetworkPolicy:      r.NetworkPolicy,
 			ServiceIntention:   r.ServiceIntention,
 			Variable:           r.Variable,
+			KVEntry:            r.KVEntry,
 			Volume:             r.Volume,
 			ObjectKind:         r.ObjectKind,
 			AdmissionPolicy:    r.AdmissionPolicy,

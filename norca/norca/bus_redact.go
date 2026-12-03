@@ -39,9 +39,17 @@ func busEventJob(ev *structs.Event) string {
 // busEventUnique returns what tells apart an event from others of the same
 // index, topic, type, namespace and key: for an audit record of the secret
 // store its time, operation and result (the same record published again
-// keeps it, so the stream still drops a duplicate). Empty for the other
-// events, which are changes of Raft and unique by their index.
+// keeps it, so the stream still drops a duplicate); for a change of the
+// Consul KV of the bus, which is no change of Raft either, its Variables
+// path and revision. Empty for the other events, which are changes of Raft
+// and unique by their index.
 func busEventUnique(ev *structs.Event) string {
+	if ev.Topic == structs.TopicConsulKV {
+		if c, ok := ev.Payload.(*structs.ConsulKVEvent); ok && c.ConsulKV != nil {
+			return c.ConsulKV.Path + "-" + strconv.FormatUint(c.ConsulKV.Revision, 10)
+		}
+		return ""
+	}
 	if ev.Topic != structs.TopicSecretAccess {
 		return ""
 	}

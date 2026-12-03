@@ -298,6 +298,11 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 			}
 		case structs.ReleaseResourceACLAuthMethod:
 			writeOnly.take(res)
+		case structs.ReleaseResourceKVEntry:
+			if err := m.prepareKVEntry(res.KVEntry, op.namespace); err != nil {
+				mErr = append(mErr, fmt.Errorf("resource %d (%s): %v", i, raw.Source, err))
+				continue
+			}
 		case structs.ReleaseResourceVolume:
 			if res.Volume.Namespace == "" {
 				res.Volume.Namespace = op.namespace
@@ -643,6 +648,9 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 			strings.Join(conflicts, "; "))
 	}
 	if err := m.authorizeAdoption(op, in, resources, taken); err != nil {
+		return err
+	}
+	if err := m.checkKVEntries(ownerSnap, aclObj, rel, resources); err != nil {
 		return err
 	}
 	op.taken = taken
@@ -1260,6 +1268,9 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityWrite, nil) &&
 			aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)
+	case structs.ReleaseResourceKVEntry:
+		// Adopting and comparing read the key, as for a Variable.
+		return allowKVEntry(aclObj, res.KVEntry, true)
 	case structs.ReleaseResourceVolume:
 		return allowVolume(aclObj, res.Volume, true)
 	case structs.ReleaseResourceObjectKind:
@@ -1305,6 +1316,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 	case structs.ReleaseResourceVariable:
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)
+	case structs.ReleaseResourceKVEntry:
+		return allowKVEntry(aclObj, res.KVEntry, false)
 	case structs.ReleaseResourceVolume:
 		return allowVolume(aclObj, res.Volume, false)
 	case structs.ReleaseResourceObjectKind:
@@ -1327,8 +1340,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 
 // redactReleaseRevision returns a release revision object without its
 // encoded content unless aclObj may read every resource in it: the content
-// holds the decrypted values of the release's Variables. Other objects are
-// returned as they are.
+// holds the decrypted values of the release's Variables and the values of
+// its keys of the Consul KV. Other objects are returned as they are.
 func redactReleaseRevision(aclObj *acl.ACL, obj *structs.CustomObject) *structs.CustomObject {
 	if aclObj == nil || obj == nil || obj.KindRef() != structs.ReleaseRevisionKindRef {
 		return obj
@@ -1722,9 +1735,10 @@ func (op *releaseOp) execute(in *applyInput, aclObj *acl.ACL, owned map[string]b
 		}
 
 		// A Variable is written only in the state it was read in: its secret
-		// items may come from it (withSecrets).
+		// items may come from it (withSecrets). A key of the Consul KV too:
+		// a key created only is created only where none exists.
 		var index *uint64
-		if res.Type == structs.ReleaseResourceVariable {
+		if res.Type == structs.ReleaseResourceVariable || res.Type == structs.ReleaseResourceKVEntry {
 			read := before.modifyIndex // 0: it did not exist
 			index = &read
 		}
@@ -2169,6 +2183,10 @@ func (op *releaseOp) leftByOperation(c *appliedChange, live *liveResource, attem
 		return attempted && slices.ContainsFunc(live.res.Object.Owners, func(o *structs.ObjectOwnerReference) bool {
 			return o != nil && o.Kind == structs.ReleaseKindRef && o.Namespace == op.namespace && o.Name == op.name
 		})
+	case c.ref.Type == structs.ReleaseResourceKVEntry:
+		// By the value, also of a key created only, which resourceChanged
+		// takes as unchanged whatever it holds.
+		return releaseResourceHash(c.written) == live.hash
 	}
 	return !resourceChanged(c.written, live)
 }

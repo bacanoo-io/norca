@@ -228,7 +228,49 @@ const (
 	// Args: ConsulKVDeleteRequest
 	// Reply: ConsulKVWriteResponse
 	ConsulKVDeleteRPCMethod = "ConsulKV.Delete"
+
+	// ConsulKVListRPCMethod reads the keys with a prefix of the built-in
+	// Consul KV from either backend, with their values, flags and modify
+	// indexes (GET /v1/consul-kv).
+	//
+	// Args: ConsulKVListRequest
+	// Reply: ConsulKVListResponse
+	ConsulKVListRPCMethod = "ConsulKV.List"
 )
+
+// ConsulKVListRequest reads the keys starting with Prefix of the built-in
+// Consul KV in the namespace of the request: the keys under the Variables
+// path Path (consul/kv by default) in the backend Backend: "bus" (the bucket
+// of the system bus), "variables" (Variables), or "auto" (or empty) resolved
+// as the clients resolve it: bus when the servers run a system bus,
+// variables otherwise. It needs the Variables list capability on the prefix;
+// the keys the token may not read are left out.
+type ConsulKVListRequest struct {
+	Path    string
+	Prefix  string
+	Backend string
+	QueryOptions
+}
+
+// ConsulKVListResponse holds the keys of a ConsulKVListRequest sorted by
+// key, the backend they were read from and the Variables path of the keys.
+type ConsulKVListResponse struct {
+	Backend string
+	Path    string
+	Entries []*ConsulKVListEntry
+	QueryMeta
+}
+
+// ConsulKVListEntry is a key of the built-in Consul KV: its value, its flags
+// (always 0 on the bus backend) and its modify index, an opaque token per
+// key: the revision of the key on the bus backend, the modify index of its
+// Variable on the variables backend.
+type ConsulKVListEntry struct {
+	Key         string
+	Value       []byte
+	Flags       uint64
+	ModifyIndex uint64
+}
 
 // ConsulKVEntry is a key of the Consul KV bucket of the system bus: the
 // Consul key, its value and its revision (its ModifyIndex).

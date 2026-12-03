@@ -36,6 +36,7 @@ const (
 	ReleaseResourceNetworkPolicy      = "network-policy"
 	ReleaseResourceServiceIntention   = "service-intention"
 	ReleaseResourceVariable           = "variable"
+	ReleaseResourceKVEntry            = "kv-entry"
 	ReleaseResourceVolume             = "volume"
 	ReleaseResourceObjectKind         = "object-kind"
 	ReleaseResourceAdmissionPolicy    = "admission-policy"
@@ -197,6 +198,10 @@ type ReleaseResourceRef struct {
 	// Fields are the fields of a scheduler or autopilot configuration the
 	// release owns.
 	Fields []string `json:"fields,omitempty"`
+
+	// KVEntry is the Variables path, the backend and the create-only mark
+	// of a key of the Consul KV; Name is "<path>/<key>".
+	KVEntry *ReleaseKVEntryRef `json:"kvEntry,omitempty"`
 }
 
 // ReleaseCondition is a condition of a release.
@@ -303,6 +308,7 @@ type ReleaseResource struct {
 	NetworkPolicy      *NetworkPolicy          `json:",omitempty"`
 	ServiceIntention   *ServiceIntention       `json:",omitempty"`
 	Variable           *Variable               `json:",omitempty"`
+	KVEntry            *ReleaseKVEntry         `json:",omitempty"`
 	Volume             *CSIVolume              `json:",omitempty"`
 	ObjectKind         *ObjectKind             `json:",omitempty"`
 	AdmissionPolicy    *AdmissionPolicy        `json:",omitempty"`
