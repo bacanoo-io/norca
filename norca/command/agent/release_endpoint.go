@@ -46,6 +46,7 @@ type releaseResourceBody struct {
 	Source          string
 	Namespace       *structs.Namespace
 	Quota           *structs.QuotaSpec
+	NodePool        *structs.NodePool
 	ACLPolicy       *structs.ACLPolicy
 	ACLRole         *structs.ACLRole
 	ACLAuthMethod   *structs.ACLAuthMethod
@@ -239,6 +240,7 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 			Source:          r.Source,
 			Namespace:       r.Namespace,
 			Quota:           r.Quota,
+			NodePool:        r.NodePool,
 			ACLPolicy:       r.ACLPolicy,
 			ACLRole:         r.ACLRole,
 			ACLAuthMethod:   r.ACLAuthMethod,

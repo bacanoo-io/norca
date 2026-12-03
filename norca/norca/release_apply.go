@@ -1222,6 +1222,8 @@ func allowReleaseResourceWrite(aclObj *acl.ACL, res *structs.ReleaseResource) bo
 		return aclObj.IsManagement()
 	case structs.ReleaseResourceQuota:
 		return aclObj.AllowQuotaWrite()
+	case structs.ReleaseResourceNodePool:
+		return aclObj.AllowNodePoolOperation(res.NodePool.Name, acl.NodePoolCapabilityWrite)
 	case structs.ReleaseResourceVariable:
 		// Adopting records the hash of the items, so reading is needed too.
 		v := res.Variable
@@ -1259,6 +1261,8 @@ func allowReleaseResourceRead(aclObj *acl.ACL, res *structs.ReleaseResource) boo
 		return aclObj.IsManagement()
 	case structs.ReleaseResourceQuota:
 		return aclObj.AllowQuotaRead()
+	case structs.ReleaseResourceNodePool:
+		return aclObj.AllowNodePoolOperation(res.NodePool.Name, acl.NodePoolCapabilityRead)
 	case structs.ReleaseResourceVariable:
 		v := res.Variable
 		return aclObj.AllowVariableOperation(v.Namespace, v.Path, acl.VariablesCapabilityRead, nil)
@@ -1576,10 +1580,10 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			default:
 				change.Action = structs.ReleaseChangeUnchanged
 			}
-			// An ACL policy, role, auth method or binding rule is checked as
-			// its endpoint checks it at the apply: an ACL policy its name,
-			// its rules, its job binding.
-			change.Error = op.aclResourceError(res, live)
+			// An ACL policy, role, auth method or binding rule and a node
+			// pool are checked as their endpoints check them at the apply:
+			// an ACL policy its name, its rules, its job binding.
+			change.Error = op.resourceCheckError(res, live)
 		}
 		// An apply with this token would be refused, unless the release
 		// owns the resource and leaves it as it is (ownedUnchanged).
@@ -1929,6 +1933,9 @@ func (op *releaseOp) stillReleases(ref *structs.ReleaseResourceRef) (*state.Stat
 	}
 	if ref.ModifyIndex != 0 && live.createIndex > ref.ModifyIndex {
 		return snap, live, "it was deleted and created again since the release recorded it", nil
+	}
+	if isBuiltInNodePool(ref) {
+		return snap, live, "it is a built-in node pool, which is never deleted", nil
 	}
 	return snap, live, "", nil
 }

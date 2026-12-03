@@ -190,13 +190,20 @@ func authMethodSecretsByName(secrets []*structs.ReleaseAuthMethodSecret, resourc
 	return out, nil
 }
 
-// aclResourceError returns, as one line, why the endpoint of an ACL policy,
-// role, auth method or binding rule would refuse res for what it checks
-// without the state; "" when it would not, and for the other types. An auth
-// method is checked as it would be stored over live.
-func (op *releaseOp) aclResourceError(res *structs.ReleaseResource, live *liveResource) string {
+// resourceCheckError returns, as one line, why the endpoint of an ACL
+// policy, role, auth method or binding rule or of a node pool would refuse
+// res for what it checks without the state; "" when it would not, and for
+// the other types. An auth method is checked as it would be stored over
+// live. A node pool is checked as NodePool.UpsertNodePools checks it,
+// scheduler configuration included, which this build of the servers does
+// not take.
+func (op *releaseOp) resourceCheckError(res *structs.ReleaseResource, live *liveResource) string {
 	var err error
 	switch res.Type {
+	case structs.ReleaseResourceNodePool:
+		if err = res.NodePool.Validate(); err == nil {
+			err = (&NodePool{srv: op.m.srv}).validateLicense(res.NodePool)
+		}
 	case structs.ReleaseResourceACLPolicy:
 		err = res.ACLPolicy.Validate()
 	case structs.ReleaseResourceACLRole:

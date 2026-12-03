@@ -84,6 +84,13 @@ func (m *releaseManager) readLive(snap *state.StateSnapshot, ref *structs.Releas
 		}
 		res.Quota = q.Copy()
 		live.modifyIndex, live.createIndex = q.ModifyIndex, q.CreateIndex
+	case structs.ReleaseResourceNodePool:
+		pool, err := snap.NodePoolByName(nil, ref.Name)
+		if err != nil || pool == nil {
+			return live, err
+		}
+		res.NodePool = pool.Copy()
+		live.modifyIndex, live.createIndex = pool.ModifyIndex, pool.CreateIndex
 	case structs.ReleaseResourceACLPolicy:
 		p, err := snap.ACLPolicyByName(nil, ref.Name)
 		if err != nil || p == nil {
@@ -298,6 +305,13 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 			}
 		}
 		v = q
+	case structs.ReleaseResourceNodePool:
+		p := res.NodePool.Copy()
+		p.CreateIndex, p.ModifyIndex, p.Hash = 0, 0, nil
+		if len(p.Meta) == 0 {
+			p.Meta = nil
+		}
+		v = p
 	case structs.ReleaseResourceACLPolicy:
 		p := *res.ACLPolicy
 		p.CreateIndex, p.ModifyIndex, p.Hash = 0, 0, nil
@@ -429,6 +443,12 @@ func bindingRuleByKey(store bindingRulesReader, key string) (*structs.ACLBinding
 	return found, nil
 }
 
+// isBuiltInNodePool reports whether ref is one of the node pools every
+// cluster has, all and default, which no release owns or deletes.
+func isBuiltInNodePool(ref *structs.ReleaseResourceRef) bool {
+	return ref.Type == structs.ReleaseResourceNodePool && (&structs.NodePool{Name: ref.Name}).IsBuiltIn()
+}
+
 // releaseWriteRequest returns the write request of an internal call made on
 // behalf of the caller.
 func (op *releaseOp) writeRequest(namespace string) structs.WriteRequest {
@@ -548,6 +568,15 @@ func (op *releaseOp) applyResourceRPC(res *structs.ReleaseResource, index *uint6
 			req.ExpectedModifyIndex = map[string]uint64{q.Name: *index}
 		}
 		err := srv.RPC("Quota.UpsertQuotaSpecs", req, &generic)
+		out.index = generic.Index
+		return out, err
+	case structs.ReleaseResourceNodePool:
+		// The endpoint has no check-and-set.
+		p := res.NodePool.Copy()
+		p.CreateIndex, p.ModifyIndex, p.Hash = 0, 0, nil
+		err := srv.RPC("NodePool.UpsertNodePools", &structs.NodePoolUpsertRequest{
+			NodePools: []*structs.NodePool{p}, WriteRequest: op.writeRequest(""),
+		}, &generic)
 		out.index = generic.Index
 		return out, err
 	case structs.ReleaseResourceACLPolicy:
@@ -685,6 +714,17 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		}, &generic)
 	case structs.ReleaseResourceQuota:
 		err = srv.RPC("Quota.DeleteQuotaSpecs", &structs.QuotaSpecDeleteRequest{
+			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
+		}, &generic)
+	case structs.ReleaseResourceNodePool:
+		// The endpoint refuses a pool that has nodes or jobs that are not
+		// dead, in any region: the deletion fails with its message, and the
+		// release keeps the pool. A pool leaves a release only after its
+		// nodes and jobs left the pool.
+		if isBuiltInNodePool(ref) {
+			return fmt.Errorf("the node pool %q is built in and is never deleted", ref.Name)
+		}
+		err = srv.RPC("NodePool.DeleteNodePools", &structs.NodePoolDeleteRequest{
 			Names: []string{ref.Name}, WriteRequest: op.writeRequest(""),
 		}, &generic)
 	case structs.ReleaseResourceACLPolicy:

@@ -24,6 +24,7 @@ const (
 
 	// Resource types of releases, in application order.
 	ReleaseResourceQuota           = "quota"
+	ReleaseResourceNodePool        = "node-pool"
 	ReleaseResourceNamespace       = "namespace"
 	ReleaseResourceACLPolicy       = "acl-policy"
 	ReleaseResourceACLRole         = "acl-role"
@@ -281,6 +282,7 @@ type ReleaseResource struct {
 
 	Namespace       *Namespace           `json:",omitempty"`
 	Quota           *QuotaSpec           `json:",omitempty"`
+	NodePool        *NodePool            `json:",omitempty"`
 	ACLPolicy       *ACLPolicy           `json:",omitempty"`
 	ACLRole         *ACLRole             `json:",omitempty"`
 	ACLAuthMethod   *ACLAuthMethod       `json:",omitempty"`

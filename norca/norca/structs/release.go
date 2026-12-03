@@ -112,6 +112,7 @@ const (
 // the reverse order).
 const (
 	ReleaseResourceQuota           = "quota"
+	ReleaseResourceNodePool        = "node-pool"
 	ReleaseResourceNamespace       = "namespace"
 	ReleaseResourceACLPolicy       = "acl-policy"
 	ReleaseResourceACLRole         = "acl-role"
@@ -129,23 +130,26 @@ const (
 // deletion uses the reverse order. A quota comes before the namespaces, so
 // that a namespace is written with the quota it names in one write and is
 // deleted before that quota: a namespace never exists without its quota, and
-// no quota has to be taken off a namespace to be deleted. The ACL roles come
-// after the ACL policies they name, the binding rules after the auth methods
-// they belong to. The numbers are not stored anywhere: a revision and the
-// status of a release record the types by name.
+// no quota has to be taken off a namespace to be deleted. A node pool comes
+// before the namespaces, which can name it, and so before the jobs that run
+// in it. The ACL roles come after the ACL policies they name, the binding
+// rules after the auth methods they belong to. The numbers are not stored
+// anywhere: a revision and the status of a release record the types by
+// name.
 var releaseResourceOrder = map[string]int{
 	ReleaseResourceQuota:           1,
-	ReleaseResourceNamespace:       2,
-	ReleaseResourceACLPolicy:       3,
-	ReleaseResourceACLRole:         4,
-	ReleaseResourceACLAuthMethod:   5,
-	ReleaseResourceACLBindingRule:  6,
-	ReleaseResourceVariable:        7,
-	ReleaseResourceObjectKind:      8,
-	ReleaseResourceAdmissionPolicy: 9,
-	ReleaseResourceExternalService: 10,
-	ReleaseResourceObject:          11,
-	ReleaseResourceJob:             12,
+	ReleaseResourceNodePool:        2,
+	ReleaseResourceNamespace:       3,
+	ReleaseResourceACLPolicy:       4,
+	ReleaseResourceACLRole:         5,
+	ReleaseResourceACLAuthMethod:   6,
+	ReleaseResourceACLBindingRule:  7,
+	ReleaseResourceVariable:        8,
+	ReleaseResourceObjectKind:      9,
+	ReleaseResourceAdmissionPolicy: 10,
+	ReleaseResourceExternalService: 11,
+	ReleaseResourceObject:          12,
+	ReleaseResourceJob:             13,
 }
 
 // Job meta keys of releases. The pack.release keys mark the jobs a release
@@ -685,6 +689,7 @@ type ReleaseResource struct {
 
 	Namespace       *Namespace
 	Quota           *QuotaSpec
+	NodePool        *NodePool
 	ACLPolicy       *ACLPolicy
 	ACLRole         *ACLRole
 	ACLAuthMethod   *ACLAuthMethod
@@ -749,6 +754,10 @@ func (r *ReleaseResource) Ref() *ReleaseResourceRef {
 	case ReleaseResourceQuota:
 		if r.Quota != nil {
 			ref.Name = r.Quota.Name
+		}
+	case ReleaseResourceNodePool:
+		if r.NodePool != nil {
+			ref.Name = r.NodePool.Name
 		}
 	case ReleaseResourceACLPolicy:
 		if r.ACLPolicy != nil {
@@ -865,7 +874,7 @@ func splitReleaseHooks(v string) []string {
 func (r *ReleaseResource) Validate() error {
 	payloads := 0
 	for _, set := range []bool{
-		r.Namespace != nil, r.Quota != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
+		r.Namespace != nil, r.Quota != nil, r.NodePool != nil, r.ACLPolicy != nil, r.ACLRole != nil, r.ACLAuthMethod != nil,
 		r.ACLBindingRule != nil, r.Variable != nil, r.ObjectKind != nil, r.AdmissionPolicy != nil,
 		r.ExternalService != nil, r.Object != nil, r.Job != nil,
 	} {
@@ -883,6 +892,11 @@ func (r *ReleaseResource) Validate() error {
 		missing = r.Namespace == nil || r.Namespace.Name == ""
 	case ReleaseResourceQuota:
 		missing = r.Quota == nil || r.Quota.Name == ""
+	case ReleaseResourceNodePool:
+		missing = r.NodePool == nil || r.NodePool.Name == ""
+		if !missing && r.NodePool.IsBuiltIn() {
+			return fmt.Errorf("the node pool %q is built in: a release can't own it", r.NodePool.Name)
+		}
 	case ReleaseResourceACLPolicy:
 		missing = r.ACLPolicy == nil || r.ACLPolicy.Name == ""
 	case ReleaseResourceACLRole:
@@ -967,6 +981,9 @@ func (r *ReleaseResource) Copy() *ReleaseResource {
 	}
 	if r.Quota != nil {
 		nr.Quota = r.Quota.Copy()
+	}
+	if r.NodePool != nil {
+		nr.NodePool = r.NodePool.Copy()
 	}
 	if r.ACLPolicy != nil {
 		p := *r.ACLPolicy
