@@ -869,6 +869,83 @@ func TestACLAuthMethodSetHash(t *testing.T) {
 	must.NotEq(t, out1, out2)
 }
 
+// TestACLAuthMethod_SetHash_Config shows that every field of the
+// configuration changes the hash, and that the hash does not depend on the
+// order of the claim mappings. The state store skips an update whose hash
+// equals the stored one, so a field the hash leaves out is never written.
+func TestACLAuthMethod_SetHash_Config(t *testing.T) {
+	ci.Parallel(t)
+
+	base := func() *ACLAuthMethod {
+		return &ACLAuthMethod{
+			Name:          "sso",
+			Type:          ACLAuthMethodTypeJWT,
+			TokenLocality: ACLAuthMethodTokenLocalityLocal,
+			MaxTokenTTL:   time.Hour,
+			Config: &ACLAuthMethodConfig{
+				JWTValidationPubKeys: []string{"key-1"},
+				JWKSURL:              "https://jwks.example.com",
+				OIDCDiscoveryURL:     "https://sso.example.com",
+				OIDCClientID:         "norca",
+				OIDCClientSecret:     "secret",
+				OIDCScopes:           []string{"groups"},
+				BoundAudiences:       []string{"norca"},
+				BoundIssuer:          []string{"https://issuer.example.com"},
+				AllowedRedirectURIs:  []string{"https://norca.example.com/callback"},
+				DiscoveryCaPem:       []string{"pem"},
+				JWKSCACert:           "ca",
+				SigningAlgs:          []string{"RS256"},
+				ExpirationLeeway:     time.Second,
+				NotBeforeLeeway:      time.Second,
+				ClockSkewLeeway:      time.Second,
+				ClaimMappings:        map[string]string{"a": "1", "b": "2", "c": "3", "d": "4"},
+				ListClaimMappings:    map[string]string{"e": "5", "f": "6", "g": "7", "h": "8"},
+			},
+		}
+	}
+
+	want := base().SetHash()
+
+	// The maps are walked in a random order: the hash must not follow it.
+	for range 50 {
+		must.Eq(t, want, base().SetHash())
+	}
+
+	changes := map[string]func(c *ACLAuthMethodConfig){
+		"JWTValidationPubKeys": func(c *ACLAuthMethodConfig) { c.JWTValidationPubKeys = []string{"key-2"} },
+		"JWKSURL":              func(c *ACLAuthMethodConfig) { c.JWKSURL = "https://other.example.com" },
+		"OIDCDiscoveryURL":     func(c *ACLAuthMethodConfig) { c.OIDCDiscoveryURL = "https://other.example.com" },
+		"OIDCClientID":         func(c *ACLAuthMethodConfig) { c.OIDCClientID = "other" },
+		"OIDCClientSecret":     func(c *ACLAuthMethodConfig) { c.OIDCClientSecret = "other" },
+		"OIDCScopes":           func(c *ACLAuthMethodConfig) { c.OIDCScopes = []string{"email"} },
+		"BoundAudiences":       func(c *ACLAuthMethodConfig) { c.BoundAudiences = []string{"other"} },
+		"BoundIssuer":          func(c *ACLAuthMethodConfig) { c.BoundIssuer = []string{"https://other.example.com"} },
+		"AllowedRedirectURIs":  func(c *ACLAuthMethodConfig) { c.AllowedRedirectURIs = []string{"https://other.example.com"} },
+		"DiscoveryCaPem":       func(c *ACLAuthMethodConfig) { c.DiscoveryCaPem = []string{"other"} },
+		"JWKSCACert":           func(c *ACLAuthMethodConfig) { c.JWKSCACert = "other" },
+		"SigningAlgs":          func(c *ACLAuthMethodConfig) { c.SigningAlgs = []string{"ES256"} },
+		"ExpirationLeeway":     func(c *ACLAuthMethodConfig) { c.ExpirationLeeway = time.Minute },
+		"NotBeforeLeeway":      func(c *ACLAuthMethodConfig) { c.NotBeforeLeeway = time.Minute },
+		"ClockSkewLeeway":      func(c *ACLAuthMethodConfig) { c.ClockSkewLeeway = time.Minute },
+		"ClaimMappings":        func(c *ACLAuthMethodConfig) { c.ClaimMappings["a"] = "other" },
+		"ListClaimMappings":    func(c *ACLAuthMethodConfig) { c.ListClaimMappings["e"] = "other" },
+		// The same text split between two items is another configuration.
+		"BoundAudiences split": func(c *ACLAuthMethodConfig) { c.BoundAudiences = []string{"nor", "ca"} },
+		// A key and a value that trade places are another mapping.
+		"ClaimMappings swapped": func(c *ACLAuthMethodConfig) {
+			c.ClaimMappings = map[string]string{"1": "a", "b": "2", "c": "3", "d": "4"}
+		},
+	}
+
+	for name, change := range changes {
+		t.Run(name, func(t *testing.T) {
+			m := base()
+			change(m.Config)
+			must.NotEq(t, want, m.SetHash())
+		})
+	}
+}
+
 func TestACLAuthMethod_Stub(t *testing.T) {
 	ci.Parallel(t)
 

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"time"
 
@@ -781,30 +782,52 @@ func (a *ACLAuthMethod) SetHash() []byte {
 	_, _ = hash.Write([]byte(a.MaxTokenTTL.String()))
 	_, _ = hash.Write([]byte(strconv.FormatBool(a.Default)))
 
-	if a.Config != nil {
-		_, _ = hash.Write([]byte(a.Config.OIDCDiscoveryURL))
-		_, _ = hash.Write([]byte(a.Config.OIDCClientID))
-		_, _ = hash.Write([]byte(a.Config.OIDCClientSecret))
-		for _, ba := range a.Config.BoundAudiences {
-			_, _ = hash.Write([]byte(ba))
+	if c := a.Config; c != nil {
+		// Every field of the configuration counts: the state store skips an
+		// update whose hash equals the stored one, so a field left out here
+		// could never be changed. Each text is written with its length and
+		// each list with its count, so that a text split differently, or an
+		// item moved from one list to the next, is another configuration;
+		// the maps are written in the order of their keys.
+		text := func(s string) {
+			_, _ = hash.Write([]byte(strconv.Itoa(len(s)) + ":" + s))
 		}
-		for _, uri := range a.Config.AllowedRedirectURIs {
-			_, _ = hash.Write([]byte(uri))
+		list := func(items []string) {
+			text(strconv.Itoa(len(items)))
+			for _, s := range items {
+				text(s)
+			}
 		}
-		for _, pem := range a.Config.DiscoveryCaPem {
-			_, _ = hash.Write([]byte(pem))
+		mapping := func(m map[string]string) {
+			text(strconv.Itoa(len(m)))
+			keys := make([]string, 0, len(m))
+			for k := range m {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				text(k)
+				text(m[k])
+			}
 		}
-		for _, sa := range a.Config.SigningAlgs {
-			_, _ = hash.Write([]byte(sa))
-		}
-		for k, v := range a.Config.ClaimMappings {
-			_, _ = hash.Write([]byte(k))
-			_, _ = hash.Write([]byte(v))
-		}
-		for k, v := range a.Config.ListClaimMappings {
-			_, _ = hash.Write([]byte(k))
-			_, _ = hash.Write([]byte(v))
-		}
+
+		list(c.JWTValidationPubKeys)
+		text(c.JWKSURL)
+		text(c.OIDCDiscoveryURL)
+		text(c.OIDCClientID)
+		text(c.OIDCClientSecret)
+		list(c.OIDCScopes)
+		list(c.BoundAudiences)
+		list(c.BoundIssuer)
+		list(c.AllowedRedirectURIs)
+		list(c.DiscoveryCaPem)
+		text(c.JWKSCACert)
+		list(c.SigningAlgs)
+		text(c.ExpirationLeeway.String())
+		text(c.NotBeforeLeeway.String())
+		text(c.ClockSkewLeeway.String())
+		mapping(c.ClaimMappings)
+		mapping(c.ListClaimMappings)
 	}
 
 	// Finalize the hash.

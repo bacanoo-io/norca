@@ -663,3 +663,34 @@ func TestRelease_ApplyResourceAtACLKinds(t *testing.T) {
 	must.ErrorContains(t, err, "check-and-set")
 	must.ErrorContains(t, op.deleteResourceAt(role("").Ref(), &absent), "check-and-set")
 }
+
+// An upgrade that changes only fields the hash of an auth method once left
+// out (the bound issuer, a leeway) is stored: the servers skip an update
+// whose hash equals the stored one.
+func TestRelease_ACLAuthMethodConfigChange(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	pack := func(issuer string, leeway time.Duration) []*structs.ReleaseResource {
+		m := testJWTMethod("cfg-jwt")
+		m.Config.BoundIssuer = []string{issuer}
+		m.Config.ExpirationLeeway = leeway
+		return []*structs.ReleaseResource{{Type: structs.ReleaseResourceACLAuthMethod, ACLAuthMethod: m}}
+	}
+
+	_, err := c.apply("default", "cfg", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "cfg"}, Resources: pack("https://one.example.com", time.Second),
+	})
+	must.NoError(t, err)
+
+	upgrade, err := c.apply("default", "cfg", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "cfg"}, Resources: pack("https://two.example.com", time.Minute),
+	})
+	must.NoError(t, err)
+	must.Eq(t, map[string]string{"acl-auth-method cfg-jwt": structs.ReleaseChangeUpdate}, changeActions(upgrade))
+
+	method := c.aclAuthMethod("cfg-jwt")
+	must.Eq(t, []string{"https://two.example.com"}, method.Config.BoundIssuer)
+	must.Eq(t, time.Minute, method.Config.ExpirationLeeway)
+}

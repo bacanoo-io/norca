@@ -488,11 +488,13 @@ in snake case:
 - The secrets of a release request (`host.ApplyRequest.Secrets`) are by the
   kind and name of their resource (`host.SecretsKey`), so that a Variable and
   an auth method of one name each get their own.
-- Not covered by the release: Norca stores a change of an auth method only
-  when its hash of the method changes, and that hash leaves out several
-  fields of the configuration (the JWT validation keys, the JWKS URL and CA,
-  the OIDC scopes, the bound issuer, the leeways). A change of only those is
-  planned as an update and then not stored by the servers.
+- Norca stores a change of an auth method only when its hash of the method
+  changes. That hash left out several fields of the configuration (the JWT
+  validation keys, the JWKS URL and CA, the OIDC scopes, the bound issuer,
+  the leeways) and walked the claim mappings in a random order, so a change
+  of only those was planned as an update and then not stored. Since
+  2026-12-03 the hash covers every field, with the maps in key order
+  (`ACLAuthMethod.SetHash`).
 
 - The kind comes from the file extension, so the `variable` block of a
   `.var.hcl` file (a Norca Variable) and the `variable` block of

@@ -749,3 +749,34 @@ later Nomad release changed this test was not looked up, and no HashiCorp
 source or documentation of a BSL release was opened or used. The change is
 in lines added to a file that comes from v1.6.5, which is in the `bugfix`
 set of the audit. `TestIsValidConfig` passes on Windows and on Linux.
+
+## The hash of an ACL auth method
+
+`ACLAuthMethod.SetHash` (`norca/structs/acl.go`, from v1.6.5, MPL 2.0)
+left out several fields of the configuration: the JWT validation keys, the
+JWKS URL and its CA certificate, the OIDC scopes, the bound issuer and the
+three leeways. It also wrote the claim mappings in the order of a map walk,
+which differs from call to call. The state store compares this hash and
+skips an update whose hash equals the stored one, so a change of only those
+fields was answered as a success and never stored, and the same method
+could get two hashes (2026-12-03, `Source-Rule: independent-development`).
+It was found while the releases of Rigger learned to apply auth methods: a
+release that changed only the bound issuer planned an update that the
+servers did not store.
+
+```text
+--- FAIL: TestACLAuthMethod_SetHash_Config
+    acl_test.go:911: expected equality via cmp.Equal function
+--- FAIL: TestRelease_ACLAuthMethodConfigChange
+    release_acl_kinds_test.go:694: expected equality via cmp.Equal function
+```
+
+The hash now covers every field of the configuration. Each text is written
+with its length and each list with its count, so that a text split
+differently is another configuration, and the maps are written in the
+order of their keys. It was written from the Norca tree alone; whether a
+later Nomad release changed this function was not looked up, and no
+HashiCorp source or documentation of a BSL release was opened or used. The
+change is in lines of a file that comes from v1.6.5, which is in the
+`bugfix` set of the audit, and in its test file. A stored method keeps its
+old hash until it is written again; the next write stores the new one.
