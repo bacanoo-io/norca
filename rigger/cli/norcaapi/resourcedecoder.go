@@ -31,7 +31,8 @@ import (
 // keeps the format Norca reads for it). A node pool is decoded as norca
 // node pool apply decodes its file: a node_pool block into the API type. A
 // network policy and an admin network policy are decoded as norca
-// network-policy apply reads their files (with -admin for the latter).
+// network-policy apply reads their files (with -admin for the latter), a
+// CSI volume as norca volume register reads its file.
 //
 // A module names a resource by the label of its block; the file of Norca
 // names a kind and an external service by the label, and an object and a
@@ -52,11 +53,11 @@ type ResourceDecoder struct{}
 var _ host.ResourceDecoder = ResourceDecoder{}
 
 // Kinds are object kinds, objects, quotas, node pools, network policies,
-// admin network policies and external services.
+// admin network policies, CSI volumes and external services.
 func (ResourceDecoder) Kinds() []resource.Kind {
 	return []resource.Kind{
 		resource.KindQuota, resource.KindNodePool, resource.KindAdminNetworkPolicy, resource.KindNetworkPolicy,
-		resource.KindObjectKind, resource.KindExternalService, resource.KindObject,
+		resource.KindVolume, resource.KindObjectKind, resource.KindExternalService, resource.KindObject,
 	}
 }
 
@@ -109,11 +110,13 @@ func decodeKind(f *hclwrite.File, kind resource.Kind, block *hclwrite.Block, lab
 		return nodePool(block, label, name)
 	case resource.KindNetworkPolicy, resource.KindAdminNetworkPolicy:
 		return networkPolicy(kind, block, label, name)
+	case resource.KindVolume:
+		return volume(block)
 	case resource.KindObject:
 		return object(block, label, name)
 	case resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole, resource.KindACLAuthMethod,
 		resource.KindACLBindingRule, resource.KindServiceIntention, resource.KindVariable,
-		resource.KindAdmissionPolicy, resource.KindJob:
+		resource.KindAdmissionPolicy, resource.KindJob, resource.KindSchedulerConfig, resource.KindAutopilotConfig:
 		return nil, notDecoded(kind)
 	default:
 		return nil, notDecoded(kind)
@@ -234,6 +237,33 @@ func networkPolicy(kind resource.Kind, block *hclwrite.Block, label, name string
 	}
 
 	return policy, err
+}
+
+// volume decodes a CSI volume: the attributes and blocks of the block at the
+// top of the file, as norca volume register reads them. Its ID is that of
+// its id attribute; without one, the release mapping names it
+// (releaseResource), as a quota. Its secrets are taken out by the
+// evaluation before the block is written as text, and a text that holds
+// some anyway is refused: they are never decoded into the spec.
+func volume(block *hclwrite.Block) (*api.CSIVolume, error) {
+	src := topLevel(block, true).Bytes()
+
+	// The parser of the volume file is of HCL 1, as the one of the quota
+	// file.
+	if bytes.Contains(src, []byte("$${")) || bytes.Contains(src, []byte("%%{")) {
+		return nil, errTemplateSequence
+	}
+
+	vol, err := resourcespec.ParseCSIVolume(src)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(vol.Secrets) > 0 {
+		return nil, errors.New("the secrets of a volume are not written into its text")
+	}
+
+	return vol, nil
 }
 
 // topLevel writes the attributes and blocks of block at the top of a new

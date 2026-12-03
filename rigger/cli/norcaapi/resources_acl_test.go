@@ -4,6 +4,7 @@
 package norcaapi_test
 
 import (
+	"errors"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/hashicorp/hcl/v2"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
@@ -29,6 +31,32 @@ const (
 // checker and the kinds of Norca, and maps its resources onto a request of
 // the release API with their secrets, as an apply does.
 func applyRequest(t *testing.T, files map[string]string) (*api.ReleaseApplyRequest, error) {
+	t.Helper()
+
+	req, err := evaluatedRequest(t, files)
+
+	if diags, ok := errors.AsType[hcl.Diagnostics](err); ok {
+		t.Fatal(diags)
+	}
+
+	return req, err
+}
+
+// applyRequestError returns the error of applyRequest, or of the
+// evaluation before it, as text; "" for none.
+func applyRequestError(t *testing.T, files map[string]string) string {
+	t.Helper()
+
+	if _, err := evaluatedRequest(t, files); err != nil {
+		return err.Error()
+	}
+
+	return ""
+}
+
+// evaluatedRequest is applyRequest, with the diagnostics of the evaluation
+// as its error.
+func evaluatedRequest(t *testing.T, files map[string]string) (*api.ReleaseApplyRequest, error) {
 	t.Helper()
 
 	eng, err := rigger.New(
@@ -53,7 +81,7 @@ func applyRequest(t *testing.T, files map[string]string) (*api.ReleaseApplyReque
 
 	res, diags := eng.Evaluate(t.Context(), m, install)
 	if diags.HasErrors() {
-		t.Fatal(diags)
+		return nil, diags
 	}
 
 	req := host.ApplyRequest{

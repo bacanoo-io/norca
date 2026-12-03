@@ -408,6 +408,10 @@ func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 		if secrets.authMethod != nil {
 			out.AuthMethodSecrets = append(out.AuthMethodSecrets, secrets.authMethod)
 		}
+
+		if secrets.volume != nil {
+			out.VolumeSecrets = append(out.VolumeSecrets, secrets.volume)
+		}
 	}
 
 	return out, nil

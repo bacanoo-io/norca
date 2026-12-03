@@ -116,7 +116,7 @@ func (w *walker) body(body hcl.Body, ctx *hcl.EvalContext, path []string) (cty.V
 // when the blocks have labels. A block it makes replaces it.
 func (w *walker) emptyDynamics(blocks hclsyntax.Blocks, path []string, values map[string]cty.Value) {
 	for _, b := range blocks {
-		if b.Type != "dynamic" || len(b.Labels) != 1 || (path == nil && w.skip[b.Labels[0]]) {
+		if b.Type != blockDynamic || len(b.Labels) != 1 || (path == nil && w.skip[b.Labels[0]]) {
 			continue
 		}
 
@@ -240,7 +240,7 @@ func (w *walker) blocks(blocks hclsyntax.Blocks, ctx *hcl.EvalContext, path []st
 			continue
 		}
 
-		if b.Type == "dynamic" {
+		if b.Type == blockDynamic {
 			more, moreDiags := w.dynamic(b, ctx, path)
 			out = append(out, more...)
 			diags = append(diags, moreDiags...)
@@ -262,6 +262,9 @@ type dynamicItem struct {
 	labels []string
 	ctx    *hcl.EvalContext
 }
+
+// blockDynamic is the type of a dynamic block.
+const blockDynamic = "dynamic"
 
 // attrLabels is the attribute of a dynamic block that gives the labels of
 // the blocks it makes.

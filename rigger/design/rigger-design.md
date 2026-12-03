@@ -388,6 +388,8 @@ the decoder can take its values from outside is a spike of phase 0
 | `modules.hcl` | calls of child modules | `dependency` blocks |
 | `outputs.hcl` | `output` | `outputs.tpl` |
 | `<name>.norca.hcl` | one job | `<name>.nomad.tpl` |
+| `<name>.scheduler.hcl` | the scheduler configuration of the region, in part (`scheduler_config` block, no label) | new |
+| `<name>.autopilot.hcl` | the autopilot configuration of the region, in part (`autopilot_config` block, no label) | new |
 | `<name>.namespace.hcl` | one namespace | `.namespace.hcl.tpl` |
 | `<name>.quota.hcl` | one quota | `.quota.hcl.tpl` |
 | `<name>.pool.hcl` | one node pool (`node_pool` block, as `norca node pool apply` reads it) | new |
@@ -399,6 +401,7 @@ the decoder can take its values from outside is a spike of phase 0
 | `<name>.network.hcl` | one network policy (`network_policy` block, as `norca network-policy apply` reads it) | new |
 | `<name>.intention.hcl` | one service intention (`intention` block) | new |
 | `<name>.var.hcl` | one Norca Variable | `.var.hcl.tpl` |
+| `<name>.volume.hcl` | one CSI volume (`volume` block, as `norca volume register` reads it) | new |
 | `<name>.kind.hcl` | one object kind | `.kind.hcl.tpl` |
 | `<name>.admission.hcl` | one admission policy | `.admission.hcl.tpl` |
 | `<name>.external.hcl` | one external service | `.external.hcl.tpl` |
@@ -418,6 +421,8 @@ the decoder can take its values from outside is a spike of phase 0
   registry's operators.
 - **One resource per resource file.** The label of its block is the name the
   module refers to it by; the file name before the extension is the same.
+  The scheduler and the autopilot configuration exist once in a region: their
+  blocks have no label, and the file name alone names them in the module.
 - **The ID of a job is its `id` attribute**, the label when it has none (as
   Norca's decoder does). A module that can be installed twice in a namespace
   sets it from the release (`id = local.job`), or two releases would write
@@ -449,14 +454,88 @@ the decoder can take its values from outside is a spike of phase 0
 ## 5. Resources of a module
 
 One file per resource (section 4.5), of the kinds the releases know, applied
-in the server's fixed order: quota, node pool, namespace, ACL policy, ACL
-role, ACL auth method, ACL binding rule, admin network policy, network
-policy, service intention, Variable, object kind, admission policy, external
+in the server's fixed order: scheduler configuration, autopilot
+configuration, quota, node pool, namespace, ACL policy, ACL role, ACL auth
+method, ACL binding rule, admin network policy, network policy, service
+intention, Variable, CSI volume, object kind, admission policy, external
 service, object, job (a quota before the namespaces since 2026-11-24, as the
 servers apply them: a namespace is written with the quota it names; the ACL
 roles, auth methods and binding rules, the node pools, the network policies
-and the service intentions since 2026-12-03, before the jobs they restrict).
+and the service intentions since 2026-12-03, before the jobs they restrict;
+the operator configurations and the CSI volumes since 2026-12-03, the
+configurations first, the volumes before the jobs that claim them).
 Deletion is the reverse order.
+
+A CSI volume (built 2026-12-03, step T5) is registered, never created:
+`volume "<name>" { ... }` holds what `norca volume register` reads in its
+file (`id`, `name`, `namespace`, `type`, `plugin_id`, `external_id`,
+`capacity_min`, `capacity_max`, `capability`, `mount_options`,
+`topology_request`, `parameters`, `context`, `secrets`), decoded by a parser
+of Norca's own (`helper/resourcespec.ParseCSIVolume`; a test of Norca's
+command package decodes the same files with the command and compares). The
+`type` is `"csi"`; an attribute or a block the command does not read is
+refused.
+
+- It is named by its `id` (the label when it has none, which the copies of
+  `for_each` or `count` need), in the namespace of the release unless it
+  names one. `name` is the name it shows.
+- **The release registers storage that exists**: a volume without
+  `external_id` is an error of the plan. An update registers the volume
+  again, which the servers merge (`CSIVolume.Merge`): what can't change
+  (the plugin, the external ID, the parameters, a topology in use, the
+  mount options of a volume in use) is refused with their message, and the
+  plan compares only the fields a user sets, as the servers merge them.
+- **The plugin must run first.** The servers register a volume only with a
+  registered plugin; a plan of a volume whose plugin is not registered is an
+  error that says so. The job of the plugin is in another release, applied
+  before (a release applies its jobs after its volumes).
+- **Leaving the release deregisters it, never forced**: a volume that
+  allocations claim is refused by the servers, the operation fails with
+  their message and the release keeps the volume. The data in the storage is
+  never touched.
+- **`secrets` are write-only**, as the client secret of an auth method: its
+  attributes (a block or an object; `var.NAME` of a sensitive variable or a
+  plain value) are always secrets of the release, taken out before the block
+  is written as text for the decoder, sent next to the volume
+  (`VolumeSecrets` of the request) and never stored in a revision, shown in a
+  plan or in an error. An apply without them keeps the secrets the volume
+  has; the status records a keyed hash of the volume with them, so a change
+  of them is drift. A sensitive value elsewhere in a volume is refused.
+- Rights: `csi-write-volume` in its namespace and plugin read to apply,
+  `csi-read-volume` to plan, as its endpoints check.
+
+The scheduler and the autopilot configuration (built 2026-12-03, step T5)
+exist once in a region and always: `scheduler_config { ... }` in
+`<name>.scheduler.hcl` and `autopilot_config { ... }` in
+`<name>.autopilot.hcl`, without a label. Their attributes are those of the
+operator API in snake case: `scheduler_algorithm`,
+`memory_oversubscription_enabled`, `reject_job_registration`,
+`pause_eval_broker`, `preemption_config { system_scheduler_enabled,
+sysbatch_scheduler_enabled, batch_scheduler_enabled,
+service_scheduler_enabled }`; `cleanup_dead_servers`,
+`last_contact_threshold` and `server_stabilization_time` (durations as
+`"200ms"`), `max_trailing_logs`, `min_quorum`, `target_voters`,
+`standby_failover_after`, `standby_cooldown` (the options the autopilot of
+Norca does not support are refused when set, as the endpoint refuses them).
+
+- **A release owns the fields its block sets**, no others: an apply reads
+  the live configuration, sets those fields and writes it with the
+  check-and-set of the operator endpoint; the other fields keep their values
+  and are no drift. A null attribute is not set. The revision and the status
+  record the fields.
+- The servers name each `"region"`: at most one release of a region owns it,
+  a second one is the ownership conflict of any resource. A configuration
+  nobody owns becomes the release's without `--adopt`, as anything that
+  exists.
+- **Leaving the release writes nothing**: the plan lists it as a deletion
+  with a warning, and the values stay as they are, after an uninstall too.
+- Rights: `operator` write to apply, read to plan. A plan checks the values
+  as the endpoints do, over the live configuration (the scheduler algorithm,
+  the standby rules of autopilot).
+
+The operator configurations and the volumes are stored by the servers of the
+region they are written to, as their endpoints do. Their endpoints publish no
+events on the event stream; the release publishes its own.
 
 The network kinds (built 2026-12-03, step T5) are stored by the servers of
 the region they are written to, as their endpoints do; they are not

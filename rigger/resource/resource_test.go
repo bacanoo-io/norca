@@ -20,9 +20,11 @@ func TestBuiltin(t *testing.T) {
 	got := resource.Builtin()
 
 	want := []resource.Kind{
+		resource.KindSchedulerConfig, resource.KindAutopilotConfig,
 		resource.KindQuota, resource.KindNodePool, resource.KindNamespace, resource.KindACLPolicy, resource.KindACLRole,
 		resource.KindACLAuthMethod, resource.KindACLBindingRule,
-		resource.KindAdminNetworkPolicy, resource.KindNetworkPolicy, resource.KindServiceIntention, resource.KindVariable, resource.KindObjectKind,
+		resource.KindAdminNetworkPolicy, resource.KindNetworkPolicy, resource.KindServiceIntention, resource.KindVariable,
+		resource.KindVolume, resource.KindObjectKind,
 		resource.KindAdmissionPolicy, resource.KindExternalService, resource.KindObject, resource.KindJob,
 	}
 	if !slices.Equal(got, want) {
@@ -31,7 +33,7 @@ func TestBuiltin(t *testing.T) {
 
 	got[0] = "changed"
 
-	if again := resource.Builtin(); again[0] != resource.KindQuota {
+	if again := resource.Builtin(); again[0] != resource.KindSchedulerConfig {
 		t.Errorf("Builtin() returned shared storage: a change by the caller is seen again (%q)", again[0])
 	}
 

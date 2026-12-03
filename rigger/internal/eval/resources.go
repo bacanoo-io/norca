@@ -299,6 +299,9 @@ func sensitiveInResource(kind resource.Kind, marked []markedAttr) hcl.Diagnostic
 		case kind == resource.KindACLAuthMethod && slices.Equal(m.path, []string{configName, clientSecretName}):
 		case kind == resource.KindACLAuthMethod:
 			diags = append(diags, sensitiveDiag("an acl-auth-method, except in its config.oidc_client_secret", m.rng))
+		case kind == resource.KindVolume && m.path[0] == volumeSecretsName && len(m.path) <= 2:
+		case kind == resource.KindVolume:
+			diags = append(diags, sensitiveDiag("a volume, except in its secrets", m.rng))
 		default:
 			diags = append(diags, sensitiveDiag(fmt.Sprintf("a %s, except in its items", kind), m.rng))
 		}
@@ -319,6 +322,10 @@ func (e *evaluator) byKind(r *lang.Resource, v cty.Value, res *Resource, ctx *hc
 
 	if r.Type.Kind == resource.KindACLAuthMethod {
 		v, res.Secrets, diags = clientSecret(v, r.Block.DefRange)
+	}
+
+	if r.Type.Kind == resource.KindVolume {
+		v, res.Secrets, diags = volumeSecretsOfValue(v, r.Block.DefRange)
 	}
 
 	if name, ok := textBlocks[r.Type.Kind]; ok {
@@ -345,7 +352,20 @@ func (e *evaluator) decoded(r *lang.Resource, ctx *hcl.EvalContext) (Resource, h
 		res.Value, _ = tw.value(r.Block.Body, ctx)
 	}
 
-	src, diags := renderBlock(r.Block, r.Name, ctx, metaNames, &e.expansion)
+	block := r.Block
+
+	var diags hcl.Diagnostics
+
+	// The secrets of a volume never go into the text.
+	if r.Type.Kind == resource.KindVolume {
+		if block, res.Secrets, diags = volumeSecrets(block, ctx); diags.HasErrors() {
+			return Resource{}, diags
+		}
+	}
+
+	src, moreDiags := renderBlock(block, r.Name, ctx, metaNames, &e.expansion)
+	diags = append(diags, moreDiags...)
+
 	if diags.HasErrors() {
 		return Resource{}, diags
 	}

@@ -304,6 +304,50 @@ func TestLoad_NetworkKinds(t *testing.T) {
 	}
 }
 
+// A CSI volume is in a file of its own, <name>.volume.hcl, with a volume
+// block; the scheduler and the autopilot configuration, which exist once in
+// a region, in <name>.scheduler.hcl and <name>.autopilot.hcl with a
+// scheduler_config and an autopilot_config block without a label.
+func TestLoad_VolumeAndOperatorKinds(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		metadataHCL:             {Data: []byte(metadata)},
+		"data.volume.hcl":       {Data: []byte("volume \"data\" {\n  type = \"csi\"\n}\n")},
+		"cluster.scheduler.hcl": {Data: []byte("scheduler_config {\n  memory_oversubscription_enabled = true\n}\n")},
+		"cluster.autopilot.hcl": {Data: []byte("autopilot_config {\n  max_trailing_logs = 500\n}\n")},
+	}
+
+	m, diags := lang.Load(t.Context(), files, limits)
+	if diags.HasErrors() {
+		t.Fatal(diags.Error())
+	}
+
+	got := map[string]resource.Kind{}
+	for _, r := range m.Resources {
+		got[string(r.Type.Kind)+" "+r.Name] = r.Type.Kind
+	}
+
+	want := map[string]resource.Kind{
+		"volume data":              resource.KindVolume,
+		"scheduler-config cluster": resource.KindSchedulerConfig,
+		"autopilot-config cluster": resource.KindAutopilotConfig,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
+	}
+
+	for name, src := range map[string]string{
+		"cluster.scheduler.hcl": "scheduler_config \"cluster\" {\n  pause_eval_broker = true\n}\n",
+		"data.volume.hcl":       "volume {\n  type = \"csi\"\n}\n",
+	} {
+		_, diags := lang.Load(t.Context(), fstest.MapFS{metadataHCL: {Data: []byte(metadata)}, name: {Data: []byte(src)}}, limits)
+		if !diags.HasErrors() {
+			t.Errorf("%s: the block is taken with the wrong labels", name)
+		}
+	}
+}
+
 // writeFiles writes the files into dir.
 func writeFiles(t *testing.T, dir string, files map[string]string) {
 	t.Helper()

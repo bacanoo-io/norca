@@ -19,28 +19,49 @@ import (
 	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
+// defaultIdentity names a resource whose spec leaves its name out. A job is
+// named by its decoder; a binding rule has no name, its ID is the server's.
+// A volume is named by its ID; its name is the name it shows.
+func defaultIdentity(v reflect.Value, r resource.Resource) error {
+	if r.Kind == resource.KindVolume {
+		return defaultField(v, "ID", r.Name)
+	}
+
+	if r.Kind == resource.KindJob || r.Kind == resource.KindACLBindingRule {
+		return nil
+	}
+
+	return defaultName(v, r.Name)
+}
+
 // defaultName sets the first of Name, Path and ID that the spec left out
 // to the name of the resource. A resource with a key or of a child module
 // has no name of its own to give.
 func defaultName(v reflect.Value, name string) error {
 	for _, field := range []string{"Name", "Path", "ID"} {
 		f := v.FieldByName(field)
-		if !f.IsValid() || f.Kind() != reflect.String {
-			continue
+		if f.IsValid() && f.Kind() == reflect.String {
+			return defaultField(v, field, name)
 		}
+	}
 
-		if f.String() != "" {
-			return nil
-		}
+	return nil
+}
 
-		if strings.ContainsAny(name, "[.") {
-			return fmt.Errorf("a resource with for_each, count or of a child module writes its %s", strings.ToLower(field))
-		}
-
-		f.SetString(name)
-
+// defaultField sets the string field of v to the name of the resource
+// when the spec left it out. A resource with a key or of a child module
+// has no name of its own to give.
+func defaultField(v reflect.Value, field, name string) error {
+	f := v.FieldByName(field)
+	if !f.IsValid() || f.Kind() != reflect.String || f.String() != "" {
 		return nil
 	}
+
+	if strings.ContainsAny(name, "[.") {
+		return fmt.Errorf("a resource with for_each, count or of a child module writes its %s", strings.ToLower(field))
+	}
+
+	f.SetString(name)
 
 	return nil
 }
@@ -51,10 +72,11 @@ const clientSecretItem = "oidc_client_secret" //nolint:gosec // G101: the name o
 
 // releaseSecrets are the secrets of a resource that a release request
 // carries next to it: the secret items of a Variable, the client secret of
-// an auth method.
+// an auth method, the secrets of a CSI volume.
 type releaseSecrets struct {
 	variable   *api.ReleaseVariableSecret
 	authMethod *api.ReleaseAuthMethodSecret
+	volume     *api.ReleaseVolumeSecret
 }
 
 // releaseResource maps an evaluated resource onto the resource of the
@@ -74,6 +96,20 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 
 	target := payload(out)
 
+	// The scheduler and the autopilot configuration are owned in part: the
+	// fields their block sets.
+	if r.Kind == resource.KindSchedulerConfig || r.Kind == resource.KindAutopilotConfig {
+		if len(secrets) > 0 {
+			return nil, releaseSecrets{}, fmt.Errorf("%s %s: a %s has no secret", r.Kind, r.Name, r.Kind)
+		}
+
+		if err := operatorConfig(r, out); err != nil {
+			return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+		}
+
+		return out, releaseSecrets{}, nil
+	}
+
 	if err := decodeSpec(r, target); err != nil {
 		return nil, releaseSecrets{}, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
 	}
@@ -84,6 +120,10 @@ func releaseResource(r resource.Resource, namespace string, secrets map[string]h
 
 	if r.Kind == resource.KindACLAuthMethod {
 		return authMethodSecret(r, out, secrets)
+	}
+
+	if r.Kind == resource.KindVolume {
+		return out, volumeSecret(out, secrets), nil
 	}
 
 	if r.Kind != resource.KindVariable || len(secrets) == 0 {
@@ -174,6 +214,15 @@ var payloads = map[resource.Kind]func(*api.ReleaseResource) any{
 	resource.KindServiceIntention: func(r *api.ReleaseResource) any {
 		r.ServiceIntention = &api.ServiceIntention{}
 		return r.ServiceIntention
+	},
+	resource.KindVolume: func(r *api.ReleaseResource) any { r.Volume = &api.CSIVolume{}; return r.Volume },
+	resource.KindSchedulerConfig: func(r *api.ReleaseResource) any {
+		r.SchedulerConfig = &api.ReleaseSchedulerConfig{}
+		return r.SchedulerConfig
+	},
+	resource.KindAutopilotConfig: func(r *api.ReleaseResource) any {
+		r.AutopilotConfig = &api.ReleaseAutopilotConfig{}
+		return r.AutopilotConfig
 	},
 	resource.KindObject: func(r *api.ReleaseResource) any { r.Object = &api.CustomObject{}; return r.Object },
 }
@@ -421,12 +470,8 @@ func jsonName(f reflect.StructField) string {
 // where the spec leaves them out, the namespace of the job of a job_acl
 // too.
 func defaults(v reflect.Value, r resource.Resource, namespace string) error {
-	// A job is named by its decoder; a binding rule has no name, its ID is
-	// the server's.
-	if r.Kind != resource.KindJob && r.Kind != resource.KindACLBindingRule {
-		if err := defaultName(v, r.Name); err != nil {
-			return err
-		}
+	if err := defaultIdentity(v, r); err != nil {
+		return err
 	}
 
 	if f := v.FieldByName("Namespace"); f.IsValid() && f.Kind() == reflect.String && f.String() == "" && r.Kind != resource.KindNamespace {

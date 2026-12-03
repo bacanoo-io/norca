@@ -85,7 +85,7 @@ func renderBody(out *hclwrite.Body, body hcl.Body, ctx *hcl.EvalContext, skip ma
 	}
 
 	for _, b := range syntax.Blocks {
-		if b.Type == "dynamic" {
+		if b.Type == blockDynamic {
 			diags = append(diags, renderDynamic(out, b, ctx, x)...)
 
 			continue

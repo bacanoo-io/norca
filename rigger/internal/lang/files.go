@@ -42,6 +42,10 @@ type ResourceType struct {
 	Kind resource.Kind
 	// Block is the type of the one block of the file.
 	Block string
+	// Unlabelled is a block without a label: a kind that exists once in a
+	// region (the scheduler and the autopilot configuration), named in
+	// the module by its file alone.
+	Unlabelled bool
 }
 
 // KindAudit is the kind of an audit declaration (design 12.8). It is not
@@ -65,6 +69,7 @@ var resourceTypes = map[string]ResourceType{
 	"network":     {Kind: resource.KindNetworkPolicy, Block: "network_policy"},
 	"intention":   {Kind: resource.KindServiceIntention, Block: "intention"},
 	"var":         {Kind: resource.KindVariable, Block: "variable"},
+	"volume":      {Kind: resource.KindVolume, Block: "volume"},
 	"kind":        {Kind: resource.KindObjectKind, Block: "kind"},
 	"admission":   {Kind: resource.KindAdmissionPolicy, Block: "admission"},
 	"external":    {Kind: resource.KindExternalService, Block: "external"},
@@ -72,6 +77,8 @@ var resourceTypes = map[string]ResourceType{
 	"audit":       {Kind: KindAudit, Block: "audit"},
 
 	"admin-network": {Kind: resource.KindAdminNetworkPolicy, Block: "admin_network_policy"},
+	"scheduler":     {Kind: resource.KindSchedulerConfig, Block: "scheduler_config", Unlabelled: true},
+	"autopilot":     {Kind: resource.KindAutopilotConfig, Block: "autopilot_config", Unlabelled: true},
 }
 
 // ResourceBlocks returns the block types of the resource files, sorted.
