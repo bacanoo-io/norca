@@ -131,6 +131,24 @@ test "behind an mTLS sidecar, without secrets and scaling" {
   }
 }
 
+test "discovery fails over to the regions of the values" {
+  values = {
+    discovery_prefer    = "datacenter"
+    discovery_min_local = 2
+    discovery_failover  = ["eu-1", "eu-2"]
+  }
+
+  assert {
+    condition     = resource.job.test-app.group.web.service.discovery[0].failover == ["eu-1", "eu-2"]
+    error_message = "lookups fail over to the regions of the values, in their order"
+  }
+
+  assert {
+    condition     = resource.job.test-app.group.web.service.discovery[0].min_local == 2
+    error_message = "the discovery block has the min_local of the values"
+  }
+}
+
 test "a count outside the scaling bounds is refused" {
   values = {
     count = 6
