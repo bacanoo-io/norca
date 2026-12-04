@@ -13,9 +13,6 @@
     {{#if @deployment.requiresPromotion}}
       <Ui::Badge @color="orange" data-test-promotion-required>Requires Promotion</Ui::Badge>
     {{/if}}
-    {{#if @deployment.isMultiregion}}
-      <Ui::Badge @color="purple" @icon="world">multiregion</Ui::Badge>
-    {{/if}}
     <span class="ms-auto text-secondary d-inline-flex align-items-center gap-2">
       <span>Version <span class="fw-medium text-body" data-test-deployment-version>#{{@deployment.version.number}}</span></span>
       <span data-test-deployment-submit-time>

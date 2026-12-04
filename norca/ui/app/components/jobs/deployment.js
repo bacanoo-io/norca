@@ -12,7 +12,6 @@ const TONES = {
   failed: 'danger',
   cancelled: 'warning',
   paused: 'warning',
-  blocked: 'warning',
 };
 
 export default class JobsDeployment extends Component {

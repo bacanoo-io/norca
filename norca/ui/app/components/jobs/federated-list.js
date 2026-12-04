@@ -104,7 +104,6 @@ export default class JobsFederatedList extends Component {
           nodePool: stub.NodePool,
           priority: stub.Priority,
           owner: ownerFromMeta(stub.Meta),
-          multiregion: !!stub.Multiregion?.Regions?.length,
           summary: summaryOf(stub),
           routeId: `${stub.ID}@${stub.Namespace || 'default'}`,
         }))

@@ -123,14 +123,6 @@ export default function registerDeploymentRoutes(server) {
       ? { Status: 'running', StatusDescription: 'Deployment is running' }
       : `deployment ${d.ID} is ${d.Status}, not pending`
   );
-  register('unblock', (d) =>
-    d.Status === 'blocked' || d.Status === 'unblocking'
-      ? {
-          Status: 'successful',
-          StatusDescription: 'Deployment completed successfully',
-        }
-      : `deployment ${d.ID} is not blocked`
-  );
   register('fail', () => ({
     Status: 'failed',
     StatusDescription: 'Deployment marked as failed',
@@ -160,7 +152,6 @@ function deployment(region, id, status, extra = {}) {
     JobModifyIndex: 100,
     JobSpecModifyIndex: 100,
     JobCreateIndex: 10,
-    IsMultiregion: true,
     TaskGroups: {
       web: {
         AutoRevert: true,
@@ -187,16 +178,17 @@ function deployment(region, id, status, extra = {}) {
 }
 
 /**
- * Seeds a multiregion deployment of job api v42 over eu-west (done,
- * blocked), us-east (running with canaries) and ap-south (pending), and a
- * finished single-region deployment of worker. The job itself needs
- * Multiregion: see the acceptance test.
+ * Seeds deployments of the regions: a running deployment of job web in
+ * eu-west, one of job api v42 in us-east with canaries that wait for
+ * promotion, and a finished deployment of worker in eu-west.
  */
 export function seedDeployments(server) {
   const c = collection(server.db, 'norcaDeployments');
   c.insert(
-    deployment('eu-west', 'd-eu-0000-0000-0000-000000000001', 'blocked', {
-      StatusDescription: 'Deployment is complete but waiting for peer region',
+    deployment('eu-west', 'd-eu-0000-0000-0000-000000000001', 'running', {
+      JobID: 'web',
+      JobVersion: 3,
+      StatusDescription: 'Deployment is running',
     })
   );
   c.insert(
@@ -230,53 +222,11 @@ export function seedDeployments(server) {
     })
   );
   c.insert(
-    deployment('ap-south', 'd-ap-0000-0000-0000-000000000003', 'pending', {
-      StatusDescription: 'Deployment is pending, waiting for peer region',
-      TaskGroups: {
-        web: {
-          DesiredTotal: 4,
-          PlacedAllocs: 0,
-          HealthyAllocs: 0,
-          UnhealthyAllocs: 0,
-          DesiredCanaries: 0,
-        },
-      },
-    })
-  );
-  c.insert(
     deployment('eu-west', 'd-wk-0000-0000-0000-000000000004', 'successful', {
       JobID: 'worker',
       JobVersion: 17,
-      IsMultiregion: false,
       StatusDescription: 'Deployment completed successfully',
       CreateIndex: 150,
     })
   );
 }
-
-export const MULTIREGION = {
-  Strategy: { MaxParallel: 1, OnFailure: 'fail_all' },
-  Regions: [
-    {
-      Name: 'eu-west',
-      Count: 6,
-      Datacenters: ['eu-1'],
-      NodePool: 'default',
-      Meta: null,
-    },
-    {
-      Name: 'us-east',
-      Count: 6,
-      Datacenters: ['us-1'],
-      NodePool: 'default',
-      Meta: null,
-    },
-    {
-      Name: 'ap-south',
-      Count: 4,
-      Datacenters: ['ap-1'],
-      NodePool: 'default',
-      Meta: null,
-    },
-  ],
-};

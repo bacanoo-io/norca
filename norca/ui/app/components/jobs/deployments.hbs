@@ -2,13 +2,8 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 
-  The Deployments tab: the multiregion timeline of a multiregion job and
-  the deployments of the job, newest first.
+  The Deployments tab: the deployments of the job, newest first.
 ~}}
-{{#if this.isMultiregion}}
-  <Jobs::MultiregionTimeline @job={{@job}} />
-{{/if}}
-
 {{#if this.annotatedDeployments.length}}
   <ol class="list-unstyled m-0" data-test-deployments>
     {{#each this.annotatedDeployments key="deployment.id" as |record|}}

@@ -9,10 +9,7 @@ import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import { seedNorcaAreas } from 'nomad-ui/mirage/norca';
-import {
-  seedDeployments,
-  MULTIREGION,
-} from 'nomad-ui/mirage/norca/deployments';
+import { seedDeployments } from 'nomad-ui/mirage/norca/deployments';
 import { useToken } from 'nomad-ui/tests/helpers/norca';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 
@@ -57,7 +54,6 @@ module('Acceptance | contrast of the feature area pages', function (hooks) {
         createAllocations: false,
         noDeployments: true,
         shallow: true,
-        multiregion: MULTIREGION,
       });
       seedNorcaAreas(server);
       seedDeployments(server);

@@ -18,8 +18,7 @@ import { formatNs } from 'nomad-ui/utils/scaling';
 
 /**
  * A deployment: its task groups (desired, placed, healthy, canaries and
- * promotion), its allocations and, for a multiregion deployment, the
- * rollout over the regions with the actions.
+ * promotion) and its allocations.
  */
 export default class DeploymentsDetail extends Component {
   @service token;
@@ -114,6 +113,4 @@ export default class DeploymentsDetail extends Component {
     });
     return () => unsubscribe();
   });
-
-  refresh = () => this.load();
 }

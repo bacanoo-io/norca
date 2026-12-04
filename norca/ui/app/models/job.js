@@ -121,14 +121,6 @@ export default class Job extends Model {
   }
 
   @attr() datacenters;
-
-  // The multiregion block: the regions of a multiregion job, in rollout
-  // order, and the strategy.
-  @attr() multiregion;
-
-  get multiregionRegions() {
-    return (this.multiregion?.Regions || []).map((r) => r.Name);
-  }
   @fragmentArray('task-group', { defaultValue: () => [] }) taskGroups;
   @belongsTo('job-summary') summary;
 

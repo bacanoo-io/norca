@@ -8,10 +8,6 @@ import moment from 'moment';
 import { sortRows } from 'nomad-ui/utils/sort-rows';
 
 export default class JobsDeployments extends Component {
-  get isMultiregion() {
-    return (this.args.job.multiregionRegions || []).length > 0;
-  }
-
   // Newest first, with the date shown when the day changes.
   get annotatedDeployments() {
     const deployments = sortRows(

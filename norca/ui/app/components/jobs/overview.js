@@ -30,10 +30,6 @@ export default class JobsOverview extends Component {
     return jobOwner(this.args.job);
   }
 
-  get multiregionRegions() {
-    return this.args.job.multiregionRegions || [];
-  }
-
   get payload() {
     return this.args.job.decodedPayload;
   }

@@ -13,18 +13,6 @@
         <Ui::Alert @tone="danger" @title="The deployments of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
       {{/each}}
 
-      {{#each this.rollouts as |rollout|}}
-        <Ui::Card @title={{concat "In progress: " rollout.job " v" rollout.version " (multiregion)"}} class="mb-3" data-test-rollout-card={{rollout.job}}>
-          <Deployments::Rollout
-            @job={{rollout.job}}
-            @namespace={{rollout.namespace}}
-            @version={{rollout.version}}
-            @homeRegion={{rollout.homeRegion}}
-            @onChange={{this.refresh}}
-          />
-        </Ui::Card>
-      {{/each}}
-
       <Ui::DataTable
         @id="deployments"
         @caption={{if this.showAll "All deployments" "Active deployments"}}
@@ -59,7 +47,6 @@
           <r.Row data-test-deployment-row={{d.ID}}>
             <r.Cell @key="JobID">
               <LinkTo @route="deployments.deployment" @model={{d.ID}} @query={{hash region=(or d.region null)}} data-test-deployment-link={{d.JobID}}>{{d.JobID}}</LinkTo>
-              {{#if d.IsMultiregion}}<Ui::Badge @color="azure" class="ms-1">multiregion</Ui::Badge>{{/if}}
             </r.Cell>
             <r.Cell @key="JobVersion">v{{d.JobVersion}}</r.Cell>
             <r.Cell @key="region"><span class="norca-region">{{d.region}}</span></r.Cell>

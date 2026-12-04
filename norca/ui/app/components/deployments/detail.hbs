@@ -30,18 +30,6 @@
       {{#if this.deployment.StatusDescription}}
         <p class="text-secondary" data-test-deployment-description>{{this.deployment.StatusDescription}}</p>
       {{/if}}
-      {{#if this.deployment.IsMultiregion}}
-        <Ui::Card @title="Regions" @subtitle="Rollout order of the multiregion job" class="mb-3" data-test-deployment-rollout>
-          <Deployments::Rollout
-            @job={{this.deployment.JobID}}
-            @namespace={{or this.deployment.Namespace "default"}}
-            @version={{this.deployment.JobVersion}}
-            @homeRegion={{this.region}}
-            @onChange={{this.refresh}}
-          />
-        </Ui::Card>
-      {{/if}}
-
       <Ui::Card @title="Task groups" @subtitle="{{this.progress.healthy}} of {{this.progress.desired}} healthy" @flush={{true}} data-test-deployment-groups>
         <Ui::Table
           @inCard={{true}}

@@ -50,7 +50,6 @@
           <r.Cell @key="region"><span class="norca-region" data-test-job-region-name>{{row.region}}</span></r.Cell>
           <r.Cell @key="name" data-test-job-name>
             <LinkTo @route="jobs.job.index" @model={{row.routeId}} @query={{hash region=row.region}} class="fw-medium">{{row.name}}</LinkTo>
-            {{#if row.multiregion}}<Ui::Badge @color="purple" @icon="world" class="ms-1">multiregion</Ui::Badge>{{/if}}
           </r.Cell>
           <r.Cell @key="namespace" data-test-job-namespace>{{row.namespace}}</r.Cell>
           <r.Cell @key="status" data-test-job-status><Ui::StatusIndicator @status={{row.status}} /></r.Cell>

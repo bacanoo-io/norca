@@ -486,29 +486,6 @@
   }
 }
 
-// The multiregion deployment timeline: one step per region.
-.norca-mr-steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-  gap: 1rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.norca-mr-step {
-  padding: 0.75rem 1rem;
-  border: 1px solid var(--tblr-border-color);
-  border-top-width: 3px;
-  border-radius: var(--tblr-border-radius);
-}
-
-@for $i from 1 through 6 {
-  .norca-mr-step.norca-region-#{$i} {
-    border-top-color: var(--norca-region-#{$i});
-  }
-}
-
 .norca-scale-event {
   padding: 0.75rem 1rem;
   border-top: 1px solid var(--tblr-border-color);

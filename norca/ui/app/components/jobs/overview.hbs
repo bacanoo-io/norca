@@ -37,13 +37,6 @@
       {{#if @job.parameterized}}
         <g.Item @title="Payload" data-test-job-stat="payload">{{or @job.parameterizedDetails.Payload "optional"}}</g.Item>
       {{/if}}
-      {{#if this.multiregionRegions.length}}
-        <g.Item @title="Regions" data-test-job-stat="regions">
-          {{#each this.multiregionRegions as |region|}}
-            <span class="norca-region me-1">{{region}}</span>
-          {{/each}}
-        </g.Item>
-      {{/if}}
       {{#if (and (can "list variables") @job.pathLinkedVariable)}}
         <g.Item @title="Variables" data-test-job-stat="variables">
           <LinkTo @route="variables.variable" @model={{@job.pathLinkedVariable.id}}>{{@job.pathLinkedVariable.path}}</LinkTo>

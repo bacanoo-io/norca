@@ -20,13 +20,6 @@
   <@r.Cell @key="type" data-test-job-type>{{@job.displayType.type}}</@r.Cell>
   <@r.Cell @key="nodePool" data-test-job-node-pool>{{or @job.nodePool "-"}}</@r.Cell>
   <@r.Cell @key="priority" class="tabular-nums" data-test-job-priority>{{@job.priority}}</@r.Cell>
-  <@r.Cell @key="regions" data-test-job-regions>
-    {{#each @job.multiregionRegions as |region|}}
-      <span class="norca-region me-1">{{region}}</span>
-    {{else}}
-      <span class="text-secondary">–</span>
-    {{/each}}
-  </@r.Cell>
   <@r.Cell @key="owner" data-test-job-owner>
     {{#if this.owner}}
       <Ui::Badge @color="purple" @icon={{if (eq this.owner.kind "release") "package" "box"}}>

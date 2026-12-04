@@ -32,7 +32,7 @@ function deploymentItem(event) {
   let tone = 'info';
   if (status === 'successful') tone = 'success';
   if (status === 'failed' || status === 'cancelled') tone = 'danger';
-  if (status === 'paused' || status === 'blocked') tone = 'warning';
+  if (status === 'paused') tone = 'warning';
   return {
     icon: 'git-branch',
     tone,

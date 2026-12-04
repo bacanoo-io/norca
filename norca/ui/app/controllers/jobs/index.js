@@ -89,7 +89,6 @@ export default class IndexController extends Controller.extend(
       { key: 'type', label: 'Type', sortable: true },
       { key: 'nodePool', label: 'Node pool', sortable: true },
       { key: 'priority', label: 'Priority', sortable: true },
-      { key: 'regions', label: 'Regions', hidden: true },
       { key: 'owner', label: 'Managed by' },
       { key: 'groups', label: 'Groups' },
       { key: 'summary', label: 'Summary' }

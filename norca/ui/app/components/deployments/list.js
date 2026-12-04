@@ -21,8 +21,7 @@ import LocalList from 'nomad-ui/utils/local-list';
 const POLL_MS = 30000;
 
 /**
- * Deployments across jobs and the regions in scope, newest first, with the
- * multiregion rollouts in progress shown per region on top.
+ * Deployments across jobs and the regions in scope, newest first.
  */
 export default class DeploymentsList extends Component {
   @service token;
@@ -71,33 +70,6 @@ export default class DeploymentsList extends Component {
 
   get rows() {
     return this.showAll ? this.all : this.all.filter((d) => d.isActive);
-  }
-
-  // One entry per multiregion rollout in progress (namespace, job,
-  // version). A rollout stays on the page once shown: when the region in
-  // scope finishes, the other regions may still be rolling out.
-  @tracked shownRollouts = [];
-
-  get rollouts() {
-    return this.shownRollouts;
-  }
-
-  rememberRollouts() {
-    const seen = new Map(this.shownRollouts.map((r) => [r.key, r]));
-    for (const d of this.all) {
-      if (!d.IsMultiregion || !d.isActive) continue;
-      const key = `${d.Namespace}/${d.JobID}/${d.JobVersion}`;
-      if (!seen.has(key))
-        seen.set(key, {
-          key,
-          job: d.JobID,
-          namespace: d.Namespace || 'default',
-          version: d.JobVersion,
-          homeRegion: d.region,
-        });
-    }
-    if (seen.size !== this.shownRollouts.length)
-      this.shownRollouts = [...seen.values()];
   }
 
   get columns() {
@@ -156,7 +128,6 @@ export default class DeploymentsList extends Component {
     );
     if (this.isDestroying || this.isDestroyed) return;
     this.regions = regions;
-    this.rememberRollouts();
     this.isLoading = false;
   }
 
@@ -164,7 +135,6 @@ export default class DeploymentsList extends Component {
     const fresh = await this.loadRegion(region);
     if (this.isDestroying || this.isDestroyed) return fresh;
     this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    this.rememberRollouts();
     return fresh;
   }
 
@@ -210,10 +180,5 @@ export default class DeploymentsList extends Component {
   @action
   setShowAll(value) {
     this.showAll = value;
-  }
-
-  @action
-  refresh() {
-    return this.load();
   }
 }
