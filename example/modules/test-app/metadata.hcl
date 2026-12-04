@@ -7,7 +7,7 @@
 module {
   name        = "test-app"
   version     = "0.4.0"
-  description = "A small test web application (the official nginx image) that shows Norca features: secrets from the built-in store (secret block and Vault-style template reads), health check roles, disruption budget, cross-job anti-affinity, a typed scaling policy for the built-in autoscaler, the native service catalog, optional native mTLS sidecar and multiregion deployment."
+  description = "A small test web application (the official nginx image) that shows Norca features: secrets from the built-in store (secret block and Vault-style template reads), health check roles, disruption budget, cross-job anti-affinity, a typed scaling policy for the built-in autoscaler, the native service catalog and optional native mTLS sidecar."
   url         = "https://nginx.org"
   license     = "BSD-2-Clause" # nginx; the official image is referenced, not shipped
   category    = "application"
@@ -35,9 +35,5 @@ ui {
   tab "networking" {
     label = "Networking"
     icon  = "network"
-  }
-  tab "multiregion" {
-    label = "Multiregion"
-    icon  = "world"
   }
 }

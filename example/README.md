@@ -19,7 +19,7 @@ LoadBalancer operator, the mTLS gateway) come from the
 | [01-local-dev](01-local-dev/README.md) | 1, `norca agent -dev` | try the features in minutes: web UI, catalog, DNS, Consul-compatible API and KV, secrets, autoscaler; nothing persists |
 | [02-single-node](02-single-node/README.md) | 1 (server + client) | run a small, secured installation: TLS, ACLs, gossip encryption, the `shares` seal, backups to RustFS, quotas, admission |
 | [03-three-node](03-three-node/README.md) | 3 (server + client each) | run a highly available region: unseal per server, native mTLS and intentions, network rules, placement rules over datacenters, drains, operators |
-| [04-multi-region](04-multi-region/README.md) | 3 per region | federate regions (one per cloud): ACL and secret replication, multiregion deployments, cross-region mTLS gateway, a release of a module per region |
+| [04-multi-region](04-multi-region/README.md) | 3 per region | federate regions (one per cloud): ACL and secret replication, one job per region, cross-region mTLS gateway, a release of a module per region |
 
 Each scenario builds on the previous one; read 02 before 03 and 03 before 04.
 
@@ -204,7 +204,7 @@ Only available features are used; see the [feature table](../README.md#feature-s
 | Operator framework: object kind, objects, LoadBalancer operator module | | | ✓ | |
 | Modules of the [global registry](#the-module-registry): `rustfs`, `loadbalancer-operator`, `mtls-gateway`, `openobserve`, `otel-collector` | | ✓ | ✓ | ✓ (gateway) |
 | System bus (`norca operator bus status`), usage history in the metrics store | ✓ | ✓ | ✓ | ✓ (per region) |
-| Federation, ACL replication, multiregion deployment, `norca deployment run` | | | | ✓ |
+| Federation, ACL replication, one job per region | | | | ✓ |
 | Releases of Rigger (`rigger install`, `rigger release status/history/uninstall`), variable `validation` and `rule` blocks | ✓ | ✓ | ✓ | ✓ (per region) |
 | Registries of the cluster, catalog and install form in the web UI | ✓ | ✓ | ✓ | ✓ (per region) |
 | Observability: `openobserve`, `otel-collector` modules (metrics of the nodes and the platform, OTLP), agent `telemetry` | | ✓ (no TLS) | ✓ (Norca's certificates) | ✓ (per region) |

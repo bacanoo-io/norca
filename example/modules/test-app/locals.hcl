@@ -2,8 +2,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
 locals {
-  multiregion = length(var.multiregion) > 0
-
   # In sidecar mode the application port is not mapped to the host: the
   # client checks it on the address of the allocation. null leaves the
   # attribute out.

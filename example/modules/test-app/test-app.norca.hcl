@@ -18,28 +18,6 @@ job "test-app" {
     team = var.team
   }
 
-  # Multiregion deployment: the job is registered in every region with the
-  # same version and rolled out region by region.
-  dynamic "multiregion" {
-    for_each = local.multiregion ? [1] : []
-
-    content {
-      strategy {
-        max_parallel = var.multiregion_max_parallel
-        on_failure   = var.multiregion_on_failure
-      }
-
-      dynamic "region" {
-        for_each = var.multiregion
-        labels   = [region.value.name]
-
-        content {
-          count = region.value.count
-        }
-      }
-    }
-  }
-
   update {
     max_parallel     = 1
     health_check     = "checks"
@@ -49,8 +27,7 @@ job "test-app" {
   }
 
   group "web" {
-    # 0 with multiregion: every region uses the count of its region block.
-    count = local.multiregion ? 0 : var.count
+    count = var.count
 
     network {
       mode = var.network_mode

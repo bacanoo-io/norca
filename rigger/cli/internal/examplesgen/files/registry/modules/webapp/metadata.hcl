@@ -50,9 +50,8 @@ module {
 
     # Features of the servers the module uses: releases, release-hooks,
     # custom-objects, admission-cel, admission-webhooks,
-    # admission-release-signatures, quotas, multiregion-deployments,
-    # native-service-catalog, backups, secret-store, mtls, object-webhooks,
-    # object-migrations, object-limits.
+    # admission-release-signatures, quotas, native-service-catalog, backups,
+    # secret-store, mtls, object-webhooks, object-migrations, object-limits.
     features = ["releases", "release-hooks", "secret-store"]
 
     # Another module that must be installed too: by the same stack, or as a

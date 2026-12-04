@@ -393,60 +393,6 @@ variable "mtls_sidecar" {
 }
 
 # ---------------------------------------------------------------------------
-# Multiregion deployment
-# ---------------------------------------------------------------------------
-
-variable "multiregion" {
-  type = list(object({
-    name  = string
-    count = number
-  }))
-  default     = []
-  description = "Regions of a multiregion deployment, in rollout order, e.g. [{name = \"eu-1\", count = 2}, {name = \"eu-2\", count = 1}]. Empty renders no multiregion block. With regions, the group count is 0 so that every region uses its own count."
-
-  ui {
-    tab    = "multiregion"
-    group  = "Regions"
-    order  = 1
-    widget = "object-list"
-  }
-}
-
-variable "multiregion_max_parallel" {
-  type        = number
-  default     = 1
-  description = "Number of regions that deploy at the same time."
-
-  validation {
-    min     = 0
-    integer = true
-  }
-
-  ui {
-    tab   = "multiregion"
-    group = "Strategy"
-    order = 2
-  }
-}
-
-variable "multiregion_on_failure" {
-  type        = string
-  default     = "fail_all"
-  description = "on_failure of the multiregion strategy: \"fail_all\" or \"fail_local\"."
-
-  validation {
-    one_of = ["fail_all", "fail_local"]
-  }
-
-  ui {
-    tab    = "multiregion"
-    group  = "Strategy"
-    order  = 3
-    widget = "segmented"
-  }
-}
-
-# ---------------------------------------------------------------------------
 # Rules across variables
 # ---------------------------------------------------------------------------
 
@@ -461,26 +407,11 @@ rule "scaling_bounds" {
 }
 
 rule "count_within_scaling" {
-  condition     = !var.scaling_enabled || length(var.multiregion) > 0 || (var.count >= var.scaling_min && var.count <= var.scaling_max)
+  condition     = !var.scaling_enabled || (var.count >= var.scaling_min && var.count <= var.scaling_max)
   error_message = "count must be between scaling_min and scaling_max with scaling_enabled."
 }
 
 rule "mtls_needs_bridge" {
   condition     = !var.mtls_sidecar || var.network_mode == "bridge"
   error_message = "mtls_sidecar needs network_mode = \"bridge\"."
-}
-
-rule "multiregion_regions" {
-  condition     = alltrue([for r in var.multiregion : r.name != "" && r.count >= 0 && floor(r.count) == r.count])
-  error_message = "multiregion: every region needs a name and a whole count of 0 or more."
-}
-
-rule "multiregion_unique" {
-  condition     = length(distinct([for r in var.multiregion : r.name])) == length(var.multiregion)
-  error_message = "multiregion: a region is listed more than once."
-}
-
-rule "multiregion_no_scaling" {
-  condition     = length(var.multiregion) == 0 || !var.scaling_enabled
-  error_message = "scaling_enabled must be false with multiregion."
 }

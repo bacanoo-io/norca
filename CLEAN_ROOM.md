@@ -184,6 +184,11 @@ of the 45 BUSL files, and HashiCorp's implementation is not public, so there
 is no file to compare them with. The import commit is not in the `bugfix`
 set.
 
+**Removed on 2026-12-04.** Norca no longer has multi-region jobs: a job runs in
+one region. The files of the table above, their tests, and the multi-region
+parts of the CLI, the API, Rigger, the autoscaler and the UI were deleted.
+This section stays as the record of what was written and audited.
+
 ## Server roles and standby servers
 
 Nomad v1.6.5 (MPL 2.0) contains only the public side of non-voting servers:

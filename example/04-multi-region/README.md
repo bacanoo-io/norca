@@ -13,9 +13,9 @@ its own datacenter (`dc-a`, `dc-b`, `dc-c`, one per availability zone).
 Every region has its own Raft, seal, secret store and backups; the outage of
 one region does not stop the other.
 
-This shows: federation with ACL and secret replication, a multiregion deployment of
-the test application (one version, rolled out region by region), native
-mTLS across regions through a gateway installed as a release in each
+This shows: federation with ACL and secret replication, one job per region
+(the test application installed as a release in each region on its own),
+native mTLS across regions through a gateway installed as a release in each
 region, and per-region backups.
 
 A third region is added the same way as `eu-2`.
@@ -37,7 +37,6 @@ A third region is added the same way as `eu-2`.
 | [region-eu-1.hcl](region-eu-1.hcl) | Region, certificate and authoritative region of the eu-1 nodes (`/etc/norca.d/region.hcl`) |
 | [region-eu-2.hcl](region-eu-2.hcl) | Same for eu-2, with the replication token, the join address in eu-1 and the catalog token of the clients |
 | [quota-apps.hcl](quota-apps.hcl) | The quota of `apps` with a limit per region |
-| [test-app-multiregion.hcl](test-app-multiregion.hcl) | Values of the [test-app module](../modules/test-app/README.md) as a multiregion job |
 | [mtls-gateway.norca.hcl](mtls-gateway.norca.hcl) | The mTLS gateway of a region as a plain job (what the [mtls-gateway module](https://github.com/bacanoo-io/norca-registry/blob/main/modules/mtls-gateway/README.md) renders with its defaults) |
 | [probe-eu-2.norca.hcl](probe-eu-2.norca.hcl) | The probe in eu-2, reading test-api of eu-1 |
 
@@ -133,28 +132,30 @@ norca secret put -region eu-1 -namespace apps -replicate test-app/db username=ap
 norca secret info -region eu-2 -namespace apps test-app/db    # Replicated From
 ```
 
-### 5. Multiregion deployment of test-app
+### 5. test-app in each region
+
+A job runs in one region. Rigger installs a release in one region too, so
+each region gets its own release of test-app, with the values of
+[03](../03-three-node/README.md) (`test-app.hcl`) and the failover list
+explained below:
 
 ```shell
-norca rigger install ../modules/test-app -name test-app -namespace apps \
-  -region eu-1 -f test-app-multiregion.hcl
-norca rigger release status test-app -namespace apps -region eu-1
+norca rigger install ../modules/test-app -name test-app -namespace apps -region eu-1 \
+  -f ../03-three-node/test-app.hcl -var 'discovery_failover=["eu-1", "eu-2"]'
+norca rigger install ../modules/test-app -name test-app -namespace apps -region eu-2 \
+  -f ../03-three-node/test-app.hcl -var 'discovery_failover=["eu-1", "eu-2"]'
+norca rigger release status test-app -namespace apps -region eu-2
 ```
 
-Rigger installs a release in one region, here eu-1. The `multiregion` block
-of the job registers it in both regions with the same version; eu-1 deploys
-first (`max_parallel = 1`), eu-2 starts when eu-1 is healthy, and with
-`on_failure = "fail_all"` a failure in one region fails the deployment in
-both.
+The two jobs are independent: each region schedules and deploys its own,
+Norca keeps no link between them, and a failure in one region does not touch
+the other. A difference between the regions (a count, a datacenter, a
+node pool) is a value of the install (`-var`, `-f`) or a variable of a job
+file (`norca job run -var`, `-var-file`).
 
 ```shell
 norca deployment list -region eu-1 -namespace apps
-norca deployment list -region eu-2 -namespace apps          # pending or blocked until eu-1 is done
-norca deployment status -region eu-2 -namespace apps <deployment ID>
-
-# A deployment that waits for its turn while its peer region was unreachable
-# can be started by hand:
-norca deployment run -region eu-2 -namespace apps <deployment ID>
+norca deployment list -region eu-2 -namespace apps
 ```
 
 Discovery across regions (`discovery { prefer = "datacenter", min_local = 2,
@@ -165,8 +166,8 @@ all, e.g. while every eu-2 instance fails its readiness check, the answer comes
 from the next region of the list (the caller's own region is skipped). The
 overflow fraction left unset in the job is filled in by each region's servers
 from their own `native_service_discovery { default_overflow_fraction }`
-(`region-eu-*.hcl`), so the copies of the job in the two regions can differ
-if the settings do:
+(`region-eu-*.hcl`), so the jobs of the two regions can differ if the
+settings do:
 
 ```shell
 dig @127.0.0.1 -p 8600 test-app.service.apps.norca SRV   # on an eu-2 node: eu-2 instances
@@ -237,7 +238,7 @@ the collectors scrape; the mTLS gateways have metrics with
 norca job stop -region eu-2 -namespace apps -purge probe
 norca rigger release uninstall test-api -namespace apps -region eu-1
 norca rigger release uninstall test-app -namespace apps -region eu-1
-norca job stop -region eu-2 -namespace apps -purge -yes test-app   # the copy of the job in eu-2, which the release of eu-1 does not own
+norca rigger release uninstall test-app -namespace apps -region eu-2
 norca rigger release uninstall mtls-gateway -region eu-1
 norca rigger release uninstall mtls-gateway -region eu-2
 ```
@@ -250,10 +251,10 @@ Either region's UI shows the whole federation:
 
 - **Servers and regions**: both regions, their servers and leaders; the
   region switcher.
-- **Deployments**: the multiregion deployment of test-app with the state of
-  each region (pending, blocked, running, successful).
-- **Packages**: the releases of each region (`test-app` and `test-api` in
-  eu-1, `mtls-gateway` in both); the
+- **Deployments**: the deployment of test-app in each region, each with its
+  own state.
+- **Packages**: the releases of each region (`test-app` in both, `test-api`
+  in eu-1, `mtls-gateway` in both); the
   [registries](../README.md#the-catalog-in-the-web-ui) are per region (sync
   `global` in each).
 - **Intentions and rules**: the intention `probe → test-api` in eu-1.

@@ -79,7 +79,7 @@ Rigger implements them anew; the column says what Rigger does differently.
 | --- | --- | --- |
 | Variable schema: `type`, `default`, `description`, `validation { pattern, min, max, min_items, unique, ... }`, `ui { tab, group, widget, show_if, ... }`, `secret { path, item }`, cross-variable `rule` blocks | the pack manager | validation of list items by key added (section 6.2), so no check is left outside the schema |
 | The install form: a JSON Schema synthesized from the variables | the pack manager and the UI | hints are explicit; no guessing of tabs, widgets and categories from names |
-| Releases on the server: revisions, history, rollback, hooks, drift check, ownership, multi-region, the fixed order of resource kinds | the Norca server | used as they are through the API; Rigger adds release dependencies on its side |
+| Releases on the server: revisions, history, rollback, hooks, drift check, ownership, the fixed order of resource kinds | the Norca server | used as they are through the API; Rigger adds release dependencies on its side |
 | Resource kinds a package may hold: namespace, quota, ACL policy (bound to a job), variable, object kind, admission policy, external service, object, job | the pack manager, the operator packs of the registry | typed blocks instead of file suffixes |
 | Signing: ECDSA P-256 keys in the cosign format, key ID = SHA-256 of the public key, trust policy `require_signature` + `public_keys`, re-verification of cached content | the pack manager | what is signed changes (section 8.1); existing keys stay usable |
 | Tree digest: SHA-256 over the sorted `<file hash>  <path>` lines | the pack manager | becomes *the* identity of a package version |
@@ -2255,7 +2255,7 @@ Phase 2 as built (2026-11-18), checked against a dev agent
   secrets.
 - Left for later phases: `requires` of modules checked by Rigger (the server
   checks `norca` and `features`), a saved plan (`-out`), the journal of
-  12.6, the multi-region install.
+  12.6. A release targets one region.
 
 Phase 3 as built (2026-11-18):
 

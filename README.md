@@ -150,7 +150,6 @@ State of 2026-11-17. A review of the Norca-specific code in November 2026 found 
 | DNS records that follow the cluster (`DNSRecord`, the `norca-dns` operator; `rfc2136` zones) | Implemented (alpha) | [DNS records](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/dns-records.md) |
 | System bus: NATS with JetStream embedded in the servers | Implemented (alpha) | [system bus][bus] |
 | Change data capture (consumers of the change streams over the system bus) | Implemented (alpha), phases 1–3 | [change data capture](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/change-data-capture.md) |
-| Multiregion deployments | Implemented (alpha) | [development plan][plan] |
 | Server roles: observers and hot standby servers | Implemented (alpha), phases 1–4 | [server roles plan][roles] |
 | Backup and restore (scheduled, encrypted, selective and full restore, web UI) | Implemented (alpha), phases 1–4 | [backup plan][backup] |
 | Service discovery without Consul (catalog, built-in DNS, Consul-compatible read layer, external services) | Implemented (alpha), phases 1–4 | [Consul independence plan][consul] |

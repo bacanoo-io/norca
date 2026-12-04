@@ -25,8 +25,7 @@ The job is built to show Norca features through its variables:
 | Cross-job anti-affinity | `separate { selector { app = <job_name> } scope required }` | `separate_scope`, `separate_required` |
 | Typed scaling policy | `scaling { engine = "builtin" policy { check "cpu" { metric = "norca.cpu" strategy = "target-value" target } } }` | `scaling_enabled`, `scaling_min`, `scaling_max`, `scaling_cpu_target` |
 | Native mTLS | `mtls { mode = "sidecar" }`: Envoy sidecar, the app port is not mapped to the host, the checks address the allocation | `mtls_sidecar` |
-| Multiregion deployment | `multiregion { strategy region ... }`, group `count = 0` | `multiregion`, `multiregion_max_parallel`, `multiregion_on_failure` |
-| Constraints and rules | `validation` blocks of the variables and `rule` blocks across variables (`count` within the scaling bounds, `mtls_sidecar` only with bridge networking, multiregion without scaling, no `:latest` image), checked before anything is applied; the `ui` blocks and the tabs in `metadata.hcl` lay out the install form of the web UI for a module of a registry | – |
+| Constraints and rules | `validation` blocks of the variables and `rule` blocks across variables (`count` within the scaling bounds, `mtls_sidecar` only with bridge networking, no `:latest` image), checked before anything is applied; the `ui` blocks and the tabs in `metadata.hcl` lay out the install form of the web UI for a module of a registry | – |
 
 The job meta `app = <job_name>` and `team` are what the network policies,
 `colocate`/`separate` selectors and admission policies of the examples match.
@@ -54,8 +53,7 @@ The scenarios have value files for it:
 [01-local-dev/test-app.hcl](../../01-local-dev/test-app.hcl),
 [02-single-node/test-app.hcl](../../02-single-node/test-app.hcl),
 [03-three-node/test-app.hcl](../../03-three-node/test-app.hcl) and
-[test-api.hcl](../../03-three-node/test-api.hcl),
-[04-multi-region/test-app-multiregion.hcl](../../04-multi-region/test-app-multiregion.hcl).
+[test-api.hcl](../../03-three-node/test-api.hcl).
 
 ## Variables
 
@@ -69,9 +67,8 @@ See [variables.hcl](variables.hcl); the most important:
 | `secrets_enabled` | `true` | |
 | `disruption_max_unavailable` | `"1"` | empty removes the block |
 | `separate_scope` | `""` | e.g. `"$${node.datacenter}"` in value files |
-| `scaling_enabled` | `true` | needs `server { autoscaler { enabled = true } }`; `false` with `multiregion` |
+| `scaling_enabled` | `true` | needs `server { autoscaler { enabled = true } }` |
 | `mtls_sidecar` | `false` | needs `network_mode = "bridge"` |
-| `multiregion` | `[]` | `[{ name = "eu-1", count = 2 }, ...]` |
 
 The namespace and the region of the job are those of the release
 (`-namespace`, `-region` of `install`). `${...}` in value files must be

@@ -63,8 +63,8 @@ test "defaults" {
   }
 
   assert {
-    condition     = length(resource.job.test-app.multiregion) == 0 && length(resource.job.test-app.group.web.separate) == 0
-    error_message = "no multiregion and no separate block by default"
+    condition     = length(resource.job.test-app.group.web.separate) == 0
+    error_message = "no separate block by default"
   }
 }
 
@@ -131,38 +131,6 @@ test "behind an mTLS sidecar, without secrets and scaling" {
   }
 }
 
-test "a multiregion deployment" {
-  values = {
-    multiregion = [
-      { name = "eu-1", count = 3 },
-      { name = "eu-2", count = 2 },
-    ]
-    scaling_enabled    = false
-    discovery_prefer   = "datacenter"
-    discovery_failover = ["eu-1", "eu-2"]
-  }
-
-  assert {
-    condition     = resource.job.test-app.multiregion[0].region.eu-1.count == 3 && resource.job.test-app.multiregion[0].region.eu-2.count == 2
-    error_message = "every region of the values has its count"
-  }
-
-  assert {
-    condition     = resource.job.test-app.multiregion[0].strategy.max_parallel == 1 && resource.job.test-app.multiregion[0].strategy.on_failure == "fail_all"
-    error_message = "the strategy has its defaults"
-  }
-
-  assert {
-    condition     = resource.job.test-app.group.web.count == 0
-    error_message = "the group count is 0: every region uses its own"
-  }
-
-  assert {
-    condition     = resource.job.test-app.group.web.service.discovery[0].failover == ["eu-1", "eu-2"]
-    error_message = "lookups fail over to the regions of the values"
-  }
-}
-
 test "a count outside the scaling bounds is refused" {
   values = {
     count = 6
@@ -186,14 +154,6 @@ test "a sidecar without bridge networking is refused" {
   }
 
   expect_error = "mtls_sidecar needs network_mode"
-}
-
-test "multiregion with the autoscaler is refused" {
-  values = {
-    multiregion = [{ name = "eu-1", count = 1 }]
-  }
-
-  expect_error = "scaling_enabled must be false with multiregion"
 }
 
 test "an unknown network mode is refused" {

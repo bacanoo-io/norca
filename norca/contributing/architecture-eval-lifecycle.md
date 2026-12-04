@@ -28,8 +28,6 @@ have been written to the state store of the server nodes.
 * Note: The scheduler is very fast! This means that once the CLI gets a
   response it can immediately start making queries to get information
   about the next steps.
-* Note: This workflow is different for Multi-Region Deployments (found in Nomad
-  Enterprise). That will be documented separately.
 
 The diagram below shows this initial synchronous phase. Note here that there's
 no scheduling happening yet, so no Allocation (or Deployment) has been created.

@@ -1,3 +1,9 @@
+## Unreleased
+
+REMOVED:
+
+* jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
+
 ## 1.6.5 (December 13, 2023)
 
 BUG FIXES:
