@@ -876,10 +876,6 @@ type JobRegisterRequest struct {
 	// Eval is the evaluation that is associated with the job registration
 	Eval *Evaluation
 
-	// Deployment is the deployment to be create when the job is registered. If
-	// there is an active deployment for the job it will be canceled.
-	Deployment *Deployment
-
 	WriteRequest
 }
 

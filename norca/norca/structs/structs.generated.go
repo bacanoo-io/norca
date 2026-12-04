@@ -308255,9 +308255,9 @@ func (x *JobRegisterRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(19)
+				r.WriteArrayStart(18)
 			} else {
-				r.WriteMapStart(19)
+				r.WriteMapStart(18)
 			}
 			var yyn3 bool
 			if x.Submission == nil {
@@ -308560,42 +308560,6 @@ func (x *JobRegisterRequest) CodecEncodeSelf(e *codec1978.Encoder) {
 						r.EncodeNil()
 					} else {
 						x.Eval.CodecEncodeSelf(e)
-					}
-				}
-			}
-			var yyn39 bool
-			if x.Deployment == nil {
-				yyn39 = true
-				goto LABEL39
-			}
-		LABEL39:
-			if yyr2 || yy2arr2 {
-				if yyn39 {
-					r.WriteArrayElem()
-					r.EncodeNil()
-				} else {
-					r.WriteArrayElem()
-					if x.Deployment == nil {
-						r.EncodeNil()
-					} else {
-						x.Deployment.CodecEncodeSelf(e)
-					}
-				}
-			} else {
-				r.WriteMapElemKey()
-				if z.IsJSONHandle() {
-					z.WriteStr("\"Deployment\"")
-				} else {
-					r.EncodeStringEnc(codecSelferCcUTF8100, `Deployment`)
-				}
-				r.WriteMapElemValue()
-				if yyn39 {
-					r.EncodeNil()
-				} else {
-					if x.Deployment == nil {
-						r.EncodeNil()
-					} else {
-						x.Deployment.CodecEncodeSelf(e)
 					}
 				}
 			}
@@ -308906,18 +308870,6 @@ func (x *JobRegisterRequest) codecDecodeSelfFromMap(l int, d *codec1978.Decoder)
 
 				x.Eval.CodecDecodeSelf(d)
 			}
-		case "Deployment":
-			if r.TryDecodeAsNil() {
-				if true && x.Deployment != nil {
-					x.Deployment = nil
-				}
-			} else {
-				if x.Deployment == nil {
-					x.Deployment = new(Deployment)
-				}
-
-				x.Deployment.CodecDecodeSelf(d)
-			}
 		case "Region":
 			if r.TryDecodeAsNil() {
 				x.WriteRequest.Region = ""
@@ -308965,16 +308917,16 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj23 int
-	var yyb23 bool
-	var yyhl23 bool = l >= 0
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	var yyj22 int
+	var yyb22 bool
+	var yyhl22 bool = l >= 0
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -308990,13 +308942,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 
 		x.Submission.CodecDecodeSelf(d)
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309012,13 +308964,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 
 		x.Job.CodecDecodeSelf(d)
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309028,13 +308980,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.EnforceIndex = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309044,13 +308996,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.JobModifyIndex = (uint64)(r.DecodeUint64())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309060,13 +309012,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.PreserveCounts = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309076,13 +309028,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.ResetCounts = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309092,13 +309044,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.PolicyOverride = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309108,13 +309060,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.ScaleGroup = (string)(r.DecodeString())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309130,13 +309082,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 
 		x.ScalingEvent.CodecDecodeSelf(d)
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309146,13 +309098,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.DryRunCapacity = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309162,13 +309114,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.EvalPriority = (int)(z.C.IntV(r.DecodeInt64(), codecSelferBitsize100))
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309184,35 +309136,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 
 		x.Eval.CodecDecodeSelf(d)
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
-		r.ReadArrayEnd()
-		return
-	}
-	r.ReadArrayElem()
-	if r.TryDecodeAsNil() {
-		if true && x.Deployment != nil {
-			x.Deployment = nil
-		}
-	} else {
-		if x.Deployment == nil {
-			x.Deployment = new(Deployment)
-		}
-
-		x.Deployment.CodecDecodeSelf(d)
-	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
-	} else {
-		yyb23 = r.CheckBreak()
-	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309222,13 +309152,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Region = (string)(r.DecodeString())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309238,13 +309168,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Namespace = (string)(r.DecodeString())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309254,13 +309184,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.AuthToken = (string)(r.DecodeString())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309270,13 +309200,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.IdempotencyToken = (string)(r.DecodeString())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309286,13 +309216,13 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 	} else {
 		x.Forwarded = (bool)(r.DecodeBool())
 	}
-	yyj23++
-	if yyhl23 {
-		yyb23 = yyj23 > l
+	yyj22++
+	if yyhl22 {
+		yyb22 = yyj22 > l
 	} else {
-		yyb23 = r.CheckBreak()
+		yyb22 = r.CheckBreak()
 	}
-	if yyb23 {
+	if yyb22 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -309303,17 +309233,17 @@ func (x *JobRegisterRequest) codecDecodeSelfFromArray(l int, d *codec1978.Decode
 		x.TraceParent = (string)(r.DecodeString())
 	}
 	for {
-		yyj23++
-		if yyhl23 {
-			yyb23 = yyj23 > l
+		yyj22++
+		if yyhl22 {
+			yyb22 = yyj22 > l
 		} else {
-			yyb23 = r.CheckBreak()
+			yyb22 = r.CheckBreak()
 		}
-		if yyb23 {
+		if yyb22 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj23-1, "")
+		z.DecStructFieldNotFound(yyj22-1, "")
 	}
 	r.ReadArrayEnd()
 }
