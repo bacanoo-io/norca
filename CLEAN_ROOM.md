@@ -186,8 +186,9 @@ set.
 
 **Removed on 2026-12-04.** Norca no longer has multi-region jobs: a job runs in
 one region. The files of the table above, their tests, and the multi-region
-parts of the CLI, the API, Rigger, the autoscaler and the UI were deleted.
-This section stays as the record of what was written and audited.
+parts of the CLI, the API, Rigger, the autoscaler and the UI were deleted
+(norca commits `dc54064a0` to `8083662e4`). This section stays as the record
+of what was written and audited.
 
 ## Server roles and standby servers
 
