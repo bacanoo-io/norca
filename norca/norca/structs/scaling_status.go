@@ -27,9 +27,9 @@ type ScalingPolicyStatus struct {
 	Direction string
 
 	// Outcome is "scaled", "none", "held" or "error". HoldReason says why an
-	// evaluation was held ("deployment", "canary", "multiregion",
-	// "cooldown", "suspended", "settling", "no data", "quota", "rate
-	// limit", "schedule", ...), HoldSince since when without a break (Unix
+	// evaluation was held ("deployment", "canary", "cooldown",
+	// "suspended", "settling", "no data", "quota", "rate limit",
+	// "schedule", ...), HoldSince since when without a break (Unix
 	// nanoseconds), and Message gives the detail of a hold or an error.
 	Outcome    string
 	HoldReason string

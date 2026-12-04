@@ -880,14 +880,6 @@ type JobRegisterRequest struct {
 	// there is an active deployment for the job it will be canceled.
 	Deployment *Deployment
 
-	// MultiregionRegistration is set for a job with a multiregion block that
-	// must not be sent on to the other regions of the job: to
-	// MultiregionRegistrationPeer on the per-region registrations of a
-	// multiregion rollout, or to MultiregionRegistrationLocal to register the
-	// job only in the receiving region. When empty, the receiving region sends
-	// a multiregion job to all of its regions.
-	MultiregionRegistration string
-
 	WriteRequest
 }
 
@@ -900,10 +892,6 @@ type JobDeregisterRequest struct {
 	// whether the job is just marked as stopped and will be removed by the
 	// garbage collector
 	Purge bool
-
-	// Global controls whether all regions of a multi-region job are
-	// deregistered. It is ignored for single-region jobs.
-	Global bool
 
 	// EvalPriority is an optional priority to use on any evaluation created as
 	// a result on this job deregistration. This value must be between 1-100
@@ -1540,25 +1528,8 @@ type DeploymentPauseRequest struct {
 	WriteRequest
 }
 
-// DeploymentRunRequest is used to remotely start a pending deployment.
-// Used only for multiregion deployments.
+// DeploymentRunRequest is used to start a pending deployment.
 type DeploymentRunRequest struct {
-	DeploymentID string
-
-	WriteRequest
-}
-
-// DeploymentUnblockRequest is used to remotely unblock a deployment.
-// Used only for multiregion deployments.
-type DeploymentUnblockRequest struct {
-	DeploymentID string
-
-	WriteRequest
-}
-
-// DeploymentCancelRequest is used to remotely cancel a deployment.
-// Used only for multiregion deployments.
-type DeploymentCancelRequest struct {
 	DeploymentID string
 
 	WriteRequest
@@ -4665,8 +4636,6 @@ type Job struct {
 	// Update provides defaults for the TaskGroup Update blocks
 	Update UpdateStrategy
 
-	Multiregion *Multiregion
-
 	// Periodic is used to define the interval the job is run at.
 	Periodic *PeriodicConfig
 
@@ -4807,10 +4776,6 @@ func (j *Job) Canonicalize() {
 		j.ParameterizedJob.Canonicalize()
 	}
 
-	if j.Multiregion != nil {
-		j.Multiregion.Canonicalize()
-	}
-
 	if j.Periodic != nil {
 		j.Periodic.Canonicalize()
 	}
@@ -4827,7 +4792,6 @@ func (j *Job) Copy() *Job {
 	nj.Datacenters = slices.Clone(nj.Datacenters)
 	nj.Constraints = CopySliceConstraints(nj.Constraints)
 	nj.Affinities = CopySliceAffinities(nj.Affinities)
-	nj.Multiregion = nj.Multiregion.Copy()
 
 	if j.TaskGroups != nil {
 		tgs := make([]*TaskGroup, len(nj.TaskGroups))
@@ -4848,7 +4812,7 @@ func (j *Job) Copy() *Job {
 func (j *Job) Validate() error {
 	var mErr multierror.Error
 
-	if j.Region == "" && j.Multiregion == nil {
+	if j.Region == "" {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing job region"))
 	}
 	if j.ID == "" {
@@ -4873,7 +4837,7 @@ func (j *Job) Validate() error {
 	default:
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Invalid job type: %q", j.Type))
 	}
-	if len(j.Datacenters) == 0 && !j.IsMultiregion() {
+	if len(j.Datacenters) == 0 {
 		mErr.Errors = append(mErr.Errors, errors.New("Missing job datacenters"))
 	} else {
 		for _, v := range j.Datacenters {
@@ -4978,12 +4942,6 @@ func (j *Job) Validate() error {
 		}
 
 		if err := j.ParameterizedJob.Validate(); err != nil {
-			mErr.Errors = append(mErr.Errors, err)
-		}
-	}
-
-	if j.Multiregion != nil {
-		if err := j.Multiregion.Validate(j.Type, j.Datacenters); err != nil {
 			mErr.Errors = append(mErr.Errors, err)
 		}
 	}
@@ -5109,7 +5067,6 @@ func (j *Job) Stub(summary *JobSummary, fields *JobStubFields) *JobListStub {
 		Name:              j.Name,
 		Datacenters:       j.Datacenters,
 		NodePool:          j.NodePool,
-		Multiregion:       j.Multiregion,
 		Type:              j.Type,
 		Priority:          j.Priority,
 		Periodic:          j.IsPeriodic(),
@@ -5147,11 +5104,6 @@ func (j *Job) IsPeriodicActive() bool {
 // IsParameterized returns whether a job is parameterized job.
 func (j *Job) IsParameterized() bool {
 	return j.ParameterizedJob != nil && !j.Dispatched
-}
-
-// IsMultiregion returns whether a job is multiregion
-func (j *Job) IsMultiregion() bool {
-	return j.Multiregion != nil && j.Multiregion.Regions != nil && len(j.Multiregion.Regions) > 0
 }
 
 // IsPlugin returns whether a job is implements a plugin (currently just CSI)
@@ -5311,7 +5263,6 @@ type JobListStub struct {
 	Namespace         string `json:",omitempty"`
 	Datacenters       []string
 	NodePool          string
-	Multiregion       *Multiregion
 	Type              string
 	Priority          int
 	Periodic          bool
@@ -5534,66 +5485,6 @@ func (u *UpdateStrategy) IsEmpty() bool {
 // TODO(alexdadgar): Remove once no longer used by the scheduler.
 func (u *UpdateStrategy) Rolling() bool {
 	return u.Stagger > 0 && u.MaxParallel > 0
-}
-
-type Multiregion struct {
-	Strategy *MultiregionStrategy
-	Regions  []*MultiregionRegion
-}
-
-func (m *Multiregion) Canonicalize() {
-	if m.Strategy == nil {
-		m.Strategy = &MultiregionStrategy{}
-	}
-	if m.Regions == nil {
-		m.Regions = []*MultiregionRegion{}
-	}
-}
-
-// Diff indicates whether the multiregion config has changed
-func (m *Multiregion) Diff(m2 *Multiregion) bool {
-	return !reflect.DeepEqual(m, m2)
-}
-
-func (m *Multiregion) Copy() *Multiregion {
-	if m == nil {
-		return nil
-	}
-	copy := new(Multiregion)
-	if m.Strategy != nil {
-		copy.Strategy = &MultiregionStrategy{
-			MaxParallel: m.Strategy.MaxParallel,
-			OnFailure:   m.Strategy.OnFailure,
-		}
-	}
-	for _, region := range m.Regions {
-		copyRegion := &MultiregionRegion{
-			Name:        region.Name,
-			Count:       region.Count,
-			Datacenters: []string{},
-			NodePool:    region.NodePool,
-			Meta:        map[string]string{},
-		}
-		copyRegion.Datacenters = append(copyRegion.Datacenters, region.Datacenters...)
-		for k, v := range region.Meta {
-			copyRegion.Meta[k] = v
-		}
-		copy.Regions = append(copy.Regions, copyRegion)
-	}
-	return copy
-}
-
-type MultiregionStrategy struct {
-	MaxParallel int
-	OnFailure   string
-}
-
-type MultiregionRegion struct {
-	Name        string
-	Count       int
-	Datacenters []string
-	NodePool    string
-	Meta        map[string]string
 }
 
 // Namespace allows logically grouping jobs and their associated objects.
@@ -7566,7 +7457,7 @@ func (tg *TaskGroup) validateScalingPolicy(j *Job) error {
 			fmt.Errorf("Scaling policy invalid: task group count must not be greater than maximum count in scaling policy"))
 	}
 
-	if int64(tg.Count) < tg.Scaling.Min && !(j.IsMultiregion() && tg.Count == 0 && j.Region == "global") {
+	if int64(tg.Count) < tg.Scaling.Min {
 		mErr.Errors = append(mErr.Errors,
 			fmt.Errorf("Scaling policy invalid: task group count must not be less than minimum count in scaling policy"))
 	}
@@ -7582,7 +7473,7 @@ func (tg *TaskGroup) Warnings(j *Job) error {
 	// Validate the update strategy
 	if u := tg.Update; u != nil {
 		// Check the counts are appropriate
-		if tg.Count > 1 && u.MaxParallel > tg.Count && !(j.IsMultiregion() && tg.Count == 0) {
+		if tg.Count > 1 && u.MaxParallel > tg.Count {
 			mErr.Errors = append(mErr.Errors,
 				fmt.Errorf("Update max parallel count is greater than task group count (%d > %d). "+
 					"A destructive change would result in the simultaneous replacement of all allocations.", u.MaxParallel, tg.Count))
@@ -10276,8 +10167,6 @@ const (
 	DeploymentStatusCancelled    = "cancelled"
 	DeploymentStatusInitializing = "initializing"
 	DeploymentStatusPending      = "pending"
-	DeploymentStatusBlocked      = "blocked"
-	DeploymentStatusUnblocking   = "unblocking"
 
 	// TODO Statuses and Descriptions do not match 1:1 and we sometimes use the Description as a status flag
 
@@ -10293,13 +10182,6 @@ const (
 	DeploymentStatusDescriptionFailedAllocations     = "Failed due to unhealthy allocations"
 	DeploymentStatusDescriptionProgressDeadline      = "Failed due to progress deadline"
 	DeploymentStatusDescriptionFailedByUser          = "Deployment marked as failed"
-
-	// used only in multiregion deployments
-	DeploymentStatusDescriptionFailedByPeer   = "Failed because of an error in peer region"
-	DeploymentStatusDescriptionBlocked        = "Deployment is complete but waiting for peer region"
-	DeploymentStatusDescriptionUnblocking     = "Deployment is unblocking remaining regions"
-	DeploymentStatusDescriptionPendingForPeer = "Deployment is pending, waiting for peer region"
-	DeploymentStatusDescriptionCancelled      = "Deployment was cancelled"
 )
 
 // DeploymentStatusDescriptionRollback is used to get the status description of
@@ -10347,13 +10229,6 @@ type Deployment struct {
 	// tracking. It is needed so that if the job gets stopped and reran we can
 	// present the correct list of deployments for the job and not old ones.
 	JobCreateIndex uint64
-
-	// IsMultiregion specifies if the deployment is part of a multiregion
-	// deployment, which is coordinated with the deployments of the same job
-	// version in the other regions of the job. Only the deployments that
-	// Job.Register creates for a multiregion rollout are; see
-	// NewMultiregionDeployment.
-	IsMultiregion bool
 
 	// TaskGroups is the set of task groups effected by the deployment and their
 	// current deployment status.
@@ -10415,8 +10290,8 @@ func (d *Deployment) Copy() *Deployment {
 // Active returns whether the deployment is active or terminal.
 func (d *Deployment) Active() bool {
 	switch d.Status {
-	case DeploymentStatusRunning, DeploymentStatusPaused, DeploymentStatusBlocked,
-		DeploymentStatusUnblocking, DeploymentStatusInitializing, DeploymentStatusPending:
+	case DeploymentStatusRunning, DeploymentStatusPaused,
+		DeploymentStatusInitializing, DeploymentStatusPending:
 		return true
 	default:
 		return false

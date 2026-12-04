@@ -112,20 +112,7 @@ func (d *Deployments) PromoteGroups(deploymentID string, groups []string, q *Wri
 	return &resp, wm, nil
 }
 
-// Unblock is used to unblock the given deployment.
-func (d *Deployments) Unblock(deploymentID string, q *WriteOptions) (*DeploymentUpdateResponse, *WriteMeta, error) {
-	var resp DeploymentUpdateResponse
-	req := &DeploymentUnblockRequest{
-		DeploymentID: deploymentID,
-	}
-	wm, err := d.client.put("/v1/deployment/unblock/"+url.PathEscape(deploymentID), req, &resp, q)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &resp, wm, nil
-}
-
-// Run is used to run the given pending multiregion deployment.
+// Run is used to run the given pending deployment.
 func (d *Deployments) Run(deploymentID string, q *WriteOptions) (*DeploymentUpdateResponse, *WriteMeta, error) {
 	var resp DeploymentUpdateResponse
 	req := &DeploymentRunRequest{
@@ -161,8 +148,6 @@ const (
 	DeploymentStatusSuccessful = "successful"
 	DeploymentStatusCancelled  = "cancelled"
 	DeploymentStatusPending    = "pending"
-	DeploymentStatusBlocked    = "blocked"
-	DeploymentStatusUnblocking = "unblocking"
 )
 
 // Deployment is used to serialize an deployment.
@@ -191,9 +176,6 @@ type Deployment struct {
 	// tracking. It is needed so that if the job gets stopped and reran we can
 	// present the correct list of deployments for the job and not old ones.
 	JobCreateIndex uint64
-
-	// IsMultiregion specifies if this deployment is part of a multi-region deployment
-	IsMultiregion bool
 
 	// TaskGroups is the set of task groups effected by the deployment and their
 	// current deployment status.
@@ -307,15 +289,8 @@ type DeploymentFailRequest struct {
 	WriteRequest
 }
 
-// DeploymentRunRequest is used to run a particular pending multiregion
-// deployment
+// DeploymentRunRequest is used to run a particular pending deployment
 type DeploymentRunRequest struct {
-	DeploymentID string
-	WriteRequest
-}
-
-// DeploymentUnblockRequest is used to unblock a particular deployment
-type DeploymentUnblockRequest struct {
 	DeploymentID string
 	WriteRequest
 }

@@ -375,10 +375,6 @@ type DeregisterOptions struct {
 	// system. Most callers should not specify purge.
 	Purge bool
 
-	// If Global is set to true, all regions of a multiregion job will be
-	// stopped.
-	Global bool
-
 	// EvalPriority is an optional priority to use on any evaluation created as
 	// a result on this job deregistration. This value must be between 1-100
 	// inclusively, where a larger value corresponds to a higher priority. This
@@ -403,8 +399,8 @@ func (j *Jobs) DeregisterOpts(jobID string, opts *DeregisterOptions, q *WriteOpt
 	// Protect against nil opts. url.Values expects a string, and so using
 	// fmt.Sprintf is the best way to do this.
 	if opts != nil {
-		endpoint += fmt.Sprintf("?purge=%t&global=%t&eval_priority=%v&no_shutdown_delay=%t",
-			opts.Purge, opts.Global, opts.EvalPriority, opts.NoShutdownDelay)
+		endpoint += fmt.Sprintf("?purge=%t&eval_priority=%v&no_shutdown_delay=%t",
+			opts.Purge, opts.EvalPriority, opts.NoShutdownDelay)
 	}
 
 	wm, err := j.client.delete(endpoint, nil, &resp, q)
@@ -777,79 +773,6 @@ func (u *UpdateStrategy) Empty() bool {
 	return true
 }
 
-type Multiregion struct {
-	Strategy *MultiregionStrategy `hcl:"strategy,block"`
-	Regions  []*MultiregionRegion `hcl:"region,block"`
-}
-
-func (m *Multiregion) Canonicalize() {
-	if m.Strategy == nil {
-		m.Strategy = &MultiregionStrategy{
-			MaxParallel: pointerOf(0),
-			OnFailure:   pointerOf(""),
-		}
-	} else {
-		if m.Strategy.MaxParallel == nil {
-			m.Strategy.MaxParallel = pointerOf(0)
-		}
-		if m.Strategy.OnFailure == nil {
-			m.Strategy.OnFailure = pointerOf("")
-		}
-	}
-	if m.Regions == nil {
-		m.Regions = []*MultiregionRegion{}
-	}
-	for _, region := range m.Regions {
-		if region.Count == nil {
-			region.Count = pointerOf(1)
-		}
-		if region.Datacenters == nil {
-			region.Datacenters = []string{}
-		}
-		if region.Meta == nil {
-			region.Meta = map[string]string{}
-		}
-	}
-}
-
-func (m *Multiregion) Copy() *Multiregion {
-	if m == nil {
-		return nil
-	}
-	copy := new(Multiregion)
-	if m.Strategy != nil {
-		copy.Strategy = new(MultiregionStrategy)
-		copy.Strategy.MaxParallel = pointerOf(*m.Strategy.MaxParallel)
-		copy.Strategy.OnFailure = pointerOf(*m.Strategy.OnFailure)
-	}
-	for _, region := range m.Regions {
-		copyRegion := new(MultiregionRegion)
-		copyRegion.Name = region.Name
-		copyRegion.Count = pointerOf(*region.Count)
-		copyRegion.Datacenters = append(copyRegion.Datacenters, region.Datacenters...)
-		copyRegion.NodePool = region.NodePool
-		for k, v := range region.Meta {
-			copyRegion.Meta[k] = v
-		}
-
-		copy.Regions = append(copy.Regions, copyRegion)
-	}
-	return copy
-}
-
-type MultiregionStrategy struct {
-	MaxParallel *int    `mapstructure:"max_parallel" hcl:"max_parallel,optional"`
-	OnFailure   *string `mapstructure:"on_failure" hcl:"on_failure,optional"`
-}
-
-type MultiregionRegion struct {
-	Name        string            `hcl:",label"`
-	Count       *int              `hcl:"count,optional"`
-	Datacenters []string          `hcl:"datacenters,optional"`
-	NodePool    string            `hcl:"node_pool,optional"`
-	Meta        map[string]string `hcl:"meta,block"`
-}
-
 // PeriodicConfig is for serializing periodic config for a job.
 type PeriodicConfig struct {
 	Enabled         *bool    `hcl:"enabled,optional"`
@@ -1002,7 +925,6 @@ type Job struct {
 	Affinities       []*Affinity             `hcl:"affinity,block"`
 	TaskGroups       []*TaskGroup            `hcl:"group,block"`
 	Update           *UpdateStrategy         `hcl:"update,block"`
-	Multiregion      *Multiregion            `hcl:"multiregion,block"`
 	Spreads          []*Spread               `hcl:"spread,block"`
 	Periodic         *PeriodicConfig         `hcl:"periodic,block"`
 	ParameterizedJob *ParameterizedJobConfig `hcl:"parameterized,block"`
@@ -1041,11 +963,6 @@ func (j *Job) IsPeriodic() bool {
 // IsParameterized returns whether a job is parameterized job.
 func (j *Job) IsParameterized() bool {
 	return j.ParameterizedJob != nil && !j.Dispatched
-}
-
-// IsMultiregion returns whether a job is a multiregion job
-func (j *Job) IsMultiregion() bool {
-	return j.Multiregion != nil && j.Multiregion.Regions != nil && len(j.Multiregion.Regions) > 0
 }
 
 func (j *Job) Canonicalize() {
@@ -1122,9 +1039,6 @@ func (j *Job) Canonicalize() {
 		j.Update.Canonicalize()
 	} else if *j.Type == JobTypeService {
 		j.Update = DefaultUpdateStrategy()
-	}
-	if j.Multiregion != nil {
-		j.Multiregion.Canonicalize()
 	}
 
 	for _, tg := range j.TaskGroups {

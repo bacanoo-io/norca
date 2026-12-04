@@ -1830,34 +1830,6 @@ func TestParse(t *testing.T) {
 			false,
 		},
 		{
-			"multiregion.hcl",
-			&api.Job{
-				ID:   stringToPtr("multiregion_job"),
-				Name: stringToPtr("multiregion_job"),
-				Multiregion: &api.Multiregion{
-					Strategy: &api.MultiregionStrategy{
-						MaxParallel: intToPtr(1),
-						OnFailure:   stringToPtr("fail_all"),
-					},
-					Regions: []*api.MultiregionRegion{
-						{
-							Name:        "west",
-							Count:       intToPtr(2),
-							Datacenters: []string{"west-1"},
-							Meta:        map[string]string{"region_code": "W"},
-						},
-						{
-							Name:        "east",
-							Count:       intToPtr(1),
-							Datacenters: []string{"east-1", "east-2"},
-							Meta:        map[string]string{"region_code": "E"},
-						},
-					},
-				},
-			},
-			false,
-		},
-		{
 			"resources-cores.hcl",
 			&api.Job{
 				ID:   stringToPtr("cores-test"),
@@ -1978,6 +1950,33 @@ func TestIncorrectKey(t *testing.T) {
 	if !strings.Contains(err.Error(), "* group: 'binsl', task: 'binstore', service (0): 'foo', check -> invalid key: nterval") {
 		t.Fatalf("Expected key error; got %v", err)
 	}
+}
+
+// TestParse_MultiregionRefused checks that a job file with a multiregion block
+// fails to parse and that the error names the block: a job runs in one region.
+func TestParse_MultiregionRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	src := `
+job "web" {
+  datacenters = ["dc1"]
+
+  multiregion {
+    region "west" {
+      count = 1
+    }
+  }
+
+  group "web" {
+    task "web" {
+      driver = "docker"
+    }
+  }
+}
+`
+	_, err := Parse(strings.NewReader(src))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "multiregion")
 }
 
 // TestPortParsing validates that the removal of the mapstructure tags on the

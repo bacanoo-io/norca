@@ -243,10 +243,10 @@ func deploymentDisruptionReserve(tg *TaskGroup, d *Deployment) int {
 	}
 	switch d.Status {
 	case DeploymentStatusRunning, DeploymentStatusPending,
-		DeploymentStatusInitializing, DeploymentStatusUnblocking:
+		DeploymentStatusInitializing:
 	default:
-		// Paused, blocked and terminal deployments make no further steps
-		// on their own.
+		// Paused and terminal deployments make no further steps on their
+		// own.
 		return 0
 	}
 	ds, ok := d.TaskGroups[tg.Name]

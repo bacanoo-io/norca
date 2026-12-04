@@ -1036,6 +1036,37 @@ func TestErrMissingKey(t *testing.T) {
 	require.True(t, *tmpl.ErrMissingKey)
 }
 
+// TestParse_MultiregionRefused checks that a job file with a multiregion block
+// fails to parse and that the error names the block: a job runs in one region.
+func TestParse_MultiregionRefused(t *testing.T) {
+	t.Parallel()
+
+	src := `
+job "web" {
+  datacenters = ["dc1"]
+
+  multiregion {
+    region "west" {
+      count = 1
+    }
+  }
+
+  group "web" {
+    task "web" {
+      driver = "docker"
+    }
+  }
+}
+`
+	_, err := ParseWithConfig(&ParseConfig{
+		Path:    "web.hcl",
+		Body:    []byte(src),
+		AllowFS: false,
+	})
+	must.Error(t, err)
+	must.StrContains(t, err.Error(), "multiregion")
+}
+
 func TestRestartRenderTemplates(t *testing.T) {
 	t.Parallel()
 	hclBytes, err := os.ReadFile("test-fixtures/restart-render-templates.hcl")

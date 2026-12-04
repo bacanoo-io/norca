@@ -7109,49 +7109,6 @@ func TestNodeReservedNetworkResources_ParseReserved(t *testing.T) {
 	}
 }
 
-func TestMultiregion_CopyCanonicalize(t *testing.T) {
-	ci.Parallel(t)
-
-	require := require.New(t)
-
-	emptyOld := &Multiregion{}
-	expected := &Multiregion{
-		Strategy: &MultiregionStrategy{},
-		Regions:  []*MultiregionRegion{},
-	}
-
-	old := emptyOld.Copy()
-	old.Canonicalize()
-	require.Equal(old, expected)
-	require.False(old.Diff(expected))
-
-	nonEmptyOld := &Multiregion{
-		Strategy: &MultiregionStrategy{
-			MaxParallel: 2,
-			OnFailure:   "fail_all",
-		},
-		Regions: []*MultiregionRegion{
-			{
-				Name:        "west",
-				Count:       2,
-				Datacenters: []string{"west-1", "west-2"},
-				Meta:        map[string]string{},
-			},
-			{
-				Name:        "east",
-				Count:       1,
-				Datacenters: []string{"east-1"},
-				Meta:        map[string]string{},
-			},
-		},
-	}
-
-	old = nonEmptyOld.Copy()
-	old.Canonicalize()
-	require.Equal(old, nonEmptyOld)
-	require.False(old.Diff(nonEmptyOld))
-}
-
 func TestNodeResources_Copy(t *testing.T) {
 	ci.Parallel(t)
 
