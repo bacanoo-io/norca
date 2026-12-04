@@ -200,10 +200,9 @@ Restart Options:
     '-reschedule'.
 
   -yes
-    Automatic yes to prompts. If set, the command automatically restarts
-    multi-region jobs only in the region targeted by the command, ignores batch
-    errors, and automatically proceeds with the remaining batches without
-    waiting. Use '-on-error' and '-batch-wait' to adjust these behaviors.
+    Automatic yes to prompts. If set, the command automatically ignores batch
+    errors and proceeds with the remaining batches without waiting. Use
+    '-on-error' and '-batch-wait' to adjust these behaviors.
 
   -verbose
     Display full information.
@@ -296,12 +295,6 @@ func (c *JobRestartCommand) Run(args []string) int {
 			c.Ui.Error(fmt.Sprintf("Jobs of type %q are not allowed to be rescheduled.", *job.Type))
 			return 1
 		}
-	}
-
-	// Confirm that we should restart a multi-region job in a single region.
-	if job.IsMultiregion() && !c.autoYes && !c.shouldRestartMultiregion() {
-		c.Ui.Output("\nJob restart canceled.")
-		return 0
 	}
 
 	// Retrieve the job history so we can properly determine if a group or task
@@ -718,30 +711,6 @@ func (c *JobRestartCommand) ensureNoActiveDeployment() error {
 		}
 	}
 	return nil
-}
-
-// shouldRestartMultiregion blocks and waits for the user to confirm if the
-// restart of a multi-region job should proceed. Returns true if the answer is
-// positive.
-func (c *JobRestartCommand) shouldRestartMultiregion() bool {
-	question := fmt.Sprintf(
-		"Are you sure you want to restart multi-region job %q in a single region? [y/N]",
-		c.jobID,
-	)
-
-	return c.askQuestion(
-		question,
-		false,
-		func(answer string) (bool, error) {
-			switch strings.TrimSpace(strings.ToLower(answer)) {
-			case "", "n", "no":
-				return false, nil
-			case "y", "yes":
-				return true, nil
-			default:
-				return false, fmt.Errorf("Invalid answer %q", answer)
-			}
-		})
 }
 
 // shouldProceed blocks and waits for the user to provide a valid input on how

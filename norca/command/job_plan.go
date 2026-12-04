@@ -55,7 +55,6 @@ Alias: norca plan
   submitting the job using "norca run -check-index", which will check that the job
   was not modified between the plan and run command before invoking the
   scheduler. This ensures the job has not been modified since the plan.
-  Multiregion jobs do not return a job modify index.
 
   A structured diff between the local and remote job is displayed to
   give insight into what the scheduler will attempt to do and why.
@@ -263,10 +262,6 @@ func (c *JobPlanCommand) Run(args []string) int {
 		DryRunCapacity: dryRunCapacity,
 		ResetCounts:    resetCounts,
 	}
-	if job.IsMultiregion() {
-		return c.multiregionPlan(client, job, opts, diff, verbose)
-	}
-
 	// Submit the job
 	resp, _, err := client.Jobs().PlanOpts(job, opts, nil)
 	if err != nil {
@@ -293,39 +288,6 @@ func (c *JobPlanCommand) Run(args []string) int {
 
 	exitCode := c.outputPlannedJob(job, resp, diff, verbose)
 	c.Ui.Output(c.Colorize().Color(formatJobModifyIndex(resp.JobModifyIndex, runArgs.String(), path)))
-	return exitCode
-}
-
-func (c *JobPlanCommand) multiregionPlan(client *api.Client, job *api.Job, opts *api.PlanOptions, diff, verbose bool) int {
-
-	var exitCode int
-	plans := map[string]*api.JobPlanResponse{}
-
-	// collect all the plans first so that we can report all errors
-	for _, region := range job.Multiregion.Regions {
-		regionName := region.Name
-		client.SetRegion(regionName)
-
-		// Submit the job for this region
-		resp, _, err := client.Jobs().PlanOpts(job, opts, nil)
-		if err != nil {
-			c.Ui.Error(fmt.Sprintf("Error during plan for region %q: %s", regionName, err))
-			exitCode = 255
-		}
-		plans[regionName] = resp
-	}
-
-	if exitCode > 0 {
-		return exitCode
-	}
-
-	for regionName, resp := range plans {
-		c.Ui.Output(c.Colorize().Color(fmt.Sprintf("[bold]Region: %q[reset]", regionName)))
-		regionExitCode := c.outputPlannedJob(job, resp, diff, verbose)
-		if regionExitCode > exitCode {
-			exitCode = regionExitCode
-		}
-	}
 	return exitCode
 }
 

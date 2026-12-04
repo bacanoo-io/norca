@@ -2005,7 +2005,6 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 	cases := []struct {
 		name                  string
 		jobRegion             string
-		multiregion           *api.Multiregion
 		queryRegion           string
 		queryNamespace        string
 		queryToken            string
@@ -2020,7 +2019,6 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 		{
 			name:                  "no region provided at all",
 			jobRegion:             "",
-			multiregion:           nil,
 			queryRegion:           "",
 			expectedRequestRegion: agentRegion,
 			expectedJobRegion:     agentRegion,
@@ -2028,19 +2026,8 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 			expectedNamespace:     "default",
 		},
 		{
-			name:                  "no region provided but multiregion safe",
-			jobRegion:             "",
-			multiregion:           &api.Multiregion{},
-			queryRegion:           "",
-			expectedRequestRegion: agentRegion,
-			expectedJobRegion:     api.GlobalRegion,
-			expectedToken:         "",
-			expectedNamespace:     "default",
-		},
-		{
 			name:                  "region flag provided",
 			jobRegion:             "",
-			multiregion:           nil,
 			queryRegion:           "west",
 			expectedRequestRegion: "west",
 			expectedJobRegion:     "west",
@@ -2050,7 +2037,6 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 		{
 			name:                  "job region provided",
 			jobRegion:             "west",
-			multiregion:           nil,
 			queryRegion:           "",
 			expectedRequestRegion: "west",
 			expectedJobRegion:     "west",
@@ -2060,36 +2046,9 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 		{
 			name:                  "job region overridden by region flag",
 			jobRegion:             "west",
-			multiregion:           nil,
 			queryRegion:           "east",
 			expectedRequestRegion: "east",
 			expectedJobRegion:     "east",
-			expectedToken:         "",
-			expectedNamespace:     "default",
-		},
-		{
-			name:      "multiregion to valid region",
-			jobRegion: "",
-			multiregion: &api.Multiregion{Regions: []*api.MultiregionRegion{
-				{Name: "west"},
-				{Name: "east"},
-			}},
-			queryRegion:           "east",
-			expectedRequestRegion: "east",
-			expectedJobRegion:     api.GlobalRegion,
-			expectedToken:         "",
-			expectedNamespace:     "default",
-		},
-		{
-			name:      "multiregion sent to wrong region",
-			jobRegion: "",
-			multiregion: &api.Multiregion{Regions: []*api.MultiregionRegion{
-				{Name: "west"},
-				{Name: "east"},
-			}},
-			queryRegion:           "north",
-			expectedRequestRegion: "west",
-			expectedJobRegion:     api.GlobalRegion,
 			expectedToken:         "",
 			expectedNamespace:     "default",
 		},
@@ -2104,8 +2063,7 @@ func TestJobs_ParsingWriteRequest(t *testing.T) {
 			srv.agent = &Agent{config: &Config{Region: agentRegion}}
 
 			job := &api.Job{
-				Region:      pointer.Of(tc.jobRegion),
-				Multiregion: tc.multiregion,
+				Region: pointer.Of(tc.jobRegion),
 			}
 
 			req, _ := http.NewRequest(http.MethodPost, "/", nil)
@@ -2146,7 +2104,6 @@ func TestJobs_RegionForJob(t *testing.T) {
 	cases := []struct {
 		name                  string
 		jobRegion             string
-		multiregion           *api.Multiregion
 		queryRegion           string
 		apiRegion             string
 		agentRegion           string
@@ -2156,23 +2113,13 @@ func TestJobs_RegionForJob(t *testing.T) {
 		{
 			name:                  "no region provided",
 			jobRegion:             "",
-			multiregion:           nil,
 			queryRegion:           "",
 			expectedRequestRegion: agentRegion,
 			expectedJobRegion:     agentRegion,
 		},
 		{
-			name:                  "no region provided but multiregion safe",
-			jobRegion:             "",
-			multiregion:           &api.Multiregion{},
-			queryRegion:           "",
-			expectedRequestRegion: agentRegion,
-			expectedJobRegion:     api.GlobalRegion,
-		},
-		{
 			name:                  "region flag provided",
 			jobRegion:             "",
-			multiregion:           nil,
 			queryRegion:           "west",
 			expectedRequestRegion: "west",
 			expectedJobRegion:     "west",
@@ -2180,7 +2127,6 @@ func TestJobs_RegionForJob(t *testing.T) {
 		{
 			name:                  "job region provided",
 			jobRegion:             "west",
-			multiregion:           nil,
 			queryRegion:           "",
 			expectedRequestRegion: "west",
 			expectedJobRegion:     "west",
@@ -2188,7 +2134,6 @@ func TestJobs_RegionForJob(t *testing.T) {
 		{
 			name:                  "job region overridden by region flag",
 			jobRegion:             "west",
-			multiregion:           nil,
 			queryRegion:           "east",
 			expectedRequestRegion: "east",
 			expectedJobRegion:     "east",
@@ -2196,40 +2141,16 @@ func TestJobs_RegionForJob(t *testing.T) {
 		{
 			name:                  "job region overridden by api body",
 			jobRegion:             "west",
-			multiregion:           nil,
 			apiRegion:             "east",
 			expectedRequestRegion: "east",
 			expectedJobRegion:     "east",
-		},
-		{
-			name:      "multiregion to valid region",
-			jobRegion: "",
-			multiregion: &api.Multiregion{Regions: []*api.MultiregionRegion{
-				{Name: "west"},
-				{Name: "east"},
-			}},
-			queryRegion:           "east",
-			expectedRequestRegion: "east",
-			expectedJobRegion:     api.GlobalRegion,
-		},
-		{
-			name:      "multiregion sent to wrong region",
-			jobRegion: "",
-			multiregion: &api.Multiregion{Regions: []*api.MultiregionRegion{
-				{Name: "west"},
-				{Name: "east"},
-			}},
-			queryRegion:           "north",
-			expectedRequestRegion: "west",
-			expectedJobRegion:     api.GlobalRegion,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			job := &api.Job{
-				Region:      pointer.Of(tc.jobRegion),
-				Multiregion: tc.multiregion,
+				Region: pointer.Of(tc.jobRegion),
 			}
 			requestRegion, jobRegion := regionForJob(
 				job, tc.queryRegion, tc.apiRegion, agentRegion)
@@ -2485,20 +2406,6 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 		Payload: []byte("payload"),
 		Meta: map[string]string{
 			"foo": "bar",
-		},
-		Multiregion: &api.Multiregion{
-			Strategy: &api.MultiregionStrategy{
-				MaxParallel: pointer.Of(2),
-				OnFailure:   pointer.Of("fail_all"),
-			},
-			Regions: []*api.MultiregionRegion{
-				{
-					Name:        "west",
-					Count:       pointer.Of(1),
-					Datacenters: []string{"dc1", "dc2"},
-					Meta:        map[string]string{"region_code": "W"},
-				},
-			},
 		},
 		TaskGroups: []*api.TaskGroup{
 			{
@@ -2899,20 +2806,6 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 		Payload: []byte("payload"),
 		Meta: map[string]string{
 			"foo": "bar",
-		},
-		Multiregion: &structs.Multiregion{
-			Strategy: &structs.MultiregionStrategy{
-				MaxParallel: 2,
-				OnFailure:   "fail_all",
-			},
-			Regions: []*structs.MultiregionRegion{
-				{
-					Name:        "west",
-					Count:       1,
-					Datacenters: []string{"dc1", "dc2"},
-					Meta:        map[string]string{"region_code": "W"},
-				},
-			},
 		},
 		TaskGroups: []*structs.TaskGroup{
 			{

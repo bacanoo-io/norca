@@ -50,10 +50,6 @@ Stop Options:
     Override the priority of the evaluations produced as a result of this job
     deregistration. By default, this is set to the priority of the job.
 
-  -global
-    Stop a multi-region job in all its regions. By default job stop will stop
-    only a single region at a time. Ignored for single-region jobs.
-
   -no-shutdown-delay
     Ignore the group and task shutdown_delay configuration so that there is no
     delay between service deregistration and task shutdown. Note that using this
@@ -83,7 +79,6 @@ func (c *JobStopCommand) AutocompleteFlags() complete.Flags {
 			"-detach":            complete.PredictNothing,
 			"-eval-priority":     complete.PredictNothing,
 			"-purge":             complete.PredictNothing,
-			"-global":            complete.PredictNothing,
 			"-no-shutdown-delay": complete.PredictNothing,
 			"-yes":               complete.PredictNothing,
 			"-verbose":           complete.PredictNothing,
@@ -108,14 +103,13 @@ func (c *JobStopCommand) AutocompleteArgs() complete.Predictor {
 func (c *JobStopCommand) Name() string { return "job stop" }
 
 func (c *JobStopCommand) Run(args []string) int {
-	var detach, purge, verbose, global, autoYes, noShutdownDelay bool
+	var detach, purge, verbose, autoYes, noShutdownDelay bool
 	var evalPriority int
 
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
 	flags.BoolVar(&detach, "detach", false, "")
 	flags.BoolVar(&verbose, "verbose", false, "")
-	flags.BoolVar(&global, "global", false, "")
 	flags.BoolVar(&noShutdownDelay, "no-shutdown-delay", false, "")
 	flags.BoolVar(&autoYes, "yes", false, "")
 	flags.BoolVar(&purge, "purge", false, "")
@@ -205,19 +199,8 @@ func (c *JobStopCommand) Run(args []string) int {
 				}
 			}
 
-			// Confirm we want to stop only a single region of a multiregion job
-			if len(jobIDs) == 1 && job.IsMultiregion() && !global && !autoYes {
-				question := fmt.Sprintf(
-					"Are you sure you want to stop multi-region job %q in a single region? [y/N]", *job.ID)
-				code, confirmed := getConfirmation(question)
-				if !confirmed {
-					statusCh <- code
-					return
-				}
-			}
-
 			// Invoke the stop
-			opts := &api.DeregisterOptions{Purge: purge, Global: global, EvalPriority: evalPriority, NoShutdownDelay: noShutdownDelay}
+			opts := &api.DeregisterOptions{Purge: purge, EvalPriority: evalPriority, NoShutdownDelay: noShutdownDelay}
 			wq := &api.WriteOptions{Namespace: *job.Namespace}
 			evalID, _, err := client.Jobs().DeregisterOpts(*job.ID, opts, wq)
 			if err != nil {

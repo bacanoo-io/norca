@@ -6,13 +6,11 @@ package command
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -187,7 +185,7 @@ func (c *DeploymentStatusCommand) Run(args []string) int {
 
 		return 0
 	}
-	c.Ui.Output(c.Colorize().Color(formatDeployment(client, deploy, length)))
+	c.Ui.Output(c.Colorize().Color(formatDeployment(deploy, length)))
 	return 0
 }
 
@@ -269,7 +267,7 @@ UPDATE:
 			glint.Text(""),
 			glint.Text(formatTime(time.Now())),
 			// Use colorize to render bold text in formatDeployment function
-			glint.Text(c.Colorize().Color(formatDeployment(client, deploy, length))),
+			glint.Text(c.Colorize().Color(formatDeployment(deploy, length))),
 		)
 
 		if verbose {
@@ -355,7 +353,7 @@ UPDATE:
 				glint.Text(fmt.Sprintf("✓ Deployment %q %s", limit(deployID, length), status)),
 			).Row().MarginLeft(2)
 			break UPDATE
-		case api.DeploymentStatusCancelled, api.DeploymentStatusBlocked:
+		case api.DeploymentStatusCancelled:
 			endSpinner = glint.Layout(
 				glint.Text(fmt.Sprintf("! Deployment %q %s", limit(deployID, length), status)),
 			).Row().MarginLeft(2)
@@ -401,7 +399,7 @@ func (c *DeploymentStatusCommand) defaultMonitor(client *api.Client, deployID st
 
 		status = deploy.Status
 		info := formatTime(time.Now())
-		info += fmt.Sprintf("\n%s", formatDeployment(client, deploy, length))
+		info += fmt.Sprintf("\n%s", formatDeployment(deploy, length))
 
 		if verbose {
 			info += "\n\n[bold]Allocations[reset]\n"
@@ -453,7 +451,7 @@ func (c *DeploymentStatusCommand) defaultMonitor(client *api.Client, deployID st
 			}
 			return
 
-		case api.DeploymentStatusSuccessful, api.DeploymentStatusCancelled, api.DeploymentStatusBlocked:
+		case api.DeploymentStatusSuccessful, api.DeploymentStatusCancelled:
 			return
 		default:
 			q.WaitIndex = meta.LastIndex
@@ -499,7 +497,7 @@ func getDeployment(client *api.Deployments, dID string) (match *api.Deployment, 
 	}
 }
 
-func formatDeployment(c *api.Client, d *api.Deployment, uuidLength int) string {
+func formatDeployment(d *api.Deployment, uuidLength int) string {
 	if d == nil {
 		return "No deployment found"
 	}
@@ -514,93 +512,12 @@ func formatDeployment(c *api.Client, d *api.Deployment, uuidLength int) string {
 
 	base := formatKV(high)
 
-	// Fetch and Format Multi-region info
-	if d.IsMultiregion {
-		regions, err := fetchMultiRegionDeployments(c, d)
-		if err != nil {
-			base += "\n\nError fetching multiregion deployment\n\n"
-			base += fmt.Sprintf("%v\n\n", err)
-		} else if len(regions) > 0 {
-			base += "\n\n[bold]Multiregion Deployment[reset]\n"
-			base += formatMultiregionDeployment(regions, uuidLength)
-		}
-	}
-
 	if len(d.TaskGroups) == 0 {
 		return base
 	}
 	base += "\n\n[bold]Deployed[reset]\n"
 	base += formatDeploymentGroups(d, uuidLength)
 	return base
-}
-
-type regionResult struct {
-	region string
-	d      *api.Deployment
-	err    error
-}
-
-// fetchMultiRegionDeployments fetches the deployments of the job version of a
-// multiregion deployment from all regions of the job, in rollout order.
-func fetchMultiRegionDeployments(c *api.Client, d *api.Deployment) ([]regionResult, error) {
-	job, _, err := c.Jobs().Info(d.JobID, &api.QueryOptions{Namespace: d.Namespace})
-	if err != nil {
-		return nil, fmt.Errorf("Error fetching job: %v", err)
-	}
-	if job.Multiregion == nil {
-		return nil, nil
-	}
-
-	results := make([]regionResult, len(job.Multiregion.Regions))
-	var wg sync.WaitGroup
-	for i, region := range job.Multiregion.Regions {
-		wg.Add(1)
-		go func(i int, region *api.MultiregionRegion) {
-			defer wg.Done()
-			d, err := fetchRegionDeployment(c, d, region)
-			results[i] = regionResult{d: d, err: err, region: region.Name}
-		}(i, region)
-	}
-	wg.Wait()
-	return results, nil
-}
-
-func fetchRegionDeployment(c *api.Client, d *api.Deployment, region *api.MultiregionRegion) (*api.Deployment, error) {
-	if region == nil {
-		return nil, errors.New("Region not found")
-	}
-
-	opts := &api.QueryOptions{Region: region.Name, Namespace: d.Namespace}
-	deploys, _, err := c.Jobs().Deployments(d.JobID, false, opts)
-	if err != nil {
-		return nil, fmt.Errorf("Error fetching deployments for job %s: %v", d.JobID, err)
-	}
-	for _, dep := range deploys {
-		if dep.JobVersion == d.JobVersion {
-			return dep, nil
-		}
-	}
-	return nil, fmt.Errorf("Could not find job version %d for region", d.JobVersion)
-}
-
-// formatMultiregionDeployment formats the deployments of the regions of a
-// multiregion deployment in rollout order.
-func formatMultiregionDeployment(regions []regionResult, uuidLength int) string {
-	rows := make([]string, 0, len(regions)+1)
-	rows = append(rows, "Region|ID|Status|Description")
-	for _, r := range regions {
-		if r.err != nil || r.d == nil {
-			msg := "no deployment"
-			if r.err != nil {
-				msg = r.err.Error()
-			}
-			rows = append(rows, fmt.Sprintf("%s|<none>|unknown|%s", r.region, msg))
-			continue
-		}
-		rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
-			r.region, limit(r.d.ID, uuidLength), r.d.Status, r.d.StatusDescription))
-	}
-	return formatList(rows)
 }
 
 func formatDeploymentGroups(d *api.Deployment, uuidLength int) string {

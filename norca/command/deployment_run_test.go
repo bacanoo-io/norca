@@ -4,11 +4,8 @@
 package command
 
 import (
-	"errors"
-	"strings"
 	"testing"
 
-	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -65,22 +62,4 @@ func TestDeploymentRunCommand_Run(t *testing.T) {
 	cmd = &DeploymentRunCommand{Meta: Meta{Ui: ui}}
 	must.One(t, cmd.Run([]string{"-address=" + url, "-detach", d.ID}))
 	must.StrContains(t, ui.ErrorWriter.String(), "Error running deployment")
-}
-
-func TestFormatMultiregionDeployment(t *testing.T) {
-	ci.Parallel(t)
-
-	out := formatMultiregionDeployment([]regionResult{
-		{region: "hetzner", d: &api.Deployment{ID: "11111111-aaaa", Status: "blocked", StatusDescription: "waiting"}},
-		{region: "aws", d: &api.Deployment{ID: "22222222-bbbb", Status: "running", StatusDescription: "running"}},
-		{region: "gcp", err: errors.New("no path to region")},
-	}, 8)
-
-	lines := strings.Split(out, "\n")
-	must.Len(t, 4, lines)
-	must.StrContains(t, lines[0], "Region")
-	must.StrContains(t, lines[1], "hetzner")
-	must.StrContains(t, lines[1], "11111111")
-	must.StrContains(t, lines[2], "aws")
-	must.StrContains(t, lines[3], "no path to region")
 }

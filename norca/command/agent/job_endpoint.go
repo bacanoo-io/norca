@@ -500,18 +500,6 @@ func (s *HTTPServer) jobDelete(resp http.ResponseWriter, req *http.Request, jobI
 	}
 	args.Purge = purgeBool
 
-	// Identify the global query param and parse.
-	globalStr := req.URL.Query().Get("global")
-	var globalBool bool
-	if globalStr != "" {
-		var err error
-		globalBool, err = strconv.ParseBool(globalStr)
-		if err != nil {
-			return nil, fmt.Errorf("Failed to parse value of %q (%v) as a bool: %v", "global", globalStr, err)
-		}
-	}
-	args.Global = globalBool
-
 	// Parse the eval priority from the request URL query if present.
 	evalPriority, err := parseInt(req, "eval_priority")
 	if err != nil {
@@ -919,26 +907,6 @@ func regionForJob(job *api.Job, queryRegion, apiRegion, agentRegion string) (str
 		jobRegion = agentRegion
 	}
 
-	// Multiregion jobs have their job region set to the global region,
-	// and enforce that we forward to a region where they will be deployed
-	if job.Multiregion != nil {
-		jobRegion = api.GlobalRegion
-
-		// multiregion jobs with 0 regions won't pass validation,
-		// but this protects us from NPE
-		if len(job.Multiregion.Regions) > 0 {
-			found := false
-			for _, region := range job.Multiregion.Regions {
-				if region.Name == requestRegion {
-					found = true
-				}
-			}
-			if !found {
-				requestRegion = job.Multiregion.Regions[0].Name
-			}
-		}
-	}
-
 	return requestRegion, jobRegion
 }
 
@@ -1027,24 +995,6 @@ func ApiJobToStructJob(job *api.Job) *structs.Job {
 			Payload:      job.ParameterizedJob.Payload,
 			MetaRequired: job.ParameterizedJob.MetaRequired,
 			MetaOptional: job.ParameterizedJob.MetaOptional,
-		}
-	}
-
-	if job.Multiregion != nil {
-		j.Multiregion = &structs.Multiregion{}
-		j.Multiregion.Strategy = &structs.MultiregionStrategy{
-			MaxParallel: *job.Multiregion.Strategy.MaxParallel,
-			OnFailure:   *job.Multiregion.Strategy.OnFailure,
-		}
-		j.Multiregion.Regions = []*structs.MultiregionRegion{}
-		for _, region := range job.Multiregion.Regions {
-			r := &structs.MultiregionRegion{}
-			r.Name = region.Name
-			r.Count = *region.Count
-			r.Datacenters = region.Datacenters
-			r.NodePool = region.NodePool
-			r.Meta = region.Meta
-			j.Multiregion.Regions = append(j.Multiregion.Regions, r)
 		}
 	}
 

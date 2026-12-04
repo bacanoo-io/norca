@@ -19,9 +19,8 @@ func (c *DeploymentRunCommand) Help() string {
 	helpText := `
 Usage: norca deployment run [options] <deployment id>
 
-  Run is used to start a pending multiregion deployment that waits for its
-  turn in the rollout, for example when a peer region that would start it is
-  unreachable.
+  Run is used to start a pending deployment. A deployment that is not pending
+  is refused.
 
   When ACLs are enabled, this command requires a token with the 'submit-job'
   and 'read-job' capabilities for the deployment's namespace.
@@ -44,7 +43,7 @@ Run Options:
 }
 
 func (c *DeploymentRunCommand) Synopsis() string {
-	return "Run a pending multiregion deployment"
+	return "Run a pending deployment"
 }
 
 func (c *DeploymentRunCommand) AutocompleteFlags() complete.Flags {

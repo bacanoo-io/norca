@@ -111,44 +111,6 @@ func testNomadServiceJob(jobID string) *api.Job {
 	return j
 }
 
-func testMultiRegionJob(jobID, region, datacenter string) *api.Job {
-	task := api.NewTask("task1", "mock_driver").
-		SetConfig("kill_after", "10s").
-		SetConfig("run_for", "15s").
-		SetConfig("exit_code", 0).
-		Require(&api.Resources{
-			MemoryMB: pointer.Of(256),
-			CPU:      pointer.Of(100),
-		}).
-		SetLogConfig(&api.LogConfig{
-			MaxFiles:      pointer.Of(1),
-			MaxFileSizeMB: pointer.Of(2),
-		})
-
-	group := api.NewTaskGroup("group1", 1).
-		AddTask(task).
-		RequireDisk(&api.EphemeralDisk{
-			SizeMB: pointer.Of(20),
-		})
-
-	job := api.NewServiceJob(jobID, jobID, region, 1).AddDatacenter(datacenter).AddTaskGroup(group)
-	job.Region = nil
-	job.Multiregion = &api.Multiregion{
-		Regions: []*api.MultiregionRegion{
-			{
-				Name:        "east",
-				Datacenters: []string{"east-1"},
-			},
-			{
-				Name:        "west",
-				Datacenters: []string{"west-1"},
-			},
-		},
-	}
-
-	return job
-}
-
 func waitForNodes(t *testing.T, client *api.Client) {
 	testutil.WaitForResult(func() (bool, error) {
 		nodes, _, err := client.Nodes().List(nil)
