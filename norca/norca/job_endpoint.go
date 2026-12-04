@@ -147,6 +147,14 @@ func checkJobEnforceIndex(existing *structs.Job, enforce bool, jmi uint64) error
 func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse) error {
 	authErr := j.srv.Authenticate(j.ctx, args)
 
+	// The evaluation and the scaling fields of the request are the server's:
+	// Job.Register creates the evaluation itself, and only Job.Scale, which
+	// applies its request without this endpoint, sets ScaleGroup and
+	// ScalingEvent. A caller's values would reach the FSM unchecked.
+	args.Eval = nil
+	args.ScaleGroup = ""
+	args.ScalingEvent = nil
+
 	// The server that receives the job checks it first (Norca): an early
 	// rejection, and the dry run of the placements.
 	var capacity *structs.JobCapacityCheck

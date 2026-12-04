@@ -81,3 +81,102 @@ func TestJobEndpoint_Register_NoDeploymentFromCaller(t *testing.T) {
 	must.NotNil(t, eval)
 	must.Eq(t, "", eval.DeploymentID)
 }
+
+// TestJobEndpoint_Register_NoEvalFromCaller checks that Job.Register writes no
+// evaluation that the caller sends along. A periodic job gets no evaluation
+// at registration, so before the endpoint cleared the field the caller's
+// evaluation reached the FSM unchanged.
+func TestJobEndpoint_Register_NoEvalFromCaller(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+	})
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	job := mock.PeriodicJob()
+	forged := mock.Eval()
+	forged.Namespace = job.Namespace
+	forged.JobID = job.ID
+	forged.Status = structs.EvalStatusPending
+	req := &structs.JobRegisterRequest{
+		Job:  job,
+		Eval: forged,
+		WriteRequest: structs.WriteRequest{
+			Region:    "global",
+			Namespace: job.Namespace,
+		},
+	}
+	var resp structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", req, &resp))
+	must.Eq(t, "", resp.EvalID)
+
+	eval, err := s1.fsm.State().EvalByID(nil, forged.ID)
+	must.NoError(t, err)
+	must.Nil(t, eval)
+}
+
+// TestJobEndpoint_Register_NoScalingFromCaller checks that the scaling fields
+// of a Job.Register request are not taken from the caller: a registration
+// with ScaleGroup and ScalingEvent set is an ordinary new version of the job
+// (the FSM would otherwise apply it as a scaling that keeps the version and
+// records the caller's scaling event).
+func TestJobEndpoint_Register_NoScalingFromCaller(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+	})
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+	state := s1.fsm.State()
+
+	job := mock.Job()
+	req := &structs.JobRegisterRequest{
+		Job: job,
+		WriteRequest: structs.WriteRequest{
+			Region:    "global",
+			Namespace: job.Namespace,
+		},
+	}
+	var resp structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", req, &resp))
+
+	update := job.Copy()
+	update.Meta = map[string]string{"changed": "yes"}
+	update.TaskGroups[0].Count = 4
+	group := update.TaskGroups[0].Name
+	req = &structs.JobRegisterRequest{
+		Job:        update,
+		ScaleGroup: group,
+		ScalingEvent: &structs.ScalingEventRequest{
+			Namespace:    job.Namespace,
+			JobID:        job.ID,
+			TaskGroup:    group,
+			ScalingEvent: structs.NewScalingEvent("forged by the caller"),
+		},
+		WriteRequest: structs.WriteRequest{
+			Region:    "global",
+			Namespace: job.Namespace,
+		},
+	}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", req, &resp))
+
+	stored, err := state.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.NotNil(t, stored)
+	must.Eq(t, uint64(1), stored.Version)
+	must.Eq(t, "yes", stored.Meta["changed"])
+	must.Eq(t, 4, stored.TaskGroups[0].Count)
+
+	events, _, err := state.ScalingEventsByJob(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	for _, list := range events {
+		for _, ev := range list {
+			must.NotEq(t, "forged by the caller", ev.Message)
+		}
+	}
+}
