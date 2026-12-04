@@ -26,8 +26,8 @@ import "github.com/bacanoo-io/norca/norca/norca/structs"
 //     whose rollout failed could not be scaled up until a new version is
 //     registered.
 //
-// A paused deployment, and one that waits for its turn in a multiregion
-// rollout, holds them like every other placement, until it goes on.
+// A paused or pending deployment holds them like every other placement,
+// until it goes on.
 //
 // How many allocations scaling added is recorded on the deployment when the
 // count is changed (DeploymentState.ScaleAdded, state.ScaleJob). Which ones

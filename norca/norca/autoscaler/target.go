@@ -115,12 +115,10 @@ type targetState struct {
 	group *structs.TaskGroup
 
 	// deploymentActive is set while a deployment of the current job is
-	// active, unpromotedCanary while it waits for canaries to be promoted,
-	// and deploymentWaits while it waits for its turn in a multiregion
-	// rollout.
+	// active, and unpromotedCanary while it waits for canaries to be
+	// promoted.
 	deploymentActive bool
 	unpromotedCanary bool
-	deploymentWaits  bool
 
 	// events are the scaling events of the task group, newest first.
 	events []*structs.ScalingEvent
@@ -197,7 +195,6 @@ func readTarget(store *state.StateStore, key targetKey) (*targetState, error) {
 	}
 	if deployment != nil && deployment.Active() && deployment.JobCreateIndex == job.CreateIndex {
 		t.deploymentActive = true
-		t.deploymentWaits = deployment.IsMultiregion && deployment.Status == structs.DeploymentStatusPending
 		for _, ds := range deployment.TaskGroups {
 			if ds != nil && ds.DesiredCanaries > 0 && !ds.Promoted {
 				t.unpromotedCanary = true

@@ -66,16 +66,6 @@ type deploymentWatcher struct {
 	// deployment
 	deploymentTriggers
 
-	// deploymentRPC and jobRPC hold the methods for interacting with peer
-	// regions in multiregion deployments
-	deploymentRPC DeploymentRPC
-	jobRPC        JobRPC
-
-	// multiregionCh triggers a step of a multiregion deployment and
-	// multiregionPoll is the backoff of its polling of the peer regions
-	multiregionCh   chan struct{}
-	multiregionPoll multiregionPoll
-
 	// autoRevertAnyStable: see Watcher.autoRevertAnyStable.
 	autoRevertAnyStable bool
 
@@ -111,10 +101,6 @@ type deploymentWatcher struct {
 	ctx    context.Context
 	exitFn context.CancelFunc
 	l      sync.RWMutex
-
-	// parentCtx is the context of the deployments watcher, which outlives
-	// the watcher of a deployment
-	parentCtx context.Context
 }
 
 // newDeploymentWatcher returns a deployment watcher that is used to watch
@@ -122,7 +108,6 @@ type deploymentWatcher struct {
 func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 	logger log.Logger, state *state.StateStore, d *structs.Deployment,
 	j *structs.Job, triggers deploymentTriggers,
-	deploymentRPC DeploymentRPC, jobRPC JobRPC, mrPoll multiregionPoll,
 	autoRevertAnyStable bool) *deploymentWatcher {
 
 	ctx, exitFn := context.WithCancel(parent)
@@ -134,25 +119,15 @@ func newDeploymentWatcher(parent context.Context, queryLimiter *rate.Limiter,
 		j:                  j,
 		state:              state,
 		deploymentTriggers: triggers,
-		deploymentRPC:      deploymentRPC,
-		jobRPC:             jobRPC,
-		multiregionCh:      make(chan struct{}, 1),
-		multiregionPoll:    mrPoll,
 		logger:             logger.With("deployment_id", d.ID, "job_id", j.ID, "namespace", j.Namespace),
 		ctx:                ctx,
 		exitFn:             exitFn,
-		parentCtx:          parent,
 
 		autoRevertAnyStable: autoRevertAnyStable,
 	}
 
 	// Start the long lived watcher that scans for allocation updates
 	go w.watch()
-
-	// Coordinate a multiregion deployment with its peer regions
-	if w.multiregionEnabled() {
-		go w.watchMultiregion()
-	}
 
 	return w
 }
@@ -498,7 +473,6 @@ FAIL:
 
 			w.logger.Debug("deadline hit", "rollback", rback)
 			rollback = rback
-			w.nextRegion(structs.DeploymentStatusFailed)
 			break FAIL
 		case <-w.deploymentUpdateCh:
 			// Get the updated deployment and check if we should change the
@@ -531,8 +505,6 @@ FAIL:
 				}
 			}
 
-			w.nextRegion(w.getStatus())
-
 		case updates = <-allocsCh:
 			if err := updates.err; err != nil {
 				if err == context.Canceled || w.ctx.Err() == context.Canceled {
@@ -560,7 +532,6 @@ FAIL:
 			// handle the failure
 			if res.failDeployment {
 				rollback = res.rollback
-				w.nextRegion(structs.DeploymentStatusFailed)
 				break FAIL
 			}
 
@@ -1098,4 +1069,49 @@ func (w *deploymentWatcher) jobEvalStatus() (latestIndex uint64, err error) {
 	}
 
 	return max, nil
+}
+
+// RunDeployment moves a pending deployment to running and creates an
+// evaluation for it. It refuses a deployment that is not pending.
+func (w *deploymentWatcher) RunDeployment(req *structs.DeploymentRunRequest, resp *structs.DeploymentUpdateResponse) error {
+	d, err := w.currentDeployment()
+	if err != nil {
+		return err
+	}
+	switch d.Status {
+	case structs.DeploymentStatusPending:
+	case structs.DeploymentStatusInitializing:
+		return fmt.Errorf("deployment %q is initializing; it can be run once it is pending", d.ID)
+	default:
+		return fmt.Errorf("deployment %q is %s; only a pending deployment can be run", d.ID, d.Status)
+	}
+
+	update := w.getDeploymentStatusUpdate(structs.DeploymentStatusRunning, structs.DeploymentStatusDescriptionRunning)
+	eval := w.getEval()
+	i, err := w.upsertDeploymentStatusUpdate(update, eval, nil)
+	if err != nil {
+		return err
+	}
+
+	resp.EvalID = eval.ID
+	resp.EvalCreateIndex = i
+	resp.DeploymentModifyIndex = i
+	resp.Index = i
+	return nil
+}
+
+// currentDeployment returns the watched deployment from the state store.
+func (w *deploymentWatcher) currentDeployment() (*structs.Deployment, error) {
+	snap, err := w.state.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	d, err := snap.DeploymentByID(nil, w.deploymentID)
+	if err != nil {
+		return nil, err
+	}
+	if d == nil {
+		return nil, fmt.Errorf("deployment %q not found", w.deploymentID)
+	}
+	return d, nil
 }

@@ -281,8 +281,6 @@ EVAL:
 			sub.logf("checking deployment: %s, status: %s", dep.ID, dep.Status)
 
 			switch dep.Status {
-			case nomadapi.DeploymentStatusBlocked:
-				must.Unreachable(sub.t, must.Sprint("deployment is blocked"))
 			case nomadapi.DeploymentStatusCancelled:
 				must.Unreachable(sub.t, must.Sprint("deployment is cancelled"))
 			case nomadapi.DeploymentStatusFailed:
@@ -296,8 +294,6 @@ EVAL:
 			case nomadapi.DeploymentStatusSuccessful:
 				sub.logf("deployment %s was a success", dep.ID)
 				break DEPLOY
-			case nomadapi.DeploymentStatusUnblocking:
-				must.Unreachable(sub.t, must.Sprint("deployment is unblocking"))
 			default:
 				break
 			}

@@ -146,7 +146,6 @@ func checkJobEnforceIndex(existing *structs.Job, enforce bool, jmi uint64) error
 // Register is used to upsert a job for scheduling
 func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse) error {
 	authErr := j.srv.Authenticate(j.ctx, args)
-	multiregionRequestRegion(args)
 
 	// The server that receives the job checks it first (Norca): an early
 	// rejection, and the dry run of the placements.
@@ -182,12 +181,6 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// defensive check; http layer and RPC requester should ensure namespaces are set consistently
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
-	}
-
-	// Interpolate a multiregion job for this region
-	mr, err := j.multiregionPrepare(args)
-	if err != nil {
-		return err
 	}
 
 	// Run admission controllers
@@ -411,15 +404,6 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	}
 	keepScaledCounts(existingJob, args.Job, args.PreserveCounts, args.ResetCounts)
 
-	// Submit a multiregion job to its other regions, with the same version.
-	if err := j.multiregionRegister(mr, args, reply, existingJob, nomadACLToken); err != nil {
-		return err
-	}
-	if mr != nil && len(mr.warnings) > 0 {
-		warnings = append(warnings, mr.warnings...)
-		reply.Warnings = helper.MergeMultierrorWarnings(warnings...)
-	}
-
 	// Create a new evaluation
 	now := time.Now().UnixNano()
 	submittedEval := false
@@ -453,7 +437,7 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	}
 
 	// Check if the job has changed at all
-	specChanged := j.multiregionSpecChanged(mr, existingJob, args)
+	specChanged := existingJob.SpecChanged(args.Job)
 
 	if existingJob == nil || specChanged {
 
@@ -461,9 +445,6 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 			args.Eval = eval
 			submittedEval = true
 		}
-
-		// Pre-register a deployment if necessary.
-		args.Deployment = j.multiregionCreateDeployment(mr, args.Job, eval)
 
 		// A registration that keeps the owner mark or the release marks of
 		// the stored job without the right a new mark takes is applied only
@@ -493,9 +474,7 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	}
 
 	if eval == nil {
-		// For periodic and parameterized jobs we return early, so we need
-		// to drop regions here rather than after the eval is created
-		j.multiregionDrop(mr, args, reply)
+		// Periodic and parameterized jobs have no evaluation.
 		return nil
 	}
 
@@ -518,13 +497,6 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		reply.EvalCreateIndex = evalIndex
 		reply.Index = evalIndex
 	}
-
-	// The deployment watchers of the regions start a multiregion rollout from
-	// the deployments registered above. We drop any unwanted regions only
-	// once we know all jobs have been registered. This keeps dropping
-	// regions close in semantics to dropping task groups in single-region
-	// deployments
-	j.multiregionDrop(mr, args, reply)
 
 	return nil
 }
@@ -727,12 +699,6 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 	reg := &structs.JobRegisterRequest{
 		Job:          revJob,
 		WriteRequest: args.WriteRequest,
-	}
-
-	// The stored versions of a multiregion job are interpolated for this
-	// region, so a revert only applies to this region.
-	if revJob.IsMultiregion() {
-		reg.MultiregionRegistration = structs.MultiregionRegistrationLocal
 	}
 
 	// If the request is enforcing the existing version do a check.
@@ -1001,11 +967,6 @@ func (j *Job) Deregister(args *structs.JobDeregisterRequest, reply *structs.JobD
 	reply.JobModifyIndex = index
 	reply.EvalCreateIndex = index
 	reply.Index = index
-
-	err = j.multiregionStop(job, args, reply)
-	if err != nil {
-		return err
-	}
 
 	return nil
 }
@@ -1929,12 +1890,6 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	// be the same, as for a registration.
 	if args.RequestNamespace() != args.Job.Namespace {
 		return fmt.Errorf("mismatched request namespace in request: %q, %q", args.RequestNamespace(), args.Job.Namespace)
-	}
-
-	// Interpolate the job for this region, as Job.Register does before
-	// admission
-	if err := j.interpolateMultiregionFields(args); err != nil {
-		return err
 	}
 
 	// Run admission controllers

@@ -30,20 +30,19 @@ const (
 
 // The reasons an evaluation is held for.
 const (
-	HoldSchedule    = "schedule"    // outside the window of the policy
-	HoldNotReady    = "not ready"   // the job is stopped or the object is being deleted
-	HoldDeployment  = "deployment"  // a deployment of the job runs
-	HoldCanary      = "canary"      // canaries wait for promotion
-	HoldMultiregion = "multiregion" // the region waits for its turn in a multiregion rollout
-	HoldCooldown    = "cooldown"    // cooldown after a change of the count
-	HoldSuspended   = "suspended"   // suspended for oscillating
-	HoldSettling    = "settling"    // scale down held: the target does not run what was asked for
-	HoldNoData      = "no data"     // no check has a value to decide on
-	HoldCapacity    = "capacity"    // scale up held: allocations wait for capacity that is not coming
-	HoldQuota       = "quota"       // the namespace quota has no room
-	HoldRateLimit   = "rate limit"  // dropped by the cluster-wide limit of scaling actions
-	HoldNodeGroup   = "scale_down"  // a node group is lowered by its scale_down block only
-	HoldPolicy      = "policy"      // the policy was disabled or changed while it was evaluated
+	HoldSchedule   = "schedule"   // outside the window of the policy
+	HoldNotReady   = "not ready"  // the job is stopped or the object is being deleted
+	HoldDeployment = "deployment" // a deployment of the job runs
+	HoldCanary     = "canary"     // canaries wait for promotion
+	HoldCooldown   = "cooldown"   // cooldown after a change of the count
+	HoldSuspended  = "suspended"  // suspended for oscillating
+	HoldSettling   = "settling"   // scale down held: the target does not run what was asked for
+	HoldNoData     = "no data"    // no check has a value to decide on
+	HoldCapacity   = "capacity"   // scale up held: allocations wait for capacity that is not coming
+	HoldQuota      = "quota"      // the namespace quota has no room
+	HoldRateLimit  = "rate limit" // dropped by the cluster-wide limit of scaling actions
+	HoldNodeGroup  = "scale_down" // a node group is lowered by its scale_down block only
+	HoldPolicy     = "policy"     // the policy was disabled or changed while it was evaluated
 )
 
 // checkNoData is the direction of a check in an Evaluation whose source gave

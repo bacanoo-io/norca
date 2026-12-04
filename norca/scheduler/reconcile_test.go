@@ -6163,20 +6163,19 @@ func TestReconciler_Client_Disconnect_Canaries(t *testing.T) {
 }
 
 // Tests the reconciler properly handles the logic for computeDeploymentPaused
-// for various job types.
+// for various job types and deployment statuses.
 func TestReconciler_ComputeDeploymentPaused(t *testing.T) {
 	ci.Parallel(t)
 
 	type testCase struct {
 		name            string
 		jobType         string
-		isMultiregion   bool
+		status          string // the status of the deployment, none when empty
 		isPeriodic      bool
 		isParameterized bool
 		expected        bool
 	}
 
-	multiregionCfg := mock.MultiregionJob().Multiregion
 	periodicCfg := mock.PeriodicJob().Periodic
 	parameterizedCfg := &structs.ParameterizedJobConfig{
 		Payload: structs.DispatchPayloadRequired,
@@ -6184,52 +6183,44 @@ func TestReconciler_ComputeDeploymentPaused(t *testing.T) {
 
 	testCases := []testCase{
 		{
-			name:            "single region service is not paused",
-			jobType:         structs.JobTypeService,
-			isMultiregion:   false,
-			isPeriodic:      false,
-			isParameterized: false,
-			expected:        false,
+			name:     "service without deployment is not paused",
+			jobType:  structs.JobTypeService,
+			expected: false,
 		},
 		{
-			name:            "multiregion service is paused",
-			jobType:         structs.JobTypeService,
-			isMultiregion:   true,
-			isPeriodic:      false,
-			isParameterized: false,
-			expected:        true,
+			name:     "service with running deployment is not paused",
+			jobType:  structs.JobTypeService,
+			status:   structs.DeploymentStatusRunning,
+			expected: false,
 		},
 		{
-			name:            "single region batch job is not paused",
+			name:     "service with paused deployment is paused",
+			jobType:  structs.JobTypeService,
+			status:   structs.DeploymentStatusPaused,
+			expected: true,
+		},
+		{
+			name:     "service with pending deployment is paused",
+			jobType:  structs.JobTypeService,
+			status:   structs.DeploymentStatusPending,
+			expected: true,
+		},
+		{
+			name:     "batch job is not paused",
+			jobType:  structs.JobTypeBatch,
+			expected: false,
+		},
+		{
+			name:            "parameterized batch is not paused",
 			jobType:         structs.JobTypeBatch,
-			isMultiregion:   false,
-			isPeriodic:      false,
-			isParameterized: false,
-			expected:        false,
-		},
-		{
-			name:            "multiregion batch job is not paused",
-			jobType:         structs.JobTypeBatch,
-			isMultiregion:   false,
-			isPeriodic:      false,
-			isParameterized: false,
-			expected:        false,
-		},
-		{
-			name:            "multiregion parameterized batch is not paused",
-			jobType:         structs.JobTypeBatch,
-			isMultiregion:   true,
-			isPeriodic:      false,
 			isParameterized: true,
 			expected:        false,
 		},
 		{
-			name:            "multiregion periodic batch is not paused",
-			jobType:         structs.JobTypeBatch,
-			isMultiregion:   true,
-			isPeriodic:      true,
-			isParameterized: false,
-			expected:        false,
+			name:       "periodic batch is not paused",
+			jobType:    structs.JobTypeBatch,
+			isPeriodic: true,
+			expected:   false,
 		},
 	}
 
@@ -6246,17 +6237,9 @@ func TestReconciler_ComputeDeploymentPaused(t *testing.T) {
 			require.NotNil(t, job, "invalid job type", tc.jobType)
 
 			var deployment *structs.Deployment
-			if tc.isMultiregion {
-				job.Multiregion = multiregionCfg
-
-				// This deployment is created by the Job.Register RPC and
-				// fetched by the scheduler before handing it to the
-				// reconciler.
-				if job.UsesDeployments() {
-					deployment = structs.NewDeployment(job, 100)
-					deployment.Status = structs.DeploymentStatusInitializing
-					deployment.StatusDescription = structs.DeploymentStatusDescriptionPendingForPeer
-				}
+			if tc.status != "" {
+				deployment = structs.NewDeployment(job, 100)
+				deployment.Status = tc.status
 			}
 
 			if tc.isPeriodic {

@@ -393,8 +393,6 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 			switch {
 			case t.unpromotedCanary:
 				eval.held(HoldCanary, "canaries of the deployment wait for promotion")
-			case t.deploymentWaits:
-				eval.held(HoldMultiregion, "the deployment waits for its turn in the multiregion rollout")
 			default:
 				eval.held(HoldDeployment, "a deployment of the job runs")
 			}

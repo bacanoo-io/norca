@@ -223,17 +223,14 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 		return denied
 	}
 
-	// Prepare the job as Job.Plan does: the multiregion fields of this
-	// region, the admission controllers, the scaling policy IDs.
+	// Prepare the job as Job.Plan does: the admission controllers, the
+	// scaling policy IDs.
 	req := &structs.JobPlanRequest{
 		Job:          job.Copy(),
 		WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: job.Namespace},
 	}
 	req.SetIdentity(args.GetIdentity())
 	ep := NewJobEndpoints(s, nil)
-	if err := ep.interpolateMultiregionFields(req); err != nil {
-		return err
-	}
 	prepared, _, err := ep.admissionControllers(req.Job, &admissionRequest{
 		operation: structs.AdmissionOperationPlan, args: req})
 	if err != nil {

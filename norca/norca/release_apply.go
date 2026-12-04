@@ -32,7 +32,6 @@ var releaseFeatures = []string{
 	"admission-webhooks",
 	"admission-release-signatures",
 	"quotas",
-	"multiregion-deployments",
 	"native-service-catalog",
 	"backups",
 	"secret-store",
@@ -367,10 +366,10 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 			if job.Namespace == "" {
 				job.Namespace = op.namespace
 			}
-			if job.Multiregion == nil && (job.Region == "" || job.Region == "global") {
+			if job.Region == "" || job.Region == "global" {
 				job.Region = region
 			}
-			if job.Region != region && job.Multiregion == nil {
+			if job.Region != region {
 				mErr = append(mErr, fmt.Errorf("job %q is in region %q; the resources of a release must be in the region of the release (%q)",
 					job.ID, job.Region, region))
 				continue

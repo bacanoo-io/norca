@@ -247,35 +247,10 @@ func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 	if a.deployment != nil {
 		// Mark the deployment as complete if possible
 		if deploymentComplete {
-			if a.deployment.IsMultiregion {
-				// A multiregion deployment that completed its rollout waits
-				// for its peer regions in the blocked state. Only a running
-				// deployment completes: pending deployments wait for their
-				// turn, paused ones for the operator, and the
-				// unblocking/successful states come after blocked, so we
-				// need to make sure we don't revert those states
-				if a.deployment.Status == structs.DeploymentStatusRunning {
-					a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
-						DeploymentID:      a.deployment.ID,
-						Status:            structs.DeploymentStatusBlocked,
-						StatusDescription: structs.DeploymentStatusDescriptionBlocked,
-					})
-				}
-			} else {
-				a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
-					DeploymentID:      a.deployment.ID,
-					Status:            structs.DeploymentStatusSuccessful,
-					StatusDescription: structs.DeploymentStatusDescriptionSuccessful,
-				})
-			}
-		}
-
-		// Mark the deployment as pending since its state is now computed.
-		if a.deployment.Status == structs.DeploymentStatusInitializing {
 			a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
 				DeploymentID:      a.deployment.ID,
-				Status:            structs.DeploymentStatusPending,
-				StatusDescription: structs.DeploymentStatusDescriptionPendingForPeer,
+				Status:            structs.DeploymentStatusSuccessful,
+				StatusDescription: structs.DeploymentStatusDescriptionSuccessful,
 			})
 		}
 	}
@@ -298,9 +273,9 @@ func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 //  1. deploymentFailed: Did the current deployment fail just as named.
 //  2. deploymentPaused: Set to true when the current deployment is paused,
 //     which is usually a manual user operation, or if the deployment is
-//     pending or initializing, which are the initial states for multi-region
-//     job deployments. This flag tells Compute that we should not make
-//     placements on the deployment.
+//     pending or initializing, which wait before the deployment runs. This
+//     flag tells Compute that we should not make placements on the
+//     deployment.
 func (a *allocReconciler) computeDeploymentPaused() {
 	if a.deployment != nil {
 		a.deploymentPaused = a.deployment.Status == structs.DeploymentStatusPaused ||

@@ -30,7 +30,7 @@ func (s *Server) receivesForLeader(args structs.RPCInfo) bool {
 // webhooks stay with the leader, which publishes their denials.
 func (j *Job) edgeValidateRegister(args *structs.JobRegisterRequest) error {
 	job := args.Job
-	if job == nil || args.RequestNamespace() != job.Namespace || job.Multiregion != nil {
+	if job == nil || args.RequestNamespace() != job.Namespace {
 		return nil
 	}
 	// A mutating webhook may complete the job: only the leader can tell.

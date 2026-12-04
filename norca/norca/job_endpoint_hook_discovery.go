@@ -28,8 +28,7 @@ func (s *Server) discoveryDefaultOverflowFraction() float64 {
 // region, so the stored job, the plan diff and the service registrations made
 // from it always carry a concrete value. Explicit values, including 0, are
 // kept. It runs on the leader of the region the job is registered in, so the
-// unset form never reaches the Raft log; each region of a multiregion job
-// applies its own default, as every region registers the job itself.
+// unset form never reaches the Raft log.
 type jobDiscoveryDefaultsHook struct {
 	srv *Server
 }

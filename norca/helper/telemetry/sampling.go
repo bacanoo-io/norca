@@ -67,8 +67,8 @@ var alwaysSampledRPC = setOf(
 
 	// added by the endpoint review of phase 3: the other writes that change
 	// what runs, where, or who may do what
-	"Deployment.Promote", "Deployment.Pause", "Deployment.Fail", "Deployment.Cancel",
-	"Deployment.Run", "Deployment.Unblock", "Deployment.SetAllocHealth",
+	"Deployment.Promote", "Deployment.Pause", "Deployment.Fail",
+	"Deployment.Run", "Deployment.SetAllocHealth",
 	"Eval.Delete",
 	"ACL.Bootstrap", "ACL.UpsertPolicies", "ACL.DeletePolicies", "ACL.UpsertTokens",
 	"ACL.DeleteTokens", "ACL.UpsertRoles", "ACL.DeleteRolesByID",
