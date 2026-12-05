@@ -25,6 +25,11 @@
         <g.Item @title="Namespace" data-test-job-stat="namespace">{{@job.namespace.name}}</g.Item>
       {{/if}}
       <g.Item @title="Node Pool" data-test-job-stat="node-pool">{{or @job.nodePool "-"}}</g.Item>
+      {{#if (or @job.hasApprovalGate @job.gated)}}
+        <g.Item @title="Approval gate" data-test-job-stat="gate">
+          {{if @job.hasApprovalGate "On" "Off"}}{{#if @job.gated}} (this version is gated){{/if}}
+        </g.Item>
+      {{/if}}
       {{#if @job.periodic}}
         <g.Item @title={{pluralize "Cron" (or @job.periodicDetails.Specs.length 1)}} data-test-job-stat="cron">
           {{#each @job.periodicDetails.Specs as |spec|}}
@@ -84,6 +89,20 @@
       @onPageChange={{@onPageChange}}
     />
   {{else}}
+    {{#if @job.latestDeployment.waitsForApproval}}
+      <Deployments::Gate
+        @deploymentId={{@job.latestDeployment.id}}
+        @status={{@job.latestDeployment.status}}
+        @gate={{@job.latestDeployment.gate}}
+        @namespace={{@job.namespaceName}}
+        @jobName={{@job.name}}
+        @version={{@job.latestDeployment.versionNumber}}
+        @onChange={{this.refreshDeployment}}
+        @onError={{this.handleError}}
+        @showDecision={{false}}
+        class="mb-3"
+      />
+    {{/if}}
     <JobStatus::Panel
       @job={{@job}}
       @statusMode={{@statusMode}}

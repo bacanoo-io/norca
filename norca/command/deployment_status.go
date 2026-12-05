@@ -49,7 +49,8 @@ Status Options:
     Output the deployment in its JSON format.
 
   -monitor
-    Enter monitor mode to poll for updates to the deployment status.
+    Enter monitor mode to poll for updates to the deployment status. The
+    monitor ends when the deployment finishes, or when it waits for approval.
 
   -wait
     How long to wait before polling an update, used in conjunction with monitor
@@ -358,6 +359,17 @@ UPDATE:
 				glint.Text(fmt.Sprintf("! Deployment %q %s", limit(deployID, length), status)),
 			).Row().MarginLeft(2)
 			break UPDATE
+		case api.DeploymentStatusPending:
+			// A deployment that waits for approval ends the monitor:
+			// only an operator moves it on.
+			if deploy.Gate == nil {
+				q.WaitIndex = meta.LastIndex
+				continue
+			}
+			endSpinner = glint.Layout(
+				glint.Text(deploymentWaitsMessage(deploy, length)),
+			).Row().MarginLeft(2)
+			break UPDATE
 		default:
 			q.WaitIndex = meta.LastIndex
 			continue
@@ -453,6 +465,16 @@ func (c *DeploymentStatusCommand) defaultMonitor(client *api.Client, deployID st
 
 		case api.DeploymentStatusSuccessful, api.DeploymentStatusCancelled:
 			return
+		case api.DeploymentStatusPending:
+			// A deployment that waits for approval ends the monitor:
+			// only an operator moves it on.
+			if deploy.Gate == nil {
+				q.WaitIndex = meta.LastIndex
+				continue
+			}
+			c.Ui.Output("")
+			c.Ui.Output(deploymentWaitsMessage(deploy, length))
+			return
 		default:
 			q.WaitIndex = meta.LastIndex
 			continue
@@ -509,6 +531,7 @@ func formatDeployment(d *api.Deployment, uuidLength int) string {
 		fmt.Sprintf("Status|%s", d.Status),
 		fmt.Sprintf("Description|%s", d.StatusDescription),
 	}
+	high = append(high, formatDeploymentGate(d)...)
 
 	base := formatKV(high)
 

@@ -413,6 +413,12 @@ func (c *JobRunCommand) Run(args []string) int {
 			}
 		} else if !paramjob {
 			c.Ui.Output("Evaluation ID: " + evalID)
+			// (Norca) The server says whether the version waits for
+			// approval: removing the gate waits too.
+			if resp.Gated {
+				c.Ui.Output(fmt.Sprintf("The version waits for approval: approve its deployment with \"norca deployment run <deployment id>\" "+
+					"(see \"norca job status %s\").", *job.ID))
+			}
 		}
 
 		return 0

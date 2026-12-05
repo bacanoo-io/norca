@@ -785,7 +785,17 @@ func (r *Release) GetRelease(args *structs.ReleaseSpecificRequest, reply *struct
 				if reply.Release, err = structs.ReleaseFromObject(obj); err != nil {
 					return err
 				}
-				reply.Index = obj.ModifyIndex
+				// The Ready condition of an operation that ended at an
+				// approval gate follows the deployments (Norca); the
+				// drift check records it. A blocking read returns when
+				// one of the release's jobs, their deployments or
+				// evaluations changes it (review finding M6, re-review
+				// finding N7).
+				_, index, err := refreshReleaseReady(ws, store, reply.Release, time.Now())
+				if err != nil {
+					return err
+				}
+				reply.Index = max(obj.ModifyIndex, index)
 			} else {
 				index, err := store.Index(state.TableCustomObjects)
 				if err != nil {

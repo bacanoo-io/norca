@@ -35,6 +35,18 @@ export default Factory.extend({
     status: 'running',
   }),
 
+  // A deployment of a gated job version that waits for approval.
+  waitingForApproval: trait({
+    status: 'pending',
+    statusDescription: 'Deployment is waiting for approval',
+    gate: () => ({
+      WaitingSince: (Date.now() - 25 * 60 * 1000) * 1000000,
+      Decision: '',
+      DecidedBy: '',
+      DecidedAt: 0,
+    }),
+  }),
+
   afterCreate(deployment, server) {
     const job = server.db.jobs.find(deployment.jobId);
     const groups = job.taskGroupIds.map((id) => {

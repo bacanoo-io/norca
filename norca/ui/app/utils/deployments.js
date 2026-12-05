@@ -7,7 +7,9 @@ import { apiRequest } from 'nomad-ui/utils/norca-api';
 import { deploymentProgress } from 'nomad-ui/utils/dashboard-data';
 
 // Deployments across jobs and regions. A job runs in one region; every
-// region keeps the deployments of its own jobs.
+// region keeps the deployments of its own jobs. A deployment of a job with
+// an approval gate starts pending and waits until an operator approves
+// (runs) or rejects (fails) it.
 
 export const ACTIVE = ['running', 'paused', 'pending', 'initializing'];
 
@@ -31,6 +33,19 @@ export function deploymentAllocations(token, region, id) {
   );
 }
 
+// Approve (`run`) or reject (`fail`) a deployment that waits for approval.
+export function deploymentAction(token, region, action, id) {
+  return apiRequest(
+    token,
+    `/v1/deployment/${action}/${encodeURIComponent(id)}`,
+    {
+      method: 'PUT',
+      params: { region },
+      data: { DeploymentID: id },
+    }
+  );
+}
+
 export function progressSegments(deployment) {
   const p = deploymentProgress(deployment);
   return {
@@ -47,8 +62,27 @@ export function progressSegments(deployment) {
   };
 }
 
-export function needsPromotion(deployment) {
-  return Object.values(deployment?.TaskGroups || {}).some(
-    (g) => g.DesiredCanaries > 0 && !g.Promoted
-  );
+export function nanosToDate(nanos) {
+  return nanos ? new Date(Math.floor(nanos / 1000000)) : null;
+}
+
+// The approval gate of a deployment of the API (Gate: WaitingSince,
+// Decision, DecidedBy, DecidedAt; the times in UnixNano) with the times as
+// dates, or null when the deployment has no gate. The shape is the one of
+// the deployment-gate fragment of the Ember Data model.
+export function deploymentGate(deployment) {
+  const gate = deployment?.Gate;
+  if (!gate) return null;
+  return {
+    waitingSince: nanosToDate(gate.WaitingSince),
+    decision: gate.Decision || '',
+    decidedBy: gate.DecidedBy || '',
+    decidedAt: nanosToDate(gate.DecidedAt),
+  };
+}
+
+// A gated deployment waits for approval while it is pending and nobody has
+// decided yet. `gate` has the shape of deploymentGate.
+export function waitsForApproval(status, gate) {
+  return status === 'pending' && !!gate && !gate.decision;
 }

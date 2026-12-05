@@ -150,7 +150,7 @@ func TestWatcher_FailDeployment_RollbackBoundPolicies(t *testing.T) {
 				func(err error) { t.Fatalf("expected 1 deployment watcher, have %d", watchersCount(w)) })
 
 			var resp structs.DeploymentUpdateResponse
-			must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, &resp))
+			must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
 
 			mu.Lock()
 			defer mu.Unlock()

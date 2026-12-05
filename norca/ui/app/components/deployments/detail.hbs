@@ -7,7 +7,7 @@
     <:subtitle>
       <span class="font-monospace">{{@deploymentId}}</span>
       {{#if this.deployment}}
-        <Ui::StatusIndicator @status={{this.deployment.Status}} class="ms-2" data-test-deployment-status />
+        <Deployments::Status @status={{this.deployment.Status}} @waitsForApproval={{this.waitsForApproval}} class="ms-2" data-test-deployment-status />
       {{/if}}
     </:subtitle>
     <:actions>
@@ -29,6 +29,19 @@
     {{else}}
       {{#if this.deployment.StatusDescription}}
         <p class="text-secondary" data-test-deployment-description>{{this.deployment.StatusDescription}}</p>
+      {{/if}}
+      {{#if this.gate}}
+        <Deployments::Gate
+          @deploymentId={{this.deployment.ID}}
+          @status={{this.deployment.Status}}
+          @gate={{this.gate}}
+          @namespace={{this.deployment.Namespace}}
+          @jobName={{this.deployment.JobID}}
+          @version={{this.deployment.JobVersion}}
+          @region={{this.region}}
+          @onChange={{this.reload}}
+          class="mb-3"
+        />
       {{/if}}
       <Ui::Card @title="Task groups" @subtitle="{{this.progress.healthy}} of {{this.progress.desired}} healthy" @flush={{true}} data-test-deployment-groups>
         <Ui::Table

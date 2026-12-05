@@ -152,6 +152,12 @@ export default Factory.extend({
     payload: window.btoa(faker.lorem.sentence()),
   }),
 
+  // gate { approval = true }; the current version carries the server's mark.
+  withGate: trait({
+    gate: () => ({ Approval: true }),
+    gated: true,
+  }),
+
   pack: trait({
     meta: () => ({
       'pack.name': faker.hacker.noun(),
@@ -193,7 +199,6 @@ export default Factory.extend({
 
   // When true, tasks will have services
   withTaskServices: false,
-
 
   // When true, only task groups and allocations are made
   shallow: false,

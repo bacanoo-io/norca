@@ -168,6 +168,9 @@ type RiggerOperationRelease struct {
 	// Warnings are what the servers said of the release: of its plan in
 	// the plan of the operation, of its apply in the outcomes.
 	Warnings []string `json:"warnings,omitempty"`
+	// Gate says which deployments of the release wait for an operator's
+	// approval: its apply ended at their approval gate.
+	Gate string `json:"gate,omitempty"`
 }
 
 // riggerOperationFromObject reads the typed view of an object.

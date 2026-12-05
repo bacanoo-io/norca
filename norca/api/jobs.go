@@ -934,6 +934,7 @@ type Job struct {
 	ConsulToken      *string                 `mapstructure:"consul_token" hcl:"consul_token,optional"`
 	VaultToken       *string                 `mapstructure:"vault_token" hcl:"vault_token,optional"`
 	Secrets          *SecretsConfig          `hcl:"secrets,block" json:",omitempty"`
+	Gate             *JobGate                `hcl:"gate,block" json:",omitempty"`
 
 	/* Fields set by server, not sourced from job config file */
 
@@ -953,6 +954,28 @@ type Job struct {
 	CreateIndex              *uint64
 	ModifyIndex              *uint64
 	JobModifyIndex           *uint64
+
+	// Gated is the server's mark of a job version whose deployment waits
+	// for approval. It is read only: the server ignores a value sent with
+	// a job.
+	Gated *bool `json:",omitempty"`
+}
+
+// JobGate is the gate block of a job: with Approval, every deployment of a
+// submitted version of the job waits in pending until an operator approves
+// it (Deployments().Run) or rejects it (Deployments().Fail).
+type JobGate struct {
+	Approval *bool `hcl:"approval,optional"`
+}
+
+// Canonicalize sets the defaults of the gate block.
+func (g *JobGate) Canonicalize() {
+	if g == nil {
+		return
+	}
+	if g.Approval == nil {
+		g.Approval = pointerOf(false)
+	}
 }
 
 // IsPeriodic returns whether a job is periodic.
@@ -1035,6 +1058,7 @@ func (j *Job) Canonicalize() {
 	if j.Periodic != nil {
 		j.Periodic.Canonicalize()
 	}
+	j.Gate.Canonicalize()
 	if j.Update != nil {
 		j.Update.Canonicalize()
 	} else if *j.Type == JobTypeService {
@@ -1333,6 +1357,10 @@ type JobRegisterResponse struct {
 	// DryRunCapacity (Norca).
 	CapacityCheck *JobCapacityCheck
 
+	// Gated reports that the registered version of the job waits for
+	// approval: its deployment waits until an operator approves it.
+	Gated bool
+
 	QueryMeta
 }
 
@@ -1390,6 +1418,10 @@ type JobPlanResponse struct {
 	// Warnings contains any warnings about the given job. These may include
 	// deprecation warnings.
 	Warnings string
+
+	// Gated reports that the job, registered as planned, would be a version
+	// whose deployment waits for approval.
+	Gated bool
 }
 
 type JobDiff struct {

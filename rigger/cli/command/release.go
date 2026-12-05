@@ -197,6 +197,12 @@ func releaseStatus(ctx context.Context, w io.Writer, releases *norcaapi.Releases
 		return err
 	}
 
+	if rev.Gate != "" {
+		if _, err := fmt.Fprintf(w, "  approval gate: %s\n", rev.Gate); err != nil {
+			return err
+		}
+	}
+
 	for _, d := range drift.Entries {
 		if _, err := fmt.Fprintf(w, "  drifted %s %s: %s\n", d.Kind, d.Name, d.Detail); err != nil {
 			return err

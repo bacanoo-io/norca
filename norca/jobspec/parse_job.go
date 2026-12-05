@@ -41,6 +41,7 @@ func parseJob(result *api.Job, list *ast.ObjectList) error {
 	delete(m, "update")
 	delete(m, "vault")
 	delete(m, "spread")
+	delete(m, "gate")
 
 	// Set the ID and name to the object key
 	result.ID = stringToPtr(obj.Keys[0].Token.Value().(string))
@@ -67,6 +68,7 @@ func parseJob(result *api.Job, list *ast.ObjectList) error {
 		"spread",
 		"datacenters",
 		"node_pool",
+		"gate",
 		"group",
 		"id",
 		"meta",
@@ -107,6 +109,13 @@ func parseJob(result *api.Job, list *ast.ObjectList) error {
 	if o := listVal.Filter("update"); len(o.Items) > 0 {
 		if err := parseUpdate(&result.Update, o); err != nil {
 			return multierror.Prefix(err, "update ->")
+		}
+	}
+
+	// If we have a gate block, then parse that
+	if o := listVal.Filter("gate"); len(o.Items) > 0 {
+		if err := parseGate(&result.Gate, o); err != nil {
+			return multierror.Prefix(err, "gate ->")
 		}
 	}
 
@@ -204,6 +213,35 @@ func parseJob(result *api.Job, list *ast.ObjectList) error {
 		}
 	}
 
+	return nil
+}
+
+// parseGate parses the gate block of a job (Norca).
+func parseGate(result **api.JobGate, list *ast.ObjectList) error {
+	list = list.Elem()
+	if len(list.Items) > 1 {
+		return fmt.Errorf("only one 'gate' block allowed per job")
+	}
+	o := list.Items[0]
+
+	if err := checkHCLKeys(o.Val, []string{"approval"}); err != nil {
+		return err
+	}
+
+	var m map[string]interface{}
+	if err := hcl.DecodeObject(&m, o.Val); err != nil {
+		return err
+	}
+
+	gate := &api.JobGate{}
+	if value, ok := m["approval"]; ok {
+		approval, err := parseBool(value)
+		if err != nil {
+			return fmt.Errorf("gate.approval should be set to true or false; %v", err)
+		}
+		gate.Approval = &approval
+	}
+	*result = gate
 	return nil
 }
 

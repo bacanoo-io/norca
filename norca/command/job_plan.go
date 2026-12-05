@@ -443,6 +443,12 @@ func formatDryRun(resp *api.JobPlanResponse, job *api.Job) string {
 		out += fmt.Sprintf("[green]- Rolling update, next evaluation will be in %s.\n", rolling.Wait)
 	}
 
+	// (Norca) The version would wait at its approval gate.
+	if resp.Gated {
+		out += "[yellow]- Approval gate: the deployment of this version waits for approval before anything is placed;\n" +
+			"  approve it with \"norca deployment run <deployment id>\" after \"norca job run\".\n"
+	}
+
 	if next := resp.NextPeriodicLaunch; !next.IsZero() && !job.IsParameterized() {
 		loc, err := job.Periodic.GetLocation()
 		if err != nil {

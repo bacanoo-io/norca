@@ -17,7 +17,7 @@
         </li>
       {{/if}}
       <li class="mb-2" data-test-deployment>
-        <Jobs::Deployment @deployment={{record.deployment}} />
+        <Jobs::Deployment @deployment={{record.deployment}} @job={{@job}} />
       </li>
     {{/each}}
   </ol>

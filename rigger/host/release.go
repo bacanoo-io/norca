@@ -78,6 +78,13 @@ type Revision struct {
 	// Warnings are what the server said of the apply that made the
 	// revision, for the user; none for a revision that was read.
 	Warnings []string `json:"warnings,omitempty"`
+	// Gate is the state of the approval gates of jobs that the operation
+	// of the revision ended at, as the server reports it in the Ready
+	// condition of the release: the deployments that wait for an
+	// operator's approval, or that were rejected or failed after it.
+	// Empty when no gate held the operation, and once its deployments
+	// succeeded.
+	Gate string `json:"gate,omitempty"`
 }
 
 // StatusDeployed is the status of a revision that was applied

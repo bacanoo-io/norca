@@ -4669,33 +4669,57 @@ func (s *StateStore) SITokenAccessorsByNode(ws memdb.WatchSet, nodeID string) ([
 // UpdateDeploymentStatus is used to make deployment status updates and
 // potentially make a evaluation
 func (s *StateStore) UpdateDeploymentStatus(msgType structs.MessageType, index uint64, req *structs.DeploymentStatusUpdateRequest) error {
+	_, err := s.UpdateDeploymentStatusApplied(msgType, index, req)
+	return err
+}
+
+// UpdateDeploymentStatusApplied is UpdateDeploymentStatus that also reports
+// whether it registered the job of the request (Norca): the job of a
+// rejection is registered only while the job is still at the rejected
+// version (re-review finding R4).
+func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, index uint64,
+	req *structs.DeploymentStatusUpdateRequest) (bool, error) {
+
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
 	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
-		return err
+		return false, err
+	}
+
+	// (Norca) A rejection returns the job to its previous version only
+	// while the job is still at the rejected version: a version registered
+	// between the read of the rejection and this write stays (review
+	// finding M2).
+	applyJob := req.Job != nil
+	if u := req.DeploymentUpdate; applyJob && u.Gate != nil && u.Gate.Decision == structs.DeploymentGateRejected {
+		atVersion, err := s.jobAtDeploymentVersion(u.DeploymentID, txn)
+		if err != nil {
+			return false, err
+		}
+		applyJob = atVersion
 	}
 
 	// Upsert the job if necessary: the rollback of a deployment (Norca: it
 	// keeps the counts a scaling policy set, review finding ASC-4).
-	if req.Job != nil {
+	if applyJob {
 		job, err := rollbackKeepsScaledCounts(txn, req.Job)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := s.upsertJobImpl(index, nil, job, false, txn); err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	// Upsert the optional eval
 	if req.Eval != nil {
 		if err := s.nestedUpsertEval(txn, index, req.Eval); err != nil {
-			return err
+			return false, err
 		}
 	}
 
-	return txn.Commit()
+	return applyJob, txn.Commit()
 }
 
 // updateDeploymentStatusImpl is used to make deployment status updates
@@ -4711,11 +4735,30 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 		return fmt.Errorf("Deployment %q has terminal status %q:", deployment.ID, deployment.Status)
 	}
 
+	// A decision on the approval gate (Norca) applies only to a deployment
+	// that still waits for it: of two decisions that raced, the second
+	// fails.
+	if u.Gate != nil && !deployment.WaitsForApproval() {
+		return fmt.Errorf("Deployment %q no longer waits for approval: its status is %q", deployment.ID, deployment.Status)
+	}
+
 	// Apply the new status
 	copy := deployment.Copy()
 	copy.Status = u.Status
 	copy.StatusDescription = u.StatusDescription
 	copy.ModifyIndex = index
+	if u.Gate != nil {
+		copy.Gate = u.Gate.Copy()
+	}
+
+	// (Norca) The approval consumes the mark of the version it approves,
+	// in the same write and without a new version: the version is not
+	// gated again once its deployment is collected (review finding I1).
+	if u.Gate != nil && u.Gate.Decision == structs.DeploymentGateApproved {
+		if err := s.clearJobGatedImpl(index, copy, txn); err != nil {
+			return fmt.Errorf("failed to clear the approval mark of the job: %v", err)
+		}
+	}
 
 	// Insert the deployment
 	if err := txn.Insert("deployment", copy); err != nil {
@@ -4735,6 +4778,44 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 	}
 
 	return nil
+}
+
+// jobAtDeploymentVersion reports whether the stored job is at the version
+// and incarnation of the deployment (Norca).
+func (s *StateStore) jobAtDeploymentVersion(deploymentID string, txn *txn) (bool, error) {
+	d, err := s.deploymentByIDImpl(nil, deploymentID, txn)
+	if err != nil || d == nil {
+		return false, err
+	}
+	raw, err := txn.First("jobs", "id", d.Namespace, d.JobID)
+	if err != nil {
+		return false, fmt.Errorf("job lookup failed: %v", err)
+	}
+	if raw == nil {
+		return false, nil
+	}
+	job := raw.(*structs.Job)
+	return job.Version == d.JobVersion && job.CreateIndex == d.JobCreateIndex, nil
+}
+
+// clearJobGatedImpl clears the approval mark (Job.Gated) of the job version
+// of the deployment d, keeping the version, while the job is still at that
+// version (Norca). A version registered meanwhile is left alone.
+func (s *StateStore) clearJobGatedImpl(index uint64, d *structs.Deployment, txn *txn) error {
+	raw, err := txn.First("jobs", "id", d.Namespace, d.JobID)
+	if err != nil {
+		return fmt.Errorf("job lookup failed: %v", err)
+	}
+	if raw == nil {
+		return nil
+	}
+	job := raw.(*structs.Job)
+	if job.Version != d.JobVersion || job.CreateIndex != d.JobCreateIndex || !job.Gated {
+		return nil
+	}
+	copy := job.Copy()
+	copy.Gated = false
+	return s.upsertJobImpl(index, nil, copy, true, txn)
 }
 
 // UpdateJobStability updates the stability of the given job and version to the

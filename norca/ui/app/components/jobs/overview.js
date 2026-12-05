@@ -12,7 +12,8 @@ import { jobOwner } from 'nomad-ui/utils/job-owner';
 export default class JobsOverview extends Component {
   @service system;
 
-  // Errors of the operations of the status panel (promote, fail).
+  // Errors of the operations of the status panel (promote, fail) and of the
+  // approval gate (approve).
   @tracked error = null;
 
   @action
@@ -24,6 +25,16 @@ export default class JobsOverview extends Component {
   @action
   clearError() {
     this.error = null;
+  }
+
+  // After a decision on the approval gate of the latest deployment: the
+  // deployment and the job (a rejection returns the job to the previous
+  // version).
+  @action
+  async refreshDeployment() {
+    const job = this.args.job;
+    const deployment = await job.get('latestDeployment');
+    await Promise.all([deployment?.reload(), job.reload()]);
   }
 
   get owner() {

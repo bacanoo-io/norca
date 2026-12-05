@@ -36,6 +36,7 @@ const PAGES = [
   '/admission',
   '/admission/no-privileged-containers',
   '/deployments?region=eu-west',
+  '/deployments/d-bl-0000-0000-0000-000000000008?region=eu-west',
 ];
 
 module('Acceptance | contrast of the feature area pages', function (hooks) {

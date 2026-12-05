@@ -36,4 +36,14 @@ export default class JobsDeployment extends Component {
   toggle() {
     this.isOpen = !this.isOpen;
   }
+
+  // After a decision on the approval gate: the deployment and the job (a
+  // rejection returns the job to the previous version).
+  @action
+  refresh() {
+    return Promise.all([
+      this.args.deployment.reload(),
+      this.args.job?.reload(),
+    ]);
+  }
 }

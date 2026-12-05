@@ -139,7 +139,7 @@ func TestWatcher_UnknownDeployment(t *testing.T) {
 	req4 := &structs.DeploymentFailRequest{
 		DeploymentID: dID,
 	}
-	err = w.FailDeployment(req4, &resp)
+	err = w.FailDeployment(req4, "", &resp)
 	if assert.NotNil(err, "should have error for unknown deployment") {
 		require.Contains(err.Error(), expected)
 	}
@@ -1035,55 +1035,11 @@ func TestWatcher_FailDeployment_Running(t *testing.T) {
 		DeploymentID: d.ID,
 	}
 	var resp structs.DeploymentUpdateResponse
-	err := w.FailDeployment(req, &resp)
+	err := w.FailDeployment(req, "", &resp)
 	require.Nil(err, "FailDeployment")
 
 	require.Equal(1, watchersCount(w), "Deployment should still be active")
 	m.AssertCalled(t, "UpdateDeploymentStatus", mocker.MatchedBy(matcher))
-}
-
-// TestWatcher_RunDeployment_States checks that RunDeployment refuses a
-// deployment that is not pending and moves a pending one to running with an
-// evaluation.
-func TestWatcher_RunDeployment_States(t *testing.T) {
-	ci.Parallel(t)
-	w, m := defaultTestDeploymentWatcher(t)
-	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil)
-
-	j := mock.Job()
-	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, j))
-	d := mock.Deployment()
-	d.JobID = j.ID
-	d.Status = structs.DeploymentStatusInitializing
-	must.NoError(t, m.state.UpsertDeployment(m.nextIndex(), d))
-
-	w.SetEnabled(true, m.state)
-	t.Cleanup(func() { w.SetEnabled(false, nil) })
-
-	var resp structs.DeploymentUpdateResponse
-	err := w.RunDeployment(&structs.DeploymentRunRequest{DeploymentID: d.ID}, &resp)
-	must.ErrorContains(t, err, "is initializing")
-
-	u := &structs.DeploymentStatusUpdateRequest{DeploymentUpdate: &structs.DeploymentStatusUpdate{
-		DeploymentID: d.ID, Status: structs.DeploymentStatusPending,
-	}}
-	must.NoError(t, m.state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, m.nextIndex(), u))
-
-	must.NoError(t, w.RunDeployment(&structs.DeploymentRunRequest{DeploymentID: d.ID}, &resp))
-	must.NotEq(t, "", resp.EvalID)
-	testutil.WaitForResult(func() (bool, error) {
-		cur, err := m.state.DeploymentByID(nil, d.ID)
-		if err != nil {
-			return false, err
-		}
-		if cur.Status != structs.DeploymentStatusRunning {
-			return false, fmt.Errorf("deployment is %s, want running", cur.Status)
-		}
-		return true, nil
-	}, func(err error) { must.NoError(t, err) })
-
-	err = w.RunDeployment(&structs.DeploymentRunRequest{DeploymentID: d.ID}, &resp)
-	must.ErrorContains(t, err, "only a pending deployment can be run")
 }
 
 // Tests that the watcher properly watches for allocation changes and takes the

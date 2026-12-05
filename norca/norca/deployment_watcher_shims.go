@@ -44,6 +44,18 @@ func (d *deploymentWatcherRaftShim) UpdateDeploymentStatus(u *structs.Deployment
 	return d.convertApplyErrors(fsmErrIntf, index, raftErr)
 }
 
+// RejectDeployment applies the rejection of a deployment that waits for
+// approval (Norca) and reports whether its job was registered.
+func (d *deploymentWatcherRaftShim) RejectDeployment(u *structs.DeploymentStatusUpdateRequest) (uint64, bool, error) {
+	resp, index, raftErr := d.apply(structs.DeploymentStatusUpdateRequestType, u)
+	index, err := d.convertApplyErrors(resp, index, raftErr)
+	if err != nil {
+		return index, false, err
+	}
+	result, _ := resp.(*deploymentStatusUpdateResult)
+	return index, result != nil && result.jobApplied, nil
+}
+
 func (d *deploymentWatcherRaftShim) UpdateDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error) {
 	fsmErrIntf, index, raftErr := d.apply(structs.DeploymentPromoteRequestType, req)
 	return d.convertApplyErrors(fsmErrIntf, index, raftErr)

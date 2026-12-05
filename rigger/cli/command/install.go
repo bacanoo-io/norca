@@ -269,7 +269,24 @@ func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer,
 		return err
 	}
 
+	if err := writeGate(stdout, outcome.Gate); err != nil {
+		return err
+	}
+
 	return writeNextSteps(stdout, rp.NextSteps())
+}
+
+// writeGate writes that an apply ended at the approval gate of a job: the
+// release is applied, and its deployments wait for an operator's approval
+// (norca deployment run); nothing when no gate held it.
+func writeGate(w io.Writer, gate string) error {
+	if gate == "" {
+		return nil
+	}
+
+	_, err := fmt.Fprintf(w, "  approval gate: %s\n", gate)
+
+	return err
 }
 
 // writeNextSteps writes the text of the output next_steps of a module after

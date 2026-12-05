@@ -14,6 +14,8 @@ import { errorMessage } from 'nomad-ui/utils/norca-api';
 import {
   listDeployments,
   progressSegments,
+  deploymentGate,
+  waitsForApproval,
   ACTIVE,
 } from 'nomad-ui/utils/deployments';
 import LocalList from 'nomad-ui/utils/local-list';
@@ -62,6 +64,7 @@ export default class DeploymentsList extends Component {
           shortId: d.ID.split('-')[0],
           jobRouteId: `${d.JobID}@${d.Namespace || 'default'}`,
           isActive: ACTIVE.includes(d.Status),
+          waitsForApproval: waitsForApproval(d.Status, deploymentGate(d)),
           progress: progressSegments(d),
         }))
       )

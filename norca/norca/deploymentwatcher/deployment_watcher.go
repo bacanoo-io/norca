@@ -48,6 +48,11 @@ type deploymentTriggers interface {
 	// and an optional evaluation and job to upsert
 	upsertDeploymentStatusUpdate(u *structs.DeploymentStatusUpdate, eval *structs.Evaluation, job *structs.Job) (uint64, error)
 
+	// rejectDeploymentWrite is used to reject a deployment that waits for
+	// approval and return its job to target; it reports whether the job
+	// was registered (Norca).
+	rejectDeploymentWrite(u *structs.DeploymentStatusUpdate, eval *structs.Evaluation, target *structs.Job) (uint64, bool, error)
+
 	// upsertDeploymentPromotion is used to promote canaries in a deployment
 	upsertDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error)
 
@@ -248,6 +253,11 @@ func (w *deploymentWatcher) handleRollbackValidity(rollbackJob *structs.Job, des
 	// If the job we are trying to rollback to is identical to the current job, we stop because the rollback will not succeed.
 	if w.j.SpecChanged(rollbackJob) {
 		desc = structs.DeploymentStatusDescriptionRollback(desc, rollbackJob.Version)
+		// The version an automatic revert brings back is not gated, though
+		// its spec may have the gate (Norca): a failing job does not wait
+		// for an operator.
+		rollbackJob = rollbackJob.Copy()
+		rollbackJob.Gated = false
 	} else {
 		desc = structs.DeploymentStatusDescriptionRollbackNoop(desc, rollbackJob.Version)
 		rollbackJob = nil
@@ -353,10 +363,126 @@ func (w *deploymentWatcher) PauseDeployment(
 }
 
 func (w *deploymentWatcher) FailDeployment(
-	req *structs.DeploymentFailRequest,
+	req *structs.DeploymentFailRequest, decidedBy string,
 	resp *structs.DeploymentUpdateResponse) error {
 
+	d, err := w.currentDeployment()
+	if err != nil {
+		return err
+	}
+	if d.WaitsForApproval() {
+		return w.rejectDeployment(d, decidedBy, resp)
+	}
 	return w.failDeployment(structs.DeploymentStatusDescriptionFailedByUser, resp)
+}
+
+// rejectDeployment rejects a deployment that waits for approval (Norca): it
+// fails with the decision recorded in its gate, and the job returns to the
+// version that ran before, in the same write. That is the version before
+// the rejected one when it stopped the job, else the latest stable version
+// older than the rejected one, else the version before it; a job whose
+// first version is rejected is stopped, so that nothing places the rejected
+// version once its deployment no longer holds it. The version the job
+// returns to is not gated. The state store registers it only while the job
+// is still at the rejected version.
+func (w *deploymentWatcher) rejectDeployment(d *structs.Deployment, decidedBy string,
+	resp *structs.DeploymentUpdateResponse) error {
+
+	target, err := w.rejectionTarget(d)
+	if err != nil {
+		return err
+	}
+
+	gate := d.Gate.Copy()
+	gate.Decision = structs.DeploymentGateRejected
+	gate.DecidedBy = decidedBy
+	gate.DecidedAt = time.Now().UnixNano()
+	update := w.getDeploymentStatusUpdate(structs.DeploymentStatusFailed, structs.DeploymentStatusDescriptionRejected)
+	update.Gate = gate
+
+	// The version the job returns to, read before the write registers it
+	// as a new version.
+	var revertedTo *uint64
+	if target != nil && !target.Stop {
+		revertedTo = pointer.Of(target.Version)
+	}
+
+	eval := w.getEval()
+	i, applied, err := w.rejectDeploymentWrite(update, eval, target)
+	if err != nil {
+		return err
+	}
+
+	// The state store applies the target only while the job is still at
+	// the rejected version: a newer version that won the race stays, and
+	// the reply claims no revert (re-review finding N8). The write says
+	// whether it applied it (re-review finding R4).
+	if !applied {
+		revertedTo = nil
+	}
+
+	resp.EvalID = eval.ID
+	resp.EvalCreateIndex = i
+	resp.DeploymentModifyIndex = i
+	resp.Index = i
+	resp.RevertedJobVersion = revertedTo
+	return nil
+}
+
+// rejectionTarget returns the job to register when the deployment d is
+// rejected (see rejectDeployment), or nil when the job is no longer at the
+// version of d: a newer one replaces the rejected version already.
+func (w *deploymentWatcher) rejectionTarget(d *structs.Deployment) (*structs.Job, error) {
+	snap, err := w.state.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	cur, err := snap.JobByID(nil, d.Namespace, d.JobID)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil || cur.Version != d.JobVersion || cur.CreateIndex != d.JobCreateIndex {
+		return nil, nil
+	}
+	versions, err := snap.JobVersionsByID(nil, d.Namespace, d.JobID)
+	if err != nil {
+		return nil, err
+	}
+
+	// The versions are sorted newest first. A version before the rejected
+	// one that stopped the job is what ran before: the job stays stopped
+	// (review finding M5). A version that still carries the mark was never
+	// approved and is no target, also when it was marked stable by hand
+	// (re-review finding I2).
+	var target *structs.Job
+	for i, v := range versions {
+		if v.Version >= d.JobVersion {
+			continue
+		}
+		if target == nil && v.Stop && (i == 0 || versions[i-1].Version >= d.JobVersion) {
+			target = v
+			break
+		}
+		if v.Gated {
+			continue
+		}
+		if target == nil {
+			target = v
+		}
+		if v.Stable {
+			target = v
+			break
+		}
+	}
+
+	if target == nil {
+		target = cur.Copy()
+		target.Stop = true
+	} else {
+		target = target.Copy()
+	}
+	target.Gated = false
+	return target, nil
 }
 
 // failDeployment fails the deployment with the given description, rolling back
@@ -461,6 +587,12 @@ FAIL:
 			// deadlineHit flag is never reset, so even in the case of a
 			// manual promotion, we'll describe any failure as a progress
 			// deadline failure at this point.
+			// A deployment that waits for approval has no progress
+			// deadline (Norca): nothing of it runs yet.
+			if w.getDeployment().Status == structs.DeploymentStatusPending {
+				w.logger.Debug("skipping deadline, the deployment waits for approval")
+				continue
+			}
 			deadlineHit = true
 			fail, rback, err := w.shouldFail()
 			if err != nil {
@@ -819,8 +951,11 @@ func (w *deploymentWatcher) latestStableJob() (stable *structs.Job, predates *ui
 		return nil, nil, err
 	}
 
+	// A version that still carries the mark of the gate was never approved
+	// and is no target, also when it was marked stable by hand (Norca,
+	// re-review finding I2).
 	for _, job := range versions {
-		if job.Stable {
+		if job.Stable && !job.Gated {
 			stable = job
 			break
 		}
@@ -1071,22 +1206,37 @@ func (w *deploymentWatcher) jobEvalStatus() (latestIndex uint64, err error) {
 	return max, nil
 }
 
-// RunDeployment moves a pending deployment to running and creates an
-// evaluation for it. It refuses a deployment that is not pending.
-func (w *deploymentWatcher) RunDeployment(req *structs.DeploymentRunRequest, resp *structs.DeploymentUpdateResponse) error {
+// RunDeployment approves a deployment that waits for approval (Norca): it
+// moves to running with the decision recorded in its gate, and an
+// evaluation starts it, in one write. A deployment that already runs after
+// its approval is left alone; one without a gate is refused, and so is one
+// in any other state.
+func (w *deploymentWatcher) RunDeployment(req *structs.DeploymentRunRequest, decidedBy string,
+	resp *structs.DeploymentUpdateResponse) error {
+
 	d, err := w.currentDeployment()
 	if err != nil {
 		return err
 	}
+	if d.Gate == nil {
+		return fmt.Errorf("deployment %q has no approval gate; only a deployment that waits for approval can be run", d.ID)
+	}
 	switch d.Status {
 	case structs.DeploymentStatusPending:
-	case structs.DeploymentStatusInitializing:
-		return fmt.Errorf("deployment %q is initializing; it can be run once it is pending", d.ID)
+	case structs.DeploymentStatusRunning:
+		resp.DeploymentModifyIndex = d.ModifyIndex
+		resp.Index = d.ModifyIndex
+		return nil
 	default:
-		return fmt.Errorf("deployment %q is %s; only a pending deployment can be run", d.ID, d.Status)
+		return fmt.Errorf("deployment %q is %s; only a deployment that waits for approval can be run", d.ID, d.Status)
 	}
 
+	gate := d.Gate.Copy()
+	gate.Decision = structs.DeploymentGateApproved
+	gate.DecidedBy = decidedBy
+	gate.DecidedAt = time.Now().UnixNano()
 	update := w.getDeploymentStatusUpdate(structs.DeploymentStatusRunning, structs.DeploymentStatusDescriptionRunning)
+	update.Gate = gate
 	eval := w.getEval()
 	i, err := w.upsertDeploymentStatusUpdate(update, eval, nil)
 	if err != nil {

@@ -1,0 +1,81 @@
+{{!
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+
+  The approval gate of a deployment: waiting (with approve and reject) or
+  the decision.
+~}}
+<div data-test-deployment-gate={{if this.isWaiting "waiting" (or this.decision "closed")}} ...attributes>
+  {{#if (and this.actionError (not this.confirming))}}
+    <Ui::Alert @tone="danger" class="mb-3" data-test-gate-error>{{this.actionError}}</Ui::Alert>
+  {{/if}}
+  {{#if this.isWaiting}}
+    <Ui::Alert @tone="warning" @title="Waiting for approval" class="mb-0" data-test-gate-waiting>
+      <p class="mb-1">
+        Nothing of version {{@version}} is placed until it is approved; the previous version keeps running.
+      </p>
+      {{#if @gate.waitingSince}}
+        <p class="small text-secondary mb-0" data-test-gate-waiting-since>
+          Waiting for {{moment-from-now @gate.waitingSince hideAffix=true interval=60000}}, since {{format-ts @gate.waitingSince}}.
+        </p>
+      {{/if}}
+      {{#if this.canDecide}}
+        <div class="d-flex flex-wrap gap-2 mt-2">
+          <Ui::Button
+            @size="sm"
+            @variant="primary"
+            @icon="circle-check"
+            @isLoading={{eq this.working "run"}}
+            @disabled={{this.working}}
+            data-test-gate-approve
+            {{on "click" this.approve}}
+          >Approve</Ui::Button>
+          <Ui::Button
+            @size="sm"
+            @variant="outline-danger"
+            @icon="circle-x"
+            @disabled={{this.working}}
+            data-test-gate-reject
+            {{on "click" this.askReject}}
+          >Reject</Ui::Button>
+        </div>
+      {{else}}
+        <p class="small text-secondary mt-2 mb-0" data-test-gate-not-permitted>
+          Approving or rejecting needs submit-job in namespace {{this.namespace}}.
+        </p>
+      {{/if}}
+    </Ui::Alert>
+  {{else if this.showDecision}}
+    <p class="d-flex flex-wrap align-items-center gap-1 mb-0" data-test-gate-decision={{this.decision}}>
+      {{#if (eq this.decision "approved")}}
+        <Ui::Icon @name="circle-check" class="text-success" />
+        <span>Approved</span>
+      {{else}}
+        <Ui::Icon @name="circle-x" class="text-danger" />
+        <span>Rejected</span>
+      {{/if}}
+      {{#if @gate.decidedBy}}
+        <span>by {{if this.decidedByToken "token "}}<span class="font-monospace" data-test-gate-decided-by>{{@gate.decidedBy}}</span></span>
+      {{/if}}
+      {{#if @gate.decidedAt}}
+        <span data-test-gate-decided-at>on {{format-ts @gate.decidedAt}}</span>
+      {{/if}}
+      {{#unless @gate.decidedBy}}
+        <span class="text-secondary" data-test-gate-no-decider>(no decider was recorded)</span>
+      {{/unless}}
+    </p>
+  {{/if}}
+
+  {{#if this.confirming}}
+    <Ui::Confirm
+      @title="Reject version {{@version}} of {{@jobName}}?"
+      @confirmLabel="Reject"
+      @onConfirm={{this.reject}}
+      @onClose={{this.cancel}}
+      @isRunning={{eq this.working "fail"}}
+      @error={{this.actionError}}
+    >
+      The deployment fails and the job returns to the version that ran before it. Nothing of version {{@version}} was placed; a first version is left without allocations.
+    </Ui::Confirm>
+  {{/if}}
+</div>

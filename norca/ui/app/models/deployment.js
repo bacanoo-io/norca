@@ -9,8 +9,9 @@ import { computed } from '@ember/object';
 import { assert } from '@ember/debug';
 import Model from '@ember-data/model';
 import { attr, belongsTo, hasMany } from '@ember-data/model';
-import { fragmentArray } from 'ember-data-model-fragments/attributes';
+import { fragment, fragmentArray } from 'ember-data-model-fragments/attributes';
 import shortUUIDProperty from '../utils/properties/short-uuid';
+import { waitsForApproval } from '../utils/deployments';
 import sumAggregation from '../utils/properties/sum-aggregation';
 import classic from 'ember-classic-decorator';
 
@@ -47,7 +48,15 @@ export default class Deployment extends Model {
   @attr('string') status;
   @attr('string') statusDescription;
 
+  // The approval gate of a deployment of a gated job version.
+  @fragment('deployment-gate') gate;
+
   @equal('status', 'running') isRunning;
+
+  @computed('status', 'gate.decision')
+  get waitsForApproval() {
+    return waitsForApproval(this.status, this.gate);
+  }
 
   @fragmentArray('task-group-deployment-summary') taskGroupSummaries;
   @hasMany('allocations') allocations;

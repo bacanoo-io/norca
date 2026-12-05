@@ -421,7 +421,9 @@ func releaseResourceHash(res *structs.ReleaseResource) string {
 		}
 	case structs.ReleaseResourceJob:
 		j := res.Job.Copy()
-		j.Status, j.StatusDescription, j.Stable = "", "", false
+		// The mark of the approval gate is the server's, and the approval
+		// clears it (re-review finding N2).
+		j.Status, j.StatusDescription, j.Stable, j.Gated = "", "", false, false
 		j.Version, j.SubmitTime = 0, 0
 		j.CreateIndex, j.ModifyIndex, j.JobModifyIndex = 0, 0, 0
 		// The count of a group that an enabled scaling policy scales belongs

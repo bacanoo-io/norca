@@ -19,8 +19,18 @@ func (c *DeploymentRunCommand) Help() string {
 	helpText := `
 Usage: norca deployment run [options] <deployment id>
 
-  Run is used to start a pending deployment. A deployment that is not pending
-  is refused.
+  Run approves a deployment that waits for approval: the deployment of a
+  version of a job with an approval gate (gate { approval = true }) waits in
+  pending, with nothing of the version placed, until it is approved with this
+  command or rejected with "norca deployment fail". The approved deployment
+  moves to running and goes on like any other deployment; the decision, the
+  accessor ID of the token that made it and its time are recorded in the
+  deployment. A deployment that already runs after its approval is left
+  alone; a deployment without an approval gate, or one that has finished, is
+  refused.
+
+  Who may submit the job may approve its deployments: the gate is a hold for
+  an operator's decision, not a check that someone else approves.
 
   When ACLs are enabled, this command requires a token with the 'submit-job'
   and 'read-job' capabilities for the deployment's namespace.
@@ -43,7 +53,7 @@ Run Options:
 }
 
 func (c *DeploymentRunCommand) Synopsis() string {
-	return "Run a pending deployment"
+	return "Approve a deployment that waits for approval"
 }
 
 func (c *DeploymentRunCommand) AutocompleteFlags() complete.Flags {
@@ -124,10 +134,11 @@ func (c *DeploymentRunCommand) Run(args []string) int {
 		return 1
 	}
 
-	c.Ui.Output(fmt.Sprintf("Deployment %q started", deploy.ID))
 	if u.EvalID == "" {
+		c.Ui.Output(fmt.Sprintf("Deployment %q was approved before and runs", deploy.ID))
 		return 0
 	}
+	c.Ui.Output(fmt.Sprintf("Deployment %q approved", deploy.ID))
 
 	if detach {
 		c.Ui.Output("Evaluation ID: " + u.EvalID)

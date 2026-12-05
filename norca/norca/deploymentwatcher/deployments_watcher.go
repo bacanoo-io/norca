@@ -46,6 +46,11 @@ type DeploymentRaftEndpoints interface {
 	// and potentially create an evaluation.
 	UpdateDeploymentStatus(u *structs.DeploymentStatusUpdateRequest) (uint64, error)
 
+	// RejectDeployment applies the rejection of a deployment that waits for
+	// approval (Norca), a deployment status update with the job to return
+	// to, and reports whether the job was registered.
+	RejectDeployment(u *structs.DeploymentStatusUpdateRequest) (uint64, bool, error)
+
 	// UpdateDeploymentPromotion is used to promote canaries in a deployment
 	UpdateDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error)
 
@@ -382,25 +387,27 @@ func (w *Watcher) PauseDeployment(req *structs.DeploymentPauseRequest, resp *str
 	return watcher.PauseDeployment(req, resp)
 }
 
-// FailDeployment is used to fail the deployment.
-func (w *Watcher) FailDeployment(req *structs.DeploymentFailRequest, resp *structs.DeploymentUpdateResponse) error {
+// FailDeployment is used to fail the deployment. A deployment that waits for
+// approval is rejected; decidedBy is the accessor ID of the token that
+// rejects it (empty with ACLs disabled).
+func (w *Watcher) FailDeployment(req *structs.DeploymentFailRequest, decidedBy string, resp *structs.DeploymentUpdateResponse) error {
 	watcher, err := w.getOrCreateWatcher(req.DeploymentID)
 	if err != nil {
 		return err
 	}
 
-	return watcher.FailDeployment(req, resp)
+	return watcher.FailDeployment(req, decidedBy, resp)
 }
 
-// RunDeployment moves a pending deployment to running. It refuses a
-// deployment that is not pending.
-func (w *Watcher) RunDeployment(req *structs.DeploymentRunRequest, resp *structs.DeploymentUpdateResponse) error {
+// RunDeployment approves a deployment that waits for approval; decidedBy is
+// the accessor ID of the token that approves it (empty with ACLs disabled).
+func (w *Watcher) RunDeployment(req *structs.DeploymentRunRequest, decidedBy string, resp *structs.DeploymentUpdateResponse) error {
 	watcher, err := w.getOrCreateWatcher(req.DeploymentID)
 	if err != nil {
 		return err
 	}
 
-	return watcher.RunDeployment(req, resp)
+	return watcher.RunDeployment(req, decidedBy, resp)
 }
 
 // createUpdate commits the given allocation desired transition and evaluation
@@ -425,6 +432,18 @@ func (w *Watcher) upsertDeploymentStatusUpdate(
 	e *structs.Evaluation,
 	j *structs.Job) (uint64, error) {
 	return w.raft.UpdateDeploymentStatus(&structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: u,
+		Eval:             e,
+		Job:              j,
+	})
+}
+
+// rejectDeploymentWrite commits the rejection of a deployment with the job
+// to return to and its evaluation, and reports whether the job was
+// registered.
+func (w *Watcher) rejectDeploymentWrite(u *structs.DeploymentStatusUpdate, e *structs.Evaluation,
+	j *structs.Job) (uint64, bool, error) {
+	return w.raft.RejectDeployment(&structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: u,
 		Eval:             e,
 		Job:              j,

@@ -1608,6 +1608,11 @@ type JobRegisterResponse struct {
 	// with DryRunCapacity (Norca).
 	CapacityCheck *JobCapacityCheck
 
+	// Gated (Norca) reports that the registered version of the job waits
+	// for approval (Job.Gated): its deployment waits until an operator
+	// approves it.
+	Gated bool
+
 	QueryMeta
 }
 
@@ -1835,6 +1840,10 @@ type JobPlanResponse struct {
 	// Warnings contains any warnings about the given job. These may include
 	// deprecation warnings.
 	Warnings string
+
+	// Gated (Norca) reports that the job, registered as planned, would be
+	// a version whose deployment waits for approval (Job.Gated).
+	Gated bool
 
 	WriteMeta
 }
@@ -4658,6 +4667,17 @@ type Job struct {
 	// its tasks, and the namespace default captured at registration (Norca).
 	Secrets *SecretsConfig
 
+	// Gate is the job's gate block (Norca): with Approval, the deployments
+	// of its submitted versions wait for an operator's approval.
+	Gate *JobGate
+
+	// Gated (Norca) marks a job version whose deployment waits for
+	// approval. Only Job.Register sets it: when the submitted job or the
+	// stored one has Gate.Approval, unless the submitted spec equals a
+	// stable version of the job. A caller's value is ignored. Job.Revert,
+	// Job.Scale and an automatic revert never set it.
+	Gated bool
+
 	// ConsulToken is the Consul token that proves the submitter of the job has
 	// access to the Service Identity policies associated with the job's
 	// Consul Connect enabled services. This field is only used to transfer the
@@ -4801,6 +4821,7 @@ func (j *Job) Copy() *Job {
 	nj.Meta = maps.Clone(nj.Meta)
 	nj.ParameterizedJob = nj.ParameterizedJob.Copy()
 	nj.Secrets = nj.Secrets.Copy()
+	nj.Gate = nj.Gate.Copy()
 	return nj
 }
 
@@ -4825,6 +4846,9 @@ func (j *Job) Validate() error {
 	}
 	if j.Namespace == "" {
 		mErr.Errors = append(mErr.Errors, errors.New("Job must be in a namespace"))
+	}
+	if err := j.validateGate(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
 	}
 	switch j.Type {
 	case JobTypeCore, JobTypeService, JobTypeBatch, JobTypeSystem, JobTypeSysBatch:
@@ -5239,6 +5263,8 @@ func (j *Job) SpecChanged(new *Job) bool {
 	c.ModifyIndex = j.ModifyIndex
 	c.JobModifyIndex = j.JobModifyIndex
 	c.SubmitTime = j.SubmitTime
+	// The mark of the approval gate is the server's, not the spec's.
+	c.Gated = j.Gated
 
 	// cgbaker: FINISH: probably need some consideration of scaling policy ID here
 
@@ -10243,6 +10269,11 @@ type Deployment struct {
 	// is not guaranteed to be that of the job priority parameter.
 	EvalPriority int
 
+	// Gate (Norca) is the approval gate of a deployment created for a gated
+	// job version (Job.Gated): the deployment is created pending and waits
+	// for an operator's decision.
+	Gate *DeploymentGate
+
 	CreateIndex uint64
 	ModifyIndex uint64
 }
@@ -10271,6 +10302,7 @@ func (d *Deployment) Copy() *Deployment {
 
 	c := &Deployment{}
 	*c = *d
+	c.Gate = d.Gate.Copy()
 
 	c.TaskGroups = nil
 	if l := len(d.TaskGroups); d.TaskGroups != nil {
@@ -10450,6 +10482,11 @@ type DeploymentStatusUpdate struct {
 
 	// StatusDescription is the new status description of the deployment.
 	StatusDescription string
+
+	// Gate (Norca), when set, is the decision on the approval gate of the
+	// deployment and replaces its gate. The update applies only while the
+	// deployment waits for approval.
+	Gate *DeploymentGate
 }
 
 // RescheduleTracker encapsulates previous reschedule events

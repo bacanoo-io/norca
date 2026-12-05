@@ -20,6 +20,10 @@ type mockBackend struct {
 	index uint64
 	state *state.StateStore
 	l     sync.Mutex
+
+	// afterStatusUpdate, when set, runs after a deployment status update
+	// was applied to the state (Norca: a write that follows it).
+	afterStatusUpdate func()
 }
 
 func newMockBackend(t *testing.T) *mockBackend {
@@ -96,10 +100,26 @@ func (m *mockBackend) UpsertJob(job *structs.Job) (uint64, error) {
 	return i, m.state.UpsertJob(structs.MsgTypeTestSetup, i, nil, job)
 }
 
+// RejectDeployment is UpdateDeploymentStatus that reports whether the job
+// was registered; it is expected as UpdateDeploymentStatus (Norca).
+func (m *mockBackend) RejectDeployment(u *structs.DeploymentStatusUpdateRequest) (uint64, bool, error) {
+	m.MethodCalled("UpdateDeploymentStatus", u)
+	i := m.nextIndex()
+	applied, err := m.state.UpdateDeploymentStatusApplied(structs.MsgTypeTestSetup, i, u)
+	if err == nil && m.afterStatusUpdate != nil {
+		m.afterStatusUpdate()
+	}
+	return i, applied, err
+}
+
 func (m *mockBackend) UpdateDeploymentStatus(u *structs.DeploymentStatusUpdateRequest) (uint64, error) {
 	m.Called(u)
 	i := m.nextIndex()
-	return i, m.state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, i, u)
+	err := m.state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, i, u)
+	if err == nil && m.afterStatusUpdate != nil {
+		m.afterStatusUpdate()
+	}
+	return i, err
 }
 
 // matchDeploymentStatusUpdateConfig is used to configure the matching

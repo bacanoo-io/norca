@@ -145,15 +145,33 @@ func checkJobEnforceIndex(existing *structs.Job, enforce bool, jmi uint64) error
 
 // Register is used to upsert a job for scheduling
 func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse) error {
+	return j.register(args, reply, true)
+}
+
+// register registers a job. With gate, the new version is marked gated
+// (Job.Gated) when gatedVersion says so; Job.Revert registers without it, as
+// a revert is itself the operator's decision.
+func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse, gate bool) error {
 	authErr := j.srv.Authenticate(j.ctx, args)
 
 	// The evaluation and the scaling fields of the request are the server's:
 	// Job.Register creates the evaluation itself, and only Job.Scale, which
 	// applies its request without this endpoint, sets ScaleGroup and
-	// ScalingEvent. A caller's values would reach the FSM unchecked.
+	// ScalingEvent. A caller's values would reach the FSM unchecked. So is
+	// the mark of the approval gate (Norca), set below.
 	args.Eval = nil
 	args.ScaleGroup = ""
 	args.ScalingEvent = nil
+	if args.Job != nil {
+		args.Job.Gated = false
+		// A version is stable when its deployment succeeded; a caller's
+		// value would let an unapproved version count as one that ran
+		// (review finding I2). Job.Revert keeps the stability of the
+		// version it brings back, as before.
+		if gate {
+			args.Job.Stable = false
+		}
+	}
 
 	// The server that receives the job checks it first (Norca): an early
 	// rejection, and the dry run of the placements.
@@ -444,10 +462,29 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		reply.EvalID = eval.ID
 	}
 
+	// Mark the version whose deployment waits for approval (Norca).
+	if gate {
+		if args.Job.Gated, err = gatedVersion(snap, existingJob, args.Job); err != nil {
+			return err
+		}
+	}
+
 	// Check if the job has changed at all
 	specChanged := existingJob.SpecChanged(args.Job)
 
+	// Whether the version waits for approval (Norca, review finding M14):
+	// the new one, or the stored one when nothing changed.
+	reply.Gated = args.Job.Gated
+	if existingJob != nil && !specChanged {
+		reply.Gated = existingJob.Gated
+	}
+
 	if existingJob == nil || specChanged {
+		// A version that waits for approval must create a deployment that
+		// waits (Norca, review finding I3).
+		if err := args.Job.CheckGatedVersion(); err != nil {
+			return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+		}
 
 		if eval != nil {
 			args.Eval = eval
@@ -719,8 +756,9 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 		reg.JobModifyIndex = cur.JobModifyIndex
 	}
 
-	// Register the version.
-	return j.Register(reg, reply)
+	// Register the version; a revert is not gated, the command is itself
+	// the operator's decision.
+	return j.register(reg, reply, false)
 }
 
 // Stable is used to mark the job version as stable
@@ -767,6 +805,14 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 	}
 	if jobV == nil {
 		return fmt.Errorf("job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
+	}
+
+	// (Norca) A version that waits for approval becomes stable only by its
+	// approved deployment (re-review finding I2).
+	if args.Stable && jobV.Gated {
+		return structs.NewErrRPCCoded(http.StatusBadRequest, fmt.Sprintf(
+			"version %d of job %q waits for approval: approve its deployment with \"norca deployment run\"; it becomes stable when the deployment succeeds",
+			args.JobVersion, args.JobID))
 	}
 
 	// Commit this stability request via Raft
@@ -1219,7 +1265,24 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 
 		isOwn := isAutoscalerScaling(group, byAutoscaler, j.srv.autoscalerDefaultEngine())
 		if scaleBlockedByDeployment(deployment, job, group, prevCount, *args.Count, isOwn) {
+			if deployment.WaitsForApproval() {
+				return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the deployment waits for approval")
+			}
 			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment")
+		}
+		// (Norca) The version waits for approval also before its pending
+		// deployment exists, until its evaluation ran (review finding
+		// M12). A version that then has nothing to hold (count 0 and
+		// nothing running) may be scaled, and keeps its mark: the scale
+		// up waits for approval (re-review finding N1).
+		if job.Gated {
+			pending, err := gatedEvalPending(snap, job)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the job version waits for approval")
+			}
 		}
 
 		// A request for the count the group already has changes nothing: the
@@ -1963,6 +2026,26 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 
 	if err := propagateScalingPolicyIDs(oldJob, args.Job); err != nil {
 		return err
+	}
+
+	// Whether the registration would wait for approval (Norca): a version
+	// is registered only when the spec changed.
+	args.Job.Gated = false
+	if oldJob == nil || oldJob.SpecChanged(args.Job) {
+		if reply.Gated, err = gatedVersion(snap, oldJob, args.Job); err != nil {
+			return err
+		}
+	}
+
+	// The plan refuses what the registration refuses (re-review finding
+	// N6): a version that waits for approval needs an update strategy in
+	// every group.
+	if reply.Gated {
+		marked := args.Job.Copy()
+		marked.Gated = true
+		if err := marked.CheckGatedVersion(); err != nil {
+			return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+		}
 	}
 
 	if diffOnly {

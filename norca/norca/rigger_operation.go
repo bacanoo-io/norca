@@ -735,7 +735,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,
-				Warnings: o.Warnings,
+				Warnings: o.Warnings, Gate: o.Gate,
 			})
 		}
 
