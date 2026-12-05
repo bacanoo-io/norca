@@ -54,6 +54,15 @@ func (s *Server) restoreRaftArchive(restoreID string, archive io.Reader) error {
 		&structs.RestorePendingRequest{RestoreID: restoreID}); err != nil {
 		return fmt.Errorf("failed to mark the restore: %w", err)
 	}
+	// The followers learn that the mark is committed only from a later
+	// append; the Raft restore that follows compacts the log and sends them
+	// the snapshot instead, so they would never apply the mark. A barrier
+	// is that later append: the followers that acknowledge it apply the mark
+	// before they install the restored snapshot, and can reconcile if they
+	// lead after the restore.
+	if err := s.raft.Barrier(barrierWriteTimeout).Error(); err != nil {
+		s.logger.Warn("the followers may not have the restore mark", "restore_id", restoreID, "error", err)
+	}
 	err := snapshot.Restore(s.logger.Named("snapshot"), archive, s.raft)
 	if err == nil {
 		return nil

@@ -128,6 +128,11 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 // this one (a cluster bootstrapped from a backup keeps the cluster ID of the
 // backup's cluster).
 func restoreReconciled(restored *state.StateStore, p *pendingRestore) bool {
+	// An empty name matches the empty name of a state never reconciled; a
+	// mark without a name is never resolved by a snapshot.
+	if p.restoreID == "" {
+		return false
+	}
 	meta, err := restored.ClusterMetadata(nil)
 	if err != nil || meta == nil {
 		return false

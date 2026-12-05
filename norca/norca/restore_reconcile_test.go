@@ -397,6 +397,21 @@ func TestFSM_RestorePendingMark(t *testing.T) {
 		must.NotNil(t, p, must.Sprint("the reconcile of A's restore does not resolve the new cluster's mark"))
 	})
 
+	t.Run("an empty restore ID resolves nothing", func(t *testing.T) {
+		// Lab run 20261205-172445: a mark that lost its restore ID matched
+		// the empty restore ID of a state that was never reconciled.
+		fsm := testFSM(t)
+		fsmApply(t, fsm, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "c1", CreateTime: 1}, 5)
+		register(fsm, 1000)
+		backup := fsmPersist(t, fsm)
+		register(fsm, 1050)
+		pending(fsm, "", 1100)
+		fsmRestore(t, fsm, backup)
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p)
+		must.NotNil(t, p.pre)
+	})
+
 	t.Run("a snapshot taken after the reconcile removes the mark", func(t *testing.T) {
 		// A server that replays the mark from its log and then installs a
 		// snapshot that already has the reconcile.
