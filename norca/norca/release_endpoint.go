@@ -787,22 +787,15 @@ func (r *Release) GetRelease(args *structs.ReleaseSpecificRequest, reply *struct
 				}
 				// The Ready condition of an operation that ended at an
 				// approval gate follows the deployments (Norca); the
-				// drift check records it. A blocking read returns when a
-				// deployment changes it (review finding M6).
-				awaiting := releaseAwaitsApproval(reply.Release)
-				if _, err := refreshReleaseReady(ws, store, reply.Release, time.Now()); err != nil {
+				// drift check records it. A blocking read returns when
+				// one of the release's jobs, their deployments or
+				// evaluations changes it (review finding M6, re-review
+				// finding N7).
+				_, index, err := refreshReleaseReady(ws, store, reply.Release, time.Now())
+				if err != nil {
 					return err
 				}
-				reply.Index = obj.ModifyIndex
-				if awaiting {
-					for _, table := range []string{"deployment", "jobs"} {
-						index, err := store.Index(table)
-						if err != nil {
-							return err
-						}
-						reply.Index = max(reply.Index, index)
-					}
-				}
+				reply.Index = max(obj.ModifyIndex, index)
 			} else {
 				index, err := store.Index(state.TableCustomObjects)
 				if err != nil {

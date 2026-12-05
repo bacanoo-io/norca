@@ -9,8 +9,10 @@ import (
 
 	"github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -75,9 +77,10 @@ func TestRelease_GateSuperseded(t *testing.T) {
 	must.StrContains(t, ready.Message, "replaced by a newer version")
 }
 
-// Review finding M7: a deployment that is gone does not read as success.
-// While the job is still at the version and its mark says it waits, the
-// release keeps waiting; once the job moved on, it is not ready.
+// Review finding M7: a deployment that is gone does not read as success:
+// once the job moved on from the version that waited, it is not ready.
+// (A pending deployment is not collected while it waits; a marked version
+// without one is TestRelease_GateNothingToHold.)
 func TestRelease_GateDeploymentGone(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
@@ -85,11 +88,7 @@ func TestRelease_GateDeploymentGone(t *testing.T) {
 	store := c.srv.State()
 
 	job := installGated(t, c, "gone", true)
-	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
-
-	// Gone while the job waits at the version.
-	must.NoError(t, store.DeleteDeployment(gateNextIndex(t, store), []string{d.ID}))
-	must.Eq(t, structs.ReleaseReadyAwaitingApproval, readyOf(t, c, "gone").Reason)
+	waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
 
 	// Rejected, then the deployment of the rejection is collected.
 	job2 := installGatedUpgrade(t, c, "gone")
@@ -152,4 +151,64 @@ func TestRelease_GateBlockingRead(t *testing.T) {
 	}, &resp))
 	must.Less(t, 5*time.Second, time.Since(start), must.Sprint("the blocking read returns on the change"))
 	must.Eq(t, structs.ReleaseReadyDeployed, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason)
+}
+
+// Re-review finding N2: the approval clears the mark of the job, which is
+// no drift of the release.
+func TestRelease_GateApprovedNoDrift(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	job := installGated(t, c, "nodrift", true)
+	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
+	var run structs.DeploymentUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Deployment.Run", &structs.DeploymentRunRequest{
+		DeploymentID: d.ID,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, &run))
+	succeedDeployment(t, c.srv, d)
+
+	drift := c.drift("default", "nodrift")
+	must.False(t, drift.Drifted, must.Sprintf("%v", drift.Resources))
+	must.Eq(t, structs.ReleaseReadyDeployed, readyOf(t, c, "nodrift").Reason)
+}
+
+// Re-review finding N1: a gated version that holds nothing (count 0,
+// nothing running) is not waited for: Ready is True once its evaluation ran,
+// and it waits again when a scale up creates the deployment to approve.
+func TestRelease_GateNothingToHold(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+
+	job := testGatedReleaseJob("empty-web")
+	job.TaskGroups[0].Count = 0
+	resp, err := c.apply("default", "empty", &structs.ReleaseApplyRequest{
+		Pack:      &structs.ReleasePack{Name: "empty", Version: "1.0.0"},
+		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: job}},
+	})
+	must.NoError(t, err)
+	must.NotNil(t, resp.Release)
+
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		ready := readyOf(t, c, "empty")
+		return ready.Status == structs.ReleaseConditionTrue && ready.Reason == structs.ReleaseReadyDeployed
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+	must.StrContains(t, readyOf(t, c, "empty").Message, "nothing waits for approval")
+
+	stored, err := store.JobByID(nil, "default", "empty-web")
+	must.NoError(t, err)
+	var scaled structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Job.Scale", &structs.JobScaleRequest{
+		JobID:        stored.ID,
+		Target:       map[string]string{structs.ScalingTargetGroup: stored.TaskGroups[0].Name},
+		Count:        pointer.Of(int64(1)),
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, &scaled))
+	waitDeploymentOf(t, c.srv, stored, stored.Version, (*structs.Deployment).WaitsForApproval)
+	ready := readyOf(t, c, "empty")
+	must.Eq(t, structs.ReleaseConditionUnknown, ready.Status)
+	must.Eq(t, structs.ReleaseReadyAwaitingApproval, ready.Reason)
 }

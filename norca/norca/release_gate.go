@@ -34,41 +34,72 @@ func awaitingApprovalMessage(namespace, jobID, deploymentID string) string {
 // ended at an approval gate as the deployments of its jobs went on: True /
 // Deployed once each of them succeeded, False / Rejected after a rejection,
 // False / DeploymentFailed after a failure after the approval, False /
-// Superseded when a newer version cancelled one (review finding M8). While
-// one still waits or runs, the condition stays. It reports whether it
-// changed the release. ws, when not nil, watches the deployments and the
-// jobs.
-func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *structs.Release, now time.Time) (bool, error) {
-	if !releaseAwaitsApproval(rel) {
-		return false, nil
+// Superseded when a newer version cancelled one (review finding M8), and
+// Unknown / AwaitingApproval while one waits for approval or runs after it.
+// A version that waits for approval but has nothing to hold (count 0 and
+// nothing running) is no wait: the release is True / Deployed with a
+// message that nothing waits, and it waits again when a scale up of the
+// version creates the deployment to approve (re-review finding N1); so a
+// ready release is looked at again while a job of it is at a marked
+// version. It reports whether it changed the release, and the highest
+// modify index of the jobs, their deployments and evaluations it read, for
+// a blocking read (re-review finding N7). ws, when not nil, watches them.
+func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *structs.Release, now time.Time) (bool, uint64, error) {
+	if rel == nil || rel.Status == nil {
+		return false, 0, nil
+	}
+	ready := rel.Status.Condition(structs.ReleaseConditionReady)
+	if ready == nil {
+		return false, 0, nil
+	}
+	awaiting := ready.Reason == structs.ReleaseReadyAwaitingApproval
+	deployed := ready.Status == structs.ReleaseConditionTrue && ready.Reason == structs.ReleaseReadyDeployed
+	if !awaiting && !deployed {
+		return false, 0, nil
 	}
 
-	var waiting, rejected, failed, superseded []string
+	var index uint64
+	var marked bool
+	var waiting, rejected, failed, superseded, idle []string
 	for _, ref := range rel.Status.Resources {
 		if ref == nil || ref.Type != structs.ReleaseResourceJob || ref.Hook != "" {
 			continue
 		}
-		d, err := deploymentOfJobVersion(ws, store, ref.Namespace, ref.Name, ref.Version)
+		job, err := store.JobByID(ws, ref.Namespace, ref.Name)
 		if err != nil {
-			return false, err
+			return false, 0, err
 		}
+		if job != nil {
+			index = max(index, job.ModifyIndex)
+			marked = marked || job.Version == ref.Version && job.Gated
+		}
+		d, dIndex, err := deploymentOfJobVersion(ws, store, ref.Namespace, ref.Name, ref.Version)
+		if err != nil {
+			return false, 0, err
+		}
+		index = max(index, dIndex)
 		if d == nil {
-			state, msg, err := missingDeploymentState(ws, store, ref)
+			state, msg, eIndex, err := missingDeploymentState(ws, store, ref, job)
 			if err != nil {
-				return false, err
+				return false, 0, err
 			}
+			index = max(index, eIndex)
 			switch state {
 			case missingWaits:
 				waiting = append(waiting, msg)
 			case missingGone:
 				failed = append(failed, msg)
+			case missingIdle:
+				idle = append(idle, msg)
 			}
 			continue
 		}
 		name := fmt.Sprintf("deployment %s of job %s/%s", d.ID, ref.Namespace, ref.Name)
 		switch {
+		case d.WaitsForApproval():
+			waiting = append(waiting, awaitingApprovalMessage(ref.Namespace, ref.Name, d.ID))
 		case d.Active():
-			waiting = append(waiting, name)
+			waiting = append(waiting, name+" was approved and runs")
 		case d.Status == structs.DeploymentStatusSuccessful:
 		case d.Gate != nil && d.Gate.Decision == structs.DeploymentGateRejected:
 			rejected = append(rejected, name+" was rejected")
@@ -78,33 +109,31 @@ func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *struct
 			failed = append(failed, fmt.Sprintf("%s %s: %s", name, d.Status, d.StatusDescription))
 		}
 	}
+	// A ready release without a job at a marked version stays as it is.
+	if deployed && !marked {
+		return false, index, nil
+	}
 
+	status, reason, msg := structs.ReleaseConditionTrue, structs.ReleaseReadyDeployed, ""
 	switch {
 	case len(rejected) > 0:
-		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionFalse, structs.ReleaseReadyRejected,
-			strings.Join(append(append(rejected, failed...), superseded...), "; "), now)
+		status, reason, msg = structs.ReleaseConditionFalse, structs.ReleaseReadyRejected,
+			strings.Join(append(append(rejected, failed...), superseded...), "; ")
 	case len(failed) > 0:
-		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionFalse, structs.ReleaseReadyDeploymentFailed,
-			strings.Join(append(failed, superseded...), "; "), now)
+		status, reason, msg = structs.ReleaseConditionFalse, structs.ReleaseReadyDeploymentFailed,
+			strings.Join(append(failed, superseded...), "; ")
 	case len(superseded) > 0:
-		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionFalse, structs.ReleaseReadySuperseded,
-			strings.Join(superseded, "; "), now)
+		status, reason, msg = structs.ReleaseConditionFalse, structs.ReleaseReadySuperseded, strings.Join(superseded, "; ")
 	case len(waiting) > 0:
-		return false, nil
-	default:
-		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionTrue, structs.ReleaseReadyDeployed, "", now)
+		status, reason, msg = structs.ReleaseConditionUnknown, structs.ReleaseReadyAwaitingApproval, strings.Join(waiting, "; ")
+	case len(idle) > 0:
+		msg = "nothing waits for approval: " + strings.Join(idle, "; ")
 	}
-	return true, nil
-}
-
-// releaseAwaitsApproval reports whether the Ready condition of the release
-// says that it waits for approval.
-func releaseAwaitsApproval(rel *structs.Release) bool {
-	if rel == nil || rel.Status == nil {
-		return false
+	if ready.Status == status && ready.Reason == reason && ready.Message == msg {
+		return false, index, nil
 	}
-	ready := rel.Status.Condition(structs.ReleaseConditionReady)
-	return ready != nil && ready.Reason == structs.ReleaseReadyAwaitingApproval
+	rel.Status.SetCondition(structs.ReleaseConditionReady, status, reason, msg, now)
+	return true, index, nil
 }
 
 // The states of a job of a release whose version has no deployment.
@@ -112,14 +141,18 @@ const (
 	missingDone  = iota // nothing to wait for: the job needs no deployment, or it ran
 	missingWaits        // the version still waits for approval
 	missingGone         // the version that waited is no longer the job's
+	missingIdle         // the version waits for approval but holds nothing
 )
 
 // missingDeploymentState tells what a job version without a deployment
-// means for the Ready condition (review finding M7). The deployment is
-// missing before the scheduler created it (an operation that did not wait)
-// and after the garbage collector removed it:
-//   - the job is still at the version and marked gated: it still waits,
-//     as only the approval clears the mark;
+// means for the Ready condition (review finding M7); job is the job as it
+// is now. The deployment is missing before the scheduler created it and
+// after the garbage collector removed it:
+//   - the job is still at the version and marked gated: it waits until the
+//     first evaluation of the version ran; after it, the version has nothing
+//     to hold (count 0 and nothing running, re-review finding N1), as a
+//     version that changes allocations gets a pending deployment, which is
+//     not collected while it waits;
 //   - the job is at the version without the mark: approved, or a version
 //     that needs no deployment: nothing to wait for;
 //   - the job moved on from a version that was marked: the version that
@@ -128,27 +161,35 @@ const (
 //
 // A job of the release without a gate (a batch job the garbage collector
 // removed, a job changed outside the release) is nothing to wait for here;
-// drift reports a job that changed.
-func missingDeploymentState(ws memdb.WatchSet, store *state.StateStore, ref *structs.ReleaseResourceRef) (int, string, error) {
-	job, err := store.JobByID(ws, ref.Namespace, ref.Name)
-	if err != nil {
-		return missingDone, "", err
-	}
+// drift reports a job that changed. The index is the highest modify index
+// of the evaluations it read.
+func missingDeploymentState(ws memdb.WatchSet, store *state.StateStore, ref *structs.ReleaseResourceRef,
+	job *structs.Job) (int, string, uint64, error) {
+
 	if job != nil && job.Version == ref.Version {
-		if job.Gated {
-			return missingWaits, fmt.Sprintf("version %d of job %s/%s", ref.Version, ref.Namespace, ref.Name), nil
+		if !job.Gated {
+			return missingDone, "", 0, nil
 		}
-		return missingDone, "", nil
+		pending, index, err := gatedEvalPendingIndex(ws, store, job)
+		if err != nil {
+			return missingDone, "", 0, err
+		}
+		if pending {
+			return missingWaits, fmt.Sprintf("version %d of job %s/%s waits for approval (norca deployment run, once its deployment is created)",
+				ref.Version, ref.Namespace, ref.Name), index, nil
+		}
+		return missingIdle, fmt.Sprintf("version %d of job %s/%s places no allocation; a scale up of it waits for approval",
+			ref.Version, ref.Namespace, ref.Name), index, nil
 	}
 	version, err := store.JobByIDAndVersion(ws, ref.Namespace, ref.Name, ref.Version)
 	if err != nil {
-		return missingDone, "", err
+		return missingDone, "", 0, err
 	}
 	if version == nil || !version.Gated {
-		return missingDone, "", nil
+		return missingDone, "", 0, nil
 	}
 	return missingGone, fmt.Sprintf("the deployment of version %d of job %s/%s is gone, and the job no longer runs that version",
-		ref.Version, ref.Namespace, ref.Name), nil
+		ref.Version, ref.Namespace, ref.Name), 0, nil
 }
 
 // noteGatedJobs records, for an operation that does not wait for the
@@ -172,19 +213,22 @@ func (op *releaseOp) noteGatedJobs(jobs []*registeredJob) error {
 }
 
 // deploymentOfJobVersion returns the newest deployment of a version of a
-// job, nil when it has none.
-func deploymentOfJobVersion(ws memdb.WatchSet, store *state.StateStore, namespace, jobID string, version uint64) (*structs.Deployment, error) {
+// job, nil when it has none, and the highest modify index of the
+// deployments of the job.
+func deploymentOfJobVersion(ws memdb.WatchSet, store *state.StateStore, namespace, jobID string, version uint64) (*structs.Deployment, uint64, error) {
 	deployments, err := store.DeploymentsByJobID(ws, namespace, jobID, true)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out *structs.Deployment
+	var index uint64
 	for _, d := range deployments {
+		index = max(index, d.ModifyIndex)
 		if d.JobVersion == version && (out == nil || d.CreateIndex > out.CreateIndex) {
 			out = d
 		}
 	}
-	return out, nil
+	return out, index, nil
 }
 
 // checkReleaseGate refuses a pack that has a gated job and a post-install or

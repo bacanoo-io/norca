@@ -96,7 +96,7 @@ func (m *releaseManager) checkDrift(namespace, name string) (*structs.Release, [
 
 		// The Ready condition of an operation that ended at an approval
 		// gate follows the deployments (Norca).
-		readyChanged, err := refreshReleaseReady(nil, &snap.StateStore, rel, time.Now())
+		readyChanged, _, err := refreshReleaseReady(nil, &snap.StateStore, rel, time.Now())
 		if err != nil {
 			return nil, nil, err
 		}
