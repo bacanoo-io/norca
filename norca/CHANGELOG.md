@@ -6,6 +6,8 @@ FEATURES:
 
 BUG FIXES:
 
+* ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
+
 * ui: Switching the region on a job, client or volume page no longer breaks the page: the page is taken down before the data of the region left is dropped.
 
 * ui: Switching the region, or opening a page with the `?region=` of another region, no longer hides the actions the token's policies allow (the approval gate's Approve and Reject, deployment promote and fail, job run and stop, and the others checked against the token's namespace capabilities, even for a management token): the token, its roles and policies stay loaded across the switch until they are fetched again from the new region, which signs out a token local to the region left and drops policies deleted meanwhile.
