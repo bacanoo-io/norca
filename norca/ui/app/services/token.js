@@ -6,7 +6,7 @@
 
 import Service, { inject as service } from '@ember/service';
 import { computed } from '@ember/object';
-import { alias, reads } from '@ember/object/computed';
+import { tracked } from '@glimmer/tracking';
 import { getOwner } from '@ember/application';
 import { task, timeout } from 'ember-concurrency';
 import queryString from 'query-string';
@@ -81,7 +81,31 @@ export default class TokenService extends Service {
   })
   fetchSelfToken;
 
-  @reads('fetchSelfToken.lastSuccessful.value') selfToken;
+  // The records a region switch put back into the store (see
+  // keepACLRecords); undefined while the fetched ones are current.
+  @tracked restoredSelfToken = undefined;
+  @tracked restoredPolicies = undefined;
+
+  @computed('fetchSelfToken.lastSuccessful.value', 'restoredSelfToken')
+  get selfToken() {
+    if (this.restoredSelfToken !== undefined) return this.restoredSelfToken;
+    return this.fetchSelfToken.lastSuccessful?.value;
+  }
+
+  @computed('fetchSelfTokenPolicies.lastSuccessful.value', 'restoredPolicies')
+  get selfTokenPolicies() {
+    if (this.restoredPolicies !== undefined) return this.restoredPolicies;
+    return this.fetchSelfTokenPolicies.lastSuccessful?.value;
+  }
+
+  // A region switch empties the store (utils/region-store) and pushes the
+  // global ACL records back at once: from then on the token and its
+  // policies are these new records, until they are fetched again. An
+  // undefined argument keeps what the tasks fetched.
+  keepACLRecords(selfToken, policies) {
+    this.restoredSelfToken = selfToken;
+    this.restoredPolicies = policies;
+  }
 
   async exchangeOneTimeToken(oneTimeToken) {
     const TokenAdapter = getOwner(this).lookup('adapter:token');
@@ -121,14 +145,16 @@ export default class TokenService extends Service {
   })
   fetchSelfTokenPolicies;
 
-  @alias('fetchSelfTokenPolicies.lastSuccessful.value') selfTokenPolicies;
-
+  // Fetched again, the records of the tasks are current: the ones a region
+  // switch restored are dropped once their replacement is there.
   @task(function* () {
     yield this.fetchSelfToken.perform();
+    this.restoredSelfToken = undefined;
     this.kickoffTokenTTLMonitoring();
     if (this.aclEnabled) {
       yield this.fetchSelfTokenPolicies.perform();
     }
+    this.restoredPolicies = undefined;
   })
   fetchSelfTokenAndPolicies;
 
@@ -161,6 +187,8 @@ export default class TokenService extends Service {
   }
 
   reset() {
+    this.restoredSelfToken = undefined;
+    this.restoredPolicies = undefined;
     this.fetchSelfToken.cancelAll({ resetState: true });
     this.fetchSelfTokenPolicies.cancelAll({ resetState: true });
     this.fetchSelfTokenAndPolicies.cancelAll({ resetState: true });

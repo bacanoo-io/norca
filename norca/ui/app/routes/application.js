@@ -12,6 +12,7 @@ import { AbortError } from '@ember-data/adapter/error';
 import RSVP from 'rsvp';
 import { action } from '@ember/object';
 import classic from 'ember-classic-decorator';
+import { unloadRegionData } from 'nomad-ui/utils/region-store';
 
 @classic
 export default class ApplicationRoute extends Route {
@@ -124,12 +125,14 @@ export default class ApplicationRoute extends Route {
     const defaultRegion = this.get('system.defaultRegion.region');
     const currentRegion = this.get('system.activeRegion') || defaultRegion;
 
-    // Only reset the store if the region actually changed
+    // Only reset the store if the region actually changed. The token, its
+    // policies and roles are global and are kept: without them every action
+    // the token's policies allow would be hidden.
     if (
       (queryParam && queryParam !== currentRegion) ||
       (!queryParam && currentRegion !== defaultRegion)
     ) {
-      this.store.unloadAll();
+      unloadRegionData(this.store, this.token);
     }
 
     this.set('system.activeRegion', queryParam || defaultRegion);
