@@ -6,7 +6,7 @@ FEATURES:
 
 BUG FIXES:
 
-* backup: After a full restore or an operator snapshot restore, the clients converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, the service registrations of the allocations that no longer run are removed, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore.
+* backup: After a full restore or an operator snapshot restore, the clients converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, the service registrations of the allocations that no longer run are removed, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore. The servers' answer to the clients' allocation watch carries a restore generation: a client that saw an older one syncs again at once, also one that survived into a new cluster (restore-bootstrap) and saw indexes above it.
 
 REMOVED:
 

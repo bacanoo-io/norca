@@ -2367,12 +2367,19 @@ func (c *Client) watchAllocations(updates chan *allocUpdates) {
 	}
 	var allocsResp structs.AllocsGetResponse
 
+	// restoreGeneration is the restore generation of the servers' state the
+	// client saw last (Norca): when it grows, the state was restored, and the
+	// indexes the client saw may be of another history.
+	var restoreGeneration int64
+
 OUTER:
 	for {
 		// Get the allocation modify index map, blocking for updates. We will
 		// use this to determine exactly what allocations need to be downloaded
 		// in full.
 		resp = structs.NodeClientAllocsResponse{}
+		known := restoreGeneration
+		req.RestoreGeneration = &known
 		err := c.RPC("Node.GetClientAllocs", &req, &resp)
 		if err != nil {
 			// Shutdown often causes EOF errors, so check for shutdown first
@@ -2417,7 +2424,14 @@ OUTER:
 		// after a prolonged downtime.
 		//
 		// For full context, please see https://github.com/hashicorp/nomad/issues/18267
-		if resp.Index <= req.MinQueryIndex {
+		//
+		// Norca: an answer of a restored state is taken whatever its index,
+		// and every allocation is pulled again.
+		restored := resp.RestoreGeneration > restoreGeneration
+		if restored {
+			c.logger.Info("the servers' state was restored; syncing the allocations again",
+				"index", resp.Index, "min_index", req.MinQueryIndex)
+		} else if resp.Index <= req.MinQueryIndex {
 			c.logger.Debug("received stale allocation information; retrying",
 				"index", resp.Index, "min_index", req.MinQueryIndex)
 			continue OUTER
@@ -2444,7 +2458,7 @@ OUTER:
 			_, isInvalid := c.invalidAllocs[allocID]
 			c.invalidAllocsLock.Unlock()
 
-			if (!ok || modifyIndex > currentAR.Alloc().AllocModifyIndex) && !isInvalid {
+			if (restored || !ok || modifyIndex > currentAR.Alloc().AllocModifyIndex) && !isInvalid {
 				// Only pull allocs that are required. Filtered
 				// allocs might be at a higher index, so ignore
 				// it.
@@ -2537,8 +2551,11 @@ OUTER:
 
 		// After the first request, only require monotonically increasing state.
 		req.AllowStale = true
-		if resp.Index > req.MinQueryIndex {
+		if resp.Index > req.MinQueryIndex || restored {
 			req.MinQueryIndex = resp.Index
+		}
+		if restored {
+			restoreGeneration = resp.RestoreGeneration
 		}
 
 		// Push the updates.

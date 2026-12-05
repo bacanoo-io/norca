@@ -5,15 +5,19 @@ package client
 
 import (
 	"fmt"
+	"io"
+	"net"
 	"testing"
 	"time"
 
 	"filippo.io/age"
+	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
@@ -161,4 +165,139 @@ func TestClient_FullRestoreReconcile(t *testing.T) {
 	ar, err := c1.getAllocRunner(allocC.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocClientStatusRunning, ar.AllocState().ClientStatus)
+}
+
+// snapshotSave takes a snapshot of a server through Operator.SnapshotSave.
+func snapshotSave(t *testing.T, srv *norca.Server) []byte {
+	t.Helper()
+	handler, err := srv.StreamingRpcHandler("Operator.SnapshotSave")
+	must.NoError(t, err)
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+	go handler(p2)
+
+	var req structs.SnapshotSaveRequest
+	req.Region = "global"
+	must.NoError(t, codec.NewEncoder(p1, structs.MsgpackHandle).Encode(&req))
+	var resp structs.SnapshotSaveResponse
+	must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&resp))
+	must.Eq(t, "", resp.ErrorMsg)
+	snap, err := io.ReadAll(p1)
+	must.NoError(t, err)
+	return snap
+}
+
+// snapshotRestore restores a snapshot into a server through
+// Operator.SnapshotRestore, as restore-bootstrap does.
+func snapshotRestore(t *testing.T, srv *norca.Server, snap []byte) {
+	t.Helper()
+	handler, err := srv.StreamingRpcHandler("Operator.SnapshotRestore")
+	must.NoError(t, err)
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+	go handler(p2)
+
+	encoder := codec.NewEncoder(p1, structs.MsgpackHandle)
+	var req structs.SnapshotRestoreRequest
+	req.Region = "global"
+	must.NoError(t, encoder.Encode(&req))
+	must.NoError(t, encoder.Encode(&cstructs.StreamErrWrapper{Payload: snap}))
+	must.NoError(t, encoder.Encode(&cstructs.StreamErrWrapper{Error: &cstructs.RpcError{Message: io.EOF.Error()}}))
+	var resp structs.SnapshotRestoreResponse
+	must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&resp))
+	must.Eq(t, "", resp.ErrorMsg)
+}
+
+// TestClient_RestoreBootstrapSurvivingClient: all servers are lost, a backup
+// is restored into a new cluster (restore-bootstrap) and the surviving
+// client is pointed at it (review finding Important 3). The client saw
+// indexes of the old cluster far above the new one's; the restore
+// generation in the answer of Node.GetClientAllocs makes it sync again, so
+// it runs the work the new cluster places on it.
+func TestClient_RestoreBootstrapSurvivingClient(t *testing.T) {
+	ci.Parallel(t)
+
+	old, oldAddr, cleanupOld := testServer(t, func(c *norca.Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+	})
+	defer cleanupOld()
+	testutil.WaitForLeader(t, old.RPC)
+
+	c1, cleanupC := TestClient(t, func(c *config.Config) {
+		c.DevMode = false
+		c.Servers = []string{oldAddr}
+	})
+	defer func() { _ = cleanupC() }()
+	waitTilNodeReady(c1, t)
+
+	runningOn := func(srv *norca.Server, job *structs.Job) *structs.Allocation {
+		t.Helper()
+		var found *structs.Allocation
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			allocs, err := srv.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+			if err != nil {
+				return err
+			}
+			for _, a := range allocs {
+				if a.ClientStatus == structs.AllocClientStatusRunning && a.NodeID == c1.NodeID() {
+					found = a
+					return nil
+				}
+			}
+			return fmt.Errorf("no running allocation of %s on the client", job.ID)
+		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+		return found
+	}
+	register := func(srv *norca.Server, job *structs.Job) {
+		t.Helper()
+		var resp structs.JobRegisterResponse
+		must.NoError(t, srv.RPC("Job.Register", &structs.JobRegisterRequest{Job: job,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+	}
+
+	first := mock.MinJob()
+	first.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
+	register(old, first)
+	allocA := runningOn(old, first)
+	backup := snapshotSave(t, old)
+
+	// The old cluster goes on: the client sees an index far above anything
+	// the new cluster will reach soon.
+	bumped := allocA.Copy()
+	must.NoError(t, old.State().UpsertAllocs(structs.MsgTypeTestSetup, 100000, []*structs.Allocation{bumped}))
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		ar, err := c1.getAllocRunner(allocA.ID)
+		return err == nil && ar.Alloc().AllocModifyIndex == 100000
+	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+	// The servers are lost; a new cluster gets the backup.
+	fresh, freshAddr, cleanupFresh := testServer(t, func(c *norca.Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+	})
+	defer cleanupFresh()
+	testutil.WaitForLeader(t, fresh.RPC)
+	snapshotRestore(t, fresh, backup)
+	// restore-bootstrap restores the keys of the backup first; here the new
+	// cluster gets a new active key instead, to sign the identities of the
+	// new allocations.
+	var rotated structs.KeyringRotateRootKeyResponse
+	must.NoError(t, fresh.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotated))
+	_, err := c1.SetServers([]string{freshAddr})
+	must.NoError(t, err)
+	// The client's blocking query to the old server is still open: wake it
+	// with an update that needs no pull (a lost server's connection would
+	// fail instead), so the client asks the new cluster next.
+	reported := bumped.Copy()
+	must.NoError(t, old.State().UpdateAllocsFromClient(structs.MsgTypeTestSetup, 100001, []*structs.Allocation{reported}))
+
+	// The new cluster places work on the surviving client, and it runs.
+	second := mock.MinJob()
+	second.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
+	register(fresh, second)
+	runningOn(fresh, second)
 }

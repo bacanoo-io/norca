@@ -821,6 +821,14 @@ type NodeEvaluateRequest struct {
 type NodeSpecificRequest struct {
 	NodeID   string
 	SecretID string
+
+	// RestoreGeneration (Norca, Node.GetClientAllocs) is the restore
+	// generation the client saw last (NodeClientAllocsResponse). An older
+	// one than the server's answers at once: the client syncs again after a
+	// restore of the Raft state. Clients that do not know generations send
+	// none.
+	RestoreGeneration *int64 `json:",omitempty"`
+
 	QueryOptions
 }
 
@@ -1391,8 +1399,11 @@ type ClusterMetadata struct {
 	CreateTime int64
 
 	// RestoreID (Norca) names the last restore of the Raft state whose
-	// clients were reconciled in this state (RestoreReconcileRequest).
-	RestoreID string
+	// clients were reconciled in this state (RestoreReconcileRequest), and
+	// RestoreGeneration is the time of that reconcile (Unix nanoseconds):
+	// it grows with every restore, also across clusters (restore-bootstrap).
+	RestoreID         string
+	RestoreGeneration int64
 }
 
 // DeriveVaultTokenRequest is used to request wrapped Vault tokens for the
@@ -1741,6 +1752,13 @@ type NodeClientAllocsResponse struct {
 	// MigrateTokens are used when ACLs are enabled to allow cross node,
 	// authenticated access to sticky volumes
 	MigrateTokens map[string]string
+
+	// RestoreGeneration (Norca) is the restore generation of the state
+	// (ClusterMetadata.RestoreGeneration). When it grows, the state was
+	// restored: the client takes this answer whatever its index and pulls
+	// every allocation again, as the indexes it saw may be of another
+	// history (a restore-bootstrap into a new cluster).
+	RestoreGeneration int64
 
 	QueryMeta
 }

@@ -172,11 +172,13 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 		return fmt.Errorf("index update failed: %w", err)
 	}
 	// The restore this state was reconciled for: a mark of another restore
-	// is not resolved by a snapshot of this state.
+	// is not resolved by a snapshot of this state. The generation tells the
+	// clients that the state was restored (Node.GetClientAllocs).
 	if raw, err := txn.First("cluster_meta", "id"); err != nil {
 		return fmt.Errorf("failed cluster meta lookup: %w", err)
 	} else if meta, _ := raw.(*structs.ClusterMetadata); meta != nil {
-		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime, RestoreID: req.RestoreID}
+		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime,
+			RestoreID: req.RestoreID, RestoreGeneration: req.Now}
 		if err := txn.Insert("cluster_meta", meta); err != nil {
 			return fmt.Errorf("set cluster metadata failed: %w", err)
 		}
