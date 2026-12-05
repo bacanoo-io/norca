@@ -4,7 +4,15 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { currentURL, visit } from '@ember/test-helpers';
+import {
+  click,
+  currentURL,
+  resetOnerror,
+  setupOnerror,
+  visit,
+  waitUntil,
+} from '@ember/test-helpers';
+import { Response } from 'miragejs';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
@@ -51,7 +59,20 @@ module('Acceptance | region switch on detail pages', function (hooks) {
 
   hooks.afterEach(function () {
     window.localStorage.clear();
+    resetOnerror();
   });
+
+  // The switch's transition is started by the switcher, so its rejection
+  // reaches Ember.onerror (the error page or the abort handling is what
+  // the tests look at): the expected error is let through, any other one
+  // fails the test.
+  function expectError(assert, matches) {
+    setupOnerror((error) => {
+      if (!matches(error)) {
+        assert.ok(false, `unexpected error: ${error}`);
+      }
+    });
+  }
 
   async function switchFrom(assert, url) {
     await visit(url);
@@ -94,19 +115,103 @@ module('Acceptance | region switch on detail pages', function (hooks) {
     assert.strictEqual(currentURL(), '/jobs', 'the jobs list of global');
   });
 
-  // A transition that fails does not reach routeDidChange: the error
-  // action takes the spinner down, also for an aborted request.
-  test('a failed switch does not leave the spinner up', async function (assert) {
-    await visit('/jobs/web@default');
-    const route = this.owner.lookup('route:application');
-    const controller = this.owner.lookup('controller:application');
-    controller.switchingRegion = true;
-    route.actions.error.call(route, new AbortError());
-    assert.false(controller.switchingRegion, 'cleared for an AbortError');
+  // A switch whose next page fails (an unreachable region) shows the
+  // error page; the page left must not come back over the emptied store
+  // when the user goes on from there.
+  test('a failed switch, then a menu link: no crash, the target renders', async function (assert) {
+    let unreachable = true;
+    server.get(
+      '/node/pools',
+      function (schema, request) {
+        if (unreachable && request.queryParams.region === 'region-2') {
+          return new Response(500, {}, 'No path to region');
+        }
+        return this.serialize(schema.nodePools.all());
+      },
+      { timing: 300 }
+    );
 
-    controller.switchingRegion = true;
-    route.actions.error.call(route, new Error('rpc error'));
-    assert.false(controller.switchingRegion, 'cleared for another error');
-    controller.set('error', null);
+    await visit('/jobs/web@default');
+    expectError(assert, (e) => String(e).includes('No path to region'));
+    await Layout.navbar.regionSwitcher.select('region-2');
+    assert.dom('[data-test-error]').exists('the error page');
+
+    // Reachable again, but slow: the next page waits for its model, and
+    // the page left must not show up over the emptied store meanwhile.
+    unreachable = false;
+    const going = click('[data-test-gutter-link="jobs"]');
+    await waitUntil(
+      () =>
+        document.querySelector('[data-test-region-switching]') ||
+        document.querySelector('[data-test-job-overview]') ||
+        document.querySelector('[data-test-jobs-list]') ||
+        !document.querySelector('[data-test-error]'),
+      { timeout: 2000 }
+    );
+    assert
+      .dom('[data-test-job-overview]')
+      .doesNotExist('the page left is not drawn again meanwhile');
+    await going;
+    assert.dom('[data-test-error]').doesNotExist('the error page is gone');
+    assert.ok(
+      /^\/jobs\?.*region=region-2/.test(currentURL()),
+      `the jobs list of region-2 (${currentURL()})`
+    );
+    assert.ok(JobsList.jobs.length > 0, 'the jobs list shows its jobs');
+  });
+
+  // An aborted request of the switch's next page: the app goes to the
+  // switch target itself, without waiting for the user.
+  test('an aborted switch lands on its target', async function (assert) {
+    await visit('/jobs/web@default');
+    const store = this.owner.lookup('service:store');
+    const system = this.owner.lookup('service:system');
+    const adapter = store.adapterFor('node-pool');
+    const findAll = adapter.findAll;
+    let aborts = 1;
+    adapter.findAll = function () {
+      if (aborts > 0 && system.activeRegion === 'region-2') {
+        aborts--;
+        return Promise.reject(new AbortError());
+      }
+      return findAll.apply(this, arguments);
+    };
+
+    expectError(assert, (e) => e instanceof AbortError);
+    await Layout.navbar.regionSwitcher.select('region-2');
+    assert.strictEqual(aborts, 0, 'the request was aborted');
+    assert.ok(
+      /^\/jobs\?.*region=region-2/.test(currentURL()),
+      `the jobs list of region-2 (${currentURL()})`
+    );
+    assert.dom('[data-test-region-switching]').doesNotExist('switch done');
+    assert.ok(JobsList.jobs.length > 0, 'the jobs list shows its jobs');
+    adapter.findAll = findAll;
+  });
+
+  // Aborted again on the way to the target: the dashboard, and no loop.
+  test('a switch aborted twice lands on the dashboard', async function (assert) {
+    await visit('/jobs/web@default');
+    const store = this.owner.lookup('service:store');
+    const system = this.owner.lookup('service:system');
+    const adapter = store.adapterFor('node-pool');
+    const findAll = adapter.findAll;
+    let aborts = 0;
+    adapter.findAll = function () {
+      if (system.activeRegion === 'region-2' && aborts < 2) {
+        aborts++;
+        return Promise.reject(new AbortError());
+      }
+      return findAll.apply(this, arguments);
+    };
+
+    expectError(assert, (e) => e instanceof AbortError);
+    await Layout.navbar.regionSwitcher.select('region-2');
+    assert.strictEqual(aborts, 2, 'aborted twice, then no more attempts');
+    assert.ok(
+      /^\/(\?|$)/.test(currentURL()),
+      `the dashboard (${currentURL()})`
+    );
+    adapter.findAll = findAll;
   });
 });

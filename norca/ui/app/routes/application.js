@@ -62,10 +62,13 @@ export default class ApplicationRoute extends Route {
     this.router.on('routeWillChange', (transition) => {
       if (!transition.queryParamsOnly) this.gate(transition);
     });
-    // The next page is there (also after a redirect, or an aborted switch
-    // that leaves the page where it was): it is drawn again.
-    this.router.on('routeDidChange', () => {
+    // The next page is there (also after a redirect): it is drawn. Not
+    // for an aborted transition: that one rolls back to the page left,
+    // whose records a region switch has unloaded.
+    this.router.on('routeDidChange', (transition) => {
+      if (transition?.isAborted) return;
       this.controllerFor('application').switchingRegion = false;
+      this.abortedSwitches = 0;
     });
   }
 
@@ -200,25 +203,53 @@ export default class ApplicationRoute extends Route {
     this.controllerFor('application').set('error', null);
   }
 
-  @action
-  error(error) {
-    // A failed transition does not reach routeDidChange: the page of a
-    // region switch is not waited for any more, so the spinner goes (the
-    // error page, or the page left for an aborted request, is shown).
-    this.controllerFor('application').switchingRegion = false;
-    if (!(error instanceof AbortError)) {
-      if (
-        error.errors?.any(
-          (e) =>
-            e.detail === 'ACL token expired' ||
-            e.detail === 'ACL token not found'
-        )
-      ) {
-        this.token.reset();
-        this.router.transitionTo('login');
-      } else {
-        this.controllerFor('application').set('error', error);
+  // Where a region switch whose request was aborted goes instead: the
+  // page it was going to, unless that page needs parameters (an ID), else
+  // the dashboard; on a second abort the dashboard, and then no further
+  // attempt (the spinner stays, the menu still works). Not
+  // transition.retry(): the same request could abort again, in a loop.
+  recoverAbortedSwitch(transition) {
+    if (transition?.isAborted) return; // a newer transition takes over
+    this.abortedSwitches = (this.abortedSwitches || 0) + 1;
+    if (this.abortedSwitches > 2) return;
+    let target = 'index';
+    const to = transition?.to;
+    if (this.abortedSwitches === 1 && to?.name) {
+      let needsParams = false;
+      for (let info = to; info; info = info.parent) {
+        if (Object.keys(info.params || {}).length) needsParams = true;
       }
+      if (!needsParams) target = to.name;
+    }
+    const region = this.get('system.activeRegion');
+    // After the failed transition is done with: started from its error
+    // handling, the router would take it for that same transition.
+    next(() => {
+      this.router.transitionTo(target, { queryParams: { region } });
+    });
+  }
+
+  @action
+  error(error, transition) {
+    // switchingRegion stays set: the page left has no data any more, and
+    // it must not be drawn again before a next page is there (the error
+    // page wins over the spinner; routeDidChange clears it).
+    if (error instanceof AbortError) {
+      if (this.controllerFor('application').switchingRegion) {
+        this.recoverAbortedSwitch(transition);
+      }
+      return;
+    }
+    if (
+      error.errors?.any(
+        (e) =>
+          e.detail === 'ACL token expired' || e.detail === 'ACL token not found'
+      )
+    ) {
+      this.token.reset();
+      this.router.transitionTo('login');
+    } else {
+      this.controllerFor('application').set('error', error);
     }
   }
 }
