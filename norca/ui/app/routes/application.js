@@ -202,6 +202,10 @@ export default class ApplicationRoute extends Route {
 
   @action
   error(error) {
+    // A failed transition does not reach routeDidChange: the page of a
+    // region switch is not waited for any more, so the spinner goes (the
+    // error page, or the page left for an aborted request, is shown).
+    this.controllerFor('application').switchingRegion = false;
     if (!(error instanceof AbortError)) {
       if (
         error.errors?.any(

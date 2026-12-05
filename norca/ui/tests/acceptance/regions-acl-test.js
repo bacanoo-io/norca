@@ -209,7 +209,8 @@ module('Acceptance | regions with ACLs', function (hooks) {
     assertActions(assert, false, 'job page in global');
 
     // Meanwhile: "extra" is deleted, the own policy gains submit-job.
-    extra.destroy();
+    // Deleted as the server does it: the token keeps the name.
+    deletePolicy(extra.id);
     own.update({
       rulesJSON: {
         Namespaces: [
@@ -303,5 +304,141 @@ module('Acceptance | regions with ACLs', function (hooks) {
     await visit('/jobs/web@default?region=region-2');
     assertActions(assert, false, 'read-only token');
     assert.strictEqual(token.selfToken.accessor, readOnly.id);
+  });
+
+  // N1: the server keeps the name of a deleted policy on the token and
+  // answers 404 for it. The deleted policy's grants go, the others stay.
+  // Deleted as by DELETE /v1/acl/policy/:id in Mirage (see mirage/config).
+  function deletePolicy(id) {
+    server.db.policies.update(id, { deleted: true });
+  }
+
+  function tokenWithDeletedPolicy() {
+    const token = useToken({
+      Namespaces: [
+        { Name: 'default', Capabilities: ['read-job', 'submit-job'] },
+      ],
+    });
+    const gone = server.create('policy', {
+      id: 'gone',
+      name: 'gone',
+      rulesJSON: {
+        Namespaces: [{ Name: 'prod', Capabilities: ['submit-job'] }],
+      },
+    });
+    token.policyIds = [...token.policyIds, gone.id];
+    token.save();
+    return { token, gone };
+  }
+
+  test('a policy deleted meanwhile loses its grants after a switch', async function (assert) {
+    const token = useToken({
+      Namespaces: [{ Name: 'default', Capabilities: ['read-job'] }],
+    });
+    const extra = server.create('policy', {
+      id: 'extra',
+      name: 'extra',
+      rulesJSON: {
+        Namespaces: [{ Name: 'prod', Capabilities: ['submit-job'] }],
+      },
+    });
+    token.policyIds = [...token.policyIds, extra.id];
+    token.save();
+
+    await JobsList.visit();
+    assertRunJob(assert, true, 'jobs list in global (extra grants submit-job)');
+    await visit('/jobs/web@default');
+
+    deletePolicy(extra.id);
+    assert.ok(
+      server.db.tokens.find(token.id).policyIds.includes(extra.id),
+      'the token still names the deleted policy'
+    );
+
+    await Layout.navbar.regionSwitcher.select('region-2');
+    assertRunJob(assert, false, 'after the switch (extra is gone)');
+    assert.notOk(
+      this.owner.lookup('service:store').peekRecord('policy', 'extra'),
+      'the deleted policy is not in the store'
+    );
+    await visit('/jobs/web@default?region=region-2');
+    assertActions(assert, false, 'the remaining policy is read-only');
+  });
+
+  test('a token naming a deleted policy keeps its other grants on a full load', async function (assert) {
+    tokenWithDeletedPolicy();
+    deletePolicy('gone');
+
+    await visit('/jobs/web@default');
+    assert.dom('[data-test-gate-waiting]').exists('the gate waits');
+    assertActions(assert, true, 'the other policy allows the gate');
+    const token = this.owner.lookup('service:token');
+    assert.deepEqual(
+      token.selfTokenPolicies.map((p) => p.name),
+      [token.selfToken.hasMany('policies').ids()[0]],
+      'only the existing policy is held'
+    );
+  });
+
+  test('a token naming a deleted policy keeps its other grants after a sign-in', async function (assert) {
+    const { token } = tokenWithDeletedPolicy();
+    deletePolicy('gone');
+    window.localStorage.removeItem('nomadTokenSecret');
+    server.get('/acl/token/self', function (schema, request) {
+      const secret = request.requestHeaders['X-Nomad-Token'];
+      const found = secret && schema.tokens.findBy({ secretId: secret });
+      if (!found) return new Response(404, {}, 'ACL token not found');
+      return this.serialize(found);
+    });
+
+    await visit('/login');
+    assert.ok(currentURL().startsWith('/login'), 'the sign-in page');
+    await fillIn(
+      '[data-test-login-token] [data-test-token-secret]',
+      token.secretId
+    );
+    await triggerEvent('[data-test-login-token] form', 'submit');
+
+    await visit('/jobs/web@default');
+    assertActions(assert, true, 'the other policy allows the gate');
+  });
+
+  // N3: a policy the token and one of its roles both name is fetched once.
+  test('a policy named by the token and by its role is fetched once', async function (assert) {
+    const token = useToken({
+      Namespaces: [
+        { Name: 'default', Capabilities: ['read-job', 'submit-job'] },
+      ],
+    });
+    const shared = token.policyIds[0];
+    const role = server.create('role', {
+      id: 'deployer',
+      name: 'deployer',
+      policyIds: [shared],
+    });
+    token.roleIds = [role.id];
+    token.save();
+
+    await visit('/jobs/web@default');
+    assertActions(assert, true, 'the shared policy allows the gate');
+    const gets = server.pretender.handledRequests.filter(
+      (r) => r.method === 'GET' && r.url.startsWith(`/v1/acl/policy/${shared}`)
+    );
+    assert.strictEqual(gets.length, 1, 'one request for the shared policy');
+  });
+
+  // N3: without ACLs a switch fetches no token.
+  test('without ACLs a switch fetches no token', async function (assert) {
+    window.localStorage.removeItem('nomadTokenSecret');
+    await JobsList.visit();
+    const before = server.pretender.handledRequests.filter((r) =>
+      r.url.startsWith('/v1/acl/token/self')
+    ).length;
+    await Layout.navbar.regionSwitcher.select('region-2');
+    const after = server.pretender.handledRequests.filter((r) =>
+      r.url.startsWith('/v1/acl/token/self')
+    ).length;
+    assert.strictEqual(after, before, 'no token request for the switch');
+    assertRunJob(assert, true, 'without ACLs everything is allowed');
   });
 });

@@ -844,6 +844,10 @@ function routes() {
 
   this.get('/acl/policy/:id', function ({ policies, tokens }, req) {
     const policy = policies.findBy({ name: req.params.id });
+    // A deleted policy whose name a token or role still has.
+    if ((!policy || policy.deleted) && req.params.id !== 'anonymous') {
+      return new Response(404, {}, 'ACL policy not found');
+    }
     const secret = req.requestHeaders['X-Nomad-Token'];
     const tokenForSecret = tokens.findBy({ secretId: secret });
     if (req.params.id === 'anonymous') {
@@ -877,6 +881,7 @@ function routes() {
 
   this.get('/acl/role/:id', function ({ roles }, req) {
     const role = roles.findBy({ id: req.params.id });
+    if (!role) return new Response(404, {}, 'ACL role not found');
     return this.serialize(role);
   });
 
@@ -920,32 +925,17 @@ function routes() {
   });
 
   this.get('/acl/policies', function ({ policies }, req) {
-    return this.serialize(policies.all());
+    return this.serialize(policies.where((policy) => !policy.deleted));
   });
 
   this.delete('/acl/policy/:id', function (schema, request) {
     const { id } = request.params;
 
-    // Also update any tokens whose policyIDs include this policy
-    const tokens =
-      server.schema.tokens.where((token) => token.policyIds?.includes(id)) ||
-      [];
-    tokens.models.forEach((token) => {
-      token.update({
-        policyIds: token.policyIds.filter((policyId) => policyId !== id),
-      });
-    });
-
-    // Also update any roles whose policyIDs include this policy
-    const roles =
-      server.schema.roles.where((role) => role.policyIds?.includes(id)) || [];
-    roles.models.forEach((role) => {
-      role.update({
-        policyIds: role.policyIds.filter((policyId) => policyId !== id),
-      });
-    });
-
-    server.db.policies.remove(id);
+    // Like the server, only the policy goes: the tokens and roles that name
+    // it keep the name (resolving a token skips a missing policy). Mirage
+    // cannot keep an ID of a removed record in an association, so the
+    // record stays, marked deleted: it is not listed and answers 404.
+    server.db.policies.update(id, { deleted: true });
 
     return '';
   });

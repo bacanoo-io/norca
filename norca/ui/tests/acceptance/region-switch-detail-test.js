@@ -8,6 +8,7 @@ import { currentURL, visit } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
+import { AbortError } from '@ember-data/adapter/error';
 import a11yAudit from 'nomad-ui/tests/helpers/a11y-audit';
 import JobsList from 'nomad-ui/tests/pages/jobs/list';
 import Layout from 'nomad-ui/tests/pages/layout';
@@ -91,5 +92,21 @@ module('Acceptance | region switch on detail pages', function (hooks) {
     await visit('/jobs/web@default?region=region-2');
     await Layout.navbar.regionSwitcher.select('global');
     assert.strictEqual(currentURL(), '/jobs', 'the jobs list of global');
+  });
+
+  // A transition that fails does not reach routeDidChange: the error
+  // action takes the spinner down, also for an aborted request.
+  test('a failed switch does not leave the spinner up', async function (assert) {
+    await visit('/jobs/web@default');
+    const route = this.owner.lookup('route:application');
+    const controller = this.owner.lookup('controller:application');
+    controller.switchingRegion = true;
+    route.actions.error.call(route, new AbortError());
+    assert.false(controller.switchingRegion, 'cleared for an AbortError');
+
+    controller.switchingRegion = true;
+    route.actions.error.call(route, new Error('rpc error'));
+    assert.false(controller.switchingRegion, 'cleared for another error');
+    controller.set('error', null);
   });
 });

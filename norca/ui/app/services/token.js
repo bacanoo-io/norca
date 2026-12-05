@@ -14,6 +14,7 @@ import queryString from 'query-string';
 import fetch from 'nomad-ui/utils/fetch';
 import classic from 'ember-classic-decorator';
 import moment from 'moment';
+import codesForError from 'nomad-ui/utils/codes-for-error';
 
 const MINUTES_LEFT_AT_WARNING = 10;
 const EXPIRY_NOTIFICATION_TITLE = 'Your access is about to expire';
@@ -133,6 +134,8 @@ export default class TokenService extends Service {
   // on a full load: the sign-in page follows. A request that fails keeps
   // the records held, so the actions do not blink or disappear.
   revalidateSelfToken() {
+    // Without ACLs there is no token to fetch.
+    if (!this.aclEnabled) return Promise.resolve();
     return waitForPromise(
       this.fetchSelfTokenAndPolicies
         .perform({ keepOnFailure: true })
@@ -154,8 +157,10 @@ export default class TokenService extends Service {
     const token = this.selfToken;
     if (token) {
       keep.add(token);
-      const roles = token.hasMany('roles').value();
-      (roles ? roles.toArray() : []).forEach((role) => keep.add(role));
+      token
+        .hasMany('roles')
+        .ids()
+        .forEach((id) => keep.add(this.store.peekRecord('role', id)));
     }
     (this.selfTokenPolicies || []).forEach((policy) => keep.add(policy));
     for (const record of records) {
@@ -172,36 +177,64 @@ export default class TokenService extends Service {
     this.secret = token.secret;
   }
 
-  // Whether the last policy lookup failed; the policies it returned ([])
-  // are then not the token's.
+  // Whether the last policy lookup failed (a network or server error, or a
+  // 403): the policies it returned are then not all of the token's.
   policiesFetchFailed = false;
 
-  // The policies are reloaded, not taken from the store: records kept
-  // across a region switch may be out of date.
+  // The held policies the last lookup found deleted (404) and unloaded.
+  policiesGone = [];
+
+  // Loads the records of the IDs one by one, from the server (records kept
+  // across a region switch may be out of date). A 404 is an answer: the
+  // server keeps the name of a deleted policy (or role) on the tokens and
+  // roles that use it and skips it when it resolves the token, so the UI
+  // drops it too and unloads a copy it held. Any other error marks the
+  // lookup as failed.
+  async reloadEach(type, ids) {
+    const results = await Promise.allSettled(
+      ids.map((id) => this.store.findRecord(type, id, { reload: true }))
+    );
+    const records = [];
+    const gone = [];
+    let failed = false;
+    results.forEach((result, i) => {
+      if (result.status === 'fulfilled') {
+        records.push(result.value);
+      } else if (codesForError(result.reason).includes('404')) {
+        const held = this.store.peekRecord(type, ids[i]);
+        if (held && !held.isDestroyed && !held.isDestroying) {
+          gone.push(held);
+          held.unloadRecord();
+        }
+      } else {
+        failed = true;
+      }
+    });
+    return { records, gone, failed };
+  }
+
+  // The token's policies and its roles' policies, each fetched once.
   @task(function* () {
     this.policiesFetchFailed = false;
-    try {
-      const token = this.selfToken;
-      if (token) {
-        const tokenPolicies = yield token.hasMany('policies').reload();
-        const roles = yield token.hasMany('roles').reload();
-        const rolePolicies = yield Promise.all(
-          roles.toArray().map((role) => role.hasMany('policies').reload())
-        );
-        return [
-          ...tokenPolicies.toArray(),
-          ...rolePolicies.map((policies) => policies.toArray()).flat(),
-        ];
-      } else {
-        let policy = yield this.store.findRecord('policy', 'anonymous', {
-          reload: true,
-        });
-        return [policy];
-      }
-    } catch (e) {
-      this.policiesFetchFailed = true;
-      return [];
+    this.policiesGone = [];
+    const token = this.selfToken;
+    if (token) {
+      const roles = yield this.reloadEach('role', token.hasMany('roles').ids());
+      const policyIds = [
+        ...new Set([
+          ...token.hasMany('policies').ids(),
+          ...roles.records.map((role) => role.hasMany('policies').ids()).flat(),
+        ]),
+      ];
+      const policies = yield this.reloadEach('policy', policyIds);
+      this.policiesFetchFailed = roles.failed || policies.failed;
+      this.policiesGone = policies.gone;
+      return policies.records;
     }
+    const anonymous = yield this.reloadEach('policy', ['anonymous']);
+    this.policiesFetchFailed = anonymous.failed;
+    this.policiesGone = anonymous.gone;
+    return anonymous.records;
   })
   fetchSelfTokenPolicies;
 
@@ -222,7 +255,16 @@ export default class TokenService extends Service {
     this.kickoffTokenTTLMonitoring();
     if (this.aclEnabled) {
       yield this.fetchSelfTokenPolicies.perform();
-      if (keepOnFailure && restored && this.policiesFetchFailed) return;
+      if (keepOnFailure && restored && this.policiesFetchFailed) {
+        // The policies held stay, but not the ones found deleted.
+        const gone = new Set(this.policiesGone);
+        if (this.restoredPolicies && gone.size) {
+          this.restoredPolicies = this.restoredPolicies.filter(
+            (policy) => !gone.has(policy)
+          );
+        }
+        return;
+      }
     }
     this.restoredPolicies = undefined;
     this.pruneRestoredRecords();
