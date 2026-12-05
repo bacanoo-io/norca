@@ -44,8 +44,8 @@ changed in the configuration of every server, and the custom objects of that reg
 - **Global writes resume without editing every server's configuration** (A: one command; B: by
   themselves).
 - **Never two writers** of the global data at once, also during a partition.
-- Workload state (jobs, allocations, deployments, volumes, services) stays in its region. Multi-region jobs
-  are unchanged.
+- Workload state (jobs, allocations, deployments, volumes, services) stays in its region. There are no
+  multi-region jobs: a job runs in one region (single-region-jobs-approval-gate.md, 2026-12-04).
 - Local work keeps its latency: only global writes may cross regions.
 - **Regional writes and regional identities do not cross regions.** A node's secret, a client certificate
   (`client.<region>.norca`) and a workload identity (signed by the region's keyring) are identities of one
@@ -240,7 +240,7 @@ of a group that spans regions (partitions, a lost witness). The regional Rafts a
 
 ## 5. Out of scope
 
-Workload state across regions; multi-region jobs; the system bus and change data capture across regions
+Workload state across regions; multi-region jobs (removed, see single-region-jobs-approval-gate.md); the system bus and change data capture across regions
 (each region keeps its own streams); a region-local mode where namespaces and ACLs are not global at all
 (possible today with separate clusters and the same configuration applied by Rig stacks or the deployer:
 documented as an option, not built here).
