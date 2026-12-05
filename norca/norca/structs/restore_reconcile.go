@@ -63,10 +63,6 @@ type RestoreReconcileRequest struct {
 	// Now is the modify time of the allocations the reconcile stops.
 	Now int64
 
-	// Generation is the new restore generation of the state, chosen by the
-	// leader (a UUID): it tells the clients that the state was restored.
-	Generation string
-
 	// ClientUpdates are the client-reported fields (client status and
 	// description, task states, network status, deployment health) of the
 	// allocations in both states that ran on their clients before the

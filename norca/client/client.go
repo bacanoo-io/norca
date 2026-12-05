@@ -2368,10 +2368,9 @@ func (c *Client) watchAllocations(updates chan *allocUpdates) {
 	var allocsResp structs.AllocsGetResponse
 
 	// restoreGeneration is the restore generation of the servers' state the
-	// client saw last (Norca): when it changes, the state was restored, and
-	// the indexes the client saw may be of another history. It is opaque and
-	// only compared for equality.
-	var restoreGeneration string
+	// client saw last (Norca): when it grows, the state was restored, and the
+	// indexes the client saw may be of another history.
+	var restoreGeneration int64
 
 OUTER:
 	for {
@@ -2428,7 +2427,7 @@ OUTER:
 		//
 		// Norca: an answer of a restored state is taken whatever its index,
 		// and every allocation is pulled again.
-		restored := resp.RestoreGeneration != restoreGeneration
+		restored := resp.RestoreGeneration > restoreGeneration
 		if restored {
 			c.logger.Info("the servers' state was restored; syncing the allocations again",
 				"index", resp.Index, "min_index", req.MinQueryIndex)

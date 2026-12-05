@@ -1000,11 +1000,10 @@ func TestRestoreReconcile_LeaderChangeTouchOnly(t *testing.T) {
 }
 
 // TestNode_GetClientAllocsRestoreGeneration: the answer carries the restore
-// generation; a client that saw another one is answered at once whatever
+// generation; a client that saw an older one is answered at once whatever
 // index it saw (a restore-bootstrap leaves it above the new cluster's), and
 // one that saw the current one, or does not know generations, blocks as
-// before (review finding Important 3). Generations are opaque: the new one
-// here is smaller than the client's under any ordering.
+// before (review finding Important 3).
 func TestNode_GetClientAllocsRestoreGeneration(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1012,15 +1011,14 @@ func TestNode_GetClientAllocsRestoreGeneration(t *testing.T) {
 	defer cleanup()
 	testutil.WaitForLeader(t, srv.RPC)
 	node := registerSilentNode(t, srv)
-	const current = "00000000-0000-0000-0000-000000000000"
 	_, _, err := srv.raftApply(structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
-		&structs.RestoreReconcileRequest{RestoreID: "generation", Generation: current})
+		&structs.RestoreReconcileRequest{RestoreID: "generation", Now: 123})
 	must.NoError(t, err)
 	meta, err := srv.State().ClusterMetadata(nil)
 	must.NoError(t, err)
-	must.Eq(t, current, meta.RestoreGeneration)
+	must.Eq(t, int64(123), meta.RestoreGeneration)
 
-	query := func(generation *string) (*structs.NodeClientAllocsResponse, time.Duration) {
+	query := func(generation *int64) (*structs.NodeClientAllocsResponse, time.Duration) {
 		var resp structs.NodeClientAllocsResponse
 		start := time.Now()
 		must.NoError(t, srv.RPC("Node.GetClientAllocs", &structs.NodeSpecificRequest{
@@ -1031,14 +1029,13 @@ func TestNode_GetClientAllocsRestoreGeneration(t *testing.T) {
 		return &resp, time.Since(start)
 	}
 
-	for _, other := range []string{"ffffffff-ffff-ffff-ffff-ffffffffffff", ""} {
-		resp, took := query(&other)
-		must.Less(t, 500*time.Millisecond, took, must.Sprintf("another generation (%q) is answered at once", other))
-		must.Eq(t, current, resp.RestoreGeneration)
-	}
+	older := int64(0)
+	resp, took := query(&older)
+	must.Less(t, 500*time.Millisecond, took, must.Sprint("an older generation is answered at once"))
+	must.Eq(t, int64(123), resp.RestoreGeneration)
 
-	same := current
-	_, took := query(&same)
+	current := int64(123)
+	_, took = query(&current)
 	must.GreaterEq(t, time.Second, took, must.Sprint("the current generation blocks"))
 	_, took = query(nil)
 	must.GreaterEq(t, time.Second, took, must.Sprint("a client without generations blocks"))

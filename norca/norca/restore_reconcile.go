@@ -108,7 +108,6 @@ func (s *Server) reconcileRestore() {
 	}
 	req.RestoreID = p.restoreID
 	req.PrepareIndex = p.prepareIndex
-	req.Generation = uuid.Generate()
 	req.Region = s.Region()
 
 	_, index, err := s.raftApply(structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag, req)
