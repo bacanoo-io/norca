@@ -79,6 +79,13 @@
       </div>
     </div>
   </PageLayout>
+{{else if this.switchingRegion}}
+  {{! The page left is not drawn again over the emptied store. }}
+  <PageLayout>
+    <Ui::PageBody>
+      <Ui::Spinner @showLabel={{true}} @label="Switching the region" data-test-region-switching />
+    </Ui::PageBody>
+  </PageLayout>
 {{else}}
   {{outlet}}
 {{/if}}

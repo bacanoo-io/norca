@@ -15,6 +15,7 @@ import codesForError from '../utils/codes-for-error';
 import NoLeaderError from '../utils/no-leader-error';
 import OTTExchangeError from '../utils/ott-exchange-error';
 import classic from 'ember-classic-decorator';
+import { tracked } from '@glimmer/tracking';
 // eslint-disable-next-line no-unused-vars
 import KeyboardService from '../services/keyboard';
 
@@ -50,6 +51,11 @@ export default class ApplicationController extends Controller {
   oneTimeToken = '';
 
   error = null;
+
+  // Set by the application route while a region switch empties the store:
+  // the page shown is taken down before its records are unloaded, and the
+  // frame with a spinner stands in until the next page is there.
+  @tracked switchingRegion = false;
 
   @computed('error')
   get errorStr() {

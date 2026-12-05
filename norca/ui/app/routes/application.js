@@ -62,6 +62,11 @@ export default class ApplicationRoute extends Route {
     this.router.on('routeWillChange', (transition) => {
       if (!transition.queryParamsOnly) this.gate(transition);
     });
+    // The next page is there (also after a redirect, or an aborted switch
+    // that leaves the page where it was): it is drawn again.
+    this.router.on('routeDidChange', () => {
+      this.controllerFor('application').switchingRegion = false;
+    });
   }
 
   resetController(controller, isExiting) {
@@ -133,6 +138,12 @@ export default class ApplicationRoute extends Route {
       (queryParam && queryParam !== currentRegion) ||
       (!queryParam && currentRegion !== defaultRegion);
     if (regionChanged) {
+      // A page is shown (a switch, not the start): it is taken down first.
+      // Drawn again before the next page is there, it would read the
+      // records unloaded here and crash the render.
+      if (transition.from) {
+        this.controllerFor('application').switchingRegion = true;
+      }
       unloadRegionData(this.store, this.token);
     }
 

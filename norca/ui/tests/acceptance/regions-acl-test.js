@@ -90,10 +90,14 @@ module('Acceptance | regions with ACLs', function (hooks) {
     assertRunJob(assert, runJob, 'jobs list in region-2');
   }
 
-  // Switches in the region switcher, from the default region and back.
+  // Switches in the region switcher on the job page, from the default
+  // region and back. A switch on a job page goes to the jobs list, so the
+  // gate is checked on the job page before each switch and after it.
   async function switchedRegions(assert, { runJob, gate }) {
     await JobsList.visit();
     assertRunJob(assert, runJob, 'jobs list in global');
+    await visit('/jobs/web@default');
+    assertActions(assert, gate, 'job page in global');
 
     await Layout.navbar.regionSwitcher.select('region-2');
     assertRunJob(assert, runJob, 'after the switch to region-2');
@@ -101,7 +105,6 @@ module('Acceptance | regions with ACLs', function (hooks) {
     assert.dom('[data-test-gate-waiting]').exists('the gate waits');
     assertActions(assert, gate, 'after the switch to region-2');
 
-    await JobsList.visit({ region: 'region-2' });
     await Layout.navbar.regionSwitcher.select('global');
     assertRunJob(assert, runJob, 'after the switch back to global');
     await visit('/jobs/web@default');
@@ -171,6 +174,7 @@ module('Acceptance | regions with ACLs', function (hooks) {
 
     await JobsList.visit();
     assertRunJob(assert, true, 'jobs list in global');
+    await visit('/jobs/web@default');
 
     await Layout.navbar.regionSwitcher.select('region-2');
     assert.ok(
@@ -214,7 +218,6 @@ module('Acceptance | regions with ACLs', function (hooks) {
       },
     });
 
-    await JobsList.visit();
     await Layout.navbar.regionSwitcher.select('region-2');
     const store = this.owner.lookup('service:store');
     assert.notOk(
@@ -239,7 +242,7 @@ module('Acceptance | regions with ACLs', function (hooks) {
       return this.serialize(token);
     });
 
-    await JobsList.visit();
+    await visit('/jobs/web@default');
     await Layout.navbar.regionSwitcher.select('region-2');
     assertRunJob(assert, true, 'after the switch to region-2');
     await visit('/jobs/web@default?region=region-2');
@@ -275,7 +278,7 @@ module('Acceptance | regions with ACLs', function (hooks) {
       return this.serialize(token);
     });
 
-    await JobsList.visit();
+    await visit('/jobs/web@default');
     await Layout.navbar.regionSwitcher.select('region-2');
     assertRunJob(assert, true, 'management token after the switch');
 
