@@ -31,7 +31,7 @@ type fullRestoreTest struct {
 	followers []*Server
 }
 
-func newFullRestoreTest(t *testing.T, followers int) (*fullRestoreTest, func()) {
+func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config)) (*fullRestoreTest, func()) {
 	s3 := s3fake.New()
 	identity, err := age.GenerateX25519Identity()
 	must.NoError(t, err)
@@ -41,6 +41,9 @@ func newFullRestoreTest(t *testing.T, followers int) (*fullRestoreTest, func()) 
 		c.DataDir = t.TempDir()
 		c.NumSchedulers = 0
 		c.Backup = testBackupConfig(s3, identity, false)
+		for _, cb := range configure {
+			cb(c)
+		}
 	})
 	testutil.WaitForLeader(t, srv.RPC)
 	cleanups := []func(){cleanup, s3.Close}
