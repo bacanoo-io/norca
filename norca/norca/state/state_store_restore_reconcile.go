@@ -10,8 +10,8 @@ import (
 )
 
 // IndexRestoreReconcile is the entry of the index table set by the restore
-// reconcile: a restored state whose entry is at or above the index of a
-// pending restore mark (RestorePendingRequest) was already reconciled.
+// reconcile, at the index of the last reconcile of the state. The restore it
+// reconciled is named in the cluster metadata (ClusterMetadata.RestoreID).
 const IndexRestoreReconcile = "restore_reconcile"
 
 // RestoreReconcile brings the clients in line with a restored state in one
@@ -176,7 +176,8 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 	if raw, err := txn.First("cluster_meta", "id"); err != nil {
 		return fmt.Errorf("failed cluster meta lookup: %w", err)
 	} else if meta, _ := raw.(*structs.ClusterMetadata); meta != nil {
-		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime, RestoreID: req.RestoreID}
+		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime,
+			RestoreID: req.RestoreID, SupersededRestoreIDs: req.Superseded}
 		if err := txn.Insert("cluster_meta", meta); err != nil {
 			return fmt.Errorf("set cluster metadata failed: %w", err)
 		}

@@ -361,8 +361,12 @@ func TestFSM_RestorePendingMark(t *testing.T) {
 		leader := testFSM(t)
 		fsmApply(t, leader, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "c1", CreateTime: 1}, 5)
 		register(leader, 10)
+		pending(leader, "r2", 100)
+		pending(leader, "r3", 250)
+		p := leader.pendingRestoreMark()
+		must.Eq(t, []string{"r2"}, p.superseded, must.Sprint("the mark of r3 supersedes the one of r2"))
 		fsmApply(t, leader, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
-			&structs.RestoreReconcileRequest{RestoreID: "r3", PrepareIndex: 250}, 300)
+			&structs.RestoreReconcileRequest{RestoreID: "r3", PrepareIndex: 250, Superseded: p.superseded}, 300)
 		snap := fsmPersist(t, leader)
 
 		fsm := testFSM(t)
@@ -373,10 +377,31 @@ func TestFSM_RestorePendingMark(t *testing.T) {
 		must.Nil(t, fsm.pendingRestoreMark())
 	})
 
+	t.Run("a shared cluster ID does not resolve the mark of another history", func(t *testing.T) {
+		// Re-review 2 finding m1: a cluster bootstrapped from a backup of
+		// cluster A keeps A's cluster ID; a later backup of A holds a
+		// reconcile of A at an index above the new cluster's mark.
+		a := testFSM(t)
+		fsmApply(t, a, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "A", CreateTime: 1}, 5)
+		register(a, 10)
+		fsmApply(t, a, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestoreReconcileRequest{RestoreID: "a-restore", PrepareIndex: 250}, 300)
+		laterBackup := fsmPersist(t, a)
+
+		bootstrapped := testFSM(t)
+		fsmApply(t, bootstrapped, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "A", CreateTime: 1}, 5)
+		register(bootstrapped, 50)
+		pending(bootstrapped, "n-restore", 100)
+		fsmRestore(t, bootstrapped, laterBackup)
+		p := bootstrapped.pendingRestoreMark()
+		must.NotNil(t, p, must.Sprint("the reconcile of A's restore does not resolve the new cluster's mark"))
+	})
+
 	t.Run("a snapshot taken after the reconcile removes the mark", func(t *testing.T) {
 		// A server that replays the mark from its log and then installs a
 		// snapshot that already has the reconcile.
 		reconciled := testFSM(t)
+		fsmApply(t, reconciled, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "c1", CreateTime: 1}, 5)
 		register(reconciled, 1000)
 		fsmApply(t, reconciled, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
 			&structs.RestoreReconcileRequest{RestoreID: "r4", PrepareIndex: 1100}, 1200)

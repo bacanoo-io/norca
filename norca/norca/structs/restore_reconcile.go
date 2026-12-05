@@ -60,6 +60,10 @@ type RestoreReconcileRequest struct {
 	RestoreID    string
 	PrepareIndex uint64
 
+	// Superseded are the restores whose marks the mark of this one replaced
+	// before they were reconciled: this reconcile resolves them too.
+	Superseded []string
+
 	// Now is the modify time of the allocations the reconcile stops.
 	Now int64
 

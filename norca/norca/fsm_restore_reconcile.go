@@ -5,6 +5,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/hashicorp/go-metrics"
@@ -30,6 +31,10 @@ type pendingRestore struct {
 	// restoredIndex is the latest index of the restored state: an object
 	// written above it was written after the restore and is current.
 	restoredIndex uint64
+
+	// superseded are the restores whose marks this mark replaced before
+	// they were reconciled; its reconcile resolves them too.
+	superseded []string
 }
 
 // applyRestorePending keeps or removes the mark of a restore. The mark is
@@ -54,9 +59,14 @@ func (n *nomadFSM) applyRestorePending(buf []byte, index uint64) interface{} {
 	// A restore marked while another one replaced the state without being
 	// reconciled yet keeps the state of before the first: that is what the
 	// clients saw.
+	// The replaced mark is resolved by this mark's reconcile; every server
+	// derives the list the same way from the log.
 	next := &pendingRestore{restoreID: req.RestoreID, prepareIndex: index}
-	if p := n.pendingRestore; p != nil && p.pre != nil {
-		next.pre, next.restoredIndex = p.pre, p.restoredIndex
+	if p := n.pendingRestore; p != nil {
+		next.superseded = append(slices.Clone(p.superseded), p.restoreID)
+		if p.pre != nil {
+			next.pre, next.restoredIndex = p.pre, p.restoredIndex
+		}
 	}
 	n.pendingRestore = next
 	return nil
@@ -75,7 +85,7 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 	if p == nil {
 		return
 	}
-	if restoreReconciled(old, restored, p) {
+	if restoreReconciled(restored, p) {
 		n.pendingRestore = nil
 		return
 	}
@@ -112,32 +122,17 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 }
 
 // restoreReconciled reports whether a restored state was already reconciled
-// for the restore of a mark, or after it: its cluster metadata names the
-// restore, or the state is of the same cluster and a reconcile at or above
-// the mark's index is in it (a later restore's). A snapshot of another
-// cluster (restore-bootstrap) resolves only its own restore's mark.
-func restoreReconciled(old, restored *state.StateStore, p *pendingRestore) bool {
+// for the restore of a mark: its cluster metadata names the restore, or a
+// restore whose mark replaced this one (its reconcile resolved both). Only
+// names count: indexes and cluster IDs are shared by histories that are not
+// this one (a cluster bootstrapped from a backup keeps the cluster ID of the
+// backup's cluster).
+func restoreReconciled(restored *state.StateStore, p *pendingRestore) bool {
 	meta, err := restored.ClusterMetadata(nil)
-	if err != nil {
-		return false
-	}
-	if meta != nil && meta.RestoreID == p.restoreID {
-		return true
-	}
-	if clusterIDOf(old) != clusterIDOf(restored) {
-		return false
-	}
-	done, err := restored.Index(state.IndexRestoreReconcile)
-	return err == nil && done >= p.prepareIndex
-}
-
-// clusterIDOf returns the cluster ID of a state, empty without one.
-func clusterIDOf(store *state.StateStore) string {
-	meta, err := store.ClusterMetadata(nil)
 	if err != nil || meta == nil {
-		return ""
+		return false
 	}
-	return meta.ClusterID
+	return meta.RestoreID == p.restoreID || slices.Contains(meta.SupersededRestoreIDs, p.restoreID)
 }
 
 // pendingRestoreMark returns the pending restore mark, nil without one.
