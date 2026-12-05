@@ -488,6 +488,61 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.Eq(t, uint64(70), got.AllocModifyIndex)
 	})
 
+	t.Run("service registrations of ended allocations are removed", func(t *testing.T) {
+		// Review finding Important 2: a restored registration of an
+		// allocation that no longer runs points discovery at a dead address.
+		s := setup(t, true)
+		lost := alloc(s, structs.AllocClientStatusRunning)
+		ended := alloc(s, structs.AllocClientStatusRunning)
+		kept := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, lost, ended, kept)
+		stopped := lost.Copy()
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		complete := ended.Copy()
+		complete.ClientStatus = structs.AllocClientStatusComplete
+		upsert(t, s.pre, 30, lost, ended, kept)
+		upsert(t, s.pre, 40, stopped)
+		must.NoError(t, s.pre.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 41, []*structs.Allocation{complete}))
+		newer := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.pre, 42, newer)
+
+		reg := func(allocID string) *structs.ServiceRegistration {
+			return &structs.ServiceRegistration{
+				ID: "_nomad-task-" + allocID, ServiceName: "web", Namespace: "default",
+				NodeID: lost.NodeID, JobID: s.job.ID, AllocID: allocID, Address: "10.0.0.1", Port: 8080,
+			}
+		}
+		external := reg("")
+		external.ID = "external-db"
+		external.External = &structs.ServiceExternal{}
+		orphan := uuid.Generate()
+		must.NoError(t, s.cur.UpsertServiceRegistrations(structs.MsgTypeTestSetup, 35, []*structs.ServiceRegistration{
+			reg(lost.ID), reg(ended.ID), reg(kept.ID), reg(orphan), external,
+		}))
+
+		req := build(t, s)
+		must.Len(t, 1, req.Stopped)
+		// The client of the written-back allocation registered it again
+		// before the reconcile.
+		must.NoError(t, s.cur.UpsertServiceRegistrations(structs.MsgTypeTestSetup, 45,
+			[]*structs.ServiceRegistration{reg(newer.ID)}))
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+
+		for id, want := range map[string]bool{
+			lost.ID: false, ended.ID: false, orphan: false, newer.ID: false, kept.ID: true,
+		} {
+			got, err := s.cur.GetServiceRegistrationByID(nil, "default", "_nomad-task-"+id)
+			must.NoError(t, err)
+			must.Eq(t, want, got != nil, must.Sprintf("registration of %s", id))
+		}
+		got, err := s.cur.GetServiceRegistrationByID(nil, "default", "external-db")
+		must.NoError(t, err)
+		must.NotNil(t, got, must.Sprint("an external service is kept"))
+		index, err := s.cur.Index(state.TableServiceRegistrations)
+		must.NoError(t, err)
+		must.Eq(t, uint64(50), index)
+	})
+
 	t.Run("the reconcile is the same on every server", func(t *testing.T) {
 		s := setup(t, true)
 		a := alloc(s, structs.AllocClientStatusRunning)

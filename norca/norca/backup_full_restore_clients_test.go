@@ -89,6 +89,17 @@ func (rt *restoreClientTest) getClientAllocs(minIndex uint64) *structs.NodeClien
 func (rt *restoreClientTest) before() uint64 {
 	rt.allocA, rt.allocU = rt.newAlloc(), rt.newAlloc()
 	rt.plan(rt.allocA, rt.allocU)
+	// A and U register a service (the Norca provider).
+	var regs []*structs.ServiceRegistration
+	for _, a := range []*structs.Allocation{rt.allocA, rt.allocU} {
+		regs = append(regs, &structs.ServiceRegistration{
+			ID: "_nomad-task-" + a.ID, ServiceName: "web", Namespace: a.Namespace, NodeID: a.NodeID,
+			JobID: a.JobID, AllocID: a.ID, Address: "10.0.0.1", Port: 8080,
+		})
+	}
+	_, _, err := rt.srv.raftApply(structs.ServiceRegistrationUpsertRequestType,
+		&structs.ServiceRegistrationUpsertRequest{Services: regs, WriteRequest: structs.WriteRequest{Region: "global"}})
+	must.NoError(rt.t, err)
 	first := rt.getClientAllocs(0)
 	must.MapContainsKey(rt.t, first.Allocs, rt.allocA.ID)
 	return first.Index
@@ -172,6 +183,7 @@ func (rt *restoreClientTest) check(seen *structs.NodeClientAllocsResponse) uint6
 		Topics: map[structs.Topic][]string{
 			structs.TopicAllocation: {"*"},
 			structs.TopicEvaluation: {"*"},
+			structs.TopicService:    {"*"},
 		},
 		Namespace:           "*",
 		Index:               index,
@@ -186,8 +198,24 @@ func (rt *restoreClientTest) check(seen *structs.NodeClientAllocsResponse) uint6
 	must.Eq(t, index, events.Index)
 	keys := map[string]string{}
 	for _, e := range events.Events {
-		must.Eq(t, structs.TypeBackupRestoreReconciled, e.Type)
+		if e.Topic == structs.TopicService {
+			must.Eq(t, structs.TypeServiceDeregistration, e.Type)
+		} else {
+			must.Eq(t, structs.TypeBackupRestoreReconciled, e.Type)
+		}
 		keys[e.Key] = string(e.Topic)
+	}
+	// A no longer runs: its service registration is removed; U's stays.
+	must.Eq(t, string(structs.TopicService), keys["_nomad-task-"+rt.allocA.ID])
+	regA, err := store.GetServiceRegistrationByID(nil, rt.allocA.Namespace, "_nomad-task-"+rt.allocA.ID)
+	must.NoError(t, err)
+	must.Nil(t, regA)
+	regU, err := store.GetServiceRegistrationByID(nil, rt.allocU.Namespace, "_nomad-task-"+rt.allocU.ID)
+	must.NoError(t, err)
+	if rt.checkWindow == nil {
+		must.NotNil(t, regU)
+	} else {
+		must.Nil(t, regU, must.Sprint("U failed in the window"))
 	}
 	must.Eq(t, string(structs.TopicAllocation), keys[rt.allocA.ID])
 	must.Eq(t, string(structs.TopicAllocation), keys[rt.allocB.ID])

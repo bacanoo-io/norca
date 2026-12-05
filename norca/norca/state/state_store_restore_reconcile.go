@@ -99,6 +99,16 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 		}
 	}
 
+	// The service registrations of the allocations that no longer run: the
+	// restored ones of allocations that ended since the snapshot (their
+	// runners deregistered them before the restore, and never will again),
+	// those of the allocations written back stopped, and those whose
+	// allocation is not in the state. External services are not tied to an
+	// allocation and stay.
+	if err := s.restoreReconcileServices(txn, index, req); err != nil {
+		return err
+	}
+
 	// Every allocation at the index: the blocking Node.GetClientAllocs of
 	// every client returns, and each client pulls its allocations again.
 	var touch []*structs.Allocation
@@ -175,6 +185,47 @@ func (s *StateStore) restoreReconcileAlloc(txn *txn, index uint64, alloc, exist 
 	}
 	if err := txn.Insert(TableAllocs, alloc); err != nil {
 		return fmt.Errorf("alloc insert failed: %w", err)
+	}
+	return nil
+}
+
+// restoreReconcileServices deletes the service registrations of the
+// allocations that do not run after the reconcile, and sets the index of the
+// table, so the blocking reads of discovery return.
+func (s *StateStore) restoreReconcileServices(txn *txn, index uint64, req *structs.RestoreReconcileRequest) error {
+	stopped := make(map[string]bool, len(req.Stopped))
+	for _, alloc := range req.Stopped {
+		stopped[alloc.ID] = true
+	}
+	iter, err := txn.Get(TableServiceRegistrations, indexID)
+	if err != nil {
+		return fmt.Errorf("service registration lookup failed: %w", err)
+	}
+	var stale []*structs.ServiceRegistration
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		reg := raw.(*structs.ServiceRegistration)
+		if reg.IsExternal() || reg.AllocID == "" {
+			continue
+		}
+		if stopped[reg.AllocID] {
+			stale = append(stale, reg)
+			continue
+		}
+		rawAlloc, err := txn.First(TableAllocs, indexID, reg.AllocID)
+		if err != nil {
+			return fmt.Errorf("alloc lookup failed: %w", err)
+		}
+		if alloc, _ := rawAlloc.(*structs.Allocation); alloc == nil || alloc.ClientTerminalStatus() {
+			stale = append(stale, reg)
+		}
+	}
+	for _, reg := range stale {
+		if err := txn.Delete(TableServiceRegistrations, reg); err != nil {
+			return fmt.Errorf("service registration deletion failed: %w", err)
+		}
+	}
+	if err := txn.Insert(tableIndex, &IndexEntry{TableServiceRegistrations, index}); err != nil {
+		return fmt.Errorf("index update failed: %w", err)
 	}
 	return nil
 }

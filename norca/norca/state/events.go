@@ -90,6 +90,12 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			// several kinds of modification (e.g. variable set and delete).
 			if event.Type == "" {
 				event.Type = eventType
+				// Norca: the restore reconcile deletes the service
+				// registrations of the allocations that no longer run.
+				if changes.MsgType == structs.RestoreReconcileRequestType && change.Deleted() &&
+					change.Table == TableServiceRegistrations {
+					event.Type = structs.TypeServiceDeregistration
+				}
 			}
 			event.Index = changes.Index
 			events = append(events, event)
