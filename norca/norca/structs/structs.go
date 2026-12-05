@@ -823,11 +823,11 @@ type NodeSpecificRequest struct {
 	SecretID string
 
 	// RestoreGeneration (Norca, Node.GetClientAllocs) is the restore
-	// generation the client saw last (NodeClientAllocsResponse). An older
-	// one than the server's answers at once: the client syncs again after a
+	// generation the client saw last (NodeClientAllocsResponse). One that is
+	// not the server's answers at once: the client syncs again after a
 	// restore of the Raft state. Clients that do not know generations send
-	// none.
-	RestoreGeneration *int64 `json:",omitempty"`
+	// none and block as before.
+	RestoreGeneration *string `json:",omitempty"`
 
 	QueryOptions
 }
@@ -1400,10 +1400,11 @@ type ClusterMetadata struct {
 
 	// RestoreID (Norca) names the last restore of the Raft state whose
 	// clients were reconciled in this state (RestoreReconcileRequest), and
-	// RestoreGeneration is the time of that reconcile (Unix nanoseconds):
-	// it grows with every restore, also across clusters (restore-bootstrap).
+	// RestoreGeneration is the opaque generation of that reconcile, a new
+	// value at every reconcile (RestoreReconcileRequest.Generation). It is
+	// compared for equality only, never ordered.
 	RestoreID         string
-	RestoreGeneration int64
+	RestoreGeneration string
 }
 
 // DeriveVaultTokenRequest is used to request wrapped Vault tokens for the
@@ -1754,11 +1755,12 @@ type NodeClientAllocsResponse struct {
 	MigrateTokens map[string]string
 
 	// RestoreGeneration (Norca) is the restore generation of the state
-	// (ClusterMetadata.RestoreGeneration). When it grows, the state was
-	// restored: the client takes this answer whatever its index and pulls
-	// every allocation again, as the indexes it saw may be of another
-	// history (a restore-bootstrap into a new cluster).
-	RestoreGeneration int64
+	// (ClusterMetadata.RestoreGeneration). When it differs from the one the
+	// client saw, the state was restored: the client takes this answer
+	// whatever its index and pulls every allocation again, as the indexes it
+	// saw may be of another history (a restore-bootstrap into a new
+	// cluster).
+	RestoreGeneration string
 
 	QueryMeta
 }

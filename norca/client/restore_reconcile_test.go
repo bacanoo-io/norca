@@ -264,10 +264,17 @@ func TestClient_RestoreBootstrapSurvivingClient(t *testing.T) {
 	allocA := runningOn(old, first)
 	backup := snapshotSave(t, old)
 
-	// The old cluster goes on: the client sees an index far above anything
-	// the new cluster will reach soon.
-	bumped := allocA.Copy()
-	must.NoError(t, old.State().UpsertAllocs(structs.MsgTypeTestSetup, 100000, []*structs.Allocation{bumped}))
+	// The old cluster goes on: an earlier restore of it left the largest
+	// generation under any ordering (generations are opaque), and the client
+	// sees an index far above anything the new cluster will reach soon.
+	const oldGeneration = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+	must.NoError(t, old.State().RestoreReconcile(structs.RestoreReconcileRequestType, 100000,
+		&structs.RestoreReconcileRequest{RestoreID: "old", Generation: oldGeneration}))
+	meta, err := old.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, oldGeneration, meta.RestoreGeneration)
+	bumped, err := old.State().AllocByID(nil, allocA.ID)
+	must.NoError(t, err)
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		ar, err := c1.getAllocRunner(allocA.ID)
 		return err == nil && ar.Alloc().AllocModifyIndex == 100000
@@ -287,7 +294,11 @@ func TestClient_RestoreBootstrapSurvivingClient(t *testing.T) {
 	var rotated structs.KeyringRotateRootKeyResponse
 	must.NoError(t, fresh.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
 		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotated))
-	_, err := c1.SetServers([]string{freshAddr})
+	freshMeta, err := fresh.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, oldGeneration, freshMeta.RestoreGeneration)
+	must.Less(t, oldGeneration, freshMeta.RestoreGeneration)
+	_, err = c1.SetServers([]string{freshAddr})
 	must.NoError(t, err)
 	// The client's blocking query to the old server is still open: wake it
 	// with an update that needs no pull (a lost server's connection would

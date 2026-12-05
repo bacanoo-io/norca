@@ -1280,12 +1280,12 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 	// even though the set of allocations on the node has changed.
 	var numOldAllocs int
 
-	// Norca: a client that saw an older restore generation than the state's
+	// Norca: a client that saw another restore generation than the state's
 	// is answered at once, whatever index it saw: the state was restored
 	// since, and its indexes may be of another history.
 	queryOpts := &args.QueryOptions
 	if args.RestoreGeneration != nil {
-		if generation := restoreGeneration(n.srv.fsm.State(), nil); *args.RestoreGeneration < generation {
+		if generation := restoreGeneration(n.srv.fsm.State(), nil); *args.RestoreGeneration != generation {
 			stale := args.QueryOptions
 			stale.MinQueryIndex = 0
 			queryOpts = &stale
@@ -2408,12 +2408,12 @@ func (n *Node) EmitEvents(args *structs.EmitNodeEventsRequest, reply *structs.Em
 	return nil
 }
 
-// restoreGeneration returns the restore generation of a state, 0 before any
-// restore of the Raft state was reconciled in it.
-func restoreGeneration(store *state.StateStore, ws memdb.WatchSet) int64 {
+// restoreGeneration returns the restore generation of a state, empty before
+// any restore of the Raft state was reconciled in it.
+func restoreGeneration(store *state.StateStore, ws memdb.WatchSet) string {
 	meta, err := store.ClusterMetadata(ws)
 	if err != nil || meta == nil {
-		return 0
+		return ""
 	}
 	return meta.RestoreGeneration
 }
