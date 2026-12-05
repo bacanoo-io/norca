@@ -226,14 +226,34 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 		}
 	}
 
-	// The allocations of before that are not in the restored state.
+	// The allocations of before that are not in the restored state, each
+	// job version sent once.
 	evals := map[string]bool{}
+	type jobKey struct {
+		namespace, id   string
+		version, modify uint64
+	}
+	jobs := map[jobKey]int{}
 	for _, id := range slices.Sorted(maps.Keys(before)) {
 		prev := before[id]
 		if prev.ClientTerminalStatus() {
 			continue
 		}
-		req.Stopped = append(req.Stopped, prev)
+		stopped := prev.CopySkipJob()
+		stopped.Job = nil
+		jobIndex := -1
+		if prev.Job != nil {
+			key := jobKey{prev.Job.Namespace, prev.Job.ID, prev.Job.Version, prev.Job.JobModifyIndex}
+			i, ok := jobs[key]
+			if !ok {
+				i = len(req.StoppedJobs)
+				jobs[key] = i
+				req.StoppedJobs = append(req.StoppedJobs, prev.Job)
+			}
+			jobIndex = i
+		}
+		req.Stopped = append(req.Stopped, stopped)
+		req.StoppedJobIndex = append(req.StoppedJobIndex, jobIndex)
 		if prev.EvalID == "" || evals[prev.EvalID] {
 			continue
 		}

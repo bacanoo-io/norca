@@ -61,7 +61,7 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 	// Allocations not in the restored state, written back stopped. They are
 	// not counted in the job summary (their job may be gone or another
 	// registration), and stopped allocations use no quota.
-	for _, stopped := range req.Stopped {
+	for i, stopped := range req.Stopped {
 		raw, err := txn.First(TableAllocs, indexID, stopped.ID)
 		if err != nil {
 			return fmt.Errorf("alloc lookup failed: %w", err)
@@ -71,6 +71,11 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 		}
 		alloc := stopped.CopySkipJob()
 		alloc.Job = stopped.Job
+		if i < len(req.StoppedJobIndex) {
+			if j := req.StoppedJobIndex[i]; j >= 0 && j < len(req.StoppedJobs) {
+				alloc.Job = req.StoppedJobs[j]
+			}
+		}
 		alloc.DesiredStatus = structs.AllocDesiredStatusStop
 		alloc.DesiredDescription = structs.AllocDescRestoreNotInState
 		alloc.CreateIndex = index

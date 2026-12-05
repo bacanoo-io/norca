@@ -543,6 +543,40 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.Eq(t, uint64(50), index)
 	})
 
+	t.Run("each job of the written-back allocations is sent once", func(t *testing.T) {
+		// Review finding Important 4: the entry carried the full job of
+		// every written-back allocation.
+		s := setup(t, true)
+		const n = 100
+		var placed []*structs.Allocation
+		for range n {
+			placed = append(placed, alloc(s, structs.AllocClientStatusRunning))
+		}
+		upsert(t, s.pre, 30, placed...)
+
+		req := build(t, s)
+		must.Len(t, n, req.Stopped)
+		must.Len(t, 1, req.StoppedJobs)
+		for _, a := range req.Stopped {
+			must.Nil(t, a.Job)
+		}
+		entry, err := structs.Encode(structs.RestoreReconcileRequestType, req)
+		must.NoError(t, err)
+		job, err := structs.Encode(structs.JobRegisterRequestType, s.job)
+		must.NoError(t, err)
+		t.Logf("entry for %d allocations of one job: %d bytes (one job: %d bytes)", n, len(entry), len(job))
+		must.Less(t, n*len(job), len(entry))
+
+		var decoded structs.RestoreReconcileRequest
+		must.NoError(t, structs.Decode(entry[1:], &decoded))
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, &decoded))
+		got, err := s.cur.AllocByID(nil, placed[0].ID)
+		must.NoError(t, err)
+		must.NotNil(t, got.Job, must.Sprint("the job is attached again"))
+		must.Eq(t, s.job.ID, got.Job.ID)
+		must.Eq(t, structs.AllocDesiredStatusStop, got.DesiredStatus)
+	})
+
 	t.Run("the reconcile is the same on every server", func(t *testing.T) {
 		s := setup(t, true)
 		a := alloc(s, structs.AllocClientStatusRunning)

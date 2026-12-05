@@ -73,8 +73,15 @@ type RestoreReconcileRequest struct {
 
 	// Stopped are allocations that ran before the restore and are not in the
 	// restored state, as they were before: they are written back with the
-	// desired status stop so their clients stop them.
+	// desired status stop so their clients stop them. They are sent without
+	// their job: StoppedJobs holds each job version once.
 	Stopped []*Allocation
+
+	// StoppedJobs are the jobs of the Stopped allocations, one per
+	// namespace, job ID, version and modify index; StoppedJobIndex[i] is the
+	// index in StoppedJobs of the job of Stopped[i].
+	StoppedJobs     []*Job
+	StoppedJobIndex []int
 
 	// StoppedEvals are the evaluations of the Stopped allocations that are
 	// not in the restored state, written back canceled so the garbage
