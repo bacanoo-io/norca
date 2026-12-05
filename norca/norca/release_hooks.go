@@ -227,7 +227,9 @@ func (op *releaseOp) waitJobs(jobs []*registeredJob) error {
 
 // waitJob waits for the deployment of the current version of a job. Jobs
 // without a deployment (batch, system, unchanged) are done when their
-// evaluation is.
+// evaluation is. A deployment that waits for approval ends the wait too
+// (Norca): the operation ends at the gate, and the release says so in its
+// Ready condition.
 func (op *releaseOp) waitJob(j *registeredJob) error {
 	store := op.m.srv.State()
 	for {
@@ -272,6 +274,11 @@ func (op *releaseOp) waitJob(j *registeredJob) error {
 			switch d.Status {
 			case structs.DeploymentStatusSuccessful:
 				return nil
+			case structs.DeploymentStatusPending:
+				if d.Gate != nil {
+					op.awaitingApproval = append(op.awaitingApproval, awaitingApprovalMessage(j.namespace, j.id, d.ID))
+					return nil
+				}
 			case structs.DeploymentStatusFailed, structs.DeploymentStatusCancelled:
 				return fmt.Errorf("deployment %s of job %q %s: %s", d.ID[:8], j.id, d.Status, d.StatusDescription)
 			}

@@ -88,6 +88,7 @@ func (r *Releases) Current(ctx context.Context, ref host.ReleaseRef) (host.Revis
 	out := revision(ref, rev)
 	if rel.Status != nil {
 		out.Status = CurrentStatus(rel.Status.Phase, out.Status)
+		out.Gate = GateState(rel.Status)
 	}
 
 	return out, nil
@@ -259,9 +260,31 @@ func (r *Releases) Apply(ctx context.Context, req host.ApplyRequest) (host.Revis
 
 	if resp.Release != nil && resp.Release.Status != nil {
 		rev.Status = resp.Release.Status.Phase
+		rev.Gate = GateState(resp.Release.Status)
 	}
 
 	return rev, nil
+}
+
+// GateState is the state of the approval gates a release operation ended
+// at, from the Ready condition of the release (host.Revision.Gate): empty
+// unless the condition has one of the reasons of a gate.
+func GateState(status *api.ReleaseStatus) string {
+	ready := status.Condition(api.ReleaseConditionReady)
+	if ready == nil {
+		return ""
+	}
+
+	switch ready.Reason {
+	case api.ReleaseReadyAwaitingApproval:
+		return "waits for approval: " + ready.Message
+	case api.ReleaseReadyRejected:
+		return "rejected: " + ready.Message
+	case api.ReleaseReadyDeploymentFailed:
+		return "deployment failed after the approval: " + ready.Message
+	default:
+		return ""
+	}
 }
 
 // Rollback makes an earlier revision current again, when that is of the

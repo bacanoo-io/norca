@@ -79,6 +79,11 @@ type releaseOp struct {
 	// waited reports whether the operation waited for the deployments.
 	waited bool
 
+	// awaitingApproval are the deployments whose wait ended at their
+	// approval gate (Norca), as the message of the Ready condition says
+	// them.
+	awaitingApproval []string
+
 	// claim is the claimant of the operation in the claims registry: it
 	// claims the resources of the pack while it runs (ATM-4). taken are
 	// the resources it takes over from other releases, by key.
@@ -397,6 +402,9 @@ func (m *releaseManager) prepareResources(snap *state.StateSnapshot, op *release
 	}
 	if len(mErr) > 0 {
 		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid resources: %v", structs.ReleaseErrors(mErr))
+	}
+	if err := checkReleaseGate(snap, out); err != nil {
+		return nil, err
 	}
 	structs.SortReleaseResources(out)
 	return out, nil
@@ -842,8 +850,11 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	rel.Status.Revision = revNum
 	rel.Status.Resources = owned
 	switch {
+	case len(op.awaitingApproval) > 0:
+		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionUnknown, structs.ReleaseReadyAwaitingApproval,
+			strings.Join(op.awaitingApproval, "; "), now)
 	case op.waited || in.recordOnly:
-		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionTrue, "Deployed", "", now)
+		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionTrue, structs.ReleaseReadyDeployed, "", now)
 	default:
 		rel.Status.SetCondition(structs.ReleaseConditionReady, structs.ReleaseConditionUnknown, "NotWaited",
 			"the operation did not wait for the deployments", now)

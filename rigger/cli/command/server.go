@@ -310,7 +310,7 @@ func operationOutcomes(releases []api.RiggerOperationRelease) []rigger.ReleaseOu
 		out = append(out, rigger.ReleaseOutcome{
 			Release: host.ReleaseRef{Namespace: r.Namespace, Name: r.Release},
 			Action:  rigger.ReleaseAction(r.Action), Revision: r.Revision, Skipped: r.Skipped, Failed: r.Failed,
-			Warnings: r.Warnings,
+			Warnings: r.Warnings, Gate: r.Gate,
 		})
 	}
 

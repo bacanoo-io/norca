@@ -270,9 +270,21 @@ func (r riggerReleases) Current(ctx context.Context, ref host.ReleaseRef) (host.
 	rev, err := r.revision(ref, rel.Release.Spec.Revision)
 	if err == nil && rel.Release.Status != nil {
 		rev.Status = norcaapi.CurrentStatus(rel.Release.Status.Phase, rev.Status)
+		rev.Gate, err = releaseGateState(rel.Release.Status)
 	}
 
 	return rev, err
+}
+
+// releaseGateState is the state of the approval gates a release operation
+// ended at (host.Revision.Gate), from the Ready condition of the release.
+func releaseGateState(status *structs.ReleaseStatus) (string, error) {
+	s, err := asAPI[api.ReleaseStatus](status)
+	if err != nil {
+		return "", err
+	}
+
+	return norcaapi.GateState(s), nil
 }
 
 func (r riggerReleases) revision(ref host.ReleaseRef, n uint64) (host.Revision, error) {
@@ -407,6 +419,9 @@ func (r riggerReleases) Apply(ctx context.Context, req host.ApplyRequest) (host.
 	}
 	if resp.Release != nil && resp.Release.Status != nil {
 		rev.Status = resp.Release.Status.Phase
+		if rev.Gate, err = releaseGateState(resp.Release.Status); err != nil {
+			return host.Revision{}, err
+		}
 	}
 
 	return rev, nil

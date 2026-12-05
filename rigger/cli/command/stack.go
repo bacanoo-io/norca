@@ -739,6 +739,10 @@ func writeOutcomes(w io.Writer, outcomes []rigger.ReleaseOutcome) error {
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
+
+		if err := writeGate(w, o.Gate); err != nil {
+			return err
+		}
 	}
 
 	return nil

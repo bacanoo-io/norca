@@ -785,6 +785,12 @@ func (r *Release) GetRelease(args *structs.ReleaseSpecificRequest, reply *struct
 				if reply.Release, err = structs.ReleaseFromObject(obj); err != nil {
 					return err
 				}
+				// The Ready condition of an operation that ended at an
+				// approval gate follows the deployments (Norca); the
+				// drift check records it.
+				if _, err := refreshReleaseReady(ws, store, reply.Release, time.Now()); err != nil {
+					return err
+				}
 				reply.Index = obj.ModifyIndex
 			} else {
 				index, err := store.Index(state.TableCustomObjects)

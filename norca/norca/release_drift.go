@@ -94,12 +94,19 @@ func (m *releaseManager) checkDrift(namespace, name string) (*structs.Release, [
 			return rel, entries, nil
 		}
 
+		// The Ready condition of an operation that ended at an approval
+		// gate follows the deployments (Norca).
+		readyChanged, err := refreshReleaseReady(nil, &snap.StateStore, rel, time.Now())
+		if err != nil {
+			return nil, nil, err
+		}
+
 		status, reason, msg := structs.ReleaseConditionFalse, "InSync", ""
 		if len(entries) > 0 {
 			status, reason, msg = structs.ReleaseConditionTrue, "Drifted", driftMessage(entries)
 		}
 		old := rel.Status.Condition(structs.ReleaseConditionDrifted)
-		if old != nil && old.Status == status && old.Message == msg {
+		if old != nil && old.Status == status && old.Message == msg && !readyChanged {
 			return rel, entries, nil
 		}
 		becameDrifted := status == structs.ReleaseConditionTrue && (old == nil || old.Status != status)

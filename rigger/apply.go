@@ -49,6 +49,9 @@ type ReleaseOutcome struct {
 	Failed bool `json:"failed,omitempty"`
 	// Warnings are what the server said of the apply of the release.
 	Warnings []string `json:"warnings,omitempty"`
+	// Gate says which deployments of the release wait for an operator's
+	// approval: the apply ended at their approval gate (host.Revision.Gate).
+	Gate string `json:"gate,omitempty"`
 }
 
 // ErrGeneratedMeanwhile is the error of an apply whose generated values
@@ -257,6 +260,7 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		}
 
 		outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
+		outcome.Gate = rev.Gate
 	case ActionRemove:
 		if !opts.Prune {
 			outcome.Skipped = true
