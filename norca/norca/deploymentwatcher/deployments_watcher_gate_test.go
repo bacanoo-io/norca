@@ -287,3 +287,38 @@ func TestWatcher_AutoRevert_NotGated(t *testing.T) {
 	must.True(t, after.HasApprovalGate())
 	must.False(t, after.Gated)
 }
+
+// Review finding M5: when the version before the rejected one stopped the
+// job, the job stays stopped, though an older version is stable.
+func TestWatcher_RejectDeployment_AfterStop(t *testing.T) {
+	ci.Parallel(t)
+	w, m := defaultTestDeploymentWatcher(t)
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil)
+
+	job := gateJobVersions(t, m, 1, 0)
+	stopped := job.Copy()
+	stopped.Stop = true
+	stopped.Stable = false
+	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, stopped))
+	again := job.Copy()
+	again.Stop = false
+	again.Meta = map[string]string{"version": "2"}
+	again.Gated = true
+	again.Stable = false
+	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, again))
+	cur, err := m.state.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), cur.Version)
+	d := gatedDeployment(t, m, cur)
+
+	w.SetEnabled(true, m.state)
+	t.Cleanup(func() { w.SetEnabled(false, nil) })
+
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
+	after, err := m.state.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(3), after.Version)
+	must.True(t, after.Stop, must.Sprint("the job returns to the stopped version"))
+	must.False(t, after.Gated)
+}

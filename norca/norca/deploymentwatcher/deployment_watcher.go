@@ -373,11 +373,13 @@ func (w *deploymentWatcher) FailDeployment(
 
 // rejectDeployment rejects a deployment that waits for approval (Norca): it
 // fails with the decision recorded in its gate, and the job returns to the
-// version that ran before, in the same write. That is the latest stable
-// version older than the rejected one, else the version before it; a job
-// whose first version is rejected is stopped, so that nothing places the
-// rejected version once its deployment no longer holds it. The version the
-// job returns to is not gated.
+// version that ran before, in the same write. That is the version before
+// the rejected one when it stopped the job, else the latest stable version
+// older than the rejected one, else the version before it; a job whose
+// first version is rejected is stopped, so that nothing places the rejected
+// version once its deployment no longer holds it. The version the job
+// returns to is not gated. The state store registers it only while the job
+// is still at the rejected version.
 func (w *deploymentWatcher) rejectDeployment(d *structs.Deployment, decidedBy string,
 	resp *structs.DeploymentUpdateResponse) error {
 
@@ -434,7 +436,9 @@ func (w *deploymentWatcher) rejectionTarget(d *structs.Deployment) (*structs.Job
 		return nil, err
 	}
 
-	// The versions are sorted newest first.
+	// The versions are sorted newest first. A version before the rejected
+	// one that stopped the job is what ran before: the job stays stopped
+	// (review finding M5).
 	var target *structs.Job
 	for _, v := range versions {
 		if v.Version >= d.JobVersion {
@@ -442,6 +446,9 @@ func (w *deploymentWatcher) rejectionTarget(d *structs.Deployment) (*structs.Job
 		}
 		if target == nil {
 			target = v
+			if v.Stop {
+				break
+			}
 		}
 		if v.Stable {
 			target = v

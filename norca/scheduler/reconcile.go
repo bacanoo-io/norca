@@ -85,6 +85,9 @@ type allocReconciler struct {
 	// make the version one that creates a deployment.
 	heldInplace int
 
+	// heldStops counts the stops of a lower count held at the gate.
+	heldStops int
+
 	// gateDryRun marks the copy of the reconciler that finds out whether a
 	// gated version creates a deployment (reconcile_gate.go).
 	gateDryRun bool
@@ -510,9 +513,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	// Stop any unneeded allocations and update the untainted set to not
 	// include stopped allocations.
 	isCanarying := dstate != nil && dstate.DesiredCanaries != 0 && !dstate.Promoted
+	heldBefore := a.heldStops
 	stop := a.computeStop(tg, nameIndex, untainted, migrate, lost, canaries, isCanarying, lostLaterEvals)
+	held := a.heldStops - heldBefore
 
-	desiredChanges.Stop += uint64(len(stop))
+	desiredChanges.Stop += uint64(len(stop) - held)
+	desiredChanges.Ignore += uint64(held)
 	untainted = untainted.difference(stop)
 
 	// Do inplace upgrades where possible and capture the set of upgrades that
@@ -1041,10 +1047,16 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	stop = stop.union(lost)
 	a.markDelayed(lost, structs.AllocClientStatusLost, allocLost, followupEvals)
 
-	// A count the version lowered is not applied before its gate is
-	// approved (Norca).
+	// (Norca) A count the version lowered is not applied before its gate
+	// is approved: the stops are worked out, so that the allocations above
+	// the count are not counted as updates of the deployment, but not made
+	// (review finding C1).
 	if a.gateHold {
-		return stop
+		emitted := len(a.result.stop)
+		defer func() {
+			a.heldStops += len(a.result.stop) - emitted
+			a.result.stop = a.result.stop[:emitted]
+		}()
 	}
 
 	// If we are still deploying or creating canaries, don't stop them
