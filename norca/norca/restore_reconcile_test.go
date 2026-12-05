@@ -34,6 +34,14 @@ import (
 // as norca operator snapshot restore does.
 func streamSnapshotRestore(t *testing.T, srv *Server, snap io.Reader) {
 	t.Helper()
+	resp := streamSnapshotRestoreResponse(t, srv, snap)
+	must.Eq(t, "", resp.ErrorMsg)
+}
+
+// streamSnapshotRestoreResponse is streamSnapshotRestore that returns the
+// response.
+func streamSnapshotRestoreResponse(t *testing.T, srv *Server, snap io.Reader) *structs.SnapshotRestoreResponse {
+	t.Helper()
 	handler, err := srv.StreamingRpcHandler("Operator.SnapshotRestore")
 	must.NoError(t, err)
 
@@ -59,7 +67,7 @@ func streamSnapshotRestore(t *testing.T, srv *Server, snap io.Reader) {
 	}
 	var resp structs.SnapshotRestoreResponse
 	must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&resp))
-	must.Eq(t, "", resp.ErrorMsg)
+	return &resp
 }
 
 // TestOperator_SnapshotRestoreClientView: an operator snapshot restore goes
@@ -838,4 +846,155 @@ func TestRestoreResults_Bounded(t *testing.T) {
 	summary, ok := r.take("restore-99")
 	must.True(t, ok)
 	must.Eq(t, "summary", summary)
+}
+
+// TestOperator_RestoreBootstrapTouchOnly: restore-bootstrap restores a backup
+// into a new cluster through Operator.SnapshotRestore. The state moves
+// forward and the cluster is another one, so the reconcile only writes every
+// allocation at its index: nothing is marked lost, written back or
+// evaluated, and the nodes are not touched.
+func TestOperator_RestoreBootstrapTouchOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	src, cleanupSrc := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanupSrc()
+	testutil.WaitForLeader(t, src.RPC)
+	call := func(method string, args, reply any) error {
+		codec := rpcClient(t, src)
+		defer codec.Close()
+		return msgpackrpc.CallWithCodec(codec, method, args, reply)
+	}
+	rt := newRestoreClientTest(t, src, call, func(job *structs.Job) {
+		var resp structs.JobRegisterResponse
+		must.NoError(t, call("Job.Register", &structs.JobRegisterRequest{Job: job,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+	})
+	rt.before()
+	for range 20 {
+		registerSilentNode(t, src) // the old cluster went on
+	}
+	snap, err := snapshot.New(src.logger, src.raft)
+	must.NoError(t, err)
+	defer snap.Close()
+	srcNode, err := src.State().NodeByID(nil, rt.node.ID)
+	must.NoError(t, err)
+	srcEvals, err := src.State().EvalsByJob(nil, rt.job.Namespace, rt.job.ID)
+	must.NoError(t, err)
+
+	dst, cleanupDst := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanupDst()
+	testutil.WaitForLeader(t, dst.RPC)
+	streamSnapshotRestore(t, dst, snap)
+
+	store := dst.State()
+	must.Nil(t, dst.fsm.pendingRestoreMark())
+	index, err := store.Index(state.IndexRestoreReconcile)
+	must.NoError(t, err)
+	must.Positive(t, index)
+	for _, id := range []string{rt.allocA.ID, rt.allocU.ID} {
+		a, err := store.AllocByID(nil, id)
+		must.NoError(t, err)
+		must.Eq(t, index, a.AllocModifyIndex)
+		must.Eq(t, structs.AllocDesiredStatusRun, a.DesiredStatus)
+		must.Eq(t, structs.AllocClientStatusRunning, a.ClientStatus)
+	}
+	evals, err := store.EvalsByJob(nil, rt.job.Namespace, rt.job.ID)
+	must.NoError(t, err)
+	must.Eq(t, len(srcEvals), len(evals), must.Sprint("no evaluation"))
+	node, err := store.NodeByID(nil, rt.node.ID)
+	must.NoError(t, err)
+	must.Eq(t, srcNode.ModifyIndex, node.ModifyIndex, must.Sprint("the nodes are not touched"))
+	meta, err := store.ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.StrHasPrefix(t, "snapshot-", meta.RestoreID)
+}
+
+// TestOperator_SnapshotRestoreFailureCancelsMark: a snapshot restore that
+// fails before the Raft restore (a corrupt stream) removes its mark, and no
+// reconcile follows.
+func TestOperator_SnapshotRestoreFailureCancelsMark(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	node := registerSilentNode(t, srv)
+	a := mock.Alloc()
+	a.NodeID = node.ID
+	must.NoError(t, srv.State().UpsertAllocs(structs.MsgTypeTestSetup, 5000, []*structs.Allocation{a}))
+
+	resp := streamSnapshotRestoreResponse(t, srv, bytes.NewReader([]byte("not a snapshot archive")))
+	must.NotEq(t, "", resp.ErrorMsg)
+
+	must.Nil(t, srv.fsm.pendingRestoreMark())
+	index, err := srv.State().Index(state.IndexRestoreReconcile)
+	must.NoError(t, err)
+	must.Eq(t, uint64(0), index)
+	got, err := srv.State().AllocByID(nil, a.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(5000), got.AllocModifyIndex)
+}
+
+// TestRestoreReconcile_LeaderChangeTouchOnly: a new leader with a mark but
+// without the state of before (here a mark whose restore never ran) applies
+// the touch-only reconcile: every allocation at its index, nothing else.
+func TestRestoreReconcile_LeaderChangeTouchOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 2)
+	defer cleanup()
+	old := ft.srv
+	rt := newRestoreClientTest(t, old, ft.call, ft.registerJob)
+	rt.before()
+	evalsBefore, err := old.State().EvalsByJob(nil, rt.job.Namespace, rt.job.ID)
+	must.NoError(t, err)
+
+	_, _, err = old.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "touch-only"})
+	must.NoError(t, err)
+	servers := append([]*Server{old}, ft.followers...)
+	for _, s := range servers {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			p := s.fsm.pendingRestoreMark()
+			return p != nil && p.restoreID == "touch-only" && p.pre == nil
+		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		if !old.IsLeader() {
+			return nil
+		}
+		return old.raft.LeadershipTransfer().Error()
+	}), wait.Timeout(20*time.Second), wait.Gap(200*time.Millisecond)))
+
+	for _, s := range servers {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s.fsm.pendingRestoreMark() == nil }),
+			wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+	store := old.State()
+	index, err := store.Index(state.IndexRestoreReconcile)
+	must.NoError(t, err)
+	must.Positive(t, index)
+	for _, id := range []string{rt.allocA.ID, rt.allocU.ID} {
+		a, err := store.AllocByID(nil, id)
+		must.NoError(t, err)
+		must.Eq(t, index, a.AllocModifyIndex)
+		must.Eq(t, structs.AllocDesiredStatusRun, a.DesiredStatus)
+		must.Eq(t, structs.AllocClientStatusRunning, a.ClientStatus)
+	}
+	evals, err := store.EvalsByJob(nil, rt.job.Namespace, rt.job.ID)
+	must.NoError(t, err)
+	must.Eq(t, len(evalsBefore), len(evals))
 }
