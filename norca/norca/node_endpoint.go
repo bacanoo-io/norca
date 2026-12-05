@@ -1280,21 +1280,9 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 	// even though the set of allocations on the node has changed.
 	var numOldAllocs int
 
-	// Norca: a client that saw an older restore generation than the state's
-	// is answered at once, whatever index it saw: the state was restored
-	// since, and its indexes may be of another history.
-	queryOpts := &args.QueryOptions
-	if args.RestoreGeneration != nil {
-		if generation := restoreGeneration(n.srv.fsm.State(), nil); *args.RestoreGeneration < generation {
-			stale := args.QueryOptions
-			stale.MinQueryIndex = 0
-			queryOpts = &stale
-		}
-	}
-
 	// Setup the blocking query
 	opts := blockingOptions{
-		queryOpts: queryOpts,
+		queryOpts: &args.QueryOptions,
 		queryMeta: &reply.QueryMeta,
 		run: func(ws memdb.WatchSet, state *state.StateStore) error {
 			// Look for the node
@@ -1328,7 +1316,6 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 
 			reply.Allocs = make(map[string]uint64)
 			reply.MigrateTokens = make(map[string]string)
-			reply.RestoreGeneration = restoreGeneration(state, ws)
 
 			// preferTableIndex is used to determine whether we should build the
 			// response index based on the full table indexes versus the modify
@@ -2406,14 +2393,4 @@ func (n *Node) EmitEvents(args *structs.EmitNodeEventsRequest, reply *structs.Em
 
 	reply.Index = index
 	return nil
-}
-
-// restoreGeneration returns the restore generation of a state, 0 before any
-// restore of the Raft state was reconciled in it.
-func restoreGeneration(store *state.StateStore, ws memdb.WatchSet) int64 {
-	meta, err := store.ClusterMetadata(ws)
-	if err != nil || meta == nil {
-		return 0
-	}
-	return meta.RestoreGeneration
 }
