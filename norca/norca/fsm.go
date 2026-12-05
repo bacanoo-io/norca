@@ -1273,13 +1273,29 @@ func (n *nomadFSM) applyDeploymentStatusUpdate(msgType structs.MessageType, buf 
 		panic(fmt.Errorf("failed to decode request: %v", err))
 	}
 
-	if err := n.state.UpdateDeploymentStatus(msgType, index, &req); err != nil {
+	jobApplied, err := n.state.UpdateDeploymentStatusApplied(msgType, index, &req)
+	if err != nil {
 		n.logger.Error("UpsertDeploymentStatusUpdate failed", "error", err)
 		return err
 	}
 
 	n.handleUpsertedEval(req.Eval, &req)
+
+	// (Norca) A decision on an approval gate that returns the job to its
+	// previous version tells whether the job was registered (re-review
+	// finding R4).
+	if req.Job != nil && req.DeploymentUpdate != nil && req.DeploymentUpdate.Gate != nil {
+		return &deploymentStatusUpdateResult{jobApplied: jobApplied}
+	}
 	return nil
+}
+
+// deploymentStatusUpdateResult is the result of the FSM for a deployment
+// status update that decides on an approval gate and carries a job (Norca).
+type deploymentStatusUpdateResult struct {
+	// jobApplied is whether the job was registered: the job of a rejection
+	// is not while a newer version replaced the rejected one.
+	jobApplied bool
 }
 
 // applyDeploymentPromotion is used to promote canaries in a deployment

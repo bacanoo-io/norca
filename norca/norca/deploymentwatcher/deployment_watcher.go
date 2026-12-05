@@ -48,6 +48,11 @@ type deploymentTriggers interface {
 	// and an optional evaluation and job to upsert
 	upsertDeploymentStatusUpdate(u *structs.DeploymentStatusUpdate, eval *structs.Evaluation, job *structs.Job) (uint64, error)
 
+	// rejectDeploymentWrite is used to reject a deployment that waits for
+	// approval and return its job to target; it reports whether the job
+	// was registered (Norca).
+	rejectDeploymentWrite(u *structs.DeploymentStatusUpdate, eval *structs.Evaluation, target *structs.Job) (uint64, bool, error)
+
 	// upsertDeploymentPromotion is used to promote canaries in a deployment
 	upsertDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error)
 
@@ -403,22 +408,17 @@ func (w *deploymentWatcher) rejectDeployment(d *structs.Deployment, decidedBy st
 	}
 
 	eval := w.getEval()
-	i, err := w.upsertDeploymentStatusUpdate(update, eval, target)
+	i, applied, err := w.rejectDeploymentWrite(update, eval, target)
 	if err != nil {
 		return err
 	}
 
 	// The state store applies the target only while the job is still at
 	// the rejected version: a newer version that won the race stays, and
-	// the reply claims no revert (re-review finding N8).
-	if revertedTo != nil {
-		applied, err := w.jobWrittenAt(i)
-		if err != nil {
-			return err
-		}
-		if !applied {
-			revertedTo = nil
-		}
+	// the reply claims no revert (re-review finding N8). The write says
+	// whether it applied it (re-review finding R4).
+	if !applied {
+		revertedTo = nil
 	}
 
 	resp.EvalID = eval.ID
@@ -427,20 +427,6 @@ func (w *deploymentWatcher) rejectDeployment(d *structs.Deployment, decidedBy st
 	resp.Index = i
 	resp.RevertedJobVersion = revertedTo
 	return nil
-}
-
-// jobWrittenAt reports whether the watched job got a new version in the
-// write at index.
-func (w *deploymentWatcher) jobWrittenAt(index uint64) (bool, error) {
-	snap, err := w.state.Snapshot()
-	if err != nil {
-		return false, err
-	}
-	job, err := snap.JobByID(nil, w.j.Namespace, w.j.ID)
-	if err != nil {
-		return false, err
-	}
-	return job != nil && job.JobModifyIndex == index, nil
 }
 
 // rejectionTarget returns the job to register when the deployment d is

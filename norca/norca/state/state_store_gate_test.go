@@ -44,14 +44,16 @@ func TestStateStore_GateRejection_NewerVersionStays(t *testing.T) {
 	v2.Meta = map[string]string{"v": "2"}
 	must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 103, nil, v2))
 
-	must.NoError(t, store.UpdateDeploymentStatus(structs.MsgTypeTestSetup, 104, &structs.DeploymentStatusUpdateRequest{
+	applied, err := store.UpdateDeploymentStatusApplied(structs.MsgTypeTestSetup, 104, &structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: &structs.DeploymentStatusUpdate{
 			DeploymentID: d.ID, Status: structs.DeploymentStatusFailed,
 			StatusDescription: structs.DeploymentStatusDescriptionRejected,
 			Gate:              &structs.DeploymentGate{WaitingSince: d.Gate.WaitingSince, Decision: structs.DeploymentGateRejected},
 		},
 		Job: target,
-	}))
+	})
+	must.NoError(t, err)
+	must.False(t, applied, must.Sprint("the write reports that it did not register the job (re-review finding R4)"))
 
 	out, err := store.DeploymentByID(nil, d.ID)
 	must.NoError(t, err)

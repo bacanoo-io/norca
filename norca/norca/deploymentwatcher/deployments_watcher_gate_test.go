@@ -420,3 +420,30 @@ func TestWatcher_RejectDeployment_RaceNoRevertClaimed(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "newer", after.Meta["version"])
 }
+
+// Re-review finding R4: the reply of a rejection says that the job was
+// returned to its previous version as the write itself applied it; a write
+// to the job right after it does not take that back.
+func TestWatcher_RejectDeployment_RevertClaimedDespiteLaterWrite(t *testing.T) {
+	ci.Parallel(t)
+	w, m := defaultTestDeploymentWatcher(t)
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil)
+
+	job := gateJobVersions(t, m, 2, 0)
+	d := gatedDeployment(t, m, job)
+	m.afterStatusUpdate = func() {
+		cur, err := m.state.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		next := cur.Copy()
+		next.Meta = map[string]string{"version": "after"}
+		must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, next))
+	}
+
+	w.SetEnabled(true, m.state)
+	t.Cleanup(func() { w.SetEnabled(false, nil) })
+
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
+	must.NotNil(t, resp.RevertedJobVersion, must.Sprint("the revert was applied"))
+	must.Eq(t, uint64(0), *resp.RevertedJobVersion)
+}

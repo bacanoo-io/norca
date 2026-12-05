@@ -46,6 +46,11 @@ type DeploymentRaftEndpoints interface {
 	// and potentially create an evaluation.
 	UpdateDeploymentStatus(u *structs.DeploymentStatusUpdateRequest) (uint64, error)
 
+	// RejectDeployment applies the rejection of a deployment that waits for
+	// approval (Norca), a deployment status update with the job to return
+	// to, and reports whether the job was registered.
+	RejectDeployment(u *structs.DeploymentStatusUpdateRequest) (uint64, bool, error)
+
 	// UpdateDeploymentPromotion is used to promote canaries in a deployment
 	UpdateDeploymentPromotion(req *structs.ApplyDeploymentPromoteRequest) (uint64, error)
 
@@ -427,6 +432,18 @@ func (w *Watcher) upsertDeploymentStatusUpdate(
 	e *structs.Evaluation,
 	j *structs.Job) (uint64, error) {
 	return w.raft.UpdateDeploymentStatus(&structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: u,
+		Eval:             e,
+		Job:              j,
+	})
+}
+
+// rejectDeploymentWrite commits the rejection of a deployment with the job
+// to return to and its evaluation, and reports whether the job was
+// registered.
+func (w *Watcher) rejectDeploymentWrite(u *structs.DeploymentStatusUpdate, e *structs.Evaluation,
+	j *structs.Job) (uint64, bool, error) {
+	return w.raft.RejectDeployment(&structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: u,
 		Eval:             e,
 		Job:              j,

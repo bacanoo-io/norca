@@ -4669,11 +4669,22 @@ func (s *StateStore) SITokenAccessorsByNode(ws memdb.WatchSet, nodeID string) ([
 // UpdateDeploymentStatus is used to make deployment status updates and
 // potentially make a evaluation
 func (s *StateStore) UpdateDeploymentStatus(msgType structs.MessageType, index uint64, req *structs.DeploymentStatusUpdateRequest) error {
+	_, err := s.UpdateDeploymentStatusApplied(msgType, index, req)
+	return err
+}
+
+// UpdateDeploymentStatusApplied is UpdateDeploymentStatus that also reports
+// whether it registered the job of the request (Norca): the job of a
+// rejection is registered only while the job is still at the rejected
+// version (re-review finding R4).
+func (s *StateStore) UpdateDeploymentStatusApplied(msgType structs.MessageType, index uint64,
+	req *structs.DeploymentStatusUpdateRequest) (bool, error) {
+
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
 	if err := s.updateDeploymentStatusImpl(index, req.DeploymentUpdate, txn); err != nil {
-		return err
+		return false, err
 	}
 
 	// (Norca) A rejection returns the job to its previous version only
@@ -4684,7 +4695,7 @@ func (s *StateStore) UpdateDeploymentStatus(msgType structs.MessageType, index u
 	if u := req.DeploymentUpdate; applyJob && u.Gate != nil && u.Gate.Decision == structs.DeploymentGateRejected {
 		atVersion, err := s.jobAtDeploymentVersion(u.DeploymentID, txn)
 		if err != nil {
-			return err
+			return false, err
 		}
 		applyJob = atVersion
 	}
@@ -4694,21 +4705,21 @@ func (s *StateStore) UpdateDeploymentStatus(msgType structs.MessageType, index u
 	if applyJob {
 		job, err := rollbackKeepsScaledCounts(txn, req.Job)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if err := s.upsertJobImpl(index, nil, job, false, txn); err != nil {
-			return err
+			return false, err
 		}
 	}
 
 	// Upsert the optional eval
 	if req.Eval != nil {
 		if err := s.nestedUpsertEval(txn, index, req.Eval); err != nil {
-			return err
+			return false, err
 		}
 	}
 
-	return txn.Commit()
+	return applyJob, txn.Commit()
 }
 
 // updateDeploymentStatusImpl is used to make deployment status updates
