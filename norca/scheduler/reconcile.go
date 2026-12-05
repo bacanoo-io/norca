@@ -76,6 +76,19 @@ type allocReconciler struct {
 	// deploymentFailed marks whether the deployment is failed
 	deploymentFailed bool
 
+	// gateHold (Norca) marks that the deployment of the job's version waits
+	// for approval: nothing of the version is placed, stopped or updated,
+	// and replacements keep the version they replace (reconcile_gate.go).
+	gateHold bool
+
+	// heldInplace counts the in-place updates held at the gate; they still
+	// make the version one that creates a deployment.
+	heldInplace int
+
+	// gateDryRun marks the copy of the reconciler that finds out whether a
+	// gated version creates a deployment (reconcile_gate.go).
+	gateDryRun bool
+
 	// taintedNodes contains a map of nodes that are tainted
 	taintedNodes map[string]*structs.Node
 
@@ -200,14 +213,19 @@ func NewAllocReconciler(logger log.Logger, allocUpdateFn allocUpdateType, batch 
 		evalPriority:                evalPriority,
 		supportsDisconnectedClients: supportsDisconnectedClients,
 		now:                         time.Now(),
-		result: &reconcileResults{
-			attributeUpdates:          make(map[string]*structs.Allocation),
-			disconnectUpdates:         make(map[string]*structs.Allocation),
-			reconnectUpdates:          make(map[string]*structs.Allocation),
-			desiredTGUpdates:          make(map[string]*structs.DesiredUpdates),
-			desiredFollowupEvals:      make(map[string][]*structs.Evaluation),
-			taskGroupAllocNameIndexes: make(map[string]*allocNameIndex),
-		},
+		result:                      newReconcileResults(),
+	}
+}
+
+// newReconcileResults returns empty results.
+func newReconcileResults() *reconcileResults {
+	return &reconcileResults{
+		attributeUpdates:          make(map[string]*structs.Allocation),
+		disconnectUpdates:         make(map[string]*structs.Allocation),
+		reconnectUpdates:          make(map[string]*structs.Allocation),
+		desiredTGUpdates:          make(map[string]*structs.DesiredUpdates),
+		desiredFollowupEvals:      make(map[string][]*structs.Evaluation),
+		taskGroupAllocNameIndexes: make(map[string]*allocNameIndex),
 	}
 }
 
@@ -226,6 +244,7 @@ func (a *allocReconciler) Compute() *reconcileResults {
 		return a.result
 	}
 
+	a.computeGateHold()
 	a.computeDeploymentPaused()
 	deploymentComplete := a.computeDeploymentComplete(m)
 	a.computeDeploymentUpdates(deploymentComplete)
@@ -245,8 +264,9 @@ func (a *allocReconciler) computeDeploymentComplete(m allocMatrix) bool {
 
 func (a *allocReconciler) computeDeploymentUpdates(deploymentComplete bool) {
 	if a.deployment != nil {
-		// Mark the deployment as complete if possible
-		if deploymentComplete {
+		// Mark the deployment as complete if possible; one that waits for
+		// approval has done nothing yet (Norca).
+		if deploymentComplete && !a.gateHold {
 			a.result.deploymentUpdates = append(a.result.deploymentUpdates, &structs.DeploymentStatusUpdate{
 				DeploymentID:      a.deployment.ID,
 				Status:            structs.DeploymentStatusSuccessful,
@@ -396,8 +416,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	tg := a.job.LookupTaskGroup(groupName)
 
 	// If the task group is nil, then the task group has been removed so all we
-	// need to do is stop everything
+	// need to do is stop everything; not before the gate is approved (Norca).
 	if tg == nil {
+		if a.gateHold {
+			desiredChanges.Ignore += uint64(len(all))
+			return true
+		}
 		desiredChanges.Stop = a.filterAndStopAll(all)
 		return true
 	}
@@ -524,6 +548,9 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	var place []allocPlaceResult
 	if len(lostLater) == 0 {
 		place = a.computePlacements(tg, nameIndex, untainted, migrate, rescheduleNow, lost, isCanarying)
+		if a.gateHold {
+			keepPreviousVersions(place)
+		}
 		if !existingDeployment {
 			dstate.DesiredTotal += len(place)
 		} else if dstate.ScaleAdded > 0 {
@@ -939,6 +966,9 @@ func (a *allocReconciler) computeMigrations(desiredChanges *structs.DesiredUpdat
 	if scaleFirst >= 0 {
 		markOutsideDeployment(a.jobID, places, scaleFirst)
 	}
+	if a.gateHold {
+		keepPreviousVersions(places)
+	}
 	a.result.place = append(a.result.place, places...)
 }
 
@@ -951,7 +981,7 @@ func (a *allocReconciler) createDeployment(groupName string, strategy *structs.U
 		return
 	}
 
-	updatingSpec := len(destructive) != 0 || len(a.result.inplaceUpdate) != 0
+	updatingSpec := len(destructive) != 0 || len(a.result.inplaceUpdate)+a.heldInplace != 0
 
 	hadRunning := false
 	for _, alloc := range all {
@@ -1010,6 +1040,12 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 	var stop allocSet
 	stop = stop.union(lost)
 	a.markDelayed(lost, structs.AllocClientStatusLost, allocLost, followupEvals)
+
+	// A count the version lowered is not applied before its gate is
+	// approved (Norca).
+	if a.gateHold {
+		return stop
+	}
 
 	// If we are still deploying or creating canaries, don't stop them
 	if isCanarying {
@@ -1277,6 +1313,11 @@ func (a *allocReconciler) computeUpdates(group *structs.TaskGroup, untainted all
 			destructive[alloc.ID] = alloc
 		} else {
 			inplace[alloc.ID] = alloc
+			// (Norca) Held while the deployment waits for approval.
+			if a.gateHold {
+				a.heldInplace++
+				continue
+			}
 			a.result.inplaceUpdate = append(a.result.inplaceUpdate, inplaceAlloc)
 		}
 	}

@@ -57,6 +57,11 @@ type placementResult interface {
 	// added to the group after its deployment started: it is placed without
 	// the deployment (reconcile_scale.go).
 	OutsideDeployment() bool
+
+	// KeepPreviousVersion (Norca) is true for a replacement placed while
+	// the deployment of the job's version waits for approval: it gets the
+	// job version of the allocation it replaces, outside the deployment.
+	KeepPreviousVersion() bool
 }
 
 // allocStopResult contains the information required to stop a single allocation
@@ -83,7 +88,13 @@ type allocPlaceResult struct {
 	// outsideDeployment (Norca): added to the group by a scale up after its
 	// deployment started (reconcile_scale.go).
 	outsideDeployment bool
+
+	// keepPreviousVersion (Norca): a replacement placed while the
+	// deployment waits for approval (reconcile_gate.go).
+	keepPreviousVersion bool
 }
+
+func (a allocPlaceResult) KeepPreviousVersion() bool { return a.keepPreviousVersion }
 
 func (a allocPlaceResult) OutsideDeployment() bool                 { return a.outsideDeployment }
 func (a allocPlaceResult) TaskGroup() *structs.TaskGroup           { return a.taskGroup }
@@ -118,6 +129,9 @@ func (a allocDestructiveResult) DowngradeNonCanary() bool { return false }
 func (a allocDestructiveResult) MinJobVersion() uint64    { return 0 }
 func (a allocDestructiveResult) PreviousLost() bool       { return false }
 func (a allocDestructiveResult) OutsideDeployment() bool  { return false }
+func (a allocDestructiveResult) KeepPreviousVersion() bool {
+	return false
+}
 
 // allocMatrix is a mapping of task groups to their allocation set.
 type allocMatrix map[string]allocSet

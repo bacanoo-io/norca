@@ -519,6 +519,25 @@ func (s *GenericScheduler) downgradedJobForPlacement(p placementResult) (string,
 	return "", nil, nil
 }
 
+// previousVersionForPlacement returns the job version of the allocation a
+// placement replaces (Norca, reconcile_gate.go): the stored version, else
+// the job the allocation carries. It is nil for a placement that replaces
+// nothing.
+func (s *GenericScheduler) previousVersionForPlacement(p placementResult) (*structs.Job, error) {
+	prev := p.PreviousAllocation()
+	if prev == nil || prev.Job == nil {
+		return nil, nil
+	}
+	job, err := s.state.JobByIDAndVersion(nil, s.job.Namespace, s.job.ID, prev.Job.Version)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up version %d of job %q: %v", prev.Job.Version, s.job.ID, err)
+	}
+	if job == nil || job.CreateIndex != prev.Job.CreateIndex {
+		return prev.Job, nil
+	}
+	return job, nil
+}
+
 // computePlacements computes placements for allocations. It is given the set of
 // destructive updates to place and the set of new placements to place.
 func (s *GenericScheduler) computePlacements(destructive, place []placementResult, nameIndex map[string]*allocNameIndex) error {
@@ -563,7 +582,20 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// in this plan (Norca, review finding SCH-5).
 			placeDeploymentID := deploymentID
 
-			if missing.DowngradeNonCanary() {
+			if missing.KeepPreviousVersion() {
+				// (Norca) The deployment waits for approval: the
+				// replacement keeps the version it replaces, outside the
+				// deployment (reconcile_gate.go).
+				job, err := s.previousVersionForPlacement(missing)
+				if err != nil {
+					return err
+				}
+				if job != nil && job.LookupTaskGroup(tg.Name) != nil {
+					tg = job.LookupTaskGroup(tg.Name)
+					downgradedJob = job
+				}
+				placeDeploymentID = ""
+			} else if missing.DowngradeNonCanary() {
 				jobDeploymentID, job, err := s.downgradedJobForPlacement(missing)
 				if err != nil {
 					return err
