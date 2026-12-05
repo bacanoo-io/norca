@@ -1389,6 +1389,10 @@ type ServerMember struct {
 type ClusterMetadata struct {
 	ClusterID  string
 	CreateTime int64
+
+	// RestoreID (Norca) names the last restore of the Raft state whose
+	// clients were reconciled in this state (RestoreReconcileRequest).
+	RestoreID string
 }
 
 // DeriveVaultTokenRequest is used to request wrapped Vault tokens for the

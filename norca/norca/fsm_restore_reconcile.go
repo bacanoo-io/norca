@@ -51,7 +51,14 @@ func (n *nomadFSM) applyRestorePending(buf []byte, index uint64) interface{} {
 		}
 		return nil
 	}
-	n.pendingRestore = &pendingRestore{restoreID: req.RestoreID, prepareIndex: index}
+	// A restore marked while another one replaced the state without being
+	// reconciled yet keeps the state of before the first: that is what the
+	// clients saw.
+	next := &pendingRestore{restoreID: req.RestoreID, prepareIndex: index}
+	if p := n.pendingRestore; p != nil && p.pre != nil {
+		next.pre, next.restoredIndex = p.pre, p.restoredIndex
+	}
+	n.pendingRestore = next
 	return nil
 }
 
@@ -68,7 +75,7 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 	if p == nil {
 		return
 	}
-	if done, err := restored.Index(state.IndexRestoreReconcile); err == nil && done >= p.prepareIndex {
+	if restoreReconciled(restored, p) {
 		n.pendingRestore = nil
 		return
 	}
@@ -77,7 +84,14 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 		return
 	}
 	restoredIndex, err := restored.LatestIndex()
-	if err != nil || restoredIndex >= oldIndex {
+	if err != nil {
+		return
+	}
+	// What is above the latest restored state was written after it.
+	p.restoredIndex = restoredIndex
+	if restoredIndex >= oldIndex || p.pre != nil {
+		// Moved forward, or a second restore before the reconcile: the
+		// state of before the first is kept.
 		return
 	}
 	pre, err := old.Snapshot()
@@ -86,9 +100,20 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 		return
 	}
 	p.pre = pre
-	p.restoredIndex = restoredIndex
 	n.logger.Info("the restore replaced the state; the clients are reconciled with it by the leader",
 		"restore_id", p.restoreID, "index_before", oldIndex, "restored_index", restoredIndex)
+}
+
+// restoreReconciled reports whether a restored state was already reconciled
+// for the restore of a mark: its cluster metadata names the restore. Without
+// a restore named there, a reconcile index at or above the mark's index tells
+// it.
+func restoreReconciled(restored *state.StateStore, p *pendingRestore) bool {
+	if meta, err := restored.ClusterMetadata(nil); err == nil && meta != nil && meta.RestoreID != "" {
+		return meta.RestoreID == p.restoreID
+	}
+	done, err := restored.Index(state.IndexRestoreReconcile)
+	return err == nil && done >= p.prepareIndex
 }
 
 // pendingRestoreMark returns the pending restore mark, nil without one.

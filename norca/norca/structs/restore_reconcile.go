@@ -22,6 +22,11 @@ const (
 	// allocation.
 	AllocClientDescRestoreLost = "the client no longer runs the allocation (restore)"
 
+	// AllocClientDescRestoreCompleted is the client description of a
+	// restored batch allocation whose job finished and which was garbage
+	// collected since the snapshot: it completed and does not run again.
+	AllocClientDescRestoreCompleted = "completed since the restored snapshot (restore)"
+
 	// EvalDescRestoreNotInState is the status description of an evaluation
 	// written back with the allocations it placed that are not in the
 	// restored state.

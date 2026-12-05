@@ -84,6 +84,11 @@ func (s *Server) restoreRaftArchive(restoreID string, archive io.Reader) error {
 // reconcile only writes every allocation and the indexes above the clients:
 // they pull the restored state and remove the allocations not in it.
 func (s *Server) reconcileRestore() {
+	// One reconcile per mark: the failure path of a restore and the leader
+	// loop may both get here; the apply removes the mark for the second.
+	s.restoreReconcileLock.Lock()
+	defer s.restoreReconcileLock.Unlock()
+
 	p := s.fsm.pendingRestoreMark()
 	if p == nil || s.restoreInProgress.Load() > 0 {
 		return
@@ -95,7 +100,7 @@ func (s *Server) reconcileRestore() {
 		logger.Error("failed to reconcile the clients with the restored state", "error", err)
 		return
 	}
-	req, err := buildRestoreReconcile(p.pre, cur, p.restoredIndex, time.Now().UTC())
+	req, stats, err := buildRestoreReconcile(p.pre, cur, p.restoredIndex, time.Now().UTC())
 	if err != nil {
 		logger.Error("failed to reconcile the clients with the restored state", "error", err)
 		s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
@@ -111,34 +116,39 @@ func (s *Server) reconcileRestore() {
 		s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
 		return
 	}
-	summary := restoreReconcileSummary(req, p.pre != nil)
 	logger.Info("reconciled the clients with the restored state", "index", index,
-		"allocations_stopped", len(req.Stopped), "allocations_replaced", len(req.Lost),
-		"client_updates", len(req.ClientUpdates), "evaluations", len(req.Evals), "variables", len(req.Variables))
-	s.restoreResults.set(p.restoreID, summary)
+		"allocations_stopped", stats.stopped, "allocations_replaced", stats.replaced,
+		"allocations_completed", stats.completed, "client_updates", len(req.ClientUpdates),
+		"evaluations", len(req.Evals), "variables", len(req.Variables))
+	s.restoreResults.set(p.restoreID, restoreReconcileSummary(stats, p.pre != nil))
+}
+
+// restoreReconcileStats counts what a reconcile does with the allocations:
+// stopped are not in the restored state, replaced no longer run and go to
+// the scheduler, completed are batch allocations that completed since the
+// snapshot and keep their result.
+type restoreReconcileStats struct {
+	stopped, replaced, completed int
 }
 
 // restoreReconcileSummary describes a reconcile for the restore record.
-func restoreReconcileSummary(req *structs.RestoreReconcileRequest, withState bool) string {
+func restoreReconcileSummary(stats restoreReconcileStats, withState bool) string {
 	if !withState {
 		return "the clients were reconciled with the restored state without the state of before the restore: " +
 			"they remove the allocations not in it"
 	}
 	parts := []string{
-		fmt.Sprintf("%d allocations not in the restored state stopped", len(req.Stopped)),
-		fmt.Sprintf("%d restored allocations that no longer run replaced", len(req.Lost)+countClientTerminal(req.ClientUpdates)),
+		fmt.Sprintf("%d allocations not in the restored state stopped", stats.stopped),
+		fmt.Sprintf("%d restored allocations that no longer run replaced", stats.replaced),
+		fmt.Sprintf("%d batch allocations completed since the snapshot kept", stats.completed),
 	}
 	return "clients reconciled with the restored state: " + strings.Join(parts, ", ")
 }
 
-func countClientTerminal(allocs []*structs.Allocation) int {
-	n := 0
-	for _, a := range allocs {
-		if a.ClientTerminalStatus() {
-			n++
-		}
-	}
-	return n
+// batchAlloc reports whether an allocation is of a batch or sysbatch job:
+// one that completed is done and is not placed again.
+func batchAlloc(alloc *structs.Allocation) bool {
+	return alloc.Job != nil && (alloc.Job.Type == structs.JobTypeBatch || alloc.Job.Type == structs.JobTypeSysBatch)
 }
 
 // buildRestoreReconcile compares the state of before a restore (pre, nil when
@@ -168,21 +178,23 @@ func countClientTerminal(allocs []*structs.Allocation) int {
 // collected only when both states are of the same cluster (the same cluster
 // ID): a snapshot of another cluster (a new cluster restored from a
 // snapshot) is not compared that way.
-func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, now time.Time) (*structs.RestoreReconcileRequest, error) {
+func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, now time.Time) (
+	*structs.RestoreReconcileRequest, restoreReconcileStats, error) {
+	var stats restoreReconcileStats
 	req := &structs.RestoreReconcileRequest{Now: now.UnixNano()}
 	if pre == nil {
-		return req, nil
+		return req, stats, nil
 	}
 
 	sameCluster, err := sameClusterHistory(pre, cur)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 
 	before := map[string]*structs.Allocation{}
 	iter, err := pre.Allocs(nil, state.SortDefault)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		alloc := raw.(*structs.Allocation)
@@ -192,7 +204,7 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 	replace := map[structs.NamespacedID]bool{}
 	iter, err = cur.Allocs(nil, state.SortDefault)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		restored := raw.(*structs.Allocation)
@@ -207,20 +219,39 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 
 		switch {
 		case !ok:
-			if sameCluster && !restored.TerminalStatus() {
-				req.Lost = append(req.Lost, restored.ID)
-				replace[job] = true
+			if !sameCluster || restored.TerminalStatus() {
+				break
 			}
+			// Garbage collected since the snapshot. A batch allocation of a
+			// job that finished since completed: its work is not run again.
+			finished, err := jobFinished(pre, restored)
+			if err != nil {
+				return nil, stats, err
+			}
+			if batchAlloc(restored) && finished {
+				req.ClientUpdates = append(req.ClientUpdates, restoreCompleted(restored))
+				stats.completed++
+				break
+			}
+			req.Lost = append(req.Lost, restored.ID)
+			replace[job] = true
+			stats.replaced++
 		case restored.TerminalStatus():
 			if !prev.ClientTerminalStatus() && prev.ModifyIndex != restored.ModifyIndex {
 				req.ClientUpdates = append(req.ClientUpdates, restoreClientUpdate(prev, restored))
 			}
 		case prev.ClientTerminalStatus():
 			req.ClientUpdates = append(req.ClientUpdates, restoreClientUpdate(prev, restored))
+			if batchAlloc(restored) && prev.ClientStatus == structs.AllocClientStatusComplete {
+				stats.completed++
+				break
+			}
 			replace[job] = true
+			stats.replaced++
 		case prev.ServerTerminalStatus():
 			req.Lost = append(req.Lost, restored.ID)
 			replace[job] = true
+			stats.replaced++
 		case prev.ModifyIndex != restored.ModifyIndex:
 			req.ClientUpdates = append(req.ClientUpdates, restoreClientUpdate(prev, restored))
 		}
@@ -259,13 +290,13 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 		}
 		evals[prev.EvalID] = true
 		if eval, err := cur.EvalByID(nil, prev.EvalID); err != nil {
-			return nil, err
+			return nil, stats, err
 		} else if eval != nil {
 			continue
 		}
 		eval, err := pre.EvalByID(nil, prev.EvalID)
 		if err != nil {
-			return nil, err
+			return nil, stats, err
 		}
 		if eval == nil {
 			continue
@@ -283,7 +314,7 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 	}) {
 		job, err := cur.JobByID(nil, id.Namespace, id.ID)
 		if err != nil {
-			return nil, err
+			return nil, stats, err
 		}
 		if job == nil {
 			continue
@@ -305,7 +336,7 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 	// The restored variables that differ from before.
 	vars, err := cur.Variables(nil)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	for raw := vars.Next(); raw != nil; raw = vars.Next() {
 		v := raw.(*structs.VariableEncrypted)
@@ -314,13 +345,14 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, 
 		}
 		prev, err := pre.GetVariable(nil, v.Namespace, v.Path)
 		if err != nil {
-			return nil, err
+			return nil, stats, err
 		}
 		if prev == nil || prev.ModifyIndex != v.ModifyIndex {
 			req.Variables = append(req.Variables, structs.NamespacedID{Namespace: v.Namespace, ID: v.Path})
 		}
 	}
-	return req, nil
+	stats.stopped = len(req.Stopped)
+	return req, stats, nil
 }
 
 // restoreClientUpdate is the update from the client of a restored allocation
@@ -345,6 +377,33 @@ func restoreClientUpdate(prev, restored *structs.Allocation) *structs.Allocation
 	return update
 }
 
+// restoreCompleted is the update from the client of a restored batch
+// allocation that completed and was garbage collected since the snapshot.
+func restoreCompleted(restored *structs.Allocation) *structs.Allocation {
+	return &structs.Allocation{
+		ID:                restored.ID,
+		NodeID:            restored.NodeID,
+		Namespace:         restored.Namespace,
+		JobID:             restored.JobID,
+		TaskGroup:         restored.TaskGroup,
+		ClientStatus:      structs.AllocClientStatusComplete,
+		ClientDescription: structs.AllocClientDescRestoreCompleted,
+		TaskStates:        restored.TaskStates,
+		NetworkStatus:     restored.NetworkStatus,
+		ModifyTime:        restored.ModifyTime,
+	}
+}
+
+// jobFinished reports whether the job of an allocation was dead in the state
+// of before the restore.
+func jobFinished(pre *state.StateSnapshot, alloc *structs.Allocation) (bool, error) {
+	job, err := pre.JobByID(nil, alloc.Namespace, alloc.JobID)
+	if err != nil {
+		return false, err
+	}
+	return job != nil && job.Status == structs.JobStatusDead, nil
+}
+
 // sameClusterHistory reports whether two states are of the same cluster.
 func sameClusterHistory(a, b *state.StateSnapshot) (bool, error) {
 	ma, err := a.ClusterMetadata(nil)
@@ -358,11 +417,17 @@ func sameClusterHistory(a, b *state.StateSnapshot) (bool, error) {
 	return ma != nil && mb != nil && ma.ClusterID != "" && ma.ClusterID == mb.ClusterID, nil
 }
 
+// maxRestoreResults bounds the outcomes kept for restores that did not take
+// them (a new leader reconciles the restore of another server).
+const maxRestoreResults = 16
+
 // restoreResults keeps the outcome of the restore reconciles this server
-// applied, by restore ID, until the restore that asked for it takes it.
+// applied, by restore ID, until the restore that asked for it takes it. The
+// oldest go first beyond maxRestoreResults.
 type restoreResults struct {
 	lock    sync.Mutex
 	results map[string]string
+	order   []string
 }
 
 func (r *restoreResults) set(id, summary string) {
@@ -371,7 +436,14 @@ func (r *restoreResults) set(id, summary string) {
 	if r.results == nil {
 		r.results = map[string]string{}
 	}
+	if _, ok := r.results[id]; !ok {
+		r.order = append(r.order, id)
+	}
 	r.results[id] = summary
+	for len(r.order) > maxRestoreResults {
+		delete(r.results, r.order[0])
+		r.order = r.order[1:]
+	}
 }
 
 func (r *restoreResults) take(id string) (string, bool) {
@@ -379,5 +451,6 @@ func (r *restoreResults) take(id string) (string, bool) {
 	defer r.lock.Unlock()
 	summary, ok := r.results[id]
 	delete(r.results, id)
+	r.order = slices.DeleteFunc(r.order, func(o string) bool { return o == id })
 	return summary, ok
 }

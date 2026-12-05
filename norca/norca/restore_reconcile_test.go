@@ -5,8 +5,11 @@ package norca
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 )
@@ -277,6 +281,49 @@ func TestFSM_RestorePendingMark(t *testing.T) {
 		must.Nil(t, fsm.pendingRestoreMark())
 	})
 
+	t.Run("a second restore keeps the state of before the first", func(t *testing.T) {
+		// Review finding Minor 5: two restores before the reconcile; the
+		// clients saw the state of before the first.
+		fsm := testFSM(t)
+		register(fsm, 1000)
+		backup := fsmPersist(t, fsm)
+		register(fsm, 1050)
+		pending(fsm, "r1", 1100)
+		fsmRestore(t, fsm, backup)
+		register(fsm, 1150)
+		pending(fsm, "r2", 1200)
+		fsmRestore(t, fsm, backup)
+
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p)
+		must.Eq(t, "r2", p.restoreID)
+		must.NotNil(t, p.pre)
+		latest, err := p.pre.LatestIndex()
+		must.NoError(t, err)
+		must.Eq(t, uint64(1050), latest)
+		must.Eq(t, uint64(1000), p.restoredIndex)
+	})
+
+	t.Run("a snapshot of another history with an older reconcile keeps the mark", func(t *testing.T) {
+		// Review finding Minor 6: restore-bootstrap of a backup taken after
+		// a reconcile of the old cluster, whose index is above the mark of
+		// the new cluster.
+		old := testFSM(t)
+		fsmApply(t, old, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "old", CreateTime: 1}, 5)
+		register(old, 100)
+		fsmApply(t, old, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestoreReconcileRequest{RestoreID: "old-restore", PrepareIndex: 250}, 300)
+		backup := fsmPersist(t, old)
+
+		fsm := testFSM(t)
+		register(fsm, 10)
+		pending(fsm, "new-restore", 20)
+		fsmRestore(t, fsm, backup)
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p, must.Sprint("the reconcile of another restore does not resolve the mark"))
+		must.Nil(t, p.pre)
+	})
+
 	t.Run("a snapshot taken after the reconcile removes the mark", func(t *testing.T) {
 		// A server that replays the mark from its log and then installs a
 		// snapshot that already has the reconcile.
@@ -314,6 +361,10 @@ func TestBuildRestoreReconcile(t *testing.T) {
 			must.NoError(t, store.ClusterSetMetadata(10, &structs.ClusterMetadata{ClusterID: id, CreateTime: 1}))
 			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 20, nil, s.job.Copy()))
 		}
+		// The allocations carry the stored job, with its indexes.
+		job, err := s.cur.JobByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+		s.job = job.Copy()
 		return s
 	}
 	alloc := func(s *states, clientStatus string) *structs.Allocation {
@@ -339,9 +390,22 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.NoError(t, err)
 		cur, err := s.cur.Snapshot()
 		must.NoError(t, err)
-		req, err := buildRestoreReconcile(pre, cur, restoredIndex, time.Unix(100, 0))
+		req, _, err := buildRestoreReconcile(pre, cur, restoredIndex, time.Unix(100, 0))
 		must.NoError(t, err)
 		return req
+	}
+	// buildStats builds it with every write of cur restored, with its counts.
+	buildStats := func(t *testing.T, s *states) (*structs.RestoreReconcileRequest, restoreReconcileStats) {
+		t.Helper()
+		pre, err := s.pre.Snapshot()
+		must.NoError(t, err)
+		cur, err := s.cur.Snapshot()
+		must.NoError(t, err)
+		restoredIndex, err := s.cur.LatestIndex()
+		must.NoError(t, err)
+		req, stats, err := buildRestoreReconcile(pre, cur, restoredIndex, time.Unix(100, 0))
+		must.NoError(t, err)
+		return req, stats
 	}
 	// build builds it with every write of cur restored.
 	build := func(t *testing.T, s *states) *structs.RestoreReconcileRequest {
@@ -355,7 +419,7 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		s := setup(t, true)
 		cur, err := s.cur.Snapshot()
 		must.NoError(t, err)
-		req, err := buildRestoreReconcile(nil, cur, 0, time.Now())
+		req, _, err := buildRestoreReconcile(nil, cur, 0, time.Now())
 		must.NoError(t, err)
 		must.True(t, req.Empty())
 	})
@@ -374,8 +438,7 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.SliceEmpty(t, req.Lost)
 		must.Len(t, 1, req.ClientUpdates)
 		must.Eq(t, structs.AllocClientStatusComplete, req.ClientUpdates[0].ClientStatus)
-		must.Len(t, 1, req.Evals)
-		must.Eq(t, s.job.ID, req.Evals[0].JobID)
+		must.SliceEmpty(t, req.Evals, must.Sprint("a completed batch allocation is not replaced"))
 
 		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
 		got, err := s.cur.AllocByID(nil, running.ID)
@@ -409,7 +472,8 @@ func TestBuildRestoreReconcile(t *testing.T) {
 			s := setup(t, same)
 			collected := alloc(s, structs.AllocClientStatusRunning)
 			upsert(t, s.cur, 30, collected)
-			upsert(t, s.pre, 30, alloc(s, structs.AllocClientStatusComplete))
+			// The job still runs another allocation before the restore.
+			upsert(t, s.pre, 30, alloc(s, structs.AllocClientStatusRunning))
 
 			req := build(t, s)
 			if same {
@@ -577,6 +641,96 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.Eq(t, structs.AllocDesiredStatusStop, got.DesiredStatus)
 	})
 
+	t.Run("a written-back allocation is counted in its job summary", func(t *testing.T) {
+		// Review finding Minor 2: not counted on insert, its later
+		// completion took a running allocation off the summary.
+		s := setup(t, true)
+		newer := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.pre, 30, newer)
+		tg := newer.TaskGroup
+		before, err := s.cur.JobSummaryByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, build(t, s)))
+		summary, err := s.cur.JobSummaryByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+		must.Eq(t, before.Summary[tg].Running+1, summary.Summary[tg].Running)
+
+		complete := newer.Copy()
+		complete.ClientStatus = structs.AllocClientStatusComplete
+		must.NoError(t, s.cur.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 60, []*structs.Allocation{complete}))
+		summary, err = s.cur.JobSummaryByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+		must.Eq(t, before.Summary[tg].Running, summary.Summary[tg].Running)
+		must.Eq(t, before.Summary[tg].Complete+1, summary.Summary[tg].Complete)
+	})
+
+	t.Run("a batch allocation of a finished job collected since does not run again", func(t *testing.T) {
+		// Review finding Minor 3: marked lost, the batch reconciler ran the
+		// finished work again.
+		s := setup(t, true)
+		collected := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, collected)
+		// Before the restore the job's work is done: only a completed
+		// allocation is left, the collected one is gone.
+		upsert(t, s.pre, 30, alloc(s, structs.AllocClientStatusComplete))
+		job, err := s.pre.JobByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.JobStatusDead, job.Status)
+
+		req, stats := buildStats(t, s)
+		must.SliceEmpty(t, req.Lost)
+		must.SliceEmpty(t, req.Evals)
+		must.Len(t, 1, req.ClientUpdates)
+		must.Eq(t, structs.AllocClientStatusComplete, req.ClientUpdates[0].ClientStatus)
+		must.Eq(t, 1, stats.completed)
+		must.Eq(t, 0, stats.replaced)
+	})
+
+	t.Run("the counts of the summary", func(t *testing.T) {
+		// Review finding Minor 8: a batch allocation that completed since
+		// is not replaced.
+		s := setup(t, true)
+		done, lost := alloc(s, structs.AllocClientStatusRunning), alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, done, lost)
+		upsert(t, s.pre, 30, done, lost)
+		complete := done.Copy()
+		complete.ClientStatus = structs.AllocClientStatusComplete
+		stopped := lost.Copy()
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		upsert(t, s.pre, 40, stopped)
+		must.NoError(t, s.pre.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 41, []*structs.Allocation{complete}))
+		upsert(t, s.pre, 42, alloc(s, structs.AllocClientStatusRunning))
+
+		_, stats := buildStats(t, s)
+		must.Eq(t, restoreReconcileStats{stopped: 1, replaced: 1, completed: 1}, stats)
+	})
+
+	t.Run("applied twice", func(t *testing.T) {
+		// Raft never applies an entry twice to one state; if it did, the
+		// outcome would be the same.
+		s := setup(t, true)
+		a := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, a)
+		stopped := a.Copy()
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		upsert(t, s.pre, 30, a)
+		upsert(t, s.pre, 40, stopped)
+		upsert(t, s.pre, 41, alloc(s, structs.AllocClientStatusRunning))
+		req := build(t, s)
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+		first, err := s.cur.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+		second, err := s.cur.AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, first.ClientStatus, second.ClientStatus)
+		must.Eq(t, first.DesiredStatus, second.DesiredStatus)
+		allocs, err := s.cur.AllocsByJob(nil, s.job.Namespace, s.job.ID, true)
+		must.NoError(t, err)
+		must.Len(t, 2, allocs)
+	})
+
 	t.Run("the reconcile is the same on every server", func(t *testing.T) {
 		s := setup(t, true)
 		a := alloc(s, structs.AllocClientStatusRunning)
@@ -611,4 +765,77 @@ func TestBuildRestoreReconcile(t *testing.T) {
 			must.Eq(t, req.Evals[0].ID, evals[0].ID)
 		}
 	})
+}
+
+// TestRestoreReconcile_Once: the failure path of a restore and the leader
+// loop may both reconcile one mark (review finding Minor 4); only one entry
+// is applied.
+func TestRestoreReconcile_Once(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+
+	node := registerSilentNode(t, srv)
+	a := mock.Alloc()
+	a.NodeID = node.ID
+	must.NoError(t, srv.State().UpsertAllocs(structs.MsgTypeTestSetup, 5000, []*structs.Allocation{a}))
+	_, _, err := srv.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "once"})
+	must.NoError(t, err)
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics: map[structs.Topic][]string{structs.TopicAllocation: {"*"}}, Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			srv.reconcileRestore()
+		}()
+	}
+	wg.Wait()
+	must.Nil(t, srv.fsm.pendingRestoreMark())
+
+	indexes := map[uint64]bool{}
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		events, err := sub.Next(ctx)
+		cancel()
+		if err != nil {
+			break
+		}
+		for _, e := range events.Events {
+			if e.Type == structs.TypeBackupRestoreReconciled {
+				indexes[events.Index] = true
+			}
+		}
+	}
+	must.MapLen(t, 1, indexes, must.Sprint("one reconcile entry"))
+}
+
+// TestRestoreResults_Bounded: outcomes no restore takes (a new leader
+// reconciling the restore of another server) do not pile up (review finding
+// Minor 9).
+func TestRestoreResults_Bounded(t *testing.T) {
+	ci.Parallel(t)
+
+	var r restoreResults
+	for i := range 100 {
+		r.set(fmt.Sprintf("restore-%d", i), "summary")
+	}
+	r.lock.Lock()
+	n := len(r.results)
+	r.lock.Unlock()
+	must.LessEq(t, maxRestoreResults, n)
+	summary, ok := r.take("restore-99")
+	must.True(t, ok)
+	must.Eq(t, "summary", summary)
 }

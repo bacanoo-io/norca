@@ -20,6 +20,8 @@ import (
 // restoredNodeGoesDown waits until a restored ready node whose client never
 // heartbeats is marked down: the leader times every restored node out with
 // the failover TTL when it re-establishes leadership after the restore.
+// started is a time before the restore; the node is not down before the TTL
+// has passed since it, less a second of slack.
 func restoredNodeGoesDown(t *testing.T, srv *Server, nodeID string, restored time.Time, ttl time.Duration) {
 	t.Helper()
 	node, err := srv.State().NodeByID(nil, nodeID)
@@ -75,8 +77,11 @@ func TestHeartbeat_RestoreBootstrapNodesGoDown(t *testing.T) {
 	defer cleanupDst()
 	testutil.WaitForLeader(t, dst.RPC)
 
+	// The timers start inside the restore: the time is taken before it
+	// (review finding Minor 10).
+	start := time.Now()
 	streamSnapshotRestore(t, dst, snap)
-	restoredNodeGoesDown(t, dst, node.ID, time.Now(), ttl)
+	restoredNodeGoesDown(t, dst, node.ID, start, ttl)
 }
 
 // TestHeartbeat_FullRestoreNodesGoDown: the same after a full restore.
@@ -91,8 +96,9 @@ func TestHeartbeat_FullRestoreNodesGoDown(t *testing.T) {
 
 	requested, err := ft.request(record.ID, ft.root, "global", false)
 	must.NoError(t, err)
+	start := time.Now()
 	approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
 	must.NoError(t, err)
 	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status, must.Sprint(approved.Restore.StatusDescription))
-	restoredNodeGoesDown(t, ft.srv, node.ID, time.Now(), ttl)
+	restoredNodeGoesDown(t, ft.srv, node.ID, start, ttl)
 }

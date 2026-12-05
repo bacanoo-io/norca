@@ -133,9 +133,11 @@ type Server struct {
 	// runs (restoreRaftArchive), each from its restore mark to the end of
 	// its Raft restore: the leader leaves the reconcile of a pending mark to
 	// the restore in that time. restoreResults are the outcomes of the
-	// restore reconciles this server applied, by restore ID.
-	restoreInProgress atomic.Int32
-	restoreResults    restoreResults
+	// restore reconciles this server applied, by restore ID;
+	// restoreReconcileLock lets one reconcile run at a time.
+	restoreInProgress    atomic.Int32
+	restoreResults       restoreResults
+	restoreReconcileLock sync.Mutex
 
 	// autopilot is the Autopilot instance for this server.
 	autopilot *autopilot.Autopilot

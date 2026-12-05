@@ -59,8 +59,9 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 	}
 
 	// Allocations not in the restored state, written back stopped. They are
-	// not counted in the job summary (their job may be gone or another
-	// registration), and stopped allocations use no quota.
+	// counted in the summary of their job registration by their client
+	// status (their clients still run them), and stopped allocations use no
+	// quota.
 	for i, stopped := range req.Stopped {
 		raw, err := txn.First(TableAllocs, indexID, stopped.ID)
 		if err != nil {
@@ -82,6 +83,9 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 		alloc.ModifyIndex = index
 		alloc.AllocModifyIndex = index
 		alloc.ModifyTime = req.Now
+		if err := s.countWrittenBack(txn, index, alloc); err != nil {
+			return err
+		}
 		if err := txn.Insert(TableAllocs, alloc); err != nil {
 			return fmt.Errorf("alloc insert failed: %w", err)
 		}
@@ -167,7 +171,60 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 	if err := txn.Insert(tableIndex, &IndexEntry{IndexRestoreReconcile, index}); err != nil {
 		return fmt.Errorf("index update failed: %w", err)
 	}
+	// The restore this state was reconciled for: a mark of another restore
+	// is not resolved by a snapshot of this state.
+	if raw, err := txn.First("cluster_meta", "id"); err != nil {
+		return fmt.Errorf("failed cluster meta lookup: %w", err)
+	} else if meta, _ := raw.(*structs.ClusterMetadata); meta != nil {
+		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime, RestoreID: req.RestoreID}
+		if err := txn.Insert("cluster_meta", meta); err != nil {
+			return fmt.Errorf("set cluster metadata failed: %w", err)
+		}
+	}
 	return txn.Commit()
+}
+
+// countWrittenBack counts an allocation written back by the reconcile in the
+// summary of its job registration, by its client status: the client still
+// runs it, and its later update from the client moves it to another bin.
+func (s *StateStore) countWrittenBack(txn *txn, index uint64, alloc *structs.Allocation) error {
+	if alloc.Job == nil {
+		return nil
+	}
+	raw, err := txn.First("job_summary", indexID, alloc.Namespace, alloc.JobID)
+	if err != nil {
+		return fmt.Errorf("job summary lookup failed: %w", err)
+	}
+	if raw == nil {
+		return nil
+	}
+	summary := raw.(*structs.JobSummary).Copy()
+	if summary.CreateIndex != alloc.Job.CreateIndex {
+		return nil
+	}
+	tg, ok := summary.Summary[alloc.TaskGroup]
+	if !ok {
+		return nil
+	}
+	switch alloc.ClientStatus {
+	case structs.AllocClientStatusRunning:
+		tg.Running++
+	case structs.AllocClientStatusPending:
+		tg.Starting++
+	case structs.AllocClientStatusUnknown:
+		tg.Unknown++
+	default:
+		return nil
+	}
+	summary.Summary[alloc.TaskGroup] = tg
+	summary.ModifyIndex = index
+	if err := txn.Insert("job_summary", summary); err != nil {
+		return fmt.Errorf("job summary insert failed: %w", err)
+	}
+	if err := txn.Insert(tableIndex, &IndexEntry{"job_summary", index}); err != nil {
+		return fmt.Errorf("index update failed: %w", err)
+	}
+	return nil
 }
 
 // restoreReconcileAlloc writes an allocation the reconcile changed, with the
