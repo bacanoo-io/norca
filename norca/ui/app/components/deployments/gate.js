@@ -13,7 +13,7 @@ import { allowsNamespace } from 'nomad-ui/utils/norca-acl';
 import { deploymentAction, waitsForApproval } from 'nomad-ui/utils/deployments';
 
 // An ACL token accessor ID. A decision through a workload identity records
-// the identity's string instead, which is shown as given.
+// `alloc:<allocation ID>` instead, which is shown as given.
 const ACCESSOR =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -27,8 +27,8 @@ const ACTIONS = {
  * approval: since when and how long, and the actions Approve (PUT
  * /v1/deployment/run/<id>) and Reject (PUT /v1/deployment/fail/<id>, after a
  * confirmation), for tokens with submit-job in the namespace. After the
- * decision: approved or rejected, by whom (a token accessor, or the
- * string of a workload identity) and when.
+ * decision: approved or rejected, by whom (a token accessor, or
+ * `alloc:<allocation ID>` for a workload identity) and when.
  *
  * Arguments: @deploymentId, @status, @gate (waitingSince, decision,
  * decidedBy, decidedAt: the deployment-gate fragment or deploymentGate()),

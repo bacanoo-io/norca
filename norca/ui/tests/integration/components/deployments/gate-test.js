@@ -201,7 +201,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = {
       waitingSince: new Date(2026, 11, 1, 9, 0, 0),
       decision: 'rejected',
-      decidedBy: 'wi:prod/deployer/a1b2c3',
+      decidedBy: 'alloc:5c1f0d2e-7a3b-4c8d-9e6f-0a1b2c3d4e5f',
       decidedAt: new Date(2026, 11, 1, 10, 30, 0),
     };
     await render(hbs`<Deployments::Gate
@@ -211,13 +211,13 @@ module('Integration | Component | deployments/gate', function (hooks) {
     assert.dom('[data-test-gate-decision="rejected"]').includesText('Rejected');
     assert
       .dom('[data-test-gate-decision="rejected"]')
-      .includesText('by wi:prod/deployer/a1b2c3');
+      .includesText('by alloc:5c1f0d2e-7a3b-4c8d-9e6f-0a1b2c3d4e5f');
     assert
       .dom('[data-test-gate-decision="rejected"]')
       .doesNotIncludeText('token');
     assert
       .dom('[data-test-gate-decided-by]')
-      .hasText('wi:prod/deployer/a1b2c3');
+      .hasText('alloc:5c1f0d2e-7a3b-4c8d-9e6f-0a1b2c3d4e5f');
     assert.dom('[data-test-gate-no-decider]').doesNotExist();
   });
 

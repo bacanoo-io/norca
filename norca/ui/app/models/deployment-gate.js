@@ -9,7 +9,8 @@ import { fragmentOwner } from 'ember-data-model-fragments/attributes';
 
 // The approval gate of a deployment (Deployment.Gate): since when it waits,
 // and the decision ("", "approved" or "rejected"), who made it (the token
-// accessor ID, empty with ACLs off) and when.
+// accessor ID, `alloc:<allocation ID>` for a workload identity, or empty
+// when nothing was recorded) and when.
 export default class DeploymentGate extends Fragment {
   @fragmentOwner() deployment;
 

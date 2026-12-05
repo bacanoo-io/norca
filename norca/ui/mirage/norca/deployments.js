@@ -194,8 +194,9 @@ export default function registerDeploymentRoutes(server) {
   });
 }
 
-// The accessor ID of the request's token (the decision's DecidedBy); empty
-// without a token, as with ACLs off.
+// The decision's DecidedBy: the accessor ID of the request's token, empty
+// without one. (The server records alloc:<allocation ID> for a decision
+// through a workload identity; Mirage has no workload identities.)
 function accessorOf(schema, request) {
   const secret = request.requestHeaders['X-Nomad-Token'];
   const token = secret && schema.tokens?.findBy({ secretId: secret });
