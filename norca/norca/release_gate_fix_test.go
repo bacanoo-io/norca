@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"testing"
+	"time"
+
+	"github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// installGated installs a release of one gated job, waiting or not, and
+// returns the stored job.
+func installGated(t *testing.T, c *releaseTestClient, name string, wait bool) *structs.Job {
+	t.Helper()
+	resp, err := c.apply("default", name, &structs.ReleaseApplyRequest{
+		Pack:      &structs.ReleasePack{Name: name, Version: "1.0.0"},
+		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: testGatedReleaseJob(name + "-web")}},
+		Wait:      wait,
+		Timeout:   30 * time.Second,
+	})
+	must.NoError(t, err)
+	ready := resp.Release.Status.Condition(structs.ReleaseConditionReady)
+	must.Eq(t, structs.ReleaseConditionUnknown, ready.Status)
+	must.Eq(t, structs.ReleaseReadyAwaitingApproval, ready.Reason, must.Sprint(ready.Message))
+	job, err := c.srv.State().JobByID(nil, "default", name+"-web")
+	must.NoError(t, err)
+	return job
+}
+
+func readyOf(t *testing.T, c *releaseTestClient, name string) *structs.ReleaseCondition {
+	t.Helper()
+	return c.get("default", name).Status.Condition(structs.ReleaseConditionReady)
+}
+
+// Review finding M9: a release applied without waiting whose job version is
+// gated is Unknown / AwaitingApproval, and then follows the deployment.
+func TestRelease_GateNotWaited(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	job := installGated(t, c, "nowait", false)
+	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
+	must.Eq(t, structs.ReleaseReadyAwaitingApproval, readyOf(t, c, "nowait").Reason)
+	succeedDeployment(t, c.srv, d)
+	must.Eq(t, structs.ReleaseReadyDeployed, readyOf(t, c, "nowait").Reason)
+}
+
+// Review finding M8: a deployment cancelled by a newer version is
+// Superseded, not a failure after the approval.
+func TestRelease_GateSuperseded(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	job := installGated(t, c, "super", true)
+	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
+
+	next := job.Copy()
+	next.TaskGroups[0].Tasks[0].Config["command"] = "/bin/other"
+	registerGateJob(t, c.srv, next, c.token)
+	waitDeploymentOf(t, c.srv, job, job.Version, func(x *structs.Deployment) bool {
+		return x.ID == d.ID && x.Status == structs.DeploymentStatusCancelled
+	})
+
+	ready := readyOf(t, c, "super")
+	must.Eq(t, structs.ReleaseConditionFalse, ready.Status)
+	must.Eq(t, structs.ReleaseReadySuperseded, ready.Reason)
+	must.StrContains(t, ready.Message, "replaced by a newer version")
+}
+
+// Review finding M7: a deployment that is gone does not read as success.
+// While the job is still at the version and its mark says it waits, the
+// release keeps waiting; once the job moved on, it is not ready.
+func TestRelease_GateDeploymentGone(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+
+	job := installGated(t, c, "gone", true)
+	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
+
+	// Gone while the job waits at the version.
+	must.NoError(t, store.DeleteDeployment(gateNextIndex(t, store), []string{d.ID}))
+	must.Eq(t, structs.ReleaseReadyAwaitingApproval, readyOf(t, c, "gone").Reason)
+
+	// Rejected, then the deployment of the rejection is collected.
+	job2 := installGatedUpgrade(t, c, "gone")
+	d2 := waitDeploymentOf(t, c.srv, job2, job2.Version, (*structs.Deployment).WaitsForApproval)
+	var fail structs.DeploymentUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Deployment.Fail", &structs.DeploymentFailRequest{
+		DeploymentID: d2.ID,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, &fail))
+	must.NoError(t, store.DeleteDeployment(gateNextIndex(t, store), []string{d2.ID}))
+
+	ready := readyOf(t, c, "gone")
+	must.Eq(t, structs.ReleaseConditionFalse, ready.Status)
+	must.Eq(t, structs.ReleaseReadyDeploymentFailed, ready.Reason)
+}
+
+// installGatedUpgrade upgrades the release of installGated with a changed
+// job and returns the stored job.
+func installGatedUpgrade(t *testing.T, c *releaseTestClient, name string) *structs.Job {
+	t.Helper()
+	job := testGatedReleaseJob(name + "-web")
+	job.TaskGroups[0].Tasks[0].Config["command"] = "/bin/other"
+	resp, err := c.apply("default", name, &structs.ReleaseApplyRequest{
+		Pack:      &structs.ReleasePack{Name: name, Version: "1.0.1"},
+		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: job}},
+		Wait:      true,
+		Timeout:   30 * time.Second,
+	})
+	must.NoError(t, err)
+	must.Eq(t, structs.ReleaseReadyAwaitingApproval, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason)
+	stored, err := c.srv.State().JobByID(nil, "default", name+"-web")
+	must.NoError(t, err)
+	return stored
+}
+
+// Review finding M6: a blocking read of a release that waits for approval
+// returns when the deployment changes its Ready condition.
+func TestRelease_GateBlockingRead(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	job := installGated(t, c, "block", true)
+	d := waitDeploymentOf(t, c.srv, job, job.Version, (*structs.Deployment).WaitsForApproval)
+
+	first := &structs.SingleReleaseResponse{}
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Release.GetRelease", &structs.ReleaseSpecificRequest{
+		Name: "block", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, first))
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		succeedDeployment(t, c.srv, d)
+	}()
+	start := time.Now()
+	var resp structs.SingleReleaseResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Release.GetRelease", &structs.ReleaseSpecificRequest{
+		Name: "block", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: c.token,
+			MinQueryIndex: first.Index, MaxQueryTime: 10 * time.Second},
+	}, &resp))
+	must.Less(t, 5*time.Second, time.Since(start), must.Sprint("the blocking read returns on the change"))
+	must.Eq(t, structs.ReleaseReadyDeployed, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason)
+}

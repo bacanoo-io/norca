@@ -36,6 +36,7 @@ func TestGateState(t *testing.T) {
 		{status: status(api.ReleaseReadyAwaitingApproval, "deployment d1 waits"), want: "waits for approval: deployment d1 waits"},
 		{status: status(api.ReleaseReadyRejected, "deployment d1 was rejected"), want: "rejected: deployment d1 was rejected"},
 		{status: status(api.ReleaseReadyDeploymentFailed, "deployment d1 failed"), want: "deployment failed after the approval: deployment d1 failed"},
+		{status: status(api.ReleaseReadySuperseded, "deployment d1 was cancelled"), want: "superseded, the version was replaced by a newer one: deployment d1 was cancelled"},
 	}
 	for _, c := range cases {
 		if got := GateState(c.status); got != c.want {

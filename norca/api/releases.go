@@ -61,11 +61,13 @@ const (
 	// Reasons of the Ready condition of a release whose operation ended at
 	// the approval gate of a job: AwaitingApproval (Unknown) while the
 	// deployment waits, then Deployed (True), Rejected (False) or
-	// DeploymentFailed (False).
+	// DeploymentFailed (False), or Superseded (False) when a newer version
+	// replaced the waiting one.
 	ReleaseReadyDeployed         = "Deployed"
 	ReleaseReadyAwaitingApproval = "AwaitingApproval"
 	ReleaseReadyRejected         = "Rejected"
 	ReleaseReadyDeploymentFailed = "DeploymentFailed"
+	ReleaseReadySuperseded       = "Superseded"
 
 	// Deletion propagation of releases.
 	ReleasePropagationBackground = "background"

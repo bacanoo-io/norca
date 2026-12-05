@@ -1790,6 +1790,8 @@ func (op *releaseOp) execute(in *applyInput, aclObj *acl.ACL, owned map[string]b
 			return err
 		}
 		op.waited = true
+	} else if err := op.noteGatedJobs(jobs); err != nil {
+		return err
 	}
 
 	return op.runHooks(resources, post)

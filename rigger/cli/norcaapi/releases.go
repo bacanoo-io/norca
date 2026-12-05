@@ -282,6 +282,8 @@ func GateState(status *api.ReleaseStatus) string {
 		return "rejected: " + ready.Message
 	case api.ReleaseReadyDeploymentFailed:
 		return "deployment failed after the approval: " + ready.Message
+	case api.ReleaseReadySuperseded:
+		return "superseded, the version was replaced by a newer one: " + ready.Message
 	default:
 		return ""
 	}

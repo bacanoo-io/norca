@@ -111,12 +111,14 @@ const (
 // Reasons of the Ready condition of a release whose operation ended at the
 // approval gate of a job (Norca): Unknown with AwaitingApproval while the
 // deployment waits, then True with ReleaseReadyDeployed, or False with
-// Rejected after a rejection or DeploymentFailed after a failure.
+// Rejected after a rejection, DeploymentFailed after a failure, or
+// Superseded when a newer version replaced the waiting one.
 const (
 	ReleaseReadyDeployed         = "Deployed"
 	ReleaseReadyAwaitingApproval = "AwaitingApproval"
 	ReleaseReadyRejected         = "Rejected"
 	ReleaseReadyDeploymentFailed = "DeploymentFailed"
+	ReleaseReadySuperseded       = "Superseded"
 )
 
 // Resource types of a release, in the order they are applied (deletion uses
