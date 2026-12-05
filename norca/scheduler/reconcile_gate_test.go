@@ -536,3 +536,29 @@ func TestServiceSched_Gate_MigrationNotHeld(t *testing.T) {
 	}
 	must.Eq(t, 1, stopped)
 }
+
+// Re-review finding R6: an allocation migrated off a draining node while the
+// gate held still needs the update of the version after the approval, so
+// the deployment counts it: it does not succeed before every allocation of
+// the version is placed.
+func TestServiceSched_Gate_MigratedDuringHoldCounted(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job, allocs := gateHarness(t)
+
+	// web[2]'s node drains before the gated version is evaluated.
+	draining := nodes[2].Copy()
+	draining.DrainStrategy = mock.DrainNode().DrainStrategy
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), draining))
+	must.NoError(t, h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, h.NextIndex(),
+		map[string]*structs.DesiredTransition{allocs[2].ID: {Migrate: pointer.Of(true)}}, nil))
+
+	v1 := gatedUpdate(t, h, job, destructiveChange)
+	plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+	must.NotNil(t, plan)
+	d := plan.Deployment
+	must.True(t, d.WaitsForApproval())
+	placed := placedAllocs(plan)
+	must.Len(t, 1, placed, must.Sprint("the draining allocation moves with its version"))
+	must.Eq(t, job.Version, placed[0].Job.Version)
+	must.Eq(t, 3, d.TaskGroups["web"].DesiredTotal, must.Sprint("the migrated allocation needs the update too"))
+}

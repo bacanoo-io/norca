@@ -529,6 +529,12 @@ func (a *allocReconciler) computeGroup(groupName string, all allocSet) bool {
 	desiredChanges.InPlaceUpdate += uint64(len(inplace))
 	if !existingDeployment {
 		dstate.DesiredTotal += len(destructive) + len(inplace)
+		// (Norca) While the gate holds, the allocations that migrate move
+		// with the version they run, and still need the update of the new
+		// version after the approval (re-review finding R6).
+		if a.gateHold {
+			dstate.DesiredTotal += len(migrate)
+		}
 	}
 
 	// Remove the canaries now that we have handled rescheduling so that we do
