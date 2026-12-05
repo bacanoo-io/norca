@@ -59,25 +59,20 @@ func TestDeploymentEndpoint_GateApprovalClearsMark(t *testing.T) {
 	must.False(t, version.Gated)
 }
 
-// Review finding I2: a version marked stable by hand (Job.Stable) before its
-// gate was approved does not exempt its spec, and a caller's Stable on a
-// registration is ignored.
+// Review finding I2: a version that is stable but was never approved (as
+// Job.Stable could make it before it refused a marked version) does not
+// exempt its spec, and a caller's Stable on a registration is ignored.
 func TestJobEndpoint_Register_GateStableBypass(t *testing.T) {
 	ci.Parallel(t)
 	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
-	codec := rpcClient(t, s)
 
 	job := gatedTestJob()
 	v0 := registerGateJob(t, s, job.Copy(), "")
 	must.True(t, v0.Gated)
-
-	var stable structs.JobStabilityResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Stable", &structs.JobStabilityRequest{
-		JobID: job.ID, JobVersion: 0, Stable: true,
-		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
-	}, &stable))
+	store := s.fsm.State()
+	must.NoError(t, store.UpdateJobStability(gateNextIndex(t, store), job.Namespace, job.ID, 0, true))
 
 	next := job.Copy()
 	next.Meta = map[string]string{"change": "1"}

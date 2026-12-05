@@ -4,6 +4,8 @@
 package norca
 
 import (
+	"github.com/hashicorp/go-memdb"
+
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -36,6 +38,39 @@ func gatedVersion(snap *state.StateSnapshot, existing, job *structs.Job) (bool, 
 		}
 	}
 	return true, nil
+}
+
+// evalsByJob reads the evaluations of a job (a state store or a snapshot).
+type evalsByJob interface {
+	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
+}
+
+// gatedEvalPending reports whether an evaluation of the current version of
+// the job, the one that registered it or one after it, has not run yet: until
+// then the scheduler has not decided whether the version waits for approval
+// (re-review finding N1).
+func gatedEvalPending(store evalsByJob, job *structs.Job) (bool, error) {
+	pending, _, err := gatedEvalPendingIndex(nil, store, job)
+	return pending, err
+}
+
+// gatedEvalPendingIndex is gatedEvalPending that also returns the highest
+// modify index of the evaluations of the job; ws, when not nil, watches
+// them.
+func gatedEvalPendingIndex(ws memdb.WatchSet, store evalsByJob, job *structs.Job) (bool, uint64, error) {
+	evals, err := store.EvalsByJob(ws, job.Namespace, job.ID)
+	if err != nil {
+		return false, 0, err
+	}
+	pending := false
+	var index uint64
+	for _, e := range evals {
+		index = max(index, e.ModifyIndex)
+		if e.JobModifyIndex >= job.JobModifyIndex && !e.TerminalStatus() {
+			pending = true
+		}
+	}
+	return pending, index, nil
 }
 
 // sameJobSpec reports whether job has the spec of the stored version: the

@@ -807,6 +807,14 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 		return fmt.Errorf("job %q in namespace %q at version %d not found", args.JobID, args.RequestNamespace(), args.JobVersion)
 	}
 
+	// (Norca) A version that waits for approval becomes stable only by its
+	// approved deployment (re-review finding I2).
+	if args.Stable && jobV.Gated {
+		return structs.NewErrRPCCoded(http.StatusBadRequest, fmt.Sprintf(
+			"version %d of job %q waits for approval: approve its deployment with \"norca deployment run\"; it becomes stable when the deployment succeeds",
+			args.JobVersion, args.JobID))
+	}
+
 	// Commit this stability request via Raft
 	_, modifyIndex, err := j.srv.raftApply(structs.JobStabilityRequestType, args)
 	if err != nil {
@@ -1263,9 +1271,18 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment")
 		}
 		// (Norca) The version waits for approval also before its pending
-		// deployment exists (review finding M12).
+		// deployment exists, until its evaluation ran (review finding
+		// M12). A version that then has nothing to hold (count 0 and
+		// nothing running) may be scaled, and keeps its mark: the scale
+		// up waits for approval (re-review finding N1).
 		if job.Gated {
-			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the job version waits for approval")
+			pending, err := gatedEvalPending(snap, job)
+			if err != nil {
+				return err
+			}
+			if pending {
+				return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the job version waits for approval")
+			}
 		}
 
 		// A request for the count the group already has changes nothing: the
@@ -2017,6 +2034,17 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 	if oldJob == nil || oldJob.SpecChanged(args.Job) {
 		if reply.Gated, err = gatedVersion(snap, oldJob, args.Job); err != nil {
 			return err
+		}
+	}
+
+	// The plan refuses what the registration refuses (re-review finding
+	// N6): a version that waits for approval needs an update strategy in
+	// every group.
+	if reply.Gated {
+		marked := args.Job.Copy()
+		marked.Gated = true
+		if err := marked.CheckGatedVersion(); err != nil {
+			return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
 		}
 	}
 

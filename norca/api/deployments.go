@@ -211,8 +211,9 @@ type DeploymentGate struct {
 	// or DeploymentGateRejected.
 	Decision string
 
-	// DecidedBy is the accessor ID of the ACL token that decided; empty
-	// with ACLs disabled.
+	// DecidedBy is who decided: the accessor ID of the ACL token, or
+	// "alloc:<allocation ID>" for a workload identity; empty with ACLs
+	// disabled.
 	DecidedBy string
 
 	// DecidedAt is when the gate was decided (UnixNano).
