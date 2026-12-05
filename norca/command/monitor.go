@@ -304,7 +304,10 @@ func (m *monitor) monitor(evalID string) int {
 		meta.Ui = m.ui
 		cmd := &DeploymentStatusCommand{Meta: *meta}
 		status, err := cmd.monitor(m.client, dID, 0, m.state.wait, verbose)
-		if err != nil || status != api.DeploymentStatusSuccessful {
+		// A deployment that waits for approval ends the monitor with
+		// success (Norca): the job was registered, and an operator
+		// decides on the deployment.
+		if err != nil || status != api.DeploymentStatusSuccessful && status != api.DeploymentStatusPending {
 			return 1
 		}
 	}

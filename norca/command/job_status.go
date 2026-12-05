@@ -416,6 +416,7 @@ func (c *JobStatusCommand) formatDeployment(d *api.Deployment) string {
 		fmt.Sprintf("Status|%s", d.Status),
 		fmt.Sprintf("Description|%s", d.StatusDescription),
 	}
+	high = append(high, formatDeploymentGate(d)...)
 
 	base := formatKV(high)
 

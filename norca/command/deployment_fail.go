@@ -25,6 +25,13 @@ Usage: norca deployment fail [options] <deployment id>
   if the job is configured to auto revert, the job will attempt to roll back to a
   stable version.
 
+  On a deployment that waits for approval (a job with gate { approval = true })
+  fail rejects it: the deployment fails with the description "Deployment
+  rejected", the decision is recorded in the deployment, and the job returns
+  to the version that ran before: the latest stable version older than the
+  rejected one, else the version before it. A job whose first version is
+  rejected is stopped.
+
   When ACLs are enabled, this command requires a token with the 'submit-job'
   and 'read-job' capabilities for the deployment's namespace.
 
@@ -127,9 +134,14 @@ func (c *DeploymentFailCommand) Run(args []string) int {
 		return 1
 	}
 
-	if u.RevertedJobVersion == nil {
+	switch {
+	case deploy.WaitsForApproval() && u.RevertedJobVersion != nil:
+		c.Ui.Output(fmt.Sprintf("Deployment %q rejected. The job returned to version %d.", deploy.ID, *u.RevertedJobVersion))
+	case deploy.WaitsForApproval():
+		c.Ui.Output(fmt.Sprintf("Deployment %q rejected", deploy.ID))
+	case u.RevertedJobVersion == nil:
 		c.Ui.Output(fmt.Sprintf("Deployment %q failed", deploy.ID))
-	} else {
+	default:
 		c.Ui.Output(fmt.Sprintf("Deployment %q failed. Auto-reverted to job version %d.", deploy.ID, *u.RevertedJobVersion))
 	}
 

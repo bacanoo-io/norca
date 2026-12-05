@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/command/agent"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -35,7 +37,10 @@ func TestDeploymentRunCommand_Fails(t *testing.T) {
 func TestDeploymentRunCommand_Run(t *testing.T) {
 	ci.Parallel(t)
 
-	srv, _, url := testServer(t, false, nil)
+	// No scheduler: it would end the deployment of the mock job.
+	srv, _, url := testServer(t, false, func(c *agent.Config) {
+		c.Server.NumSchedulers = pointer.Of(0)
+	})
 	defer srv.Shutdown()
 	testutil.WaitForLeader(t, srv.Agent.RPC)
 
@@ -45,21 +50,33 @@ func TestDeploymentRunCommand_Run(t *testing.T) {
 	d := mock.Deployment()
 	d.JobID = job.ID
 	d.Status = structs.DeploymentStatusPending
+	d.Gate = &structs.DeploymentGate{WaitingSince: 1}
 	must.NoError(t, state.UpsertDeployment(1001, d))
 
 	ui := cli.NewMockUi()
 	cmd := &DeploymentRunCommand{Meta: Meta{Ui: ui}}
 	code := cmd.Run([]string{"-address=" + url, "-detach", d.ID[:8]})
 	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
-	must.StrContains(t, ui.OutputWriter.String(), "started")
+	must.StrContains(t, ui.OutputWriter.String(), "approved")
 
 	out, err := state.DeploymentByID(nil, d.ID)
 	must.NoError(t, err)
-	must.NotEq(t, structs.DeploymentStatusPending, out.Status)
+	must.Eq(t, structs.DeploymentStatusRunning, out.Status)
+	must.Eq(t, structs.DeploymentGateApproved, out.Gate.Decision)
 
-	// A deployment that is no longer pending cannot be run again.
+	// Approving it again changes nothing.
 	ui = cli.NewMockUi()
 	cmd = &DeploymentRunCommand{Meta: Meta{Ui: ui}}
-	must.One(t, cmd.Run([]string{"-address=" + url, "-detach", d.ID}))
-	must.StrContains(t, ui.ErrorWriter.String(), "Error running deployment")
+	must.Zero(t, cmd.Run([]string{"-address=" + url, "-detach", d.ID}), must.Sprint(ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), "was approved before")
+
+	// A deployment without an approval gate can't be run.
+	plain := mock.Deployment()
+	plain.JobID = job.ID
+	plain.Status = structs.DeploymentStatusPending
+	must.NoError(t, state.UpsertDeployment(1002, plain))
+	ui = cli.NewMockUi()
+	cmd = &DeploymentRunCommand{Meta: Meta{Ui: ui}}
+	must.One(t, cmd.Run([]string{"-address=" + url, "-detach", plain.ID}))
+	must.StrContains(t, ui.ErrorWriter.String(), "no approval gate")
 }
