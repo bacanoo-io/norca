@@ -164,6 +164,13 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	args.ScalingEvent = nil
 	if args.Job != nil {
 		args.Job.Gated = false
+		// A version is stable when its deployment succeeded; a caller's
+		// value would let an unapproved version count as one that ran
+		// (review finding I2). Job.Revert keeps the stability of the
+		// version it brings back, as before.
+		if gate {
+			args.Job.Stable = false
+		}
 	}
 
 	// The server that receives the job checks it first (Norca): an early
@@ -465,7 +472,19 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 	// Check if the job has changed at all
 	specChanged := existingJob.SpecChanged(args.Job)
 
+	// Whether the version waits for approval (Norca, review finding M14):
+	// the new one, or the stored one when nothing changed.
+	reply.Gated = args.Job.Gated
+	if existingJob != nil && !specChanged {
+		reply.Gated = existingJob.Gated
+	}
+
 	if existingJob == nil || specChanged {
+		// A version that waits for approval must create a deployment that
+		// waits (Norca, review finding I3).
+		if err := args.Job.CheckGatedVersion(); err != nil {
+			return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+		}
 
 		if eval != nil {
 			args.Eval = eval
@@ -1242,6 +1261,11 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 				return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the deployment waits for approval")
 			}
 			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment")
+		}
+		// (Norca) The version waits for approval also before its pending
+		// deployment exists (review finding M12).
+		if job.Gated {
+			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the job version waits for approval")
 		}
 
 		// A request for the count the group already has changes nothing: the

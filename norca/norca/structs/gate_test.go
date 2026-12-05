@@ -49,7 +49,7 @@ func TestJob_Validate_Gate(t *testing.T) {
 	for _, tg := range noUpdate.TaskGroups {
 		tg.Update = nil
 	}
-	must.ErrorContains(t, noUpdate.validateGate(), "no task group has an update strategy")
+	must.ErrorContains(t, noUpdate.validateGate(), "has no update strategy")
 
 	none := gateTestJob()
 	none.Gate = nil
@@ -97,4 +97,23 @@ func TestJobDiff_Gate(t *testing.T) {
 	diff, err = added.Diff(marked, false)
 	must.NoError(t, err)
 	must.Eq(t, DiffTypeNone, diff.Type)
+}
+
+// Review finding M10: a gate that asks for no approval is no gate, on any
+// job.
+func TestJob_Validate_GateWithoutApproval(t *testing.T) {
+	for _, gate := range []*JobGate{{}, {Approval: false}} {
+		batch := gateTestJob()
+		batch.Type = JobTypeBatch
+		batch.Gate = gate
+		must.NoError(t, batch.validateGate())
+	}
+
+	// The gate needs an update strategy in every task group.
+	two := gateTestJob()
+	other := two.TaskGroups[0].Copy()
+	other.Name = "other"
+	other.Update = nil
+	two.TaskGroups = append(two.TaskGroups, other)
+	must.ErrorContains(t, two.validateGate(), "update strategy")
 }

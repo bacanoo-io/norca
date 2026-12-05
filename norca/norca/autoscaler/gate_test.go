@@ -46,3 +46,20 @@ func TestAutoscaler_GateRefusalIsHeld(t *testing.T) {
 	must.Len(t, 1, h.scaler.requests())
 	must.Eq(t, HoldGate, h.runner.status.get(h.policyID()).HoldReason)
 }
+
+// Review finding M12: a version that waits for approval holds the group
+// also before its pending deployment exists.
+func TestAutoscaler_HoldsGatedVersion(t *testing.T) {
+	ci.Parallel(t)
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
+	must.NoError(t, err)
+	job = job.Copy()
+	job.Gated = true
+	h.index++
+	must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, job))
+
+	must.NoError(t, h.evaluate())
+	must.Len(t, 0, h.scaler.requests())
+	must.Eq(t, HoldGate, h.runner.status.get(h.policyID()).HoldReason)
+}

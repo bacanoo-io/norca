@@ -27,8 +27,11 @@ func gatedVersion(snap *state.StateSnapshot, existing, job *structs.Job) (bool, 
 	if err != nil {
 		return false, err
 	}
+	// A version counts when its deployment succeeded and it is not marked:
+	// one marked stable by hand before its gate was approved still carries
+	// the mark (review finding I2), as the approval consumes it.
 	for _, v := range versions {
-		if v.Stable && sameJobSpec(v, job) {
+		if v.Stable && !v.Gated && sameJobSpec(v, job) {
 			return false, nil
 		}
 	}

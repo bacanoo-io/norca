@@ -4,6 +4,8 @@
 package command
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -74,4 +76,47 @@ func TestDeploymentStatusCommand_MonitorEndsAtGate(t *testing.T) {
 	must.StrContains(t, out, "waits for approval")
 	must.StrContains(t, out, "norca deployment run "+d.ID[:8])
 	must.StrContains(t, out, "norca deployment fail "+d.ID[:8])
+}
+
+// Review finding M14: job run -detach says that the version waits for
+// approval from the server's answer, also for a version without the block
+// whose previous version had it.
+func TestJobRunCommand_DetachGateHint(t *testing.T) {
+	ci.Parallel(t)
+
+	_, _, url := testServer(t, false, func(c *agent.Config) {
+		c.Server.NumSchedulers = pointer.Of(0)
+	})
+
+	write := func(gate, command string) string {
+		path := filepath.Join(t.TempDir(), "web.hcl")
+		src := `job "gated-web" {
+  datacenters = ["dc1"]
+` + gate + `
+  update {
+    max_parallel = 1
+  }
+  group "web" {
+    task "web" {
+      driver = "raw_exec"
+      config {
+        command = "` + command + `"
+      }
+    }
+  }
+}
+`
+		must.NoError(t, os.WriteFile(path, []byte(src), 0o600))
+		return path
+	}
+	run := func(path string) string {
+		ui := cli.NewMockUi()
+		cmd := &JobRunCommand{Meta: Meta{Ui: ui}}
+		must.Zero(t, cmd.Run([]string{"-address=" + url, "-detach", path}), must.Sprint(ui.ErrorWriter.String()))
+		return ui.OutputWriter.String()
+	}
+
+	must.StrContains(t, run(write("gate {\n approval = true\n}", "/bin/sleep")), "waits for approval")
+	must.StrContains(t, run(write("", "/bin/sleep")), "waits for approval", must.Sprint("removing the gate waits too"))
+	must.StrNotContains(t, run(write("", "/bin/true")), "waits for approval", must.Sprint("the version after it does not"))
 }

@@ -1357,6 +1357,10 @@ type JobRegisterResponse struct {
 	// DryRunCapacity (Norca).
 	CapacityCheck *JobCapacityCheck
 
+	// Gated reports that the registered version of the job waits for
+	// approval: its deployment waits until an operator approves it.
+	Gated bool
+
 	QueryMeta
 }
 

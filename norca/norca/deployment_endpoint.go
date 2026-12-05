@@ -152,15 +152,17 @@ func (d *Deployment) Fail(args *structs.DeploymentFailRequest, reply *structs.De
 }
 
 // gateDecider returns who decides on an approval gate (Norca): the accessor
-// ID of the request's ACL token, empty with ACLs disabled.
+// ID of the request's ACL token; without a token, the identity as the
+// server names it elsewhere (AuthenticatedIdentity.String, "alloc:<ID>" for
+// a workload identity, review finding M1); empty with ACLs disabled.
 func (d *Deployment) gateDecider(identity *structs.AuthenticatedIdentity) string {
-	if !d.srv.config.ACLEnabled {
+	if !d.srv.config.ACLEnabled || identity == nil {
 		return ""
 	}
 	if token := identity.GetACLToken(); token != nil {
 		return token.AccessorID
 	}
-	return ""
+	return identity.String()
 }
 
 // errDeploymentWaitsForApproval is the error of the operations that do not

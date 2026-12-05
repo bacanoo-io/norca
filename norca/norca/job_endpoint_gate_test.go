@@ -48,11 +48,22 @@ func registerGateJob(t *testing.T, s *Server, job *structs.Job, token string) *s
 	return stored
 }
 
-// markStable marks a version of the job stable, as the success of its
-// deployment does.
-func markStable(t *testing.T, s *Server, job *structs.Job, version uint64) {
+// approveAndSucceed approves the deployment of the current version of the
+// job, which waits for approval, and lets it succeed, which makes the
+// version stable.
+func approveAndSucceed(t *testing.T, s *Server, job *structs.Job) {
 	t.Helper()
-	must.NoError(t, s.fsm.State().UpdateJobStability(gateNextIndex(t, s.fsm.State()), job.Namespace, job.ID, version, true))
+	store := s.fsm.State()
+	cur, err := store.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	d := gatePendingDeployment(t, s, cur)
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Deployment.Run", &structs.DeploymentRunRequest{
+		DeploymentID: d.ID, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+	must.NoError(t, store.UpdateDeploymentStatus(structs.MsgTypeTestSetup, gateNextIndex(t, store),
+		&structs.DeploymentStatusUpdateRequest{DeploymentUpdate: &structs.DeploymentStatusUpdate{
+			DeploymentID: d.ID, Status: structs.DeploymentStatusSuccessful,
+		}}))
 }
 
 // gateNextIndex returns an index after the latest of the store.
@@ -82,9 +93,8 @@ func TestJobEndpoint_Register_GateMark(t *testing.T) {
 	must.Eq(t, uint64(0), v0.Version)
 	must.True(t, v0.Gated)
 
-	// A changed version is gated; mark version 0 stable first, as if its
-	// deployment had succeeded.
-	markStable(t, s, job, 0)
+	// A changed version is gated; version 0 is approved and succeeds first.
+	approveAndSucceed(t, s, job)
 	v1spec := job.Copy()
 	v1spec.Meta = map[string]string{"change": "1"}
 	v1 := registerGateJob(t, s, v1spec.Copy(), "")
@@ -192,7 +202,7 @@ func TestJobEndpoint_Register_GateValidation(t *testing.T) {
 	noUpdate := gatedTestJob()
 	noUpdate.TaskGroups[0].Update = nil
 	noUpdate.Update = structs.UpdateStrategy{}
-	must.ErrorContains(t, register(noUpdate), "no task group has an update strategy")
+	must.ErrorContains(t, register(noUpdate), "has no update strategy")
 
 	must.NoError(t, register(gatedTestJob()))
 }

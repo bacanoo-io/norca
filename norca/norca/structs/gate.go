@@ -4,7 +4,6 @@
 package structs
 
 import (
-	"errors"
 	"fmt"
 )
 
@@ -48,22 +47,48 @@ func (j *Job) HasApprovalGate() bool {
 	return j != nil && j.Gate != nil && j.Gate.Approval
 }
 
-// validateGate checks that a job with a gate creates deployments: only the
-// task groups of a service job with an update strategy do, so a gate on any
-// other job would hold nothing.
+// validateGate checks that a job with the approval gate creates
+// deployments: only the task groups of a service job with an update
+// strategy do, so a gate on any other job would hold nothing, and a group
+// without one would change without waiting. A gate without approval is no
+// gate (review finding M10).
 func (j *Job) validateGate() error {
-	if j.Gate == nil {
+	if !j.HasApprovalGate() {
 		return nil
 	}
 	if j.Type != JobTypeService {
 		return fmt.Errorf("gate: a %s job creates no deployments to hold; the gate is for service jobs", j.Type)
 	}
+	if tg := j.groupWithoutUpdate(); tg != "" {
+		return fmt.Errorf("gate: task group %q has no update strategy with max_parallel above 0, so its changes would not wait for approval", tg)
+	}
+	return nil
+}
+
+// groupWithoutUpdate returns the name of a task group without an update
+// strategy, empty when every group has one.
+func (j *Job) groupWithoutUpdate() string {
 	for _, tg := range j.TaskGroups {
-		if tg != nil && !tg.Update.IsEmpty() {
-			return nil
+		if tg != nil && tg.Update.IsEmpty() {
+			return tg.Name
 		}
 	}
-	return errors.New("gate: no task group has an update strategy with max_parallel above 0, so the job creates no deployments to hold")
+	return ""
+}
+
+// CheckGatedVersion checks that a version marked gated (Job.Gated) can wait
+// for approval: every task group needs an update strategy, so that the
+// version creates a deployment to hold. It matters for a version without
+// the gate block whose previous version has it (review finding I3).
+func (j *Job) CheckGatedVersion() error {
+	if !j.Gated {
+		return nil
+	}
+	if tg := j.groupWithoutUpdate(); tg != "" {
+		return fmt.Errorf("this version of job %q waits for approval, as the job or its current version has gate { approval = true }; "+
+			"every task group needs an update strategy with max_parallel above 0 so that its deployment waits, and task group %q has none", j.ID, tg)
+	}
+	return nil
 }
 
 // DeploymentGate is the approval gate of a deployment, set when the

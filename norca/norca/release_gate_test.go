@@ -184,7 +184,13 @@ func TestRelease_GateRollbackAndAtomicRestoreNotGated(t *testing.T) {
 	must.NoError(t, err)
 	v0 := current()
 	must.True(t, v0.Gated)
-	succeedDeployment(t, c.srv, waitDeploymentOf(t, c.srv, v0, v0.Version, (*structs.Deployment).WaitsForApproval))
+	d0 := waitDeploymentOf(t, c.srv, v0, v0.Version, (*structs.Deployment).WaitsForApproval)
+	var run structs.DeploymentUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Deployment.Run", &structs.DeploymentRunRequest{
+		DeploymentID: d0.ID,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+	}, &run))
+	succeedDeployment(t, c.srv, d0)
 	must.True(t, current().Stable)
 
 	changed := job.Copy()

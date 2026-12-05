@@ -30,9 +30,9 @@ type JobScaler interface {
 // the job is running.
 const errActiveDeployment = "job scaling blocked due to active deployment"
 
-// errGateWaits ends the scaling error of Job.Scale while the deployment of
-// the job waits for approval.
-const errGateWaits = "the deployment waits for approval"
+// errGateWaits ends the scaling error of Job.Scale while the job version or
+// its deployment waits for approval.
+const errGateWaits = "waits for approval"
 
 // executor turns scaling decisions into Job.Scale calls. It applies the
 // cluster-wide rate limit and the per task group oscillation protection, and
