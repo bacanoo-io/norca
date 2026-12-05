@@ -18,6 +18,7 @@ import (
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/snapshot"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -644,7 +645,11 @@ func (op *Operator) snapshotRestore(conn io.ReadWriteCloser) {
 	// wrap them
 	keptSeals := op.srv.seal.keptSealConfig()
 
-	err = snapshot.Restore(op.logger.Named("snapshot"), reader, op.srv.raft)
+	// Norca: the restore is marked in Raft before, so the clients are
+	// reconciled with the restored state when the leader actions re-run
+	// (restoreRaftArchive).
+	restoreID := "snapshot-" + uuid.Generate()
+	err = op.srv.restoreRaftArchive(restoreID, reader)
 	if err != nil {
 		handleFailure(500, fmt.Errorf("failed to restore from snapshot: %v", err))
 		return
@@ -689,6 +694,12 @@ func (op *Operator) snapshotRestore(conn io.ReadWriteCloser) {
 
 	// Make sure we don't get stuck during shutdown
 	case <-op.srv.shutdownCh:
+	}
+
+	if summary, ok := op.srv.restoreResults.take(restoreID); ok {
+		op.logger.Info("snapshot restored", "restore_id", restoreID, "reconcile", summary)
+	} else {
+		op.logger.Warn("snapshot restored; the clients were not reconciled with it by this server", "restore_id", restoreID)
 	}
 
 	if err := op.srv.reapplySealConfig(keptSeals); err != nil {

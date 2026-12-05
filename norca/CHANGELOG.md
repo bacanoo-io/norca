@@ -4,6 +4,10 @@ FEATURES:
 
 * jobs: A job can ask for an approval gate (`gate { approval = true }`): the deployment of each submitted version waits in `pending`, with nothing of the version placed, until an operator approves it with `norca deployment run` or rejects it with `norca deployment fail`, which returns the job to the version that ran before. The decision, who made it and when are recorded in the deployment and its events. Reverts, scaling, automatic reverts and the registration of a spec that equals a stable version are not gated. A release operation of Rigger ends at the gate with the `Ready` condition `Unknown` / `AwaitingApproval`, and a pack with a gated job and a post-install or post-upgrade hook is refused.
 
+BUG FIXES:
+
+* backup: After a full restore or an operator snapshot restore, the clients converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.

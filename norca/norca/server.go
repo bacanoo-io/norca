@@ -129,6 +129,14 @@ type Server struct {
 	// jobs, eval brokers) need to be recomputed.
 	reassertLeaderCh chan chan error
 
+	// restoreInProgress counts the restores of the Raft state this server
+	// runs (restoreRaftArchive), each from its restore mark to the end of
+	// its Raft restore: the leader leaves the reconcile of a pending mark to
+	// the restore in that time. restoreResults are the outcomes of the
+	// restore reconciles this server applied, by restore ID.
+	restoreInProgress atomic.Int32
+	restoreResults    restoreResults
+
 	// autopilot is the Autopilot instance for this server.
 	autopilot *autopilot.Autopilot
 

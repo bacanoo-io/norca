@@ -1,0 +1,446 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"bytes"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/hashicorp/go-msgpack/codec"
+	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/hashicorp/raft"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/snapshot"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
+)
+
+// streamSnapshotRestore restores a snapshot through Operator.SnapshotRestore,
+// as norca operator snapshot restore does.
+func streamSnapshotRestore(t *testing.T, srv *Server, snap io.Reader) {
+	t.Helper()
+	handler, err := srv.StreamingRpcHandler("Operator.SnapshotRestore")
+	must.NoError(t, err)
+
+	p1, p2 := net.Pipe()
+	defer p1.Close()
+	defer p2.Close()
+	go handler(p2)
+
+	encoder := codec.NewEncoder(p1, structs.MsgpackHandle)
+	var req structs.SnapshotRestoreRequest
+	req.Region = "global"
+	must.NoError(t, encoder.Encode(&req))
+	buf := make([]byte, 1024)
+	for {
+		n, err := snap.Read(buf)
+		if n > 0 {
+			must.NoError(t, encoder.Encode(&cstructs.StreamErrWrapper{Payload: buf[:n]}))
+		}
+		if err != nil {
+			must.NoError(t, encoder.Encode(&cstructs.StreamErrWrapper{Error: &cstructs.RpcError{Message: err.Error()}}))
+			break
+		}
+	}
+	var resp structs.SnapshotRestoreResponse
+	must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&resp))
+	must.Eq(t, "", resp.ErrorMsg)
+}
+
+// TestOperator_SnapshotRestoreClientView: an operator snapshot restore goes
+// through the same Raft restore as a full restore and reconciles the
+// clients the same way.
+func TestOperator_SnapshotRestoreClientView(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+
+	call := func(method string, args, reply any) error {
+		codec := rpcClient(t, srv)
+		defer codec.Close()
+		return msgpackrpc.CallWithCodec(codec, method, args, reply)
+	}
+	registerJob := func(job *structs.Job) {
+		var resp structs.JobRegisterResponse
+		must.NoError(t, call("Job.Register", &structs.JobRegisterRequest{Job: job,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
+	}
+	rt := newRestoreClientTest(t, srv, call, registerJob)
+
+	first := rt.before()
+	snap, err := snapshot.New(srv.logger, srv.raft)
+	must.NoError(t, err)
+	defer snap.Close()
+	seen := rt.after(first)
+
+	streamSnapshotRestore(t, srv, snap)
+	rt.check(seen)
+	must.Nil(t, srv.fsm.pendingRestoreMark())
+}
+
+// TestRestoreReconcile_LeaderChange: when the leadership changes between the
+// Raft restore and the reconcile, the new leader applies the reconcile from
+// the restore mark and the state of before it kept.
+func TestRestoreReconcile_LeaderChange(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 2)
+	defer cleanup()
+	old := ft.srv
+	rt := newRestoreClientTest(t, old, ft.call, ft.registerJob)
+
+	first := rt.before()
+	snap, err := snapshot.New(old.logger, old.raft)
+	must.NoError(t, err)
+	defer snap.Close()
+	seen := rt.after(first)
+
+	// The Raft restore without the re-run of the leader actions: the old
+	// leader steps down before it reconciles.
+	must.NoError(t, old.restoreRaftArchive("leader-change", snap))
+	servers := append([]*Server{old}, ft.followers...)
+	for _, s := range servers {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			p := s.fsm.pendingRestoreMark()
+			return p != nil && p.restoreID == "leader-change" && p.pre != nil
+		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)),
+			must.Sprintf("%s keeps the mark and the state of before", s.config.NodeName))
+	}
+	b, err := old.State().AllocByID(nil, rt.allocB.ID)
+	must.NoError(t, err)
+	must.Nil(t, b, must.Sprint("not reconciled before the leadership changes"))
+
+	must.NoError(t, old.raft.LeadershipTransfer().Error())
+	var leader *Server
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		for _, s := range ft.followers {
+			if s.IsLeader() {
+				leader = s
+			}
+		}
+		return leader != nil
+	}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+
+	// The new leader reconciled; the old one sees it through Raft.
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		b, err := old.State().AllocByID(nil, rt.allocB.ID)
+		return err == nil && b != nil
+	}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	rt.check(seen)
+	for _, s := range servers {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s.fsm.pendingRestoreMark() == nil }),
+			wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+}
+
+// fsmApply applies a request to an FSM at an index.
+func fsmApply(t *testing.T, fsm *nomadFSM, msgType structs.MessageType, req any, index uint64) {
+	t.Helper()
+	buf, err := structs.Encode(msgType, req)
+	must.NoError(t, err)
+	resp := fsm.Apply(&raft.Log{Index: index, Term: 1, Type: raft.LogCommand, Data: buf})
+	if err, ok := resp.(error); ok {
+		must.NoError(t, err)
+	}
+}
+
+// fsmPersist persists a snapshot of an FSM.
+func fsmPersist(t *testing.T, fsm *nomadFSM) *bytes.Buffer {
+	t.Helper()
+	snap, err := fsm.Snapshot()
+	must.NoError(t, err)
+	defer snap.Release()
+	buf := bytes.NewBuffer(nil)
+	must.NoError(t, snap.Persist(&MockSink{buf, false}))
+	return buf
+}
+
+func fsmRestore(t *testing.T, fsm *nomadFSM, buf *bytes.Buffer) {
+	t.Helper()
+	must.NoError(t, fsm.Restore(&MockSink{bytes.NewBuffer(buf.Bytes()), false}))
+}
+
+// TestFSM_RestorePendingMark checks the restore mark: a restore that goes
+// back keeps the state of before, one that moves forward (a follower that
+// catches up) does not, a cancel removes the mark, and so do the reconcile
+// and a snapshot taken after the reconcile.
+func TestFSM_RestorePendingMark(t *testing.T) {
+	ci.Parallel(t)
+
+	register := func(fsm *nomadFSM, index uint64) {
+		fsmApply(t, fsm, structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: mock.Node()}, index)
+	}
+	pending := func(fsm *nomadFSM, id string, index uint64) {
+		fsmApply(t, fsm, structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestorePendingRequest{RestoreID: id}, index)
+	}
+
+	t.Run("a restore that goes back keeps the state of before", func(t *testing.T) {
+		fsm := testFSM(t)
+		register(fsm, 1000)
+		backup := fsmPersist(t, fsm)
+		register(fsm, 1050)
+		pending(fsm, "r1", 1100)
+		fsmRestore(t, fsm, backup)
+
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p)
+		must.Eq(t, "r1", p.restoreID)
+		must.Eq(t, uint64(1100), p.prepareIndex)
+		must.NotNil(t, p.pre)
+		latest, err := p.pre.LatestIndex()
+		must.NoError(t, err)
+		must.Eq(t, uint64(1050), latest)
+
+		fsmApply(t, fsm, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestoreReconcileRequest{RestoreID: "r1", PrepareIndex: 1100}, 2001)
+		must.Nil(t, fsm.pendingRestoreMark())
+		done, err := fsm.State().Index(state.IndexRestoreReconcile)
+		must.NoError(t, err)
+		must.Eq(t, uint64(2001), done)
+	})
+
+	t.Run("a restore that moves forward keeps no state", func(t *testing.T) {
+		ahead := testFSM(t)
+		register(ahead, 2000)
+		snap := fsmPersist(t, ahead)
+
+		fsm := testFSM(t)
+		register(fsm, 500)
+		pending(fsm, "r2", 600)
+		fsmRestore(t, fsm, snap)
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p)
+		must.Nil(t, p.pre)
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		fsm := testFSM(t)
+		register(fsm, 1000)
+		pending(fsm, "r3", 1001)
+		fsmApply(t, fsm, structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestorePendingRequest{RestoreID: "other", Cancel: true}, 1002)
+		must.NotNil(t, fsm.pendingRestoreMark())
+		fsmApply(t, fsm, structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestorePendingRequest{RestoreID: "r3", Cancel: true}, 1003)
+		must.Nil(t, fsm.pendingRestoreMark())
+	})
+
+	t.Run("a snapshot taken after the reconcile removes the mark", func(t *testing.T) {
+		// A server that replays the mark from its log and then installs a
+		// snapshot that already has the reconcile.
+		reconciled := testFSM(t)
+		register(reconciled, 1000)
+		fsmApply(t, reconciled, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestoreReconcileRequest{RestoreID: "r4", PrepareIndex: 1100}, 1200)
+		snap := fsmPersist(t, reconciled)
+
+		fsm := testFSM(t)
+		register(fsm, 1050)
+		register(fsm, 1300)
+		pending(fsm, "r4", 1100)
+		fsmRestore(t, fsm, snap)
+		must.Nil(t, fsm.pendingRestoreMark())
+	})
+}
+
+// TestBuildRestoreReconcile checks the comparison of the state of before a
+// restore with the restored state, and its application by the state store.
+func TestBuildRestoreReconcile(t *testing.T) {
+	ci.Parallel(t)
+
+	type states struct {
+		pre, cur *state.StateStore
+		job      *structs.Job
+	}
+	setup := func(t *testing.T, sameCluster bool) *states {
+		s := &states{pre: state.TestStateStore(t), cur: state.TestStateStore(t), job: mock.BatchJob()}
+		for i, store := range []*state.StateStore{s.pre, s.cur} {
+			id := "cluster-a"
+			if i == 1 && !sameCluster {
+				id = "cluster-b"
+			}
+			must.NoError(t, store.ClusterSetMetadata(10, &structs.ClusterMetadata{ClusterID: id, CreateTime: 1}))
+			must.NoError(t, store.UpsertJob(structs.MsgTypeTestSetup, 20, nil, s.job.Copy()))
+		}
+		return s
+	}
+	alloc := func(s *states, clientStatus string) *structs.Allocation {
+		a := mock.Alloc()
+		a.Job = s.job
+		a.JobID = s.job.ID
+		a.TaskGroup = s.job.TaskGroups[0].Name
+		a.ClientStatus = clientStatus
+		return a
+	}
+	upsert := func(t *testing.T, store *state.StateStore, index uint64, allocs ...*structs.Allocation) {
+		var copies []*structs.Allocation
+		for _, a := range allocs {
+			copies = append(copies, a.Copy())
+		}
+		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, copies))
+	}
+	build := func(t *testing.T, s *states) *structs.RestoreReconcileRequest {
+		pre, err := s.pre.Snapshot()
+		must.NoError(t, err)
+		cur, err := s.cur.Snapshot()
+		must.NoError(t, err)
+		req, err := buildRestoreReconcile(pre, cur, time.Unix(100, 0))
+		must.NoError(t, err)
+		return req
+	}
+
+	t.Run("without the state of before", func(t *testing.T) {
+		s := setup(t, true)
+		cur, err := s.cur.Snapshot()
+		must.NoError(t, err)
+		req, err := buildRestoreReconcile(nil, cur, time.Now())
+		must.NoError(t, err)
+		must.True(t, req.Empty())
+	})
+
+	t.Run("a batch allocation that completed since keeps its result", func(t *testing.T) {
+		s := setup(t, true)
+		running := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, running)
+		done := running.Copy()
+		done.ClientStatus = structs.AllocClientStatusComplete
+		done.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateDead}}
+		upsert(t, s.pre, 30, running)
+		must.NoError(t, s.pre.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 40, []*structs.Allocation{done}))
+
+		req := build(t, s)
+		must.SliceEmpty(t, req.Lost)
+		must.Len(t, 1, req.ClientUpdates)
+		must.Eq(t, structs.AllocClientStatusComplete, req.ClientUpdates[0].ClientStatus)
+		must.Len(t, 1, req.Evals)
+		must.Eq(t, s.job.ID, req.Evals[0].JobID)
+
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+		got, err := s.cur.AllocByID(nil, running.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocClientStatusComplete, got.ClientStatus)
+		must.Eq(t, structs.AllocDesiredStatusRun, got.DesiredStatus)
+		must.Eq(t, uint64(50), got.AllocModifyIndex)
+		must.MapContainsKey(t, got.TaskStates, "web")
+	})
+
+	t.Run("a running allocation gets the client state of before", func(t *testing.T) {
+		s := setup(t, true)
+		pending := alloc(s, structs.AllocClientStatusPending)
+		upsert(t, s.cur, 30, pending)
+		upsert(t, s.pre, 30, pending)
+		running := pending.Copy()
+		running.ClientStatus = structs.AllocClientStatusRunning
+		must.NoError(t, s.pre.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 40, []*structs.Allocation{running}))
+
+		req := build(t, s)
+		must.Len(t, 1, req.ClientUpdates)
+		must.SliceEmpty(t, req.Evals)
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+		got, err := s.cur.AllocByID(nil, pending.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocClientStatusRunning, got.ClientStatus)
+	})
+
+	t.Run("an allocation collected since is replaced in the same cluster only", func(t *testing.T) {
+		for _, same := range []bool{true, false} {
+			s := setup(t, same)
+			collected := alloc(s, structs.AllocClientStatusRunning)
+			upsert(t, s.cur, 30, collected)
+			upsert(t, s.pre, 30, alloc(s, structs.AllocClientStatusComplete))
+
+			req := build(t, s)
+			if same {
+				must.Eq(t, []string{collected.ID}, req.Lost)
+				must.Len(t, 1, req.Evals)
+			} else {
+				must.SliceEmpty(t, req.Lost)
+				must.SliceEmpty(t, req.Evals)
+			}
+		}
+	})
+
+	t.Run("an allocation not in the restored state is written back stopped with its evaluation", func(t *testing.T) {
+		s := setup(t, true)
+		eval := mock.Eval()
+		eval.JobID = s.job.ID
+		eval.Status = structs.EvalStatusComplete
+		must.NoError(t, s.pre.UpsertEvals(structs.MsgTypeTestSetup, 25, []*structs.Evaluation{eval}))
+		newer := alloc(s, structs.AllocClientStatusRunning)
+		newer.EvalID = eval.ID
+		upsert(t, s.pre, 30, newer)
+		ended := alloc(s, structs.AllocClientStatusFailed)
+		upsert(t, s.pre, 31, ended)
+
+		req := build(t, s)
+		must.Len(t, 1, req.Stopped)
+		must.Eq(t, newer.ID, req.Stopped[0].ID)
+		must.Len(t, 1, req.StoppedEvals)
+		must.Eq(t, structs.EvalStatusCancelled, req.StoppedEvals[0].Status)
+
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 50, req))
+		got, err := s.cur.AllocByID(nil, newer.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusStop, got.DesiredStatus)
+		must.Eq(t, uint64(50), got.CreateIndex)
+		gotEval, err := s.cur.EvalByID(nil, eval.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.EvalStatusCancelled, gotEval.Status)
+		gone, err := s.cur.AllocByID(nil, ended.ID)
+		must.NoError(t, err)
+		must.Nil(t, gone)
+	})
+
+	t.Run("the reconcile is the same on every server", func(t *testing.T) {
+		s := setup(t, true)
+		a := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, a)
+		stopped := a.Copy()
+		stopped.DesiredStatus = structs.AllocDesiredStatusStop
+		upsert(t, s.pre, 30, a)
+		upsert(t, s.pre, 40, stopped)
+		req := build(t, s)
+		req.RestoreID = uuid.Generate()
+
+		// Two servers with the restored state apply the same entry.
+		other := state.TestStateStore(t)
+		must.NoError(t, other.UpsertJob(structs.MsgTypeTestSetup, 20, nil, s.job.Copy()))
+		upsert(t, other, 30, a)
+		for _, store := range []*state.StateStore{s.cur, other} {
+			buf, err := structs.Encode(structs.RestoreReconcileRequestType, req)
+			must.NoError(t, err)
+			var decoded structs.RestoreReconcileRequest
+			must.NoError(t, structs.Decode(buf[1:], &decoded))
+			must.NoError(t, store.RestoreReconcile(structs.RestoreReconcileRequestType, 50, &decoded))
+		}
+		for _, store := range []*state.StateStore{s.cur, other} {
+			got, err := store.AllocByID(nil, a.ID)
+			must.NoError(t, err)
+			must.Eq(t, structs.AllocClientStatusLost, got.ClientStatus)
+			must.Eq(t, structs.AllocDesiredStatusStop, got.DesiredStatus)
+			must.Eq(t, uint64(50), got.ModifyIndex)
+			evals, err := store.EvalsByJob(nil, s.job.Namespace, s.job.ID)
+			must.NoError(t, err)
+			must.Len(t, 1, evals)
+			must.Eq(t, req.Evals[0].ID, evals[0].ID)
+		}
+	})
+}

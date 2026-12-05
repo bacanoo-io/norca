@@ -202,6 +202,12 @@ const (
 	// certificate issuer; 116 is taken by a snapshot type). It is sent with
 	// the IgnoreUnknownTypeFlag set.
 	CertificateAuthoritiesUpsertRequestType MessageType = 117
+	// Norca restores of the Raft state (118-119 assigned to the restore
+	// reconcile): the mark of a restore about to replace the state, and the
+	// reconcile of the clients with the restored state after it. They are
+	// sent with the IgnoreUnknownTypeFlag set.
+	RestorePendingRequestType   MessageType = 118
+	RestoreReconcileRequestType MessageType = 119
 )
 
 const (

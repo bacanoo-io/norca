@@ -68,6 +68,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.SecretEnginePurgeRequestType:        structs.TypeSecretEngineDeleted,
 	structs.SecretLeaseApplyRequestType:         structs.TypeSecretLeaseRenewed,
 	structs.SecretLeasePurgeRequestType:         structs.TypeSecretLeaseDeleted,
+	structs.RestoreReconcileRequestType:         structs.TypeBackupRestoreReconciled,
 }
 
 func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {

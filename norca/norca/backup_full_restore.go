@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/helper/snapshot"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/state"
@@ -559,8 +558,15 @@ func (b *Backup) runFullRestore(ctx context.Context, record *structs.BackupResto
 	if _, err := archive.Seek(0, io.SeekStart); err != nil {
 		return fail(err)
 	}
-	if err := b.srv.restoreRaftSnapshot(archive); err != nil {
+	if err := b.srv.restoreRaftSnapshot(record.ID, archive); err != nil {
 		return fail(fmt.Errorf("failed to restore the state: %w", err))
+	}
+	// The re-run of the leader actions reconciled the clients with the
+	// restored state (reconcileRestore).
+	if summary, ok := b.srv.restoreResults.take(record.ID); ok {
+		notes = append(notes, summary)
+	} else {
+		notes = append(notes, "the clients were not reconciled with the restored state by this server (see the server log)")
 	}
 
 	if err := b.reapplyBackupRecords(backups, restores, record.ID); err != nil {
@@ -671,9 +677,9 @@ func (b *Backup) reapplyBackupRecords(backups []*structs.BackupRecord, restores 
 // re-runs the leader actions on the new state, like snapshotRestore of the
 // Operator endpoint: the leader's subsystems (eval broker, plan queue,
 // deployment watcher, ...) are stopped and started again on the restored
-// state.
-func (s *Server) restoreRaftSnapshot(archive io.Reader) error {
-	if err := snapshot.Restore(s.logger.Named("snapshot"), archive, s.raft); err != nil {
+// state, and the clients are reconciled with it (restoreRaftArchive).
+func (s *Server) restoreRaftSnapshot(restoreID string, archive io.Reader) error {
+	if err := s.restoreRaftArchive(restoreID, archive); err != nil {
 		return err
 	}
 

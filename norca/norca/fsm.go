@@ -111,6 +111,13 @@ type nomadFSM struct {
 	// Apply run on the FSM goroutine of Raft.
 	restoreHoleCheck atomic.Bool
 
+	// pendingRestore is the mark of a restore of the Raft state that is
+	// about to replace the state (RestorePendingRequest), with the state of
+	// before once the restore replaced it; the restore reconcile removes it.
+	// It is kept in memory only, never in the state or its snapshots.
+	pendingRestoreLock sync.Mutex
+	pendingRestore     *pendingRestore
+
 	// applySpan is the fsm.apply span of the entry being applied, nil
 	// without one; the evaluations the entry enqueues are its children
 	// (Norca). Only Apply sets it, on the FSM goroutine of Raft.
@@ -454,6 +461,10 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 		return n.applySecretLeaseApply(msgType, buf[1:], log.Index)
 	case structs.SecretLeasePurgeRequestType:
 		return n.applySecretLeasePurge(msgType, buf[1:], log.Index)
+	case structs.RestorePendingRequestType:
+		return n.applyRestorePending(buf[1:], log.Index)
+	case structs.RestoreReconcileRequestType:
+		return n.applyRestoreReconcile(msgType, buf[1:], log.Index)
 	}
 
 	// Check enterprise only message types.
@@ -2189,6 +2200,7 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 	// blocking queries won't see any changes and need to be woken up.
 	stateOld.Abandon()
 
+	n.notePendingRestore(stateOld, newState)
 	n.restoreHoleCheck.Store(true)
 	return nil
 }

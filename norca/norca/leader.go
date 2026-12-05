@@ -399,6 +399,11 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 		}
 	}
 
+	// Norca: after a restore of the Raft state, reconcile the clients with
+	// the restored state (restore_reconcile.go); the evaluations it creates
+	// go to the eval broker enabled above.
+	s.reconcileRestore()
+
 	// Activate the vault client
 	s.vault.SetActive(true)
 
