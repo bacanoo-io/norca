@@ -115,3 +115,45 @@ func TestJobEndpoint_Gate_ScaleFromZero(t *testing.T) {
 		return len(allocs) == 1
 	}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
 }
+
+// Re-review finding R3: only the evaluations that can create the gated
+// deployment (the registration and the scalings of the version) keep a
+// version with nothing to hold from being scaled; a node update evaluation
+// does not.
+func TestJobEndpoint_Scale_GatedVersionOtherEvals(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	store := s.fsm.State()
+
+	job := gatedTestJob()
+	job.TaskGroups[0].Count = 0
+	v0 := registerGateJob(t, s, job, "")
+	must.True(t, v0.Gated)
+
+	// The registration's evaluation ran; a node update evaluation waits.
+	evals, err := store.EvalsByJob(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Len(t, 1, evals)
+	done := evals[0].Copy()
+	done.Status = structs.EvalStatusComplete
+	nodeEval := mock.Eval()
+	nodeEval.Namespace, nodeEval.JobID = job.Namespace, job.ID
+	nodeEval.TriggeredBy = structs.EvalTriggerNodeUpdate
+	nodeEval.JobModifyIndex = v0.ModifyIndex
+	nodeEval.Status = structs.EvalStatusPending
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, gateNextIndex(t, store), []*structs.Evaluation{done, nodeEval}))
+
+	pending, err := gatedEvalPending(store, v0)
+	must.NoError(t, err)
+	must.False(t, pending)
+
+	var resp structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Job.Scale", &structs.JobScaleRequest{
+		JobID:        job.ID,
+		Target:       map[string]string{structs.ScalingTargetGroup: job.TaskGroups[0].Name},
+		Count:        pointer.Of(int64(1)),
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+	}, &resp))
+}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -200,6 +201,16 @@ func TestRelease_GateNothingToHold(t *testing.T) {
 
 	stored, err := store.JobByID(nil, "default", "empty-web")
 	must.NoError(t, err)
+
+	// A node update evaluation of the job is no evaluation of the version
+	// that could create the deployment: Ready stays (re-review finding R3).
+	nodeEval := mock.Eval()
+	nodeEval.Namespace, nodeEval.JobID = "default", stored.ID
+	nodeEval.TriggeredBy = structs.EvalTriggerNodeUpdate
+	nodeEval.JobModifyIndex = stored.ModifyIndex
+	nodeEval.Status = structs.EvalStatusPending
+	must.NoError(t, store.UpsertEvals(structs.MsgTypeTestSetup, gateNextIndex(t, store), []*structs.Evaluation{nodeEval}))
+	must.Eq(t, structs.ReleaseConditionTrue, readyOf(t, c, "empty").Status)
 	var scaled structs.JobRegisterResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Job.Scale", &structs.JobScaleRequest{
 		JobID:        stored.ID,
@@ -211,4 +222,37 @@ func TestRelease_GateNothingToHold(t *testing.T) {
 	ready := readyOf(t, c, "empty")
 	must.Eq(t, structs.ReleaseConditionUnknown, ready.Status)
 	must.Eq(t, structs.ReleaseReadyAwaitingApproval, ready.Reason)
+}
+
+// Re-review finding R2: a blocking read of an ordinary release answers with
+// the index of the release object: a write to its job does not wake it.
+func TestRelease_OrdinaryReadIndex(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+
+	resp, err := c.apply("default", "plain", &structs.ReleaseApplyRequest{
+		Pack:      &structs.ReleasePack{Name: "plain"},
+		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: testReleaseJob("plain-web")}},
+		Wait:      true,
+		Timeout:   30 * time.Second,
+	})
+	must.NoError(t, err)
+	must.Eq(t, structs.ReleaseReadyDeployed, resp.Release.Status.Condition(structs.ReleaseConditionReady).Reason)
+	objIndex := resp.Release.ModifyIndex
+
+	read := func() uint64 {
+		var out structs.SingleReleaseResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Release.GetRelease", &structs.ReleaseSpecificRequest{
+			Name: "plain", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: c.token},
+		}, &out))
+		return out.Index
+	}
+	must.Eq(t, objIndex, read())
+
+	// A write to the job of the release (a scaling keeps the version).
+	_, err = store.ScaleJob(structs.MsgTypeTestSetup, gateNextIndex(t, store), "default", "plain-web", "web", 2, 0)
+	must.NoError(t, err)
+	must.Eq(t, objIndex, read(), must.Sprint("an ordinary release keeps the index of its object"))
 }

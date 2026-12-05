@@ -45,10 +45,12 @@ type evalsByJob interface {
 	EvalsByJob(ws memdb.WatchSet, namespace, jobID string) ([]*structs.Evaluation, error)
 }
 
-// gatedEvalPending reports whether an evaluation of the current version of
-// the job, the one that registered it or one after it, has not run yet: until
-// then the scheduler has not decided whether the version waits for approval
-// (re-review finding N1).
+// gatedEvalPending reports whether an evaluation that can create the gated
+// deployment of the current version of the job has not run yet: the one of
+// its registration, of a scaling of it, or the follow-up of a failed one
+// (re-review findings N1 and R3). Until then the scheduler has not decided
+// whether the version waits for approval. Other evaluations (a node update,
+// an allocation stop, Job.Evaluate) do not count.
 func gatedEvalPending(store evalsByJob, job *structs.Job) (bool, error) {
 	pending, _, err := gatedEvalPendingIndex(nil, store, job)
 	return pending, err
@@ -66,11 +68,27 @@ func gatedEvalPendingIndex(ws memdb.WatchSet, store evalsByJob, job *structs.Job
 	var index uint64
 	for _, e := range evals {
 		index = max(index, e.ModifyIndex)
-		if e.JobModifyIndex >= job.JobModifyIndex && !e.TerminalStatus() {
+		if !e.TerminalStatus() && createsGatedDeployment(e, job) {
 			pending = true
 		}
 	}
 	return pending, index, nil
+}
+
+// createsGatedDeployment reports whether the evaluation is one that can
+// create the gated deployment of the job version: its registration (the
+// evaluation has the job modify index of the version), a scaling of it (a
+// scaling keeps the job modify index of the version; its evaluation has the
+// index of the scaling), or the follow-up of a failed one.
+func createsGatedDeployment(e *structs.Evaluation, job *structs.Job) bool {
+	switch e.TriggeredBy {
+	case structs.EvalTriggerJobRegister:
+		return e.JobModifyIndex == job.JobModifyIndex
+	case structs.EvalTriggerScaling, structs.EvalTriggerFailedFollowUp:
+		return e.JobModifyIndex >= job.JobModifyIndex
+	default:
+		return false
+	}
 }
 
 // sameJobSpec reports whether job has the spec of the stored version: the

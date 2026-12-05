@@ -43,7 +43,14 @@ func awaitingApprovalMessage(namespace, jobID, deploymentID string) string {
 // ready release is looked at again while a job of it is at a marked
 // version. It reports whether it changed the release, and the highest
 // modify index of the jobs, their deployments and evaluations it read, for
-// a blocking read (re-review finding N7). ws, when not nil, watches them.
+// a blocking read (re-review finding N7); 0 for a release it leaves alone.
+// ws, when not nil, watches them. The blocking read answers with the
+// maximum of that index and the index of the release object, which never
+// goes back: a change of Ready that the read reports is written to the
+// object by the drift check within its interval (5 minutes), at an index
+// above every index read before, long before the garbage collector may
+// remove a deployment or an evaluation it read (their thresholds are an
+// hour or more).
 func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *structs.Release, now time.Time) (bool, uint64, error) {
 	if rel == nil || rel.Status == nil {
 		return false, 0, nil
@@ -56,6 +63,19 @@ func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *struct
 	deployed := ready.Status == structs.ReleaseConditionTrue && ready.Reason == structs.ReleaseReadyDeployed
 	if !awaiting && !deployed {
 		return false, 0, nil
+	}
+
+	// An ordinary ready release, none of whose jobs is at a marked version
+	// and whose Ready does not say that nothing waits, is left as it is,
+	// without watching its jobs and deployments: a blocking read of it keeps
+	// the index of its object (re-review finding R2). A job does not become
+	// marked at the version the release recorded: only a registration marks,
+	// and it makes a new version.
+	if deployed && ready.Message == "" {
+		marked, err := releaseHasMarkedJob(store, rel)
+		if err != nil || !marked {
+			return false, 0, err
+		}
 	}
 
 	var index uint64
@@ -134,6 +154,24 @@ func refreshReleaseReady(ws memdb.WatchSet, store *state.StateStore, rel *struct
 	}
 	rel.Status.SetCondition(structs.ReleaseConditionReady, status, reason, msg, now)
 	return true, index, nil
+}
+
+// releaseHasMarkedJob reports whether a job of the release is still at the
+// version the release recorded and that version is marked gated.
+func releaseHasMarkedJob(store *state.StateStore, rel *structs.Release) (bool, error) {
+	for _, ref := range rel.Status.Resources {
+		if ref == nil || ref.Type != structs.ReleaseResourceJob || ref.Hook != "" {
+			continue
+		}
+		job, err := store.JobByID(nil, ref.Namespace, ref.Name)
+		if err != nil {
+			return false, err
+		}
+		if job != nil && job.Version == ref.Version && job.Gated {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // The states of a job of a release whose version has no deployment.
