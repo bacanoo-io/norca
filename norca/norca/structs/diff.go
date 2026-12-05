@@ -75,7 +75,7 @@ func (j *Job) Diff(other *Job, contextual bool) (*JobDiff, error) {
 	diff := &JobDiff{Type: DiffTypeNone}
 	var oldPrimitiveFlat, newPrimitiveFlat map[string]string
 	filter := []string{"ID", "Status", "StatusDescription", "Version", "Stable", "CreateIndex",
-		"ModifyIndex", "JobModifyIndex", "Update", "SubmitTime", "NomadTokenID", "VaultToken"}
+		"ModifyIndex", "JobModifyIndex", "Update", "SubmitTime", "NomadTokenID", "VaultToken", "Gated"}
 
 	if j == nil && other == nil {
 		return diff, nil
@@ -149,6 +149,11 @@ func (j *Job) Diff(other *Job, contextual bool) (*JobDiff, error) {
 	// Secrets diff (Norca)
 	if sDiff := secretsConfigDiff(j.Secrets, other.Secrets, contextual); sDiff != nil {
 		diff.Objects = append(diff.Objects, sDiff)
+	}
+
+	// Gate diff (Norca)
+	if gDiff := jobGateDiff(j.Gate, other.Gate, contextual); gDiff != nil {
+		diff.Objects = append(diff.Objects, gDiff)
 	}
 
 	// Check to see if there is a diff. We don't use reflect because we are
@@ -1938,6 +1943,31 @@ func findTemplateMatch(template *Template, newTemplates []*Template, newTemplate
 	}
 
 	return indexMatch
+}
+
+// jobGateDiff returns the diff of the gate blocks of two jobs (Norca). If
+// contextual diff is enabled, all fields are returned, even without a diff.
+func jobGateDiff(old, new *JobGate, contextual bool) *ObjectDiff {
+	diff := &ObjectDiff{Type: DiffTypeNone, Name: "Gate"}
+	var oldPrimitiveFlat, newPrimitiveFlat map[string]string
+
+	switch {
+	case reflect.DeepEqual(old, new):
+		return nil
+	case old == nil:
+		diff.Type = DiffTypeAdded
+		newPrimitiveFlat = flatmap.Flatten(new, nil, true)
+	case new == nil:
+		diff.Type = DiffTypeDeleted
+		oldPrimitiveFlat = flatmap.Flatten(old, nil, true)
+	default:
+		diff.Type = DiffTypeEdited
+		oldPrimitiveFlat = flatmap.Flatten(old, nil, true)
+		newPrimitiveFlat = flatmap.Flatten(new, nil, true)
+	}
+
+	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
+	return diff
 }
 
 // parameterizedJobDiff returns the diff of two parameterized job objects. If

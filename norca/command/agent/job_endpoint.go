@@ -1009,6 +1009,12 @@ func ApiJobToStructJob(job *api.Job) *structs.Job {
 
 	j.Secrets = apiSecretsConfigToStructs(job.Secrets)
 
+	// The gate block (Norca); the Gated mark of a version is the server's
+	// and is not taken from the request.
+	if job.Gate != nil {
+		j.Gate = &structs.JobGate{Approval: job.Gate.Approval != nil && *job.Gate.Approval}
+	}
+
 	return j
 }
 

@@ -188,8 +188,41 @@ type Deployment struct {
 	// status.
 	StatusDescription string
 
+	// Gate is the approval gate of a deployment created for a gated job
+	// version; nil for a deployment without one.
+	Gate *DeploymentGate `json:",omitempty"`
+
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// The decisions of an approval gate; an empty decision is a gate that waits.
+const (
+	DeploymentGateApproved = "approved"
+	DeploymentGateRejected = "rejected"
+)
+
+// DeploymentGate is the approval gate of a deployment.
+type DeploymentGate struct {
+	// WaitingSince is when the gated deployment was created (UnixNano).
+	WaitingSince int64
+
+	// Decision is empty while the gate waits, then DeploymentGateApproved
+	// or DeploymentGateRejected.
+	Decision string
+
+	// DecidedBy is the accessor ID of the ACL token that decided; empty
+	// with ACLs disabled.
+	DecidedBy string
+
+	// DecidedAt is when the gate was decided (UnixNano).
+	DecidedAt int64
+}
+
+// WaitsForApproval reports whether the deployment is a gated one that waits
+// for approval.
+func (d *Deployment) WaitsForApproval() bool {
+	return d != nil && d.Status == DeploymentStatusPending && d.Gate != nil
 }
 
 // DeploymentState tracks the state of a deployment for a given task group.
