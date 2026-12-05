@@ -344,6 +344,7 @@ func TestServiceSched_Gate_ScaleNotGated(t *testing.T) {
 	plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
 	must.NotNil(t, plan)
 	d := plan.Deployment
+	approveGate(t, h, d)
 	must.NoError(t, h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
 		DeploymentUpdate: &structs.DeploymentStatusUpdate{DeploymentID: d.ID, Status: structs.DeploymentStatusSuccessful},
 	}))
@@ -410,4 +411,128 @@ func TestServiceSched_Gate_ApprovedNotHeldAfterGC(t *testing.T) {
 		must.Eq(t, structs.DeploymentStatusRunning, plan.Deployment.Status)
 	}
 	must.Len(t, 3, placedAllocs(plan))
+}
+
+// approveGate writes the approval of the deployment d, as Deployment.Run
+// does.
+func approveGate(t *testing.T, h *Harness, d *structs.Deployment) {
+	t.Helper()
+	must.NoError(t, h.State.UpdateDeploymentStatus(structs.MsgTypeTestSetup, h.NextIndex(), &structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: &structs.DeploymentStatusUpdate{
+			DeploymentID: d.ID, Status: structs.DeploymentStatusRunning,
+			StatusDescription: structs.DeploymentStatusDescriptionRunning,
+			Gate:              &structs.DeploymentGate{WaitingSince: d.Gate.WaitingSince, Decision: structs.DeploymentGateApproved},
+		},
+	}))
+}
+
+// Re-review finding N1: a gated change to count 0 waits for approval and
+// stops nothing before it, though its deployment has nothing to place; after
+// the approval the stops are made and the deployment completes.
+func TestServiceSched_Gate_CountToZeroHeld(t *testing.T) {
+	ci.Parallel(t)
+	h, _, job, _ := gateHarness(t)
+	v1 := gatedUpdate(t, h, job, func(j *structs.Job) {
+		destructiveChange(j)
+		j.TaskGroups[0].Count = 0
+	})
+
+	plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+	must.NotNil(t, plan)
+	d := plan.Deployment
+	must.NotNil(t, d, must.Sprint("a change to count 0 waits for approval"))
+	must.True(t, d.WaitsForApproval())
+	must.MapEmpty(t, plan.NodeUpdate, must.Sprint("nothing is stopped before the approval"))
+
+	approveGate(t, h, d)
+	plan = replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+	must.NotNil(t, plan)
+	stopped := 0
+	for _, list := range plan.NodeUpdate {
+		stopped += len(list)
+	}
+	must.Eq(t, 3, stopped)
+
+	// The deployment has nothing to place: it completes with the stops,
+	// or in the evaluation after them.
+	updates := plan.DeploymentUpdates
+	if len(updates) == 0 {
+		plan = replProcess(t, h, v1, structs.EvalTriggerDeploymentWatcher)
+		must.NotNil(t, plan)
+		updates = plan.DeploymentUpdates
+	}
+	must.Len(t, 1, updates)
+	must.Eq(t, structs.DeploymentStatusSuccessful, updates[0].Status)
+}
+
+// Re-review finding N1: a gated version that changes no allocation (count 0
+// and nothing running) has nothing to hold; a scaling of it keeps the mark,
+// so the scale up waits for approval.
+func TestServiceSched_Gate_NothingToHoldThenScaleUp(t *testing.T) {
+	ci.Parallel(t)
+	h := NewHarness(t)
+	for range 3 {
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), mock.Node()))
+	}
+	job := mock.Job()
+	job.Gate = &structs.JobGate{Approval: true}
+	job.Gated = true
+	job.TaskGroups[0].Count = 0
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+	job, err := h.State.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+
+	plan := replProcess(t, h, job, structs.EvalTriggerJobRegister)
+	if plan != nil {
+		must.Nil(t, plan.Deployment)
+		must.Len(t, 0, placedAllocs(plan))
+	}
+
+	scaled, err := h.State.ScaleJob(structs.MsgTypeTestSetup, h.NextIndex(), job.Namespace, job.ID, "web", 2, 0)
+	must.NoError(t, err)
+	must.True(t, scaled.Gated, must.Sprint("the scaled version keeps the mark"))
+	plan = replProcess(t, h, scaled, structs.EvalTriggerScaling)
+	must.NotNil(t, plan)
+	must.NotNil(t, plan.Deployment)
+	must.True(t, plan.Deployment.WaitsForApproval())
+	must.Len(t, 0, placedAllocs(plan))
+}
+
+// Re-review finding N3: while a gated version that lowers the count waits,
+// an allocation on a draining node is migrated with the version it runs; the
+// held stops are taken from the other allocations.
+func TestServiceSched_Gate_MigrationNotHeld(t *testing.T) {
+	ci.Parallel(t)
+	h, nodes, job, allocs := gateHarness(t)
+	v1 := gatedUpdate(t, h, job, func(j *structs.Job) {
+		destructiveChange(j)
+		j.TaskGroups[0].Count = 1
+	})
+	plan := replProcess(t, h, v1, structs.EvalTriggerJobRegister)
+	must.NotNil(t, plan)
+	must.True(t, plan.Deployment.WaitsForApproval())
+
+	// web[2]'s node drains.
+	draining := nodes[2].Copy()
+	draining.DrainStrategy = mock.DrainNode().DrainStrategy
+	must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), draining))
+	moving := allocs[2]
+	must.NoError(t, h.State.UpdateAllocsDesiredTransitions(structs.MsgTypeTestSetup, h.NextIndex(),
+		map[string]*structs.DesiredTransition{moving.ID: {Migrate: pointer.Of(true)}}, nil))
+
+	plan = replProcess(t, h, v1, structs.EvalTriggerNodeUpdate)
+	must.NotNil(t, plan)
+	placed := placedAllocs(plan)
+	must.Len(t, 1, placed, must.Sprint("the draining allocation is migrated"))
+	must.Eq(t, moving.ID, placed[0].PreviousAllocation)
+	must.Eq(t, job.Version, placed[0].Job.Version)
+	stopped := 0
+	for _, list := range plan.NodeUpdate {
+		for _, a := range list {
+			must.Eq(t, moving.ID, a.ID, must.Sprint("only the migrated allocation is stopped"))
+			stopped++
+		}
+	}
+	must.Eq(t, 1, stopped)
 }

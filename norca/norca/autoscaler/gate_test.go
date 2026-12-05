@@ -47,9 +47,11 @@ func TestAutoscaler_GateRefusalIsHeld(t *testing.T) {
 	must.Eq(t, HoldGate, h.runner.status.get(h.policyID()).HoldReason)
 }
 
-// Review finding M12: a version that waits for approval holds the group
-// also before its pending deployment exists.
-func TestAutoscaler_HoldsGatedVersion(t *testing.T) {
+// Re-review finding N1: a marked version without a pending deployment
+// holds nothing (a scaling of it is what may create the deployment to
+// approve); Job.Scale refuses only in the short window before its first
+// evaluation, which the executor reads as the gate.
+func TestAutoscaler_MarkedVersionNotHeld(t *testing.T) {
 	ci.Parallel(t)
 	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
 	job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
@@ -60,6 +62,5 @@ func TestAutoscaler_HoldsGatedVersion(t *testing.T) {
 	must.NoError(t, h.store.UpsertJob(structs.MsgTypeTestSetup, h.index, nil, job))
 
 	must.NoError(t, h.evaluate())
-	must.Len(t, 0, h.scaler.requests())
-	must.Eq(t, HoldGate, h.runner.status.get(h.policyID()).HoldReason)
+	must.Len(t, 1, h.scaler.requests())
 }

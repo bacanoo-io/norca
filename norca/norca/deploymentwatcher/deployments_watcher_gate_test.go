@@ -19,7 +19,8 @@ import (
 
 // gateJobVersions stores versions 0..n-1 of a gated job (each a spec
 // change), marks the versions in stable as stable while they are current,
-// and returns the current version.
+// and returns the current version. Only the current version carries the
+// mark: the versions before it were approved.
 func gateJobVersions(t *testing.T, m *mockBackend, n int, stable ...uint64) *structs.Job {
 	t.Helper()
 	j := mock.Job()
@@ -27,7 +28,7 @@ func gateJobVersions(t *testing.T, m *mockBackend, n int, stable ...uint64) *str
 	for i := range n {
 		v := j.Copy()
 		v.Meta = map[string]string{"version": fmt.Sprint(i)}
-		v.Gated = true
+		v.Gated = i == n-1
 		must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, v))
 		if slices.Contains(stable, uint64(i)) {
 			must.NoError(t, m.state.UpdateJobStability(m.nextIndex(), j.Namespace, j.ID, uint64(i), true))
@@ -321,4 +322,101 @@ func TestWatcher_RejectDeployment_AfterStop(t *testing.T) {
 	must.Eq(t, uint64(3), after.Version)
 	must.True(t, after.Stop, must.Sprint("the job returns to the stopped version"))
 	must.False(t, after.Gated)
+}
+
+// unapprovedStableVersions stores version 0 (approved, stable), version 1
+// (never approved, marked stable by hand) and version 2, current, with the
+// given mark, and returns version 2.
+func unapprovedStableVersions(t *testing.T, m *mockBackend, current func(*structs.Job)) *structs.Job {
+	t.Helper()
+	j := mock.Job()
+	j.Gate = &structs.JobGate{Approval: true}
+	j.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	j.TaskGroups[0].Update.AutoRevert = true
+	for i, gated := range []bool{false, true} {
+		v := j.Copy()
+		v.Meta = map[string]string{"version": fmt.Sprint(i)}
+		v.Gated = gated
+		must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, v))
+		must.NoError(t, m.state.UpdateJobStability(m.nextIndex(), j.Namespace, j.ID, uint64(i), true))
+	}
+	v2 := j.Copy()
+	v2.Meta = map[string]string{"version": "2"}
+	current(v2)
+	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, v2))
+	cur, err := m.state.JobByID(nil, j.Namespace, j.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), cur.Version)
+	return cur
+}
+
+// Re-review finding I2: a version that still carries the mark was never
+// approved; a rejection does not return the job to it, also when it was
+// marked stable by hand.
+func TestWatcher_RejectDeployment_SkipsUnapproved(t *testing.T) {
+	ci.Parallel(t)
+	w, m := defaultTestDeploymentWatcher(t)
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil)
+
+	cur := unapprovedStableVersions(t, m, func(j *structs.Job) { j.Gated = true })
+	d := gatedDeployment(t, m, cur)
+
+	w.SetEnabled(true, m.state)
+	t.Cleanup(func() { w.SetEnabled(false, nil) })
+
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
+	after, err := m.state.JobByID(nil, cur.Namespace, cur.ID)
+	must.NoError(t, err)
+	must.Eq(t, "0", after.Meta["version"], must.Sprint("not the unapproved version 1"))
+}
+
+// Re-review finding I2: an automatic revert does not go to a version that
+// was never approved.
+func TestWatcher_AutoRevert_SkipsUnapproved(t *testing.T) {
+	ci.Parallel(t)
+	w, m := defaultTestDeploymentWatcher(t)
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil)
+
+	cur := unapprovedStableVersions(t, m, func(*structs.Job) {})
+	d := structs.NewDeployment(cur, 50)
+	d.TaskGroups["web"] = &structs.DeploymentState{DesiredTotal: 10, AutoRevert: true}
+	must.NoError(t, m.state.UpsertDeployment(m.nextIndex(), d))
+
+	w.SetEnabled(true, m.state)
+	t.Cleanup(func() { w.SetEnabled(false, nil) })
+
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
+	after, err := m.state.JobByID(nil, cur.Namespace, cur.ID)
+	must.NoError(t, err)
+	must.Eq(t, "0", after.Meta["version"], must.Sprint("not the unapproved version 1"))
+}
+
+// Re-review finding N8: when a newer version won the race against a
+// rejection, the reply claims no revert.
+func TestWatcher_RejectDeployment_RaceNoRevertClaimed(t *testing.T) {
+	ci.Parallel(t)
+	w, m := defaultTestDeploymentWatcher(t)
+
+	job := gateJobVersions(t, m, 2, 0)
+	d := gatedDeployment(t, m, job)
+
+	// A newer version is registered between the read of the rejection and
+	// its write.
+	m.On("UpdateDeploymentStatus", mocker.Anything).Return(nil).Run(func(mocker.Arguments) {
+		newer := job.Copy()
+		newer.Meta = map[string]string{"version": "newer"}
+		must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, newer))
+	})
+
+	w.SetEnabled(true, m.state)
+	t.Cleanup(func() { w.SetEnabled(false, nil) })
+
+	var resp structs.DeploymentUpdateResponse
+	must.NoError(t, w.FailDeployment(&structs.DeploymentFailRequest{DeploymentID: d.ID}, "", &resp))
+	must.Nil(t, resp.RevertedJobVersion)
+	after, err := m.state.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, "newer", after.Meta["version"])
 }

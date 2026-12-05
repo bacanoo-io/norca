@@ -1105,8 +1105,10 @@ func (a *allocReconciler) computeStop(group *structs.TaskGroup, nameIndex *alloc
 		}
 	}
 
-	// Prefer selecting from the migrating set before stopping existing allocs
-	if len(migrate) != 0 {
+	// Prefer selecting from the migrating set before stopping existing allocs;
+	// not while the gate holds the stops, so that the migrations are not
+	// held with them (Norca, re-review finding N3).
+	if len(migrate) != 0 && !a.gateHold {
 		migratingNames := newAllocNameIndex(a.jobID, group.Name, group.Count, migrate)
 		removeNames := migratingNames.Highest(uint(remove))
 		for id, alloc := range migrate {

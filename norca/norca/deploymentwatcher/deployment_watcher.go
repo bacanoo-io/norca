@@ -408,12 +408,39 @@ func (w *deploymentWatcher) rejectDeployment(d *structs.Deployment, decidedBy st
 		return err
 	}
 
+	// The state store applies the target only while the job is still at
+	// the rejected version: a newer version that won the race stays, and
+	// the reply claims no revert (re-review finding N8).
+	if revertedTo != nil {
+		applied, err := w.jobWrittenAt(i)
+		if err != nil {
+			return err
+		}
+		if !applied {
+			revertedTo = nil
+		}
+	}
+
 	resp.EvalID = eval.ID
 	resp.EvalCreateIndex = i
 	resp.DeploymentModifyIndex = i
 	resp.Index = i
 	resp.RevertedJobVersion = revertedTo
 	return nil
+}
+
+// jobWrittenAt reports whether the watched job got a new version in the
+// write at index.
+func (w *deploymentWatcher) jobWrittenAt(index uint64) (bool, error) {
+	snap, err := w.state.Snapshot()
+	if err != nil {
+		return false, err
+	}
+	job, err := snap.JobByID(nil, w.j.Namespace, w.j.ID)
+	if err != nil {
+		return false, err
+	}
+	return job != nil && job.JobModifyIndex == index, nil
 }
 
 // rejectionTarget returns the job to register when the deployment d is
@@ -438,17 +465,23 @@ func (w *deploymentWatcher) rejectionTarget(d *structs.Deployment) (*structs.Job
 
 	// The versions are sorted newest first. A version before the rejected
 	// one that stopped the job is what ran before: the job stays stopped
-	// (review finding M5).
+	// (review finding M5). A version that still carries the mark was never
+	// approved and is no target, also when it was marked stable by hand
+	// (re-review finding I2).
 	var target *structs.Job
-	for _, v := range versions {
+	for i, v := range versions {
 		if v.Version >= d.JobVersion {
+			continue
+		}
+		if target == nil && v.Stop && (i == 0 || versions[i-1].Version >= d.JobVersion) {
+			target = v
+			break
+		}
+		if v.Gated {
 			continue
 		}
 		if target == nil {
 			target = v
-			if v.Stop {
-				break
-			}
 		}
 		if v.Stable {
 			target = v
@@ -932,8 +965,11 @@ func (w *deploymentWatcher) latestStableJob() (stable *structs.Job, predates *ui
 		return nil, nil, err
 	}
 
+	// A version that still carries the mark of the gate was never approved
+	// and is no target, also when it was marked stable by hand (Norca,
+	// re-review finding I2).
 	for _, job := range versions {
-		if job.Stable {
+		if job.Stable && !job.Gated {
 			stable = job
 			break
 		}
