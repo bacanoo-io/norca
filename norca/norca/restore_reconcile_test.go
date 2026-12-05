@@ -127,7 +127,31 @@ func TestRestoreReconcile_LeaderChange(t *testing.T) {
 	must.NoError(t, err)
 	must.Nil(t, b, must.Sprint("not reconciled before the leadership changes"))
 
-	must.NoError(t, old.raft.LeadershipTransfer().Error())
+	// Writes in the window (review finding Important 1): U's client reports
+	// it failed, and W is placed. Both are current and survive the reconcile.
+	failedU := rt.allocU.Copy()
+	failedU.ClientStatus = structs.AllocClientStatusFailed
+	_, _, err = old.raftApply(structs.AllocClientUpdateRequestType, &structs.AllocUpdateRequest{
+		Alloc: []*structs.Allocation{failedU}, WriteRequest: structs.WriteRequest{Region: "global"},
+	})
+	must.NoError(t, err)
+	allocW := rt.newAlloc()
+	allocW.ClientStatus = structs.AllocClientStatusPending
+	rt.plan(allocW)
+
+	// The followers have the window writes, then the leadership moves.
+	for _, f := range ft.followers {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			w, err := f.State().AllocByID(nil, allocW.ID)
+			return err == nil && w != nil
+		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	}
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		if !old.IsLeader() {
+			return nil
+		}
+		return old.raft.LeadershipTransfer().Error()
+	}), wait.Timeout(20*time.Second), wait.Gap(200*time.Millisecond)))
 	var leader *Server
 	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
 		for _, s := range ft.followers {
@@ -143,6 +167,16 @@ func TestRestoreReconcile_LeaderChange(t *testing.T) {
 		b, err := old.State().AllocByID(nil, rt.allocB.ID)
 		return err == nil && b != nil
 	}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+	rt.checkWindow = func(store *state.StateStore, index uint64) {
+		u, err := store.AllocByID(nil, rt.allocU.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocClientStatusFailed, u.ClientStatus)
+		w, err := store.AllocByID(nil, allocW.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusRun, w.DesiredStatus)
+		must.Eq(t, structs.AllocClientStatusPending, w.ClientStatus)
+		must.Eq(t, index, w.AllocModifyIndex)
+	}
 	rt.check(seen)
 	for _, s := range servers {
 		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s.fsm.pendingRestoreMark() == nil }),
@@ -297,21 +331,31 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		}
 		must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, index, copies))
 	}
-	build := func(t *testing.T, s *states) *structs.RestoreReconcileRequest {
+	// buildAt builds the reconcile with the restored state at
+	// restoredIndex: the writes of cur above it came after the restore.
+	buildAt := func(t *testing.T, s *states, restoredIndex uint64) *structs.RestoreReconcileRequest {
+		t.Helper()
 		pre, err := s.pre.Snapshot()
 		must.NoError(t, err)
 		cur, err := s.cur.Snapshot()
 		must.NoError(t, err)
-		req, err := buildRestoreReconcile(pre, cur, time.Unix(100, 0))
+		req, err := buildRestoreReconcile(pre, cur, restoredIndex, time.Unix(100, 0))
 		must.NoError(t, err)
 		return req
+	}
+	// build builds it with every write of cur restored.
+	build := func(t *testing.T, s *states) *structs.RestoreReconcileRequest {
+		t.Helper()
+		restoredIndex, err := s.cur.LatestIndex()
+		must.NoError(t, err)
+		return buildAt(t, s, restoredIndex)
 	}
 
 	t.Run("without the state of before", func(t *testing.T) {
 		s := setup(t, true)
 		cur, err := s.cur.Snapshot()
 		must.NoError(t, err)
-		req, err := buildRestoreReconcile(nil, cur, time.Now())
+		req, err := buildRestoreReconcile(nil, cur, 0, time.Now())
 		must.NoError(t, err)
 		must.True(t, req.Empty())
 	})
@@ -407,6 +451,41 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		gone, err := s.cur.AllocByID(nil, ended.ID)
 		must.NoError(t, err)
 		must.Nil(t, gone)
+	})
+
+	t.Run("writes after the restore are current", func(t *testing.T) {
+		// Review finding Important 1: between the Raft restore and the
+		// reconcile, a client reports a restored allocation failed and the
+		// scheduler places a new one; the reconcile keeps both.
+		s := setup(t, true)
+		reported := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, reported)
+		upsert(t, s.pre, 30, reported)
+		running := reported.Copy()
+		running.TaskStates = map[string]*structs.TaskState{"web": {State: structs.TaskStateRunning}}
+		must.NoError(t, s.pre.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 40, []*structs.Allocation{running}))
+		restoredIndex, err := s.cur.LatestIndex()
+		must.NoError(t, err)
+
+		failed := reported.Copy()
+		failed.ClientStatus = structs.AllocClientStatusFailed
+		must.NoError(t, s.cur.UpdateAllocsFromClient(structs.MsgTypeTestSetup, 60, []*structs.Allocation{failed}))
+		placed := alloc(s, structs.AllocClientStatusPending)
+		upsert(t, s.cur, 61, placed)
+
+		req := buildAt(t, s, restoredIndex)
+		must.SliceEmpty(t, req.ClientUpdates)
+		must.SliceEmpty(t, req.Lost)
+		must.SliceEmpty(t, req.Evals)
+		must.NoError(t, s.cur.RestoreReconcile(structs.RestoreReconcileRequestType, 70, req))
+		got, err := s.cur.AllocByID(nil, reported.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocClientStatusFailed, got.ClientStatus)
+		got, err = s.cur.AllocByID(nil, placed.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusRun, got.DesiredStatus)
+		must.Eq(t, structs.AllocClientStatusPending, got.ClientStatus)
+		must.Eq(t, uint64(70), got.AllocModifyIndex)
 	})
 
 	t.Run("the reconcile is the same on every server", func(t *testing.T) {

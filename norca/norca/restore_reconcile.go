@@ -95,7 +95,7 @@ func (s *Server) reconcileRestore() {
 		logger.Error("failed to reconcile the clients with the restored state", "error", err)
 		return
 	}
-	req, err := buildRestoreReconcile(p.pre, cur, time.Now().UTC())
+	req, err := buildRestoreReconcile(p.pre, cur, p.restoredIndex, time.Now().UTC())
 	if err != nil {
 		logger.Error("failed to reconcile the clients with the restored state", "error", err)
 		s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
@@ -160,11 +160,15 @@ func countClientTerminal(allocs []*structs.Allocation) int {
 //     evaluation canceled when the restored state lacks it.
 //   - the restored variables that differ from before are written again.
 //
+// Allocations and variables written after the restore (above restoredIndex,
+// the latest index of the restored state) are current: they are only written
+// at the reconcile index.
+//
 // A restored allocation without a copy before the restore counts as garbage
 // collected only when both states are of the same cluster (the same cluster
 // ID): a snapshot of another cluster (a new cluster restored from a
 // snapshot) is not compared that way.
-func buildRestoreReconcile(pre, cur *state.StateSnapshot, now time.Time) (*structs.RestoreReconcileRequest, error) {
+func buildRestoreReconcile(pre, cur *state.StateSnapshot, restoredIndex uint64, now time.Time) (*structs.RestoreReconcileRequest, error) {
 	req := &structs.RestoreReconcileRequest{Now: now.UnixNano()}
 	if pre == nil {
 		return req, nil
@@ -194,6 +198,11 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, now time.Time) (*struc
 		restored := raw.(*structs.Allocation)
 		prev, ok := before[restored.ID]
 		delete(before, restored.ID)
+		if restored.ModifyIndex > restoredIndex {
+			// Written after the restore (a client update, a placement):
+			// current, only written at the reconcile index.
+			continue
+		}
 		job := structs.NamespacedID{Namespace: restored.Namespace, ID: restored.JobID}
 
 		switch {
@@ -280,6 +289,9 @@ func buildRestoreReconcile(pre, cur *state.StateSnapshot, now time.Time) (*struc
 	}
 	for raw := vars.Next(); raw != nil; raw = vars.Next() {
 		v := raw.(*structs.VariableEncrypted)
+		if v.ModifyIndex > restoredIndex {
+			continue
+		}
 		prev, err := pre.GetVariable(nil, v.Namespace, v.Path)
 		if err != nil {
 			return nil, err

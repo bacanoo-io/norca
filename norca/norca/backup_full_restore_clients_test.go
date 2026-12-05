@@ -12,6 +12,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -29,6 +30,10 @@ type restoreClientTest struct {
 	job  *structs.Job
 
 	allocA, allocB, allocU *structs.Allocation
+
+	// checkWindow, when set, replaces the checks of U: writes between the
+	// Raft restore and the reconcile changed it.
+	checkWindow func(store *state.StateStore, index uint64)
 }
 
 func newRestoreClientTest(t *testing.T, srv *Server, call func(method string, args, reply any) error,
@@ -135,10 +140,14 @@ func (rt *restoreClientTest) check(seen *structs.NodeClientAllocsResponse) uint6
 	must.Eq(t, structs.AllocClientStatusLost, a.ClientStatus)
 	must.Eq(t, index, a.AllocModifyIndex)
 
-	u, err := store.AllocByID(nil, rt.allocU.ID)
-	must.NoError(t, err)
-	must.Eq(t, structs.AllocDesiredStatusRun, u.DesiredStatus)
-	must.Eq(t, structs.AllocClientStatusRunning, u.ClientStatus)
+	if rt.checkWindow != nil {
+		rt.checkWindow(store, index)
+	} else {
+		u, err := store.AllocByID(nil, rt.allocU.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocDesiredStatusRun, u.DesiredStatus)
+		must.Eq(t, structs.AllocClientStatusRunning, u.ClientStatus)
+	}
 
 	allocsIndex, err := store.Index("allocs")
 	must.NoError(t, err)

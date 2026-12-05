@@ -26,6 +26,10 @@ type pendingRestore struct {
 	// state the restore moved forward (it had fallen behind, or the
 	// snapshot is of another cluster).
 	pre *state.StateSnapshot
+
+	// restoredIndex is the latest index of the restored state: an object
+	// written above it was written after the restore and is current.
+	restoredIndex uint64
 }
 
 // applyRestorePending keeps or removes the mark of a restore. The mark is
@@ -82,6 +86,7 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 		return
 	}
 	p.pre = pre
+	p.restoredIndex = restoredIndex
 	n.logger.Info("the restore replaced the state; the clients are reconciled with it by the leader",
 		"restore_id", p.restoreID, "index_before", oldIndex, "restored_index", restoredIndex)
 }
