@@ -396,7 +396,15 @@ func restoreCompleted(restored *structs.Allocation) *structs.Allocation {
 }
 
 // jobFinished reports whether the job of an allocation finished its work in
-// the state of before the restore: dead, and not because it was stopped.
+// the state of before the restore: dead, and not stopped.
+//
+// A stopped job counts as not finished, by choice: a job that was dead
+// because it was stopped did not finish its work, and the state cannot tell
+// it from a job that finished and was stopped afterwards (its collected
+// allocation is gone, and a stopped batch allocation reports complete too).
+// So the collected allocation of a job that finished and was then stopped
+// is replaced, and its work runs again: the reconcile prefers running work
+// again to losing unfinished work.
 func jobFinished(pre *state.StateSnapshot, alloc *structs.Allocation) (bool, error) {
 	job, err := pre.JobByID(nil, alloc.Namespace, alloc.JobID)
 	if err != nil {
