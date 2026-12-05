@@ -94,22 +94,45 @@ export default function registerDeploymentRoutes(server) {
       : new Response(200, {}, 'null');
   });
 
+  // The actions answer from norcaDeployments when it has records. Otherwise
+  // they change a deployment model only when it has an approval gate (run
+  // and fail decide it); for the others they keep answering 204 without a
+  // change, as before.
   const act = (name, change) =>
     function (schema, request) {
       const mine = own(schema.db);
-      if (!mine) return new Response(204, {}, '');
-      const d = mine.where((x) => x.ID === request.params.id)[0];
+      const model = mine ? null : schema.deployments.find(request.params.id);
+      if (!mine && !model?.gate) return new Response(204, {}, '');
+      const d = mine
+        ? mine.where((x) => x.ID === request.params.id)[0]
+        : {
+            ID: model.id,
+            Status: model.status,
+            StatusDescription: model.statusDescription,
+            Gate: model.gate,
+            ModifyIndex: model.modifyIndex,
+          };
       if (!d) return error(404, 'deployment not found');
       const payload = body(request);
       if (payload.DeploymentID && payload.DeploymentID !== d.ID)
         return error(400, 'Deployment ID does not match');
-      const result = change(d, payload);
+      const result = change(d, payload, accessorOf(schema, request));
       if (typeof result === 'string') return error(500, result);
-      mine.update(d.id, { ...result, ModifyIndex: (d.ModifyIndex || 0) + 1 });
+      const modifyIndex = (d.ModifyIndex || 0) + 1;
+      if (mine) {
+        mine.update(d.id, { ...result, ModifyIndex: modifyIndex });
+      } else {
+        const update = { modifyIndex };
+        if ('Status' in result) update.status = result.Status;
+        if ('StatusDescription' in result)
+          update.statusDescription = result.StatusDescription;
+        if ('Gate' in result) update.gate = result.Gate;
+        model.update(update);
+      }
       return json({
         EvalID: `eval-${name}`,
         EvalCreateIndex: 1,
-        DeploymentModifyIndex: (d.ModifyIndex || 0) + 1,
+        DeploymentModifyIndex: modifyIndex,
         RevertedJobVersion: null,
         Index: 1,
       });
@@ -118,28 +141,65 @@ export default function registerDeploymentRoutes(server) {
     server.post(`/deployment/${name}/:id`, act(name, change));
     server.put(`/deployment/${name}/:id`, act(name, change));
   };
-  register('run', (d) =>
-    d.Status === 'pending'
-      ? { Status: 'running', StatusDescription: 'Deployment is running' }
-      : `deployment ${d.ID} is ${d.Status}, not pending`
+  const decided = (d, decision, accessor) => ({
+    ...d.Gate,
+    Decision: decision,
+    DecidedBy: accessor,
+    DecidedAt: Date.now() * 1000000,
+  });
+  // Approve: pending -> running with the decision; a second call on a
+  // running deployment is a no-op; a finished or ungated one is an error.
+  register('run', (d, p, accessor) => {
+    if (!d.Gate) return `deployment ${d.ID} has no approval gate`;
+    if (d.Status === 'running') return {};
+    if (d.Status !== 'pending')
+      return `deployment ${d.ID} is ${d.Status} and cannot be approved`;
+    return {
+      Status: 'running',
+      StatusDescription: 'Deployment is running',
+      Gate: decided(d, 'approved', accessor),
+    };
+  });
+  // Reject a pending gated deployment; fail any other one.
+  register('fail', (d, p, accessor) =>
+    d.Status === 'pending' && d.Gate && !d.Gate.Decision
+      ? {
+          Status: 'failed',
+          StatusDescription: 'Deployment rejected',
+          Gate: decided(d, 'rejected', accessor),
+        }
+      : {
+          Status: 'failed',
+          StatusDescription: 'Deployment marked as failed',
+        }
   );
-  register('fail', () => ({
-    Status: 'failed',
-    StatusDescription: 'Deployment marked as failed',
-  }));
-  register('pause', (d, p) => ({
-    Status: p.Pause ? 'paused' : 'running',
-    StatusDescription: p.Pause
-      ? 'Deployment is paused'
-      : 'Deployment is running',
-  }));
+  register('pause', (d, p) =>
+    d.Status === 'pending'
+      ? `deployment ${d.ID} is pending: it waits for approval`
+      : {
+          Status: p.Pause ? 'paused' : 'running',
+          StatusDescription: p.Pause
+            ? 'Deployment is paused'
+            : 'Deployment is running',
+        }
+  );
   register('promote', (d) => {
+    if (d.Status === 'pending')
+      return `deployment ${d.ID} is pending: it waits for approval`;
     const groups = {};
     Object.entries(d.TaskGroups || {}).forEach(([k, g]) => {
       groups[k] = { ...g, Promoted: true };
     });
     return { TaskGroups: groups };
   });
+}
+
+// The accessor ID of the request's token (the decision's DecidedBy); empty
+// without a token, as with ACLs off.
+function accessorOf(schema, request) {
+  const secret = request.requestHeaders['X-Nomad-Token'];
+  const token = secret && schema.tokens?.findBy({ secretId: secret });
+  return token?.accessorId || '';
 }
 
 function deployment(region, id, status, extra = {}) {
@@ -177,10 +237,15 @@ function deployment(region, id, status, extra = {}) {
   };
 }
 
+// The token accessor that decided the seeded approved deployment.
+export const SEED_APPROVER = 'b2f6c1e0-0000-4000-8000-00000000a11c';
+
 /**
  * Seeds deployments of the regions: a running deployment of job web in
  * eu-west, one of job api v42 in us-east with canaries that wait for
- * promotion, and a finished deployment of worker in eu-west.
+ * promotion, a finished deployment of worker in eu-west, and in eu-west the
+ * deployments of the gated job billing: v8 waits for approval, v7 was
+ * approved and succeeded.
  */
 export function seedDeployments(server) {
   const c = collection(server.db, 'norcaDeployments');
@@ -227,6 +292,49 @@ export function seedDeployments(server) {
       JobVersion: 17,
       StatusDescription: 'Deployment completed successfully',
       CreateIndex: 150,
+    })
+  );
+  const now = Date.now();
+  c.insert(
+    deployment('eu-west', 'd-bl-0000-0000-0000-000000000008', 'pending', {
+      JobID: 'billing',
+      JobVersion: 8,
+      StatusDescription: 'Deployment is waiting for approval',
+      CreateIndex: 230,
+      TaskGroups: {
+        web: {
+          AutoRevert: true,
+          AutoPromote: false,
+          ProgressDeadline: 600e9,
+          Promoted: false,
+          PlacedCanaries: null,
+          DesiredCanaries: 0,
+          DesiredTotal: 3,
+          PlacedAllocs: 0,
+          HealthyAllocs: 0,
+          UnhealthyAllocs: 0,
+        },
+      },
+      Gate: {
+        WaitingSince: (now - 90 * 60 * 1000) * 1e6,
+        Decision: '',
+        DecidedBy: '',
+        DecidedAt: 0,
+      },
+    })
+  );
+  c.insert(
+    deployment('eu-west', 'd-bl-0000-0000-0000-000000000007', 'successful', {
+      JobID: 'billing',
+      JobVersion: 7,
+      StatusDescription: 'Deployment completed successfully',
+      CreateIndex: 180,
+      Gate: {
+        WaitingSince: (now - 26 * 3600 * 1000) * 1e6,
+        Decision: 'approved',
+        DecidedBy: SEED_APPROVER,
+        DecidedAt: (now - 25 * 3600 * 1000) * 1e6,
+      },
     })
   );
 }

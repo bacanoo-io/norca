@@ -132,4 +132,39 @@ module('Unit | Serializer | Deployment', function (hooks) {
       );
     });
   });
+
+  test('normalization: the approval gate gets its times as dates', async function (assert) {
+    const waiting = this.subject().normalize(DeploymentModel, {
+      ID: 'gated',
+      JobID: 'web',
+      Status: 'pending',
+      Gate: {
+        WaitingSince: 1764932400123456789,
+        Decision: '',
+        DecidedBy: '',
+        DecidedAt: 0,
+      },
+    }).data.attributes.gate;
+    assert.deepEqual(waiting, {
+      waitingSince: new Date(1764932400123),
+      decision: '',
+      decidedBy: '',
+      decidedAt: null,
+    });
+
+    const decided = this.subject().normalize(DeploymentModel, {
+      ID: 'gated',
+      JobID: 'web',
+      Status: 'running',
+      Gate: {
+        WaitingSince: 1764932400000000000,
+        Decision: 'approved',
+        DecidedBy: 'accessor-1',
+        DecidedAt: 1764936000000000000,
+      },
+    }).data.attributes.gate;
+    assert.equal(decided.decision, 'approved');
+    assert.equal(decided.decidedBy, 'accessor-1');
+    assert.deepEqual(decided.decidedAt, new Date(1764936000000));
+  });
 });

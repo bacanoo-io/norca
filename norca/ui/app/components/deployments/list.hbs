@@ -50,7 +50,7 @@
             </r.Cell>
             <r.Cell @key="JobVersion">v{{d.JobVersion}}</r.Cell>
             <r.Cell @key="region"><span class="norca-region">{{d.region}}</span></r.Cell>
-            <r.Cell @key="Status"><Ui::StatusIndicator @status={{d.Status}} data-test-deployment-status /></r.Cell>
+            <r.Cell @key="Status"><Deployments::Status @status={{d.Status}} @waitsForApproval={{d.waitsForApproval}} data-test-deployment-status /></r.Cell>
             <r.Cell @key="progress.healthy" class="w-25">
               <div class="small text-secondary">{{d.progress.healthy}} of {{d.progress.desired}}</div>
               <Ui::StackedBar @label={{concat "Deployment of " d.JobID}} @segments={{d.progress.segments}} />

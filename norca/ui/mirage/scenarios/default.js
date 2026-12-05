@@ -267,6 +267,25 @@ function smallCluster(server) {
 
   //#endregion Active Deployment
 
+  //#region Approval gate
+
+  // A job with gate { approval = true } whose new version waits for approval.
+  const gatedJob = server.create('job', 'withGate', {
+    name: 'gated-web',
+    id: 'gated-web',
+    namespaceId: 'default',
+    type: 'service',
+    createAllocations: true,
+    shallow: true,
+    noDeployments: true, // manually created below
+  });
+  server.create('deployment', 'waitingForApproval', {
+    jobId: gatedJob.id,
+    versionNumber: 1,
+  });
+
+  //#endregion Approval gate
+
   server.create('job', {
     name: 'hcl-definition-job',
     id: 'display-hcl',

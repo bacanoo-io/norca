@@ -15,6 +15,9 @@
       {{#if @job.meta.structured.pack}}
         <Ui::Badge @icon="package" @color="purple" data-test-pack-tag>Pack</Ui::Badge>
       {{/if}}
+      {{#if @job.hasApprovalGate}}
+        <Ui::Badge @icon="shield-lock" @color="azure" title="Every submitted version waits for approval" data-test-job-gate>Approval gate</Ui::Badge>
+      {{/if}}
     </span>
   </:title>
   <:subtitle>

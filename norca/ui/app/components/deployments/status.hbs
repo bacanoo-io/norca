@@ -1,0 +1,13 @@
+{{!--
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+
+  The status of a deployment; one that waits for approval says so.
+
+    <Deployments::Status @status={{d.Status}} @waitsForApproval={{d.waitsForApproval}} />
+--}}
+{{#if @waitsForApproval}}
+  <Ui::StatusIndicator @status="pending" @tone="warning" @label="waiting for approval" ...attributes />
+{{else}}
+  <Ui::StatusIndicator @status={{@status}} @label={{@label}} ...attributes />
+{{/if}}

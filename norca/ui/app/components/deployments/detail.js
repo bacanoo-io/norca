@@ -6,6 +6,7 @@
 import Component from '@glimmer/component';
 import { tracked } from '@glimmer/tracking';
 import { inject as service } from '@ember/service';
+import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
@@ -13,11 +14,14 @@ import {
   getDeployment,
   deploymentAllocations,
   progressSegments,
+  deploymentGate,
+  waitsForApproval,
 } from 'nomad-ui/utils/deployments';
 import { formatNs } from 'nomad-ui/utils/scaling';
 
 /**
- * A deployment: its task groups (desired, placed, healthy, canaries and
+ * A deployment: its approval gate (waiting, with approve and reject, or the
+ * decision), its task groups (desired, placed, healthy, canaries and
  * promotion) and its allocations.
  */
 export default class DeploymentsDetail extends Component {
@@ -37,6 +41,14 @@ export default class DeploymentsDetail extends Component {
   get jobRouteId() {
     const d = this.deployment;
     return d ? `${d.JobID}@${d.Namespace || 'default'}` : '';
+  }
+
+  get gate() {
+    return deploymentGate(this.deployment);
+  }
+
+  get waitsForApproval() {
+    return waitsForApproval(this.deployment?.Status, this.gate);
   }
 
   get progress() {
@@ -101,6 +113,11 @@ export default class DeploymentsDetail extends Component {
     } finally {
       this.isLoading = false;
     }
+  }
+
+  @action
+  reload() {
+    return this.load();
   }
 
   setup = modifier((element, [id, region]) => {

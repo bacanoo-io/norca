@@ -11,6 +11,11 @@
       <Ui::Icon @name="arrow-right" @size="sm" />
     </LinkTo>
   </h4>
-  <Ui::StatusIndicator @status={{this.status}} @label={{capitalize this.status}} />
+  <Deployments::Status
+    @status={{this.status}}
+    @label={{capitalize this.status}}
+    @waitsForApproval={{this.deployment.waitsForApproval}}
+    data-test-latest-deployment-status
+  />
   <p class="m-0">{{this.healthyAllocs}}/{{this.desiredTotal}} Healthy</p>
 </section>

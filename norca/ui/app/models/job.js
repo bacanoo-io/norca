@@ -33,6 +33,16 @@ export default class Job extends Model {
 
   @fragment('structured-attributes') meta;
 
+  // The approval gate (gate { approval = true }), and the server's mark on
+  // the job version: its deployment waits for approval (a version that
+  // removes the gate block is gated too).
+  @fragment('job-gate') gate;
+  @attr('boolean') gated;
+
+  get hasApprovalGate() {
+    return !!this.gate?.approval;
+  }
+
   get isPack() {
     return !!this.meta?.structured?.pack;
   }
