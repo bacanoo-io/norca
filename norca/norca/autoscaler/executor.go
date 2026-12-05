@@ -30,6 +30,10 @@ type JobScaler interface {
 // the job is running.
 const errActiveDeployment = "job scaling blocked due to active deployment"
 
+// errGateWaits ends the scaling error of Job.Scale while the deployment of
+// the job waits for approval.
+const errGateWaits = "the deployment waits for approval"
+
 // executor turns scaling decisions into Job.Scale calls. It applies the
 // cluster-wide rate limit and the per task group oscillation protection, and
 // tracks the cooldowns that are not visible in the scaling_event table.
@@ -194,6 +198,9 @@ func (e *executor) execute(c *compiledPolicy, t *targetState, action sdk.Scaling
 		if strings.Contains(err.Error(), errActiveDeployment) {
 			metrics.IncrCounter([]string{"autoscaler", "scale", "noop"}, 1)
 			logger.Debug("skipping scaling due to active deployment")
+			if strings.Contains(err.Error(), errGateWaits) {
+				return HoldGate, nil
+			}
 			return HoldDeployment, nil
 		}
 		metrics.IncrCounter([]string{"autoscaler", "scale", "error"}, 1)

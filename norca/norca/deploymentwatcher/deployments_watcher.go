@@ -382,25 +382,27 @@ func (w *Watcher) PauseDeployment(req *structs.DeploymentPauseRequest, resp *str
 	return watcher.PauseDeployment(req, resp)
 }
 
-// FailDeployment is used to fail the deployment.
-func (w *Watcher) FailDeployment(req *structs.DeploymentFailRequest, resp *structs.DeploymentUpdateResponse) error {
+// FailDeployment is used to fail the deployment. A deployment that waits for
+// approval is rejected; decidedBy is the accessor ID of the token that
+// rejects it (empty with ACLs disabled).
+func (w *Watcher) FailDeployment(req *structs.DeploymentFailRequest, decidedBy string, resp *structs.DeploymentUpdateResponse) error {
 	watcher, err := w.getOrCreateWatcher(req.DeploymentID)
 	if err != nil {
 		return err
 	}
 
-	return watcher.FailDeployment(req, resp)
+	return watcher.FailDeployment(req, decidedBy, resp)
 }
 
-// RunDeployment moves a pending deployment to running. It refuses a
-// deployment that is not pending.
-func (w *Watcher) RunDeployment(req *structs.DeploymentRunRequest, resp *structs.DeploymentUpdateResponse) error {
+// RunDeployment approves a deployment that waits for approval; decidedBy is
+// the accessor ID of the token that approves it (empty with ACLs disabled).
+func (w *Watcher) RunDeployment(req *structs.DeploymentRunRequest, decidedBy string, resp *structs.DeploymentUpdateResponse) error {
 	watcher, err := w.getOrCreateWatcher(req.DeploymentID)
 	if err != nil {
 		return err
 	}
 
-	return watcher.RunDeployment(req, resp)
+	return watcher.RunDeployment(req, decidedBy, resp)
 }
 
 // createUpdate commits the given allocation desired transition and evaluation

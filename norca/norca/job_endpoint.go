@@ -145,15 +145,26 @@ func checkJobEnforceIndex(existing *structs.Job, enforce bool, jmi uint64) error
 
 // Register is used to upsert a job for scheduling
 func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse) error {
+	return j.register(args, reply, true)
+}
+
+// register registers a job. With gate, the new version is marked gated
+// (Job.Gated) when gatedVersion says so; Job.Revert registers without it, as
+// a revert is itself the operator's decision.
+func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse, gate bool) error {
 	authErr := j.srv.Authenticate(j.ctx, args)
 
 	// The evaluation and the scaling fields of the request are the server's:
 	// Job.Register creates the evaluation itself, and only Job.Scale, which
 	// applies its request without this endpoint, sets ScaleGroup and
-	// ScalingEvent. A caller's values would reach the FSM unchecked.
+	// ScalingEvent. A caller's values would reach the FSM unchecked. So is
+	// the mark of the approval gate (Norca), set below.
 	args.Eval = nil
 	args.ScaleGroup = ""
 	args.ScalingEvent = nil
+	if args.Job != nil {
+		args.Job.Gated = false
+	}
 
 	// The server that receives the job checks it first (Norca): an early
 	// rejection, and the dry run of the placements.
@@ -444,6 +455,13 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		reply.EvalID = eval.ID
 	}
 
+	// Mark the version whose deployment waits for approval (Norca).
+	if gate {
+		if args.Job.Gated, err = gatedVersion(snap, existingJob, args.Job); err != nil {
+			return err
+		}
+	}
+
 	// Check if the job has changed at all
 	specChanged := existingJob.SpecChanged(args.Job)
 
@@ -719,8 +737,9 @@ func (j *Job) Revert(args *structs.JobRevertRequest, reply *structs.JobRegisterR
 		reg.JobModifyIndex = cur.JobModifyIndex
 	}
 
-	// Register the version.
-	return j.Register(reg, reply)
+	// Register the version; a revert is not gated, the command is itself
+	// the operator's decision.
+	return j.register(reg, reply, false)
 }
 
 // Stable is used to mark the job version as stable
@@ -1219,6 +1238,9 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 
 		isOwn := isAutoscalerScaling(group, byAutoscaler, j.srv.autoscalerDefaultEngine())
 		if scaleBlockedByDeployment(deployment, job, group, prevCount, *args.Count, isOwn) {
+			if deployment.WaitsForApproval() {
+				return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment: the deployment waits for approval")
+			}
 			return structs.NewErrRPCCoded(400, "job scaling blocked due to active deployment")
 		}
 
@@ -1963,6 +1985,15 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 
 	if err := propagateScalingPolicyIDs(oldJob, args.Job); err != nil {
 		return err
+	}
+
+	// Whether the registration would wait for approval (Norca): a version
+	// is registered only when the spec changed.
+	args.Job.Gated = false
+	if oldJob == nil || oldJob.SpecChanged(args.Job) {
+		if reply.Gated, err = gatedVersion(snap, oldJob, args.Job); err != nil {
+			return err
+		}
 	}
 
 	if diffOnly {

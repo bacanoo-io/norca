@@ -386,6 +386,12 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// No scaling during an active deployment, unless the policy allows
 	// scaling up during deployments and no canary waits for promotion.
 	upOnly := false
+	if t.gateWaits {
+		metrics.IncrCounter([]string{"autoscaler", "evaluate", "gate"}, 1)
+		logger.Debug("skipping evaluation, the deployment waits for approval")
+		eval.held(HoldGate, "the deployment waits for approval")
+		return nil
+	}
 	if t.deploymentActive {
 		if c.scaleDuringDeployment != structs.ScaleDuringDeploymentUpOnly || t.unpromotedCanary {
 			metrics.IncrCounter([]string{"autoscaler", "evaluate", "deployment"}, 1)

@@ -120,6 +120,10 @@ type targetState struct {
 	deploymentActive bool
 	unpromotedCanary bool
 
+	// gateWaits is set while the deployment of the current job waits for
+	// approval (Norca): the target is held, scaling up included.
+	gateWaits bool
+
 	// events are the scaling events of the task group, newest first.
 	events []*structs.ScalingEvent
 }
@@ -195,6 +199,7 @@ func readTarget(store *state.StateStore, key targetKey) (*targetState, error) {
 	}
 	if deployment != nil && deployment.Active() && deployment.JobCreateIndex == job.CreateIndex {
 		t.deploymentActive = true
+		t.gateWaits = deployment.Status == structs.DeploymentStatusPending
 		for _, ds := range deployment.TaskGroups {
 			if ds != nil && ds.DesiredCanaries > 0 && !ds.Promoted {
 				t.unpromotedCanary = true

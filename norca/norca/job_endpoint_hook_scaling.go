@@ -105,14 +105,16 @@ func isAutoscalerScaling(group *structs.TaskGroup, byAutoscaler bool, defaultEng
 // group's policy is "up_only" and no canary waits for promotion. A policy
 // that does not set it allows the built-in autoscaler's own scaling of a
 // policy of its engine (isOwn) to scale up, and nothing else
-// (autoscaler.ScaleDuringDeployment).
+// (autoscaler.ScaleDuringDeployment). A deployment that waits for approval
+// blocks all scaling, the autoscaler's own too (Norca): nothing of the
+// version is placed before an operator approves it.
 func scaleBlockedByDeployment(deployment *structs.Deployment, job *structs.Job,
 	group *structs.TaskGroup, prev, count int64, isOwn bool) bool {
 
 	if deployment == nil || !deployment.Active() || deployment.JobCreateIndex != job.CreateIndex {
 		return false
 	}
-	if group.Scaling == nil || count <= prev {
+	if deployment.Status == structs.DeploymentStatusPending || group.Scaling == nil || count <= prev {
 		return true
 	}
 	// Policies stored before the typed policy existed only have the

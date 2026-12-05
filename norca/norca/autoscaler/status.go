@@ -34,6 +34,7 @@ const (
 	HoldNotReady   = "not ready"  // the job is stopped or the object is being deleted
 	HoldDeployment = "deployment" // a deployment of the job runs
 	HoldCanary     = "canary"     // canaries wait for promotion
+	HoldGate       = "gate"       // the deployment waits for approval
 	HoldCooldown   = "cooldown"   // cooldown after a change of the count
 	HoldSuspended  = "suspended"  // suspended for oscillating
 	HoldSettling   = "settling"   // scale down held: the target does not run what was asked for

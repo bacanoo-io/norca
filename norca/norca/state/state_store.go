@@ -4711,11 +4711,21 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 		return fmt.Errorf("Deployment %q has terminal status %q:", deployment.ID, deployment.Status)
 	}
 
+	// A decision on the approval gate (Norca) applies only to a deployment
+	// that still waits for it: of two decisions that raced, the second
+	// fails.
+	if u.Gate != nil && !deployment.WaitsForApproval() {
+		return fmt.Errorf("Deployment %q no longer waits for approval: its status is %q", deployment.ID, deployment.Status)
+	}
+
 	// Apply the new status
 	copy := deployment.Copy()
 	copy.Status = u.Status
 	copy.StatusDescription = u.StatusDescription
 	copy.ModifyIndex = index
+	if u.Gate != nil {
+		copy.Gate = u.Gate.Copy()
+	}
 
 	// Insert the deployment
 	if err := txn.Insert("deployment", copy); err != nil {

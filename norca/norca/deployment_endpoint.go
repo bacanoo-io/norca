@@ -146,8 +146,27 @@ func (d *Deployment) Fail(args *structs.DeploymentFailRequest, reply *structs.De
 		return structs.ErrDeploymentTerminalNoFail
 	}
 
-	// Call into the deployment watcher
-	return d.srv.deploymentWatcher.FailDeployment(args, reply)
+	// Call into the deployment watcher; a deployment that waits for
+	// approval is rejected (Norca).
+	return d.srv.deploymentWatcher.FailDeployment(args, d.gateDecider(args.GetIdentity()), reply)
+}
+
+// gateDecider returns who decides on an approval gate (Norca): the accessor
+// ID of the request's ACL token, empty with ACLs disabled.
+func (d *Deployment) gateDecider(identity *structs.AuthenticatedIdentity) string {
+	if !d.srv.config.ACLEnabled {
+		return ""
+	}
+	if token := identity.GetACLToken(); token != nil {
+		return token.AccessorID
+	}
+	return ""
+}
+
+// errDeploymentWaitsForApproval is the error of the operations that do not
+// apply to a deployment that waits for approval (Norca).
+func errDeploymentWaitsForApproval(id string) error {
+	return fmt.Errorf("deployment %q waits for approval: approve it with \"norca deployment run\" or reject it with \"norca deployment fail\"", id)
 }
 
 // Pause is used to pause a deployment
@@ -197,6 +216,12 @@ func (d *Deployment) Pause(args *structs.DeploymentPauseRequest, reply *structs.
 		return structs.ErrDeploymentTerminalNoResume
 	}
 
+	// Neither pausing nor resuming applies to a deployment that waits for
+	// approval: resuming it would open its gate.
+	if deploy.Status == structs.DeploymentStatusPending {
+		return errDeploymentWaitsForApproval(deploy.ID)
+	}
+
 	// Call into the deployment watcher
 	return d.srv.deploymentWatcher.PauseDeployment(args, reply)
 }
@@ -243,12 +268,16 @@ func (d *Deployment) Promote(args *structs.DeploymentPromoteRequest, reply *stru
 	if !deploy.Active() {
 		return structs.ErrDeploymentTerminalNoPromote
 	}
+	if deploy.Status == structs.DeploymentStatusPending {
+		return errDeploymentWaitsForApproval(deploy.ID)
+	}
 
 	// Call into the deployment watcher
 	return d.srv.deploymentWatcher.PromoteDeployment(args, reply)
 }
 
-// Run is used to start a pending deployment
+// Run approves a deployment that waits for approval (Norca): it moves from
+// pending to running, with the decision recorded in its gate.
 func (d *Deployment) Run(args *structs.DeploymentRunRequest, reply *structs.DeploymentUpdateResponse) error {
 	authErr := d.srv.Authenticate(d.ctx, args)
 	if done, err := d.srv.forward("Deployment.Run", args, args, reply); done {
@@ -292,7 +321,7 @@ func (d *Deployment) Run(args *structs.DeploymentRunRequest, reply *structs.Depl
 	}
 
 	// Call into the deployment watcher
-	return d.srv.deploymentWatcher.RunDeployment(args, reply)
+	return d.srv.deploymentWatcher.RunDeployment(args, d.gateDecider(args.GetIdentity()), reply)
 }
 
 // SetAllocHealth is used to set the health of allocations that are part of the
