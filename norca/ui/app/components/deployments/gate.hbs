@@ -55,13 +55,13 @@
         <span>Rejected</span>
       {{/if}}
       {{#if @gate.decidedBy}}
-        <span>by token <span class="font-monospace" data-test-gate-decided-by>{{@gate.decidedBy}}</span></span>
+        <span>by {{if this.decidedByToken "token "}}<span class="font-monospace" data-test-gate-decided-by>{{@gate.decidedBy}}</span></span>
       {{/if}}
       {{#if @gate.decidedAt}}
         <span data-test-gate-decided-at>on {{format-ts @gate.decidedAt}}</span>
       {{/if}}
       {{#unless @gate.decidedBy}}
-        <span class="text-secondary">(ACLs are off, so no token is recorded)</span>
+        <span class="text-secondary" data-test-gate-no-decider>(no decider was recorded)</span>
       {{/unless}}
     </p>
   {{/if}}

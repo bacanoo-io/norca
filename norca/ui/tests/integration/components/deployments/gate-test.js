@@ -175,10 +175,11 @@ module('Integration | Component | deployments/gate', function (hooks) {
   });
 
   test('a decided gate shows the decision, who and when', async function (assert) {
+    const accessor = '3f2b6c1e-8d4a-4f0e-9b1c-2a7d5e6f8a90';
     this.gate = {
       waitingSince: new Date(2026, 11, 1, 9, 0, 0),
       decision: 'approved',
-      decidedBy: 'acc-123',
+      decidedBy: accessor,
       decidedAt: new Date(2026, 11, 1, 10, 30, 0),
     };
     await render(hbs`<Deployments::Gate
@@ -187,20 +188,55 @@ module('Integration | Component | deployments/gate', function (hooks) {
 
     assert.dom('[data-test-gate-approve]').doesNotExist();
     assert.dom('[data-test-gate-decision="approved"]').includesText('Approved');
-    assert.dom('[data-test-gate-decided-by]').hasText('acc-123');
+    assert
+      .dom('[data-test-gate-decision="approved"]')
+      .includesText(`by token ${accessor}`);
+    assert.dom('[data-test-gate-decided-by]').hasText(accessor);
     assert.dom('[data-test-gate-decided-at]').includesText('Dec 01');
     assert.dom('[data-test-gate-decided-at]').includesText('10:30:00');
+    assert.dom('[data-test-gate-no-decider]').doesNotExist();
+  });
 
-    this.set('gate', {
-      ...this.gate,
+  test('a decision by a workload identity shows the identity as given', async function (assert) {
+    this.gate = {
+      waitingSince: new Date(2026, 11, 1, 9, 0, 0),
+      decision: 'rejected',
+      decidedBy: 'wi:prod/deployer/a1b2c3',
+      decidedAt: new Date(2026, 11, 1, 10, 30, 0),
+    };
+    await render(hbs`<Deployments::Gate
+      @deploymentId="d-1" @status="failed" @gate={{this.gate}}
+      @jobName="web" @version={{4}} @region="" />`);
+
+    assert.dom('[data-test-gate-decision="rejected"]').includesText('Rejected');
+    assert
+      .dom('[data-test-gate-decision="rejected"]')
+      .includesText('by wi:prod/deployer/a1b2c3');
+    assert
+      .dom('[data-test-gate-decision="rejected"]')
+      .doesNotIncludeText('token');
+    assert
+      .dom('[data-test-gate-decided-by]')
+      .hasText('wi:prod/deployer/a1b2c3');
+    assert.dom('[data-test-gate-no-decider]').doesNotExist();
+  });
+
+  test('a decision without a recorded decider says only that', async function (assert) {
+    this.gate = {
+      waitingSince: new Date(2026, 11, 1, 9, 0, 0),
       decision: 'rejected',
       decidedBy: '',
-    });
-    assert.dom('[data-test-gate-decision="rejected"]').includesText('Rejected');
+      decidedAt: new Date(2026, 11, 1, 10, 30, 0),
+    };
+    await render(hbs`<Deployments::Gate
+      @deploymentId="d-1" @status="failed" @gate={{this.gate}}
+      @jobName="web" @version={{4}} @region="" />`);
+
     assert.dom('[data-test-gate-decided-by]').doesNotExist();
     assert
-      .dom('[data-test-gate-decision]')
-      .includesText('ACLs are off, so no token is recorded');
+      .dom('[data-test-gate-no-decider]')
+      .hasText('(no decider was recorded)');
+    assert.dom('[data-test-gate-decision]').doesNotIncludeText('ACL');
   });
 
   test('@showDecision={{false}} hides the decision', async function (assert) {

@@ -212,6 +212,9 @@ module('Acceptance | deployments', function (hooks) {
     assert.dom('[data-test-gate-approve]').doesNotExist();
     assert.dom('[data-test-gate-decision="approved"]').includesText('Approved');
     assert.dom('[data-test-gate-decided-by]').hasText(SEED_APPROVER);
+    assert
+      .dom('[data-test-gate-decision]')
+      .includesText(`by token ${SEED_APPROVER}`);
     assert.dom('[data-test-gate-decided-at]').exists();
   });
 
