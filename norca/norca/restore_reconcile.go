@@ -394,14 +394,14 @@ func restoreCompleted(restored *structs.Allocation) *structs.Allocation {
 	}
 }
 
-// jobFinished reports whether the job of an allocation was dead in the state
-// of before the restore.
+// jobFinished reports whether the job of an allocation finished its work in
+// the state of before the restore: dead, and not because it was stopped.
 func jobFinished(pre *state.StateSnapshot, alloc *structs.Allocation) (bool, error) {
 	job, err := pre.JobByID(nil, alloc.Namespace, alloc.JobID)
 	if err != nil {
 		return false, err
 	}
-	return job != nil && job.Status == structs.JobStatusDead, nil
+	return job != nil && job.Status == structs.JobStatusDead && !job.Stop, nil
 }
 
 // sameClusterHistory reports whether two states are of the same cluster.

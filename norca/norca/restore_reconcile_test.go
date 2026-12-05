@@ -332,6 +332,47 @@ func TestFSM_RestorePendingMark(t *testing.T) {
 		must.Nil(t, p.pre)
 	})
 
+	t.Run("a catch-up snapshot keeps the restored index", func(t *testing.T) {
+		// Re-review finding M1: a follower kept the state of before, then
+		// installs a newer snapshot of the leader to catch up, which holds
+		// writes made after the restore below its latest index.
+		fsm := testFSM(t)
+		register(fsm, 1000)
+		backup := fsmPersist(t, fsm)
+		register(fsm, 1050)
+		pending(fsm, "r1", 1100)
+		fsmRestore(t, fsm, backup)
+
+		ahead := testFSM(t)
+		register(ahead, 1000)
+		register(ahead, 1300) // a write after the restore, on the leader
+		fsmRestore(t, fsm, fsmPersist(t, ahead))
+
+		p := fsm.pendingRestoreMark()
+		must.NotNil(t, p)
+		must.NotNil(t, p.pre)
+		must.Eq(t, uint64(1000), p.restoredIndex)
+	})
+
+	t.Run("a snapshot holding a later restore's reconcile removes the mark", func(t *testing.T) {
+		// Re-review finding M4: a follower applied the mark of r2 but
+		// neither its reconcile nor the mark of r3; it then installs a
+		// snapshot of the same cluster that holds the reconcile of r3.
+		leader := testFSM(t)
+		fsmApply(t, leader, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "c1", CreateTime: 1}, 5)
+		register(leader, 10)
+		fsmApply(t, leader, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+			&structs.RestoreReconcileRequest{RestoreID: "r3", PrepareIndex: 250}, 300)
+		snap := fsmPersist(t, leader)
+
+		fsm := testFSM(t)
+		fsmApply(t, fsm, structs.ClusterMetadataRequestType, &structs.ClusterMetadata{ClusterID: "c1", CreateTime: 1}, 5)
+		register(fsm, 10)
+		pending(fsm, "r2", 100)
+		fsmRestore(t, fsm, snap)
+		must.Nil(t, fsm.pendingRestoreMark())
+	})
+
 	t.Run("a snapshot taken after the reconcile removes the mark", func(t *testing.T) {
 		// A server that replays the mark from its log and then installs a
 		// snapshot that already has the reconcile.
@@ -693,6 +734,27 @@ func TestBuildRestoreReconcile(t *testing.T) {
 		must.Eq(t, structs.AllocClientStatusComplete, req.ClientUpdates[0].ClientStatus)
 		must.Eq(t, 1, stats.completed)
 		must.Eq(t, 0, stats.replaced)
+	})
+
+	t.Run("a batch allocation of a stopped job collected since is replaced", func(t *testing.T) {
+		// Re-review finding M3: a job dead because it was stopped did not
+		// finish its work; the restored job is not stopped.
+		s := setup(t, true)
+		collected := alloc(s, structs.AllocClientStatusRunning)
+		upsert(t, s.cur, 30, collected)
+		upsert(t, s.pre, 30, alloc(s, structs.AllocClientStatusComplete))
+		stopped := s.job.Copy()
+		stopped.Stop = true
+		must.NoError(t, s.pre.UpsertJob(structs.MsgTypeTestSetup, 40, nil, stopped))
+		job, err := s.pre.JobByID(nil, s.job.Namespace, s.job.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.JobStatusDead, job.Status)
+		must.True(t, job.Stop)
+
+		req, stats := buildStats(t, s)
+		must.Eq(t, []string{collected.ID}, req.Lost)
+		must.Eq(t, 1, stats.replaced)
+		must.Eq(t, 0, stats.completed)
 	})
 
 	t.Run("the counts of the summary", func(t *testing.T) {

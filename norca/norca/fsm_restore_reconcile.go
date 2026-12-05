@@ -75,7 +75,7 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 	if p == nil {
 		return
 	}
-	if restoreReconciled(restored, p) {
+	if restoreReconciled(old, restored, p) {
 		n.pendingRestore = nil
 		return
 	}
@@ -87,8 +87,15 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 	if err != nil {
 		return
 	}
-	// What is above the latest restored state was written after it.
-	p.restoredIndex = restoredIndex
+	// What is above the latest restored state was written after it. With
+	// the state of before kept, the lowest restored index stays: a snapshot
+	// installed to catch up holds writes made after the restore below its
+	// latest index.
+	if p.pre != nil {
+		p.restoredIndex = min(p.restoredIndex, restoredIndex)
+	} else {
+		p.restoredIndex = restoredIndex
+	}
 	if restoredIndex >= oldIndex || p.pre != nil {
 		// Moved forward, or a second restore before the reconcile: the
 		// state of before the first is kept.
@@ -105,15 +112,32 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 }
 
 // restoreReconciled reports whether a restored state was already reconciled
-// for the restore of a mark: its cluster metadata names the restore. Without
-// a restore named there, a reconcile index at or above the mark's index tells
-// it.
-func restoreReconciled(restored *state.StateStore, p *pendingRestore) bool {
-	if meta, err := restored.ClusterMetadata(nil); err == nil && meta != nil && meta.RestoreID != "" {
-		return meta.RestoreID == p.restoreID
+// for the restore of a mark, or after it: its cluster metadata names the
+// restore, or the state is of the same cluster and a reconcile at or above
+// the mark's index is in it (a later restore's). A snapshot of another
+// cluster (restore-bootstrap) resolves only its own restore's mark.
+func restoreReconciled(old, restored *state.StateStore, p *pendingRestore) bool {
+	meta, err := restored.ClusterMetadata(nil)
+	if err != nil {
+		return false
+	}
+	if meta != nil && meta.RestoreID == p.restoreID {
+		return true
+	}
+	if clusterIDOf(old) != clusterIDOf(restored) {
+		return false
 	}
 	done, err := restored.Index(state.IndexRestoreReconcile)
 	return err == nil && done >= p.prepareIndex
+}
+
+// clusterIDOf returns the cluster ID of a state, empty without one.
+func clusterIDOf(store *state.StateStore) string {
+	meta, err := store.ClusterMetadata(nil)
+	if err != nil || meta == nil {
+		return ""
+	}
+	return meta.ClusterID
 }
 
 // pendingRestoreMark returns the pending restore mark, nil without one.
