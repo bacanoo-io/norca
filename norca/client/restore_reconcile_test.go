@@ -292,6 +292,17 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 	must.NoError(t, fresh.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
 		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotated))
 
+	// Restarting the agent with its state is not enough: its runner of A
+	// keeps an index above the restored allocation's, so the client would
+	// not pull the new cluster's changes to A (client.go watchAllocations,
+	// util.go diffAllocs).
+	restoredA, err := fresh.State().AllocByID(nil, allocA.ID)
+	must.NoError(t, err)
+	runnerA, err := c1.getAllocRunner(allocA.ID)
+	must.NoError(t, err)
+	must.Greater(t, restoredA.AllocModifyIndex, runnerA.Alloc().AllocModifyIndex,
+		must.Sprint("the surviving runner's index is above the restored allocation's"))
+
 	// The procedure: stop the agent (its tasks stop with the host or by
 	// hand), keep the node identity, remove the client state and the alloc
 	// directory, start the agent against the new servers.

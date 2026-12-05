@@ -70,6 +70,20 @@ Usage: norca operator backup restore-bootstrap [options] -from <url>
   references of the jobs are not rewritten. The cluster must be new: one
   server and no jobs, unless -force is given.
 
+  Clients that survived the loss of the old servers do not converge to the
+  new cluster by themselves: they saw the indexes of the old cluster, above
+  the new cluster's. Left running, such a client gets nothing, not even new
+  work, while its heartbeats keep its node ready; restarted with its state,
+  it misses the changes to the allocations it already runs. For each one:
+  save its dynamic node metadata ('norca node meta read -json'), stop the
+  agent, restart the host (or stop the tasks the agent left running and
+  unmount their alloc directory mounts), remove the client state (in
+  client.state_dir, by default <data_dir>/client: 'state' or 'state.db')
+  and the alloc directory (client.alloc_dir, by default <data_dir>/alloc)
+  but keep 'client-id' and 'secret-id' in the state dir (the node's identity
+  in the restored state), point the agent at the new servers, start it and
+  apply the saved metadata again ('norca node meta apply').
+
 General Options:
 
   ` + generalOptionsUsage(usageOptsDefault) + `
