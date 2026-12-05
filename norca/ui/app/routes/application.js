@@ -98,7 +98,7 @@ export default class ApplicationRoute extends Route {
         'token.fetchSelfTokenAndPolicies'
       )
         .perform()
-        .catch();
+        .catch(() => {});
 
       const checkFuzzySearchPresence = this.get(
         'system.checkFuzzySearchPresence'
@@ -125,17 +125,21 @@ export default class ApplicationRoute extends Route {
     const defaultRegion = this.get('system.defaultRegion.region');
     const currentRegion = this.get('system.activeRegion') || defaultRegion;
 
-    // Only reset the store if the region actually changed. The token, its
-    // policies and roles are global and are kept: without them every action
-    // the token's policies allow would be hidden.
-    if (
+    // Only reset the store if the region actually changed. The signed-in
+    // token, its roles and policies are kept until they are fetched from
+    // the new region: without them every action the token's policies allow
+    // would be hidden in between.
+    const regionChanged =
       (queryParam && queryParam !== currentRegion) ||
-      (!queryParam && currentRegion !== defaultRegion)
-    ) {
+      (!queryParam && currentRegion !== defaultRegion);
+    if (regionChanged) {
       unloadRegionData(this.store, this.token);
     }
 
     this.set('system.activeRegion', queryParam || defaultRegion);
+
+    // In the background, once the requests go to the new region.
+    if (regionChanged) this.token.revalidateSelfToken();
 
     return promises;
   }

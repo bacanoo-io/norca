@@ -3,25 +3,16 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-// The ACL objects are global: the authoritative region owns them and every
-// region holds the same copies. The signed-in token, its policies and roles
-// (what the abilities and utils/norca-acl read) and the auth methods of the
-// sign-in page are the same in every region.
-export const GLOBAL_MODEL_TYPES = Object.freeze([
-  'token',
-  'policy',
-  'role',
-  'auth-method',
-]);
-
 // The store's data of a record as a JSON:API resource for store.push: the
-// attributes as the cache holds them (already deserialized) and the IDs of
-// its relationships.
+// saved attributes as the cache holds them (already deserialized; an
+// unsaved edit is not taken over as the server's value) and the IDs of its
+// relationships.
 export function recordResource(record) {
   const type = record.constructor.modelName;
+  const changed = record.changedAttributes();
   const attributes = {};
   record.eachAttribute((name) => {
-    attributes[name] = record[name];
+    attributes[name] = name in changed ? changed[name][0] : record[name];
   });
   const relationships = {};
   record.eachRelationship((name, meta) => {
@@ -40,43 +31,71 @@ export function recordResource(record) {
   return { id: record.id, type, attributes, relationships };
 }
 
-// Drops the data of the region that was active, for a region switch, and
-// keeps the global ACL records.
+function live(record) {
+  return Boolean(
+    record &&
+      record.id &&
+      !record.isDestroyed &&
+      !record.isDestroying &&
+      !record.isNew &&
+      !record.isDeleted
+  );
+}
+
+// What the capability checks read: the signed-in token, its roles and the
+// policies the token service holds (the token's and its roles'; the
+// anonymous policy without a token).
+function selfTokenClosure(store, token) {
+  const records = [];
+  const selfToken = token.selfToken;
+  if (live(selfToken)) {
+    records.push(selfToken);
+    for (const id of selfToken.hasMany('roles').ids()) {
+      const role = store.peekRecord('role', id);
+      if (live(role)) records.push(role);
+    }
+  }
+  for (const policy of (token.selfTokenPolicies || []).slice()) {
+    if (live(policy)) records.push(policy);
+  }
+  return [...new Set(records)];
+}
+
+// Drops the data of the region that was active, for a region switch.
 //
 // The store is emptied with unloadAll(), the one way that also tears down
 // the relationship graph of the region's records cleanly (unloading type by
 // type trips over relationships between already unloaded records). Right
-// after it, in the same synchronous step, the ACL records are pushed back
-// from their snapshot and the token service is pointed at the new records.
-// Nothing renders in between, so the capability checks never see a token
-// without its policies, and no request is needed: the objects are global.
+// after it, in the same synchronous step, the signed-in token, its roles
+// and its policies are pushed back from their snapshot and the token
+// service is pointed at the new records, so nothing renders with a token
+// without policies. These records came from the region left: the caller
+// then has them fetched from the new region (token.revalidateSelfToken),
+// which replaces them, drops a token the new region does not know (a local
+// token of another region) and unloads what was deleted meanwhile. Every
+// other token, policy, role and auth method goes with the region's data:
+// the pages that list them fetch them again.
 export function unloadRegionData(store, token) {
-  const resources = [];
-  for (const type of GLOBAL_MODEL_TYPES) {
-    for (const record of store.peekAll(type).slice()) {
-      if (record.id && !record.isNew && !record.isDeleted) {
-        resources.push(recordResource(record));
-      }
-    }
-  }
-  // Only what the token service holds is pointed at the new records; a
-  // missing token (anonymous, or ACLs off) stays as it is.
-  const selfTokenId = token.selfToken?.id;
-  const policies = token.selfTokenPolicies;
-  const policyIds = policies
-    ? policies
+  const resources = selfTokenClosure(store, token).map(recordResource);
+  const selfTokenId = live(token.selfToken) ? token.selfToken.id : undefined;
+  const held = token.selfTokenPolicies;
+  const policyIds = held
+    ? held
         .slice()
-        .map((policy) => policy?.id)
-        .filter(Boolean)
-    : null;
+        .filter(live)
+        .map((policy) => policy.id)
+    : undefined;
 
   store.unloadAll();
-  if (resources.length) store.push({ data: resources });
+  const pushed = resources.length ? store.push({ data: resources }) : [];
 
+  // A record that is not there is "not restored" (undefined), never null:
+  // a null token would send the user to the sign-in page.
   token.keepACLRecords(
-    selfTokenId ? store.peekRecord('token', selfTokenId) : undefined,
+    (selfTokenId && store.peekRecord('token', selfTokenId)) || undefined,
     policyIds
       ? policyIds.map((id) => store.peekRecord('policy', id)).filter(Boolean)
-      : undefined
+      : undefined,
+    [].concat(pushed)
   );
 }
