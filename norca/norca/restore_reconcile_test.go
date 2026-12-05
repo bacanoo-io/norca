@@ -1085,3 +1085,26 @@ func TestRestoreReconcile_LeaderChangeTouchOnly(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, len(evalsBefore), len(evals))
 }
+
+// TestBackupEndpoint_FullRestoreClientViewCluster is the full restore on a
+// three-server cluster: raft.Restore on the leader, the followers install
+// the restored snapshot (lab run 20261205-172445, case gate).
+func TestBackupEndpoint_FullRestoreClientViewCluster(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 2)
+	defer cleanup()
+	rt := newRestoreClientTest(t, ft.srv, ft.call, ft.registerJob)
+
+	first := rt.before()
+	record := ft.save()
+	seen := rt.after(first)
+
+	requested, err := ft.request(record.ID, ft.root, "global", false)
+	must.NoError(t, err)
+	approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+	must.NoError(t, err)
+	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status, must.Sprint(approved.Restore.StatusDescription))
+	must.StrContains(t, approved.Restore.StatusDescription, "clients reconciled with the restored state")
+	rt.check(seen)
+}

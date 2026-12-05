@@ -161,11 +161,15 @@ jobs:
         # structs.WriteRequest or its kin inherits that codec and loses its
         # own fields on the wire, unless it has codec methods of its own:
         # a request forwarded to the leader then arrives empty. These tests
-        # catch that; the tests above run without the tag and cannot.
+        # catch that; the tests above run without the tag and cannot. The
+        # restore tests run the Raft entries of the restore reconcile through
+        # the generated codec (lab run 20261205-172445); structs'
+        # TestGeneratedCodec_CoversStructTypes, above, checks that every
+        # struct type of norca/structs has generated methods.
         working-directory: norca
         run: |
           go test -count=1 -tags codegen_generated ./norca/ \
-            -run 'RPC_MsgpackRoundTrip|TestRPCTypes_ShadowTheGeneratedCodec|TestRigger_StackRequestForwardedWithFiles'
+            -run 'RPC_MsgpackRoundTrip|TestRPCTypes_ShadowTheGeneratedCodec|TestRigger_StackRequestForwardedWithFiles|TestFSM_RestorePendingMark|TestBuildRestoreReconcile|ClientView|TestRestoreReconcile_'
       - name: uBixVault subtree adapted to the norca module
         # norca/secretstore/ubix must match what norca/tools/ubixsync makes
         # of it (no unused upstream code, rewritten imports, current facades).
