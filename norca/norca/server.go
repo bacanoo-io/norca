@@ -139,6 +139,10 @@ type Server struct {
 	restoreResults       restoreResults
 	restoreReconcileLock sync.Mutex
 
+	// restoreBarrier, when set, replaces the Raft barrier that follows a
+	// restore mark (tests).
+	restoreBarrier func(timeout time.Duration) raft.Future
+
 	// autopilot is the Autopilot instance for this server.
 	autopilot *autopilot.Autopilot
 

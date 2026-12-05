@@ -165,7 +165,8 @@ jobs:
         # restore tests run the Raft entries of the restore reconcile through
         # the generated codec (lab run 20261205-172445); structs'
         # TestGeneratedCodec_CoversStructTypes, above, checks that every
-        # struct type of norca/structs has generated methods.
+        # struct type of norca/structs has generated methods for all its fields
+        # (generated.yml compares the whole regenerated file).
         working-directory: norca
         run: |
           go test -count=1 -tags codegen_generated ./norca/ \

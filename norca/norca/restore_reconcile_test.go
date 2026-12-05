@@ -1123,3 +1123,42 @@ func TestBackupEndpoint_FullRestoreClientViewCluster(t *testing.T) {
 	must.StrContains(t, approved.Restore.StatusDescription, "clients reconciled with the restored state")
 	rt.check(seen)
 }
+
+// failedFuture is a Raft future that failed.
+type failedFuture struct{ err error }
+
+func (f failedFuture) Error() error { return f.err }
+
+// TestBackupEndpoint_FullRestoreBarrierFailure: when the barrier after the
+// restore mark fails because the leadership is lost (re-review 3 finding
+// M2), the Raft restore is not attempted: the full restore fails with the
+// cause in its record, the state is not replaced, and the mark is removed.
+func TestBackupEndpoint_FullRestoreBarrierFailure(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 0)
+	defer cleanup()
+	rt := newRestoreClientTest(t, ft.srv, ft.call, ft.registerJob)
+	first := rt.before()
+	record := ft.save()
+	rt.after(first)
+
+	ft.srv.restoreBarrier = func(time.Duration) raft.Future { return failedFuture{raft.ErrLeadershipLost} }
+
+	requested, err := ft.request(record.ID, ft.root, "global", false)
+	must.NoError(t, err)
+	_, err = ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+	must.ErrorContains(t, err, "failed to replicate the restore mark")
+
+	restore := ft.restoreRecord(requested.Restore.ID)
+	must.Eq(t, structs.BackupRestoreStatusFailed, restore.Status)
+	must.StrContains(t, restore.StatusDescription, "failed to replicate the restore mark")
+	must.StrContains(t, restore.StatusDescription, raft.ErrLeadershipLost.Error())
+
+	// Not restored: B, placed after the backup, is still there and runs.
+	b, err := ft.srv.State().AllocByID(nil, rt.allocB.ID)
+	must.NoError(t, err)
+	must.NotNil(t, b)
+	must.Eq(t, structs.AllocDesiredStatusRun, b.DesiredStatus)
+	must.Nil(t, ft.srv.fsm.pendingRestoreMark())
+}

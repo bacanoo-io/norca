@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/raft"
 
 	"github.com/bacanoo-io/norca/norca/helper/snapshot"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
@@ -60,7 +63,21 @@ func (s *Server) restoreRaftArchive(restoreID string, archive io.Reader) error {
 	// is that later append: the followers that acknowledge it apply the mark
 	// before they install the restored snapshot, and can reconcile if they
 	// lead after the restore.
-	if err := s.raft.Barrier(barrierWriteTimeout).Error(); err != nil {
+	barrier := s.raft.Barrier
+	if s.restoreBarrier != nil {
+		barrier = s.restoreBarrier
+	}
+	if err := barrier(barrierWriteTimeout).Error(); err != nil {
+		if !errors.Is(err, raft.ErrEnqueueTimeout) {
+			// The leadership is lost or Raft shuts down: the Raft restore
+			// would fail too. Stop here, with the cause, and remove the
+			// mark where it can still be removed.
+			done()
+			s.cancelRestoreMark(restoreID)
+			return fmt.Errorf("failed to replicate the restore mark: %w", err)
+		}
+		// Still the leader: the restore goes on; the followers that missed
+		// the mark do not reconcile if they lead before the reconcile.
 		s.logger.Warn("the followers may not have the restore mark", "restore_id", restoreID, "error", err)
 	}
 	err := snapshot.Restore(s.logger.Named("snapshot"), archive, s.raft)
@@ -74,15 +91,22 @@ func (s *Server) restoreRaftArchive(restoreID string, archive io.Reader) error {
 	done()
 	if p := s.fsm.pendingRestoreMark(); p != nil && p.restoreID == restoreID {
 		if p.pre == nil {
-			if _, _, cerr := s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
-				&structs.RestorePendingRequest{RestoreID: restoreID, Cancel: true}); cerr != nil {
-				s.logger.Warn("failed to remove the mark of a failed restore", "restore_id", restoreID, "error", cerr)
-			}
+			s.cancelRestoreMark(restoreID)
 		} else {
 			s.reconcileRestore()
 		}
 	}
 	return err
+}
+
+// cancelRestoreMark removes the mark of a restore that did not replace the
+// state, best effort: without the leadership the mark stays, and the next
+// leader applies a reconcile for it.
+func (s *Server) cancelRestoreMark(restoreID string) {
+	if _, _, err := s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: restoreID, Cancel: true}); err != nil {
+		s.logger.Warn("failed to remove the mark of a failed restore", "restore_id", restoreID, "error", err)
+	}
 }
 
 // reconcileRestore applies the restore reconcile of a pending restore mark
