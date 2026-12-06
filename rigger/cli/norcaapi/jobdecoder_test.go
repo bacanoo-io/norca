@@ -721,6 +721,129 @@ func TestEncodeJob_TemplateGateShared(t *testing.T) {
 	}
 }
 
+// ownGroupJob is a job "web" whose task "web" in group "web" has a template
+// with ${rt}, the blocks group in group "web" and task in task "web", and a
+// group "other" whose task registers the service "elsewhere".
+func ownGroupJob(group, task string) string {
+	return `job "web" {
+  group "web" {
+` + group + `
+    task "web" {
+      driver = "docker"
+
+      template {
+        destination = "local/env"
+        data        = "HOSTS=${rt}"
+      }
+` + task + `
+    }
+  }
+
+  group "other" {
+    task "other" {
+      driver = "docker"
+
+      service {
+        name = "elsewhere"
+      }
+    }
+  }
+}
+`
+}
+
+// A gate on a service the own group registers in a task, or in a group
+// service with checks, can never be met: the job decoder refuses it, as
+// Norca would with a generated label, and names wait = false. A group
+// service without checks, wait = false and a service of another group are
+// fine.
+func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ownGroupErr = `template of task web: service_addresses(): service "api" is registered by group "web" ` +
+			`(in a task or in a group service with checks), so the task cannot wait for it before it starts; ` +
+			`give wait = false to read it without waiting`
+		taskService  = "      service {\n        name = \"api\"\n      }\n"
+		checkService = "    service {\n      name = \"api\"\n\n      check {\n        type     = \"tcp\"\n" +
+			"        interval = \"10s\"\n        timeout  = \"2s\"\n      }\n    }\n"
+		plainService = "    service {\n      name = \"api\"\n    }\n"
+		sideTask     = "    task \"side\" {\n      driver = \"docker\"\n\n" + taskService + "    }\n"
+	)
+
+	ref := runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true}
+
+	tests := []struct {
+		name    string
+		group   string
+		task    string
+		part    runref.Part
+		lookups []*api.ServiceLookup
+		err     string
+	}{
+		{name: "a service of the own task", task: taskService, part: ref, err: ownGroupErr},
+		{
+			name: "a plain name with a min, of the own task", task: taskService,
+			part: runref.Part{Kind: runref.KindServices, Name: "api", Min: 2}, err: ownGroupErr,
+		},
+		{name: "a service of another task of the group", group: sideTask, part: ref, err: ownGroupErr},
+		{name: "a group service with checks", group: checkService, part: ref, err: ownGroupErr},
+		{
+			name: "a group service of the namespace of the job", group: checkService,
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "api", FromRef: true, Namespace: "default", RefNamespace: true,
+			},
+			err: ownGroupErr,
+		},
+		{
+			name: "a group service without checks", group: plainService, part: ref,
+			lookups: []*api.ServiceLookup{{Service: "api"}},
+		},
+		{
+			name: "wait = false", task: taskService,
+			part: runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, NoWait: true},
+		},
+		{
+			name: "a service of another group", task: taskService,
+			part:    runref.Part{Kind: runref.KindServices, Name: "elsewhere", FromRef: true},
+			lookups: []*api.ServiceLookup{{Service: "elsewhere"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := spec(t, ownGroupJob(tt.group, tt.task))
+			s.EvalContext.Variables["rigger"] = cty.ObjectVal(map[string]cty.Value{
+				"release": cty.StringVal("shop"), "namespace": cty.StringVal("default"),
+			})
+			s.EvalContext.Variables["rt"] = cty.StringVal(tt.part.String())
+
+			decoded, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)
+			if tt.err != "" {
+				if !strings.Contains(diags.Error(), tt.err) {
+					t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
+				}
+
+				return
+			}
+
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			var job api.Job
+			if err := json.Unmarshal(decoded.Spec, &job); err != nil {
+				t.Fatal(err)
+			}
+
+			want, _ := canonicalLookups(tt.lookups...)
+			checkLookups(t, job.TaskGroups[0].Tasks[0], want)
+		})
+	}
+}
+
 // The gate of a template is written by the helper of a job attribute: a
 // timeout that is no duration fails as it does there.
 func TestEncodeJob_TemplateGateTimeout(t *testing.T) {

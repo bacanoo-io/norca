@@ -99,7 +99,7 @@ func (JobDecoder) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, h
 func encodeJob(job *api.Job, namespace, region string) ([]byte, error) {
 	for _, tg := range job.TaskGroups {
 		for _, task := range tg.Tasks {
-			if err := placeTemplates(task, namespace, region); err != nil {
+			if err := placeTemplates(tg, task, namespace, region); err != nil {
 				return nil, err
 			}
 
@@ -143,11 +143,13 @@ func encodeJob(job *api.Job, namespace, region string) ([]byte, error) {
 }
 
 // placeTemplates writes the references in the data of the templates of
-// task for the template, in a job of namespace and region. A service with
-// a gate (runref Part.Gate: a service_ref, or a lookup option) also adds
-// its lookup to the task, which the template does not read: the task waits
-// for the instances before its first render (design service-lookups 15).
-func placeTemplates(task *api.Task, namespace, region string) error {
+// task, a task of tg, for the template, in a job of namespace and region. A
+// service with a gate (runref Part.Gate: a service_ref, wait = true or a
+// lookup option) also adds its lookup to the task, which the template does
+// not read: the task waits for the instances before its first render
+// (design service-lookups 15). A gate on a service that tg registers is
+// refused (checkOwnGroupGate).
+func placeTemplates(tg *api.TaskGroup, task *api.Task, namespace, region string) error {
 	for _, tmpl := range task.Templates {
 		if tmpl.EmbeddedTmpl == nil {
 			continue
@@ -177,6 +179,10 @@ func placeTemplates(task *api.Task, namespace, region string) error {
 			// The gate is written as a job attribute writes the lookup, so
 			// that a lookup of both with the same options is one.
 			if spec, ok := p.Gate(); ok {
+				if err := checkOwnGroupGate(p, spec, tg, namespace); err != nil {
+					return "", err
+				}
+
 				sl, err := serviceLookup(p, spec)
 				if err != nil {
 					return "", err
@@ -195,6 +201,47 @@ func placeTemplates(task *api.Task, namespace, region string) error {
 	}
 
 	return nil
+}
+
+// checkOwnGroupGate refuses spec, the gate of p in a task of tg in a job of
+// namespace, when it waits for a service of that namespace that tg
+// registers in a task or in a group service with checks: the service
+// registers only once the task runs, so the gate could never be met. It
+// mirrors Norca's rule (norca/structs Job.validateServiceLookupsMet and
+// TaskGroup.registersService) on the API job, so that the module author
+// gets an error that names the call and the way out instead of Norca's,
+// which names a generated label; keep the two in step.
+func checkOwnGroupGate(p runref.Part, spec runref.LookupSpec, tg *api.TaskGroup, namespace string) error {
+	if spec.Namespace != "" && spec.Namespace != namespace {
+		return nil
+	}
+
+	registers := slices.ContainsFunc(tg.Services, func(s *api.Service) bool {
+		return s != nil && s.Name == spec.Service && len(s.Checks) > 0
+	})
+
+	for _, t := range tg.Tasks {
+		if registers || t == nil {
+			continue
+		}
+
+		registers = slices.ContainsFunc(t.Services, func(s *api.Service) bool {
+			return s != nil && s.Name == spec.Service
+		})
+	}
+
+	if !registers {
+		return nil
+	}
+
+	var group string
+	if tg.Name != nil {
+		group = *tg.Name
+	}
+
+	return fmt.Errorf("%s(): service %q is registered by group %q (in a task or in a group service with checks), "+
+		"so the task cannot wait for it before it starts; give wait = false to read it without waiting",
+		p.Function(), spec.Service, group)
 }
 
 // errTaskOnly is the error of a service found where neither a lookup of a
