@@ -337,6 +337,12 @@ func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
 			env:     map[string]string{"A": addresses0, "B": addresses0},
 		},
 		{
+			name:    "wait = true, which a job attribute always does",
+			task:    `env { A = join(",", service_addresses("x", { wait = true })) }`,
+			lookups: []*api.ServiceLookup{{Service: "x", Separator: new(",")}},
+			env:     map[string]string{"A": addresses0},
+		},
+		{
 			name: "every option",
 			task: `env {
         A = join(" ", service_addresses("x", { namespace = "other", datacenters = ["dc-1"], tag = "v2", timeout = "1m", scheme = "redis" }))
@@ -591,7 +597,8 @@ func gateTask(t *testing.T, namespace, data, blocks string, parts map[string]run
 // service-lookups 15): the task gets a service lookup, which the template
 // does not read, and the template keeps its dynamic lookup. A service_ref
 // always gates, unless the call gave wait = false; a plain name only with
-// an option of the lookup. The gate has no scheme, port or separator.
+// wait = true or an option of the lookup. The gate has no scheme, port or
+// separator.
 func TestEncodeJob_TemplateGate(t *testing.T) {
 	t.Parallel()
 
@@ -620,6 +627,12 @@ func TestEncodeJob_TemplateGate(t *testing.T) {
 			part:    runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2"},
 			lookups: []*api.ServiceLookup{{Service: "api", Tag: "v2"}},
 			data:    `{{ if .Tags | contains "v2" }}`,
+		},
+		{
+			name:    "a name with wait = true",
+			part:    runref.Part{Kind: runref.KindServices, Name: "api", Wait: true},
+			lookups: []*api.ServiceLookup{{Service: "api"}},
+			data:    `range nomadService "api"`,
 		},
 		{
 			name: "a reference with wait = false",

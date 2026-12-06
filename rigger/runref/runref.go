@@ -144,6 +144,10 @@ type Part struct {
 	// NoWait says that the call gave wait = false: the lookup does not wait
 	// for the instances.
 	NoWait bool `json:"nw,omitempty"`
+	// Wait says that the call gave wait = true: in a task template a plain
+	// name gates the task as a service_ref does (Gate). A job attribute
+	// always waits.
+	Wait bool `json:"wt,omitempty"`
 }
 
 // LookupSpec is the lookup of a service a part stands for in a job
@@ -180,18 +184,18 @@ func (p Part) LookupSpec() LookupSpec {
 // Gate returns the lookup a task template the part lands in waits for, the
 // gate of the task (design service-lookups 15), and whether there is one:
 // for a part of KindService or KindServices without NoWait, always for a
-// service_ref (FromRef), else only with Min, Timeout, Datacenters or Tag. A
-// plain name is often the own cluster service of the module, whose members
-// would each wait for another one. The gate reads no address: its spec is
-// LookupSpec without Scheme, Separator and NoPort, so that equal options
-// share one lookup of the task.
+// service_ref (FromRef), else only with Wait (the call gave wait = true),
+// Min, Timeout, Datacenters or Tag. A plain name is often the own cluster
+// service of the module, whose members would each wait for another one. The
+// gate reads no address: its spec is LookupSpec without Scheme, Separator
+// and NoPort, so that equal options share one lookup of the task.
 func (p Part) Gate() (LookupSpec, bool) {
 	if (p.Kind != KindService && p.Kind != KindServices) || p.NoWait {
 		return LookupSpec{}, false
 	}
 
 	hasOption := p.Min != 0 || p.Timeout != "" || len(p.Datacenters) > 0 || p.Tag != ""
-	if !p.FromRef && !hasOption {
+	if !p.FromRef && !p.Wait && !hasOption {
 		return LookupSpec{}, false
 	}
 

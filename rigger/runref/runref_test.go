@@ -538,7 +538,7 @@ func TestPart_LookupSpec(t *testing.T) {
 
 // Gate gives the lookup a task template waits for (design service-lookups
 // 15): a service_ref always, unless the call gave wait = false; a service
-// name only with min, timeout, datacenters or tag. The gate reads no
+// name only with wait = true, min, timeout, datacenters or tag. The gate reads no
 // address, so it has no scheme, port or separator.
 func TestPart_Gate(t *testing.T) {
 	t.Parallel()
@@ -550,6 +550,10 @@ func TestPart_Gate(t *testing.T) {
 		isGate   bool
 	}{
 		{name: "a name without options", part: runref.Part{Kind: runref.KindServices, Name: "db"}},
+		{
+			name: "a name with wait = true", part: runref.Part{Kind: runref.KindServices, Name: "db", Wait: true},
+			expected: runref.LookupSpec{Service: "db"}, isGate: true,
+		},
 		{name: "a name with exclude_self", part: runref.Part{Kind: runref.KindServices, Name: "db", ExcludeSelf: true}},
 		{
 			name: "a name with min", part: runref.Part{Kind: runref.KindServices, Name: "db", Min: 3},

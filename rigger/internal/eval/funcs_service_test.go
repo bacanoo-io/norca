@@ -218,9 +218,14 @@ func TestServiceFunctions_Wait(t *testing.T) {
 			expected: runref.Part{Kind: runref.KindServices, Name: "db", NoWait: true},
 		},
 		{
-			name:     "wait = true is the default",
+			name:     "wait = true of a name",
+			expr:     `service_addresses("db", { wait = true })`,
+			expected: runref.Part{Kind: runref.KindServices, Name: "db", Wait: true},
+		},
+		{
+			name:     "wait = true with a min",
 			expr:     `service_addresses("db", { wait = true, min = 2 })`,
-			expected: runref.Part{Kind: runref.KindServices, Name: "db", Min: 2},
+			expected: runref.Part{Kind: runref.KindServices, Name: "db", Min: 2, Wait: true},
 		},
 		{
 			name: "a reference",

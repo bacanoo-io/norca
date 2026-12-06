@@ -259,7 +259,7 @@ func itemFunc(kind runref.Kind) function.Function {
 	})
 }
 
-// serviceAddress is service_address(name_or_ref, { scheme, port, min,
+// serviceAddress is service_address(name_or_ref, { scheme, port, wait, min,
 // datacenters, namespace, tag, timeout }): the address of one instance of a
 // service of the native catalog, as host:port, or the host alone with
 // port = false.
@@ -275,7 +275,7 @@ var serviceAddress = serviceFunc("service_address", runref.KindService, cty.Stri
 	})
 
 // serviceAddresses is service_addresses(name_or_ref, { scheme,
-// exclude_self, min, datacenters, namespace, tag, timeout }): the addresses
+// exclude_self, wait, min, datacenters, namespace, tag, timeout }): the addresses
 // of all instances of a service. It is a list of one item that stands for
 // all of them, so that concat() can put known items before it; an encoder
 // writes it as the items of a list, and join() keeps its separator in it.
@@ -340,7 +340,9 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 
 					return true
 				case name == "wait" && v.Type() == cty.Bool:
-					p.NoWait = v.False()
+					// Three states: no wait option, wait = true (a plain
+					// name gates a task template too), wait = false.
+					p.NoWait, p.Wait = v.False(), v.True()
 
 					return true
 				}
