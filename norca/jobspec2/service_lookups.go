@@ -171,12 +171,7 @@ func resolveServiceLookups(job *api.Job) error {
 			}
 			repl := func(path, s string) string {
 				return svcPlaceholderRe.ReplaceAllStringFunc(s, func(m string) string {
-					sub := svcPlaceholderRe.FindStringSubmatch(m)
-					data, err := base64.RawURLEncoding.DecodeString(sub[1])
-					var call svcCall
-					if err == nil {
-						err = json.Unmarshal(data, &call)
-					}
+					call, err := decodeSvcPlaceholder(m)
 					if err != nil || (call.Fn != "address" && call.Fn != "addresses") {
 						if firstErr == nil {
 							firstErr = fmt.Errorf("invalid service lookup placeholder in %s", path)
@@ -195,17 +190,39 @@ func resolveServiceLookups(job *api.Job) error {
 		return firstErr
 	}
 
-	var misplaced string
+	var misplaced, fn string
 	walkStrings(reflect.ValueOf(job), "Job", func(path, s string) string {
-		if misplaced == "" && svcPlaceholderRe.MatchString(s) {
+		if misplaced != "" {
+			return s
+		}
+		if m := svcPlaceholderRe.FindString(s); m != "" {
 			misplaced = path
+			fn = "service_addresses() or service_address()"
+			if call, err := decodeSvcPlaceholder(m); err == nil && (call.Fn == "address" || call.Fn == "addresses") {
+				fn = "service_" + call.Fn + "()"
+			}
 		}
 		return s
 	})
 	if misplaced != "" {
-		return fmt.Errorf("service_addresses() can be used only in a task's env, args and config: found in %s", misplaced)
+		return fmt.Errorf("%s can be used only in a task's env, args and config: found in %s", fn, misplaced)
 	}
 	return nil
+}
+
+// decodeSvcPlaceholder decodes the call in the placeholder m.
+func decodeSvcPlaceholder(m string) (svcCall, error) {
+	var call svcCall
+	sub := svcPlaceholderRe.FindStringSubmatch(m)
+	if sub == nil {
+		return call, fmt.Errorf("not a service lookup placeholder")
+	}
+	data, err := base64.RawURLEncoding.DecodeString(sub[1])
+	if err != nil {
+		return call, err
+	}
+	err = json.Unmarshal(data, &call)
+	return call, err
 }
 
 // walkStrings calls fn for every string reachable from v (exported fields,

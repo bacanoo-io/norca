@@ -149,6 +149,21 @@ job "web" {
 	must.StrContains(t, err.Error(), "service_addresses() can be used only in a task's env, args and config: found in")
 	must.StrContains(t, err.Error(), "Tags")
 
+	// The error names the function that was used.
+	_, err = ParseWithConfig(&ParseConfig{Path: "input.hcl", AllowFS: true, Body: []byte(`
+job "web" {
+  group "api" {
+    meta {
+      peer = service_address("cache")
+    }
+    task "server" { driver = "docker" }
+  }
+}
+`)})
+	must.Error(t, err)
+	must.StrContains(t, err.Error(), "service_address() can be used only in a task's env, args and config: found in")
+	must.StrContains(t, err.Error(), "Meta")
+
 	_, err = parseServiceJob(t, `env { A = service_addresses("x", { min = "three" }) }`)
 	must.Error(t, err)
 	must.StrContains(t, err.Error(), "min")
