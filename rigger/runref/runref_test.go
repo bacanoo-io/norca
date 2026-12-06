@@ -538,8 +538,9 @@ func TestPart_LookupSpec(t *testing.T) {
 
 // Gate gives the lookup a task template waits for (design service-lookups
 // 15): a service_ref always, unless the call gave wait = false; a service
-// name only with wait = true, min, timeout, datacenters or tag. The gate reads no
-// address, so it has no scheme, port or separator.
+// name only with wait = true, min or timeout, as its datacenters and tag
+// alone only filter. The gate reads no address, so it has no scheme, port or
+// separator.
 func TestPart_Gate(t *testing.T) {
 	t.Parallel()
 
