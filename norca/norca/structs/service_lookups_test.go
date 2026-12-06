@@ -112,6 +112,16 @@ func TestServiceLookup_Validate(t *testing.T) {
 		{"separator empty", func(l *ServiceLookup) { l.Separator = "" }, "separator"},
 		{"service empty", func(l *ServiceLookup) { l.Service = "" }, "service"},
 		{"bad label", func(l *ServiceLookup) { l.Label = "Bad_Label!" }, "label"},
+		{"service invalid", func(l *ServiceLookup) { l.Service = "my_cache" }, `service "my_cache" is invalid`},
+		{"service dotted", func(l *ServiceLookup) { l.Service = "cache.db" }, `service "cache.db" is invalid`},
+		{"service interpolated", func(l *ServiceLookup) { l.Service = "${NOMAD_JOB_NAME}-peers" }, "is not interpolated"},
+		{"datacenters", func(l *ServiceLookup) { l.Datacenters = []string{"dc1", "dc-*"} }, ""},
+		{"datacenter empty", func(l *ServiceLookup) { l.Datacenters = []string{"dc1", ""} }, "datacenter 2 must be a non-empty string"},
+		{"namespace", func(l *ServiceLookup) { l.Namespace = "data-1" }, ""},
+		{"namespace wildcard", func(l *ServiceLookup) { l.Namespace = "*" }, "is a wildcard"},
+		{"namespace pattern", func(l *ServiceLookup) { l.Namespace = "data-*" }, "is a wildcard"},
+		{"namespace invalid", func(l *ServiceLookup) { l.Namespace = "data_1" }, `namespace "data_1" is invalid`},
+		{"namespace interpolated", func(l *ServiceLookup) { l.Namespace = "${NOMAD_NAMESPACE}" }, "is not interpolated"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

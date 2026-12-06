@@ -195,8 +195,29 @@ func (l *ServiceLookup) Validate() error {
 	if err := (&Service{}).ValidateName(l.Label); err != nil {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup label %q is invalid: %w", l.Label, err))
 	}
-	if l.Service == "" {
+	switch {
+	case l.Service == "":
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q is missing the service", l.Label))
+	case strings.Contains(l.Service, "${"):
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: service %q is not interpolated: a lookup takes the literal name of a service", l.Label, l.Service))
+	default:
+		if err := (&Service{}).ValidateName(l.Service); err != nil {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: service %q is invalid: %w", l.Label, l.Service, err))
+		}
+	}
+	switch {
+	case l.Namespace == "":
+	case l.Namespace == AllNamespacesSentinel || strings.Contains(l.Namespace, "*"):
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: namespace %q is a wildcard: a lookup reads one namespace", l.Label, l.Namespace))
+	case strings.Contains(l.Namespace, "${"):
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: namespace %q is not interpolated: a lookup takes the literal name of a namespace", l.Label, l.Namespace))
+	case !validNamespaceName.MatchString(l.Namespace):
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: namespace %q is invalid, must match regex %s", l.Label, l.Namespace, validNamespaceName))
+	}
+	for i, dc := range l.Datacenters {
+		if dc == "" {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: datacenter %d must be a non-empty string", l.Label, i+1))
+		}
 	}
 	if l.Min < 1 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: min must be at least 1, got %d", l.Label, l.Min))
