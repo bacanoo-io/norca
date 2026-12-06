@@ -4,6 +4,10 @@ FEATURES:
 
 * jobs: A job can ask for an approval gate (`gate { approval = true }`): the deployment of each submitted version waits in `pending`, with nothing of the version placed, until an operator approves it with `norca deployment run` or rejects it with `norca deployment fail`, which returns the job to the version that ran before. The decision, who made it and when are recorded in the deployment and its events. Reverts, scaling, automatic reverts and the registration of a spec that equals a stable version are not gated. A release operation of Rigger ends at the gate with the `Ready` condition `Unknown` / `AwaitingApproval`, and a pack with a gated job and a post-install or post-upgrade hook is refused.
 
+IMPROVEMENTS:
+
+* jobs: A task can wait for a service of the built-in catalog with a `service_lookup` block (`service`, `namespace`, `datacenters`, `tag`, `min`, `timeout`, `exclude_self`, `scheme`, `port`, `separator`): before it starts, and before its `template` blocks render, the task waits until the service has `min` healthy instances (default 1, up to `timeout`, default `5m`), then reads the addresses as `${service.<label>.addresses}`, `${service.<label>.address}` and `${service.<label>.count}` in its `env`, `config`, `args` and templates. While it waits the task shows `Service` events (`waiting for <service>: <n> of <min> healthy`); on timeout the task fails with `<service>: <n> of <min> healthy within <timeout>` and follows its restart policy. In HCL job files the functions `service_addresses()` and `service_address()` add the lookup and return its reference. A lookup that could never be met, such as a service of the task's own group that the task itself provides, is refused at validation.
+
 BUG FIXES:
 
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
