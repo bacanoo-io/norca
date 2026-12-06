@@ -310,6 +310,9 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		if !slices.EqualFunc(at.Templates, bt.Templates, func(a, b *structs.Template) bool { return a.Equal(b) }) {
 			return difference("task templates", at.Templates, bt.Templates)
 		}
+		if !slices.EqualFunc(at.ServiceLookups, bt.ServiceLookups, func(a, b *structs.ServiceLookup) bool { return a.Equal(b) }) {
+			return difference("task service lookups", at.ServiceLookups, bt.ServiceLookups)
+		}
 		if !structs.TaskSecretsEqual(at.Secrets, bt.Secrets) {
 			return difference("task secrets", at.Secrets, bt.Secrets)
 		}

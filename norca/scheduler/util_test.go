@@ -1424,3 +1424,32 @@ func TestTaskGroupUpdated_Restart(t *testing.T) {
 	j3.TaskGroups[0].Tasks[0].RestartPolicy.RenderTemplates = true
 	must.True(t, tasksUpdated(j1, j3, name).modified)
 }
+
+func TestTasksUpdated_serviceLookups(t *testing.T) {
+	ci.Parallel(t)
+
+	lookup := func() *structs.ServiceLookup {
+		return &structs.ServiceLookup{
+			Label: "db", Service: "postgres", Min: 1,
+			Timeout: 5 * time.Minute, Port: true, Separator: ",",
+		}
+	}
+	jobWith := func(l ...*structs.ServiceLookup) *structs.Job {
+		j := mock.Job()
+		j.TaskGroups[0].Tasks[0].ServiceLookups = l
+		return j
+	}
+	name := mock.Job().TaskGroups[0].Name
+
+	base := jobWith(lookup())
+	must.False(t, tasksUpdated(base, jobWith(lookup()), name).modified)
+
+	changed := lookup()
+	changed.Min = 3
+	must.True(t, tasksUpdated(base, jobWith(changed), name).modified)
+
+	extra := lookup()
+	extra.Label = "cache"
+	must.True(t, tasksUpdated(base, jobWith(lookup(), extra), name).modified)
+	must.True(t, tasksUpdated(jobWith(), base, name).modified)
+}
