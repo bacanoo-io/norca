@@ -116,7 +116,9 @@ func serviceDecl(s *api.Service, taskLevel bool) host.ServiceDecl {
 // ServiceOwners returns the jobs that register name in namespace, sorted by
 // job ID, each with the release of the namespace whose current revision holds
 // a job of that ID (nil for a job of no release). A name the catalog does not
-// know has no owners.
+// know has no owners. A refusal of the token (403) on the release list fails
+// the whole lookup: degrading would report "no release" for a job that has
+// one.
 func (i *ServiceInspector) ServiceOwners(ctx context.Context, namespace, name string) ([]host.ServiceOwner, error) {
 	key := [2]string{namespace, name}
 
@@ -147,9 +149,14 @@ func (i *ServiceInspector) ServiceOwners(ctx context.Context, namespace, name st
 
 	slices.Sort(ids)
 
-	jobs, err := i.releaseJobs(ctx, namespace)
-	if err != nil {
-		return nil, err
+	// A name no job registers needs no release list: the common case of a
+	// new service in a plan check costs one catalog read.
+	var jobs map[string]host.ReleaseRef
+
+	if len(ids) > 0 {
+		if jobs, err = i.releaseJobs(ctx, namespace); err != nil {
+			return nil, err
+		}
 	}
 
 	owners := make([]host.ServiceOwner, 0, len(ids))

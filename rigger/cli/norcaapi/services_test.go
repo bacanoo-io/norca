@@ -171,3 +171,30 @@ func TestServiceInspector_ServiceOwnersErrors(t *testing.T) {
 		t.Error("an ACL refusal returned no error")
 	}
 }
+
+// A name no job registers costs no read of the releases.
+func TestServiceInspector_ServiceOwnersEmptyCatalog(t *testing.T) {
+	t.Parallel()
+
+	var lists atomic.Int32
+
+	client := newServiceClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/service/new" {
+			serveJSON(t, w, []*api.ServiceRegistration{})
+
+			return
+		}
+
+		lists.Add(1)
+		http.NotFound(w, r)
+	})
+
+	owners, err := NewServiceInspector(client).ServiceOwners(t.Context(), "shop", "new")
+	if err != nil || len(owners) != 0 {
+		t.Errorf("owners %v, error %v, want none and nil", owners, err)
+	}
+
+	if n := lists.Load(); n != 0 {
+		t.Errorf("%d other reads, want none", n)
+	}
+}
