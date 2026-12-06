@@ -721,6 +721,70 @@ func TestEncodeJob_TemplateGateShared(t *testing.T) {
 	}
 }
 
+// gateModule is a module whose task template lists
+// service_addresses(var.x), var.x a service_ref of the namespace and the
+// region of the release with a min of 3 and the datacenter dc-1.
+func gateModule() fstest.MapFS {
+	return lookupModule(`variable "x" {
+  type    = object({ service = string, namespace = string, region = string, min = number,
+                     datacenters = list(string), shared = bool })
+  default = { service = "api", namespace = "apps", region = "eu", min = 3, datacenters = ["dc-1"], shared = false }
+}
+`, "", `template {
+        destination = "local/env"
+        data        = "HOSTS=${join(",", service_addresses(var.x))}"
+      }`)
+}
+
+// A service_ref in a task template, through a real evaluation of a module:
+// the task gets one gate with the min of the reference, and the template
+// keeps its dynamic range of nomadService.
+func TestEncodeJob_TemplateGateOfModule(t *testing.T) {
+	t.Parallel()
+
+	res, diags := evaluate(t, gateModule())
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	task := firstJob(t, res).TaskGroups[0].Tasks[0]
+
+	want, _ := canonicalLookups(&api.ServiceLookup{
+		Service: "api", Namespace: "apps", Datacenters: []string{"dc-1"}, Min: new(3),
+	})
+	checkLookups(t, task, want)
+
+	data := *task.Templates[0].EmbeddedTmpl
+	if !strings.Contains(data, `{{ $first := true }}{{ range nomadService "api" }}`) {
+		t.Errorf("template data = %q, want the dynamic range of nomadService of api", data)
+	}
+
+	if strings.Contains(data, "${service.") {
+		t.Errorf("template data = %q, want no reference to a lookup", data)
+	}
+}
+
+// The gate of a template is a lookup of the task for what reads the
+// services of a job (JobServicesOf), as a lookup of a job attribute is.
+func TestJobServicesOf_TemplateGate(t *testing.T) {
+	t.Parallel()
+
+	res, diags := evaluate(t, gateModule())
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	got, err := norcaapi.JobServicesOf(host.Job{ID: "app", Namespace: "apps", Spec: res.Resources[0].Spec})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []host.LookupDecl{{Task: "app", Service: "api", Namespace: "apps", Datacenters: []string{"dc-1"}}}
+	if !reflect.DeepEqual(got.Lookups, want) {
+		t.Errorf("lookups = %+v, want %+v", got.Lookups, want)
+	}
+}
+
 // ownGroupJob is a job "web" whose task "web" in group "web" has a template
 // with ${rt}, the blocks group in group "web" and task in task "web", and a
 // group "other" whose task registers the service "elsewhere".
