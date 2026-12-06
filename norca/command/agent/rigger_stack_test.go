@@ -251,3 +251,61 @@ func operationActions(rs []api.RiggerOperationRelease) string {
 
 	return strings.Join(parts, " ")
 }
+
+// stackServiceRefFiles is a local stack whose module gives in an output a
+// service_ref() of a service none of its jobs registers.
+var stackServiceRefFiles = fstest.MapFS{
+	"s/stack.hcl": {Data: []byte(`rigger {
+  name      = "svc"
+  region    = "global"
+  namespace = "default"
+}
+
+module "web" {
+  source = "./modules/web"
+}
+`)},
+	"s/modules/web/metadata.hcl": {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+	"s/modules/web/web.var.hcl":  {Data: []byte("variable \"web\" {\n  path = \"svc/web\"\n\n  items {\n    a = \"b\"\n  }\n}\n")},
+	"s/modules/web/outputs.hcl":  {Data: []byte("output \"endpoint\" {\n  value = service_ref(\"web\")\n}\n")},
+}
+
+// The plan checks of the services run in the engines of the server too, as
+// in the rigger program: a plan on the server refuses a service_ref() that
+// names no native service of the module's jobs.
+func TestHTTP_RiggerStackPlanServiceChecks(t *testing.T) {
+	ci.Parallel(t)
+
+	eng, err := rigger.New()
+	must.NoError(t, err)
+
+	st, diags := eng.LoadStack(t.Context(), stackServiceRefFiles, "s")
+	must.False(t, diags.HasErrors(), must.Sprint(diags))
+
+	files, err := st.Archive()
+	must.NoError(t, err)
+
+	httpACLTest(t, nil, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+		client.SetSecretID(s.RootToken.SecretID)
+
+		req := &api.RiggerStackRequest{Files: files}
+
+		// The kinds of Rigger are registered by the leader after its
+		// election; until then the plan fails for another reason.
+		var planErr error
+
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			_, _, planErr = client.Rigger().StackPlan(req, nil)
+			if planErr != nil && strings.Contains(planErr.Error(), "No such service") {
+				return nil
+			}
+
+			return fmt.Errorf("plan error %v, want the service check", planErr)
+		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+		must.ErrorContains(t, planErr, `service_ref("web") names no native service of this module's jobs`)
+	})
+}

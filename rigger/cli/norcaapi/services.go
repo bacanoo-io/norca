@@ -25,7 +25,7 @@ import (
 // namespace and the owners of a name, for its own lifetime: make one for each
 // plan run (NewServiceInspector), as the cluster may change between runs.
 type ServiceInspector struct {
-	client *api.Client
+	source ServiceSource
 
 	mu     sync.Mutex
 	jobs   map[string]map[string]host.ReleaseRef // namespace -> job ID -> release
@@ -34,15 +34,75 @@ type ServiceInspector struct {
 
 var _ host.ServiceInspector = (*ServiceInspector)(nil)
 
+// ServiceSource is what a ServiceInspector reads from a cluster: the HTTP API
+// of Norca (NewServiceInspector) or, in a server, its own endpoints. An error
+// that means "not found" wraps host.ErrNotFound.
+type ServiceSource interface {
+	// ServiceJobIDs returns the job IDs of the registrations of the service
+	// name in namespace, in any order and with repeats.
+	ServiceJobIDs(ctx context.Context, namespace, name string) ([]string, error)
+	// Releases returns the releases of namespace.
+	Releases(ctx context.Context, namespace string) ([]*api.Release, error)
+	// Revision returns revision n of the release name of namespace.
+	Revision(ctx context.Context, namespace, name string, n uint64) (*api.ReleaseRevision, error)
+}
+
 // NewServiceInspector returns an inspector over the cluster of client.
 func NewServiceInspector(client *api.Client) *ServiceInspector {
-	return &ServiceInspector{client: client}
+	return NewServiceInspectorFrom(apiServiceSource{client: client})
+}
+
+// NewServiceInspectorFrom returns an inspector that reads the cluster through
+// source.
+func NewServiceInspectorFrom(source ServiceSource) *ServiceInspector {
+	return &ServiceInspector{source: source}
+}
+
+// apiServiceSource is a ServiceSource over the HTTP API.
+type apiServiceSource struct {
+	client *api.Client
+}
+
+func (s apiServiceSource) ServiceJobIDs(ctx context.Context, namespace, name string) ([]string, error) {
+	regs, _, err := s.client.Services().Get(name, query(ctx, namespace))
+	if err != nil {
+		return nil, notFound(err)
+	}
+
+	ids := make([]string, 0, len(regs))
+
+	for _, reg := range regs {
+		if reg != nil {
+			ids = append(ids, reg.JobID)
+		}
+	}
+
+	return ids, nil
+}
+
+func (s apiServiceSource) Releases(ctx context.Context, namespace string) ([]*api.Release, error) {
+	rels, _, err := s.client.Releases().List(query(ctx, namespace))
+
+	return rels, notFound(err)
+}
+
+func (s apiServiceSource) Revision(ctx context.Context, namespace, name string, n uint64) (*api.ReleaseRevision, error) {
+	rev, _, err := s.client.Releases().Revision(name, n, query(ctx, namespace))
+
+	return rev, notFound(err)
 }
 
 // JobServices decodes the job as the release API takes it and returns its
-// services and lookups. The provider of a service is the one the API
-// defaults: the built-in catalog, Consul for a service that uses Connect.
+// services and lookups (JobServicesOf).
 func (*ServiceInspector) JobServices(_ context.Context, job host.Job) (host.JobServices, error) {
+	return JobServicesOf(job)
+}
+
+// JobServicesOf decodes the job as the release API takes it and returns its
+// services and lookups. The provider of a service is the one the API
+// defaults: the built-in catalog, Consul for a service that uses Connect. It
+// reads nothing from a cluster.
+func JobServicesOf(job host.Job) (host.JobServices, error) {
 	var spec api.Job
 	if err := json.Unmarshal(job.Spec, &spec); err != nil {
 		return host.JobServices{}, fmt.Errorf("job %s: %w", job.ID, err)
@@ -130,24 +190,17 @@ func (i *ServiceInspector) ServiceOwners(ctx context.Context, namespace, name st
 		return slices.Clone(cached), nil
 	}
 
-	regs, _, err := i.client.Services().Get(name, query(ctx, namespace))
+	ids, err := i.source.ServiceJobIDs(ctx, namespace, name)
 	if err != nil {
-		if errors.Is(notFound(err), host.ErrNotFound) {
+		if errors.Is(err, host.ErrNotFound) {
 			return nil, nil
 		}
 
 		return nil, err
 	}
 
-	var ids []string
-
-	for _, reg := range regs {
-		if reg != nil && !slices.Contains(ids, reg.JobID) {
-			ids = append(ids, reg.JobID)
-		}
-	}
-
 	slices.Sort(ids)
+	ids = slices.Compact(ids)
 
 	// A name no job registers needs no release list: the common case of a
 	// new service in a plan check costs one catalog read.
@@ -192,8 +245,8 @@ func (i *ServiceInspector) releaseJobs(ctx context.Context, namespace string) (m
 		return cached, nil
 	}
 
-	rels, _, err := i.client.Releases().List(query(ctx, namespace))
-	if err != nil && !errors.Is(notFound(err), host.ErrNotFound) {
+	rels, err := i.source.Releases(ctx, namespace)
+	if err != nil && !errors.Is(err, host.ErrNotFound) {
 		return nil, err
 	}
 
@@ -204,13 +257,17 @@ func (i *ServiceInspector) releaseJobs(ctx context.Context, namespace string) (m
 			continue
 		}
 
-		rev, _, err := i.client.Releases().Revision(rel.Name, rel.Spec.Revision, query(ctx, namespace))
-		if errors.Is(notFound(err), host.ErrNotFound) {
+		rev, err := i.source.Revision(ctx, namespace, rel.Name, rel.Spec.Revision)
+		if errors.Is(err, host.ErrNotFound) {
 			continue
 		}
 
 		if err != nil {
 			return nil, err
+		}
+
+		if rev == nil {
+			continue
 		}
 
 		for _, r := range rev.Resources {

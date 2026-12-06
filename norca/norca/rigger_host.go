@@ -31,10 +31,11 @@ import (
 // goes through the endpoints of the server with the token of the caller, as
 // it would over HTTP, so the ACL checks, the release lock and fencing,
 // admission and the forwarding to the leader all hold: the release API
-// (Release.*), the secret store (Secret.*) and the namespaces. The decoders
-// are those of the rigger program (cli/norcaapi: Norca's jobspec2 and
-// resourcespec), and so is the mapping between the engine and the release
-// API; the requests of the API become requests of the servers as a pack the
+// (Release.*), the secret store (Secret.*), the namespaces and the service
+// registrations (rigger_services.go). The decoders are those of the rigger
+// program (cli/norcaapi: Norca's jobspec2 and resourcespec), and so are the
+// mapping between the engine and the release API and the service inspector;
+// the requests of the API become requests of the servers as a pack the
 // server renders does (Config.ReleaseFromRendered).
 
 // riggerHosts are the ports of one engine: the caller's token and the
@@ -88,6 +89,9 @@ func (s *Server) riggerEngine(h *riggerHosts, opts ...rigger.Option) (*rigger.En
 		rigger.WithReleases(riggerReleases{h}),
 		rigger.WithSecrets(riggerSecrets{h}),
 		rigger.WithStore(riggerStore{dir: filepath.Join(dir, "store")}),
+		// The plan checks of the services (service_ref, the lookups of the
+		// jobs and the names they register) need it.
+		rigger.WithServiceInspector(riggerServiceInspector(h)),
 	)
 
 	return rigger.New(append(base, opts...)...)
