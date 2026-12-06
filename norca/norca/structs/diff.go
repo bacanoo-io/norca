@@ -593,6 +593,11 @@ func (t *Task) Diff(other *Task, contextual bool) (*TaskDiff, error) {
 		diff.Objects = append(diff.Objects, aDiffs...)
 	}
 
+	// service_lookup diffs (Norca)
+	if lDiffs := serviceLookupDiffs(t.ServiceLookups, other.ServiceLookups, contextual); lDiffs != nil {
+		diff.Objects = append(diff.Objects, lDiffs...)
+	}
+
 	return diff, nil
 }
 

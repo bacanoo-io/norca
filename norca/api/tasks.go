@@ -738,6 +738,7 @@ type Task struct {
 	Identity        *WorkloadIdentity      `hcl:"identity,block"`
 	Secrets         []*TaskSecret          `hcl:"secret,block" json:",omitempty"`
 	SecretAccess    []*SecretAccess        `mapstructure:"secret_access" hcl:"secret_access,block" json:",omitempty"`
+	ServiceLookups  []*ServiceLookup       `mapstructure:"service_lookup" hcl:"service_lookup,block" json:",omitempty"`
 }
 
 func (t *Task) Canonicalize(tg *TaskGroup, job *Job) {
@@ -762,6 +763,9 @@ func (t *Task) Canonicalize(tg *TaskGroup, job *Job) {
 	}
 	for _, tmpl := range t.Templates {
 		tmpl.Canonicalize()
+	}
+	for _, l := range t.ServiceLookups {
+		l.Canonicalize()
 	}
 	for _, s := range t.Services {
 		s.Canonicalize(t, tg, job)

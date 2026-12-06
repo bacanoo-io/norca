@@ -7807,6 +7807,10 @@ type Task struct {
 	// SecretAccess are the secret_access bindings of the task: read-secret
 	// on secret paths for the task's workload identity (Norca).
 	SecretAccess []*SecretAccess
+
+	// ServiceLookups are the service_lookup blocks of the task: services of
+	// the built-in catalog the task waits for at its start (Norca).
+	ServiceLookups []*ServiceLookup
 }
 
 // UsesConnect is for conveniently detecting if the Task is able to make use
@@ -7870,6 +7874,7 @@ func (t *Task) Copy() *Task {
 	nt.Identity = nt.Identity.Copy()
 	nt.Secrets = copyTaskSecrets(nt.Secrets)
 	nt.SecretAccess = copySecretAccess(nt.SecretAccess)
+	nt.ServiceLookups = copyServiceLookups(nt.ServiceLookups)
 
 	if t.Artifacts != nil {
 		artifacts := make([]*TaskArtifact, 0, len(t.Artifacts))

@@ -1197,6 +1197,7 @@ func ApiTaskToStructsTask(job *structs.Job, group *structs.TaskGroup,
 
 	structsTask.Secrets = apiTaskSecretsToStructs(apiTask.Secrets)
 	structsTask.SecretAccess = apiSecretAccessToStructs(apiTask.SecretAccess)
+	structsTask.ServiceLookups = apiServiceLookupsToStructs(apiTask.ServiceLookups)
 
 	if apiTask.RestartPolicy != nil {
 		structsTask.RestartPolicy = &structs.RestartPolicy{
@@ -1963,4 +1964,32 @@ func queryBool(req *http.Request, name string) bool {
 	}
 	v, err := strconv.ParseBool(values[0])
 	return err == nil && v
+}
+
+// apiServiceLookupsToStructs converts the service_lookup blocks of an API
+// task. The API task is canonicalized, so the pointer fields are set.
+func apiServiceLookupsToStructs(in []*api.ServiceLookup) []*structs.ServiceLookup {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*structs.ServiceLookup, 0, len(in))
+	for _, l := range in {
+		if l == nil {
+			continue
+		}
+		out = append(out, &structs.ServiceLookup{
+			Label:       l.Label,
+			Service:     l.Service,
+			Namespace:   l.Namespace,
+			Datacenters: slices.Clone(l.Datacenters),
+			Tag:         l.Tag,
+			Min:         *l.Min,
+			Timeout:     *l.Timeout,
+			ExcludeSelf: l.ExcludeSelf,
+			Scheme:      l.Scheme,
+			Port:        *l.Port,
+			Separator:   *l.Separator,
+		})
+	}
+	return out
 }
