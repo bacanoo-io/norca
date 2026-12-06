@@ -97,3 +97,148 @@ func TestTaskDiff_ServiceLookups(t *testing.T) {
 	must.NotNil(t, found)
 	must.Eq(t, DiffTypeDeleted, found.Type)
 }
+
+func TestServiceLookup_Validate(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name   string
+		mutate func(l *ServiceLookup)
+		want   string
+	}{
+		{"valid", func(l *ServiceLookup) {}, ""},
+		{"min zero", func(l *ServiceLookup) { l.Min = 0 }, "min"},
+		{"timeout zero", func(l *ServiceLookup) { l.Timeout = 0 }, "timeout"},
+		{"separator empty", func(l *ServiceLookup) { l.Separator = "" }, "separator"},
+		{"service empty", func(l *ServiceLookup) { l.Service = "" }, "service"},
+		{"bad label", func(l *ServiceLookup) { l.Label = "Bad_Label!" }, "label"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := testServiceLookup()
+			tc.mutate(l)
+			err := l.Validate()
+			if tc.want == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestTask_ServiceLookupRefs(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, []ServiceLookupRef{{"a", "addresses"}, {"b", "count"}},
+		ServiceLookupRefs("x ${service.a.addresses} y ${service.b.count} ${NOMAD_PORT_x}"))
+	must.Nil(t, ServiceLookupRefs("none"))
+
+	newTask := func() *Task {
+		return &Task{
+			Name:           "t",
+			ServiceLookups: []*ServiceLookup{{Label: "a", Service: "web", Min: 1, Timeout: time.Minute, Separator: ","}},
+		}
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(task *Task)
+		want   string
+	}{
+		{"none", func(task *Task) {}, ""},
+		{"env ok", func(task *Task) { task.Env = map[string]string{"X": "${service.a.addresses}"} }, ""},
+		{"env unknown label", func(task *Task) { task.Env = map[string]string{"X": "${service.b.addresses}"} }, `"b"`},
+		{"env unknown attribute", func(task *Task) { task.Env = map[string]string{"X": "${service.a.hosts}"} }, "hosts"},
+		{"config args ok", func(task *Task) {
+			task.Config = map[string]any{"args": []any{"--peers", "${service.a.address}", "${service.a.count}"}}
+		}, ""},
+		{"config nested unknown label", func(task *Task) {
+			task.Config = map[string]any{"nested": []map[string]any{{"k": []string{"${service.zz.count}"}}}}
+		}, `"zz"`},
+		{"duplicate label", func(task *Task) {
+			task.ServiceLookups = append(task.ServiceLookups, task.ServiceLookups[0].Copy())
+		}, "duplicate"},
+		{"template", func(task *Task) {
+			task.Templates = []*Template{{DestPath: "local/x.conf", EmbeddedTmpl: "${service.a.addresses}"}}
+		}, "local/x.conf"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			task := newTask()
+			tc.mutate(task)
+			err := task.validateServiceLookups()
+			if tc.want == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestJob_ServiceLookupRefsOutsideTask(t *testing.T) {
+	ci.Parallel(t)
+
+	for name, mutate := range map[string]func(j *Job){
+		"group service tag": func(j *Job) {
+			j.TaskGroups[0].Services = []*Service{{Name: "s", Tags: []string{"${service.a.addresses}"}}}
+		},
+		"task service meta": func(j *Job) {
+			j.TaskGroups[0].Tasks[0].Services = []*Service{{Name: "s", Meta: map[string]string{"k": "${service.a.count}"}}}
+		},
+		"check arg": func(j *Job) {
+			j.TaskGroups[0].Services = []*Service{{Name: "s", Checks: []*ServiceCheck{{Name: "c", Args: []string{"${service.a.address}"}}}}}
+		},
+		"job meta":   func(j *Job) { j.Meta = map[string]string{"k": "${service.a.count}"} },
+		"group meta": func(j *Job) { j.TaskGroups[0].Meta = map[string]string{"k": "${service.a.count}"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := &Job{Namespace: "default", TaskGroups: []*TaskGroup{{Name: "g", Tasks: []*Task{{Name: "t"}}}}}
+			mutate(j)
+			must.ErrorContains(t, j.validateServiceLookupsMet(), "${service.")
+		})
+	}
+}
+
+func TestJob_ServiceLookupNeverMet(t *testing.T) {
+	ci.Parallel(t)
+
+	check := []*ServiceCheck{{Name: "c"}}
+	newJob := func(namespace string, groupSvc, taskSvc []*Service) *Job {
+		lookup := testServiceLookup()
+		lookup.Service = "web"
+		lookup.Namespace = namespace
+		return &Job{
+			Namespace: "default",
+			TaskGroups: []*TaskGroup{
+				{Name: "g", Services: groupSvc, Tasks: []*Task{{Name: "t", ServiceLookups: []*ServiceLookup{lookup}, Services: taskSvc}}},
+				{Name: "other", Services: []*Service{{Name: "web", Checks: check}}, Tasks: []*Task{{Name: "o", Services: []*Service{{Name: "web"}}}}},
+			},
+		}
+	}
+
+	t.Run("task service of the same group", func(t *testing.T) {
+		err := newJob("", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet()
+		must.ErrorContains(t, err, "web")
+		must.ErrorContains(t, err, "group service without checks")
+	})
+	t.Run("group service with a check", func(t *testing.T) {
+		err := newJob("", []*Service{{Name: "web", Checks: check}}, nil).validateServiceLookupsMet()
+		must.ErrorContains(t, err, "web")
+		must.ErrorContains(t, err, "group service without checks")
+	})
+	t.Run("namespace equal to the job's", func(t *testing.T) {
+		err := newJob("default", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet()
+		must.ErrorContains(t, err, "group service without checks")
+	})
+	t.Run("group service without checks", func(t *testing.T) {
+		must.NoError(t, newJob("", []*Service{{Name: "web"}}, nil).validateServiceLookupsMet())
+	})
+	t.Run("service of another group only", func(t *testing.T) {
+		must.NoError(t, newJob("", nil, nil).validateServiceLookupsMet())
+	})
+	t.Run("other namespace", func(t *testing.T) {
+		must.NoError(t, newJob("other", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet())
+	})
+}

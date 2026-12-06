@@ -4,10 +4,15 @@
 package structs
 
 import (
+	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
+
+	multierror "github.com/hashicorp/go-multierror"
 
 	"github.com/bacanoo-io/norca/norca/helper/flatmap"
 )
@@ -141,4 +146,242 @@ func serviceLookupDiff(old, new *ServiceLookup, contextual bool) *ObjectDiff {
 
 	diff.Fields = fieldDiffs(oldPrimitiveFlat, newPrimitiveFlat, contextual)
 	return diff
+}
+
+// serviceLookupRefRe matches ${service.<label>.<attribute>}.
+var serviceLookupRefRe = regexp.MustCompile(`\$\{service\.([^.}]+)\.([^}]*)\}`)
+
+// serviceLookupAttrs are the attributes a reference can read.
+var serviceLookupAttrs = []string{"addresses", "address", "count"}
+
+// ServiceLookupRef is one ${service.<label>.<attr>} reference in a string.
+type ServiceLookupRef struct {
+	Label string
+	Attr  string
+}
+
+// ServiceLookupRefs returns the references to service lookups in s.
+func ServiceLookupRefs(s string) []ServiceLookupRef {
+	var refs []ServiceLookupRef
+	for _, m := range serviceLookupRefRe.FindAllStringSubmatch(s, -1) {
+		refs = append(refs, ServiceLookupRef{Label: m[1], Attr: m[2]})
+	}
+	return refs
+}
+
+// Validate checks one lookup. The defaults are filled in before this runs, so
+// an empty separator or a zero min or timeout is an error here.
+func (l *ServiceLookup) Validate() error {
+	var mErr multierror.Error
+	if err := (&Service{}).ValidateName(l.Label); err != nil {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup label %q is invalid: %w", l.Label, err))
+	}
+	if l.Service == "" {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q is missing the service", l.Label))
+	}
+	if l.Min < 1 {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: min must be at least 1, got %d", l.Label, l.Min))
+	}
+	if l.Timeout <= 0 {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: timeout must be positive, got %s", l.Label, l.Timeout))
+	}
+	if l.Separator == "" {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: separator must not be empty", l.Label))
+	}
+	return mErr.ErrorOrNil()
+}
+
+// validateServiceLookups checks the lookups of the task and that every
+// ${service.*} reference of the task names one of them.
+func (t *Task) validateServiceLookups() error {
+	var mErr multierror.Error
+
+	labels := make(map[string]struct{}, len(t.ServiceLookups))
+	for _, l := range t.ServiceLookups {
+		if err := l.Validate(); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
+		if _, dup := labels[l.Label]; dup {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup label %q is duplicate", l.Label))
+		}
+		labels[l.Label] = struct{}{}
+	}
+
+	check := func(where, s string) {
+		for _, ref := range ServiceLookupRefs(s) {
+			if _, ok := labels[ref.Label]; !ok {
+				mErr.Errors = append(mErr.Errors, fmt.Errorf("%s references ${service.%s.%s}, but the task has no service_lookup %q", where, ref.Label, ref.Attr, ref.Label))
+			} else if !slices.Contains(serviceLookupAttrs, ref.Attr) {
+				mErr.Errors = append(mErr.Errors, fmt.Errorf("%s references ${service.%s.%s}: unknown attribute %q, use one of %s", where, ref.Label, ref.Attr, ref.Attr, strings.Join(serviceLookupAttrs, ", ")))
+			}
+		}
+	}
+
+	for k, v := range t.Env {
+		check(fmt.Sprintf("env %q", k), v)
+	}
+	walkStrings(reflect.ValueOf(t.Config), func(s string) { check("config", s) })
+
+	// A reference needs the task's own lookup; a template cannot read it.
+	for i, tmpl := range t.Templates {
+		if tmpl != nil && strings.Contains(tmpl.EmbeddedTmpl, "${service.") {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("template %d (%s) uses a ${service.} reference: only env and config can", i+1, tmpl.DestPath))
+		}
+	}
+	return mErr.ErrorOrNil()
+}
+
+// walkStrings calls fn for every string inside v, descending into maps,
+// slices, arrays, pointers and interfaces.
+func walkStrings(v reflect.Value, fn func(string)) {
+	switch v.Kind() {
+	case reflect.String:
+		fn(v.String())
+	case reflect.Interface, reflect.Pointer:
+		if !v.IsNil() {
+			walkStrings(v.Elem(), fn)
+		}
+	case reflect.Map:
+		for _, k := range v.MapKeys() {
+			walkStrings(v.MapIndex(k), fn)
+		}
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < v.Len(); i++ {
+			walkStrings(v.Index(i), fn)
+		}
+	}
+}
+
+// validateServiceLookupsOutsideTasks refuses ${service.} references in the
+// places a lookup cannot reach: job and group meta and services.
+func (j *Job) validateServiceLookupsOutsideTasks() error {
+	var mErr multierror.Error
+
+	check := func(where, s string) {
+		if strings.Contains(s, "${service.") {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s uses a ${service.} reference: only the env and config of the task with the service_lookup can", where))
+		}
+	}
+	checkMap := func(where string, m map[string]string) {
+		for k, v := range m {
+			check(fmt.Sprintf("%s %q", where, k), v)
+		}
+	}
+	checkService := func(where string, s *Service) {
+		if s == nil {
+			return
+		}
+		where = fmt.Sprintf("%s service %q", where, s.Name)
+		for _, v := range []string{s.Name, s.Address, s.PortLabel, s.AddressMode, s.TaskName, s.Namespace} {
+			check(where, v)
+		}
+		for _, v := range s.Tags {
+			check(where+" tag", v)
+		}
+		for _, v := range s.CanaryTags {
+			check(where+" canary tag", v)
+		}
+		checkMap(where+" meta", s.Meta)
+		checkMap(where+" canary meta", s.CanaryMeta)
+		checkMap(where+" tagged address", s.TaggedAddresses)
+		for _, c := range s.Checks {
+			if c == nil {
+				continue
+			}
+			cw := fmt.Sprintf("%s check %q", where, c.Name)
+			for _, v := range []string{c.Name, c.Type, c.Command, c.Path, c.Protocol, c.PortLabel, c.AddressMode,
+				c.TLSServerName, c.Method, c.GRPCService, c.TaskName, c.Body} {
+				check(cw, v)
+			}
+			for _, a := range c.Args {
+				check(cw+" arg", a)
+			}
+			for k, vs := range c.Header {
+				check(cw+" header name", k)
+				for _, v := range vs {
+					check(cw+" header", v)
+				}
+			}
+		}
+	}
+
+	checkMap("job meta", j.Meta)
+	for _, tg := range j.TaskGroups {
+		if tg == nil {
+			continue
+		}
+		checkMap(fmt.Sprintf("group %q meta", tg.Name), tg.Meta)
+		for _, s := range tg.Services {
+			checkService(fmt.Sprintf("group %q", tg.Name), s)
+		}
+		for _, t := range tg.Tasks {
+			if t == nil {
+				continue
+			}
+			for _, s := range t.Services {
+				checkService(fmt.Sprintf("task %q", t.Name), s)
+			}
+		}
+	}
+	return mErr.ErrorOrNil()
+}
+
+// validateServiceLookupsMet refuses a lookup that can never be met: one for a
+// service of the job's own namespace that the same group registers either in
+// a task or in a group service with checks. The task waits for the service
+// before it starts, the service only registers once the allocation is
+// running, and the checks of a group service need the tasks too. A group
+// service without checks registers with the group network and can be met.
+func (j *Job) validateServiceLookupsMet() error {
+	var mErr multierror.Error
+
+	if err := j.validateServiceLookupsOutsideTasks(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
+
+	for _, tg := range j.TaskGroups {
+		if tg == nil {
+			continue
+		}
+		for _, t := range tg.Tasks {
+			if t == nil {
+				continue
+			}
+			for _, l := range t.ServiceLookups {
+				if l == nil || (l.Namespace != "" && l.Namespace != j.Namespace) {
+					continue
+				}
+				if tg.registersService(l.Service) {
+					mErr.Errors = append(mErr.Errors, fmt.Errorf(
+						"service_lookup %q of task %q waits for service %q, which group %q registers in a task or in a group service with checks, so it can never be met; only a group service without checks can be waited for by its own group",
+						l.Label, t.Name, l.Service, tg.Name))
+				}
+			}
+		}
+	}
+	if len(mErr.Errors) == 0 {
+		return nil
+	}
+	return &mErr
+}
+
+// registersService tells whether the group registers a service of that name
+// in a task or in a group service that has checks.
+func (tg *TaskGroup) registersService(name string) bool {
+	for _, s := range tg.Services {
+		if s != nil && s.Name == name && len(s.Checks) > 0 {
+			return true
+		}
+	}
+	for _, t := range tg.Tasks {
+		if t == nil {
+			continue
+		}
+		for _, s := range t.Services {
+			if s != nil && s.Name == name {
+				return true
+			}
+		}
+	}
+	return false
 }

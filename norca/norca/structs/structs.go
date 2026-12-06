@@ -4983,6 +4983,10 @@ func (j *Job) Validate() error {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
+	if err := j.validateServiceLookupsMet(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
+
 	// Validate the secrets block (Norca)
 	if err := j.Secrets.Validate(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
@@ -8037,6 +8041,11 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 
 	// Validate Services
 	if err := validateServices(t, tg.Networks); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
+	}
+
+	// Validate the service lookups and their references
+	if err := t.validateServiceLookups(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
 	}
 
