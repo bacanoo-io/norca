@@ -215,9 +215,15 @@ func (l *ServiceLookup) Validate() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: namespace %q is invalid, must match regex %s", l.Label, l.Namespace, validNamespaceName))
 	}
 	for i, dc := range l.Datacenters {
-		if dc == "" {
+		switch {
+		case dc == "":
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: datacenter %d must be a non-empty string", l.Label, i+1))
+		case strings.Contains(dc, "${"):
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: datacenter %q is not interpolated: a lookup takes literal datacenter names or patterns", l.Label, dc))
 		}
+	}
+	if strings.Contains(l.Tag, "${") {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: tag %q is not interpolated: a lookup takes a literal tag", l.Label, l.Tag))
 	}
 	if l.Min < 1 {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %q: min must be at least 1, got %d", l.Label, l.Min))
