@@ -50,6 +50,9 @@ func ParseWithConfig(args *ParseConfig) (*api.Job, error) {
 	}
 
 	normalizeJob(c)
+	if err := resolveServiceLookups(c.Job); err != nil {
+		return nil, err
+	}
 	return c.Job, nil
 }
 

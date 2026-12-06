@@ -4,6 +4,7 @@
 package api
 
 import (
+	"regexp"
 	"testing"
 	"time"
 
@@ -42,4 +43,37 @@ func TestTask_Canonicalize_ServiceLookups(t *testing.T) {
 	task := &Task{Name: "t", ServiceLookups: []*ServiceLookup{{Label: "db", Service: "postgres"}}}
 	task.Canonicalize(&TaskGroup{Name: pointerOf("g")}, &Job{})
 	must.Eq(t, 1, *task.ServiceLookups[0].Min)
+}
+
+func TestAddServiceLookup_StableLabel(t *testing.T) {
+	testutil.Parallel(t)
+
+	task := &Task{Name: "t"}
+	in := &ServiceLookup{Service: "cache-sentinel", Datacenters: []string{"dc-1"}, Min: pointerOf(3)}
+
+	a := task.AddServiceLookup(in)
+	b := task.AddServiceLookup(&ServiceLookup{Service: "cache-sentinel", Datacenters: []string{"dc-1"}, Min: pointerOf(3)})
+	must.Eq(t, a, b)
+	must.Len(t, 1, task.ServiceLookups)
+	must.StrContains(t, a, "svc-")
+	must.RegexMatch(t, regexp.MustCompile(`^svc-[0-9a-f]{6}$`), a)
+	must.Eq(t, a, task.ServiceLookups[0].Label)
+
+	// The caller's lookup is not touched.
+	must.Eq(t, "", in.Label)
+	must.Nil(t, in.Timeout)
+
+	// Defaults spelled out are the same lookup.
+	c := task.AddServiceLookup(&ServiceLookup{Service: "cache-sentinel", Datacenters: []string{"dc-1"},
+		Min: pointerOf(3), Port: pointerOf(true), Separator: pointerOf(",")})
+	must.Eq(t, a, c)
+	must.Len(t, 1, task.ServiceLookups)
+
+	d := task.AddServiceLookup(&ServiceLookup{Service: "cache-sentinel", Datacenters: []string{"dc-1"}, Min: pointerOf(2)})
+	must.NotEq(t, a, d)
+	must.Len(t, 2, task.ServiceLookups)
+
+	// The label does not depend on the task.
+	other := &Task{Name: "other"}
+	must.Eq(t, a, other.AddServiceLookup(&ServiceLookup{Service: "cache-sentinel", Datacenters: []string{"dc-1"}, Min: pointerOf(3)}))
 }
