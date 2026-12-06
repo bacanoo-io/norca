@@ -445,6 +445,8 @@ Stat tiles link to the filtered list they count (deployments → `deployments`, 
 4. **Kind-specific panels** for the platform kinds the core or the operators define: NodeProvider (heartbeat, groups, the NodeGroups that use it), LoadBalancer (service link, class, addresses, targets with node names, leaving nodes), LoadBalancerClass (heartbeat age vs TTL, capabilities, the LoadBalancers that use it).
 5. **Condition polarity**: done for the conditions known on 2026-11-06 (`utils/conditions.js`, section 8); each new kind adds its conditions there.
 
+6. **Service lookups on the task page** (service lookups, section 5.4 of the feature design): the allocation's task page lists the task's `service_lookup` blocks with label, service (linking to the service page), namespace, datacenters, `min` and `timeout`, and shows the task's `Service` events (`waiting for <service>: <n> of <min> healthy`) in the event list while the task is pending; a lookup that timed out shows the `Task hook failed` event with `<service>: <n> of <min> healthy within <timeout>`. The job page shows the same blocks per task.
+
 Navigation map (proposed; solid = exists, dashed = new link):
 
 ```mermaid
