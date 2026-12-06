@@ -43,10 +43,23 @@ type fakeLookupResolver struct {
 	answers map[string][]fakeLookupAnswer
 	calls   map[string]int
 	queries []discovery.Query
+
+	// funcs, if set for a service, answer its lookups instead of answers.
+	funcs map[string]func(ctx context.Context) (*discovery.Result, error)
 }
 
 func newFakeLookupResolver() *fakeLookupResolver {
-	return &fakeLookupResolver{answers: map[string][]fakeLookupAnswer{}, calls: map[string]int{}}
+	return &fakeLookupResolver{
+		answers: map[string][]fakeLookupAnswer{},
+		calls:   map[string]int{},
+		funcs:   map[string]func(ctx context.Context) (*discovery.Result, error){},
+	}
+}
+
+func (f *fakeLookupResolver) setFunc(service string, fn func(ctx context.Context) (*discovery.Result, error)) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.funcs[service] = fn
 }
 
 func (f *fakeLookupResolver) set(service string, answers ...fakeLookupAnswer) {
@@ -59,6 +72,10 @@ func (f *fakeLookupResolver) set(service string, answers ...fakeLookupAnswer) {
 func (f *fakeLookupResolver) Resolve(ctx context.Context, q discovery.Query) (*discovery.Result, error) {
 	f.lock.Lock()
 	f.queries = append(f.queries, q)
+	if fn := f.funcs[q.Name]; fn != nil {
+		f.lock.Unlock()
+		return fn(ctx)
+	}
 	seq := f.answers[q.Name]
 	if len(seq) == 0 {
 		f.lock.Unlock()
@@ -365,6 +382,148 @@ func TestServiceLookupHook_ContextCanceled(t *testing.T) {
 	must.ErrorIs(t, err, context.Canceled)
 }
 
+func TestServiceLookupHook_OneWaitingEventForAllLookups(t *testing.T) {
+	ci.Parallel(t)
+
+	sentinels := testLookup("sentinels", "cache-sentinel", 3)
+	sentinels.Datacenters = []string{"dc-1", "dc-2"}
+	ht := newLookupHookTest(t, sentinels, testLookup("db", "db", 1))
+	ht.resolver.set("cache-sentinel",
+		fakeLookupAnswer{regs: lookupRegs(1)},
+		fakeLookupAnswer{regs: lookupRegs(1)},
+		fakeLookupAnswer{regs: lookupRegs(3)},
+	)
+	ht.resolver.set("db",
+		fakeLookupAnswer{err: errors.New("No cluster leader")},
+		fakeLookupAnswer{},
+		fakeLookupAnswer{regs: lookupRegs(1)},
+	)
+
+	_, err := ht.prestart(context.Background(), nil)
+	must.NoError(t, err)
+	// eventInterval is an hour: one event, naming both lookups.
+	must.Eq(t, []string{
+		"waiting for cache-sentinel: 1 of 3 healthy (dc-1, dc-2); waiting for db: 0 of 1 healthy; No cluster leader",
+	}, ht.events.messages())
+
+	// With a short interval, the waits after the first name only what
+	// is still unmet, one event per interval.
+	ht2 := newLookupHookTest(t, testLookup("a", "a", 1), testLookup("b", "b", 1))
+	ht2.hook.config.eventInterval = time.Nanosecond
+	ht2.resolver.set("a", fakeLookupAnswer{}, fakeLookupAnswer{regs: lookupRegs(1)})
+	ht2.resolver.set("b", fakeLookupAnswer{}, fakeLookupAnswer{}, fakeLookupAnswer{regs: lookupRegs(1)})
+	_, err = ht2.prestart(context.Background(), nil)
+	must.NoError(t, err)
+	must.Eq(t, []string{
+		"waiting for a: 0 of 1 healthy; waiting for b: 0 of 1 healthy",
+		"waiting for b: 0 of 1 healthy",
+	}, ht2.events.messages())
+}
+
+func TestServiceLookupHook_OrdersWithoutSelecting(t *testing.T) {
+	ci.Parallel(t)
+
+	// A real resolver over a catalog with prefer = "datacenter": two
+	// instances in the client's datacenter would be a full selection, but
+	// a lookup needs all instances of the region, local ones first.
+	discoverySettings := &structs.ServiceDiscovery{Prefer: structs.DiscoveryPreferDatacenter, MinLocal: 1}
+	instance := func(id, dc, addr string) *structs.ServiceRegistration {
+		return &structs.ServiceRegistration{
+			ID: id, ServiceName: "cache", Namespace: "default", Datacenter: dc,
+			Address: addr, Port: 6379, Ready: true, Health: structs.ServiceHealthPassing,
+			Discovery: discoverySettings,
+		}
+	}
+	regs := []*structs.ServiceRegistration{
+		instance("r1", "dc-2", "10.0.2.1"), instance("l1", "dc-1", "10.0.1.1"), instance("l2", "dc-1", "10.0.1.2"),
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done) })
+	rpc := func(method string, args, reply any) error {
+		req := args.(*structs.ServiceRegistrationByNameRequest)
+		if req.MinQueryIndex > 0 {
+			select {
+			case <-done:
+			case <-time.After(req.MaxQueryTime):
+			}
+		}
+		resp := reply.(*structs.ServiceRegistrationByNameResponse)
+		resp.Services = regs
+		resp.Discovery = discoverySettings
+		resp.Index = 1
+		return nil
+	}
+	cache := discovery.NewCache(hclog.NewNullLogger(), rpc, func() string { return "" })
+	t.Cleanup(cache.Stop)
+	resolver := discovery.NewResolver(cache, func() structs.Topology {
+		return structs.Topology{Region: "global", Datacenter: "dc-1"}
+	})
+
+	l := testLookup("s", "cache", 3)
+	l.Timeout = 5 * time.Second
+	ht := newLookupHookTest(t, l)
+	ht.alloc.Job.Namespace = "default"
+	ht.hook.config.resolver = resolver
+
+	_, err := ht.prestart(context.Background(), nil)
+	must.NoError(t, err)
+	must.Eq(t, "3", ht.value("service.s.count"))
+	must.Eq(t, "10.0.1.1:6379,10.0.1.2:6379,10.0.2.1:6379", ht.value("service.s.addresses"))
+}
+
+func TestServiceLookupHook_MetLookupKeptAfterItsDeadline(t *testing.T) {
+	ci.Parallel(t)
+
+	// "a" is met at once and has a short timeout; after its deadline the
+	// catalog fails. "b" is met later: the start must not fail on "a".
+	a := testLookup("a", "a", 1)
+	a.Timeout = 30 * time.Millisecond
+	ht := newLookupHookTest(t, a, testLookup("b", "b", 1))
+	start := time.Now()
+	ht.resolver.setFunc("a", func(context.Context) (*discovery.Result, error) {
+		if time.Since(start) < a.Timeout {
+			return &discovery.Result{Instances: lookupRegs(1), Known: true}, nil
+		}
+		return nil, errors.New("No cluster leader")
+	})
+	ht.resolver.setFunc("b", func(context.Context) (*discovery.Result, error) {
+		if time.Since(start) < 4*a.Timeout {
+			return &discovery.Result{}, nil
+		}
+		return &discovery.Result{Instances: lookupRegs(2), Known: true}, nil
+	})
+
+	_, err := ht.prestart(context.Background(), nil)
+	must.NoError(t, err)
+	must.Eq(t, "1", ht.value("service.a.count"))
+	must.Eq(t, "2", ht.value("service.b.count"))
+}
+
+func TestServiceLookupHook_FinalReadAtDeadline(t *testing.T) {
+	ci.Parallel(t)
+
+	// The only wake-up is the deadline (poll is an hour): the read made
+	// then must have time to answer, not an expired context.
+	l := testLookup("s", "cache", 1)
+	l.Timeout = 50 * time.Millisecond
+	ht := newLookupHookTest(t, l)
+	ht.hook.config.poll = time.Hour
+	start := time.Now()
+	ht.resolver.setFunc("cache", func(ctx context.Context) (*discovery.Result, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if time.Since(start) < l.Timeout {
+			return &discovery.Result{}, nil
+		}
+		return &discovery.Result{Instances: lookupRegs(1), Known: true}, nil
+	})
+
+	_, err := ht.prestart(context.Background(), nil)
+	must.NoError(t, err)
+	must.Eq(t, "1", ht.value("service.s.count"))
+}
+
 func TestServiceLookupHook_DefaultsToJobNamespace(t *testing.T) {
 	ci.Parallel(t)
 
@@ -409,6 +568,7 @@ func TestServiceLookupHook_ExcludeSelfAndDatacenters(t *testing.T) {
 			must.Eq(t, "", q.ExcludeAllocID)
 			must.SliceEmpty(t, q.Datacenters)
 		}
+		must.True(t, q.OrderOnly, must.Sprint(q.Name))
 	}
 	must.Eq(t, []string{"waiting for cache-sentinel: 0 of 1 healthy (dc-1)"}, ht.events.messages())
 }

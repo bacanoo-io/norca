@@ -42,9 +42,20 @@ const (
 	// waiting.
 	serviceLookupPoll = 2 * time.Second
 
-	// serviceLookupEventInterval rate limits the waiting events of a
-	// lookup.
+	// serviceLookupEventInterval rate limits the waiting events of the
+	// task: at most one per interval, naming every unmet lookup.
 	serviceLookupEventInterval = 30 * time.Second
+
+	// serviceLookupMinRead is the shortest time a read of the catalog
+	// gets, so that the read made at a lookup's deadline still has time
+	// to answer from the cache.
+	serviceLookupMinRead = 100 * time.Millisecond
+)
+
+var (
+	_ interfaces.TaskPrestartHook = (*serviceLookupHook)(nil)
+	_ interfaces.TaskStopHook     = (*serviceLookupHook)(nil)
+	_ interfaces.ShutdownHook     = (*serviceLookupHook)(nil)
 )
 
 // lookupResolver resolves the instances of a service.
@@ -72,7 +83,7 @@ type serviceLookupHookConfig struct {
 	// (serviceLookupPoll when zero).
 	poll time.Duration
 
-	// eventInterval rate limits the waiting events of a lookup
+	// eventInterval rate limits the waiting events of the task
 	// (serviceLookupEventInterval when zero).
 	eventInterval time.Duration
 }
@@ -149,16 +160,21 @@ func (h *serviceLookupHook) stopResolver() {
 
 // lookupWait is the state of one lookup during a start.
 type lookupWait struct {
-	lookup    *structs.ServiceLookup
-	query     discovery.Query
-	deadline  time.Time
-	selected  []*structs.ServiceRegistration
-	err       error
-	lastEvent time.Time
+	lookup   *structs.ServiceLookup
+	query    discovery.Query
+	deadline time.Time
+	selected []*structs.ServiceRegistration
+	err      error
 }
 
 func (w *lookupWait) met() bool {
 	return len(w.selected) >= w.lookup.Min
+}
+
+// settled reports whether a lookup keeps its result without another read:
+// it was met and its deadline has passed while other lookups still wait.
+func (w *lookupWait) settled(now time.Time) bool {
+	return w.met() && !now.Before(w.deadline)
 }
 
 // state describes the wait: "<service>: <n> of <min> healthy".
@@ -184,11 +200,14 @@ func (h *serviceLookupHook) resolve(ctx context.Context) (map[string]string, err
 	timer.Stop()
 	defer timer.Stop()
 
+	var lastEvent time.Time
 	for {
 		met := true
 		for _, w := range waits {
-			if err := h.resolveOne(ctx, w); err != nil {
-				return nil, err
+			if !w.settled(time.Now()) {
+				if err := h.resolveOne(ctx, w); err != nil {
+					return nil, err
+				}
 			}
 			met = met && w.met()
 		}
@@ -198,6 +217,7 @@ func (h *serviceLookupHook) resolve(ctx context.Context) (map[string]string, err
 
 		now := time.Now()
 		next := now.Add(h.config.poll)
+		var unmet []*lookupWait
 		for _, w := range waits {
 			if w.met() {
 				continue
@@ -205,10 +225,14 @@ func (h *serviceLookupHook) resolve(ctx context.Context) (map[string]string, err
 			if !now.Before(w.deadline) {
 				return nil, structs.NewRecoverableError(w.timeoutError(), true)
 			}
-			h.emitWaiting(w, now)
+			unmet = append(unmet, w)
 			if w.deadline.Before(next) {
 				next = w.deadline
 			}
+		}
+		if lastEvent.IsZero() || now.Sub(lastEvent) >= h.config.eventInterval {
+			lastEvent = now
+			h.emitWaiting(unmet)
 		}
 
 		timer.Reset(next.Sub(now))
@@ -225,9 +249,15 @@ func (h *serviceLookupHook) resolve(ctx context.Context) (map[string]string, err
 // timeout error, and the lookup is retried. A read is bounded by the poll
 // interval, so that a slow first answer of the servers does not hold back
 // the waiting events and the other lookups (the catalog cache keeps waiting
-// for it in the background).
+// for it in the background), and by the lookup's deadline; it always gets
+// at least serviceLookupMinRead, so the read at the deadline is a real one.
 func (h *serviceLookupHook) resolveOne(ctx context.Context, w *lookupWait) error {
-	rctx, cancel := context.WithDeadline(ctx, earliest(w.deadline, time.Now().Add(h.config.poll)))
+	now := time.Now()
+	readDeadline := earliest(w.deadline, now.Add(h.config.poll))
+	if minRead := now.Add(serviceLookupMinRead); readDeadline.Before(minRead) {
+		readDeadline = minRead
+	}
+	rctx, cancel := context.WithDeadline(ctx, readDeadline)
 	res, err := h.config.resolver.Resolve(rctx, w.query)
 	cancel()
 	switch {
@@ -242,8 +272,7 @@ func (h *serviceLookupHook) resolveOne(ctx context.Context, w *lookupWait) error
 	case structs.IsErrPermissionDenied(err) || structs.IsErrTokenNotFound(err):
 		return structs.NewRecoverableError(fmt.Errorf("%s: %w", w.lookup.Service, err), true)
 	case errors.Is(err, context.DeadlineExceeded) && rctx.Err() != nil:
-		// The read ran out of time (the poll interval or the lookup's
-		// deadline): keep what the lookup had, for the timeout error.
+		// The read ran out of time: keep what the lookup had.
 	default:
 		h.logger.Debug("failed to read the instances of a service lookup",
 			"lookup", w.lookup.Label, "service", w.lookup.Service, "error", err)
@@ -268,6 +297,7 @@ func (h *serviceLookupHook) query(l *structs.ServiceLookup) discovery.Query {
 		Name:        l.Service,
 		Datacenters: l.Datacenters,
 		Tag:         l.Tag,
+		OrderOnly:   true,
 	}
 	if q.Namespace == "" {
 		q.Namespace = h.config.alloc.Namespace
@@ -281,21 +311,24 @@ func (h *serviceLookupHook) query(l *structs.ServiceLookup) discovery.Query {
 	return q
 }
 
-// emitWaiting emits the waiting event of a lookup, at most once per event
-// interval.
-func (h *serviceLookupHook) emitWaiting(w *lookupWait, now time.Time) {
-	if !w.lastEvent.IsZero() && now.Sub(w.lastEvent) < h.config.eventInterval {
-		return
+// emitWaiting emits the waiting event of the task, naming every unmet
+// lookup: "waiting for <service>: <n> of <min> healthy", with the
+// datacenter filter in parentheses and the last catalog error after "; ",
+// the lookups joined with "; ".
+func (h *serviceLookupHook) emitWaiting(unmet []*lookupWait) {
+	parts := make([]string, 0, len(unmet))
+	for _, w := range unmet {
+		part := "waiting for " + w.state()
+		if len(w.lookup.Datacenters) > 0 {
+			part += " (" + strings.Join(w.lookup.Datacenters, ", ") + ")"
+		}
+		if w.err != nil {
+			part += "; " + w.err.Error()
+		}
+		parts = append(parts, part)
 	}
-	w.lastEvent = now
-	msg := "waiting for " + w.state()
-	if len(w.lookup.Datacenters) > 0 {
-		msg += " (" + strings.Join(w.lookup.Datacenters, ", ") + ")"
-	}
-	if w.err != nil {
-		msg += "; " + w.err.Error()
-	}
-	h.config.events.EmitEvent(structs.NewTaskEvent(structs.TaskServiceLookup).SetDisplayMessage(msg))
+	h.config.events.EmitEvent(structs.NewTaskEvent(structs.TaskServiceLookup).
+		SetDisplayMessage(strings.Join(parts, "; ")))
 }
 
 // timeoutError is the error of a lookup that did not reach its minimum:

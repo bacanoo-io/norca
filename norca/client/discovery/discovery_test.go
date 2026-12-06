@@ -210,3 +210,37 @@ func TestCache_IdleEntriesAreDropped(t *testing.T) {
 	_, _, err = cache.Get(context.Background(), Key{Region: "eu", Namespace: "default", Name: "api"})
 	must.ErrorIs(t, err, ErrStopped)
 }
+
+func TestResolver_OrderOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	catalog := NewFakeCatalog()
+	cache := NewCache(testlog.HCLogger(t), catalog.RPC, func() string { return "token" })
+	defer cache.Stop()
+
+	local := structs.Topology{Region: "eu", Datacenter: "dc-a"}
+	r := NewResolver(cache, func() structs.Topology { return local })
+	ctx := context.Background()
+
+	// prefer = "datacenter", min_local = 2: two local instances are enough
+	// for a selection, which leaves the rest of the region out.
+	catalog.Set("eu",
+		reg("b1", "dc-b", true), reg("a1", "dc-a", true), reg("c1", "dc-c", true),
+		reg("a2", "dc-a", true), reg("x1", "dc-a", false))
+
+	res, err := r.Resolve(ctx, Query{Namespace: "default", Name: "api"})
+	must.NoError(t, err)
+	must.Eq(t, []string{"a1", "a2"}, ids(res.Instances))
+
+	// OrderOnly keeps every eligible instance: the datacenter of the client
+	// first, then the rest of the region, each in catalog order.
+	res, err = r.Resolve(ctx, Query{Namespace: "default", Name: "api", OrderOnly: true})
+	must.NoError(t, err)
+	must.Eq(t, []string{"a1", "a2", "b1", "c1"}, ids(res.Instances))
+	must.True(t, res.Known)
+
+	// The filters still apply.
+	res, err = r.Resolve(ctx, Query{Namespace: "default", Name: "api", OrderOnly: true, Datacenters: []string{"dc-b", "dc-c"}})
+	must.NoError(t, err)
+	must.Eq(t, []string{"b1", "c1"}, ids(res.Instances))
+}

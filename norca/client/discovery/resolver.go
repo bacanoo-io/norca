@@ -34,6 +34,12 @@ type Query struct {
 	// ExcludeAllocID, if set, drops the instances registered by that
 	// allocation.
 	ExcludeAllocID string
+
+	// OrderOnly keeps every eligible instance of the region: the topology
+	// preference of the service orders them (the client's datacenter
+	// first) but leaves no tier out. A service lookup of a task needs all
+	// instances; the DNS and the mTLS proxy select.
+	OrderOnly bool
 }
 
 // Result is the answer to a lookup.
@@ -81,7 +87,11 @@ func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 	result := &Result{Region: region, Known: len(regs) > 0}
 	result.Instances = Eligible(regs, q)
 	if region == local.Region {
-		result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
+		if q.OrderOnly {
+			result.Instances = orderByTopology(result.Instances, local, discovery)
+		} else {
+			result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
+		}
 	}
 	if len(result.Instances) > 0 || region != local.Region || discovery == nil {
 		return result, nil
@@ -101,6 +111,28 @@ func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 		}
 	}
 	return result, nil
+}
+
+// orderByTopology orders instances as structs.SelectByTopology does, but
+// keeps every tier: with a preference of "datacenter" the instances of the
+// datacenter of near come first, then the rest of the region, each in their
+// order. Otherwise the instances are returned as they are.
+func orderByTopology(instances []*structs.ServiceRegistration, near structs.Topology, d *structs.ServiceDiscovery) []*structs.ServiceRegistration {
+	if d == nil || d.Prefer != structs.DiscoveryPreferDatacenter {
+		return instances
+	}
+	out := make([]*structs.ServiceRegistration, 0, len(instances))
+	for _, inst := range instances {
+		if inst.Datacenter == near.Datacenter {
+			out = append(out, inst)
+		}
+	}
+	for _, inst := range instances {
+		if inst.Datacenter != near.Datacenter {
+			out = append(out, inst)
+		}
+	}
+	return out
 }
 
 // Eligible returns the instances of regs that are discoverable and satisfy
