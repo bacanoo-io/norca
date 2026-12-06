@@ -304,7 +304,7 @@ const lookupOptions = `min (a whole number of 1 or more), datacenters (a list of
 func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 	set func(p *runref.Part, name string, v cty.Value) bool,
 ) function.Function {
-	known := "scheme (a string), " + own + ", " + lookupOptions
+	known := "scheme (a string), wait (a bool), " + own + ", " + lookupOptions
 
 	return function.New(&function.Spec{
 		Params:   []function.Parameter{{Name: "name", Type: cty.DynamicPseudoType}},
@@ -329,17 +329,37 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 					"%s(): the first argument is a service name or a service_ref, not %s", fn, first.Type().FriendlyName())
 			}
 
+			// waitOption is set when this call gave min or timeout, not the
+			// reference.
+			var waitOption bool
+
 			err := options(args[1:], func(name string, v cty.Value) bool {
-				if name == "scheme" && v.Type() == cty.String {
+				switch {
+				case name == "scheme" && v.Type() == cty.String:
 					p.Scheme = v.AsString()
+
+					return true
+				case name == "wait" && v.Type() == cty.Bool:
+					p.NoWait = v.False()
 
 					return true
 				}
 
-				return setLookupOption(&p, name, v) || set(&p, name, v)
+				if !setLookupOption(&p, name, v) && !set(&p, name, v) {
+					return false
+				}
+
+				waitOption = waitOption || name == "min" || name == "timeout"
+
+				return true
 			}, known)
 			if err != nil {
 				return cty.NilVal, err
+			}
+
+			if p.NoWait && waitOption {
+				return cty.NilVal, function.NewArgErrorf(1,
+					"%s(): wait = false leaves the wait out; min and timeout are for the wait", fn)
 			}
 
 			if kind == runref.KindServices {
@@ -362,7 +382,7 @@ func fromServiceRef(p *runref.Part, ref cty.Value) error {
 		return errors.New("the service_ref names no service")
 	}
 
-	p.Name = service.AsString()
+	p.Name, p.FromRef = service.AsString(), true
 
 	if !namespace.IsNull() && namespace.AsString() != "" {
 		p.Namespace, p.RefNamespace = namespace.AsString(), true

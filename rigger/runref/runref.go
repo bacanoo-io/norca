@@ -136,6 +136,11 @@ type Part struct {
 	// check it: the job decoder refuses a lookup whose Region is set and
 	// is not the region of the job, as a lookup stays in its region.
 	Region string `json:"r,omitempty"`
+	// FromRef says that the part names the service of a service_ref.
+	FromRef bool `json:"fr,omitempty"`
+	// NoWait says that the call gave wait = false: the lookup does not wait
+	// for the instances.
+	NoWait bool `json:"nw,omitempty"`
 }
 
 // LookupSpec is the lookup of a service a part stands for in a job

@@ -136,17 +136,17 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 			name: "a reference", expr: `service_addresses(var.ref, { scheme = "redis" })`,
 			expected: runref.Part{
 				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
-				Min: 2, Datacenters: []string{dc1},
+				Min: 2, Datacenters: []string{dc1}, FromRef: true,
 				Scheme: "redis",
 			},
 		},
 		{
 			name: "a reference with options", expr: `service_address(var.ref, { min = 3, namespace = "other", datacenters = [] })`,
-			expected: runref.Part{Kind: runref.KindService, Name: refService, Namespace: "other", Region: refRegion, Min: 3},
+			expected: runref.Part{Kind: runref.KindService, Name: refService, Namespace: "other", Region: refRegion, Min: 3, FromRef: true},
 		},
 		{
 			name: "a reference of one instance", expr: `service_addresses(var.one)`,
-			expected: runref.Part{Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion},
+			expected: runref.Part{Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion, FromRef: true},
 		},
 		{name: "a datacenter that is not a string", expr: `service_addresses("x", { datacenters = ["dc-1", 5] })`, err: "invalid option datacenters"},
 		{name: "datacenters not a list", expr: `service_addresses("x", { datacenters = "dc-1" })`, err: "invalid option datacenters"},
@@ -172,9 +172,83 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 		{name: "a reference without a service", expr: `service_address(var.noname)`, err: "service_address(): the service_ref names no service"},
 		{
 			name: "a reference without a namespace", expr: `service_address(var.nons)`,
-			expected: runref.Part{Kind: runref.KindService, Name: refService, Region: refRegion, Min: 2},
+			expected: runref.Part{Kind: runref.KindService, Name: refService, Region: refRegion, Min: 2, FromRef: true},
 		},
 		{name: "a runtime value for the name", expr: `service_address(runtime_env("X"))`, err: "when the task runs"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			v, diags := evalModuleExpr(t, tt.expr)
+
+			switch {
+			case tt.err != "":
+				if !strings.Contains(diags.Error(), tt.err) {
+					t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
+				}
+			case diags.HasErrors():
+				t.Fatal(diags)
+			default:
+				if got := partOf(t, v); !reflect.DeepEqual(got, tt.expected) {
+					t.Errorf("part = %+v, want %+v", got, tt.expected)
+				}
+			}
+		})
+	}
+}
+
+// wait = false leaves the wait of the lookup out, and a part of a service_ref
+// is marked (design service-lookups 15).
+func TestServiceFunctions_Wait(t *testing.T) {
+	t.Parallel()
+
+	const waitErr = "wait = false leaves the wait out; min and timeout are for the wait"
+
+	tests := []struct {
+		name     string
+		expr     string
+		expected runref.Part
+		err      string // in the diagnostics
+	}{
+		{
+			name:     "no wait of addresses",
+			expr:     `service_addresses("db", { wait = false })`,
+			expected: runref.Part{Kind: runref.KindServices, Name: "db", NoWait: true},
+		},
+		{
+			name:     "wait = true is the default",
+			expr:     `service_addresses("db", { wait = true, min = 2 })`,
+			expected: runref.Part{Kind: runref.KindServices, Name: "db", Min: 2},
+		},
+		{
+			name: "a reference",
+			expr: `service_addresses(var.one)`,
+			expected: runref.Part{
+				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
+				FromRef: true,
+			},
+		},
+		{
+			name: "a reference without a wait",
+			expr: `service_address(var.one, { wait = false })`,
+			expected: runref.Part{
+				Kind: runref.KindService, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
+				FromRef: true, NoWait: true,
+			},
+		},
+		{
+			name: "the min of a reference is not of the call",
+			expr: `service_addresses(var.ref, { wait = false })`,
+			expected: runref.Part{
+				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
+				Min: 2, Datacenters: []string{dc1}, FromRef: true, NoWait: true,
+			},
+		},
+		{name: "no wait with a min", expr: `service_addresses("db", { wait = false, min = 2 })`, err: waitErr},
+		{name: "no wait with a timeout", expr: `service_addresses("db", { wait = false, timeout = "1m" })`, err: waitErr},
+		{name: "a wait that is not a bool", expr: `service_addresses("db", { wait = "no" })`, err: "wait (a bool)"},
 	}
 
 	for _, tt := range tests {
@@ -234,7 +308,7 @@ func TestJoin_ServiceAddresses(t *testing.T) {
 			name: "a reference", expr: `join(";", service_addresses(var.ref))`,
 			part: &runref.Part{
 				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
-				Min: 2, Datacenters: []string{dc1}, Sep: ";", Joined: true,
+				Min: 2, Datacenters: []string{dc1}, Sep: ";", Joined: true, FromRef: true,
 			},
 		},
 		{name: "strings", expr: `join(",", ["a", "b"])`, expected: "a,b"},
