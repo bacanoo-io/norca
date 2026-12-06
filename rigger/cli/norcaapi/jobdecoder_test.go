@@ -549,12 +549,17 @@ func TestEncodeJob_ServiceLookupErrors(t *testing.T) {
 	}
 }
 
-// gateTask decodes a job whose task has a template with the data data and
-// the blocks blocks, the parts given as variables, and returns the task.
-func gateTask(t *testing.T, data, blocks string, parts map[string]runref.Part) *api.Task {
+// gateSpec is a job of the namespace namespace (none when empty) whose task
+// has a template with the data data and the blocks blocks, the parts given
+// as variables.
+func gateSpec(t *testing.T, namespace, data, blocks string, parts map[string]runref.Part) host.JobSpec {
 	t.Helper()
 
-	s := spec(t, "job \"web\" {\n  group \"web\" {\n    task \"web\" {\n      driver = \"docker\"\n\n"+
+	if namespace != "" {
+		namespace = "  namespace = \"" + namespace + "\"\n"
+	}
+
+	s := spec(t, "job \"web\" {\n"+namespace+"  group \"web\" {\n    task \"web\" {\n      driver = \"docker\"\n\n"+
 		"      template {\n        destination = \"local/env\"\n        data        = \""+data+"\"\n      }\n"+
 		blocks+"\n    }\n  }\n}\n")
 
@@ -562,7 +567,14 @@ func gateTask(t *testing.T, data, blocks string, parts map[string]runref.Part) *
 		s.EvalContext.Variables[name] = cty.StringVal(p.String())
 	}
 
-	decoded, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)
+	return s
+}
+
+// gateTask decodes the job of gateSpec and returns its task.
+func gateTask(t *testing.T, namespace, data, blocks string, parts map[string]runref.Part) *api.Task {
+	t.Helper()
+
+	decoded, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), gateSpec(t, namespace, data, blocks, parts))
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
@@ -625,7 +637,7 @@ func TestEncodeJob_TemplateGate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			task := gateTask(t, "HOSTS=${rt}", "", map[string]runref.Part{"rt": tt.part})
+			task := gateTask(t, "", "HOSTS=${rt}", "", map[string]runref.Part{"rt": tt.part})
 
 			want, _ := canonicalLookups(tt.lookups...)
 			checkLookups(t, task, want)
@@ -643,23 +655,72 @@ func TestEncodeJob_TemplateGate(t *testing.T) {
 }
 
 // A gate and a lookup of a job attribute with the same options are one
-// service lookup of the task, its label the same on every render.
+// service lookup of the task, its label the same on every render: of a
+// service_ref, and of one that names the namespace of the job, which the
+// template clears and the gate keeps, as the job attribute does.
 func TestEncodeJob_TemplateGateShared(t *testing.T) {
 	t.Parallel()
 
-	ref := runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2}
-	joined := ref
-	joined.Sep, joined.Joined = ",", true
+	tests := []struct {
+		name      string
+		namespace string // of the job
+		ref       runref.Part
+		lookup    *api.ServiceLookup
+	}{
+		{
+			name:   "a reference",
+			ref:    runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2},
+			lookup: &api.ServiceLookup{Service: "api", Min: new(2)},
+		},
+		{
+			name:      "a reference of the namespace of the job",
+			namespace: lookupNamespace,
+			ref: runref.Part{
+				Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2, Namespace: lookupNamespace, RefNamespace: true,
+			},
+			lookup: &api.ServiceLookup{Service: "api", Namespace: lookupNamespace, Min: new(2)},
+		},
+	}
 
-	parts := map[string]runref.Part{"rt": ref, "joined": joined}
-	want, labels := canonicalLookups(&api.ServiceLookup{Service: "api", Min: new(2)})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	for range 2 {
-		task := gateTask(t, "HOSTS=${rt}", "      env {\n        A = \"${joined}\"\n      }", parts)
-		checkLookups(t, task, want)
+			joined := tt.ref
+			joined.Sep, joined.Joined = ",", true
 
-		if a := task.Env["A"]; a != "${service."+labels[0]+".addresses}" {
-			t.Errorf("env A = %q, want the reference to the addresses of %s", a, labels[0])
-		}
+			parts := map[string]runref.Part{"rt": tt.ref, "joined": joined}
+			want, labels := canonicalLookups(tt.lookup)
+
+			for range 2 {
+				task := gateTask(t, tt.namespace, "HOSTS=${rt}", "      env {\n        A = \"${joined}\"\n      }", parts)
+				checkLookups(t, task, want)
+
+				if a := task.Env["A"]; a != "${service."+labels[0]+".addresses}" {
+					t.Errorf("env A = %q, want the reference to the addresses of %s", a, labels[0])
+				}
+
+				if data := *task.Templates[0].EmbeddedTmpl; !strings.Contains(data, `range nomadService "api"`) {
+					t.Errorf("template data = %q, want the lookup of api", data)
+				}
+			}
+		})
+	}
+}
+
+// The gate of a template is written by the helper of a job attribute: a
+// timeout that is no duration fails as it does there.
+func TestEncodeJob_TemplateGateTimeout(t *testing.T) {
+	t.Parallel()
+
+	s := gateSpec(t, "", "HOSTS=${rt}", "", map[string]runref.Part{
+		"rt": {Kind: runref.KindServices, Name: "api", Timeout: "soon"},
+	})
+
+	_, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)
+
+	const want = `template of task web: service_addresses(): the timeout "soon" is not a duration`
+	if !strings.Contains(diags.Error(), want) {
+		t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), want)
 	}
 }

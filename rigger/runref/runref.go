@@ -450,8 +450,9 @@ func (p Part) InNamespace(ns string) Part {
 	return p
 }
 
-// ErrJobOnly is the error of a lookup option of a service found in a task
-// template: what the option is for.
+// ErrJobOnly is the error of a lookup of a service in a task template that
+// names a namespace other than the job's, which only a job attribute can
+// look in: the other options of a lookup are the gate of the task there.
 var ErrJobOnly = errors.New("for a job attribute (env, args, config), not a task template")
 
 // templateLookup refuses a namespace of a lookup in a task template: its
@@ -689,7 +690,9 @@ func datacentersRegexp(patterns []string) string {
 }
 
 // service is the address of a service: of the first instance, or, with
-// conditions, of the first instance that meets them.
+// conditions, of the first instance that meets them. Any condition takes
+// the guarded range, ExcludeSelf too: service_address() has no exclude_self
+// in a module, and a part with it is written correctly all the same.
 func (p Part) service(d Delims) string {
 	conds := p.conditions()
 	if len(conds) == 0 {
