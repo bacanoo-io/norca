@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/jobspec2"
 	"github.com/hashicorp/hcl/v2"
+	"github.com/zclconf/go-cty/cty"
 
 	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/resource"
@@ -57,7 +58,7 @@ func (JobDecoder) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, h
 		writeHook(job, spec.Hook)
 	}
 
-	data, err := encodeJob(job)
+	data, err := encodeJob(job, jobNamespace(job, spec.EvalContext))
 	if err != nil {
 		return host.Job{}, append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError,
@@ -83,8 +84,9 @@ func (JobDecoder) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, h
 // encodes it as JSON. In the data of a task template a reference is written
 // for the template ({{ env "X" }}, a lookup of a secret); everywhere else as
 // ${X}, which the client interpolates, and a reference only a template can
-// resolve is an error.
-func encodeJob(job *api.Job) ([]byte, error) {
+// resolve is an error. namespace is that of the job: a template looks up
+// the services of it, and a lookup of it names none (runref InNamespace).
+func encodeJob(job *api.Job, namespace string) ([]byte, error) {
 	for _, tg := range job.TaskGroups {
 		for _, task := range tg.Tasks {
 			for _, tmpl := range task.Templates {
@@ -104,7 +106,7 @@ func encodeJob(job *api.Job) ([]byte, error) {
 				}
 
 				data, err := runref.Replace(*tmpl.EmbeddedTmpl, func(p runref.Part) (string, error) {
-					return p.ResolveIn(runref.PlaceTemplate, delims)
+					return p.InNamespace(namespace).ResolveIn(runref.PlaceTemplate, delims)
 				})
 				if err != nil {
 					return nil, fmt.Errorf("template of task %s: %w", task.Name, err)
@@ -141,6 +143,36 @@ func encodeJob(job *api.Job) ([]byte, error) {
 	}
 
 	return []byte(text), nil
+}
+
+// jobNamespace returns the namespace of job: its own, or, without one, that
+// of the release, rigger.namespace of ctx (host.Job). Empty when neither is
+// known.
+func jobNamespace(job *api.Job, ctx *hcl.EvalContext) string {
+	if job.Namespace != nil && *job.Namespace != "" {
+		return *job.Namespace
+	}
+
+	for ; ctx != nil; ctx = ctx.Parent() {
+		rigger, ok := ctx.Variables["rigger"]
+		if !ok {
+			continue
+		}
+
+		rigger, _ = rigger.UnmarkDeep()
+		if !rigger.IsKnown() || rigger.IsNull() || !rigger.Type().IsObjectType() || !rigger.Type().HasAttribute("namespace") {
+			return ""
+		}
+
+		ns := rigger.GetAttr("namespace")
+		if !ns.IsKnown() || ns.IsNull() || ns.Type() != cty.String {
+			return ""
+		}
+
+		return ns.AsString()
+	}
+
+	return ""
 }
 
 // writeHook writes a hook into the meta of a job, where the release API of

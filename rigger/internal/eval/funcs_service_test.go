@@ -14,6 +14,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
+	"github.com/bacanoo-io/norca/rigger/internal/runreftest"
 	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
@@ -21,6 +22,7 @@ import (
 const (
 	refService   = "cache-sentinel"
 	refNamespace = "shop"
+	refRegion    = "eu"
 	dc1          = "dc-1"
 	invalidMin   = "invalid option min"
 )
@@ -40,7 +42,7 @@ func serviceRef(minimum int64, datacenters ...string) cty.Value {
 	}
 
 	return cty.ObjectVal(map[string]cty.Value{
-		"service": cty.StringVal(refService), "namespace": cty.StringVal(refNamespace), "region": cty.StringVal("eu"),
+		"service": cty.StringVal(refService), "namespace": cty.StringVal(refNamespace), "region": cty.StringVal(refRegion),
 		"min": cty.NumberIntVal(minimum), "datacenters": dcs, "shared": cty.False,
 	})
 }
@@ -133,17 +135,18 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 		{
 			name: "a reference", expr: `service_addresses(var.ref, { scheme = "redis" })`,
 			expected: runref.Part{
-				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, Min: 2, Datacenters: []string{dc1},
+				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
+				Min: 2, Datacenters: []string{dc1},
 				Scheme: "redis",
 			},
 		},
 		{
 			name: "a reference with options", expr: `service_address(var.ref, { min = 3, namespace = "other", datacenters = [] })`,
-			expected: runref.Part{Kind: runref.KindService, Name: refService, Namespace: "other", Min: 3},
+			expected: runref.Part{Kind: runref.KindService, Name: refService, Namespace: "other", Region: refRegion, Min: 3},
 		},
 		{
 			name: "a reference of one instance", expr: `service_addresses(var.one)`,
-			expected: runref.Part{Kind: runref.KindServices, Name: refService, Namespace: refNamespace},
+			expected: runref.Part{Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion},
 		},
 		{name: "a datacenter that is not a string", expr: `service_addresses("x", { datacenters = ["dc-1", 5] })`, err: "invalid option datacenters"},
 		{name: "datacenters not a list", expr: `service_addresses("x", { datacenters = "dc-1" })`, err: "invalid option datacenters"},
@@ -169,7 +172,7 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 		{name: "a reference without a service", expr: `service_address(var.noname)`, err: "service_address(): the service_ref names no service"},
 		{
 			name: "a reference without a namespace", expr: `service_address(var.nons)`,
-			expected: runref.Part{Kind: runref.KindService, Name: refService, Min: 2},
+			expected: runref.Part{Kind: runref.KindService, Name: refService, Region: refRegion, Min: 2},
 		},
 		{name: "a runtime value for the name", expr: `service_address(runtime_env("X"))`, err: "when the task runs"},
 	}
@@ -225,13 +228,13 @@ func TestJoin_ServiceAddresses(t *testing.T) {
 	}{
 		{
 			name: "the addresses of a service", expr: `join(" ", service_addresses("x", { scheme = "redis" }))`,
-			part: &runref.Part{Kind: runref.KindServices, Name: "x", Scheme: "redis", Sep: " "},
+			part: &runref.Part{Kind: runref.KindServices, Name: "x", Scheme: "redis", Sep: " ", Joined: true},
 		},
 		{
 			name: "a reference", expr: `join(";", service_addresses(var.ref))`,
 			part: &runref.Part{
-				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, Min: 2,
-				Datacenters: []string{dc1}, Sep: ";",
+				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
+				Min: 2, Datacenters: []string{dc1}, Sep: ";", Joined: true,
 			},
 		},
 		{name: "strings", expr: `join(",", ["a", "b"])`, expected: "a,b"},
@@ -240,15 +243,19 @@ func TestJoin_ServiceAddresses(t *testing.T) {
 		{name: "one string", expr: `join(",", ["a"])`, expected: "a"},
 		{
 			name: "joined twice", expr: `join(",", [join(" ", service_addresses("x"))])`,
-			part: &runref.Part{Kind: runref.KindServices, Name: "x", Sep: " "},
+			part: &runref.Part{Kind: runref.KindServices, Name: "x", Sep: " ", Joined: true},
 		},
 		{
 			name: "a list made by tolist", expr: `join(" ", tolist(service_addresses("x")))`,
-			part: &runref.Part{Kind: runref.KindServices, Name: "x", Sep: " "},
+			part: &runref.Part{Kind: runref.KindServices, Name: "x", Sep: " ", Joined: true},
 		},
 		{
 			name: "an empty separator", expr: `join("", service_addresses("x"))`,
 			err: "the separator of service_addresses() can't be empty",
+		},
+		{
+			name: "a runtime separator", expr: `join(runtime_env("SEP"), service_addresses("x"))`,
+			err: "the separator of service_addresses() can't be a runtime value",
 		},
 		{name: "not a list", expr: `join(",", "a")`, err: "list of string required"},
 	}
@@ -333,5 +340,73 @@ func TestServiceRefType(t *testing.T) {
 		if lang.IsServiceRef(v) {
 			t.Errorf("IsServiceRef(%#v) = true", v)
 		}
+	}
+}
+
+// join() is never null, as the standard join: a value not known yet that
+// join gives is refined so.
+func TestJoin_NotNull(t *testing.T) {
+	t.Parallel()
+
+	v, err := joinFunc.Call([]cty.Value{cty.StringVal(","), cty.UnknownVal(cty.List(cty.String))})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if v.IsKnown() || v.Range().CouldBeNull() {
+		t.Errorf("join of an unknown list = %#v, want an unknown string that is not null", v)
+	}
+}
+
+// What join() made of the addresses of a service is one string to the
+// encoders (design service-lookups 6): an item of a list, a whole value or
+// a part of a string, where service_addresses() alone is the items of a
+// list.
+func TestEncoders_JoinedAddresses(t *testing.T) {
+	t.Parallel()
+
+	data := runreftest.Data{Services: map[string][]runreftest.Service{
+		"x": {{Address: "10.0.0.1", Port: 1}, {Address: "10.0.0.2", Port: 2}},
+	}}
+
+	tests := []struct {
+		name     string
+		expr     string
+		expected string
+	}{
+		{name: "an item of a list", expr: `jsonencode({ h = [join(" ", service_addresses("x"))] })`, expected: `{"h":["10.0.0.1:1 10.0.0.2:2"]}`},
+		{name: "a whole value", expr: `jsonencode({ h = join(",", service_addresses("x")) })`, expected: `{"h":"10.0.0.1:1,10.0.0.2:2"}`},
+		{name: "a part of a string", expr: `jsonencode({ h = "hosts=${join(";", service_addresses("x"))}" })`, expected: `{"h":"hosts=10.0.0.1:1;10.0.0.2:2"}`},
+		{name: "a separator to escape", expr: `jsonencode({ h = join("\"", service_addresses("x")) })`, expected: `{"h":"10.0.0.1:1\"10.0.0.2:2"}`},
+		{name: "the items of a list", expr: `jsonencode({ h = service_addresses("x") })`, expected: `{"h":["10.0.0.1:1","10.0.0.2:2"]}`},
+		{name: "in YAML", expr: `yamlencode({ h = [join(" ", service_addresses("x"))] })`, expected: "h:\n  - \"10.0.0.1:1 10.0.0.2:2\"\n"},
+		{name: "in NATS", expr: `natsconf({ h = join(" ", service_addresses("x")) })`, expected: "h: \"10.0.0.1:1 10.0.0.2:2\"\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			v, diags := evalModuleExpr(t, tt.expr)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			text, err := runref.Replace(v.AsString(), func(p runref.Part) (string, error) {
+				return p.Resolve(runref.PlaceTemplate)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := runreftest.Execute(text, data)
+			if err != nil {
+				t.Fatalf("Execute(%s): %v", text, err)
+			}
+
+			if got != tt.expected {
+				t.Errorf("%s renders %q, want %q", tt.expr, got, tt.expected)
+			}
+		})
 	}
 }

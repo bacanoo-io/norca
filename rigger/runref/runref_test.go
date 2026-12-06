@@ -283,7 +283,20 @@ func TestPart_ResolveIn_LookupOptionsInTemplate(t *testing.T) {
 		{name: "timeout", part: runref.Part{Kind: runref.KindServices, Name: "db", Timeout: "1m"}, err: "service_addresses(): " + optionsErr},
 		{
 			name: "namespace", part: runref.Part{Kind: runref.KindServices, Name: "db", Namespace: lookupNamespace},
-			err: "service_addresses(): a namespace is for a job attribute (env, args, config), not a task template",
+			err: "service_addresses(): a namespace other than the job's is for a job attribute (env, args, config), not a task template",
+		},
+		{
+			name: "namespace of a reference", part: runref.Part{Kind: runref.KindService, Name: "db", Namespace: lookupNamespace, RefNamespace: true},
+			err: `service_address(): the service_ref names namespace "shop"; a namespace other than the job's is for a job attribute (env, args, config), not a task template`,
+		},
+		{
+			name: "the namespace of the job",
+			part: runref.Part{Kind: runref.KindServices, Name: "db", Namespace: lookupNamespace, RefNamespace: true}.InNamespace(lookupNamespace),
+		},
+		{
+			name: "another namespace than the job's",
+			part: runref.Part{Kind: runref.KindServices, Name: "db", Namespace: lookupNamespace}.InNamespace("apps"),
+			err:  "service_addresses(): a namespace other than the job's",
 		},
 		{name: "none", part: runref.Part{Kind: runref.KindServices, Name: "db", Scheme: lookupScheme, Sep: " "}},
 	}
@@ -313,7 +326,7 @@ func TestPart_LookupOptionsRoundTrip(t *testing.T) {
 
 	p := runref.Part{
 		Kind: runref.KindServices, Name: "db", Min: 2, Datacenters: []string{lookupDC, "dc-2"},
-		Namespace: lookupNamespace, Tag: "v2", Timeout: "90s", Sep: " ",
+		Namespace: lookupNamespace, Tag: "v2", Timeout: "90s", Sep: " ", Joined: true, Region: "eu", RefNamespace: true,
 	}
 
 	segs, err := runref.Split(p.String())
@@ -346,11 +359,12 @@ func TestPart_LookupSpec(t *testing.T) {
 			name: "every option",
 			part: runref.Part{
 				Kind: runref.KindServices, Name: "db", Min: 2, Datacenters: []string{lookupDC}, Namespace: lookupNamespace,
-				Tag: "v2", Timeout: "1m", Scheme: lookupScheme, Sep: " ", ExcludeSelf: true, NoPort: true,
+				Tag: "v2", Timeout: "1m", Scheme: lookupScheme, Sep: " ", Joined: true, ExcludeSelf: true, NoPort: true,
+				Region: "eu",
 			},
 			expected: runref.LookupSpec{
 				Service: "db", Namespace: lookupNamespace, Tag: "v2", Timeout: "1m", Scheme: lookupScheme, Separator: " ",
-				Datacenters: []string{lookupDC}, Min: 2, ExcludeSelf: true, NoPort: true,
+				Datacenters: []string{lookupDC}, Min: 2, ExcludeSelf: true, NoPort: true, Region: "eu",
 			},
 		},
 		{name: "none", part: runref.Part{Kind: runref.KindService, Name: "db"}, expected: runref.LookupSpec{Service: "db"}},
@@ -362,6 +376,65 @@ func TestPart_LookupSpec(t *testing.T) {
 
 			if got := tt.part.LookupSpec(); !reflect.DeepEqual(got, tt.expected) {
 				t.Errorf("LookupSpec() = %+v, want %+v", got, tt.expected)
+			}
+		})
+	}
+}
+
+// The addresses join() made one string are one value in a task template:
+// quoted as a whole, with the separator escaped for the quotes, where the
+// addresses of a list are quoted one by one.
+func TestPart_Resolve_Joined(t *testing.T) {
+	t.Parallel()
+
+	data := runreftest.Data{Services: map[string][]runreftest.Service{
+		"db": {{Address: "10.0.0.1", Port: 1}, {Address: "10.0.0.2", Port: 2}},
+	}}
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		expected string
+	}{
+		{name: "bare", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: " ", Joined: true}, expected: "10.0.0.1:1 10.0.0.2:2"},
+		{
+			name: "a string of JSON", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: `"`, Joined: true, Quote: runref.QuoteJSON},
+			expected: `"10.0.0.1:1\"10.0.0.2:2"`,
+		},
+		{
+			name: "inside a string of JSON", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: "\n", Joined: true, Quote: runref.QuoteJSONEscape},
+			expected: `10.0.0.1:1\n10.0.0.2:2`,
+		},
+		{
+			name: "a string of NATS", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: `\`, Joined: true, Quote: runref.QuoteConf},
+			expected: `"10.0.0.1:1\\10.0.0.2:2"`,
+		},
+		{
+			name: "SQL", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: "'", Joined: true, Quote: runref.QuoteSQL},
+			expected: `'10.0.0.1:1''10.0.0.2:2'`,
+		},
+		{
+			name: "a list of JSON", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: ", ", Quote: runref.QuoteJSON},
+			expected: `"10.0.0.1:1", "10.0.0.2:2"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			text, err := tt.part.Resolve(runref.PlaceTemplate)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := runreftest.Execute(text, data)
+			if err != nil {
+				t.Fatalf("Execute(%s): %v", text, err)
+			}
+
+			if got != tt.expected {
+				t.Errorf("Execute(%s) = %q, want %q", text, got, tt.expected)
 			}
 		})
 	}

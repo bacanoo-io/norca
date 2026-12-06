@@ -351,10 +351,11 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 	})
 }
 
-// fromServiceRef sets the service, namespace, datacenters and min of a
-// service reference, wholly known, into p. A min of 1, the default of a
-// lookup, is left out, as no option is. The region is checked where the
-// part is resolved.
+// fromServiceRef sets the service, namespace, region, datacenters and min
+// of a service reference, wholly known, into p. A min of 1, the default of
+// a lookup, is left out, as no option is. The region is not checked here:
+// the job decoder refuses a lookup whose Region is set and is not the
+// region of the job (design service-lookups 7.2).
 func fromServiceRef(p *runref.Part, ref cty.Value) error {
 	service, namespace := ref.GetAttr("service"), ref.GetAttr(optNamespace)
 	if service.IsNull() || service.AsString() == "" {
@@ -363,8 +364,12 @@ func fromServiceRef(p *runref.Part, ref cty.Value) error {
 
 	p.Name = service.AsString()
 
-	if !namespace.IsNull() {
-		p.Namespace = namespace.AsString()
+	if !namespace.IsNull() && namespace.AsString() != "" {
+		p.Namespace, p.RefNamespace = namespace.AsString(), true
+	}
+
+	if region := ref.GetAttr("region"); !region.IsNull() {
+		p.Region = region.AsString()
 	}
 
 	if v := ref.GetAttr("datacenters"); !setLookupOption(p, "datacenters", v) {
@@ -429,7 +434,7 @@ func setLookupOption(p *runref.Part, name string, v cty.Value) bool {
 			return false
 		}
 
-		p.Namespace = v.AsString()
+		p.Namespace, p.RefNamespace = v.AsString(), false
 
 		return true
 	case "tag":

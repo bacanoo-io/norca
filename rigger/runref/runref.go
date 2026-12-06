@@ -94,12 +94,22 @@ type Part struct {
 	NoPort bool `json:"p,omitempty"`
 	// ExcludeSelf leaves the own allocation out of the addresses.
 	ExcludeSelf bool `json:"x,omitempty"`
-	// Lead is written before the first address, Sep between two: an
-	// encoder that writes the addresses into a list sets them (", " after
-	// the known items of the list). Without Sep the addresses are
-	// separated by commas.
+	// Lead is written before the first address, Sep between two. Sep has
+	// two meanings, which Joined tells apart:
+	//   - Joined unset: the addresses are the items of a list. An encoder
+	//     that writes them into a list of its configuration sets Lead and
+	//     Sep (", " after the known items of the list), and quotes each
+	//     address by Quote.
+	//   - Joined set: join() made the addresses one string, with Sep, its
+	//     separator, between two; Lead is empty. The string is one value:
+	//     quoted as a whole by Quote, with Sep escaped for the quotes, and
+	//     an encoder takes it for a string, not for the items of a list.
+	// Without Sep the addresses are separated by commas.
 	Lead string `json:"l,omitempty"`
 	Sep  string `json:"e,omitempty"`
+	// Joined says that join() made the addresses of KindServices one
+	// string (see Sep).
+	Joined bool `json:"j,omitempty"`
 	// Placed says that an encoder wrote the part into its configuration.
 	Placed bool `json:"w,omitempty"`
 	// Outer are the escapes of the encoders that wrote, as a string of
@@ -119,23 +129,32 @@ type Part struct {
 	Namespace   string   `json:"ns,omitempty"`
 	Tag         string   `json:"g,omitempty"`
 	Timeout     string   `json:"to,omitempty"`
+	// RefNamespace says that Namespace is that of a service reference, not
+	// an option of the call: the error of a template names the reference.
+	RefNamespace bool `json:"rn,omitempty"`
+	// Region is the region of a service reference. The engine does not
+	// check it: the job decoder refuses a lookup whose Region is set and
+	// is not the region of the job, as a lookup stays in its region.
+	Region string `json:"r,omitempty"`
 }
 
 // LookupSpec is the lookup of a service a part stands for in a job
 // attribute: what the job decoder of the host writes as a service_lookup
 // block of the task. A zero value is the default of the lookup.
 type LookupSpec struct {
-	Service, Namespace, Tag, Timeout, Scheme, Separator string
-	Datacenters                                         []string
-	Min                                                 int
-	ExcludeSelf, NoPort                                 bool
+	Service, Namespace, Region, Tag, Timeout, Scheme, Separator string
+	Datacenters                                                 []string
+	Min                                                         int
+	ExcludeSelf, NoPort                                         bool
 }
 
 // LookupSpec returns the lookup of a part of KindService or KindServices.
-// Separator is Sep: join() sets it, and empty is the default of the lookup.
+// Separator is Sep: that of join() when Joined, else the list separator of
+// an encoder (empty is the default of the lookup). Region is that of a
+// service reference, which the decoder compares with the job's.
 func (p Part) LookupSpec() LookupSpec {
 	return LookupSpec{
-		Service: p.Name, Namespace: p.Namespace, Tag: p.Tag, Timeout: p.Timeout, Scheme: p.Scheme,
+		Service: p.Name, Namespace: p.Namespace, Region: p.Region, Tag: p.Tag, Timeout: p.Timeout, Scheme: p.Scheme,
 		Separator: p.Sep, Datacenters: slices.Clone(p.Datacenters), Min: p.Min,
 		ExcludeSelf: p.ExcludeSelf, NoPort: p.NoPort,
 	}
@@ -266,6 +285,21 @@ type Delims struct {
 	Left, Right string
 }
 
+// text returns s as text of a template between its actions: an action that
+// writes s when s holds the left delimiter, which would begin an action.
+func (d Delims) text(s string) string {
+	left := d.Left
+	if left == "" {
+		left = "{{"
+	}
+
+	if !strings.Contains(s, left) {
+		return s
+	}
+
+	return d.acts(strconv.Quote(s))
+}
+
 // acts writes actions of a template, one after the other.
 func (d Delims) acts(actions ...string) string {
 	left, right := d.Left, d.Right
@@ -351,22 +385,38 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 // resolve, found elsewhere.
 var ErrTemplateOnly = errors.New("can be used only in the data of a task template")
 
+// InNamespace returns p in a job of the namespace ns, for a task template:
+// a lookup of ns names no namespace, as nomadService looks in that of the
+// job.
+func (p Part) InNamespace(ns string) Part {
+	if p.Namespace != "" && p.Namespace == ns {
+		p.Namespace, p.RefNamespace = "", false
+	}
+
+	return p
+}
+
 // ErrJobOnly is the error of a lookup option of a service found in a task
 // template: what the option is for.
 var ErrJobOnly = errors.New("for a job attribute (env, args, config), not a task template")
 
 // templateLookup refuses the options of a lookup in a task template: its
 // nomadService has no minimum, no datacenter filter, no tag and no wait,
-// and looks in the namespace of the job only (service-lookups 6). The client
+// and looks in the namespace of the job only (service-lookups 6): the
+// placer of the template clears a namespace that is the job's
+// (InNamespace). The client
 // waits for them before the task starts, which a job attribute asks for.
 func (p Part) templateLookup() error {
 	if p.Min != 0 || len(p.Datacenters) > 0 || p.Tag != "" || p.Timeout != "" {
 		return fmt.Errorf("%s(): min, datacenters, tag and timeout are %w", p.function(), ErrJobOnly)
 	}
 
-	if p.Namespace != "" {
-		return fmt.Errorf("%s(): a namespace is %w; a task template looks up the services of the namespace of its job",
-			p.function(), ErrJobOnly)
+	switch {
+	case p.Namespace != "" && p.RefNamespace:
+		return fmt.Errorf("%s(): the service_ref names namespace %q; a namespace other than the job's is %w",
+			p.function(), p.Namespace, ErrJobOnly)
+	case p.Namespace != "":
+		return fmt.Errorf("%s(): a namespace other than the job's is %w", p.function(), ErrJobOnly)
 	}
 
 	return nil
@@ -550,18 +600,23 @@ func (p Part) address(d Delims) string {
 
 // services is the list of the addresses of a service: Lead before the
 // first, Sep (a comma by default) between two, each double-quoted with
-// QuoteConf, as the items of a list of an encoded configuration.
+// QuoteConf, as the items of a list of an encoded configuration. Joined,
+// the addresses are one string: quoted as a whole, with Sep escaped for
+// the quotes.
 func (p Part) services(d Delims) string {
 	sep, prefix, suffix := ",", "", ""
 	if p.Sep != "" {
 		sep = p.Sep
 	}
 
-	if p.Quote == QuoteConf || p.Quote == QuoteJSON {
+	switch {
+	case p.Joined:
+		sep = p.quoteText(sep)
+	case p.Quote == QuoteConf || p.Quote == QuoteJSON:
 		prefix, suffix = p.outerText(`"`), p.outerText(`"`)
 	}
 
-	lead, sep := p.outerText(p.Lead), p.outerText(sep)
+	lead, sep := d.text(p.outerText(p.Lead)), d.text(p.outerText(sep))
 
 	var b strings.Builder
 
@@ -579,6 +634,50 @@ func (p Part) services(d Delims) string {
 	}
 
 	b.WriteString(d.acts("end"))
+
+	if p.Joined {
+		return p.quoted(b.String(), false)
+	}
+
+	return b.String()
+}
+
+// quoteText escapes text the part writes inside its quotes, such as the
+// separator of joined addresses, as filters escapes a value for its Quote.
+func (p Part) quoteText(s string) string {
+	switch p.Quote {
+	case QuoteConf, QuoteConfEscape:
+		return confText.Replace(s)
+	case QuoteJSON, QuoteJSONEscape:
+		data, err := json.Marshal(s)
+		if err != nil {
+			// A string always marshals.
+			panic(err)
+		}
+
+		return jsonCodes(string(data[1 : len(data)-1]))
+	case QuoteSQL:
+		return strings.ReplaceAll(s, "'", "''")
+	case QuoteAuto, QuoteNone:
+	}
+
+	return s
+}
+
+// jsonCodes escapes by its code each character of s that JSONCodeFilters
+// escapes in a value.
+func jsonCodes(s string) string {
+	var b strings.Builder
+
+	for _, r := range s {
+		if (r >= 0x7f && r <= 0x9f) || r == 0xfeff || r == 0xfffe || r == 0xffff {
+			b.WriteString(escapeOf(r))
+
+			continue
+		}
+
+		b.WriteRune(r)
+	}
 
 	return b.String()
 }

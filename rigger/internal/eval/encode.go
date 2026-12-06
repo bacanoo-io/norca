@@ -55,7 +55,7 @@ const nullText = "null"
 var errNotKnown = errors.New("the value is not known at install time")
 
 // errAddressesNotList is the error of service_addresses() used as a string.
-var errAddressesNotList = errors.New("service_addresses() gives a list; use it as one")
+var errAddressesNotList = errors.New("service_addresses() gives a list; use it as one, or join() it into a string")
 
 // format is what the formats of the encoders do not write the same way: the
 // escape of a character by its code, a whole number of more than 64 bits,
@@ -90,7 +90,7 @@ var (
 // escaped again (Outer), the quotes of the inner encoder too.
 func (f format) quote(s string) (string, error) {
 	if p, ok := wholePart(s); ok && !p.Placed {
-		if p.Kind == runref.KindServices {
+		if p.Kind == runref.KindServices && !p.Joined {
 			return "", errAddressesNotList
 		}
 
@@ -124,7 +124,7 @@ func (f format) quote(s string) (string, error) {
 		switch {
 		case p.Placed:
 			p.Outer = append(p.Outer, f.part)
-		case p.Kind == runref.KindServices:
+		case p.Kind == runref.KindServices && !p.Joined:
 			return "", errAddressesNotList
 		case p.Quote == runref.QuoteAuto:
 			p.Quote = f.part
@@ -321,8 +321,9 @@ func sortedKeys(v cty.Value) ([]string, map[string]cty.Value) {
 }
 
 // listItems returns the items of a list, and the addresses of
-// service_addresses() when the list ends with them. With keepNull a null
-// item is kept, else left out.
+// service_addresses() when the list ends with them. Addresses join() made
+// one string (Joined) are an item. With keepNull a null item is kept, else
+// left out.
 func listItems(v cty.Value, keepNull bool) ([]cty.Value, *runref.Part, error) {
 	var (
 		items    []cty.Value
@@ -338,7 +339,7 @@ func listItems(v cty.Value, keepNull bool) ([]cty.Value, *runref.Part, error) {
 		case services != nil:
 			return nil, nil, errors.New("the addresses of service_addresses() go at the end of a list")
 		case !item.IsNull() && item.Type() == cty.String:
-			if p, ok := wholePart(item.AsString()); ok && p.Kind == runref.KindServices {
+			if p, ok := wholePart(item.AsString()); ok && p.Kind == runref.KindServices && !p.Joined {
 				services = &p
 
 				continue

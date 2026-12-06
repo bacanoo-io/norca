@@ -18,9 +18,11 @@ import (
 // 6): service_addresses() is a list of one placeholder that stands for all
 // the addresses, and the standard join gave the placeholder as it was, the
 // separator lost. Given that list alone, join returns the placeholder with
-// the separator in it (Sep), which the lookup and a task template write
-// between two addresses. Any other lists are joined as before. Its
-// parameters are those of the standard join, which runtimeParams names.
+// the separator in it (Sep) and marked one string (Joined), which the
+// lookup and a task template write between two addresses and the encoders
+// take for a string. Any other lists are joined as before. Its parameters
+// are those of the standard join, which runtimeParams names; its result is
+// never null, as that of the standard join.
 var joinFunc = func() function.Function {
 	std := stdlib.JoinFunc
 	vp := std.VarParam()
@@ -30,6 +32,9 @@ var joinFunc = func() function.Function {
 		Params:      std.Params(),
 		VarParam:    vp,
 		Type:        function.StaticReturnType(cty.String),
+		RefineResult: func(b *cty.RefinementBuilder) *cty.RefinementBuilder {
+			return b.NotNull()
+		},
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			p, ok := serviceAddressesList(args[1:])
 			if !ok {
@@ -38,9 +43,10 @@ var joinFunc = func() function.Function {
 
 			sep := args[0].AsString()
 			if runref.ContainsDelimiter(sep) {
-				// A separator that is a runtime value is not one the
-				// lookup can write: the standard join keeps it as text.
-				return std.Call(args)
+				// The standard join writes no separator between the items
+				// of a list of one: it would be lost.
+				return cty.NilVal, errors.New("the separator of service_addresses() can't be a runtime value: " +
+					"the lookup writes it between the addresses")
 			}
 
 			if sep == "" {
@@ -48,7 +54,7 @@ var joinFunc = func() function.Function {
 					"the addresses are written with one between two")
 			}
 
-			p.Sep = sep
+			p.Sep, p.Joined = sep, true
 
 			return cty.StringVal(p.String()), nil
 		},
@@ -57,8 +63,9 @@ var joinFunc = func() function.Function {
 
 // serviceAddressesList returns the part of lists when they are one list
 // whose only item is a placeholder of service_addresses() and nothing else,
-// not joined yet: one with a separator (join() of a join()) or written by an
-// encoder is a string, which the standard join gives as it is.
+// not joined yet: one join() made a string (Joined) or an encoder wrote
+// (Placed, the only other part with a Sep or a Lead) is a string, which the
+// standard join gives as it is.
 func serviceAddressesList(lists []cty.Value) (runref.Part, bool) {
 	if len(lists) != 1 || !lists[0].IsWhollyKnown() || lists[0].IsNull() || lists[0].LengthInt() != 1 {
 		return runref.Part{}, false
@@ -76,5 +83,5 @@ func serviceAddressesList(lists []cty.Value) (runref.Part, bool) {
 
 	p := *segs[0].Part
 
-	return p, p.Kind == runref.KindServices && p.Sep == "" && p.Lead == "" && !p.Placed
+	return p, p.Kind == runref.KindServices && !p.Joined && !p.Placed
 }
