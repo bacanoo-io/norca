@@ -182,7 +182,8 @@ that the value is not known at install time:
 | `runtime_env("NORCA_ALLOC_DIR")` | an environment variable of the task |
 | `secret_ref(path, item, { quote, trim })` | inside a task template: the item of a secret, quoted for where it lands (`"conf"`, `"sql"`, `false`), failing the template when the item is missing |
 | `variable_ref(path, item, { quote, trim })` | the same for an item of a Norca Variable (`nomadVar` of today's packs: the nats pack reads its TLS material and its token there; proposed by the conversion of section 14) |
-| `service_address(name, { scheme, port })`, `service_addresses(name, { scheme, exclude_self })` | inside a task template: addresses from the native catalog; `port = false` gives the host alone, `service_addresses` is a list `concat()` can put known items before |
+| `service_address(service, { scheme, port, exclude_self, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { ... })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` gives the host alone; an option in the call wins over the reference |
+| `service_ref(name, { min, datacenters, shared })` | a reference to a service: the plain object `{ service, namespace = rigger.namespace, region = rigger.region, min (1), datacenters ([]), shared (false) }`; a module gives it in an output, another takes it in a variable of the type `service_ref` |
 
 Where a runtime value lands decides how it is written, and only the host
 knows a job's schema, so these functions (and a runtime reference written
@@ -197,6 +198,62 @@ decides: none in a task template, the quoting of the configuration in an
 encoder (a whole value quoted, a part of a string escaped). Outside a job
 (another kind, an output) only `runtime()` and `runtime_env()` resolve, as
 `${...}`.
+
+**Service lookups.** `service_address()` and `service_addresses()` land in
+one of two places, and the place decides what they may do:
+
+- *In a task template* they keep writing `nomadService`, which has no
+  minimum, no datacenter filter, no tag and no wait. `min`, `datacenters`,
+  `tag` and `timeout` are refused there. A namespace other than the job's is
+  refused (a `service_ref` carries its namespace; one equal to the job's is
+  fine), and so is a reference of another region.
+- *In a job attribute* (a task's `env`, `args`, `config`) the job decoder
+  writes a `service_lookup` block on that task and, in the attribute, the
+  reference `${service.<label>.addresses}` (or `.address`). The client
+  resolves it once, when the task starts, and waits for `min` healthy
+  instances (5 minutes by default). The result is frozen afterwards: a
+  service with discovery of its own handles later changes. Two calls with
+  the same options in one task share one block. A reference of another
+  region is refused here too: a lookup stays in its region.
+
+In a job attribute the addresses are one string, so a list must be joined
+first:
+
+- `join(sep, service_addresses(...))` sets the separator of the lookup
+  (default `","`). `join("", ...)` is an error, and so is a separator that
+  is a runtime value.
+- An unjoined list that is one item among other list items, such as
+  `concat(["--peers"], service_addresses(x))`, is refused with "join them
+  first".
+- `args = ["--peers", service_addresses(x)]` gives one argument that holds
+  all the addresses. `service_addresses(x)[0]` is the whole list too, not
+  its first address.
+- `env { A = service_addresses(x) }` without `join` fails with the type
+  error of `env` (a string is expected); use `join()` or `service_address()`.
+
+`service_ref(name, { min, datacenters, shared })` names a service of the
+native catalog in the namespace and region of the module that calls it. A
+variable takes it with `type = service_ref` (the keyword alone;
+`list(service_ref)` is not supported). The task that looks it up gets its
+`min` and `datacenters`, and the consumer's options win. A plain object,
+the reference crosses modules and the revision as data.
+
+*Checks at plan.* With a cluster connection (offline they are skipped) a
+plan checks the services of the rendered jobs:
+
+1. A `service_ref()` in an output names a native service of one of the
+   module's jobs, in the reference's namespace ("No such service").
+2. Unless `shared = true`, no other release registers that name natively in
+   that namespace: not another release of the plan, nor one in the cluster
+   ("Service name taken", an error). A job that no release owns is a
+   warning. So is a release the plan removes: renaming a service leaves the
+   old release registering the old name until an apply with prune.
+3. A job that looks up a service the plan registers runs in a datacenter
+   where the service runs; with a `datacenters` filter, the filter names
+   one ("Datacenters apart", a warning; patterns are not compared).
+
+A module that gives in an output a reference it was given is not checked
+again: checks 1 and 2 are those of the module the reference came from.
 
 These replace the hand-written `{{ with nomadSecret ... }}` and
 `{{ range nomadService ... }}` of today's packs with their escaping. A task
@@ -854,6 +911,13 @@ module "worker" {
   for the secrets it creates once.
 - `enabled` on a module may depend on an output of another module.
 - `values` is checked against the module's variables at `plan`.
+- A service one release looks up in another is wired with a `service_ref`:
+  the stack passes `service_ref(module.nats.service, { min = 2 })` (or an
+  output of the producing module) to a variable of the type `service_ref`,
+  and the consumer's job writes `join(",", service_addresses(var.bus_servers))`
+  in a task's `env` (`examples/stack/platform`). The lookup waits at task
+  start for the healthy servers; the plan checks the reference in the
+  producing module's output (section 4.2).
 - `enabled = false` keeps an entry without installing it; what happens to a
   release whose entry is removed is `prune` (section 9.3). A release that
   was installed and is disabled since **stays installed** (decided by the

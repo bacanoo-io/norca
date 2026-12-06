@@ -115,6 +115,10 @@ module "shop-api" {
       user    = "shop"
       secret  = "nats/users/shop"
     }
+
+    # The servers of the bus as a service reference: the API waits for two
+    # healthy ones before it starts.
+    bus_servers = service_ref(module.nats.service, { min = 2 })
   }
 }
 

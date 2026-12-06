@@ -55,6 +55,10 @@ job "api" {
         DB_NAME        = var.database.name
         NATS_USER      = var.bus.user
         ORDER_SUBJECTS = join(",", local.order_subjects)
+
+        # The client resolves the addresses once, when the task starts, and
+        # waits for the healthy servers the reference asks for.
+        NATS_SERVERS = join(",", service_addresses(var.bus_servers, { scheme = "nats" }))
       }
 
       # Addresses from the native catalog and credentials from the secret

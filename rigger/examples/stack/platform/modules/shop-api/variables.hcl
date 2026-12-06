@@ -21,6 +21,12 @@ variable "database" {
   })
 }
 
+# The servers of the bus. The task waits until `min` of them are healthy
+# before it starts, then takes their addresses.
+variable "bus_servers" {
+  type = service_ref
+}
+
 variable "bus" {
   type = object({
     service = string
