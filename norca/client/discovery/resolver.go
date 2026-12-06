@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	glob "github.com/ryanuber/go-glob"
 )
 
 // Query is a lookup of the instances of a service.
@@ -22,8 +23,17 @@ type Query struct {
 	// Datacenter, if set, limits the instances to one datacenter.
 	Datacenter string
 
+	// Datacenters, if set, limits the instances to those whose datacenter
+	// matches one of the glob patterns; empty means all. It is combined with
+	// Datacenter: an instance must satisfy both.
+	Datacenters []string
+
 	// Tag, if set, limits the instances to those registered with it.
 	Tag string
+
+	// ExcludeAllocID, if set, drops the instances registered by that
+	// allocation.
+	ExcludeAllocID string
 }
 
 // Result is the answer to a lookup.
@@ -69,7 +79,7 @@ func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 	}
 
 	result := &Result{Region: region, Known: len(regs) > 0}
-	result.Instances = Eligible(regs, q.Tag, q.Datacenter)
+	result.Instances = Eligible(regs, q)
 	if region == local.Region {
 		result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
 	}
@@ -86,28 +96,40 @@ func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 		if err != nil {
 			continue
 		}
-		if instances := Eligible(regs, q.Tag, q.Datacenter); len(instances) > 0 {
+		if instances := Eligible(regs, q); len(instances) > 0 {
 			return &Result{Instances: instances, Region: failover, Known: true}, nil
 		}
 	}
 	return result, nil
 }
 
-// Eligible returns the instances of regs that are discoverable and carry tag
-// and belong to datacenter, if those are set.
-func Eligible(regs []*structs.ServiceRegistration, tag, datacenter string) []*structs.ServiceRegistration {
+// Eligible returns the instances of regs that are discoverable and satisfy
+// the filters of q: its tag, its datacenter and datacenter patterns, and not
+// being registered by the allocation q excludes.
+func Eligible(regs []*structs.ServiceRegistration, q Query) []*structs.ServiceRegistration {
 	out := make([]*structs.ServiceRegistration, 0, len(regs))
 	for _, reg := range regs {
 		if !reg.Discoverable() {
 			continue
 		}
-		if tag != "" && !slices.Contains(reg.Tags, tag) {
+		if q.Tag != "" && !slices.Contains(reg.Tags, q.Tag) {
 			continue
 		}
-		if datacenter != "" && reg.Datacenter != datacenter {
+		if q.Datacenter != "" && reg.Datacenter != q.Datacenter {
+			continue
+		}
+		if len(q.Datacenters) > 0 && !matchesAny(q.Datacenters, reg.Datacenter) {
+			continue
+		}
+		if q.ExcludeAllocID != "" && reg.AllocID == q.ExcludeAllocID {
 			continue
 		}
 		out = append(out, reg)
 	}
 	return out
+}
+
+// matchesAny reports whether value matches one of the glob patterns.
+func matchesAny(patterns []string, value string) bool {
+	return slices.ContainsFunc(patterns, func(p string) bool { return glob.Glob(p, value) })
 }

@@ -336,7 +336,7 @@ func (r *Runner) lookup(ctx context.Context, key discovery.Key, modes []string) 
 // whose mtls mode meta is one of modes.
 func FilterEndpoints(regs []*structs.ServiceRegistration, modes []string) []Endpoint {
 	var out []Endpoint
-	for _, reg := range discovery.Eligible(regs, "", "") {
+	for _, reg := range discovery.Eligible(regs, discovery.Query{}) {
 		mode := reg.Meta[structs.MTLSServiceMetaKey]
 		ok := false
 		for _, m := range modes {
