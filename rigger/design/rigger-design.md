@@ -182,7 +182,7 @@ that the value is not known at install time:
 | `runtime_env("NORCA_ALLOC_DIR")` | an environment variable of the task |
 | `secret_ref(path, item, { quote, trim })` | inside a task template: the item of a secret, quoted for where it lands (`"conf"`, `"sql"`, `false`), failing the template when the item is missing |
 | `variable_ref(path, item, { quote, trim })` | the same for an item of a Norca Variable (`nomadVar` of today's packs: the nats pack reads its TLS material and its token there; proposed by the conversion of section 14) |
-| `service_address(service, { scheme, port, exclude_self, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { ... })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` gives the host alone; an option in the call wins over the reference |
+| `service_address(service, { scheme, port, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { scheme, exclude_self, min, datacenters, namespace, tag, timeout })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` (`service_address` only) gives the host alone, `exclude_self` (`service_addresses` only) leaves the own allocation out; an option in the call wins over the reference |
 | `service_ref(name, { min, datacenters, shared })` | a reference to a service: the plain object `{ service, namespace = rigger.namespace, region = rigger.region, min (1), datacenters ([]), shared (false) }`; a module gives it in an output, another takes it in a variable of the type `service_ref` |
 
 Where a runtime value lands decides how it is written, and only the host
@@ -226,8 +226,9 @@ first:
   `concat(["--peers"], service_addresses(x))`, is refused with "join them
   first".
 - `args = ["--peers", service_addresses(x)]` gives one argument that holds
-  all the addresses. `service_addresses(x)[0]` is the whole list too, not
-  its first address.
+  all the addresses. In a template `service_addresses(x)[0]` is the whole
+  list, not its first address; in a job attribute it is refused as an unjoined
+  list (except as the only item of `args`).
 - `env { A = service_addresses(x) }` without `join` fails with the type
   error of `env` (a string is expected); use `join()` or `service_address()`.
 
@@ -914,10 +915,12 @@ module "worker" {
 - A service one release looks up in another is wired with a `service_ref`:
   the stack passes `service_ref(module.nats.service, { min = 2 })` (or an
   output of the producing module) to a variable of the type `service_ref`,
-  and the consumer's job writes `join(",", service_addresses(var.bus_servers))`
+  and the consumer's job writes `join(",", service_addresses(var.nats_servers))`
   in a task's `env` (`examples/stack/platform`). The lookup waits at task
-  start for the healthy servers; the plan checks the reference in the
-  producing module's output (section 4.2).
+  start for the healthy servers. The plan checks (section 4.2) only a
+  reference that the producing module gives in an output; a reference built
+  in the stack, as here, is not checked, and a typo in it shows at task
+  start as a lookup timeout.
 - `enabled = false` keeps an entry without installing it; what happens to a
   release whose entry is removed is `prune` (section 9.3). A release that
   was installed and is disabled since **stays installed** (decided by the

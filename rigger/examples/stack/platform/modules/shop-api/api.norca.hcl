@@ -58,7 +58,7 @@ job "api" {
 
         # The client resolves the addresses once, when the task starts, and
         # waits for the healthy servers the reference asks for.
-        NATS_SERVERS = join(",", service_addresses(var.bus_servers, { scheme = "nats" }))
+        NATS_SERVERS = join(",", service_addresses(var.nats_servers, { scheme = "nats" }))
       }
 
       # Addresses from the native catalog and credentials from the secret

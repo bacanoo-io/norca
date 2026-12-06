@@ -118,7 +118,9 @@ module "shop-api" {
 
     # The servers of the bus as a service reference: the API waits for two
     # healthy ones before it starts.
-    bus_servers = service_ref(module.nats.service, { min = 2 })
+    # (Built here, so the plan does not check it: only a reference a module
+    # gives in an output is checked.)
+    nats_servers = service_ref(module.nats.service, { min = 2 })
   }
 }
 
