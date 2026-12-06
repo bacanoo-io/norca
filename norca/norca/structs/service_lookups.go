@@ -169,6 +169,25 @@ func ServiceLookupRefs(s string) []ServiceLookupRef {
 	return refs
 }
 
+// malformedServiceLookupRefs returns the text after every "${service." in s
+// that is not a complete ${service.<label>.<attr>} reference, such as
+// "${service.a}" or "${service.a", for the error messages.
+func malformedServiceLookupRefs(s string) []string {
+	const prefix = "${service."
+	var bad []string
+	for off := 0; ; {
+		i := strings.Index(s[off:], prefix)
+		if i < 0 {
+			return bad
+		}
+		start := off + i
+		if loc := serviceLookupRefRe.FindStringIndex(s[start:]); loc == nil || loc[0] != 0 {
+			bad = append(bad, s[start:])
+		}
+		off = start + len(prefix)
+	}
+}
+
 // Validate checks one lookup. The defaults are filled in before this runs, so
 // an empty separator or a zero min or timeout is an error here.
 func (l *ServiceLookup) Validate() error {
@@ -197,7 +216,11 @@ func (t *Task) validateServiceLookups() error {
 	var mErr multierror.Error
 
 	labels := make(map[string]struct{}, len(t.ServiceLookups))
-	for _, l := range t.ServiceLookups {
+	for i, l := range t.ServiceLookups {
+		if l == nil {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("service_lookup %d is empty", i+1))
+			continue
+		}
 		if err := l.Validate(); err != nil {
 			mErr.Errors = append(mErr.Errors, err)
 		}
@@ -208,6 +231,9 @@ func (t *Task) validateServiceLookups() error {
 	}
 
 	check := func(where, s string) {
+		for _, bad := range malformedServiceLookupRefs(s) {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("%s has the malformed reference %q: use ${service.<label>.<attribute>} with one of %s", where, bad, strings.Join(serviceLookupAttrs, ", ")))
+		}
 		for _, ref := range ServiceLookupRefs(s) {
 			if _, ok := labels[ref.Label]; !ok {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf("%s references ${service.%s.%s}, but the task has no service_lookup %q", where, ref.Label, ref.Attr, ref.Label))
@@ -318,6 +344,7 @@ func (j *Job) validateServiceLookupsOutsideTasks() error {
 			if t == nil {
 				continue
 			}
+			checkMap(fmt.Sprintf("task %q meta", t.Name), t.Meta)
 			for _, s := range t.Services {
 				checkService(fmt.Sprintf("task %q", t.Name), s)
 			}

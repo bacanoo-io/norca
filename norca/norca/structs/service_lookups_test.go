@@ -156,6 +156,11 @@ func TestTask_ServiceLookupRefs(t *testing.T) {
 		{"config nested unknown label", func(task *Task) {
 			task.Config = map[string]any{"nested": []map[string]any{{"k": []string{"${service.zz.count}"}}}}
 		}, `"zz"`},
+		{"no attribute", func(task *Task) { task.Env = map[string]string{"X": "${service.a}"} }, "${service.a}"},
+		{"unclosed", func(task *Task) { task.Env = map[string]string{"X": "${service.a"} }, "${service.a"},
+		{"nested interpolation", func(task *Task) { task.Env = map[string]string{"X": "${service.${Y}.addresses}"} }, "malformed"},
+		{"config no attribute", func(task *Task) { task.Config = map[string]any{"args": []any{"${service.a}"}} }, "malformed"},
+		{"nil lookup", func(task *Task) { task.ServiceLookups = append(task.ServiceLookups, nil) }, "is empty"},
 		{"duplicate label", func(task *Task) {
 			task.ServiceLookups = append(task.ServiceLookups, task.ServiceLookups[0].Copy())
 		}, "duplicate"},
@@ -190,6 +195,7 @@ func TestJob_ServiceLookupRefsOutsideTask(t *testing.T) {
 		"check arg": func(j *Job) {
 			j.TaskGroups[0].Services = []*Service{{Name: "s", Checks: []*ServiceCheck{{Name: "c", Args: []string{"${service.a.address}"}}}}}
 		},
+		"task meta":  func(j *Job) { j.TaskGroups[0].Tasks[0].Meta = map[string]string{"k": "${service.a.count}"} },
 		"job meta":   func(j *Job) { j.Meta = map[string]string{"k": "${service.a.count}"} },
 		"group meta": func(j *Job) { j.TaskGroups[0].Meta = map[string]string{"k": "${service.a.count}"} },
 	} {
@@ -241,4 +247,23 @@ func TestJob_ServiceLookupNeverMet(t *testing.T) {
 	t.Run("other namespace", func(t *testing.T) {
 		must.NoError(t, newJob("other", nil, []*Service{{Name: "web"}}).validateServiceLookupsMet())
 	})
+}
+
+func TestTask_Validate_ServiceLookups(t *testing.T) {
+	ci.Parallel(t)
+
+	task := &Task{Name: "t", Env: map[string]string{"X": "${service.nope.addresses}"}}
+	err := task.Validate(JobTypeService, &TaskGroup{EphemeralDisk: DefaultEphemeralDisk()})
+	must.ErrorContains(t, err, `no service_lookup "nope"`)
+}
+
+func TestJob_Validate_ServiceLookupNeverMet(t *testing.T) {
+	ci.Parallel(t)
+
+	j := testJob()
+	lookup := testServiceLookup()
+	lookup.Service = "web"
+	j.TaskGroups[0].Tasks[0].ServiceLookups = []*ServiceLookup{lookup}
+	j.TaskGroups[0].Tasks[0].Services = []*Service{{Name: "web"}}
+	must.ErrorContains(t, j.Validate(), "group service without checks")
 }
