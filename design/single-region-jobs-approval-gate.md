@@ -6,7 +6,7 @@ SPDX-License-Identifier: MPL-2.0
 # Jobs are single-region; an approval gate holds a deployment
 
 **Status:** direction decided by the maintainer on 2026-12-04: multi-region jobs are removed as a concept, and
-the approval gate is kept. Nothing built; the questions in [Decisions](#decisions) were decided by the
+the approval gate is kept. **Built and merged on 2026-12-05:** phase 1 (removal; norca a4196d4ce) and phase 2 (the approval gate; norca 342f4b444, norca-deployer 277f448, norca-doc de42e26, lab case `gate` 7e7a624). The questions in [Decisions](#decisions) were decided by the
 maintainer on 2026-12-04 as proposed after the review of the same day. This plan
 replaces the proposal "Multi-region jobs: regions pull the job, a chain of gates orders the rollout" of
 2026-11-26 (`multiregion-chained-rollout.md`), which is withdrawn. It also changes
