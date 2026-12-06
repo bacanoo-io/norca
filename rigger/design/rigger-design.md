@@ -182,7 +182,7 @@ that the value is not known at install time:
 | `runtime_env("NORCA_ALLOC_DIR")` | an environment variable of the task |
 | `secret_ref(path, item, { quote, trim })` | inside a task template: the item of a secret, quoted for where it lands (`"conf"`, `"sql"`, `false`), failing the template when the item is missing |
 | `variable_ref(path, item, { quote, trim })` | the same for an item of a Norca Variable (`nomadVar` of today's packs: the nats pack reads its TLS material and its token there; proposed by the conversion of section 14) |
-| `service_address(service, { scheme, port, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { scheme, exclude_self, min, datacenters, namespace, tag, timeout })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` (`service_address` only) gives the host alone, `exclude_self` (`service_addresses` only) leaves the own allocation out; an option in the call wins over the reference |
+| `service_address(service, { scheme, port, wait, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { scheme, exclude_self, wait, min, datacenters, namespace, tag, timeout })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` (`service_address` only) gives the host alone, `exclude_self` (`service_addresses` only) leaves the own allocation out; `wait = false` (a task template only) leaves the gate out; an option in the call wins over the reference |
 | `service_ref(name, { min, datacenters, shared })` | a reference to a service: the plain object `{ service, namespace = rigger.namespace, region = rigger.region, min (1), datacenters ([]), shared (false) }`; a module gives it in an output, another takes it in a variable of the type `service_ref` |
 
 Where a runtime value lands decides how it is written, and only the host
@@ -202,11 +202,25 @@ encoder (a whole value quoted, a part of a string escaped). Outside a job
 **Service lookups.** `service_address()` and `service_addresses()` land in
 one of two places, and the place decides what they may do:
 
-- *In a task template* they keep writing `nomadService`, which has no
-  minimum, no datacenter filter, no tag and no wait. `min`, `datacenters`,
-  `tag` and `timeout` are refused there. A namespace other than the job's is
-  refused (a `service_ref` carries its namespace; one equal to the job's is
-  fine), and so is a reference of another region.
+- *In a task template* they keep writing `nomadService`, a dynamic range
+  that follows the catalog while the task runs, filtered by `datacenters`
+  (a glob with `*` becomes a `regexMatch` on `.Datacenter`) and by `tag`
+  (`.Tags | contains`). The template cannot wait itself, so the job decoder
+  adds a `service_lookup` block (the gate) to the task: its `min`, its
+  `datacenters`, and the call's `timeout`, `tag` and `exclude_self`. The task
+  does not start before the gate is met; the template then renders and
+  follows the catalog. The rule: a call with a `service_ref` adds the gate
+  unless it gives `wait = false`; a call with a plain service name adds it
+  only when the call gives `min`, `timeout`, `datacenters` or `tag` (so a
+  module's own cluster routes, `service_addresses(name, { exclude_self =
+  true })`, have no gate and the peers do not wait for each other).
+  `wait = false` together with `min` or `timeout` in one call is an error.
+  Equal options share one block with a job-attribute lookup in the same
+  task. The gate counts healthy instances; the template lists what
+  `nomadService` gives (every instance unless the client sets
+  `default_healthy_only`). A namespace other than the job's is refused (a
+  `service_ref` carries its namespace; one equal to the job's is fine), and
+  so is a reference of another region.
 - *In a job attribute* (a task's `env`, `args`, `config`) the job decoder
   writes a `service_lookup` block on that task and, in the attribute, the
   reference `${service.<label>.addresses}` (or `.address`). The client
@@ -214,7 +228,9 @@ one of two places, and the place decides what they may do:
   instances (5 minutes by default). The result is frozen afterwards: a
   service with discovery of its own handles later changes. Two calls with
   the same options in one task share one block. A reference of another
-  region is refused here too: a lookup stays in its region.
+  region is refused here too: a lookup stays in its region. `wait = false` is
+  an error here ("wait = false is for a task template; a job attribute always
+  waits").
 
 In a job attribute the addresses are one string, so a list must be joined
 first:
