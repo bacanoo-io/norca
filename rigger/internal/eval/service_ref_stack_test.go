@@ -23,10 +23,26 @@ import (
 func TestEvaluateStack_ServiceRef(t *testing.T) {
 	t.Parallel()
 
+	app := evaluateRefStack(t)
+
+	for _, o := range app.Result.Outputs {
+		if o.Name == "ref" {
+			checkRefOutput(t, o.Value)
+		}
+	}
+
+	checkRecordedRef(t)
+}
+
+// evaluateRefStack evaluates the stack of the test and returns the release
+// app, which takes the reference of the release cache.
+func evaluateRefStack(t *testing.T) *eval.ReleaseResult {
+	t.Helper()
+
 	const meta = "module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n"
 
 	fsys := fstest.MapFS{
-		"s/stack.hcl": {Data: []byte("rigger {\n  name      = \"shop\"\n  namespace = \"shop\"\n  region    = \"eu\"\n}\n\n" +
+		stackFile: {Data: []byte("rigger {\n  name      = \"shop\"\n  namespace = \"shop\"\n  region    = \"eu\"\n}\n\n" +
 			"module \"cache\" {\n  source = \"./modules/cache\"\n}\n\n" +
 			"module \"app\" {\n  source = \"./modules/app\"\n  values = { redis = module.cache.sentinel }\n}\n")},
 		"s/modules/cache/metadata.hcl": {Data: []byte(meta)},
@@ -67,40 +83,49 @@ func TestEvaluateStack_ServiceRef(t *testing.T) {
 		t.Fatal("no release app")
 	}
 
-	for _, o := range app.Result.Outputs {
-		switch o.Name {
-		case "ref":
-			var got map[string]any
-			if err := json.Unmarshal(o.Value, &got); err != nil || got["service"] != "cache-sentinel" || got["namespace"] != "shop" {
-				t.Errorf("ref = %s, %v", o.Value, err)
-			}
+	return app
+}
 
-			ref, err := ctyjson.Unmarshal(o.Value, lang.ServiceRefType)
-			if err != nil {
-				t.Fatal(err)
-			}
+// checkRefOutput checks the output ref of the release app: the plain
+// object of the reference, and the part its addresses make.
+func checkRefOutput(t *testing.T, value []byte) {
+	t.Helper()
 
-			p, err := eval.AddressesOf(ref)
-			if err != nil || p.Name != "cache-sentinel" || p.Namespace != "shop" || p.Min != 2 || p.Region != "eu" {
-				t.Errorf("part = %+v, %v", p, err)
-			}
-		}
+	var got map[string]any
+	if err := json.Unmarshal(value, &got); err != nil || got["service"] != sentinelService || got["namespace"] != "shop" {
+		t.Errorf("ref = %s, %v", value, err)
 	}
 
-	recorded, err := eval.RecordedValues(cty.ObjectVal(map[string]cty.Value{"redis": serviceRefValue()}))
+	ref, err := ctyjson.Unmarshal(value, lang.ServiceRefType)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	obj, ok := recorded["redis"].(map[string]any)
-	if !ok || obj["service"] != "cache-sentinel" || obj["min"] != float64(2) {
+	p, err := eval.AddressesOf(ref)
+	if err != nil || p.Name != sentinelService || p.Namespace != "shop" || p.Min != 2 || p.Region != "eu" {
+		t.Errorf("part = %+v, %v", p, err)
+	}
+}
+
+// checkRecordedRef checks that the revision records a reference as a plain
+// object.
+func checkRecordedRef(t *testing.T) {
+	t.Helper()
+
+	recorded, err := eval.RecordedValues(cty.ObjectVal(map[string]cty.Value{redisModule: serviceRefValue()}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	obj, ok := recorded[redisModule].(map[string]any)
+	if !ok || obj["service"] != sentinelService || obj["min"] != float64(2) {
 		t.Errorf("recorded = %#v, want the reference as a plain object", recorded)
 	}
 }
 
 func serviceRefValue() cty.Value {
 	return cty.ObjectVal(map[string]cty.Value{
-		"service": cty.StringVal("cache-sentinel"), "namespace": cty.StringVal("shop"), "region": cty.StringVal("eu"),
+		"service": cty.StringVal(sentinelService), "namespace": cty.StringVal("shop"), "region": cty.StringVal("eu"),
 		"min": cty.NumberIntVal(2), "datacenters": cty.ListValEmpty(cty.String), "shared": cty.False,
 	})
 }
@@ -118,12 +143,12 @@ func TestVariables_ServiceRef(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	_, diags = eval.Variables(t.Context(), m, map[string]eval.Input{"redis": {Value: serviceRefValue()}}, eval.StepLimit{})
+	_, diags = eval.Variables(t.Context(), m, map[string]eval.Input{redisModule: {Value: serviceRefValue()}}, eval.StepLimit{})
 	if diags.HasErrors() {
 		t.Errorf("a reference: %v", diags)
 	}
 
-	_, diags = eval.Variables(t.Context(), m, map[string]eval.Input{"redis": {Value: cty.StringVal("cache")}}, eval.StepLimit{})
+	_, diags = eval.Variables(t.Context(), m, map[string]eval.Input{redisModule: {Value: cty.StringVal("cache")}}, eval.StepLimit{})
 	if !diags.HasErrors() || !strings.Contains(diags.Error(), "service_ref") {
 		t.Errorf("a string: error = %q, want it to name service_ref", diags.Error())
 	}

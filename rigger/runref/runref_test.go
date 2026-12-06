@@ -319,6 +319,22 @@ func TestPart_ResolveIn_LookupOptionsInTemplate(t *testing.T) {
 	}
 }
 
+// templateFilterData is the catalog of the template filter tests: five
+// instances of db in different datacenters and with different tags, the
+// own allocation being a2.
+func templateFilterData() runreftest.Data {
+	return runreftest.Data{
+		Env: map[string]string{"NORCA_ALLOC_ID": "a2"},
+		Services: map[string][]runreftest.Service{"db": {
+			{Address: "10.0.0.1", Port: 1, Datacenter: lookupDC, Tags: []string{"v1"}},
+			{Address: "10.0.0.2", Port: 2, Datacenter: "us-1", Tags: []string{"v2"}, AllocID: "a2"},
+			{Address: "10.0.0.3", Port: 3, Datacenter: "eu-west", Tags: []string{"x", "v2"}},
+			{Address: "10.0.0.4", Port: 4, Datacenter: "eu-north"},
+			{Address: "10.0.0.5", Port: 5, Datacenter: "dc.1"},
+		}},
+	}
+}
+
 // A task template lists the instances its gate counts (design
 // service-lookups 15): the datacenters, patterns with * as the lookup reads
 // them, and the tag filter the range of nomadService, in the delimiters of
@@ -330,16 +346,7 @@ func TestPart_ResolveIn_TemplateFilters(t *testing.T) {
 		" .Datacenter"
 	tagCond := `if .Tags | contains "v2"`
 
-	data := runreftest.Data{
-		Env: map[string]string{"NORCA_ALLOC_ID": "a2"},
-		Services: map[string][]runreftest.Service{"db": {
-			{Address: "10.0.0.1", Port: 1, Datacenter: lookupDC, Tags: []string{"v1"}},
-			{Address: "10.0.0.2", Port: 2, Datacenter: "us-1", Tags: []string{"v2"}, AllocID: "a2"},
-			{Address: "10.0.0.3", Port: 3, Datacenter: "eu-west", Tags: []string{"x", "v2"}},
-			{Address: "10.0.0.4", Port: 4, Datacenter: "eu-north"},
-			{Address: "10.0.0.5", Port: 5, Datacenter: "dc.1"},
-		}},
-	}
+	data := templateFilterData()
 
 	both := runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC, "eu-*"}, Tag: "v2"}
 

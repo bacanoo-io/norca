@@ -131,7 +131,7 @@ func TestEvaluate_Children(t *testing.T) {
 			files: map[string]string{
 				"app/variables.hcl": tokenVariable,
 				appModules:          "module \"x\" {\n  source = \"../lib/x\"\n  prefix = \"p\"\n  token  = var.token\n}\n",
-				"app/outputs.hcl":   "output \"t\" {\n  value = module.x.token\n}\n",
+				appOutputs:          "output \"t\" {\n  value = module.x.token\n}\n",
 			},
 			expected: "write sensitive = true on it",
 		},
@@ -276,9 +276,9 @@ func TestEvaluate_ChildReferences(t *testing.T) {
 			t.Parallel()
 
 			res, diags := evaluateAt(t, family(map[string]string{
-				appModules:        callX,
-				appLocals:         "locals {\n  prefix = \"p\"\n  a      = " + tt.local + "\n}\n",
-				"app/outputs.hcl": "output \"a\" {\n  value = local.a\n}\n",
+				appModules: callX,
+				appLocals:  "locals {\n  prefix = \"p\"\n  a      = " + tt.local + "\n}\n",
+				appOutputs: "output \"a\" {\n  value = local.a\n}\n",
 			}), "app")
 			if diags.HasErrors() {
 				t.Fatal(diags)
@@ -295,8 +295,8 @@ func TestEvaluate_ChildOutputs(t *testing.T) {
 	t.Parallel()
 
 	res, diags := evaluateAt(t, family(map[string]string{
-		appModules:        "module \"x\" {\n  source = \"../lib/x\"\n  prefix = \"p\"\n}\n",
-		"app/outputs.hcl": "output \"name\" {\n  value = module.x.name\n}\n",
+		appModules: "module \"x\" {\n  source = \"../lib/x\"\n  prefix = \"p\"\n}\n",
+		appOutputs: "output \"name\" {\n  value = module.x.name\n}\n",
 	}), "app")
 	if diags.HasErrors() {
 		t.Fatal(diags)

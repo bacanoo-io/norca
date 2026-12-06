@@ -22,7 +22,7 @@ func TestEvaluate_ChildrenServiceRef(t *testing.T) {
 		"lib/use/metadata.hcl":  "module {\n  name    = \"use\"\n  version = \"1.0.0\"\n}\n",
 		"lib/use/variables.hcl": "variable \"redis\" {\n  type = service_ref\n}\n",
 		"lib/use/outputs.hcl":   "output \"same\" {\n  value = var.redis\n}\n",
-		"app/outputs.hcl":       "output \"seen\" {\n  value = module.b.same\n}\n",
+		appOutputs:              "output \"seen\" {\n  value = module.b.same\n}\n",
 	})
 
 	res, diags := evaluateAt(t, fsys, "app")
@@ -36,7 +36,7 @@ func TestEvaluate_ChildrenServiceRef(t *testing.T) {
 		}
 
 		var got map[string]any
-		if err := json.Unmarshal(o.Value, &got); err != nil || got["service"] != "cache-sentinel" || got["min"] != float64(2) {
+		if err := json.Unmarshal(o.Value, &got); err != nil || got["service"] != sentinelService || got["min"] != float64(2) {
 			t.Errorf("seen = %s, %v", o.Value, err)
 		}
 

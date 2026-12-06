@@ -131,7 +131,7 @@ func TestPlanOf_NotChecked(t *testing.T) {
 
 	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
 		{Type: string(resource.KindJob), Name: "db", Action: string(host.ActionUpdate), Error: "Permission denied", NotChecked: notChecked},
-		{Type: string(resource.KindJob), Name: "cache", Action: string(host.ActionCreate), Error: "missing driver"},
+		{Type: string(resource.KindJob), Name: cacheName, Action: string(host.ActionCreate), Error: "missing driver"},
 	}}
 
 	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)

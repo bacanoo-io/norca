@@ -57,7 +57,7 @@ func TestServiceRef(t *testing.T) {
 		{name: "unknown option", expr: `service_ref("x", { port = 1 })`, err: "invalid option port"},
 		{name: "min zero", expr: `service_ref("x", { min = 0 })`, err: invalidMin},
 		{name: "min fraction", expr: `service_ref("x", { min = 1.5 })`, err: invalidMin},
-		{name: "empty datacenter", expr: `service_ref("x", { datacenters = [""] })`, err: "invalid option datacenters"},
+		{name: "empty datacenter", expr: `service_ref("x", { datacenters = [""] })`, err: invalidDCs},
 		{name: "shared not a bool", expr: `service_ref("x", { shared = "yes" })`, err: "invalid option shared"},
 		{name: "empty name", expr: `service_ref("")`, err: "service_ref(): the name of the service is empty"},
 		{name: "not a name", expr: `service_ref(1)`, err: "service_ref(): the name of the service is a string"},

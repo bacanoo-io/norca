@@ -47,7 +47,7 @@ func serviceRefFunc(namespace, region string) function.Function {
 
 			err := options(args[1:], func(opt string, v cty.Value) bool {
 				switch opt {
-				case "min":
+				case optMin:
 					n, ok := wholeMin(v)
 					minimum = n
 
@@ -88,7 +88,7 @@ func serviceRefFunc(namespace, region string) function.Function {
 				"service":     name,
 				"namespace":   cty.StringVal(namespace),
 				"region":      cty.StringVal(region),
-				"min":         cty.NumberIntVal(int64(minimum)),
+				optMin:        cty.NumberIntVal(int64(minimum)),
 				"datacenters": dcs,
 				"shared":      cty.BoolVal(shared),
 			}), nil

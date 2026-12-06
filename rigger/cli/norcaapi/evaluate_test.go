@@ -25,7 +25,7 @@ const (
 )
 
 // install is the install of the tests.
-var install = rigger.Install{Release: "shop", Namespace: "apps", Region: "eu"}
+var install = rigger.Install{Release: "shop", Namespace: appsNamespace, Region: "eu"}
 
 // evaluate evaluates the module in fsys with the job decoder of Norca.
 func evaluate(t *testing.T, fsys fstest.MapFS) (*rigger.Result, hcl.Diagnostics) {

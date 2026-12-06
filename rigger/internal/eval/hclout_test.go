@@ -43,7 +43,7 @@ func TestRenderBlock(t *testing.T) {
 	}
 
 	ctx := &hcl.EvalContext{
-		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"on": cty.True, "none": cty.NullVal(cty.String)})},
+		Variables: map[string]cty.Value{varRoot: cty.ObjectVal(map[string]cty.Value{"on": cty.True, "none": cty.NullVal(cty.String)})},
 		Functions: Functions(),
 	}
 

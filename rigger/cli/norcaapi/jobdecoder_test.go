@@ -48,7 +48,7 @@ func spec(t *testing.T, src string) host.JobSpec {
 		EvalContext: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
 				"var":    cty.ObjectVal(map[string]cty.Value{"count": cty.NumberIntVal(2)}),
-				"rigger": cty.ObjectVal(map[string]cty.Value{"release": cty.StringVal("shop")}),
+				"rigger": cty.ObjectVal(map[string]cty.Value{releaseKey: cty.StringVal("shop")}),
 			},
 			UndefinedVariable: func(tr hcl.Traversal) (cty.Value, hcl.Diagnostics) {
 				r := tr.SourceRange()
@@ -229,6 +229,18 @@ func checkLookups(t *testing.T, task *api.Task, want []*api.ServiceLookup) {
 	}
 }
 
+// Names the tests of the package repeat: a service, a datacenter, a job, a
+// namespace, a key of the variable rigger, and the range of a lookup the
+// gate reads.
+const (
+	apiService    = "api"
+	dc1           = "dc-1"
+	appName       = "app"
+	appsNamespace = "apps"
+	releaseKey    = "release"
+	rangeAPI      = `range nomadService "api"`
+)
+
 // cfgEnv is the variable of the environment of the tests that holds an
 // encoded configuration.
 const cfgEnv = "CFG"
@@ -287,22 +299,22 @@ func TestEncodeJob_ServiceLookupInArgs(t *testing.T) {
 	}
 }
 
-// The places of a job attribute a lookup is written from, and what a part
-// becomes there: in an encoded configuration quoted as the encoder quotes,
-// with the separator escaped as the encoder escapes it (the client writes
-// it as it is into the quoted text).
-func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
-	t.Parallel()
+// lookupPlaceCase is a case of the places of a job attribute: the lookups
+// the task makes, and the env and config it is written as.
+type lookupPlaceCase struct {
+	name      string
+	variables string
+	jobAttrs  string
+	task      string
+	lookups   []*api.ServiceLookup
+	env       map[string]string // {0}, {1}... are the labels
+	config    string            // the JSON of the config, with the labels
+}
 
-	tests := []struct {
-		name      string
-		variables string
-		jobAttrs  string
-		task      string
-		lookups   []*api.ServiceLookup
-		env       map[string]string // {0}, {1}... are the labels
-		config    string            // the JSON of the config, with the labels
-	}{
+// lookupPlaceCases are the cases of the places of a job attribute a lookup
+// is written from.
+func lookupPlaceCases() []lookupPlaceCase {
+	return []lookupPlaceCase{
 		{
 			name:    "a separator jsonencode escapes",
 			task:    `env { CFG = jsonencode({ peers = join("\t", service_addresses("x")) }) }`,
@@ -348,7 +360,7 @@ func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
         A = join(" ", service_addresses("x", { namespace = "other", datacenters = ["dc-1"], tag = "v2", timeout = "1m", scheme = "redis" }))
       }`,
 			lookups: []*api.ServiceLookup{{
-				Service: "x", Namespace: "other", Datacenters: []string{"dc-1"}, Tag: "v2", Timeout: new(time.Minute),
+				Service: "x", Namespace: "other", Datacenters: []string{dc1}, Tag: "v2", Timeout: new(time.Minute),
 				Scheme: "redis", Separator: new(" "),
 			}},
 			env: map[string]string{"A": addresses0},
@@ -358,7 +370,7 @@ func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
 			variables: serviceRef("eu"),
 			task:      `env { A = join(",", service_addresses(var.redis)) }`,
 			lookups: []*api.ServiceLookup{{
-				Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{"dc-1"}, Min: new(2), Separator: new(","),
+				Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{dc1}, Min: new(2), Separator: new(","),
 			}},
 			env: map[string]string{"A": addresses0},
 		},
@@ -367,7 +379,7 @@ func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
 			variables: serviceRef("us"),
 			jobAttrs:  `  region = "us"`,
 			task:      `env { A = service_address(var.redis, { min = 1 }) }`,
-			lookups:   []*api.ServiceLookup{{Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{"dc-1"}}},
+			lookups:   []*api.ServiceLookup{{Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{dc1}}},
 			env:       map[string]string{"A": "${service.{0}.address}"},
 		},
 		{
@@ -388,6 +400,16 @@ func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
 				`"peers":["${service.{2}.addresses}"]}`,
 		},
 	}
+}
+
+// The places of a job attribute a lookup is written from, and what a part
+// becomes there: in an encoded configuration quoted as the encoder quotes,
+// with the separator escaped as the encoder escapes it (the client writes
+// it as it is into the quoted text).
+func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
+	t.Parallel()
+
+	tests := lookupPlaceCases()
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -555,9 +577,8 @@ func TestEncodeJob_ServiceLookupErrors(t *testing.T) {
 	}
 }
 
-// gateSpec is a job of the namespace namespace (none when empty) whose task
-// has a template with the data data and the blocks blocks, the parts given
-// as variables.
+// gateSpec is a job of the given namespace (none when empty) whose task has
+// a template with the given text and blocks, the parts given as variables.
 func gateSpec(t *testing.T, namespace, data, blocks string, parts map[string]runref.Part) host.JobSpec {
 	t.Helper()
 
@@ -610,49 +631,49 @@ func TestEncodeJob_TemplateGate(t *testing.T) {
 	}{
 		{
 			name:    "a reference with a min",
-			part:    runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2},
-			lookups: []*api.ServiceLookup{{Service: "api", Min: new(2)}},
-			data:    `range nomadService "api"`,
+			part:    runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true, Min: 2},
+			lookups: []*api.ServiceLookup{{Service: apiService, Min: new(2)}},
+			data:    rangeAPI,
 		},
 		{
 			name: "the address options stay in the template",
 			part: runref.Part{
-				Kind: runref.KindServices, Name: "api", FromRef: true, Scheme: "http", NoPort: true, Sep: " ", Joined: true,
+				Kind: runref.KindServices, Name: apiService, FromRef: true, Scheme: "http", NoPort: true, Sep: " ", Joined: true,
 			},
-			lookups: []*api.ServiceLookup{{Service: "api"}},
+			lookups: []*api.ServiceLookup{{Service: apiService}},
 			data:    "http://{{ .Address }}{{ end }}",
 		},
 		{
 			name: "a name with a tag only filters",
-			part: runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2"},
+			part: runref.Part{Kind: runref.KindService, Name: apiService, Tag: "v2"},
 			data: `{{ if .Tags | contains "v2" }}`,
 		},
 		{
 			name: "a name with datacenters only filters",
-			part: runref.Part{Kind: runref.KindServices, Name: "api", Datacenters: []string{"dc-1"}},
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, Datacenters: []string{dc1}},
 			data: `regexMatch`,
 		},
 		{
 			name:    "a name with a tag and wait = true",
-			part:    runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2", Wait: true},
-			lookups: []*api.ServiceLookup{{Service: "api", Tag: "v2"}},
+			part:    runref.Part{Kind: runref.KindService, Name: apiService, Tag: "v2", Wait: true},
+			lookups: []*api.ServiceLookup{{Service: apiService, Tag: "v2"}},
 			data:    `{{ if .Tags | contains "v2" }}`,
 		},
 		{
 			name:    "a name with wait = true",
-			part:    runref.Part{Kind: runref.KindServices, Name: "api", Wait: true},
-			lookups: []*api.ServiceLookup{{Service: "api"}},
-			data:    `range nomadService "api"`,
+			part:    runref.Part{Kind: runref.KindServices, Name: apiService, Wait: true},
+			lookups: []*api.ServiceLookup{{Service: apiService}},
+			data:    rangeAPI,
 		},
 		{
 			name: "a reference with wait = false",
-			part: runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2, NoWait: true},
-			data: `range nomadService "api"`,
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true, Min: 2, NoWait: true},
+			data: rangeAPI,
 		},
 		{
 			name: "a name with exclude_self",
-			part: runref.Part{Kind: runref.KindServices, Name: "api", ExcludeSelf: true},
-			data: `range nomadService "api"`,
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, ExcludeSelf: true},
+			data: rangeAPI,
 		},
 	}
 
@@ -692,16 +713,16 @@ func TestEncodeJob_TemplateGateShared(t *testing.T) {
 	}{
 		{
 			name:   "a reference",
-			ref:    runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2},
-			lookup: &api.ServiceLookup{Service: "api", Min: new(2)},
+			ref:    runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true, Min: 2},
+			lookup: &api.ServiceLookup{Service: apiService, Min: new(2)},
 		},
 		{
 			name:      "a reference of the namespace of the job",
 			namespace: lookupNamespace,
 			ref: runref.Part{
-				Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2, Namespace: lookupNamespace, RefNamespace: true,
+				Kind: runref.KindServices, Name: apiService, FromRef: true, Min: 2, Namespace: lookupNamespace, RefNamespace: true,
 			},
-			lookup: &api.ServiceLookup{Service: "api", Namespace: lookupNamespace, Min: new(2)},
+			lookup: &api.ServiceLookup{Service: apiService, Namespace: lookupNamespace, Min: new(2)},
 		},
 	}
 
@@ -723,7 +744,7 @@ func TestEncodeJob_TemplateGateShared(t *testing.T) {
 					t.Errorf("env A = %q, want the reference to the addresses of %s", a, labels[0])
 				}
 
-				if data := *task.Templates[0].EmbeddedTmpl; !strings.Contains(data, `range nomadService "api"`) {
+				if data := *task.Templates[0].EmbeddedTmpl; !strings.Contains(data, rangeAPI) {
 					t.Errorf("template data = %q, want the lookup of api", data)
 				}
 			}
@@ -760,7 +781,7 @@ func TestEncodeJob_TemplateGateOfModule(t *testing.T) {
 	task := firstJob(t, res).TaskGroups[0].Tasks[0]
 
 	want, _ := canonicalLookups(&api.ServiceLookup{
-		Service: "api", Namespace: "apps", Datacenters: []string{"dc-1"}, Min: new(3),
+		Service: apiService, Namespace: appsNamespace, Datacenters: []string{dc1}, Min: new(3),
 	})
 	checkLookups(t, task, want)
 
@@ -784,12 +805,12 @@ func TestJobServicesOf_TemplateGate(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	got, err := norcaapi.JobServicesOf(host.Job{ID: "app", Namespace: "apps", Spec: res.Resources[0].Spec})
+	got, err := norcaapi.JobServicesOf(host.Job{ID: appName, Namespace: appsNamespace, Spec: res.Resources[0].Spec})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	want := []host.LookupDecl{{Task: "app", Service: "api", Namespace: "apps", Datacenters: []string{"dc-1"}}}
+	want := []host.LookupDecl{{Task: appName, Service: apiService, Namespace: appsNamespace, Datacenters: []string{dc1}}}
 	if !reflect.DeepEqual(got.Lookups, want) {
 		t.Errorf("lookups = %+v, want %+v", got.Lookups, want)
 	}
@@ -845,7 +866,7 @@ func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
 		sideTask     = "    task \"side\" {\n      driver = \"docker\"\n\n" + taskService + "    }\n"
 	)
 
-	ref := runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true}
+	ref := runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true}
 
 	tests := []struct {
 		name    string
@@ -858,28 +879,28 @@ func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
 		{name: "a service of the own task", task: taskService, part: ref, err: ownGroupErr},
 		{
 			name: "a plain name with a min, of the own task", task: taskService,
-			part: runref.Part{Kind: runref.KindServices, Name: "api", Min: 2}, err: ownGroupErr,
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, Min: 2}, err: ownGroupErr,
 		},
 		{
 			name: "a plain name with a tag, of the own task, only filters", task: taskService,
-			part: runref.Part{Kind: runref.KindServices, Name: "api", Tag: "primary"},
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, Tag: "primary"},
 		},
 		{name: "a service of another task of the group", group: sideTask, part: ref, err: ownGroupErr},
 		{name: "a group service with checks", group: checkService, part: ref, err: ownGroupErr},
 		{
 			name: "a group service of the namespace of the job", group: checkService,
 			part: runref.Part{
-				Kind: runref.KindServices, Name: "api", FromRef: true, Namespace: "default", RefNamespace: true,
+				Kind: runref.KindServices, Name: apiService, FromRef: true, Namespace: "default", RefNamespace: true,
 			},
 			err: ownGroupErr,
 		},
 		{
 			name: "a group service without checks", group: plainService, part: ref,
-			lookups: []*api.ServiceLookup{{Service: "api"}},
+			lookups: []*api.ServiceLookup{{Service: apiService}},
 		},
 		{
 			name: "wait = false", task: taskService,
-			part: runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, NoWait: true},
+			part: runref.Part{Kind: runref.KindServices, Name: apiService, FromRef: true, NoWait: true},
 		},
 		{
 			name: "a service of another group", task: taskService,
@@ -894,7 +915,7 @@ func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
 
 			s := spec(t, ownGroupJob(tt.group, tt.task))
 			s.EvalContext.Variables["rigger"] = cty.ObjectVal(map[string]cty.Value{
-				"release": cty.StringVal("shop"), "namespace": cty.StringVal("default"),
+				releaseKey: cty.StringVal("shop"), "namespace": cty.StringVal("default"),
 			})
 			s.EvalContext.Variables["rt"] = cty.StringVal(tt.part.String())
 
@@ -928,7 +949,7 @@ func TestEncodeJob_TemplateGateTimeout(t *testing.T) {
 	t.Parallel()
 
 	s := gateSpec(t, "", "HOSTS=${rt}", "", map[string]runref.Part{
-		"rt": {Kind: runref.KindServices, Name: "api", Timeout: "soon"},
+		"rt": {Kind: runref.KindServices, Name: apiService, Timeout: "soon"},
 	})
 
 	_, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)

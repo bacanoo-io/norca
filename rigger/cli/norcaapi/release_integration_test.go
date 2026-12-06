@@ -98,7 +98,7 @@ func request(t *testing.T, namespace string, sigs []*api.ReleasePackSignature) *
 				Variable: &api.Variable{
 					Namespace: namespace,
 					Path:      "rigger/spike/web",
-					Items:     map[string]string{"release": "web"},
+					Items:     map[string]string{releaseKey: "web"},
 				},
 			},
 			{Type: api.ReleaseResourceJob, Job: &apiJob},

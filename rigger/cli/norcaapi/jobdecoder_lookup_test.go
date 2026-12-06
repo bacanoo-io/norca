@@ -34,7 +34,7 @@ func TestJobDecoder_TemplateLookupNamespace(t *testing.T) {
 		{name: "the namespace of the release"},
 		{name: "the namespace of the job", namespace: lookupNamespace},
 		{
-			name: "another namespace", namespace: "apps",
+			name: "another namespace", namespace: appsNamespace,
 			err: `service_addresses(): the service_ref names namespace "shop"; a namespace other than the job's is for a job attribute`,
 		},
 	}

@@ -29,7 +29,15 @@ const metadataFile = "metadata.hcl"
 // templateFile is the template of the modules of the tests.
 const templateFile = "files/t.tpl"
 
-var facts = eval.Facts{Release: "cache", Namespace: "apps", Region: "eu", ModuleName: "redis", ModuleVersion: "0.3.0"}
+// Names the tests of the package repeat.
+const (
+	appOutputs      = "app/outputs.hcl"
+	stackFile       = "s/stack.hcl"
+	redisModule     = "redis"
+	sentinelService = "cache-sentinel"
+)
+
+var facts = eval.Facts{Release: "cache", Namespace: "apps", Region: "eu", ModuleName: redisModule, ModuleVersion: "0.3.0"}
 
 func evaluate(t *testing.T, fsys fs.FS, src string) (*eval.Result, hcl.Diagnostics) {
 	t.Helper()
@@ -89,7 +97,7 @@ func TestEvaluate_Redis(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if job.ID != "redis" || job.Region != "eu" {
+	if job.ID != redisModule || job.Region != "eu" {
 		t.Errorf("id, region = %q, %q, want redis, eu", job.ID, job.Region)
 	}
 

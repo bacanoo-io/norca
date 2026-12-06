@@ -20,7 +20,7 @@ func evaluateStack(t *testing.T, release, variables string) hcl.Diagnostics {
 	t.Helper()
 
 	fsys := fstest.MapFS{
-		"s/stack.hcl": {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"app\" {\n  source = \"./modules/m\"\n" +
+		stackFile: {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"app\" {\n  source = \"./modules/m\"\n" +
 			release + "}\n")},
 		"s/variables.hcl":          {Data: []byte(variables)},
 		"s/modules/m/metadata.hcl": {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},

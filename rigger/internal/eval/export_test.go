@@ -46,7 +46,7 @@ func AddressesOf(ref cty.Value) (runref.Part, error) {
 	}
 
 	ctx := &hcl.EvalContext{
-		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{"ref": ref})},
+		Variables: map[string]cty.Value{varRoot: cty.ObjectVal(map[string]cty.Value{"ref": ref})},
 		Functions: moduleFunctions(nil, 0, newBudget(context.Background(), StepLimit{})),
 	}
 

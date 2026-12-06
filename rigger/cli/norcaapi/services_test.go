@@ -16,6 +16,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
+// cacheName is the release and the job of the tests.
+const cacheName = "cache"
+
 func newServiceClient(t *testing.T, h http.HandlerFunc) *api.Client {
 	t.Helper()
 
@@ -57,7 +60,7 @@ func TestServiceInspector_JobServices(t *testing.T) {
 	  }]
 	}`
 
-	got, err := (&ServiceInspector{}).JobServices(t.Context(), host.Job{ID: "cache", Spec: json.RawMessage(spec)})
+	got, err := (&ServiceInspector{}).JobServices(t.Context(), host.Job{ID: cacheName, Spec: json.RawMessage(spec)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,12 +108,12 @@ func TestServiceInspector_ServiceOwners(t *testing.T) {
 		case "/v1/releases":
 			lists.Add(1)
 			serveJSON(t, w, []*api.Release{
-				{Namespace: "shop", Name: "cache", Spec: &api.ReleaseSpec{Revision: 3}},
+				{Namespace: "shop", Name: cacheName, Spec: &api.ReleaseSpec{Revision: 3}},
 				{Namespace: "shop", Name: "empty"},
 			})
 		case "/v1/release/cache/revision/3":
 			serveJSON(t, w, &api.ReleaseRevision{Resources: []*api.ReleaseResource{
-				{Type: api.ReleaseResourceJob, Job: &api.Job{ID: pointerTo("j1")}},
+				{Type: api.ReleaseResourceJob, Job: &api.Job{ID: new("j1")}},
 				{Type: "quota"},
 			}})
 		default:
@@ -127,7 +130,7 @@ func TestServiceInspector_ServiceOwners(t *testing.T) {
 		}
 
 		want := []host.ServiceOwner{
-			{JobID: "j1", Release: &host.ReleaseRef{Namespace: "shop", Name: "cache"}},
+			{JobID: "j1", Release: &host.ReleaseRef{Namespace: "shop", Name: cacheName}},
 			{JobID: "j2"},
 		}
 
@@ -142,8 +145,6 @@ func TestServiceInspector_ServiceOwners(t *testing.T) {
 		t.Errorf("releases listed %d times, want 1 (cached per inspector)", n)
 	}
 }
-
-func pointerTo[T any](v T) *T { return &v }
 
 // An unknown name has no owners and no error; a refusal of the token is the
 // error of the call.

@@ -72,7 +72,7 @@ func TestTextBlock(t *testing.T) {
 
 			ctx := &hcl.EvalContext{
 				Variables: map[string]cty.Value{
-					"var": cty.ObjectVal(map[string]cty.Value{"ns": cty.StringVal("apps"), "none": cty.NullVal(cty.String)}),
+					varRoot: cty.ObjectVal(map[string]cty.Value{"ns": cty.StringVal("apps"), "none": cty.NullVal(cty.String)}),
 				},
 				Functions: moduleFunctions(fstest.MapFS{}, 0, newBudget(t.Context(), StepLimit{})),
 			}

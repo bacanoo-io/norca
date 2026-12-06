@@ -313,37 +313,21 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
 			p := runref.Part{Kind: kind}
 
-			switch first := args[0]; {
-			case first.Type() == cty.String:
-				p.Name = first.AsString()
-			case lang.IsServiceRef(first):
-				if !first.IsWhollyKnown() {
-					return cty.UnknownVal(ret), nil
-				}
+			unknown, err := setServiceName(&p, fn, args[0])
+			if err != nil {
+				return cty.NilVal, err
+			}
 
-				if err := fromServiceRef(&p, first); err != nil {
-					return cty.NilVal, function.NewArgErrorf(0, "%s(): %s", fn, err)
-				}
-			default:
-				return cty.NilVal, function.NewArgErrorf(0,
-					"%s(): the first argument is a service name or a service_ref, not %s", fn, first.Type().FriendlyName())
+			if unknown {
+				return cty.UnknownVal(ret), nil
 			}
 
 			// waitOption is set when this call gave min or timeout, not the
 			// reference.
 			var waitOption bool
 
-			err := options(args[1:], func(name string, v cty.Value) bool {
-				switch {
-				case name == "scheme" && v.Type() == cty.String:
-					p.Scheme = v.AsString()
-
-					return true
-				case name == "wait" && v.Type() == cty.Bool:
-					// Three states: no wait option, wait = true (a plain
-					// name gates a task template too), wait = false.
-					p.NoWait, p.Wait = v.False(), v.True()
-
+			err = options(args[1:], func(name string, v cty.Value) bool {
+				if setWaitOption(&p, name, v) {
 					return true
 				}
 
@@ -351,7 +335,7 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 					return false
 				}
 
-				waitOption = waitOption || name == "min" || name == "timeout"
+				waitOption = waitOption || name == optMin || name == "timeout"
 
 				return true
 			}, known)
@@ -371,6 +355,48 @@ func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
 			return cty.StringVal(p.String()), nil
 		},
 	})
+}
+
+// setServiceName sets the service of the first argument of a service
+// function into p: a name, or a service reference. It says when the
+// reference is not wholly known yet.
+func setServiceName(p *runref.Part, fn string, first cty.Value) (unknown bool, err error) {
+	switch {
+	case first.Type() == cty.String:
+		p.Name = first.AsString()
+	case lang.IsServiceRef(first):
+		if !first.IsWhollyKnown() {
+			return true, nil
+		}
+
+		if err := fromServiceRef(p, first); err != nil {
+			return false, function.NewArgErrorf(0, "%s(): %s", fn, err)
+		}
+	default:
+		return false, function.NewArgErrorf(0,
+			"%s(): the first argument is a service name or a service_ref, not %s", fn, first.Type().FriendlyName())
+	}
+
+	return false, nil
+}
+
+// setWaitOption sets the options scheme and wait of a service function in
+// p, and says whether name is one of them and valid.
+func setWaitOption(p *runref.Part, name string, v cty.Value) bool {
+	switch {
+	case name == "scheme" && v.Type() == cty.String:
+		p.Scheme = v.AsString()
+
+		return true
+	case name == "wait" && v.Type() == cty.Bool:
+		// Three states: no wait option, wait = true (a plain name gates a
+		// task template too), wait = false.
+		p.NoWait, p.Wait = v.False(), v.True()
+
+		return true
+	}
+
+	return false
 }
 
 // fromServiceRef sets the service, namespace, region, datacenters and min
@@ -398,7 +424,7 @@ func fromServiceRef(p *runref.Part, ref cty.Value) error {
 		return errors.New("the datacenters of the service_ref are not a list of names")
 	}
 
-	minimum, ok := wholeMin(ref.GetAttr("min"))
+	minimum, ok := wholeMin(ref.GetAttr(optMin))
 	if !ok {
 		return errors.New("the min of the service_ref is not a whole number of 1 or more")
 	}
@@ -409,6 +435,10 @@ func fromServiceRef(p *runref.Part, ref cty.Value) error {
 
 	return nil
 }
+
+// optMin is the option of the minimum of instances of a lookup, and the
+// attribute of a service reference.
+const optMin = "min"
 
 // optNamespace is the option of the namespace of a lookup, and the
 // attribute of a service reference.
@@ -441,7 +471,7 @@ func wholeMin(v cty.Value) (int, bool) {
 // it is one and valid (design service-lookups 6).
 func setLookupOption(p *runref.Part, name string, v cty.Value) bool {
 	switch name {
-	case "min":
+	case optMin:
 		minimum, ok := wholeMin(v)
 		p.Min = minimum
 

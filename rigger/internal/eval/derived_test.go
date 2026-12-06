@@ -24,7 +24,7 @@ func TestEvaluate_RuntimeValuesPassedOn(t *testing.T) {
 		t.Parallel()
 
 		fsys := fstest.MapFS{
-			"s/stack.hcl": {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"a\" {\n  source = \"./modules/m\"\n}\n\n" +
+			stackFile: {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"a\" {\n  source = \"./modules/m\"\n}\n\n" +
 				"module \"b\" {\n  source = \"./modules/m\"\n  values = { dir = module.a.dir }\n}\n")},
 			"s/modules/m/metadata.hcl":  {Data: []byte(m)},
 			"s/modules/m/variables.hcl": {Data: []byte("variable \"dir\" {\n  default = \"\"\n}\n")},

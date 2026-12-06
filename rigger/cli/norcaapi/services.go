@@ -234,6 +234,38 @@ func (i *ServiceInspector) ServiceOwners(ctx context.Context, namespace, name st
 	return slices.Clone(owners), nil
 }
 
+// addReleaseJobs adds the job IDs of the current revision of rel, read in
+// namespace, to jobs, each with rel. A release without a revision, or whose revision is gone,
+// holds none.
+func (i *ServiceInspector) addReleaseJobs(
+	ctx context.Context, namespace string, rel *api.Release, jobs map[string]host.ReleaseRef,
+) error {
+	if rel == nil || rel.Spec == nil || rel.Spec.Revision == 0 {
+		return nil
+	}
+
+	rev, err := i.source.Revision(ctx, namespace, rel.Name, rel.Spec.Revision)
+	if errors.Is(err, host.ErrNotFound) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	if rev == nil {
+		return nil
+	}
+
+	for _, r := range rev.Resources {
+		if r != nil && r.Type == string(resource.KindJob) && r.Job != nil && r.Job.ID != nil {
+			jobs[*r.Job.ID] = host.ReleaseRef{Namespace: rel.Namespace, Name: rel.Name}
+		}
+	}
+
+	return nil
+}
+
 // releaseJobs returns the release of each job ID held by the current
 // revisions of the releases of namespace.
 func (i *ServiceInspector) releaseJobs(ctx context.Context, namespace string) (map[string]host.ReleaseRef, error) {
@@ -253,27 +285,8 @@ func (i *ServiceInspector) releaseJobs(ctx context.Context, namespace string) (m
 	jobs := map[string]host.ReleaseRef{}
 
 	for _, rel := range rels {
-		if rel == nil || rel.Spec == nil || rel.Spec.Revision == 0 {
-			continue
-		}
-
-		rev, err := i.source.Revision(ctx, namespace, rel.Name, rel.Spec.Revision)
-		if errors.Is(err, host.ErrNotFound) {
-			continue
-		}
-
-		if err != nil {
+		if err := i.addReleaseJobs(ctx, namespace, rel, jobs); err != nil {
 			return nil, err
-		}
-
-		if rev == nil {
-			continue
-		}
-
-		for _, r := range rev.Resources {
-			if r != nil && r.Type == string(resource.KindJob) && r.Job != nil && r.Job.ID != nil {
-				jobs[*r.Job.ID] = host.ReleaseRef{Namespace: rel.Namespace, Name: rel.Name}
-			}
 		}
 	}
 

@@ -28,7 +28,7 @@ func order(t *testing.T, app, locals string) string {
 	t.Helper()
 
 	fsys := fstest.MapFS{
-		"s/stack.hcl": {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"app\" {\n  source = \"./modules/m\"\n" + app + "}\n\n" +
+		stackFile: {Data: []byte("rigger {\n  name = \"shop\"\n}\n\nmodule \"app\" {\n  source = \"./modules/m\"\n" + app + "}\n\n" +
 			"module \"db\" {\n  source = \"./modules/m\"\n}\n")},
 		"s/locals.hcl":              {Data: []byte(locals)},
 		"s/modules/m/metadata.hcl":  {Data: []byte("module {\n  name    = \"m\"\n  version = \"1.0.0\"\n}\n")},

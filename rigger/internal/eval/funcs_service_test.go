@@ -25,6 +25,7 @@ const (
 	refRegion    = "eu"
 	dc1          = "dc-1"
 	invalidMin   = "invalid option min"
+	invalidDCs   = "invalid option datacenters"
 )
 
 // serviceRef is a service reference of the tests, as a variable of the type
@@ -68,7 +69,7 @@ func evalModuleExpr(t *testing.T, expr string) (cty.Value, hcl.Diagnostics) {
 	}
 
 	ctx := &hcl.EvalContext{
-		Variables: map[string]cty.Value{"var": cty.ObjectVal(map[string]cty.Value{
+		Variables: map[string]cty.Value{varRoot: cty.ObjectVal(map[string]cty.Value{
 			"ref": serviceRef(2, dc1), "one": serviceRef(1), "sens": cty.StringVal("x").Mark(Sensitive),
 			"noname": withAttr(serviceRef(1), "service", cty.NullVal(cty.String)),
 			"nons":   withAttr(serviceRef(2), "namespace", cty.NullVal(cty.String)),
@@ -105,18 +106,49 @@ func partOf(t *testing.T, v cty.Value) runref.Part {
 	return *segs[0].Part
 }
 
+// partCase is a case of the service functions: the expression gives the
+// part expected, or the diagnostics err names.
+type partCase struct {
+	name     string
+	expr     string
+	expected runref.Part
+	err      string // in the diagnostics
+}
+
+// runPartCases evaluates the expression of each case as a module
+// expression and compares the part it gives, or its diagnostics.
+func runPartCases(t *testing.T, tests []partCase) {
+	t.Helper()
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			v, diags := evalModuleExpr(t, tt.expr)
+
+			switch {
+			case tt.err != "":
+				if !strings.Contains(diags.Error(), tt.err) {
+					t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
+				}
+			case diags.HasErrors():
+				t.Fatal(diags)
+			default:
+				if got := partOf(t, v); !reflect.DeepEqual(got, tt.expected) {
+					t.Errorf("part = %+v, want %+v", got, tt.expected)
+				}
+			}
+		})
+	}
+}
+
 // service_address() and service_addresses() take the options of a lookup
 // (design service-lookups 6), and a service reference for their first
 // argument (7.2), whose options a call overrides.
 func TestServiceFunctions_LookupOptions(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name     string
-		expr     string
-		expected runref.Part
-		err      string // in the diagnostics
-	}{
+	tests := []partCase{
 		{
 			name: "the options of addresses",
 			expr: `service_addresses("x", { min = 3, datacenters = ["dc-1"], timeout = "1m", tag = "v2", namespace = "shop" })`,
@@ -148,9 +180,9 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 			name: "a reference of one instance", expr: `service_addresses(var.one)`,
 			expected: runref.Part{Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion, FromRef: true},
 		},
-		{name: "a datacenter that is not a string", expr: `service_addresses("x", { datacenters = ["dc-1", 5] })`, err: "invalid option datacenters"},
-		{name: "datacenters not a list", expr: `service_addresses("x", { datacenters = "dc-1" })`, err: "invalid option datacenters"},
-		{name: "an empty datacenter", expr: `service_addresses("x", { datacenters = [""] })`, err: "invalid option datacenters"},
+		{name: "a datacenter that is not a string", expr: `service_addresses("x", { datacenters = ["dc-1", 5] })`, err: invalidDCs},
+		{name: "datacenters not a list", expr: `service_addresses("x", { datacenters = "dc-1" })`, err: invalidDCs},
+		{name: "an empty datacenter", expr: `service_addresses("x", { datacenters = [""] })`, err: invalidDCs},
 		{name: "a min of zero", expr: `service_addresses("x", { min = 0 })`, err: invalidMin},
 		{name: "a fraction of a min", expr: `service_address("x", { min = 1.5 })`, err: invalidMin},
 		{name: "a min that is a string", expr: `service_address("x", { min = "2" })`, err: invalidMin},
@@ -177,26 +209,7 @@ func TestServiceFunctions_LookupOptions(t *testing.T) {
 		{name: "a runtime value for the name", expr: `service_address(runtime_env("X"))`, err: "when the task runs"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			v, diags := evalModuleExpr(t, tt.expr)
-
-			switch {
-			case tt.err != "":
-				if !strings.Contains(diags.Error(), tt.err) {
-					t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
-				}
-			case diags.HasErrors():
-				t.Fatal(diags)
-			default:
-				if got := partOf(t, v); !reflect.DeepEqual(got, tt.expected) {
-					t.Errorf("part = %+v, want %+v", got, tt.expected)
-				}
-			}
-		})
-	}
+	runPartCases(t, tests)
 }
 
 // wait = false leaves the wait of the lookup out, and a part of a service_ref
@@ -206,12 +219,7 @@ func TestServiceFunctions_Wait(t *testing.T) {
 
 	const waitErr = "wait = false leaves the wait out; min and timeout are for the wait"
 
-	tests := []struct {
-		name     string
-		expr     string
-		expected runref.Part
-		err      string // in the diagnostics
-	}{
+	tests := []partCase{
 		{
 			name:     "no wait of addresses",
 			expr:     `service_addresses("db", { wait = false })`,
@@ -261,26 +269,7 @@ func TestServiceFunctions_Wait(t *testing.T) {
 		{name: "a wait that is not a bool", expr: `service_addresses("db", { wait = "no" })`, err: "wait (a bool)"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			v, diags := evalModuleExpr(t, tt.expr)
-
-			switch {
-			case tt.err != "":
-				if !strings.Contains(diags.Error(), tt.err) {
-					t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
-				}
-			case diags.HasErrors():
-				t.Fatal(diags)
-			default:
-				if got := partOf(t, v); !reflect.DeepEqual(got, tt.expected) {
-					t.Errorf("part = %+v, want %+v", got, tt.expected)
-				}
-			}
-		})
-	}
+	runPartCases(t, tests)
 }
 
 // A sensitive name keeps its mark through the function.
