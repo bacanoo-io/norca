@@ -180,7 +180,8 @@ func (e *Engine) checkServices(ctx context.Context, planned []*serviceRelease, r
 			if !r.registers(ref.namespace, ref.name) {
 				c.add(checkExists, r, ref.output, &hcl.Diagnostic{
 					Severity: hcl.DiagError, Summary: "No such service",
-					Detail:  fmt.Sprintf("output %q: service_ref(%q) names no native service of this module's jobs", ref.output, ref.name),
+					Detail: fmt.Sprintf("output %q: service_ref(%q) names no native service of this module's jobs in namespace %q",
+						ref.output, ref.name, ref.namespace),
 					Subject: ref.rng,
 				})
 

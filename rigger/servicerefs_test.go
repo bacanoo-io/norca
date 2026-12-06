@@ -46,7 +46,7 @@ module "web" {
 	dc1          = "dc-1"
 	dc2          = "dc-2"
 	// noNative is the error of check 1 for the output of refOutput.
-	noNative = `output "sentinel": service_ref("cache-sentinel") names no native service of this module's jobs`
+	noNative = `output "sentinel": service_ref("cache-sentinel") names no native service of this module's jobs in namespace "apps"`
 )
 
 // svcFiles is svcStack with the outputs of the cache module.
@@ -334,8 +334,8 @@ func TestPlanStack_ServiceRefOrder(t *testing.T) {
 	}
 
 	expected := []string{
-		`error: output "a": service_ref("alpha") names no native service of this module's jobs`,
-		`error: output "b": service_ref("beta") names no native service of this module's jobs`,
+		`error: output "a": service_ref("alpha") names no native service of this module's jobs in namespace "apps"`,
+		`error: output "b": service_ref("beta") names no native service of this module's jobs in namespace "apps"`,
 		`warning: service "cache-sentinel" in namespace "apps" is also registered by job adhoc, which no release owns`,
 		`warning: service "cache-sentinel" in namespace "apps" is also registered by job zeta, which no release owns`,
 		`warning: job web runs in dc-9; service "cache-sentinel" runs in dc-1`,
@@ -520,7 +520,7 @@ module "web" {
 		{
 			name:     "its own",
 			outputs:  "output \"redis\" {\n  value = service_ref(\"web-own\")\n}\n",
-			expected: []string{`error: output "redis": service_ref("web-own") names no native service of this module's jobs`},
+			expected: []string{`error: output "redis": service_ref("web-own") names no native service of this module's jobs in namespace "apps"`},
 		},
 	}
 

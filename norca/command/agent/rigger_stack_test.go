@@ -306,6 +306,6 @@ func TestHTTP_RiggerStackPlanServiceChecks(t *testing.T) {
 			return fmt.Errorf("plan error %v, want the service check", planErr)
 		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
 
-		must.ErrorContains(t, planErr, `service_ref("web") names no native service of this module's jobs`)
+		must.ErrorContains(t, planErr, `service_ref("web") names no native service of this module's jobs in namespace "default"`)
 	})
 }
