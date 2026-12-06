@@ -378,8 +378,11 @@ func TestServiceLookupHook_ContextCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(20*time.Millisecond, cancel)
 
-	_, err := ht.prestart(ctx, nil)
-	must.ErrorIs(t, err, context.Canceled)
+	resp, err := ht.prestart(ctx, nil)
+	must.NoError(t, err)
+	must.Nil(t, resp.State)
+	must.Eq(t, "${service.s.addresses}", ht.value("service.s.addresses"),
+		must.Sprint("no lookup values"))
 }
 
 func TestServiceLookupHook_OneWaitingEventForAllLookups(t *testing.T) {
@@ -683,4 +686,85 @@ func TestTaskRunner_ServiceLookupBeforeTemplate(t *testing.T) {
 	for k := range env {
 		must.False(t, strings.HasPrefix(k, "service."), must.Sprintf("exported %s", k))
 	}
+}
+
+// startWaitingLookupTask starts a task whose lookup never reaches its minimum
+// and returns once the task runner has read the lookup.
+func startWaitingLookupTask(t *testing.T) *TaskRunner {
+	t.Helper()
+
+	alloc := mock.Alloc()
+	alloc.Job.TaskGroups[0].Count = 1
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]interface{}{"run_for": "30s"}
+	task.Services = nil
+	task.ServiceLookups = []*structs.ServiceLookup{testLookup("s", "cache", 2)}
+
+	resolver := newFakeLookupResolver()
+	resolver.set("cache", fakeLookupAnswer{regs: lookupRegs(1)})
+
+	conf, cleanup := secretTestTaskRunnerConfig(t, alloc, task)
+	t.Cleanup(cleanup)
+	conf.serviceLookupResolver = resolver
+
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	go tr.Run()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for len(resolver.seen()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	must.NonZero(t, len(resolver.seen()), must.Sprint("the lookup was never read"))
+	return tr
+}
+
+// waitTaskRunnerExit waits for the task runner to exit.
+func waitTaskRunnerExit(t *testing.T, tr *TaskRunner) {
+	t.Helper()
+	select {
+	case <-tr.WaitCh():
+	case <-time.After(10 * time.Second):
+		t.Fatal("task runner did not exit")
+	}
+}
+
+// noHookFailedEvent fails the test when the task has a hook failure event.
+func noHookFailedEvent(t *testing.T, ts *structs.TaskState) {
+	t.Helper()
+	for _, e := range ts.Events {
+		must.NotEq(t, structs.TaskHookFailed, e.Type,
+			must.Sprintf("hook failure event: %s", e.DisplayMessage))
+	}
+}
+
+// A client shutdown while the task waits for its lookups does not fail the
+// task: after the client restarts, the task waits again.
+func TestTaskRunner_ServiceLookupShutdownDoesNotFailTask(t *testing.T) {
+	ci.Parallel(t)
+
+	tr := startWaitingLookupTask(t)
+	tr.Shutdown()
+	waitTaskRunnerExit(t, tr)
+
+	ts := tr.TaskState()
+	must.False(t, ts.Failed, must.Sprint("task failed by a client shutdown"))
+	must.NotEq(t, structs.TaskStateDead, ts.State)
+	noHookFailedEvent(t, ts)
+}
+
+// A kill while the task waits for its lookups ends the task without a hook
+// failure.
+func TestTaskRunner_ServiceLookupKillEndsCleanly(t *testing.T) {
+	ci.Parallel(t)
+
+	tr := startWaitingLookupTask(t)
+	must.NoError(t, tr.Kill(context.Background(), structs.NewTaskEvent(structs.TaskKilling)))
+	waitTaskRunnerExit(t, tr)
+
+	ts := tr.TaskState()
+	must.False(t, ts.Failed, must.Sprint("task failed by a kill"))
+	must.Eq(t, structs.TaskStateDead, ts.State)
+	noHookFailedEvent(t, ts)
 }

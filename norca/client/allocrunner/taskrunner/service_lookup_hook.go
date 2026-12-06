@@ -130,6 +130,13 @@ func (h *serviceLookupHook) Prestart(ctx context.Context, req *interfaces.TaskPr
 
 	values, err := h.resolve(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			// The task is being killed or the client shuts down: return
+			// without values or state, so that the task runner exits before
+			// it starts the task and a restarted client waits again. An
+			// error here would fail the task.
+			return nil
+		}
 		return err
 	}
 	h.config.envBuilder.SetServiceLookups(values)
@@ -184,7 +191,8 @@ func (w *lookupWait) state() string {
 
 // resolve waits until every lookup has its minimum of instances and returns
 // the formatted values. It fails at once on an ACL error, after a lookup's
-// timeout, or when ctx is done.
+// timeout, or when ctx is done; Prestart turns the last one into a clean
+// return.
 func (h *serviceLookupHook) resolve(ctx context.Context) (map[string]string, error) {
 	start := time.Now()
 	waits := make([]*lookupWait, 0, len(h.config.task.ServiceLookups))
