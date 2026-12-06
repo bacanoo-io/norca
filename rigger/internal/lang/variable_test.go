@@ -212,3 +212,23 @@ func TestLoad_Widget(t *testing.T) {
 		})
 	}
 }
+
+// type = service_ref is the type of a service reference (design
+// service-lookups 7.2): the object of service_ref().
+func TestLoad_VariableTypeServiceRef(t *testing.T) {
+	t.Parallel()
+
+	m, diags := loadVariables(t, "variable \"redis\" {\n  type = service_ref\n}\n")
+	if diags != "" {
+		t.Fatal(diags)
+	}
+
+	v := m.Variables[0]
+	if !v.Type.Equals(lang.ServiceRefType) || v.TypeText != "service_ref" {
+		t.Errorf("type = %#v (%s), want service_ref", v.Type, v.TypeText)
+	}
+
+	if _, diags := loadVariables(t, "variable \"redis\" {\n  type = list(service_ref)\n}\n"); diags == "" {
+		t.Error("list(service_ref) is accepted")
+	}
+}

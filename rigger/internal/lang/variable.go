@@ -206,7 +206,9 @@ func decodeVariable(block *hcl.Block) (*Variable, hcl.Diagnostics) {
 func (v *Variable) decodeAttributes(attrs hcl.Attributes) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
-	if attr, ok := attrs["type"]; ok {
+	if attr, ok := attrs["type"]; ok && isServiceRefKeyword(attr.Expr) {
+		v.Type, v.TypeText = ServiceRefType, serviceRefKeyword
+	} else if ok {
 		ty, defaults, moreDiags := typeexpr.TypeConstraintWithDefaults(attr.Expr)
 		diags = append(diags, moreDiags...)
 		v.Type, v.Defaults = ty, defaults
@@ -412,4 +414,16 @@ func stringOf(v cty.Value) (string, bool) {
 	}
 
 	return v.AsString(), true
+}
+
+// serviceRefKeyword is the type keyword of a service reference (design
+// service-lookups 7.2).
+const serviceRefKeyword = "service_ref"
+
+// isServiceRefKeyword reports whether expr is the keyword service_ref alone:
+// a type of its own, not one that list() or object() could hold.
+func isServiceRefKeyword(expr hcl.Expression) bool {
+	trav, diags := hcl.AbsTraversalForExpr(expr)
+
+	return !diags.HasErrors() && len(trav) == 1 && trav.RootName() == serviceRefKeyword
 }

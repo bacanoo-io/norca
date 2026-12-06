@@ -179,7 +179,7 @@ func newStackRun(b *budget, s *lang.Stack, vars cty.Value, generated Generated, 
 				localsRoot: cty.EmptyObjectVal,
 				stackRoot:  cty.EmptyObjectVal,
 			},
-			Functions: moduleFunctions(s.FS, cfg.FileBytes, b),
+			Functions: withServiceRef(moduleFunctions(s.FS, cfg.FileBytes, b), b, StackNamespace(s), StackRegion(s)),
 		},
 	}
 }

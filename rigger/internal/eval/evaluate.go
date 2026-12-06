@@ -235,7 +235,7 @@ func (r *run) module(m *lang.Module, vars cty.Value, facts Facts, prefix string)
 			moduleRoot: cty.EmptyObjectVal,
 			localsRoot: cty.EmptyObjectVal,
 		},
-		Functions: moduleFunctions(m.FS, r.cfg.FileBytes, r.budget),
+		Functions: withServiceRef(moduleFunctions(m.FS, r.cfg.FileBytes, r.budget), r.budget, facts.Namespace, facts.Region),
 	}
 
 	res := &Result{}

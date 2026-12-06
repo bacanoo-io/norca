@@ -262,7 +262,7 @@ func checkAsserts(b *budget, m *lang.Module, t *Test, vars cty.Value, facts Fact
 			"resource": asLiterals(resourceObject(res.Resources)),
 			"output":   asLiterals(res.OutputValues),
 		},
-		Functions: assertFunctions(m.FS, cfg.FileBytes, b),
+		Functions: withServiceRef(assertFunctions(m.FS, cfg.FileBytes, b), b, facts.Namespace, facts.Region),
 	}
 
 	var out Outcome

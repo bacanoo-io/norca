@@ -240,7 +240,7 @@ func assign(v *lang.Variable, inputs map[string]Input) (cty.Value, hcl.Diagnosti
 		return cty.UnknownVal(v.Type), hcl.Diagnostics{{
 			Severity: hcl.DiagError,
 			Summary:  summaryInvalidValue,
-			Detail:   fmt.Sprintf("var.%s must be a %s: %s.", v.Name, v.Type.FriendlyName(), err),
+			Detail:   fmt.Sprintf("var.%s must be a %s: %s.", v.Name, typeName(v), err),
 			Subject:  rng.Ptr(),
 		}}
 	}
@@ -358,4 +358,14 @@ func checkRules(b *budget, rules []*lang.Rule, vars cty.Value) hcl.Diagnostics {
 	}
 
 	return diags
+}
+
+// typeName is the name of the type of v for an error: the type of a service
+// reference by the keyword it is written with.
+func typeName(v *lang.Variable) string {
+	if v.Type.Equals(lang.ServiceRefType) {
+		return "service_ref (the value of service_ref())"
+	}
+
+	return v.Type.FriendlyName()
 }
