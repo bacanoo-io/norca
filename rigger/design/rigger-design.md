@@ -182,7 +182,7 @@ that the value is not known at install time:
 | `runtime_env("NORCA_ALLOC_DIR")` | an environment variable of the task |
 | `secret_ref(path, item, { quote, trim })` | inside a task template: the item of a secret, quoted for where it lands (`"conf"`, `"sql"`, `false`), failing the template when the item is missing |
 | `variable_ref(path, item, { quote, trim })` | the same for an item of a Norca Variable (`nomadVar` of today's packs: the nats pack reads its TLS material and its token there; proposed by the conversion of section 14) |
-| `service_address(service, { scheme, port, wait, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { scheme, exclude_self, wait, min, datacenters, namespace, tag, timeout })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` (`service_address` only) gives the host alone, `exclude_self` (`service_addresses` only) leaves the own allocation out; `wait` (default: waits for a `service_ref`; for a service name only when `wait = true` or a `min`, `timeout`, `datacenters` or `tag` is given) adds the gate of a task template, `wait = false` (a task template only) leaves it out; an option in the call wins over the reference |
+| `service_address(service, { scheme, port, wait, min, datacenters, namespace, tag, timeout })`, `service_addresses(service, { scheme, exclude_self, wait, min, datacenters, namespace, tag, timeout })` | addresses from the native catalog, in a task template or in a job attribute (the rules follow the table); `service` is a name or a `service_ref`; `port = false` (`service_address` only) gives the host alone, `exclude_self` (`service_addresses` only) leaves the own allocation out; `wait` (default: waits for a `service_ref`; for a service name only when `wait = true`, a `min` or a `timeout` is given, as `datacenters` and `tag` alone only filter a template's list) adds the gate of a task template, `wait = false` (a task template only) leaves it out; an option in the call wins over the reference |
 | `service_ref(name, { min, datacenters, shared })` | a reference to a service: the plain object `{ service, namespace = rigger.namespace, region = rigger.region, min (1), datacenters ([]), shared (false) }`; a module gives it in an output, another takes it in a variable of the type `service_ref` |
 
 Where a runtime value lands decides how it is written, and only the host
@@ -212,9 +212,11 @@ one of two places, and the place decides what they may do:
   the gate is met; the template then renders and follows the catalog. The
   rule: a call with a `service_ref` adds the gate unless it gives
   `wait = false`; a call with a plain service name adds it only when the
-  call gives `wait = true`, `min`, `timeout`, `datacenters` or `tag` (so a
-  module's own cluster routes, `service_addresses(name, { exclude_self =
-  true })`, have no gate and the peers do not wait for each other).
+  call gives `wait = true`, `min` or `timeout`; its `datacenters` and `tag`
+  alone only filter the template's list (decided by the maintainer
+  2026-12-06). So a module's own cluster routes, `service_addresses(name,
+  { exclude_self = true })`, have no gate and the peers do not wait for each
+  other, and a filter such as `{ tag = "primary" }` lists without waiting.
   `wait = false` together with `min` or `timeout` in one call is an error.
   A gate on a service that the task's own group registers, in a task or in
   a group service with checks, can never be met (the service registers only
