@@ -22,6 +22,7 @@ import (
 
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/runref"
 )
 
 // spec parses src, the job file of a module, and returns its job block
@@ -521,6 +522,11 @@ func TestEncodeJob_ServiceLookupErrors(t *testing.T) {
 			err:       otherRegion,
 		},
 		{
+			name: "no wait in a job attribute",
+			task: `env { A = join(",", service_addresses("db", { wait = false })) }`,
+			err:  "service_addresses(): wait = false is for a task template; a job attribute always waits",
+		},
+		{
 			name:      "a service reference of another region in a task template",
 			variables: serviceRef("us"),
 			task: `template {
@@ -540,5 +546,120 @@ func TestEncodeJob_ServiceLookupErrors(t *testing.T) {
 				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
 			}
 		})
+	}
+}
+
+// gateTask decodes a job whose task has a template with the data data and
+// the blocks blocks, the parts given as variables, and returns the task.
+func gateTask(t *testing.T, data, blocks string, parts map[string]runref.Part) *api.Task {
+	t.Helper()
+
+	s := spec(t, "job \"web\" {\n  group \"web\" {\n    task \"web\" {\n      driver = \"docker\"\n\n"+
+		"      template {\n        destination = \"local/env\"\n        data        = \""+data+"\"\n      }\n"+
+		blocks+"\n    }\n  }\n}\n")
+
+	for name, p := range parts {
+		s.EvalContext.Variables[name] = cty.StringVal(p.String())
+	}
+
+	decoded, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), s)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	var job api.Job
+	if err := json.Unmarshal(decoded.Spec, &job); err != nil {
+		t.Fatal(err)
+	}
+
+	return job.TaskGroups[0].Tasks[0]
+}
+
+// A lookup option in a task template is the gate of the task (design
+// service-lookups 15): the task gets a service lookup, which the template
+// does not read, and the template keeps its dynamic lookup. A service_ref
+// always gates, unless the call gave wait = false; a plain name only with
+// an option of the lookup. The gate has no scheme, port or separator.
+func TestEncodeJob_TemplateGate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		part    runref.Part
+		lookups []*api.ServiceLookup
+		data    string // in the template data
+	}{
+		{
+			name:    "a reference with a min",
+			part:    runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2},
+			lookups: []*api.ServiceLookup{{Service: "api", Min: new(2)}},
+			data:    `range nomadService "api"`,
+		},
+		{
+			name: "the address options stay in the template",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "api", FromRef: true, Scheme: "http", NoPort: true, Sep: " ", Joined: true,
+			},
+			lookups: []*api.ServiceLookup{{Service: "api"}},
+			data:    "http://{{ .Address }}{{ end }}",
+		},
+		{
+			name:    "a name with a tag",
+			part:    runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2"},
+			lookups: []*api.ServiceLookup{{Service: "api", Tag: "v2"}},
+			data:    `{{ if .Tags | contains "v2" }}`,
+		},
+		{
+			name: "a reference with wait = false",
+			part: runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2, NoWait: true},
+			data: `range nomadService "api"`,
+		},
+		{
+			name: "a name with exclude_self",
+			part: runref.Part{Kind: runref.KindServices, Name: "api", ExcludeSelf: true},
+			data: `range nomadService "api"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			task := gateTask(t, "HOSTS=${rt}", "", map[string]runref.Part{"rt": tt.part})
+
+			want, _ := canonicalLookups(tt.lookups...)
+			checkLookups(t, task, want)
+
+			data := *task.Templates[0].EmbeddedTmpl
+			if strings.Contains(data, "${service.") {
+				t.Errorf("template data = %q, want no reference to a lookup", data)
+			}
+
+			if !strings.Contains(data, tt.data) {
+				t.Errorf("template data = %q, want it to contain %q", data, tt.data)
+			}
+		})
+	}
+}
+
+// A gate and a lookup of a job attribute with the same options are one
+// service lookup of the task, its label the same on every render.
+func TestEncodeJob_TemplateGateShared(t *testing.T) {
+	t.Parallel()
+
+	ref := runref.Part{Kind: runref.KindServices, Name: "api", FromRef: true, Min: 2}
+	joined := ref
+	joined.Sep, joined.Joined = ",", true
+
+	parts := map[string]runref.Part{"rt": ref, "joined": joined}
+	want, labels := canonicalLookups(&api.ServiceLookup{Service: "api", Min: new(2)})
+
+	for range 2 {
+		task := gateTask(t, "HOSTS=${rt}", "      env {\n        A = \"${joined}\"\n      }", parts)
+		checkLookups(t, task, want)
+
+		if a := task.Env["A"]; a != "${service."+labels[0]+".addresses}" {
+			t.Errorf("env A = %q, want the reference to the addresses of %s", a, labels[0])
+		}
 	}
 }

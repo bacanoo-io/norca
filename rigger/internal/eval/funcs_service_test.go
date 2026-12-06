@@ -231,7 +231,7 @@ func TestServiceFunctions_Wait(t *testing.T) {
 			},
 		},
 		{
-			name: "a reference without a wait",
+			name: "a reference with wait = false",
 			expr: `service_address(var.one, { wait = false })`,
 			expected: runref.Part{
 				Kind: runref.KindService, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
@@ -245,6 +245,11 @@ func TestServiceFunctions_Wait(t *testing.T) {
 				Kind: runref.KindServices, Name: refService, Namespace: refNamespace, RefNamespace: true, Region: refRegion,
 				Min: 2, Datacenters: []string{dc1}, FromRef: true, NoWait: true,
 			},
+		},
+		{
+			name:     "no wait with a tag",
+			expr:     `service_addresses("db", { wait = false, tag = "x" })`,
+			expected: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "x", NoWait: true},
 		},
 		{name: "no wait with a min", expr: `service_addresses("db", { wait = false, min = 2 })`, err: waitErr},
 		{name: "no wait with a timeout", expr: `service_addresses("db", { wait = false, timeout = "1m" })`, err: waitErr},

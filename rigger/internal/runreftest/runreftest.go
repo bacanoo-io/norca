@@ -5,12 +5,15 @@
 // runref resolve to in a task template, as the client of Norca renders it,
 // for tests. The functions of the template are stand-ins of the same shapes
 // as those of the client (consul-template, and norcaSecret of Norca): env,
-// norcaSecret, nomadVar, nomadService, and the filters the references use.
+// norcaSecret, nomadVar, nomadService, and the filters and conditions the
+// references use.
 package runreftest
 
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
+	"slices"
 	"strings"
 	"text/template"
 )
@@ -25,9 +28,11 @@ type VarItems map[string]VarItem
 
 // Service is one registration of a service.
 type Service struct {
-	Address string
-	Port    int
-	AllocID string
+	Address    string
+	Port       int
+	AllocID    string
+	Datacenter string
+	Tags       []string
 }
 
 // Data is what the node and the cluster hold when the template renders.
@@ -105,5 +110,9 @@ func (d Data) funcs() template.FuncMap {
 			return string(data), err
 		},
 		"sprig_fail": func(msg string) (string, error) { return "", errors.New(msg) },
+		// regexMatch and contains take their arguments in the order of
+		// consul-template: contains "x" .Tags is .Tags | contains "x".
+		"regexMatch": regexp.MatchString,
+		"contains":   func(v string, l []string) bool { return slices.Contains(l, v) },
 	}
 }

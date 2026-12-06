@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -263,24 +265,22 @@ const (
 	lookupScheme    = "redis"
 )
 
-// The options of a lookup are for a job attribute, where the client looks
-// the service up before the task starts (design service-lookups 6): in a
-// task template, whose nomadService has no minimum, no datacenter filter,
-// no tag and no namespace, a part with one is refused, naming its function.
+// In a task template the options of a lookup make the gate of the task
+// (design service-lookups 15) and are no error; a namespace stays one, as
+// nomadService looks in the namespace of the job only, and the error names
+// the function.
 func TestPart_ResolveIn_LookupOptionsInTemplate(t *testing.T) {
 	t.Parallel()
-
-	const optionsErr = "min, datacenters, tag and timeout are for a job attribute (env, args, config), not a task template"
 
 	tests := []struct {
 		name string
 		part runref.Part
 		err  string
 	}{
-		{name: "min", part: runref.Part{Kind: runref.KindServices, Name: "db", Min: 3}, err: "service_addresses(): " + optionsErr},
-		{name: "datacenters", part: runref.Part{Kind: runref.KindService, Name: "db", Datacenters: []string{lookupDC}}, err: "service_address(): " + optionsErr},
-		{name: "tag", part: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2"}, err: "service_addresses(): " + optionsErr},
-		{name: "timeout", part: runref.Part{Kind: runref.KindServices, Name: "db", Timeout: "1m"}, err: "service_addresses(): " + optionsErr},
+		{name: "min", part: runref.Part{Kind: runref.KindServices, Name: "db", Min: 3}},
+		{name: "datacenters", part: runref.Part{Kind: runref.KindService, Name: "db", Datacenters: []string{lookupDC}}},
+		{name: "tag", part: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2"}},
+		{name: "timeout", part: runref.Part{Kind: runref.KindServices, Name: "db", Timeout: "1m"}},
 		{
 			name: "namespace", part: runref.Part{Kind: runref.KindServices, Name: "db", Namespace: lookupNamespace},
 			err: "service_addresses(): a namespace other than the job's is for a job attribute (env, args, config), not a task template",
@@ -314,6 +314,137 @@ func TestPart_ResolveIn_LookupOptionsInTemplate(t *testing.T) {
 				t.Fatalf("Resolve() error = %v, want %q", err, tt.err)
 			case tt.err != "" && !errors.Is(err, runref.ErrJobOnly):
 				t.Errorf("Resolve() error = %v, want it to wrap ErrJobOnly", err)
+			}
+		})
+	}
+}
+
+// A task template lists the instances its gate counts (design
+// service-lookups 15): the datacenters, patterns with * as the lookup reads
+// them, and the tag filter the range of nomadService, in the delimiters of
+// the template; service_address() writes the first instance that matches.
+func TestPart_ResolveIn_TemplateFilters(t *testing.T) {
+	t.Parallel()
+
+	dcCond := "if regexMatch " + strconv.Quote("^(?:"+regexp.QuoteMeta(lookupDC)+"|"+regexp.QuoteMeta("eu-")+".*)$") +
+		" .Datacenter"
+	tagCond := `if .Tags | contains "v2"`
+
+	data := runreftest.Data{
+		Env: map[string]string{"NORCA_ALLOC_ID": "a2"},
+		Services: map[string][]runreftest.Service{"db": {
+			{Address: "10.0.0.1", Port: 1, Datacenter: lookupDC, Tags: []string{"v1"}},
+			{Address: "10.0.0.2", Port: 2, Datacenter: "us-1", Tags: []string{"v2"}, AllocID: "a2"},
+			{Address: "10.0.0.3", Port: 3, Datacenter: "eu-west", Tags: []string{"x", "v2"}},
+			{Address: "10.0.0.4", Port: 4, Datacenter: "eu-north"},
+			{Address: "10.0.0.5", Port: 5, Datacenter: "dc.1"},
+		}},
+	}
+
+	both := runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC, "eu-*"}, Tag: "v2"}
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		delims   runref.Delims
+		text     string   // the whole text, when given
+		contains []string // in the text
+		expected string   // rendered
+	}{
+		{
+			name:     "datacenters",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC, "eu-*"}},
+			contains: []string{"{{ " + dcCond + " }}"},
+			expected: "10.0.0.1:1,10.0.0.3:3,10.0.0.4:4",
+		},
+		{
+			name:     "a datacenter is no regular expression",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{"dc.1"}},
+			expected: "10.0.0.5:5",
+		},
+		{
+			name:     "a tag",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2"},
+			contains: []string{"{{ " + tagCond + " }}"},
+			expected: "10.0.0.2:2,10.0.0.3:3",
+		},
+		{
+			name: "datacenters and a tag",
+			part: both,
+			text: `{{ $first := true }}{{ range nomadService "db" }}{{ ` + dcCond + ` }}{{ ` + tagCond + ` }}` +
+				`{{ if $first }}{{ else }},{{ end }}{{ $first = false }}{{ .Address }}:{{ .Port }}{{ end }}{{ end }}{{ end }}`,
+			expected: "10.0.0.3:3",
+		},
+		{
+			name:   "the delimiters of the template",
+			part:   both,
+			delims: runref.Delims{Left: "[[", Right: "]]"},
+			text: `[[ $first := true ]][[ range nomadService "db" ]][[ ` + dcCond + ` ]][[ ` + tagCond + ` ]]` +
+				`[[ if $first ]][[ else ]],[[ end ]][[ $first = false ]][[ .Address ]]:[[ .Port ]][[ end ]][[ end ]][[ end ]]`,
+			expected: "10.0.0.3:3",
+		},
+		{
+			name:     "a tag without the own allocation",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", ExcludeSelf: true},
+			expected: "10.0.0.3:3",
+		},
+		{
+			name: "the first address with a tag",
+			part: runref.Part{Kind: runref.KindService, Name: "db", Tag: "v2"},
+			text: `{{ $first := true }}{{ range nomadService "db" }}{{ ` + tagCond + ` }}` +
+				`{{ if $first }}{{ $first = false }}{{ .Address }}:{{ .Port }}{{ end }}{{ end }}{{ end }}`,
+			expected: "10.0.0.2:2",
+		},
+		{
+			name:     "the first address in a datacenter",
+			part:     runref.Part{Kind: runref.KindService, Name: "db", Datacenters: []string{"eu-*"}, NoPort: true},
+			expected: "10.0.0.3",
+		},
+		{
+			name:     "the first address of none",
+			part:     runref.Part{Kind: runref.KindService, Name: "db", Tag: "v3"},
+			expected: "",
+		},
+		{
+			name:     "the first address quoted",
+			part:     runref.Part{Kind: runref.KindService, Name: "db", Tag: "v2", Scheme: lookupScheme, Quote: runref.QuoteConf},
+			expected: `"redis://10.0.0.2:2"`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			text, err := tt.part.ResolveIn(runref.PlaceTemplate, tt.delims)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tt.text != "" && text != tt.text {
+				t.Errorf("ResolveIn() = %q, want %q", text, tt.text)
+			}
+
+			if strings.Contains(text, "index . 0") {
+				t.Errorf("ResolveIn() = %q, want no first instance of all", text)
+			}
+
+			for _, c := range tt.contains {
+				if !strings.Contains(text, c) {
+					t.Errorf("ResolveIn() = %q, want it to contain %q", text, c)
+				}
+			}
+
+			d := data
+			d.LeftDelim, d.RightDelim = tt.delims.Left, tt.delims.Right
+
+			got, err := runreftest.Execute(text, d)
+			if err != nil {
+				t.Fatalf("Execute(%s): %v", text, err)
+			}
+
+			if got != tt.expected {
+				t.Errorf("Execute(%s) = %q, want %q", text, got, tt.expected)
 			}
 		})
 	}
@@ -400,6 +531,79 @@ func TestPart_LookupSpec(t *testing.T) {
 
 			if got := tt.part.LookupSpec(); !reflect.DeepEqual(got, tt.expected) {
 				t.Errorf("LookupSpec() = %+v, want %+v", got, tt.expected)
+			}
+		})
+	}
+}
+
+// Gate gives the lookup a task template waits for (design service-lookups
+// 15): a service_ref always, unless the call gave wait = false; a service
+// name only with min, timeout, datacenters or tag. The gate reads no
+// address, so it has no scheme, port or separator.
+func TestPart_Gate(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		expected runref.LookupSpec
+		isGate   bool
+	}{
+		{name: "a name without options", part: runref.Part{Kind: runref.KindServices, Name: "db"}},
+		{name: "a name with exclude_self", part: runref.Part{Kind: runref.KindServices, Name: "db", ExcludeSelf: true}},
+		{
+			name: "a name with min", part: runref.Part{Kind: runref.KindServices, Name: "db", Min: 3},
+			expected: runref.LookupSpec{Service: "db", Min: 3}, isGate: true,
+		},
+		{
+			name: "a name with a timeout", part: runref.Part{Kind: runref.KindService, Name: "db", Timeout: "1m"},
+			expected: runref.LookupSpec{Service: "db", Timeout: "1m"}, isGate: true,
+		},
+		{
+			name: "a name with datacenters", part: runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC}},
+			expected: runref.LookupSpec{Service: "db", Datacenters: []string{lookupDC}}, isGate: true,
+		},
+		{
+			name:     "a name with a tag and exclude_self",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", ExcludeSelf: true},
+			expected: runref.LookupSpec{Service: "db", Tag: "v2", ExcludeSelf: true}, isGate: true,
+		},
+		{
+			name: "a reference", part: runref.Part{Kind: runref.KindServices, Name: "db", FromRef: true},
+			expected: runref.LookupSpec{Service: "db"}, isGate: true,
+		},
+		{
+			name: "a reference with its options",
+			part: runref.Part{
+				Kind: runref.KindService, Name: "db", FromRef: true, Min: 2, Datacenters: []string{lookupDC},
+				Namespace: lookupNamespace, RefNamespace: true, Region: "eu",
+			},
+			expected: runref.LookupSpec{Service: "db", Min: 2, Datacenters: []string{lookupDC}, Namespace: lookupNamespace, Region: "eu"},
+			isGate:   true,
+		},
+		{name: "a reference with wait = false", part: runref.Part{Kind: runref.KindServices, Name: "db", FromRef: true, NoWait: true}},
+		{name: "a name with wait = false and a tag", part: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", NoWait: true}},
+		{
+			name: "no address options",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Min: 2, Scheme: lookupScheme, Sep: " ", Joined: true, NoPort: true,
+			},
+			expected: runref.LookupSpec{Service: "db", Min: 2}, isGate: true,
+		},
+		{name: "an environment variable", part: runref.Part{Kind: runref.KindEnv, Name: "db", Min: 2, FromRef: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := tt.part.Gate()
+			if ok != tt.isGate {
+				t.Fatalf("Gate() = %+v, %v; want a gate: %v", got, ok, tt.isGate)
+			}
+
+			if ok && !reflect.DeepEqual(got, tt.expected) {
+				t.Errorf("Gate() = %+v, want %+v", got, tt.expected)
 			}
 		})
 	}

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -122,8 +123,10 @@ type Part struct {
 	// task starts until Min instances of the service are healthy, in
 	// Datacenters (all of the region when empty), of Namespace (the job's
 	// when empty), with Tag, for at most Timeout (a duration of Go, such as
-	// "5m"). A task template has none of them (ResolveIn). Zero values are
-	// the defaults of the lookup.
+	// "5m"). In a task template they make the gate of the task (Gate), and
+	// Datacenters and Tag filter the instances the template lists
+	// (ResolveIn); a Namespace other than the job's is refused there. Zero
+	// values are the defaults of the lookup.
 	Min         int      `json:"m,omitempty"`
 	Datacenters []string `json:"d,omitempty"`
 	Namespace   string   `json:"ns,omitempty"`
@@ -172,6 +175,30 @@ func (p Part) LookupSpec() LookupSpec {
 		Separator: sep, Datacenters: slices.Clone(p.Datacenters), Min: p.Min,
 		ExcludeSelf: p.ExcludeSelf, NoPort: p.NoPort,
 	}
+}
+
+// Gate returns the lookup a task template the part lands in waits for, the
+// gate of the task (design service-lookups 15), and whether there is one:
+// for a part of KindService or KindServices without NoWait, always for a
+// service_ref (FromRef), else only with Min, Timeout, Datacenters or Tag. A
+// plain name is often the own cluster service of the module, whose members
+// would each wait for another one. The gate reads no address: its spec is
+// LookupSpec without Scheme, Separator and NoPort, so that equal options
+// share one lookup of the task.
+func (p Part) Gate() (LookupSpec, bool) {
+	if (p.Kind != KindService && p.Kind != KindServices) || p.NoWait {
+		return LookupSpec{}, false
+	}
+
+	hasOption := p.Min != 0 || p.Timeout != "" || len(p.Datacenters) > 0 || p.Tag != ""
+	if !p.FromRef && !hasOption {
+		return LookupSpec{}, false
+	}
+
+	spec := p.LookupSpec()
+	spec.Scheme, spec.Separator, spec.NoPort = "", "", false
+
+	return spec, true
 }
 
 // LookupRef returns what a part of KindService or KindServices becomes in
@@ -400,8 +427,7 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 			"sprig_fail "+strconv.Quote(fmt.Sprintf("the Variable %s has no item %s", p.Name, p.Item)),
 			"end", "end", "end"), true), nil
 	case KindService:
-		return p.quoted(d.acts("with nomadService "+strconv.Quote(p.Name), "with index . 0")+p.address(d)+
-			d.acts("end", "end"), false), nil
+		return p.quoted(p.service(d), false), nil
 	case KindServices:
 		return p.services(d), nil
 	default:
@@ -428,17 +454,12 @@ func (p Part) InNamespace(ns string) Part {
 // template: what the option is for.
 var ErrJobOnly = errors.New("for a job attribute (env, args, config), not a task template")
 
-// templateLookup refuses the options of a lookup in a task template: its
-// nomadService has no minimum, no datacenter filter, no tag and no wait,
-// and looks in the namespace of the job only (service-lookups 6): the
-// placer of the template clears a namespace that is the job's
-// (InNamespace). The client
-// waits for them before the task starts, which a job attribute asks for.
+// templateLookup refuses a namespace of a lookup in a task template: its
+// nomadService looks in the namespace of the job only (service-lookups 6),
+// and the placer of the template clears a namespace that is the job's
+// (InNamespace). The other options are the gate of the task (Gate) and the
+// filters of the template.
 func (p Part) templateLookup() error {
-	if p.Min != 0 || len(p.Datacenters) > 0 || p.Tag != "" || p.Timeout != "" {
-		return fmt.Errorf("%s(): min, datacenters, tag and timeout are %w", p.Function(), ErrJobOnly)
-	}
-
 	switch {
 	case p.Namespace != "" && p.RefNamespace:
 		return fmt.Errorf("%s(): the service_ref names namespace %q; a namespace other than the job's is %w",
@@ -627,11 +648,69 @@ func (p Part) address(d Delims) string {
 	return a
 }
 
-// services is the list of the addresses of a service: Lead before the
-// first, Sep (a comma by default) between two, each double-quoted with
-// QuoteConf, as the items of a list of an encoded configuration. Joined,
-// the addresses are one string: quoted as a whole, with Sep escaped for
-// the quotes.
+// conditions are the conditions of the range of nomadService that keep the
+// instances the lookup of the part reads: not of the own allocation (only
+// with ExcludeSelf), in Datacenters, with Tag. The gate of the task counts
+// the same instances, healthy ones only.
+func (p Part) conditions() []string {
+	var conds []string
+
+	if p.ExcludeSelf {
+		conds = append(conds, `if ne .AllocID (env "NORCA_ALLOC_ID")`)
+	}
+
+	if len(p.Datacenters) > 0 {
+		conds = append(conds, "if regexMatch "+strconv.Quote(datacentersRegexp(p.Datacenters))+" .Datacenter")
+	}
+
+	if p.Tag != "" {
+		conds = append(conds, "if .Tags | contains "+strconv.Quote(p.Tag))
+	}
+
+	return conds
+}
+
+// datacentersRegexp returns the regular expression of a datacenter that
+// matches one of patterns, where * is any text, as the lookup matches them
+// (go-glob); the rest of a pattern is literal.
+func datacentersRegexp(patterns []string) string {
+	alts := make([]string, 0, len(patterns))
+
+	for _, pattern := range patterns {
+		pieces := strings.Split(pattern, "*")
+		for i, piece := range pieces {
+			pieces[i] = regexp.QuoteMeta(piece)
+		}
+
+		alts = append(alts, strings.Join(pieces, ".*"))
+	}
+
+	return "^(?:" + strings.Join(alts, "|") + ")$"
+}
+
+// service is the address of a service: of the first instance, or, with
+// conditions, of the first instance that meets them.
+func (p Part) service(d Delims) string {
+	conds := p.conditions()
+	if len(conds) == 0 {
+		return d.acts("with nomadService "+strconv.Quote(p.Name), "with index . 0") + p.address(d) + d.acts("end", "end")
+	}
+
+	var b strings.Builder
+
+	b.WriteString(d.acts("$first := true", "range nomadService "+strconv.Quote(p.Name)))
+	b.WriteString(d.acts(conds...))
+	b.WriteString(d.acts("if $first", "$first = false") + p.address(d) + d.acts("end"))
+	b.WriteString(strings.Repeat(d.acts("end"), len(conds)+1))
+
+	return b.String()
+}
+
+// services is the list of the addresses of a service, of the instances
+// that meet the conditions: Lead before the first, Sep (a comma by default)
+// between two, each double-quoted with QuoteConf, as the items of a list of
+// an encoded configuration. Joined, the addresses are one string: quoted as
+// a whole, with Sep escaped for the quotes.
 func (p Part) services(d Delims) string {
 	sep, prefix, suffix := ",", "", ""
 	if p.Sep != "" {
@@ -649,20 +728,13 @@ func (p Part) services(d Delims) string {
 
 	var b strings.Builder
 
+	conds := p.conditions()
+
 	b.WriteString(d.acts("$first := true", "range nomadService "+strconv.Quote(p.Name)))
-
-	if p.ExcludeSelf {
-		b.WriteString(d.acts(`if ne .AllocID (env "NORCA_ALLOC_ID")`))
-	}
-
+	b.WriteString(d.acts(conds...))
 	b.WriteString(d.acts("if $first") + lead + d.acts("else") + sep + d.acts("end", "$first = false"))
 	b.WriteString(prefix + p.address(d) + suffix)
-
-	if p.ExcludeSelf {
-		b.WriteString(d.acts("end"))
-	}
-
-	b.WriteString(d.acts("end"))
+	b.WriteString(strings.Repeat(d.acts("end"), len(conds)+1))
 
 	if p.Joined {
 		return p.quoted(b.String(), false)

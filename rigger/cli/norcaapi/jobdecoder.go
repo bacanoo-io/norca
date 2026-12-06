@@ -86,9 +86,11 @@ func (JobDecoder) DecodeJob(ctx context.Context, spec host.JobSpec) (host.Job, h
 
 // encodeJob resolves the runtime references of a job (package runref) and
 // encodes it as JSON. In the data of a task template a reference is written
-// for the template ({{ env "X" }}, a lookup of a secret); a service in the
-// env or the config of a task becomes a service lookup of the task and the
-// reference ${service.<label>.addresses} (design service-lookups 6);
+// for the template ({{ env "X" }}, a lookup of a secret), and a service
+// with a gate adds its lookup to the task as well (placeTemplates); a
+// service in the env or the config of a task becomes a service lookup of
+// the task and the reference ${service.<label>.addresses} (design
+// service-lookups 6);
 // everywhere else a reference is written as ${X}, which the client
 // interpolates, and one only a template or a task can resolve is an error.
 // namespace is that of the job: a template looks up the services of it,
@@ -141,7 +143,10 @@ func encodeJob(job *api.Job, namespace, region string) ([]byte, error) {
 }
 
 // placeTemplates writes the references in the data of the templates of
-// task for the template, in a job of namespace and region.
+// task for the template, in a job of namespace and region. A service with
+// a gate (runref Part.Gate: a service_ref, or a lookup option) also adds
+// its lookup to the task, which the template does not read: the task waits
+// for the instances before its first render (design service-lookups 15).
 func placeTemplates(task *api.Task, namespace, region string) error {
 	for _, tmpl := range task.Templates {
 		if tmpl.EmbeddedTmpl == nil {
@@ -164,7 +169,23 @@ func placeTemplates(task *api.Task, namespace, region string) error {
 				return "", err
 			}
 
-			return p.InNamespace(namespace).ResolveIn(runref.PlaceTemplate, delims)
+			text, err := p.InNamespace(namespace).ResolveIn(runref.PlaceTemplate, delims)
+			if err != nil {
+				return "", err
+			}
+
+			// The gate is written as a job attribute writes the lookup, so
+			// that a lookup of both with the same options is one.
+			if spec, ok := p.Gate(); ok {
+				sl, err := serviceLookup(p, spec)
+				if err != nil {
+					return "", err
+				}
+
+				task.AddServiceLookup(sl)
+			}
+
+			return text, nil
 		})
 		if err != nil {
 			return fmt.Errorf("template of task %s: %w", task.Name, err)
@@ -185,6 +206,10 @@ var errTaskOnly = errors.New("can be used only in a task's env, args and config,
 // string.
 var errJoinFirst = errors.New(`in a job attribute the addresses are one string; join them first, ` +
 	`e.g. join(",", service_addresses(...))`)
+
+// errNoWait is the error of a lookup of a job attribute whose call gave
+// wait = false: the client resolves a job attribute once, after the wait.
+var errNoWait = errors.New("wait = false is for a task template; a job attribute always waits")
 
 // errOtherRegion is the error of a service reference of a region other
 // than the job's (design service-lookups 7.2).
@@ -360,13 +385,28 @@ func (l taskLookups) text(s string) (string, error) {
 
 // lookup adds the lookup of p to the task and returns the reference to it.
 // A min of zero is none, the default of the lookup: a call without min and
-// one with min = 1 are one lookup.
+// one with min = 1 are one lookup. A call with wait = false is refused: the
+// client resolves a job attribute once, after the wait.
 func (l taskLookups) lookup(p runref.Part) (string, error) {
 	if err := checkRegion(p, l.region); err != nil {
 		return "", err
 	}
 
-	spec := p.LookupSpec()
+	if p.NoWait {
+		return "", fmt.Errorf("%s(): %w", p.Function(), errNoWait)
+	}
+
+	sl, err := serviceLookup(p, p.LookupSpec())
+	if err != nil {
+		return "", err
+	}
+
+	return p.LookupRef(l.task.AddServiceLookup(sl)), nil
+}
+
+// serviceLookup returns the service_lookup block of spec, the lookup of p.
+// A min of zero is none, the default of the lookup.
+func serviceLookup(p runref.Part, spec runref.LookupSpec) (*api.ServiceLookup, error) {
 	sl := &api.ServiceLookup{
 		Service:     spec.Service,
 		Namespace:   spec.Namespace,
@@ -383,7 +423,7 @@ func (l taskLookups) lookup(p runref.Part) (string, error) {
 	if spec.Timeout != "" {
 		d, err := time.ParseDuration(spec.Timeout)
 		if err != nil {
-			return "", fmt.Errorf("%s(): the timeout %q is not a duration: %w", p.Function(), spec.Timeout, err)
+			return nil, fmt.Errorf("%s(): the timeout %q is not a duration: %w", p.Function(), spec.Timeout, err)
 		}
 
 		sl.Timeout = &d
@@ -397,7 +437,7 @@ func (l taskLookups) lookup(p runref.Part) (string, error) {
 		sl.Separator = new(spec.Separator)
 	}
 
-	return p.LookupRef(l.task.AddServiceLookup(sl)), nil
+	return sl, nil
 }
 
 // jobNamespace returns the namespace of job: its own, or, without one, that
