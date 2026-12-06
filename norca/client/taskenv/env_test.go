@@ -13,15 +13,18 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	hcl "github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/gohcl"
+	"github.com/hashicorp/hcl/v2/hcldec"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/zclconf/go-cty/cty"
 )
 
 const (
@@ -937,4 +940,81 @@ func TestTaskEnv_ClientPath(t *testing.T) {
 			assert.Equal(t, tc.expected, path, "interpolated path")
 		})
 	}
+}
+
+func TestBuilder_ServiceLookupValues(t *testing.T) {
+	ci.Parallel(t)
+
+	a := mock.Alloc()
+	task := a.Job.TaskGroups[0].Tasks[0]
+	task.Env = map[string]string{
+		"A": "${service.s.addresses}",
+		"B": "${service.svc-3f2a91.address}",
+	}
+	hook := map[string]string{"H": "${service.s.count}"}
+
+	env := NewBuilder(mock.Node(), a, task, "global").
+		SetHookEnv("h", hook).
+		SetServiceLookups(map[string]string{
+			"service.s.addresses":          "10.0.0.1:1,10.0.0.2:2",
+			"service.s.address":            "10.0.0.1:1",
+			"service.s.count":              "2",
+			"service.svc-3f2a91.address":   "10.0.0.9:9",
+			"service.svc-3f2a91.count":     "1",
+			"service.svc-3f2a91.addresses": "10.0.0.9:9",
+		}).Build()
+
+	m := env.Map()
+	require.Equal(t, "10.0.0.1:1,10.0.0.2:2", m["A"])
+	require.Equal(t, "10.0.0.9:9", m["B"])
+	require.Equal(t, "2", m["H"])
+	for k := range m {
+		require.False(t, strings.HasPrefix(k, "service."), "leaked key %q", k)
+	}
+	for _, v := range m {
+		require.NotEqual(t, "10.0.0.1:1", v, "lookup value leaked as a value of its own")
+	}
+
+	// Real node attributes are untouched.
+	require.Equal(t, "global", env.NodeAttrs["node.region"])
+
+	values, _, err := env.AllValues()
+	require.NoError(t, err)
+	svc := values["service"]
+	require.Equal(t, "10.0.0.1:1,10.0.0.2:2", svc.GetAttr("s").GetAttr("addresses").AsString())
+	require.Equal(t, "10.0.0.9:9", svc.GetAttr("svc-3f2a91").GetAttr("address").AsString())
+
+	spec := hcldec.ObjectSpec{"x": &hcldec.AttrSpec{Name: "x", Type: cty.String}}
+	val, _, errs := hclutils.ParseHclInterface(
+		map[string]interface{}{"x": "${service.s.addresses}"}, spec, values)
+	require.Empty(t, errs)
+	require.Equal(t, "10.0.0.1:1,10.0.0.2:2", val.GetAttr("x").AsString())
+}
+
+func TestBuilder_ServiceLookupValuesInText(t *testing.T) {
+	ci.Parallel(t)
+
+	a := mock.Alloc()
+	task := a.Job.TaskGroups[0].Tasks[0]
+	task.Env = map[string]string{"URL": "redis://${service.s.address}/0 ${service.s.count}"}
+
+	env := NewBuilder(mock.Node(), a, task, "global").
+		SetServiceLookups(map[string]string{
+			"service.s.address": "10.0.0.1:1",
+			"service.s.count":   "2",
+		}).Build()
+
+	require.Equal(t, "redis://10.0.0.1:1/0 2", env.Map()["URL"])
+
+	values, _, err := env.AllValues()
+	require.NoError(t, err)
+
+	spec := hcldec.ObjectSpec{"args": &hcldec.AttrSpec{Name: "args", Type: cty.List(cty.String)}}
+	val, _, errs := hclutils.ParseHclInterface(map[string]interface{}{
+		"args": []string{"redis://${service.s.address}/0 ${service.s.count}", "-n"},
+	}, spec, values)
+	require.Empty(t, errs)
+	args := val.GetAttr("args").AsValueSlice()
+	require.Len(t, args, 2)
+	require.Equal(t, "redis://10.0.0.1:1/0 2", args[0].AsString())
 }

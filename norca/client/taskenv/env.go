@@ -389,6 +389,11 @@ type Builder struct {
 	// nodeAttrs are Node attributes and metadata
 	nodeAttrs map[string]string
 
+	// serviceLookups holds the values of service lookups
+	// (service.<label>.addresses|address|count). They are available for
+	// interpolation only and are never part of the process environment.
+	serviceLookups map[string]string
+
 	// taskMeta are the meta attributes on the task
 	taskMeta map[string]string
 
@@ -651,6 +656,10 @@ func (b *Builder) Build() *TaskEnv {
 	}
 	// Copy node attributes
 	for k, v := range b.nodeAttrs {
+		nodeAttrs[k] = v
+	}
+	// Copy service lookup values: interpolation only, never exported
+	for k, v := range b.serviceLookups {
 		nodeAttrs[k] = v
 	}
 
@@ -1012,6 +1021,18 @@ func (b *Builder) SetHostEnvvars(filter []string) *Builder {
 
 	b.mu.Lock()
 	b.hostEnv = filteredHostEnv
+	b.mu.Unlock()
+	return b
+}
+
+// SetServiceLookups sets the resolved values of service lookups, keyed
+// service.<label>.addresses, service.<label>.address and
+// service.<label>.count. They can be referenced with ${...} in the task env,
+// hook envs and the driver config, but are not exported into the task's
+// process environment.
+func (b *Builder) SetServiceLookups(values map[string]string) *Builder {
+	b.mu.Lock()
+	b.serviceLookups = values
 	b.mu.Unlock()
 	return b
 }
