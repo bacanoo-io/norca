@@ -128,6 +128,23 @@ func (tr *TaskRunner) initHooks() {
 		}))
 	}
 
+	// If the task has service_lookup blocks, wait for their instances
+	// (Norca). It runs before the templates, which may read the resolved
+	// values through the task's environment.
+	if len(task.ServiceLookups) > 0 {
+		resolver, stop := tr.newServiceLookupResolver(hookLogger)
+		tr.runnerHooks = append(tr.runnerHooks, newServiceLookupHook(&serviceLookupHookConfig{
+			alloc:        tr.Alloc(),
+			task:         task,
+			resolver:     resolver,
+			stopResolver: stop,
+			lifecycle:    tr,
+			events:       tr,
+			envBuilder:   tr.envBuilder,
+			logger:       hookLogger,
+		}))
+	}
+
 	// Get the consul namespace for the TG of the allocation.
 	consulNamespace := tr.alloc.ConsulNamespace()
 

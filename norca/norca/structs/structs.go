@@ -9052,6 +9052,10 @@ const (
 	// TaskHookFailed indicates that one of the hooks for a task failed.
 	TaskHookFailed = "Task hook failed"
 
+	// TaskServiceLookup is the type of the events of a task waiting for
+	// the instances of its service lookups.
+	TaskServiceLookup = "Service"
+
 	// TaskHookMessage indicates that one of the hooks for a task emitted a
 	// message.
 	TaskHookMessage = "Task hook message"

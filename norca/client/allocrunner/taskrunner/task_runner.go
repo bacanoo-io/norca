@@ -188,6 +188,10 @@ type TaskRunner struct {
 	// rpcClient is used by hooks that talk to the servers
 	rpcClient config.RPCer
 
+	// serviceLookupResolver, if set, replaces the catalog resolver of the
+	// service_lookup hook (tests).
+	serviceLookupResolver lookupResolver
+
 	// startTrace is the parent of the next task.start span, and phase the
 	// task's span in progress (Norca, task_runner_tracing.go).
 	startTrace startTrace
@@ -367,6 +371,10 @@ type Config struct {
 	// built from the client configuration and RPCClient.
 	SecretProviders *secrets.Registry
 	SecretAuditor   secrets.Auditor
+
+	// serviceLookupResolver, if set, replaces the catalog resolver of the
+	// service_lookup hook; only tests set it.
+	serviceLookupResolver lookupResolver
 }
 
 func NewTaskRunner(config *Config) (*TaskRunner, error) {
@@ -408,6 +416,7 @@ func NewTaskRunner(config *Config) (*TaskRunner, error) {
 		localState:             state.NewLocalState(),
 		allocHookResources:     config.AllocHookResources,
 		rpcClient:              config.RPCClient,
+		serviceLookupResolver:  config.serviceLookupResolver,
 		secretProviders:        config.SecretProviders,
 		secretAuditor:          config.SecretAuditor,
 		stateDB:                config.StateDB,
