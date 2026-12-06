@@ -4,10 +4,16 @@
 package norcaapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/hashicorp/hcl/v2"
@@ -149,6 +155,389 @@ func TestJobDecoder_DecodeJobErrors(t *testing.T) {
 
 			if !strings.Contains(diags.Error(), tt.expected) {
 				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.expected)
+			}
+		})
+	}
+}
+
+// lookupModule is a module of one job "app" with the variables variables,
+// the attributes jobAttrs of the job and a task "app" with the content
+// task, for the tests of the service lookups of a job attribute.
+func lookupModule(variables, jobAttrs, task string) fstest.MapFS {
+	return fstest.MapFS{
+		metadataFile:  {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+		variablesFile: {Data: []byte(variables)},
+		appFile: {Data: []byte("job \"app\" {\n" + jobAttrs + "\n  group \"app\" {\n    task \"app\" {\n      driver = \"docker\"\n\n" +
+			task + "\n    }\n  }\n}\n")},
+	}
+}
+
+// serviceRef declares var.redis, a service reference of region.
+func serviceRef(region string) string {
+	return `variable "redis" {
+  type    = object({ service = string, namespace = string, region = string, min = number,
+                     datacenters = list(string), shared = bool })
+  default = { service = "cache-sentinel", namespace = "shop", region = "` + region + `", min = 2,
+              datacenters = ["dc-1"], shared = false }
+}
+`
+}
+
+// lookupTask evaluates the module of lookupModule and returns its task.
+func lookupTask(t *testing.T, variables, jobAttrs, task string) *api.Task {
+	t.Helper()
+
+	res, diags := evaluate(t, lookupModule(variables, jobAttrs, task))
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return firstJob(t, res).TaskGroups[0].Tasks[0]
+}
+
+// canonicalLookups returns the lookups as a task holds them once added,
+// and their labels.
+func canonicalLookups(lookups ...*api.ServiceLookup) ([]*api.ServiceLookup, []string) {
+	task := &api.Task{}
+	labels := make([]string, 0, len(lookups))
+
+	for _, l := range lookups {
+		labels = append(labels, task.AddServiceLookup(l))
+	}
+
+	return task.ServiceLookups, labels
+}
+
+// withLabels replaces {0}, {1}... in s with the labels.
+func withLabels(s string, labels []string) string {
+	for i, l := range labels {
+		s = strings.ReplaceAll(s, "{"+strconv.Itoa(i)+"}", l)
+	}
+
+	return s
+}
+
+// checkLookups checks that task has the lookups, in their order.
+func checkLookups(t *testing.T, task *api.Task, want []*api.ServiceLookup) {
+	t.Helper()
+
+	if !reflect.DeepEqual(task.ServiceLookups, want) {
+		got, _ := json.Marshal(task.ServiceLookups)
+		expected, _ := json.Marshal(want)
+		t.Errorf("lookups = %s, want %s", got, expected)
+	}
+}
+
+// cfgEnv is the variable of the environment of the tests that holds an
+// encoded configuration.
+const cfgEnv = "CFG"
+
+// addresses0 is the reference to the addresses of the first lookup, its
+// label written {0} (withLabels).
+const addresses0 = "${service.{0}.addresses}"
+
+// joinFirst is the error of addresses a job attribute takes as list items.
+const joinFirst = `service_addresses(): in a job attribute the addresses are one string; join them first, ` +
+	`e.g. join(",", service_addresses(...))`
+
+// service_addresses() joined in an env becomes a service lookup of the task
+// and the reference to its addresses (design service-lookups 6); a runtime
+// environment variable beside it keeps ${NAME}.
+func TestEncodeJob_ServiceLookupInEnv(t *testing.T) {
+	t.Parallel()
+
+	task := lookupTask(t, "", "", `env {
+        A   = join(",", service_addresses("cache-sentinel", { min = 3 }))
+        DIR = runtime_env("NORCA_ALLOC_DIR")
+      }`)
+
+	want, labels := canonicalLookups(&api.ServiceLookup{Service: "cache-sentinel", Min: new(3), Separator: new(",")})
+	checkLookups(t, task, want)
+
+	if !regexp.MustCompile(`^svc-[0-9a-f]{6}$`).MatchString(labels[0]) {
+		t.Errorf("label = %q, want svc- and 6 hex characters", labels[0])
+	}
+
+	if a := task.Env["A"]; a != "${service."+labels[0]+".addresses}" {
+		t.Errorf("env A = %q, want the reference to the addresses of %s", a, labels[0])
+	}
+
+	if dir := task.Env["DIR"]; dir != "${NORCA_ALLOC_DIR}" {
+		t.Errorf("env DIR = %q, want ${NORCA_ALLOC_DIR}", dir)
+	}
+}
+
+// service_addresses() as an item of the args is one argument of all the
+// addresses.
+func TestEncodeJob_ServiceLookupInArgs(t *testing.T) {
+	t.Parallel()
+
+	task := lookupTask(t, "", "", `config {
+        image = "busybox"
+        args  = ["--peers", service_addresses("p", { exclude_self = true })]
+      }`)
+
+	want, labels := canonicalLookups(&api.ServiceLookup{Service: "p", ExcludeSelf: true})
+	checkLookups(t, task, want)
+
+	args, _ := task.Config["args"].([]any)
+	if expected := []any{"--peers", "${service." + labels[0] + ".addresses}"}; !reflect.DeepEqual(args, expected) {
+		t.Errorf("args = %#v, want %#v", task.Config["args"], expected)
+	}
+}
+
+// The places of a job attribute a lookup is written from, and what a part
+// becomes there: in an encoded configuration quoted as the encoder quotes,
+// with the separator escaped as the encoder escapes it (the client writes
+// it as it is into the quoted text).
+func TestEncodeJob_ServiceLookupPlaces(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		variables string
+		jobAttrs  string
+		task      string
+		lookups   []*api.ServiceLookup
+		env       map[string]string // {0}, {1}... are the labels
+		config    string            // the JSON of the config, with the labels
+	}{
+		{
+			name:    "a separator jsonencode escapes",
+			task:    `env { CFG = jsonencode({ peers = join("\t", service_addresses("x")) }) }`,
+			lookups: []*api.ServiceLookup{{Service: "x", Separator: new(`\t`)}},
+			env:     map[string]string{cfgEnv: `{"peers":"${service.{0}.addresses}"}`},
+		},
+		{
+			name:    "a separator two encoders escape",
+			task:    `env { CFG = jsonencode({ inner = jsonencode({ peers = join("\"", service_addresses("x")) }) }) }`,
+			lookups: []*api.ServiceLookup{{Service: "x", Separator: new(`\\\"`)}},
+			env:     map[string]string{cfgEnv: `{"inner":"{\"peers\":\"${service.{0}.addresses}\"}"}`},
+		},
+		{
+			name:    "joined addresses inside a string of yamlencode",
+			task:    `env { CFG = yamlencode({ url = "redis://${join(",", service_addresses("x"))}/0" }) }`,
+			lookups: []*api.ServiceLookup{{Service: "x", Separator: new(",")}},
+			env:     map[string]string{cfgEnv: "url: \"redis://${service.{0}.addresses}/0\"\n"},
+		},
+		{
+			name:    "an address in an encoder",
+			task:    `env { CFG = jsonencode({ addr = service_address("db", { port = false }) }) }`,
+			lookups: []*api.ServiceLookup{{Service: "db", Port: new(false)}},
+			env:     map[string]string{cfgEnv: `{"addr":"${service.{0}.address}"}`},
+		},
+		{
+			name: "a min of one is the default",
+			task: `env {
+        A = join(",", service_addresses("x"))
+        B = join(",", service_addresses("x", { min = 1 }))
+      }`,
+			lookups: []*api.ServiceLookup{{Service: "x", Separator: new(",")}},
+			env:     map[string]string{"A": addresses0, "B": addresses0},
+		},
+		{
+			name: "every option",
+			task: `env {
+        A = join(" ", service_addresses("x", { namespace = "other", datacenters = ["dc-1"], tag = "v2", timeout = "1m", scheme = "redis" }))
+      }`,
+			lookups: []*api.ServiceLookup{{
+				Service: "x", Namespace: "other", Datacenters: []string{"dc-1"}, Tag: "v2", Timeout: new(time.Minute),
+				Scheme: "redis", Separator: new(" "),
+			}},
+			env: map[string]string{"A": addresses0},
+		},
+		{
+			name:      "a service reference of the region of the release",
+			variables: serviceRef("eu"),
+			task:      `env { A = join(",", service_addresses(var.redis)) }`,
+			lookups: []*api.ServiceLookup{{
+				Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{"dc-1"}, Min: new(2), Separator: new(","),
+			}},
+			env: map[string]string{"A": addresses0},
+		},
+		{
+			name:      "a service reference of the region of the job",
+			variables: serviceRef("us"),
+			jobAttrs:  `  region = "us"`,
+			task:      `env { A = service_address(var.redis, { min = 1 }) }`,
+			lookups:   []*api.ServiceLookup{{Service: "cache-sentinel", Namespace: lookupNamespace, Datacenters: []string{"dc-1"}}},
+			env:       map[string]string{"A": "${service.{0}.address}"},
+		},
+		{
+			name: "the config, in order of its keys",
+			task: `config {
+        image = "busybox"
+        peers = service_addresses("p")
+
+        labels {
+          b = join(",", service_addresses("b"))
+          a = join(",", service_addresses("a"))
+        }
+      }`,
+			lookups: []*api.ServiceLookup{
+				{Service: "a", Separator: new(",")}, {Service: "b", Separator: new(",")}, {Service: "p"},
+			},
+			config: `{"image":"busybox","labels":[{"a":"${service.{0}.addresses}","b":"${service.{1}.addresses}"}],` +
+				`"peers":["${service.{2}.addresses}"]}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			task := lookupTask(t, tt.variables, tt.jobAttrs, tt.task)
+
+			want, labels := canonicalLookups(tt.lookups...)
+			checkLookups(t, task, want)
+
+			for k, v := range tt.env {
+				if got, expected := task.Env[k], withLabels(v, labels); got != expected {
+					t.Errorf("env %s = %q, want %q", k, got, expected)
+				}
+			}
+
+			if tt.config == "" {
+				return
+			}
+
+			got, err := json.Marshal(task.Config)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if expected := withLabels(tt.config, labels); string(got) != expected {
+				t.Errorf("config = %s, want %s", got, expected)
+			}
+		})
+	}
+}
+
+// The lookups are written in an order of their own, not of a map: the job
+// of a module is the same each time it is rendered (a plan shows no change).
+func TestEncodeJob_ServiceLookupStableAcrossRenders(t *testing.T) {
+	t.Parallel()
+
+	fsys := lookupModule("", "", `env {
+        A = join(",", service_addresses("a"))
+        B = join(",", service_addresses("b"))
+        C = join(",", service_addresses("c"))
+        D = join(",", service_addresses("d"))
+        E = join(",", service_addresses("e"))
+        F = join(",", service_addresses("f"))
+      }
+
+      config {
+        image = "busybox"
+        args  = ["--g", service_addresses("g"), "--h", service_addresses("h")]
+        z     = join(",", service_addresses("z"))
+        y     = join(",", service_addresses("y"))
+      }`)
+
+	var first []byte
+
+	for i := range 10 {
+		res, diags := evaluate(t, fsys)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		spec := res.Resources[0].Spec
+		if i == 0 {
+			first = spec
+
+			continue
+		}
+
+		if !bytes.Equal(spec, first) {
+			t.Fatalf("render %d is\n%s\nthe first\n%s", i, spec, first)
+		}
+	}
+}
+
+// A service part where the client resolves no service lookup is an error
+// that names the place.
+func TestEncodeJob_ServicePartInGroupService(t *testing.T) {
+	t.Parallel()
+
+	fsys := fstest.MapFS{
+		metadataFile: {Data: []byte("module {\n  name    = \"app\"\n  version = \"1.0.0\"\n}\n")},
+		appFile: {Data: []byte(`job "app" {
+  group "app" {
+    service {
+      name = "web"
+      tags = [join(",", service_addresses("db"))]
+    }
+
+    task "app" {
+      driver = "docker"
+    }
+  }
+}
+`)},
+	}
+
+	_, diags := evaluate(t, fsys)
+
+	const want = "service_addresses(): can be used only in a task's env, args and config, or a task template"
+	if !strings.Contains(diags.Error(), want) {
+		t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), want)
+	}
+}
+
+// The service parts a job attribute refuses: addresses written as list
+// items, the client giving one string, and a lookup of another region.
+func TestEncodeJob_ServiceLookupErrors(t *testing.T) {
+	t.Parallel()
+
+	const otherRegion = `service_addresses(): the service_ref is of region "us", the job runs in "eu"; ` +
+		`a lookup reads only its own region`
+
+	tests := []struct {
+		name      string
+		variables string
+		task      string
+		err       string
+	}{
+		{
+			name: "the items of a list of an encoder",
+			task: `env { CFG = jsonencode({ peers = service_addresses("x") }) }`,
+			err:  joinFirst,
+		},
+		{
+			name: "an item of a longer list",
+			task: `config { args = concat(["--peers"], service_addresses("p")) }`,
+			err:  joinFirst,
+		},
+		{
+			name: "an item of the list in a string",
+			task: `env { A = "--peers=${service_addresses("p")[0]}" }`,
+			err:  joinFirst,
+		},
+		{
+			name:      "a service reference of another region",
+			variables: serviceRef("us"),
+			task:      `env { A = join(",", service_addresses(var.redis)) }`,
+			err:       otherRegion,
+		},
+		{
+			name:      "a service reference of another region in a task template",
+			variables: serviceRef("us"),
+			task: `template {
+        destination = "local/env"
+        data        = "HOSTS=${join(",", service_addresses(var.redis))}"
+      }`,
+			err: otherRegion,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := evaluate(t, lookupModule(tt.variables, "", tt.task))
+			if !strings.Contains(diags.Error(), tt.err) {
+				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
 			}
 		})
 	}

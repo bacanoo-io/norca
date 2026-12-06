@@ -149,15 +149,38 @@ type LookupSpec struct {
 }
 
 // LookupSpec returns the lookup of a part of KindService or KindServices.
-// Separator is Sep: that of join() when Joined, else the list separator of
-// an encoder (empty is the default of the lookup). Region is that of a
-// service reference, which the decoder compares with the job's.
+// Separator is that of join() when Joined, escaped for the quotes the part
+// lands in (its Quote, then each Outer), as a task template escapes it: the
+// client writes it as it is between two addresses, into text an encoder
+// may have quoted. Without Joined it is empty, the default of the lookup:
+// the separator of the list of an encoder is not one of the lookup. Region
+// is that of a service reference, which the decoder compares with the
+// job's.
 func (p Part) LookupSpec() LookupSpec {
+	var sep string
+	if p.Joined {
+		sep = p.outerText(p.quoteText(p.Sep))
+	}
+
 	return LookupSpec{
 		Service: p.Name, Namespace: p.Namespace, Region: p.Region, Tag: p.Tag, Timeout: p.Timeout, Scheme: p.Scheme,
-		Separator: p.Sep, Datacenters: slices.Clone(p.Datacenters), Min: p.Min,
+		Separator: sep, Datacenters: slices.Clone(p.Datacenters), Min: p.Min,
 		ExcludeSelf: p.ExcludeSelf, NoPort: p.NoPort,
 	}
+}
+
+// LookupRef returns what a part of KindService or KindServices becomes in
+// a job attribute, given the label of its lookup: the reference the client
+// interpolates, ${service.<label>.address} or ${service.<label>.addresses},
+// in the quotes of Quote and escaped by each Outer, as runtime_env() is
+// there (Resolve).
+func (p Part) LookupRef(label string) string {
+	attr := "address"
+	if p.Kind == KindServices {
+		attr = "addresses"
+	}
+
+	return p.quoted("${service."+label+"."+attr+"}", false)
 }
 
 // String returns the placeholder of the part.
@@ -338,7 +361,7 @@ func (p Part) Resolve(place Place) (string, error) {
 func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 	if place == PlaceJob {
 		if p.Kind != KindEnv {
-			return "", fmt.Errorf("%s: %w", p.function(), ErrTemplateOnly)
+			return "", fmt.Errorf("%s: %w", p.Function(), ErrTemplateOnly)
 		}
 
 		return p.quoted("${"+p.Name+"}", false), nil
@@ -408,15 +431,15 @@ var ErrJobOnly = errors.New("for a job attribute (env, args, config), not a task
 // waits for them before the task starts, which a job attribute asks for.
 func (p Part) templateLookup() error {
 	if p.Min != 0 || len(p.Datacenters) > 0 || p.Tag != "" || p.Timeout != "" {
-		return fmt.Errorf("%s(): min, datacenters, tag and timeout are %w", p.function(), ErrJobOnly)
+		return fmt.Errorf("%s(): min, datacenters, tag and timeout are %w", p.Function(), ErrJobOnly)
 	}
 
 	switch {
 	case p.Namespace != "" && p.RefNamespace:
 		return fmt.Errorf("%s(): the service_ref names namespace %q; a namespace other than the job's is %w",
-			p.function(), p.Namespace, ErrJobOnly)
+			p.Function(), p.Namespace, ErrJobOnly)
 	case p.Namespace != "":
-		return fmt.Errorf("%s(): a namespace other than the job's is %w", p.function(), ErrJobOnly)
+		return fmt.Errorf("%s(): a namespace other than the job's is %w", p.Function(), ErrJobOnly)
 	}
 
 	return nil
@@ -432,15 +455,16 @@ func (p Part) Describe() string {
 			return "runtime(" + strconv.Quote(p.Name) + ")"
 		}
 	case KindSecret, KindVariable:
-		return p.function() + "(" + strconv.Quote(p.Name) + ", " + strconv.Quote(p.Item) + ")"
+		return p.Function() + "(" + strconv.Quote(p.Name) + ", " + strconv.Quote(p.Item) + ")"
 	case KindService, KindServices:
 	}
 
-	return p.function() + "(" + strconv.Quote(p.Name) + ")"
+	return p.Function() + "(" + strconv.Quote(p.Name) + ")"
 }
 
-// function names the function of the module that writes the part.
-func (p Part) function() string {
+// Function names the function of the module that writes the part, for a
+// message: service_addresses for KindServices.
+func (p Part) Function() string {
 	switch p.Kind {
 	case KindEnv:
 		return "runtime_env"

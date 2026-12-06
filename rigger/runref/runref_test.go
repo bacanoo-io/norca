@@ -368,6 +368,30 @@ func TestPart_LookupSpec(t *testing.T) {
 			},
 		},
 		{name: "none", part: runref.Part{Kind: runref.KindService, Name: "db"}, expected: runref.LookupSpec{Service: "db"}},
+		{
+			// The client writes the separator as it is into the string of
+			// JSON the encoder quoted.
+			name: "joined in a string of JSON",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Sep: "\t\"", Joined: true, Quote: runref.QuoteJSON, Placed: true,
+			},
+			expected: runref.LookupSpec{Service: "db", Separator: `\t\"`},
+		},
+		{
+			name: "joined in a configuration an outer encoder quoted",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Sep: `"`, Joined: true, Quote: runref.QuoteJSON, Placed: true,
+				Outer: []runref.Quote{runref.QuoteConfEscape},
+			},
+			expected: runref.LookupSpec{Service: "db", Separator: `\\\"`},
+		},
+		{
+			name: "the separator of the list of an encoder",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Sep: ", ", Lead: ", ", Quote: runref.QuoteConf, Placed: true,
+			},
+			expected: runref.LookupSpec{Service: "db"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -376,6 +400,48 @@ func TestPart_LookupSpec(t *testing.T) {
 
 			if got := tt.part.LookupSpec(); !reflect.DeepEqual(got, tt.expected) {
 				t.Errorf("LookupSpec() = %+v, want %+v", got, tt.expected)
+			}
+		})
+	}
+}
+
+// LookupRef writes the reference to a lookup in the quotes of the part, as
+// a runtime_env() in a job attribute is written.
+func TestPart_LookupRef(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		expected string
+	}{
+		{name: "addresses", part: runref.Part{Kind: runref.KindServices, Name: "db", Sep: ",", Joined: true}, expected: "${service.svc-1.addresses}"},
+		{name: "an address", part: runref.Part{Kind: runref.KindService, Name: "db"}, expected: "${service.svc-1.address}"},
+		{
+			name: "a string of JSON", part: runref.Part{Kind: runref.KindService, Name: "db", Quote: runref.QuoteJSON, Placed: true},
+			expected: `"${service.svc-1.address}"`,
+		},
+		{
+			name: "inside a string of JSON", part: runref.Part{Kind: runref.KindService, Name: "db", Quote: runref.QuoteJSONEscape, Placed: true},
+			expected: `${service.svc-1.address}`,
+		},
+		{
+			name: "a string of JSON in a string of JSON",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Sep: ",", Joined: true, Quote: runref.QuoteJSON, Placed: true,
+				Outer: []runref.Quote{runref.QuoteJSONEscape},
+			},
+			expected: `\"${service.svc-1.addresses}\"`,
+		},
+		{name: "SQL", part: runref.Part{Kind: runref.KindService, Name: "db", Quote: runref.QuoteSQL}, expected: `'${service.svc-1.address}'`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.part.LookupRef("svc-1"); got != tt.expected {
+				t.Errorf("LookupRef() = %q, want %q", got, tt.expected)
 			}
 		})
 	}
