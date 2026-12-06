@@ -185,8 +185,9 @@ func (p Part) LookupSpec() LookupSpec {
 // gate of the task (design service-lookups 15), and whether there is one:
 // for a part of KindService or KindServices without NoWait, always for a
 // service_ref (FromRef), else only with Wait (the call gave wait = true),
-// Min, Timeout, Datacenters or Tag. A plain name is often the own cluster
-// service of the module, whose members would each wait for another one. The
+// Min or Timeout: Datacenters and Tag of a plain name only filter the list
+// of the template. A plain name is often the own cluster service of the
+// module, whose members would each wait for another one. The
 // gate reads no address: its spec is LookupSpec without Scheme, Separator
 // and NoPort, so that equal options share one lookup of the task.
 func (p Part) Gate() (LookupSpec, bool) {
@@ -194,8 +195,10 @@ func (p Part) Gate() (LookupSpec, bool) {
 		return LookupSpec{}, false
 	}
 
-	hasOption := p.Min != 0 || p.Timeout != "" || len(p.Datacenters) > 0 || p.Tag != ""
-	if !p.FromRef && !p.Wait && !hasOption {
+	// Of a plain name only what asks for a wait gates: datacenters and a tag
+	// alone filter the list of the template.
+	waits := p.Wait || p.Min != 0 || p.Timeout != ""
+	if !p.FromRef && !waits {
 		return LookupSpec{}, false
 	}
 

@@ -597,8 +597,8 @@ func gateTask(t *testing.T, namespace, data, blocks string, parts map[string]run
 // service-lookups 15): the task gets a service lookup, which the template
 // does not read, and the template keeps its dynamic lookup. A service_ref
 // always gates, unless the call gave wait = false; a plain name only with
-// wait = true or an option of the lookup. The gate has no scheme, port or
-// separator.
+// wait = true, a min or a timeout, as datacenters and tag alone only filter
+// its list. The gate has no scheme, port or separator.
 func TestEncodeJob_TemplateGate(t *testing.T) {
 	t.Parallel()
 
@@ -623,8 +623,18 @@ func TestEncodeJob_TemplateGate(t *testing.T) {
 			data:    "http://{{ .Address }}{{ end }}",
 		},
 		{
-			name:    "a name with a tag",
-			part:    runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2"},
+			name: "a name with a tag only filters",
+			part: runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2"},
+			data: `{{ if .Tags | contains "v2" }}`,
+		},
+		{
+			name: "a name with datacenters only filters",
+			part: runref.Part{Kind: runref.KindServices, Name: "api", Datacenters: []string{"dc-1"}},
+			data: `regexMatch`,
+		},
+		{
+			name:    "a name with a tag and wait = true",
+			part:    runref.Part{Kind: runref.KindService, Name: "api", Tag: "v2", Wait: true},
 			lookups: []*api.ServiceLookup{{Service: "api", Tag: "v2"}},
 			data:    `{{ if .Tags | contains "v2" }}`,
 		},
@@ -849,6 +859,10 @@ func TestEncodeJob_TemplateGateOwnGroup(t *testing.T) {
 		{
 			name: "a plain name with a min, of the own task", task: taskService,
 			part: runref.Part{Kind: runref.KindServices, Name: "api", Min: 2}, err: ownGroupErr,
+		},
+		{
+			name: "a plain name with a tag, of the own task, only filters", task: taskService,
+			part: runref.Part{Kind: runref.KindServices, Name: "api", Tag: "primary"},
 		},
 		{name: "a service of another task of the group", group: sideTask, part: ref, err: ownGroupErr},
 		{name: "a group service with checks", group: checkService, part: ref, err: ownGroupErr},

@@ -563,13 +563,16 @@ func TestPart_Gate(t *testing.T) {
 			name: "a name with a timeout", part: runref.Part{Kind: runref.KindService, Name: "db", Timeout: "1m"},
 			expected: runref.LookupSpec{Service: "db", Timeout: "1m"}, isGate: true,
 		},
+		{name: "a name with datacenters only filters", part: runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC}}},
+		{name: "a name with a tag only filters", part: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", ExcludeSelf: true}},
 		{
-			name: "a name with datacenters", part: runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC}},
-			expected: runref.LookupSpec{Service: "db", Datacenters: []string{lookupDC}}, isGate: true,
+			name:     "a name with datacenters and min",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Datacenters: []string{lookupDC}, Min: 2},
+			expected: runref.LookupSpec{Service: "db", Datacenters: []string{lookupDC}, Min: 2}, isGate: true,
 		},
 		{
-			name:     "a name with a tag and exclude_self",
-			part:     runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", ExcludeSelf: true},
+			name:     "a name with a tag, exclude_self and wait = true",
+			part:     runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2", ExcludeSelf: true, Wait: true},
 			expected: runref.LookupSpec{Service: "db", Tag: "v2", ExcludeSelf: true}, isGate: true,
 		},
 		{
