@@ -45,6 +45,17 @@ func TestTask_Canonicalize_ServiceLookups(t *testing.T) {
 	must.Eq(t, 1, *task.ServiceLookups[0].Min)
 }
 
+// A null element of the lookups, as JSON "[null]" gives, is skipped, as the
+// conversion to the servers' form skips it.
+func TestTask_Canonicalize_NilServiceLookup(t *testing.T) {
+	testutil.Parallel(t)
+
+	task := &Task{Name: "t", ServiceLookups: []*ServiceLookup{nil, {Label: "db", Service: "postgres"}}}
+	task.Canonicalize(&TaskGroup{Name: pointerOf("g")}, &Job{})
+	must.Nil(t, task.ServiceLookups[0])
+	must.Eq(t, 1, *task.ServiceLookups[1].Min)
+}
+
 func TestAddServiceLookup_StableLabel(t *testing.T) {
 	testutil.Parallel(t)
 

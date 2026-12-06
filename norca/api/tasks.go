@@ -765,6 +765,10 @@ func (t *Task) Canonicalize(tg *TaskGroup, job *Job) {
 		tmpl.Canonicalize()
 	}
 	for _, l := range t.ServiceLookups {
+		// A null element is dropped when the task is converted.
+		if l == nil {
+			continue
+		}
 		l.Canonicalize()
 	}
 	for _, s := range t.Services {
