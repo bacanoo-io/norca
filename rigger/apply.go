@@ -535,7 +535,7 @@ func (e *Engine) planInstall(ctx context.Context, m *Module, in Install, set hos
 
 	ref := host.ReleaseRef{Namespace: in.Namespace, Name: in.Release}
 
-	moreDiags := e.checkServices(ctx, []*serviceRelease{{ref: ref, module: m.mod, result: res}}, nil)
+	moreDiags := e.checkServices(ctx, []*serviceRelease{{ref: ref, module: m.mod, result: res, inputs: vars}}, nil)
 	diags = append(diags, moreDiags...)
 
 	if moreDiags.HasErrors() {

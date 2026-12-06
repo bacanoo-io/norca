@@ -29,9 +29,14 @@ import (
 //  2. Unless the reference is shared, no other release registers that name
 //     natively in that namespace: neither another release of the plan, by
 //     its rendered jobs, nor one in the cluster, by the catalog. A job of no
-//     release is a warning.
+//     release, and a release the plan removes (only with prune, after the
+//     installs), are warnings.
 //  3. A job that looks up a service the plan registers runs in a datacenter
-//     where the service runs, or in one of the lookup's filter.
+//     where the service runs; with a datacenters filter, the filter names a
+//     datacenter where the service runs.
+//
+// A module that gives in an output a reference it was given (a value of its
+// inputs) passes it on: checks 1 and 2 are those of the module it came from.
 
 // nativeProvider is the provider of the services of Norca's own catalog.
 const nativeProvider = "nomad"
@@ -52,6 +57,9 @@ type serviceRelease struct {
 	// rng is the module block of a release of a stack; nil for an install.
 	rng    *hcl.Range
 	result *eval.Result
+	// inputs are the values the release was given: a reference among them
+	// that an output passes on is not checked again.
+	inputs cty.Value
 	jobs   []serviceJob
 }
 
@@ -81,6 +89,7 @@ type serviceRef struct {
 	rng             *hcl.Range
 	name, namespace string
 	shared          bool
+	value           cty.Value
 }
 
 // finding is a diagnostic of a check and what it is sorted by.
@@ -94,9 +103,9 @@ type finding struct {
 type serviceCheck struct {
 	e       *Engine
 	planned []*serviceRelease
-	// inPlan are the releases of planned, gone those the plan removes: the
-	// catalog's registrations of either say nothing of what follows the
-	// apply.
+	// inPlan are the releases of planned: the catalog's registrations of
+	// them say nothing of what follows the apply. gone are those the plan
+	// removes, which stay installed unless the apply prunes.
 	inPlan, gone map[host.ReleaseRef]bool
 	// taken are the collisions reported, by name, namespace and the other
 	// owner: one diagnostic each.
@@ -118,7 +127,7 @@ func (e *Engine) checkServiceRefs(ctx context.Context, res *eval.StackResult, re
 			continue
 		}
 
-		r := &serviceRelease{ref: host.ReleaseRef{Namespace: rr.Namespace, Name: rr.Name}, result: rr.Result}
+		r := &serviceRelease{ref: host.ReleaseRef{Namespace: rr.Namespace, Name: rr.Name}, result: rr.Result, inputs: rr.Vars}
 		if rr.Release != nil {
 			r.module = rr.Release.Module
 
@@ -154,14 +163,20 @@ func (e *Engine) checkServices(ctx context.Context, planned []*serviceRelease, r
 		if err := e.readServiceJobs(ctx, r); err != nil {
 			return hcl.Diagnostics{{
 				Severity: hcl.DiagError, Summary: "Service references not checked",
-				Detail:  fmt.Sprintf("The services of the jobs of the release %s were not read: %s.", releaseName(r.ref), err),
+				Detail:  fmt.Sprintf("The services of the jobs of the release %s were not read: %s", releaseName(r.ref), sentence(err)),
 				Subject: r.rng,
 			}}
 		}
 	}
 
 	for _, r := range planned {
+		passed := passedOn(r.inputs)
+
 		for _, ref := range serviceRefs(r) {
+			if slices.ContainsFunc(passed, ref.value.RawEquals) {
+				continue
+			}
+
 			if !r.registers(ref.namespace, ref.name) {
 				c.add(checkExists, r, ref.output, &hcl.Diagnostic{
 					Severity: hcl.DiagError, Summary: "No such service",
@@ -179,8 +194,8 @@ func (e *Engine) checkServices(ctx context.Context, planned []*serviceRelease, r
 			if err := c.collisions(ctx, r, ref); err != nil {
 				return hcl.Diagnostics{{
 					Severity: hcl.DiagError, Summary: "Service references not checked",
-					Detail: fmt.Sprintf("The owners of the service %q in the namespace %s were not read: %s.",
-						ref.name, ref.namespace, err),
+					Detail: fmt.Sprintf("The owners of the service %q in the namespace %s were not read: %s",
+						ref.name, ref.namespace, sentence(err)),
 					Subject: ref.rng,
 				}}
 			}
@@ -252,7 +267,7 @@ func serviceRefs(r *serviceRelease) []serviceRef {
 
 			out = append(out, serviceRef{
 				output: name, rng: r.outputRange(name), name: svc.AsString(), namespace: ns.AsString(),
-				shared: !shared.IsKnown() || shared.IsNull() || shared.True(),
+				shared: !shared.IsKnown() || shared.IsNull() || shared.True(), value: v,
 			})
 
 			return false, nil
@@ -302,9 +317,11 @@ func (c *serviceCheck) collisions(ctx context.Context, r *serviceRelease, ref se
 
 	for _, o := range owners {
 		switch {
-		case o.Release != nil && (*o.Release == r.ref || c.inPlan[*o.Release] || c.gone[*o.Release]):
+		case o.Release != nil && (*o.Release == r.ref || c.inPlan[*o.Release]):
 			// The release itself, or one whose rendered jobs were compared
-			// above, or one the plan removes.
+			// above.
+		case o.Release != nil && c.gone[*o.Release]:
+			c.collide(r, ref, "release "+releaseName(*o.Release)+", which only an apply with prune removes", hcl.DiagWarning)
 		case o.Release != nil:
 			c.collide(r, ref, "release "+releaseName(*o.Release), hcl.DiagError)
 		case c.jobOfPlan(ref.namespace, o.JobID):
@@ -349,52 +366,71 @@ func (c *serviceCheck) collide(r *serviceRelease, ref serviceRef, owner string, 
 }
 
 // datacenters is check 3: each lookup of a service the plan registers
-// natively. The service's side is the lookup's filter when it has one (the
-// instances it takes are in those datacenters), else the datacenters of the
-// jobs that register it. Datacenters are patterns: when either side holds
-// one, or is empty (every datacenter), the plan can't tell without the
-// nodes and says nothing.
+// natively. Without a filter, the job of the lookup runs in a datacenter of
+// the jobs that register the service; with one, the filter names one of
+// those (else the lookup is never met; a job that looks across datacenters
+// on purpose is not warned of). Datacenters are patterns: when a side
+// holds one, or is empty (every datacenter), the plan can't tell without
+// the nodes and says nothing.
 func (c *serviceCheck) datacenters() {
 	for _, r := range c.planned {
 		for _, j := range r.jobs {
 			for _, l := range j.lookups {
-				ns := cmp.Or(l.Namespace, j.namespace)
-
-				var (
-					producers []string
-					found     bool
-				)
-
-				for _, p := range c.planned {
-					for _, pj := range p.jobs {
-						if pj.registers(ns, l.Service) {
-							found = true
-
-							producers = append(producers, pj.datacenters...)
-						}
-					}
-				}
-
-				side := producers
-				if len(l.Datacenters) > 0 {
-					side = l.Datacenters
-				}
-
-				side = sortedUnique(side)
-
-				if !found || !literalNames(j.datacenters) || !literalNames(side) || overlap(j.datacenters, side) {
+				producers, found := c.producerDatacenters(cmp.Or(l.Namespace, j.namespace), l.Service)
+				if !found {
 					continue
 				}
 
-				c.add(checkDatacenters, r, j.id, &hcl.Diagnostic{
-					Severity: hcl.DiagWarning, Summary: "Datacenters apart",
-					Detail: fmt.Sprintf("job %s runs in %s; service %q runs in %s",
-						j.id, strings.Join(j.datacenters, ", "), l.Service, strings.Join(side, ", ")),
-					Subject: r.rng,
-				})
+				if detail := lookupApart(j, l, producers); detail != "" {
+					c.add(checkDatacenters, r, j.id, &hcl.Diagnostic{
+						Severity: hcl.DiagWarning, Summary: "Datacenters apart", Detail: detail, Subject: r.rng,
+					})
+				}
 			}
 		}
 	}
+}
+
+// producerDatacenters are the datacenters of the jobs of the plan that
+// register name natively in namespace, sorted; found is false when none
+// does.
+func (c *serviceCheck) producerDatacenters(namespace, name string) (dcs []string, found bool) {
+	for _, p := range c.planned {
+		for _, pj := range p.jobs {
+			if pj.registers(namespace, name) {
+				found = true
+
+				dcs = append(dcs, pj.datacenters...)
+			}
+		}
+	}
+
+	return sortedUnique(dcs), found
+}
+
+// lookupApart is the warning of check 3 for the lookup l of the job j, the
+// service running in producers; empty for none.
+func lookupApart(j serviceJob, l host.LookupDecl, producers []string) string {
+	if !literalNames(producers) {
+		return ""
+	}
+
+	if len(l.Datacenters) > 0 {
+		filter := sortedUnique(l.Datacenters)
+		if !literalNames(filter) || overlap(filter, producers) {
+			return ""
+		}
+
+		return fmt.Sprintf("job %s: the datacenters filter %s of service %q matches none of its datacenters %s",
+			j.id, strings.Join(filter, ", "), l.Service, strings.Join(producers, ", "))
+	}
+
+	if !literalNames(j.datacenters) || overlap(j.datacenters, producers) {
+		return ""
+	}
+
+	return fmt.Sprintf("job %s runs in %s; service %q runs in %s",
+		j.id, strings.Join(j.datacenters, ", "), l.Service, strings.Join(producers, ", "))
 }
 
 func sortedUnique(names []string) []string {
@@ -439,6 +475,34 @@ func (c *serviceCheck) diagnostics() hcl.Diagnostics {
 	}
 
 	return diags
+}
+
+// sentence is the text of err as the end of a sentence: one period.
+func sentence(err error) string {
+	return strings.TrimRight(err.Error(), ".") + "."
+}
+
+// passedOn are the service references among the values a release was
+// given, at any depth.
+func passedOn(inputs cty.Value) []cty.Value {
+	if inputs == cty.NilVal {
+		return nil
+	}
+
+	var out []cty.Value
+
+	v, _ := inputs.UnmarkDeep()
+	_ = cty.Walk(v, func(_ cty.Path, v cty.Value) (bool, error) {
+		if lang.IsServiceRef(v) {
+			out = append(out, v)
+
+			return false, nil
+		}
+
+		return true, nil
+	})
+
+	return out
 }
 
 // releaseName is a release as the messages name it: <namespace>/<name>.

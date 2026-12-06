@@ -6,9 +6,9 @@ package rigger_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -230,17 +230,23 @@ func svcCases() []svcCase {
 			},
 		},
 		{
-			name:    "the filter apart",
+			name:    "the filter misses the producer",
 			outputs: refOutput,
-			jobs:    map[string]host.JobServices{cacheJob: producer(dc1, dc2), webName: consumer([]string{dc2}, dc1)},
+			jobs:    map[string]host.JobServices{cacheJob: producer(dc1, "dc-3"), webName: consumer([]string{dc1}, dc2)},
 			expected: []string{
-				`warning: job web runs in dc-2; service "cache-sentinel" runs in dc-1`,
+				`warning: job web: the datacenters filter dc-2 of service "cache-sentinel" matches none of its datacenters dc-1, dc-3`,
 			},
 		},
 		{
-			name:    "the filter meets the consumer",
+			// A consumer may look across datacenters on purpose.
+			name:    "the filter meets the producer, the consumer elsewhere",
 			outputs: refOutput,
-			jobs:    map[string]host.JobServices{cacheJob: producer(dc1), webName: consumer([]string{dc2}, dc2)},
+			jobs:    map[string]host.JobServices{cacheJob: producer(dc1), webName: consumer([]string{dc2}, dc1)},
+		},
+		{
+			name:    "a pattern in the filter is not compared",
+			outputs: refOutput,
+			jobs:    map[string]host.JobServices{cacheJob: producer(dc1), webName: consumer([]string{dc1}, "dc-[23]")},
 		},
 		{
 			name:    "a pattern is not compared",
@@ -350,11 +356,17 @@ func TestPlanStack_ServiceRefOrder(t *testing.T) {
 	}
 }
 
+// sentenceError is an error of a host whose text ends with a period, as
+// some API errors do: the diagnostic must not double it.
+type sentenceError struct{}
+
+func (sentenceError) Error() string { return "catalog down." }
+
 // A failure of the host is an error of the plan.
 func TestPlanStack_ServiceRefHostError(t *testing.T) {
 	t.Parallel()
 
-	insp := fakeServices{jobs: map[string]host.JobServices{cacheJob: producer(dc1)}, err: errors.New("catalog down")}
+	insp := fakeServices{jobs: map[string]host.JobServices{cacheJob: producer(dc1)}, err: sentenceError{}}
 	e := svcEngine(t, newFakeCluster(), insp)
 
 	s, diags := e.LoadStack(t.Context(), svcFiles(refOutput), "s")
@@ -363,7 +375,8 @@ func TestPlanStack_ServiceRefHostError(t *testing.T) {
 	}
 
 	if _, diags := e.PlanStack(t.Context(), s, nil); !diags.HasErrors() || !slices.ContainsFunc(diags, func(d *hcl.Diagnostic) bool {
-		return d.Severity == hcl.DiagError && d.Summary == "Service references not checked"
+		return d.Severity == hcl.DiagError && d.Summary == "Service references not checked" &&
+			strings.HasSuffix(d.Detail, "catalog down.")
 	}) {
 		t.Errorf("plan = %v, want the host's error", diags)
 	}
@@ -439,8 +452,8 @@ func TestPlanInstall_ServiceRefChecks(t *testing.T) {
 	}
 }
 
-// A release the plan removes is no collision: its registration ends with
-// the apply.
+// A release the plan removes still registers the name after the apply,
+// unless the apply prunes, and then only after the installs: a warning.
 func TestPlanStack_ServiceRefRemovedRelease(t *testing.T) {
 	t.Parallel()
 
@@ -463,13 +476,97 @@ func TestPlanStack_ServiceRefRemovedRelease(t *testing.T) {
 	}
 
 	plan, diags := e.PlanStack(t.Context(), s, nil)
-	if len(diags) > 0 {
-		t.Fatalf("plan diagnostics = %v, want none", diags)
+
+	expected := []string{
+		`warning: service "cache-sentinel" in namespace "apps" is also registered by release apps/old, which only an apply with prune removes`,
+	}
+	if got := svcDiagLines(diags); !slices.Equal(got, expected) {
+		t.Fatalf("plan diagnostics =\n%q\nwant\n%q", got, expected)
 	}
 
 	if !slices.ContainsFunc(plan.Releases, func(rp rigger.ReleasePlan) bool {
 		return rp.Release == old && rp.Action == rigger.ActionRemove
 	}) {
 		t.Fatalf("plan = %+v, want %s removed", plan.Releases, oldRelease)
+	}
+}
+
+// A module that passes on in an output a reference it was given is not
+// checked for it: the module it came from is. One of its own still is.
+func TestPlanStack_ServiceRefPassedOn(t *testing.T) {
+	t.Parallel()
+
+	const stack = `rigger {
+  name      = "shop"
+  region    = "eu"
+  namespace = "apps"
+}
+
+module "cache" {
+  source = "./modules/cache"
+}
+
+module "web" {
+  source = "./modules/web"
+  values = { redis = module.cache.sentinel }
+}
+`
+
+	tests := []struct {
+		name, outputs string
+		expected      []string
+	}{
+		{name: "passed on", outputs: "output \"redis\" {\n  value = { inner = var.redis }\n}\n"},
+		{
+			name:     "its own",
+			outputs:  "output \"redis\" {\n  value = service_ref(\"web-own\")\n}\n",
+			expected: []string{`error: output "redis": service_ref("web-own") names no native service of this module's jobs`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			files := svcFiles(refOutput)
+			files[stackPath] = &fstest.MapFile{Data: []byte(stack)}
+			files["s/modules/web/variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"redis\" {\n  type = service_ref\n}\n")}
+			files["s/modules/web/outputs.hcl"] = &fstest.MapFile{Data: []byte(tt.outputs)}
+
+			// The cache's registration is in the cluster, of another
+			// release: the web module would collide if it were checked.
+			legacy := host.ReleaseRef{Namespace: testNamespace, Name: "legacy"}
+			insp := fakeServices{
+				jobs:   map[string]host.JobServices{cacheJob: producer(dc1)},
+				owners: map[string][]host.ServiceOwner{testNamespace + "/" + svcName: {{JobID: oldCacheJob, Release: &legacy}}},
+			}
+			e := svcEngine(t, newFakeCluster(), insp)
+
+			s, diags := e.LoadStack(t.Context(), files, "s")
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			_, diags = e.PlanStack(t.Context(), s, nil)
+
+			// The cache's own collision is reported once, for the cache.
+			expected := append([]string{
+				`error: service "cache-sentinel" in namespace "apps" is also registered by release apps/legacy`,
+			}, tt.expected...)
+			slices.Sort(expected)
+
+			got := svcDiagLines(diags)
+			slices.Sort(got)
+
+			if !slices.Equal(got, expected) {
+				t.Errorf("plan diagnostics =\n%q\nwant\n%q", got, expected)
+			}
+
+			for _, d := range diags {
+				if strings.Contains(d.Detail, "legacy") && (d.Subject == nil || !strings.HasPrefix(d.Subject.Filename, "modules/cache/")) {
+					t.Errorf("collision at %v, want the cache's output", d.Subject)
+				}
+			}
+		})
 	}
 }
