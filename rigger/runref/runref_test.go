@@ -4,7 +4,10 @@
 package runref_test
 
 import (
+	"encoding/base64"
 	"errors"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/rigger/internal/runreftest"
@@ -248,6 +251,117 @@ func TestPart_Resolve_Quote(t *testing.T) {
 
 			if got != tt.expected {
 				t.Errorf("Resolve() = %q, want %q", got, tt.expected)
+			}
+		})
+	}
+}
+
+// The options of the lookups of the tests.
+const (
+	lookupDC        = "dc-1"
+	lookupNamespace = "shop"
+	lookupScheme    = "redis"
+)
+
+// The options of a lookup are for a job attribute, where the client looks
+// the service up before the task starts (design service-lookups 6): in a
+// task template, whose nomadService has no minimum, no datacenter filter,
+// no tag and no namespace, a part with one is refused, naming its function.
+func TestPart_ResolveIn_LookupOptionsInTemplate(t *testing.T) {
+	t.Parallel()
+
+	const optionsErr = "min, datacenters, tag and timeout are for a job attribute (env, args, config), not a task template"
+
+	tests := []struct {
+		name string
+		part runref.Part
+		err  string
+	}{
+		{name: "min", part: runref.Part{Kind: runref.KindServices, Name: "db", Min: 3}, err: "service_addresses(): " + optionsErr},
+		{name: "datacenters", part: runref.Part{Kind: runref.KindService, Name: "db", Datacenters: []string{lookupDC}}, err: "service_address(): " + optionsErr},
+		{name: "tag", part: runref.Part{Kind: runref.KindServices, Name: "db", Tag: "v2"}, err: "service_addresses(): " + optionsErr},
+		{name: "timeout", part: runref.Part{Kind: runref.KindServices, Name: "db", Timeout: "1m"}, err: "service_addresses(): " + optionsErr},
+		{
+			name: "namespace", part: runref.Part{Kind: runref.KindServices, Name: "db", Namespace: lookupNamespace},
+			err: "service_addresses(): a namespace is for a job attribute (env, args, config), not a task template",
+		},
+		{name: "none", part: runref.Part{Kind: runref.KindServices, Name: "db", Scheme: lookupScheme, Sep: " "}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := tt.part.Resolve(runref.PlaceTemplate)
+
+			switch {
+			case tt.err == "" && err != nil:
+				t.Fatalf("Resolve() error = %v, want none", err)
+			case tt.err != "" && (err == nil || !strings.HasPrefix(err.Error(), tt.err)):
+				t.Fatalf("Resolve() error = %v, want %q", err, tt.err)
+			case tt.err != "" && !errors.Is(err, runref.ErrJobOnly):
+				t.Errorf("Resolve() error = %v, want it to wrap ErrJobOnly", err)
+			}
+		})
+	}
+}
+
+// The options of a lookup go through the placeholder, and a placeholder
+// written before they were there decodes as before.
+func TestPart_LookupOptionsRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	p := runref.Part{
+		Kind: runref.KindServices, Name: "db", Min: 2, Datacenters: []string{lookupDC, "dc-2"},
+		Namespace: lookupNamespace, Tag: "v2", Timeout: "90s", Sep: " ",
+	}
+
+	segs, err := runref.Split(p.String())
+	if err != nil || len(segs) != 1 || segs[0].Part == nil || !reflect.DeepEqual(*segs[0].Part, p) {
+		t.Fatalf("Split(String()) = %+v, %v; want %+v", segs, err, p)
+	}
+
+	old := "\uE000" + base64.RawURLEncoding.EncodeToString([]byte(`{"k":"services","n":"db","s":"redis"}`)) + "\uE001"
+
+	segs, err = runref.Split(old)
+	if err != nil || len(segs) != 1 || segs[0].Part == nil {
+		t.Fatalf("Split(old) = %+v, %v", segs, err)
+	}
+
+	if want := (runref.Part{Kind: runref.KindServices, Name: "db", Scheme: lookupScheme}); !reflect.DeepEqual(*segs[0].Part, want) {
+		t.Errorf("Split(old) = %+v, want %+v", *segs[0].Part, want)
+	}
+}
+
+// LookupSpec gives what a service_lookup block of the task is written from.
+func TestPart_LookupSpec(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		part     runref.Part
+		expected runref.LookupSpec
+	}{
+		{
+			name: "every option",
+			part: runref.Part{
+				Kind: runref.KindServices, Name: "db", Min: 2, Datacenters: []string{lookupDC}, Namespace: lookupNamespace,
+				Tag: "v2", Timeout: "1m", Scheme: lookupScheme, Sep: " ", ExcludeSelf: true, NoPort: true,
+			},
+			expected: runref.LookupSpec{
+				Service: "db", Namespace: lookupNamespace, Tag: "v2", Timeout: "1m", Scheme: lookupScheme, Separator: " ",
+				Datacenters: []string{lookupDC}, Min: 2, ExcludeSelf: true, NoPort: true,
+			},
+		},
+		{name: "none", part: runref.Part{Kind: runref.KindService, Name: "db"}, expected: runref.LookupSpec{Service: "db"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := tt.part.LookupSpec(); !reflect.DeepEqual(got, tt.expected) {
+				t.Errorf("LookupSpec() = %+v, want %+v", got, tt.expected)
 			}
 		})
 	}

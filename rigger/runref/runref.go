@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -106,13 +107,45 @@ type Part struct {
 	// QuoteJSONEscape or QuoteConfEscape. What the part becomes is escaped
 	// by each, and so are the quotes around it.
 	Outer []Quote `json:"o,omitempty"`
+	// Min, Datacenters, Namespace, Tag and Timeout are the options of the
+	// lookup of a service (service-lookups 6): the client waits before the
+	// task starts until Min instances of the service are healthy, in
+	// Datacenters (all of the region when empty), of Namespace (the job's
+	// when empty), with Tag, for at most Timeout (a duration of Go, such as
+	// "5m"). A task template has none of them (ResolveIn). Zero values are
+	// the defaults of the lookup.
+	Min         int      `json:"m,omitempty"`
+	Datacenters []string `json:"d,omitempty"`
+	Namespace   string   `json:"ns,omitempty"`
+	Tag         string   `json:"g,omitempty"`
+	Timeout     string   `json:"to,omitempty"`
+}
+
+// LookupSpec is the lookup of a service a part stands for in a job
+// attribute: what the job decoder of the host writes as a service_lookup
+// block of the task. A zero value is the default of the lookup.
+type LookupSpec struct {
+	Service, Namespace, Tag, Timeout, Scheme, Separator string
+	Datacenters                                         []string
+	Min                                                 int
+	ExcludeSelf, NoPort                                 bool
+}
+
+// LookupSpec returns the lookup of a part of KindService or KindServices.
+// Separator is Sep: join() sets it, and empty is the default of the lookup.
+func (p Part) LookupSpec() LookupSpec {
+	return LookupSpec{
+		Service: p.Name, Namespace: p.Namespace, Tag: p.Tag, Timeout: p.Timeout, Scheme: p.Scheme,
+		Separator: p.Sep, Datacenters: slices.Clone(p.Datacenters), Min: p.Min,
+		ExcludeSelf: p.ExcludeSelf, NoPort: p.NoPort,
+	}
 }
 
 // String returns the placeholder of the part.
 func (p Part) String() string {
 	data, err := json.Marshal(p)
 	if err != nil {
-		// A Part holds strings and bools only.
+		// A Part holds strings, bools, an int and slices of strings only.
 		panic(err)
 	}
 
@@ -277,6 +310,10 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 		return p.quoted("${"+p.Name+"}", false), nil
 	}
 
+	if err := p.templateLookup(); err != nil {
+		return "", err
+	}
+
 	switch p.Kind {
 	case KindEnv:
 		return p.quoted(d.acts("env "+strconv.Quote(p.Name)+p.filters()), true), nil
@@ -313,6 +350,27 @@ func (p Part) ResolveIn(place Place, d Delims) (string, error) {
 // ErrTemplateOnly is the error of a part that only a task template can
 // resolve, found elsewhere.
 var ErrTemplateOnly = errors.New("can be used only in the data of a task template")
+
+// ErrJobOnly is the error of a lookup option of a service found in a task
+// template: what the option is for.
+var ErrJobOnly = errors.New("for a job attribute (env, args, config), not a task template")
+
+// templateLookup refuses the options of a lookup in a task template: its
+// nomadService has no minimum, no datacenter filter, no tag and no wait,
+// and looks in the namespace of the job only (service-lookups 6). The client
+// waits for them before the task starts, which a job attribute asks for.
+func (p Part) templateLookup() error {
+	if p.Min != 0 || len(p.Datacenters) > 0 || p.Tag != "" || p.Timeout != "" {
+		return fmt.Errorf("%s(): min, datacenters, tag and timeout are %w", p.function(), ErrJobOnly)
+	}
+
+	if p.Namespace != "" {
+		return fmt.Errorf("%s(): a namespace is %w; a task template looks up the services of the namespace of its job",
+			p.function(), ErrJobOnly)
+	}
+
+	return nil
+}
 
 // Describe returns the part as a module writes it, for a message:
 // runtime_env("NORCA_ALLOC_DIR"), secret_ref("app/db", "password"). A name

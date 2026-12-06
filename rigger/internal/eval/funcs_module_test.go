@@ -66,3 +66,46 @@ func TestEvaluate_TemplateOfOneInterpolation(t *testing.T) {
 		})
 	}
 }
+
+// A variable a module declares with the object type of a service reference
+// gives service_addresses() a reference; an object of another type is
+// refused.
+func TestEvaluate_ServiceRefVariable(t *testing.T) {
+	t.Parallel()
+
+	const variable = `variable "redis" {
+  type = object({ service = string, namespace = string, region = string, min = number,
+                  datacenters = list(string), shared = bool })
+  default = { service = "cache-sentinel", namespace = "shop", region = "eu", min = 2,
+              datacenters = ["dc-1"], shared = false }
+}
+`
+
+	tests := []struct {
+		name, expr, err string
+	}{
+		{name: "a reference", expr: `length(service_addresses(var.redis, { scheme = "redis" }))`},
+		{
+			name: "an object literal", expr: `length(service_addresses({ service = "x", namespace = "a", region = "eu", min = 1, datacenters = [], shared = false }))`,
+			err: "the first argument is a service name or a service_ref",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := evaluate(t, module(map[string]string{
+				variablesHCL: variable,
+				outputsHCL:   "output \"o\" {\n  value = " + tt.expr + "\n}\n",
+			}), "")
+
+			switch {
+			case tt.err == "" && diags.HasErrors():
+				t.Fatal(diags)
+			case tt.err != "" && !strings.Contains(diags.Error(), tt.err):
+				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.err)
+			}
+		})
+	}
+}

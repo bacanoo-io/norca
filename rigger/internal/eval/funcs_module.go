@@ -4,10 +4,13 @@
 package eval
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/big"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -256,66 +259,226 @@ func itemFunc(kind runref.Kind) function.Function {
 	})
 }
 
-// serviceAddress is service_address(name, { scheme, port }): the address of
-// one instance of a service of the native catalog, as host:port, or the host
-// alone with port = false.
-var serviceAddress = function.New(&function.Spec{
-	Params:   []function.Parameter{{Name: "name", Type: cty.String}},
-	VarParam: &function.Parameter{Name: "options", Type: cty.DynamicPseudoType},
-	Type:     function.StaticReturnType(cty.String),
-	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		p := runref.Part{Kind: runref.KindService, Name: args[0].AsString()}
-
-		err := options(args[1:], func(name string, v cty.Value) bool {
-			switch {
-			case name == "scheme" && v.Type() == cty.String:
-				p.Scheme = v.AsString()
-			case name == "port" && v.Type() == cty.Bool:
-				p.NoPort = v.False()
-			default:
-				return false
-			}
-
-			return true
-		}, "scheme (a string) and port (a bool)")
-		if err != nil {
-			return cty.NilVal, err
+// serviceAddress is service_address(name_or_ref, { scheme, port, min,
+// datacenters, namespace, tag, timeout }): the address of one instance of a
+// service of the native catalog, as host:port, or the host alone with
+// port = false.
+var serviceAddress = serviceFunc("service_address", runref.KindService, cty.String, "port (a bool)",
+	func(p *runref.Part, name string, v cty.Value) bool {
+		if name != "port" || v.Type() != cty.Bool {
+			return false
 		}
 
-		return cty.StringVal(p.String()), nil
-	},
-})
+		p.NoPort = v.False()
 
-// serviceAddresses is service_addresses(name, { scheme, exclude_self }):
-// the addresses of all instances of a service. It is a list of one item
-// that stands for all of them, so that concat() can put known items before
-// it; an encoder writes it as the items of a list.
-var serviceAddresses = function.New(&function.Spec{
-	Params:   []function.Parameter{{Name: "name", Type: cty.String}},
-	VarParam: &function.Parameter{Name: "options", Type: cty.DynamicPseudoType},
-	Type:     function.StaticReturnType(cty.List(cty.String)),
-	Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
-		p := runref.Part{Kind: runref.KindServices, Name: args[0].AsString()}
+		return true
+	})
 
-		err := options(args[1:], func(name string, v cty.Value) bool {
-			switch {
-			case name == "scheme" && v.Type() == cty.String:
-				p.Scheme = v.AsString()
-			case name == "exclude_self" && v.Type() == cty.Bool:
-				p.ExcludeSelf = v.True()
-			default:
-				return false
-			}
-
-			return true
-		}, "scheme (a string) and exclude_self (a bool)")
-		if err != nil {
-			return cty.NilVal, err
+// serviceAddresses is service_addresses(name_or_ref, { scheme,
+// exclude_self, min, datacenters, namespace, tag, timeout }): the addresses
+// of all instances of a service. It is a list of one item that stands for
+// all of them, so that concat() can put known items before it; an encoder
+// writes it as the items of a list, and join() keeps its separator in it.
+var serviceAddresses = serviceFunc("service_addresses", runref.KindServices, cty.List(cty.String), "exclude_self (a bool)",
+	func(p *runref.Part, name string, v cty.Value) bool {
+		if name != "exclude_self" || v.Type() != cty.Bool {
+			return false
 		}
 
-		return cty.ListVal([]cty.Value{cty.StringVal(p.String())}), nil
-	},
-})
+		p.ExcludeSelf = v.True()
+
+		return true
+	})
+
+// lookupOptions are the options of a lookup both service functions take,
+// for the error of an option that is not one (design service-lookups 6).
+const lookupOptions = `min (a whole number of 1 or more), datacenters (a list of names), namespace (a name), ` +
+	`tag (a string) and timeout (a duration such as "5m")`
+
+// serviceFunc returns a function of a service of the native catalog: its
+// first argument is the name of the service or a service reference
+// (lang.ServiceRefType, design service-lookups 7.2), whose service,
+// namespace, datacenters and min the part takes; an option of the call
+// wins. set reads the options of the function beside scheme and those of
+// a lookup, own describes them; fn is the name of the function.
+func serviceFunc(fn string, kind runref.Kind, ret cty.Type, own string,
+	set func(p *runref.Part, name string, v cty.Value) bool,
+) function.Function {
+	known := "scheme (a string), " + own + ", " + lookupOptions
+
+	return function.New(&function.Spec{
+		Params:   []function.Parameter{{Name: "name", Type: cty.DynamicPseudoType}},
+		VarParam: &function.Parameter{Name: "options", Type: cty.DynamicPseudoType},
+		Type:     function.StaticReturnType(ret),
+		Impl: func(args []cty.Value, _ cty.Type) (cty.Value, error) {
+			p := runref.Part{Kind: kind}
+
+			switch first := args[0]; {
+			case first.Type() == cty.String:
+				p.Name = first.AsString()
+			case lang.IsServiceRef(first):
+				if !first.IsWhollyKnown() {
+					return cty.UnknownVal(ret), nil
+				}
+
+				if err := fromServiceRef(&p, first); err != nil {
+					return cty.NilVal, function.NewArgErrorf(0, "%s(): %s", fn, err)
+				}
+			default:
+				return cty.NilVal, function.NewArgErrorf(0,
+					"%s(): the first argument is a service name or a service_ref, not %s", fn, first.Type().FriendlyName())
+			}
+
+			err := options(args[1:], func(name string, v cty.Value) bool {
+				if name == "scheme" && v.Type() == cty.String {
+					p.Scheme = v.AsString()
+
+					return true
+				}
+
+				return setLookupOption(&p, name, v) || set(&p, name, v)
+			}, known)
+			if err != nil {
+				return cty.NilVal, err
+			}
+
+			if kind == runref.KindServices {
+				return cty.ListVal([]cty.Value{cty.StringVal(p.String())}), nil
+			}
+
+			return cty.StringVal(p.String()), nil
+		},
+	})
+}
+
+// fromServiceRef sets the service, namespace, datacenters and min of a
+// service reference, wholly known, into p. A min of 1, the default of a
+// lookup, is left out, as no option is. The region is checked where the
+// part is resolved.
+func fromServiceRef(p *runref.Part, ref cty.Value) error {
+	service, namespace := ref.GetAttr("service"), ref.GetAttr(optNamespace)
+	if service.IsNull() || service.AsString() == "" {
+		return errors.New("the service_ref names no service")
+	}
+
+	p.Name = service.AsString()
+
+	if !namespace.IsNull() {
+		p.Namespace = namespace.AsString()
+	}
+
+	if v := ref.GetAttr("datacenters"); !setLookupOption(p, "datacenters", v) {
+		return errors.New("the datacenters of the service_ref are not a list of names")
+	}
+
+	minimum, ok := wholeMin(ref.GetAttr("min"))
+	if !ok {
+		return errors.New("the min of the service_ref is not a whole number of 1 or more")
+	}
+
+	if minimum > 1 {
+		p.Min = minimum
+	}
+
+	return nil
+}
+
+// optNamespace is the option of the namespace of a lookup, and the
+// attribute of a service reference.
+const optNamespace = "namespace"
+
+// maxLookupMin bounds the min of a lookup: more instances than any cluster
+// runs, within an int of every platform.
+const maxLookupMin = 1 << 20
+
+// wholeMin returns v as the min of a lookup: a whole number of 1 or more.
+func wholeMin(v cty.Value) (int, bool) {
+	if v.IsNull() || !v.IsKnown() || v.Type() != cty.Number {
+		return 0, false
+	}
+
+	f := v.AsBigFloat()
+	if !f.IsInt() {
+		return 0, false
+	}
+
+	n, _ := f.Int64()
+	if f.Cmp(big.NewFloat(1)) < 0 || f.Cmp(big.NewFloat(maxLookupMin)) > 0 {
+		return 0, false
+	}
+
+	return int(n), true
+}
+
+// setLookupOption sets the option name of a lookup in p, and says whether
+// it is one and valid (design service-lookups 6).
+func setLookupOption(p *runref.Part, name string, v cty.Value) bool {
+	switch name {
+	case "min":
+		minimum, ok := wholeMin(v)
+		p.Min = minimum
+
+		return ok
+	case "datacenters":
+		dcs, ok := nameList(v)
+		p.Datacenters = dcs
+
+		return ok
+	case optNamespace:
+		if v.Type() != cty.String || v.AsString() == "" {
+			return false
+		}
+
+		p.Namespace = v.AsString()
+
+		return true
+	case "tag":
+		if v.Type() != cty.String {
+			return false
+		}
+
+		p.Tag = v.AsString()
+
+		return true
+	case "timeout":
+		if v.Type() != cty.String {
+			return false
+		}
+
+		d, err := time.ParseDuration(v.AsString())
+		if err != nil || d <= 0 {
+			return false
+		}
+
+		p.Timeout = v.AsString()
+
+		return true
+	default:
+		return false
+	}
+}
+
+// nameList returns v, a list or a tuple of names that are not empty, as
+// strings: nil for an empty one.
+func nameList(v cty.Value) ([]string, bool) {
+	v, _ = v.UnmarkDeep()
+	if !v.IsWhollyKnown() || v.IsNull() || (!v.Type().IsListType() && !v.Type().IsTupleType()) {
+		return nil, false
+	}
+
+	var out []string
+
+	for it := v.ElementIterator(); it.Next(); {
+		_, item := it.Element()
+		if item.IsNull() || item.Type() != cty.String || item.AsString() == "" {
+			return nil, false
+		}
+
+		out = append(out, item.AsString())
+	}
+
+	return out, true
+}
 
 // options reads the options object of a function: set sets one and says
 // whether it is one; known lists the options for the error.
