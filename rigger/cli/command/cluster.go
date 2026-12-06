@@ -64,6 +64,8 @@ func clusterEngine(logger *slog.Logger, client *api.Client, namespace string) (*
 		rigger.WithKinds(norcaapi.Kinds()...),
 		rigger.WithCluster(norcaapi.NewCluster(client)),
 		rigger.WithReleases(norcaapi.NewReleases(client)),
+		// One inspector per engine: an engine is made for one run of a command.
+		rigger.WithServiceInspector(norcaapi.NewServiceInspector(client)),
 		rigger.WithSecrets(norcaapi.NewSecrets(client, namespace)),
 	)
 }

@@ -184,6 +184,7 @@ func TestNew_InvalidOptions(t *testing.T) {
 		{name: "nil cluster", opt: WithCluster(nil), expected: "rigger: invalid option: nil cluster"},
 		{name: "nil job decoder", opt: WithJobDecoder(nil), expected: "rigger: invalid option: nil job decoder"},
 		{name: "nil resource checker", opt: WithResourceChecker(nil), expected: "rigger: invalid option: nil resource checker"},
+		{name: "nil service inspector", opt: WithServiceInspector(nil), expected: "rigger: invalid option: nil service inspector"},
 		{name: "nil releases", opt: WithReleases(nil), expected: "rigger: invalid option: nil releases"},
 		{name: "nil secrets", opt: WithSecrets(nil), expected: "rigger: invalid option: nil secrets"},
 		{name: "nil store", opt: WithStore(nil), expected: "rigger: invalid option: nil store"},

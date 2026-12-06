@@ -53,6 +53,9 @@ type Engine struct {
 	// child evaluates the plans in a child process (WithChildEvaluation);
 	// nil evaluates in this one.
 	child *childEvaluator
+	// inspector reports the services of jobs and the owners of service names
+	// (WithServiceInspector); nil skips the checks that need it.
+	inspector host.ServiceInspector
 }
 
 // Option configures an [Engine]. An option returns an error when its
@@ -134,6 +137,22 @@ func WithResourceChecker(c host.ResourceChecker) Option {
 		}
 
 		e.checker = c
+
+		return nil
+	}
+}
+
+// WithServiceInspector gives the engine the host's view of the services of
+// jobs and the owners of service names (host.ServiceInspector). It is
+// optional: without it the plan skips the checks that need it. The inspector
+// lives for one plan run, so give a new one to each run if it caches.
+func WithServiceInspector(i host.ServiceInspector) Option {
+	return func(e *Engine) error {
+		if i == nil {
+			return invalid("service inspector")
+		}
+
+		e.inspector = i
 
 		return nil
 	}
