@@ -308,11 +308,14 @@ func (n *Node) answerOpenResync(nodeID string, plan resyncPlan, reply *structs.N
 	return nil
 }
 
-// dropResyncLost removes from updates (the allocation updates of a node with
-// an open non-manual mark) each update of an allocation the mark made lost:
-// the client stops following the servers once it is told to resync, but an
-// update sent before (a runner's destroy reports "complete") must not
-// overwrite "lost", or a completed batch allocation would not be replaced.
+// dropResyncLost removes from updates (the allocation updates of a node) each
+// update of an allocation a resync mark made lost. While the node resyncs, the
+// client stops following the servers once it is told to, but an update sent
+// before (a runner's destroy reports "complete") must not overwrite "lost". After
+// the resync, the clean client pulls the lost allocations of its node like any
+// other, and the runners it builds for them, which do not run them, report them
+// "complete". The client ran none of them after the mark, so no update of one
+// is true; one that went through would make a lost batch allocation look done.
 func (n *Node) dropResyncLost(updates []*structs.Allocation) ([]*structs.Allocation, error) {
 	kept := make([]*structs.Allocation, 0, len(updates))
 	for _, update := range updates {
@@ -329,7 +332,7 @@ func (n *Node) dropResyncLost(updates []*structs.Allocation) ([]*structs.Allocat
 		kept = append(kept, update)
 	}
 	if dropped := len(updates) - len(kept); dropped > 0 {
-		n.logger.Debug("dropped allocation updates of a resyncing node",
+		n.logger.Debug("dropped updates of allocations a resync made lost",
 			"node_id", updates[0].NodeID, "dropped", dropped)
 	}
 	return kept, nil

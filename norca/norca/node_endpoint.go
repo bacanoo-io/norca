@@ -1532,16 +1532,14 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 		return fmt.Errorf("evals field must not be set")
 	}
 
-	// Norca: while the node resyncs, an update must not overwrite what the
-	// resync mark made lost (node_resync.go).
-	if node.Resync != nil && !node.Resync.Manual {
-		args.Alloc, err = n.dropResyncLost(args.Alloc)
-		if err != nil {
-			return err
-		}
-		if len(args.Alloc) == 0 {
-			return nil
-		}
+	// Norca: an update must not overwrite what a resync mark made lost, while
+	// the node resyncs or after (node_resync.go).
+	args.Alloc, err = n.dropResyncLost(args.Alloc)
+	if err != nil {
+		return err
+	}
+	if len(args.Alloc) == 0 {
+		return nil
 	}
 
 	// Update modified timestamp for client initiated allocation updates

@@ -424,10 +424,12 @@ func TestNodeResync_ACLTokenOriginIgnored(t *testing.T) {
 
 // TestNodeResync_UpdateAllocDropsLost checks the guard of UpdateAlloc: a
 // late update of an allocation the mark made lost does not overwrite it,
-// while other updates of the node still go through.
+// while other updates of the node still go through. The guard holds after
+// the resync completed too: the clean client pulls the lost allocations,
+// and the runners it builds for them report them complete.
 func TestNodeResync_UpdateAllocDropsLost(t *testing.T) {
 	ci.Parallel(t)
-	s, codec, _ := resyncTestServer(t, nil)
+	s, codec, lineage := resyncTestServer(t, nil)
 
 	node := mock.Node()
 	resyncRegister(t, codec, node, nil)
@@ -466,6 +468,24 @@ func TestNodeResync_UpdateAllocDropsLost(t *testing.T) {
 	written, err := s.State().AllocByID(nil, placed.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocClientStatusComplete, written.ClientStatus)
+
+	// After the completing registration the lost allocation stays lost.
+	adopted := &structs.StateOrigin{Lineage: lineage, AutoResync: true}
+	must.Nil(t, resyncRegister(t, codec, node, adopted).Resync)
+	resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, adopted)
+	completed, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, completed.Resync)
+	must.Eq(t, structs.NodeStatusReady, completed.Status)
+	req = &structs.AllocUpdateRequest{
+		Alloc:        []*structs.Allocation{late.Copy()},
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateAlloc", req, &out))
+	lost, err = s.State().AllocByID(nil, allocs[0].ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusLost, lost.ClientStatus)
+	must.Eq(t, structs.AllocClientDescResyncLost, lost.ClientDescription)
 }
 
 // TestNodeResync_BatchAllocReplaced checks that the scheduler replaces a
