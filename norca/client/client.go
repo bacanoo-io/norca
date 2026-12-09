@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
@@ -223,6 +224,42 @@ type Client struct {
 	// pendingUpdates stores allocations that need to be synced to the server.
 	pendingUpdates *pendingClientUpdates
 
+	// allocUpdatesCh carries the allocation watcher's results to run.
+	allocUpdatesCh chan *allocUpdates
+
+	// allocWatcher is the running allocation watcher, nil while it is
+	// stopped. allocWatcherLock guards it and watcherFirstQuery, and run
+	// holds it while it applies an update, so that after stopAllocWatcher
+	// no update of the stopped watcher is applied.
+	allocWatcher     *allocWatcher
+	allocWatcherLock sync.Mutex
+
+	// watcherFirstQuery, when set (tests only), is called with the first
+	// Node.GetClientAllocs request of every watcher started after it was set.
+	watcherFirstQuery func(structs.NodeSpecificRequest)
+
+	// allocIndex is the watcher's MinQueryIndex, stored after each raise: the
+	// highest index of the servers' allocation state the client has seen.
+	allocIndex atomic.Uint64
+
+	// lineage caches the cluster lineage stored in the state DB once
+	// lineageLoaded is set; lineageLock guards both.
+	lineage       string
+	lineageLoaded bool
+	lineageLock   sync.Mutex
+
+	// originLock is held while an origin is built and sent with Node.Register
+	// or Node.UpdateStatus, until the response is handled. The resyncer sends
+	// its completing registration under it, so that no heartbeat carrying
+	// the origin of before the resync reaches the leader after that
+	// registration and makes it commit a new mark.
+	originLock sync.Mutex
+
+	// resyncReplies carries the resync replies of the leader to the
+	// resyncer, with the origin sent in the request; a reply that does not
+	// fit is dropped (the next heartbeat brings it again).
+	resyncReplies chan resyncReply
+
 	// taskGroupUsage aggregates task group resource usage for the built-in
 	// autoscaler and holds the report allocSync sends next.
 	taskGroupUsage *taskGroupUsageReporter
@@ -398,6 +435,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		rpcLogger:            logger.Named("rpc"),
 		allocs:               make(map[string]interfaces.AllocRunner),
 		pendingUpdates:       newPendingClientUpdates(),
+		allocUpdatesCh:       make(chan *allocUpdates, 8),
+		resyncReplies:        make(chan resyncReply, 1),
 		taskGroupUsage:       newTaskGroupUsageReporter(),
 		shutdownCh:           make(chan struct{}),
 		triggerDiscoveryCh:   make(chan struct{}),
@@ -1896,12 +1935,11 @@ func (c *Client) periodicSnapshot() {
 func (c *Client) run() {
 
 	// Watch for changes in allocations
-	allocUpdates := make(chan *allocUpdates, 8)
-	go c.watchAllocations(allocUpdates)
+	c.startAllocWatcher()
 
 	for {
 		select {
-		case update := <-allocUpdates:
+		case update := <-c.allocUpdatesCh:
 			// Don't apply updates while shutting down.
 			c.shutdownLock.Lock()
 			if c.shutdown {
@@ -1911,12 +1949,102 @@ func (c *Client) run() {
 
 			// Apply updates inside lock to prevent a concurrent
 			// shutdown.
-			c.runAllocs(update)
+			c.applyAllocUpdate(update)
 			c.shutdownLock.Unlock()
 
 		case <-c.shutdownCh:
 			return
 		}
+	}
+}
+
+// applyAllocUpdate applies an update of the running allocation watcher and
+// drops one of a watcher that was stopped meanwhile.
+func (c *Client) applyAllocUpdate(update *allocUpdates) {
+	c.allocWatcherLock.Lock()
+	defer c.allocWatcherLock.Unlock()
+	if update.watcher != c.allocWatcher {
+		c.logger.Debug("dropping an allocation update of a stopped watcher")
+		return
+	}
+	c.runAllocs(update)
+}
+
+// allocWatcher is one run of watchAllocations.
+type allocWatcher struct {
+	// stop is closed to stop the watcher.
+	stop chan struct{}
+
+	// done is closed when watchAllocations returned.
+	done chan struct{}
+
+	// firstQuery is the test hook watcherFirstQuery at the start.
+	firstQuery func(structs.NodeSpecificRequest)
+}
+
+// startAllocWatcher starts an allocation watcher. Its first query is a
+// consistent one from index 0, as at a fresh start. It does nothing while a
+// watcher runs.
+func (c *Client) startAllocWatcher() {
+	c.allocWatcherLock.Lock()
+	defer c.allocWatcherLock.Unlock()
+	if c.allocWatcher != nil {
+		return
+	}
+	w := &allocWatcher{
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
+		firstQuery: c.watcherFirstQuery,
+	}
+	c.allocWatcher = w
+	go func() {
+		defer close(w.done)
+		c.watchAllocations(c.allocUpdatesCh, w)
+	}()
+}
+
+// stopAllocWatcher stops the running allocation watcher and waits until it
+// returned. A blocking query in flight is not interrupted: the watcher
+// returns without it and its answer is dropped. When it returns, no update
+// of the watcher is being applied or will be. It does nothing while no
+// watcher runs.
+//
+// The caller must not hold originLock or allocLock: the watcher may be
+// registering the node again (a secret mismatch), and the update being
+// applied takes allocLock.
+func (c *Client) stopAllocWatcher() {
+	// Taking the lock waits for an update being applied (applyAllocUpdate);
+	// the ones after it see that the watcher is no longer the running one.
+	c.allocWatcherLock.Lock()
+	w := c.allocWatcher
+	c.allocWatcher = nil
+	c.allocWatcherLock.Unlock()
+	if w == nil {
+		return
+	}
+	close(w.stop)
+	<-w.done
+}
+
+// errAllocWatcherStopped is returned by watcherRPC when the watcher was
+// stopped before the call returned.
+var errAllocWatcherStopped = errors.New("allocation watcher stopped")
+
+// watcherRPC makes an RPC of the allocation watcher w. When w is stopped
+// first, it returns errAllocWatcherStopped at once: the call goes on in the
+// background, bounded by its own deadline, and its answer is dropped, so a
+// blocking query does not hold up stopAllocWatcher for its block time. args
+// and reply must not be used by the caller after errAllocWatcherStopped.
+func (c *Client) watcherRPC(w *allocWatcher, method string, args, reply any) error {
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c.RPC(method, args, reply)
+	}()
+	select {
+	case err := <-errCh:
+		return err
+	case <-w.stop:
+		return errAllocWatcherStopped
 	}
 }
 
@@ -2056,8 +2184,19 @@ func (c *Client) getRegistrationToken() string {
 
 // registerNode is used to register the node or update the registration
 func (c *Client) registerNode(authToken string) error {
+	c.originLock.Lock()
+	defer c.originLock.Unlock()
+	return c.registerNodeLocked(authToken)
+}
+
+// registerNodeLocked registers the node with its state origin; the caller
+// holds originLock.
+func (c *Client) registerNodeLocked(authToken string) error {
+	origin := c.stateOrigin()
+	sent := *origin
 	req := structs.NodeRegisterRequest{
-		Node: c.Node(),
+		Node:   c.Node(),
+		Origin: origin,
 		WriteRequest: structs.WriteRequest{
 			Region:    c.Region(),
 			AuthToken: authToken,
@@ -2083,7 +2222,7 @@ func (c *Client) registerNode(authToken string) error {
 		close(c.registeredCh)
 	})
 
-	err := c.handleNodeUpdateResponse(resp)
+	err := c.handleNodeUpdateResponse(resp, sent)
 	if err != nil {
 		return err
 	}
@@ -2108,10 +2247,26 @@ func (c *Client) registerNode(authToken string) error {
 
 // updateNodeStatus is used to heartbeat and update the status of the node
 func (c *Client) updateNodeStatus() error {
+	// Wait for the registration before taking originLock: the registration
+	// takes it too.
+	if err := c.waitRegistered(); err != nil {
+		c.triggerDiscovery()
+		return fmt.Errorf("failed to update status: %v", err)
+	}
+
+	// The origin is built and sent, and the response handled, under
+	// originLock: a heartbeat with an origin of before a resync must not
+	// reach the leader after the resyncer's completing registration.
+	c.originLock.Lock()
+	defer c.originLock.Unlock()
+
 	start := time.Now()
+	origin := c.stateOrigin()
+	sent := *origin
 	req := structs.NodeUpdateStatusRequest{
 		NodeID: c.NodeID(),
 		Status: structs.NodeStatusReady,
+		Origin: origin,
 		WriteRequest: structs.WriteRequest{
 			Region:    c.Region(),
 			AuthToken: c.secretNodeID(),
@@ -2158,7 +2313,7 @@ func (c *Client) updateNodeStatus() error {
 		}
 	})
 
-	err := c.handleNodeUpdateResponse(resp)
+	err := c.handleNodeUpdateResponse(resp, sent)
 	if err != nil {
 		return fmt.Errorf("heartbeat response returned no valid servers")
 	}
@@ -2173,7 +2328,11 @@ func (c *Client) updateNodeStatus() error {
 	return nil
 }
 
-func (c *Client) handleNodeUpdateResponse(resp structs.NodeUpdateResponse) error {
+// handleNodeUpdateResponse handles the response to a Node.Register or
+// Node.UpdateStatus request that carried the origin sent.
+func (c *Client) handleNodeUpdateResponse(resp structs.NodeUpdateResponse, sent structs.StateOrigin) error {
+	c.handleOriginReply(resp, sent)
+
 	// Update the number of nodes in the cluster so we can adjust our server
 	// rebalance rate.
 	c.servers.SetNumNodes(resp.NumNodes)
@@ -2205,6 +2364,128 @@ func (c *Client) handleNodeUpdateResponse(resp structs.NodeUpdateResponse) error
 	}
 	c.servers.SetServers(nomadServers)
 	return nil
+}
+
+// resyncReply is a resync reply of the leader with the origin sent in the
+// request it answers: the reply must echo it.
+type resyncReply struct {
+	reply *structs.NodeResyncReply
+	sent  structs.StateOrigin
+}
+
+// handleOriginReply handles the leader's answer to the origin sent: a resync
+// reply goes to the resyncer, and the cluster's lineage is adopted by a
+// client that has none.
+func (c *Client) handleOriginReply(resp structs.NodeUpdateResponse, sent structs.StateOrigin) {
+	if resp.Resync != nil {
+		select {
+		case c.resyncReplies <- resyncReply{reply: resp.Resync, sent: sent}:
+		default:
+			// The resyncer has one to handle; the next heartbeat brings
+			// this one again if it still holds.
+		}
+		return
+	}
+	if resp.Lineage == "" {
+		return
+	}
+
+	adopted, stored, err := c.adoptClusterLineage(resp.Lineage)
+	switch {
+	case err != nil:
+		c.logger.Error("failed to adopt the cluster history", "lineage", resp.Lineage, "error", err)
+	case adopted:
+		c.logger.Info("adopted the cluster history", "lineage", resp.Lineage)
+	case stored != resp.Lineage:
+		// A settled leader sends its lineage only when it found no
+		// mismatch, so this does not happen with a correct leader.
+		c.logger.Warn("the server reported another cluster history without a resync; keeping ours",
+			"lineage", stored, "server_lineage", resp.Lineage)
+	}
+}
+
+// stateOrigin is the origin of the client's state to report to the leader:
+// the stored cluster lineage, the highest index of the servers' allocation
+// state the client has seen (the watcher's index, or a higher
+// AllocModifyIndex of a runner, as after a restart), and whether the client
+// resyncs itself.
+func (c *Client) stateOrigin() *structs.StateOrigin {
+	lineage, err := c.clusterLineage()
+	if err != nil {
+		// Reported as none: the leader then decides on the index alone.
+		c.logger.Error("failed to read the cluster history", "error", err)
+	}
+
+	index := c.allocIndex.Load()
+	c.allocLock.RLock()
+	for _, ar := range c.allocs {
+		index = max(index, ar.Alloc().AllocModifyIndex)
+	}
+	c.allocLock.RUnlock()
+
+	return &structs.StateOrigin{
+		Lineage:    lineage,
+		Index:      index,
+		AutoResync: c.GetConfig().AutoResync,
+	}
+}
+
+// clusterLineage returns the stored cluster lineage, "" when none; the state
+// DB is read once and cached.
+func (c *Client) clusterLineage() (string, error) {
+	c.lineageLock.Lock()
+	defer c.lineageLock.Unlock()
+	return c.clusterLineageLocked()
+}
+
+// clusterLineageLocked is clusterLineage with lineageLock held.
+func (c *Client) clusterLineageLocked() (string, error) {
+	if c.lineageLoaded {
+		return c.lineage, nil
+	}
+	lineage, err := c.stateDB.GetClusterLineage()
+	if err != nil {
+		return "", fmt.Errorf("reading the state DB: %w", err)
+	}
+	c.lineage, c.lineageLoaded = lineage, true
+	return lineage, nil
+}
+
+// setClusterLineage stores the cluster lineage and caches it.
+func (c *Client) setClusterLineage(lineage string) error {
+	c.lineageLock.Lock()
+	defer c.lineageLock.Unlock()
+	return c.setClusterLineageLocked(lineage)
+}
+
+// setClusterLineageLocked is setClusterLineage with lineageLock held.
+func (c *Client) setClusterLineageLocked(lineage string) error {
+	if err := c.stateDB.PutClusterLineage(lineage); err != nil {
+		// The cache is read again from the state DB.
+		c.lineageLoaded = false
+		return fmt.Errorf("writing the state DB: %w", err)
+	}
+	c.lineage, c.lineageLoaded = lineage, true
+	return nil
+}
+
+// adoptClusterLineage stores lineage when no lineage is stored. It reports
+// whether it did, and the lineage stored before.
+func (c *Client) adoptClusterLineage(lineage string) (bool, string, error) {
+	c.lineageLock.Lock()
+	defer c.lineageLock.Unlock()
+
+	stored, err := c.clusterLineageLocked()
+	if err != nil {
+		return false, "", err
+	}
+	if stored != "" {
+		return false, stored, nil
+	}
+	if err := c.setClusterLineageLocked(lineage); err != nil {
+		return false, "", err
+	}
+	return true, "", nil
 }
 
 // AllocStateUpdated asynchronously updates the server with the current state
@@ -2331,10 +2612,14 @@ type allocUpdates struct {
 	// migrateTokens are a list of tokens necessary for when clients pull data
 	// from authorized volumes
 	migrateTokens map[string]string
+
+	// watcher is the watcher that received the update.
+	watcher *allocWatcher
 }
 
-// watchAllocations is used to scan for updates to allocations
-func (c *Client) watchAllocations(updates chan *allocUpdates) {
+// watchAllocations is used to scan for updates to allocations. It returns
+// when the client shuts down or w is stopped (stopAllocWatcher).
+func (c *Client) watchAllocations(updates chan *allocUpdates, w *allocWatcher) {
 	// The request and response for getting the map of allocations that should
 	// be running on the Node to their AllocModifyIndex which is incremented
 	// when the allocation is updated by the servers.
@@ -2373,11 +2658,17 @@ OUTER:
 		// use this to determine exactly what allocations need to be downloaded
 		// in full.
 		resp = structs.NodeClientAllocsResponse{}
-		err := c.RPC("Node.GetClientAllocs", &req, &resp)
+		if w.firstQuery != nil {
+			w.firstQuery(req)
+			w.firstQuery = nil
+		}
+		err := c.watcherRPC(w, "Node.GetClientAllocs", &req, &resp)
 		if err != nil {
 			// Shutdown often causes EOF errors, so check for shutdown first
 			select {
 			case <-c.shutdownCh:
+				return
+			case <-w.stop:
 				return
 			default:
 			}
@@ -2401,12 +2692,16 @@ OUTER:
 				continue
 			case <-c.shutdownCh:
 				return
+			case <-w.stop:
+				return
 			}
 		}
 
 		// Check for shutdown
 		select {
 		case <-c.shutdownCh:
+			return
+		case <-w.stop:
 			return
 		default:
 		}
@@ -2465,7 +2760,12 @@ OUTER:
 			allocsReq.AllocIDs = pull
 			allocsReq.MinQueryIndex = pullIndex - 1
 			allocsResp = structs.AllocsGetResponse{}
-			if err := c.RPC("Alloc.GetAllocs", &allocsReq, &allocsResp); err != nil {
+			if err := c.watcherRPC(w, "Alloc.GetAllocs", &allocsReq, &allocsResp); err != nil {
+				select {
+				case <-w.stop:
+					return
+				default:
+				}
 				c.logger.Error("error querying updated allocations", "error", err)
 				retry := c.retryIntv(getAllocRetryIntv)
 				select {
@@ -2474,6 +2774,8 @@ OUTER:
 				case <-time.After(retry):
 					continue
 				case <-c.shutdownCh:
+					return
+				case <-w.stop:
 					return
 				}
 			}
@@ -2493,6 +2795,9 @@ OUTER:
 				case <-timer.C:
 					continue
 				case <-c.shutdownCh:
+					stop()
+					return
+				case <-w.stop:
 					stop()
 					return
 				}
@@ -2520,6 +2825,8 @@ OUTER:
 						continue OUTER
 					case <-c.shutdownCh:
 						return
+					case <-w.stop:
+						return
 					}
 				}
 			}
@@ -2527,6 +2834,8 @@ OUTER:
 			// Check for shutdown
 			select {
 			case <-c.shutdownCh:
+				return
+			case <-w.stop:
 				return
 			default:
 			}
@@ -2539,6 +2848,7 @@ OUTER:
 		req.AllowStale = true
 		if resp.Index > req.MinQueryIndex {
 			req.MinQueryIndex = resp.Index
+			c.allocIndex.Store(req.MinQueryIndex)
 		}
 
 		// Push the updates.
@@ -2546,11 +2856,14 @@ OUTER:
 			filtered:      filtered,
 			pulled:        pulledAllocs,
 			migrateTokens: resp.MigrateTokens,
+			watcher:       w,
 		}
 
 		select {
 		case updates <- update:
 		case <-c.shutdownCh:
+			return
+		case <-w.stop:
 			return
 		}
 	}
@@ -3472,6 +3785,10 @@ func (g *group) Wait() {
 type pendingClientUpdates struct {
 	updates map[string]*structs.Allocation
 	lock    sync.Mutex
+
+	// suspended drops every update until resume (a resync: the server
+	// marked the allocations lost, and a late update must not overwrite it).
+	suspended bool
 }
 
 func newPendingClientUpdates() *pendingClientUpdates {
@@ -3487,13 +3804,36 @@ func newPendingClientUpdates() *pendingClientUpdates {
 func (p *pendingClientUpdates) add(alloc *structs.Allocation) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
+	if p.suspended {
+		return
+	}
 	p.updates[alloc.ID] = alloc
+}
+
+// suspend drops every queued update; add and restore do nothing until
+// resume. A batch that nextBatch returned before is not recalled: the
+// server drops it for the allocations a resync mark made lost.
+func (p *pendingClientUpdates) suspend() {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.suspended = true
+	maps.Clear(p.updates)
+}
+
+// resume ends a suspend.
+func (p *pendingClientUpdates) resume() {
+	p.lock.Lock()
+	defer p.lock.Unlock()
+	p.suspended = false
 }
 
 // restore refills the pending updates map, but only if a newer update hasn't come in
 func (p *pendingClientUpdates) restore(toRestore []*structs.Allocation) {
 	p.lock.Lock()
 	defer p.lock.Unlock()
+	if p.suspended {
+		return
+	}
 
 	for _, alloc := range toRestore {
 		if _, ok := p.updates[alloc.ID]; !ok {

@@ -221,7 +221,7 @@ func TestClient_UsageDisabled(t *testing.T) {
 
 	for _, disabled := range []bool{false, true} {
 		c, cleanup := TestClient(t, func(cfg *config.Config) { cfg.UsageDisabled = disabled })
-		_ = c.handleNodeUpdateResponse(structs.NodeUpdateResponse{TaskGroupUsageInterval: 10 * time.Second})
+		_ = c.handleNodeUpdateResponse(structs.NodeUpdateResponse{TaskGroupUsageInterval: 10 * time.Second}, structs.StateOrigin{})
 		want := 10 * time.Second
 		if disabled {
 			want = 0
