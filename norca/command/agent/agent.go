@@ -755,6 +755,10 @@ func (a *Agent) finalizeClientConfig(c *clientconfig.Config) error {
 	c.Logger = a.logger
 	c.Tracing = a.tracing
 
+	if c.AutoResync && (c.TLSConfig == nil || !c.TLSConfig.EnableRPC) {
+		a.logger.Warn("auto_resync is on without TLS: server answers are not authenticated")
+	}
+
 	// If we are running a server, append both its bind and advertise address so
 	// we are able to at least talk to the local server even if that isn't
 	// configured explicitly. This handles both running server and client on one
@@ -955,6 +959,14 @@ func convertClientConfig(agentConfig *Config) (*clientconfig.Config, error) {
 	} else {
 		// Default no_host_uuid to true
 		conf.NoHostUUID = true
+	}
+
+	// auto_resync defaults to on only when the RPC connection is
+	// authenticated by TLS.
+	if agentConfig.Client.AutoResync != nil {
+		conf.AutoResync = *agentConfig.Client.AutoResync
+	} else {
+		conf.AutoResync = conf.TLSConfig != nil && conf.TLSConfig.EnableRPC
 	}
 
 	// Setup the ACLs

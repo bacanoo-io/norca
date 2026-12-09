@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/bacanoo-io/norca/rigger/fetch"
+	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/raft"
 )
@@ -788,6 +790,73 @@ func TestAgent_ClientConfig_ReservedCores(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, []uint16{0, 1, 2, 3, 4, 5, 6, 7}, c.ReservableCores)
 	must.Eq(t, []uint16{0, 2, 3}, c.Node.ReservedResources.Cpu.ReservedCpuCores)
+}
+
+// TestAgent_ClientConfig_AutoResync checks the default of client.auto_resync
+// follows the RPC TLS setting, and that an explicit value wins.
+func TestAgent_ClientConfig_AutoResync(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name     string
+		setting  *bool
+		tls      bool
+		expected bool
+	}{
+		{"unset with TLS", nil, true, true},
+		{"unset without TLS", nil, false, false},
+		{"false with TLS", pointer.Of(false), true, false},
+		{"true without TLS", pointer.Of(true), false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conf := DefaultConfig()
+			conf.Client.Enabled = true
+			conf.Client.AutoResync = tc.setting
+			conf.TLSConfig = &config.TLSConfig{EnableRPC: tc.tls}
+
+			c, err := convertClientConfig(conf)
+			must.NoError(t, err)
+			must.Eq(t, tc.expected, c.AutoResync)
+		})
+	}
+}
+
+// TestAgent_ClientConfig_AutoResyncWarn checks the agent warns about an
+// explicit auto_resync without RPC TLS, and only then.
+func TestAgent_ClientConfig_AutoResyncWarn(t *testing.T) {
+	ci.Parallel(t)
+
+	const warning = "auto_resync is on without TLS: server answers are not authenticated"
+
+	cases := []struct {
+		name    string
+		setting *bool
+		tls     bool
+		warns   bool
+	}{
+		{"true without TLS", pointer.Of(true), false, true},
+		{"true with TLS", pointer.Of(true), true, false},
+		{"unset without TLS", nil, false, false},
+		{"false without TLS", pointer.Of(false), false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			conf := DefaultConfig()
+			conf.Client.Enabled = true
+			conf.Client.AutoResync = tc.setting
+			conf.TLSConfig = &config.TLSConfig{EnableRPC: tc.tls}
+			a := &Agent{
+				config: conf,
+				logger: hclog.NewInterceptLogger(&hclog.LoggerOptions{Output: &buf, Level: hclog.Warn}),
+			}
+
+			_, err := a.clientConfig()
+			must.NoError(t, err)
+			must.Eq(t, tc.warns, strings.Contains(buf.String(), warning))
+		})
+	}
 }
 
 // Clients should inherit telemetry configuration

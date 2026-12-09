@@ -80,6 +80,7 @@
       "network_interface": "eth0",
       "network_speed": 100,
       "no_host_uuid": false,
+      "auto_resync": true,
       "node_class": "linux-medium-64bit",
       "options": [
         {

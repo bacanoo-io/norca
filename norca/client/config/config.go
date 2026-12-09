@@ -231,6 +231,11 @@ type Config struct {
 	// random UUID.
 	NoHostUUID bool
 
+	// AutoResync makes the client resync itself when a leader tells it to
+	// after a restore-bootstrap. When false the client only reports and waits
+	// for an operator.
+	AutoResync bool
+
 	// ACLEnabled controls if ACL enforcement and management is enabled.
 	ACLEnabled bool
 

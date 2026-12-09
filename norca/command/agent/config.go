@@ -315,6 +315,11 @@ type ClientConfig struct {
 	// random UUID.
 	NoHostUUID *bool `hcl:"no_host_uuid"`
 
+	// AutoResync makes the client resync itself when a leader tells it to
+	// after a restore-bootstrap. When unset it is true only if RPC TLS is
+	// enabled.
+	AutoResync *bool `hcl:"auto_resync"`
+
 	// DisableRemoteExec disables remote exec targeting tasks on this client
 	DisableRemoteExec bool `hcl:"disable_remote_exec"`
 
@@ -410,6 +415,7 @@ func (c *ClientConfig) Copy() *ClientConfig {
 	nc.ChrootEnv = maps.Clone(c.ChrootEnv)
 	nc.Reserved = c.Reserved.Copy()
 	nc.NoHostUUID = pointer.Copy(c.NoHostUUID)
+	nc.AutoResync = pointer.Copy(c.AutoResync)
 	nc.TemplateConfig = c.TemplateConfig.Copy()
 	nc.ServerJoin = c.ServerJoin.Copy()
 	nc.HostVolumes = helper.CopySlice(c.HostVolumes)
@@ -2416,6 +2422,9 @@ func (a *ClientConfig) Merge(b *ClientConfig) *ClientConfig {
 	// NoHostUUID defaults to true, merge if false
 	if b.NoHostUUID != nil {
 		result.NoHostUUID = b.NoHostUUID
+	}
+	if b.AutoResync != nil {
+		result.AutoResync = b.AutoResync
 	}
 
 	if b.DisableRemoteExec {

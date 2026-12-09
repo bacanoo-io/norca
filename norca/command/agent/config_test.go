@@ -263,6 +263,7 @@ func TestConfig_Merge(t *testing.T) {
 			MemoryMB:          105,
 			MaxKillTimeout:    "50s",
 			DisableRemoteExec: false,
+			AutoResync:        pointer.Of(true),
 			TemplateConfig: &client.ClientTemplateConfig{
 				FunctionDenylist: client.DefaultTemplateFunctionDenylist,
 				DisableSandbox:   false,
