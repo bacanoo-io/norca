@@ -570,8 +570,31 @@ type Node struct {
 	CSIControllerPlugins  map[string]*CSIInfo
 	CSINodePlugins        map[string]*CSIInfo
 	LastDrain             *DrainMetadata
-	CreateIndex           uint64
-	ModifyIndex           uint64
+
+	// Resync is the open resync mark of the node, nil without one.
+	Resync *NodeResync
+
+	CreateIndex uint64
+	ModifyIndex uint64
+}
+
+// NodeResync is the open mark that a client must resync with the cluster's
+// state (a restore-bootstrap or another change of the cluster history).
+type NodeResync struct {
+	// Lineage is the cluster history the client must adopt.
+	Lineage string
+
+	// RequestedIndex is the index of the entry that committed the mark.
+	RequestedIndex uint64
+
+	// RequestedAt is the time of the mark in unix nanoseconds.
+	RequestedAt int64
+
+	// Reason is "lineage" or "index".
+	Reason string
+
+	// Manual is set when the client does not resync by itself.
+	Manual bool
 }
 
 type NodeResources struct {

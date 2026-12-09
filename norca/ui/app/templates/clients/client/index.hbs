@@ -82,6 +82,9 @@
         <span data-test-status-definition>
           <Ui::StatusIndicator @status={{this.model.status}} />
         </span>
+        {{#if this.model.resync}}
+          <Ui::Badge @color="orange" class="ms-2" data-test-node-resync-detail title="The client must resync with the cluster history {{this.model.resync.lineage}} ({{this.model.resync.reason}})">{{if this.model.resync.manual "manual resync" "resyncing"}}</Ui::Badge>
+        {{/if}}
       </g.Item>
       <g.Item @title="Address"><span class="font-monospace" data-test-address-definition>{{this.model.httpAddr}}</span></g.Item>
       <g.Item @title="Datacenter"><span data-test-datacenter-definition>{{this.model.datacenter}}</span></g.Item>

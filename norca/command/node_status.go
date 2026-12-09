@@ -464,6 +464,17 @@ func formatDrain(n *api.Node) string {
 	return strconv.FormatBool(n.Drain)
 }
 
+// formatResync describes an open resync mark: the reason, when it was
+// requested and the cluster history the client must adopt.
+func formatResync(r *api.NodeResync) string {
+	s := fmt.Sprintf("%s (requested %s, cluster history %s)",
+		r.Reason, formatTime(time.Unix(0, r.RequestedAt).UTC()), r.Lineage)
+	if r.Manual {
+		s += ", manual"
+	}
+	return s
+}
+
 func (c *NodeStatusCommand) formatNode(client *api.Client, node *api.Node) int {
 	// Make one API call for allocations
 	nodeAllocs, _, err := client.Nodes().Allocations(node.ID, nil)
@@ -491,6 +502,12 @@ func (c *NodeStatusCommand) formatNode(client *api.Client, node *api.Node) int {
 		fmt.Sprintf("Status|%s", node.Status),
 		fmt.Sprintf("CSI Controllers|%s", strings.Join(nodeCSIControllerNames(node), ",")),
 		fmt.Sprintf("CSI Drivers|%s", strings.Join(nodeCSINodeNames(node), ",")),
+	}
+
+	// The open resync mark explains the initializing status, so it is shown
+	// without -verbose too.
+	if node.Resync != nil {
+		basic = append(basic, fmt.Sprintf("Resync|%s", formatResync(node.Resync)))
 	}
 
 	if c.short {

@@ -13,9 +13,12 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/command/agent"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -273,6 +276,64 @@ func TestNodeStatusCommand_AutocompleteArgs(t *testing.T) {
 	res := predictor.Predict(args)
 	assert.Equal(1, len(res))
 	assert.Equal(nodeID, res[0])
+}
+
+// TestNodeStatusCommand_Resync checks that the open resync mark of a node is
+// shown without -verbose, and that a node without a mark shows no Resync row.
+func TestNodeStatusCommand_Resync(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	testutil.WaitForLeader(t, srv.Agent.RPC)
+	state := srv.Agent.Server().State()
+
+	at := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC).UnixNano()
+
+	plain := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1001, plain))
+
+	// A registration cannot set the mark (it is the server's), so it is
+	// committed the way the leader does.
+	marked := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1002, marked))
+	must.NoError(t, state.NodeResync(structs.MsgTypeTestSetup, 1003, &structs.NodeResyncRequest{
+		NodeID:    marked.ID,
+		Lineage:   "lineage-abc",
+		Reason:    structs.NodeResyncReasonLineage,
+		UpdatedAt: at,
+	}))
+
+	manual := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1004, manual))
+	must.NoError(t, state.NodeResync(structs.MsgTypeTestSetup, 1005, &structs.NodeResyncRequest{
+		NodeID:    manual.ID,
+		Lineage:   "lineage-abc",
+		Reason:    structs.NodeResyncReasonIndex,
+		Manual:    true,
+		UpdatedAt: at,
+	}))
+
+	apiNode, _, err := client.Nodes().Info(marked.ID, nil)
+	must.NoError(t, err)
+	must.NotNil(t, apiNode.Resync)
+	must.Eq(t, "lineage-abc", apiNode.Resync.Lineage)
+
+	run := func(id string) string {
+		ui := cli.NewMockUi()
+		cmd := &NodeStatusCommand{Meta: Meta{Ui: ui}}
+		must.Eq(t, 0, cmd.Run([]string{"-address=" + url, id}))
+		return ui.OutputWriter.String()
+	}
+
+	out := run(marked.ID)
+	must.StrContains(t, out, "Resync")
+	must.StrContains(t, out, "lineage (requested 2026-12-09T10:00:00Z, cluster history lineage-abc)")
+	must.StrNotContains(t, out, "manual")
+
+	out = run(manual.ID)
+	must.StrContains(t, out, "index (requested 2026-12-09T10:00:00Z, cluster history lineage-abc), manual")
+
+	must.StrNotContains(t, run(plain.ID), "Resync")
 }
 
 func TestNodeStatusCommand_FormatDrain(t *testing.T) {

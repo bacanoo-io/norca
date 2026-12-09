@@ -15,6 +15,7 @@ import {
   fillIn,
   triggerEvent,
   findAll,
+  find,
 } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
@@ -93,6 +94,35 @@ module('Acceptance | client detail', function (hooks) {
       currentURL(),
       '/clients',
       'First breadcrumb links back to clients'
+    );
+  });
+
+  test('/clients/:id shows a resync badge for a node with an open resync mark, and none without', async function (assert) {
+    await ClientDetail.visit({ id: node.id });
+    assert.notOk(
+      find('[data-test-node-resync]'),
+      'no badge without a resync mark'
+    );
+
+    const resyncing = server.create('node', 'forceIPv4', 'resyncing');
+    await ClientDetail.visit({ id: resyncing.id });
+    assert.equal(
+      find('[data-test-node-resync]').textContent.trim(),
+      'resyncing',
+      'the badge shows for a node with a resync mark'
+    );
+
+    const manual = server.create(
+      'node',
+      'forceIPv4',
+      'resyncing',
+      'manualResyncing'
+    );
+    await ClientDetail.visit({ id: manual.id });
+    assert.equal(
+      find('[data-test-node-resync]').textContent.trim(),
+      'manual resync',
+      'a manual mark says so'
     );
   });
 

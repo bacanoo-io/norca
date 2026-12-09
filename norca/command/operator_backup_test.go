@@ -179,6 +179,7 @@ func TestOperatorBackup_RestoreBootstrap(t *testing.T) {
 	must.Zero(t, code, must.Sprint(errOut))
 	must.StrContains(t, out, saved.ID)
 	must.StrContains(t, out, "Restored 1 root keys (1 new)")
+	must.StrContains(t, out, "Clients that survived the old servers resync by themselves (see 'norca node status').")
 
 	restored, _, err := newClient.Jobs().Info(*job.ID, nil)
 	must.NoError(t, err)

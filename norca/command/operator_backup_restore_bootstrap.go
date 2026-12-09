@@ -70,19 +70,18 @@ Usage: norca operator backup restore-bootstrap [options] -from <url>
   references of the jobs are not rewritten. The cluster must be new: one
   server and no jobs, unless -force is given.
 
-  Clients that survived the loss of the old servers do not converge to the
-  new cluster by themselves: they saw the indexes of the old cluster, above
-  the new cluster's. Left running, such a client gets nothing, not even new
-  work, while its heartbeats keep its node ready; restarted with its state,
-  it misses the changes to the allocations it already runs. For each one:
-  save its dynamic node metadata ('norca node meta read -json'), stop the
-  agent, restart the host (or stop the tasks the agent left running and
-  unmount their alloc directory mounts), remove the client state (in
-  client.state_dir, by default <data_dir>/client: 'state' or 'state.db')
-  and the alloc directory (client.alloc_dir, by default <data_dir>/alloc)
-  but keep 'client-id' and 'secret-id' in the state dir (the node's identity
-  in the restored state), point the agent at the new servers, start it and
-  apply the saved metadata again ('norca node meta apply').
+  Clients that survived the loss of the old servers resync by themselves
+  once they reach the new servers and trust their CA: a client whose state
+  comes from the old cluster history is told to resync, drops its local
+  state and follows the new cluster. Point such a client at the new servers
+  (and, if they use another CA, give it the new CA); there is nothing else to
+  do. A client with 'auto_resync = false' in its client block does not do
+  it: follow the manual procedure of the documentation for it (save the
+  dynamic node metadata, stop the agent, remove the client state and the
+  alloc directory but keep 'client-id' and 'secret-id', start the agent
+  again and apply the metadata). 'norca node status' shows the progress: the
+  node is initializing, with the open resync mark, until the client has
+  resynced.
 
 General Options:
 
@@ -385,6 +384,7 @@ func (c *OperatorBackupRestoreBootstrapCommand) Run(args []string) int {
 	// region (Norca).
 	c.recoverSecretStore(client, coreKey)
 	c.Ui.Output("The ACL tokens of the backup are in effect now. Join the other new servers to this one.")
+	c.Ui.Output("Clients that survived the old servers resync by themselves (see 'norca node status').")
 	return 0
 }
 

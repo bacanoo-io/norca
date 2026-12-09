@@ -83,6 +83,27 @@ export default Factory.extend({
     },
   }),
 
+  resyncing: trait({
+    status: 'initializing',
+    resync: () => ({
+      Lineage: faker.random.uuid(),
+      RequestedIndex: faker.random.number({ min: 10, max: 2000 }),
+      RequestedAt: Date.now() * 1000000,
+      Reason: 'lineage',
+      Manual: false,
+    }),
+  }),
+
+  manualResyncing: trait({
+    resync: () => ({
+      Lineage: faker.random.uuid(),
+      RequestedIndex: faker.random.number({ min: 10, max: 2000 }),
+      RequestedAt: Date.now() * 1000000,
+      Reason: 'index',
+      Manual: true,
+    }),
+  }),
+
   noHostVolumes: trait({
     hostVolumes: () => ({}),
   }),

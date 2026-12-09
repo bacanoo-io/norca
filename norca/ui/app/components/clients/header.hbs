@@ -12,6 +12,9 @@
       <span data-test-node-status={{@client.compositeStatus}}>
         <Ui::StatusIndicator @status={{@client.compositeStatus}} />
       </span>
+      {{#if @client.resync}}
+        <Ui::Badge @color="orange" data-test-node-resync>{{if @client.resync.manual "manual resync" "resyncing"}}</Ui::Badge>
+      {{/if}}
     </span>
   </:title>
   <:subtitle>
