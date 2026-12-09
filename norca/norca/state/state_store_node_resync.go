@@ -12,9 +12,9 @@ import (
 
 // NodeResync commits the resync mark of a node (structs.NodeResyncRequest) in
 // one transaction: the mark on the node, and, unless the request is manual,
-// the node status initializing, its listed allocations marked lost (their
-// desired status is left to the scheduler), the evaluations of their jobs, and
-// the removal of the service registrations of the node. The registration of
+// the node status initializing, its listed allocations stopped and marked lost
+// (as the scheduler leaves those of a node that went down), the evaluations of
+// their jobs, and the removal of the service registrations of the node. The registration of
 // the client that completes the resync clears the mark (NodeUpsertWithResyncCompleted).
 // It reads only the request and the current state.
 func (s *StateStore) NodeResync(msgType structs.MessageType, index uint64, req *structs.NodeResyncRequest) error {
@@ -59,6 +59,12 @@ func (s *StateStore) NodeResync(msgType structs.MessageType, index uint64, req *
 			}
 			alloc := allocExist.CopySkipJob()
 			alloc.Job = allocExist.Job
+			// Desired stop too, as the scheduler stops the lost allocations
+			// of a node that went down: the scheduler counts a batch
+			// allocation that is lost but desired to run as running, and
+			// would not replace it.
+			alloc.DesiredStatus = structs.AllocDesiredStatusStop
+			alloc.DesiredDescription = structs.AllocClientDescResyncLost
 			alloc.ClientStatus = structs.AllocClientStatusLost
 			alloc.ClientDescription = structs.AllocClientDescResyncLost
 			alloc.ModifyTime = req.UpdatedAt

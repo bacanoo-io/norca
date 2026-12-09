@@ -5,6 +5,7 @@ package norca
 
 import (
 	"context"
+	"fmt"
 	"net/rpc"
 	"testing"
 	"time"
@@ -465,6 +466,66 @@ func TestNodeResync_UpdateAllocDropsLost(t *testing.T) {
 	written, err := s.State().AllocByID(nil, placed.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocClientStatusComplete, written.ClientStatus)
+}
+
+// TestNodeResync_BatchAllocReplaced checks that the scheduler replaces a
+// batch allocation the mark made lost, as one of a node that went down: a
+// batch allocation that is lost but still desired to run would count as
+// running and never be replaced.
+func TestNodeResync_BatchAllocReplaced(t *testing.T) {
+	ci.Parallel(t)
+	s, cleanup := TestServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	resyncWaitSettled(t, s)
+	codec := rpcClient(t, s)
+
+	marked := mock.Node()
+	resyncRegister(t, codec, marked, nil)
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].Tasks[0].Resources.Networks = nil
+	var registered structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register", &structs.JobRegisterRequest{
+		Job:          job,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+	}, &registered))
+	var lost *structs.Allocation
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		allocs, err := s.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+		if err != nil || len(allocs) != 1 {
+			return false
+		}
+		lost = allocs[0]
+		return true
+	}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)), must.Sprint("the batch allocation is placed"))
+	must.Eq(t, marked.ID, lost.NodeID)
+
+	other := mock.Node()
+	resyncRegister(t, codec, other, nil)
+
+	resp := resyncHeartbeat(t, codec, marked.ID, structs.NodeStatusReady,
+		&structs.StateOrigin{Lineage: "other", AutoResync: true})
+	must.NotNil(t, resp.Resync)
+
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+		allocs, err := s.State().AllocsByJob(nil, job.Namespace, job.ID, false)
+		if err != nil {
+			return err
+		}
+		for _, a := range allocs {
+			if a.ID != lost.ID && a.NodeID == other.ID && a.DesiredStatus == structs.AllocDesiredStatusRun {
+				return nil
+			}
+		}
+		return fmt.Errorf("no replacement of %s among %d allocations", lost.ID, len(allocs))
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)), must.Sprint("the lost batch allocation is replaced"))
+
+	out, err := s.State().AllocByID(nil, lost.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusLost, out.ClientStatus)
+	must.Eq(t, structs.AllocDesiredStatusStop, out.DesiredStatus)
 }
 
 // TestNodeResync_FollowerForwardsOnly checks that a follower decides

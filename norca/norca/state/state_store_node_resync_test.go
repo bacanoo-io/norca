@@ -92,7 +92,10 @@ func TestStateStore_NodeResync(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, structs.AllocClientStatusLost, g.ClientStatus)
 		must.Eq(t, structs.AllocClientDescResyncLost, g.ClientDescription)
-		must.Eq(t, a.DesiredStatus, g.DesiredStatus, must.Sprint("desired status stays"))
+		// Stopped as on a node that went down: lost with desired status run
+		// counts as running for a batch job, which then is not replaced.
+		must.Eq(t, structs.AllocDesiredStatusStop, g.DesiredStatus)
+		must.Eq(t, structs.AllocClientDescResyncLost, g.DesiredDescription)
 		must.Eq(t, index, g.AllocModifyIndex)
 	}
 	done, err := s.AllocByID(nil, allocs[2].ID)
