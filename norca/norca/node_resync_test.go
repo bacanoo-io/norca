@@ -356,10 +356,10 @@ func TestNodeResync_NotSettledNoDecision(t *testing.T) {
 	node := mock.Node()
 	resyncRegister(t, codec, node, nil)
 
-	index, err := s.State().LatestIndex()
+	// Through Raft: an FSM apply beside Raft's own races with it.
+	_, _, err := s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "restore-in-flight"})
 	must.NoError(t, err)
-	fsmApply(t, s.fsm, structs.RestorePendingRequestType,
-		&structs.RestorePendingRequest{RestoreID: "restore-in-flight"}, index+1)
 	must.NotNil(t, s.fsm.pendingRestoreMark())
 
 	origin := &structs.StateOrigin{Lineage: "other", Index: 1 << 40, AutoResync: true}
@@ -376,8 +376,9 @@ func TestNodeResync_NotSettledNoDecision(t *testing.T) {
 	must.Nil(t, got.Resync)
 
 	// Without the restore mark the same report is decided on.
-	fsmApply(t, s.fsm, structs.RestorePendingRequestType,
-		&structs.RestorePendingRequest{RestoreID: "restore-in-flight", Cancel: true}, index+2)
+	_, _, err = s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "restore-in-flight", Cancel: true})
+	must.NoError(t, err)
 	must.Nil(t, s.fsm.pendingRestoreMark())
 	settled := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, origin)
 	must.NotNil(t, settled.Resync)
