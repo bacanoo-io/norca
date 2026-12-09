@@ -208,6 +208,23 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		}
 	}
 
+	// Norca: decide on the origin of the client's state (node_resync.go).
+	// The node reports it: a new node, or the secret ID of the stored one.
+	// The decision is made before the registration, which clears an open
+	// mark when the client completed its resync (ResyncCompleted is the
+	// leader's, never the caller's); a mark is committed or answered after
+	// it, as the mark needs the node in the state.
+	var origin *structs.StateOrigin
+	if originalNode == nil || constantTimeEqual(args.Node.SecretID, originalNode.SecretID) {
+		origin = args.Origin
+	}
+	resync, err := n.planResync(args.Node.ID, originalNode, origin)
+	if err != nil {
+		n.logger.Error("resync decision failed", "node_id", args.Node.ID, "error", err)
+		return err
+	}
+	args.ResyncCompleted = resync.outcome == resyncComplete
+
 	// We have a valid node connection, so add the mapping to cache the
 	// connection and allow the server to send RPCs to the client. We only cache
 	// the connection if it is not being forwarded from another server, and
@@ -238,8 +255,20 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 	}
 	reply.NodeModifyIndex = index
 
+	resyncCommitted, err := n.actResync(args.Node.ID, resync, reply)
+	if err != nil {
+		n.logger.Error("resync decision failed", "node_id", args.Node.ID, "error", err)
+		return err
+	}
+	// A full mark carries the evaluations of the node.
+	fullMark := resyncCommitted && origin.AutoResync
+	if resyncCommitted {
+		index = reply.Resync.MarkIndex
+		reply.NodeModifyIndex = index
+	}
+
 	// Check if we should trigger evaluations
-	if shouldCreateNodeEval(originalNode, args.Node) {
+	if !fullMark && shouldCreateNodeEval(originalNode, args.Node) {
 		evalIDs, evalIndex, err := n.createNodeEvals(args.Node, index)
 		if err != nil {
 			n.logger.Error("eval creation failed", "error", err)
@@ -623,6 +652,34 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 		return fmt.Errorf("node not found")
 	}
 
+	// Norca: decide on the origin of the client's state (node_resync.go),
+	// reported by the node itself only. A committed mark changed the node:
+	// go on from the state that has it.
+	var origin *structs.StateOrigin
+	if n.callerIsNode(args, args.NodeID) {
+		origin = args.Origin
+	}
+	resyncCommitted, err := n.resyncDecision(node, origin, reply)
+	if err != nil {
+		n.logger.Error("resync decision failed", "node_id", args.NodeID, "error", err)
+		return err
+	}
+	if resyncCommitted {
+		snap, err = n.srv.fsm.State().Snapshot()
+		if err != nil {
+			return err
+		}
+		node, err = snap.NodeByID(ws, args.NodeID)
+		if err != nil {
+			return err
+		}
+		if node == nil {
+			return fmt.Errorf("node not found")
+		}
+	}
+	// A full mark carries the evaluations of the node.
+	fullMark := resyncCommitted && node.Resync != nil && !node.Resync.Manual
+
 	// We have a valid node connection, so add the mapping to cache the
 	// connection and allow the server to send RPCs to the client. We only cache
 	// the connection if it is not being forwarded from another server, and
@@ -678,8 +735,21 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 		}
 	}
 
+	// Norca: keep the node initializing while it resyncs (an open mark that
+	// is not manual), so nothing is placed on it during the cleanup. Its
+	// allocations are lost, so the check above would let it become ready. A
+	// down or disconnected status (the leader's missed heartbeat) is kept.
+	if args.Status == structs.NodeStatusReady && node.Resync != nil && !node.Resync.Manual {
+		n.logger.Debug("marking node as initializing due to an open resync mark", "node_id", args.NodeID, "status", structs.NodeStatusInit)
+		args.Status = structs.NodeStatusInit
+	}
+
 	// Commit this update via Raft
 	var index uint64
+	if resyncCommitted {
+		index = reply.Resync.MarkIndex
+		reply.NodeModifyIndex = index
+	}
 	if node.Status != args.Status || args.NodeEvent != nil {
 		// Attach an event if we are updating the node status to ready when it
 		// is down via a heartbeat
@@ -698,8 +768,8 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 	}
 
 	// Check if we should trigger evaluations
-	if structs.ShouldDrainNode(args.Status) ||
-		nodeStatusTransitionRequiresEval(args.Status, node.Status) {
+	if !fullMark && (structs.ShouldDrainNode(args.Status) ||
+		nodeStatusTransitionRequiresEval(args.Status, node.Status)) {
 		evalIDs, evalIndex, err := n.createNodeEvals(node, index)
 		if err != nil {
 			n.logger.Error("eval creation failed", "error", err)
@@ -1462,6 +1532,18 @@ func (n *Node) UpdateAlloc(args *structs.AllocUpdateRequest, reply *structs.Gene
 		return fmt.Errorf("evals field must not be set")
 	}
 
+	// Norca: while the node resyncs, an update must not overwrite what the
+	// resync mark made lost (node_resync.go).
+	if node.Resync != nil && !node.Resync.Manual {
+		args.Alloc, err = n.dropResyncLost(args.Alloc)
+		if err != nil {
+			return err
+		}
+		if len(args.Alloc) == 0 {
+			return nil
+		}
+	}
+
 	// Update modified timestamp for client initiated allocation updates
 	now := time.Now()
 	var evals []*structs.Evaluation
@@ -1773,97 +1855,25 @@ func (n *Node) List(args *structs.NodeListRequest,
 // createNodeEvals is used to create evaluations for each alloc on a node.
 // Each Eval is scoped to a job, so we need to potentially trigger many evals.
 func (n *Node) createNodeEvals(node *structs.Node, nodeIndex uint64) ([]string, uint64, error) {
-	nodeID := node.ID
-
 	// Snapshot the state
 	snap, err := n.srv.fsm.State().Snapshot()
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to snapshot state: %v", err)
 	}
 
-	// Find all the allocations for this node
-	allocs, err := snap.AllocsByNode(nil, nodeID)
+	evals, err := n.nodeEvals(snap, node)
 	if err != nil {
-		return nil, 0, fmt.Errorf("failed to find allocs for '%s': %v", nodeID, err)
-	}
-
-	sysJobsIter, err := snap.JobsByScheduler(nil, "system")
-	if err != nil {
-		return nil, 0, fmt.Errorf("failed to find system jobs for '%s': %v", nodeID, err)
-	}
-
-	var sysJobs []*structs.Job
-	for jobI := sysJobsIter.Next(); jobI != nil; jobI = sysJobsIter.Next() {
-		job := jobI.(*structs.Job)
-		// Avoid creating evals for jobs that don't run in this datacenter or
-		// node pool. We could perform an entire feasibility check here, but
-		// datacenter/pool is a good optimization to start with as their
-		// cardinality tends to be low so the check shouldn't add much work.
-		if node.IsInPool(job.NodePool) && node.IsInAnyDC(job.Datacenters) {
-			sysJobs = append(sysJobs, job)
-		}
+		return nil, 0, err
 	}
 
 	// Fast-path if nothing to do
-	if len(allocs) == 0 && len(sysJobs) == 0 {
+	if len(evals) == 0 {
 		return nil, 0, nil
 	}
 
-	// Create an eval for each JobID affected
-	var evals []*structs.Evaluation
-	var evalIDs []string
-	jobIDs := map[structs.NamespacedID]struct{}{}
-	now := time.Now().UTC().UnixNano()
-
-	for _, alloc := range allocs {
-		// Deduplicate on JobID
-		if _, ok := jobIDs[alloc.JobNamespacedID()]; ok {
-			continue
-		}
-		jobIDs[alloc.JobNamespacedID()] = struct{}{}
-
-		// Create a new eval
-		eval := &structs.Evaluation{
-			ID:              uuid.Generate(),
-			Namespace:       alloc.Namespace,
-			Priority:        alloc.Job.Priority,
-			Type:            alloc.Job.Type,
-			TriggeredBy:     structs.EvalTriggerNodeUpdate,
-			JobID:           alloc.JobID,
-			NodeID:          nodeID,
-			NodeModifyIndex: nodeIndex,
-			Status:          structs.EvalStatusPending,
-			CreateTime:      now,
-			ModifyTime:      now,
-		}
-
-		evals = append(evals, eval)
-		evalIDs = append(evalIDs, eval.ID)
-	}
-
-	// Create an evaluation for each system job.
-	for _, job := range sysJobs {
-		// Still dedup on JobID as the node may already have the system job.
-		if _, ok := jobIDs[job.NamespacedID()]; ok {
-			continue
-		}
-		jobIDs[job.NamespacedID()] = struct{}{}
-
-		// Create a new eval
-		eval := &structs.Evaluation{
-			ID:              uuid.Generate(),
-			Namespace:       job.Namespace,
-			Priority:        job.Priority,
-			Type:            job.Type,
-			TriggeredBy:     structs.EvalTriggerNodeUpdate,
-			JobID:           job.ID,
-			NodeID:          nodeID,
-			NodeModifyIndex: nodeIndex,
-			Status:          structs.EvalStatusPending,
-			CreateTime:      now,
-			ModifyTime:      now,
-		}
-		evals = append(evals, eval)
+	evalIDs := make([]string, 0, len(evals))
+	for _, eval := range evals {
+		eval.NodeModifyIndex = nodeIndex
 		evalIDs = append(evalIDs, eval.ID)
 	}
 
@@ -1881,6 +1891,97 @@ func (n *Node) createNodeEvals(node *structs.Node, nodeIndex uint64) ([]string, 
 		return nil, 0, err
 	}
 	return evalIDs, evalIndex, nil
+}
+
+// nodeEvals builds the evaluations of a node from snap: one for each job
+// with an allocation on the node and one for each system job that may run
+// on it. Norca: split from createNodeEvals so that the resync mark carries
+// them (node_resync.go); NodeModifyIndex is left to the caller.
+func (n *Node) nodeEvals(snap *state.StateSnapshot, node *structs.Node) ([]*structs.Evaluation, error) {
+	nodeID := node.ID
+
+	// Find all the allocations for this node
+	allocs, err := snap.AllocsByNode(nil, nodeID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find allocs for '%s': %v", nodeID, err)
+	}
+
+	sysJobsIter, err := snap.JobsByScheduler(nil, "system")
+	if err != nil {
+		return nil, fmt.Errorf("failed to find system jobs for '%s': %v", nodeID, err)
+	}
+
+	var sysJobs []*structs.Job
+	for jobI := sysJobsIter.Next(); jobI != nil; jobI = sysJobsIter.Next() {
+		job := jobI.(*structs.Job)
+		// Avoid creating evals for jobs that don't run in this datacenter or
+		// node pool. We could perform an entire feasibility check here, but
+		// datacenter/pool is a good optimization to start with as their
+		// cardinality tends to be low so the check shouldn't add much work.
+		if node.IsInPool(job.NodePool) && node.IsInAnyDC(job.Datacenters) {
+			sysJobs = append(sysJobs, job)
+		}
+	}
+
+	// Fast-path if nothing to do
+	if len(allocs) == 0 && len(sysJobs) == 0 {
+		return nil, nil
+	}
+
+	// Create an eval for each JobID affected
+	var evals []*structs.Evaluation
+	jobIDs := map[structs.NamespacedID]struct{}{}
+	now := time.Now().UTC().UnixNano()
+
+	for _, alloc := range allocs {
+		// Deduplicate on JobID
+		if _, ok := jobIDs[alloc.JobNamespacedID()]; ok {
+			continue
+		}
+		jobIDs[alloc.JobNamespacedID()] = struct{}{}
+
+		// Create a new eval
+		eval := &structs.Evaluation{
+			ID:          uuid.Generate(),
+			Namespace:   alloc.Namespace,
+			Priority:    alloc.Job.Priority,
+			Type:        alloc.Job.Type,
+			TriggeredBy: structs.EvalTriggerNodeUpdate,
+			JobID:       alloc.JobID,
+			NodeID:      nodeID,
+			Status:      structs.EvalStatusPending,
+			CreateTime:  now,
+			ModifyTime:  now,
+		}
+
+		evals = append(evals, eval)
+	}
+
+	// Create an evaluation for each system job.
+	for _, job := range sysJobs {
+		// Still dedup on JobID as the node may already have the system job.
+		if _, ok := jobIDs[job.NamespacedID()]; ok {
+			continue
+		}
+		jobIDs[job.NamespacedID()] = struct{}{}
+
+		// Create a new eval
+		eval := &structs.Evaluation{
+			ID:          uuid.Generate(),
+			Namespace:   job.Namespace,
+			Priority:    job.Priority,
+			Type:        job.Type,
+			TriggeredBy: structs.EvalTriggerNodeUpdate,
+			JobID:       job.ID,
+			NodeID:      nodeID,
+			Status:      structs.EvalStatusPending,
+			CreateTime:  now,
+			ModifyTime:  now,
+		}
+		evals = append(evals, eval)
+	}
+
+	return evals, nil
 }
 
 // DeriveVaultToken is used by the clients to request wrapped Vault tokens for

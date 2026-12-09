@@ -469,6 +469,9 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	// Periodically publish job status metrics
 	go s.publishJobStatusMetrics(stopCh)
 
+	// Periodically publish the node resync gauges (node_resync.go)
+	go s.publishNodeResyncMetrics(stopCh)
+
 	// Start the built-in autoscaler, if enabled. Its system identity is only
 	// valid on this leader.
 	s.setAutoscalerSecret(uuid.Generate())

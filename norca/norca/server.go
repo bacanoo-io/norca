@@ -139,6 +139,11 @@ type Server struct {
 	restoreResults       restoreResults
 	restoreReconcileLock sync.Mutex
 
+	// nodeResyncLock lets one node resync mark be committed at a time, so
+	// two requests of a node that both found no open mark commit only one
+	// (node_resync.go).
+	nodeResyncLock sync.Mutex
+
 	// restoreBarrier, when set, replaces the Raft barrier that follows a
 	// restore mark (tests).
 	restoreBarrier func(timeout time.Duration) raft.Future
