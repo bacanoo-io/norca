@@ -5,6 +5,7 @@ package state
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -40,7 +41,8 @@ func (s *StateStore) NodeResync(msgType structs.MessageType, index uint64, req *
 
 	if !req.Manual {
 		node.Status = structs.NodeStatusInit
-		node.StatusUpdatedAt = req.UpdatedAt
+		// Seconds, like every StatusUpdatedAt; the request has nanoseconds.
+		node.StatusUpdatedAt = time.Unix(0, req.UpdatedAt).Unix()
 
 		jobs := map[structs.NamespacedID]string{}
 		for _, id := range req.Lost {
@@ -49,7 +51,10 @@ func (s *StateStore) NodeResync(msgType structs.MessageType, index uint64, req *
 				return fmt.Errorf("alloc lookup failed: %w", err)
 			}
 			allocExist, _ := raw.(*structs.Allocation)
-			if allocExist == nil || allocExist.TerminalStatus() {
+			// Only what the client already ended is skipped: an allocation
+			// the server stopped but the client still runs is wiped with the
+			// rest of the client's state, so it is marked lost too.
+			if allocExist == nil || allocExist.ClientTerminalStatus() {
 				continue
 			}
 			alloc := allocExist.CopySkipJob()
@@ -61,6 +66,12 @@ func (s *StateStore) NodeResync(msgType structs.MessageType, index uint64, req *
 				return err
 			}
 			jobs[structs.NamespacedID{Namespace: alloc.Namespace, ID: alloc.JobID}] = ""
+		}
+		// The blocking queries on the allocations index return.
+		if len(jobs) > 0 {
+			if err := txn.Insert("index", &IndexEntry{TableAllocs, index}); err != nil {
+				return fmt.Errorf("index update failed: %w", err)
+			}
 		}
 
 		if len(req.Evals) > 0 {

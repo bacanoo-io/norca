@@ -1055,6 +1055,8 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 			SetMessage(NodeRegisterEventRegistered).
 			SetTimestamp(time.Unix(node.StatusUpdatedAt, 0))
 		node.Events = []*structs.NodeEvent{nodeEvent}
+		// The mark is the server's, like the events: a client cannot set it.
+		node.Resync = nil
 		node.CreateIndex = index
 		node.ModifyIndex = index
 	}

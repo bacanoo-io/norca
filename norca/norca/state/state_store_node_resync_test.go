@@ -73,8 +73,11 @@ func TestStateStore_NodeResync(t *testing.T) {
 	got, err := s.NodeByID(nil, node.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.NodeStatusInit, got.Status)
-	must.Eq(t, req.UpdatedAt, got.StatusUpdatedAt)
+	must.Eq(t, int64(500), got.StatusUpdatedAt, must.Sprint("seconds, like every StatusUpdatedAt"))
 	must.Eq(t, index, got.ModifyIndex)
+	allocsIndex, err := s.Index(TableAllocs)
+	must.NoError(t, err)
+	must.Eq(t, index, allocsIndex)
 	must.NotNil(t, got.Resync)
 	must.Eq(t, index, got.Resync.RequestedIndex)
 	must.Eq(t, "lineage-a", got.Resync.Lineage)
@@ -144,6 +147,9 @@ func TestStateStore_NodeResyncManual(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocClientStatusRunning, g.ClientStatus)
 	must.Eq(t, uint64(3), g.ModifyIndex)
+	allocsIndex, err := s.Index(TableAllocs)
+	must.NoError(t, err)
+	must.Eq(t, uint64(3), allocsIndex, must.Sprint("a manual mark leaves the allocs index"))
 
 	gotEval, err := s.EvalByID(nil, eval.ID)
 	must.NoError(t, err)
@@ -152,6 +158,48 @@ func TestStateStore_NodeResyncManual(t *testing.T) {
 	iter, err := s.GetServiceRegistrationsByNodeID(nil, node.ID)
 	must.NoError(t, err)
 	must.SliceLen(t, 1, iter)
+}
+
+// A stopped allocation the client still runs is marked lost, one the client
+// ended is left, and without a written allocation the allocs index stays.
+func TestStateStore_NodeResyncStoppedButRunning(t *testing.T) {
+	ci.Parallel(t)
+	s := testStateStore(t)
+	node, _, allocs, _ := resyncSetup(t, s)
+
+	stopped := allocs[0].Copy()
+	stopped.DesiredStatus = structs.AllocDesiredStatusStop
+	must.NoError(t, s.UpsertAllocs(structs.MsgTypeTestSetup, 5, []*structs.Allocation{stopped}))
+
+	// Only the client-ended allocation: nothing written, index unchanged.
+	must.NoError(t, s.NodeResync(structs.NodeResyncRequestType, 50, &structs.NodeResyncRequest{
+		NodeID: node.ID, Lineage: "l", Lost: []string{allocs[2].ID}, UpdatedAt: time.Now().UnixNano(),
+	}))
+	idx, err := s.Index(TableAllocs)
+	must.NoError(t, err)
+	must.Eq(t, uint64(5), idx)
+
+	must.NoError(t, s.NodeResync(structs.NodeResyncRequestType, 100, &structs.NodeResyncRequest{
+		NodeID: node.ID, Lineage: "l", Lost: []string{stopped.ID, allocs[2].ID}, UpdatedAt: time.Now().UnixNano(),
+	}))
+	g, err := s.AllocByID(nil, stopped.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.AllocClientStatusLost, g.ClientStatus)
+	must.Eq(t, structs.AllocDesiredStatusStop, g.DesiredStatus)
+	idx, err = s.Index(TableAllocs)
+	must.NoError(t, err)
+	must.Eq(t, uint64(100), idx)
+}
+
+func TestStateStore_UpsertNodeClearsClientResync(t *testing.T) {
+	ci.Parallel(t)
+	s := testStateStore(t)
+	node := mock.Node()
+	node.Resync = &structs.NodeResync{Lineage: "forged"}
+	must.NoError(t, s.UpsertNode(structs.MsgTypeTestSetup, 1, node))
+	got, err := s.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, got.Resync)
 }
 
 func TestStateStore_NodeResyncUnknownNode(t *testing.T) {
