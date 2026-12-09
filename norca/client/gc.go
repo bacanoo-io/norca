@@ -218,18 +218,26 @@ func (a *AllocGarbageCollector) Collect(allocID string) bool {
 
 // CollectAll garbage collects all terminated allocations on a node
 func (a *AllocGarbageCollector) CollectAll() {
+	a.collectAll()
+}
+
+// collectAll is CollectAll that returns the runners whose collection it
+// started. It does not wait for them to be destroyed (Norca).
+func (a *AllocGarbageCollector) collectAll() []interfaces.AllocRunner {
+	var runners []interfaces.AllocRunner
 	for {
 		select {
 		case <-a.shutdownCh:
-			return
+			return runners
 		default:
 		}
 
 		gcAlloc := a.allocRunners.Pop()
 		if gcAlloc == nil {
-			return
+			return runners
 		}
 
+		runners = append(runners, gcAlloc.allocRunner)
 		go a.destroyAllocRunner(gcAlloc.allocID, gcAlloc.allocRunner, "forced full node collection")
 	}
 }
@@ -449,6 +457,15 @@ func (i *IndexedGCAllocPQ) Remove(allocID string) *GCAlloc {
 	}
 
 	return nil
+}
+
+// Clear removes every allocation runner from the queue (Norca).
+func (i *IndexedGCAllocPQ) Clear() {
+	i.pqLock.Lock()
+	defer i.pqLock.Unlock()
+
+	clear(i.index)
+	i.heap = make(GCAllocPQImpl, 0)
 }
 
 func (i *IndexedGCAllocPQ) Length() int {

@@ -87,6 +87,25 @@ func TestIndexedGCAllocPQ(t *testing.T) {
 	}
 }
 
+func TestIndexedGCAllocPQ_Clear(t *testing.T) {
+	ci.Parallel(t)
+
+	pq := NewIndexedGCAllocPQ()
+	first := &emptyAllocRunner{alloc: mock.Alloc()}
+	second := &emptyAllocRunner{alloc: mock.Alloc()}
+	pq.Push(first.alloc.ID, first)
+	pq.Push(second.alloc.ID, second)
+
+	pq.Clear()
+	require.Equal(t, 0, pq.Length())
+	require.Nil(t, pq.Pop())
+	require.Nil(t, pq.Remove(first.alloc.ID))
+
+	// The queue is usable again, also for an allocation it held.
+	require.True(t, pq.Push(first.alloc.ID, first))
+	require.Equal(t, first.alloc.ID, pq.Pop().allocID)
+}
+
 // MockAllocCounter implements AllocCounter interface.
 type MockAllocCounter struct {
 	allocs int

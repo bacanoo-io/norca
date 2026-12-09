@@ -260,6 +260,10 @@ type Client struct {
 	// fit is dropped (the next heartbeat brings it again).
 	resyncReplies chan resyncReply
 
+	// resyncer handles the resync replies: it resyncs the client with a
+	// restored cluster.
+	resyncer *resyncer
+
 	// taskGroupUsage aggregates task group resource usage for the built-in
 	// autoscaler and holds the report allocSync sends next.
 	taskGroupUsage *taskGroupUsageReporter
@@ -631,6 +635,10 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 	case <-time.After(batchFirstFingerprintsProcessingGrace):
 		logger.Warn("batch fingerprint operation timed out; proceeding to register with fingerprinted plugins so far")
 	}
+
+	// Resync with a restored cluster when the leader asks for it.
+	c.resyncer = newResyncer(c)
+	c.shutdownGroup.Go(c.resyncer.run)
 
 	// Register and then start heartbeating to the servers.
 	c.shutdownGroup.Go(c.registerAndHeartbeat)
@@ -2009,9 +2017,9 @@ func (c *Client) startAllocWatcher() {
 // of the watcher is being applied or will be. It does nothing while no
 // watcher runs.
 //
-// The caller must not hold originLock or allocLock: the watcher may be
-// registering the node again (a secret mismatch), and the update being
-// applied takes allocLock.
+// The caller must not hold originLock or allocLock: the watcher may be in
+// an attempt to register the node again (a secret mismatch; its retries
+// end with the stop), and the update being applied takes allocLock.
 func (c *Client) stopAllocWatcher() {
 	// Taking the lock waits for an update being applied (applyAllocUpdate);
 	// the ones after it see that the watcher is no longer the running one.
@@ -2122,14 +2130,33 @@ func (c *Client) triggerNodeEvent(nodeEvent *structs.NodeEvent) {
 // retryRegisterNode is used to register the node or update the registration and
 // retry in case of failure.
 func (c *Client) retryRegisterNode() {
+	c.retryRegister(nil, c.registerNode)
+}
+
+// retryRegisterNodeUntil is retryRegisterNode that also gives up when stop
+// is closed. It reports whether the node registered.
+func (c *Client) retryRegisterNodeUntil(stop <-chan struct{}) bool {
+	return c.retryRegister(stop, c.registerNode)
+}
+
+// retryRegister calls register until it succeeds, the client shuts down or
+// stop is closed (a nil stop is never closed). It reports whether register
+// succeeded.
+func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken string) error) bool {
 
 	authToken := c.getRegistrationToken()
 
 	for {
-		err := c.registerNode(authToken)
+		select {
+		case <-stop:
+			return false
+		default:
+		}
+
+		err := register(authToken)
 		if err == nil {
 			// Registered!
-			return
+			return true
 		}
 
 		retryIntv := registerRetryIntv
@@ -2151,7 +2178,9 @@ func (c *Client) retryRegisterNode() {
 		case <-c.rpcRetryWatcher():
 		case <-time.After(c.retryIntv(retryIntv)):
 		case <-c.shutdownCh:
-			return
+			return false
+		case <-stop:
+			return false
 		}
 	}
 }
@@ -2678,7 +2707,10 @@ OUTER:
 			// can cause the SecretID to be lost
 			if strings.Contains(err.Error(), "node secret ID does not match") {
 				c.logger.Debug("secret mismatch; re-registering node", "error", err)
-				c.retryRegisterNode()
+				// Stop-aware: stopAllocWatcher waits for this watcher.
+				if !c.retryRegisterNodeUntil(w.stop) {
+					return
+				}
 			} else if err != noServersErr && !errors.Is(err, errNotRegistered) {
 				// Waiting for servers or for the node registration is
 				// not logged here; the registration loop logs why.
