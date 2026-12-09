@@ -4,8 +4,10 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,8 +26,12 @@ import (
 	trstate "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/servers"
+	regMock "github.com/bacanoo-io/norca/norca/client/serviceregistration/mock"
 	"github.com/bacanoo-io/norca/norca/client/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/command/agent/consul"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils/catalog"
+	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca"
@@ -404,6 +410,11 @@ type resyncStub struct {
 	// clientAllocsErr.
 	failedAllocs atomic.Int32
 
+	// watchedWithMark counts the Node.GetClientAllocs calls that started
+	// while a mark was open; markReplies the resync replies the stub sent.
+	watchedWithMark atomic.Int32
+	markReplies     atomic.Int32
+
 	// updates counts the Node.UpdateAlloc calls; lateUpdates those that
 	// started while stopped was set.
 	updates     atomic.Int32
@@ -508,6 +519,12 @@ func (s *resyncStub) RPC(method string, args, reply any) error {
 // stub's index is above the request's, otherwise after a short wait with
 // the same index (the client asks again).
 func (s *resyncStub) clientAllocs(req *structs.NodeSpecificRequest, resp *structs.NodeClientAllocsResponse) error {
+	s.mu.Lock()
+	if s.mark != nil {
+		s.watchedWithMark.Add(1)
+	}
+	s.mu.Unlock()
+
 	deadline := time.Now().Add(200 * time.Millisecond)
 	for {
 		s.mu.Lock()
@@ -546,6 +563,7 @@ func (s *resyncStub) setAllocs(allocs ...*structs.Allocation) {
 // markReplyLocked is the leader's reply from the open mark to a request of
 // nodeID that reported origin; s.mu is held.
 func (s *resyncStub) markReplyLocked(nodeID string, origin structs.StateOrigin) *structs.NodeResyncReply {
+	s.markReplies.Add(1)
 	return &structs.NodeResyncReply{
 		NodeID:    nodeID,
 		Reported:  origin,
@@ -1372,6 +1390,259 @@ func TestResyncer_WaitsForRestore(t *testing.T) {
 	pending, err := c.stateDB.GetResyncPending()
 	must.NoError(t, err)
 	must.Nil(t, pending)
+}
+
+// resumeMark is the mark of the resyncs the resume tests leave unfinished.
+const resumeMark = 77
+
+// resumePending is the intent of a resync of resumeMark into lineage-b.
+func resumePending() *cstructs.ResyncPending {
+	return &cstructs.ResyncPending{Lineage: "lineage-b", MarkIndex: resumeMark, StartedAt: time.Now()}
+}
+
+// openResumeMark opens the stub's mark of resumeMark into lineage-b and makes
+// the stub answer as the leader does while it is open. Every allocation
+// update from now on is a late one.
+func openResumeMark(stub *resyncStub) {
+	stub.mu.Lock()
+	stub.mark = &structs.NodeResync{Lineage: "lineage-b", RequestedIndex: resumeMark, Reason: structs.NodeResyncReasonLineage}
+	stub.answerMark = true
+	stub.mu.Unlock()
+	stub.stopped.Store(true)
+}
+
+// restartAfterResyncCrash leaves c as a crash after step 3 of a resync does:
+// the intent is in its state DB and it stops, its tasks going on. Only then
+// the stub's mark is opened, which c would act on by itself. It returns a new
+// client started over c's state with factory (nil: the real alloc runners).
+func restartAfterResyncCrash(t *testing.T, stub *resyncStub, c *Client, factory config.AllocRunnerFactory) *Client {
+	t.Helper()
+	must.NoError(t, c.stateDB.PutResyncPending(resumePending()))
+	must.NoError(t, c.Shutdown())
+	openResumeMark(stub)
+
+	conf := c.GetConfig().Copy()
+	logger := testlog.HCLogger(t)
+	conf.Logger = logger
+	// Plugin instances that were not shut down.
+	conf.PluginLoader = catalog.TestPluginLoaderWithOptions(t, "", conf.Options, nil)
+	conf.PluginSingletonLoader = singleton.NewSingletonLoader(logger, conf.PluginLoader)
+	conf.AllocRunnerFactory = factory
+	restarted, err := NewClient(conf, consul.NewMockCatalog(logger), nil, regMock.NewServiceRegistrationHandler(logger), nil)
+	must.NoError(t, err)
+	t.Cleanup(func() { must.NoError(t, restarted.Shutdown()) })
+	return restarted
+}
+
+// closingAPIListenerRegistrar closes the task API listeners at once. A client
+// stopped as by a crash lives on in the test process with the listeners its
+// runners opened in the tasks' secrets dirs, which would keep those tmpfs
+// mounts busy; a crash closes them.
+type closingAPIListenerRegistrar struct{}
+
+func (closingAPIListenerRegistrar) Serve(_ context.Context, ln net.Listener) error {
+	return ln.Close()
+}
+
+// waitResyncIntentCleared waits until the client's resync intent is cleared.
+func waitResyncIntentCleared(t *testing.T, c *Client) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			pending, err := c.stateDB.GetResyncPending()
+			if err != nil {
+				return err
+			}
+			if pending != nil {
+				return errors.New("the resync intent is still stored")
+			}
+			return nil
+		}),
+		wait.Timeout(60*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+}
+
+// checkResumeComplete checks a client that resumed the resync of resumeMark
+// at its start and finished it, without following the servers before.
+func checkResumeComplete(t *testing.T, stub *resyncStub, c *Client) {
+	t.Helper()
+
+	must.SliceEmpty(t, stub.getNodeRequests(), must.Sprint("the resumed resync asks for no confirmation"))
+	must.Eq(t, 0, stub.watchedWithMark.Load(), must.Sprint("the watcher queried the servers before the resync completed"))
+
+	allocs, allocErrs, err := c.stateDB.GetAllAllocations()
+	must.NoError(t, err)
+	must.SliceEmpty(t, allocs)
+	must.MapEmpty(t, allocErrs)
+	must.MapEmpty(t, c.getAllocRunners())
+
+	lineage, err := c.stateDB.GetClusterLineage()
+	must.NoError(t, err)
+	must.Eq(t, "lineage-b", lineage)
+	last, err := c.stateDB.GetLastResync()
+	must.NoError(t, err)
+	must.NotNil(t, last)
+	must.Eq(t, "lineage-b", last.Lineage)
+	origins := stub.registeredOrigins()
+	must.SliceNotEmpty(t, origins)
+	must.Eq(t, structs.StateOrigin{Lineage: "lineage-b", Index: 0, AutoResync: true}, origins[len(origins)-1],
+		must.Sprint("the client registers with the new lineage from index 0"))
+
+	// The resyncer is done, and a later reply with the mark is a repeat.
+	r := c.resyncer
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return !r.running
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+	r.mu.Lock()
+	markIndex := r.markIndex
+	r.mu.Unlock()
+	must.Eq(t, uint64(resumeMark), markIndex)
+
+	// The watcher runs again.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return c.allocIndex.Load() > 0 }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+
+	// An update queued since the crash would be sent within a few sync
+	// intervals.
+	time.Sleep(5 * allocSyncIntv)
+	must.Eq(t, 0, stub.lateUpdates.Load(), must.Sprint("an allocation update was sent"))
+}
+
+func TestResyncer_ResumeAfterCrashStep3(t *testing.T) {
+	ci.Parallel(t)
+
+	stub := newResyncStub()
+	c1 := newResyncClient(t, stub, nil, func(conf *config.Config) {
+		conf.APIListenerRegistrar = closingAPIListenerRegistrar{}
+	})
+	allocs := []*structs.Allocation{resyncTestAlloc(c1.NodeID(), false), resyncTestAlloc(c1.NodeID(), false)}
+	stub.setAllocs(allocs...)
+	waitAllocsRunning(t, c1, allocs[0].ID, allocs[1].ID)
+
+	allocDir := c1.GetConfig().AllocDir
+	must.NoError(t, os.MkdirAll(filepath.Join(allocDir, "leftover", "local"), 0o755))
+
+	// The restored runners are real ones: their tasks run on.
+	order := &destroyOrder{}
+	c2 := restartAfterResyncCrash(t, stub, c1, order.factory)
+	waitResyncIntentCleared(t, c2)
+
+	for _, alloc := range allocs {
+		order.mu.Lock()
+		ar := order.runners[alloc.ID]
+		order.mu.Unlock()
+		must.NotNil(t, ar, must.Sprintf("allocation %s was not restored", alloc.ID))
+		select {
+		case <-ar.DestroyCh():
+		default:
+			t.Fatalf("the restored runner of allocation %s was not destroyed", alloc.ID)
+		}
+	}
+	checkResumeComplete(t, stub, c2)
+
+	entries, err := os.ReadDir(allocDir)
+	must.NoError(t, err)
+	must.SliceEmpty(t, entries, must.Sprint("the alloc dir is emptied"))
+}
+
+func TestResyncer_ResumeAfterCrashStep6(t *testing.T) {
+	ci.Parallel(t)
+
+	// The crash came after step 6: the allocations are removed.
+	stub := newResyncStub()
+	c1 := newResyncClient(t, stub, nil)
+	nodeID, secretID := c1.NodeID(), c1.secretNodeID()
+
+	c2 := restartAfterResyncCrash(t, stub, c1, nil)
+	waitResyncIntentCleared(t, c2)
+	checkResumeComplete(t, stub, c2)
+
+	must.Eq(t, nodeID, c2.NodeID())
+	must.Eq(t, secretID, c2.secretNodeID())
+	stub.mu.Lock()
+	registered := stub.node.ID
+	stub.mu.Unlock()
+	must.Eq(t, nodeID, registered)
+}
+
+func TestResyncer_ResumeOwnsProcedure(t *testing.T) {
+	ci.Parallel(t)
+
+	// The state of a client that crashed after step 3, with two
+	// allocations. The leader answers its first registration from the open
+	// mark: a reply with the mark the resumed procedure runs for.
+	stub := newResyncStub()
+	allocs := []*structs.Allocation{resyncTestAlloc("", false), resyncTestAlloc("", false)}
+	stub.setAllocs(allocs...)
+	db := state.NewMemDB(testlog.HCLogger(t))
+	stub.mu.Lock()
+	for _, alloc := range stub.allocs {
+		must.NoError(t, db.PutAllocation(alloc.Copy()))
+		must.NoError(t, db.PutTaskRunnerLocalState(alloc.ID, "web", &trstate.LocalState{}))
+	}
+	stub.mu.Unlock()
+	must.NoError(t, db.PutResyncPending(resumePending()))
+	openResumeMark(stub)
+
+	// The destroys wait until the reply was handled.
+	runners := &resyncFakeRunners{gate: make(chan struct{})}
+	c := newResyncClient(t, stub, runners.factory, func(conf *config.Config) {
+		conf.StateDBFactory = func(hclog.Logger, string) (state.StateDB, error) { return db, nil }
+	})
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return stub.markReplies.Load() > 0 }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+	// The registration holds originLock until its response was handled: the
+	// reply was offered to the resyncer.
+	func() {
+		c.originLock.Lock()
+		defer c.originLock.Unlock()
+	}()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return len(c.resyncReplies) == 0 }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	), must.Sprint("the resyncer took the reply"))
+
+	r := c.resyncer
+	r.mu.Lock()
+	running := r.running
+	r.mu.Unlock()
+	must.True(t, running, must.Sprint("the resumed procedure runs"))
+
+	close(runners.gate)
+	waitResyncIntentCleared(t, c)
+	checkResumeComplete(t, stub, c)
+
+	for _, alloc := range allocs {
+		ar := runners.get(alloc.ID)
+		must.NotNil(t, ar, must.Sprintf("allocation %s was not restored", alloc.ID))
+		must.Eq(t, 1, ar.destroys.Load())
+	}
+	resynced := 0
+	for _, origin := range stub.registeredOrigins() {
+		if origin.Lineage == "lineage-b" {
+			resynced++
+		}
+	}
+	must.Eq(t, 1, resynced, must.Sprint("one completing registration"))
+
+	sent := *c.stateOrigin()
+	r.handle(&structs.NodeResyncReply{NodeID: c.NodeID(), Reported: sent, Lineage: "lineage-b", MarkIndex: resumeMark}, &sent)
+	must.SliceEmpty(t, stub.getNodeRequests(), must.Sprint("a later reply with the mark is a repeat"))
 }
 
 func TestResyncer_DestroyTimeout(t *testing.T) {

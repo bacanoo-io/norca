@@ -232,6 +232,78 @@ func TestAllocRunner_Restore_CompletedBatch(t *testing.T) {
 	require.Equal(t, initialRunEvents, events)
 }
 
+// TestAllocRunner_DestroyRestoredNotRun asserts that the destroy of a
+// restored runner whose Run was not called waits for Run: destroyImpl waits
+// for waitCh, which only Run closes. Once Run is called the destroy
+// completes and kills the restored task. A client that resumes a resync
+// (Norca) therefore runs its restored runners before it destroys them.
+func TestAllocRunner_DestroyRestoredNotRun(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]any{"run_for": "1h"}
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc.Copy())
+	defer cleanup()
+	conf.StateDB = state.NewMemDB(conf.Logger)
+
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	go ar.Run()
+	defer destroy(ar)
+	testutil.WaitForResult(func() (bool, error) {
+		s := ar.AllocState()
+		return s.ClientStatus == structs.AllocClientStatusRunning, fmt.Errorf("expected running, got %s", s.ClientStatus)
+	}, func(err error) {
+		must.NoError(t, err)
+	})
+
+	// A crash of the agent: the runner goes, the task and logmon stay.
+	ar.Shutdown()
+	select {
+	case <-ar.ShutdownCh():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the runner took too long to shut down")
+	}
+	ls, _, err := conf.StateDB.GetTaskRunnerState(alloc.ID, task.Name)
+	must.NoError(t, err)
+	must.NotNil(t, ls)
+	logmonReattach := struct{ Pid int }{}
+	must.NoError(t, json.Unmarshal([]byte(ls.Hooks["logmon"].Data["reattach_config"]), &logmonReattach))
+	logmonProc, _ := os.FindProcess(logmonReattach.Pid)
+	must.NoError(t, logmonProc.Signal(syscall.Signal(0)))
+
+	conf2, cleanup2 := testAllocRunnerConfig(t, alloc.Copy())
+	defer cleanup2()
+	conf2.StateDB = conf.StateDB
+	ar2, err := NewAllocRunner(conf2)
+	must.NoError(t, err)
+	must.NoError(t, ar2.Restore())
+
+	start := time.Now()
+	ar2.Destroy()
+	select {
+	case <-ar2.DestroyCh():
+		t.Fatalf("the destroy of a restored runner that was not run completed after %s", time.Since(start))
+	case <-time.After(destroyRestoredNotRunWait):
+	}
+
+	go ar2.Run()
+	select {
+	case <-ar2.DestroyCh():
+	case <-time.After(30 * time.Second):
+		t.Fatal("the destroy did not complete once the runner ran")
+	}
+	must.Error(t, logmonProc.Signal(syscall.Signal(0)), must.Sprint("logmon of the restored task is stopped"))
+}
+
+// destroyRestoredNotRunWait is how long TestAllocRunner_DestroyRestoredNotRun
+// waits for the destroy that must not complete. A probe with 30 s saw it not
+// complete either.
+const destroyRestoredNotRunWait = 5 * time.Second
+
 // TestAllocRunner_PreStartFailuresLeadToFailed asserts that if an alloc
 // prestart hooks failed, then the alloc and subsequent tasks transition
 // to failed state

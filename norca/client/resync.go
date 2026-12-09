@@ -195,15 +195,65 @@ func (r *resyncer) handle(reply *structs.NodeResyncReply, sent *structs.StateOri
 		"mark_index", reply.MarkIndex, "reason", mark.Reason,
 		"allocs", len(c.getAllocRunners()), "lineage", reply.Lineage)
 
-	switch err := r.procedure(p); {
+	r.logResult(reply.MarkIndex, r.procedure(p))
+}
+
+// logResult logs how the procedure of the mark markIndex ended.
+func (r *resyncer) logResult(markIndex uint64, err error) {
+	switch {
 	case err == nil:
 	case errors.Is(err, errResyncRunning):
-		r.logger.Debug("a resync is running", "mark_index", reply.MarkIndex)
+		r.logger.Debug("a resync is running", "mark_index", markIndex)
 	case errors.Is(err, errShuttingDown):
-		r.logger.Info("the resync stopped at the shutdown; it resumes at the next start", "mark_index", reply.MarkIndex)
+		r.logger.Info("the resync stopped at the shutdown; it resumes at the next start", "mark_index", markIndex)
 	default:
-		r.logger.Error("the resync failed", "mark_index", reply.MarkIndex, "error", err)
+		r.logger.Error("the resync failed", "mark_index", markIndex, "error", err)
 	}
+}
+
+// holdForResume prepares the resume of the procedure of p, the intent a
+// restart found in the state DB (failure mode 5.2). The restore calls it
+// before it restores the runners. From here the procedure counts as running,
+// so a reply with p's mark, as the leader gives to the first registration, is
+// a repeat, and no allocation update is sent: the restored runners' updates
+// are dropped. The restore then runs the runners as usual (the destroy of a
+// restored runner waits for its Run) and starts resume; the client's run
+// does not start the watcher, the procedure starts it at its end.
+func (r *resyncer) holdForResume(p *cstructs.ResyncPending) {
+	// Nothing runs a procedure before the restore: replies wait for the
+	// client's run.
+	_ = r.begin(p)
+	r.c.pendingUpdates.suspend()
+}
+
+// resume runs the procedure of p that holdForResume prepared. Step 4 finds no
+// watcher, and step 5 destroys the restored runners.
+func (r *resyncer) resume(p *cstructs.ResyncPending) {
+	defer r.end()
+	r.logger.Warn("resuming a resync a restart interrupted: the restored allocations are stopped and removed",
+		"mark_index", p.MarkIndex, "allocs", len(r.c.getAllocRunners()),
+		"lineage", p.Lineage, "started_at", p.StartedAt)
+	r.logResult(p.MarkIndex, r.steps(p))
+}
+
+// begin marks the procedure of p as running and its mark as the last one
+// started. It returns false while another procedure runs.
+func (r *resyncer) begin(p *cstructs.ResyncPending) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		return false
+	}
+	r.running = true
+	r.markIndex = p.MarkIndex
+	return true
+}
+
+// end marks the running procedure as ended.
+func (r *resyncer) end() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.running = false
 }
 
 // firstRefusal reports whether a refusal of markIndex is the first one, and
@@ -254,26 +304,22 @@ func (r *resyncer) confirm(reply *structs.NodeResyncReply) (*structs.NodeResync,
 	return mark, nil
 }
 
-// procedure runs steps 4 to 9 of the resync of p. Every step can be run
-// again, so a procedure stopped at any point (a shutdown, a crash) resumes
-// from the start. It returns errResyncRunning while another one runs, and
-// errShuttingDown when the client shuts down before it finished; failing
-// state DB writes are retried.
+// procedure runs steps 4 to 9 of the resync of p. It returns
+// errResyncRunning while another one runs, and otherwise what steps returns.
 func (r *resyncer) procedure(p *cstructs.ResyncPending) error {
-	r.mu.Lock()
-	if r.running {
-		r.mu.Unlock()
+	if !r.begin(p) {
 		return errResyncRunning
 	}
-	r.running = true
-	r.markIndex = p.MarkIndex
-	r.mu.Unlock()
-	defer func() {
-		r.mu.Lock()
-		r.running = false
-		r.mu.Unlock()
-	}()
+	defer r.end()
+	return r.steps(p)
+}
 
+// steps runs steps 4 to 9 of the resync of p, which begin marked running.
+// Every step can be run again, so a procedure stopped at any point (a
+// shutdown, a crash) resumes from the start. It returns errShuttingDown when
+// the client shuts down before it finished; failing state DB writes are
+// retried.
+func (r *resyncer) steps(p *cstructs.ResyncPending) error {
 	c := r.c
 	start := time.Now()
 	logger := r.logger.With("mark_index", p.MarkIndex)

@@ -265,10 +265,17 @@ type Client struct {
 	resyncer *resyncer
 
 	// runStartedCh is closed by run once it started the first allocation
-	// watcher. run starts after restoreState returned, which started the
-	// restored runners, so the resyncer, which waits for it, never works on
-	// a half-restored client or a watcher that is about to start.
+	// watcher, or left it to a resumed resync. run starts after restoreState
+	// returned, which started the restored runners, so the resyncer, which
+	// waits for it, never works on a half-restored client or a watcher that
+	// is about to start.
 	runStartedCh chan struct{}
+
+	// resumingResync is set by restoreState when it found a resync intent
+	// and resumes that resync: run then does not start the watcher, the
+	// resumed procedure starts it when it is done. It is written before run
+	// starts and not after.
+	resumingResync bool
 
 	// taskGroupUsage aggregates task group resource usage for the built-in
 	// autoscaler and holds the report allocSync sends next.
@@ -1279,6 +1286,21 @@ func (c *Client) restoreState() error {
 		return nil
 	}
 
+	// A resync a restart interrupted resumes (Norca; failure mode 5.2 of the
+	// design): nothing follows the servers until it is done. Without the
+	// intent, the leader's next reply from the open mark resyncs the client
+	// the usual way.
+	pending, err := c.stateDB.GetResyncPending()
+	if err != nil {
+		c.logger.Error("failed to read the resync intent; a resync it holds runs again at the leader's next reply",
+			"error", err)
+		pending = nil
+	}
+	if pending != nil {
+		c.resyncer.holdForResume(pending)
+		c.resumingResync = true
+	}
+
 	// Restore allocations
 	allocs, allocErrs, err := c.stateDB.GetAllAllocations()
 	if err != nil {
@@ -1378,12 +1400,17 @@ func (c *Client) restoreState() error {
 		c.heartbeatStop.allocHook(alloc)
 	}
 
-	// All allocs restored successfully, run them!
+	// All allocs restored successfully, run them! The runners of a resumed
+	// resync run too: their destroy waits for Run.
 	c.allocLock.Lock()
 	for _, ar := range c.allocs {
 		go ar.Run()
 	}
 	c.allocLock.Unlock()
+
+	if pending != nil {
+		c.shutdownGroup.Go(func() { c.resyncer.resume(pending) })
+	}
 	return nil
 }
 
@@ -1949,10 +1976,14 @@ func (c *Client) periodicSnapshot() {
 // run is a long lived goroutine used to run the client. Shutdown() stops it first
 func (c *Client) run() {
 
-	// Watch for changes in allocations
-	c.startAllocWatcher()
+	// Watch for changes in allocations, unless a resumed resync runs: it
+	// starts the watcher when it is done (Norca).
+	if !c.resumingResync {
+		c.startAllocWatcher()
+	}
 
-	// The restore is done and the watcher runs: the resyncer may start.
+	// The restore is done and the watcher runs, or the resumed resync owns
+	// it: the resyncer may start.
 	close(c.runStartedCh)
 
 	for {
