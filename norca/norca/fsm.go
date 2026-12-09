@@ -465,6 +465,8 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 		return n.applyRestorePending(buf[1:], log.Index)
 	case structs.RestoreReconcileRequestType:
 		return n.applyRestoreReconcile(msgType, buf[1:], log.Index)
+	case structs.NodeResyncRequestType:
+		return n.applyNodeResync(msgType, buf[1:], log.Index)
 	}
 
 	// Check enterprise only message types.
@@ -513,6 +515,9 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 	var opts []state.NodeUpsertOption
 	if req.CreateNodePool {
 		opts = append(opts, state.NodeUpsertWithNodePool)
+	}
+	if req.ResyncCompleted {
+		opts = append(opts, state.NodeUpsertWithResyncCompleted())
 	}
 
 	if err := n.state.UpsertNode(reqType, index, req.Node, opts...); err != nil {

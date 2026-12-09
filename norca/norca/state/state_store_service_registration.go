@@ -132,6 +132,15 @@ func (s *StateStore) DeleteServiceRegistrationByNodeID(
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
+	if err := deleteServiceRegistrationByNodeIDTxn(txn, index, nodeID); err != nil {
+		return err
+	}
+	return txn.Commit()
+}
+
+// deleteServiceRegistrationByNodeIDTxn is DeleteServiceRegistrationByNodeID
+// within a transaction of the caller, which commits it.
+func deleteServiceRegistrationByNodeIDTxn(txn *txn, index uint64, nodeID string) error {
 	iter, err := txn.Get(TableServiceRegistrations, indexNodeID, nodeID)
 	if err != nil {
 		return fmt.Errorf("service registration lookup failed: %v", err)
@@ -167,7 +176,7 @@ func (s *StateStore) DeleteServiceRegistrationByNodeID(
 		return fmt.Errorf("index update failed: %v", err)
 	}
 
-	return txn.Commit()
+	return nil
 }
 
 // GetServiceRegistrations returns an iterator that contains all service

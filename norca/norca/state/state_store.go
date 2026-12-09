@@ -50,7 +50,18 @@ const (
 	// NodeUpsertWithNodePool indicates that the node pool in the node should
 	// be created if it doesn't exist.
 	NodeUpsertWithNodePool NodeUpsertOption = iota
+
+	// nodeUpsertResyncCompleted clears the resync mark of the node; use
+	// NodeUpsertWithResyncCompleted.
+	nodeUpsertResyncCompleted
 )
+
+// NodeUpsertWithResyncCompleted returns the option of the registration that
+// completes the resync of a node: it clears the open mark of the node and
+// records the completion in its events.
+func NodeUpsertWithResyncCompleted() NodeUpsertOption {
+	return nodeUpsertResyncCompleted
+}
 
 const (
 	// NodeEligibilityEventPlanRejectThreshold is the message used when the node
@@ -71,6 +82,18 @@ const (
 	// NodeRegisterEventReregistered is the message used when the node becomes
 	// re-registered.
 	NodeRegisterEventReregistered = "Node re-registered"
+
+	// NodeResyncEventRequired is the message used when the node is marked
+	// for a resync and its allocations are marked lost.
+	NodeResyncEventRequired = "Node resync required: the node's state is of another history, its allocations were marked lost"
+
+	// NodeResyncEventManual is the message used when the node is marked for
+	// a resync that waits for an operator (auto_resync is false).
+	NodeResyncEventManual = "Node resync required: the node's state is of another history, waiting for the operator (auto_resync is false)"
+
+	// NodeResyncEventCompleted is the message used when the node completed
+	// its resync.
+	NodeResyncEventCompleted = "Node resync completed"
 )
 
 // terminate appends the go-memdb terminator character to s.
@@ -955,14 +978,21 @@ func (s *StateStore) UpsertNode(msgType structs.MessageType, index uint64, node 
 		}
 	}
 
-	err := upsertNodeTxn(txn, index, node)
+	err := upsertNodeTxn(txn, index, node, opts...)
 	if err != nil {
 		return nil
 	}
 	return txn.Commit()
 }
 
-func upsertNodeTxn(txn *txn, index uint64, node *structs.Node) error {
+func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpsertOption) error {
+	resyncCompleted := false
+	for _, opt := range opts {
+		if opt == nodeUpsertResyncCompleted {
+			resyncCompleted = true
+		}
+	}
+
 	// Check if the node already exists
 	existing, err := txn.First("nodes", "id", node.ID)
 	if err != nil {
@@ -994,6 +1024,20 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node) error {
 		node.SchedulingEligibility = exist.SchedulingEligibility // Retain the eligibility
 		node.DrainStrategy = exist.DrainStrategy                 // Retain the drain strategy
 		node.LastDrain = exist.LastDrain                         // Retain the drain metadata
+
+		// Retain the resync mark; only the registration that completes the
+		// resync clears it.
+		if resyncCompleted {
+			node.Resync = nil
+			if exist.Resync != nil {
+				appendNodeEvents(index, node, []*structs.NodeEvent{
+					structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemCluster).
+						SetMessage(NodeResyncEventCompleted).
+						SetTimestamp(time.Unix(node.StatusUpdatedAt, 0))})
+			}
+		} else {
+			node.Resync = exist.Resync
+		}
 
 		// Retain the last index the node missed a heartbeat.
 		if node.LastMissedHeartbeatIndex < exist.LastMissedHeartbeatIndex {

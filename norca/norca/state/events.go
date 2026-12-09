@@ -69,6 +69,7 @@ var MsgTypeEvents = map[structs.MessageType]string{
 	structs.SecretLeaseApplyRequestType:         structs.TypeSecretLeaseRenewed,
 	structs.SecretLeasePurgeRequestType:         structs.TypeSecretLeaseDeleted,
 	structs.RestoreReconcileRequestType:         structs.TypeBackupRestoreReconciled,
+	structs.NodeResyncRequestType:               structs.TypeNodeResyncRequired,
 }
 
 func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
@@ -96,9 +97,34 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 					change.Table == TableServiceRegistrations {
 					event.Type = structs.TypeServiceDeregistration
 				}
+				// Norca: the node resync mark writes the node (the default
+				// type), the allocations marked lost, the evaluations of
+				// their jobs and the deleted service registrations of the node.
+				if changes.MsgType == structs.NodeResyncRequestType {
+					switch {
+					case change.Table == TableAllocs:
+						event.Type = structs.TypeAllocationUpdated
+					case change.Table == "evals":
+						event.Type = structs.TypeEvalUpdated
+					case change.Table == TableServiceRegistrations && change.Deleted():
+						event.Type = structs.TypeServiceDeregistration
+					}
+				}
 			}
 			event.Index = changes.Index
 			events = append(events, event)
+
+			// Norca: the registration that completes a resync also publishes
+			// the completion beside the registration.
+			if changes.MsgType == structs.NodeRegisterRequestType && change.Table == "nodes" {
+				before, _ := change.Before.(*structs.Node)
+				after, _ := change.After.(*structs.Node)
+				if before != nil && before.Resync != nil && after != nil && after.Resync == nil {
+					completed := event
+					completed.Type = structs.TypeNodeResyncCompleted
+					events = append(events, completed)
+				}
+			}
 		}
 	}
 	events = append(events, quotaEvents...)
