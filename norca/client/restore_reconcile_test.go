@@ -450,14 +450,22 @@ func TestClient_RestoreBootstrapResyncsItself(t *testing.T) {
 	}, &metaResp))
 	must.Eq(t, "kept", metaResp.Meta["resync"])
 
-	// The old cluster goes on: the client's runner of A reaches an index far
-	// above anything the new cluster will reach soon.
-	bumped := allocA.Copy()
-	must.NoError(t, old.State().UpsertAllocs(structs.MsgTypeTestSetup, 100000, []*structs.Allocation{bumped}))
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
-		ar, err := c1.getAllocRunner(allocA.ID)
-		return err == nil && ar.Alloc().AllocModifyIndex == 100000
-	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+	// The old cluster goes on: in-place updates of the service job (its
+	// priority) raise the index of the client's runner of A above anything
+	// the new cluster reaches before the client comes. Through Raft: an
+	// index written beside it (a state store write) would be above the old
+	// leader's applied index, and the old leader would resync the client by
+	// the index rule.
+	updated := service.Copy()
+	for range 5 {
+		updated = updated.Copy()
+		updated.Priority++
+		register(old, updated)
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			ar, err := c1.getAllocRunner(allocA.ID)
+			return err == nil && ar.Alloc().Job.Priority == updated.Priority
+		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)), must.Sprint("A is updated in place"))
+	}
 
 	// The servers are lost; a new cluster gets the backup.
 	fresh, freshAddr, cleanupFresh := testServer(t, func(c *norca.Config) {
