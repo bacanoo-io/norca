@@ -2224,14 +2224,19 @@ func TestLeader_FillClusterLineage(t *testing.T) {
 	clusterID, err := s1.ClusterID()
 	must.NoError(t, err)
 
-	old := structs.ClusterMetadata{ClusterID: clusterID, CreateTime: 42, RestoreID: "r1"}
-	_, _, err = s1.raftApply(structs.ClusterMetadataRequestType, old)
+	// Metadata from before lineages, written into the store while the server
+	// is not the leader (a Raft apply keeps the struct, so this is how the
+	// old state is made), then the leadership is established again.
+	must.NoError(t, s1.revokeLeadership())
+	index, err := s1.State().LatestIndex()
 	must.NoError(t, err)
+	old := &structs.ClusterMetadata{ClusterID: clusterID, CreateTime: 42, RestoreID: "r1"}
+	must.NoError(t, s1.State().ClusterSetMetadata(index+1, old))
 	meta, err := s1.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.Eq(t, "", meta.Lineage)
 
-	must.NoError(t, s1.fillClusterLineage())
+	must.NoError(t, s1.establishLeadership(make(chan struct{})))
 	meta, err = s1.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.True(t, helper.IsUUID(meta.Lineage))

@@ -1247,6 +1247,40 @@ func TestRestoreReconcile_LineageKeptOnFullRestore(t *testing.T) {
 	must.NotEq(t, "", after.RestoreID, must.Sprint("the reconcile ran"))
 }
 
+// TestRestoreReconcile_MarkWithoutRestoreKeepsLineage: a mark whose restore
+// never replaced the state on this server (the next leader reconciles it) does
+// not change the history: the lineage stays.
+func TestRestoreReconcile_MarkWithoutRestoreKeepsLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	before, err := srv.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", before.Lineage)
+
+	_, _, err = srv.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "mark-only"})
+	must.NoError(t, err)
+	p := srv.fsm.pendingRestoreMark()
+	must.NotNil(t, p)
+	must.False(t, p.preNoted)
+
+	srv.reconcileRestore()
+
+	must.Nil(t, srv.fsm.pendingRestoreMark())
+	after, err := srv.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, "mark-only", after.RestoreID, must.Sprint("the reconcile ran"))
+	must.Eq(t, before.ClusterID, after.ClusterID)
+	must.Eq(t, before.Lineage, after.Lineage)
+}
+
 // TestNodeResync_RestoreBootstrapNewLineage: a restore-bootstrap (a snapshot
 // of another cluster restored into a new one) gives the new cluster a new
 // lineage, the same on every server.

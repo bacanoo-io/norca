@@ -145,17 +145,23 @@ func (s *Server) reconcileRestore() {
 	req.Region = s.Region()
 	// Also for a reconcile with nothing else to write: the lineage is what
 	// tells the clients that their history changed.
-	curMeta, err := cur.ClusterMetadata(nil)
-	if err != nil {
-		logger.Error("failed to reconcile the clients with the restored state", "error", err)
-		s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
-		return
+	// Without a restore that replaced the state on this server (preNoted is
+	// false: the mark was applied and the restore never ran, so the next
+	// leader reconciles the mark) the history did not change, and an empty
+	// lineage keeps the stored one.
+	if p.preNoted {
+		curMeta, err := cur.ClusterMetadata(nil)
+		if err != nil {
+			logger.Error("failed to reconcile the clients with the restored state", "error", err)
+			s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
+			return
+		}
+		var restoredClusterID string
+		if curMeta != nil {
+			restoredClusterID = curMeta.ClusterID
+		}
+		req.Lineage = restoreLineage(p.preClusterID, p.preLineage, restoredClusterID, uuid.Generate)
 	}
-	var restoredClusterID string
-	if curMeta != nil {
-		restoredClusterID = curMeta.ClusterID
-	}
-	req.Lineage = restoreLineage(p.preClusterID, p.preLineage, restoredClusterID, uuid.Generate)
 
 	_, index, err := s.raftApply(structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag, req)
 	if err != nil {
