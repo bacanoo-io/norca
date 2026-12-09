@@ -2192,3 +2192,57 @@ func TestServer_handleEvalBrokerStateChange(t *testing.T) {
 		})
 	}
 }
+
+func TestLeader_ClusterIDHasLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.Build = minClusterIDVersion.String()
+	})
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	_, err := s1.ClusterID()
+	must.NoError(t, err)
+	meta, err := s1.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.True(t, helper.IsUUID(meta.Lineage))
+}
+
+// TestLeader_FillClusterLineage: the leader gives the metadata of a cluster
+// from before lineages one lineage, and leaves the other fields alone.
+func TestLeader_FillClusterLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.Build = minClusterIDVersion.String()
+	})
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+	clusterID, err := s1.ClusterID()
+	must.NoError(t, err)
+
+	old := structs.ClusterMetadata{ClusterID: clusterID, CreateTime: 42, RestoreID: "r1"}
+	_, _, err = s1.raftApply(structs.ClusterMetadataRequestType, old)
+	must.NoError(t, err)
+	meta, err := s1.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, "", meta.Lineage)
+
+	must.NoError(t, s1.fillClusterLineage())
+	meta, err = s1.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.True(t, helper.IsUUID(meta.Lineage))
+	must.Eq(t, "r1", meta.RestoreID)
+	must.Eq(t, int64(42), meta.CreateTime)
+	must.Eq(t, clusterID, meta.ClusterID)
+
+	// A second call keeps the lineage.
+	lineage := meta.Lineage
+	must.NoError(t, s1.fillClusterLineage())
+	meta, err = s1.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, lineage, meta.Lineage)
+}

@@ -35,6 +35,14 @@ type pendingRestore struct {
 	// superseded are the restores whose marks this mark replaced before
 	// they were reconciled; its reconcile resolves them too.
 	superseded []string
+
+	// preClusterID and preLineage are the cluster ID and lineage of the state
+	// before the first restore of the mark, recorded whether or not the
+	// state is kept (preNoted tells a recorded empty value from none). The
+	// reconcile decides the lineage of the restored state from them.
+	preClusterID string
+	preLineage   string
+	preNoted     bool
 }
 
 // applyRestorePending keeps or removes the mark of a restore. The mark is
@@ -67,6 +75,7 @@ func (n *nomadFSM) applyRestorePending(buf []byte, index uint64) interface{} {
 		if p.pre != nil {
 			next.pre, next.restoredIndex = p.pre, p.restoredIndex
 		}
+		next.preClusterID, next.preLineage, next.preNoted = p.preClusterID, p.preLineage, p.preNoted
 	}
 	n.pendingRestore = next
 	return nil
@@ -84,6 +93,14 @@ func (n *nomadFSM) notePendingRestore(old, restored *state.StateStore) {
 	p := n.pendingRestore
 	if p == nil {
 		return
+	}
+	// The history the clients saw, recorded before any early return; a
+	// second restore keeps what the first recorded.
+	if !p.preNoted {
+		p.preNoted = true
+		if meta, err := old.ClusterMetadata(nil); err == nil && meta != nil {
+			p.preClusterID, p.preLineage = meta.ClusterID, meta.Lineage
+		}
 	}
 	if restoreReconciled(restored, p) {
 		n.pendingRestore = nil

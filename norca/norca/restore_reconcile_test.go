@@ -1162,3 +1162,150 @@ func TestBackupEndpoint_FullRestoreBarrierFailure(t *testing.T) {
 	must.Eq(t, structs.AllocDesiredStatusRun, b.DesiredStatus)
 	must.Nil(t, ft.srv.fsm.pendingRestoreMark())
 }
+
+func TestRestoreLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	newID := func() string { return "new-lineage" }
+	tests := []struct {
+		name                          string
+		preClusterID, preLineage, now string
+		want                          string
+	}{
+		{name: "same cluster ID with a lineage keeps it", preClusterID: "c1", preLineage: "l1", now: "c1", want: "l1"},
+		{name: "a different cluster ID gets a new one", preClusterID: "c1", preLineage: "l1", now: "c2", want: "new-lineage"},
+		{name: "an empty cluster ID before gets a new one", preClusterID: "", preLineage: "l1", now: "", want: "new-lineage"},
+		{name: "same cluster ID without a lineage gets a new one", preClusterID: "c1", preLineage: "", now: "c1", want: "new-lineage"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			must.Eq(t, tt.want, restoreLineage(tt.preClusterID, tt.preLineage, tt.now, newID))
+		})
+	}
+}
+
+// TestFSM_RestorePendingMarkRecordsHistory: the mark records the cluster ID
+// and lineage of the state before the restore in every case, also when the
+// restored state is newer and no state of before is kept.
+func TestFSM_RestorePendingMarkRecordsHistory(t *testing.T) {
+	ci.Parallel(t)
+
+	meta := func(fsm *nomadFSM, index uint64) {
+		fsmApply(t, fsm, structs.ClusterMetadataRequestType,
+			structs.ClusterMetadata{ClusterID: "cluster-before", Lineage: "lineage-before", CreateTime: 1}, index)
+	}
+	fsm := testFSM(t)
+	meta(fsm, 500)
+	fsmApply(t, fsm, structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "r1"}, 600)
+
+	ahead := testFSM(t)
+	fsmApply(t, ahead, structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: mock.Node()}, 2000)
+	snap := fsmPersist(t, ahead)
+	fsmRestore(t, fsm, snap)
+
+	p := fsm.pendingRestoreMark()
+	must.NotNil(t, p)
+	must.Nil(t, p.pre, must.Sprint("moved forward: no state of before"))
+	must.Eq(t, "cluster-before", p.preClusterID)
+	must.Eq(t, "lineage-before", p.preLineage)
+
+	// A second mark keeps what the first recorded.
+	fsmApply(t, fsm, structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "r2"}, 2100)
+	p = fsm.pendingRestoreMark()
+	must.Eq(t, "cluster-before", p.preClusterID)
+	must.Eq(t, "lineage-before", p.preLineage)
+}
+
+// TestRestoreReconcile_LineageKeptOnFullRestore: a restore inside the same
+// history keeps its lineage.
+func TestRestoreReconcile_LineageKeptOnFullRestore(t *testing.T) {
+	ci.Parallel(t)
+
+	ft, cleanup := newFullRestoreTest(t, 0)
+	defer cleanup()
+	srv := ft.srv
+
+	before, err := srv.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", before.Lineage)
+
+	record := ft.save()
+	ft.registerJob(mock.Job())
+	requested, err := ft.request(record.ID, ft.root, "global", false)
+	must.NoError(t, err)
+	approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+	must.NoError(t, err)
+	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status,
+		must.Sprint(approved.Restore.StatusDescription))
+
+	after, err := srv.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, before.ClusterID, after.ClusterID)
+	must.Eq(t, before.Lineage, after.Lineage)
+	must.NotEq(t, "", after.RestoreID, must.Sprint("the reconcile ran"))
+}
+
+// TestNodeResync_RestoreBootstrapNewLineage: a restore-bootstrap (a snapshot
+// of another cluster restored into a new one) gives the new cluster a new
+// lineage, the same on every server.
+func TestNodeResync_RestoreBootstrapNewLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	src, cleanupSrc := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanupSrc()
+	testutil.WaitForLeader(t, src.RPC)
+	srcMeta, err := src.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", srcMeta.Lineage)
+	snap, err := snapshot.New(src.logger, src.raft)
+	must.NoError(t, err)
+	defer snap.Close()
+
+	dst, cleanupDst := TestServer(t, func(c *Config) {
+		c.DevMode = false
+		c.DataDir = t.TempDir()
+		c.NumSchedulers = 0
+	})
+	defer cleanupDst()
+	testutil.WaitForLeader(t, dst.RPC)
+	dstBefore, err := dst.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", dstBefore.Lineage)
+
+	streamSnapshotRestore(t, dst, snap)
+
+	after, err := dst.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, srcMeta.ClusterID, after.ClusterID, must.Sprint("the restored state is the backup's cluster"))
+	must.NotEq(t, "", after.Lineage)
+	must.NotEq(t, srcMeta.Lineage, after.Lineage)
+	must.NotEq(t, dstBefore.Lineage, after.Lineage)
+
+	// The value is in the entry: another server that applies the same
+	// restore reconcile ends with the same lineage.
+	req := &structs.RestoreReconcileRequest{RestoreID: after.RestoreID, Lineage: after.Lineage}
+	a, b := testFSM(t), testFSM(t)
+	for _, fsm := range []*nomadFSM{a, b} {
+		fsmApply(t, fsm, structs.ClusterMetadataRequestType,
+			structs.ClusterMetadata{ClusterID: after.ClusterID, Lineage: "old", CreateTime: 1}, 10)
+		fsmApply(t, fsm, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag, req, 20)
+	}
+	for _, fsm := range []*nomadFSM{a, b} {
+		m, err := fsm.State().ClusterMetadata(nil)
+		must.NoError(t, err)
+		must.Eq(t, after.Lineage, m.Lineage)
+	}
+
+	// An entry without a lineage keeps the stored one.
+	fsmApply(t, a, structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestoreReconcileRequest{RestoreID: "next"}, 30)
+	m, err := a.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.Eq(t, after.Lineage, m.Lineage)
+}

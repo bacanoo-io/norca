@@ -372,6 +372,11 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	_, _ = s.ClusterID()
 	// todo: use cluster ID for stuff, later!
 
+	// A state from before lineages gets its lineage once.
+	if err := s.fillClusterLineage(); err != nil {
+		s.logger.Named("core").Error("failed to fill the cluster lineage", "error", err)
+	}
+
 	// Enable the plan queue, since we are now the leader
 	s.planQueue.SetEnabled(true)
 
@@ -2850,7 +2855,7 @@ func (s *Server) generateClusterID() (string, error) {
 		return "", fmt.Errorf("cluster ID cannot be created until all servers are above minimum version %s", minClusterIDVersion)
 	}
 
-	newMeta := structs.ClusterMetadata{ClusterID: uuid.Generate(), CreateTime: time.Now().UnixNano()}
+	newMeta := structs.ClusterMetadata{ClusterID: uuid.Generate(), CreateTime: time.Now().UnixNano(), Lineage: uuid.Generate()}
 	if _, _, err := s.raftApply(structs.ClusterMetadataRequestType, newMeta); err != nil {
 		s.logger.Named("core").Error("failed to create cluster ID", "error", err)
 		return "", fmt.Errorf("failed to create cluster ID: %w", err)
@@ -2858,6 +2863,32 @@ func (s *Server) generateClusterID() (string, error) {
 
 	s.logger.Named("core").Info("established cluster id", "cluster_id", newMeta.ClusterID, "create_time", newMeta.CreateTime)
 	return newMeta.ClusterID, nil
+}
+
+// fillClusterLineage gives the lineage to the metadata of a cluster that has
+// a cluster ID and no lineage (a state from before lineages). The write is a
+// copy of the stored metadata with the lineage set, so the other fields (the
+// restore ID among them) stay. It does nothing without a cluster ID or with a
+// lineage.
+func (s *Server) fillClusterLineage() error {
+	s.clusterIDLock.Lock()
+	defer s.clusterIDLock.Unlock()
+
+	meta, err := s.fsm.State().ClusterMetadata(nil)
+	if err != nil {
+		return fmt.Errorf("failed to read the cluster metadata: %w", err)
+	}
+	if meta == nil || meta.ClusterID == "" || meta.Lineage != "" {
+		return nil
+	}
+
+	filled := *meta
+	filled.Lineage = uuid.Generate()
+	if _, _, err := s.raftApply(structs.ClusterMetadataRequestType, filled); err != nil {
+		return fmt.Errorf("failed to set the cluster lineage: %w", err)
+	}
+	s.logger.Named("core").Info("established cluster lineage", "cluster_id", filled.ClusterID, "lineage", filled.Lineage)
+	return nil
 }
 
 // handleEvalBrokerStateChange handles changing the evalBroker and blockedEvals

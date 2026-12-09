@@ -176,8 +176,12 @@ func (s *StateStore) RestoreReconcile(msgType structs.MessageType, index uint64,
 	if raw, err := txn.First("cluster_meta", "id"); err != nil {
 		return fmt.Errorf("failed cluster meta lookup: %w", err)
 	} else if meta, _ := raw.(*structs.ClusterMetadata); meta != nil {
+		lineage := req.Lineage
+		if lineage == "" {
+			lineage = meta.Lineage
+		}
 		meta = &structs.ClusterMetadata{ClusterID: meta.ClusterID, CreateTime: meta.CreateTime,
-			RestoreID: req.RestoreID, SupersededRestoreIDs: req.Superseded}
+			RestoreID: req.RestoreID, SupersededRestoreIDs: req.Superseded, Lineage: lineage}
 		if err := txn.Insert("cluster_meta", meta); err != nil {
 			return fmt.Errorf("set cluster metadata failed: %w", err)
 		}

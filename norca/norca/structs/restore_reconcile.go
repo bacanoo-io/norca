@@ -113,8 +113,9 @@ type RestoreReconcileRequest struct {
 }
 
 // Empty reports whether the reconcile only touches the allocations and the
-// indexes (it has nothing from the state of before the restore).
+// indexes (it has nothing from the state of before the restore). A lineage is
+// something to write.
 func (r *RestoreReconcileRequest) Empty() bool {
-	return len(r.ClientUpdates) == 0 && len(r.Lost) == 0 && len(r.Stopped) == 0 &&
+	return r.Lineage == "" && len(r.ClientUpdates) == 0 && len(r.Lost) == 0 && len(r.Stopped) == 0 &&
 		len(r.StoppedEvals) == 0 && len(r.Evals) == 0 && len(r.Variables) == 0
 }

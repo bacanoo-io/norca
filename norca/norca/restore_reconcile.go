@@ -143,6 +143,19 @@ func (s *Server) reconcileRestore() {
 	req.PrepareIndex = p.prepareIndex
 	req.Superseded = p.superseded
 	req.Region = s.Region()
+	// Also for a reconcile with nothing else to write: the lineage is what
+	// tells the clients that their history changed.
+	curMeta, err := cur.ClusterMetadata(nil)
+	if err != nil {
+		logger.Error("failed to reconcile the clients with the restored state", "error", err)
+		s.restoreResults.set(p.restoreID, "the clients were not reconciled with the restored state: "+err.Error())
+		return
+	}
+	var restoredClusterID string
+	if curMeta != nil {
+		restoredClusterID = curMeta.ClusterID
+	}
+	req.Lineage = restoreLineage(p.preClusterID, p.preLineage, restoredClusterID, uuid.Generate)
 
 	_, index, err := s.raftApply(structs.RestoreReconcileRequestType|structs.IgnoreUnknownTypeFlag, req)
 	if err != nil {
@@ -155,6 +168,18 @@ func (s *Server) reconcileRestore() {
 		"allocations_completed", stats.completed, "client_updates", len(req.ClientUpdates),
 		"evaluations", len(req.Evals), "variables", len(req.Variables))
 	s.restoreResults.set(p.restoreID, restoreReconcileSummary(stats, p.pre != nil))
+}
+
+// restoreLineage decides the lineage of a restored state. A restore inside
+// the same history (the cluster ID of before is the restored one and had a
+// lineage) keeps the lineage its clients saw; any other restore (a
+// restore-bootstrap, a restore of another cluster's backup, a state without a
+// cluster ID or lineage before) starts a new history, with newID().
+func restoreLineage(preClusterID, preLineage, restoredClusterID string, newID func() string) string {
+	if preClusterID != "" && preClusterID == restoredClusterID && preLineage != "" {
+		return preLineage
+	}
+	return newID()
 }
 
 // restoreReconcileStats counts what a reconcile does with the allocations:
