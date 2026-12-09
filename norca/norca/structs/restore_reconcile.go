@@ -60,6 +60,10 @@ type RestoreReconcileRequest struct {
 	RestoreID    string
 	PrepareIndex uint64
 
+	// Lineage is the lineage of the restored state, which the reconcile
+	// writes into the cluster metadata.
+	Lineage string
+
 	// Superseded are the restores whose marks the mark of this one replaced
 	// before they were reconciled: this reconcile resolves them too.
 	Superseded []string

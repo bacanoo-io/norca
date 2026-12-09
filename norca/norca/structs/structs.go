@@ -208,6 +208,9 @@ const (
 	// sent with the IgnoreUnknownTypeFlag set.
 	RestorePendingRequestType   MessageType = 118
 	RestoreReconcileRequestType MessageType = 119
+	// Norca node resync (120): the mark that a client resyncs with this
+	// cluster. Sent with the IgnoreUnknownTypeFlag set.
+	NodeResyncRequestType MessageType = 120
 )
 
 const (
@@ -694,6 +697,13 @@ type NodeRegisterRequest struct {
 	Node      *Node
 	NodeEvent *NodeEvent
 
+	// Origin (Norca) is the state origin the client reports.
+	Origin *StateOrigin
+
+	// ResyncCompleted (Norca) is set by the leader only: the registration
+	// completes the node's open resync mark.
+	ResyncCompleted bool
+
 	// CreateNodePool is used to indicate that the node's node pool should be
 	// create along with the node registration if it doesn't exist.
 	CreateNodePool bool
@@ -745,6 +755,9 @@ type NodeUpdateStatusRequest struct {
 	Status    string
 	NodeEvent *NodeEvent
 	UpdatedAt int64
+
+	// Origin (Norca) is the state origin the client reports.
+	Origin *StateOrigin
 	WriteRequest
 }
 
@@ -1396,6 +1409,10 @@ type ClusterMetadata struct {
 	// reconcile resolved them too.
 	RestoreID            string
 	SupersededRestoreIDs []string
+
+	// Lineage (Norca) names the history of this state; a restore keeps the
+	// lineage of the restored state and clients compare it with their own.
+	Lineage string
 }
 
 // DeriveVaultTokenRequest is used to request wrapped Vault tokens for the
@@ -1711,6 +1728,11 @@ type NodeUpdateResponse struct {
 	// Node.UpdateAlloc. Zero (old servers, or the built-in autoscaler is
 	// disabled) means the client does not collect or send it.
 	TaskGroupUsageInterval time.Duration
+
+	// Resync (Norca) tells the client that its node carries an open resync
+	// mark; Lineage is the lineage of this cluster's state.
+	Resync  *NodeResyncReply
+	Lineage string
 
 	QueryMeta
 }
@@ -2369,6 +2391,11 @@ type Node struct {
 	// updatedd its allocations status.
 	LastAllocUpdateIndex uint64
 
+	// Resync (Norca) is the open mark that the client must resync with this
+	// cluster (it reported the state of another history after a restore);
+	// nil when there is none.
+	Resync *NodeResync
+
 	// Raft Indexes
 	CreateIndex uint64
 	ModifyIndex uint64
@@ -2464,6 +2491,7 @@ func (n *Node) Copy() *Node {
 	nn.HostVolumes = helper.DeepCopyMap(n.HostVolumes)
 	nn.HostNetworks = helper.DeepCopyMap(n.HostNetworks)
 	nn.LastDrain = nn.LastDrain.Copy()
+	nn.Resync = nn.Resync.Copy()
 	return &nn
 }
 

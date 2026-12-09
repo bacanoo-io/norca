@@ -170,7 +170,7 @@ jobs:
         working-directory: norca
         run: |
           go test -count=1 -tags codegen_generated ./norca/ \
-            -run 'RPC_MsgpackRoundTrip|TestRPCTypes_ShadowTheGeneratedCodec|TestRigger_StackRequestForwardedWithFiles|TestFSM_RestorePendingMark|TestBuildRestoreReconcile|ClientView|TestRestoreReconcile_'
+            -run 'RPC_MsgpackRoundTrip|TestRPCTypes_ShadowTheGeneratedCodec|TestRigger_StackRequestForwardedWithFiles|TestFSM_RestorePendingMark|TestBuildRestoreReconcile|ClientView|TestRestoreReconcile_|TestNodeResync_'
       - name: uBixVault subtree adapted to the norca module
         # norca/secretstore/ubix must match what norca/tools/ubixsync makes
         # of it (no unused upstream code, rewritten imports, current facades).
