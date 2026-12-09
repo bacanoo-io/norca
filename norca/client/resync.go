@@ -89,7 +89,20 @@ func newResyncer(c *Client) *resyncer {
 // run handles the leader's resync replies until the client shuts down. A
 // procedure runs in this goroutine: the replies that arrive meanwhile wait
 // in the channel (or are dropped when it is full) and are repeats.
+//
+// It handles none before the client's run started (runStartedCh): the
+// first registration, which may already bring a reply, runs while the
+// state is restored, and the procedure must see every restored runner and
+// a running watcher to stop. A reply waits in the channel meanwhile; its
+// echo is checked against the origin stored with it, and the mark is read
+// again by the confirmation.
 func (r *resyncer) run() {
+	select {
+	case <-r.c.runStartedCh:
+	case <-r.c.shutdownCh:
+		return
+	}
+
 	for {
 		select {
 		case rr := <-r.c.resyncReplies:
@@ -414,28 +427,36 @@ func (r *resyncer) destroyWave(logger hclog.Logger, wave []interfaces.AllocRunne
 	return nil
 }
 
-// destroyTimeoutOf is how long the runner has to be destroyed: the longest
-// kill timeout of its group, capped by the client's max_kill_timeout, plus
-// resyncDestroyGrace.
+// destroyTimeoutOf is how long the runner has to be destroyed: what its
+// group takes to stop normally, plus resyncDestroyGrace. A group stops after
+// its shutdown_delay, and each task after its own shutdown_delay and its
+// kill timeout (capped by the client's max_kill_timeout), so that is the
+// group's delay plus the longest delay and kill timeout of a task. A long
+// shutdown_delay thus does not raise a false "resync blocked".
 func (r *resyncer) destroyTimeoutOf(ar interfaces.AllocRunner) time.Duration {
 	if r.destroyTimeout != nil {
 		return r.destroyTimeout(ar)
 	}
 	maxKill := r.c.GetConfig().MaxKillTimeout
-	var longest time.Duration
+	var stop time.Duration
 	alloc := ar.Alloc()
 	if alloc != nil && alloc.Job != nil {
 		if tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup); tg != nil {
+			var longestTask time.Duration
 			for _, task := range tg.Tasks {
 				kill := task.KillTimeout
 				if maxKill > 0 {
 					kill = min(kill, maxKill)
 				}
-				longest = max(longest, kill)
+				longestTask = max(longestTask, task.ShutdownDelay+kill)
+			}
+			stop = longestTask
+			if tg.ShutdownDelay != nil {
+				stop += *tg.ShutdownDelay
 			}
 		}
 	}
-	return longest + resyncDestroyGrace
+	return stop + resyncDestroyGrace
 }
 
 // waitDestroyed waits until the runner is destroyed. At the deadline the

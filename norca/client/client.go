@@ -264,6 +264,12 @@ type Client struct {
 	// restored cluster.
 	resyncer *resyncer
 
+	// runStartedCh is closed by run once it started the first allocation
+	// watcher. run starts after restoreState returned, which started the
+	// restored runners, so the resyncer, which waits for it, never works on
+	// a half-restored client or a watcher that is about to start.
+	runStartedCh chan struct{}
+
 	// taskGroupUsage aggregates task group resource usage for the built-in
 	// autoscaler and holds the report allocSync sends next.
 	taskGroupUsage *taskGroupUsageReporter
@@ -441,6 +447,7 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		pendingUpdates:       newPendingClientUpdates(),
 		allocUpdatesCh:       make(chan *allocUpdates, 8),
 		resyncReplies:        make(chan resyncReply, 1),
+		runStartedCh:         make(chan struct{}),
 		taskGroupUsage:       newTaskGroupUsageReporter(),
 		shutdownCh:           make(chan struct{}),
 		triggerDiscoveryCh:   make(chan struct{}),
@@ -1944,6 +1951,9 @@ func (c *Client) run() {
 
 	// Watch for changes in allocations
 	c.startAllocWatcher()
+
+	// The restore is done and the watcher runs: the resyncer may start.
+	close(c.runStartedCh)
 
 	for {
 		select {

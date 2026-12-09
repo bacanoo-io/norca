@@ -21,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	trstate "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/servers"
 	"github.com/bacanoo-io/norca/norca/client/state"
@@ -393,6 +394,12 @@ type resyncStub struct {
 	getNodes        []structs.NodeSpecificRequest
 	events          []*structs.NodeEvent
 
+	// answerMark makes the stub answer as the leader does while a mark is
+	// open: a registration or heartbeat with another lineage gets the
+	// resync reply, and the registration with the mark's lineage completes
+	// the resync (the mark is cleared and the lost allocations go).
+	answerMark bool
+
 	// failedAllocs counts the Node.GetClientAllocs calls answered with
 	// clientAllocsErr.
 	failedAllocs atomic.Int32
@@ -433,9 +440,26 @@ func (s *resyncStub) RPC(method string, args, reply any) error {
 			return s.registerErr
 		}
 		s.node = req.Node.Copy()
-		*reply.(*structs.NodeUpdateResponse) = resyncStubResponse()
+		resp := resyncStubResponse()
+		if s.answerMark && s.mark != nil && req.Origin != nil {
+			if req.Origin.Lineage == s.mark.Lineage {
+				s.mark = nil
+				s.allocs = make(map[string]*structs.Allocation)
+				s.index++
+			} else {
+				resp.Resync = s.markReplyLocked(req.Node.ID, *req.Origin)
+			}
+		}
+		*reply.(*structs.NodeUpdateResponse) = resp
 	case "Node.UpdateStatus":
-		*reply.(*structs.NodeUpdateResponse) = resyncStubResponse()
+		req := args.(*structs.NodeUpdateStatusRequest)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		resp := resyncStubResponse()
+		if s.answerMark && s.mark != nil && req.Origin != nil && req.Origin.Lineage != s.mark.Lineage {
+			resp.Resync = s.markReplyLocked(req.NodeID, *req.Origin)
+		}
+		*reply.(*structs.NodeUpdateResponse) = resp
 	case "Node.GetClientAllocs":
 		return s.clientAllocs(args.(*structs.NodeSpecificRequest), reply.(*structs.NodeClientAllocsResponse))
 	case "Alloc.GetAllocs":
@@ -519,6 +543,17 @@ func (s *resyncStub) setAllocs(allocs ...*structs.Allocation) {
 	}
 }
 
+// markReplyLocked is the leader's reply from the open mark to a request of
+// nodeID that reported origin; s.mu is held.
+func (s *resyncStub) markReplyLocked(nodeID string, origin structs.StateOrigin) *structs.NodeResyncReply {
+	return &structs.NodeResyncReply{
+		NodeID:    nodeID,
+		Reported:  origin,
+		Lineage:   s.mark.Lineage,
+		MarkIndex: s.mark.RequestedIndex,
+	}
+}
+
 // markResync opens a resync mark of the client's node into lineage and
 // returns the leader's reply to the client's current origin.
 func (s *resyncStub) markResync(c *Client, lineage string, markIndex uint64) *structs.NodeResyncReply {
@@ -566,8 +601,9 @@ func (s *resyncStub) nodeEvents() []*structs.NodeEvent {
 }
 
 // newResyncClient starts a client (not in dev mode, so its state persists)
-// on the stub and waits until it registered.
-func newResyncClient(t *testing.T, stub *resyncStub, factory config.AllocRunnerFactory) *Client {
+// on the stub and waits until it registered. opts change its configuration
+// further.
+func newResyncClient(t *testing.T, stub *resyncStub, factory config.AllocRunnerFactory, opts ...func(*config.Config)) *Client {
 	t.Helper()
 	c, cleanup := TestClient(t, func(conf *config.Config) {
 		conf.DevMode = false
@@ -575,6 +611,9 @@ func newResyncClient(t *testing.T, stub *resyncStub, factory config.AllocRunnerF
 		conf.RPCHandler = stub
 		if factory != nil {
 			conf.AllocRunnerFactory = factory
+		}
+		for _, opt := range opts {
+			opt(conf)
 		}
 	})
 	t.Cleanup(func() { must.NoError(t, cleanup()) })
@@ -621,13 +660,26 @@ func TestClient_StopAllocWatcherWhileReregistering(t *testing.T) {
 }
 
 // resyncFakeRunner is an alloc runner without tasks that counts its
-// destroys. With a gate, a destroy completes only once the gate is closed.
+// destroys. With a gate, a destroy completes only once the gate is closed;
+// with a restoreGate, so does Restore.
 type resyncFakeRunner struct {
 	*emptyAllocRunner
-	gate      <-chan struct{}
-	destroys  atomic.Int32
-	once      sync.Once
-	destroyed chan struct{}
+	gate        <-chan struct{}
+	restoreGate <-chan struct{}
+	restoring   *atomic.Int32
+	destroys    atomic.Int32
+	once        sync.Once
+	destroyed   chan struct{}
+}
+
+func (ar *resyncFakeRunner) Restore() error {
+	if ar.restoring != nil {
+		ar.restoring.Add(1)
+	}
+	if ar.restoreGate != nil {
+		<-ar.restoreGate
+	}
+	return nil
 }
 
 func newResyncFakeRunner(conf *config.AllocRunnerConfig, gate <-chan struct{}) *resyncFakeRunner {
@@ -672,15 +724,20 @@ func (ar *resyncFakeRunner) IsDestroyed() bool {
 }
 
 // resyncFakeRunners is an alloc runner factory of resyncFakeRunners that
-// share a gate (nil: none).
+// share a gate and a restore gate (nil: none); restoring counts the
+// restores begun.
 type resyncFakeRunners struct {
-	gate    chan struct{}
-	mu      sync.Mutex
-	runners map[string]*resyncFakeRunner
+	gate        chan struct{}
+	restoreGate chan struct{}
+	restoring   atomic.Int32
+	mu          sync.Mutex
+	runners     map[string]*resyncFakeRunner
 }
 
 func (f *resyncFakeRunners) factory(conf *config.AllocRunnerConfig) (interfaces.AllocRunner, error) {
 	ar := newResyncFakeRunner(conf, f.gate)
+	ar.restoreGate = f.restoreGate
+	ar.restoring = &f.restoring
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.runners == nil {
@@ -1247,6 +1304,151 @@ func TestResyncer_WaitsForCollectedRunners(t *testing.T) {
 		t.Fatal("the resync did not finish once the collected runner was destroyed")
 	}
 	must.Eq(t, 0, c.garbageCollector.allocRunners.Length())
+}
+
+func TestResyncer_WaitsForRestore(t *testing.T) {
+	ci.Parallel(t)
+
+	// The state of a client restarted after a restore-bootstrap: two
+	// allocations, which the servers list unchanged (lost, in truth) until
+	// the resync completes. The leader answers the first registration from
+	// the open mark.
+	stub := newResyncStub()
+	allocs := []*structs.Allocation{resyncTestAlloc("", false), resyncTestAlloc("", false)}
+	stub.setAllocs(allocs...)
+	db := state.NewMemDB(testlog.HCLogger(t))
+	stub.mu.Lock()
+	for _, alloc := range stub.allocs {
+		must.NoError(t, db.PutAllocation(alloc.Copy()))
+		must.NoError(t, db.PutTaskRunnerLocalState(alloc.ID, "web", &trstate.LocalState{}))
+	}
+	stub.mark = &structs.NodeResync{Lineage: "lineage-b", RequestedIndex: 77, Reason: structs.NodeResyncReasonLineage}
+	stub.answerMark = true
+	stub.mu.Unlock()
+
+	// The restore is slow: it waits until the reply has been offered for a
+	// while.
+	runners := &resyncFakeRunners{restoreGate: make(chan struct{})}
+	var readsBeforeRestore atomic.Int32
+	readsBeforeRestore.Store(-1)
+	go func() {
+		deadline := time.Now().Add(30 * time.Second)
+		for (stub.registerCount() == 0 || runners.restoring.Load() == 0) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(300 * time.Millisecond)
+		readsBeforeRestore.Store(int32(len(stub.getNodeRequests())))
+		close(runners.restoreGate)
+	}()
+
+	c := newResyncClient(t, stub, runners.factory, func(conf *config.Config) {
+		conf.StateDBFactory = func(hclog.Logger, string) (state.StateDB, error) { return db, nil }
+	})
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			last, err := c.stateDB.GetLastResync()
+			if err != nil {
+				return err
+			}
+			if last == nil {
+				return errors.New("no resync completed")
+			}
+			return nil
+		}),
+		wait.Timeout(30*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.Eq(t, 0, readsBeforeRestore.Load(), must.Sprint("the resync started before the restore finished"))
+	for _, alloc := range allocs {
+		ar := runners.get(alloc.ID)
+		must.NotNil(t, ar, must.Sprintf("allocation %s was not restored", alloc.ID))
+		must.True(t, ar.IsDestroyed(), must.Sprintf("restored runner %s not destroyed", alloc.ID))
+	}
+	must.MapEmpty(t, c.getAllocRunners())
+	stored, _, err := c.stateDB.GetAllAllocations()
+	must.NoError(t, err)
+	must.SliceEmpty(t, stored)
+	pending, err := c.stateDB.GetResyncPending()
+	must.NoError(t, err)
+	must.Nil(t, pending)
+}
+
+func TestResyncer_DestroyTimeout(t *testing.T) {
+	ci.Parallel(t)
+
+	type task struct{ kill, delay time.Duration }
+	cases := []struct {
+		name       string
+		tasks      []task
+		groupDelay time.Duration
+		maxKill    time.Duration
+		noJob      bool
+		want       time.Duration
+	}{
+		{
+			name:    "the longest kill timeout",
+			tasks:   []task{{kill: 5 * time.Second}, {kill: 20 * time.Second}},
+			maxKill: 30 * time.Second,
+			want:    20*time.Second + resyncDestroyGrace,
+		},
+		{
+			name:    "capped by max_kill_timeout",
+			tasks:   []task{{kill: 2 * time.Minute}},
+			maxKill: 30 * time.Second,
+			want:    30*time.Second + resyncDestroyGrace,
+		},
+		{
+			name:  "no max_kill_timeout",
+			tasks: []task{{kill: 2 * time.Minute}},
+			want:  2*time.Minute + resyncDestroyGrace,
+		},
+		{
+			name:    "a task's shutdown delay",
+			tasks:   []task{{kill: 5 * time.Second, delay: 40 * time.Second}, {kill: 20 * time.Second}},
+			maxKill: 30 * time.Second,
+			want:    45*time.Second + resyncDestroyGrace,
+		},
+		{
+			name:       "the group's shutdown delay",
+			tasks:      []task{{kill: 5 * time.Second, delay: 10 * time.Second}},
+			groupDelay: time.Minute,
+			maxKill:    30 * time.Second,
+			want:       time.Minute + 15*time.Second + resyncDestroyGrace,
+		},
+		{
+			name:  "no job",
+			noJob: true,
+			want:  resyncDestroyGrace,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newOriginTestClient(t)
+			c.config.MaxKillTimeout = tc.maxKill
+			r := newResyncer(c)
+
+			alloc := mock.Alloc()
+			if tc.noJob {
+				alloc.Job = nil
+			} else {
+				tg := alloc.Job.TaskGroups[0]
+				template := tg.Tasks[0]
+				tg.Tasks = nil
+				for i, spec := range tc.tasks {
+					task := template.Copy()
+					task.Name = fmt.Sprintf("task-%d", i)
+					task.KillTimeout = spec.kill
+					task.ShutdownDelay = spec.delay
+					tg.Tasks = append(tg.Tasks, task)
+				}
+				if tc.groupDelay > 0 {
+					tg.ShutdownDelay = pointer.Of(tc.groupDelay)
+				}
+			}
+			must.Eq(t, tc.want, r.destroyTimeoutOf(&emptyAllocRunner{alloc: alloc}))
+		})
+	}
 }
 
 func TestAllocProvidesCSIPlugin(t *testing.T) {
