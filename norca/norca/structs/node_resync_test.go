@@ -27,7 +27,7 @@ func TestNode_CopyResync(t *testing.T) {
 	}
 }
 
-func TestNodeResyncRequest_MsgpackRoundTrip(t *testing.T) {
+func TestNodeResync_RequestMsgpackRoundTrip(t *testing.T) {
 	t.Parallel()
 
 	req := &NodeResyncRequest{
