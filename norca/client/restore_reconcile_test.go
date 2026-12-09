@@ -4,11 +4,11 @@
 package client
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,27 +18,47 @@ import (
 	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 )
 
-// TestClient_FullRestoreReconcile runs a job on a client, backs the state up,
-// replaces the allocation of the job (stopped after the backup, a new one
-// placed), and restores the backup in full (the lab run 20261205-113803 of
-// the case gate): the client stops the allocation placed after the backup,
-// and the allocation of the backup, which its client stopped, is replaced
-// by one that runs.
-func TestClient_FullRestoreReconcile(t *testing.T) {
-	ci.Parallel(t)
+// fullRestoreRun is what runFullRestore leaves to the checks of a test.
+type fullRestoreRun struct {
+	srv *norca.Server
+	c1  *Client
+
+	// allocA runs at the backup and is stopped after it, allocB replaces
+	// it, and allocC replaces allocA after the restore.
+	allocA, allocB, allocC *structs.Allocation
+
+	// before are the client's runners right before the restore.
+	before map[string]interfaces.AllocRunner
+
+	// sub follows the Node topic of the restored state from right after
+	// the restore.
+	sub *stream.Subscription
+}
+
+// runFullRestore runs a job on a client, backs the state up, replaces the
+// allocation of the job (stopped after the backup, a new one placed), and
+// restores the backup in full (the lab run 20261205-113803 of the case
+// gate): the client stops the allocation placed after the backup, and the
+// allocation of the backup, which its client stopped, is replaced by one
+// that runs. cb configures the client.
+func runFullRestore(t *testing.T, cb func(*config.Config)) *fullRestoreRun {
+	t.Helper()
 
 	s3 := s3fake.New()
-	defer s3.Close()
+	t.Cleanup(s3.Close)
 	identity, err := age.GenerateX25519Identity()
 	must.NoError(t, err)
 
@@ -55,15 +75,18 @@ func TestClient_FullRestoreReconcile(t *testing.T) {
 		}}
 		c.Backup = cfg
 	})
-	defer cleanupS()
+	t.Cleanup(cleanupS)
 	testutil.WaitForLeader(t, srv.RPC)
 
 	c1, cleanupC := TestClient(t, func(c *config.Config) {
 		c.DevMode = false
 		c.RPCHandler = srv
 		c.ACLEnabled = true
+		if cb != nil {
+			cb(c)
+		}
 	})
-	defer func() { _ = cleanupC() }()
+	t.Cleanup(func() { _ = cleanupC() })
 	waitTilNodeReady(c1, t)
 
 	write := func(token *structs.ACLToken) structs.WriteRequest {
@@ -133,6 +156,7 @@ func TestClient_FullRestoreReconcile(t *testing.T) {
 	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)), must.Sprint("the client stops A"))
 
 	// The full restore of the backup: A runs in it, B is not in it.
+	before := c1.getAllocRunners()
 	var requested structs.BackupRestoreResponse
 	must.NoError(t, srv.RPC("Backup.Restore", &structs.BackupRestoreRequest{
 		ID: saved.Backup.ID, Mode: structs.BackupRestoreModeFull, Confirm: "global",
@@ -143,6 +167,9 @@ func TestClient_FullRestoreReconcile(t *testing.T) {
 		RestoreID: requested.Restore.ID, AgeIdentity: identity.String(), WriteRequest: write(second),
 	}, &approved))
 	must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status, must.Sprint(approved.Restore.StatusDescription))
+
+	// The restore replaced the state store and its event broker.
+	sub := subscribeNodeEvents(t, srv)
 
 	// The client stops B: its runner ends and reports it.
 	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
@@ -167,6 +194,121 @@ func TestClient_FullRestoreReconcile(t *testing.T) {
 	ar, err := c1.getAllocRunner(allocC.ID)
 	must.NoError(t, err)
 	must.Eq(t, structs.AllocClientStatusRunning, ar.AllocState().ClientStatus)
+
+	return &fullRestoreRun{
+		srv: srv, c1: c1,
+		allocA: allocA, allocB: allocB, allocC: allocC,
+		before: before,
+		sub:    sub,
+	}
+}
+
+// TestClient_FullRestoreReconcile is runFullRestore with the client's
+// default (no automatic resync without TLS).
+func TestClient_FullRestoreReconcile(t *testing.T) {
+	ci.Parallel(t)
+	runFullRestore(t, nil)
+}
+
+// TestClient_FullRestoreNoResync is runFullRestore with a client that
+// resyncs itself: a restore inside the same cluster keeps the cluster
+// history, so the leader does not ask the client to resync (design
+// restore-bootstrap-surviving-clients §5.5). Two heartbeats after the
+// restore there is no NodeResyncRequired event, no mark, and the client
+// kept its runners.
+func TestClient_FullRestoreNoResync(t *testing.T) {
+	ci.Parallel(t)
+
+	run := runFullRestore(t, func(c *config.Config) { c.AutoResync = true })
+	srv, c1 := run.srv, run.c1
+
+	// The leader decided on the client's origin: it gave its lineage, which
+	// it does only for an origin of the node itself without a mismatch.
+	meta, err := srv.State().ClusterMetadata(nil)
+	must.NoError(t, err)
+	must.NotEq(t, "", meta.Lineage)
+	lineage, err := c1.clusterLineage()
+	must.NoError(t, err)
+	must.Eq(t, meta.Lineage, lineage)
+
+	waitHeartbeats(t, c1, 2)
+
+	events := drainNodeEvents(t, run.sub)
+	for _, e := range events {
+		must.NotEq(t, structs.TypeNodeResyncRequired, e.Type, must.Sprintf("event of node %s", e.Key))
+	}
+	node, err := srv.State().NodeByID(nil, c1.NodeID())
+	must.NoError(t, err)
+	must.Nil(t, node.Resync)
+	must.Eq(t, structs.NodeStatusReady, node.Status)
+
+	// The runners of before the restore are the same ones: none was
+	// destroyed and none was built again.
+	must.MapNotEmpty(t, run.before)
+	for id, ar := range run.before {
+		now, err := c1.getAllocRunner(id)
+		must.NoError(t, err)
+		must.True(t, ar == now, must.Sprintf("the runner of %s is unchanged", id))
+	}
+	c1.resyncer.mu.Lock()
+	markIndex, running := c1.resyncer.markIndex, c1.resyncer.running
+	c1.resyncer.mu.Unlock()
+	must.Zero(t, markIndex)
+	must.False(t, running)
+	last, err := c1.stateDB.GetLastResync()
+	must.NoError(t, err)
+	must.Nil(t, last)
+	lineage, err = c1.clusterLineage()
+	must.NoError(t, err)
+	must.Eq(t, meta.Lineage, lineage)
+}
+
+// subscribeNodeEvents subscribes to every event of the Node topic of the
+// server's current state store.
+func subscribeNodeEvents(t *testing.T, srv *norca.Server) *stream.Subscription {
+	t.Helper()
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicNode: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	t.Cleanup(sub.Unsubscribe)
+	return sub
+}
+
+// drainNodeEvents returns the events of sub that are ready, until none
+// comes for a second.
+func drainNodeEvents(t *testing.T, sub *stream.Subscription) []structs.Event {
+	t.Helper()
+	var events []structs.Event
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		batch, err := sub.Next(ctx)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			return events
+		}
+		must.NoError(t, err)
+		events = append(events, batch.Events...)
+	}
+}
+
+// waitHeartbeats waits until the client heartbeated n more times.
+func waitHeartbeats(t *testing.T, c *Client, n int) {
+	t.Helper()
+	last := c.lastHeartbeat()
+	for i := range n {
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			now := c.lastHeartbeat()
+			if !now.After(last) {
+				return false
+			}
+			last = now
+			return true
+		}), wait.Timeout(2*time.Minute), wait.Gap(100*time.Millisecond)), must.Sprintf("heartbeat %d", i+1))
+	}
 }
 
 // snapshotSave takes a snapshot of a server through Operator.SnapshotSave.
@@ -212,16 +354,15 @@ func snapshotRestore(t *testing.T, srv *norca.Server, snap []byte) {
 	must.Eq(t, "", resp.ErrorMsg)
 }
 
-// TestClient_RestoreBootstrapClientStateReset is the operator procedure for
-// a client that survived the loss of every server and is pointed at a new
-// cluster restored from a backup (restore-bootstrap). Its alloc runners keep
-// the indexes of the old cluster, above the new one's, so it would ignore
-// the new cluster's updates to them. Stopping the agent, removing its client
-// state and alloc directories (keeping client-id and secret-id, the node
-// identity in the restored state) and starting it against the new servers
-// makes it work again: it gets the restored allocations, runs them, applies
-// the updates to them and runs new work.
-func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
+// TestClient_RestoreBootstrapResyncsItself is a client that survived the
+// loss of every server and is pointed at a new cluster restored from a
+// backup (restore-bootstrap), while it runs. Its state is of the old cluster
+// history: its alloc runners keep indexes above the new cluster's, so it
+// would ignore the new cluster's updates. The new leader marks the node, the
+// client resyncs itself (design restore-bootstrap-surviving-clients §4.6):
+// it keeps its node ID and dynamic metadata, its old allocations are lost
+// and replaced on it, and the new cluster's updates and new work reach it.
+func TestClient_RestoreBootstrapResyncsItself(t *testing.T) {
 	ci.Parallel(t)
 
 	old, oldAddr, cleanupOld := testServer(t, func(c *norca.Config) {
@@ -234,11 +375,15 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 	c1, cleanupC1 := TestClient(t, func(c *config.Config) {
 		c.DevMode = false
 		c.Servers = []string{oldAddr}
+		c.AutoResync = true
 	})
+	defer func() { _ = cleanupC1() }()
 	waitTilNodeReady(c1, t)
 	nodeID := c1.NodeID()
 
-	allocOf := func(srv *norca.Server, job *structs.Job, clientStatus string) *structs.Allocation {
+	// allocOf waits until the job has an allocation on the client with the
+	// client status, other than the excluded ones, and returns it.
+	allocOf := func(srv *norca.Server, job *structs.Job, clientStatus string, exclude ...string) *structs.Allocation {
 		t.Helper()
 		var found *structs.Allocation
 		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
@@ -246,15 +391,36 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 			if err != nil {
 				return err
 			}
+		NEXT:
 			for _, a := range allocs {
+				for _, id := range exclude {
+					if a.ID == id {
+						continue NEXT
+					}
+				}
 				if a.ClientStatus == clientStatus && a.NodeID == nodeID {
 					found = a
 					return nil
 				}
 			}
 			return fmt.Errorf("no %s allocation of %s on the client", clientStatus, job.ID)
-		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+		}), wait.Timeout(time.Minute), wait.Gap(100*time.Millisecond)))
 		return found
+	}
+	// runnerIs waits until the client's runner of the allocation has the
+	// client status.
+	runnerIs := func(allocID, clientStatus string) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			ar, err := c1.getAllocRunner(allocID)
+			if err != nil {
+				return err
+			}
+			if status := ar.AllocState().ClientStatus; status != clientStatus {
+				return fmt.Errorf("%s on the client: %s", allocID, status)
+			}
+			return nil
+		}), wait.Timeout(time.Minute), wait.Gap(100*time.Millisecond)))
 	}
 	register := func(srv *norca.Server, job *structs.Job) {
 		t.Helper()
@@ -263,11 +429,26 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace}}, &resp))
 	}
 
-	first := mock.MinJob()
-	first.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
-	register(old, first)
-	allocA := allocOf(old, first, structs.AllocClientStatusRunning)
-	backup := snapshotSave(t, old)
+	service := mock.MinJob()
+	service.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
+	register(old, service)
+	batch := mock.BatchJob()
+	batch.TaskGroups[0].Count = 1
+	batch.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
+	batch.TaskGroups[0].Tasks[0].Resources.Networks = nil
+	register(old, batch)
+	allocA := allocOf(old, service, structs.AllocClientStatusRunning)
+	allocB := allocOf(old, batch, structs.AllocClientStatusRunning)
+	snap := snapshotSave(t, old)
+
+	// Dynamic metadata set after the backup: the new cluster can get it
+	// only from the client.
+	var metaResp structs.NodeMetaResponse
+	must.NoError(t, c1.ClientRPC("NodeMeta.Apply", &structs.NodeMetaApplyRequest{
+		NodeID: nodeID,
+		Meta:   map[string]*string{"resync": pointer.Of("kept")},
+	}, &metaResp))
+	must.Eq(t, "kept", metaResp.Meta["resync"])
 
 	// The old cluster goes on: the client's runner of A reaches an index far
 	// above anything the new cluster will reach soon.
@@ -285,17 +466,16 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 	})
 	defer cleanupFresh()
 	testutil.WaitForLeader(t, fresh.RPC)
-	snapshotRestore(t, fresh, backup)
+	snapshotRestore(t, fresh, snap)
 	// restore-bootstrap restores the keys of the backup first; here the new
 	// cluster gets a new active key instead, to sign new identities.
 	var rotated structs.KeyringRotateRootKeyResponse
 	must.NoError(t, fresh.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
 		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotated))
 
-	// Restarting the agent with its state is not enough: its runner of A
-	// keeps an index above the restored allocation's, so the client would
-	// not pull the new cluster's changes to A (client.go watchAllocations,
-	// util.go diffAllocs).
+	// The surviving runner's index is above the restored allocation's, so
+	// the client would not pull the new cluster's changes to A
+	// (client.go watchAllocations, util.go diffAllocs).
 	restoredA, err := fresh.State().AllocByID(nil, allocA.ID)
 	must.NoError(t, err)
 	runnerA, err := c1.getAllocRunner(allocA.ID)
@@ -303,44 +483,89 @@ func TestClient_RestoreBootstrapClientStateReset(t *testing.T) {
 	must.Greater(t, restoredA.AllocModifyIndex, runnerA.Alloc().AllocModifyIndex,
 		must.Sprint("the surviving runner's index is above the restored allocation's"))
 
-	// The procedure: stop the agent (its tasks stop with the host or by
-	// hand), keep the node identity, remove the client state and the alloc
-	// directory, start the agent against the new servers.
-	stateDir := c1.GetConfig().StateDir
-	clientID, err := os.ReadFile(filepath.Join(stateDir, "client-id"))
+	freshMeta, err := fresh.State().ClusterMetadata(nil)
 	must.NoError(t, err)
-	secretID, err := os.ReadFile(filepath.Join(stateDir, "secret-id"))
+	oldLineage, err := c1.clusterLineage()
 	must.NoError(t, err)
-	must.NoError(t, cleanupC1())
+	must.NotEq(t, "", oldLineage)
+	must.NotEq(t, oldLineage, freshMeta.Lineage, must.Sprint("a restore-bootstrap starts a new history"))
 
-	c2, cleanupC2 := TestClient(t, func(c *config.Config) {
-		c.DevMode = false
-		c.Servers = []string{freshAddr}
-		must.NoError(t, os.WriteFile(filepath.Join(c.StateDir, "client-id"), clientID, 0o600))
-		must.NoError(t, os.WriteFile(filepath.Join(c.StateDir, "secret-id"), secretID, 0o600))
-	})
-	defer func() { _ = cleanupC2() }()
-	must.Eq(t, nodeID, c2.NodeID(), must.Sprint("the node keeps its identity"))
+	// The old server is gone for good; the running client is pointed at the
+	// new one.
+	cleanupOld()
+	sub := subscribeNodeEvents(t, fresh)
+	_, err = c1.SetServers([]string{freshAddr})
+	must.NoError(t, err)
 
-	// It runs the restored allocation, applies an update to it, and runs new
-	// work.
-	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
-		ar, err := c2.getAllocRunner(allocA.ID)
-		if err != nil {
-			return err
+	// The leader marks the node, the client resyncs and registers again.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	want := []string{structs.TypeNodeResyncRequired, structs.TypeNodeResyncCompleted}
+	required := 0
+	for len(want) > 0 {
+		got, err := sub.Next(ctx)
+		must.NoError(t, err, must.Sprintf("waiting for %s", want[0]))
+		for _, e := range got.Events {
+			if e.Topic != structs.TopicNode || e.Key != nodeID {
+				continue
+			}
+			if e.Type == structs.TypeNodeResyncRequired {
+				required++
+			}
+			if len(want) > 0 && e.Type == want[0] {
+				want = want[1:]
+			}
 		}
-		if status := ar.AllocState().ClientStatus; status != structs.AllocClientStatusRunning {
-			return fmt.Errorf("A on the client: %s", status)
+	}
+
+	// The node keeps its identity and its dynamic metadata, and the client
+	// adopted the new history.
+	must.Eq(t, nodeID, c1.NodeID(), must.Sprint("the node keeps its identity"))
+	lineage, err := c1.clusterLineage()
+	must.NoError(t, err)
+	must.Eq(t, freshMeta.Lineage, lineage)
+	must.Eq(t, "kept", c1.Node().Meta["resync"])
+	node, err := fresh.State().NodeByID(nil, nodeID)
+	must.NoError(t, err)
+	must.Nil(t, node.Resync)
+	must.Eq(t, "kept", node.Meta["resync"], must.Sprint("the new cluster got the metadata from the client"))
+
+	// The old allocations are lost, and their replacements run on the
+	// client.
+	lostAllocs := func() {
+		t.Helper()
+		for _, id := range []string{allocA.ID, allocB.ID} {
+			a, err := fresh.State().AllocByID(nil, id)
+			must.NoError(t, err)
+			must.Eq(t, structs.AllocClientStatusLost, a.ClientStatus, must.Sprintf("old allocation %s", id))
+			must.Eq(t, structs.AllocClientDescResyncLost, a.ClientDescription)
 		}
-		return nil
-	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)), must.Sprint("the restored allocation runs"))
+	}
+	lostAllocs()
+	replacedA := allocOf(fresh, service, structs.AllocClientStatusRunning, allocA.ID)
+	replacedB := allocOf(fresh, batch, structs.AllocClientStatusRunning, allocB.ID)
+	runnerIs(replacedA.ID, structs.AllocClientStatusRunning)
+	runnerIs(replacedB.ID, structs.AllocClientStatusRunning)
 
-	must.NoError(t, fresh.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: first.ID,
-		WriteRequest: structs.WriteRequest{Region: "global", Namespace: first.Namespace}}, &structs.JobDeregisterResponse{}))
-	allocOf(fresh, first, structs.AllocClientStatusComplete)
+	// A job stop in the new cluster reaches the replacement on the client.
+	must.NoError(t, fresh.RPC("Job.Deregister", &structs.JobDeregisterRequest{JobID: service.ID,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: service.Namespace}}, &structs.JobDeregisterResponse{}))
+	runnerIs(replacedA.ID, structs.AllocClientStatusComplete)
+	allocOf(fresh, service, structs.AllocClientStatusComplete, allocA.ID)
 
+	// New work runs on the client.
 	second := mock.MinJob()
 	second.TaskGroups[0].Tasks[0].Config["run_for"] = "1h"
 	register(fresh, second)
-	allocOf(fresh, second, structs.AllocClientStatusRunning)
+	placed := allocOf(fresh, second, structs.AllocClientStatusRunning)
+	runnerIs(placed.ID, structs.AllocClientStatusRunning)
+
+	// The old allocations stay lost, and the node was marked once.
+	lostAllocs()
+	for _, e := range drainNodeEvents(t, sub) {
+		if e.Key == nodeID && e.Type == structs.TypeNodeResyncRequired {
+			required++
+		}
+	}
+	must.Eq(t, 1, required, must.Sprint("the resync happens once"))
 }

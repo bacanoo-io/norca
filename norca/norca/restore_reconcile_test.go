@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -1342,4 +1343,145 @@ func TestNodeResync_RestoreBootstrapNewLineage(t *testing.T) {
 	m, err := a.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.Eq(t, after.Lineage, m.Lineage)
+}
+
+// TestNodeResync_LeaderKilledBetweenMarkAndRegister: the leader that
+// committed a resync mark is lost before the client registers again (design
+// restore-bootstrap-surviving-clients §5.1). The new leader answers the
+// client's next report from the open mark, with the same mark index and
+// without a second commit, and the client's registration then completes it.
+func TestNodeResync_LeaderKilledBetweenMarkAndRegister(t *testing.T) {
+	ci.Parallel(t)
+
+	servers := make([]*Server, 3)
+	for i := range servers {
+		s, cleanup := TestServer(t, func(c *Config) {
+			c.BootstrapExpect = 3
+			c.NumSchedulers = 0
+		})
+		t.Cleanup(cleanup)
+		servers[i] = s
+	}
+	TestJoin(t, servers...)
+	for _, s := range servers {
+		testutil.WaitForLeader(t, s.RPC)
+	}
+	var leader *Server
+	for _, s := range servers {
+		if s.IsLeader() {
+			leader = s
+		}
+	}
+	must.NotNil(t, leader)
+	lineage := resyncWaitSettled(t, leader)
+
+	// A node of another history registers: the leader commits the mark.
+	node := mock.Node()
+	origin := &structs.StateOrigin{Lineage: "other", Index: 5000, AutoResync: true}
+	first := resyncRegister(t, rpcClient(t, leader), node, origin)
+	must.NotNil(t, first.Resync)
+	must.Positive(t, first.Resync.MarkIndex)
+	must.Eq(t, lineage, first.Resync.Lineage)
+
+	// The leader is lost before the client registers again.
+	must.NoError(t, leader.Shutdown())
+	var next *Server
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		for _, s := range servers {
+			if s != leader && s.IsLeader() {
+				next = s
+				return true
+			}
+		}
+		return false
+	}), wait.Timeout(20*time.Second), wait.Gap(50*time.Millisecond)), must.Sprint("a new leader"))
+	must.Eq(t, lineage, resyncWaitSettled(t, next))
+
+	marked, err := next.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.NotNil(t, marked.Resync)
+	must.Eq(t, first.Resync.MarkIndex, marked.Resync.RequestedIndex)
+
+	// The client's heartbeat (its reply was lost, say) is answered from the
+	// open mark: same mark, nothing written.
+	codec := rpcClient(t, next)
+	again := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, origin)
+	must.NotNil(t, again.Resync)
+	must.Eq(t, *first.Resync, *again.Resync)
+	after, err := next.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, marked.ModifyIndex, after.ModifyIndex)
+	must.Eq(t, structs.NodeStatusInit, after.Status)
+
+	// The client's registration with the adopted lineage completes it.
+	done := resyncRegister(t, codec, node, &structs.StateOrigin{Lineage: lineage, Index: 0, AutoResync: true})
+	must.Nil(t, done.Resync)
+	must.Eq(t, lineage, done.Lineage)
+	completed, err := next.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, completed.Resync)
+}
+
+// TestNodeResync_LostRestoreMarkIndexReason: a client of this history that
+// reports an index above the leader's applied index (a restore whose mark
+// was lost, design restore-bootstrap-surviving-clients §5.7) is marked with
+// the reason "index": its allocations are lost and the event says why.
+func TestNodeResync_LostRestoreMarkIndexReason(t *testing.T) {
+	ci.Parallel(t)
+	s, codec, lineage := resyncTestServer(t, nil)
+
+	node := mock.Node()
+	reg := resyncRegister(t, codec, node, &structs.StateOrigin{AutoResync: true})
+	must.Eq(t, lineage, reg.Lineage)
+	allocs := resyncRunningAllocs(t, s, node, 2)
+
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicNode: {node.ID}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	// The lineage is the cluster's: only the index is above.
+	applied := s.raft.AppliedIndex()
+	origin := &structs.StateOrigin{Lineage: lineage, Index: applied + 1000, AutoResync: true}
+	resp := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, origin)
+	must.NotNil(t, resp.Resync)
+	must.Eq(t, lineage, resp.Resync.Lineage)
+	must.Eq(t, *origin, resp.Resync.Reported)
+
+	got, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.NotNil(t, got.Resync)
+	must.Eq(t, structs.NodeResyncReasonIndex, got.Resync.Reason)
+	must.Eq(t, structs.NodeStatusInit, got.Status)
+	last := got.Events[len(got.Events)-1]
+	must.Eq(t, structs.NodeResyncReasonIndex, last.Details["reason"])
+	must.Eq(t, lineage, last.Details["reported_lineage"])
+	must.Eq(t, lineage, last.Details["cluster_lineage"])
+	must.Eq(t, "2", last.Details["lost"])
+	for _, a := range allocs {
+		out, err := s.State().AllocByID(nil, a.ID)
+		must.NoError(t, err)
+		must.Eq(t, structs.AllocClientStatusLost, out.ClientStatus)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err, must.Sprint("no NodeResyncRequired event"))
+		if slices.ContainsFunc(events.Events, func(e structs.Event) bool { return e.Type == structs.TypeNodeResyncRequired }) {
+			break
+		}
+	}
+
+	// Once it registers again from index 0, it is in step.
+	done := resyncRegister(t, codec, node, &structs.StateOrigin{Lineage: lineage, Index: 0, AutoResync: true})
+	must.Nil(t, done.Resync)
+	completed, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, completed.Resync)
 }
