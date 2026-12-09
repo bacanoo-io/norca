@@ -47,6 +47,9 @@ by a zero byte (shown as /); values are MessagePack encoded:
 	dynamicplugins/registry_state     *dynamicplugins.RegistryState
 	node/meta                         map[string]*string
 	node/registration                 *cstructs.NodeRegistration
+	node/lineage                      string
+	node/resync_pending               *cstructs.ResyncPending
+	node/last_resync                  *cstructs.LastResync
 
 Writes are durable (SyncWrites). Badger commits concurrent transactions
 together with one sync, so the batch mode of the interface needs nothing
@@ -92,6 +95,9 @@ var (
 	keyDynamicRegistry     = singleKey("dynamicplugins", "registry_state")
 	keyNodeMeta            = singleKey("node", "meta")
 	keyNodeRegistration    = singleKey("node", "registration")
+	keyNodeLineage         = singleKey("node", "lineage")
+	keyNodeResyncPending   = singleKey("node", "resync_pending")
+	keyNodeLastResync      = singleKey("node", "last_resync")
 	allocNameAlloc         = "alloc"
 	allocNameDeployStatus  = "deploy_status"
 	allocNameNetworkStatus = "network_status"
@@ -651,4 +657,53 @@ func (s *BadgerStateDB) GetNodeRegistration() (*cstructs.NodeRegistration, error
 		return nil, err
 	}
 	return &reg, nil
+}
+
+func (s *BadgerStateDB) PutClusterLineage(lineage string) error {
+	return s.put(keyNodeLineage, lineage)
+}
+
+func (s *BadgerStateDB) GetClusterLineage() (string, error) {
+	var lineage string
+	found, err := s.get(keyNodeLineage, &lineage)
+	if err != nil || !found {
+		return "", err
+	}
+	return lineage, nil
+}
+
+// PutResyncPending stores the resync intent; nil deletes it.
+func (s *BadgerStateDB) PutResyncPending(p *cstructs.ResyncPending) error {
+	if p == nil {
+		return s.deleteKeys([][]byte{keyNodeResyncPending})
+	}
+	return s.put(keyNodeResyncPending, p)
+}
+
+func (s *BadgerStateDB) GetResyncPending() (*cstructs.ResyncPending, error) {
+	var p cstructs.ResyncPending
+	found, err := s.get(keyNodeResyncPending, &p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *BadgerStateDB) PutLastResync(l *cstructs.LastResync) error {
+	return s.put(keyNodeLastResync, l)
+}
+
+func (s *BadgerStateDB) GetLastResync() (*cstructs.LastResync, error) {
+	var l cstructs.LastResync
+	found, err := s.get(keyNodeLastResync, &l)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// DeleteAllAllocations deletes every key under the allocation and the check
+// result prefixes; all other keys stay.
+func (s *BadgerStateDB) DeleteAllAllocations() error {
+	return s.deleteKeys(nil, []byte("a"+sep), []byte("c"+sep))
 }

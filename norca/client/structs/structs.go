@@ -373,3 +373,27 @@ var DriverStatsNotImplemented = errors.New("stats not implemented for driver")
 type NodeRegistration struct {
 	HasRegistered bool
 }
+
+// ResyncPending is the persisted intent to resync the client after the
+// cluster it belongs to was restored from a snapshot. It survives a restart
+// so that an interrupted resync is finished.
+type ResyncPending struct {
+	// Lineage is the lineage of the restored cluster.
+	Lineage string
+
+	// MarkIndex is the index of the restore mark that started the resync.
+	MarkIndex uint64
+
+	// StartedAt is when the client began the resync.
+	StartedAt time.Time
+}
+
+// LastResync records the last completed resync, so that the client refuses to
+// repeat one for the same lineage too soon.
+type LastResync struct {
+	// Lineage is the lineage the client resynced to.
+	Lineage string
+
+	// At is when the resync completed.
+	At time.Time
+}

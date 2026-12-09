@@ -138,6 +138,34 @@ func (n NoopDB) GetNodeRegistration() (*cstructs.NodeRegistration, error) {
 	return nil, nil
 }
 
+func (n NoopDB) PutClusterLineage(string) error {
+	return nil
+}
+
+func (n NoopDB) GetClusterLineage() (string, error) {
+	return "", nil
+}
+
+func (n NoopDB) PutResyncPending(*cstructs.ResyncPending) error {
+	return nil
+}
+
+func (n NoopDB) GetResyncPending() (*cstructs.ResyncPending, error) {
+	return nil, nil
+}
+
+func (n NoopDB) PutLastResync(*cstructs.LastResync) error {
+	return nil
+}
+
+func (n NoopDB) GetLastResync() (*cstructs.LastResync, error) {
+	return nil, nil
+}
+
+func (n NoopDB) DeleteAllAllocations() error {
+	return nil
+}
+
 func (n NoopDB) Close() error {
 	return nil
 }

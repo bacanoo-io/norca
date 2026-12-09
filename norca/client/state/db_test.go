@@ -8,12 +8,15 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	arstate "github.com/bacanoo-io/norca/norca/client/allocrunner/state"
 	trstate "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
 	dmstate "github.com/bacanoo-io/norca/norca/client/devicemanager/state"
 	"github.com/bacanoo-io/norca/norca/client/dynamicplugins"
 	driverstate "github.com/bacanoo-io/norca/norca/client/pluginmanager/drivermanager/state"
+	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/badgerdb"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -412,6 +415,186 @@ func TestStateDB_CheckResult(t *testing.T) {
 		})
 	})
 
+}
+
+// TestStateDB_ClusterLineage asserts the round trip of the adopted cluster
+// lineage and that a fresh database has none.
+func TestStateDB_ClusterLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		got, err := db.GetClusterLineage()
+		must.NoError(t, err)
+		must.Eq(t, "", got)
+
+		must.NoError(t, db.PutClusterLineage("lineage-1"))
+		got, err = db.GetClusterLineage()
+		must.NoError(t, err)
+		must.Eq(t, "lineage-1", got)
+
+		must.NoError(t, db.PutClusterLineage("lineage-2"))
+		got, err = db.GetClusterLineage()
+		must.NoError(t, err)
+		must.Eq(t, "lineage-2", got)
+	})
+}
+
+// TestStateDB_ResyncPending asserts the round trip of the persisted resync
+// intent and that a nil value deletes it.
+func TestStateDB_ResyncPending(t *testing.T) {
+	ci.Parallel(t)
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		got, err := db.GetResyncPending()
+		must.NoError(t, err)
+		must.Nil(t, got)
+
+		pending := &cstructs.ResyncPending{
+			Lineage:   "lineage-1",
+			MarkIndex: 42,
+			StartedAt: time.Unix(1700000000, 0).UTC(),
+		}
+		must.NoError(t, db.PutResyncPending(pending))
+		got, err = db.GetResyncPending()
+		must.NoError(t, err)
+		must.Eq(t, pending, got)
+
+		// Writing the same value again must not break the read.
+		must.NoError(t, db.PutResyncPending(pending))
+
+		must.NoError(t, db.PutResyncPending(nil))
+		got, err = db.GetResyncPending()
+		must.NoError(t, err)
+		must.Nil(t, got)
+
+		// Deleting an absent intent is not an error, and a new one can be
+		// stored after the delete.
+		must.NoError(t, db.PutResyncPending(nil))
+		must.NoError(t, db.PutResyncPending(pending))
+		got, err = db.GetResyncPending()
+		must.NoError(t, err)
+		must.Eq(t, pending, got)
+	})
+}
+
+// TestStateDB_LastResync asserts the round trip of the last completed resync.
+func TestStateDB_LastResync(t *testing.T) {
+	ci.Parallel(t)
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		got, err := db.GetLastResync()
+		must.NoError(t, err)
+		must.Nil(t, got)
+
+		last := &cstructs.LastResync{
+			Lineage: "lineage-1",
+			At:      time.Unix(1700000000, 0).UTC(),
+		}
+		must.NoError(t, db.PutLastResync(last))
+		got, err = db.GetLastResync()
+		must.NoError(t, err)
+		must.Eq(t, last, got)
+	})
+}
+
+// TestStateDB_DeleteAllAllocations asserts that DeleteAllAllocations drops
+// the state of every allocation and every check result, and nothing else.
+func TestStateDB_DeleteAllAllocations(t *testing.T) {
+	ci.Parallel(t)
+
+	qr := func(id string) *structs.CheckQueryResult {
+		return &structs.CheckQueryResult{ID: structs.CheckID(id), Mode: "healthiness", Status: "passing"}
+	}
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		// Two allocations with every kind of per-allocation state.
+		allocs := []*structs.Allocation{mock.Alloc(), mock.BatchAlloc()}
+		for i, alloc := range allocs {
+			must.NoError(t, db.PutAllocation(alloc))
+			must.NoError(t, db.PutDeploymentStatus(alloc.ID, &structs.AllocDeploymentStatus{Canary: true}))
+			must.NoError(t, db.PutNetworkStatus(alloc.ID, mock.AllocNetworkStatus()))
+			must.NoError(t, db.PutAcknowledgedState(alloc.ID, &arstate.State{ClientStatus: "running"}))
+			must.NoError(t, db.PutAllocVolumes(alloc.ID, &arstate.AllocVolumes{}))
+			ts := structs.NewTaskState()
+			ts.Failed = true
+			must.NoError(t, db.PutTaskState(alloc.ID, "web", ts))
+			must.NoError(t, db.PutTaskRunnerLocalState(alloc.ID, "web", trstate.NewLocalState()))
+			must.NoError(t, db.PutCheckResult(alloc.ID, qr("check"+string(rune('a'+i)))))
+		}
+
+		// Everything that must survive.
+		meta := map[string]*string{"k": new(string)}
+		must.NoError(t, db.PutNodeMeta(meta))
+		must.NoError(t, db.PutNodeRegistration(&cstructs.NodeRegistration{HasRegistered: true}))
+		must.NoError(t, db.PutDevicePluginState(&dmstate.PluginState{}))
+		must.NoError(t, db.PutDriverPluginState(&driverstate.PluginState{}))
+		must.NoError(t, db.PutDynamicPluginRegistryState(&dynamicplugins.RegistryState{}))
+		must.NoError(t, db.PutClusterLineage("lineage-1"))
+
+		must.NoError(t, db.DeleteAllAllocations())
+
+		got, errs, err := db.GetAllAllocations()
+		must.NoError(t, err)
+		must.SliceEmpty(t, got)
+		must.MapEmpty(t, errs)
+
+		results, err := db.GetCheckResults()
+		must.NoError(t, err)
+		must.MapEmpty(t, results)
+
+		for _, alloc := range allocs {
+			ds, err := db.GetDeploymentStatus(alloc.ID)
+			must.NoError(t, err)
+			must.Nil(t, ds)
+			ns, err := db.GetNetworkStatus(alloc.ID)
+			must.NoError(t, err)
+			must.Nil(t, ns)
+			as, err := db.GetAcknowledgedState(alloc.ID)
+			must.NoError(t, err)
+			must.Nil(t, as)
+			vols, err := db.GetAllocVolumes(alloc.ID)
+			must.NoError(t, err)
+			must.Nil(t, vols)
+			ls, tstate, err := db.GetTaskRunnerState(alloc.ID, "web")
+			must.NoError(t, err)
+			must.Nil(t, ls)
+			must.Nil(t, tstate)
+		}
+
+		gotMeta, err := db.GetNodeMeta()
+		must.NoError(t, err)
+		must.Eq(t, meta, gotMeta)
+		reg, err := db.GetNodeRegistration()
+		must.NoError(t, err)
+		must.Eq(t, &cstructs.NodeRegistration{HasRegistered: true}, reg)
+		dev, err := db.GetDevicePluginState()
+		must.NoError(t, err)
+		must.NotNil(t, dev)
+		drv, err := db.GetDriverPluginState()
+		must.NoError(t, err)
+		must.NotNil(t, drv)
+		dyn, err := db.GetDynamicPluginRegistryState()
+		must.NoError(t, err)
+		must.NotNil(t, dyn)
+		lineage, err := db.GetClusterLineage()
+		must.NoError(t, err)
+		must.Eq(t, "lineage-1", lineage)
+
+		// The database is usable afterwards: the same values can be written
+		// again (an unchanged-write cache must not swallow them).
+		must.NoError(t, db.PutAllocation(allocs[0]))
+		must.NoError(t, db.PutCheckResult(allocs[0].ID, qr("checka")))
+		got, _, err = db.GetAllAllocations()
+		must.NoError(t, err)
+		must.Len(t, 1, got)
+		results, err = db.GetCheckResults()
+		must.NoError(t, err)
+		must.MapLen(t, 1, results)
+
+		// Deleting twice is not an error.
+		must.NoError(t, db.DeleteAllAllocations())
+		must.NoError(t, db.DeleteAllAllocations())
+	})
 }
 
 // TestStateDB_Upgrade asserts calling Upgrade on new databases always

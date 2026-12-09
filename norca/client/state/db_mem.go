@@ -58,6 +58,10 @@ type MemDB struct {
 
 	nodeRegistration *cstructs.NodeRegistration
 
+	clusterLineage string
+	resyncPending  *cstructs.ResyncPending
+	lastResync     *cstructs.LastResync
+
 	logger hclog.Logger
 
 	mu sync.RWMutex
@@ -70,6 +74,7 @@ func NewMemDB(logger hclog.Logger) *MemDB {
 		deployStatus:      make(map[string]*structs.AllocDeploymentStatus),
 		networkStatus:     make(map[string]*structs.AllocNetworkStatus),
 		acknowledgedState: make(map[string]*arstate.State),
+		allocVolumeStates: make(map[string]*arstate.AllocVolumes),
 		localTaskState:    make(map[string]map[string]*state.LocalState),
 		taskState:         make(map[string]map[string]*structs.TaskState),
 		checks:            make(checks.ClientResults),
@@ -335,6 +340,60 @@ func (m *MemDB) GetNodeRegistration() (*cstructs.NodeRegistration, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.nodeRegistration, nil
+}
+
+func (m *MemDB) PutClusterLineage(lineage string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clusterLineage = lineage
+	return nil
+}
+
+func (m *MemDB) GetClusterLineage() (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.clusterLineage, nil
+}
+
+func (m *MemDB) PutResyncPending(p *cstructs.ResyncPending) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resyncPending = p
+	return nil
+}
+
+func (m *MemDB) GetResyncPending() (*cstructs.ResyncPending, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.resyncPending, nil
+}
+
+func (m *MemDB) PutLastResync(l *cstructs.LastResync) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastResync = l
+	return nil
+}
+
+func (m *MemDB) GetLastResync() (*cstructs.LastResync, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.lastResync, nil
+}
+
+func (m *MemDB) DeleteAllAllocations() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.allocs = make(map[string]*structs.Allocation)
+	m.deployStatus = make(map[string]*structs.AllocDeploymentStatus)
+	m.networkStatus = make(map[string]*structs.AllocNetworkStatus)
+	m.acknowledgedState = make(map[string]*arstate.State)
+	m.allocVolumeStates = make(map[string]*arstate.AllocVolumes)
+	m.localTaskState = make(map[string]map[string]*state.LocalState)
+	m.taskState = make(map[string]map[string]*structs.TaskState)
+	m.checks = make(checks.ClientResults)
+	return nil
 }
 
 func (m *MemDB) Close() error {

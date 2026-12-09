@@ -147,6 +147,34 @@ func (m *ErrDB) GetNodeRegistration() (*cstructs.NodeRegistration, error) {
 	return nil, fmt.Errorf("Error!")
 }
 
+func (m *ErrDB) PutClusterLineage(string) error {
+	return fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) GetClusterLineage() (string, error) {
+	return "", fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) PutResyncPending(*cstructs.ResyncPending) error {
+	return fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) GetResyncPending() (*cstructs.ResyncPending, error) {
+	return nil, fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) PutLastResync(*cstructs.LastResync) error {
+	return fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) GetLastResync() (*cstructs.LastResync, error) {
+	return nil, fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) DeleteAllAllocations() error {
+	return fmt.Errorf("Error!")
+}
+
 func (m *ErrDB) Close() error {
 	return fmt.Errorf("Error!")
 }

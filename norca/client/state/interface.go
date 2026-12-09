@@ -131,6 +131,35 @@ type StateDB interface {
 	PutNodeRegistration(*cstructs.NodeRegistration) error
 	GetNodeRegistration() (*cstructs.NodeRegistration, error)
 
+	// PutClusterLineage stores the lineage of the cluster the client has
+	// adopted.
+	PutClusterLineage(lineage string) error
+
+	// GetClusterLineage returns the adopted cluster lineage, or "" when none
+	// is stored.
+	GetClusterLineage() (string, error)
+
+	// PutResyncPending stores the intent to resync after a cluster restore.
+	// A nil value deletes it.
+	PutResyncPending(*cstructs.ResyncPending) error
+
+	// GetResyncPending returns the stored resync intent, or nil when none is
+	// stored.
+	GetResyncPending() (*cstructs.ResyncPending, error)
+
+	// PutLastResync stores the last completed resync.
+	PutLastResync(*cstructs.LastResync) error
+
+	// GetLastResync returns the last completed resync, or nil when none is
+	// stored.
+	GetLastResync() (*cstructs.LastResync, error)
+
+	// DeleteAllAllocations removes the state of every allocation (allocation,
+	// task, network, deployment, acknowledged and volume state) and every
+	// check result. Node metadata, the node registration, the cluster
+	// lineage and the plugin states are kept.
+	DeleteAllAllocations() error
+
 	// Close the database. Unsafe for further use after calling regardless
 	// of return value.
 	Close() error

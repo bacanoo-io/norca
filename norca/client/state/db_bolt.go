@@ -6,6 +6,7 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,7 +58,10 @@ nodemeta/
 |--> meta -> map[string]*string
 
 node/
-|--> registration -> *cstructs.NodeRegistration
+|--> node_registration -> *cstructs.NodeRegistration
+|--> lineage           -> string
+|--> resync_pending    -> *cstructs.ResyncPending
+|--> last_resync       -> *cstructs.LastResync
 */
 
 var (
@@ -131,6 +135,13 @@ var (
 
 	// nodeRegistrationKey is the key at which node registration data is stored.
 	nodeRegistrationKey = []byte("node_registration")
+
+	// clusterLineageKey, resyncPendingKey and lastResyncKey are the keys in
+	// nodeBucket of the adopted cluster lineage, the persisted resync intent
+	// and the last completed resync.
+	clusterLineageKey = []byte("lineage")
+	resyncPendingKey  = []byte("resync_pending")
+	lastResyncKey     = []byte("last_resync")
 )
 
 // taskBucketName returns the bucket name for the given task name.
@@ -954,6 +965,103 @@ func (s *BoltStateDB) GetNodeRegistration() (*cstructs.NodeRegistration, error) 
 	}
 
 	return &reg, err
+}
+
+// putNodeValue stores a value under a key of the node bucket.
+func (s *BoltStateDB) putNodeValue(key []byte, val any) error {
+	return s.db.Update(func(tx *boltdd.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(nodeBucket)
+		if err != nil {
+			return err
+		}
+		return b.Put(key, val)
+	})
+}
+
+// getNodeValue reads a key of the node bucket into obj and reports whether
+// the key exists.
+func (s *BoltStateDB) getNodeValue(key []byte, obj any) (bool, error) {
+	found := true
+	err := s.db.View(func(tx *boltdd.Tx) error {
+		b := tx.Bucket(nodeBucket)
+		if b == nil {
+			found = false
+			return nil
+		}
+		return b.Get(key, obj)
+	})
+	if boltdd.IsErrNotFound(err) {
+		return false, nil
+	}
+	return found && err == nil, err
+}
+
+func (s *BoltStateDB) PutClusterLineage(lineage string) error {
+	return s.putNodeValue(clusterLineageKey, lineage)
+}
+
+func (s *BoltStateDB) GetClusterLineage() (string, error) {
+	var lineage string
+	found, err := s.getNodeValue(clusterLineageKey, &lineage)
+	if err != nil || !found {
+		return "", err
+	}
+	return lineage, nil
+}
+
+// PutResyncPending stores the resync intent; nil deletes it.
+func (s *BoltStateDB) PutResyncPending(p *cstructs.ResyncPending) error {
+	if p == nil {
+		return s.db.Update(func(tx *boltdd.Tx) error {
+			b := tx.Bucket(nodeBucket)
+			if b == nil {
+				return nil
+			}
+			return b.Delete(resyncPendingKey)
+		})
+	}
+	return s.putNodeValue(resyncPendingKey, p)
+}
+
+func (s *BoltStateDB) GetResyncPending() (*cstructs.ResyncPending, error) {
+	var p cstructs.ResyncPending
+	found, err := s.getNodeValue(resyncPendingKey, &p)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *BoltStateDB) PutLastResync(l *cstructs.LastResync) error {
+	return s.putNodeValue(lastResyncKey, l)
+}
+
+func (s *BoltStateDB) GetLastResync() (*cstructs.LastResync, error) {
+	var l cstructs.LastResync
+	found, err := s.getNodeValue(lastResyncKey, &l)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &l, nil
+}
+
+// DeleteAllAllocations drops the allocations bucket and the check results
+// bucket and creates them again empty, in one transaction. The roots are
+// deleted through the bolt transaction and recreated through boltdd, which
+// resets the unchanged-write hashes boltdd keeps for the old buckets.
+func (s *BoltStateDB) DeleteAllAllocations() error {
+	return s.db.Update(func(tx *boltdd.Tx) error {
+		for _, name := range [][]byte{allocationsBucketName, checkResultsBucket} {
+			err := tx.BoltTx().DeleteBucket(name)
+			if err != nil && !errors.Is(err, bbolt.ErrBucketNotFound) {
+				return err
+			}
+			if _, err := tx.CreateBucket(name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // init initializes metadata entries in a newly created state database.
