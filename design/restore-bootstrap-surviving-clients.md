@@ -206,8 +206,13 @@ The leader builds it from its state; the FSM applies it from the entry and the s
   field `Node.Resync` (`{Lineage, RequestedIndex, RequestedAt, Reason}`) holds the open mark.
 - **Allocations** in `Lost`: client status `lost`, client description "the client resynced with this cluster
   (state of another history)" (a new constant next to those of `norca/norca/structs/restore_reconcile.go`),
-  with the bookkeeping of a client update (deployment, job summary, quota, CSI claims). The scheduler
-  replaces lost allocations whatever their reschedule policy, as for a node that went down.
+  and desired status `stop` with the same text as desired description, with the bookkeeping of a client
+  update (deployment, job summary, quota, CSI claims). This is the end state the scheduler writes for the
+  allocations of a node that went down; the mark's node is `initializing`, not tainted, so the scheduler does
+  not write it itself, and a batch allocation with desired status `run` that is not failed would count as
+  running and never be replaced. The scheduler replaces lost allocations whatever their reschedule policy,
+  as for a node that went down. As for a node that went down, a lost `sysbatch` allocation is not run again
+  while the job is unchanged.
 - **Evaluations:** the node evaluations of `createNodeEvals`, so the replacements are placed.
 - **Service registrations** of the node are deleted, as for a node that goes down.
 - **Node event:** see section 8.
@@ -262,8 +267,10 @@ With `true`, on a reply with `Resync`:
    call in flight is discarded when it returns) and drops the pending allocation updates
    (`c.pendingUpdates`, `client.go:2239`, `allocSync` at `:2249`). From this point no runner sends updates:
    the server already marked them lost, and a late "complete" must not overwrite "lost" (a completed batch
-   allocation would not be replaced). As a second guard, `Node.UpdateAlloc` (`node_endpoint.go:1402`) drops
-   updates from a node with an open mark for allocations the mark made lost.
+   allocation would not be replaced). As a second guard, `Node.UpdateAlloc` (`node_endpoint.go:1402`) always
+   drops updates for allocations a mark made lost, also after the mark is closed: the client pulls them again
+   after the resync and builds runners that do not run them but report "complete", and no client ran them
+   after the mark, so no update of one is true.
    Heartbeats go on.
 5. **Stop the work in order.** It destroys the runners (`allocRunner.Destroy`,
    `norca/client/allocrunner/alloc_runner.go:1146`) and waits for each `DestroyCh`. The ordinary hooks do the
@@ -315,9 +322,11 @@ With `true`, on a reply with `Resync`:
      is settled.
    - The client is already cleaning up: it keeps going; repeated replies with the same mark are no-ops.
 2. **Client crash in the middle.** At start, before running restored runners, the client reads
-   `ResyncPending`. It restores the runners (to reattach to tasks still running), destroys them without
-   running them, and goes on from step 6. Its first registration still reports the old origin, so the leader
-   answers from the open mark, which matches `ResyncPending.MarkIndex`.
+   `ResyncPending`. It suspends its allocation updates and does not start the allocation watcher. It restores
+   and runs the runners (to reattach to tasks still running; a restored runner that never ran cannot be
+   destroyed), then runs the whole procedure again from step 4, which destroys them. Its first registration
+   still reports the old origin, so the leader answers from the open mark, which matches
+   `ResyncPending.MarkIndex`; the client ignores that reply because the resumed procedure owns the mark.
 3. **A node that never belonged to the old cluster.**
    - A fresh client: empty lineage and index 0, so no resync.
    - A client moved from an unrelated cluster: a different lineage. Its node is not in the state, so

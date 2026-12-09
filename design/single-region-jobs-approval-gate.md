@@ -10,8 +10,10 @@ the approval gate is kept. **Built and merged on 2026-12-05:** phase 1 (removal;
 maintainer on 2026-12-04 as proposed after the review of the same day. This plan
 replaces the proposal "Multi-region jobs: regions pull the job, a chain of gates orders the rollout" of
 2026-11-26 (`multiregion-chained-rollout.md`), which is withdrawn. It also changes
-[global-state-across-regions.md](global-state-across-regions.md): that plan's line "Multi-region jobs are
+`global-state-across-regions.md`: that plan's line "Multi-region jobs are
 unchanged" becomes "There are no multi-region jobs", and nothing here needs its replicated global kinds (A1).
+Both plans were removed on 2026-12-09; the plan for several regions is
+[final-regional-deployment.md](final-regional-deployment.md).
 
 ## 1. In one paragraph
 

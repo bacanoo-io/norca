@@ -7,7 +7,7 @@ SPDX-License-Identifier: MPL-2.0
 
 **Status:** 2026-11-17 · phases 1 to 5 and the DNS records merged (see the "as built" sections below) · 2b
 postponed · registry tag v0.4.0 with the packs norca-dns and norca-provider 0.4.0 · tenants in more than one
-region: see [global-state-across-regions.md](global-state-across-regions.md) · clean room
+region: see [final-regional-deployment.md](final-regional-deployment.md) · clean room
 (see [Clean room](#clean-room)) · open questions decided 2026-11-12 (see [Decisions](#decisions)) · checked against
 the code 2026-11-15 (see [Checked against the code](#checked-against-the-code-2026-11-15))
 
@@ -307,9 +307,10 @@ is what holds:
   conditions that are bad when true.
 - **More than one region (2026-11-16):** the tenant lives in the authoritative region only, and its
   `tenant-isolation` network policy is written there only (network policies are regional). Losing that
-  region loses the Tenant objects. Planned in [global-state-across-regions.md](global-state-across-regions.md):
-  Tenant becomes a global kind replicated to every region (A1), its network policy is written into every
-  region (A5), and the authority can be moved (A2, A3).
+  region loses the Tenant objects. Planned in [final-regional-deployment.md](final-regional-deployment.md)
+  (2026-12-09, replacing the earlier plan of a replicated global kind): every region is its own authority,
+  the Tenant objects come to every region in the configuration bundle, and the operator of each region
+  writes the tenant's namespaces, quotas and network policy there.
 - **Conditions:** `Ready`, `Conflict`, `NamespaceNotEmpty`, `Degraded`. No metric of its own:
   `norca.objects.count` / `degraded` count the tenants.
 - **Not built:** web UI (the generic object pages show tenants; `Conflict` and `NamespaceNotEmpty`
