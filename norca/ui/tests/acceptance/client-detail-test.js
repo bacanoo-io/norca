@@ -112,12 +112,7 @@ module('Acceptance | client detail', function (hooks) {
       'the badge shows for a node with a resync mark'
     );
 
-    const manual = server.create(
-      'node',
-      'forceIPv4',
-      'resyncing',
-      'manualResyncing'
-    );
+    const manual = server.create('node', 'forceIPv4', 'manualResyncing');
     await ClientDetail.visit({ id: manual.id });
     assert.equal(
       find('[data-test-node-resync]').textContent.trim(),

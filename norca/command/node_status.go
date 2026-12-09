@@ -504,8 +504,9 @@ func (c *NodeStatusCommand) formatNode(client *api.Client, node *api.Node) int {
 		fmt.Sprintf("CSI Drivers|%s", strings.Join(nodeCSINodeNames(node), ",")),
 	}
 
-	// The open resync mark explains the initializing status, so it is shown
-	// without -verbose too.
+	// The open resync mark explains the initializing status of a node that
+	// resyncs by itself, and tells the operator that a manual mark waits for
+	// the manual procedure, so it is shown without -verbose too.
 	if node.Resync != nil {
 		basic = append(basic, fmt.Sprintf("Resync|%s", formatResync(node.Resync)))
 	}

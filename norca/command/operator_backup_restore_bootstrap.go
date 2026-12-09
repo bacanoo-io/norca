@@ -79,9 +79,11 @@ Usage: norca operator backup restore-bootstrap [options] -from <url>
   it: follow the manual procedure of the documentation for it (save the
   dynamic node metadata, stop the agent, remove the client state and the
   alloc directory but keep 'client-id' and 'secret-id', start the agent
-  again and apply the metadata). 'norca node status' shows the progress: the
-  node is initializing, with the open resync mark, until the client has
-  resynced.
+  again and apply the metadata). 'norca node status' shows the progress:
+  while a client resyncs by itself its node is initializing; the node
+  carries the open resync mark until the client has resynced (with
+  'auto_resync = false' the status stays unchanged and the mark waits for the
+  manual procedure).
 
 General Options:
 
