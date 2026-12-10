@@ -71,10 +71,12 @@ type resyncer struct {
 	// Test hooks. destroyTimeout replaces the deadline of a runner's
 	// destroy; blockedRetry is how often a blocked destroy is retried;
 	// afterStop is called once the client stopped following the servers
-	// (step 4), beforeResume before it follows them again (step 9).
+	// (step 4), beforeRegister before the registration with the new history
+	// (step 8), beforeResume before it follows them again (step 9).
 	destroyTimeout func(interfaces.AllocRunner) time.Duration
 	blockedRetry   time.Duration
 	afterStop      func()
+	beforeRegister func()
 	beforeResume   func()
 }
 
@@ -347,19 +349,29 @@ func (r *resyncer) steps(p *cstructs.ResyncPending) error {
 	}
 	logger.Info("removed the allocation state", "allocs", removed)
 
-	// Step 7.
-	r.resetAllocMemory()
-	logger.Info("reset the allocation state in memory")
+	if r.beforeRegister != nil {
+		r.beforeRegister()
+	}
 
-	// Step 8: the lineage is adopted and the registration sent under
-	// originLock. A heartbeat that carries the origin of before the resync
-	// is either answered before (from the open mark: a repeat) or waits
-	// and carries the new lineage.
+	// Steps 7 and 8: the allocation state in memory is reset, the lineage
+	// adopted and the registration sent under originLock. A heartbeat that
+	// carries the origin of before the resync is either answered before
+	// (from the open mark: a repeat) or waits and carries the new lineage.
+	// The reset is done here, not before, so that no heartbeat reports the
+	// old lineage at index 0, which the open mark does not cover: the
+	// leader would commit a second mark (review M2). Both are idempotent,
+	// so a failed registration repeats them.
+	reset := false
 	registered := c.retryRegister(nil, func(authToken string) error {
 		c.originLock.Lock()
 		defer c.originLock.Unlock()
 		if err := c.setClusterLineage(p.Lineage); err != nil {
 			return fmt.Errorf("storing the cluster history: %w", err)
+		}
+		r.resetAllocMemory()
+		if !reset {
+			logger.Info("reset the allocation state in memory")
+			reset = true
 		}
 		// No runners and allocIndex 0: the origin is {p.Lineage, 0}.
 		return c.registerNodeLocked(authToken)

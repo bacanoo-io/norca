@@ -399,6 +399,7 @@ type resyncStub struct {
 	origins         []structs.StateOrigin
 	getNodes        []structs.NodeSpecificRequest
 	events          []*structs.NodeEvent
+	heartbeats      []structs.NodeUpdateStatusRequest
 
 	// answerMark makes the stub answer as the leader does while a mark is
 	// open: a registration or heartbeat with another lineage gets the
@@ -466,6 +467,7 @@ func (s *resyncStub) RPC(method string, args, reply any) error {
 		req := args.(*structs.NodeUpdateStatusRequest)
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		s.heartbeats = append(s.heartbeats, *req)
 		resp := resyncStubResponse()
 		if s.answerMark && s.mark != nil && req.Origin != nil && req.Origin.Lineage != s.mark.Lineage {
 			resp.Resync = s.markReplyLocked(req.NodeID, *req.Origin)
@@ -604,6 +606,15 @@ func (s *resyncStub) registeredOrigins() []structs.StateOrigin {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.origins)
+}
+
+// lastHeartbeat is the last Node.UpdateStatus request the stub got.
+func (s *resyncStub) lastHeartbeat(t *testing.T) structs.NodeUpdateStatusRequest {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	must.SliceNotEmpty(t, s.heartbeats)
+	return s.heartbeats[len(s.heartbeats)-1]
 }
 
 func (s *resyncStub) getNodeRequests() []structs.NodeSpecificRequest {
@@ -1010,6 +1021,51 @@ func TestResyncer_Procedure(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the watcher was not started again")
 	}
+}
+
+// TestResyncer_HeartbeatsBeforeRegisterReportMarkedOrigin checks review M2:
+// until the registration with the new history, a heartbeat in the middle of
+// the procedure reports the origin the open mark covers, so the leader
+// answers it from the mark and commits no second one. The allocation state
+// in memory is reset only together with that registration.
+func TestResyncer_HeartbeatsBeforeRegisterReportMarkedOrigin(t *testing.T) {
+	ci.Parallel(t)
+
+	stub := newResyncStub()
+	runners := &resyncFakeRunners{}
+	c := newResyncClient(t, stub, runners.factory)
+	alloc := resyncTestAlloc(c.NodeID(), false)
+	stub.setAllocs(alloc)
+	waitAllocsRunning(t, c, alloc.ID)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return c.allocIndex.Load() > 0 }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+
+	reply := stub.markResync(c, "lineage-b", 77)
+	sent := reply.Reported
+	must.Positive(t, sent.Index)
+
+	heartbeatAt := func(step string) {
+		must.NoError(t, c.updateNodeStatus(), must.Sprint(step))
+		hb := stub.lastHeartbeat(t)
+		must.Eq(t, sent, *hb.Origin, must.Sprintf("a heartbeat %s reports the marked origin", step))
+	}
+	r := c.resyncer
+	r.afterStop = func() {
+		// The servers marked the allocation lost; the stopped watcher does
+		// not see it go.
+		stub.setAllocs()
+		heartbeatAt("after step 4")
+	}
+	r.beforeRegister = func() { heartbeatAt("before step 8") }
+
+	r.handle(reply, &sent)
+
+	must.NoError(t, c.updateNodeStatus())
+	must.Eq(t, "lineage-b", stub.lastHeartbeat(t).Origin.Lineage,
+		must.Sprint("after the resync the heartbeat reports the new history"))
 }
 
 func TestResyncer_NoAllocUpdatesAfterStop(t *testing.T) {
