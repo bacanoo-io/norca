@@ -1263,6 +1263,67 @@ func TestFederation_DurableResetAheadHealed(t *testing.T) {
 	must.LessEq(t, 1, heals, must.Sprintf("heals of %s in us", stream))
 }
 
+// A mirror whose region prunes a version before the source's region does is
+// no loss: us prunes its mirrors of eu's packages and config of eleven
+// versions first, so they lack the oldest version, which eu still holds. Over
+// three passes us rebuilds neither and logs no loss, nor after eu prunes too.
+// The prune loops wait an hour, so each region prunes when the test says.
+func TestFederation_MirrorPrunedFirstNoHeal(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture, func(c *Config) {
+		c.FederationPruneInterval = time.Hour
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	streams := []string{bus.FederationConfigStream, bus.FederationPackagesStream}
+
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	kv, err := js["eu"].KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	d := pruneDigest("a")
+	objectName := func(v uint64) string { return structs.FederationObjectName(1, v, d) }
+	const versions = federationKeepVersions + 1
+	for v := uint64(1); v <= versions; v++ {
+		_, err := obs.PutBytes(ctx, objectName(v), fmt.Appendf(nil, "package of version %d", v))
+		must.NoError(t, err)
+		_, err = kv.Put(ctx, structs.FederationHistoryKey(1, v), historyEntry(t))
+		must.NoError(t, err)
+	}
+	putFederationPointer(t, js["eu"], structs.FederationPointer{Epoch: 1, Version: versions, Digest: d, Object: objectName(versions)})
+	waitMirrorEqualsSource(t, js["eu"], js["us"], streams...)
+	created := federationCreatedOf(t, js["us"], streams...)
+
+	noLoss := func() {
+		t.Helper()
+		must.Eq(t, created, federationCreatedOf(t, js["us"], streams...), must.Sprint("us rebuilt a mirror"))
+		for _, name := range streams {
+			warns, _ := federationLossWarns(logs, "us", name)
+			must.Eq(t, 0, warns, must.Sprintf("loss Warns of %s in us:\n%s", name,
+				strings.Join(logs.lines("us", "federation: the mirror"), "\n")))
+		}
+	}
+
+	// us prunes first: its mirrors lack version 1, which eu still holds.
+	must.NoError(t, servers["us"].pruneFederationPass(ctx, js["us"]))
+	_, err = readFederationObject(ctx, js["us"], objectName(1))
+	must.Error(t, err, must.Sprint("us kept the oldest object"))
+	_, err = readFederationObject(ctx, js["eu"], objectName(1))
+	must.NoError(t, err)
+	waitFederationPasses(t, servers["us"], 3)
+	noLoss()
+
+	// eu prunes too.
+	must.NoError(t, servers["eu"].pruneFederationPass(ctx, js["eu"]))
+	_, err = readFederationObject(ctx, js["eu"], objectName(1))
+	must.Error(t, err, must.Sprint("eu kept the oldest object"))
+	waitFederationPasses(t, servers["us"], 3)
+	noLoss()
+}
+
 // A region added to the lists one region after the other. eu, the origin, and
 // us list [eu us]; ap starts with [eu us ap], and eu refuses its link. Once eu
 // lists ap:

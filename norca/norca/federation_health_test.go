@@ -4,12 +4,14 @@
 package norca
 
 import (
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-hclog"
@@ -195,10 +197,13 @@ func TestFederationHealth_Durable(t *testing.T) {
 	must.Eq(t, 1, federationLogLines(logs, "[WARN]", "the durable is kept", "us leaves the region list"))
 }
 
-// TestFederationHealth_Loss checks the rate of the heal: one per mirror per
-// federationHealInterval, each with one Warn. Inside the interval nothing is
-// healed, and a loss is logged once: the first one after the heal, then each
-// change of the missing count; a mirror found complete starts over.
+// TestFederationHealth_Loss checks when a loss counts and the rate of the
+// heal. A loss counts only when federationLossPasses passes in a row find the
+// same subjects missing; other subjects, or a pass with none, start the count
+// again. A loss that counts heals once per mirror per federationHealInterval,
+// each with one Warn. Inside the interval nothing is healed, and a loss is
+// logged once: the first one that counts after the heal, then each change of
+// the missing subjects; a pass with none starts over.
 func TestFederationHealth_Loss(t *testing.T) {
 	ci.Parallel(t)
 
@@ -207,31 +212,53 @@ func TestFederationHealth_Loss(t *testing.T) {
 	h := newFederationHealth()
 	const stream = bus.FederationPackagesStream
 	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
 	warns := func() int { return federationLogLines(logs, "[WARN]", "stream="+stream) }
 	heals := func() int { return federationLogLines(logs, "[WARN]", "stream="+stream, "rebuilding it") }
+	a := []string{"$O.fed-packages.C.a"}
+	b := []string{"$O.fed-packages.C.a", "$O.fed-packages.C.b"}
+	c := []string{"$O.fed-packages.C.c"}
 
-	must.True(t, h.loss(logger, stream, 1, t0))
+	// One pass is not enough; a pass with none, or with other subjects,
+	// starts the count again.
+	must.False(t, h.loss(logger, stream, a, at(0)))
+	must.False(t, h.loss(logger, stream, nil, at(time.Second)))
+	must.False(t, h.loss(logger, stream, a, at(2*time.Second)))
+	must.False(t, h.loss(logger, stream, c, at(3*time.Second)))
+	must.Eq(t, 0, warns())
+	must.False(t, h.loss(logger, stream, a, at(4*time.Second)))
+	must.True(t, h.loss(logger, stream, a, at(5*time.Second)))
 	must.Eq(t, 1, warns())
-	// The mirror made again lacks a message: no second heal, one Warn.
-	must.False(t, h.loss(logger, stream, 1, t0.Add(time.Minute)))
+	// The mirror made again lacks a message in two passes: no second heal,
+	// one Warn.
+	must.False(t, h.loss(logger, stream, a, at(time.Minute)))
+	must.Eq(t, 1, warns())
+	must.False(t, h.loss(logger, stream, a, at(70*time.Second)))
 	must.Eq(t, 2, warns())
-	must.False(t, h.loss(logger, stream, 1, t0.Add(90*time.Second)))
+	must.False(t, h.loss(logger, stream, a, at(90*time.Second)))
 	must.Eq(t, 2, warns())
-	// Complete, then a new loss inside the interval: one Warn, no heal.
-	must.False(t, h.loss(logger, stream, 0, t0.Add(2*time.Minute)))
-	must.False(t, h.loss(logger, stream, 1, t0.Add(3*time.Minute)))
+	// None, then a new loss inside the interval: one Warn, no heal.
+	must.False(t, h.loss(logger, stream, nil, at(2*time.Minute)))
+	must.False(t, h.loss(logger, stream, a, at(3*time.Minute)))
+	must.False(t, h.loss(logger, stream, a, at(3*time.Minute+time.Second)))
 	must.Eq(t, 3, warns())
-	must.False(t, h.loss(logger, stream, 1, t0.Add(4*time.Minute)))
+	must.False(t, h.loss(logger, stream, a, at(4*time.Minute)))
 	must.Eq(t, 3, warns())
-	must.False(t, h.loss(logger, stream, 2, t0.Add(5*time.Minute)))
+	must.False(t, h.loss(logger, stream, b, at(5*time.Minute)))
+	must.False(t, h.loss(logger, stream, b, at(5*time.Minute+time.Second)))
 	must.Eq(t, 4, warns())
 	must.Eq(t, 1, heals())
-	// Past the interval the mismatch heals again.
-	must.True(t, h.loss(logger, stream, 2, t0.Add(federationHealInterval+time.Second)))
+	// Past the interval the loss heals again once it counts.
+	late := federationHealInterval + time.Minute
+	must.False(t, h.loss(logger, stream, c, at(late)))
+	must.False(t, h.loss(logger, stream, b, at(late+time.Second)))
+	must.True(t, h.loss(logger, stream, b, at(late+2*time.Second)))
 	must.Eq(t, 5, warns())
 	must.Eq(t, 2, heals())
-	// Another mirror has its own interval.
-	must.True(t, h.loss(logger, bus.FederationCapacityStream("eu"), 1, t0.Add(federationHealInterval+2*time.Second)))
+	// Another mirror has its own count and interval.
+	other := bus.FederationCapacityStream("eu")
+	must.False(t, h.loss(logger, other, a, at(late+3*time.Second)))
+	must.True(t, h.loss(logger, other, a, at(late+4*time.Second)))
 }
 
 // TestFederationHealth_Forget checks that the states of mirrors and durables
@@ -312,22 +339,92 @@ func TestFederationMirrorLoss(t *testing.T) {
 	for _, tt := range []struct {
 		name        string
 		src, mirror *jetstream.StreamInfo
-		missing     int
+		missing     []string
 		checked     bool
 	}{
-		{"equal subjects", info(9, kv), info(9, kv), 0, true},
-		{"the mirror lacks a history key", info(9, kv), info(9, without("$KV.fed-config.history.1.2")), 1, true},
-		{"the mirror holds two of three chunks of an object", info(9, kv), info(9, with(chunks, 2)), 1, true},
-		{"the mirror holds an extra subject", info(9, kv), info(9, with("$KV.fed-config.history.1.3", 1)), 0, true},
-		{"the mirror holds more of a subject", info(9, kv), info(9, with(chunks, 4)), 0, true},
-		{"the mirror is ahead", info(9, kv), info(12, kv), 0, true},
-		{"the mirror lags", info(9, kv), info(8, without("$KV.fed-config.history.1.2")), 0, false},
-		{"the source holds too many subjects", info(9, many), info(9, nil), 0, false},
+		{"equal subjects", info(9, kv), info(9, kv), nil, true},
+		{"the mirror lacks a history key", info(9, kv), info(9, without("$KV.fed-config.history.1.2")), []string{"$KV.fed-config.history.1.2"}, true},
+		{"the mirror holds two of three chunks of an object", info(9, kv), info(9, with(chunks, 2)), []string{chunks}, true},
+		{"the mirror holds an extra subject", info(9, kv), info(9, with("$KV.fed-config.history.1.3", 1)), nil, true},
+		{"the mirror holds more of a subject", info(9, kv), info(9, with(chunks, 4)), nil, true},
+		{"the mirror is ahead", info(9, kv), info(12, kv), nil, true},
+		{"the mirror lags", info(9, kv), info(8, without("$KV.fed-config.history.1.2")), nil, false},
+		{"the source holds too many subjects", info(9, many), info(9, nil), nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			missing, checked := federationMirrorLoss(tt.src, tt.mirror)
 			must.Eq(t, tt.checked, checked)
 			must.Eq(t, tt.missing, missing)
+		})
+	}
+}
+
+// TestFederationLossKept checks that a missing subject is a loss only when
+// the prune of the mirror's region keeps it: a history key or an object
+// beyond the newest federationKeepVersions is none, unless current names the
+// object or it is pinned; current, a key whose value on the mirror is no
+// history entry, and a name that does not parse always are. Chunks are a
+// loss only for a kept object whose meta the mirror holds. The mirrors of
+// the other streams are not pruned: every missing subject is a loss.
+func TestFederationLossKept(t *testing.T) {
+	ci.Parallel(t)
+
+	const versions = federationKeepVersions + 1
+	d := pruneDigest("a")
+	object := func(v uint64) string { return structs.FederationObjectName(1, v, d) }
+	history := func(v uint64) string { return federationKeyPrefix + structs.FederationHistoryKey(1, v) }
+	nuid := func(v uint64) string { return fmt.Sprintf("NUID%d", v) }
+	current := federationKeyPrefix + structs.FederationCurrentKey
+	bogus := federationKeyPrefix + "history.not-a-pair"
+	invalid := history(99)
+	badMeta := federationMetaPrefix + "!!!"
+
+	config := map[string]uint64{current: 1, bogus: 1, invalid: 1}
+	packages := map[string]uint64{badMeta: 1}
+	nuids := map[string]string{}
+	for v := uint64(1); v <= versions; v++ {
+		config[history(v)] = 1
+		packages[federationMetaSubject(object(v))] = 1
+		packages[federationChunkSubject(nuid(v))] = 2
+		if v > 1 {
+			// The mirror's region pruned the oldest object: its meta is gone.
+			nuids[object(v)] = nuid(v)
+		}
+	}
+	configView := federationKeepView{invalid: map[string]bool{structs.FederationHistoryKey(1, 99): true}}
+	packagesView := federationKeepView{keep: []string{object(versions)}, nuids: nuids}
+	pinned := federationKeepView{keep: []string{object(versions), object(1)}, nuids: nuids}
+
+	for _, tt := range []struct {
+		name    string
+		stream  string
+		src     map[string]uint64
+		view    federationKeepView
+		missing []string
+		kept    []string
+	}{
+		{"a history key the prune removes", bus.FederationConfigStream, config, configView,
+			[]string{history(1)}, nil},
+		{"a history key the prune keeps", bus.FederationConfigStream, config, configView,
+			[]string{history(2)}, []string{history(2)}},
+		{"current", bus.FederationConfigStream, config, configView,
+			[]string{current}, []string{current}},
+		{"a key that does not parse and one that is no history entry", bus.FederationConfigStream, config, configView,
+			[]string{bogus, invalid}, []string{bogus, invalid}},
+		{"the meta and chunks of an object the prune removes", bus.FederationPackagesStream, packages, packagesView,
+			[]string{federationMetaSubject(object(1)), federationChunkSubject(nuid(1))}, nil},
+		{"the meta and chunks of an object the prune keeps", bus.FederationPackagesStream, packages, packagesView,
+			[]string{federationMetaSubject(object(5)), federationChunkSubject(nuid(5))},
+			[]string{federationMetaSubject(object(5)), federationChunkSubject(nuid(5))}},
+		{"the meta of a pinned object", bus.FederationPackagesStream, packages, pinned,
+			[]string{federationMetaSubject(object(1))}, []string{federationMetaSubject(object(1))}},
+		{"a meta that does not decode", bus.FederationPackagesStream, packages, packagesView,
+			[]string{badMeta}, []string{badMeta}},
+		{"a capacity message", bus.FederationCapacityStream("eu"), map[string]uint64{"capacity.eu": 1}, federationKeepView{},
+			[]string{"capacity.eu"}, []string{"capacity.eu"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			must.Eq(t, tt.kept, federationLossKept(tt.stream, tt.src, tt.missing, tt.view))
 		})
 	}
 }

@@ -5,13 +5,18 @@ package norca
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	log "github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -55,7 +60,9 @@ const (
 //     never deleted: the mirror resumes from it once its region is back, and
 //     only the region list removes it.
 //   - A mirror whose source holds a message the mirror lacks (loss) is
-//     rebuilt at most once per federationHealInterval.
+//     rebuilt at most once per federationHealInterval. Only a subject the
+//     prune of the mirror's region keeps counts, and only when
+//     federationLossPasses passes in a row find the same subjects missing.
 //
 // Repeats are harmless above the mirrors: the readers of the pointer take a
 // version by (epoch, version), and the capacity and registry readers keep one
@@ -91,12 +98,19 @@ type federationDurableState struct {
 	same int
 }
 
-// federationLossState is what the loss check did to a mirror: when it last
-// rebuilt it, and the missing count it last logged, 0 when the mirror was
-// found complete since.
+// federationLossPasses is the number of passes in a row that must find the
+// same subjects of a mirror missing before the mirror is rebuilt.
+const federationLossPasses = 2
+
+// federationLossState is what the loss check saw of a mirror and did to it:
+// the missing subjects the last pass found and the passes in a row that found
+// the same ones, when it last rebuilt the mirror, and the missing subjects it
+// last logged, "" when the mirror was found complete since.
 type federationLossState struct {
+	seen   string
+	passes int
 	healed time.Time
-	warned int
+	warned string
 }
 
 // newFederationHealth returns a health with nothing seen yet.
@@ -247,15 +261,19 @@ func (h *federationHealth) durable(logger log.Logger, stream, dst string, info *
 	}
 }
 
-// loss records that the loss check found missing subjects of the mirror of
-// stream lacking, and reports whether the mirror may be rebuilt now: not when
-// it was rebuilt within federationHealInterval. A rebuild is logged once at
-// Warn with the stream and the missing count (logger carries the source
-// region). Inside the interval nothing is rebuilt, and a loss is logged once
-// at Warn: the first one found after the rebuild (the rebuild did not hold),
-// then each change of the missing count. A missing count of 0, a mirror found
-// complete, clears what was logged, so the next loss is logged again.
-func (h *federationHealth) loss(logger log.Logger, stream string, missing int, now time.Time) bool {
+// loss records the subjects the loss check of this pass found missing in the
+// mirror of stream, none for a pass that found no loss or did not check, and
+// reports whether the mirror may be rebuilt now. A loss counts only when
+// federationLossPasses passes in a row found the same subjects missing: a
+// pass with other missing subjects starts the count again, and a pass with
+// none clears it. A loss that counts rebuilds the mirror unless it was
+// rebuilt within federationHealInterval. A rebuild is logged once at Warn
+// with the stream and the missing count (logger carries the source region).
+// Inside the interval nothing is rebuilt, and a loss is logged once at Warn:
+// the first one that counts after the rebuild (the rebuild did not hold),
+// then each change of the missing subjects. A pass with none clears what was
+// logged, so the next loss is logged again.
+func (h *federationHealth) loss(logger log.Logger, stream string, missing []string, now time.Time) bool {
 	h.l.Lock()
 	defer h.l.Unlock()
 
@@ -264,25 +282,36 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing int, n
 		l = &federationLossState{}
 		h.losses[stream] = l
 	}
-	if missing <= 0 {
-		l.warned = 0
+	if len(missing) == 0 {
+		l.seen, l.passes, l.warned = "", 0, ""
+		return false
+	}
+	key := strings.Join(missing, "\n")
+	if key == l.seen {
+		l.passes++
+	} else {
+		l.seen, l.passes = key, 1
+	}
+	if l.passes < federationLossPasses {
+		logger.Debug("federation: the mirror lacks messages its source holds, checking again on the next pass",
+			"stream", stream, "missing", len(missing), "passes", l.passes)
 		return false
 	}
 	if l.healed.IsZero() || now.Sub(l.healed) >= federationHealInterval {
 		// Nothing is logged of the rebuilt mirror yet: a loss found in it is
 		// logged.
-		l.healed, l.warned = now, 0
+		l.healed, l.warned, l.seen, l.passes = now, "", "", 0
 		logger.Warn("federation: the mirror lacks messages its source holds, rebuilding it from the first sequence",
-			"stream", stream, "missing", missing)
+			"stream", stream, "missing", len(missing))
 		return true
 	}
-	if l.warned != missing {
-		l.warned = missing
+	if l.warned != key {
+		l.warned = key
 		logger.Warn("federation: the mirror lacks messages its source holds; it was rebuilt within the heal interval, so it is kept as it is",
-			"stream", stream, "missing", missing, "rebuilt", l.healed, "next_rebuild_after", l.healed.Add(federationHealInterval))
+			"stream", stream, "missing", len(missing), "rebuilt", l.healed, "next_rebuild_after", l.healed.Add(federationHealInterval))
 		return false
 	}
-	logger.Debug("federation: the mirror still lacks messages its source holds", "stream", stream, "missing", missing)
+	logger.Debug("federation: the mirror still lacks messages its source holds", "stream", stream, "missing", len(missing))
 	return false
 }
 
@@ -313,21 +342,213 @@ func (h *federationHealth) forget(mirrors, durables map[string]bool) {
 // mirror, both read with their subject counts. It checks only a mirror that
 // is caught up, whose last sequence is at least the source's, so a mirror
 // that lags is never taken for one that lost a message, and only a source of
-// at most federationLossCheckMax subjects. missing counts the subjects the
-// source holds that the mirror lacks or holds fewer times. The count matters
-// for the packages: every chunk of an object has the same subject, so a lost
-// chunk shows only as a lower count. A mirror that holds more is fine: the
-// source's deletes and purges are not mirrored.
-func federationMirrorLoss(src, mirror *jetstream.StreamInfo) (missing int, checked bool) {
+// at most federationLossCheckMax subjects. missing lists, sorted, the
+// subjects the source holds that the mirror lacks or holds fewer times. The
+// count matters for the packages: every chunk of an object has the same
+// subject, so a lost chunk shows only as a lower count. A mirror that holds
+// more is fine: the source's deletes and purges are not mirrored.
+func federationMirrorLoss(src, mirror *jetstream.StreamInfo) (missing []string, checked bool) {
 	if mirror.State.LastSeq < src.State.LastSeq || src.State.NumSubjects > federationLossCheckMax {
-		return 0, false
+		return nil, false
 	}
 	for subject, n := range src.State.Subjects {
 		if mirror.State.Subjects[subject] < n {
-			missing++
+			missing = append(missing, subject)
 		}
 	}
+	slices.Sort(missing)
 	return missing, true
+}
+
+// federationKeepView is what the loss check knows of the copy of the mirror's
+// region beyond the source's subjects, read from that region.
+type federationKeepView struct {
+	// keep names the objects of fed-packages the prune of the region always
+	// keeps: the one its key current names and its pins.
+	keep []string
+	// nuids maps the name of each object of fed-packages whose meta the
+	// mirror holds to the NUID that names the subject of its chunks.
+	nuids map[string]string
+	// invalid holds the history keys of fed-config whose value on the mirror
+	// is no history entry.
+	invalid map[string]bool
+}
+
+// federationLossKept returns the subjects of missing that the mirror of
+// stream must hold, those its own region's prune keeps; a mirror lacks the
+// others because its region pruned them, which is no loss. The mirrors of
+// the capacity and registry streams are not pruned: every missing subject
+// counts. For the copy of fed-config and of fed-packages, the versions are
+// the history keys and objects of src, the subjects of the source, and the
+// rule is the prune's own (federationPruned) with the region's view:
+//
+//   - fed-config: the history keys the rule removes do not count. current,
+//     a key whose name does not parse, and one whose value on the mirror is
+//     no history entry always count, since the prune keeps them.
+//   - fed-packages: the meta of an object the rule removes does not count,
+//     and nor do chunks unless they belong to a kept object whose meta the
+//     mirror holds: the chunks of an object are named by a NUID that only
+//     its meta records. A kept object whose meta the mirror lacks counts by
+//     its meta. A meta whose name does not decode or parse always counts.
+func federationLossKept(stream string, src map[string]uint64, missing []string, view federationKeepView) []string {
+	var removed []federationVersion
+	switch stream {
+	case bus.FederationConfigStream:
+		removed = federationPruned(federationHistoryVersions(src, view.invalid), nil)
+	case bus.FederationPackagesStream:
+		removed = federationPruned(federationObjectVersions(src), view.keep)
+	default:
+		return missing
+	}
+	pruned := make(map[string]bool, len(removed))
+	for _, v := range removed {
+		pruned[v.name] = true
+	}
+
+	chunks := map[string]bool{}
+	for name, nuid := range view.nuids {
+		if !pruned[name] {
+			chunks[federationChunkSubject(nuid)] = true
+		}
+	}
+	var kept []string
+	for _, subject := range missing {
+		switch {
+		case stream == bus.FederationConfigStream:
+			if pruned[strings.TrimPrefix(subject, federationKeyPrefix)] {
+				continue
+			}
+		case strings.HasPrefix(subject, federationChunkPrefix):
+			if !chunks[subject] {
+				continue
+			}
+		case strings.HasPrefix(subject, federationMetaPrefix):
+			if name, ok := federationMetaName(subject); ok && pruned[name] {
+				continue
+			}
+		}
+		kept = append(kept, subject)
+	}
+	return kept
+}
+
+// federationHistoryVersions returns the history keys of fed-config among the
+// subjects that the prune orders: those whose name parses and whose value is
+// not in invalid.
+func federationHistoryVersions(subjects map[string]uint64, invalid map[string]bool) []federationVersion {
+	var versions []federationVersion
+	for subject := range subjects {
+		key, ok := strings.CutPrefix(subject, federationKeyPrefix)
+		if !ok || invalid[key] {
+			continue
+		}
+		epoch, version, err := structs.ParseFederationHistoryKey(key)
+		if err != nil {
+			continue
+		}
+		versions = append(versions, federationVersion{name: key, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
+	}
+	return versions
+}
+
+// federationObjectVersions returns the objects of fed-packages whose meta is
+// among the subjects and whose name parses: those the prune orders.
+func federationObjectVersions(subjects map[string]uint64) []federationVersion {
+	var versions []federationVersion
+	for subject := range subjects {
+		name, ok := federationMetaName(subject)
+		if !ok {
+			continue
+		}
+		epoch, version, _, err := structs.ParseFederationObjectName(name)
+		if err != nil {
+			continue
+		}
+		versions = append(versions, federationVersion{name: name, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
+	}
+	return versions
+}
+
+// federationMetaName returns the object name a meta subject of fed-packages
+// encodes, and false for any other subject.
+func federationMetaName(subject string) (string, bool) {
+	encoded, ok := strings.CutPrefix(subject, federationMetaPrefix)
+	if !ok {
+		return "", false
+	}
+	name, err := base64.URLEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", false
+	}
+	return string(name), true
+}
+
+// federationKeepViewOf reads from this region what federationLossKept needs
+// of the mirror named mirrorName, stream, whose subjects with their counts are
+// mirrored: the region's pins and the object its key current names, the
+// NUIDs of the objects whose meta the mirror holds, and the history keys
+// whose value on the mirror is no history entry. Only the copies of
+// fed-config and fed-packages need it.
+func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStream, mirrorName string, stream jetstream.Stream, mirrored map[string]uint64) (federationKeepView, error) {
+	var view federationKeepView
+	switch mirrorName {
+	case bus.FederationConfigStream:
+		view.invalid = map[string]bool{}
+		for subject := range mirrored {
+			key, ok := strings.CutPrefix(subject, federationKeyPrefix)
+			if !ok || key == structs.FederationCurrentKey {
+				continue
+			}
+			msg, err := stream.GetLastMsgForSubject(ctx, subject)
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				return view, fmt.Errorf("reading the history key %s: %w", key, err)
+			}
+			if validFederationHistoryEntry(msg.Data) != nil {
+				view.invalid[key] = true
+			}
+		}
+	case bus.FederationPackagesStream:
+		pins, err := s.federationPins.PinnedFederationObjects(ctx)
+		if err != nil {
+			return view, fmt.Errorf("reading the pinned federation objects: %w", err)
+		}
+		view.keep = slices.Clone(pins)
+		configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+		switch {
+		case errors.Is(err, jetstream.ErrStreamNotFound):
+		case err != nil:
+			return view, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
+		default:
+			current, err := currentFederationObject(ctx, configStream)
+			if err != nil {
+				return view, err
+			}
+			view.keep = append(view.keep, current)
+		}
+		view.nuids = map[string]string{}
+		for subject := range mirrored {
+			name, ok := federationMetaName(subject)
+			if !ok {
+				continue
+			}
+			msg, err := stream.GetLastMsgForSubject(ctx, subject)
+			if errors.Is(err, jetstream.ErrMsgNotFound) {
+				continue
+			}
+			if err != nil {
+				return view, fmt.Errorf("reading the meta of the object %s: %w", name, err)
+			}
+			var info jetstream.ObjectInfo
+			if err := json.Unmarshal(msg.Data, &info); err != nil || info.NUID == "" {
+				continue
+			}
+			view.nuids[name] = info.NUID
+		}
+	}
+	return view, nil
 }
 
 // checkFederationMirrorLoss finds and heals a mirror of spec that lost a
@@ -339,22 +560,46 @@ func federationMirrorLoss(src, mirror *jetstream.StreamInfo) (missing int, check
 // It reads the source over the links (federationStreamInfo): first without
 // subjects, and skips the check at debug level when the source holds more
 // than federationLossCheckMax subjects; then with the count of every subject.
-// It then reads the mirror the same way (federationMirrorLoss). A mirror with
-// a lost message is rebuilt (deleted, then made again from the first sequence
-// by createFederationMirror, with the generation it recorded) when
-// federationHealth.loss allows it, at most once per federationHealInterval.
+// It then reads the mirror the same way (federationMirrorLoss). Two rules
+// keep a mirror that lost nothing from being rebuilt:
+//
+//   - Only the subjects the mirror's own region keeps count: the prune of
+//     each region removes the old versions of the config and the packages
+//     from its own copy, so a mirror whose region pruned first lacks
+//     versions its source still holds. federationLossKept drops the missing
+//     subjects that the region's prune removes, by the same rule and with
+//     the region's pins and current object (federationKeepViewOf).
+//   - The same subjects must be found missing in federationLossPasses passes
+//     in a row (federationHealth.loss); a pass that finds none, or does not
+//     check, starts the count again.
+//
+// A mirror with a lost message is rebuilt (deleted, then made again from the
+// first sequence by createFederationMirror, with the generation it recorded)
+// when federationHealth.loss allows it, at most once per
+// federationHealInterval.
 //
 // The rebuild is the only delete of a mirror that the reconcile starts by
-// itself, so it rests only on two successful reads: any read that fails, or
-// a region that does not answer, returns without acting, and a region that
+// itself, so it rests only on successful reads: any read that fails, or a
+// region that does not answer, returns without acting, and a region that
 // does not answer is not read again in the pass. A region already found not
 // reachable in the pass is not read, and the stream must be a mirror of spec.
 // A mirror is checked at most once per pass (pass.lossChecked).
 func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, pass *federationPass) error {
-	if up, ok := pass.ready[spec.SourceRegion]; (ok && !up) || !federationOnce(pass.lossChecked, spec.Name) {
+	if !federationOnce(pass.lossChecked, spec.Name) {
 		return nil
 	}
 	logger := s.logger.With("source_region", spec.SourceRegion)
+	// A pass that confirms no loss starts the count of federationHealth.loss
+	// again.
+	var missing []string
+	defer func() {
+		if len(missing) == 0 {
+			s.federation.health.loss(logger, spec.Name, nil, time.Now())
+		}
+	}()
+	if up, ok := pass.ready[spec.SourceRegion]; ok && !up {
+		return nil
+	}
 	readFailed := func(what string, err error) error {
 		if federationNoAnswer(err) && what == "source" {
 			pass.ready[spec.SourceRegion] = false
@@ -389,8 +634,16 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		return nil
 	}
 
-	missing, checked := federationMirrorLoss(src, mirror)
-	if !checked {
+	found, checked := federationMirrorLoss(src, mirror)
+	if !checked || len(found) == 0 {
+		return nil
+	}
+	view, err := s.federationKeepViewOf(ctx, js, spec.Name, stream, mirror.State.Subjects)
+	if err != nil {
+		return readFailed("mirror", err)
+	}
+	missing = federationLossKept(spec.Name, src.State.Subjects, found, view)
+	if len(missing) == 0 {
 		return nil
 	}
 	if !s.federation.health.loss(logger, spec.Name, missing, time.Now()) {

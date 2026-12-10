@@ -81,16 +81,41 @@ func (s *Server) pruneFederationPass(ctx context.Context, js jetstream.JetStream
 	return err
 }
 
-// fedObject is an object of fed-packages with the pair of its name.
-type fedObject struct {
-	info    *jetstream.ObjectInfo
+// federationVersion is a package object or a history key with the pair its
+// name parses to.
+type federationVersion struct {
+	name    string
 	pointer structs.FederationPointer
+}
+
+// federationPruned is the rule of the pruning: it returns the versions it
+// removes, those beyond the newest federationKeepVersions that are not named
+// in keep, newest first. Versions are ordered newest first by (epoch,
+// version), then by name, the greater name counting as newer. The pruning of
+// a region's copy (pruneFederation) and the loss check of a mirror
+// (federationLossKept) both use it, so a mirror is never found lacking a
+// version its own region prunes.
+func federationPruned(versions []federationVersion, keep []string) []federationVersion {
+	sorted := slices.Clone(versions)
+	slices.SortFunc(sorted, func(a, b federationVersion) int {
+		if c := b.pointer.Compare(a.pointer); c != 0 {
+			return c
+		}
+		return strings.Compare(b.name, a.name)
+	})
+	var removed []federationVersion
+	for i, v := range sorted {
+		if i < federationKeepVersions || slices.Contains(keep, v.name) {
+			continue
+		}
+		removed = append(removed, v)
+	}
+	return removed
 }
 
 // pruneFederation removes the package versions and history keys of the
 // federation that are beyond the newest federationKeepVersions, in the copy
-// (source or mirror) that js sees. Objects are ordered newest first by
-// (epoch, version), then by name, the greater name counting as newer. It
+// (source or mirror) that js sees, by the rule of federationPruned. It
 // always keeps the object the key current names and the pinned ones. Names
 // and keys that do not parse are kept and logged at debug level on every run.
 // It returns the names of the removed objects and the removed history keys.
@@ -150,45 +175,56 @@ func pruneFederationObjects(ctx context.Context, js jetstream.JetStream, keep []
 		return nil, fmt.Errorf("listing the federation packages: %w", err)
 	}
 
-	parsed := make([]fedObject, 0, len(infos))
+	byName := make(map[string]*jetstream.ObjectInfo, len(infos))
+	parsed := make([]federationVersion, 0, len(infos))
 	for _, info := range infos {
 		epoch, version, _, err := structs.ParseFederationObjectName(info.Name)
 		if err != nil {
 			logger.Debug("federation: keeping a package object whose name does not parse", "name", info.Name, "error", err)
 			continue
 		}
-		parsed = append(parsed, fedObject{info: info, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
+		byName[info.Name] = info
+		parsed = append(parsed, federationVersion{name: info.Name, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
 	}
-	slices.SortFunc(parsed, func(a, b fedObject) int {
-		if c := b.pointer.Compare(a.pointer); c != 0 {
-			return c
-		}
-		return strings.Compare(b.info.Name, a.info.Name)
-	})
 
 	stream, err := js.Stream(ctx, bus.FederationPackagesStream)
 	if err != nil {
 		return nil, fmt.Errorf("reading the stream %s: %w", bus.FederationPackagesStream, err)
 	}
 	var removed []string
-	for i, obj := range parsed {
-		if i < federationKeepVersions || slices.Contains(keep, obj.info.Name) {
-			continue
-		}
+	for _, obj := range federationPruned(parsed, keep) {
+		info := byName[obj.name]
 		// The chunks go first: a failure in between leaves a listed object
 		// that the next run removes again, not chunks nobody lists.
-		chunks := "$O." + bus.FederationPackagesBucket + ".C." + obj.info.NUID
-		meta := "$O." + bus.FederationPackagesBucket + ".M." + base64.URLEncoding.EncodeToString([]byte(obj.info.Name))
-		if err := stream.Purge(ctx, jetstream.WithPurgeSubject(chunks)); err != nil {
-			return removed, fmt.Errorf("removing the chunks of %s: %w", obj.info.Name, err)
+		if err := stream.Purge(ctx, jetstream.WithPurgeSubject(federationChunkSubject(info.NUID))); err != nil {
+			return removed, fmt.Errorf("removing the chunks of %s: %w", info.Name, err)
 		}
-		if err := stream.Purge(ctx, jetstream.WithPurgeSubject(meta)); err != nil {
-			return removed, fmt.Errorf("removing the object %s: %w", obj.info.Name, err)
+		if err := stream.Purge(ctx, jetstream.WithPurgeSubject(federationMetaSubject(info.Name))); err != nil {
+			return removed, fmt.Errorf("removing the object %s: %w", info.Name, err)
 		}
-		removed = append(removed, obj.info.Name)
+		removed = append(removed, info.Name)
 	}
 	return removed, nil
 }
+
+// federationChunkSubject is the subject of the chunks of the object of
+// fed-packages whose NUID is nuid.
+func federationChunkSubject(nuid string) string {
+	return federationChunkPrefix + nuid
+}
+
+// federationMetaSubject is the subject of the meta of the object of
+// fed-packages named name.
+func federationMetaSubject(name string) string {
+	return federationMetaPrefix + base64.URLEncoding.EncodeToString([]byte(name))
+}
+
+// The prefixes of the subjects of the chunks and the meta of the objects of
+// fed-packages.
+const (
+	federationChunkPrefix = "$O." + bus.FederationPackagesBucket + ".C."
+	federationMetaPrefix  = "$O." + bus.FederationPackagesBucket + ".M."
+)
 
 // pruneFederationHistory removes the history keys of fed-config beyond the
 // newest ten by pair. Only the keys that hold a history entry take part
@@ -203,26 +239,23 @@ func pruneFederationHistory(ctx context.Context, configStream jetstream.Stream, 
 	for _, key := range slices.Sorted(maps.Keys(skipped)) {
 		logger.Debug("federation: keeping a history key that is no history entry", "key", key, "error", skipped[key])
 	}
-	slices.SortFunc(keys, func(a, b fedHistoryKey) int {
-		if c := b.pointer.Compare(a.pointer); c != 0 {
-			return c
-		}
-		return strings.Compare(b.key, a.key)
-	})
+	versions := make([]federationVersion, 0, len(keys))
+	for _, k := range keys {
+		versions = append(versions, federationVersion{name: k.key, pointer: k.pointer})
+	}
 
-	prefix := "$KV." + bus.FederationConfigBucket + "."
 	var removed []string
-	for i, k := range keys {
-		if i < federationKeepVersions {
-			continue
+	for _, k := range federationPruned(versions, nil) {
+		if err := configStream.Purge(ctx, jetstream.WithPurgeSubject(federationKeyPrefix+k.name)); err != nil {
+			return removed, fmt.Errorf("removing the history key %s: %w", k.name, err)
 		}
-		if err := configStream.Purge(ctx, jetstream.WithPurgeSubject(prefix+k.key)); err != nil {
-			return removed, fmt.Errorf("removing the history key %s: %w", k.key, err)
-		}
-		removed = append(removed, k.key)
+		removed = append(removed, k.name)
 	}
 	return removed, nil
 }
+
+// federationKeyPrefix is the prefix of the subjects of the keys of fed-config.
+const federationKeyPrefix = "$KV." + bus.FederationConfigBucket + "."
 
 // federationHistoryEntry is the value of a history key of fed-config: who
 // signed the version, the message of the publish (may be empty) and
