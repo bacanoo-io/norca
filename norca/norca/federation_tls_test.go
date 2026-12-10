@@ -228,7 +228,7 @@ func TestServer_BusFederationGrantRefused(t *testing.T) {
 	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
 }
 
-// The links of the account FEDERATION form over TLS with the leaf nodes of
+// The links of the account FEDLINK form over TLS with the leaf nodes of
 // the change feed off: the origin has one incoming link per region, named
 // after it, every other region one outgoing link, and no leaf is in NORCA.
 func TestFederation_LinksFormWithTLS(t *testing.T) {
@@ -350,7 +350,7 @@ func TestFederation_ReloadRevalidatesLinks(t *testing.T) {
 }
 
 // startFederationLeaf starts a NATS server that dials addr as a leaf node of
-// its account FEDERATION, over TLS with a client certificate for dnsName
+// its account FEDLINK, over TLS with a client certificate for dnsName
 // (none when it is empty).
 func startFederationLeaf(t *testing.T, p *federationPKI, addr, dnsName string) *natsserver.Server {
 	t.Helper()

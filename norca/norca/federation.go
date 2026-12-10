@@ -319,8 +319,8 @@ func (t *busFederationTrust) hubVerifier(origin string) tlsutil.ConnectionVerifi
 
 // busFederationGrant authenticates a leaf node without a token: a server of
 // another region of the federation, by its certificate (leafRegion). It gets
-// the link grant of the account FEDERATION, which depends on the regions of
-// the block and not on the origin. Revalidate runs it again with the stored
+// the link grant of the account FEDLINK (bus.FederationLinkGrant), which
+// depends on the regions of the block and not on the origin. Revalidate runs it again with the stored
 // TLS state, so a region dropped from the block or a distrusted CA closes the
 // link.
 //

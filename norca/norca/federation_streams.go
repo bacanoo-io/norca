@@ -139,10 +139,13 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 //   - The answers of the reads and resets come back on _R_ subjects, which
 //     the links carry for every region. A spoke can read an answer that
-//     passes the hub on its way to another spoke; it can't forge one, since
-//     an _R_ subject is answered only by the service import that made it.
+//     passes the hub on its way to another spoke: stream and consumer
+//     information it could request itself. It cannot forge one: the random
+//     reply token is visible only after the real answer has passed, and the
+//     response import of the token is used once.
 //   - The hub region is a trusted transit: the traffic between two spokes
-//     passes the servers of the hub, which see it and could hold it back.
+//     passes the account FEDLINK of the hub, where it could be read or
+//     forged. A tree of links makes this unavoidable.
 //   - The bus does not hold the mirrors of a clustered region to
 //     bus.federation_max_bytes: NATS checks the account's limit for a
 //     mirror only on a single server. The account can grow past the limit
@@ -729,9 +732,11 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 // A mirror that reports an error, while its source's region is reachable, has
 // its durable reset to the sequence after its own last one, once in the pass
 // (resetFederationMirrorOnError). The mirror's own last sequence is the
-// position, so a durable that was lost or made again replays nothing and
+// position, so a durable that went past it is brought back and the mirror
 // skips nothing. NATS's own setup of the mirror, which it retries after an
 // error, resets the durable to its ack floor instead, and it can run first.
+// A lost durable is not such an error: the mirror only stops getting
+// deliveries (resetFederationMirrorOnError says how it comes back).
 //
 // The health of the mirror is then taken from info (federationHealth.mirror):
 // an error, or a lag that does not move, is logged once per change. Last, a
@@ -796,8 +801,15 @@ func (s *Server) busMaxPayload() int64 {
 // The mirror's own last sequence is its position, not the durable's: NATS
 // stores a mirror by source sequence, drops a delivery at or below the last
 // one, and fills a jump past the next one with markers of a skip. Reset to the
-// sequence after it, a durable that was lost or made again replays nothing,
-// and one that went past the mirror is brought back, so it skips nothing.
+// sequence after it, a durable that went past the mirror is brought back, so
+// the mirror skips nothing.
+//
+// A durable that was lost (deleted, or made again by its source) sets no
+// error on the mirror, so this reset does not cover it: the reset of NATS's
+// own setup of the mirror times out, and the setup waits for a delivery and
+// tries again. Once the source has made the durable again, that reset brings
+// it to its ack floor; the mirror drops what it already holds, so it stores
+// nothing twice.
 //
 // A reset that fails is logged at debug level, and the next pass tries again;
 // the error of the mirror stays visible in its info.
@@ -930,6 +942,7 @@ func federationProbeOutcome(err error) error {
 		return nil
 	}
 	var answer *jetstream.APIError
+	// federationNoAnswer takes "not found" as an answer; the gate does not.
 	if errors.As(err, &answer) && !federationNoAnswer(err) && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return nil
 	}

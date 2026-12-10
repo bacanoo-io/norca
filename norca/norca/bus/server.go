@@ -76,7 +76,7 @@ type Server struct {
 	opts      *natsserver.Options
 	clustered bool
 
-	// fedRemote is the leaf node remote of the account FEDERATION
+	// fedRemote is the leaf node remote of the account FEDLINK
 	// (SetFederationRemote); nil without one.
 	fedRemote *FederationRemote
 

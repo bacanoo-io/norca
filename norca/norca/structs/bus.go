@@ -90,11 +90,11 @@ type BusStatus struct {
 	JetStream   *BusJetStream
 	Connections *BusConnections
 
-	// FederationLinks are the leaf node links of the account FEDERATION.
+	// FederationLinks are the leaf node links of the account FEDLINK.
 	FederationLinks []*BusFederationLink
 }
 
-// BusFederationLink is a leaf node link of the account FEDERATION: the
+// BusFederationLink is a leaf node link of the account FEDLINK: the
 // region at the other end, and the server, address and direction of the link.
 type BusFederationLink struct {
 	Region   string

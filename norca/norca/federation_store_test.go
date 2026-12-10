@@ -216,7 +216,7 @@ func federationStepDown(t *testing.T, js jetstream.JetStream, stream, consumer s
 }
 
 // checkFederationOutgoingLink checks that the server holds exactly one
-// FEDERATION leaf connection, solicited by it, to the origin (Leafz of its
+// FEDLINK leaf connection, solicited by it, to the origin (Leafz of its
 // own embedded server).
 func checkFederationOutgoingLink(s *Server, origin string) error {
 	links := s.bus.FederationLinks()

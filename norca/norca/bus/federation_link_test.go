@@ -775,7 +775,7 @@ func TestFederationLink_SpokeToSpoke(t *testing.T) {
 // of ap is read by us as before. A link may answer such a request with
 // JetStream error 10039 (not enabled) or not at all; the norca package takes
 // both as no answer.
-func TestFederationLink_UnlistedPairAnswersNotEnabled(t *testing.T) {
+func TestFederationLink_UnlistedPairIsNotServed(t *testing.T) {
 	tree := startFederationTreeLists(t, map[string][]string{"ap": {"eu", "ap"}})
 	fc, _ := federationJetStream(t, tree.us)
 
@@ -1407,7 +1407,7 @@ func TestFederationLink_SetRemoteUnchanged(t *testing.T) {
 	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
 }
 
-// Status lists the links of FEDERATION apart from the CDC leaves, the
+// Status lists the links of FEDLINK apart from the CDC leaves, the
 // JetStream domain, and the account of every stream.
 func TestFederationLink_Status(t *testing.T) {
 	tree := startFederationTree(t)
