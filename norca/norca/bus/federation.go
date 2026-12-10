@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -252,7 +253,9 @@ type FederationRemote struct {
 	Origin string
 
 	// URLs are the leaf listeners of the origin's servers, "host:port" or
-	// "user@host:port"; the user is sent as the token of the link.
+	// "user@host:port". The user, if any, names the peer to the hub's
+	// authentication (it arrives as Credentials.Token of the leaf). The logs
+	// and errors of the bus show the URLs as host:port (urlsWithoutUser).
 	URLs []string
 
 	// TLS is the configuration of the dial, nil without TLS. TLSGeneration
@@ -275,6 +278,24 @@ func sortedURLs(urls []string) []string {
 	sorted := slices.Clone(urls)
 	slices.Sort(sorted)
 	return slices.Compact(sorted)
+}
+
+// urlsWithoutUser returns the URLs of a remote for the logs: sorted, each as
+// host:port without its user.
+func urlsWithoutUser(urls []string) []string {
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		out = append(out, withoutUser(u))
+	}
+	return sortedURLs(out)
+}
+
+// withoutUser drops the "user@" of a remote URL.
+func withoutUser(u string) string {
+	if i := strings.LastIndex(u, "@"); i >= 0 {
+		return u[i+1:]
+	}
+	return u
 }
 
 // clone returns a copy whose URLs the caller can't change; the TLS
@@ -300,10 +321,15 @@ func (r *FederationRemote) leafRemote() (*natsserver.RemoteLeafOpts, error) {
 	for _, u := range urls {
 		p, err := url.Parse("nats-leaf://" + u)
 		if err != nil {
-			return nil, fmt.Errorf("bus: federation remote URL %q: %w", u, err)
+			// The error of net/url quotes the whole URL, user included.
+			var uerr *url.Error
+			if errors.As(err, &uerr) {
+				err = uerr.Err
+			}
+			return nil, fmt.Errorf("bus: federation remote URL %q: %w", withoutUser(u), err)
 		}
 		if p.Hostname() == "" || p.Port() == "" {
-			return nil, fmt.Errorf("bus: federation remote URL %q: want [user@]host:port", u)
+			return nil, fmt.Errorf("bus: federation remote URL %q: want [user@]host:port", withoutUser(u))
 		}
 		parsed = append(parsed, p)
 	}
@@ -353,7 +379,7 @@ func (s *Server) SetFederationRemote(r *FederationRemote) error {
 	if r == nil {
 		s.logger.Info("federation remote removed")
 	} else {
-		s.logger.Info("federation remote set", "origin", r.Origin, "urls", sortedURLs(r.URLs),
+		s.logger.Info("federation remote set", "origin", r.Origin, "urls", urlsWithoutUser(r.URLs),
 			"tls_generation", r.TLSGeneration)
 	}
 	return nil

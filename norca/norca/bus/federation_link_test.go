@@ -139,6 +139,31 @@ func TestFederationRemote_Equal(t *testing.T) {
 	must.True(t, none.Equal(nil))
 }
 
+// The logs and errors of the remote show its URLs without the user.
+func TestFederationRemote_URLsWithoutUser(t *testing.T) {
+	t.Parallel()
+
+	must.Eq(t, []string{"10.0.0.1:4652", "10.0.0.2:4652"},
+		urlsWithoutUser([]string{"us@10.0.0.2:4652", "10.0.0.1:4652"}))
+
+	r := &FederationRemote{Origin: "eu", URLs: []string{"secret-us@10.0.0.1"}}
+	_, err := r.leafRemote()
+	must.Error(t, err)
+	must.StrNotContains(t, err.Error(), "secret-us")
+	must.StrContains(t, err.Error(), "10.0.0.1")
+
+	r.URLs = []string{"secret-us@10.0.0.1:bad port"}
+	_, err = r.leafRemote()
+	must.Error(t, err)
+	must.StrNotContains(t, err.Error(), "secret-us")
+
+	// NATS gets the URLs as they are.
+	r.URLs = []string{"us@10.0.0.1:4652"}
+	remote, err := r.leafRemote()
+	must.NoError(t, err)
+	must.Eq(t, "us", remote.URLs[0].User.Username())
+}
+
 // federationLinkTimeout bounds the waits for a link, a path through the hub
 // and a mirror. They take a second or two; a consumer create of a mirror
 // that got lost waits 30 s in NATS before it is sent again.

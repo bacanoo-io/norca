@@ -6,6 +6,8 @@ package bus
 import (
 	"crypto/subtle"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"math"
 	"net"
 	"slices"
@@ -155,11 +157,12 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	}
 
 	var grant *Grant
+	internal := false
 	switch {
 	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1:
-		grant = &Grant{Kind: KindInternal, Name: "server", All: true}
+		grant, internal = &Grant{Kind: KindInternal, Name: "server", All: true}, true
 	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalFedToken)) == 1:
-		grant = &Grant{Kind: KindInternal, Name: "server-federation", All: true, Account: FederationAccountName}
+		grant, internal = &Grant{Kind: KindInternal, Name: internalFederationName, All: true, Account: FederationAccountName}, true
 	default:
 		g, err := s.authz(creds)
 		if err != nil || g == nil {
@@ -168,11 +171,10 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 		}
 		grant = g
 	}
-	// A leaf node holds a leaf grant (a change data capture reader) or a
-	// federation link, and only a leaf node holds one of them.
-	if creds.Leaf != (grant.Kind == KindLeaf || grant.Kind == KindFederation) {
-		s.logger.Warn("bus connection refused: a leaf node connection needs a leaf or federation grant, and only a leaf node gets one",
-			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote))
+	if err := grantShapeError(creds.Leaf, internal, grant); err != nil {
+		s.logger.Warn("bus connection refused: the grant does not fit the connection",
+			"identity", grant.Kind+":"+grant.Name, "account", grant.Account, "remote", addrString(creds.Remote),
+			"error", err)
 		return false
 	}
 
@@ -215,6 +217,38 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	s.clients[c.GetID()] = &client{creds: creds, grant: grant, at: time.Now(), acc: acc}
 	s.l.Unlock()
 	return true
+}
+
+// internalFederationName is the name of the grant of the server's own
+// connections into the account FEDERATION (ConnectFederation).
+const internalFederationName = "server-federation"
+
+// grantShapeError checks that a grant fits the connection it was made for;
+// internal is set for the grants of the server's own connections, which
+// Check makes itself.
+//   - Only the server's own connections hold a KindInternal grant.
+//   - A leaf node holds a leaf grant (a change data capture reader) in a
+//     reader account, or a federation link in the account FEDERATION; and
+//     only a leaf node holds one of them.
+//   - No other connection gets into the account FEDERATION but the server's
+//     own federation connection: no token, node or workload does (spec
+//     3.2).
+func grantShapeError(leaf, internal bool, g *Grant) error {
+	leafKind := g.Kind == KindLeaf || g.Kind == KindFederation
+	switch {
+	case internal != (g.Kind == KindInternal):
+		return errors.New("only the server's own connections hold an internal grant")
+	case leaf != leafKind:
+		return errors.New("a leaf node connection needs a leaf or federation grant, and only a leaf node gets one")
+	case g.Kind == KindFederation && g.Account != FederationAccountName:
+		return fmt.Errorf("a federation link must be in the account %s", FederationAccountName)
+	case g.Kind == KindLeaf && !strings.HasPrefix(g.Account, ReaderAccountPrefix):
+		return errors.New("a leaf node reader must be in a reader account")
+	case g.Account == FederationAccountName && g.Kind != KindFederation &&
+		!(internal && g.Name == internalFederationName):
+		return fmt.Errorf("only a federation link and the server get into the account %s", FederationAccountName)
+	}
+	return nil
 }
 
 // permissions converts a grant into NATS permissions. A connection may
