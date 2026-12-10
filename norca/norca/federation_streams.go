@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/bus"
@@ -49,6 +50,11 @@ func (s *Server) federationLeader(stopCh chan struct{}) {
 		cancel()
 	}()
 
+	var loops sync.WaitGroup
+	defer loops.Wait()
+	loops.Go(func() {
+		s.busRetryLoopConn(ctx, "pruning the federation packages", s.bus.ConnectFederation, s.pruneFederationLoop)
+	})
 	s.busRetryLoopConn(ctx, "keeping the federation streams", s.bus.ConnectFederation, s.reconcileFederationLoop)
 }
 

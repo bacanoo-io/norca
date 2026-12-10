@@ -279,6 +279,10 @@ type Server struct {
 	// loops (federation.go).
 	federation federationState
 
+	// federationPins names the package objects the pruning keeps besides the
+	// newest ten (federation_prune.go).
+	federationPins FederationPins
+
 	// cdcLeafConsumers remembers the consumers made for the leaf nodes
 	// (cdc_leaf.go).
 	cdcLeafConsumers cdcLeafConsumers
@@ -521,6 +525,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		aclCache:                aclCache,
 		workersEventCh:          make(chan interface{}, 1),
 		federation:              newFederationState(config.Federation),
+		federationPins:          noFederationPins{},
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)
