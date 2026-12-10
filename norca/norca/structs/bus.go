@@ -31,6 +31,20 @@ func BusSubjectToken(s string) string {
 	}, s)
 }
 
+// BusAssetToken maps a name to one that stream, bucket and domain names
+// accept: letters, digits, dashes and underscores are kept, every other
+// character becomes an underscore.
+func BusAssetToken(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_':
+			return r
+		default:
+			return '_'
+		}
+	}, s)
+}
+
 // BusStatusRequest asks a server for the status of its system bus. The
 // server that receives the request answers (AllowStale); ServerID asks
 // another server of the region instead.
