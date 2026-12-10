@@ -144,10 +144,7 @@ func TestFederationDurableDiffers(t *testing.T) {
 			c.DeliverSubject = FederationDeliverSubject("eu", "ap", FederationConfigStream)
 		}},
 		{"deliver new", func(c *jetstream.ConsumerConfig) { c.DeliverPolicy = jetstream.DeliverNewPolicy }},
-		{"start sequence", func(c *jetstream.ConsumerConfig) {
-			c.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
-			c.OptStartSeq = 5
-		}},
+		{"start sequence", func(c *jetstream.ConsumerConfig) { c.OptStartSeq = 5 }},
 		{"ack explicit", func(c *jetstream.ConsumerConfig) { c.AckPolicy = jetstream.AckExplicitPolicy }},
 		{"no flow control", func(c *jetstream.ConsumerConfig) { c.FlowControl = false }},
 		{"heartbeat", func(c *jetstream.ConsumerConfig) { c.IdleHeartbeat = 5 * time.Second }},
@@ -159,6 +156,12 @@ func TestFederationDurableDiffers(t *testing.T) {
 			c.FilterSubjects = []string{"$KV.fed-config.current"}
 		}},
 		{"back-off", func(c *jetstream.ConsumerConfig) { c.BackOff = []time.Duration{time.Second} }},
+		// The server deletes a durable that is idle past its threshold: an
+		// outage of the destination region must not delete it.
+		{"inactive threshold", func(c *jetstream.ConsumerConfig) { c.InactiveThreshold = time.Hour }},
+		// A headers-only durable delivers messages without their bodies,
+		// which the mirror would store as they come.
+		{"headers only", func(c *jetstream.ConsumerConfig) { c.HeadersOnly = true }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			have := FederationDurableConfig("eu", "us", FederationConfigStream)
@@ -273,11 +276,12 @@ func TestFederationLinkPlan_Grant(t *testing.T) {
 		}
 		must.True(t, slices.IsSorted(list))
 	}
-	// Two other regions with four streams each: a reset, an info read and
-	// the flow control for each stream, plus the own deliveries and the
-	// replies. The flow control of the own four streams for two regions,
-	// plus the own domain, the deliveries to the region and the replies.
+	// Publish: the 8 streams of the two other regions, each with a reset, an
+	// info read and the flow-control answers, plus the peer's deliveries and
+	// the replies: 26.
 	must.Len(t, 26, g.Publish)
+	// Subscribe: 8 flow-control answers of the peer's own streams, plus its
+	// domain, its deliveries and the replies: 11.
 	must.Len(t, 11, g.Subscribe)
 
 	must.Eq(t, FederationLinkDeny(), g.PublishDeny)

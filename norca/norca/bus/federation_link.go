@@ -103,9 +103,12 @@ func FederationDurableConfig(src, dst, stream string) jetstream.ConsumerConfig {
 // a field the source owns. The source owns the fields it sets: the delivery
 // subject and policy, the start sequence, the ack policy, the flow control
 // and the heartbeat, the ack wait, MaxDeliver, MaxAckPending, the filters and
-// the back-off. Replicas are owned only when want sets them; 0 takes those
-// of the stream. The other fields are the server's defaults and are not
-// compared.
+// the back-off. It also owns two fields it leaves unset: the inactive
+// threshold, with which the server would delete the durable while the
+// destination region is away, and HeadersOnly, with which the mirror would
+// store messages without their bodies. Replicas are owned only when want
+// sets them; 0 takes those of the stream. The other fields are the server's
+// defaults and are not compared.
 func FederationDurableDiffers(have, want jetstream.ConsumerConfig) bool {
 	return have.DeliverSubject != want.DeliverSubject ||
 		have.DeliverPolicy != want.DeliverPolicy ||
@@ -119,6 +122,8 @@ func FederationDurableDiffers(have, want jetstream.ConsumerConfig) bool {
 		have.FilterSubject != want.FilterSubject ||
 		!slices.Equal(have.FilterSubjects, want.FilterSubjects) ||
 		!slices.Equal(have.BackOff, want.BackOff) ||
+		have.InactiveThreshold != want.InactiveThreshold ||
+		have.HeadersOnly != want.HeadersOnly ||
 		(want.Replicas != 0 && have.Replicas != want.Replicas)
 }
 
