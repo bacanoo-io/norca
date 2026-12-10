@@ -202,6 +202,99 @@ func TestCarryOverAccount_ErrorNamesStream(t *testing.T) {
 	must.ErrorIs(t, err, jetstream.ErrStreamNotFound)
 }
 
+// startFederationCluster starts two clustered servers of the region us with
+// the federation on, routed to each other, and waits until a stream of two
+// replicas can be placed: JetStream reports ready before the meta leader
+// knows both servers as peers.
+func startFederationCluster(t *testing.T) (*Server, *Server) {
+	t.Helper()
+	authz := newTestAuthz()
+	c1 := federationTestConfig(t, "s1", "us")
+	c1.Clustered = true
+	c2 := federationTestConfig(t, "s2", "us")
+	c2.Clustered = true
+	s1 := startServer(t, c1, authz.authorize)
+	s2 := startServer(t, c2, authz.authorize)
+	must.NoError(t, s1.SetRoutes([]string{net.JoinHostPort(c2.BindAddr, strconv.Itoa(c2.ClusterPort))}))
+	must.NoError(t, s2.SetRoutes([]string{net.JoinHostPort(c1.BindAddr, strconv.Itoa(c1.ClusterPort))}))
+	waitJetStream(t, s1)
+	waitJetStream(t, s2)
+	_, js := federationJetStream(t, s1)
+	testutil.WaitForResult(func() (bool, error) {
+		_, err := js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "PROBE", Subjects: []string{"probe"}, Replicas: 2})
+		return err == nil, err
+	}, func(err error) { t.Fatal(err) })
+	return s1, s2
+}
+
+// A restore whose request went unanswered may still run on a clustered
+// target; without chunks it stalls and stays under its name: the stream is
+// not found, the list names it, and another restore of it is refused.
+// DeleteFailedRestore deletes it, after which the name can be restored again.
+// It keeps a live stream of the name, and finds nothing to delete for a name
+// that is not there.
+func TestDeleteFailedRestore(t *testing.T) {
+	ci.Parallel(t)
+	s1, _ := startFederationCluster(t)
+	nc, js := federationJetStream(t, s1)
+
+	raw, err := json.Marshal(jetstream.StreamConfig{Name: "GHOST", Subjects: []string{"ghost.>"}, Storage: jetstream.FileStorage})
+	must.NoError(t, err)
+	restore := func() natsserver.JSApiStreamRestoreResponse {
+		t.Helper()
+		answer, err := apiRequest(t.Context(), nc, "$JS.API.STREAM.RESTORE.GHOST", restoreRequest{
+			Config: raw,
+			State:  json.RawMessage(`{"messages":1,"bytes":1,"first_seq":1,"last_seq":1}`),
+		})
+		must.NoError(t, err)
+		var r natsserver.JSApiStreamRestoreResponse
+		must.NoError(t, json.Unmarshal(answer.Data, &r))
+		return r
+	}
+	done, err := nc.SubscribeSync("$JS.EVENT.ADVISORY.STREAM.RESTORE_COMPLETE.GHOST")
+	must.NoError(t, err)
+	must.NoError(t, nc.Flush())
+	// The answer is dropped, as if it never came, and no chunk is sent: the
+	// restore stalls after 5 seconds.
+	must.Nil(t, restore().Error)
+	_, err = done.NextMsg(20 * time.Second)
+	must.NoError(t, err, must.Sprint("the restore did not end"))
+
+	_, err = js.Stream(t.Context(), "GHOST")
+	must.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+	listed, err := streamListed(t.Context(), js, "GHOST")
+	must.NoError(t, err)
+	must.True(t, listed)
+	refused := restore().Error
+	must.NotNil(t, refused)
+	must.Eq(t, uint16(natsserver.JSStreamNameExistRestoreFailedErr), refused.ErrCode)
+
+	deleted, err := DeleteFailedRestore(t.Context(), js, "GHOST")
+	must.NoError(t, err)
+	must.True(t, deleted)
+	listed, err = streamListed(t.Context(), js, "GHOST")
+	must.NoError(t, err)
+	must.False(t, listed)
+	again := restore()
+	must.Nil(t, again.Error)
+	must.NoError(t, cleanupRestore(t.Context(), nc, again.DeliverSubject, "GHOST"))
+
+	// A live stream of the name is kept, with its messages.
+	createStream(t, js, jetstream.StreamConfig{Name: "LIVE", Subjects: []string{"live.>"}, Replicas: 2})
+	_, err = js.Publish(t.Context(), "live.a", []byte("x"))
+	must.NoError(t, err)
+	deleted, err = DeleteFailedRestore(t.Context(), js, "LIVE")
+	must.NoError(t, err)
+	must.False(t, deleted)
+	live, err := js.Stream(t.Context(), "LIVE")
+	must.NoError(t, err)
+	must.Eq(t, uint64(1), live.CachedInfo().State.LastSeq)
+
+	deleted, err = DeleteFailedRestore(t.Context(), js, "NONE")
+	must.NoError(t, err)
+	must.False(t, deleted)
+}
+
 // A carry-over into a server of a cluster that does not lead the restore
 // succeeds every time: the restore subscribes to its chunks on the server
 // that leads its stream (the meta leader's pick), and the first chunk may be
@@ -220,29 +313,14 @@ func TestCarryOverAccount_IntoClusterFollower(t *testing.T) {
 	must.NoError(t, err)
 	src.Shutdown()
 
-	authz := newTestAuthz()
-	c1 := federationTestConfig(t, "s1", "us")
-	c1.Clustered = true
-	c2 := federationTestConfig(t, "s2", "us")
-	c2.Clustered = true
-	s1 := startServer(t, c1, authz.authorize)
-	s2 := startServer(t, c2, authz.authorize)
-	must.NoError(t, s1.SetRoutes([]string{net.JoinHostPort(c2.BindAddr, strconv.Itoa(c2.ClusterPort))}))
-	must.NoError(t, s2.SetRoutes([]string{net.JoinHostPort(c1.BindAddr, strconv.Itoa(c1.ClusterPort))}))
-	waitJetStream(t, s1)
-	waitJetStream(t, s2)
+	s1, s2 := startFederationCluster(t)
 	jsz, err := s1.server().Jsz(&natsserver.JSzOptions{})
 	must.NoError(t, err)
 	follower := s1
-	if jsz.Meta.Leader == c1.ServerName {
+	if jsz.Meta.Leader == s1.config.ServerName {
 		follower = s2
 	}
 	dnc, djs := federationJetStream(t, follower)
-	// The placement of a stream works once both servers are known as peers.
-	testutil.WaitForResult(func() (bool, error) {
-		_, err := djs.CreateStream(t.Context(), jetstream.StreamConfig{Name: "PROBE", Subjects: []string{"probe"}, Replicas: 2})
-		return err == nil, err
-	}, func(err error) { t.Fatal(err) })
 
 	for i := range 30 {
 		carried, err := CarryOverAccount(t.Context(), srcConfig.StoreDir, FederationAccountName,

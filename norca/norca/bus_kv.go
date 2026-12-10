@@ -311,7 +311,13 @@ func (s *Server) busCarryOverLoop() {
 			if !fedDone {
 				done, err := s.carryOverFederation(s.shutdownCtx)
 				if err != nil {
-					s.logger.Warn("system bus: carrying the FEDERATION streams of the standalone bus over failed, retrying", "error", err)
+					// The federation loops of this server wait for it
+					// (federationCarryPending): name the way out.
+					aside := s.bus.StandaloneStoreDir()
+					s.logger.Warn("system bus: carrying the FEDERATION streams of the standalone bus over failed, retrying; "+
+						"to give them up, remove the standalone store or create the marker file",
+						"error", err, "standalone_store", aside,
+						"marker", filepath.Join(aside, busFederationCarriedOverMarker))
 				}
 				fedDone = done
 			}
@@ -391,11 +397,15 @@ func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
 // holds no streams without it), no store aside, or one already marked with
 // busFederationCarriedOverMarker.
 //
-// A stream whose carry-over failed is deleted by name before the next try: a
-// restore that failed on a clustered bus may keep its name, refusing another
-// restore of it until it is deleted (bus.StreamCarryError). It is deleted
-// then and not at once, so that a restore the server still runs from an
-// unanswered request has stalled (5 s) by the time it is deleted.
+// The stream whose carry-over failed (bus.StreamCarryError) is checked before
+// the next try with bus.DeleteFailedRestore. A restore request that went
+// unanswered may still have started a restore on the clustered bus, which
+// stalls without chunks and keeps the name, refusing the next restore of it;
+// only such a failed restore is deleted, and a live stream of the name is
+// kept for the next try to replace or keep by its last sequence. An
+// unanswered request fails only after the 30 s the carry-over waits for an
+// answer, while the restore it may have started stalls 5 s after its start
+// without chunks, so the check does not find that restore still running.
 func (s *Server) carryOverFederation(ctx context.Context) (done bool, err error) {
 	if s.federationConfig() == nil {
 		return true, nil
@@ -414,8 +424,16 @@ func (s *Server) carryOverFederation(ctx context.Context) (done bool, err error)
 	}
 	defer nc.Close()
 	if failed := s.federation.carryFailed; failed != "" {
-		if err := deleteFederationCarryFailed(ctx, nc, failed); err != nil {
-			return false, err
+		js, err := jetstream.New(nc)
+		if err != nil {
+			return false, fmt.Errorf("opening JetStream on the account %s: %w", bus.FederationAccountName, err)
+		}
+		deleted, err := bus.DeleteFailedRestore(ctx, js, failed)
+		if err != nil {
+			return false, err // checked again on the next try
+		}
+		if deleted {
+			s.logger.Info("system bus: deleted a failed restore of a FEDERATION stream", "stream", failed)
 		}
 		s.federation.carryFailed = ""
 	}
@@ -449,25 +467,6 @@ func (s *Server) carryOverFederation(ctx context.Context) (done bool, err error)
 	return true, nil
 }
 
-// federationCarryDeleteTimeout bounds the delete of a stream whose carry-over
-// failed.
-const federationCarryDeleteTimeout = 30 * time.Second
-
-// deleteFederationCarryFailed deletes the stream of the account FEDERATION
-// whose carry-over failed, by name; a missing one is no error.
-func deleteFederationCarryFailed(ctx context.Context, nc *nats.Conn, name string) error {
-	js, err := jetstream.New(nc)
-	if err != nil {
-		return fmt.Errorf("opening JetStream to delete the stream %s: %w", name, err)
-	}
-	ctx, cancel := context.WithTimeout(ctx, federationCarryDeleteTimeout)
-	defer cancel()
-	if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-		return fmt.Errorf("deleting the stream %s whose carry-over failed: %w", name, err)
-	}
-	return nil
-}
-
 // federationAsideStore returns the standalone store kept aside while its
 // FEDERATION streams are still to be carried over, "" otherwise: no store
 // aside, or one marked with busFederationCarriedOverMarker.
@@ -495,6 +494,11 @@ func (s *Server) federationAsideStore() string {
 // server of the region may still make a stream meanwhile; the carry-over
 // replaces it when the store's stream has a higher last sequence and keeps
 // it otherwise (spec 3.4).
+//
+// A carry-over that keeps failing keeps the loops waiting; busCarryOverLoop
+// warns on every try. To give the streams of the store up (the reconcile then
+// makes them anew), remove the store aside (StandaloneStoreDir) or create
+// the marker busFederationCarriedOverMarker in it.
 //
 // A standalone bus has nothing pending: the store of an earlier clustered run
 // is replaced by its own once it becomes clustered.

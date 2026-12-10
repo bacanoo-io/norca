@@ -4,11 +4,13 @@
 package norca
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -18,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/nats-io/nats.go/jetstream"
@@ -369,4 +372,69 @@ func openStoredConsulKV(t *testing.T, srv *Server, natsKey string, stored []byte
 // namespace in the bucket of the bus.
 func testConsulKVKey(key string) string {
 	return consulkv.ScopePrefix("default", consulkv.DefaultPath) + consulkv.EncodeKey(key)
+}
+
+// The carry-over of FEDERATION is pending only on a clustered bus with the
+// federation block whose standalone store is aside without the marker; while
+// it is, the reconcile and the pruning loop write nothing (they get no
+// JetStream at all here and return without touching it).
+func TestServer_FederationCarryPending(t *testing.T) {
+	ci.Parallel(t)
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	start := func(block, clustered bool) *Server {
+		t.Helper()
+		s, cleanup := TestServer(t, func(c *Config) {
+			if block {
+				enableFederation(t, fed.Copy())(c)
+			} else {
+				enableBus(t)(c)
+			}
+			// A lone server expecting another one runs a clustered bus
+			// without a JetStream meta leader: the carry-over can't run.
+			if clustered {
+				c.BootstrapExpect = 2
+			}
+			c.federationLoopsOff = true
+		})
+		t.Cleanup(cleanup)
+		must.Eq(t, clustered, s.bus.Clustered())
+		return s
+	}
+	aside := func(s *Server, marker bool) {
+		t.Helper()
+		dir := s.bus.StandaloneStoreDir()
+		must.NoError(t, os.MkdirAll(dir, 0o700))
+		path := filepath.Join(dir, busFederationCarriedOverMarker)
+		if marker {
+			must.NoError(t, os.WriteFile(path, []byte("done\n"), 0o600))
+		} else {
+			must.NoError(t, os.RemoveAll(path))
+		}
+	}
+
+	clustered := start(true, true)
+	must.False(t, clustered.federationCarryPending(), must.Sprint("no store aside"))
+	aside(clustered, false)
+	must.True(t, clustered.federationCarryPending(), must.Sprint("store aside without the marker"))
+
+	// The loops of a pending server write nothing: with no JetStream given,
+	// any write would panic.
+	must.NoError(t, clustered.reconcileFederation(t.Context(), nil, fed))
+	ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+	defer cancel()
+	must.NoError(t, clustered.pruneFederationLoop(ctx, nil))
+
+	aside(clustered, true)
+	must.False(t, clustered.federationCarryPending(), must.Sprint("store aside with the marker"))
+
+	standalone := start(true, false)
+	aside(standalone, false)
+	must.False(t, standalone.federationCarryPending(), must.Sprint("standalone bus"))
+
+	noBlock := start(false, true)
+	aside(noBlock, false)
+	must.False(t, noBlock.federationCarryPending(), must.Sprint("no federation block"))
+	done, err := noBlock.carryOverFederation(t.Context())
+	must.NoError(t, err)
+	must.True(t, done)
 }

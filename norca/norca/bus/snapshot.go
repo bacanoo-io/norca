@@ -37,10 +37,10 @@ type CarriedStream struct {
 }
 
 // StreamCarryError is the error of CarryOverAccount for the stream it failed
-// on. A clustered target may keep a failed restore of the stream under its
-// name (a stream assignment with an error that STREAM.INFO reports as not
-// found): it refuses another restore or a creation of that name until the
-// stream is deleted by name.
+// on. When its restore request went unanswered, a clustered target may still
+// have started the restore, which stalls without chunks and stays under the
+// name (DeleteFailedRestore); every other failure leaves no stream of the
+// carry-over behind.
 type StreamCarryError struct {
 	Account string
 	Stream  string
@@ -110,10 +110,13 @@ const (
 // the call (a stream made in between is replaced or kept by the next call).
 //
 // The streams are carried over in the order of their names; each is logged.
-// On an error, the streams carried over before it are returned with it; the
-// failed stream is not left in dst (streamSnapshotRestore), and an error of a
-// stream is a *StreamCarryError naming it. A call again carries over what is
-// left: the streams already carried over are kept.
+// On an error, the streams carried over before it are returned with it, and
+// an error of a stream is a *StreamCarryError naming it. The failed stream is
+// not left in dst (streamSnapshotRestore), with one exception: after a
+// restore request that went unanswered, a clustered dst may keep a failed
+// restore under the name, which refuses the next restore of it until
+// DeleteFailedRestore removes it. A call again carries over what is left: the
+// streams already carried over are kept.
 func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage int64, dst *nats.Conn, logger hclog.Logger) ([]CarriedStream, error) {
 	if account != FederationAccountName {
 		return nil, fmt.Errorf("bus: only the account %s can be carried over, not %s", FederationAccountName, account)
@@ -139,7 +142,7 @@ func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage 
 		return nil, fmt.Errorf("bus: opening JetStream on the target of the carry-over: %w", err)
 	}
 
-	names, err := storeStreamNames(ctx, srcJS)
+	names, err := sortedStreamNames(ctx, srcJS)
 	if err != nil {
 		return nil, fmt.Errorf("bus: listing the streams of the account %s in the store %s: %w", account, storeDir, err)
 	}
@@ -163,8 +166,51 @@ func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage 
 	return carried, nil
 }
 
-// storeStreamNames lists the streams of the store, sorted.
-func storeStreamNames(ctx context.Context, js jetstream.JetStream) ([]string, error) {
+// DeleteFailedRestore removes what a failed restore of the stream name left
+// in a clustered target, and reports whether it deleted anything. Such a
+// restore (one whose request went unanswered, then stalled without chunks)
+// keeps its stream assignment: STREAM.INFO answers that the stream is not
+// found while the list of the streams still names it, and another restore of
+// the name is refused ("stream name already in use, cannot restore") until it
+// is deleted by name (nats-server 2.15.3 leaves failed restore assignments
+// for explicit cleanup).
+//
+// Only that case is deleted. A stream that is found is kept, whatever its
+// state: it is a live stream, and CarryOverAccount replaces or keeps it by its
+// last sequence. A name that is not listed has nothing to delete. Any other
+// error of the reads is returned, and nothing is deleted.
+func DeleteFailedRestore(ctx context.Context, js jetstream.JetStream, name string) (bool, error) {
+	_, err := carriedStreamInfo(ctx, js, name)
+	switch {
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, jetstream.ErrStreamNotFound):
+		return false, fmt.Errorf("bus: reading the stream %s: %w", name, err)
+	}
+	listed, err := streamListed(ctx, js, name)
+	if err != nil {
+		return false, fmt.Errorf("bus: listing the streams to find a failed restore of %s: %w", name, err)
+	}
+	if !listed {
+		return false, nil
+	}
+	if err := deleteStream(ctx, js, name); err != nil {
+		return false, fmt.Errorf("bus: deleting the failed restore of %s: %w", name, err)
+	}
+	return true, nil
+}
+
+// streamListed reports whether the list of the streams names the stream.
+func streamListed(ctx context.Context, js jetstream.JetStream, name string) (bool, error) {
+	names, err := sortedStreamNames(ctx, js)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(names, name), nil
+}
+
+// sortedStreamNames lists the streams js sees, sorted.
+func sortedStreamNames(ctx context.Context, js jetstream.JetStream) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, carryRequestTimeout)
 	defer cancel()
 	lister := js.StreamNames(ctx)
