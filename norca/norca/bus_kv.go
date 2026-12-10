@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -294,17 +295,22 @@ func (s *Server) migrateConsulKV(ctx context.Context, aclObj *acl.ACL, namespace
 // standalone bus over into the clustered bus: after the bus became clustered,
 // or when it started clustered while the standalone store of an earlier run
 // is still aside. Each is retried every busCarryOverInterval until it is done;
-// the loop ends when both are.
+// the loop ends when both are. A failure that repeats is logged at warning
+// level only now and then (repeatedFailure); the warning names the remedy.
 func (s *Server) busCarryOverLoop() {
 	ticker := time.NewTicker(busCarryOverInterval)
 	defer ticker.Stop()
 	var kvDone, fedDone bool
+	var kvFailure, fedFailure repeatedFailure
 	for {
 		if s.bus.Clustered() {
 			if !kvDone {
 				done, err := s.carryOverConsulKV(s.shutdownCtx)
 				if err != nil {
-					s.logger.Warn("system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
+					s.logger.Log(kvFailure.level(err, time.Now()),
+						"system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
+				} else {
+					kvFailure.reset()
 				}
 				kvDone = done
 			}
@@ -314,10 +320,13 @@ func (s *Server) busCarryOverLoop() {
 					// The federation loops of this server wait for it
 					// (federationCarryPending): name the way out.
 					aside := s.bus.StandaloneStoreDir()
-					s.logger.Warn("system bus: carrying the FEDERATION streams of the standalone bus over failed, retrying; "+
-						"to give them up, remove the standalone store or create the marker file",
+					s.logger.Log(fedFailure.level(err, time.Now()),
+						"system bus: carrying the FEDERATION streams of the standalone bus over failed, retrying; "+
+							"to give them up, remove the standalone store or create the marker file",
 						"error", err, "standalone_store", aside,
 						"marker", filepath.Join(aside, busFederationCarriedOverMarker))
+				} else {
+					fedFailure.reset()
 				}
 				fedDone = done
 			}
@@ -331,6 +340,43 @@ func (s *Server) busCarryOverLoop() {
 		case <-ticker.C:
 		}
 	}
+}
+
+const (
+	// repeatedFailureWarnings is how many tries in a row that fail with one
+	// error a loop logs at warning level, and repeatedFailureWarnEvery how
+	// often it warns of that error after them.
+	repeatedFailureWarnings  = 3
+	repeatedFailureWarnEvery = 5 * time.Minute
+)
+
+// repeatedFailure picks the level of a failure that a loop logs on every
+// try: warning level for the first repeatedFailureWarnings tries in a row that
+// fail with the same error, then debug level with one warning every
+// repeatedFailureWarnEvery. Another error starts the count again, and so does
+// reset, for a try that did not fail. It is used by one goroutine.
+type repeatedFailure struct {
+	last     string
+	count    int
+	warnedAt time.Time
+}
+
+// level returns the level to log the failure err of a try made at now.
+func (r *repeatedFailure) level(err error, now time.Time) hclog.Level {
+	if msg := err.Error(); msg != r.last {
+		r.last, r.count = msg, 0
+	}
+	r.count++
+	if r.count <= repeatedFailureWarnings || now.Sub(r.warnedAt) >= repeatedFailureWarnEvery {
+		r.warnedAt = now
+		return hclog.Warn
+	}
+	return hclog.Debug
+}
+
+// reset forgets the failures so far.
+func (r *repeatedFailure) reset() {
+	*r = repeatedFailure{}
 }
 
 // carryOverConsulKV copies the keys of the Consul KV bucket of the
@@ -496,7 +542,8 @@ func (s *Server) federationAsideStore() string {
 // it otherwise (spec 3.4).
 //
 // A carry-over that keeps failing keeps the loops waiting; busCarryOverLoop
-// warns on every try. To give the streams of the store up (the reconcile then
+// warns on its first three tries with one error, then every five minutes
+// (repeatedFailure), and logs the others at debug level. To give the streams of the store up (the reconcile then
 // makes them anew), remove the store aside (StandaloneStoreDir) or create
 // the marker busFederationCarriedOverMarker in it.
 //

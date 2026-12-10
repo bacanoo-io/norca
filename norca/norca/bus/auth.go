@@ -166,7 +166,7 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	default:
 		g, err := s.authz(creds)
 		if err != nil || g == nil {
-			s.logger.Debug("connection refused", "remote", addrString(creds.Remote), "error", err)
+			s.logRefusal(creds, err)
 			return false
 		}
 		grant = g
@@ -216,6 +216,59 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	s.l.Lock()
 	s.clients[c.GetID()] = &client{creds: creds, grant: grant, at: time.Now(), acc: acc}
 	s.l.Unlock()
+	return true
+}
+
+// ErrFederationLinkRefused marks the error of an Authorizer that refused a
+// leaf node as a link of the federation (a wrong name in its certificate, a
+// region not in the list, no certificate): Check logs it at warning level, at
+// most once per federationRefusalInterval and remote host.
+var ErrFederationLinkRefused = errors.New("federation link refused")
+
+// federationRefusalInterval is how often a refused federation link of one
+// remote host is logged at warning level; the others are logged at debug
+// level.
+const federationRefusalInterval = time.Minute
+
+// logRefusal logs a connection the Authorizer refused: a refused federation
+// link at warning level when federationRefusalWarn allows it, anything else
+// at debug level.
+func (s *Server) logRefusal(creds Credentials, err error) {
+	if errors.Is(err, ErrFederationLinkRefused) {
+		if s.federationRefusalWarn(creds.Remote, time.Now()) {
+			s.logger.Warn("bus federation link refused", "remote", addrString(creds.Remote), "error", err)
+		} else {
+			s.logger.Debug("bus federation link refused", "remote", addrString(creds.Remote), "error", err)
+		}
+		return
+	}
+	s.logger.Debug("connection refused", "remote", addrString(creds.Remote), "error", err)
+}
+
+// federationRefusalWarn reports whether a refused federation link from the
+// host of remote is logged at warning level now: the first time, and then
+// once federationRefusalInterval has passed since the last warning for that
+// host. The port is left out, since every dial of a leaf comes from another
+// one. Hosts whose interval has passed are forgotten.
+func (s *Server) federationRefusalWarn(remote net.Addr, now time.Time) bool {
+	host := addrString(remote)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	s.refusalLock.Lock()
+	defer s.refusalLock.Unlock()
+	if at, ok := s.refusalWarned[host]; ok && now.Sub(at) < federationRefusalInterval {
+		return false
+	}
+	if s.refusalWarned == nil {
+		s.refusalWarned = map[string]time.Time{}
+	}
+	for h, at := range s.refusalWarned {
+		if now.Sub(at) >= federationRefusalInterval {
+			delete(s.refusalWarned, h)
+		}
+	}
+	s.refusalWarned[host] = now
 	return true
 }
 

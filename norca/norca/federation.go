@@ -279,18 +279,28 @@ func (t *busFederationTrust) hubVerifier(origin string) tlsutil.ConnectionVerifi
 // the block and not on the origin. Revalidate runs it again with the stored
 // TLS state, so a region dropped from the block or a distrusted CA closes the
 // link.
+//
+// A refusal is bus.ErrFederationLinkRefused, which the bus logs at warning
+// level: every refusal of a server with the block, and that of a leaf with a
+// client certificate on a server without it. A leaf without a token and
+// without a certificate on a server without the block is no federation link:
+// it is a change data capture reader that is missing its token.
 func (s *Server) busFederationGrant(c bus.Credentials) (*bus.Grant, error) {
 	cfg := s.federationConfig()
 	if cfg == nil {
-		return nil, errors.New("a leaf node without a token needs the federation block")
+		if c.TLS != nil && len(c.TLS.PeerCertificates) > 0 {
+			return nil, fmt.Errorf("%w: a leaf node needs a token (a change data capture reader); "+
+				"a federation link needs the federation block, which this server has not", bus.ErrFederationLinkRefused)
+		}
+		return nil, errors.New("a leaf node needs a token")
 	}
 	trust := s.busFedTrust.Load()
 	if trust == nil {
-		return nil, errors.New("a federation link needs the TLS of the RPC")
+		return nil, fmt.Errorf("%w: a federation link needs the TLS of the RPC", bus.ErrFederationLinkRefused)
 	}
 	region, err := trust.leafRegion(c.TLS, s.config.Region, cfg.Regions)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", bus.ErrFederationLinkRefused, err)
 	}
 	return bus.FederationLinkGrant(region, cfg.Regions), nil
 }

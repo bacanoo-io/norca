@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"net/url"
 	"testing"
@@ -175,6 +176,11 @@ func TestServer_BusFederationGrant(t *testing.T) {
 
 	_, err = s.busAuthorize(bus.Credentials{Leaf: true})
 	must.ErrorContains(t, err, "no certificate")
+	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
+	wrong := &tls.ConnectionState{PeerCertificates: federationPeer(p.busPKI, p.serverCA, "server.sa.norca")}
+	_, err = s.busAuthorize(bus.Credentials{Leaf: true, TLS: wrong})
+	must.ErrorContains(t, err, "names no region of the federation")
+	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
 	// A leaf with a token is a reader of the change feed.
 	_, err = s.busAuthorize(bus.Credentials{Leaf: true, Token: "secret", TLS: us})
 	must.ErrorContains(t, err, "bus.leafnodes")
@@ -187,7 +193,11 @@ func TestServer_BusFederationGrant(t *testing.T) {
 	must.True(t, again.Equal(grant), must.Sprint("an origin change changed the grant"))
 }
 
-// Without the block or without TLS no leaf gets a federation link.
+// Without the block or without TLS no leaf gets a federation link. Without
+// the block, a leaf without a token is told it needs one, and that a
+// federation link needs the block only when it shows a certificate; those
+// refusals, and every refusal with the block, are refused federation links
+// (bus.ErrFederationLinkRefused), which the bus logs at warning level.
 func TestServer_BusFederationGrantRefused(t *testing.T) {
 	ci.Parallel(t)
 
@@ -197,7 +207,12 @@ func TestServer_BusFederationGrantRefused(t *testing.T) {
 	noBlock, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	_, err := noBlock.busFederationGrant(bus.Credentials{Leaf: true, TLS: us})
+	must.ErrorContains(t, err, "a leaf node needs a token")
 	must.ErrorContains(t, err, "federation block")
+	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
+	_, err = noBlock.busFederationGrant(bus.Credentials{Leaf: true})
+	must.EqError(t, err, "a leaf node needs a token")
+	must.False(t, errors.Is(err, bus.ErrFederationLinkRefused))
 
 	noTLS, cleanup := TestServer(t, func(c *Config) {
 		enableFederation(t, &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}})(c)
@@ -207,6 +222,7 @@ func TestServer_BusFederationGrantRefused(t *testing.T) {
 	defer cleanup()
 	_, err = noTLS.busFederationGrant(bus.Credentials{Leaf: true, TLS: us})
 	must.ErrorContains(t, err, "TLS")
+	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
 }
 
 // The links of the account FEDERATION form over TLS with the leaf nodes of

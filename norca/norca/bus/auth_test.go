@@ -4,9 +4,17 @@
 package bus
 
 import (
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"net"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/hashicorp/go-hclog"
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/shoenig/test/must"
 )
@@ -76,6 +84,71 @@ func TestAuth_GrantShape(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fakeClientAuth is a connection being authenticated, for Check.
+type fakeClientAuth struct {
+	opts   natsserver.ClientOpts
+	kind   int
+	remote net.Addr
+}
+
+func (f *fakeClientAuth) GetOpts() *natsserver.ClientOpts                { return &f.opts }
+func (f *fakeClientAuth) GetTLSConnectionState() *tls.ConnectionState { return nil }
+func (f *fakeClientAuth) RegisterUser(*natsserver.User)                {}
+func (f *fakeClientAuth) RemoteAddress() net.Addr                     { return f.remote }
+func (f *fakeClientAuth) GetNonce() []byte                            { return nil }
+func (f *fakeClientAuth) Kind() int                                   { return f.kind }
+func (f *fakeClientAuth) GetID() uint64                               { return 1 }
+
+// A refused federation link is logged at warning level with its reason, at
+// most once a minute per remote host whatever its port; any other refusal at
+// debug level.
+func TestAuth_FederationRefusalLogged(t *testing.T) {
+	t.Parallel()
+
+	logs := &logBuffer{}
+	s := &Server{
+		logger: hclog.New(&hclog.LoggerOptions{Level: hclog.Debug, Output: logs}),
+		authz: func(c Credentials) (*Grant, error) {
+			if c.Token != "" {
+				return nil, errors.New("unknown token")
+			}
+			return nil, fmt.Errorf("%w: the certificate names no region of the federation", ErrFederationLinkRefused)
+		},
+	}
+	a := &clientAuth{s: s}
+	port := 40000
+	leaf := func(addr string, token string) *fakeClientAuth {
+		port++ // every dial comes from another port
+		return &fakeClientAuth{
+			opts:   natsserver.ClientOpts{Token: token},
+			kind:   natsserver.LEAF,
+			remote: &net.TCPAddr{IP: net.ParseIP(addr), Port: port},
+		}
+	}
+	warnings := func() int {
+		return strings.Count(logs.String(), "[WARN]  bus federation link refused")
+	}
+
+	must.False(t, a.Check(leaf("10.0.0.1", "")))
+	must.False(t, a.Check(leaf("10.0.0.1", "")))
+	must.Eq(t, 1, warnings())
+	must.StrContains(t, logs.String(), "names no region of the federation")
+	must.Eq(t, 1, strings.Count(logs.String(), "[DEBUG] bus federation link refused"))
+	must.False(t, a.Check(leaf("10.0.0.2", "")))
+	must.Eq(t, 2, warnings())
+
+	// Another refusal stays at debug level.
+	must.False(t, a.Check(leaf("10.0.0.3", "token")))
+	must.Eq(t, 2, warnings())
+	must.StrContains(t, logs.String(), "[DEBUG] connection refused")
+
+	// A minute later the host is logged at warning level again.
+	now := time.Now()
+	must.True(t, s.federationRefusalWarn(&net.TCPAddr{IP: net.ParseIP("10.0.0.4"), Port: 1}, now))
+	must.False(t, s.federationRefusalWarn(&net.TCPAddr{IP: net.ParseIP("10.0.0.4"), Port: 2}, now.Add(59*time.Second)))
+	must.True(t, s.federationRefusalWarn(&net.TCPAddr{IP: net.ParseIP("10.0.0.4"), Port: 3}, now.Add(61*time.Second)))
 }
 
 // A token whose grant names the account FEDERATION is refused; the server's

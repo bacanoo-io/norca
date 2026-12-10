@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
@@ -372,6 +373,34 @@ func openStoredConsulKV(t *testing.T, srv *Server, natsKey string, stored []byte
 // namespace in the bucket of the bus.
 func testConsulKVKey(key string) string {
 	return consulkv.ScopePrefix("default", consulkv.DefaultPath) + consulkv.EncodeKey(key)
+}
+
+// A carry-over that keeps failing with one error warns three times in a row,
+// then logs at debug level with one warning every five minutes; another
+// error, or a try without one, starts the count again.
+func TestRepeatedFailure_Level(t *testing.T) {
+	ci.Parallel(t)
+
+	errA, errB := errors.New("a"), errors.New("b")
+	var r repeatedFailure
+	t0 := time.Now()
+	at := func(d time.Duration) time.Time { return t0.Add(d) }
+
+	for i := range 3 {
+		must.Eq(t, hclog.Warn, r.level(errA, at(time.Duration(i)*5*time.Second)), must.Sprintf("try %d", i))
+	}
+	must.Eq(t, hclog.Debug, r.level(errA, at(15*time.Second)))
+	must.Eq(t, hclog.Debug, r.level(errA, at(5*time.Minute+5*time.Second)))
+	must.Eq(t, hclog.Warn, r.level(errA, at(5*time.Minute+10*time.Second)))
+	must.Eq(t, hclog.Debug, r.level(errA, at(5*time.Minute+15*time.Second)))
+
+	must.Eq(t, hclog.Warn, r.level(errB, at(6*time.Minute)))
+	must.Eq(t, hclog.Warn, r.level(errB, at(6*time.Minute+5*time.Second)))
+	r.reset()
+	for i := range 3 {
+		must.Eq(t, hclog.Warn, r.level(errB, at(7*time.Minute+time.Duration(i)*5*time.Second)))
+	}
+	must.Eq(t, hclog.Debug, r.level(errB, at(7*time.Minute+15*time.Second)))
 }
 
 // The carry-over of FEDERATION is pending only on a clustered bus with the
