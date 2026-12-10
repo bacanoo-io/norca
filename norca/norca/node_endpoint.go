@@ -282,8 +282,10 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		reply.EvalCreateIndex = evalIndex
 	}
 
-	// Check if we need to setup a heartbeat
-	if !args.Node.TerminalStatus() {
+	// Check if we need to setup a heartbeat. A full mark made a down node
+	// initializing (Norca): it needs one too, or it would stay initializing
+	// without a TTL if the client never sent another heartbeat.
+	if fullMark || !args.Node.TerminalStatus() {
 		ttl, err := n.srv.resetHeartbeatTimer(args.Node.ID)
 		if err != nil {
 			n.logger.Error("heartbeat reset failed", "error", err)

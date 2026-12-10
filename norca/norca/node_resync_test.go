@@ -444,6 +444,36 @@ func TestNodeResync_RegisterUnknownNodeForeignLineage(t *testing.T) {
 	must.SliceEmpty(t, allocs)
 }
 
+// TestNodeResync_RegisterDownNodeSetsHeartbeat checks review M5: the
+// registration of a stored down node that commits a full mark makes the
+// node initializing, so it gets a heartbeat timer, as any node that is not
+// down; without one it would stay initializing with no TTL if the client
+// never sent another heartbeat.
+func TestNodeResync_RegisterDownNodeSetsHeartbeat(t *testing.T) {
+	ci.Parallel(t)
+	s, codec, _ := resyncTestServer(t, nil)
+
+	node := mock.Node()
+	resyncRegister(t, codec, node, nil)
+	_, _, err := s.raftApply(structs.NodeUpdateStatusRequestType, &structs.NodeUpdateStatusRequest{
+		NodeID: node.ID, Status: structs.NodeStatusDown, UpdatedAt: time.Now().Unix(),
+	})
+	must.NoError(t, err)
+	must.NoError(t, s.clearHeartbeatTimer(node.ID))
+
+	resp := resyncRegister(t, codec, node, &structs.StateOrigin{Lineage: "other", Index: 40, AutoResync: true})
+	must.NotNil(t, resp.Resync)
+	must.Positive(t, resp.HeartbeatTTL)
+
+	got, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeStatusInit, got.Status)
+	s.heartbeatTimersLock.Lock()
+	_, ok := s.heartbeatTimers[node.ID]
+	s.heartbeatTimersLock.Unlock()
+	must.True(t, ok, must.Sprint("the initializing node has a heartbeat timer"))
+}
+
 // TestNodeResync_ManualThenAuto checks auto_resync false and then true: one
 // manual mark that changes nothing else, no second one for the same report,
 // and a full mark once the client resyncs itself.
