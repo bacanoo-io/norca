@@ -101,10 +101,18 @@ func TestFederation_SourcesOneRegion(t *testing.T) {
 			must.NoError(t, err)
 			cfg := stream.CachedInfo().Config
 			mustMatchSource(t, spec, 1, cfg)
-			if spec.Name == bus.FederationConfigStream {
+			switch spec.Name {
+			case bus.FederationConfigStream:
 				must.Eq(t, "1", cfg.Metadata[bus.MetaFederationEpoch])
 				must.Eq(t, "1", cfg.Metadata[bus.MetaFederationPromotionNotified])
-			} else {
+			case bus.FederationCapacityStream("eu"):
+				// The capacity source carries the epoch of the config, written
+				// at the end of the pass that made it.
+				waitBus(t, func() (bool, error) {
+					meta, err := federationStreamMeta(t.Context(), js, spec.Name)
+					return err == nil && meta[bus.MetaFederationEpoch] == "1", err
+				})
+			default:
 				_, ok := cfg.Metadata[bus.MetaFederationEpoch]
 				must.False(t, ok, must.Sprintf("%s has an epoch", spec.Name))
 			}
