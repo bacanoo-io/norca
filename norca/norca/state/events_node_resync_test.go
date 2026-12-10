@@ -72,3 +72,36 @@ func TestEventsFromChanges_NodeResyncCompleted(t *testing.T) {
 		must.Eq(t, node.ID, e.Key)
 	}
 }
+
+// TestEventsFromChanges_NodeResyncCompletedByHeartbeat checks the
+// completion through the status update of a heartbeat: it publishes the
+// completion beside the node event, one without it publishes only the
+// node event.
+func TestEventsFromChanges_NodeResyncCompletedByHeartbeat(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+	node, _, _, _ := resyncSetup(t, s)
+	must.NoError(t, s.NodeResync(structs.NodeResyncRequestType, 50, &structs.NodeResyncRequest{
+		NodeID: node.ID, Lineage: "l", UpdatedAt: time.Now().UnixNano(),
+	}))
+
+	must.NoError(t, s.UpdateNodeStatus(structs.NodeUpdateStatusRequestType, 60, node.ID,
+		structs.NodeStatusInit, time.Now().Unix(), nil))
+	events := WaitForEvents(t, s, 60, 1, time.Second)
+	must.Len(t, 1, events)
+	must.Eq(t, structs.TypeNodeEvent, events[0].Type)
+
+	must.NoError(t, s.UpdateNodeStatus(structs.NodeUpdateStatusRequestType, 100, node.ID,
+		structs.NodeStatusReady, time.Now().Unix(), nil, NodeUpsertWithResyncCompleted()))
+	events = WaitForEvents(t, s, 100, 2, time.Second)
+	must.Len(t, 2, events)
+	types := []string{events[0].Type, events[1].Type}
+	must.SliceContains(t, types, structs.TypeNodeEvent)
+	must.SliceContains(t, types, structs.TypeNodeResyncCompleted)
+
+	got, err := s.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, got.Resync)
+	must.Eq(t, NodeResyncEventCompleted, got.Events[len(got.Events)-1].Message)
+}

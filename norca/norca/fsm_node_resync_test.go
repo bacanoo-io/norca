@@ -61,6 +61,40 @@ func TestFSM_NodeResync(t *testing.T) {
 	must.Nil(t, got.Resync)
 }
 
+// TestFSM_NodeResyncCompletedByStatusUpdate checks the completion through a
+// heartbeat: a status update with ResyncCompleted clears the mark and
+// records the completion in the node's events, one without it keeps the
+// mark.
+func TestFSM_NodeResyncCompletedByStatusUpdate(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+
+	node := mock.Node()
+	fsmApply(t, fsm, structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{Node: node}, 1)
+	req := &structs.NodeResyncRequest{
+		NodeID: node.ID, Reason: structs.NodeResyncReasonLineage, Lineage: "lineage-a",
+		NodeEvent: structs.NewNodeEvent().SetMessage(state.NodeResyncEventRequired),
+		UpdatedAt: time.Now().UnixNano(),
+	}
+	fsmApply(t, fsm, structs.NodeResyncRequestType|structs.IgnoreUnknownTypeFlag, req, 10)
+
+	fsmApply(t, fsm, structs.NodeUpdateStatusRequestType, &structs.NodeUpdateStatusRequest{
+		NodeID: node.ID, Status: structs.NodeStatusInit, UpdatedAt: time.Now().Unix(),
+	}, 11)
+	got, err := fsm.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.NotNil(t, got.Resync, must.Sprint("a status update without the flag keeps the mark"))
+
+	fsmApply(t, fsm, structs.NodeUpdateStatusRequestType, &structs.NodeUpdateStatusRequest{
+		NodeID: node.ID, Status: structs.NodeStatusReady, UpdatedAt: time.Now().Unix(), ResyncCompleted: true,
+	}, 12)
+	got, err = fsm.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, got.Resync)
+	must.Eq(t, structs.NodeStatusReady, got.Status)
+	must.Eq(t, state.NodeResyncEventCompleted, got.Events[len(got.Events)-1].Message)
+}
+
 func TestFSM_NodeResyncUnknownNode(t *testing.T) {
 	ci.Parallel(t)
 	fsm := testFSM(t)

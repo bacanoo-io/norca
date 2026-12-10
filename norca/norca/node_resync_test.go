@@ -16,6 +16,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -274,6 +275,140 @@ func TestNodeResync_RegisterCompletes(t *testing.T) {
 	must.Eq(t, lineage, hb.Lineage)
 	got, err = s.State().NodeByID(nil, node.ID)
 	must.NoError(t, err)
+	must.Eq(t, structs.NodeStatusReady, got.Status)
+}
+
+// TestNodeResync_HeartbeatCompletesAfterUnsettledRegister checks the
+// completion through a heartbeat (review I1): the completing registration
+// reaches a leader that does not decide (here a pending restore mark), so
+// the mark stays; the next heartbeat that reports the completed resync into
+// the mark's history clears it, publishes NodeResyncCompleted and makes the
+// node ready at once.
+func TestNodeResync_HeartbeatCompletesAfterUnsettledRegister(t *testing.T) {
+	ci.Parallel(t)
+	s, codec, lineage := resyncTestServer(t, nil)
+
+	node := mock.Node()
+	resyncRegister(t, codec, node, nil)
+	resyncRunningAllocs(t, s, node, 2)
+
+	resp := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady,
+		&structs.StateOrigin{Lineage: "other", Index: 40, AutoResync: true})
+	must.NotNil(t, resp.Resync)
+
+	// The completing registration while the leader does not decide.
+	_, _, err := s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "restore-in-flight"})
+	must.NoError(t, err)
+	adopted := &structs.StateOrigin{Lineage: lineage, Index: 0, AutoResync: true}
+	reg := resyncRegister(t, codec, node, adopted)
+	must.Nil(t, reg.Resync)
+	got, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.NotNil(t, got.Resync, must.Sprint("an unsettled leader does not complete the mark"))
+	_, _, err = s.raftApply(structs.RestorePendingRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.RestorePendingRequest{RestoreID: "restore-in-flight", Cancel: true})
+	must.NoError(t, err)
+
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicNode: {node.ID}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	hb := resyncHeartbeatResynced(t, codec, node.ID, adopted, lineage)
+	must.Nil(t, hb.Resync)
+	must.Eq(t, lineage, hb.Lineage)
+	must.Positive(t, hb.HeartbeatTTL)
+
+	got, err = s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, got.Resync)
+	must.Eq(t, structs.NodeStatusReady, got.Status)
+	must.Eq(t, state.NodeResyncEventCompleted, got.Events[len(got.Events)-1].Message)
+
+	resyncWaitEvent(t, sub, structs.TypeNodeResyncCompleted, node.ID)
+}
+
+// TestNodeResync_HeartbeatDuringProcedureKeepsMark checks that no heartbeat
+// of a client in the middle of its procedure completes the mark, although
+// its origin may have no mismatch already (the cluster's lineage at index 0
+// once its allocation state is reset): only the report of a resync completed
+// into the mark's history does. A caller's ResyncCompleted is ignored.
+func TestNodeResync_HeartbeatDuringProcedureKeepsMark(t *testing.T) {
+	ci.Parallel(t)
+	s, codec, lineage := resyncTestServer(t, nil)
+
+	node := mock.Node()
+	resyncRegister(t, codec, node, nil)
+	resyncRunningAllocs(t, s, node, 1)
+
+	resp := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady,
+		&structs.StateOrigin{Lineage: "other", Index: 40, AutoResync: true})
+	must.NotNil(t, resp.Resync)
+
+	inStep := &structs.StateOrigin{Lineage: lineage, Index: 0, AutoResync: true}
+	cases := []struct {
+		name     string
+		resynced string
+		forged   bool
+	}{
+		{name: "no completed resync reported"},
+		{name: "a resync into another history", resynced: "other"},
+		{name: "the caller sets ResyncCompleted", forged: true},
+	}
+	for _, tc := range cases {
+		req := &structs.NodeUpdateStatusRequest{
+			NodeID:          node.ID,
+			Status:          structs.NodeStatusReady,
+			Origin:          inStep,
+			Resynced:        tc.resynced,
+			ResyncCompleted: tc.forged,
+			WriteRequest:    structs.WriteRequest{Region: "global"},
+		}
+		var hb structs.NodeUpdateResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateStatus", req, &hb), must.Sprint(tc.name))
+		must.Nil(t, hb.Resync, must.Sprint(tc.name))
+
+		got, err := s.State().NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		must.NotNil(t, got.Resync, must.Sprint(tc.name))
+		must.Eq(t, structs.NodeStatusInit, got.Status, must.Sprint(tc.name))
+	}
+}
+
+// TestNodeResync_HeartbeatCompletesStaleMark checks the B3 case: a heartbeat
+// with the origin of before the resync, applied after the completing
+// registration (its RPC failed on the client side, so the client did not
+// wait for it), commits a new mark; the client's next heartbeat, which
+// reports the completed resync, clears it.
+func TestNodeResync_HeartbeatCompletesStaleMark(t *testing.T) {
+	ci.Parallel(t)
+	s, codec, lineage := resyncTestServer(t, nil)
+
+	node := mock.Node()
+	resyncRegister(t, codec, node, nil)
+	resyncRunningAllocs(t, s, node, 1)
+
+	old := &structs.StateOrigin{Lineage: "other", Index: 40, AutoResync: true}
+	must.NotNil(t, resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, old).Resync)
+	adopted := &structs.StateOrigin{Lineage: lineage, Index: 0, AutoResync: true}
+	must.Nil(t, resyncRegister(t, codec, node, adopted).Resync)
+
+	stale := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, old)
+	must.NotNil(t, stale.Resync, must.Sprint("the stale heartbeat commits a new mark"))
+	got, err := s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.NotNil(t, got.Resync)
+	must.Eq(t, structs.NodeStatusInit, got.Status)
+
+	resyncHeartbeatResynced(t, codec, node.ID, adopted, lineage)
+	got, err = s.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, got.Resync)
 	must.Eq(t, structs.NodeStatusReady, got.Status)
 }
 
@@ -699,6 +834,39 @@ func resyncHeartbeat(t *testing.T, codec rpc.ClientCodec, nodeID, status string,
 	var resp structs.NodeUpdateResponse
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateStatus", req, &resp))
 	return &resp
+}
+
+// resyncHeartbeatResynced sends a ready heartbeat of the node that reports
+// origin and a completed resync into the cluster history resynced.
+func resyncHeartbeatResynced(t *testing.T, codec rpc.ClientCodec, nodeID string, origin *structs.StateOrigin, resynced string) *structs.NodeUpdateResponse {
+	t.Helper()
+	req := &structs.NodeUpdateStatusRequest{
+		NodeID:       nodeID,
+		Status:       structs.NodeStatusReady,
+		Origin:       origin,
+		Resynced:     resynced,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var resp structs.NodeUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateStatus", req, &resp))
+	return &resp
+}
+
+// resyncWaitEvent waits until sub delivers an event of type eventType for
+// the key.
+func resyncWaitEvent(t *testing.T, sub *stream.Subscription, eventType, key string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err, must.Sprintf("no %s event for %s", eventType, key))
+		for _, e := range events.Events {
+			if e.Type == eventType && e.Key == key {
+				return
+			}
+		}
+	}
 }
 
 // resyncRunningAllocs writes n running allocations of a new job on node.

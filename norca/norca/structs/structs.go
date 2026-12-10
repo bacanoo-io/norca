@@ -758,6 +758,18 @@ type NodeUpdateStatusRequest struct {
 
 	// Origin (Norca) is the state origin the client reports.
 	Origin *StateOrigin
+
+	// Resynced (Norca) is the cluster history the client last completed a
+	// resync into. The client reports it only when its procedure registered
+	// with that history and no procedure runs, never in the middle of one.
+	// The leader completes an open mark of that history from it, as when the
+	// completing registration reached a leader that did not decide.
+	Resynced string
+
+	// ResyncCompleted (Norca) is set by the leader only: the status update
+	// completes the node's open resync mark.
+	ResyncCompleted bool
+
 	WriteRequest
 }
 

@@ -60,7 +60,8 @@ const (
 	resyncCommit
 
 	// resyncComplete: the client reports this history again; the open mark
-	// is cleared by its registration.
+	// is cleared by its registration, or by a heartbeat that reports the
+	// completed resync (resyncPlan.completedBy).
 	resyncComplete
 )
 
@@ -122,17 +123,35 @@ type resyncPlan struct {
 	in      resyncInput
 }
 
+// completedBy reports whether a heartbeat completes the open mark: the
+// decision found no mismatch, and the client reports that it completed a
+// resync into the mark's cluster history (resynced). A client reports that
+// only once its procedure registered with that history and none runs, so a
+// heartbeat in the middle of a procedure, whose origin may have no mismatch
+// already (the new lineage or index 0), leaves the mark open.
+func (p resyncPlan) completedBy(resynced string) bool {
+	return p.outcome == resyncComplete && p.in.Open != nil &&
+		resynced != "" && resynced == p.in.Open.Lineage
+}
+
 // resyncDecision decides on the origin a node reported in a heartbeat and
 // carries the decision out: it commits a mark or answers the open one in
 // reply.Resync, or gives the cluster's lineage in reply.Lineage. node is
-// the stored node; origin is nil when the caller is not the node itself.
-// It reports whether it committed a mark.
-func (n *Node) resyncDecision(node *structs.Node, origin *structs.StateOrigin, reply *structs.NodeUpdateResponse) (bool, error) {
+// the stored node; origin is nil when the caller is not the node itself,
+// and resynced is the completed resync the node reported (see completedBy).
+// It reports whether it committed a mark, and whether the heartbeat
+// completes the open mark.
+func (n *Node) resyncDecision(node *structs.Node, origin *structs.StateOrigin, resynced string,
+	reply *structs.NodeUpdateResponse) (committed, completes bool, err error) {
 	plan, err := n.planResync(node.ID, node, origin)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return n.actResync(node.ID, plan, reply)
+	committed, err = n.actResync(node.ID, plan, reply)
+	if err != nil {
+		return false, false, err
+	}
+	return committed, plan.completedBy(resynced), nil
 }
 
 // planResync decides on the origin a node reported, without acting on it.

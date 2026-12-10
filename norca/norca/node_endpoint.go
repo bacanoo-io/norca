@@ -254,6 +254,10 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		return err
 	}
 	reply.NodeModifyIndex = index
+	if args.ResyncCompleted {
+		n.logger.Info("client completed its resync", "node_id", args.Node.ID,
+			"mark_index", originalNode.Resync.RequestedIndex, "lineage", originalNode.Resync.Lineage, "by", "registration")
+	}
 
 	resyncCommitted, err := n.actResync(args.Node.ID, resync, reply)
 	if err != nil {
@@ -654,16 +658,22 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 
 	// Norca: decide on the origin of the client's state (node_resync.go),
 	// reported by the node itself only. A committed mark changed the node:
-	// go on from the state that has it.
+	// go on from the state that has it. The heartbeat that reports the
+	// completed resync completes the open mark (ResyncCompleted is the
+	// leader's, never the caller's): the completing registration may have
+	// reached a leader that did not decide.
 	var origin *structs.StateOrigin
+	var resynced string
 	if n.callerIsNode(args, args.NodeID) {
 		origin = args.Origin
+		resynced = args.Resynced
 	}
-	resyncCommitted, err := n.resyncDecision(node, origin, reply)
+	resyncCommitted, resyncCompletes, err := n.resyncDecision(node, origin, resynced, reply)
 	if err != nil {
 		n.logger.Error("resync decision failed", "node_id", args.NodeID, "error", err)
 		return err
 	}
+	args.ResyncCompleted = resyncCompletes
 	if resyncCommitted {
 		snap, err = n.srv.fsm.State().Snapshot()
 		if err != nil {
@@ -739,7 +749,8 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 	// is not manual), so nothing is placed on it during the cleanup. Its
 	// allocations are lost, so the check above would let it become ready. A
 	// down or disconnected status (the leader's missed heartbeat) is kept.
-	if args.Status == structs.NodeStatusReady && node.Resync != nil && !node.Resync.Manual {
+	// The heartbeat that completes the mark is not held.
+	if args.Status == structs.NodeStatusReady && node.Resync != nil && !node.Resync.Manual && !args.ResyncCompleted {
 		n.logger.Debug("marking node as initializing due to an open resync mark", "node_id", args.NodeID, "status", structs.NodeStatusInit)
 		args.Status = structs.NodeStatusInit
 	}
@@ -750,7 +761,7 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 		index = reply.Resync.MarkIndex
 		reply.NodeModifyIndex = index
 	}
-	if node.Status != args.Status || args.NodeEvent != nil {
+	if node.Status != args.Status || args.NodeEvent != nil || args.ResyncCompleted {
 		// Attach an event if we are updating the node status to ready when it
 		// is down via a heartbeat
 		if node.Status == structs.NodeStatusDown && args.NodeEvent == nil {
@@ -765,6 +776,10 @@ func (n *Node) UpdateStatus(args *structs.NodeUpdateStatusRequest, reply *struct
 			return err
 		}
 		reply.NodeModifyIndex = index
+		if args.ResyncCompleted {
+			n.logger.Info("client completed its resync", "node_id", args.NodeID,
+				"mark_index", node.Resync.RequestedIndex, "lineage", node.Resync.Lineage, "by", "heartbeat")
+		}
 	}
 
 	// Check if we should trigger evaluations

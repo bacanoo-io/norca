@@ -1120,19 +1120,22 @@ func deleteNodeTxn(txn *txn, index uint64, nodes []string) error {
 	return nil
 }
 
-// UpdateNodeStatus is used to update the status of a node
-func (s *StateStore) UpdateNodeStatus(msgType structs.MessageType, index uint64, nodeID, status string, updatedAt int64, event *structs.NodeEvent) error {
+// UpdateNodeStatus is used to update the status of a node. Of opts, only
+// NodeUpsertWithResyncCompleted applies: the status update of the heartbeat
+// that completes the resync of the node clears its open mark.
+func (s *StateStore) UpdateNodeStatus(msgType structs.MessageType, index uint64, nodeID, status string, updatedAt int64, event *structs.NodeEvent, opts ...NodeUpsertOption) error {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
-	if err := s.updateNodeStatusTxn(txn, nodeID, status, updatedAt, event); err != nil {
+	resyncCompleted := slices.Contains(opts, nodeUpsertResyncCompleted)
+	if err := s.updateNodeStatusTxn(txn, nodeID, status, updatedAt, event, resyncCompleted); err != nil {
 		return err
 	}
 
 	return txn.Commit()
 }
 
-func (s *StateStore) updateNodeStatusTxn(txn *txn, nodeID, status string, updatedAt int64, event *structs.NodeEvent) error {
+func (s *StateStore) updateNodeStatusTxn(txn *txn, nodeID, status string, updatedAt int64, event *structs.NodeEvent, resyncCompleted bool) error {
 
 	// Lookup the node
 	existing, err := txn.First("nodes", "id", nodeID)
@@ -1151,6 +1154,16 @@ func (s *StateStore) updateNodeStatusTxn(txn *txn, nodeID, status string, update
 	// Add the event if given
 	if event != nil {
 		appendNodeEvents(txn.Index, copyNode, []*structs.NodeEvent{event})
+	}
+
+	// Norca: the heartbeat that completes the resync clears the mark, as the
+	// completing registration does (upsertNodeTxn).
+	if resyncCompleted && copyNode.Resync != nil {
+		copyNode.Resync = nil
+		appendNodeEvents(txn.Index, copyNode, []*structs.NodeEvent{
+			structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemCluster).
+				SetMessage(NodeResyncEventCompleted).
+				SetTimestamp(time.Unix(updatedAt, 0))})
 	}
 
 	// Update the status in the copy

@@ -114,9 +114,11 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			event.Index = changes.Index
 			events = append(events, event)
 
-			// Norca: the registration that completes a resync also publishes
-			// the completion beside the registration.
-			if changes.MsgType == structs.NodeRegisterRequestType && change.Table == "nodes" {
+			// Norca: the registration or the heartbeat that completes a
+			// resync also publishes the completion beside its own event.
+			completing := changes.MsgType == structs.NodeRegisterRequestType ||
+				changes.MsgType == structs.NodeUpdateStatusRequestType
+			if completing && change.Table == "nodes" {
 				before, _ := change.Before.(*structs.Node)
 				after, _ := change.After.(*structs.Node)
 				if before != nil && before.Resync != nil && after != nil && after.Resync == nil {
