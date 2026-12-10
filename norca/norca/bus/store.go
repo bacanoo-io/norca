@@ -25,33 +25,14 @@ type KVEntry struct {
 // (StandaloneStoreDir): it starts a temporary standalone server without
 // listeners on the store. A missing store or bucket returns no keys.
 func ReadStoreKV(ctx context.Context, storeDir, bucket string, maxStorage int64, logger hclog.Logger) ([]KVEntry, error) {
+	ns, closeStore, err := openStore(storeDir, maxStorage, logger)
+	if err != nil {
+		return nil, err
+	}
+	defer closeStore()
+
 	// The streams are in the bus account: the connection without
 	// credentials lands in it.
-	opts := &natsserver.Options{}
-	if err := opts.ProcessConfigString(storeReaderConfig); err != nil {
-		return nil, fmt.Errorf("bus: configuring the store reader: %w", err)
-	}
-	opts.ServerName = "norca-bus-store-reader"
-	opts.DontListen = true
-	opts.JetStream = true
-	opts.StoreDir = storeDir
-	opts.JetStreamMaxMemory = 32 << 20
-	opts.JetStreamMaxStore = maxStorage
-	opts.NoSigs = true
-	ns, err := natsserver.NewServer(opts)
-	if err != nil {
-		return nil, fmt.Errorf("bus: opening the store %s: %w", storeDir, err)
-	}
-	ns.SetLoggerV2(&natsLogger{logger: logger.Named("store-reader")}, false, false, false)
-	go ns.Start()
-	defer func() {
-		ns.Shutdown()
-		ns.WaitForShutdown()
-	}()
-	if !ns.ReadyForConnections(startTimeout) {
-		return nil, fmt.Errorf("bus: the store %s did not open within %s", storeDir, startTimeout)
-	}
-
 	nc, err := nats.Connect("", nats.InProcessServer(ns), nats.Name("norca-bus-store-reader"))
 	if err != nil {
 		return nil, err
@@ -86,4 +67,38 @@ func ReadStoreKV(ctx context.Context, storeDir, bucket string, maxStorage int64,
 		out = append(out, KVEntry{Key: key, Value: e.Value()})
 	}
 	return out, nil
+}
+
+// openStore starts a temporary standalone server without listeners on a
+// JetStream store that no server uses. It has the accounts of
+// storeReaderConfig: a connection without credentials lands in the bus
+// account, one with the user StoreReaderFederationUser in the account
+// FEDERATION. closeStore shuts the server down.
+func openStore(storeDir string, maxStorage int64, logger hclog.Logger) (ns *natsserver.Server, closeStore func(), err error) {
+	opts := &natsserver.Options{}
+	if err := opts.ProcessConfigString(storeReaderConfig); err != nil {
+		return nil, nil, fmt.Errorf("bus: configuring the store reader: %w", err)
+	}
+	opts.ServerName = "norca-bus-store-reader"
+	opts.DontListen = true
+	opts.JetStream = true
+	opts.StoreDir = storeDir
+	opts.JetStreamMaxMemory = 32 << 20
+	opts.JetStreamMaxStore = maxStorage
+	opts.NoSigs = true
+	ns, err = natsserver.NewServer(opts)
+	if err != nil {
+		return nil, nil, fmt.Errorf("bus: opening the store %s: %w", storeDir, err)
+	}
+	ns.SetLoggerV2(&natsLogger{logger: logger.Named("store-reader")}, false, false, false)
+	go ns.Start()
+	closeStore = func() {
+		ns.Shutdown()
+		ns.WaitForShutdown()
+	}
+	if !ns.ReadyForConnections(startTimeout) {
+		closeStore()
+		return nil, nil, fmt.Errorf("bus: the store %s did not open within %s", storeDir, startTimeout)
+	}
+	return ns, closeStore, nil
 }
