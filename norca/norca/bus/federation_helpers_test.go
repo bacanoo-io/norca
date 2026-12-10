@@ -11,8 +11,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"math/big"
 	"net"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,4 +128,105 @@ func leafHandshake(t *testing.T, addr string, conf *tls.Config) error {
 		return nil
 	}
 	return err
+}
+
+// rawLeaf is a leaf connection to a hub that speaks the protocol by hand, as
+// a region does that holds the credentials of a link but ignores its own
+// server's checks: only the checks of the hub apply to it.
+type rawLeaf struct {
+	t      *testing.T
+	conn   net.Conn
+	mu     sync.Mutex
+	got    []string
+	closed bool
+}
+
+// dialRawLeaf connects to the leaf listener on port as the leaf of the user,
+// which the hub reads as the token of the region, and waits for the hub's
+// verdict on the connection.
+func dialRawLeaf(t *testing.T, port int, user string) *rawLeaf {
+	t.Helper()
+	c, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = c.Close() })
+	l := &rawLeaf{t: t, conn: c}
+	go l.read()
+	time.Sleep(200 * time.Millisecond)
+	l.send(fmt.Sprintf(`CONNECT {"user":%q,"name":"raw-%s","headers":true}`+"\r\n", user, user))
+	l.send("PING\r\n")
+	time.Sleep(500 * time.Millisecond)
+	return l
+}
+
+// read answers the pings of the hub and keeps its messages and errors, until
+// the connection closes.
+func (l *rawLeaf) read() {
+	buf := make([]byte, 64*1024)
+	for {
+		n, err := l.conn.Read(buf)
+		if err != nil {
+			l.mu.Lock()
+			l.closed = true
+			l.mu.Unlock()
+			return
+		}
+		l.mu.Lock()
+		for _, line := range strings.Split(string(buf[:n]), "\r\n") {
+			if strings.HasPrefix(line, "PING") {
+				_, _ = l.conn.Write([]byte("PONG\r\n"))
+			}
+			if strings.HasPrefix(line, "LMSG") || strings.HasPrefix(line, "HMSG") || strings.HasPrefix(line, "-ERR") {
+				l.got = append(l.got, line)
+			}
+		}
+		l.mu.Unlock()
+	}
+}
+
+// send writes to the hub. A write on a link the hub closed fails, and the
+// test sees the closed link in isClosed.
+func (l *rawLeaf) send(s string) {
+	_, _ = l.conn.Write([]byte(s))
+}
+
+// isClosed reports whether the hub closed the link.
+func (l *rawLeaf) isClosed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.closed
+}
+
+// lmsg sends a message with an optional reply subject and a header block.
+func (l *rawLeaf) lmsg(subject, reply, hdr, data string) {
+	h := "NATS/1.0\r\n" + hdr + "\r\n"
+	r := ""
+	if reply != "" {
+		r = reply + " "
+	}
+	l.send(fmt.Sprintf("HMSG %s %s%d %d\r\n%s%s\r\n", subject, r, len(h), len(h)+len(data), h, data))
+}
+
+// subscribe sends the interest of the leaf in the subjects.
+func (l *rawLeaf) subscribe(subjects ...string) {
+	for _, subject := range subjects {
+		l.send(fmt.Sprintf("LS+ %s\r\n", subject))
+	}
+}
+
+// received returns the message and error lines the hub sent.
+func (l *rawLeaf) received() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.got)
+}
+
+// subjects returns the subjects of the messages the hub sent.
+func (l *rawLeaf) subjects() []string {
+	var out []string
+	for _, line := range l.received() {
+		if f := strings.Fields(line); len(f) >= 2 && !strings.HasPrefix(line, "-ERR") {
+			out = append(out, f[1])
+		}
+	}
+	return out
 }

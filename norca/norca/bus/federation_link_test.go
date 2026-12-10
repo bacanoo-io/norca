@@ -1449,3 +1449,316 @@ func TestFederationLink_Status(t *testing.T) {
 	}
 	must.True(t, found, must.Sprint("the capacity stream is listed"))
 }
+
+// leafPort is the port of the leaf listener of the hub.
+func (f *federationTree) leafPort() int {
+	return f.eu.config.LeafNodes.Port
+}
+
+// forge runs send on a fresh raw leaf of the hub as the region user: a link
+// the hub closes for a forbidden subject must not hide the next forgery. It
+// logs whether the hub closed the link.
+func (f *federationTree) forge(t *testing.T, name, user string, send func(l *rawLeaf)) {
+	t.Helper()
+	l := dialRawLeaf(t, f.leafPort(), user)
+	send(l)
+	l.send("PING\r\n")
+	time.Sleep(700 * time.Millisecond)
+	t.Logf("forgery %-40s link closed by the hub: %v", name, l.isClosed())
+	_ = l.conn.Close()
+}
+
+// mustNotServed sends a request on fc and checks that the link does not serve
+// it: the answer is a timeout, no responders, or the JetStream error 10039
+// (not enabled), whichever the path of the request ends in.
+func mustNotServed(t *testing.T, fc *nats.Conn, subject string, data []byte) {
+	t.Helper()
+	msg, err := fc.Request(subject, data, 2*time.Second)
+	if err != nil {
+		if !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, nats.ErrNoResponders) {
+			t.Fatalf("%s: %v", subject, err)
+		}
+		return
+	}
+	var answer struct {
+		Error *struct {
+			Code    int `json:"err_code"`
+			Message string
+		} `json:"error"`
+	}
+	must.NoError(t, json.Unmarshal(msg.Data, &answer), must.Sprintf("%s answered %s", subject, msg.Data))
+	if answer.Error == nil || answer.Error.Code != 10039 {
+		t.Fatalf("%s was served: %s", subject, msg.Data)
+	}
+}
+
+// consumerInfo is the durable of the stream, or the error of the lookup.
+func consumerInfo(t *testing.T, js jetstream.JetStream, stream, durable string) (*jetstream.ConsumerInfo, error) {
+	t.Helper()
+	c, err := js.PushConsumer(t.Context(), stream, durable)
+	if err != nil {
+		return nil, err
+	}
+	return c.Info(t.Context())
+}
+
+// threeMirrored is a federation where eu holds the config bucket with three
+// keys, mirrored in us and in ap, and the packages store, and us holds its
+// capacity stream, mirrored in eu.
+type threeMirrored struct {
+	tree             *federationTree
+	eujs, usjs, apjs jetstream.JetStream
+}
+
+func startThreeMirrored(t *testing.T) *threeMirrored {
+	t.Helper()
+	tree := startFederationTree(t)
+	m := &threeMirrored{tree: tree}
+	_, m.eujs = federationJetStream(t, tree.eu)
+	_, m.usjs = federationJetStream(t, tree.us)
+	_, m.apjs = federationJetStream(t, tree.ap)
+
+	config := federationSpec(t, "eu", FederationConfigStream)
+	createStream(t, m.eujs, config.SourceConfig(1))
+	createStream(t, m.eujs, federationSpec(t, "eu", FederationPackagesStream).SourceConfig(1))
+	for i := range 3 {
+		_, err := m.eujs.Publish(t.Context(), "$KV."+FederationConfigBucket+".key"+strconv.Itoa(i), []byte("value"))
+		must.NoError(t, err)
+	}
+	federationMirror(t, m.eujs, m.usjs, config, "us")
+	federationMirror(t, m.eujs, m.apjs, config, "ap")
+	federationMirror(t, m.usjs, m.eujs, federationSpec(t, "eu", FederationCapacityStream("us")), "eu")
+	waitLastSeq(t, m.usjs, FederationConfigStream, 3)
+	waitLastSeq(t, m.apjs, FederationConfigStream, 3)
+	return m
+}
+
+// A region, or a leaf that holds the credentials of one and follows no
+// rule of the federation, makes no consumer on a stream and deletes or
+// resets none of another pair, whatever subject it sends.
+func TestFederationLink_ForeignConsumersRefused(t *testing.T) {
+	m := startThreeMirrored(t)
+	tree := m.tree
+	fc, _ := federationJetStream(t, tree.us)
+	eufc, _ := federationJetStream(t, tree.eu)
+
+	euUs := FederationMirrorConsumer("eu", "us")
+	usEu := FederationMirrorConsumer("us", "eu")
+	capacityUs := FederationCapacityStream("us")
+	history := "$KV." + FederationConfigBucket + ".history.9.9"
+	create, err := json.Marshal(map[string]any{
+		"stream_name": FederationPackagesStream,
+		"config": map[string]any{
+			"name":            "EVIL",
+			"deliver_subject": history,
+			"ack_policy":      "none",
+		},
+	})
+	must.NoError(t, err)
+
+	before, err := consumerInfo(t, m.eujs, FederationConfigStream, euUs)
+	must.NoError(t, err)
+	must.True(t, before.Delivered.Stream >= 3, must.Sprintf("delivered %d", before.Delivered.Stream))
+	usBefore, err := streamInfo(t, m.usjs, FederationConfigStream)
+	must.NoError(t, err)
+
+	createSubject := "$JS.fed-eu.API.CONSUMER.CREATE." + FederationPackagesStream
+	deleteEuUs := "$JS.fed-eu.API.CONSUMER.DELETE." + FederationConfigStream + "." + euUs
+	deleteUsEu := "$JS.fed-us.API.CONSUMER.DELETE." + capacityUs + "." + usEu
+	resetEuUs := "$JS.fed-eu.API.CONSUMER.RESET." + FederationConfigStream + "." + euUs
+
+	// From a client of a region: us asks eu, eu asks us.
+	mustNotServed(t, fc, createSubject, create)
+	mustNotServed(t, fc, deleteEuUs, nil)
+	mustNotServed(t, eufc, deleteUsEu, nil)
+
+	// From a raw leaf with the credentials of ap, each on a link of its own.
+	tree.forge(t, "consumer create eu", "ap", func(l *rawLeaf) {
+		l.lmsg(createSubject, "_R_.evil.1", "", string(create))
+	})
+	tree.forge(t, "consumer delete eu (us's)", "ap", func(l *rawLeaf) {
+		l.lmsg(deleteEuUs, "_R_.evil.2", "", "")
+	})
+	tree.forge(t, "consumer reset eu (us's)", "ap", func(l *rawLeaf) {
+		l.lmsg(resetEuUs, "_R_.evil.3", "", `{"seq":1}`)
+	})
+	tree.forge(t, "consumer delete us (eu's)", "ap", func(l *rawLeaf) {
+		l.lmsg(deleteUsEu, "_R_.evil.4", "", "")
+	})
+	time.Sleep(time.Second)
+
+	packages, err := streamInfo(t, m.eujs, FederationPackagesStream)
+	must.NoError(t, err)
+	must.Eq(t, 0, packages.State.Consumers, must.Sprint("a consumer was made on the packages"))
+	after, err := consumerInfo(t, m.eujs, FederationConfigStream, euUs)
+	must.NoError(t, err, must.Sprint("the durable of eu to us is gone"))
+	must.True(t, after.Delivered.Stream >= 3, must.Sprintf("the durable was reset: delivered %d", after.Delivered.Stream))
+	_, err = consumerInfo(t, m.eujs, FederationConfigStream, FederationMirrorConsumer("eu", "ap"))
+	must.NoError(t, err)
+	_, err = consumerInfo(t, m.usjs, capacityUs, usEu)
+	must.NoError(t, err, must.Sprint("the durable of us to eu is gone"))
+	usAfter, err := streamInfo(t, m.usjs, FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, usBefore.State.Msgs, usAfter.State.Msgs)
+	must.Eq(t, usBefore.State.LastSeq, usAfter.State.LastSeq)
+
+	for region, js := range map[string]jetstream.JetStream{"eu": m.eujs, "us": m.usjs, "ap": m.apjs} {
+		st, err := js.Stream(t.Context(), FederationConfigStream)
+		must.NoError(t, err)
+		_, err = st.GetLastMsgForSubject(t.Context(), history)
+		must.Error(t, err, must.Sprintf("%s holds %s", region, history))
+	}
+}
+
+// A leaf that holds the credentials of ap and subscribes to everything gets
+// no delivery and no flow-control answer of a pair of other regions, and its
+// forged deliveries and answers change nothing.
+func TestFederationLink_ForeignDeliveriesRefused(t *testing.T) {
+	m := startThreeMirrored(t)
+	tree := m.tree
+	fc, _ := federationJetStream(t, tree.us)
+	euUs := FederationMirrorConsumer("eu", "us")
+
+	sniffer := dialRawLeaf(t, tree.leafPort(), "ap")
+	sniffer.subscribe(
+		FederationDeliverRoot+".>",
+		FederationDeliverRoot+".*.us.>",
+		"$JS.FC.>",
+		"$KV.>",
+		"norca.federation.>",
+		">",
+	)
+	time.Sleep(500 * time.Millisecond)
+	must.False(t, sniffer.isClosed(), must.Sprint("the hub closed the link of a subscription"))
+
+	// Traffic of other pairs: us reads the capacity of eu, and eu writes the
+	// config the mirror in us follows.
+	for range 3 {
+		must.NoError(t, readCapacityInfo(fc, "eu"))
+	}
+	for i := range 5 {
+		_, err := m.eujs.Publish(t.Context(), "$KV."+FederationConfigBucket+".current", []byte("epoch-"+strconv.Itoa(i)))
+		must.NoError(t, err)
+	}
+	waitLastSeq(t, m.usjs, FederationConfigStream, 8)
+	waitLastSeq(t, m.apjs, FederationConfigStream, 8)
+
+	// The floor has caught up with the stream before the forgeries: the
+	// flow-control answers of the mirror move it, and nothing else may.
+	const floor = 8
+	eventually(t, federationLinkTimeout, func() error {
+		info, err := consumerInfo(t, m.eujs, FederationConfigStream, euUs)
+		if err != nil {
+			return err
+		}
+		if info.AckFloor.Stream != floor {
+			return fmt.Errorf("the ack floor is %d, want %d", info.AckFloor.Stream, floor)
+		}
+		return nil
+	})
+	current := func() string {
+		t.Helper()
+		st, err := m.usjs.Stream(t.Context(), FederationConfigStream)
+		must.NoError(t, err)
+		msg, err := st.GetLastMsgForSubject(t.Context(), "$KV."+FederationConfigBucket+".current")
+		must.NoError(t, err)
+		return string(msg.Data)
+	}
+	must.Eq(t, "epoch-4", current())
+
+	// A delivery the durable of us would take: the next sequence, with a
+	// valid ack reply.
+	delivery := FederationDeliverSubject("eu", "us", FederationConfigStream)
+	tree.forge(t, "delivery eu to us", "ap", func(l *rawLeaf) {
+		l.lmsg(delivery, "$JS.ACK."+FederationConfigStream+"."+euUs+".1.9.9.1700000000000000000.0", "", "epoch-forged")
+	})
+	tree.forge(t, "delivery eu to us, no reply", "ap", func(l *rawLeaf) {
+		l.lmsg(delivery, "", "", "epoch-forged")
+	})
+	tree.forge(t, "flow control answer of us", "ap", func(l *rawLeaf) {
+		l.lmsg("$JS.FC."+FederationConfigStream+"."+euUs+".abcd", "", "", "")
+	})
+	time.Sleep(2 * time.Second)
+
+	must.Eq(t, "epoch-4", current())
+	info, err := consumerInfo(t, m.eujs, FederationConfigStream, euUs)
+	must.NoError(t, err)
+	must.Eq(t, uint64(floor), info.AckFloor.Stream)
+	usInfo, err := streamInfo(t, m.usjs, FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, uint64(8), usInfo.State.LastSeq)
+
+	// What the hub sent to the sniffer: nothing of another region's pair.
+	must.False(t, sniffer.isClosed())
+	for _, subject := range sniffer.subjects() {
+		tokens := strings.Split(subject, ".")
+		switch {
+		case tokens[0] == FederationDeliverRoot:
+			if len(tokens) < 3 || tokens[2] != "ap" {
+				t.Errorf("the sniffer got a delivery of another region: %s", subject)
+			}
+		case strings.HasPrefix(subject, "$JS.FC."):
+			if len(tokens) >= 4 {
+				if parts := strings.Split(tokens[3], "_"); len(parts) == 3 && parts[2] != "ap" {
+					t.Errorf("the sniffer got a flow-control answer of another region: %s", subject)
+				}
+			}
+		case tokens[0] == federationReplyRoot:
+		default:
+			t.Errorf("the sniffer got %s", subject)
+		}
+	}
+}
+
+// R1: a reply of a service import comes back on a random _R_ subject, and a
+// leaf of any region that listens to _R_.> reads what passes the hub. It
+// reads information it could request itself. It cannot forge an answer: the
+// one that came is the only one the requester takes.
+func TestFederationLink_KnownLimitReplyRead(t *testing.T) {
+	m := startThreeMirrored(t)
+	tree := m.tree
+	fc, _ := federationJetStream(t, tree.us)
+
+	sniffer := dialRawLeaf(t, tree.leafPort(), "ap")
+	sniffer.subscribe(federationReplyRoot + ".>")
+	time.Sleep(500 * time.Millisecond)
+
+	inbox, err := fc.SubscribeSync(InternalInboxPrefix + ".r1")
+	must.NoError(t, err)
+	must.NoError(t, fc.Flush())
+	must.NoError(t, fc.PublishRequest(streamInfoSubject("eu"), InternalInboxPrefix+".r1", nil))
+	answer, err := inbox.NextMsg(5 * time.Second)
+	must.NoError(t, err)
+	var info streamInfoAnswer
+	must.NoError(t, json.Unmarshal(answer.Data, &info))
+	must.Eq(t, FederationCapacityStream("eu"), info.Config.Name)
+
+	// The pin: the sniffer saw the answer on an _R_ subject.
+	var seen []string
+	eventually(t, 5*time.Second, func() error {
+		seen = nil
+		for _, subject := range sniffer.subjects() {
+			if strings.HasPrefix(subject, federationReplyRoot+".") {
+				seen = append(seen, subject)
+			}
+		}
+		if len(seen) == 0 {
+			return errors.New("the sniffer saw no _R_ message")
+		}
+		return nil
+	})
+	t.Logf("the sniffer read the answer on %v", seen)
+
+	// Forged answers on the subject it read and on a guessed one reach no
+	// inbox: the requester has one message.
+	for _, subject := range append(slices.Clone(seen), "_R_.abcdef.ghijkl") {
+		tree.forge(t, "answer on "+subject, "ap", func(l *rawLeaf) {
+			l.lmsg(subject, "", "", `{"config":{"name":"forged"}}`)
+		})
+	}
+	time.Sleep(time.Second)
+	must.Eq(t, 0, func() int { n, _, _ := inbox.Pending(); return n }(), must.Sprint("a forged answer arrived"))
+	delivered, err := inbox.Delivered()
+	must.NoError(t, err)
+	must.Eq(t, int64(1), delivered)
+}
