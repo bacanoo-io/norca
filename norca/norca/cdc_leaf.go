@@ -153,6 +153,11 @@ func cdcWidest(subjects []string) []string {
 // anonymous one) whose cdc rule allows a leaf. It makes the leaf's account
 // on this server and has its consumers made.
 func (s *Server) busLeafGrant(c bus.Credentials) (*bus.Grant, error) {
+	// The listener also runs for the federation block; the change feed
+	// attaches only where the operator turned the leaf nodes on.
+	if !s.config.Bus.LeafNodes.Enabled {
+		return nil, errors.New("a leaf node of the change feed needs bus.leafnodes enabled: the leaf listener runs only for the federation")
+	}
 	if !s.config.ACLEnabled {
 		return nil, errors.New("a leaf node needs ACLs: it attaches with an ACL token and reads consumers named after it")
 	}

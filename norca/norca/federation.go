@@ -4,10 +4,12 @@
 package norca
 
 import (
+	"net"
 	"slices"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/hashicorp/serf/serf"
 )
 
 // federationState is the server's view of the agent federation block and the
@@ -97,4 +99,36 @@ func federationGrantChanged(old, updated *config.FederationConfig) bool {
 		b = slices.Sorted(slices.Values(updated.Regions))
 	}
 	return !slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// federationRemoteURLs returns the leaf addresses (host:port) of the servers
+// of the origin region that this region's leaf remote connects to, sorted:
+// none in the origin itself, origin_servers when set, otherwise the leaf port
+// (the bus_leaf tag) at the address of every server of the origin in Serf.
+// Failed members stay in the list: a server that is down for a while comes
+// back to the same address, and the remote of the bus retries the addresses
+// in turn; only the members that left are dropped.
+func federationRemoteURLs(cfg *config.FederationConfig, own string, members []serf.Member) []string {
+	if cfg == nil || own == cfg.Origin {
+		return nil
+	}
+	if len(cfg.OriginServers) > 0 {
+		return slices.Sorted(slices.Values(cfg.OriginServers))
+	}
+	var urls []string
+	for _, m := range members {
+		if m.Status != serf.StatusAlive && m.Status != serf.StatusFailed {
+			continue
+		}
+		if m.Tags["role"] != "nomad" || m.Tags["region"] != cfg.Origin {
+			continue
+		}
+		port := m.Tags[busLeafTag]
+		if port == "" {
+			continue
+		}
+		urls = append(urls, net.JoinHostPort(m.Addr.String(), port))
+	}
+	slices.Sort(urls)
+	return urls
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -324,4 +325,63 @@ func TestCDCLeaf_AttachWithDomain(t *testing.T) {
 		}
 		return n > 0, fmt.Errorf("%d messages", n)
 	})
+}
+
+// The leaf listener runs for the federation block too; a leaf node of the
+// change feed attaches only when bus.leafnodes is enabled.
+func TestCDCLeaf_RefusedWhenLeafNodesOff(t *testing.T) {
+	ci.Parallel(t)
+	for _, tc := range []struct {
+		name      string
+		leafNodes bool
+	}{
+		{name: "leafnodes off", leafNodes: false},
+		{name: "leafnodes on", leafNodes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fed := &config.FederationConfig{Origin: "global", Regions: []string{"global"}}
+			s1, _, cleanup := TestACLServer(t, func(c *Config) {
+				enableFederation(t, fed)(c)
+				c.Bus.LeafNodes.Enabled = tc.leafNodes
+			})
+			defer cleanup()
+			testutil.WaitForLeader(t, s1.RPC)
+			st := s1.fsm.State()
+
+			policy := mock.ACLPolicy()
+			policy.Name = "leaf"
+			policy.Rules = `cdc {
+  receive = ["norca.global.default.>"]
+  leaf    = true
+}`
+			policy.SetHash()
+			must.NoError(t, st.UpsertACLPolicies(structs.MsgTypeTestSetup, 100, []*structs.ACLPolicy{policy}))
+			tok := mock.ACLToken()
+			tok.Policies = []string{policy.Name}
+			tok.SetHash()
+			must.NoError(t, st.UpsertACLTokens(structs.MsgTypeTestSetup, 101, []*structs.ACLToken{tok}))
+
+			js := busJS(t, s1)
+			for _, name := range []string{bus.EventStreamName("global"), bus.ConsulKVChangesStreamName("global")} {
+				waitBus(t, func() (bool, error) {
+					_, err := js.Stream(t.Context(), name)
+					return err == nil, err
+				})
+			}
+
+			grant, err := s1.busLeafGrant(bus.Credentials{Token: tok.SecretID})
+			if !tc.leafNodes {
+				must.ErrorContains(t, err, "bus.leafnodes")
+				must.Nil(t, grant)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, bus.KindLeaf, grant.Kind)
+
+			leaf := startLeafNode(t, s1, tok.SecretID)
+			waitBus(t, func() (bool, error) {
+				return leaf.NumLeafNodes() == 1, errors.New("the leaf node did not attach")
+			})
+		})
+	}
 }

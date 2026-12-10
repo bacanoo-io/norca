@@ -4,11 +4,13 @@
 package norca
 
 import (
+	"net"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/serf/serf"
 	"github.com/shoenig/test/must"
 )
 
@@ -107,4 +109,40 @@ func TestServer_ReloadFederation_NoBlock(t *testing.T) {
 	must.Nil(t, s.federationConfig())
 	must.Eq(t, 0, len(s.federation.reconcile))
 	must.Eq(t, 0, len(s.federation.remote))
+}
+
+// The remote of a region connects to the servers of the origin: the failed
+// ones stay in the list, the ones that left don't, and the origin has no
+// remote.
+func TestFederationRemoteURLs_KeepsFailedMembers(t *testing.T) {
+	ci.Parallel(t)
+
+	member := func(name, region, ip string, status serf.MemberStatus) serf.Member {
+		return serf.Member{
+			Name:   name,
+			Addr:   net.ParseIP(ip),
+			Status: status,
+			Tags:   map[string]string{"role": "nomad", "region": region, "bus_leaf": "4652"},
+		}
+	}
+	members := []serf.Member{
+		member("eu-2", "eu", "10.0.0.2", serf.StatusFailed),
+		member("eu-1", "eu", "10.0.0.1", serf.StatusAlive),
+		member("eu-3", "eu", "10.0.0.3", serf.StatusLeft),
+		member("us-1", "us", "10.0.1.1", serf.StatusAlive),
+		{Name: "eu-4", Addr: net.ParseIP("10.0.0.4"), Status: serf.StatusAlive,
+			Tags: map[string]string{"role": "nomad", "region": "eu"}}, // no leaf port
+		{Name: "eu-5", Addr: net.ParseIP("10.0.0.5"), Status: serf.StatusAlive,
+			Tags: map[string]string{"role": "client", "region": "eu", "bus_leaf": "4652"}},
+		member("eu-6", "eu", "fd00::6", serf.StatusAlive),
+	}
+	cfg := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+
+	must.Eq(t, []string{"10.0.0.1:4652", "10.0.0.2:4652", "[fd00::6]:4652"},
+		federationRemoteURLs(cfg, "us", members))
+	must.SliceEmpty(t, federationRemoteURLs(cfg, "eu", members))
+
+	cfg.OriginServers = []string{"10.0.0.9:4652"}
+	must.Eq(t, []string{"10.0.0.9:4652"}, federationRemoteURLs(cfg, "us", members))
+	must.SliceEmpty(t, federationRemoteURLs(cfg, "eu", members))
 }
