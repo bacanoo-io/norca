@@ -501,14 +501,18 @@ cluster metadata without a lineage is filled once (4.1).
 **Lab, case `gate`, step `bootstrap`:**
 
 - Today the step resets all three VMs, which are servers and clients. Add a client-only VM to the case (open
-  question 8) that runs the case's jobs with the others.
+  question 8), `nt-r2-dc1`. It is kept apart: its own datacenter and the node pool `survivor`, so the
+  case's other jobs and the GitOps operator never land on it (decided by the maintainer on 2026-12-10). It
+  runs two jobs of its own: the service `gate-survivor` (lb-echo, two allocations) and a batch job that is
+  still running at the backup, so the lab shows a lost batch allocation replaced too.
 - In `bootstrap`, reset only the three server VMs. Keep the client VM running across the restore-bootstrap,
   and point it at the new server with `norca node config -update-servers`.
 - labctl `verifyGateBootstrap` then checks:
   - the node keeps its ID;
   - a `NodeResyncRequired` and a `NodeResyncCompleted` event arrive (`norca operator api /v1/event/stream`
     with topic `Node`);
-  - its old allocations are lost and replaced, and every running allocation answers (lb-echo);
+  - its old allocations are lost and replaced, and every running allocation answers (lb-echo); the old
+    batch allocation is lost with desired status `stop`, and a new one runs on the node;
   - its dynamic metadata (set before the loss with `norca node meta apply`) is still there;
   - a job stop and a job update in the new cluster reach the allocations on it;
   - its alloc dir holds no mounts of the old allocations (`findmnt`).
