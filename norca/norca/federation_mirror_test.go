@@ -503,7 +503,8 @@ func TestFederation_SpokeToSpokeMirror(t *testing.T) {
 }
 
 // federationStreamMark is what shows that a stream was neither made again nor
-// changed: its creation time, last sequence and generation.
+// changed: its creation time, last sequence and generation, which for a
+// mirror is the generation of its source that it records.
 type federationStreamMark struct {
 	Created    time.Time
 	LastSeq    uint64
@@ -519,10 +520,14 @@ func federationStreamMarks(ctx context.Context, js jetstream.JetStream, names []
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		info := stream.CachedInfo()
+		key := bus.MetaFederationGeneration
+		if info.Config.Mirror != nil {
+			key = bus.MetaFederationSourceGeneration
+		}
 		marks[name] = federationStreamMark{
 			Created:    info.Created,
 			LastSeq:    info.State.LastSeq,
-			Generation: info.Config.Metadata[bus.MetaFederationGeneration],
+			Generation: info.Config.Metadata[key],
 		}
 	}
 	return marks, nil
@@ -554,8 +559,9 @@ func TestFederation_RegionDownKeepsMirrors(t *testing.T) {
 				return fmt.Errorf("%s: %w", region, err)
 			}
 			for name, m := range marks {
-				if m.LastSeq != 1 {
-					return fmt.Errorf("%s: %s has last sequence %d, want 1", region, name, m.LastSeq)
+				if m.LastSeq != 1 || m.Generation == "" {
+					return fmt.Errorf("%s: %s has last sequence %d and records the generation %q, want 1 and one",
+						region, name, m.LastSeq, m.Generation)
 				}
 			}
 		}
@@ -569,6 +575,13 @@ func TestFederation_RegionDownKeepsMirrors(t *testing.T) {
 	}
 	sources, err := federationStreamMarks(ctx, js["ap"], apStreams)
 	must.NoError(t, err)
+	for _, name := range apStreams {
+		must.NotEq(t, "", sources[name].Generation, must.Sprintf("the source %s has no generation", name))
+		for _, region := range followers {
+			must.Eq(t, sources[name].Generation, mirrors[region][name].Generation,
+				must.Sprintf("the generation the mirror of %s in %s records", name, region))
+		}
+	}
 
 	ap := servers["ap"]
 	store := ap.config.Bus.StoreDir

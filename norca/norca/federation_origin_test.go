@@ -472,6 +472,26 @@ func TestFederation_OldOriginGate(t *testing.T) {
 	must.False(t, gate("eu"))
 }
 
+// The state an old origin logged is forgotten by a pass that does not ask the
+// gate of its sources: a region that becomes an old origin again later logs
+// what the new origin answers then, even when it is what it logged before.
+func TestFederation_OldOriginStateResets(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+	s, js, _ := startPromotionServer(t, fed)
+
+	must.True(t, s.noteOldOriginState("closed"))
+	must.False(t, s.noteOldOriginState("closed"), must.Sprint("an unchanged state is logged again"))
+	// The origin of a list of one region has no mirror, so its pass never
+	// asks the gate.
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(t.Context(), js, fed)
+		return err == nil, err
+	})
+	must.True(t, s.noteOldOriginState("closed"), must.Sprint("a pass that did not ask the gate kept the state"))
+}
+
 // The capacity source carries the epoch the region's KV_fed-config records
 // while that is a source, and loses it once the config is a mirror; its
 // generation stays.

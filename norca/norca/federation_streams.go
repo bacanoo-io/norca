@@ -205,6 +205,13 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	}
 	s.federation.health.account(s.logger, pass.accountInfo(ctx))
 	s.forgetFederationHealth(region, cfg.Regions, specs, pass)
+	// A pass the gate of an old origin's sources (oldOriginMayDiscard) gave
+	// no answer, mostly one without an old origin, forgets what the new
+	// origin answered last: a region that is an old origin again later logs
+	// the answer it gets then, even one it logged before.
+	if pass.discardOld == nil {
+		s.federation.oldOriginState.Store(nil)
+	}
 	return errors.Join(errs...)
 }
 
@@ -627,9 +634,9 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // which discards its sources and mirrors the new one once the new origin has
 // promoted its own copy, and not before (oldOriginMayDiscard): its sources may
 // be the only authoritative copy, while the block may name a region by
-// mistake, or one whose mirror lags or is missing. A capacity or registry
-// stream that is a source where a mirror belongs is left alone and logged:
-// only its region writes it.
+// mistake, or one with a mirror behind its source, or with no mirror. A
+// capacity or registry stream that is a source where a mirror belongs is left
+// alone and logged: only its region writes it.
 //
 // A capacity or registry mirror records the generation of its source
 // (keepFederationMirror); a mirror made here records it from the start when
@@ -1056,11 +1063,11 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // The epoch is above only once the new origin has promoted a copy of this
 // region's config (federationPromotionEpoch raises the epoch it finds), so
 // the sources, which may be the only authoritative copy, are kept while the
-// block names a region by mistake, or one whose mirror lags or is missing. A
-// new origin with no mirror at all still makes fresh sources at epoch 1
-// (ensureFederationSource), which an old origin with a pointer never takes
-// as promoted; checking a region before it becomes the origin is a procedure
-// of a later phase (origin check).
+// block names a region by mistake, or one with a mirror behind its source, or
+// with no mirror. A new origin with no mirror at all still makes fresh
+// sources at epoch 1 (ensureFederationSource), which an old origin with a
+// pointer never takes as promoted; checking a region before it becomes the
+// origin is a procedure of a later phase (origin check).
 //
 // Otherwise the sources are kept, and why is logged once per change of what
 // the new origin answers (noteOldOriginState): at error level when it answers
