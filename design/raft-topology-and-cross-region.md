@@ -222,7 +222,7 @@ When Serf receives a join event (`nodeJoin` in `norca/norca/serf.go:61`), the se
 
 ## 5. Cross-Region Communication (What Replaces Raft)
 
-Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The remaining cross-region data flow is the replication of ACL, namespace, node pool and quota data from the authoritative region, which a non-authoritative leader pulls through the same forwarder (`norca/norca/leader.go:528-540`). That replication is planned for removal ([final-regional-deployment.md](final-regional-deployment.md) section 8, phase F6).
+Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The cross-region data flows over RPC are: the replication of ACL, namespace, node pool and quota data from the authoritative region, which a non-authoritative leader pulls through the same forwarder (`norca/norca/leader.go:528-540`); the federation of the workload mTLS roots (`norca/norca/mtls_ca.go`, `federate`); and the job checks of a namespace or node pool delete, which ask every region for jobs (`namespace_endpoint.go`, `node_pool_endpoint.go`). The replication is planned for removal and the delete checks become local ([final-regional-deployment.md](final-regional-deployment.md) sections 5.4 and 8); the mTLS roots stay.
 
 ```
 Client / User Request
@@ -311,8 +311,8 @@ watcher were removed on 2026-12-05 ([single-region-jobs-approval-gate.md](single
 An application in several regions is one job per region, submitted by its owner.
 
 Several regions share their platform configuration (ACL, namespaces, node pools, quotas, tenants) through
-the configuration bundles of [final-regional-deployment.md](final-regional-deployment.md), mirrored over a
-leaf node link of the bus account `FEDERATION`; every region is its own authority, and the replication from
+the configuration packages of [final-regional-deployment.md](final-regional-deployment.md), mirrored over a
+leaf node tree of the bus account `FEDERATION`; every region is its own authority, and the replication from
 an authoritative region is removed in its phase F6.
 
 ---
@@ -323,7 +323,7 @@ an authoritative region is removed in its phase F6.
 | :--- | :--- | :--- | :--- |
 | **Consensus Protocol** | Raft Protocol v3 | Raft Protocol v3 | **None** (Serf + RPC Forwarding) |
 | **State Consistency** | Strong (Linearizable Raft) | Strong (Linearizable Raft) | Autonomous per region |
-| **Data Replication** | Synchronous Raft log commit | Synchronous Raft log commit | None; configuration bundles mirrored over the bus |
+| **Data Replication** | Synchronous Raft log commit | Synchronous Raft log commit | None; configuration packages mirrored over the bus |
 | **Network Latency** | $< 1\text{ ms}$ | Typically $< 10\text{ ms}$ | $50\text{ ms} - 250\text{ ms}+$ |
 | **Transport Port** | Port 4647 (`RpcRaft` `0x02`) | Port 4647 (`RpcRaft` `0x02`) | Port 4647 (`RpcNomad` `0x01`) |
 | **mTLS Requirement** | `server.<region>.norca` | `server.<region>.norca` | `server.<remote-region>.norca` |
