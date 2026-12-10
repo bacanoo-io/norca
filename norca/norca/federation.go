@@ -4,11 +4,18 @@
 package norca
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
+	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/hashicorp/serf/serf"
 )
@@ -100,6 +107,209 @@ func federationGrantChanged(old, updated *config.FederationConfig) bool {
 		b = slices.Sorted(slices.Values(updated.Regions))
 	}
 	return !slices.Equal(slices.Compact(a), slices.Compact(b))
+}
+
+// federationRemoteDefault is the period of the remote loop when
+// Config.FederationRemoteInterval is zero.
+const federationRemoteDefault = 30 * time.Second
+
+// busFederationTrust is what the links of the federation are checked with,
+// made from the agent TLS configuration: the pool of the CA, the checks of
+// the incoming TLS configuration (the distrusted CAs) and the client
+// certificate of the server. generation counts the TLS reloads; remote holds
+// the TLS configuration of the remote of each origin (remoteTLS). It is
+// replaced as a whole on a TLS reload (Server.busFedTrust).
+type busFederationTrust struct {
+	pool          *x509.CertPool
+	checks        tlsutil.ConnectionVerifier
+	getClientCert func(*tls.CertificateRequestInfo) (*tls.Certificate, error)
+	generation    uint64
+
+	// minVersion and cipherSuites are those of the agent configuration.
+	minVersion   uint16
+	cipherSuites []uint16
+
+	l      sync.Mutex
+	remote map[string]*tls.Config
+}
+
+// newBusFederationTrust makes the trust of the links from the agent TLS
+// configuration, which must have the TLS of the RPC on.
+func newBusFederationTrust(conf *config.TLSConfig, generation uint64) (*busFederationTrust, error) {
+	if conf == nil || !conf.EnableRPC {
+		return nil, errors.New("the federation needs tls.rpc")
+	}
+	tlsConf, err := tlsutil.NewTLSConfiguration(conf, true, true)
+	if err != nil {
+		return nil, err
+	}
+	incoming, err := tlsConf.IncomingTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	outgoing, err := tlsConf.OutgoingTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	if outgoing == nil || outgoing.GetClientCertificate == nil {
+		return nil, errors.New("the federation needs the certificate of the server")
+	}
+	return &busFederationTrust{
+		pool:          incoming.ClientCAs,
+		checks:        incoming.VerifyConnection,
+		getClientCert: outgoing.GetClientCertificate,
+		generation:    generation,
+		minVersion:    outgoing.MinVersion,
+		cipherSuites:  outgoing.CipherSuites,
+		remote:        map[string]*tls.Config{},
+	}, nil
+}
+
+// federationServerName is the name the certificate of a server of the region
+// carries.
+func federationServerName(region string) string {
+	return "server." + region + ".norca"
+}
+
+// leafRegion returns the region of a leaf that dials this server: its
+// certificate must chain to the pool (any key usage, as the routes) and name
+// server.<r>.norca for exactly one region r of the list other than own. The
+// checks of the incoming configuration (the distrusted CAs) run on the chains
+// verified here, so a resumed session or a stored state (Revalidate) is
+// checked against the current trust.
+func (t *busFederationTrust) leafRegion(cs *tls.ConnectionState, own string, regions []string) (string, error) {
+	if cs == nil || len(cs.PeerCertificates) == 0 {
+		return "", errors.New("bus federation link: no certificate")
+	}
+	if err := verifyBusPeer(*cs, t.pool, tlsutil.ChainConnectionVerifiers(t.checks)); err != nil {
+		return "", fmt.Errorf("bus federation link: %w", err)
+	}
+	var found string
+	for _, r := range regions {
+		if r == own || cs.PeerCertificates[0].VerifyHostname(federationServerName(r)) != nil {
+			continue
+		}
+		if found != "" && found != r {
+			return "", errors.New("bus federation link: the certificate names more than one region of the federation")
+		}
+		found = r
+	}
+	if found == "" {
+		return "", fmt.Errorf("bus federation link: the certificate names no region of the federation other than %s", own)
+	}
+	return found, nil
+}
+
+// remoteTLS returns the TLS configuration of the remote to the servers of
+// origin, made once per origin: the client certificate of the server, and the
+// chain and the name server.<origin>.norca of the hub checked by
+// VerifyConnection (the remote dials IP addresses, which the certificates
+// don't name), with the checks of the incoming configuration on the chains
+// it verified.
+func (t *busFederationTrust) remoteTLS(origin string) *tls.Config {
+	t.l.Lock()
+	defer t.l.Unlock()
+	if conf, ok := t.remote[origin]; ok {
+		return conf
+	}
+	conf := &tls.Config{
+		RootCAs:              t.pool,
+		GetClientCertificate: t.getClientCert,
+		MinVersion:           t.minVersion,
+		CipherSuites:         t.cipherSuites,
+		InsecureSkipVerify:   true,
+		VerifyConnection: busPeerVerifier("bus federation link", t.pool,
+			[]string{federationServerName(origin)}, t.checks),
+	}
+	t.remote[origin] = conf
+	return conf
+}
+
+// busFederationGrant authenticates a leaf node without a token: a server of
+// another region of the federation, by its certificate (leafRegion). It gets
+// the link grant of the account FEDERATION, which depends on the regions of
+// the block and not on the origin. Revalidate runs it again with the stored
+// TLS state, so a region dropped from the block or a distrusted CA closes the
+// link.
+func (s *Server) busFederationGrant(c bus.Credentials) (*bus.Grant, error) {
+	cfg := s.federationConfig()
+	if cfg == nil {
+		return nil, errors.New("a leaf node without a token needs the federation block")
+	}
+	trust := s.busFedTrust.Load()
+	if trust == nil {
+		return nil, errors.New("a federation link needs the TLS of the RPC")
+	}
+	region, err := trust.leafRegion(c.TLS, s.config.Region, cfg.Regions)
+	if err != nil {
+		return nil, err
+	}
+	return bus.FederationLinkGrant(region, cfg.Regions), nil
+}
+
+// federationRemoteLoop keeps the leaf remote of the bus in line with the
+// federation block, the servers of the origin in Serf and the TLS
+// configuration: now, on the remote signal (a reload of the block or of the
+// TLS, a Serf member event) and every FederationRemoteInterval, until stopCh
+// closes. A pass that finds the remote unchanged reloads nothing
+// (FederationRemote.Equal).
+func (s *Server) federationRemoteLoop(stopCh <-chan struct{}) {
+	ticker := time.NewTicker(federationInterval(s.config.FederationRemoteInterval, federationRemoteDefault))
+	defer ticker.Stop()
+	for {
+		s.updateFederationRemote()
+		select {
+		case <-stopCh:
+			return
+		case <-s.federation.remote:
+		case <-ticker.C:
+		}
+	}
+}
+
+// updateFederationRemote sets the remote of the bus to the servers of the
+// origin, with the TLS configuration of the current trust, or removes it (the
+// origin itself, or no server of the origin known).
+func (s *Server) updateFederationRemote() {
+	cfg := s.federationConfig()
+	var remote *bus.FederationRemote
+	if urls := federationRemoteURLs(cfg, s.config.Region, s.serf.Members()); len(urls) > 0 {
+		trust := s.busFedTrust.Load()
+		if trust == nil {
+			// The agent refuses the block without the TLS of the RPC.
+			s.logger.Debug("federation: no remote without TLS")
+		} else {
+			remote = &bus.FederationRemote{
+				Origin:        cfg.Origin,
+				URLs:          urls,
+				TLS:           trust.remoteTLS(cfg.Origin),
+				TLSGeneration: trust.generation,
+			}
+		}
+	}
+	if err := s.bus.SetFederationRemote(remote); err != nil {
+		s.logger.Error("federation: setting the leaf remote of the bus failed", "error", err)
+	}
+}
+
+// reloadFederationTrust replaces the trust of the links after a TLS reload
+// with one of the next generation, and wakes the remote loop, which gives the
+// remote the new TLS configuration.
+func (s *Server) reloadFederationTrust(conf *config.TLSConfig) error {
+	if s.config.Federation == nil {
+		return nil
+	}
+	var generation uint64 = 1
+	if old := s.busFedTrust.Load(); old != nil {
+		generation = old.generation + 1
+	}
+	trust, err := newBusFederationTrust(conf, generation)
+	if err != nil {
+		return err
+	}
+	s.busFedTrust.Store(trust)
+	s.signalFederationRemote()
+	return nil
 }
 
 // federationRemoteURLs returns the leaf addresses (host:port) of the servers

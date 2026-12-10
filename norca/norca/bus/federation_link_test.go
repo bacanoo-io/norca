@@ -695,6 +695,7 @@ func TestFederationLink_Links(t *testing.T) {
 		must.Eq(t, peer, hub[i].Server)
 		must.StrHasPrefix(t, "127.0.0.1:", hub[i].Address)
 		must.NotEq(t, "", hub[i].RTT)
+		must.Eq(t, federationLeafID(t, tree.eu, peer), hub[i].ID)
 	}
 
 	spoke := tree.us.FederationLinks()
@@ -705,7 +706,15 @@ func TestFederationLink_Links(t *testing.T) {
 		Address:  tree.hubAddr,
 		Outgoing: true,
 		RTT:      spoke[0].RTT,
+		ID:       federationLeafID(t, tree.us, "eu1"),
 	}, spoke[0])
+
+	// The remote in use, as a copy.
+	remote := tree.us.FederationRemote()
+	must.True(t, remote.Equal(tree.remote("us")))
+	remote.URLs[0] = "changed:1"
+	must.True(t, tree.us.FederationRemote().Equal(tree.remote("us")))
+	must.Nil(t, tree.eu.FederationRemote())
 }
 
 // An equal remote is no change: the links stay and the clients of the bus

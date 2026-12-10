@@ -279,6 +279,11 @@ type Server struct {
 	// loops (federation.go).
 	federation federationState
 
+	// busFedTrust is what the links of the federation are checked with:
+	// made in setupBus with the block and TLS, replaced by reloadBusTLS, read
+	// by the grant of the links and the remote loop. nil without either.
+	busFedTrust atomic.Pointer[busFederationTrust]
+
 	// federationPins names the package objects the pruning keeps besides the
 	// newest ten (federation_prune.go).
 	federationPins FederationPins

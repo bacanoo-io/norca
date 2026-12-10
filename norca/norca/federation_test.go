@@ -4,8 +4,12 @@
 package norca
 
 import (
+	"fmt"
 	"net"
+	"slices"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -109,6 +113,144 @@ func TestServer_ReloadFederation_NoBlock(t *testing.T) {
 	must.Nil(t, s.federationConfig())
 	must.Eq(t, 0, len(s.federation.reconcile))
 	must.Eq(t, 0, len(s.federation.remote))
+}
+
+// federationWait is how long a test waits for the links of a federation: a
+// link that NATS closed for a loop or a permission violation is dialed again
+// only after 30 s.
+const federationWait = 3 * time.Minute
+
+// waitFederation calls check every 200 ms until it returns nil, and fails the
+// test with its last error after federationWait.
+func waitFederation(t *testing.T, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(federationWait)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// federationPKI is the PKI of a federation test: the certificates of the
+// servers of every region come from one node CA.
+type federationPKI struct {
+	*busPKI
+	serverCA *busNodeCA
+}
+
+func newFederationPKI(t *testing.T) *federationPKI {
+	p := newBusPKI(t)
+	return &federationPKI{busPKI: p, serverCA: p.nodeCA("node CA")}
+}
+
+// agentTLS returns the TLS configuration of an agent whose certificate names
+// dnsName, e.g. server.<region>.norca.
+func (p *federationPKI) agentTLS(dnsName string) *config.TLSConfig {
+	return p.agent(fmt.Sprintf("agent-%d", p.serial+1), dnsName, p.serverCA, "")
+}
+
+// startFederationServer starts an ACL server of the region with TLS (the
+// certificate of server.<region>.norca) and the federation block, and waits
+// for its leader. The leaf nodes of the change feed stay off.
+func startFederationServer(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig) *Server {
+	t.Helper()
+	enable := enableFederation(t, fed.Copy())
+	s, _, cleanup := TestACLServer(t, func(c *Config) {
+		enable(c)
+		c.Region = region
+		c.AuthoritativeRegion = region
+		c.TLSConfig = p.agentTLS("server." + region + ".norca")
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	return s
+}
+
+// startFederationRegions starts one server per region, all with the block
+// {origin, regions} and certificates of one CA, joined in Serf, and returns
+// them by region.
+func startFederationRegions(t *testing.T, origin string, regions ...string) map[string]*Server {
+	t.Helper()
+	p := newFederationPKI(t)
+	fed := &config.FederationConfig{Origin: origin, Regions: regions}
+	servers := make(map[string]*Server, len(regions))
+	ordered := make([]*Server, 0, len(regions))
+	for _, region := range regions {
+		s := startFederationServer(t, p, region, fed)
+		servers[region] = s
+		ordered = append(ordered, s)
+	}
+	TestJoin(t, ordered...)
+	return servers
+}
+
+// federationLeafAddr is the address of the leaf listener of a server.
+func federationLeafAddr(s *Server) string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(s.config.Bus.LeafNodes.Port))
+}
+
+// federationLinkRegions returns the regions of the links of a server, sorted,
+// and an error when one of them does not go in the direction given.
+func federationLinkRegions(s *Server, outgoing bool) ([]string, error) {
+	var regions []string
+	for _, l := range s.bus.FederationLinks() {
+		if l.Outgoing != outgoing {
+			return nil, fmt.Errorf("%s: link of %q has outgoing=%v", s.config.NodeName, l.Region, l.Outgoing)
+		}
+		regions = append(regions, l.Region)
+	}
+	return regions, nil
+}
+
+// waitFederationTree waits until the origin has an incoming link of every
+// other region, and every other region one outgoing link to the origin.
+func waitFederationTree(t *testing.T, servers map[string]*Server, origin string) {
+	t.Helper()
+	var spokes []string
+	for region := range servers {
+		if region != origin {
+			spokes = append(spokes, region)
+		}
+	}
+	slices.Sort(spokes)
+	waitFederation(t, func() error {
+		got, err := federationLinkRegions(servers[origin], false)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got, spokes) {
+			return fmt.Errorf("links of the origin %s: %v, want %v", origin, got, spokes)
+		}
+		for _, region := range spokes {
+			got, err := federationLinkRegions(servers[region], true)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(got, []string{origin}) {
+				return fmt.Errorf("links of %s: %v, want [%s]", region, got, origin)
+			}
+		}
+		return nil
+	})
+}
+
+// federationLinkID is the connection ID of the link of the region on the
+// server.
+func federationLinkID(t *testing.T, s *Server, region string) uint64 {
+	t.Helper()
+	for _, l := range s.bus.FederationLinks() {
+		if l.Region == region {
+			return l.ID
+		}
+	}
+	t.Fatalf("%s has no federation link of %s", s.config.NodeName, region)
+	return 0
 }
 
 // The remote of a region connects to the servers of the origin: the failed

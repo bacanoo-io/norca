@@ -388,6 +388,15 @@ func (s *Server) SetFederationRemote(r *FederationRemote) error {
 	return nil
 }
 
+// FederationRemote returns the federation remote in use, nil without one. The
+// copy's URLs are the caller's; its TLS configuration is shared and must not
+// be changed.
+func (s *Server) FederationRemote() *FederationRemote {
+	s.nsLock.RLock()
+	defer s.nsLock.RUnlock()
+	return s.fedRemote.clone()
+}
+
 // federationRemotes are the leaf remotes of the current federation remote,
 // for a server being started; the caller holds routesLock.
 func (s *Server) federationRemotes() ([]*natsserver.RemoteLeafOpts, error) {
@@ -418,6 +427,10 @@ type FederationLink struct {
 
 	// RTT is the round-trip time NATS measured.
 	RTT string
+
+	// ID is the NATS connection ID of the link on this server: a link that
+	// was closed and dialed again has a new one.
+	ID uint64
 }
 
 // FederationLinks lists the leaf node links of the account FEDERATION of
@@ -445,6 +458,7 @@ func (s *Server) FederationLinks() []FederationLink {
 			Address:  net.JoinHostPort(l.IP, strconv.Itoa(l.Port)),
 			Outgoing: l.IsSpoke,
 			RTT:      l.RTT,
+			ID:       l.ID,
 		}
 		if l.IsSpoke {
 			link.Region = origin
