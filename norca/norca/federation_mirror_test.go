@@ -18,6 +18,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
@@ -58,6 +60,41 @@ func TestFederationMirrorOK(t *testing.T) {
 			must.Eq(t, tc.want, federationMirrorOK(&jetstream.StreamInfo{Config: tc.cfg}, spec))
 		})
 	}
+}
+
+// The probe of a region opens the gate of its mirrors only when its capacity
+// stream is found: not while the stream is not made yet, and not when nobody
+// serves the region's domain. The server's own domain stands in for another
+// region: its JetStream answers it like a region over the links.
+func TestFederationProbeRegion(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	// The domain answers, the stream is not made yet: closed.
+	waitBus(t, func() (bool, error) {
+		err := federationProbeRegion(ctx, js, "eu")
+		return errors.Is(err, jetstream.ErrStreamNotFound), err
+	})
+	// Nobody serves the domain: closed.
+	must.ErrorIs(t, federationProbeRegion(ctx, js, "zz"), nats.ErrNoResponders)
+
+	// The stream is found: open.
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	must.NoError(t, federationProbeRegion(ctx, js, "eu"))
 }
 
 // federationStreamNames lists the streams of the account FEDERATION, sorted.

@@ -103,14 +103,16 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	specs := bus.FederationStreamSpecs(cfg.Origin, cfg.Regions)
 
 	// One probe per region and pass, and only for a mirror to be made.
-	answers := map[string]bool{}
-	answering := func(source string) bool {
-		up, ok := answers[source]
+	ready := map[string]bool{}
+	sourceReady := func(source string) bool {
+		up, ok := ready[source]
 		if !ok {
-			up = federationRegionAnswers(ctx, js, source)
-			answers[source] = up
+			err := federationProbeRegion(ctx, js, source)
+			up = err == nil
+			ready[source] = up
 			if !up {
-				s.logger.Debug("federation: the region does not answer over the links yet, its mirrors wait", "region", source)
+				s.logger.Debug("federation: the sources of the region are not reachable yet, its mirrors wait",
+					"region", source, "error", err)
 			}
 		}
 		return up
@@ -119,7 +121,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	var errs []error
 	for _, spec := range specs {
 		if spec.SourceRegion != region {
-			if err := s.ensureFederationMirror(ctx, js, spec, replicas, answering); err != nil {
+			if err := s.ensureFederationMirror(ctx, js, spec, replicas, sourceReady); err != nil {
 				errs = append(errs, err)
 			}
 			continue
@@ -182,15 +184,16 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // that name in the domain of spec.SourceRegion, with the given replicas. A
 // mirror that follows that source only gets its replicas set.
 //
-// A missing mirror is made only once answering reports that the source's
-// region answers over the links (federationRegionAnswers). Made before that,
-// it would sit in NATS's wait for its consumer (30 s, then a back-off of up
-// to 2 minutes); made after, NATS keeps it following, also across a link that
-// drops and comes back. NATS can't point a mirror at another source, so a
-// mirror that follows another domain or stream is deleted and made again,
-// under the same gate. A stream that is a source where the mirror belongs is
-// left alone and logged: dropping a source is the origin change.
-func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, answering func(region string) bool) error {
+// A missing mirror is made only once sourceReady reports that the sources of
+// the source's region are reachable over the links (federationProbeRegion).
+// Made before that, it would sit in NATS's wait for its consumer (30 s) or in
+// its back-off after a failed setup (up to 2 minutes); made after, NATS keeps
+// it following, also across a link that drops and comes back. NATS can't
+// point a mirror at another source, so a mirror that follows another domain
+// or stream is deleted and made again, under the same gate. A stream that is
+// a source where the mirror belongs is left alone and logged: dropping a
+// source is the origin change.
+func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, sourceReady func(region string) bool) error {
 	stream, err := js.Stream(ctx, spec.Name)
 	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("reading the federation stream %s: %w", spec.Name, err)
@@ -214,7 +217,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		stale = info.Config.Mirror
 	}
 
-	if !answering(spec.SourceRegion) {
+	if !sourceReady(spec.SourceRegion) {
 		return nil
 	}
 	if stale != nil {
@@ -254,12 +257,14 @@ const federationProbeTimeout = 2 * time.Second
 // FED_REGISTRY_<r> only. js must use a connection of ConnectFederation: its
 // replies come back on _NORCA_FED_INBOX.<own region>, which the links carry.
 // The request reaches the region through whichever server of this region and
-// of the hub holds a link. An answer of the region's JetStream API that is an
-// error (the stream is not made yet) is returned as the *jetstream.APIError
-// in the chain; no answer within federationProbeTimeout is any other error.
+// of the hub holds a link. The errors keep their cause in the chain: a stream
+// that is not made yet is jetstream.ErrStreamNotFound, any other answer of the
+// region's JetStream API that is an error a *jetstream.APIError, and no answer
+// within federationProbeTimeout nats.ErrNoResponders (nobody serves the
+// domain) or the deadline of the context.
 //
-// It is the reachability probe of the mirrors (federationRegionAnswers) and
-// the read of a source's metadata.
+// It is the probe of the mirrors (federationProbeRegion) and the read of a
+// source's metadata.
 func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, stream string) (*jetstream.StreamInfo, error) {
 	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(region))
 	if err != nil {
@@ -274,16 +279,30 @@ func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, s
 	return st.CachedInfo(), nil
 }
 
-// federationRegionAnswers reports whether the JetStream of the region answers
-// over the federation links: the gate of a mirror of any of its streams. It
-// reads the region's capacity stream (federationStreamInfo); any answer, an
-// error too, shows that the path is up. The local list of links can't tell:
-// a server of the hub without the link of a region still reaches it through
-// the server of the hub that has it.
-func federationRegionAnswers(ctx context.Context, js jetstream.JetStream, region string) bool {
+// federationProbeRegion is the gate of a mirror of any stream of the region:
+// it returns nil when the region's sources are reachable over the federation
+// links, and otherwise why not. It reads the region's capacity stream
+// (federationStreamInfo).
+//
+//   - The stream is found: the gate opens. The leader of a region makes the
+//     capacity stream after the packages and the config in the same pass, so
+//     in the origin it also stands for the two buckets.
+//   - The stream is not found (jetstream.ErrStreamNotFound): the path is up,
+//     but a mirror made now would fail its setup and wait in NATS's back-off,
+//     up to 2 minutes, which only a new leaf connection resets. The gate stays
+//     closed.
+//   - Any other answer of the JetStream API: the path is up, the gate opens.
+//   - No answer (no responders, a timeout): the gate stays closed.
+//
+// The local list of links can't tell: a server of the hub without the link of
+// a region still reaches it through the server of the hub that has it.
+func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region string) error {
 	_, err := federationStreamInfo(ctx, js, region, bus.FederationCapacityStream(region))
 	var answer *jetstream.APIError
-	return err == nil || errors.As(err, &answer)
+	if err == nil || (errors.As(err, &answer) && !errors.Is(err, jetstream.ErrStreamNotFound)) {
+		return nil
+	}
+	return err
 }
 
 // deleteDroppedFederationMirrors deletes the capacity and registry mirrors
