@@ -5,12 +5,13 @@ SPDX-License-Identifier: MPL-2.0
 
 # Final-regional deployment: regions that share configuration over the bus
 
-**Status:** design, written 2026-12-09. Nothing is built. It is the one plan for several regions: it
-merges the earlier multi-region documents (the self-governed regions, the global state of the
-authoritative region, the note on cross-region communication, the withdrawn chained rollout), which were
-removed on 2026-12-09; what of them is still valid is written here. One external application,
-`norca-federation`, distributes configuration and gives advice. The authoritative mode that Norca has
-today is removed once this mode is built (phase F6). Jobs became single-region in
+**Status:** design, written 2026-12-09, reworked 2026-12-10 after a design review (3 critical, 17 important
+findings, all taken in). Nothing is built. It is the one plan for several regions: it merges the earlier
+multi-region documents (the self-governed regions, the global state of the authoritative region, the note
+on cross-region communication, the withdrawn chained rollout), which were removed on 2026-12-09; what of
+them is still valid is written here. One external application, `norca-federation`, distributes
+configuration and gives advice. The authoritative mode that Norca has today is removed once this mode is
+built (phase F6). Jobs became single-region in
 [single-region-jobs-approval-gate.md](single-region-jobs-approval-gate.md).
 
 ## 1. Intent
@@ -27,192 +28,354 @@ Git-based distribution (a puller per region, polling every 60 s by default, a me
 found too slow. The regional bus (the NATS server embedded in the servers, with JetStream) is the
 transport instead: a change is published once and every region sees it at once.
 
-Jobs stay single-region ([single-region-jobs-approval-gate.md](single-region-jobs-approval-gate.md), built
-2026-12-05). An application that runs in several regions is several jobs, written and submitted per region
-by its owner.
+Jobs stay single-region. An application that runs in several regions is several jobs, written and
+submitted per region by its owner.
 
-**Every region is its own authority.** Until phase F6, `authoritative_region` is left unset (each
-server's own region, as today without the setting), so no write is forwarded to another region and no
-replication loop runs; the deployer refuses a plan that sets both a `federation` block and an
-`authoritative_region` other than the region itself. Phase F6 removes the setting and everything that
-only worked with an authority in another region (section 8).
+**Every region is its own authority.** Until phase F6, `authoritative_region` is empty or the plan's own
+region, so no write is forwarded to another region and no replication loop runs. Phase F6 removes the
+setting and everything that only worked with an authority in another region (section 8).
 
 ## 2. Boundaries
 
 Every part of this design keeps these five rules. A change that breaks one is out of scope, whatever it
 adds.
 
-1. **A configuration bundle carries data, never workload.** Allowed resource kinds are listed in section
-   4.1. A job, a volume, a hook, an operator module that runs a job, a stack of an application, a
-   secret value and a Variable are refused by the servers of the region that applies the bundle, not only
-   by the tool that publishes it. The federation agents and the operators are installed in each region as
-   today.
-2. **No order between regions.** Every region applies a new bundle version when it sees it. Nothing
-   holds a version back for one region until another has applied it, and nothing lists regions in a
-   sequence or in waves. A region may choose for itself to only plan a bundle (section 5.3); that choice is
-   regional and does not depend on any other region.
+1. **A configuration package carries data, never workload.** Allowed resource kinds are listed in section
+   4.1. A job, a volume, a hook, an operator module that runs a job, a stack of an application, a secret
+   value, a generated value and a Variable are refused by the servers of the region that applies the
+   package, not only by the tool that publishes it. A change whose effect is to stop workloads (deleting
+   a node pool, a `NodeGroup`, a `CertificateIssuer`) is never applied by itself: it waits for a person in
+   the region (section 5.4).
+2. **No order between regions.** Every region applies a new version when it sees it. Nothing holds a
+   version back for one region until another has applied it, and nothing lists regions in a sequence or
+   in waves. A region may choose for itself to only plan (section 5.3); that choice is regional.
 3. **The result of an apply stays in its region.** Whether a region applied version N is shown by that
    region (binding status, events, `norca-federation status -region r`). No component collects the apply
    results of several regions, and no decision is taken from them.
-4. **Advice only.** `norca-federation place` ranks regions for a job and `norca-federation propose`
-   writes a proposed bundle change. Neither submits a job, publishes a bundle or reads the state of jobs,
+4. **Advice only.** `norca-federation place` ranks regions for a job and can write the job's variant
+   for one region (6.2); `norca-federation propose` writes a proposed change. Neither submits a job, publishes a package or reads the state of jobs,
    deployments or allocations.
 5. **Job state does not cross regions.** Only three things travel between the buses of the regions: the
-   configuration bundles, the capacity summaries (section 6.1) and the registry change notices
-   (section 7.3). The events of the topics `Job`, `Deployment`, `Allocation` and `Evaluation`, and the
-   telemetry, stay in their region. This is enforced by the topology (section 3.2), not only documented.
+   configuration packages, the capacity summaries (section 6.1) and the registry change notices
+   (section 7.3). The events, the telemetry and the KV of the account `NORCA` stay in their region. This is
+   enforced by the topology and the link permissions (section 3.2), not only documented. The checks of
+   a namespace or node pool delete that read the jobs of other regions become local (F3, section 5.4).
 
-## 3. Transport: a leaf node mesh of the account `FEDERATION`
+## 3. Transport: a leaf node tree of the account `FEDERATION`
 
 ### 3.1 Shape
 
 ```text
-   region eu (origin)                       region us                          region ap
-  +----------------------------+           +----------------------------+     +--------------------+
-  | account NORCA              |           | account NORCA              |     | account NORCA      |
-  |  events, telemetry, KV     |           |  events, telemetry, KV     |     |  (regional only)   |
-  |  (never linked)            |           |  (never linked)            |     |                    |
-  |----------------------------|   leaf    |----------------------------|     |--------------------|
-  | account FEDERATION         |<--------->| account FEDERATION         |<--->| account FEDERATION |
-  |  JetStream domain "eu"     |           |  JetStream domain "us"     |     |  domain "ap"       |
-  |  FED_CONFIG (source)       |           |  FED_CONFIG (mirror)       |     |  (mirrors)         |
-  |  FED_CAPACITY_eu (source)  |           |  FED_CAPACITY_us (source)  |     |                    |
-  +----------------------------+           +----------------------------+     +--------------------+
-        ^ publish (norca-federation)             | watch (norca-gitops, binding of kind federation)
+                          region eu (origin, the hub)
+                         +-------------------------------+
+                         | account NORCA (regional only) |
+                         |-------------------------------|
+                         | account FEDERATION            |
+                         |  fed-packages   (source)      |
+                         |  fed-config     (source)      |
+                         |  FED_CAPACITY_eu (source)     |
+                         |  FED_CAPACITY_us, _ap (mirror)|
+                         +-------------------------------+
+                            ^ leaf (us dials)     ^ leaf (ap dials)
+             +-----------------------+   +-----------------------+
+             | region us (spoke)     |   | region ap (spoke)     |
+             | FEDERATION:           |   | FEDERATION:           |
+             |  fed-* (mirrors of eu)|   |  fed-* (mirrors of eu)|
+             |  FED_CAPACITY_us src  |   |  FED_CAPACITY_ap src  |
+             |  _eu, _ap (mirrors)   |   |  _eu, _us (mirrors)   |
+             +-----------------------+   +-----------------------+
 ```
 
-- **Leaf node links, not gateways.** Gateways join clusters into a supercluster with one JetStream meta
-  group, and they carry every account; that is the opposite of what is wanted. Leaf node links keep each
-  region's JetStream separate (one domain per region, named after the region) and are bound to one
-  account on both ends.
-- **The mesh:** the leader of each region keeps one leaf remote to every other region whose Serf WAN
-  member it sees, bound to the local account `FEDERATION` and to the remote's account `FEDERATION`. The
-  bus already has a leaf listener (`ports.bus_leafnode`, 4652) and the leaf plumbing of the reader
-  accounts. The link authenticates with the certificate of a server of the federation
-  (`server.<region>.norca`, the CA shared by the federation, section 7.2); no ACL token is involved.
-- **The planned gateways** (phase 5 of [embedded-nats-system-bus.md](embedded-nats-system-bus.md),
-  `ports.bus_gateway` 4651) are not built; this mesh replaces them.
-- **JetStream domains:** a stream of another region is reached through its domain's API prefix
-  (`$JS.<region>.API`), which is how a mirror names its source.
-- **A single-server region** runs a standalone JetStream; the account `FEDERATION` and its domain work the
-  same there. When it becomes clustered, the move of its store (bus design, section 2) must carry the
-  streams of `FEDERATION` over, not rebuild them (F1).
+- **A tree, with the origin as the hub.** Leaf node links allow only acyclic topologies: a loop of links
+  in one account is closed by the loop detection of NATS. Every other region dials the origin; the
+  origin dials nobody. A mirror of one spoke's stream in another spoke goes through the hub (the
+  JetStream API of a domain is reachable over several hops). Moving the origin re-roots the tree
+  (section 3.4).
+- **Leaf links, not gateways.** Gateways join clusters into a supercluster with one JetStream meta group,
+  and they carry every account. Leaf links keep each region's JetStream separate and are bound to one
+  account on both ends. The gateways planned in [embedded-nats-system-bus.md](embedded-nats-system-bus.md)
+  are not built.
+- **Every server of a spoke** has a remote to the origin, not only the Raft leader: a mirror whose stream
+  leader sits on any server of the region reaches the origin through that server's own link. Which region
+  is the origin comes from the configuration (3.5); the addresses of the origin's servers come from their
+  Serf WAN members, which carry the leaf port in a new tag `bus_leaf` (one remote with every URL of the
+  origin, so a server added to the origin needs no plan change). A static `origin_servers` list in the
+  configuration overrides Serf. The remote changes when the origin or its server set changes; that change
+  is a bus reload, which costs one reconnect of the server's clients and readers (bus design, section 2).
+- **Certificates both ways:** the accepting side takes a leaf only with a verified chain naming
+  `server.<r>.norca`, `r` a region of the configured list other than its own; the dialing side checks
+  that the hub's certificate names `server.<origin>.norca`, as the routes check their peers.
+- **JetStream domains:** the domain is a server option, one per region, named `fed-<region>`. The name
+  `norca-<region>` is taken: the CDC leaf readers use it as an emulated domain, and a real domain of the
+  same name would make NATS rewrite their requests before their service imports see them. F1a has a CDC
+  leaf reader test with the domain set.
+- **Requirements:** a federation needs `tls { rpc = true }` (no certificate exists without it); the leaf
+  listener (`ports.bus_leafnode`, 4652) is turned on by the `federation` block.
 
 ### 3.2 Enforcing boundary 5
 
-- **By topology:** only the account `FEDERATION` is linked. The account `NORCA` (events, telemetry,
-  Consul KV, Rigger logs, pack pushes) has no leaf remote to another region, so none of its subjects can
-  reach another region whatever a token is granted. Stream and bucket names of `NORCA` that are not per
-  region (`consul-kv`, `NORCA_PACK_PUSHES`) therefore never collide.
-- **By content:** the account `FEDERATION` holds only the streams of section 3.3 with fixed subjects
-  (`norca.federation.config.>`, `norca.federation.capacity.<region>`, `norca.federation.registry.<region>`);
-  a publish outside them is refused.
-- **By test:** section 10, F1.
+- **By topology:** only the account `FEDERATION` is linked. The account `NORCA` has no remote to another
+  region, so none of its subjects can reach another region whatever a token is granted.
+- **By link permissions:** NATS by itself keeps only `$JS.API.>`, `$KV.>` and `$OBJ.>` from crossing a
+  link between domains; the object store's `$O.>` subjects and plain subjects would cross. The federation
+  leaf grant therefore has explicit allow lists, the same in both directions (a spoke mirrors the other
+  regions' streams and is the source of its own capacity and registry streams; NATS reverses the leaf's
+  permissions inside the hub), for the named `FEDERATION` streams only:
+  - `$JS.<domain>.API.CONSUMER.CREATE.<stream>` (a mirror without a filter asks this exact subject) and
+    `$JS.<domain>.API.CONSUMER.CREATE.<stream>.>`;
+  - `$JS.<domain>.API.CONSUMER.DELETE.<stream>.>` (a mirror deletes its consumer on promotion or delete);
+  - the replies `$JSC.R.>`, the deliveries `$JS.M.>` and the flow control `$JS.FC.>`;
+  - `$JS.<domain>.API.STREAM.INFO.FED_CAPACITY_<r>` and `.FED_REGISTRY_<r>` (exact, read-only), so a
+    mirroring leader can read the generation of another region's source (3.4);
+  - the replies of those reads: the servers' federation connection uses the inbox prefix
+    `_NORCA_FED_INBOX.<own region>`, and `_NORCA_FED_INBOX.>` is allowed on the link both ways. The
+    regional inbox `_NORCA_INBOX` never crosses a link.
+
+  The mirror plumbing is allowed towards the domain of every region of the configured list, not only the
+  current origin, so an origin change does not change the grant.
+
+  `$O.>`, `$KV.>` and `norca.federation.>` are denied on the link. No stream of another domain can be
+  created, updated or deleted over it. Spoke-to-spoke mirroring crosses two links, the hub's both ways.
+- **By the servers' API:** no token connects to the account `FEDERATION`; every read and write of it goes
+  through a server endpoint (section 4.3).
+- **By test:** F1b ("a chunk published in `us` does not reach `eu`"; "a delete of an `eu` stream from
+  `us` is refused"; "a subscription in `NORCA` of `us` gets nothing published in `eu`"; "a mirror of
+  `FED_CAPACITY_ap` in `us` starts and follows through the hub").
+- **The old origin waits for the new one** (ruling of 2026-12-10, F1 review). Every region writes the
+  epoch recorded on its `KV_fed-config` into the metadata of its own `FED_CAPACITY_<r>` while that
+  `KV_fed-config` is a source, and removes it once it is a mirror. An old origin discards its `OBJ_fed-packages` and
+  `KV_fed-config` sources only once the new origin's `FED_CAPACITY_<new>` reports an epoch above the
+  old origin's own pointer. Until then it keeps them and logs an error, so a mistyped origin or a
+  move to a region without a mirror never destroys the only copy. A new origin that holds no mirror
+  at all still creates empty sources at epoch 1; `origin check` (later phase) warns before such a
+  move. The gate does not cover a new origin whose mirror lags within the same epoch: it promotes
+  to a higher epoch, and the tail it never received is dropped, as in a failover. F2a decides
+  whether the capacity metadata also carries the promoted pointer's version, so that the old origin
+  can require a version at least as high as its own.
+- **Known limits, hardened in phase F1d** (recorded 2026-12-10; the F1 review reproduced them).
+  - **Writes through a reply subject.** NATS checks the subject of a message that comes over a leaf
+    link, never its reply subject. A region can send an allowed request, for example
+    `…STREAM.INFO.FED_CAPACITY_eu`, with a reply subject such as `$KV.fed-config.current`,
+    `$O.fed-packages.M.<name>` or `norca.federation.capacity.<r>`. The JetStream API of the receiving
+    domain then answers into its own `FEDERATION` account, and the source stream stores the answer
+    there, past the denies of the link.
+    - The stored data is a JetStream API answer, not data the region chose freely.
+    - Packages are signed (4.2), so a forged answer can't be applied as configuration.
+    - What it damages is the pointer and the capacity and registry data: a denial of service that
+      the mirrors carry to every region until the next publish.
+    - Only a region with a valid `server.<r>.norca` certificate can do this.
+  - **Consumers in another region.** The allowed `CONSUMER.CREATE` and `CONSUMER.DELETE` let a region
+    create consumers on another region's `FEDERATION` streams, with any configuration (a push
+    consumer delivers inside that region), and delete another region's mirror consumers. A push
+    consumer on a mirror of the region's own capacity stream can deliver bytes the region chose to a
+    subject such as `$KV.fed-config.history.<e>.<v>`, so a history entry with any epoch in its name
+    can appear. Until F2a verifies the signer of each history entry, such a key can raise the
+    promotion epoch, or block the promotion at the largest epoch.
+  - **Deliveries and replies through the hub.** `$JS.M.>`, `$JSC.R.>` and `_NORCA_FED_INBOX.>` are
+    allowed both ways, so a region can subscribe to, and publish into, the deliveries and replies
+    that pass through the hub for other regions. Forged `STREAM.INFO` answers with alternating
+    generations can make a capacity or registry mirror recreate itself on every pass (churn and a
+    re-sync, never forged data). During an origin change, a forged answer that carries an epoch can
+    also open the old origin's gate early, so its sources are discarded before the new origin has
+    promoted.
+  - **Until F1d:**
+    - every reader of the pointer (F2a, F3) and of the capacity and registry messages (F4, F5) accepts
+      only what decodes and validates (`FederationPointer.Validate`, the summary's own check), and
+      otherwise ignores the message and keeps its last valid value;
+    - a test of F1 pins the reply-subject behaviour, so the hardening can show it is gone.
+  - **F1d:** the leaf links bind a separate link account that holds no stream. `FEDERATION` exports to
+    it only the JetStream API subjects of the mirrors, as services (NATS answers a service import on
+    an `_R_` subject of the importing account, never on a subject the caller chose). Deliveries take
+    per-region delivery prefixes (`External.DeliverPrefix`), and the inbox grants are per peer.
 
 ### 3.3 Streams and buckets of the account `FEDERATION`
 
-| Name | What | In the origin region | In the other regions |
+| Name | What | In the origin | Elsewhere |
 | --- | --- | --- | --- |
-| object store `fed-bundles` (stream `OBJ_fed-bundles`) | the bundle archives, one object per version (`v<version>`), chunked by JetStream | source, written by `publish` | mirror |
-| KV bucket `fed-config` (stream `KV_fed-config`) | key `current`: the pointer `{epoch, version, digest}`; key `history.<version>`: signer, message, time | source | mirror |
-| stream `FED_CAPACITY_<region>` | `norca.federation.capacity.<region>`, one message per subject kept | one per region, written by that region's leader | mirrored into every other region |
+| object store `fed-packages` (stream `OBJ_fed-packages`) | the archives, one object per version, named `<epoch>.<version>-<digest>` | source, written by `Federation.Publish` | mirror |
+| KV bucket `fed-config` (stream `KV_fed-config`) | key `current`: the pointer `{epoch, version, digest, object}`; key `history.<epoch>.<version>`: signer, message, time | source | mirror |
+| stream `FED_CAPACITY_<region>` | `norca.federation.capacity.<region>`, one message per subject kept | source in its region | mirrored into every other region |
 | stream `FED_REGISTRY_<region>` | `norca.federation.registry.<region>` | as capacity | mirrored |
 
-A mirror is read-only: a region writes only its own capacity and registry streams, and only the origin
-writes the bundle store and the config bucket. The object store keeps the bus `max_payload` (1 MiB)
-unchanged: JetStream splits an object into chunks. A bundle is published as the object first and the
-pointer second, so a mirror that has a pointer has its object (both are mirrored in order of their own
-streams; a reader that finds a pointer without its object waits for it, at most one minute, then reports
-it).
+- **The account** is declared in `accountConfig` beside `NORCA` (an account made at runtime is dropped by
+  every reload), with its own JetStream limits; the storage plan of the bus gets
+  `bus.federation_max_bytes` (default 1 GiB) and `Config.Validate` checks it.
+- **Retention:** NATS has no limit of "the last N objects" (the chunks of an object have their own
+  subjects), and deletes are not carried to a mirror. So the leader of every region runs a pruning loop
+  over its own copy (source or mirror): it keeps the 10 newest objects and history keys by pointer order
+  (ties broken by name), always keeps the object the pointer `current` names, and keeps and logs a name it
+  can't parse (F1a). From F3 the servers record the last applied pair when a `federation = true` operation succeeds,
+  and the loop never prunes that object (the heal of drift needs it). The capacity and registry streams
+  keep one message per subject.
+- **The pointer type** `{epoch, version, digest, object}` and its order are defined in F1a; every later
+  phase uses it.
+- **The streams are created by the servers**, by the leader of each region, from the federation
+  configuration (section 3.4); no client creates or changes them.
+- **A mirror lags:** a pointer may arrive before its object (they are two streams). The binding treats a
+  missing object as transient: it waits, shows the mirror lag in its status, and does not count the wait
+  as a failure.
 
 ### 3.4 The origin region
 
-The region that holds the sources of `fed-bundles` and `fed-config` is the **origin**, named in the
-federation configuration (`federation { origin = "eu" }`, the same in every region, set by the deployer).
+The region that holds the sources of `fed-packages` and `fed-config` is the **origin**, named in the
+federation configuration (`federation { origin = "eu" }`, the same in every region's plan, set by the
+deployer), with the list of the federation's regions.
 
-- **The servers reconcile the streams from the configuration:** the leader of each region makes its
-  `fed-bundles` and `fed-config` a source when the region is the origin, and a mirror of the origin's
-  domain otherwise. A changed `origin` deletes and recreates a mirror (NATS can't re-point one) and turns
-  the new origin's mirrors into sources (NATS promotes a mirror by removing its mirror configuration).
-- **The origin is lost:** no new bundle can be published. Every region keeps applying and healing the
-  last version it has. Nothing moves by itself.
-- **Moving the origin** is asked for, in two steps:
-  1. `norca-federation origin move -to us` against the bus of `us`: it checks that `us` has the highest
-     version among the mirrors it can reach, raises the epoch in the pointer and prints the deployer
-     change;
-  2. the operator changes `federation { origin }` in every region's plan and applies it; each region's
-     leader reconciles its streams as above. The old origin, when it is back, becomes a mirror and
-     discards its source; its pointer, with the lower epoch, is never applied by a binding.
-- **The origin's store is lost** (a disk, or a region restored from a backup): the bundle store and the
-  config bucket are items of the region's backup (`norca/backup`), restored with it. Without a backup the
-  way out is `origin move` to a region whose mirror has the history.
+- **The servers reconcile the streams from the configuration:** the leader of the origin keeps the sources;
+  the leader of every other region keeps mirrors of the origin's domain. Mirrors of another region's
+  capacity and registry streams are made for every region of the configured list, and removed only when
+  the list drops a region (not on a Serf flap).
+- **The origin is lost:** no new version can be published. Every region keeps applying and healing the
+  last version it has. The exchange between the spokes passes through the hub, so it stops too: after
+  5 minutes `place` shows every other region as stale, and registry notices stop. Nothing moves by
+  itself.
+- **Moving the origin**, in this order:
+  1. `norca-federation origin check -to us` prints the pointer of every mirror it can reach (with a token
+     of each region it asks; tokens are regional) and warns when `us` is not the most advanced one;
+  2. the operator changes `federation { origin }` in every region's plan and applies it; the leader of
+     `us` promotes its mirrors (removes their mirror configuration and adds the subjects of a source:
+     `$KV.fed-config.>`, `$O.fed-packages.C.>`, `$O.fed-packages.M.>`), every other spoke re-dials `us` and
+     recreates its mirrors (NATS can't re-point a mirror);
+  3. on promotion, the leader of `us` writes the pointer once more with the epoch raised by one:
+     `{epoch+1, version, digest, object}`. The promotion records the target epoch in the stream metadata
+     first; a leader that takes over after a crash compares the pointer's epoch with it and raises until
+     they match, so the step runs once whatever fails in between. A mirror that never received a pointer
+     is promoted without one; the epoch is still recorded, and the first publish there uses it.
+     `FederationOriginPromoted` is emitted on the `Federation` topic (4.3) once the step is done.
 
-## 4. The configuration bundle
+  Mirrors are created with `MirrorDirect` off (they have the names of their sources). The spokes also
+  keep static deny lists for the link in their own leaf options (the hub's grant reaches them only in the
+  INFO), which can't change in a reload, so they hold only the denies of 3.2.
+
+  The old origin, when it is back, finds the new configuration, discards its sources and mirrors `us`.
+  Its last pointer has the lower epoch and is never applied (section 5.1).
+- **The origin's store is lost** (a disk, a region rebuilt or restored from a backup): the sources are not
+  in the backup. A source rebuilt with sequences that start at 1 would be ignored by every mirror (a mirror
+  drops what is not above the last sequence it has) and would publish versions lower than the applied
+  ones. The way back is always `origin move` to a region whose mirror is the most advanced; the restored
+  region rejoins as a spoke and may become the origin again by another move.
+- **A single-server region becomes clustered:** its bus moves its store aside and rebuilds the `NORCA`
+  streams. For `FEDERATION` it carries the streams over with a JetStream snapshot and restore, which keeps
+  the sequences (F1c); a stream the new leader created meanwhile is replaced when the restored one has a
+  higher last sequence, and kept otherwise. For a spoke it may instead recreate its mirrors; its own capacity and registry
+  sources carry a generation in their stream metadata, and a mirroring leader that sees a new generation
+  recreates its mirror.
+
+### 3.5 The agent configuration
+
+```hcl
+server {
+  federation {
+    origin         = "eu"                    # required
+    regions        = ["eu", "us", "ap"]      # required, includes the own region
+    origin_servers = []                      # optional: leaf URLs of the origin; empty = from Serf
+    labels         = { tier = "gold" }       # this region's labels (advice)
+    weight         = 100                     # this region's weight (advice)
+    allowed_kinds  = []                      # operator kinds allowed in a package, beyond the built-in ones
+  }
+}
+```
+
+- Validation: `origin` and the own region are in `regions`; `tls.rpc` is on; ACLs are on (the endpoints of
+  4.3 need tokens).
+- On a reload (SIGHUP): `origin`, `regions`, `origin_servers`, `labels`, `weight` and `allowed_kinds` apply
+  at once (an origin change runs 3.4 step 2 and 3). Adding or removing the whole block needs a restart
+  (NATS can't start the leaf listener in a reload); a reload that does it only warns.
+- The JetStream domain `fed-<region>` is set whenever the bus runs, with or without the block, so adding
+  the block later does not change it.
+- When the leaf listener runs only because of the block (`bus.leafnodes.enabled` off), CDC leaf readers
+  are refused, so the CDC opt-in stays explicit.
+- A change of the remote URLs (an origin server added or removed for good) is a bus reload and costs one
+  reconnect of that server's clients; members that failed but have not left stay in the list, so a Serf
+  flap causes no reload.
+- The deployer writes the block from its plan (F2b).
+
+## 4. The configuration package
+
+The archive is called a **configuration package** to keep it apart from a Rigger bundle (the offline form of
+Rigger modules).
 
 ### 4.1 Content
 
-A bundle is a self-contained Rigger stack directory: every module it uses is vendored into it when it is
-published, so a region fetches nothing from a registry, OCI or Git when it applies it, and the signed tree
-digest covers everything that is applied.
+A package is a self-contained Rigger stack directory. `norca-federation publish` **vendors** it: every
+module and part source that points at a registry, OCI or Git is fetched and rewritten to a local child
+directory, so the stack digest (`rigger.Stack.Digest`) covers everything applied. A remote source left in a
+package is refused by the servers. A region fetches nothing when it applies a package.
 
-Values that differ between regions are files of the bundle: `regions/<region>.vars.hcl` (a quota limit, a
-node group bound). The servers of a region give the stack the variables of their own region's file and
-the defaults otherwise. A bundle without a file for a region applies its defaults there.
+Values that differ between regions are files of the package: `regions/<region>.vars.hcl`. The binding
+sends its own region's file as the `Values` of the stack run (a request already carries values; no
+server change). A package without a file for a region applies its defaults there: the federation source
+skips a missing region file, where a Git binding's `ValuesFiles` fails on one. A `Tenant`'s quota has a
+`region "<r>"` block per region; a package writes the block of every region it serves, or takes the limit
+from the region file.
 
 Its resources must be of these kinds (Rigger resource kinds of `structs/release.go`):
 
 | Allowed | Refused |
 | --- | --- |
-| `namespace`, `node-pool`, `quota`, `acl-policy`, `acl-role`, `acl-auth-method`, `acl-binding-rule`, `admin-network-policy`, `network-policy`, `service-intention`, `admission-policy`, `object-kind`, `scheduler-config`, `object` of a kind on the allow list of the federation configuration (default `Tenant`, `CertificateIssuer`, `NodeGroup`) | `job`, `volume`, hooks, `variable`, `kv-entry`, `external-service`, `autopilot-config`, `object` of any other kind |
+| `namespace`, `node-pool`, `quota`, `acl-policy`, `acl-role`, `acl-auth-method`, `acl-binding-rule`, `admin-network-policy`, `network-policy`, `service-intention`, `admission-policy`, `object-kind`, `scheduler-config` (without its emergency switches), `object` of every built-in kind that holds configuration: `Tenant`, `CertificateIssuer`, `Certificate`, `NodeProvider`, `NodeGroup`, `Registry`; `object` of an operator's own kind when the federation configuration lists it | `job`, `volume`, hooks, `variable`, `kv-entry`, `external-service`, `autopilot-config`, `object` of the built-in record kinds (`Release`, `ReleaseRevision`, `Operation`, `CertificateOrder`), `object` of an operator's kind that is not listed |
 
-**Where it is checked:** by the servers. A stack run of a binding of kind `federation` carries the flag
-`federation = true`; with it, the servers' Rigger render refuses a resource or a hook of a refused kind
-before the plan and again at the apply render, and the run fails with the resource named. `publish` runs
-the same render locally (for each region file) and refuses early; that check is a convenience, the
-servers' is the authority.
+Also refused under `federation = true`:
 
-Adding a kind to the allow list is a decision of the operator of the federation. An `object` kind is
-allowed only when its operator writes data (namespaces, quotas, policies, node group bounds), never jobs
-that come from the object's content.
+- the stack's `secret` and `generate` blocks and the `Secrets` of a release;
+- a non-empty secret field of an allowed kind, e.g. the OIDC client secret of an auth method. Each region
+  sets those itself: an empty field keeps the live value.
+- `scheduler-config` fields that stop work in a region: rejecting job registration, pausing the eval
+  broker.
+
+Norca can't tell whether the operator of a kind it does not know starts jobs from an object's content, so
+an operator's own kind is allowed only when the federation configuration lists it (`allowed_kinds`); a
+listed kind must have an operator that writes data only. The built-in kinds are allowed by default
+(decided by the maintainer on 2026-12-10: "everything that is allowed"); their changes that stop work are
+held by section 5.4. `Registry` objects in the package give every region the same registries, which the
+registry notices of 7.3 then keep in step.
+
+**Where it is checked:** the check is a function of Rigger (`rigger` package, F2) over the rendered stack.
+The servers call it at the plan render and again at the apply render of a stack run that carries
+`federation = true` (F3); `publish` calls the same function for each region file and refuses early. The
+servers' check is the authority.
 
 ### 4.2 Format and signature
 
-- The bundle is packed and digested like a Rigger module (the tree digest of `rigger/sign`, at
-  `E:/orchestrate/norca/rigger/sign` in the repository), and signed with a Cosign-format ECDSA P-256 key
-  (`sign.Sign`). Several signatures are allowed. The digest covers the region files.
-- Published as the object `v<version>` of `fed-bundles` with the headers `Fed-Version`, `Fed-Epoch`,
-  `Fed-Digest` and the signatures, then the key `current` of `fed-config` = `{epoch, version, digest}`.
-- The pointer is written with the KV revision check (update only from the revision `publish` read), so two
-  publishers can't both write version N; the loser re-reads and stops with a message.
-- Size: at most 8 MiB (checked on publish).
+- The package is digested with `rigger.Stack.Digest` and signed with a Cosign-format ECDSA P-256 key
+  (`rigger/sign`), with `module = "federation"` and `version = "<epoch>.<version>"` in the signed payload.
+  The binding parses the payload and refuses a package whose signed epoch and version differ from the
+  pointer it acts on, so an old signed package can't be replayed as a new version. Several signatures are
+  allowed.
+- The object is named by its content (`<epoch>.<version>-<digest>`) and the pointer names it, so two
+  publishers can't overwrite each other's archive.
+- Size: at most 8 MiB. The object store splits it into chunks; the bus `max_payload` (1 MiB) is unchanged.
 
-### 4.3 Who may do what in `FEDERATION`
+### 4.3 Server endpoints and ACL
 
-A connection lands in one account. It reaches `FEDERATION` when it asks for it (the user name
-`federation` in its CONNECT) and its ACL token has a rule of a new policy block:
+No token connects to the account `FEDERATION`. The servers expose it:
 
-```hcl
-federation {
-  policy = "read"      # read: status, history, place, the watch of a binding
-                       # publish: also publish and origin move
-}
-```
+| Endpoint | RPC | Who | What |
+| --- | --- | --- | --- |
+| `PUT /v1/federation/package` | `Federation.Publish` | `federation { policy = "publish" }`, origin only | checks the size, the names, the vendoring and the kinds; requires the new `(epoch, version)` to be the current pair plus one version; writes the object, then the pointer with the KV revision check, in one server-side step serialized by the leader |
+| `GET /v1/federation/current`, `/history` | `Federation.Current`, `.History` | `read` | the pointer and the history from the region's own bucket |
+| `GET /v1/federation/package/<name>` | `Federation.Package` | `read` | the archive from the region's own store |
+| `GET /v1/federation/capacity` | `Federation.Capacity` | `read` | the summaries of every region from the region's own streams |
+| `POST /v1/federation/origin/check` | `Federation.OriginCheck` | `publish` | the pointer of this region, for `origin check` |
 
-- The bus authenticator puts such a connection into the account `FEDERATION` with a grant built by the
-  servers, as for the reader accounts: direct get on the streams and buckets of section 3.3, consumers
-  created by the servers on request (an RPC `Federation.Watch` returns a consumer name the caller then
-  pulls), and for `publish` the put on `fed-bundles` and the update of `fed-config`. No raw JetStream API.
-- A management token gets the `publish` grant there and nothing more; the stream configuration of
-  `FEDERATION` is done only by the servers (section 3.4).
-- The `bus` block keeps meaning the account `NORCA` only.
+- **A new policy block** `federation { policy = "read" | "publish" }`; a management token has `publish`.
+- **A new event topic `Federation`**: the leader of each region holds one consumer on its `fed-config` and
+  emits `FederationPointerChanged` with the pointer when `current` changes (and `FederationOriginPromoted`,
+  3.4). It is a leader event, not an
+  FSM event, so the topic joins `leaderEventTopics` (as `ConsulKV` does) and the ACL map of the event
+  stream, readable with `federation { policy = "read" }`. The operator follows it through the existing
+  event stream, with a re-read every 5 minutes as a floor. No client consumer exists, so nothing has to be
+  cleaned up when a mirror is recreated.
 
 ### 4.4 The commands
 
 ```text
 norca-federation publish <dir> -key <cosign key> [-message <text>]
 norca-federation status [-region <r>]      # the pointer; with -region, that region's binding status
-norca-federation history                   # versions with digest, signer, message
-norca-federation origin move -to <region>
+norca-federation history
+norca-federation origin check -to <region>
+norca-federation place <job file> [-not-region <r>] [-label <k=v>] [-write <region> -out <file>]
+norca-federation propose -out <dir>
 ```
 
 `status -region r` reads the binding status from region `r` with a token of that region, when asked; it
@@ -229,46 +392,82 @@ The `norca-gitops` operator gets a third source kind beside a Git repository and
 ```hcl
 binding "federation" {
   federation {
-    trusted_keys = ["sha256:..."]          # or PEM, as admission policies take them
+    trusted_keys = ["-----BEGIN PUBLIC KEY-----..."]   # PEM, as admission policies take them
+    adopt        = false
   }
   policy {
-    mode  = "apply"                         # or "plan"
+    mode  = "apply"                                    # or "plan"
     prune = true
     drift = "heal"
   }
 }
 ```
 
-- **Watch, not poll:** the leader of the operator holds a consumer on the key `current` of its region's
-  mirror of `fed-config`. A new pointer starts a run at once; a timer of 5 minutes re-reads the pointer in
-  case a message was missed. In the code this is a third case beside `sourceHead` and the Git head in
-  `PollOnce`, and beside `runSource` in the runner.
-- **A run:** read the object `v<version>` from the local mirror, verify the digest and a signature by a
-  trusted key, then send the stack to the servers' Rigger release API as a published stack is sent today
-  (`StackRun`), with `federation = true`. The revision of the binding is `v<version>-<digest prefix>`.
+- **Watch:** the operator follows the `Federation` event topic of its region; a new pointer starts a run
+  at once. In the code this is a third case beside `sourceHead` and the Git head in `PollOnce`, and beside
+  `runSource` in the runner.
+- **Order:** pointers are ordered by `(epoch, version)` as a pair. A pointer that is not greater than the
+  last applied pair is refused. After an origin move the new origin may be behind a version some regions
+  applied under the old epoch; the raised epoch makes its next versions greater anyway.
+- **A run:** fetch the archive (`Federation.Package`), verify the digest and a signature by a trusted key
+  with the signed epoch and version equal to the pointer, then send the stack as `Files` (like a Git
+  binding, not as a source and version) with the region file as `Values` and `federation = true`. The
+  revision of the binding is `e<epoch>.v<version>-<digest prefix>`. A cosign-verified run counts as signed
+  for the operator's isolation check (which today looks for PGP keys).
 - **The region of the stack:** a stack has a region today (unset means `global`, and the servers refuse a
-  stack of another region). A stack run with `federation = true` has no region in its files; the servers
-  take their own region as the stack's region, and the release digest includes that region as it does
-  today. This is a Norca server change of F3.
-- **Refusals:** a bad signature, a lower epoch or version than the last applied, or a refused kind: the
-  binding goes to `Failed` with the reason, applies nothing and keeps the last good version.
+  stack of another region). A run with `federation = true` has no region in its files; the servers take
+  their own region (F3).
+- **Refusals:** a bad signature, a pair not greater than the last applied, a remote source, or a refused
+  kind or field: the binding goes to `Failed` with the reason, applies nothing and keeps the last good
+  version.
 - **HA:** as the operator is today: several instances, a lease Variable with check-and-set
   (`controller-lease/norca-gitops`), `Leading()` as the fence before every side effect; the new leader
   re-runs a run that was `Applying`.
-- **Ownership:** the releases of one stack named `federation` in the namespace `norca-system`.
-  `otherReleaseOwner` keeps a resource owned by another release out of it; a resource a region wrote by
-  hand under the same name is reported as owned elsewhere instead of taken.
+- **The token:** the deployer creates the binding's token secret in each region (the binding kind names
+  token secrets).
 
-### 5.2 Status and events
+### 5.2 Ownership and the first apply
 
-The binding status is the operator's status Variable, as for every binding, with the events of a binding
-run in its region. Nothing about the result is published to the account `FEDERATION` (boundary 3).
+A release that writes a resource another release owns fails with a conflict; a resource of a tenant always
+fails; an existing resource that no release owns is updated and becomes the release's. For a federation
+that joins regions which already have configuration, that last rule would take hand-made namespaces,
+policies and quotas silently. So:
+
+- with `federation = true` the servers refuse to take over a resource no release owns, unless the
+  binding sets `adopt = true`;
+- the first run of a new binding is always a plan; its result lists what would be taken over
+  (`TakesOver`), and an operator of the region either applies it with `adopt` or removes the conflict.
+
+The releases belong to one stack named `federation` in the namespace `norca-system`.
 
 ### 5.3 A region that only plans
 
 `policy.mode = "plan"` makes the binding plan each new version and stop at `Planned`. An operator of that
 region applies it with `norca-gitops sync -object federation`. It does not wait for, or start, any other
 region.
+
+### 5.4 Deletions that stop work
+
+A version that drops a node pool, a namespace, or an object whose deletion destroys (`objectDeletionDestroys`:
+a `NodeGroup` drains its nodes, a `CertificateIssuer` stops issuing, a `NodeProvider` takes its groups), or
+that lowers the bounds of a `NodeGroup` below its current size, is applied without those changes;
+the binding reports them as "needs a person" and they are done by `norca-gitops sync -object federation
+-prune-guarded` in that region. The rest of the version is applied.
+
+The mechanism (F3): under `federation = true` the release keeps a held resource in its status with the
+mark `held` instead of deleting or disowning it, and the plan shows it as held, not as drift.
+`-prune-guarded` is a flag of the stack run request that deletes the marked resources. A release that is
+uninstalled while it holds such a resource is uninstalled except those resources, which stay marked in a
+status the stack keeps until they are pruned.
+
+The checks of a namespace or node pool delete today ask every region for jobs and fail when one can't be
+reached (`namespace_endpoint.go`, `node_pool_endpoint.go`). They become local (this region's jobs and
+nodes) in F3; a region decides about its own namespaces from its own state.
+
+### 5.5 Status and events
+
+The binding status is the operator's status Variable, as for every binding, with the events of a binding
+run in its region. Nothing about the result is published to the account `FEDERATION` (boundary 3).
 
 ## 6. Advice
 
@@ -277,32 +476,47 @@ region.
 The leader of each region writes, every minute and on a change of more than 5 %, one message on
 `norca.federation.capacity.<region>`:
 
-- per node pool: nodes ready, CPU, memory and disk allocatable and allocated, drivers present;
+- `computed_at`;
+- per node pool: nodes ready, CPU, memory and disk allocatable and allocated, drivers present, and the
+  names of the datacenters its ready nodes are in (for `place -write`, 6.2);
 - per quota spec: the limits and the use;
-- the labels and weight of the region from its `federation` configuration block.
+- the labels and weight of the region from its `federation` configuration.
 
-It is computed from the region's own state store (the data of `/v1/node/pools`, `/v1/nodes`,
-`/v1/quota-usages`); it holds sums, no job, deployment or allocation. The other regions mirror it.
+It is computed from the region's own state store; it holds sums, no job, deployment or allocation. The
+other regions mirror it.
 
 ### 6.2 `norca-federation place`
 
-```text
-norca-federation place <job file or stack dir> [-not-region <r>] [-label <k=v>]
-```
-
-- Reads the capacity summaries from the bus of any region (the mirrors make every region answer for all),
-  with a `read` token.
+- Reads the summaries through `Federation.Capacity` of any region, with a `read` token.
+- Skips a summary older than 5 minutes and shows that region as "stale" (a lost region keeps its last
+  summary in the mirrors).
 - Renders the job (HCL2 with variables, as `job run` would) and ranks the regions where it fits: the
   resources it asks for against the free capacity of the node pools it names, its drivers, the quota of
   its namespace; filtered by labels, ordered by weight.
 - Prints the ranked list and the reason a region was left out. It submits nothing.
+- **The variant for one region:** `-write <region> -out <file>` writes the rendered job, adapted to that
+  region, as a JSON job file for a person to review and submit there (`norca job run -json <file>` with a
+  token of that region).
+  - **What it adapts:** `region`; `datacenters` and `node_pool` from the region's summary, choosing the
+    node pool that ranked first, or the one the job names when that pool exists there. The capacity
+    summary therefore also lists the datacenters of each node pool (6.1): these are names, not job data.
+    The count, the resources and everything else are left as written.
+  - **One region per call.** The flag takes exactly one region. A region the ranking left out is refused,
+    with its reason.
+  - **The limits of boundary 4 stay:**
+    - it runs in `norca-federation` only, never in a server;
+    - it writes a file and nothing else: no submit, no read of a job, deployment or allocation in any
+      region;
+    - it neither orders nor waits for regions.
+  - **A job from a stack is out of scope:** its owner changes the stack's region file instead (the
+    variables of `datacenters` and `node_pool`), and `-write` prints that hint.
 
 ### 6.3 `norca-federation propose`
 
-Compares the summaries with the targets of the federation configuration (each of N regions keeps room
-for 1/(N-1) of the largest other one) and writes a changed bundle directory (the region files: quota
-limits, `NodeGroup` bounds) next to the current one, with a summary of what changed and why. A person
-reviews it and runs `publish`.
+Compares the summaries with the targets of the federation configuration (each of N regions keeps room for
+1/(N-1) of the largest other one) and writes changed region files (quota limits; `NodeGroup` bounds only
+when `NodeGroup` is on the allow list) next to the current package, with a summary of what changed and
+why. A person reviews it and runs `publish`.
 
 ## 7. What else changes
 
@@ -319,7 +533,7 @@ data. The patterns, for the documentation:
 | --- | --- | --- |
 | Standing presence (recommended) | the application is a job in each region it serves, always running; the region that is left scales on its own load | spare capacity or node scaling in each region (`propose`, 6.3) |
 | Cold standby | the job is registered in the second region behind the approval gate; an operator opens it (`norca deployment run <id>`) | nothing new |
-| A new region for the job | the owner asks `place` (6.2) and applies the stack there | F4 |
+| A new region for the job | the owner asks `place` (6.2), writes the job's variant for the chosen region with `-write` (or changes the stack's region file), reviews it and submits it there | F4 |
 
 **Traffic between services (F8).** An upstream in another region is reached through that region's
 gateway today (`client/mtlsproxy/runner.go`). New: an upstream may name several regions **in a written
@@ -334,81 +548,87 @@ of one region in a weighted or multi-value set of the provider (a set identifier
 the provider's health check on the region's address, through the records contract of `norca-provider`.
 The switch takes the TTL and the check interval, a minute or two. Norca itself moves no traffic.
 
-### 7.2 The deployer
+### 7.2 The deployer (phase F2b)
 
 A federation is **one plan per region**, kept in one directory so that the plans share the CA and the
-gossip key (`doc/multi-region.md` of norca-deployer). With a `federation` block:
+gossip key. The existing `federation` block (`authoritative_region`, `join`, `replication_token_file`) is
+extended:
 
-- `verify_server_hostname` is true unless the plan says false, which warns; without it the servers do not
-  check the region in a peer's certificate. Norca itself warns when it is federated with the check off.
-- A plan that would generate a CA while it joins other regions is an error that names `ca_cert_path` and
-  the shared directory (today each plan silently gets its own CA and TLS between the regions fails).
-- `federation.trust_domain` is required (section 7.5); the deployer checks its own plan, and the plans of
-  one directory against each other in `validate`.
-- `federation.cidrs` opens only Serf WAN, RPC and the leaf port of the bus to the other regions;
-  `cluster_cidrs` stays as it is.
-- The block also holds the origin, the labels and weight of the region and the allowed object kinds.
-- Until F6, an `authoritative_region` of another region together with a `federation` block is refused;
-  F6 removes the federation's authority and replication token from the deployer.
-- Installs `norca-gitops` with the binding `federation` in every region (module of norca-registry).
-- Applies no bundle and holds no bundle key.
-- A worked two-region example in `examples/`.
+- new keys: `origin`, `regions` (the list), `labels`, `weight`, `allowed_kinds`;
+- with `origin` set, `authoritative_region` must be empty or the plan's own region; each region
+  bootstraps its own ACLs and writes its own `security.acl.policies` (today only the authority does);
+- `verify_server_hostname` is true unless the plan says false, which warns;
+- a plan that would generate a CA while it joins other regions is an error that names `ca_cert_path` and
+  the shared directory;
+- the trust domain: the existing `security.pki.spiffe.trust_domain` must be set and equal in every plan
+  of the directory (checked in `validate`); it also becomes the workload `mtls.trust_domain` (7.5). No new
+  key.
+- the CIDR list of the federation opens only Serf WAN, RPC and the leaf port to the other regions;
+  `cluster_cidrs` stays as it is;
+- `tls.rpc` is required;
+- installs `norca-gitops` with the binding `federation` and its token secret in every region;
+- applies no package and holds no package key;
+- a worked three-region example in `examples/`.
+
+F6 removes `authoritative_region` and `replication_token_file` from the block.
 
 ### 7.3 Registry syncs across regions
 
-[embedded-nats-system-bus.md](embedded-nats-system-bus.md) section 4.2 now has the leader of a region
-publish a notice on `norca.federation.registry.<region>` (registry name and revision) when a registry
-changes; the other regions sync from that notice instead of reading `CustomObject` events of other
-regions.
+The leader of a region publishes a notice on `norca.federation.registry.<region>` (registry name and
+revision) when a registry changes; the other regions sync a registry of the same name from that notice.
+Registries are configured per region by the deployer; a notice for a registry a region does not have is
+ignored.
 
 ### 7.4 What the regions give up
 
 An ACL token is valid in one region (the same auth methods and policies everywhere, so a person logs in to
 each region the same way); a secret is written in each region. A region changed by hand drifts from the
-bundle and is healed or reported by its binding. A `Tenant` exists in every region through the bundle, and
-its operator writes its namespaces, quotas and network policy in each region.
+package and is healed or reported by its binding. A `Tenant` exists in every region through the package,
+and its operator writes its namespaces, quotas and network policy in each region.
 
 ### 7.5 Workload mTLS between regions
 
 Each region keeps its own workload CA, and the servers already copy the public roots of the other regions
 into their trust bundle over region forwarding (`mtls_ca.go`, `federate`). The trust domain defaults to the
 name of the authoritative region today, so it is the same in every region of an authoritative federation
-and differs per region without one. In this mode the deployer sets one `mtls.trust_domain` for every region
-(`federation.trust_domain`, section 7.2), and F6 derives the default from the region itself. A private CA
-key never travels (boundary 1).
+and differs per region without one. In this mode the deployer sets one trust domain for every region
+(7.2), and F6 derives the default from the region itself. A private CA key never travels (boundary 1).
 
 ### 7.6 What still crosses regions besides the bus
 
 Serf WAN (port 4648) and RPC forwarding (4647) stay: the CLI and the API reach another region with
-`-region`, and the mTLS roots are federated over it. RPC forwarding carries a request of a person or a
-root, never a replication of state. The network between regions is a full-mesh VPN (WireGuard, Headscale,
-Nebula) or public addresses with TLS; a hub region is not supported by Norca (Serf wants every server to
-see every other), and NATed private networks without a VPN do not work.
+`-region`, and the mTLS roots are federated over it. RPC forwarding carries a request of a person or of a
+root exchange, never a replication of state; the job checks of a namespace or node pool delete become
+local (5.4). The network between regions is a full-mesh VPN (WireGuard, Headscale, Nebula) or public
+addresses with TLS; a hub region is not supported by Norca (Serf wants every server to see every other),
+and NATed private networks without a VPN do not work.
 
 ## 8. Removing the authoritative mode (F6)
 
 Decided on 2026-12-09: what this mode does not use is removed from the code, the deployer, the
-documentation and the lab. There is no released version, so nothing is migrated. F6 starts when F1 to F5
-are built and the lab case of F3 passes; until then the authoritative mode keeps the existing case
-`multiregion` working.
+documentation and the lab. There is no released version, so nothing is migrated. F6 starts when F3's lab
+case passes; until then the authoritative mode keeps the existing case `multiregion` working.
 
 **Removed:**
 
 | Where | What |
 | --- | --- |
-| Norca server | the setting `server.authoritative_region` (`command/agent`, `norca/config.go`); the forwarding of writes to the authority in the ACL, namespace, node pool and quota endpoints (writes are local); the eight replication loops and their list and get forwarding (`leader.go`, `leader_quota.go`); the authority checks of `object_endpoint.go`, `node_endpoint.go` and `core_sched.go` (the garbage collection runs in each region for its own data); the replica side of the secrets (`secrets_replication.go`, the `replicate` field of a secret and its check in `secrets_kv.go`); the field `authoritative_region` of the backup manifest and the branch of a full restore in a region that is not the authority (`backup/`, `backup_full_restore.go`, `api/backup.go`); the default mTLS trust domain from the authority (`mtls_ca.go`: from the own region) |
+| Norca server | the setting `server.authoritative_region` (`command/agent`, `norca/config.go`); the forwarding of writes to the authority in the ACL, namespace, node pool and quota endpoints (writes are local); the eight replication loops and their list and get forwarding (`leader.go`, `leader_quota.go`); the authority checks of `object_endpoint.go`, `node_endpoint.go` and `core_sched.go` (garbage collection runs in each region for its own data); the replica side of the secrets (`secrets_replication.go`, the `replicate` field of a secret and its check in `secrets_kv.go`); the default mTLS trust domain from the authority (`mtls_ca.go`: from the own region) |
+| Auth methods | `token_locality = "global"` and the forwarding of OIDC and JWT logins to the authority (`structs/acl.go`, `acl_endpoint.go`) |
+| Object kinds | `ObjectKind.Replicated` ("replicated from the authoritative region", `structs/objects.go`) |
 | ACL tokens | the `Global` field of a token, the `-global` flag of the CLI, the switch in the UI and the token type in the API docs: every token is regional |
-| norca-deployer | the authority and the replication token of a federation (`pkg/plan`, `internal/engine/postcluster.go`, `runner.go`), their validation and tests, the examples |
+| Backup | the field `authoritative_region` of the manifest (`backup/manifest.go`, `backup/manager.go`, `backup_server.go`, `structs/backup.go`, `api/backup.go`) and the branch of a full restore in a region that is not the authority (`backup_full_restore.go`) |
+| norca-deployer | `authoritative_region` and `replication_token_file` of the `federation` block (`pkg/plan`), the replication token (`internal/engine/postcluster.go`, `runner.go`), the ACL bootstrap in the authority only, their validation and tests, the examples |
 | norca-doc | the replication and the authority in `configuration/server.md`, `configuration/acl.md`, `configuration/mtls.md`, `concepts/acl.md`, `features/secrets/secrets.md`, `api/backups.md`, the deployer's `multi-region.md`, `configuration.md` and `_index.md`, and the two design pages that mention it; the federation mode described in their place (F5) |
-| norca-lab | the case `multiregion` set up as a federation of this mode (the authority removed from its three plans) |
+| norca-lab | the case `multiregion` removed; the case `federation` (F3) covers several regions |
 
-**Kept:** Serf WAN, RPC forwarding by region (`-region`, `forwardRegion`), the federation of the mTLS
-roots, and the per-region behaviour the authority branch had (expired tokens collected, the leader's
-periodic work).
+**Kept:** Serf WAN, RPC forwarding by region (`-region`, `forwardRegion`), the federation of the mTLS roots,
+and the per-region behaviour the authority branch had (expired tokens collected, the leader's periodic
+work).
 
 **Tests:** the tests of the removed code go with it; a test that the agent refuses
 `server.authoritative_region` with a message that names this mode; the full test suites of the three
-repositories and the lab cases `multiregion` and `gate`.
+repositories and the lab cases `federation` and `gate`.
 
 ## 9. Approaches considered
 
@@ -416,32 +636,37 @@ repositories and the lab cases `multiregion` and `gate`.
 | --- | --- |
 | Git per region, a puller in each region | Too slow: a poll of 60 s by default, a merge per change, a fetch and render per region. |
 | Git with webhooks into the operator | Faster (about 10 s), but Git stays on the path and every region needs an inbound webhook route. |
-| `norca-federation` applies the bundle into every region with a write token of each | One application holds a write token of every region and one operation changes several regions. |
+| `norca-federation` applies the package into every region with a write token of each | One application holds a write token of every region and one operation changes several regions. |
 | The authoritative region's built-in replication | Fast and built, but the authority is a region whose loss stops every global write; removed in F6. |
-| Bus gateways between regions | A supercluster shares one JetStream meta group and carries every account, so the account `NORCA` would cross regions; found by the builder check of 2026-12-09. |
-| Agents replicating over HTTPS, no bus link | The mirroring would be written by hand; JetStream mirrors over leaf links are proven. |
-| **Leaf mesh of the account `FEDERATION`, mirrored object store and bucket, the `norca-gitops` binding of kind `federation`** | **Chosen** (2026-12-09; leaf instead of gateways after the builder check). |
+| Bus gateways between regions | A supercluster shares one JetStream meta group and carries every account, so the account `NORCA` would cross regions. |
+| A full mesh of leaf links | NATS closes a loop of leaf links in one account; the topology must be a tree. |
+| Clients reading and writing `FEDERATION` with JetStream | The object store and KV clients need the raw JetStream API and consumers that must be cleaned up; server endpoints and one event topic are simpler and keep tokens off the account. |
+| **A leaf tree of the account `FEDERATION` with the origin as hub, mirrored object store and bucket, server endpoints, the `norca-gitops` binding of kind `federation`** | **Chosen** (2026-12-09, reworked 2026-12-10). |
 
 ## 10. Phases, tests and lab
 
 | Phase | Content | Tests and lab |
 | --- | --- | --- |
-| F1 | The account `FEDERATION` with JetStream domains; the leaf mesh from the Serf WAN members with server certificates; the reconcile of sources and mirrors from `federation { origin }`; the store move of a single-server region keeps `FEDERATION`; the backup item; `operator bus status` shows the mesh. | Two and three in-process regions: a mirror follows its source; the account `NORCA` of one region receives nothing published in another (a subscription with a management token to `norca.<other>.>` gets nothing); a publish to an unlisted `FEDERATION` subject is refused; an origin change recreates the mirrors. Lab: case `multiregion` gains a mesh check. |
-| F2 | The `federation` ACL block and the account grant; `Federation.Watch`; `norca-federation publish / status / history / origin move`; packing with vendored modules, region files, digest, signature, size; the local kind check; the revision-checked pointer. | Unit tests of packing, digest over region files, signature, the kind refusal (a stack with a job, a hook, a module rendering a job), the version race, the ACL grants. |
-| F3 | Servers: a stack run with `federation = true` (own region as the stack's region, the kind check at both renders, the region file's variables). `norca-gitops`: the source kind `federation` (watch, fetch, verify, apply, refusals, epoch, plan mode). | Server tests of the flag, the region and the refusal at plan and apply. Operator tests over a fake bus; failover during a run; a bad signature; a lower epoch. Lab: three regions, one publish applied in all within 10 s; the origin stopped, the others heal a hand change from their last version; `origin move`. |
-| F4 | Capacity summaries by each leader; `norca-federation place` and `propose`. | Unit tests over recorded summaries (fit, labels, weights, headroom); a test walks the summary type and finds no job, deployment or allocation field. |
-| F5 | Registry notices (7.3); the deployer's `federation` block and checks; norca-doc (the mode, the bundle, the boundaries in operator words, troubleshooting). | Lab: a registry change in one region synced in another; the deployer refuses an authority with a federation; docs build. |
-
+| F1a | The agent `federation` block (3.5) with its validation and reload; the account `FEDERATION` in `accountConfig` with its limits and storage budget; the JetStream domain `fed-<region>`; the pointer type and its order; the streams and buckets of 3.3 in one region; the pruning loop. | In-process: the block validates and reloads; the account survives a reload; the budget is checked; the loop keeps the 10 newest versions; a CDC leaf reader still works with the domain set. |
+| F1b | The leaf tree: `bus_leaf` Serf tag; remotes on every server of a spoke (origin servers from Serf or `origin_servers`); the federation leaf grant (`KindFederation`) with the certificate checks on both sides and the allow and deny lists of 3.2; the reconcile of sources and mirrors from the configuration (origin, region list); promotion with the recorded epoch on an origin change; `operator bus status` shows the links. | Three in-process regions: mirrors follow their sources through the hub; a spoke-to-spoke mirror starts; the boundary tests of 3.2; an origin change promotes and re-dials, and a crash between promotion and epoch is repaired; a leaf with a certificate of the own region, of a region not in the list or without one is refused, and a spoke refuses a hub whose certificate names another region. |
+| F1c | The store move of a single-server region keeps `FEDERATION` (snapshot and restore); generations of the capacity and registry sources. | A single-server region becomes clustered and its mirrors in other regions keep following. |
+| F1d | The link hardening of 3.2 ("Known limits"): a link account without streams, with the mirror API of `FEDERATION` imported as services; per-region delivery prefixes; per-peer inbox grants. | The F1 test that pins the reply-subject write now shows the write refused; a consumer create or delete for another region's stream is refused; a region receives no delivery meant for another region; every F1b link test still passes. |
+| F2a | Rigger: the kind and field check function (4.1), vendoring, the signed payload with epoch and version. `norca-federation publish / status / history / origin check`; the server endpoints and RPCs of 4.3; the `federation` ACL block; the event topic `Federation`. | Unit tests of vendoring (a remote source rewritten; one left is refused), the digest over region files, the signature binding, the kind and field refusals (a job, a hook, a module rendering a job, a secret block, an auth method secret, the scheduler emergency switches), the version race through `Federation.Publish`, the ACL grants. |
+| F2b | The deployer: the extended `federation` block and its checks (7.2), per-region ACL bootstrap, the binding's token secret, the trust domain. | Plan validation tests; a three-region example renders. |
+| F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local. `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
+| F4 | Capacity summaries by each leader (with the datacenters of each node pool); `place` with `-write <region>`; `propose`. | Unit tests over recorded summaries (fit, labels, weights, headroom, stale); a test walks the summary type and finds no job, deployment or allocation field. `-write`: the variant sets `region`, `datacenters` and `node_pool` and changes nothing else (a golden file); a second region, a region left out and a job of a stack are refused or hinted; a fake HTTP server sees no request other than `Federation.Capacity`. |
+| F5 | Registry notices (7.3); norca-doc (the mode, the package, the boundaries in operator words, troubleshooting). | Lab: a registry change in one region synced in another; docs build. |
 | F6 | Removing the authoritative mode (section 8). | As listed in section 8. |
 | F7 | A record of a region in a shared DNS name, with the provider's health check (7.1). | The record contract with a fake provider; one provider in the lab. |
 | F8 | Regions of an upstream in a written order in the sidecar (7.1). | A sidecar with two regions, the gateway of the first stopped. |
 
-F1 comes first. F2 and F3 together make the feature; F4 and F5 follow and are independent of each other.
-F6 comes after F3 has passed in the lab. F7 and F8 do not depend on the others.
+Order: F1a, F1b, F1c; F2a and F2b (independent of each other, after F1a); F3 after F1b, F2a and F2b; F4 and
+F5 after F3, independent of each other; F6 after F3's lab case passes; F7 and F8 independent of all.
+Implementation plans: one for F1a-F1c, one for F2a-F2b, one for F3, then one per later phase.
 
 ## 11. Out of scope
 
-- Jobs, volumes, hooks, application stacks and secrets in a bundle (boundary 1).
+- Jobs, volumes, hooks, application stacks, secrets and generated values in a package (boundary 1).
 - An order, waves or a hold between regions (boundary 2).
 - A view or a decision over the apply results or the job state of several regions (boundaries 3 and 5).
 - Workloads of a lost region started elsewhere by the system.
@@ -454,29 +679,40 @@ Decided by the maintainer on 2026-12-09:
 - One plan, named final-regional deployment; jobs stay single-region.
 - `norca-federation` distributes configuration and gives advice only; it may build on any existing
   component.
-- The transport is the regional bus, which mirrors the bundles into every region (variant 1).
+- The transport is the regional bus, which mirrors the packages into every region (variant 1).
 - Boundaries 1 to 5 of section 2.
 - What this mode does not use is removed from the code, the deployer, the documentation and the lab
   (F6, section 8); the earlier multi-region plans are removed, their valid parts are in this document.
 
-Calls made while writing (open to correction):
+Decided by the maintainer on 2026-12-10:
 
-- Leaf node links instead of gateways (section 3.1), after the builder check found that gateways share one
-  JetStream and carry every account.
-- Every region is its own authority; the deployer refuses an authority together with a federation.
-- Bundles are self-contained, with region files for values that differ; `NodeGroup` on the default allow
-  list.
-- The kind check is done by the servers, with a flag on the stack run.
-- Bundles in a JetStream object store, the pointer in a KV bucket; the bus `max_payload` unchanged.
-- A new ACL block `federation { policy }`; no raw JetStream API for tokens.
-- The origin store is an item of the region's backup; `origin move` in two steps.
-- One `mtls.trust_domain` for every region, set by the deployer (7.5).
-- F6 after the F3 lab case passes; the traffic steps F7 and F8 kept from the self-governed plan.
+- The design is approved for planning ("mehet a terv").
+- The allow list: every built-in kind that is allowed (4.1); an operator's own kinds when listed.
+- The writes through a reply subject, the consumers in another region and the deliveries through the
+  hub are known limits of F1, recorded in 3.2. Readers validate and ignore what doesn't validate, and the
+  link hardening is phase F1d.
+- `place -write <region>` (6.2, F4): the variant of a job for one region, written to a file for a person
+  to submit; one region per call, nothing submitted, read back or ordered.
+
+Calls made while writing and in the rework of 2026-12-10 (open to correction):
+
+- A leaf tree with the origin as hub instead of gateways or a mesh; remotes on every server of a spoke.
+- Every region is its own authority; the deployer's `federation` block is extended, not replaced.
+- Packages are vendored and self-contained, sent as `Files`, with region files sent as `Values`.
+- The kind and field check is a Rigger function, called by the servers and by `publish`.
+- No token on the account `FEDERATION`: server endpoints and the event topic `Federation`.
+- Objects named by content; pointers ordered by `(epoch, version)`; the signature binds both.
+- The origin's sources are not in the backup; recovery is always `origin move`.
+- The first apply is a plan; take-over only with `adopt`; deletions that stop work wait for a person.
+- The namespace and node pool delete checks become local.
+- The JetStream domain is `fed-<region>` (the CDC readers use `norca-<region>`); origin servers from Serf
+  with a static override; a pruning loop for retention, pinning the applied version from F3; held
+  deletions marked in the release status.
+- One trust domain from the existing `security.pki.spiffe.trust_domain`.
+- Phases split into F1a-F1c and F2a-F2b; a new lab case `federation`.
 
 Open, for the maintainer:
 
 1. **Where `norca-federation` lives:** a binary of the deployer repository beside `norca-gitops`
-   (recommended: it shares the plan types and the operator), a command of norca-platform, or a
-   repository of its own.
-2. **The allow list of object kinds** in a bundle: `Tenant`, `CertificateIssuer` and `NodeGroup` by
-   default (recommended), or none until asked for?
+   (recommended: it shares the plan types and the operator), a command of norca-platform, or a repository
+   of its own.

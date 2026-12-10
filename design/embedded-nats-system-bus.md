@@ -9,7 +9,7 @@ SPDX-License-Identifier: MPL-2.0
 
 Norca servers embed a NATS server (`github.com/nats-io/nats-server/v2`, Apache-2.0)
 with JetStream. The servers of a region form one NATS cluster; federated regions
-are linked only by a leaf node mesh of the account `FEDERATION`
+are linked only by a leaf node tree of the account `FEDERATION`, with the origin region as hub
 ([final-regional-deployment.md](final-regional-deployment.md)). This **system bus** carries Norca's own traffic:
 
 | Use | Today | With the bus |
@@ -69,13 +69,16 @@ Decisions:
   server appears, the standalone bus restarts clustered and moves its store
   to `<data_dir>/server/bus.standalone`; phase 3 copies the Consul KV bucket
   from there, the other streams are transient and rebuilt.
-- **Regions:** federated regions are linked by a leaf node mesh of the account
-  `FEDERATION` only ([final-regional-deployment.md](final-regional-deployment.md):
-  configuration bundles, capacity summaries, registry notices; one JetStream
-  domain per region). The events, the telemetry and the KV of the account
-  `NORCA` stay in their region; no link carries that account. Decided
-  2026-12-09; it replaces the gateways and the supercluster planned here
-  before ("a region reads another region's events through the gateway").
+- **Regions:** federated regions are linked by a leaf node tree of the account
+  `FEDERATION` only, every other region dialing the origin region
+  ([final-regional-deployment.md](final-regional-deployment.md): configuration
+  packages, capacity summaries, registry notices; one JetStream domain per
+  region; the links carry only the mirror plumbing of named streams). The
+  events, the telemetry and the KV of the account `NORCA` stay in their region;
+  no link carries that account. Decided 2026-12-09, a tree since 2026-12-10
+  (NATS closes a loop of leaf links); it replaces the gateways and the
+  supercluster planned here before ("a region reads another region's events
+  through the gateway").
 - **JetStream** stores its data in `<data_dir>/server/bus/` (a temporary
   directory in dev mode without a data dir). The JetStream meta
   leader is independent of the Raft leader of Norca; streams use
@@ -323,7 +326,7 @@ deprecated:
 4. **Telemetry over the bus** together with the metrics store
    (`internal-metrics-storage-tstorage.md`).
 5. ~~**Gateways** between federated regions.~~ Replaced on 2026-12-09 by the leaf
-   node mesh of the account `FEDERATION` (final-regional-deployment.md, phase F1).
+   node tree of the account `FEDERATION` (final-regional-deployment.md, phases F1a-F1c).
 6. (Done in phase 2: the bridge is removed.)
 
 ### 9.1 Phase 1 Status (2026-10-30)
