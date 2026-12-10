@@ -5,7 +5,10 @@ package bus
 
 import (
 	"cmp"
+	"maps"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -301,6 +304,14 @@ func (p *FederationLinkPlan) Grant(peer string) *Grant {
 	}
 }
 
+// FederationLinkGrant is the grant of the hub for the leaf link of the region
+// name, in a federation of the regions: NewFederationLinkPlan(regions).Grant(name).
+// The caller grants it only to a region of the list; the plan gives any
+// region at least the replies and the requests into its own domain.
+func FederationLinkGrant(name string, regions []string) *Grant {
+	return NewFederationLinkPlan(regions).Grant(name)
+}
+
 // FederationLinkAccounts are the exports and imports of the account
 // FEDERATION of a region, each list sorted and deduplicated. FEDLINK imports
 // what FEDERATION exports and exports what it imports, under the same
@@ -351,6 +362,93 @@ func FederationLinkMappings(own string) map[string]string {
 		api + "CONSUMER.>": "$JS.API.CONSUMER.>",
 		api + "STREAM.>":   "$JS.API.STREAM.>",
 	}
+}
+
+// federationLinkConfig renders, in the syntax of the configuration of
+// nats-server, the exports and imports of the accounts FEDERATION (fed) and
+// FEDLINK (link) of the server, and the mappings of FEDLINK, as further keys
+// of the account's map, each starting with its comma. The entries come from
+// the plan of the region list
+// (FederationLinkAccounts): FEDERATION exports to FEDLINK what serves the
+// durables of its sources and imports from it what serves its mirrors, and
+// FEDLINK the reverse, under the same subjects. Without a federation, or
+// with one region, there are no entries.
+//
+// The requests are service imports: the answer of the region that serves
+// one comes back on an _R_ reply subject that NATS makes at the import, and
+// reaches the reply subject the caller chose only in the asking region. The
+// deliveries are stream imports, which keep the reply subject the mirror
+// reads its sequences from.
+//
+// FEDLINK always has the mappings of FederationLinkMappings configured: the
+// requests into this region's domain match its imports only through them. A
+// leaf link adds the domain mappings when it connects, and an options reload
+// of the bus (a route change, a TLS reload, a compaction of the reader
+// accounts, a remote or a region-list change) replaces the mappings of every
+// account with the configured ones. The embedded server adds the domain
+// mappings back after a reload, but the account without JetStream gets them
+// only through the same path as its other JetStream service imports; the
+// configured ones keep the imports of FEDLINK reachable whatever that path
+// does.
+func federationLinkConfig(c *Config) (fed, link string) {
+	var a FederationLinkAccounts
+	if c.Federation {
+		a = NewFederationLinkPlan(c.FederationRegions).Accounts(c.Region)
+	}
+	var fedExports, fedImports, linkExports, linkImports []string
+	for _, s := range a.ServiceExports {
+		fedExports = append(fedExports, serviceExportConfig(s, FederationLinkAccountName))
+		linkImports = append(linkImports, serviceImportConfig(FederationAccountName, s))
+	}
+	for _, s := range a.StreamExports {
+		fedExports = append(fedExports, streamExportConfig(s, FederationLinkAccountName))
+		linkImports = append(linkImports, streamImportConfig(FederationAccountName, s))
+	}
+	for _, s := range a.ServiceImports {
+		linkExports = append(linkExports, serviceExportConfig(s, FederationAccountName))
+		fedImports = append(fedImports, serviceImportConfig(FederationLinkAccountName, s))
+	}
+	for _, s := range a.StreamImports {
+		linkExports = append(linkExports, streamExportConfig(s, FederationAccountName))
+		fedImports = append(fedImports, streamImportConfig(FederationLinkAccountName, s))
+	}
+	fed = configList("exports", fedExports) + configList("imports", fedImports)
+
+	mappings := FederationLinkMappings(c.Region)
+	entries := make([]string, 0, len(mappings))
+	for _, src := range slices.Sorted(maps.Keys(mappings)) {
+		entries = append(entries, strconv.Quote(src)+": "+strconv.Quote(mappings[src]))
+	}
+	link = configList("exports", linkExports) + configList("imports", linkImports) +
+		", mappings: { " + strings.Join(entries, ", ") + " }"
+	return fed, link
+}
+
+// configList renders a list of the configuration as a further key of a map,
+// starting with its comma; empty without entries.
+func configList(key string, entries []string) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	return ", " + key + ": [ " + strings.Join(entries, ", ") + " ]"
+}
+
+func serviceExportConfig(subject, to string) string {
+	return "{service: " + strconv.Quote(subject) + ", accounts: [" + to + "]}"
+}
+
+func streamExportConfig(subject, to string) string {
+	return "{stream: " + strconv.Quote(subject) + ", accounts: [" + to + "]}"
+}
+
+// serviceImportConfig imports the service subject of the account from under
+// the same subject.
+func serviceImportConfig(from, subject string) string {
+	return "{service: {account: " + from + ", subject: " + strconv.Quote(subject) + "}, to: " + strconv.Quote(subject) + "}"
+}
+
+func streamImportConfig(from, subject string) string {
+	return "{stream: {account: " + from + ", subject: " + strconv.Quote(subject) + "}}"
 }
 
 // sortedSubjects sorts the subjects and drops the repeats; it never returns

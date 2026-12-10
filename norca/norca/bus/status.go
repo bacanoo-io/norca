@@ -100,10 +100,10 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		return nil, err
 	}
 	conns := st.Connections
-	// The leaves of CDC readers; the links of FEDERATION are listed apart.
+	// The leaves of CDC readers; the links of FEDLINK are listed apart.
 	if leafz, err := ns.Leafz(nil); err == nil {
 		for _, l := range leafz.Leafs {
-			if l.Account != FederationAccountName {
+			if l.Account != FederationLinkAccountName {
 				conns.Leaves++
 			}
 		}

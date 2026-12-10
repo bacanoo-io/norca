@@ -121,6 +121,15 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // single-server store carries no consumers over; the next pass makes them
 // again.
 //
+// Known limits of the links:
+//
+//   - The answers of the reads and resets come back on _R_ subjects, which
+//     the links carry for every region. A spoke can read an answer that
+//     passes the hub on its way to another spoke; it can't forge one, since
+//     an _R_ subject is answered only by the service import that made it.
+//   - The hub region is a trusted transit: the traffic between two spokes
+//     passes the servers of the hub, which see it and could hold it back.
+//
 // Nothing is done while the FEDERATION streams of this server's standalone
 // store are still to be carried over (federationCarryPending); the carry-over
 // wakes the loop once they are.
@@ -532,7 +541,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 	if err == nil {
 		info := stream.CachedInfo()
 		switch {
-		case federationMirrorOK(info, spec):
+		case federationMirrorOK(info, spec, s.config.Region):
 			return s.keepFederationMirror(ctx, js, spec, info, replicas, pass)
 		case info.Config.Mirror == nil && !isFederationOriginStream(spec.Name):
 			s.logger.Warn("federation: the stream is a source where a mirror belongs, leaving it",
@@ -563,8 +572,13 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		if stale.External != nil {
 			prefix = stale.External.APIPrefix
 		}
-		s.logger.Info("federation: replacing a mirror that follows another source",
-			"stream", spec.Name, "mirrors", stale.Name, "api_prefix", prefix, "source_region", spec.SourceRegion)
+		var durable string
+		if stale.Consumer != nil {
+			durable = stale.Consumer.Name
+		}
+		s.logger.Info("federation: replacing a mirror that follows another source or durable",
+			"stream", spec.Name, "mirrors", stale.Name, "api_prefix", prefix, "durable", durable,
+			"source_region", spec.SourceRegion)
 		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 			return fmt.Errorf("deleting the federation mirror %s: %w", spec.Name, err)
 		}
@@ -629,10 +643,29 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 
 // createFederationMirror makes the mirror of spec with the given replicas
 // (FederationStreamSpec.MirrorConfig: no subjects, MirrorDirect off, the API
-// prefix of the domain of the source's region). A generation that is not
+// prefix of the domain of the source's region, and the durable of this
+// region on the source with its delivery subject). A generation that is not
 // empty is recorded as the generation of the source.
+//
+// The durable is reset to sequence 1 first (resetFederationDurable): it keeps
+// its position across mirrors, and a new mirror starts empty, so it must be
+// delivered every message again. Without the reset a mirror made again would
+// get only what the source stores from now on. When the durable can't be
+// reset yet (the source region has not made it, or the stream, or its
+// JetStream is not up, or no answer comes over the links), no mirror is
+// made: the error is logged at debug level and the next pass tries again.
+// Any other error of the reset is returned.
 func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, generation string) error {
-	cfg := spec.MirrorConfig(replicas)
+	own := s.config.Region
+	if err := resetFederationDurable(ctx, js, spec, own, 1); err != nil {
+		if federationDurableNotReady(err) {
+			s.logger.Debug("federation: the durable of the mirror can't be reset yet, the mirror waits",
+				"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)
+			return nil
+		}
+		return err
+	}
+	cfg := spec.MirrorConfig(own, replicas)
 	if generation != "" {
 		cfg.Metadata = map[string]string{bus.MetaFederationSourceGeneration: generation}
 	}
@@ -641,6 +674,42 @@ func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStr
 	}
 	s.logger.Info("federation: mirror created", "stream", spec.Name, "source_region", spec.SourceRegion)
 	return nil
+}
+
+// resetFederationDurable resets the durable of the region own on the stream
+// of spec, in the source's region, to the sequence seq, over the federation
+// links: the request $JS.<FederationDomain(SourceRegion)>.API.CONSUMER.RESET.<stream>.<durable>,
+// which the accounts of the links carry for the durable of the pair only. js
+// must use a connection of ConnectFederation. The request goes through a
+// service import, so its answer comes back on an _R_ subject the links carry,
+// and the reply subject of the requester never leaves its server. No answer
+// within federationProbeTimeout is nats.ErrNoResponders or the deadline of
+// the context; an answer that is an error a *jetstream.APIError.
+func resetFederationDurable(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, own string, seq uint64) error {
+	durable := bus.FederationMirrorConsumer(spec.SourceRegion, own)
+	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(spec.SourceRegion))
+	if err != nil {
+		return fmt.Errorf("resetting the durable %s of the region %s: %w", durable, spec.SourceRegion, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, federationProbeTimeout)
+	defer cancel()
+	if _, err := remote.ResetConsumerToSequence(ctx, spec.Name, durable, seq); err != nil {
+		return fmt.Errorf("resetting the durable %s of the region %s to %d: %w", durable, spec.SourceRegion, seq, err)
+	}
+	return nil
+}
+
+// federationDurableNotReady reports whether a reset of a durable failed
+// because the source region is not ready for it yet: the durable or its
+// stream is not made, the JetStream of the region's account is not up, or no
+// answer came over the links. A mirror then waits for a later pass.
+func federationDurableNotReady(err error) bool {
+	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) ||
+		errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount) {
+		return true
+	}
+	var apiErr *jetstream.APIError
+	return !errors.As(err, &apiErr)
 }
 
 // federationSourceGeneration reads the generation of the source of spec, a
@@ -656,14 +725,20 @@ func federationSourceGeneration(ctx context.Context, js jetstream.JetStream, spe
 	return info.Config.Metadata[bus.MetaFederationGeneration], nil
 }
 
-// federationMirrorOK reports whether the stream follows the source of spec:
-// it mirrors the stream of that name with the API prefix of the domain of the
-// source's region, $JS.<FederationDomain(SourceRegion)>.API, which is what
-// nats.go makes of StreamSource.Domain and what the server keeps.
-func federationMirrorOK(info *jetstream.StreamInfo, spec bus.FederationStreamSpec) bool {
+// federationMirrorOK reports whether the stream follows the source of spec
+// through the durable of the region own: it mirrors the stream of that name
+// with the API prefix of the domain of the source's region,
+// $JS.<FederationDomain(SourceRegion)>.API, which is what nats.go makes of
+// StreamSource.Domain and what the server keeps, and names the durable of
+// the pair and its delivery subject. A mirror without them, or with those of
+// another pair, is made again: the links carry no other deliveries.
+func federationMirrorOK(info *jetstream.StreamInfo, spec bus.FederationStreamSpec, own string) bool {
 	m := info.Config.Mirror
 	return m != nil && m.Name == spec.Name && m.External != nil &&
-		m.External.APIPrefix == "$JS."+bus.FederationDomain(spec.SourceRegion)+".API"
+		m.External.APIPrefix == "$JS."+bus.FederationDomain(spec.SourceRegion)+".API" &&
+		m.Consumer != nil &&
+		m.Consumer.Name == bus.FederationMirrorConsumer(spec.SourceRegion, own) &&
+		m.Consumer.DeliverSubject == bus.FederationDeliverSubject(spec.SourceRegion, own, spec.Name)
 }
 
 // federationProbeTimeout bounds one read of a stream of another region.
@@ -671,9 +746,12 @@ const federationProbeTimeout = 2 * time.Second
 
 // federationStreamInfo reads the info of a stream of another region over the
 // federation links: the request $JS.<FederationDomain(region)>.API.STREAM.INFO.<stream>,
-// which the link grant allows, exact and read-only, for FED_CAPACITY_<r> and
-// FED_REGISTRY_<r> only. js must use a connection of ConnectFederation: its
-// replies come back on _NORCA_FED_INBOX.<own region>, which the links carry.
+// which the accounts of the links carry, exact and read-only, for the four
+// streams of the federation of each region: KV_fed-config, OBJ_fed-packages,
+// FED_CAPACITY_<r> and FED_REGISTRY_<r>. js must use a connection of
+// ConnectFederation. The request goes through a service import, so its
+// answer comes back on an _R_ subject the links carry, and the reply subject
+// of the requester never leaves its server.
 // The request reaches the region through whichever server of this region and
 // of the hub holds a link. The errors keep their cause in the chain: a stream
 // that is not made yet is jetstream.ErrStreamNotFound, any other answer of the

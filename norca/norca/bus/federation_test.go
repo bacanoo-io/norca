@@ -27,7 +27,6 @@ func TestFederationNames(t *testing.T) {
 
 	must.Eq(t, "fed-eu", FederationDomain("eu"))
 	must.Eq(t, "fed-eu_west", FederationDomain("eu.west"))
-	must.Eq(t, "_NORCA_FED_INBOX.us", FederationInboxPrefix("us"))
 	must.Eq(t, "FED_CAPACITY_us-east", FederationCapacityStream("us-east"))
 	must.Eq(t, "FED_REGISTRY_us-east", FederationRegistryStream("us-east"))
 	must.Eq(t, "norca.federation.capacity.ap", FederationCapacitySubject("ap"))
@@ -131,12 +130,21 @@ func TestFederationStreamSpec_Configs(t *testing.T) {
 	t.Run("mirrors differ from the sources by the mirror only", func(t *testing.T) {
 		for name, spec := range specs {
 			src := spec.SourceConfig(3)
-			mir := spec.MirrorConfig(3)
+			mir := spec.MirrorConfig("ap", 3)
 			must.Eq(t, name, mir.Name)
 			must.Len(t, 0, mir.Subjects, must.Sprintf("stream %s", name))
 			must.NotNil(t, mir.Mirror, must.Sprintf("stream %s", name))
 			must.Eq(t, name, mir.Mirror.Name)
 			must.Eq(t, FederationDomain(spec.SourceRegion), mir.Mirror.Domain)
+			// The mirror in ap follows the durable of its pair, on the
+			// delivery subject of the pair; the durable sets the position.
+			must.Eq(t, &jetstream.StreamConsumerSource{
+				Name:           FederationMirrorConsumer(spec.SourceRegion, "ap"),
+				DeliverSubject: FederationDeliverSubject(spec.SourceRegion, "ap", name),
+			}, mir.Mirror.Consumer, must.Sprintf("stream %s", name))
+			must.Eq(t, uint64(0), mir.Mirror.OptStartSeq)
+			must.Eq(t, "", mir.Mirror.FilterSubject)
+			must.Nil(t, mir.Mirror.External)
 			must.False(t, mir.MirrorDirect)
 			must.Eq(t, src.Storage, mir.Storage)
 			must.Eq(t, src.Replicas, mir.Replicas)
@@ -151,10 +159,14 @@ func TestFederationStreamSpec_Configs(t *testing.T) {
 	})
 
 	t.Run("mirror of a region stream points to its own region", func(t *testing.T) {
-		mir := specs["FED_CAPACITY_us"].MirrorConfig(1)
+		mir := specs["FED_CAPACITY_us"].MirrorConfig("eu", 1)
 		must.Eq(t, "fed-us", mir.Mirror.Domain)
-		mir = specs[FederationConfigStream].MirrorConfig(1)
+		must.Eq(t, "FEDM_us_eu", mir.Mirror.Consumer.Name)
+		must.Eq(t, "_NORCA_FEDD.us.eu.FED_CAPACITY_us", mir.Mirror.Consumer.DeliverSubject)
+		mir = specs[FederationConfigStream].MirrorConfig("us", 1)
 		must.Eq(t, "fed-eu", mir.Mirror.Domain)
+		must.Eq(t, "FEDM_eu_us", mir.Mirror.Consumer.Name)
+		must.Eq(t, "_NORCA_FEDD.eu.us.KV_fed-config", mir.Mirror.Consumer.DeliverSubject)
 	})
 
 	// Every source and mirror keeps its messages by its limits only: with
@@ -164,7 +176,7 @@ func TestFederationStreamSpec_Configs(t *testing.T) {
 	t.Run("retention is limits", func(t *testing.T) {
 		for name, spec := range specs {
 			must.Eq(t, jetstream.LimitsPolicy, spec.SourceConfig(3).Retention, must.Sprintf("source %s", name))
-			must.Eq(t, jetstream.LimitsPolicy, spec.MirrorConfig(3).Retention, must.Sprintf("mirror %s", name))
+			must.Eq(t, jetstream.LimitsPolicy, spec.MirrorConfig("ap", 3).Retention, must.Sprintf("mirror %s", name))
 		}
 	})
 }
@@ -185,8 +197,8 @@ func mustStatus(t *testing.T, s *Server) *structs.BusStatus {
 }
 
 // The account FEDERATION has the storage limit of the federation, file
-// storage only, streams of its own beside those of NORCA, and the replies of
-// the federation connection come back on the inbox prefix of the region.
+// storage only, and streams of its own beside those of NORCA. The account
+// FEDLINK of the links has no JetStream.
 func TestFederation_Account(t *testing.T) {
 	ci.Parallel(t)
 	c := federationTestConfig(t, "s1", "eu")
@@ -225,29 +237,22 @@ func TestFederation_Account(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, []string{"same.>"}, fs.CachedInfo().Config.Subjects)
 
-	// A request on the federation connection is answered below its prefix.
-	other, err := s.ConnectFederation()
+	// The link account FEDLINK is declared beside them, without JetStream.
+	link, err := s.server().LookupAccount(FederationLinkAccountName)
 	must.NoError(t, err)
-	defer other.Close()
-	seen := make(chan string, 1)
-	sub, err := other.Subscribe("probe.x", func(m *nats.Msg) { seen <- m.Reply })
+	must.False(t, link.JetStreamEnabled())
+	fedAcc, err := s.server().LookupAccount(FederationAccountName)
 	must.NoError(t, err)
-	defer sub.Unsubscribe()
-	must.NoError(t, other.Flush())
-	_, err = fed.Request("probe.x", nil, 200*time.Millisecond)
-	must.ErrorIs(t, err, nats.ErrTimeout)
-	select {
-	case reply := <-seen:
-		must.StrHasPrefix(t, "_NORCA_FED_INBOX.eu.", reply)
-	case <-time.After(5 * time.Second):
-		t.Fatal("the probe request never arrived")
-	}
+	must.True(t, fedAcc.JetStreamEnabled())
 
-	// The prefix of the connection can't be overridden by its options.
-	forced, err := s.ConnectFederation(nats.CustomInboxPrefix("_INBOX"))
+	// The federation connection keeps the inbox of NATS, or the one of its
+	// options: the answers from other regions come back on _R_ subjects of
+	// the service imports, never on a reply subject the caller chose.
+	must.StrHasPrefix(t, nats.InboxPrefix, fed.NewRespInbox())
+	own, err := s.ConnectFederation(nats.CustomInboxPrefix("_OWN"))
 	must.NoError(t, err)
-	defer forced.Close()
-	must.StrHasPrefix(t, "_NORCA_FED_INBOX.eu.", forced.NewRespInbox())
+	defer own.Close()
+	must.StrHasPrefix(t, "_OWN.", own.NewRespInbox())
 }
 
 // Without the federation the account is declared but holds no stream: it
@@ -267,6 +272,39 @@ func TestFederation_AccountWithoutFederation(t *testing.T) {
 	must.Eq(t, int64(0), info.Limits.MaxStore)
 	_, err = fjs.CreateStream(t.Context(), jetstream.StreamConfig{Name: "NONE", Subjects: []string{"none.>"}})
 	must.Error(t, err)
+}
+
+// The accounts FEDERATION and FEDLINK of a server carry the links of the
+// pairs of its region: on eu in a federation of eu, us and ap, FEDERATION
+// imports a reset, the flow control and a stream read for each of the 8
+// streams of us and ap it mirrors, 24 services, and FEDLINK imports what
+// FEDERATION exports for the 8 durables of eu's 4 streams: a reset and the
+// flow control each, and a read of each stream, 20 services. One region has
+// none: the counts are taken against a server of one region, since the
+// system account adds imports of its own.
+func TestFederation_LinkAccounts(t *testing.T) {
+	ci.Parallel(t)
+
+	counts := func(regions []string) (fed, link int) {
+		t.Helper()
+		c := federationTestConfig(t, "s1", "eu")
+		c.FederationRegions = regions
+		s := startServer(t, c, newTestAuthz().authorize)
+		waitJetStream(t, s)
+		return numServiceImports(t, s, FederationAccountName), numServiceImports(t, s, FederationLinkAccountName)
+	}
+	baseFed, baseLink := counts([]string{"eu"})
+	fed, link := counts([]string{"eu", "us", "ap"})
+	must.Eq(t, baseFed+24, fed)
+	must.Eq(t, baseLink+20, link)
+
+	// Without the federation there are none either.
+	c := testConfig(t, "s2")
+	c.FederationRegions = []string{"eu", "us", "ap"}
+	s := startServer(t, c, newTestAuthz().authorize)
+	waitJetStream(t, s)
+	must.Eq(t, baseFed, numServiceImports(t, s, FederationAccountName))
+	must.Eq(t, baseLink, numServiceImports(t, s, FederationLinkAccountName))
 }
 
 // A reload of the options of the embedded server (a route change) keeps the

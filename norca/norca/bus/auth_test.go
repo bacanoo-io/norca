@@ -21,8 +21,9 @@ import (
 
 // The kind of a grant, the kind of the connection and the account fit
 // together: a leaf node holds a leaf grant in a reader account or a
-// federation link in FEDERATION, and no other connection gets into
-// FEDERATION but the server's own federation connection.
+// federation link in FEDLINK, nothing else gets into FEDLINK, and no other
+// connection gets into FEDERATION but the server's own federation
+// connection.
 func TestAuth_GrantShape(t *testing.T) {
 	t.Parallel()
 
@@ -35,7 +36,7 @@ func TestAuth_GrantShape(t *testing.T) {
 		ok       bool
 	}{
 		// Allowed.
-		{name: "federation link", leaf: true, grant: Grant{Kind: KindFederation, Name: "us", Account: FederationAccountName}, ok: true},
+		{name: "federation link", leaf: true, grant: Grant{Kind: KindFederation, Name: "us", Account: FederationLinkAccountName}, ok: true},
 		{name: "leaf reader", leaf: true, grant: Grant{Kind: KindLeaf, Name: "r", Account: reader}, ok: true},
 		{name: "token in NORCA", grant: Grant{Kind: KindToken, Name: "t"}, ok: true},
 		{name: "token reader", grant: Grant{Kind: KindToken, Name: "t", Account: reader}, ok: true},
@@ -50,13 +51,27 @@ func TestAuth_GrantShape(t *testing.T) {
 		},
 
 		// Refused: the kind of the connection.
-		{name: "client with a federation grant", grant: Grant{Kind: KindFederation, Name: "us", Account: FederationAccountName}},
+		{name: "client with a federation grant", grant: Grant{Kind: KindFederation, Name: "us", Account: FederationLinkAccountName}},
 		{name: "client with a leaf grant", grant: Grant{Kind: KindLeaf, Name: "r", Account: reader}},
 		{name: "leaf with a token grant", leaf: true, grant: Grant{Kind: KindToken, Name: "t"}},
 		{name: "internal grant from the authorizer", grant: Grant{Kind: KindInternal, Name: "server", All: true}},
 		{name: "leaf with an internal grant", leaf: true, internal: true, grant: Grant{Kind: KindInternal, Name: "server"}},
 
 		// Refused: the account.
+		{name: "federation link in FEDERATION", leaf: true, grant: Grant{Kind: KindFederation, Name: "us", Account: FederationAccountName}},
+		{name: "token in FEDLINK", grant: Grant{Kind: KindToken, Name: "t", All: true, Account: FederationLinkAccountName}},
+		{name: "node in FEDLINK", grant: Grant{Kind: KindNode, Name: "n1", Account: FederationLinkAccountName}},
+		{name: "leaf reader in FEDLINK", leaf: true, grant: Grant{Kind: KindLeaf, Name: "r", Account: FederationLinkAccountName}},
+		{
+			name:     "server grant in FEDLINK",
+			internal: true,
+			grant:    Grant{Kind: KindInternal, Name: "server", All: true, Account: FederationLinkAccountName},
+		},
+		{
+			name:     "server federation grant in FEDLINK",
+			internal: true,
+			grant:    Grant{Kind: KindInternal, Name: "server-federation", All: true, Account: FederationLinkAccountName},
+		},
 		{name: "federation link in NORCA", leaf: true, grant: Grant{Kind: KindFederation, Name: "us"}},
 		{name: "federation link in a reader account", leaf: true, grant: Grant{Kind: KindFederation, Name: "us", Account: reader}},
 		{name: "leaf reader in FEDERATION", leaf: true, grant: Grant{Kind: KindLeaf, Name: "r", Account: FederationAccountName}},

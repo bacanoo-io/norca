@@ -55,7 +55,7 @@ func TestCarryOverAccount(t *testing.T) {
 	must.NoError(t, err)
 	_, err = obs.PutBytes(t.Context(), "1.1-digest", object)
 	must.NoError(t, err)
-	createStream(t, sjs, federationSpec(t, "eu", FederationConfigStream).MirrorConfig(1))
+	createStream(t, sjs, federationSpec(t, "eu", FederationConfigStream).MirrorConfig("us", 1))
 
 	names := []string{
 		FederationCapacityStream("us"),

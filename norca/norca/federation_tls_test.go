@@ -173,14 +173,17 @@ func TestServer_BusFederationGrant(t *testing.T) {
 	grant, err := s.busAuthorize(bus.Credentials{Leaf: true, TLS: us})
 	must.NoError(t, err)
 	must.True(t, grant.Equal(bus.FederationLinkGrant("us", fed.Regions)), must.Sprintf("%+v", grant))
+	must.Eq(t, bus.FederationLinkAccountName, grant.Account)
 
 	_, err = s.busAuthorize(bus.Credentials{Leaf: true})
 	must.ErrorContains(t, err, "no certificate")
 	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
+	// A region the list does not name gets no grant, so no link.
 	wrong := &tls.ConnectionState{PeerCertificates: federationPeer(p.busPKI, p.serverCA, "server.sa.norca")}
-	_, err = s.busAuthorize(bus.Credentials{Leaf: true, TLS: wrong})
+	refused, err := s.busAuthorize(bus.Credentials{Leaf: true, TLS: wrong})
 	must.ErrorContains(t, err, "names no region of the federation")
 	must.ErrorIs(t, err, bus.ErrFederationLinkRefused)
+	must.Nil(t, refused)
 	// A leaf with a token is a reader of the change feed.
 	_, err = s.busAuthorize(bus.Credentials{Leaf: true, Token: "secret", TLS: us})
 	must.ErrorContains(t, err, "bus.leafnodes")
@@ -368,11 +371,11 @@ func startFederationLeaf(t *testing.T, p *federationPKI, addr, dnsName string) *
 		Port:       -1,
 		StoreDir:   t.TempDir(),
 		NoSigs:     true,
-		Accounts:   []*natsserver.Account{natsserver.NewAccount(bus.FederationAccountName)},
+		Accounts:   []*natsserver.Account{natsserver.NewAccount(bus.FederationLinkAccountName)},
 		LeafNode: natsserver.LeafNodeOpts{
 			ReconnectInterval: 200 * time.Millisecond,
 			Remotes: []*natsserver.RemoteLeafOpts{{
-				LocalAccount: bus.FederationAccountName,
+				LocalAccount: bus.FederationLinkAccountName,
 				URLs:         []*url.URL{u},
 				TLS:          true,
 				TLSConfig:    tlsConf,

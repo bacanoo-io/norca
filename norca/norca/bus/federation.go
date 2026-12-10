@@ -38,11 +38,6 @@ const (
 	// DefaultFederationMaxBytes is the storage limit of the account
 	// FEDERATION; no stream of it has a limit of its own.
 	DefaultFederationMaxBytes = 1 << 30
-
-	// FederationInboxRoot is the root of the reply subjects of the
-	// connection a server opens into the account FEDERATION; the own region
-	// follows, see FederationInboxPrefix.
-	FederationInboxRoot = "_NORCA_FED_INBOX"
 )
 
 // Keys of the metadata of the FEDERATION streams.
@@ -59,12 +54,6 @@ const federationKeyValueDuplicates = 2 * time.Minute
 // is not the domain "norca-<region>" the readers of the change feed emulate.
 func FederationDomain(region string) string {
 	return "fed-" + structs.BusAssetToken(region)
-}
-
-// FederationInboxPrefix is the prefix of the reply subjects of the
-// federation connection of a server of the region.
-func FederationInboxPrefix(region string) string {
-	return FederationInboxRoot + "." + structs.BusAssetToken(region)
 }
 
 // FederationCapacityStreamPrefix and FederationRegistryStreamPrefix start the
@@ -178,16 +167,27 @@ func (f FederationStreamSpec) SourceConfig(replicas int) jetstream.StreamConfig 
 	return cfg
 }
 
-// MirrorConfig is the configuration of the stream in a region that follows
+// MirrorConfig is the configuration of the stream in region own that follows
 // the source in SourceRegion. It is the source configuration without
 // subjects: a promotion only adds the subjects, and JetStream does not let
 // DenyDelete be turned off later.
-func (f FederationStreamSpec) MirrorConfig(replicas int) jetstream.StreamConfig {
+//
+// The mirror follows the durable of its pair on the source,
+// FederationMirrorConsumer(SourceRegion, own), which delivers to
+// FederationDeliverSubject(SourceRegion, own, Name): the source makes and
+// owns the durable, and the mirror only resets it, so no consumer is ever
+// made over a link. It has no start sequence and no filter: the durable's
+// position decides where it starts.
+func (f FederationStreamSpec) MirrorConfig(own string, replicas int) jetstream.StreamConfig {
 	cfg := f.SourceConfig(replicas)
 	cfg.Subjects = nil
 	cfg.Mirror = &jetstream.StreamSource{
 		Name:   f.Name,
 		Domain: FederationDomain(f.SourceRegion),
+		Consumer: &jetstream.StreamConsumerSource{
+			Name:           FederationMirrorConsumer(f.SourceRegion, own),
+			DeliverSubject: FederationDeliverSubject(f.SourceRegion, own, f.Name),
+		},
 	}
 	return cfg
 }
@@ -195,71 +195,15 @@ func (f FederationStreamSpec) MirrorConfig(replicas int) jetstream.StreamConfig 
 // FederationLinkDeny lists the subjects a federation link never carries,
 // whatever its allow lists say: those of the object stores ($O.>) and of the
 // buckets ($KV.>), and those of the capacity and registry streams. A mirror
-// gets their messages as deliveries ($JS.M.>), the original subject in the
-// reply. The spokes hold the list as the static denies of their remote.
+// gets their messages as deliveries of its durable, on the delivery subject
+// of its pair. The spokes hold the list as the static denies of their
+// remote.
 func FederationLinkDeny() []string {
 	return []string{"$O.>", "$KV.>", "norca.federation.>"}
 }
 
-// FederationLinkGrant is the grant of the leaf node link of the region name
-// into the account FEDERATION of the hub. Its allow lists are the mirror
-// plumbing of the named FEDERATION streams towards the domain of every
-// region of the federation (not only the origin's, so an origin change
-// leaves the grant as it is): consumer creates and deletes, the replies
-// ($JSC.R), the deliveries ($JS.M) and the flow control ($JS.FC); the exact
-// stream info requests of the capacity and registry streams; and the replies
-// of those reads below FederationInboxRoot. _NORCA_INBOX is never allowed.
-//
-// The publish and the subscribe list are the same: the hub registers them for
-// the leaf, sends them to the spoke, which enforces them on its side, and
-// reverses them inside the hub. The regions are sorted and deduplicated and
-// so are the lists, so the same set of regions gives an Equal grant.
-//
-// The grant checks the subjects of messages, not their reply subjects: a
-// known limit of the links, to be hardened in phase F1d.
-func FederationLinkGrant(name string, regions []string) *Grant {
-	sorted := slices.Clone(regions)
-	slices.Sort(sorted)
-	sorted = slices.Compact(sorted)
-
-	allow := []string{}
-	for _, r := range sorted {
-		api := "$JS." + FederationDomain(r) + ".API."
-		streams := []string{
-			FederationPackagesStream,
-			FederationConfigStream,
-			FederationCapacityStream(r),
-			FederationRegistryStream(r),
-		}
-		for _, stream := range streams {
-			allow = append(allow,
-				api+"CONSUMER.CREATE."+stream,
-				api+"CONSUMER.CREATE."+stream+".>",
-				api+"CONSUMER.DELETE."+stream+".>",
-			)
-		}
-		allow = append(allow,
-			api+"STREAM.INFO."+FederationCapacityStream(r),
-			api+"STREAM.INFO."+FederationRegistryStream(r),
-		)
-	}
-	allow = append(allow, "$JSC.R.>", "$JS.M.>", "$JS.FC.>", FederationInboxRoot+".>")
-	slices.Sort(allow)
-	allow = slices.Compact(allow)
-
-	return &Grant{
-		Kind:          KindFederation,
-		Name:          name,
-		Account:       FederationAccountName,
-		Publish:       allow,
-		Subscribe:     slices.Clone(allow),
-		PublishDeny:   FederationLinkDeny(),
-		SubscribeDeny: FederationLinkDeny(),
-	}
-}
-
 // FederationRemote is the leaf node remote of a server of a spoke region to
-// the servers of the origin, in the account FEDERATION.
+// the servers of the origin, in the account FEDLINK.
 type FederationRemote struct {
 	// Origin is the region of the hub.
 	Origin string
@@ -333,7 +277,7 @@ func (r *FederationRemote) clone() *FederationRemote {
 }
 
 // leafRemote is the NATS remote of the federation remote: bound to the
-// account FEDERATION on both ends, with the static deny lists of the spoke
+// account FEDLINK on both ends, with the static deny lists of the spoke
 // (FederationLinkDeny); the allow lists come from the hub's grant.
 func (r *FederationRemote) leafRemote() (*natsserver.RemoteLeafOpts, error) {
 	urls := sortedURLs(r.URLs)
@@ -357,7 +301,7 @@ func (r *FederationRemote) leafRemote() (*natsserver.RemoteLeafOpts, error) {
 		parsed = append(parsed, p)
 	}
 	return &natsserver.RemoteLeafOpts{
-		LocalAccount: FederationAccountName,
+		LocalAccount: FederationLinkAccountName,
 		URLs:         parsed,
 		TLS:          r.TLS != nil,
 		TLSConfig:    r.TLS,
@@ -367,7 +311,7 @@ func (r *FederationRemote) leafRemote() (*natsserver.RemoteLeafOpts, error) {
 	}, nil
 }
 
-// SetFederationRemote sets the leaf node remote of the account FEDERATION;
+// SetFederationRemote sets the leaf node remote of the account FEDLINK;
 // nil removes it. A remote Equal to the current one changes nothing. Any
 // other is an options reload of the embedded server, which reconnects the
 // server's clients once; a change of the URLs replaces the remote, so its
@@ -420,6 +364,48 @@ func (s *Server) FederationRemote() *FederationRemote {
 	return s.fedRemote.clone()
 }
 
+// SetFederationRegions applies a new region list of the federation to the
+// accounts FEDERATION and FEDLINK: their exports and imports, made from the
+// plan of the list (FederationLinkPlan). The regions are sorted and
+// deduplicated; the same set changes nothing and returns nil.
+//
+// A new set is an options reload of the embedded server with the accounts of
+// the new list. NATS updates the configured accounts in place and keeps the
+// leaf links, and the clients of the server reconnect, as on every reload of
+// the bus. The new list is kept for every later reload and for a restart of
+// the bus clustered. Whether a link's grant still fits the new list is for
+// the caller to check (Revalidate).
+func (s *Server) SetFederationRegions(regions []string) error {
+	sorted := slices.Clone(regions)
+	slices.Sort(sorted)
+	sorted = slices.Compact(sorted)
+
+	s.routesLock.Lock()
+	defer s.routesLock.Unlock()
+	current := slices.Clone(s.config.FederationRegions)
+	slices.Sort(current)
+	if slices.Equal(slices.Compact(current), sorted) {
+		return nil
+	}
+	cfg := s.config.Copy()
+	cfg.FederationRegions = sorted
+	accounts, err := newAccounts(cfg)
+	if err != nil {
+		return err
+	}
+	opts := s.opts.Clone()
+	opts.Accounts = accounts
+	if err := s.reload(s.ns, opts); err != nil {
+		return fmt.Errorf("bus: reloading the accounts of the federation regions: %w", err)
+	}
+	s.nsLock.Lock()
+	s.opts = opts
+	s.config.FederationRegions = sorted
+	s.nsLock.Unlock()
+	s.logger.Info("federation regions set; the clients of the bus reconnect", "regions", sorted)
+	return nil
+}
+
 // federationRemotes are the leaf remotes of the current federation remote,
 // for a server being started; the caller holds routesLock.
 func (s *Server) federationRemotes() ([]*natsserver.RemoteLeafOpts, error) {
@@ -433,7 +419,7 @@ func (s *Server) federationRemotes() ([]*natsserver.RemoteLeafOpts, error) {
 	return []*natsserver.RemoteLeafOpts{remote}, nil
 }
 
-// FederationLink is a leaf node link of the account FEDERATION.
+// FederationLink is a leaf node link of the account FEDLINK.
 type FederationLink struct {
 	// Region is the region at the other end: the origin for the outgoing
 	// link of a spoke, the region of the grant for an incoming one (empty
@@ -456,10 +442,10 @@ type FederationLink struct {
 	ID uint64
 }
 
-// FederationLinks lists the leaf node links of the account FEDERATION of
-// this server, by region and server.
+// FederationLinks lists the leaf node links of the account FEDLINK of this
+// server, by region and server.
 func (s *Server) FederationLinks() []FederationLink {
-	leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+	leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationLinkAccountName})
 	if err != nil {
 		// Leafz does not fail in nats-server 2.15.
 		s.logger.Debug("listing the federation links failed", "error", err)

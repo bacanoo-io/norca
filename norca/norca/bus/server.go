@@ -67,9 +67,10 @@ type Server struct {
 	storeAside bool
 
 	// nsLock guards the embedded server, replaced when the bus becomes
-	// clustered. ns, opts, clustered, fedRemote and the TLS of config change
-	// only under routesLock as well, so a holder of routesLock reads them
-	// without nsLock; opts is used under routesLock only.
+	// clustered. ns, opts, clustered, fedRemote, and the TLS and the
+	// federation regions of config change only under routesLock as well, so
+	// a holder of routesLock reads them without nsLock; opts is used under
+	// routesLock only.
 	nsLock    sync.RWMutex
 	ns        *natsserver.Server
 	opts      *natsserver.Options
@@ -361,7 +362,24 @@ func (s *Server) SetRoutes(addrs []string) error {
 // connections the custom authentication registered (it does not know their
 // users) and keeps the leaf nodes in their deleted accounts, where they reach
 // none of their imports; closeStaleReaders closes those.
+//
+// nats-server validates the options of every leaf remote on a reload and
+// normalizes them in place (their compression), while the open link of a
+// remote reads the ones it was dialed with; Options.Clone shares the
+// remotes. So each remote of opts is replaced by a copy first, and a reload
+// never writes on a remote an open link reads. The routes are sorted in
+// place as well (routeURLs keeps them sorted), so they get a slice of their
+// own too.
 func (s *Server) reload(ns *natsserver.Server, opts *natsserver.Options) error {
+	opts.Routes = slices.Clone(opts.Routes)
+	if len(opts.LeafNode.Remotes) > 0 {
+		remotes := make([]*natsserver.RemoteLeafOpts, len(opts.LeafNode.Remotes))
+		for i, r := range opts.LeafNode.Remotes {
+			c := *r
+			remotes[i] = &c
+		}
+		opts.LeafNode.Remotes = remotes
+	}
 	s.readerLock.Lock()
 	s.reloading = true
 	s.readerLock.Unlock()
@@ -478,6 +496,10 @@ func (s *Server) StandaloneStoreDir() string {
 // JetStream without a configured route, and a server started before its
 // peers are known has none yet. NATS recognizes and drops the route to
 // itself; JetStream then waits for a real peer.
+//
+// The URLs are sorted as a reload compares them: nats-server sorts the
+// routes of the old and the new options in place, and the old ones are
+// those its route goroutines read, so they must need no reordering.
 func (s *Server) routeURLs(addrs []string) []*url.URL {
 	self := net.JoinHostPort(s.selfIP(), strconv.Itoa(s.config.ClusterPort))
 	routes := []*url.URL{{Scheme: "nats-route", Host: self}}
@@ -486,6 +508,7 @@ func (s *Server) routeURLs(addrs []string) []*url.URL {
 			routes = append(routes, &url.URL{Scheme: "nats-route", Host: a})
 		}
 	}
+	slices.SortFunc(routes, func(a, b *url.URL) int { return strings.Compare(a.String(), b.String()) })
 	return routes
 }
 
@@ -520,11 +543,11 @@ func (s *Server) Connect(options ...nats.Option) (*nats.Conn, error) {
 
 // ConnectFederation opens an in-process connection of the Norca server into
 // the account FEDERATION with full rights, like Connect for the account
-// NORCA. Its replies come back on the inbox prefix of the region
-// (FederationInboxPrefix), which the links of the federation carry and
-// _NORCA_INBOX never is; the prefix is set after the options of the caller
-// and can't be overridden. Every federation connection of the server uses
-// it.
+// NORCA. Its requests to other regions cross the links as service imports
+// of FEDERATION: NATS gives each an _R_ reply subject at the import, the
+// answer comes back on it, and only this region's FEDLINK hands it to the
+// reply subject the connection chose. So no reply subject a caller chooses
+// ever crosses a link, and the connection keeps the inbox of its options.
 func (s *Server) ConnectFederation(options ...nats.Option) (*nats.Conn, error) {
 	options = append([]nats.Option{
 		nats.InProcessServer(s),
@@ -532,7 +555,6 @@ func (s *Server) ConnectFederation(options ...nats.Option) (*nats.Conn, error) {
 		nats.Name("norca-server-federation"),
 		nats.MaxReconnects(-1),
 	}, options...)
-	options = append(options, nats.CustomInboxPrefix(FederationInboxPrefix(s.config.Region)))
 	return nats.Connect("", options...)
 }
 

@@ -24,8 +24,9 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-// A stream follows the source of spec only when it mirrors the stream of
-// that name in the domain of the source's region.
+// A stream in us follows the source of spec only when it mirrors the stream
+// of that name in the domain of the source's region, through the durable of
+// the pair ap to us on its delivery subject.
 func TestFederationMirrorOK(t *testing.T) {
 	ci.Parallel(t)
 
@@ -34,11 +35,17 @@ func TestFederationMirrorOK(t *testing.T) {
 		Subjects:     []string{bus.FederationCapacitySubject("ap")},
 		SourceRegion: "ap",
 	}
+	durable := func(own string) *jetstream.StreamConsumerSource {
+		return &jetstream.StreamConsumerSource{
+			Name:           bus.FederationMirrorConsumer("ap", own),
+			DeliverSubject: bus.FederationDeliverSubject("ap", own, spec.Name),
+		}
+	}
 	// The server keeps the domain of a mirror as the API prefix nats.go made
 	// of it.
-	mirror := func(name, prefix string) jetstream.StreamConfig {
-		cfg := spec.MirrorConfig(1)
-		cfg.Mirror = &jetstream.StreamSource{Name: name}
+	mirror := func(name, prefix string, consumer *jetstream.StreamConsumerSource) jetstream.StreamConfig {
+		cfg := spec.MirrorConfig("us", 1)
+		cfg.Mirror = &jetstream.StreamSource{Name: name, Consumer: consumer}
 		if prefix != "" {
 			cfg.Mirror.External = &jetstream.ExternalStream{APIPrefix: prefix}
 		}
@@ -49,15 +56,19 @@ func TestFederationMirrorOK(t *testing.T) {
 		cfg  jetstream.StreamConfig
 		want bool
 	}{
-		{"mirror of the domain of the source", mirror(spec.Name, "$JS.fed-ap.API"), true},
-		{"mirror of another domain", mirror(spec.Name, "$JS.fed-eu.API"), false},
-		{"mirror in the own domain", mirror(spec.Name, ""), false},
-		{"mirror of another stream", mirror(bus.FederationCapacityStream("us"), "$JS.fed-ap.API"), false},
+		{"mirror of the domain of the source through the durable of the pair", mirror(spec.Name, "$JS.fed-ap.API", durable("us")), true},
+		{"mirror without a durable", mirror(spec.Name, "$JS.fed-ap.API", nil), false},
+		{"mirror through the durable of another region", mirror(spec.Name, "$JS.fed-ap.API", durable("eu")), false},
+		{"mirror through the durable of the pair on another delivery subject", mirror(spec.Name, "$JS.fed-ap.API",
+			&jetstream.StreamConsumerSource{Name: bus.FederationMirrorConsumer("ap", "us"), DeliverSubject: "elsewhere"}), false},
+		{"mirror of another domain", mirror(spec.Name, "$JS.fed-eu.API", durable("us")), false},
+		{"mirror in the own domain", mirror(spec.Name, "", durable("us")), false},
+		{"mirror of another stream", mirror(bus.FederationCapacityStream("us"), "$JS.fed-ap.API", durable("us")), false},
 		{"source", spec.SourceConfig(1), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			must.Eq(t, tc.want, federationMirrorOK(&jetstream.StreamInfo{Config: tc.cfg}, spec))
+			must.Eq(t, tc.want, federationMirrorOK(&jetstream.StreamInfo{Config: tc.cfg}, spec, "us"))
 		})
 	}
 }
@@ -149,6 +160,58 @@ func checkFederationStreams(ctx context.Context, s *Server, js jetstream.JetStre
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		return fmt.Errorf("%s: streams %v, want %v", region, got, want)
+	}
+	return nil
+}
+
+// mirrorEqualsSource checks that the mirror of stream dst sees holds what its
+// source in src holds: the same last sequence; at every sequence from the
+// source's first to its last the same subject and data, or no message in
+// both (a deleted message, or the marker of a skip, is not found); and no
+// message below the source's first sequence, where the source holds none.
+func mirrorEqualsSource(ctx context.Context, src, dst jetstream.JetStream, stream string) error {
+	source, err := src.Stream(ctx, stream)
+	if err != nil {
+		return fmt.Errorf("source %s: %w", stream, err)
+	}
+	mirror, err := dst.Stream(ctx, stream)
+	if err != nil {
+		return fmt.Errorf("mirror %s: %w", stream, err)
+	}
+	sinfo, err := source.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("source %s: %w", stream, err)
+	}
+	minfo, err := mirror.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("mirror %s: %w", stream, err)
+	}
+	first, last := sinfo.State.FirstSeq, sinfo.State.LastSeq
+	if minfo.State.LastSeq != last {
+		return fmt.Errorf("mirror %s has the last sequence %d, the source %d", stream, minfo.State.LastSeq, last)
+	}
+	for seq := minfo.State.FirstSeq; seq > 0 && seq < first; seq++ {
+		if _, err := mirror.GetMsg(ctx, seq); !errors.Is(err, jetstream.ErrMsgNotFound) {
+			return fmt.Errorf("mirror %s holds the sequence %d below the first %d of the source: %v", stream, seq, first, err)
+		}
+	}
+	for seq := max(first, 1); seq <= last; seq++ {
+		want, werr := source.GetMsg(ctx, seq)
+		if werr != nil && !errors.Is(werr, jetstream.ErrMsgNotFound) {
+			return fmt.Errorf("source %s sequence %d: %w", stream, seq, werr)
+		}
+		got, gerr := mirror.GetMsg(ctx, seq)
+		if gerr != nil && !errors.Is(gerr, jetstream.ErrMsgNotFound) {
+			return fmt.Errorf("mirror %s sequence %d: %w", stream, seq, gerr)
+		}
+		switch {
+		case werr != nil && gerr != nil:
+		case werr != nil || gerr != nil:
+			return fmt.Errorf("%s sequence %d: in the source %v, in the mirror %v", stream, seq, werr == nil, gerr == nil)
+		case want.Subject != got.Subject || !bytes.Equal(want.Data, got.Data):
+			return fmt.Errorf("%s sequence %d: the mirror holds %s %q, the source %s %q",
+				stream, seq, got.Subject, got.Data, want.Subject, want.Data)
+		}
 	}
 	return nil
 }
@@ -256,6 +319,23 @@ func TestFederation_MirrorsFollow(t *testing.T) {
 	js := federationJSByRegion(t, servers)
 	ctx := t.Context()
 	waitFederationStreams(t, servers, js, "eu", regions)
+
+	// Every mirror in the spokes, the registries included, follows the
+	// durable of its pair on the source.
+	for _, region := range []string{"us", "ap"} {
+		for _, spec := range bus.FederationStreamSpecs("eu", regions) {
+			if spec.SourceRegion == region {
+				continue
+			}
+			stream, err := js[region].Stream(ctx, spec.Name)
+			must.NoError(t, err)
+			m := stream.CachedInfo().Config.Mirror
+			must.NotNil(t, m, must.Sprintf("%s in %s", spec.Name, region))
+			must.NotNil(t, m.Consumer, must.Sprintf("%s in %s", spec.Name, region))
+			must.Eq(t, bus.FederationMirrorConsumer(spec.SourceRegion, region), m.Consumer.Name,
+				must.Sprintf("%s in %s", spec.Name, region))
+		}
+	}
 
 	// A pointer and its object of 300 KiB, put in the origin.
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 300<<10/16)

@@ -218,7 +218,7 @@ func TestFederation_UpdateKeepsMetadata(t *testing.T) {
 		Subjects:     []string{bus.FederationCapacitySubject("us")},
 		SourceRegion: "eu",
 	}
-	_, err = js.CreateStream(t.Context(), mirror.MirrorConfig(1))
+	_, err = js.CreateStream(t.Context(), mirror.MirrorConfig("eu", 1))
 	must.NoError(t, err)
 	_, err = ensureFederationSource(t.Context(), js, mirror, 1)
 	must.ErrorIs(t, err, errFederationMirror)
@@ -624,7 +624,7 @@ func TestFederationKeepMirror(t *testing.T) {
 	zz := federationSpecNamed(t, "eu", []string{"eu", "zz"}, bus.FederationCapacityStream("zz"))
 	zzRegistry := federationSpecNamed(t, "eu", []string{"eu", "zz"}, bus.FederationRegistryStream("zz"))
 	for _, spec := range []bus.FederationStreamSpec{zz, zzRegistry} {
-		cfg := spec.MirrorConfig(1)
+		cfg := spec.MirrorConfig("eu", 1)
 		cfg.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
 		_, err := js.CreateStream(ctx, cfg)
 		must.NoError(t, err)
@@ -634,7 +634,7 @@ func TestFederationKeepMirror(t *testing.T) {
 	after := streamInfo(zz.Name)
 	must.Eq(t, before.Created, after.Created)
 	must.Eq(t, "G", after.Config.Metadata[bus.MetaFederationSourceGeneration])
-	must.True(t, federationMirrorOK(after, zz))
+	must.True(t, federationMirrorOK(after, zz, "eu"))
 	must.Eq(t, map[string]bool{"zz": false}, pass.ready)
 
 	must.NoError(t, s.keepFederationMirror(ctx, js, zzRegistry, streamInfo(zzRegistry.Name), 1, pass))
@@ -647,7 +647,7 @@ func TestFederationKeepMirror(t *testing.T) {
 		delete(c.Metadata, bus.MetaFederationGeneration)
 	}))
 	source := streamInfo(capacity.Name)
-	recorded := capacity.MirrorConfig(1)
+	recorded := capacity.MirrorConfig("eu", 1)
 	recorded.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
 	must.NoError(t, s.keepFederationMirror(ctx, js, capacity, &jetstream.StreamInfo{Config: recorded}, 1, pass))
 	kept := streamInfo(capacity.Name)
@@ -661,7 +661,7 @@ func TestFederationKeepMirror(t *testing.T) {
 		Subjects:     []string{bus.FederationCapacitySubject("yy")},
 		SourceRegion: "eu",
 	}
-	recorded = missing.MirrorConfig(1)
+	recorded = missing.MirrorConfig("eu", 1)
 	recorded.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
 	must.NoError(t, s.keepFederationMirror(ctx, js, missing, &jetstream.StreamInfo{Config: recorded}, 1, pass))
 	_, err := js.Stream(ctx, missing.Name)

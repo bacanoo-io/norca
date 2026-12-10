@@ -89,8 +89,12 @@ func (s *Server) signalFederationRemote() {
 // reloadFederation applies a changed federation block. Adding or removing the
 // whole block needs a restart, since the leaf listener of the bus can't be
 // started or stopped by a NATS reload: it only warns. Otherwise the new keys
-// apply at once, and the bus connections are validated again when the grant
-// of the links changed.
+// apply at once. When the set of regions changed, the accounts of the bus
+// get the links of the new pairs (SetFederationRegions: the clients of the
+// bus reconnect, the links stay), and the bus connections are validated
+// again, since the grant of a link follows the set too. A failed reload of
+// the accounts is logged and returned; the connections are validated all
+// the same.
 func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 	s.federation.l.Lock()
 	old := s.federation.cfg
@@ -108,10 +112,16 @@ func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 
 	s.signalFederationRemote()
 	s.signalFederationReconcile()
-	if federationGrantChanged(old, cfg) && s.bus != nil {
-		s.bus.Revalidate()
+	if !federationGrantChanged(old, cfg) || s.bus == nil {
+		return nil
 	}
-	return nil
+	var errs error
+	if err := s.bus.SetFederationRegions(cfg.Regions); err != nil {
+		s.logger.Error("failed to set the federation regions of the bus", "regions", cfg.Regions, "error", err)
+		errs = errors.Join(errs, err)
+	}
+	s.bus.Revalidate()
+	return errs
 }
 
 // federationGrantChanged reports whether the grant of the links differs: it

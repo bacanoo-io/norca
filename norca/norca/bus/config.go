@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -137,6 +138,12 @@ type Config struct {
 	// the whole limit on every server, which over-books and is safe.
 	FederationMaxBytes int64
 
+	// FederationRegions is the region list of the federation block. The
+	// accounts FEDERATION and FEDLINK carry the links of the pairs of these
+	// regions (FederationLinkPlan); it counts only when Federation is on.
+	// SetFederationRegions changes it on a running bus.
+	FederationRegions []string
+
 	// JetStreamDomain is the JetStream domain of the server; empty keeps
 	// the NATS default.
 	JetStreamDomain string
@@ -227,6 +234,7 @@ func (c *Config) Copy() *Config {
 	}
 	nc := *c
 	nc.Events.Topics = append([]string(nil), c.Events.Topics...)
+	nc.FederationRegions = slices.Clone(c.FederationRegions)
 	return &nc
 }
 

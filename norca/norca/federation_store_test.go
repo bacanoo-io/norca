@@ -179,7 +179,7 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 			}
 			spec := specs[name]
 			mirror := spec.SourceRegion != "us"
-			if mirror != federationMirrorOK(info, spec) || (!mirror && info.Config.Mirror != nil) {
+			if mirror != federationMirrorOK(info, spec, "us") || (!mirror && info.Config.Mirror != nil) {
 				return fmt.Errorf("us: %s has the mirror %+v, want a mirror: %v", name, info.Config.Mirror, mirror)
 			}
 		}
@@ -389,6 +389,14 @@ func TestFederation_GenerationRecreatesMirror(t *testing.T) {
 		}
 		return checkFederationStreams(ctx, eu, js["eu"], "eu", regions)
 	})
+	// The new mirror holds what the source holds, every message of it: its
+	// durable was reset to the start before the mirror was made.
+	must.NoError(t, mirrorEqualsSource(ctx, js["us"], js["eu"], name))
+	sourceState, _, err := federationStreamState(ctx, js["us"], name)
+	must.NoError(t, err)
+	mirrorState, _, err := federationStreamState(ctx, js["eu"], name)
+	must.NoError(t, err)
+	must.Eq(t, sourceState.Msgs, mirrorState.Msgs)
 
 	// Further passes leave the new mirror as it is (the loop runs every
 	// second).

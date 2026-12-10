@@ -4,7 +4,10 @@
 package bus
 
 import (
+	"bytes"
 	"cmp"
+	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -22,69 +25,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
-
-func TestFederationLinkGrant_Subjects(t *testing.T) {
-	t.Parallel()
-
-	regions := []string{"eu", "us", "ap"}
-	g := FederationLinkGrant("us", regions)
-	must.Eq(t, KindFederation, g.Kind)
-	must.Eq(t, "us", g.Name)
-	must.Eq(t, FederationAccountName, g.Account)
-	must.False(t, g.All)
-	must.Eq(t, "", g.Inbox)
-
-	must.SliceContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.KV_fed-config")
-	must.SliceContains(t, g.Publish, "$JS.fed-ap.API.STREAM.INFO.FED_CAPACITY_ap")
-	must.SliceContains(t, g.Publish, "_NORCA_FED_INBOX.>")
-	must.SliceNotContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.FED_CAPACITY_eu")
-	must.SliceNotContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.FED_CAPACITY_eu.>")
-	for _, subject := range g.Publish {
-		must.StrNotContains(t, subject, "STREAM.INFO."+FederationPackagesStream)
-		first, _, _ := strings.Cut(subject, ".")
-		must.NotEq(t, InternalInboxPrefix, first, must.Sprintf("subject %s", subject))
-	}
-	must.True(t, slices.IsSorted(g.Publish))
-	// Three regions: four streams with three consumer subjects and two
-	// stream reads each, and the replies, deliveries, flow control and
-	// inboxes.
-	must.Len(t, 3*(4*3+2)+4, g.Publish)
-
-	must.Eq(t, g.Publish, g.Subscribe)
-	deny := []string{"$O.>", "$KV.>", "norca.federation.>"}
-	must.Eq(t, deny, g.PublishDeny)
-	must.Eq(t, deny, g.SubscribeDeny)
-
-	// The same set of regions in another order, or with a duplicate, is the
-	// same grant.
-	must.True(t, g.Equal(FederationLinkGrant("us", []string{"ap", "eu", "us"})))
-	must.True(t, g.Equal(FederationLinkGrant("us", []string{"us", "ap", "eu", "us"})))
-	must.False(t, g.Equal(FederationLinkGrant("ap", regions)))
-	must.False(t, g.Equal(FederationLinkGrant("us", []string{"eu", "us"})))
-
-	// The full list of one region.
-	one := FederationLinkGrant("us", []string{"eu"})
-	must.Eq(t, []string{
-		"$JS.FC.>",
-		"$JS.M.>",
-		"$JS.fed-eu.API.CONSUMER.CREATE.FED_CAPACITY_eu",
-		"$JS.fed-eu.API.CONSUMER.CREATE.FED_CAPACITY_eu.>",
-		"$JS.fed-eu.API.CONSUMER.CREATE.FED_REGISTRY_eu",
-		"$JS.fed-eu.API.CONSUMER.CREATE.FED_REGISTRY_eu.>",
-		"$JS.fed-eu.API.CONSUMER.CREATE.KV_fed-config",
-		"$JS.fed-eu.API.CONSUMER.CREATE.KV_fed-config.>",
-		"$JS.fed-eu.API.CONSUMER.CREATE.OBJ_fed-packages",
-		"$JS.fed-eu.API.CONSUMER.CREATE.OBJ_fed-packages.>",
-		"$JS.fed-eu.API.CONSUMER.DELETE.FED_CAPACITY_eu.>",
-		"$JS.fed-eu.API.CONSUMER.DELETE.FED_REGISTRY_eu.>",
-		"$JS.fed-eu.API.CONSUMER.DELETE.KV_fed-config.>",
-		"$JS.fed-eu.API.CONSUMER.DELETE.OBJ_fed-packages.>",
-		"$JS.fed-eu.API.STREAM.INFO.FED_CAPACITY_eu",
-		"$JS.fed-eu.API.STREAM.INFO.FED_REGISTRY_eu",
-		"$JSC.R.>",
-		"_NORCA_FED_INBOX.>",
-	}, one.Publish)
-}
 
 // The durable of a pair has the same configuration on every stream kind.
 func TestFederationDurableConfig(t *testing.T) {
@@ -574,11 +514,16 @@ func (f *federationTree) remote(region string) *FederationRemote {
 func startFederationTree(t *testing.T) *federationTree {
 	t.Helper()
 	authz := federationAuthz{regions: federationLinkRegions}
-	hub := federationTestConfig(t, "eu1", "eu")
+	config := func(name, region string) *Config {
+		c := federationTestConfig(t, name, region)
+		c.FederationRegions = federationLinkRegions
+		return c
+	}
+	hub := config("eu1", "eu")
 	tree := &federationTree{
 		eu:      startServer(t, hub, authz.authorize),
-		us:      startServer(t, federationTestConfig(t, "us1", "us"), authz.authorize),
-		ap:      startServer(t, federationTestConfig(t, "ap1", "ap"), authz.authorize),
+		us:      startServer(t, config("us1", "us"), authz.authorize),
+		ap:      startServer(t, config("ap1", "ap"), authz.authorize),
 		hubAddr: net.JoinHostPort(hub.BindAddr, strconv.Itoa(hub.LeafNodes.Port)),
 	}
 	for _, s := range tree.servers() {
@@ -607,34 +552,44 @@ func startFederationTree(t *testing.T) *federationTree {
 }
 
 // waitFederationLeafs waits until the server has n leaf connections in the
-// account FEDERATION.
+// account FEDLINK.
 func waitFederationLeafs(t *testing.T, s *Server, n int) {
 	t.Helper()
 	eventually(t, federationLinkTimeout, func() error {
-		leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+		leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationLinkAccountName})
 		if err != nil {
 			return err
 		}
 		if len(leafz.Leafs) != n {
-			return fmt.Errorf("%s: %d FEDERATION leaf connections, want %d", s.config.ServerName, len(leafz.Leafs), n)
+			return fmt.Errorf("%s: %d FEDLINK leaf connections, want %d", s.config.ServerName, len(leafz.Leafs), n)
 		}
 		return nil
 	})
 }
 
 // federationLeafID is the ID of the leaf connection of the server in the
-// account FEDERATION whose other end is the named server.
+// account FEDLINK whose other end is the named server.
 func federationLeafID(t *testing.T, s *Server, peer string) uint64 {
 	t.Helper()
-	leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+	leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationLinkAccountName})
 	must.NoError(t, err)
 	for _, l := range leafz.Leafs {
 		if l.Name == peer {
 			return l.ID
 		}
 	}
-	t.Fatalf("%s has no FEDERATION leaf connection to %s", s.config.ServerName, peer)
+	t.Fatalf("%s has no FEDLINK leaf connection to %s", s.config.ServerName, peer)
 	return 0
+}
+
+// federationMirror makes the mirror of spec in the region dstRegion: the
+// durable of the pair on the source in src, as the source's region does,
+// then the mirror in dst, which follows it.
+func federationMirror(t *testing.T, src, dst jetstream.JetStream, spec FederationStreamSpec, dstRegion string) {
+	t.Helper()
+	_, err := src.CreatePushConsumer(t.Context(), spec.Name, FederationDurableConfig(spec.SourceRegion, dstRegion, spec.Name))
+	must.NoError(t, err)
+	createStream(t, dst, spec.MirrorConfig(dstRegion, 1))
 }
 
 func federationJetStream(t *testing.T, s *Server) (*nats.Conn, jetstream.JetStream) {
@@ -752,7 +707,7 @@ func TestFederationLink_MirrorThroughHub(t *testing.T) {
 	createStream(t, eujs, spec.SourceConfig(1))
 	_, err := eujs.Publish(t.Context(), "$KV.fed-config.other", []byte("first"))
 	must.NoError(t, err)
-	createStream(t, usjs, spec.MirrorConfig(1))
+	federationMirror(t, eujs, usjs, spec, "us")
 
 	ack, err := eujs.Publish(t.Context(), "$KV.fed-config.current", []byte("pointer"))
 	must.NoError(t, err)
@@ -775,7 +730,7 @@ func TestFederationLink_SpokeToSpoke(t *testing.T) {
 	_, usjs := federationJetStream(t, tree.us)
 
 	stream := FederationCapacityStream("ap")
-	createStream(t, usjs, federationSpec(t, "eu", stream).MirrorConfig(1))
+	federationMirror(t, apjs, usjs, federationSpec(t, "eu", stream), "us")
 	for i := range 3 {
 		_, err := apjs.Publish(t.Context(), FederationCapacitySubject("ap"), []byte("capacity-"+strconv.Itoa(i+1)))
 		must.NoError(t, err)
@@ -789,9 +744,10 @@ func TestFederationLink_SpokeToSpoke(t *testing.T) {
 	must.Eq(t, "capacity-3", string(msg.Data))
 }
 
-// The grant allows the plumbing towards the domain of every region of the
-// list, not only the origin's: a bucket whose source is in a spoke is
-// mirrored in the other spoke and in the hub with the same grants.
+// The grants and the accounts carry the plumbing towards the domain of every
+// region of the list, not only the origin's: a bucket whose source is in a
+// spoke is mirrored in the other spoke and in the hub, each following its
+// own durable on the source.
 func TestFederationLink_PlumbingTowardsEveryDomain(t *testing.T) {
 	tree := startFederationTree(t)
 	_, usjs := federationJetStream(t, tree.us)
@@ -800,11 +756,19 @@ func TestFederationLink_PlumbingTowardsEveryDomain(t *testing.T) {
 	must.Eq(t, "us", spec.SourceRegion)
 	createStream(t, usjs, spec.SourceConfig(1))
 	var mirrors []jetstream.JetStream
-	for _, s := range []*Server{tree.ap, tree.eu} {
+	for region, s := range map[string]*Server{"ap": tree.ap, "eu": tree.eu} {
 		_, js := federationJetStream(t, s)
-		createStream(t, js, spec.MirrorConfig(1))
+		federationMirror(t, usjs, js, spec, region)
 		mirrors = append(mirrors, js)
 	}
+	st, err := usjs.Stream(t.Context(), FederationConfigStream)
+	must.NoError(t, err)
+	var durables []string
+	for name := range st.ConsumerNames(t.Context()).Name() {
+		durables = append(durables, name)
+	}
+	slices.Sort(durables)
+	must.Eq(t, []string{"FEDM_us_ap", "FEDM_us_eu"}, durables)
 
 	ack, err := usjs.Publish(t.Context(), "$KV.fed-config.current", []byte("pointer"))
 	must.NoError(t, err)
@@ -813,8 +777,8 @@ func TestFederationLink_PlumbingTowardsEveryDomain(t *testing.T) {
 	}
 }
 
-// The links carry the mirror plumbing and the reads of the capacity and
-// registry streams, and nothing else.
+// The links carry the resets, flow control and deliveries of the durables,
+// and the reads of the streams of the federation, and nothing else.
 func TestFederationLink_Boundaries(t *testing.T) {
 	tree := startFederationTree(t)
 	_, eujs := federationJetStream(t, tree.eu)
@@ -850,7 +814,15 @@ func TestFederationLink_Boundaries(t *testing.T) {
 	})
 	must.NoError(t, err)
 	mustNoAnswer(t, fc, "$JS.fed-eu.API.CONSUMER.CREATE.NOTFED", consumer)
-	mustNoAnswer(t, fc, "$JS.fed-eu.API.STREAM.INFO."+FederationPackagesStream, nil)
+	mustNoAnswer(t, fc, "$JS.fed-eu.API.STREAM.INFO.NOTFED", nil)
+	// The info of the packages is a read the links carry: every region
+	// holds a copy, and checks its mirror against it.
+	answer, err := fc.Request("$JS.fed-eu.API.STREAM.INFO."+FederationPackagesStream, nil, 2*time.Second)
+	must.NoError(t, err)
+	var packagesInfo streamInfoAnswer
+	must.NoError(t, json.Unmarshal(answer.Data, &packagesInfo))
+	must.Nil(t, packagesInfo.Error)
+	must.Eq(t, FederationPackagesStream, packagesInfo.Config.Name)
 
 	after, err := streamInfo(t, eujs, FederationPackagesStream)
 	must.NoError(t, err)
@@ -869,14 +841,18 @@ func TestFederationLink_Boundaries(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 1, notfed.State.Consumers)
 
-	// The regional inbox never crosses a link: the answer of the allowed read
-	// to a reply subject below _NORCA_INBOX does not come back.
+	// Only an _R_ subject crosses a link: the allowed read with a reply
+	// subject below _NORCA_INBOX gets its answer there, in us, as the service
+	// import hands it back.
 	inbox, err := fc.SubscribeSync(InternalInboxPrefix + ".test")
 	must.NoError(t, err)
 	must.NoError(t, fc.Flush())
 	must.NoError(t, fc.PublishRequest(positive, InternalInboxPrefix+".test", nil))
-	_, err = inbox.NextMsg(2 * time.Second)
-	must.ErrorIs(t, err, nats.ErrTimeout)
+	reply, err := inbox.NextMsg(2 * time.Second)
+	must.NoError(t, err)
+	var replyInfo streamInfoAnswer
+	must.NoError(t, json.Unmarshal(reply.Data, &replyInfo))
+	must.Eq(t, FederationCapacityStream("ap"), replyInfo.Config.Name)
 
 	// A chunk published in us does not reach the object store of eu.
 	must.NoError(t, fc.Publish("$O.fed-packages.C.x", []byte("forged")))
@@ -932,39 +908,60 @@ func TestFederationLink_Boundaries(t *testing.T) {
 	must.Error(t, err)
 }
 
-// TestFederationLink_KnownLimitReplySubjectWrite documents a known limit of
-// the link, to be hardened in phase F1d: an allowed read
-// from us with the reply subject $KV.fed-config.current stores the answer of
-// the JetStream API of eu in the source of the bucket in eu. The F1d
-// hardening must turn it into a refusal: no message on the subject.
-func TestFederationLink_KnownLimitReplySubjectWrite(t *testing.T) {
+// An allowed read whose reply subject is a subject of a stream writes
+// nothing into the region that answers, nor into a region it passes: the
+// read crosses the links as a service import, which gives it an _R_ reply,
+// and the answer reaches the chosen reply subject only back in the asking
+// region.
+func TestFederationLink_ReplySubjectWriteRefused(t *testing.T) {
 	tree := startFederationTree(t)
 	_, eujs := federationJetStream(t, tree.eu)
-	fc, _ := federationJetStream(t, tree.us)
+	_, apjs := federationJetStream(t, tree.ap)
+	fc, usjs := federationJetStream(t, tree.us)
 
 	createStream(t, eujs, federationSpec(t, "eu", FederationConfigStream).SourceConfig(1))
-	const current = "$KV." + FederationConfigBucket + ".current"
-	must.NoError(t, fc.PublishRequest(streamInfoSubject("eu"), current, nil))
-	must.NoError(t, fc.Flush())
-
-	var msg *jetstream.RawStreamMsg
-	eventually(t, federationLinkTimeout, func() error {
-		st, err := eujs.Stream(t.Context(), FederationConfigStream)
-		if err != nil {
-			return err
-		}
-		msg, err = st.GetLastMsgForSubject(t.Context(), current)
-		return err
-	})
-
-	var answer struct {
-		Type string `json:"type"`
+	createStream(t, eujs, federationSpec(t, "eu", FederationPackagesStream).SourceConfig(1))
+	watched := []struct {
+		region string
+		js     jetstream.JetStream
+		stream string
+	}{
+		{"eu", eujs, FederationConfigStream},
+		{"eu", eujs, FederationPackagesStream},
+		{"eu", eujs, FederationCapacityStream("eu")},
+		{"ap", apjs, FederationCapacityStream("ap")},
+		{"us", usjs, FederationCapacityStream("us")},
 	}
-	must.NoError(t, json.Unmarshal(msg.Data, &answer))
-	must.Eq(t, "io.nats.jetstream.api.v1.stream_info_response", answer.Type)
-	var pointer structs.FederationPointer
-	must.NoError(t, json.Unmarshal(msg.Data, &pointer))
-	must.Error(t, pointer.Validate())
+	lastSeqs := func() map[string]uint64 {
+		t.Helper()
+		out := map[string]uint64{}
+		for _, w := range watched {
+			info, err := streamInfo(t, w.js, w.stream)
+			must.NoError(t, err)
+			out[w.region+"/"+w.stream] = info.State.LastSeq
+		}
+		return out
+	}
+	before := lastSeqs()
+
+	replies := []string{
+		"$KV." + FederationConfigBucket + ".current",
+		"$O." + FederationPackagesBucket + ".M.x",
+		FederationCapacitySubject("eu"),
+	}
+	for _, region := range []string{"eu", "ap"} {
+		for _, reply := range replies {
+			must.NoError(t, fc.PublishRequest(streamInfoSubject(region), reply, nil))
+		}
+	}
+	must.NoError(t, fc.Flush())
+	// The positive control: the same reads with an inbox are answered, so
+	// the ones above went the same way.
+	must.NoError(t, readCapacityInfo(fc, "eu"))
+	must.NoError(t, readCapacityInfo(fc, "ap"))
+	time.Sleep(2 * time.Second)
+
+	must.Eq(t, before, lastSeqs())
 }
 
 // A reload of the hub's options keeps the links, and the mirrors keep
@@ -976,7 +973,7 @@ func TestFederationLink_HubReloadKeepsLinks(t *testing.T) {
 
 	spec := federationSpec(t, "eu", FederationConfigStream)
 	createStream(t, eujs, spec.SourceConfig(1))
-	createStream(t, usjs, spec.MirrorConfig(1))
+	federationMirror(t, eujs, usjs, spec, "us")
 	ack, err := eujs.Publish(t.Context(), "$KV.fed-config.current", []byte("before"))
 	must.NoError(t, err)
 	waitLastSeq(t, usjs, FederationConfigStream, ack.Sequence)
@@ -1005,6 +1002,190 @@ func TestFederationLink_HubReloadKeepsLinks(t *testing.T) {
 	waitLastSeq(t, usjs, FederationConfigStream, ack2.Sequence)
 }
 
+// reloadUnchanged reloads the options of the bus unchanged, as a compaction
+// of the reader accounts does; the bus stays standalone.
+func reloadUnchanged(t *testing.T, s *Server) {
+	t.Helper()
+	s.routesLock.Lock()
+	err := s.reload(s.ns, s.opts.Clone())
+	s.routesLock.Unlock()
+	must.NoError(t, err)
+}
+
+// A reload of the options of a server keeps the reads and the mirror setups
+// that go into it: NATS replaces the mappings of every account with the
+// configured ones on a reload, and FEDLINK has the mappings of its domain
+// configured, which its imports are keyed on.
+func TestFederationLink_ReloadKeepsMappings(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	fc, usjs := federationJetStream(t, tree.us)
+
+	spec := federationSpec(t, "eu", FederationConfigStream)
+	createStream(t, eujs, spec.SourceConfig(1))
+	for i := range 3 {
+		_, err := eujs.Publish(t.Context(), "$KV.fed-config.k"+strconv.Itoa(i), []byte("value"))
+		must.NoError(t, err)
+	}
+	federationMirror(t, eujs, usjs, spec, "us")
+	waitLastSeq(t, usjs, FederationConfigStream, 3)
+	hubSides := map[string]uint64{}
+	for _, peer := range []string{"us1", "ap1"} {
+		hubSides[peer] = federationLeafID(t, tree.eu, peer)
+	}
+
+	// ap, a spoke whose stream us reads through the hub, and eu, the hub
+	// and the source of the mirror, reload their options.
+	reloadUnchanged(t, tree.ap)
+	reloadUnchanged(t, tree.eu)
+
+	// us still reads the capacity of ap.
+	eventually(t, federationLinkTimeout, func() error { return readCapacityInfo(fc, "ap") })
+
+	// us makes its mirror again: it resets its durable on eu to 1 over the
+	// link, then the new mirror holds every message.
+	must.NoError(t, usjs.DeleteStream(t.Context(), FederationConfigStream))
+	remote, err := jetstream.NewWithDomain(fc, FederationDomain("eu"))
+	must.NoError(t, err)
+	eventually(t, federationLinkTimeout, func() error {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := remote.ResetConsumerToSequence(ctx, FederationConfigStream, FederationMirrorConsumer("eu", "us"), 1)
+		return err
+	})
+	createStream(t, usjs, spec.MirrorConfig("us", 1))
+	waitLastSeq(t, usjs, FederationConfigStream, 3)
+	info, err := streamInfo(t, usjs, FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, uint64(3), info.State.Msgs)
+
+	for peer, id := range hubSides {
+		must.Eq(t, id, federationLeafID(t, tree.eu, peer), must.Sprintf("the link of %s", peer))
+	}
+}
+
+// An object of 72 chunks arrives whole in both spokes, with no stall and no
+// delivery repeated: the durable's flow control answers carry it with
+// MaxAckPending 1000, and its ack floor reaches the end of the source.
+func TestFederationLink_ObjectOfManyChunks(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	ctx := t.Context()
+
+	spec := federationSpec(t, "eu", FederationPackagesStream)
+	createStream(t, eujs, spec.SourceConfig(1))
+	mirrors := map[string]jetstream.JetStream{}
+	for region, s := range map[string]*Server{"us": tree.us, "ap": tree.ap} {
+		_, js := federationJetStream(t, s)
+		federationMirror(t, eujs, js, spec, region)
+		mirrors[region] = js
+	}
+
+	payload := make([]byte, 9<<20)
+	_, err := rand.Read(payload)
+	must.NoError(t, err)
+	obs, err := eujs.ObjectStore(ctx, FederationPackagesBucket)
+	must.NoError(t, err)
+	object, err := obs.PutBytes(ctx, "big", payload)
+	must.NoError(t, err)
+	must.Eq(t, uint32(72), object.Chunks)
+
+	for region, js := range mirrors {
+		eventually(t, federationLinkTimeout, func() error {
+			store, err := js.ObjectStore(ctx, FederationPackagesBucket)
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			got, err := store.GetBytes(ctx, "big")
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			if !bytes.Equal(payload, got) {
+				return fmt.Errorf("%s: the object has %d bytes, not those of the source", region, len(got))
+			}
+			return nil
+		})
+	}
+
+	source, err := streamInfo(t, eujs, FederationPackagesStream)
+	must.NoError(t, err)
+	var durable *jetstream.ConsumerInfo
+	eventually(t, federationLinkTimeout, func() error {
+		consumer, err := eujs.PushConsumer(ctx, FederationPackagesStream, FederationMirrorConsumer("eu", "us"))
+		if err != nil {
+			return err
+		}
+		durable, err = consumer.Info(ctx)
+		if err != nil {
+			return err
+		}
+		if durable.NumAckPending != 0 || durable.AckFloor.Stream != source.State.LastSeq {
+			return fmt.Errorf("%d pending, ack floor %d, want 0 and %d",
+				durable.NumAckPending, durable.AckFloor.Stream, source.State.LastSeq)
+		}
+		return nil
+	})
+	must.Eq(t, 0, durable.NumRedelivered)
+	cfg := durable.Config
+	must.Eq(t, time.Duration(0), cfg.AckWait)
+	must.Eq(t, -1, cfg.MaxDeliver)
+	must.Eq(t, 1000, cfg.MaxAckPending)
+	must.Eq(t, jetstream.AckFlowControlPolicy, cfg.AckPolicy)
+	must.Eq(t, jetstream.DeliverAllPolicy, cfg.DeliverPolicy)
+	must.Eq(t, time.Second, cfg.IdleHeartbeat)
+}
+
+// numServiceImports counts the service imports of the account of the bus.
+func numServiceImports(t *testing.T, s *Server, account string) int {
+	t.Helper()
+	acc, err := s.server().LookupAccount(account)
+	must.NoError(t, err)
+	return acc.NumServiceImports()
+}
+
+// The same set of regions changes nothing: no reload, so a client of the bus
+// is not reconnected. A new set reloads the accounts and keeps the links;
+// the new accounts stay through every later reload of the options and a
+// restart of the bus clustered.
+func TestFederation_SetRegionsUnchanged(t *testing.T) {
+	tree := startFederationTree(t)
+
+	kept, err := tree.eu.Connect()
+	must.NoError(t, err)
+	defer kept.Close()
+	must.NoError(t, kept.Flush())
+	before := numServiceImports(t, tree.eu, FederationAccountName)
+	must.NoError(t, tree.eu.SetFederationRegions([]string{"us", "ap", "eu", "us"}))
+	time.Sleep(time.Second)
+	must.NoError(t, kept.Flush())
+	must.Eq(t, uint64(0), kept.Stats().Reconnects)
+	must.Eq(t, before, numServiceImports(t, tree.eu, FederationAccountName))
+
+	// Without ap, eu mirrors the four streams of us only: 12 imports less.
+	hubSide := federationLeafID(t, tree.eu, "us1")
+	must.NoError(t, tree.eu.SetFederationRegions([]string{"eu", "us"}))
+	must.Eq(t, before-12, numServiceImports(t, tree.eu, FederationAccountName))
+	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
+	waitFederationLeafs(t, tree.eu, 2)
+
+	// The new accounts stay through a later reload of the options and a
+	// restart of the bus clustered, on us: without ap, 12 imports less too.
+	usBefore := numServiceImports(t, tree.us, FederationAccountName)
+	must.NoError(t, tree.us.SetFederationRegions([]string{"eu", "us"}))
+	must.Eq(t, usBefore-12, numServiceImports(t, tree.us, FederationAccountName))
+	reloadUnchanged(t, tree.us)
+	must.Eq(t, usBefore-12, numServiceImports(t, tree.us, FederationAccountName))
+
+	must.NoError(t, tree.us.SetRoutes([]string{"127.0.0.1:1"}))
+	must.True(t, tree.us.Clustered())
+	restarted := numServiceImports(t, tree.us, FederationAccountName)
+	must.NoError(t, tree.us.SetFederationRegions(federationLinkRegions))
+	again := numServiceImports(t, tree.us, FederationAccountName)
+	must.Eq(t, restarted+12, again, must.Sprint("the restarted bus had not the accounts of [eu us]"))
+	must.NoError(t, tree.us.SetRoutes([]string{"127.0.0.1:1", "127.0.0.1:2"}))
+	must.Eq(t, again, numServiceImports(t, tree.us, FederationAccountName))
+}
+
 // A spoke whose bus restarts clustered (a second server joined its region)
 // starts with its remote and dials the hub again.
 func TestFederationLink_ClusteredKeepsRemote(t *testing.T) {
@@ -1017,7 +1198,7 @@ func TestFederationLink_ClusteredKeepsRemote(t *testing.T) {
 	waitFederationLeafs(t, tree.us, 1)
 	must.Eq(t, "eu", tree.us.FederationLinks()[0].Region)
 	eventually(t, federationLinkTimeout, func() error {
-		leafz, err := tree.eu.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+		leafz, err := tree.eu.server().Leafz(&natsserver.LeafzOptions{Account: FederationLinkAccountName})
 		if err != nil {
 			return err
 		}

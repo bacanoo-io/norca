@@ -60,6 +60,11 @@ func (s *Server) setupBus() error {
 	// is never the real one.
 	cfg.JetStreamDomain = bus.FederationDomain(s.config.Region)
 	cfg.Federation = s.config.Federation != nil
+	if s.config.Federation != nil {
+		// The accounts of the bus carry the links of the pairs of these
+		// regions from the start; a reload of the list sets them again.
+		cfg.FederationRegions = s.config.Federation.Regions
+	}
 	if s.config.RPCAddr != nil {
 		cfg.BindAddr = s.config.RPCAddr.IP.String()
 	}

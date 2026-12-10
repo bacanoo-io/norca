@@ -27,7 +27,7 @@ const (
 	// KindLeaf is a NATS server attached as a leaf node with an ACL token.
 	KindLeaf = "leaf"
 	// KindFederation is a server of another region of the federation,
-	// attached as a leaf node into the account FEDERATION
+	// attached as a leaf node into the account FEDLINK
 	// (FederationLinkGrant).
 	KindFederation = "federation"
 )
@@ -281,10 +281,11 @@ const internalFederationName = "server-federation"
 // Check makes itself.
 //   - Only the server's own connections hold a KindInternal grant.
 //   - A leaf node holds a leaf grant (a change data capture reader) in a
-//     reader account, or a federation link in the account FEDERATION; and
-//     only a leaf node holds one of them.
+//     reader account, or a federation link in the account FEDLINK; and only
+//     a leaf node holds one of them.
+//   - Nothing but a federation link gets into the account FEDLINK.
 //   - No other connection gets into the account FEDERATION but the server's
-//     own federation connection: no token, node or workload does.
+//     own federation connection: no link, token, node or workload does.
 func grantShapeError(leaf, internal bool, g *Grant) error {
 	leafKind := g.Kind == KindLeaf || g.Kind == KindFederation
 	switch {
@@ -292,13 +293,14 @@ func grantShapeError(leaf, internal bool, g *Grant) error {
 		return errors.New("only the server's own connections hold an internal grant")
 	case leaf != leafKind:
 		return errors.New("a leaf node connection needs a leaf or federation grant, and only a leaf node gets one")
-	case g.Kind == KindFederation && g.Account != FederationAccountName:
-		return fmt.Errorf("a federation link must be in the account %s", FederationAccountName)
+	case g.Kind == KindFederation && g.Account != FederationLinkAccountName:
+		return fmt.Errorf("a federation link must be in the account %s", FederationLinkAccountName)
 	case g.Kind == KindLeaf && !strings.HasPrefix(g.Account, ReaderAccountPrefix):
 		return errors.New("a leaf node reader must be in a reader account")
-	case g.Account == FederationAccountName && g.Kind != KindFederation &&
-		!(internal && g.Name == internalFederationName):
-		return fmt.Errorf("only a federation link and the server get into the account %s", FederationAccountName)
+	case g.Account == FederationLinkAccountName && g.Kind != KindFederation:
+		return fmt.Errorf("only a federation link gets into the account %s", FederationLinkAccountName)
+	case g.Account == FederationAccountName && !(internal && g.Name == internalFederationName):
+		return fmt.Errorf("only the server's own federation connection gets into the account %s", FederationAccountName)
 	}
 	return nil
 }

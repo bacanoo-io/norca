@@ -37,9 +37,16 @@ const AccountName = "NORCA"
 // every replica of every stream (jetstream.go, the account usage), so in an
 // R3 region the account holds about a third of the limit as data; the
 // storage plan books the limit per server, which over-books and is safe.
+//
+// The account FEDLINK is declared beside them, always and without
+// JetStream: both ends of every federation link bind it, and it reaches
+// FEDERATION only through the exports and imports of the plan of the region
+// list (federationLinkConfig).
 func accountConfig(c *Config) string {
+	fed, link := federationLinkConfig(c)
 	return `accounts { ` + AccountName + ` { jetstream: enabled }, ` +
-		FederationAccountName + ` { jetstream: { max_file: ` + strconv.FormatInt(c.FederationBytes(), 10) + `, max_mem: 0 } } }`
+		FederationAccountName + ` { jetstream: { max_file: ` + strconv.FormatInt(c.FederationBytes(), 10) + `, max_mem: 0 }` + fed + ` }, ` +
+		FederationLinkAccountName + ` { jetstream: disabled` + link + ` } }`
 }
 
 // storeReaderConfig is the bus account of the store reader (ReadStoreKV),

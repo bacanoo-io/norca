@@ -202,7 +202,7 @@ func (s *Server) liveRoutes() map[string]bool {
 // authentication registers are not in its list): they reconnect under the
 // new configuration. It keeps the leaf nodes. Those of the reader accounts
 // are closed by reload (closeStaleReaders); the federation links stay in the
-// account FEDERATION, which the configuration declares, and this check is
+// account FEDLINK, which the configuration declares, and this check is
 // what closes one whose certificate the new configuration refuses. The check
 // of the clients stays for a NATS that keeps them. The routes NATS keeps.
 func (s *Server) recheckTrust(clientTLS, clusterTLS *tls.Config) error {
