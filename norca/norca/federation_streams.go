@@ -122,6 +122,11 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // single-server store carries no consumers over; the next pass makes them
 // again.
 //
+// The health of the mirrors and durables is logged once per change of state
+// (federationHealth): a mirror in error or stalled, a durable without
+// progress. A mirror that lost a message its source still holds is rebuilt,
+// at most once per federationHealInterval (checkFederationMirrorLoss).
+//
 // Known limits of the links:
 //
 //   - The answers of the reads and resets come back on _R_ subjects, which
@@ -186,22 +191,35 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
 		errs = append(errs, err)
 	}
+	s.forgetFederationHealth(region, cfg.Regions, specs)
 	return errors.Join(errs...)
 }
 
-// keepFederationDurables keeps the durables (ensureFederationDurables) on the
-// streams region can be the source of: the packages, the config, and its own
-// capacity and registry. Each stream is read first; one that is missing, or a
-// mirror, is skipped. So an old origin that keeps its sources keeps their
-// durables, and a stream promoted in this pass gets its durables in it.
-func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStream, region string, regions []string) error {
-	var errs []error
-	for _, name := range []string{
+// federationDurableStreams are the streams region can be the source of: the
+// packages, the config, and its own capacity and registry.
+func federationDurableStreams(region string) []string {
+	return []string{
 		bus.FederationPackagesStream,
 		bus.FederationConfigStream,
 		bus.FederationCapacityStream(region),
 		bus.FederationRegistryStream(region),
-	} {
+	}
+}
+
+// keepFederationDurables keeps the durables (ensureFederationDurables) on the
+// streams region can be the source of (federationDurableStreams). Each stream
+// is read first; one that is missing, or a mirror, is skipped. So an old
+// origin that keeps its sources keeps their durables, and a stream promoted in
+// this pass gets its durables in it. The health of every durable it holds
+// after the pass is then taken (federationHealth.durable): a durable without
+// progress is logged once, and kept.
+func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStream, region string, regions []string) error {
+	dstOf := make(map[string]string, len(regions))
+	for _, dst := range regions {
+		dstOf[bus.FederationMirrorConsumer(region, dst)] = dst
+	}
+	var errs []error
+	for _, name := range federationDurableStreams(region) {
 		stream, err := js.Stream(ctx, name)
 		switch {
 		case errors.Is(err, jetstream.ErrStreamNotFound):
@@ -212,11 +230,38 @@ func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStr
 		case stream.CachedInfo().Config.Mirror != nil:
 			continue
 		}
-		if _, err := s.ensureFederationDurables(ctx, js, name, region, regions); err != nil {
+		infos, err := s.ensureFederationDurables(ctx, js, name, region, regions)
+		if err != nil {
 			errs = append(errs, err)
+		}
+		for _, info := range infos {
+			s.federation.health.durable(s.logger, name, dstOf[info.Name], info)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// forgetFederationHealth drops the health states (federationHealth.forget) of
+// the mirrors and durables that the federation of the region list no longer
+// has: a mirror of every stream of specs that another region is the source
+// of, and a durable of every other region on every stream this region can be
+// the source of.
+func (s *Server) forgetFederationHealth(region string, regions []string, specs []bus.FederationStreamSpec) {
+	mirrors := map[string]bool{}
+	for _, spec := range specs {
+		if spec.SourceRegion != region {
+			mirrors[spec.Name] = true
+		}
+	}
+	durables := map[string]bool{}
+	for _, name := range federationDurableStreams(region) {
+		for _, dst := range regions {
+			if dst != region {
+				durables[name+"/"+bus.FederationMirrorConsumer(region, dst)] = true
+			}
+		}
+	}
+	s.federation.health.forget(mirrors, durables)
 }
 
 // ensureFederationDurables keeps the durables on the source stream of region
@@ -390,6 +435,19 @@ type federationPass struct {
 	// discardOld is the answer of the gate of an old origin's sources in
 	// this pass (oldOriginMayDiscard), nil until it is asked.
 	discardOld *bool
+
+	// reset and lossChecked name the mirrors whose durable was reset on an
+	// error (resetFederationMirrorOnError), and whose loss was checked
+	// (checkFederationMirrorLoss), in this pass: each at most once per
+	// mirror and pass.
+	reset       map[string]bool
+	lossChecked map[string]bool
+
+	// account is the info of the account FEDERATION, read at most once per
+	// pass (accountInfo), and accountErr the error of that read.
+	account     *jetstream.AccountInfo
+	accountErr  error
+	accountRead bool
 }
 
 // newFederationPass starts what one pass of the reconcile learns.
@@ -400,7 +458,31 @@ func (s *Server) newFederationPass(js jetstream.JetStream) *federationPass {
 		ready:          map[string]bool{},
 		readGeneration: federationSourceGeneration,
 		resetDurable:   resetFederationDurable,
+		reset:          map[string]bool{},
+		lossChecked:    map[string]bool{},
 	}
+}
+
+// accountInfo returns a reader of the info of the account FEDERATION that
+// reads it at most once in the pass, on its first call.
+func (p *federationPass) accountInfo(ctx context.Context) func() (*jetstream.AccountInfo, error) {
+	return func() (*jetstream.AccountInfo, error) {
+		if !p.accountRead {
+			p.accountRead = true
+			p.account, p.accountErr = p.js.AccountInfo(ctx)
+		}
+		return p.account, p.accountErr
+	}
+}
+
+// federationOnce reports whether name is not in seen yet, and adds it: the
+// memo of the steps run at most once per mirror and pass.
+func federationOnce(seen map[string]bool, name string) bool {
+	if seen[name] {
+		return false
+	}
+	seen[name] = true
+	return true
 }
 
 // sourceReady is the gate of the mirrors of the region's streams: whether
@@ -623,6 +705,11 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 // position, so a durable that was lost or made again replays nothing and
 // skips nothing. NATS's own setup of the mirror, which it retries after an
 // error, resets the durable to its ack floor instead, and it can run first.
+//
+// The health of the mirror is then taken from info (federationHealth.mirror):
+// an error, or a lag that does not move, is logged once per change. Last, a
+// mirror that lost a message its source still holds, which that race can
+// cause, is rebuilt (checkFederationMirrorLoss).
 func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int, pass *federationPass) error {
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
@@ -639,27 +726,41 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		return s.createFederationMirror(ctx, js, spec, replicas, generation)
 	}
 	s.resetFederationMirrorOnError(ctx, js, spec, info, pass)
+	s.federation.health.mirror(s.logger.With("source_region", spec.SourceRegion), info,
+		pass.accountInfo(ctx), s.busMaxPayload())
 
 	record := generation != "" && recorded == ""
-	if !record && info.Config.Replicas == replicas {
-		return nil
-	}
-	return updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
-		c.Replicas = replicas
-		if record && c.Metadata[bus.MetaFederationSourceGeneration] == "" {
-			if c.Metadata == nil {
-				c.Metadata = map[string]string{}
+	if record || info.Config.Replicas != replicas {
+		err := updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
+			c.Replicas = replicas
+			if record && c.Metadata[bus.MetaFederationSourceGeneration] == "" {
+				if c.Metadata == nil {
+					c.Metadata = map[string]string{}
+				}
+				c.Metadata[bus.MetaFederationSourceGeneration] = generation
 			}
-			c.Metadata[bus.MetaFederationSourceGeneration] = generation
+		})
+		if err != nil {
+			return err
 		}
-	})
+	}
+	return s.checkFederationMirrorLoss(ctx, js, spec, pass)
+}
+
+// busMaxPayload is the largest message of the bus: the margin within which
+// an account counts as full.
+func (s *Server) busMaxPayload() int64 {
+	if s.config.Bus == nil {
+		return 0
+	}
+	return int64(s.config.Bus.MaxPayload)
 }
 
 // resetFederationMirrorOnError resets the durable a mirror follows to the
 // sequence after the mirror's own last one (pass.resetDurable) when the mirror
 // reports an error (Mirror.Error of info) and the region of its source is
-// reachable in this pass (pass.sourceReady). keepFederationMirror runs once
-// per mirror in a pass, so the reset is sent at most once per pass.
+// reachable in this pass (pass.sourceReady). The reset is sent at most once
+// per mirror and pass (pass.reset).
 //
 // The mirror's own last sequence is its position, not the durable's: NATS
 // stores a mirror by source sequence, drops a delivery at or below the last
@@ -675,7 +776,8 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 // before this reset. A durable whose ack floor is past the mirror's last
 // sequence then makes the mirror skip.
 func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, pass *federationPass) {
-	if info.Mirror == nil || info.Mirror.Error == nil || !pass.sourceReady(ctx, spec.SourceRegion) {
+	if info.Mirror == nil || info.Mirror.Error == nil || !pass.sourceReady(ctx, spec.SourceRegion) ||
+		!federationOnce(pass.reset, spec.Name) {
 		return
 	}
 	seq := info.State.LastSeq + 1
@@ -842,9 +944,12 @@ const federationProbeTimeout = 2 * time.Second
 // within federationProbeTimeout nats.ErrNoResponders (nobody serves the
 // domain) or the deadline of the context.
 //
-// It is the probe of the mirrors (federationProbeRegion) and the read of a
-// source's metadata (federationSourceGeneration).
-func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, stream string) (*jetstream.StreamInfo, error) {
+// It is the probe of the mirrors (federationProbeRegion), the read of a
+// source's metadata (federationSourceGeneration) and the read of a source's
+// subjects for the loss check (checkFederationMirrorLoss). With opts, e.g.
+// jetstream.WithSubjectFilter, the info is read again with them, in the same
+// federationProbeTimeout; nats.go asks for every page of the subjects.
+func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, stream string, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
 	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(region))
 	if err != nil {
 		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
@@ -855,7 +960,14 @@ func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, s
 	if err != nil {
 		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
 	}
-	return st.CachedInfo(), nil
+	if len(opts) == 0 {
+		return st.CachedInfo(), nil
+	}
+	info, err := st.Info(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+	}
+	return info, nil
 }
 
 // federationProbeRegion is the gate of a mirror of any stream of the region:

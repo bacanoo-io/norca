@@ -45,6 +45,10 @@ type federationState struct {
 	// passes counts the passes of the reconcile loop, failed ones included.
 	passes atomic.Uint64
 
+	// health is what the reconcile learned of the health of the mirrors and
+	// durables in the passes before (federationHealth).
+	health *federationHealth
+
 	// carryFailed is the stream whose carry-over from the standalone store
 	// failed last. Before the next try it is deleted only when it is a failed
 	// restore (bus.DeleteFailedRestore); a live stream of the name is kept
@@ -64,6 +68,7 @@ func newFederationState(cfg *config.FederationConfig) federationState {
 		cfg:       cfg.Copy(),
 		reconcile: make(chan struct{}, 1),
 		remote:    make(chan struct{}, 1),
+		health:    newFederationHealth(),
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -1040,6 +1041,226 @@ func publishFederationReports(t *testing.T, js jetstream.JetStream, region, data
 			return err
 		})
 	}
+}
+
+// federationLossWarns counts the Warns of the region's log that report a loss
+// of the mirror of stream, and of those the ones that rebuild it.
+func federationLossWarns(logs federationLogs, region, stream string) (warns, heals int) {
+	lines := logs.lines(region, "[WARN]", "lacks messages its source holds", "stream="+stream+" ")
+	for _, line := range lines {
+		if strings.Contains(line, "rebuilding it") {
+			heals++
+		}
+	}
+	return len(lines), heals
+}
+
+// federationMirrorSeq returns the sequence of the first message of the
+// mirror of stream that js sees whose subject starts with prefix.
+func federationMirrorSeq(t *testing.T, js jetstream.JetStream, stream, prefix string) uint64 {
+	t.Helper()
+	ctx := t.Context()
+	st, err := js.Stream(ctx, stream)
+	must.NoError(t, err)
+	info := st.CachedInfo()
+	for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+		msg, err := st.GetMsg(ctx, seq)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			continue
+		}
+		must.NoError(t, err)
+		if strings.HasPrefix(msg.Subject, prefix) {
+			return seq
+		}
+	}
+	t.Fatalf("the mirror %s holds no message on %s", stream, prefix)
+	return 0
+}
+
+// A mirror that can't store, because its account is full, is logged once at
+// Warn with the account's storage and the limit to raise, not on every pass.
+// eu's durable of us on the packages is kept.
+func TestFederation_MirrorStorageFullWarnsOnce(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture, func(c *Config) {
+		if c.Region == "us" {
+			c.Bus.FederationMaxBytes = 1 << 20
+		}
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationPackagesStream
+
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	_, err = obs.PutBytes(ctx, structs.FederationObjectName(1, 1, pruneDigest("a")), bytes.Repeat([]byte("x"), 2<<20))
+	must.NoError(t, err)
+
+	warns := func() []string {
+		return logs.lines("us", "[WARN]", "federation: the mirror", "stream="+stream+" ")
+	}
+	waitFederation(t, func() error {
+		if got := warns(); len(got) != 1 {
+			return fmt.Errorf("Warns of the mirror %s in us: %q", stream, got)
+		}
+		return nil
+	})
+	must.StrContains(t, warns()[0], "account_store=")
+	must.StrContains(t, warns()[0], "bus.federation_max_bytes")
+	waitFederationPasses(t, servers["us"], 5)
+	must.Len(t, 1, warns(), must.Sprintf("Warns of the mirror %s in us: %q", stream, warns()))
+
+	_, err = federationDurableInfo(ctx, js["eu"], stream, bus.FederationMirrorConsumer("eu", "us"))
+	must.NoError(t, err)
+}
+
+// A mirror that lost a message its source holds is found and rebuilt. Once
+// us's mirrors of eu's packages (one object of three chunks) and capacity
+// are caught up, one chunk is deleted from the packages mirror and the only
+// message from the capacity mirror: a stand-in for a skip, as the mirror of
+// the config denies deletes. Each mirror is made again, holds what its
+// source holds, and its loss is logged once. A chunk deleted again within
+// the heal interval is logged once more, and the mirror is not made again.
+func TestFederation_MirrorLossHealed(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the federation lines of the log of us:\n%s", strings.Join(logs.lines("us", "federation: the mirror"), "\n"))
+		}
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	packages, capacity := bus.FederationPackagesStream, bus.FederationCapacityStream("eu")
+	streams := []string{packages, capacity}
+	chunks := "$O." + bus.FederationPackagesBucket + ".C."
+
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	info, err := obs.PutBytes(ctx, structs.FederationObjectName(1, 1, pruneDigest("a")), bytes.Repeat([]byte("p"), 300<<10))
+	must.NoError(t, err)
+	must.Eq(t, uint32(3), info.Chunks)
+	_, err = js["eu"].Publish(ctx, bus.FederationCapacitySubject("eu"), []byte("capacity of eu"))
+	must.NoError(t, err)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], streams...)
+	created := federationCreatedOf(t, js["us"], streams...)
+
+	for _, del := range []struct {
+		stream string
+		seq    uint64
+	}{
+		{packages, federationMirrorSeq(t, js["us"], packages, chunks)},
+		{capacity, federationMirrorSeq(t, js["us"], capacity, bus.FederationCapacitySubject("eu"))},
+	} {
+		st, err := js["us"].Stream(ctx, del.stream)
+		must.NoError(t, err)
+		must.NoError(t, st.DeleteMsg(ctx, del.seq))
+	}
+
+	waitFederation(t, func() error {
+		for _, name := range streams {
+			_, at, err := federationStreamState(ctx, js["us"], name)
+			if err != nil {
+				return err
+			}
+			if !at.After(created[name]) {
+				return fmt.Errorf("the mirror %s in us is not made again", name)
+			}
+			if err := mirrorEqualsSource(ctx, js["eu"], js["us"], name); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for _, name := range streams {
+		warns, heals := federationLossWarns(logs, "us", name)
+		must.Eq(t, 1, warns, must.Sprintf("loss Warns of %s in us", name))
+		must.Eq(t, 1, heals, must.Sprintf("heals of %s in us", name))
+		must.SliceNotEmpty(t, logs.lines("us", "[WARN]", "stream="+name+" ", "source_region=eu", "missing=1"))
+	}
+	healed := federationCreatedOf(t, js["us"], streams...)
+
+	// Another loss within the heal interval: logged, not healed.
+	st, err := js["us"].Stream(ctx, packages)
+	must.NoError(t, err)
+	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], packages, chunks)))
+	waitFederation(t, func() error {
+		if warns, _ := federationLossWarns(logs, "us", packages); warns != 2 {
+			return fmt.Errorf("%d loss Warns of %s in us, want 2", warns, packages)
+		}
+		return nil
+	})
+	waitFederationPasses(t, servers["us"], 3)
+	warns, heals := federationLossWarns(logs, "us", packages)
+	must.Eq(t, 2, warns, must.Sprintf("loss Warns of %s in us", packages))
+	must.Eq(t, 1, heals, must.Sprintf("heals of %s in us", packages))
+	must.Eq(t, healed, federationCreatedOf(t, js["us"], streams...), must.Sprint("a mirror was made again within the heal interval"))
+}
+
+// A durable reset ahead by hand at the source, past the messages the mirror
+// still lacks, ends with a complete mirror: us's mirror of the config holds
+// every history key and current, whichever of NATS's own retry, the reset of
+// the mirror's region or the rebuild of a lost message came first, and the
+// mirror is rebuilt at most once.
+func TestFederation_DurableResetAheadHealed(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationConfigStream
+	durable := bus.FederationMirrorConsumer("eu", "us")
+
+	d := pruneDigest("a")
+	putFederationPointer(t, js["eu"], structs.FederationPointer{
+		Epoch: 1, Version: 1, Digest: d, Object: structs.FederationObjectName(1, 1, d),
+	})
+	putFederationHistory(t, js["eu"], 1, 2)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	state, _, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+
+	_, err = js["eu"].ResetConsumerToSequence(ctx, stream, durable, state.LastSeq+3)
+	must.NoError(t, err)
+	putFederationHistory(t, js["eu"], 3, 7)
+	putFederationPointer(t, js["eu"], structs.FederationPointer{
+		Epoch: 1, Version: 7, Digest: d, Object: structs.FederationObjectName(1, 7, d),
+	})
+
+	want := []string{"$KV." + bus.FederationConfigBucket + "." + structs.FederationCurrentKey}
+	for v := uint64(1); v <= 7; v++ {
+		want = append(want, "$KV."+bus.FederationConfigBucket+"."+structs.FederationHistoryKey(1, v))
+	}
+	slices.Sort(want)
+	waitFederation(t, func() error {
+		if err := mirrorEqualsSource(ctx, js["eu"], js["us"], stream); err != nil {
+			return err
+		}
+		mirror, err := js["us"].Stream(ctx, stream)
+		if err != nil {
+			return err
+		}
+		info, err := mirror.Info(ctx, jetstream.WithSubjectFilter(">"))
+		if err != nil {
+			return err
+		}
+		if got := slices.Sorted(maps.Keys(info.State.Subjects)); !slices.Equal(want, got) {
+			return fmt.Errorf("the mirror %s in us holds %v, want %v", stream, got, want)
+		}
+		return nil
+	})
+	waitFederationPasses(t, servers["us"], 3)
+	must.NoError(t, mirrorEqualsSource(ctx, js["eu"], js["us"], stream))
+	_, heals := federationLossWarns(logs, "us", stream)
+	must.LessEq(t, 1, heals, must.Sprintf("heals of %s in us", stream))
 }
 
 // A region added to the lists one region after the other. eu, the origin, and
