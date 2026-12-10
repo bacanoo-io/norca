@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/consulkv"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -185,6 +186,10 @@ const (
 	// were carried over into the clustered bus.
 	busCarriedOverMarker = "consul-kv-carried-over"
 
+	// busFederationCarriedOverMarker marks a standalone store whose
+	// FEDERATION streams were carried over into the clustered bus.
+	busFederationCarriedOverMarker = "federation-carried-over"
+
 	// busCarryOverInterval is how often the server checks for a standalone
 	// store to carry over, and retries a failed carry-over.
 	busCarryOverInterval = 5 * time.Second
@@ -285,19 +290,32 @@ func (s *Server) migrateConsulKV(ctx context.Context, aclObj *acl.ACL, namespace
 	return result, nil
 }
 
-// busCarryOverLoop carries the Consul KV keys of a standalone bus over into
-// the clustered bus: after the bus became clustered, or when it started
-// clustered while the standalone store of an earlier run is still aside.
+// busCarryOverLoop carries the Consul KV keys and the FEDERATION streams of a
+// standalone bus over into the clustered bus: after the bus became clustered,
+// or when it started clustered while the standalone store of an earlier run
+// is still aside. Each is retried every busCarryOverInterval until it is done;
+// the loop ends when both are.
 func (s *Server) busCarryOverLoop() {
 	ticker := time.NewTicker(busCarryOverInterval)
 	defer ticker.Stop()
+	var kvDone, fedDone bool
 	for {
 		if s.bus.Clustered() {
-			done, err := s.carryOverConsulKV(s.shutdownCtx)
-			if err != nil {
-				s.logger.Warn("system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
+			if !kvDone {
+				done, err := s.carryOverConsulKV(s.shutdownCtx)
+				if err != nil {
+					s.logger.Warn("system bus: carrying the Consul KV of the standalone bus over failed, retrying", "error", err)
+				}
+				kvDone = done
 			}
-			if done {
+			if !fedDone {
+				done, err := s.carryOverFederation(s.shutdownCtx)
+				if err != nil {
+					s.logger.Warn("system bus: carrying the FEDERATION streams of the standalone bus over failed, retrying", "error", err)
+				}
+				fedDone = done
+			}
+			if kvDone && fedDone {
 				return
 			}
 		}
@@ -360,4 +378,126 @@ func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
 	s.logger.Info("system bus: carried the Consul KV of the standalone bus over",
 		"keys", len(entries), "copied", copied, "kept", len(entries)-copied)
 	return true, nil
+}
+
+// carryOverFederation carries the FEDERATION streams of the standalone store
+// kept aside over into the clustered bus with their sequences (spec 3.4,
+// bus.CarryOverAccount): a stream the bus has already is replaced when the
+// store's last sequence is higher and kept otherwise. The restored streams
+// keep the replicas of the standalone bus (1), which restores them at once;
+// the reconcile of the leader gives them those of the cluster, and that of
+// this server is woken once they are all over. done is true when
+// there is nothing (more) to carry over: no federation block (the account
+// holds no streams without it), no store aside, or one already marked with
+// busFederationCarriedOverMarker.
+//
+// A stream whose carry-over failed is deleted by name before the next try: a
+// restore that failed on a clustered bus may keep its name, refusing another
+// restore of it until it is deleted (bus.StreamCarryError). It is deleted
+// then and not at once, so that a restore the server still runs from an
+// unanswered request has stalled (5 s) by the time it is deleted.
+func (s *Server) carryOverFederation(ctx context.Context) (done bool, err error) {
+	if s.federationConfig() == nil {
+		return true, nil
+	}
+	aside := s.federationAsideStore()
+	if aside == "" {
+		return true, nil
+	}
+	if !s.bus.JetStreamReady() {
+		return false, nil // the clustered JetStream has no meta leader yet
+	}
+
+	nc, err := s.bus.ConnectFederation(nats.Name("norca-server-federation-carry-over"))
+	if err != nil {
+		return false, fmt.Errorf("connecting to the account %s: %w", bus.FederationAccountName, err)
+	}
+	defer nc.Close()
+	if failed := s.federation.carryFailed; failed != "" {
+		if err := deleteFederationCarryFailed(ctx, nc, failed); err != nil {
+			return false, err
+		}
+		s.federation.carryFailed = ""
+	}
+
+	carried, err := bus.CarryOverAccount(ctx, aside, bus.FederationAccountName, s.config.Bus.MaxStorage, nc, s.logger)
+	if err != nil {
+		var failed *bus.StreamCarryError
+		if errors.As(err, &failed) {
+			s.federation.carryFailed = failed.Stream
+		}
+		return false, err
+	}
+	if err := os.WriteFile(filepath.Join(aside, busFederationCarriedOverMarker),
+		[]byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		return false, fmt.Errorf("marking the FEDERATION streams of the standalone store carried over: %w", err)
+	}
+	restored, replaced, kept := []string{}, []string{}, []string{}
+	for _, c := range carried {
+		switch {
+		case c.Replaced:
+			replaced = append(replaced, c.Name)
+		case c.Kept:
+			kept = append(kept, c.Name)
+		default:
+			restored = append(restored, c.Name)
+		}
+	}
+	s.logger.Info("system bus: carried the FEDERATION streams of the standalone bus over",
+		"restored", restored, "replaced", replaced, "kept", kept)
+	s.signalFederationReconcile()
+	return true, nil
+}
+
+// federationCarryDeleteTimeout bounds the delete of a stream whose carry-over
+// failed.
+const federationCarryDeleteTimeout = 30 * time.Second
+
+// deleteFederationCarryFailed deletes the stream of the account FEDERATION
+// whose carry-over failed, by name; a missing one is no error.
+func deleteFederationCarryFailed(ctx context.Context, nc *nats.Conn, name string) error {
+	js, err := jetstream.New(nc)
+	if err != nil {
+		return fmt.Errorf("opening JetStream to delete the stream %s: %w", name, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, federationCarryDeleteTimeout)
+	defer cancel()
+	if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		return fmt.Errorf("deleting the stream %s whose carry-over failed: %w", name, err)
+	}
+	return nil
+}
+
+// federationAsideStore returns the standalone store kept aside while its
+// FEDERATION streams are still to be carried over, "" otherwise: no store
+// aside, or one marked with busFederationCarriedOverMarker.
+func (s *Server) federationAsideStore() string {
+	aside := s.bus.StandaloneStoreDir()
+	if aside == "" {
+		return ""
+	}
+	if _, err := os.Stat(aside); os.IsNotExist(err) {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(aside, busFederationCarriedOverMarker)); err == nil {
+		return ""
+	}
+	return aside
+}
+
+// federationCarryPending reports whether the bus of this server is clustered
+// while the FEDERATION streams of its standalone store are still to be
+// carried over (carryOverFederation). Until they are, the federation loops of
+// this server write no FEDERATION stream (reconcileFederation,
+// pruneFederationLoop): the carry-over compares the last sequences and
+// deletes a stream to replace without a guard against a writer, and a stream
+// being restored is visible with part of its messages. A leader on another
+// server of the region may still make a stream meanwhile; the carry-over
+// replaces it when the store's stream has a higher last sequence and keeps
+// it otherwise (spec 3.4).
+//
+// A standalone bus has nothing pending: the store of an earlier clustered run
+// is replaced by its own once it becomes clustered.
+func (s *Server) federationCarryPending() bool {
+	return s.bus != nil && s.federationConfig() != nil && s.bus.Clustered() && s.federationAsideStore() != ""
 }

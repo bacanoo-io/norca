@@ -44,23 +44,18 @@ func (noFederationPins) PinnedFederationObjects(context.Context) ([]string, erro
 }
 
 // pruneFederationLoop prunes the packages and the history every
-// FederationPruneInterval. An error ends it; the retry loop around it starts
+// FederationPruneInterval. It skips a pass while the FEDERATION streams of
+// this server's standalone store are still to be carried over
+// (federationCarryPending). An error ends it; the retry loop around it starts
 // it again after a backoff.
 func (s *Server) pruneFederationLoop(ctx context.Context, js jetstream.JetStream) error {
 	interval := federationInterval(s.config.FederationPruneInterval, federationPruneDefault)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		pins, err := s.federationPins.PinnedFederationObjects(ctx)
-		if err != nil {
-			return fmt.Errorf("reading the pinned federation objects: %w", err)
-		}
-		objects, keys, err := pruneFederation(ctx, js, pins, s.logger)
-		// What was removed before a failure is logged too.
-		if len(objects) > 0 || len(keys) > 0 {
-			s.logger.Info("federation: pruned old package versions", "objects", objects, "history_keys", keys)
-		}
-		if err != nil {
+		if s.federationCarryPending() {
+			s.logger.Debug("federation: the streams of the standalone bus are not carried over yet, the pruning waits")
+		} else if err := s.pruneFederationPass(ctx, js); err != nil {
 			return err
 		}
 		select {
@@ -69,6 +64,21 @@ func (s *Server) pruneFederationLoop(ctx context.Context, js jetstream.JetStream
 		case <-ticker.C:
 		}
 	}
+}
+
+// pruneFederationPass prunes once with the pinned objects (pruneFederation)
+// and logs what it removed.
+func (s *Server) pruneFederationPass(ctx context.Context, js jetstream.JetStream) error {
+	pins, err := s.federationPins.PinnedFederationObjects(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the pinned federation objects: %w", err)
+	}
+	objects, keys, err := pruneFederation(ctx, js, pins, s.logger)
+	// What was removed before a failure is logged too.
+	if len(objects) > 0 || len(keys) > 0 {
+		s.logger.Info("federation: pruned old package versions", "objects", objects, "history_keys", keys)
+	}
+	return err
 }
 
 // fedObject is an object of fed-packages with the pair of its name.

@@ -38,6 +38,11 @@ type federationState struct {
 	// warnedPointer is the revision of the last value on the key current
 	// that was logged as no valid pointer (logInvalidFederationPointer).
 	warnedPointer atomic.Uint64
+
+	// carryFailed is the stream whose carry-over from the standalone store
+	// failed last, deleted by name before the next try (carryOverFederation).
+	// Only busCarryOverLoop uses it.
+	carryFailed string
 }
 
 // newFederationState returns the state for the block of the configuration

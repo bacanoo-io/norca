@@ -184,7 +184,13 @@ func startFederationServerTLS(t *testing.T, region string, fed *config.Federatio
 // them by region.
 func startFederationRegions(t *testing.T, origin string, regions ...string) map[string]*Server {
 	t.Helper()
-	p := newFederationPKI(t)
+	return startFederationRegionsPKI(t, newFederationPKI(t), origin, regions...)
+}
+
+// startFederationRegionsPKI is startFederationRegions with the certificates
+// of p, so a test can start more servers of the same federation.
+func startFederationRegionsPKI(t *testing.T, p *federationPKI, origin string, regions ...string) map[string]*Server {
+	t.Helper()
 	fed := &config.FederationConfig{Origin: origin, Regions: regions}
 	servers := make(map[string]*Server, len(regions))
 	ordered := make([]*Server, 0, len(regions))

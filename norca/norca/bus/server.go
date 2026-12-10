@@ -14,8 +14,9 @@
 // the bus of a region with a single server runs a standalone JetStream. When
 // a second server appears, the bus restarts clustered; the standalone store
 // is kept aside (StandaloneStoreDir). Its streams are not carried over by
-// NATS: the Norca server copies the Consul KV bucket from it (ReadStoreKV),
-// the other streams are rebuilt.
+// NATS: the Norca server copies the Consul KV bucket from it (ReadStoreKV)
+// and carries the streams of the account FEDERATION over with their
+// sequences (CarryOverAccount); the other streams of NORCA are rebuilt.
 package bus
 
 import (
@@ -426,7 +427,7 @@ func (s *Server) tlsEnabled() bool {
 // becomeClustered restarts the standalone server clustered with the given
 // routes. Connections are closed and reconnect.
 func (s *Server) becomeClustered(routes []string) error {
-	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV of the standalone bus is carried over, its other streams are rebuilt",
+	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV and the FEDERATION streams of the standalone bus are carried over, its other streams are rebuilt",
 		"standalone_store", s.StandaloneStoreDir())
 
 	old := s.server()

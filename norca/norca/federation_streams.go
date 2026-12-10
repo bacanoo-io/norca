@@ -101,8 +101,16 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // other region of the list. A capacity or registry mirror of a region the
 // list no longer names is deleted. Only the block decides: a region that is
 // down, or gone from Serf, keeps its mirrors.
+//
+// Nothing is done while the FEDERATION streams of this server's standalone
+// store are still to be carried over (federationCarryPending); the carry-over
+// wakes the loop once they are.
 func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig) error {
 	if cfg == nil {
+		return nil
+	}
+	if s.federationCarryPending() {
+		s.logger.Debug("federation: the streams of the standalone bus are not carried over yet, the reconcile waits")
 		return nil
 	}
 	region := s.config.Region

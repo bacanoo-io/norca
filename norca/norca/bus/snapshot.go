@@ -36,6 +36,25 @@ type CarriedStream struct {
 	Kept bool
 }
 
+// StreamCarryError is the error of CarryOverAccount for the stream it failed
+// on. A clustered target may keep a failed restore of the stream under its
+// name (a stream assignment with an error that STREAM.INFO reports as not
+// found): it refuses another restore or a creation of that name until the
+// stream is deleted by name.
+type StreamCarryError struct {
+	Account string
+	Stream  string
+	Err     error
+}
+
+func (e *StreamCarryError) Error() string {
+	return fmt.Sprintf("bus: carrying the stream %s of the account %s over: %v", e.Stream, e.Account, e.Err)
+}
+
+func (e *StreamCarryError) Unwrap() error {
+	return e.Err
+}
+
 const (
 	// carryRequestTimeout bounds each request of a carry-over to the
 	// JetStream API, each wait for a chunk of a snapshot and each write of
@@ -53,6 +72,17 @@ const (
 	// of it that waits for the end of the restore on the server.
 	restoreCleanupWait = 30 * time.Second
 	restoreEndWait     = 10 * time.Second
+
+	// restoreInterestWait bounds the wait for the restore to take its first
+	// chunk, tried again every restoreInterestRetry. A clustered restore runs
+	// on the server that leads its stream, which subscribes to the chunks
+	// and answers the request; the other servers learn the subscription over
+	// their routes apart from the answer, so the first chunk sent from one of
+	// them may find no responders for a moment. Nothing is delivered then, so
+	// the chunk is sent again. It stays well below the 5 seconds the source
+	// waits for the acknowledgment of a chunk.
+	restoreInterestWait  = 2 * time.Second
+	restoreInterestRetry = 20 * time.Millisecond
 )
 
 // statusHeader and descriptionHeader are the headers nats.go makes of the
@@ -81,8 +111,9 @@ const (
 //
 // The streams are carried over in the order of their names; each is logged.
 // On an error, the streams carried over before it are returned with it; the
-// failed stream is not left in dst (streamSnapshotRestore). A call again
-// carries over what is left: the streams already carried over are kept.
+// failed stream is not left in dst (streamSnapshotRestore), and an error of a
+// stream is a *StreamCarryError naming it. A call again carries over what is
+// left: the streams already carried over are kept.
 func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage int64, dst *nats.Conn, logger hclog.Logger) ([]CarriedStream, error) {
 	if account != FederationAccountName {
 		return nil, fmt.Errorf("bus: only the account %s can be carried over, not %s", FederationAccountName, account)
@@ -116,7 +147,7 @@ func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage 
 	for _, name := range names {
 		c, storeLastSeq, err := carryOverStream(ctx, src, dst, srcJS, dstJS, name)
 		if err != nil {
-			return carried, fmt.Errorf("bus: carrying the stream %s of the account %s over: %w", name, account, err)
+			return carried, &StreamCarryError{Account: account, Stream: name, Err: err}
 		}
 		result := "new"
 		switch {
@@ -332,6 +363,7 @@ func apiRequest(ctx context.Context, nc *nats.Conn, subject string, req any) (*n
 // restore at deliver, acknowledging each to the source once the restore
 // wrote it, until the snapshot ends.
 func forwardSnapshot(ctx context.Context, src, dst *nats.Conn, sub *nats.Subscription, deliver string) error {
+	write := restoreFirstChunk
 	for {
 		msg, err := nextChunk(ctx, sub)
 		if err != nil {
@@ -346,9 +378,10 @@ func forwardSnapshot(ctx context.Context, src, dst *nats.Conn, sub *nats.Subscri
 					strings.TrimSpace(status+" "+msg.Header.Get(descriptionHeader)))
 			}
 		}
-		if err := restoreChunk(ctx, dst, deliver, msg.Data); err != nil {
+		if err := write(ctx, dst, deliver, msg.Data); err != nil {
 			return err
 		}
+		write = restoreChunk
 		if msg.Reply != "" {
 			if err := src.Publish(msg.Reply, nil); err != nil {
 				return fmt.Errorf("acknowledging a chunk of the snapshot: %w", err)
@@ -380,6 +413,27 @@ func restoreChunk(ctx context.Context, dst *nats.Conn, deliver string, chunk []b
 		return fmt.Errorf("the restore refused a chunk: %q", answer.Data)
 	}
 	return fmt.Errorf("the restore refused a chunk: %w", failed.Error)
+}
+
+// restoreFirstChunk writes the first chunk into the restore like
+// restoreChunk, sending it again while nobody takes it, up to
+// restoreInterestWait (see there).
+func restoreFirstChunk(ctx context.Context, dst *nats.Conn, deliver string, chunk []byte) error {
+	deadline := time.Now().Add(restoreInterestWait)
+	retry := time.NewTimer(restoreInterestRetry)
+	defer retry.Stop()
+	for {
+		err := restoreChunk(ctx, dst, deliver, chunk)
+		if !errors.Is(err, nats.ErrNoResponders) || time.Now().After(deadline) {
+			return err
+		}
+		retry.Reset(restoreInterestRetry)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-retry.C:
+		}
+	}
 }
 
 // finishRestore ends the restore and returns the last sequence of the

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"strconv"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-hclog"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
@@ -158,6 +160,96 @@ func TestCarryOverAccount(t *testing.T) {
 		_, err = CarryOverAccount(t.Context(), srcConfig.StoreDir, account,
 			srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
 		must.ErrorContains(t, err, "only the account FEDERATION can be carried over, not "+account)
+	}
+}
+
+// A stream that can't be carried over fails the call with a StreamCarryError
+// naming it, after the streams before it: the object store of 600 KiB does
+// not fit in a FEDERATION account of 64 KiB.
+func TestCarryOverAccount_ErrorNamesStream(t *testing.T) {
+	ci.Parallel(t)
+	srcConfig := federationTestConfig(t, "s1", "us")
+	src := startServer(t, srcConfig, newTestAuthz().authorize)
+	waitJetStream(t, src)
+	_, sjs := federationJetStream(t, src)
+	createStream(t, sjs, federationSpec(t, "eu", FederationCapacityStream("us")).SourceConfig(1))
+	_, err := sjs.Publish(t.Context(), FederationCapacitySubject("us"), []byte("capacity"))
+	must.NoError(t, err)
+	createStream(t, sjs, federationSpec(t, "eu", FederationPackagesStream).SourceConfig(1))
+	obs, err := sjs.ObjectStore(t.Context(), FederationPackagesBucket)
+	must.NoError(t, err)
+	object := make([]byte, 600<<10)
+	_, err = rand.Read(object)
+	must.NoError(t, err)
+	_, err = obs.PutBytes(t.Context(), "1.1-digest", object)
+	must.NoError(t, err)
+	src.Shutdown()
+
+	dstConfig := federationTestConfig(t, "s2", "us")
+	dstConfig.FederationMaxBytes = 64 << 10
+	dst := startServer(t, dstConfig, newTestAuthz().authorize)
+	waitJetStream(t, dst)
+	dnc, djs := federationJetStream(t, dst)
+
+	carried, err := CarryOverAccount(t.Context(), srcConfig.StoreDir, FederationAccountName,
+		srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
+	var failed *StreamCarryError
+	must.True(t, errors.As(err, &failed), must.Sprintf("error %v", err))
+	must.Eq(t, FederationPackagesStream, failed.Stream)
+	must.Eq(t, FederationAccountName, failed.Account)
+	must.Eq(t, []CarriedStream{{Name: FederationCapacityStream("us"), LastSeq: 1}}, carried)
+	_, err = djs.Stream(t.Context(), FederationPackagesStream)
+	must.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+}
+
+// A carry-over into a server of a cluster that does not lead the restore
+// succeeds every time: the restore subscribes to its chunks on the server
+// that leads its stream (the meta leader's pick), and the first chunk may be
+// sent before this server learned of the subscription over its route. Without
+// the wait for the restore's interest, about one in ten failed with no
+// responders.
+func TestCarryOverAccount_IntoClusterFollower(t *testing.T) {
+	ci.Parallel(t)
+	srcConfig := federationTestConfig(t, "src", "us")
+	src := startServer(t, srcConfig, newTestAuthz().authorize)
+	waitJetStream(t, src)
+	_, sjs := federationJetStream(t, src)
+	capacity := federationSpec(t, "eu", FederationCapacityStream("us")).SourceConfig(1)
+	createStream(t, sjs, capacity)
+	_, err := sjs.Publish(t.Context(), FederationCapacitySubject("us"), []byte("capacity"))
+	must.NoError(t, err)
+	src.Shutdown()
+
+	authz := newTestAuthz()
+	c1 := federationTestConfig(t, "s1", "us")
+	c1.Clustered = true
+	c2 := federationTestConfig(t, "s2", "us")
+	c2.Clustered = true
+	s1 := startServer(t, c1, authz.authorize)
+	s2 := startServer(t, c2, authz.authorize)
+	must.NoError(t, s1.SetRoutes([]string{net.JoinHostPort(c2.BindAddr, strconv.Itoa(c2.ClusterPort))}))
+	must.NoError(t, s2.SetRoutes([]string{net.JoinHostPort(c1.BindAddr, strconv.Itoa(c1.ClusterPort))}))
+	waitJetStream(t, s1)
+	waitJetStream(t, s2)
+	jsz, err := s1.server().Jsz(&natsserver.JSzOptions{})
+	must.NoError(t, err)
+	follower := s1
+	if jsz.Meta.Leader == c1.ServerName {
+		follower = s2
+	}
+	dnc, djs := federationJetStream(t, follower)
+	// The placement of a stream works once both servers are known as peers.
+	testutil.WaitForResult(func() (bool, error) {
+		_, err := djs.CreateStream(t.Context(), jetstream.StreamConfig{Name: "PROBE", Subjects: []string{"probe"}, Replicas: 2})
+		return err == nil, err
+	}, func(err error) { t.Fatal(err) })
+
+	for i := range 30 {
+		carried, err := CarryOverAccount(t.Context(), srcConfig.StoreDir, FederationAccountName,
+			srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
+		must.NoError(t, err, must.Sprintf("carry-over %d", i))
+		must.Eq(t, []CarriedStream{{Name: capacity.Name, LastSeq: 1}}, carried)
+		must.NoError(t, djs.DeleteStream(t.Context(), capacity.Name))
 	}
 }
 
