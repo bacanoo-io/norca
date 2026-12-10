@@ -1742,6 +1742,9 @@ func (s *Server) setupSerf(conf *serf.Config, ch chan serf.Event, path string) (
 	if s.config.Bus != nil && s.config.Bus.Enabled {
 		conf.Tags[busTag] = strconv.Itoa(s.config.Bus.Port)
 		conf.Tags[busClusterTag] = strconv.Itoa(s.config.Bus.ClusterPort)
+		if s.config.Bus.LeafNodes.Enabled || s.config.Federation != nil {
+			conf.Tags[busLeafTag] = strconv.Itoa(s.config.Bus.LeafNodes.Port)
+		}
 	}
 	conf.Tags["rpc_addr"] = s.clientRpcAdvertise.(*net.TCPAddr).IP.String()         // Address that clients will use to RPC to servers
 	conf.Tags["port"] = fmt.Sprintf("%d", s.serverRpcAdvertise.(*net.TCPAddr).Port) // Port servers use to RPC to one and another

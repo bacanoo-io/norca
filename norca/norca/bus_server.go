@@ -28,9 +28,11 @@ import (
 
 const (
 	// busTag and busClusterTag are the Serf tags with the client and cluster
-	// ports of a server's system bus.
+	// ports of a server's system bus; busLeafTag the leaf node port, set
+	// while the listener runs (leaf nodes or a federation).
 	busTag        = "bus"
 	busClusterTag = "bus_cluster"
+	busLeafTag    = "bus_leaf"
 
 	// busRoutesInterval is how often the routes are compared with the Serf
 	// members besides the member events.
@@ -53,6 +55,11 @@ func (s *Server) setupBus() error {
 
 	cfg.ServerName = fmt.Sprintf("%s.%s", s.config.NodeName, s.config.Region)
 	cfg.Region = s.config.Region
+	// The domain of every server of the bus, with or without a federation
+	// block; the readers of the change feed emulate "norca-<region>", which
+	// is never the real one.
+	cfg.JetStreamDomain = bus.FederationDomain(s.config.Region)
+	cfg.Federation = s.config.Federation != nil
 	if s.config.RPCAddr != nil {
 		cfg.BindAddr = s.config.RPCAddr.IP.String()
 	}

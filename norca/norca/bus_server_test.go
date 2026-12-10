@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -46,6 +47,19 @@ func enableBus(t *testing.T) func(*Config) {
 		c.Bus.MaxStorage = 128 << 20
 		c.Bus.Events.MaxBytes = 16 << 20
 		c.Bus.ConsulKVMaxBytes = 16 << 20
+	}
+}
+
+// enableFederation returns a configuration callback that turns the bus on
+// (enableBus) with the given federation block: 16 MiB for the account
+// FEDERATION and a leaf port from the allocator, the default one is never
+// used in a test. The leaf nodes of the change feed stay off.
+func enableFederation(t *testing.T, cfg *config.FederationConfig) func(*Config) {
+	return func(c *Config) {
+		enableBus(t)(c)
+		c.Federation = cfg
+		c.Bus.FederationMaxBytes = 16 << 20
+		c.Bus.LeafNodes.Port = ci.PortAllocator.Grab(1)[0]
 	}
 }
 
@@ -334,6 +348,43 @@ func TestBusServer_Cluster(t *testing.T) {
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Operator.BusStatus", req, &resp))
 	must.Eq(t, s3.LocalMember().Name, resp.Status.Server)
 	must.True(t, resp.Status.Clustered)
+}
+
+// The Serf tag bus_leaf names the leaf port while the listener runs: for the
+// federation alone, for the leaf nodes of the change feed alone, and not at
+// all without either.
+func TestBusServer_LeafTag(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "global", Regions: []string{"global"}}
+	tests := []struct {
+		name   string
+		config func(*Config)
+		listen bool
+	}{
+		{name: "federation", config: enableFederation(t, fed), listen: true},
+		{name: "leafnodes", config: func(c *Config) {
+			enableBus(t)(c)
+			c.Bus.LeafNodes = bus.LeafNodesConfig{Enabled: true, Port: ci.PortAllocator.Grab(1)[0]}
+		}, listen: true},
+		{name: "neither", config: enableBus(t)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, cleanup := TestServer(t, tt.config)
+			defer cleanup()
+			testutil.WaitForLeader(t, s.RPC)
+
+			tag, ok := s.LocalMember().Tags[busLeafTag]
+			must.Eq(t, tt.listen, ok)
+			if tt.listen {
+				must.Eq(t, strconv.Itoa(s.config.Bus.LeafNodes.Port), tag)
+				st, err := s.busStatus()
+				must.NoError(t, err)
+				must.Eq(t, s.config.Bus.LeafNodes.Port, st.LeafNodePort)
+			}
+		})
+	}
 }
 
 func TestBusServer_Disabled(t *testing.T) {

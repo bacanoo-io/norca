@@ -77,7 +77,10 @@ type BusConfig struct {
 
 	// FederationMaxBytes bounds the storage of the account FEDERATION of the
 	// regions of a federation; it counts in the storage plan only with a
-	// federation block. Default 1GiB.
+	// federation block. NATS counts an account limit once for every replica
+	// of every stream, so in a region of three servers the streams hold about
+	// a third of it as data; the storage plan books the whole limit on every
+	// server, which over-books and is safe. Default 1GiB.
 	FederationMaxBytes string `hcl:"federation_max_bytes"`
 
 	// MaxConnections bounds the client connections of a server.

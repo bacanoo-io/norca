@@ -51,6 +51,11 @@ type Server struct {
 	// server; it is random per start and never leaves the process.
 	internalToken string
 
+	// internalFedToken authenticates the in-process connections of the
+	// Norca server into the account FEDERATION (ConnectFederation); random
+	// per start like internalToken.
+	internalFedToken string
+
 	// routesLock serializes the route changes, which may restart the
 	// embedded server.
 	routesLock sync.Mutex
@@ -144,12 +149,17 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 	if err != nil {
 		return nil, err
 	}
+	fedToken, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
-		config:        config.Copy(),
-		logger:        logger.Named("bus"),
-		authz:         authz,
-		internalToken: token,
-		clients:       map[uint64]*client{},
+		config:           config.Copy(),
+		logger:           logger.Named("bus"),
+		authz:            authz,
+		internalToken:    token,
+		internalFedToken: fedToken,
+		clients:          map[uint64]*client{},
 
 		maxPendingResponses: ReaderMaxPendingResponses,
 		responseThreshold:   ReaderResponseThreshold,
@@ -172,7 +182,7 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 // start creates and starts an embedded server.
 func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *natsserver.Options, error) {
 	config := s.config
-	accounts, err := newAccounts()
+	accounts, err := newAccounts(config)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -185,6 +195,7 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 		MaxPayload:                 config.MaxPayload,
 		JetStream:                  true,
 		StoreDir:                   config.StoreDir,
+		JetStreamDomain:            config.JetStreamDomain,
 		JetStreamMaxMemory:         config.MaxMemory,
 		JetStreamMaxStore:          config.MaxStorage,
 		NoSigs:                     true,
@@ -211,10 +222,10 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 		}
 		opts.Routes = s.routeURLs(routes)
 	}
-	if config.LeafNodes.Enabled {
+	if config.leafListener() {
 		// The leaf nodes authenticate as clients do, through the custom
 		// authentication (no leaf users are configured); the TLS is that of
-		// the client connections.
+		// the client connections. The federation turns the listener on too.
 		opts.LeafNode = natsserver.LeafNodeOpts{
 			Host: config.BindAddr,
 			Port: config.LeafNodes.Port,
@@ -246,7 +257,7 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 
 // leafPort is the port of the leaf node listener, 0 when it is off.
 func leafPort(c *Config) int {
-	if !c.LeafNodes.Enabled {
+	if !c.leafListener() {
 		return 0
 	}
 	return c.LeafNodes.Port
@@ -378,7 +389,7 @@ func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	if s.clustered {
 		opts.Cluster.TLSConfig = s.trust.wrap(clusterTLS)
 	}
-	if s.config.LeafNodes.Enabled {
+	if s.config.leafListener() {
 		opts.LeafNode.TLSConfig = clientTLS
 	}
 	if err := s.reload(s.ns, opts); err != nil {
@@ -487,6 +498,24 @@ func (s *Server) Connect(options ...nats.Option) (*nats.Conn, error) {
 		nats.MaxReconnects(-1),
 		nats.CustomInboxPrefix(InternalInboxPrefix),
 	}, options...)
+	return nats.Connect("", options...)
+}
+
+// ConnectFederation opens an in-process connection of the Norca server into
+// the account FEDERATION with full rights, like Connect for the account
+// NORCA. Its replies come back on the inbox prefix of the region
+// (FederationInboxPrefix), which the links of the federation carry and
+// _NORCA_INBOX never is; the prefix is set after the options of the caller
+// and can't be overridden. Every federation connection of the server uses
+// it.
+func (s *Server) ConnectFederation(options ...nats.Option) (*nats.Conn, error) {
+	options = append([]nats.Option{
+		nats.InProcessServer(s),
+		nats.Token(s.internalFedToken),
+		nats.Name("norca-server-federation"),
+		nats.MaxReconnects(-1),
+	}, options...)
+	options = append(options, nats.CustomInboxPrefix(FederationInboxPrefix(s.config.Region)))
 	return nats.Connect("", options...)
 }
 

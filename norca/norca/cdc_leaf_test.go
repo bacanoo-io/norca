@@ -249,3 +249,79 @@ func TestCDCLeaf_Attach(t *testing.T) {
 		return false, fmt.Errorf("the consumer of the leaf node is still there: %v", err)
 	})
 }
+
+// The JetStream domain of the server is fed-<region>, never the
+// norca-<region> the readers of the change feed name: a leaf node still
+// reads its consumer over $JS.norca-<region>.API, which the bus answers by
+// the reader's account (a real domain of that name would have the requests
+// rewritten to its own).
+func TestCDCLeaf_AttachWithDomain(t *testing.T) {
+	ci.Parallel(t)
+	s1, root, cleanup := TestACLServer(t, func(c *Config) {
+		enableBus(t)(c)
+		c.Bus.LeafNodes = bus.LeafNodesConfig{Enabled: true, Port: ci.PortAllocator.Grab(1)[0]}
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	js := busJS(t, s1)
+	info, err := js.AccountInfo(t.Context())
+	must.NoError(t, err)
+	must.Eq(t, bus.FederationDomain("global"), info.Domain)
+	must.Eq(t, "fed-global", info.Domain)
+
+	leafPolicy := mock.ACLPolicy()
+	leafPolicy.Name = "leaf"
+	leafPolicy.Rules = `cdc {
+  receive = ["norca.global.default.>"]
+  leaf    = true
+}`
+	leafPolicy.SetHash()
+	must.NoError(t, s1.fsm.State().UpsertACLPolicies(structs.MsgTypeTestSetup, 100, []*structs.ACLPolicy{leafPolicy}))
+	leafTok := mock.ACLToken()
+	leafTok.Policies = []string{leafPolicy.Name}
+	leafTok.SetHash()
+	must.NoError(t, s1.fsm.State().UpsertACLTokens(structs.MsgTypeTestSetup, 101, []*structs.ACLToken{leafTok}))
+
+	waitBus(t, func() (bool, error) {
+		_, err := js.Stream(t.Context(), bus.EventStreamName("global"))
+		return err == nil, err
+	})
+	leaf := startLeafNode(t, s1, leafTok.SecretID)
+	waitBus(t, func() (bool, error) {
+		return leaf.NumLeafNodes() == 1, errors.New("the leaf node did not attach")
+	})
+	consumer := "leaf-" + leafTok.AccessorID
+	waitBus(t, func() (bool, error) {
+		_, err := js.Consumer(t.Context(), bus.EventStreamName("global"), consumer)
+		return err == nil, err
+	})
+
+	job := mock.Job()
+	var regResp structs.JobRegisterResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s1), "Job.Register", &structs.JobRegisterRequest{
+		Job:          job,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: root.SecretID},
+	}, &regResp))
+
+	app, err := nats.Connect(leaf.ClientURL())
+	must.NoError(t, err)
+	defer app.Close()
+	ljs, err := jetstream.NewWithDomain(app, "norca-global")
+	must.NoError(t, err)
+	cons, err := ljs.Consumer(t.Context(), bus.EventStreamName("global"), consumer)
+	must.NoError(t, err)
+	n := 0
+	waitBus(t, func() (bool, error) {
+		batch, err := cons.Fetch(10, jetstream.FetchMaxWait(2*time.Second))
+		if err != nil {
+			return false, err
+		}
+		for m := range batch.Messages() {
+			must.StrHasPrefix(t, "norca.global.default.", m.Subject())
+			must.NoError(t, m.Ack())
+			n++
+		}
+		return n > 0, fmt.Errorf("%d messages", n)
+	})
+}

@@ -4,9 +4,20 @@
 package bus
 
 import (
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
@@ -143,4 +154,232 @@ func TestFederationStreamSpec_Configs(t *testing.T) {
 		mir = specs[FederationConfigStream].MirrorConfig(1)
 		must.Eq(t, "fed-eu", mir.Mirror.Domain)
 	})
+}
+
+// waitJetStream waits until the bus can be used for JetStream.
+func waitJetStream(t *testing.T, s *Server) {
+	t.Helper()
+	testutil.WaitForResult(func() (bool, error) {
+		return s.JetStreamReady(), errors.New("no JetStream meta leader")
+	}, func(err error) { t.Fatal(err) })
+}
+
+func mustStatus(t *testing.T, s *Server) *structs.BusStatus {
+	t.Helper()
+	st, err := s.Status()
+	must.NoError(t, err)
+	return st
+}
+
+// The account FEDERATION has the storage limit of the federation, file
+// storage only, streams of its own beside those of NORCA, and the replies of
+// the federation connection come back on the inbox prefix of the region.
+func TestFederation_Account(t *testing.T) {
+	ci.Parallel(t)
+	c := federationTestConfig(t, "s1", "eu")
+	c.FederationMaxBytes = 8 << 20
+	s := startServer(t, c, newTestAuthz().authorize)
+	waitJetStream(t, s)
+
+	fed, err := s.ConnectFederation()
+	must.NoError(t, err)
+	defer fed.Close()
+	fjs, err := jetstream.New(fed)
+	must.NoError(t, err)
+
+	info, err := fjs.AccountInfo(t.Context())
+	must.NoError(t, err)
+	must.Eq(t, int64(8<<20), info.Limits.MaxStore)
+	must.Eq(t, int64(0), info.Limits.MaxMemory)
+
+	cfg := jetstream.StreamConfig{Name: "SAME", Subjects: []string{"same.>"}, Storage: jetstream.FileStorage}
+	createStream(t, fjs, cfg)
+	cfg.Storage = jetstream.MemoryStorage
+	cfg.Name, cfg.Subjects = "MEM", []string{"mem.>"}
+	_, err = fjs.CreateStream(t.Context(), cfg)
+	must.Error(t, err, must.Sprint("a memory stream in the account FEDERATION"))
+
+	// The same name in NORCA is another stream.
+	nc, err := s.Connect()
+	must.NoError(t, err)
+	defer nc.Close()
+	njs, err := jetstream.New(nc)
+	must.NoError(t, err)
+	createStream(t, njs, jetstream.StreamConfig{Name: "SAME", Subjects: []string{"other.>"}})
+	_, err = njs.Stream(t.Context(), "MEM")
+	must.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+	fs, err := fjs.Stream(t.Context(), "SAME")
+	must.NoError(t, err)
+	must.Eq(t, []string{"same.>"}, fs.CachedInfo().Config.Subjects)
+
+	// A request on the federation connection is answered below its prefix.
+	other, err := s.ConnectFederation()
+	must.NoError(t, err)
+	defer other.Close()
+	seen := make(chan string, 1)
+	sub, err := other.Subscribe("probe.x", func(m *nats.Msg) { seen <- m.Reply })
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+	must.NoError(t, other.Flush())
+	_, err = fed.Request("probe.x", nil, 200*time.Millisecond)
+	must.ErrorIs(t, err, nats.ErrTimeout)
+	select {
+	case reply := <-seen:
+		must.StrHasPrefix(t, "_NORCA_FED_INBOX.eu.", reply)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the probe request never arrived")
+	}
+
+	// The prefix of the connection can't be overridden by its options.
+	forced, err := s.ConnectFederation(nats.CustomInboxPrefix("_INBOX"))
+	must.NoError(t, err)
+	defer forced.Close()
+	must.StrHasPrefix(t, "_NORCA_FED_INBOX.eu.", forced.NewRespInbox())
+}
+
+// Without the federation the account is declared but holds no stream: it
+// books none of the storage of the server.
+func TestFederation_AccountWithoutFederation(t *testing.T) {
+	ci.Parallel(t)
+	s := startServer(t, testConfig(t, "s1"), newTestAuthz().authorize)
+	waitJetStream(t, s)
+
+	fed, err := s.ConnectFederation()
+	must.NoError(t, err)
+	defer fed.Close()
+	fjs, err := jetstream.New(fed)
+	must.NoError(t, err)
+	info, err := fjs.AccountInfo(t.Context())
+	must.NoError(t, err)
+	must.Eq(t, int64(0), info.Limits.MaxStore)
+	_, err = fjs.CreateStream(t.Context(), jetstream.StreamConfig{Name: "NONE", Subjects: []string{"none.>"}})
+	must.Error(t, err)
+}
+
+// A reload of the options of the embedded server (a route change) keeps the
+// account FEDERATION and the stream of it, with its messages.
+func TestFederation_AccountSurvivesReload(t *testing.T) {
+	ci.Parallel(t)
+
+	var servers []*Server
+	var addrs []string
+	for i := range 2 {
+		c := federationTestConfig(t, fmt.Sprintf("s%d", i+1), "eu")
+		c.Clustered = true
+		addrs = append(addrs, net.JoinHostPort(c.BindAddr, strconv.Itoa(c.ClusterPort)))
+		servers = append(servers, startServer(t, c, newTestAuthz().authorize))
+	}
+	must.NoError(t, servers[0].SetRoutes(addrs[1:]))
+	must.NoError(t, servers[1].SetRoutes(addrs[:1]))
+	testutil.WaitForResult(func() (bool, error) {
+		for _, s := range servers {
+			st, err := s.Status()
+			if err != nil {
+				return false, err
+			}
+			if st.JetStream == nil || st.JetStream.MetaLeader == "" || st.JetStream.ClusterSize != 2 {
+				return false, fmt.Errorf("%s: JetStream %+v", st.Server, st.JetStream)
+			}
+		}
+		return true, nil
+	}, func(err error) { t.Fatal(err) })
+
+	nc, err := servers[1].ConnectFederation()
+	must.NoError(t, err)
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	must.NoError(t, err)
+	createStream(t, js, jetstream.StreamConfig{Name: "KEEP", Subjects: []string{"keep.>"}, Replicas: 2})
+	for range 3 {
+		_, err := js.Publish(t.Context(), "keep.a", []byte("x"))
+		must.NoError(t, err)
+	}
+
+	// NATS closes the connections of the server being reloaded; this one
+	// reconnects.
+	var reconnects atomic.Int32
+	conn, err := servers[0].ConnectFederation(nats.ReconnectWait(20*time.Millisecond),
+		nats.ReconnectHandler(func(*nats.Conn) { reconnects.Add(1) }))
+	must.NoError(t, err)
+	defer conn.Close()
+	must.NoError(t, servers[0].SetRoutes([]string{addrs[1], "127.0.0.1:1"}))
+	testutil.WaitForResult(func() (bool, error) {
+		return reconnects.Load() > 0 && conn.IsConnected(),
+			fmt.Errorf("%v (%v), %d reconnects", conn.Status(), conn.LastError(), reconnects.Load())
+	}, func(err error) { t.Fatal(err) })
+
+	_, err = servers[0].server().LookupAccount(FederationAccountName)
+	must.NoError(t, err)
+	cjs, err := jetstream.New(conn)
+	must.NoError(t, err)
+	testutil.WaitForResult(func() (bool, error) {
+		st, err := cjs.Stream(t.Context(), "KEEP")
+		if err != nil {
+			return false, err
+		}
+		info, err := st.Info(t.Context())
+		if err != nil {
+			return false, err
+		}
+		return info.State.Msgs == 3, fmt.Errorf("%d messages", info.State.Msgs)
+	}, func(err error) { t.Fatal(err) })
+}
+
+// The JetStream domain of a server is fed-<region>, in the accounts of the
+// bus and in the configuration of the server.
+func TestFederation_Domain(t *testing.T) {
+	ci.Parallel(t)
+	s := startServer(t, federationTestConfig(t, "s1", "global"), newTestAuthz().authorize)
+	waitJetStream(t, s)
+
+	jsz, err := s.server().Jsz(nil)
+	must.NoError(t, err)
+	must.Eq(t, "fed-global", jsz.Config.Domain)
+
+	for what, connect := range map[string]func(...nats.Option) (*nats.Conn, error){
+		"NORCA": s.Connect, "FEDERATION": s.ConnectFederation,
+	} {
+		nc, err := connect()
+		must.NoError(t, err)
+		js, err := jetstream.New(nc)
+		must.NoError(t, err)
+		info, err := js.AccountInfo(t.Context())
+		must.NoError(t, err)
+		must.Eq(t, "fed-global", info.Domain, must.Sprint(what))
+		nc.Close()
+	}
+}
+
+// With the federation on and the leaf nodes of the change feed off, the leaf
+// listener still runs with TLS, and a reload of the TLS configuration reaches
+// it: a leaf with a certificate of the new CA completes the handshake, one of
+// the old CA does not.
+func TestFederation_LeafListenerTLSReload(t *testing.T) {
+	ci.Parallel(t)
+	oldCA, newCA := newTestCA(t, "old CA"), newTestCA(t, "new CA")
+
+	c := federationTestConfig(t, "s1", "eu")
+	must.False(t, c.LeafNodes.Enabled)
+	c.ClientTLS = oldCA.serverTLS(oldCA.issue(t, "server.eu.norca"))
+	s := startServer(t, c, newTestAuthz().authorize)
+	must.Eq(t, c.LeafNodes.Port, mustStatus(t, s).LeafNodePort)
+
+	leafAddr := net.JoinHostPort(c.BindAddr, strconv.Itoa(c.LeafNodes.Port))
+	both := x509.NewCertPool()
+	both.AddCert(oldCA.cert)
+	both.AddCert(newCA.cert)
+	dial := func(ca *testCA) error {
+		return leafHandshake(t, leafAddr, &tls.Config{
+			RootCAs:      both,
+			ServerName:   "127.0.0.1",
+			Certificates: []tls.Certificate{ca.issue(t, "server.us.norca")},
+			MinVersion:   tls.VersionTLS12,
+		})
+	}
+	must.NoError(t, dial(oldCA))
+	must.Error(t, dial(newCA))
+
+	must.NoError(t, s.ReloadTLS(newCA.serverTLS(newCA.issue(t, "server.eu.norca")), nil))
+	must.NoError(t, dial(newCA), must.Sprint("the leaf listener kept the CA of before the reload"))
+	must.Error(t, dial(oldCA), must.Sprint("the leaf listener still trusts the old CA"))
 }

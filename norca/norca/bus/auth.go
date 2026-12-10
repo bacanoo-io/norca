@@ -149,9 +149,12 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	}
 
 	var grant *Grant
-	if !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1 {
+	switch {
+	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1:
 		grant = &Grant{Kind: KindInternal, Name: "server", All: true}
-	} else {
+	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalFedToken)) == 1:
+		grant = &Grant{Kind: KindInternal, Name: "server-federation", All: true, Account: FederationAccountName}
+	default:
 		g, err := s.authz(creds)
 		if err != nil || g == nil {
 			s.logger.Debug("connection refused", "remote", addrString(creds.Remote), "error", err)

@@ -56,9 +56,18 @@ func TestBus_Account(t *testing.T) {
 
 	jsz, err := s.server().Jsz(&natsserver.JSzOptions{Accounts: true, Streams: true})
 	must.NoError(t, err)
-	must.Len(t, 1, jsz.AccountDetails)
-	must.Eq(t, AccountName, jsz.AccountDetails[0].Name)
-	must.Len(t, 1, jsz.AccountDetails[0].Streams)
+	// The account FEDERATION is declared beside NORCA and holds nothing.
+	must.Len(t, 2, jsz.AccountDetails)
+	for _, ad := range jsz.AccountDetails {
+		switch ad.Name {
+		case AccountName:
+			must.Len(t, 1, ad.Streams)
+		case FederationAccountName:
+			must.Len(t, 0, ad.Streams)
+		default:
+			t.Fatalf("unexpected JetStream account %s", ad.Name)
+		}
+	}
 	_, err = os.Stat(filepath.Join(c.StoreDir, "jetstream", AccountName, "streams", "TEST"))
 	must.NoError(t, err)
 }

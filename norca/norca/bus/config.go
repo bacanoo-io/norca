@@ -131,7 +131,10 @@ type Config struct {
 
 	// FederationMaxBytes bounds the storage of the account FEDERATION; no
 	// stream of it has a limit of its own. It counts in the storage plan only
-	// when Federation is on.
+	// when Federation is on. NATS counts an account limit once for every
+	// replica of every stream, so in a region of three servers (R3 streams)
+	// the account holds about a third of it as data; the storage plan books
+	// the whole limit on every server, which over-books and is safe.
 	FederationMaxBytes int64
 
 	// JetStreamDomain is the JetStream domain of the server; empty keeps
@@ -242,7 +245,7 @@ func (c *Config) Validate() error {
 	if c.Port == c.ClusterPort {
 		errs = append(errs, fmt.Errorf("the bus and bus_cluster ports must differ"))
 	}
-	if c.LeafNodes.Enabled {
+	if c.leafListener() {
 		if c.LeafNodes.Port <= 0 || c.LeafNodes.Port > 65535 {
 			errs = append(errs, fmt.Errorf("invalid bus_leafnode port %d", c.LeafNodes.Port))
 		}
@@ -342,6 +345,13 @@ func (c *Config) PlannedStorage() int64 {
 // the bundles of Rigger may take on disk together.
 func (c *Config) streamsStorage() int64 {
 	return c.eventsStorage() + c.TelemetryMaxBytes() + c.ConsulKVMaxBytes + c.RiggerLogsBytes() + c.FederationBytes()
+}
+
+// leafListener reports whether the leaf node listener runs: for the leaf
+// nodes of the change data capture readers (LeafNodes.Enabled) or for the
+// links of a federation.
+func (c *Config) leafListener() bool {
+	return c.LeafNodes.Enabled || c.Federation
 }
 
 // FederationBytes is the storage the account FEDERATION may take: its limit
