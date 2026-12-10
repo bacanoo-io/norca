@@ -4,16 +4,20 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/serf/serf"
 	"github.com/shoenig/test/must"
 )
@@ -115,6 +119,47 @@ func TestServer_ReloadFederation_NoBlock(t *testing.T) {
 	must.Eq(t, 0, len(s.federation.remote))
 }
 
+// A region list the bus failed to take is taken by the next reload, also one
+// with the same block: the grant of the links follows the block at once, so
+// the accounts of the bus must not stay on the old list.
+func TestServer_ReloadFederation_RetriesBusRegions(t *testing.T) {
+	ci.Parallel(t)
+
+	enable := enableFederation(t, &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}})
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	must.Eq(t, []string{"eu"}, s.bus.FederationRegions())
+
+	// The first call fails, the later ones reach the bus.
+	injected := errors.New("injected failure of the bus")
+	var calls [][]string
+	s.federation.l.Lock()
+	s.federation.setBusRegions = func(regions []string) error {
+		calls = append(calls, slices.Clone(regions))
+		if len(calls) == 1 {
+			return injected
+		}
+		return s.bus.SetFederationRegions(regions)
+	}
+	s.federation.l.Unlock()
+
+	cfg := s.GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	err := s.Reload(cfg)
+	must.ErrorContains(t, err, injected.Error())
+	must.Eq(t, []string{"eu", "us"}, s.federationConfig().Regions)
+	must.Eq(t, []string{"eu"}, s.bus.FederationRegions())
+
+	// The same block again: the grant does not change, the bus takes the list.
+	must.NoError(t, s.Reload(cfg.Copy()))
+	must.Eq(t, []string{"eu", "us"}, s.bus.FederationRegions())
+	must.Eq(t, [][]string{{"eu", "us"}, {"eu", "us"}}, calls)
+}
+
 // federationWait is how long a test waits for the links of a federation: a
 // link that NATS closed for a loop or a permission violation is dialed again
 // only after 30 s.
@@ -213,16 +258,95 @@ func startFederationRegions(t *testing.T, origin string, regions ...string) map[
 // of p, so a test can start more servers of the same federation.
 func startFederationRegionsPKI(t *testing.T, p *federationPKI, origin string, regions ...string) map[string]*Server {
 	t.Helper()
-	fed := &config.FederationConfig{Origin: origin, Regions: regions}
+	lists := make(map[string][]string, len(regions))
+	for _, region := range regions {
+		lists[region] = regions
+	}
+	return startFederationRegionLists(t, p, origin, lists)
+}
+
+// startFederationRegionLists starts one server per region of lists, each with
+// the block {origin, its own list} and certificates of p, joined in Serf, and
+// returns them by region. The lists may differ, as while a region-list change
+// reaches one region after the other.
+func startFederationRegionLists(t *testing.T, p *federationPKI, origin string, lists map[string][]string) map[string]*Server {
+	t.Helper()
+	return startFederationRegionListsOpts(t, p, origin, lists)
+}
+
+// startFederationRegionListsOpts is startFederationRegionLists with opts,
+// which change the configuration of every server last. The origin starts
+// first, then the other regions in order.
+func startFederationRegionListsOpts(t *testing.T, p *federationPKI, origin string, lists map[string][]string, opts ...func(*Config)) map[string]*Server {
+	t.Helper()
+	regions := slices.SortedFunc(maps.Keys(lists), func(a, b string) int {
+		switch {
+		case a == b:
+			return 0
+		case a == origin:
+			return -1
+		case b == origin:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	servers := make(map[string]*Server, len(regions))
 	ordered := make([]*Server, 0, len(regions))
 	for _, region := range regions {
-		s := startFederationServer(t, p, region, fed)
+		fed := &config.FederationConfig{Origin: origin, Regions: slices.Clone(lists[region])}
+		s := startFederationServer(t, p, region, fed, opts...)
 		servers[region] = s
 		ordered = append(ordered, s)
 	}
 	TestJoin(t, ordered...)
 	return servers
+}
+
+// federationLogs are the logs of the servers of a federation test, by region.
+type federationLogs map[string]*syncBuffer
+
+// newFederationLogs returns empty logs for the regions.
+func newFederationLogs(regions ...string) federationLogs {
+	logs := make(federationLogs, len(regions))
+	for _, region := range regions {
+		logs[region] = &syncBuffer{}
+	}
+	return logs
+}
+
+// capture is an option of startFederationRegionListsOpts: the server of a
+// region logs at debug level to the region's log.
+func (l federationLogs) capture(c *Config) {
+	c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{
+		Name: "server." + c.Region, Level: hclog.Debug, Output: l[c.Region],
+	})
+}
+
+// lines returns the lines of the region's log that contain every one of the
+// parts.
+func (l federationLogs) lines(region string, parts ...string) []string {
+	var out []string
+	for line := range strings.SplitSeq(l[region].String(), "\n") {
+		if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(line, p) }) {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+// mustNoLinkViolation fails the test when a server of the logs closed a
+// federation link for a permission violation, or was told it broke one: the
+// link would be closed and dialed again only after 30 s. A refused
+// authentication, of a region the list does not name, is not one.
+func (l federationLogs) mustNoLinkViolation(t *testing.T) {
+	t.Helper()
+	for _, region := range slices.Sorted(maps.Keys(l)) {
+		var found []string
+		for _, part := range []string{"Permissions Violation", "Subscription Violation", "Publish Violation"} {
+			found = append(found, l.lines(region, part)...)
+		}
+		must.SliceEmpty(t, found, must.Sprintf("permission violations in the log of %s", region))
+	}
 }
 
 // federationLeafAddr is the address of the leaf listener of a server.

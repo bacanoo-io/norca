@@ -992,12 +992,162 @@ func TestFederation_LaggingMirrorAfterPrune(t *testing.T) {
 	}
 }
 
+// federationDurables maps the consumers of a stream to their creation times.
+func federationDurables(ctx context.Context, js jetstream.JetStream, stream string) (map[string]time.Time, error) {
+	st, err := js.Stream(ctx, stream)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", stream, err)
+	}
+	out := map[string]time.Time{}
+	lister := st.ListConsumers(ctx)
+	for info := range lister.Info() {
+		out[info.Name] = info.Created
+	}
+	if err := lister.Err(); err != nil {
+		return nil, fmt.Errorf("consumers of %s: %w", stream, err)
+	}
+	return out, nil
+}
+
+// federationCreatedOf maps each stream named to its creation time in the copy
+// js sees.
+func federationCreatedOf(t *testing.T, js jetstream.JetStream, names ...string) map[string]time.Time {
+	t.Helper()
+	out := make(map[string]time.Time, len(names))
+	for _, name := range names {
+		_, at, err := federationStreamState(t.Context(), js, name)
+		must.NoError(t, err)
+		out[name] = at
+	}
+	return out
+}
+
+// reloadFederationBlock reloads the server with the block {origin, regions}.
+func reloadFederationBlock(t *testing.T, s *Server, origin string, regions []string) {
+	t.Helper()
+	cfg := s.GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: origin, Regions: slices.Clone(regions)}
+	must.NoError(t, s.Reload(cfg))
+}
+
+// publishFederationReports publishes a capacity and a registry report of the
+// region through js, once the region's reconcile has made its sources.
+func publishFederationReports(t *testing.T, js jetstream.JetStream, region, data string) {
+	t.Helper()
+	for _, subject := range []string{bus.FederationCapacitySubject(region), bus.FederationRegistrySubject(region)} {
+		waitFederation(t, func() error {
+			_, err := js.Publish(t.Context(), subject, []byte(data))
+			return err
+		})
+	}
+}
+
+// A region added to the lists one region after the other. eu, the origin, and
+// us list [eu us]; ap starts with [eu us ap], and eu refuses its link. Once eu
+// lists ap:
+//   - ap links, and mirrors eu's four streams whole;
+//   - eu's sources gain the durables of ap;
+//   - us does not list ap yet, so it has no durable for ap. The reset of that
+//     durable, before ap's mirror of us's capacity is made, gets no answer,
+//     and the reset blocks the mirror: it waits, without an error of the
+//     reconcile. ap's read of the stream info of us is answered, so the probe
+//     of us does not block it.
+//
+// Once us lists ap too, ap and us mirror each other. The mirrors us had are
+// the same streams and follow new messages, and no link is closed for a
+// permission violation.
+func TestFederation_RegionAdded(t *testing.T) {
+	full := []string{"eu", "us", "ap"}
+	pair := []string{"eu", "us"}
+	logs := newFederationLogs(full...)
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu",
+		map[string][]string{"eu": pair, "us": pair, "ap": full}, logs.capture)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	eu, us, ap := servers["eu"], servers["us"], servers["ap"]
+	listed := map[string]*Server{"eu": eu, "us": us}
+	waitFederationStreams(t, listed, js, "eu", pair)
+	waitFederationTree(t, listed, "eu")
+	must.SliceEmpty(t, ap.bus.FederationLinks(), must.Sprint("eu took the link of ap"))
+
+	// A pointer and its object in eu, and the reports of every region.
+	d := pruneDigest("a")
+	object := structs.FederationObjectName(1, 1, d)
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	_, err = obs.PutBytes(ctx, object, []byte("package 1.1"))
+	must.NoError(t, err)
+	putFederationPointer(t, js["eu"], structs.FederationPointer{Epoch: 1, Version: 1, Digest: d, Object: object})
+	for _, region := range full {
+		publishFederationReports(t, js[region], region, "report of "+region)
+	}
+	euStreams := federationSourceStreams("eu")
+	waitMirrorEqualsSource(t, js["eu"], js["us"], euStreams...)
+	kept := []string{bus.FederationConfigStream, bus.FederationCapacityStream("eu")}
+	created := federationCreatedOf(t, js["us"], kept...)
+
+	// eu lists ap: ap links and mirrors eu, and eu's sources gain the
+	// durables of ap.
+	reloadFederationBlock(t, eu, "eu", full)
+	waitFederationTree(t, servers, "eu")
+	waitMirrorEqualsSource(t, js["eu"], js["ap"], euStreams...)
+	euToAP := bus.FederationMirrorConsumer("eu", "ap")
+	waitFederation(t, func() error {
+		for _, name := range euStreams {
+			durables, err := federationDurables(ctx, js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu: %w", err)
+			}
+			if _, ok := durables[euToAP]; !ok {
+				return fmt.Errorf("eu: %s has no durable %s: %v", name, euToAP, slices.Sorted(maps.Keys(durables)))
+			}
+		}
+		return nil
+	})
+
+	// us has no durable for ap yet: its reset blocks ap's mirrors of us.
+	usToAP := bus.FederationMirrorConsumer("us", "ap")
+	usStreams := []string{bus.FederationCapacityStream("us"), bus.FederationRegistryStream("us")}
+	waitFederationPasses(t, ap, 3)
+	for _, name := range usStreams {
+		_, err := js["ap"].Stream(ctx, name)
+		must.ErrorIs(t, err, jetstream.ErrStreamNotFound, must.Sprintf("ap mirrors %s before us lists ap", name))
+		must.SliceNotEmpty(t, logs.lines("ap", "the mirror waits", "stream="+name),
+			must.Sprintf("ap logged no wait of its mirror of %s on the reset", name))
+		durables, err := federationDurables(ctx, js["us"], name)
+		must.NoError(t, err)
+		must.MapNotContainsKey(t, durables, usToAP)
+	}
+	must.SliceEmpty(t, logs.lines("ap", "[WARN]", usToAP), must.Sprint("the failed reset ended a pass of ap"))
+	must.SliceEmpty(t, logs.lines("ap", "[ERROR]", usToAP), must.Sprint("the failed reset ended a pass of ap"))
+
+	// us lists ap: ap and us mirror each other.
+	reloadFederationBlock(t, us, "eu", full)
+	waitMirrorEqualsSource(t, js["us"], js["ap"], usStreams...)
+	waitMirrorEqualsSource(t, js["ap"], js["us"], bus.FederationCapacityStream("ap"), bus.FederationRegistryStream("ap"))
+
+	// The mirrors us had are the same streams, and follow new messages.
+	putFederationHistory(t, js["eu"], 2, 2)
+	_, err = js["eu"].Publish(ctx, bus.FederationCapacitySubject("eu"), []byte("eu after the change"))
+	must.NoError(t, err)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], kept...)
+	must.Eq(t, created, federationCreatedOf(t, js["us"], kept...), must.Sprint("us made a mirror of eu again"))
+
+	waitFederationTree(t, servers, "eu")
+	waitFederationStreams(t, servers, js, "eu", full)
+	logs.mustNoLinkViolation(t)
+}
+
 // A reload that drops a region from the list removes the mirrors of its
-// streams and its link; the mirrors of the regions that stay keep their
-// sequences, and the dropped region gets nothing new.
+// streams, its durables and its link; the mirrors of the regions that stay
+// keep their sequences, the mirrors and durables between them are the same
+// ones and follow new messages, and the dropped region gets nothing new. No
+// link is closed for a permission violation.
 func TestFederation_RegionDropped(t *testing.T) {
 	regions := []string{"eu", "us", "ap"}
-	servers := startFederationRegions(t, "eu", regions...)
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions, "ap": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture)
 	js := federationJSByRegion(t, servers)
 	ctx := t.Context()
 	eu, us := servers["eu"], servers["us"]
@@ -1047,16 +1197,63 @@ func TestFederation_RegionDropped(t *testing.T) {
 			before[region+"/"+name] = mirrorState{LastSeq: state.LastSeq, Created: created}
 		}
 	}
+	// The durables of us on eu's sources, and us's mirrors that follow them.
+	euStreams := federationSourceStreams("eu")
+	euToUS, euToAP := bus.FederationMirrorConsumer("eu", "us"), bus.FederationMirrorConsumer("eu", "ap")
+	usToAP := bus.FederationMirrorConsumer("us", "ap")
+	durablesBefore := map[string]time.Time{}
+	waitFederation(t, func() error {
+		for _, name := range euStreams {
+			durables, err := federationDurables(ctx, js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu: %w", err)
+			}
+			at, ok := durables[euToUS]
+			if !ok {
+				return fmt.Errorf("eu: %s has no durable %s", name, euToUS)
+			}
+			durablesBefore[name] = at
+		}
+		return nil
+	})
+	usOfEU := federationCreatedOf(t, js["us"], euStreams...)
 
 	// eu and us drop ap; ap keeps its block, which its own validation would
 	// refuse without itself.
 	dropped := []string{"eu", "us"}
 	for _, s := range []*Server{eu, us} {
-		cfg := s.GetConfig().Copy()
-		cfg.Federation = &config.FederationConfig{Origin: "eu", Regions: dropped}
-		must.NoError(t, s.Reload(cfg))
+		reloadFederationBlock(t, s, "eu", dropped)
 	}
 	waitFederationStreams(t, map[string]*Server{"eu": eu, "us": us}, js, "eu", dropped)
+
+	// The durables of ap go from the sources of eu and us; those of us stay
+	// as they were.
+	waitFederation(t, func() error {
+		for _, name := range euStreams {
+			durables, err := federationDurables(ctx, js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu: %w", err)
+			}
+			if _, ok := durables[euToAP]; ok {
+				return fmt.Errorf("eu: %s still has the durable %s", name, euToAP)
+			}
+		}
+		for _, name := range usMirrors {
+			durables, err := federationDurables(ctx, js["us"], name)
+			if err != nil {
+				return fmt.Errorf("us: %w", err)
+			}
+			if _, ok := durables[usToAP]; ok {
+				return fmt.Errorf("us: %s still has the durable %s", name, usToAP)
+			}
+		}
+		return nil
+	})
+	for _, name := range euStreams {
+		durables, err := federationDurables(ctx, js["eu"], name)
+		must.NoError(t, err)
+		must.Eq(t, durablesBefore[name], durables[euToUS], must.Sprintf("the durable %s on %s was made again", euToUS, name))
+	}
 	waitFederation(t, func() error {
 		got, err := federationLinkRegions(eu, false)
 		if err != nil {
@@ -1071,10 +1268,13 @@ func TestFederation_RegionDropped(t *testing.T) {
 		return nil
 	})
 
-	// A new key in eu reaches us, not ap.
+	// A new key and a new capacity report in eu reach us, not ap; us's
+	// mirrors of eu are the same streams.
 	apBefore, _, err := federationStreamState(ctx, js["ap"], bus.FederationConfigStream)
 	must.NoError(t, err)
 	ack, err := kv.Put(ctx, structs.FederationHistoryKey(1, 2), []byte("{}"))
+	must.NoError(t, err)
+	_, err = js["eu"].Publish(ctx, bus.FederationCapacitySubject("eu"), []byte("eu without ap"))
 	must.NoError(t, err)
 	waitFederation(t, func() error {
 		state, _, err := federationStreamState(ctx, js["us"], bus.FederationConfigStream)
@@ -1086,6 +1286,8 @@ func TestFederation_RegionDropped(t *testing.T) {
 		}
 		return nil
 	})
+	waitMirrorEqualsSource(t, js["eu"], js["us"], euStreams...)
+	must.Eq(t, usOfEU, federationCreatedOf(t, js["us"], euStreams...), must.Sprint("us made a mirror of eu again"))
 	time.Sleep(3 * time.Second)
 	apAfter, _, err := federationStreamState(ctx, js["ap"], bus.FederationConfigStream)
 	must.NoError(t, err)
@@ -1101,4 +1303,5 @@ func TestFederation_RegionDropped(t *testing.T) {
 				must.Sprintf("%s in %s", name, region))
 		}
 	}
+	logs.mustNoLinkViolation(t)
 }

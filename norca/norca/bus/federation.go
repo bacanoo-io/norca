@@ -406,6 +406,17 @@ func (s *Server) SetFederationRegions(regions []string) error {
 	return nil
 }
 
+// FederationRegions returns the region list the accounts FEDERATION and
+// FEDLINK are made from, sorted and deduplicated: that of the configuration,
+// or of the last SetFederationRegions that applied.
+func (s *Server) FederationRegions() []string {
+	s.nsLock.RLock()
+	regions := slices.Clone(s.config.FederationRegions)
+	s.nsLock.RUnlock()
+	slices.Sort(regions)
+	return slices.Compact(regions)
+}
+
 // federationRemotes are the leaf remotes of the current federation remote,
 // for a server being started; the caller holds routesLock.
 func (s *Server) federationRemotes() ([]*natsserver.RemoteLeafOpts, error) {

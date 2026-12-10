@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -531,8 +532,9 @@ func mirrorOf(ctx context.Context, js jetstream.JetStream, name string) (string,
 // The origin moves from eu to us: us promotes its mirrors, writes the pointer
 // once more with the epoch raised and records that epoch on its capacity
 // stream; eu keeps its sources until then, then discards them, and ap its
-// mirrors of eu, both mirror us; the links re-root at us; a new put in us
-// reaches eu and ap.
+// mirrors of eu, both mirror us; the links re-root at us; us's new sources
+// hold the durables of eu and ap, which their new mirrors follow, while eu's
+// copies, mirrors now, hold no consumer; a new put in us reaches eu and ap.
 func TestFederation_OriginChange(t *testing.T) {
 	regions := []string{"eu", "us", "ap"}
 	servers := startFederationRegions(t, "eu", regions...)
@@ -640,6 +642,38 @@ func TestFederation_OriginChange(t *testing.T) {
 		}
 		return nil
 	})
+
+	// us's sources of the packages and the config hold the durables of eu and
+	// ap, and the mirrors of eu and ap follow them; eu's copies, mirrors now,
+	// hold no consumer: the durables of eu went with its sources.
+	wantDurables := []string{bus.FederationMirrorConsumer("us", "ap"), bus.FederationMirrorConsumer("us", "eu")}
+	waitFederation(t, func() error {
+		for _, name := range moved {
+			durables, err := federationDurables(ctx, js["us"], name)
+			if err != nil {
+				return fmt.Errorf("us: %w", err)
+			}
+			if got := slices.Sorted(maps.Keys(durables)); !slices.Equal(wantDurables, got) {
+				return fmt.Errorf("us: the consumers of %s are %v, want %v", name, got, wantDurables)
+			}
+		}
+		return nil
+	})
+	for _, region := range []string{"eu", "ap"} {
+		for _, name := range moved {
+			stream, err := js[region].Stream(ctx, name)
+			must.NoError(t, err)
+			m := stream.CachedInfo().Config.Mirror
+			must.NotNil(t, m, must.Sprintf("%s in %s", name, region))
+			must.NotNil(t, m.Consumer, must.Sprintf("%s in %s", name, region))
+			must.Eq(t, bus.FederationMirrorConsumer("us", region), m.Consumer.Name, must.Sprintf("%s in %s", name, region))
+		}
+	}
+	for _, name := range moved {
+		durables, err := federationDurables(ctx, js["eu"], name)
+		must.NoError(t, err)
+		must.MapEmpty(t, durables, must.Sprintf("the consumers of %s in eu", name))
+	}
 
 	// eu and ap made their mirrors of us once.
 	after := map[string]time.Time{}

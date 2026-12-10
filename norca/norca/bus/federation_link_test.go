@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -500,6 +501,8 @@ type federationTree struct {
 	eu, us, ap *Server
 	// hubAddr is the address of the leaf listener of eu.
 	hubAddr string
+	// logs are the logs of the buses at warning level and above, by region.
+	logs map[string]*logBuffer
 }
 
 func (f *federationTree) servers() map[string]*Server {
@@ -529,12 +532,21 @@ func startFederationTreeLists(t *testing.T, lists map[string][]string) *federati
 		}
 		return c
 	}
+	logs := map[string]*logBuffer{}
+	start := func(c *Config) *Server {
+		logs[c.Region] = &logBuffer{}
+		s, err := New(c, hclog.New(&hclog.LoggerOptions{Level: hclog.Warn, Output: logs[c.Region]}), authz.authorize)
+		must.NoError(t, err)
+		t.Cleanup(s.Shutdown)
+		return s
+	}
 	hub := config("eu1", "eu")
 	tree := &federationTree{
-		eu:      startServer(t, hub, authz.authorize),
-		us:      startServer(t, config("us1", "us"), authz.authorize),
-		ap:      startServer(t, config("ap1", "ap"), authz.authorize),
+		eu:      start(hub),
+		us:      start(config("us1", "us")),
+		ap:      start(config("ap1", "ap")),
 		hubAddr: net.JoinHostPort(hub.BindAddr, strconv.Itoa(hub.LeafNodes.Port)),
+		logs:    logs,
 	}
 	for _, s := range tree.servers() {
 		waitJetStream(t, s)
@@ -1228,6 +1240,74 @@ func TestFederation_SetRegionsUnchanged(t *testing.T) {
 	must.Eq(t, restarted+12, again, must.Sprint("the restarted bus had not the accounts of [eu us]"))
 	must.NoError(t, tree.us.SetRoutes([]string{"127.0.0.1:1", "127.0.0.1:2"}))
 	must.Eq(t, again, numServiceImports(t, tree.us, FederationAccountName))
+}
+
+// A spoke whose region list names a region the hub's grant of its link does
+// not, as when a region-list change reaches the spoke before the hub, keeps
+// its link. The new accounts of the spoke import the flow control of its
+// durable for the new region, a subscription outside the grant. The spoke
+// sends the hub no subscription outside the grant the hub gave the link, so
+// the hub closes nothing for a permission violation (which would hold the
+// link back 30 s), and the pairs of the grant keep working on the same link.
+func TestFederationLink_SpokeListAheadOfGrant(t *testing.T) {
+	tree := startFederationTree(t)
+	ctx := t.Context()
+	_, usjs := federationJetStream(t, tree.us)
+	_, apjs := federationJetStream(t, tree.ap)
+	spec := federationSpec(t, "eu", FederationCapacityStream("us"))
+	federationMirror(t, usjs, apjs, spec, "ap")
+	_, err := usjs.Publish(ctx, FederationCapacitySubject("us"), []byte("before"))
+	must.NoError(t, err)
+	waitLastSeq(t, apjs, spec.Name, 1)
+	hubSide := federationLeafID(t, tree.eu, "us1")
+	spokeSide := federationLeafID(t, tree.us, "eu1")
+
+	// The flow control of a durable of us, as the account FEDLINK of a server
+	// sees its interest: that of the spoke's own imports, that of the hub what
+	// the spoke sent over the link.
+	flowControl := func(dst string) string {
+		return "$JS.FC." + spec.Name + "." + FederationMirrorConsumer("us", dst) + ".1"
+	}
+	interest := func(s *Server, subject string) bool {
+		t.Helper()
+		acc, err := s.server().LookupAccount(FederationLinkAccountName)
+		must.NoError(t, err)
+		return acc.SubscriptionInterest(subject)
+	}
+	must.True(t, interest(tree.eu, flowControl("ap")), must.Sprint("the hub has no interest of the listed pair"))
+
+	// sa is in no grant of the hub.
+	must.NoError(t, tree.us.SetFederationRegions([]string{"eu", "us", "ap", "sa"}))
+	must.True(t, interest(tree.us, flowControl("sa")), must.Sprint("the spoke does not import the new pair"))
+
+	// A delivery of the listed pair passes the link after the subscriptions
+	// of the new list; the clients of us reconnect after the reload.
+	eventually(t, federationLinkTimeout, func() error {
+		_, err := usjs.Publish(ctx, FederationCapacitySubject("us"), []byte("after"))
+		return err
+	})
+	eventually(t, federationLinkTimeout, func() error {
+		source, err := streamInfo(t, usjs, spec.Name)
+		if err != nil {
+			return err
+		}
+		mirror, err := streamInfo(t, apjs, spec.Name)
+		if err != nil {
+			return err
+		}
+		if source.State.LastSeq < 2 || mirror.State.LastSeq != source.State.LastSeq {
+			return fmt.Errorf("the mirror in ap has the last sequence %d, the source %d",
+				mirror.State.LastSeq, source.State.LastSeq)
+		}
+		return nil
+	})
+	time.Sleep(2 * time.Second)
+	must.False(t, interest(tree.eu, flowControl("sa")), must.Sprint("the spoke sent a subscription outside its grant"))
+	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
+	must.Eq(t, spokeSide, federationLeafID(t, tree.us, "eu1"))
+	for region, logs := range tree.logs {
+		must.StrNotContains(t, logs.String(), "Violation", must.Sprintf("the log of %s", region))
+	}
 }
 
 // A spoke whose bus restarts clustered (a second server joined its region)

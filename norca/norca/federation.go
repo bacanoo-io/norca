@@ -50,6 +50,11 @@ type federationState struct {
 	// restore (bus.DeleteFailedRestore); a live stream of the name is kept
 	// (carryOverFederation). Only busCarryOverLoop uses it.
 	carryFailed string
+
+	// setBusRegions applies a region list to the accounts of the bus in
+	// reloadFederation; nil is bus.Server.SetFederationRegions. Tests replace
+	// it, under l, to make the bus fail.
+	setBusRegions func(regions []string) error
 }
 
 // newFederationState returns the state for the block of the configuration
@@ -89,12 +94,30 @@ func (s *Server) signalFederationRemote() {
 // reloadFederation applies a changed federation block. Adding or removing the
 // whole block needs a restart, since the leaf listener of the bus can't be
 // started or stopped by a NATS reload: it only warns. Otherwise the new keys
-// apply at once. When the set of regions changed, the accounts of the bus
-// get the links of the new pairs (SetFederationRegions: the clients of the
-// bus reconnect, the links stay), and the bus connections are validated
-// again, since the grant of a link follows the set too. A failed reload of
-// the accounts is logged and returned; the connections are validated all
-// the same.
+// apply at once, and the remote and reconcile loops are woken.
+//
+// The accounts of the bus and the grants of the links follow the region list
+// only:
+//
+//   - An origin move changes no account and no grant. The remote loop dials
+//     the new origin, and the reconcile moves the packages and the config.
+//   - A region-list change reloads the accounts of the bus with the pairs of
+//     the new list (bus.Server.SetFederationRegions), and the clients of the
+//     bus reconnect. The grant of a link names the pairs of the list, so
+//     Revalidate then closes every link whose grant changed, which is all of
+//     them, and the spokes dial again with the new grant. A spoke sends the
+//     hub no subscription outside the grant its link was given, so a spoke
+//     that takes the change before the hub keeps its link until then.
+//   - No mirror is made again: a mirror follows the durable of its pair,
+//     which the change keeps. The reconcile makes the durables of an added
+//     region on its next pass, and deletes those of a dropped region, and the
+//     mirrors of its streams.
+//
+// The bus gets the list on every reload, not only when the set changed: the
+// same set changes nothing, and a set the bus failed to take before is taken
+// now. The authorizer grants by the new block at once, so the accounts must
+// not stay on the old list. The error of the bus is returned; the
+// connections are validated again all the same.
 func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 	s.federation.l.Lock()
 	old := s.federation.cfg
@@ -108,20 +131,25 @@ func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 		return nil
 	}
 	s.federation.cfg = cfg.Copy()
+	setRegions := s.federation.setBusRegions
 	s.federation.l.Unlock()
 
 	s.signalFederationRemote()
 	s.signalFederationReconcile()
-	if !federationGrantChanged(old, cfg) || s.bus == nil {
+	if s.bus == nil {
 		return nil
 	}
-	var errs error
-	if err := s.bus.SetFederationRegions(cfg.Regions); err != nil {
-		s.logger.Error("failed to set the federation regions of the bus", "regions", cfg.Regions, "error", err)
-		errs = errors.Join(errs, err)
+	if setRegions == nil {
+		setRegions = s.bus.SetFederationRegions
 	}
-	s.bus.Revalidate()
-	return errs
+	var err error
+	if setErr := setRegions(cfg.Regions); setErr != nil {
+		err = fmt.Errorf("setting the federation regions %v of the bus: %w", cfg.Regions, setErr)
+	}
+	if federationGrantChanged(old, cfg) {
+		s.bus.Revalidate()
+	}
+	return err
 }
 
 // federationGrantChanged reports whether the grant of the links differs: it
