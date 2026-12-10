@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,21 +79,49 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 	}
 }
 
-// reconcileFederation makes the streams and buckets this region is the source
-// of exist with the replicas of the bus: the object store of the packages and
-// the bucket of the config when the region is the origin, the capacity and
-// registry stream of the region always. A stream that is a mirror is left
-// alone (the promotion turns it into a source) and logged.
+// reconcileFederation keeps the FEDERATION streams of this region in line
+// with the federation block, all with the replicas of the bus.
+//
+// The streams this region is the source of exist: the object store of the
+// packages and the bucket of the config when the region is the origin, the
+// capacity and registry stream of the region always. A stream that is a
+// mirror there is left alone (the promotion turns it into a source) and
+// logged.
+//
+// Every other stream of the list is a mirror of the stream of its source's
+// region (ensureFederationMirror): in a spoke the packages and the config of
+// the origin, in every region the capacity and registry streams of every
+// other region of the list. A capacity or registry mirror of a region the
+// list no longer names is deleted. Only the block decides: a region that is
+// down, or gone from Serf, keeps its mirrors.
 func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig) error {
 	if cfg == nil {
 		return nil
 	}
 	region := s.config.Region
 	replicas := s.busReplicas()
+	specs := bus.FederationStreamSpecs(cfg.Origin, cfg.Regions)
+
+	// One probe per region and pass, and only for a mirror to be made.
+	answers := map[string]bool{}
+	answering := func(source string) bool {
+		up, ok := answers[source]
+		if !ok {
+			up = federationRegionAnswers(ctx, js, source)
+			answers[source] = up
+			if !up {
+				s.logger.Debug("federation: the region does not answer over the links yet, its mirrors wait", "region", source)
+			}
+		}
+		return up
+	}
 
 	var errs []error
-	for _, spec := range bus.FederationStreamSpecs(cfg.Origin, cfg.Regions) {
+	for _, spec := range specs {
 		if spec.SourceRegion != region {
+			if err := s.ensureFederationMirror(ctx, js, spec, replicas, answering); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		_, err := ensureFederationSource(ctx, js, spec, replicas)
@@ -102,6 +131,9 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		case err != nil:
 			errs = append(errs, err)
 		}
+	}
+	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -144,6 +176,147 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 		}
 	}
 	return stream, nil
+}
+
+// ensureFederationMirror makes the stream of spec a mirror of the stream of
+// that name in the domain of spec.SourceRegion, with the given replicas. A
+// mirror that follows that source only gets its replicas set.
+//
+// A missing mirror is made only once answering reports that the source's
+// region answers over the links (federationRegionAnswers). Made before that,
+// it would sit in NATS's wait for its consumer (30 s, then a back-off of up
+// to 2 minutes); made after, NATS keeps it following, also across a link that
+// drops and comes back. NATS can't point a mirror at another source, so a
+// mirror that follows another domain or stream is deleted and made again,
+// under the same gate. A stream that is a source where the mirror belongs is
+// left alone and logged: dropping a source is the origin change.
+func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, answering func(region string) bool) error {
+	stream, err := js.Stream(ctx, spec.Name)
+	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		return fmt.Errorf("reading the federation stream %s: %w", spec.Name, err)
+	}
+	var stale *jetstream.StreamSource
+	if err == nil {
+		info := stream.CachedInfo()
+		switch {
+		case federationMirrorOK(info, spec):
+			if info.Config.Replicas == replicas {
+				return nil
+			}
+			return updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
+				c.Replicas = replicas
+			})
+		case info.Config.Mirror == nil:
+			s.logger.Warn("federation: the stream is a source where a mirror belongs, leaving it to the origin change",
+				"stream", spec.Name, "source_region", spec.SourceRegion)
+			return nil
+		}
+		stale = info.Config.Mirror
+	}
+
+	if !answering(spec.SourceRegion) {
+		return nil
+	}
+	if stale != nil {
+		var prefix string
+		if stale.External != nil {
+			prefix = stale.External.APIPrefix
+		}
+		s.logger.Info("federation: replacing a mirror that follows another source",
+			"stream", spec.Name, "mirrors", stale.Name, "api_prefix", prefix, "source_region", spec.SourceRegion)
+		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			return fmt.Errorf("deleting the federation mirror %s: %w", spec.Name, err)
+		}
+	}
+	if _, err := js.CreateStream(ctx, spec.MirrorConfig(replicas)); err != nil {
+		return fmt.Errorf("creating the federation mirror %s: %w", spec.Name, err)
+	}
+	s.logger.Info("federation: mirror created", "stream", spec.Name, "source_region", spec.SourceRegion)
+	return nil
+}
+
+// federationMirrorOK reports whether the stream follows the source of spec:
+// it mirrors the stream of that name with the API prefix of the domain of the
+// source's region, $JS.<FederationDomain(SourceRegion)>.API, which is what
+// nats.go makes of StreamSource.Domain and what the server keeps.
+func federationMirrorOK(info *jetstream.StreamInfo, spec bus.FederationStreamSpec) bool {
+	m := info.Config.Mirror
+	return m != nil && m.Name == spec.Name && m.External != nil &&
+		m.External.APIPrefix == "$JS."+bus.FederationDomain(spec.SourceRegion)+".API"
+}
+
+// federationProbeTimeout bounds one read of a stream of another region.
+const federationProbeTimeout = 2 * time.Second
+
+// federationStreamInfo reads the info of a stream of another region over the
+// federation links: the request $JS.<FederationDomain(region)>.API.STREAM.INFO.<stream>,
+// which the link grant allows, exact and read-only, for FED_CAPACITY_<r> and
+// FED_REGISTRY_<r> only. js must use a connection of ConnectFederation: its
+// replies come back on _NORCA_FED_INBOX.<own region>, which the links carry.
+// The request reaches the region through whichever server of this region and
+// of the hub holds a link. An answer of the region's JetStream API that is an
+// error (the stream is not made yet) is returned as the *jetstream.APIError
+// in the chain; no answer within federationProbeTimeout is any other error.
+//
+// It is the reachability probe of the mirrors (federationRegionAnswers) and
+// the read of a source's metadata.
+func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, stream string) (*jetstream.StreamInfo, error) {
+	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(region))
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, federationProbeTimeout)
+	defer cancel()
+	st, err := remote.Stream(ctx, stream)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+	}
+	return st.CachedInfo(), nil
+}
+
+// federationRegionAnswers reports whether the JetStream of the region answers
+// over the federation links: the gate of a mirror of any of its streams. It
+// reads the region's capacity stream (federationStreamInfo); any answer, an
+// error too, shows that the path is up. The local list of links can't tell:
+// a server of the hub without the link of a region still reaches it through
+// the server of the hub that has it.
+func federationRegionAnswers(ctx context.Context, js jetstream.JetStream, region string) bool {
+	_, err := federationStreamInfo(ctx, js, region, bus.FederationCapacityStream(region))
+	var answer *jetstream.APIError
+	return err == nil || errors.As(err, &answer)
+}
+
+// deleteDroppedFederationMirrors deletes the capacity and registry mirrors
+// that are none of specs: those of a region the list dropped. A source of
+// such a name, and every other stream, is kept.
+func (s *Server) deleteDroppedFederationMirrors(ctx context.Context, js jetstream.JetStream, specs []bus.FederationStreamSpec) error {
+	listed := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		listed[spec.Name] = true
+	}
+	var dropped []string
+	lister := js.ListStreams(ctx)
+	for info := range lister.Info() {
+		name := info.Config.Name
+		report := strings.HasPrefix(name, bus.FederationCapacityStreamPrefix) ||
+			strings.HasPrefix(name, bus.FederationRegistryStreamPrefix)
+		if report && !listed[name] && info.Config.Mirror != nil {
+			dropped = append(dropped, name)
+		}
+	}
+	if err := lister.Err(); err != nil {
+		return fmt.Errorf("listing the federation streams: %w", err)
+	}
+
+	var errs []error
+	for _, name := range dropped {
+		if err := js.DeleteStream(ctx, name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			errs = append(errs, fmt.Errorf("deleting the federation mirror %s: %w", name, err))
+			continue
+		}
+		s.logger.Info("federation: deleted the mirror of a region no longer in the list", "stream", name)
+	}
+	return errors.Join(errs...)
 }
 
 // updateFederationStream reads the configuration of a stream, applies change

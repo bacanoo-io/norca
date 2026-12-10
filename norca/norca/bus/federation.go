@@ -67,14 +67,21 @@ func FederationInboxPrefix(region string) string {
 	return FederationInboxRoot + "." + structs.BusAssetToken(region)
 }
 
+// FederationCapacityStreamPrefix and FederationRegistryStreamPrefix start the
+// names of the capacity and registry streams of the regions.
+const (
+	FederationCapacityStreamPrefix = "FED_CAPACITY_"
+	FederationRegistryStreamPrefix = "FED_REGISTRY_"
+)
+
 // FederationCapacityStream is the stream of the capacity report of a region,
 // FederationRegistryStream the stream of its registry report.
 func FederationCapacityStream(region string) string {
-	return "FED_CAPACITY_" + structs.BusAssetToken(region)
+	return FederationCapacityStreamPrefix + structs.BusAssetToken(region)
 }
 
 func FederationRegistryStream(region string) string {
-	return "FED_REGISTRY_" + structs.BusAssetToken(region)
+	return FederationRegistryStreamPrefix + structs.BusAssetToken(region)
 }
 
 // FederationCapacitySubject is the one subject of the capacity stream of a
