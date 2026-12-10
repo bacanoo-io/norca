@@ -166,6 +166,40 @@ func TestAuth_FederationRefusalLogged(t *testing.T) {
 	must.True(t, s.federationRefusalWarn(&net.TCPAddr{IP: net.ParseIP("10.0.0.4"), Port: 3}, now.Add(61*time.Second)))
 }
 
+// The hosts of refused federation links are recorded up to
+// federationRefusalHosts: inside one interval, the refusal of a new host past
+// that is logged at debug level and not recorded. Once the interval has
+// passed, one call sweeps the hosts and a new host warns again.
+func TestAuth_FederationRefusalLogCapped(t *testing.T) {
+	t.Parallel()
+
+	logs := &logBuffer{}
+	s := &Server{logger: hclog.New(&hclog.LoggerOptions{Level: hclog.Debug, Output: logs})}
+	refused := fmt.Errorf("%w: the certificate names no region of the federation", ErrFederationLinkRefused)
+	host := func(i int) net.Addr {
+		return &net.TCPAddr{IP: net.IPv4(10, 1, byte(i/256), byte(i%256)), Port: 40000 + i}
+	}
+	recorded := func() int {
+		s.refusalLock.Lock()
+		defer s.refusalLock.Unlock()
+		return len(s.refusalWarned)
+	}
+
+	for i := range 1100 {
+		s.logRefusal(Credentials{Leaf: true, Remote: host(i)}, refused)
+	}
+	must.Eq(t, 1024, strings.Count(logs.String(), "[WARN]  bus federation link refused"))
+	must.Eq(t, 76, strings.Count(logs.String(), "[DEBUG] bus federation link refused"))
+	must.Eq(t, federationRefusalHosts, recorded())
+
+	// A recorded host inside its interval stays at debug level.
+	must.False(t, s.federationRefusalWarn(host(0), time.Now()))
+
+	// After the interval, one call sweeps every host and records the new one.
+	must.True(t, s.federationRefusalWarn(host(2000), time.Now().Add(federationRefusalInterval+time.Second)))
+	must.Eq(t, 1, recorded())
+}
+
 // A token whose grant names the account FEDERATION is refused; the server's
 // own federation connection gets in.
 func TestAuth_FederationAccountPinned(t *testing.T) {

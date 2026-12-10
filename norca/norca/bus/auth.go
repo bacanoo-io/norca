@@ -344,6 +344,10 @@ var ErrFederationLinkRefused = errors.New("federation link refused")
 // level.
 const federationRefusalInterval = time.Minute
 
+// federationRefusalHosts is how many remote hosts of refused federation links
+// are recorded at most (federationRefusalWarn).
+const federationRefusalHosts = 1024
+
 // logRefusal logs a connection the Authorizer refused: a refused federation
 // link at warning level when federationRefusalWarn allows it, anything else
 // at debug level.
@@ -363,7 +367,15 @@ func (s *Server) logRefusal(creds Credentials, err error) {
 // host of remote is logged at warning level now: the first time, and then
 // once federationRefusalInterval has passed since the last warning for that
 // host. The port is left out, since every dial of a leaf comes from another
-// one. Hosts whose interval has passed are forgotten.
+// one.
+//
+// The record stays bounded, whatever the number of hosts that dial:
+//
+//   - the hosts whose interval has passed are forgotten by a sweep, which
+//     runs at most once per federationRefusalInterval;
+//   - at most federationRefusalHosts hosts are recorded. While the record is
+//     full, the refusal of a host it does not hold is logged at debug level
+//     and not recorded.
 func (s *Server) federationRefusalWarn(remote net.Addr, now time.Time) bool {
 	host := addrString(remote)
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -371,16 +383,24 @@ func (s *Server) federationRefusalWarn(remote net.Addr, now time.Time) bool {
 	}
 	s.refusalLock.Lock()
 	defer s.refusalLock.Unlock()
-	if at, ok := s.refusalWarned[host]; ok && now.Sub(at) < federationRefusalInterval {
+	at, known := s.refusalWarned[host]
+	if known && now.Sub(at) < federationRefusalInterval {
 		return false
 	}
 	if s.refusalWarned == nil {
 		s.refusalWarned = map[string]time.Time{}
 	}
-	for h, at := range s.refusalWarned {
-		if now.Sub(at) >= federationRefusalInterval {
-			delete(s.refusalWarned, h)
+	if now.Sub(s.refusalSwept) >= federationRefusalInterval {
+		for h, at := range s.refusalWarned {
+			if now.Sub(at) >= federationRefusalInterval {
+				delete(s.refusalWarned, h)
+			}
 		}
+		s.refusalSwept = now
+		_, known = s.refusalWarned[host]
+	}
+	if !known && len(s.refusalWarned) >= federationRefusalHosts {
+		return false
 	}
 	s.refusalWarned[host] = now
 	return true

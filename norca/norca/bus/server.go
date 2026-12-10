@@ -84,11 +84,13 @@ type Server struct {
 	// connection in its account (clientAuth.Check).
 	registerLock sync.Mutex
 
-	// refusalLock guards refusalWarned: when a refused federation link of
-	// each remote host was last logged at warning level
+	// refusalLock guards refusalWarned, when a refused federation link of
+	// each remote host was last logged at warning level, and refusalSwept,
+	// when the hosts whose interval had passed were last forgotten
 	// (federationRefusalWarn).
 	refusalLock   sync.Mutex
 	refusalWarned map[string]time.Time
+	refusalSwept  time.Time
 
 	// apiLock guards apiServer and apiLeader: the embedded server and the
 	// meta leader whose JetStream API answered (JetStreamReady).
