@@ -257,7 +257,7 @@ func isFederationOriginStream(name string) bool {
 // is a mirror is returned with errFederationMirror.
 //
 // A capacity or registry source carries a generation in its metadata
-// (MetaFederationGeneration, spec 3.4): a new UUID when it is made, so a
+// (MetaFederationGeneration): a new UUID when it is made, so a
 // source made again, whose sequences start at 1, has another one than the
 // source its mirrors follow. An existing source without one (made before
 // generations, or carried over from such a store) gets one; one that has it
@@ -390,7 +390,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 
 // keepFederationMirror keeps a mirror that follows the source of spec: it
 // sets its replicas, and a capacity or registry mirror follows the generation
-// of its source (spec 3.4), read over the links (pass.sourceGeneration):
+// of its source, read over the links (pass.sourceGeneration):
 //
 //   - the mirror records no generation (made before generations, or while its
 //     source had none): it records the source's, in one update with the
@@ -757,7 +757,7 @@ func updateFederationStreamIf(ctx context.Context, js jetstream.JetStream, name 
 }
 
 // FederationPromotionHook is told that the origin finished the promotion of
-// its mirrors (spec 3.4 step 3); F2a emits FederationOriginPromoted from it.
+// its mirrors; F2a emits FederationOriginPromoted from it.
 // The leader calls it from its reconcile loop, so it must not block for long.
 //
 // It is called at least once per promotion: the mark that it was called is
@@ -780,8 +780,8 @@ func (noFederationPromotionHook) FederationOriginPromoted(context.Context, strin
 }
 
 // errFederationPointerInvalid reports a value on the key current that is not
-// a valid pointer, e.g. a JetStream API answer that reached the key (spec 3.2,
-// known limits). Every reader takes it as no pointer or refuses to act.
+// a valid pointer, e.g. a JetStream API answer that reached the key (a known
+// limit of the links). Every reader takes it as no pointer or refuses to act.
 var errFederationPointerInvalid = errors.New("the federation pointer is not valid")
 
 // federationPointerError is the error of a value on current that is no valid
@@ -987,8 +987,8 @@ func (s *Server) finishFederationPromotion(ctx context.Context, js jetstream.Jet
 }
 
 // repairFederationEpoch raises the epoch of the pointer of the source of the
-// config to the epoch its metadata records, when it is below (spec 3.4 step
-// 3): it writes {recorded epoch, version, digest, object} on current once,
+// config to the epoch its metadata records, when it is below: it
+// writes {recorded epoch, version, digest, object} on current once,
 // with the revision check of the key, so a leader that takes over after a
 // crash finishes the step and a second pass finds nothing to do. It reports
 // whether it wrote. No recorded epoch, no pointer, or a pointer already at the
@@ -1025,8 +1025,8 @@ func repairFederationEpoch(ctx context.Context, js jetstream.JetStream) (written
 }
 
 // notifyFederationPromotion calls the hook once the promotion is done and
-// marks it in the metadata of the source of the config (spec 3.4 step 3,
-// 4.3). The step is done when the pointer's epoch has reached the recorded
+// marks it in the metadata of the source of the config. The
+// step is done when the pointer's epoch has reached the recorded
 // one (repairFederationEpoch), or there is no valid pointer. The hook is
 // called, with the recorded epoch and the pointer, when the mark is absent or
 // below the recorded epoch; the mark is written after it returns, so a crash

@@ -484,7 +484,7 @@ func TestFederationLink_PlumbingTowardsEveryDomain(t *testing.T) {
 }
 
 // The links carry the mirror plumbing and the reads of the capacity and
-// registry streams, and nothing else (spec 3.2).
+// registry streams, and nothing else.
 func TestFederationLink_Boundaries(t *testing.T) {
 	tree := startFederationTree(t)
 	_, eujs := federationJetStream(t, tree.eu)
@@ -603,7 +603,7 @@ func TestFederationLink_Boundaries(t *testing.T) {
 }
 
 // TestFederationLink_KnownLimitReplySubjectWrite documents a known limit of
-// the link (spec 3.2, "Known limits", hardened in phase F1d): an allowed read
+// the link, to be hardened in phase F1d: an allowed read
 // from us with the reply subject $KV.fed-config.current stores the answer of
 // the JetStream API of eu in the source of the bucket in eu. The F1d
 // hardening must turn it into a refusal: no message on the subject.

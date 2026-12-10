@@ -433,8 +433,8 @@ func (s *Server) carryOverConsulKV(ctx context.Context) (bool, error) {
 }
 
 // carryOverFederation carries the FEDERATION streams of the standalone store
-// kept aside over into the clustered bus with their sequences (spec 3.4,
-// bus.CarryOverAccount): a stream the bus has already is replaced when the
+// kept aside over into the clustered bus with their sequences
+// (bus.CarryOverAccount): a stream the bus has already is replaced when the
 // store's last sequence is higher and kept otherwise. The restored streams
 // keep the replicas of the standalone bus (1), which restores them at once;
 // the reconcile of the leader gives them those of the cluster, and that of
@@ -539,7 +539,7 @@ func (s *Server) federationAsideStore() string {
 // being restored is visible with part of its messages. A leader on another
 // server of the region may still make a stream meanwhile; the carry-over
 // replaces it when the store's stream has a higher last sequence and keeps
-// it otherwise (spec 3.4).
+// it otherwise.
 //
 // A carry-over that keeps failing keeps the loops waiting; busCarryOverLoop
 // warns on its first three tries with one error, then every five minutes

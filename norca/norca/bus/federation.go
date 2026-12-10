@@ -74,22 +74,24 @@ const (
 	FederationRegistryStreamPrefix = "FED_REGISTRY_"
 )
 
-// FederationCapacityStream is the stream of the capacity report of a region,
-// FederationRegistryStream the stream of its registry report.
+// FederationCapacityStream is the stream of the capacity report of a region.
 func FederationCapacityStream(region string) string {
 	return FederationCapacityStreamPrefix + structs.BusAssetToken(region)
 }
 
+// FederationRegistryStream is the stream of the registry report of a region.
 func FederationRegistryStream(region string) string {
 	return FederationRegistryStreamPrefix + structs.BusAssetToken(region)
 }
 
 // FederationCapacitySubject is the one subject of the capacity stream of a
-// region, FederationRegistrySubject the one of its registry stream.
+// region.
 func FederationCapacitySubject(region string) string {
 	return "norca.federation.capacity." + SubjectToken(region)
 }
 
+// FederationRegistrySubject is the one subject of the registry stream of a
+// region.
 func FederationRegistrySubject(region string) string {
 	return "norca.federation.registry." + SubjectToken(region)
 }
@@ -213,8 +215,8 @@ func FederationLinkDeny() []string {
 // reverses them inside the hub. The regions are sorted and deduplicated and
 // so are the lists, so the same set of regions gives an Equal grant.
 //
-// The grant checks the subjects of messages, not their reply subjects (spec
-// 3.2, "Known limits", hardened in phase F1d).
+// The grant checks the subjects of messages, not their reply subjects: a
+// known limit of the links, to be hardened in phase F1d.
 func FederationLinkGrant(name string, regions []string) *Grant {
 	sorted := slices.Clone(regions)
 	slices.Sort(sorted)

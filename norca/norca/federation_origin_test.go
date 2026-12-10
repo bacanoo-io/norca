@@ -81,7 +81,7 @@ func startPromotionServer(t *testing.T, fed *config.FederationConfig) (*Server, 
 // with the metadata given.
 func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]string) {
 	t.Helper()
-	cfg := federationConfigSpec("us", []string{"us"}).SourceConfig(1)
+	cfg := federationConfigSpec(t, "us", []string{"us"}).SourceConfig(1)
 	cfg.Metadata = meta
 	waitBus(t, func() (bool, error) {
 		_, err := js.CreateStream(t.Context(), cfg)
@@ -91,8 +91,9 @@ func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]st
 
 // federationConfigSpec is the spec of KV_fed-config in a federation of the
 // origin.
-func federationConfigSpec(origin string, regions []string) bus.FederationStreamSpec {
-	return bus.FederationStreamSpecs(origin, regions)[1]
+func federationConfigSpec(t *testing.T, origin string, regions []string) bus.FederationStreamSpec {
+	t.Helper()
+	return federationSpecNamed(t, origin, regions, bus.FederationConfigStream)
 }
 
 // federationStreamMeta returns the metadata of a stream.
@@ -223,7 +224,7 @@ func TestFederation_PromoteFromHistory(t *testing.T) {
 			// A local stream feeds the mirror of the config, then goes, so
 			// the promoted config can take its subjects.
 			const feeder = "FEDERATION_TEST_FEEDER"
-			spec := federationConfigSpec("us", fed.Regions)
+			spec := federationConfigSpec(t, "us", fed.Regions)
 			feed := spec.SourceConfig(1)
 			feed.Name = feeder
 			waitBus(t, func() (bool, error) {
@@ -270,10 +271,10 @@ func TestFederation_PromotionNotifiedAfterCrash(t *testing.T) {
 
 	// A mirror of the config of eu, never connected, promoted by hand.
 	waitBus(t, func() (bool, error) {
-		_, err := js.CreateStream(ctx, federationConfigSpec("eu", []string{"eu", "us"}).MirrorConfig(1))
+		_, err := js.CreateStream(ctx, federationConfigSpec(t, "eu", []string{"eu", "us"}).MirrorConfig(1))
 		return err == nil, err
 	})
-	spec := federationConfigSpec("us", fed.Regions)
+	spec := federationConfigSpec(t, "us", fed.Regions)
 	promoted, err := promoteFederationStream(ctx, js, spec, map[string]string{bus.MetaFederationEpoch: "1"})
 	must.NoError(t, err)
 	must.True(t, promoted)
@@ -321,7 +322,10 @@ func TestFederation_PromoteWithoutPointer(t *testing.T) {
 
 	// The mirrors of the empty sources of eu, which is never connected. The
 	// loop does not touch them: they follow the origin's domain.
-	specs := bus.FederationStreamSpecs("eu", regions)[:2]
+	specs := []bus.FederationStreamSpec{
+		federationSpecNamed(t, "eu", regions, bus.FederationPackagesStream),
+		federationSpecNamed(t, "eu", regions, bus.FederationConfigStream),
+	}
 	for _, spec := range specs {
 		waitBus(t, func() (bool, error) {
 			_, err := js.CreateStream(ctx, spec.MirrorConfig(1))
@@ -499,7 +503,7 @@ func TestFederation_CapacityEpoch(t *testing.T) {
 
 	// The config becomes a mirror of eu, never connected.
 	must.NoError(t, js.DeleteStream(ctx, bus.FederationConfigStream))
-	_, err = js.CreateStream(ctx, federationConfigSpec("eu", []string{"eu", "us"}).MirrorConfig(1))
+	_, err = js.CreateStream(ctx, federationConfigSpec(t, "eu", []string{"eu", "us"}).MirrorConfig(1))
 	must.NoError(t, err)
 	must.NoError(t, syncFederationCapacityEpoch(ctx, js, "us"))
 	meta, err = federationStreamMeta(ctx, js, name)

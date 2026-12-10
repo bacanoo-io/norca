@@ -29,7 +29,7 @@ func pruneDigest(c string) string {
 }
 
 // jetStreamAPIAnswer is what a JetStream API answer that reached a key of
-// fed-config looks like (spec 3.2, known limits).
+// fed-config looks like (a known limit of the links).
 const jetStreamAPIAnswer = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"X"}}`
 
 // historyEntry is the value of a history key.

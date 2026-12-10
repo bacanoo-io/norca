@@ -284,8 +284,7 @@ const internalFederationName = "server-federation"
 //     reader account, or a federation link in the account FEDERATION; and
 //     only a leaf node holds one of them.
 //   - No other connection gets into the account FEDERATION but the server's
-//     own federation connection: no token, node or workload does (spec
-//     3.2).
+//     own federation connection: no token, node or workload does.
 func grantShapeError(leaf, internal bool, g *Grant) error {
 	leafKind := g.Kind == KindLeaf || g.Kind == KindFederation
 	switch {

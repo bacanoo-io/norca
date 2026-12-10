@@ -224,8 +224,8 @@ func pruneFederationHistory(ctx context.Context, configStream jetstream.Stream, 
 	return removed, nil
 }
 
-// federationHistoryEntry is the value of a history key of fed-config, spec
-// 3.3: who signed the version, the message of the publish (may be empty) and
+// federationHistoryEntry is the value of a history key of fed-config: who
+// signed the version, the message of the publish (may be empty) and
 // its time. F2a's publish writes it.
 type federationHistoryEntry struct {
 	Signer  string    `json:"signer"`
@@ -235,7 +235,7 @@ type federationHistoryEntry struct {
 
 // validFederationHistoryEntry checks that a value is a history entry: JSON of
 // federationHistoryEntry with a signer and a time. A JetStream API answer that
-// reached a history key (spec 3.2, known limits) has neither.
+// reached a history key (a known limit of the links) has neither.
 func validFederationHistoryEntry(value []byte) error {
 	var entry federationHistoryEntry
 	if err := json.Unmarshal(value, &entry); err != nil {

@@ -18,8 +18,10 @@ import (
 // BusConfig is the server's bus block: the system bus, a NATS server with
 // JetStream embedded in the servers. It listens on ports.bus (clients) and
 // ports.bus_cluster (routes between the servers of a region), with the
-// agent's RPC TLS configuration, and on ports.bus_leafnode (leaf nodes of
-// change data capture) when leafnodes is enabled.
+// agent's RPC TLS configuration, and on ports.bus_leafnode when leafnodes is
+// enabled (leaf nodes of change data capture) or the server has a federation
+// block (the links of the federation; without leafnodes enabled the listener
+// then refuses the change data capture leaf nodes).
 //
 //	bus {
 //	  enabled         = true

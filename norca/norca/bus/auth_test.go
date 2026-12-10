@@ -93,9 +93,9 @@ type fakeClientAuth struct {
 	remote net.Addr
 }
 
-func (f *fakeClientAuth) GetOpts() *natsserver.ClientOpts                { return &f.opts }
+func (f *fakeClientAuth) GetOpts() *natsserver.ClientOpts             { return &f.opts }
 func (f *fakeClientAuth) GetTLSConnectionState() *tls.ConnectionState { return nil }
-func (f *fakeClientAuth) RegisterUser(*natsserver.User)                {}
+func (f *fakeClientAuth) RegisterUser(*natsserver.User)               {}
 func (f *fakeClientAuth) RemoteAddress() net.Addr                     { return f.remote }
 func (f *fakeClientAuth) GetNonce() []byte                            { return nil }
 func (f *fakeClientAuth) Kind() int                                   { return f.kind }

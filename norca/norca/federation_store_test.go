@@ -183,7 +183,8 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 				return fmt.Errorf("us: %s has the mirror %+v, want a mirror: %v", name, info.Config.Mirror, mirror)
 			}
 		}
-		// Every server of us holds its own link (spec 3.1); eu takes both.
+		// Every server of us holds its own link, so a mirror whose stream leader is on
+		// another server keeps following; eu takes both.
 		for _, s := range []*Server{us1, us2} {
 			if err := checkFederationOutgoingLink(s, "eu"); err != nil {
 				return err

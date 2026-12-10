@@ -46,8 +46,9 @@ type federationState struct {
 	passes atomic.Uint64
 
 	// carryFailed is the stream whose carry-over from the standalone store
-	// failed last, deleted by name before the next try (carryOverFederation).
-	// Only busCarryOverLoop uses it.
+	// failed last. Before the next try it is deleted only when it is a failed
+	// restore (bus.DeleteFailedRestore); a live stream of the name is kept
+	// (carryOverFederation). Only busCarryOverLoop uses it.
 	carryFailed string
 }
 
