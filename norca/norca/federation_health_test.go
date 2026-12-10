@@ -337,6 +337,38 @@ func TestFederationHealth_LossRecordedHeal(t *testing.T) {
 	}
 }
 
+// TestFederationHealth_HealedWithin checks the time of the last rebuild that
+// a mirror made again gets: the one this health made or noted, while it is
+// inside federationHealInterval; none past it, none for a time later than
+// now, none for a mirror never rebuilt.
+func TestFederationHealth_HealedWithin(t *testing.T) {
+	ci.Parallel(t)
+
+	stream := bus.FederationCapacityStream("eu")
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name   string
+		healed time.Time
+		now    time.Time
+		want   time.Time
+	}{
+		{"inside the interval", t0, t0.Add(time.Minute), t0},
+		{"at the end of the interval", t0, t0.Add(federationHealInterval), time.Time{}},
+		{"past the interval", t0, t0.Add(federationHealInterval + time.Second), time.Time{}},
+		{"later than now", t0.Add(time.Minute), t0, time.Time{}},
+		{"none", time.Time{}, t0, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newFederationHealth()
+			if !tt.healed.IsZero() {
+				h.losses[stream] = &federationLossState{healed: tt.healed}
+			}
+			must.Eq(t, tt.want, h.healedWithin(stream, tt.now))
+			must.Eq(t, time.Time{}, h.healedWithin(bus.FederationCapacityStream("us"), tt.now))
+		})
+	}
+}
+
 // TestFederationHealth_LossUnchecked checks that a pass that did not check a
 // mirror for loss starts its count again, as one that found none: the same
 // loss found before and after such a pass counts once, not twice. A mirror

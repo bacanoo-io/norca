@@ -320,6 +320,22 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 	return false
 }
 
+// healedWithin returns the time of the last rebuild of the mirror of stream
+// that this health made or noted, while it is less than
+// federationHealInterval before now, and the zero time otherwise. A mirror
+// made again by a pass (ensureFederationMirror) records it, so a rebuild
+// that deleted the mirror but could not make it again still keeps the
+// interval for a leader that did not make it.
+func (h *federationHealth) healedWithin(stream string, now time.Time) time.Time {
+	h.l.Lock()
+	defer h.l.Unlock()
+	l := h.losses[stream]
+	if l == nil || l.healed.IsZero() || l.healed.After(now) || now.Sub(l.healed) >= federationHealInterval {
+		return time.Time{}
+	}
+	return l.healed
+}
+
 // noteHeal takes the time of the last rebuild of the mirror of stream that
 // the mirror itself records (MetaFederationHealed), read in this pass: the
 // heal interval of loss runs from the later of it and the rebuild this

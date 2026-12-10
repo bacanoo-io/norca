@@ -633,7 +633,10 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 //
 // A capacity or registry mirror records the generation of its source
 // (keepFederationMirror); a mirror made here records it from the start when
-// the source answers with one.
+// the source answers with one. A mirror made here also records the time of
+// a rebuild for a lost message inside federationHealInterval
+// (federationHealth.healedWithin): a rebuild that deleted the mirror but
+// could not make it again leaves the making to this pass.
 func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, pass *federationPass) error {
 	stream, err := js.Stream(ctx, spec.Name)
 	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
@@ -690,7 +693,8 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 	if !isFederationOriginStream(spec.Name) {
 		generation = pass.sourceGeneration(ctx, spec)
 	}
-	return s.createFederationMirror(ctx, js, spec, replicas, generation, time.Time{})
+	healed := s.federation.health.healedWithin(spec.Name, time.Now())
+	return s.createFederationMirror(ctx, js, spec, replicas, generation, healed)
 }
 
 // keepFederationMirror keeps a mirror that follows the source of spec: it

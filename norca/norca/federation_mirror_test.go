@@ -1277,6 +1277,15 @@ func TestFederation_LossCountResetsOnSkippedPass(t *testing.T) {
 	must.ErrorContains(t, err, "creating the federation mirror "+capacity)
 	_, heals = federationLossWarns(logs, "us", capacity)
 	must.Eq(t, 1, heals)
+
+	// The heal deleted the mirror and could not make it again; the next pass
+	// makes it, and it records the time of the heal all the same, so a
+	// leader that did not heal it keeps the interval.
+	must.NoError(t, us.ensureFederationMirror(ctx, js["us"], spec, 1, us.newFederationPass(js["us"])))
+	st, err = js["us"].Stream(ctx, capacity)
+	must.NoError(t, err)
+	must.MapContainsKey(t, st.CachedInfo().Config.Metadata, bus.MetaFederationHealed,
+		must.Sprint("the mirror made again after a heal records no heal time"))
 }
 
 // A durable reset ahead by hand at the source, past the messages the mirror
