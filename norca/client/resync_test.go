@@ -1068,6 +1068,88 @@ func TestResyncer_HeartbeatsBeforeRegisterReportMarkedOrigin(t *testing.T) {
 		must.Sprint("after the resync the heartbeat reports the new history"))
 }
 
+// TestResyncer_HeartbeatReportsCompletedResync checks the client side of
+// the completion through a heartbeat (review I1): no heartbeat in the middle
+// of the procedure reports a completed resync, even with an earlier resync
+// into the same history in the state DB; once the procedure ended, every
+// heartbeat reports the new history, so that a leader completes the open
+// mark even when the completing registration reached one that did not
+// decide.
+func TestResyncer_HeartbeatReportsCompletedResync(t *testing.T) {
+	ci.Parallel(t)
+
+	stub := newResyncStub()
+	runners := &resyncFakeRunners{}
+	c := newResyncClient(t, stub, runners.factory)
+	alloc := resyncTestAlloc(c.NodeID(), false)
+	stub.setAllocs(alloc)
+	waitAllocsRunning(t, c, alloc.ID)
+
+	// An earlier resync into the same history (the state DB has no record
+	// of it, so the 10-minute window does not refuse this one).
+	r := c.resyncer
+	r.setResynced("lineage-b")
+	must.NoError(t, c.updateNodeStatus())
+	must.Eq(t, "lineage-b", stub.lastHeartbeat(t).Resynced, must.Sprint("the earlier resync is reported"))
+
+	reply := stub.markResync(c, "lineage-b", 77)
+	sent := reply.Reported
+
+	heartbeatAt := func(step string) {
+		must.NoError(t, c.updateNodeStatus(), must.Sprint(step))
+		must.Eq(t, "", stub.lastHeartbeat(t).Resynced, must.Sprintf("a heartbeat %s reports no completed resync", step))
+	}
+	r.afterStop = func() {
+		stub.setAllocs()
+		heartbeatAt("after step 4")
+	}
+	r.beforeRegister = func() { heartbeatAt("before step 8") }
+	r.beforeResume = func() { heartbeatAt("before step 9 ends") }
+
+	r.handle(reply, &sent)
+
+	must.NoError(t, c.updateNodeStatus())
+	must.Eq(t, "lineage-b", stub.lastHeartbeat(t).Resynced, must.Sprint("after the resync"))
+}
+
+// TestResyncer_CompletedLineage checks what a heartbeat reports as the
+// completed resync: the state DB's last resync, nothing while a procedure
+// runs or a resumed one is pending, nothing without a resyncer.
+func TestResyncer_CompletedLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	var none *resyncer
+	must.Eq(t, "", none.completedLineage())
+
+	cases := []struct {
+		name    string
+		last    *cstructs.LastResync
+		pending *cstructs.ResyncPending
+		running bool
+		want    string
+	}{
+		{name: "never resynced"},
+		{name: "resynced", last: &cstructs.LastResync{Lineage: "lineage-a", At: time.Now()}, want: "lineage-a"},
+		{name: "a resumed resync is pending", last: &cstructs.LastResync{Lineage: "lineage-a", At: time.Now()},
+			pending: &cstructs.ResyncPending{Lineage: "lineage-a", MarkIndex: 9, StartedAt: time.Now()}},
+		{name: "a resync runs", last: &cstructs.LastResync{Lineage: "lineage-a", At: time.Now()}, running: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newOriginTestClient(t)
+			c.resyncer = newResyncer(c)
+			if tc.last != nil {
+				must.NoError(t, c.stateDB.PutLastResync(tc.last))
+			}
+			if tc.pending != nil {
+				must.NoError(t, c.stateDB.PutResyncPending(tc.pending))
+			}
+			c.resyncer.running = tc.running
+			must.Eq(t, tc.want, c.resyncer.completedLineage())
+		})
+	}
+}
+
 func TestResyncer_NoAllocUpdatesAfterStop(t *testing.T) {
 	ci.Parallel(t)
 

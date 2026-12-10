@@ -2334,9 +2334,10 @@ func (c *Client) updateNodeStatus() error {
 	origin := c.stateOrigin()
 	sent := *origin
 	req := structs.NodeUpdateStatusRequest{
-		NodeID: c.NodeID(),
-		Status: structs.NodeStatusReady,
-		Origin: origin,
+		NodeID:   c.NodeID(),
+		Status:   structs.NodeStatusReady,
+		Origin:   origin,
+		Resynced: c.resyncer.completedLineage(),
 		WriteRequest: structs.WriteRequest{
 			Region:    c.Region(),
 			AuthToken: c.secretNodeID(),

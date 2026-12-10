@@ -54,8 +54,15 @@ type resyncer struct {
 	c      *Client
 	logger hclog.Logger
 
-	// mu guards running, markIndex and loggedMark.
+	// mu guards running, markIndex, loggedMark, resynced and
+	// resyncedLoaded.
 	mu sync.Mutex
+
+	// resynced is the cluster history of the last completed resync, read
+	// from the state DB once (resyncedLoaded) and set by a procedure that
+	// completed.
+	resynced       string
+	resyncedLoaded bool
 
 	// running is set while a procedure runs.
 	running bool
@@ -258,6 +265,55 @@ func (r *resyncer) end() {
 	r.running = false
 }
 
+// completedLineage returns the cluster history the client last completed a
+// resync into, for its heartbeats (NodeUpdateStatusRequest.Resynced): the
+// leader completes an open mark of that history from it, as when the
+// completing registration reached a leader that did not decide. It returns
+// "" while a procedure runs, also a resumed one that has not started yet
+// (its intent is in the state DB), so that no heartbeat in the middle of a
+// procedure reports a completion: a procedure sets it only once its
+// registration with the new history succeeded (step 8) and the resync is
+// recorded (step 9), and it is reported once the procedure ended. A nil
+// resyncer reports none.
+func (r *resyncer) completedLineage() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.running {
+		return ""
+	}
+	if !r.resyncedLoaded {
+		pending, err := r.c.stateDB.GetResyncPending()
+		if err != nil {
+			r.logger.Warn("failed to read the resync intent; no completed resync is reported", "error", err)
+			return ""
+		}
+		if pending != nil {
+			// A resumed procedure has not ended yet.
+			return ""
+		}
+		last, err := r.c.stateDB.GetLastResync()
+		if err != nil {
+			r.logger.Warn("failed to read the last resync; no completed resync is reported", "error", err)
+			return ""
+		}
+		if last != nil {
+			r.resynced = last.Lineage
+		}
+		r.resyncedLoaded = true
+	}
+	return r.resynced
+}
+
+// setResynced records lineage as the history of the last completed resync.
+func (r *resyncer) setResynced(lineage string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resynced, r.resyncedLoaded = lineage, true
+}
+
 // firstRefusal reports whether a refusal of markIndex is the first one, and
 // records it.
 func (r *resyncer) firstRefusal(markIndex uint64) bool {
@@ -388,6 +444,8 @@ func (r *resyncer) steps(p *cstructs.ResyncPending) error {
 	if err != nil {
 		return err
 	}
+	// Reported by the heartbeats once the procedure ended (completedLineage).
+	r.setResynced(p.Lineage)
 	err = r.retryStep(logger, "clearing the resync intent", func() error {
 		return c.stateDB.PutResyncPending(nil)
 	})
