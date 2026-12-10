@@ -6,8 +6,10 @@ package norca
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -179,35 +181,26 @@ func pruneFederationObjects(ctx context.Context, js jetstream.JetStream, keep []
 }
 
 // pruneFederationHistory removes the history keys of fed-config beyond the
-// newest ten by pair.
+// newest ten by pair. Only the keys that hold a history entry take part
+// (federationHistory); the others are kept and logged at debug level, as a
+// name that does not parse: a JetStream API answer that reached
+// history.18446744073709551615.1 must not push the real versions out.
 func pruneFederationHistory(ctx context.Context, configStream jetstream.Stream, logger hclog.Logger) ([]string, error) {
-	prefix := "$KV." + bus.FederationConfigBucket + "."
-	info, err := configStream.Info(ctx, jetstream.WithSubjectFilter(prefix+"history.>"))
+	keys, skipped, err := federationHistory(ctx, configStream)
 	if err != nil {
-		return nil, fmt.Errorf("listing the federation history: %w", err)
+		return nil, err
 	}
-
-	type historyKey struct {
-		key     string
-		pointer structs.FederationPointer
+	for _, key := range slices.Sorted(maps.Keys(skipped)) {
+		logger.Debug("federation: keeping a history key that is no history entry", "key", key, "error", skipped[key])
 	}
-	keys := make([]historyKey, 0, len(info.State.Subjects))
-	for subject := range info.State.Subjects {
-		key := strings.TrimPrefix(subject, prefix)
-		epoch, version, err := structs.ParseFederationHistoryKey(key)
-		if err != nil {
-			logger.Debug("federation: keeping a history key that does not parse", "key", key, "error", err)
-			continue
-		}
-		keys = append(keys, historyKey{key: key, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
-	}
-	slices.SortFunc(keys, func(a, b historyKey) int {
+	slices.SortFunc(keys, func(a, b fedHistoryKey) int {
 		if c := b.pointer.Compare(a.pointer); c != 0 {
 			return c
 		}
 		return strings.Compare(b.key, a.key)
 	})
 
+	prefix := "$KV." + bus.FederationConfigBucket + "."
 	var removed []string
 	for i, k := range keys {
 		if i < federationKeepVersions {
@@ -219,4 +212,69 @@ func pruneFederationHistory(ctx context.Context, configStream jetstream.Stream, 
 		removed = append(removed, k.key)
 	}
 	return removed, nil
+}
+
+// federationHistoryEntry is the value of a history key of fed-config, spec
+// 3.3: who signed the version, the message of the publish (may be empty) and
+// its time. F2a's publish writes it.
+type federationHistoryEntry struct {
+	Signer  string    `json:"signer"`
+	Message string    `json:"message"`
+	Time    time.Time `json:"time"`
+}
+
+// validFederationHistoryEntry checks that a value is a history entry: JSON of
+// federationHistoryEntry with a signer and a time. A JetStream API answer that
+// reached a history key (spec 3.2, known limits) has neither.
+func validFederationHistoryEntry(value []byte) error {
+	var entry federationHistoryEntry
+	if err := json.Unmarshal(value, &entry); err != nil {
+		return fmt.Errorf("the value is no history entry: %w", err)
+	}
+	if entry.Signer == "" || entry.Time.IsZero() {
+		return errors.New("the value is no history entry: it has no signer or no time")
+	}
+	return nil
+}
+
+// fedHistoryKey is a history key of fed-config with the pair of its name.
+type fedHistoryKey struct {
+	key     string
+	pointer structs.FederationPointer
+}
+
+// federationHistory reads the history keys of the copy of fed-config. keys
+// are those whose name parses and whose value is a history entry
+// (validFederationHistoryEntry), with the pair of the name; skipped holds the
+// others, deleted ones included, with why.
+func federationHistory(ctx context.Context, configStream jetstream.Stream) (keys []fedHistoryKey, skipped map[string]error, err error) {
+	prefix := "$KV." + bus.FederationConfigBucket + "."
+	info, err := configStream.Info(ctx, jetstream.WithSubjectFilter(prefix+"history.>"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("listing the federation history: %w", err)
+	}
+	skipped = map[string]error{}
+	keys = make([]fedHistoryKey, 0, len(info.State.Subjects))
+	for subject := range info.State.Subjects {
+		key := strings.TrimPrefix(subject, prefix)
+		epoch, version, err := structs.ParseFederationHistoryKey(key)
+		if err != nil {
+			skipped[key] = err
+			continue
+		}
+		msg, err := configStream.GetLastMsgForSubject(ctx, subject)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			// Purged since the listing.
+			continue
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("reading the history key %s: %w", key, err)
+		}
+		if err := validFederationHistoryEntry(msg.Data); err != nil {
+			skipped[key] = err
+			continue
+		}
+		keys = append(keys, fedHistoryKey{key: key, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
+	}
+	return keys, skipped, nil
 }

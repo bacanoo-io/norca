@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
@@ -24,6 +26,18 @@ import (
 // pruneDigest makes a valid digest from a letter.
 func pruneDigest(c string) string {
 	return "sha256:" + strings.Repeat(c, 64)
+}
+
+// jetStreamAPIAnswer is what a JetStream API answer that reached a key of
+// fed-config looks like (spec 3.2, known limits).
+const jetStreamAPIAnswer = `{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"X"}}`
+
+// historyEntry is the value of a history key.
+func historyEntry(t *testing.T) []byte {
+	t.Helper()
+	raw, err := json.Marshal(federationHistoryEntry{Signer: "test key", Message: "a version", Time: time.Now().UTC()})
+	must.NoError(t, err)
+	return raw
 }
 
 // TestFederation_PruneRefusesInvalidPointer checks that a value on current
@@ -60,8 +74,7 @@ func TestFederation_PruneRefusesInvalidPointer(t *testing.T) {
 		_, err := obs.PutBytes(ctx, name, []byte("package"))
 		must.NoError(t, err)
 	}
-	_, err = kv.Put(ctx, structs.FederationCurrentKey,
-		[]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"X"}}`))
+	_, err = kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
 	must.NoError(t, err)
 
 	removed, _, err := pruneFederation(ctx, js, nil, hclog.NewNullLogger())
@@ -164,9 +177,14 @@ func TestFederation_PruneKeepsNewest(t *testing.T) {
 		names[p] = name
 		_, err := obs.PutBytes(ctx, name, payload)
 		must.NoError(t, err)
-		_, err = kv.Put(ctx, structs.FederationHistoryKey(p.epoch, p.version), []byte("{}"))
+		_, err = kv.Put(ctx, structs.FederationHistoryKey(p.epoch, p.version), historyEntry(t))
 		must.NoError(t, err)
 	}
+	// A JetStream API answer on a history key of the highest pair: no
+	// history entry, so it pushes no version out and is kept.
+	forged := structs.FederationHistoryKey(math.MaxUint64, 1)
+	_, err = kv.Put(ctx, forged, []byte(jetStreamAPIAnswer))
+	must.NoError(t, err)
 	// A second object of the pair (1,5) ties for the tenth place.
 	tieA := names[pair{1, 5}]
 	tieB := structs.FederationObjectName(1, 5, pruneDigest("b"))
@@ -225,8 +243,8 @@ func TestFederation_PruneKeepsNewest(t *testing.T) {
 		must.ErrorIs(t, err, jetstream.ErrObjectNotFound, must.Sprintf("removed object %s", name))
 	}
 
-	// The history of the newest ten pairs, the pointer and the odd key stay.
-	for _, key := range []string{structs.FederationCurrentKey, "history.junk"} {
+	// The history of the newest ten pairs, the pointer and the odd keys stay.
+	for _, key := range []string{structs.FederationCurrentKey, "history.junk", forged} {
 		_, err := kv.Get(ctx, key)
 		must.NoError(t, err, must.Sprintf("key %s", key))
 	}

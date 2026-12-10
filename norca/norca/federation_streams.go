@@ -386,21 +386,34 @@ func (s *Server) deleteDroppedFederationMirrors(ctx context.Context, js jetstrea
 // configuration comes from the server, so the existing metadata is kept and a
 // mirror's Mirror is sent back as it is, which JetStream insists on.
 func updateFederationStream(ctx context.Context, js jetstream.JetStream, name string, change func(*jetstream.StreamConfig)) error {
+	_, err := updateFederationStreamIf(ctx, js, name, func(c *jetstream.StreamConfig) bool {
+		change(c)
+		return true
+	})
+	return err
+}
+
+// updateFederationStreamIf is updateFederationStream with a change that may
+// decline: it returns false, after looking at the configuration just read, to
+// leave the stream as it is. It reports whether the stream was updated.
+func updateFederationStreamIf(ctx context.Context, js jetstream.JetStream, name string, change func(*jetstream.StreamConfig) bool) (bool, error) {
 	stream, err := js.Stream(ctx, name)
 	if err != nil {
-		return fmt.Errorf("reading the federation stream %s: %w", name, err)
+		return false, fmt.Errorf("reading the federation stream %s: %w", name, err)
 	}
 	info, err := stream.Info(ctx)
 	if err != nil {
-		return fmt.Errorf("reading the federation stream %s: %w", name, err)
+		return false, fmt.Errorf("reading the federation stream %s: %w", name, err)
 	}
 	cfg := info.Config
 	cfg.Metadata = maps.Clone(cfg.Metadata)
-	change(&cfg)
-	if _, err := js.UpdateStream(ctx, cfg); err != nil {
-		return fmt.Errorf("updating the federation stream %s: %w", name, err)
+	if !change(&cfg) {
+		return false, nil
 	}
-	return nil
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		return false, fmt.Errorf("updating the federation stream %s: %w", name, err)
+	}
+	return true, nil
 }
 
 // FederationPromotionHook is told that the origin finished the promotion of
@@ -431,11 +444,38 @@ func (noFederationPromotionHook) FederationOriginPromoted(context.Context, strin
 // known limits). Every reader takes it as no pointer or refuses to act.
 var errFederationPointerInvalid = errors.New("the federation pointer is not valid")
 
+// federationPointerError is the error of a value on current that is no valid
+// pointer: the revision of the key and why. It is errFederationPointerInvalid.
+type federationPointerError struct {
+	revision uint64
+	err      error
+}
+
+func (e *federationPointerError) Error() string {
+	return fmt.Sprintf("%v (revision %d): %v", errFederationPointerInvalid, e.revision, e.err)
+}
+
+func (e *federationPointerError) Unwrap() []error {
+	return []error{errFederationPointerInvalid, e.err}
+}
+
+// logInvalidFederationPointer logs a value on current that is no valid
+// pointer: as a warning once per revision of the key, at debug level on the
+// later passes that find the same revision.
+func (s *Server) logInvalidFederationPointer(msg string, err error) {
+	var perr *federationPointerError
+	if errors.As(err, &perr) && s.federation.warnedPointer.Swap(perr.revision) == perr.revision {
+		s.logger.Debug(msg, "error", err)
+		return
+	}
+	s.logger.Warn(msg, "error", err)
+}
+
 // federationCurrent reads the key current of the copy of fed-config that
 // configStream is: the pointer and its revision, or nil and 0 when there is
 // none (never written, deleted or purged). A value that does not decode or
-// does not validate is returned with errFederationPointerInvalid and its
-// revision.
+// does not validate is returned with a *federationPointerError, which is
+// errFederationPointerInvalid.
 func federationCurrent(ctx context.Context, configStream jetstream.Stream) (*structs.FederationPointer, uint64, error) {
 	msg, err := configStream.GetLastMsgForSubject(ctx, "$KV."+bus.FederationConfigBucket+"."+structs.FederationCurrentKey)
 	if errors.Is(err, jetstream.ErrMsgNotFound) {
@@ -450,43 +490,42 @@ func federationCurrent(ctx context.Context, configStream jetstream.Stream) (*str
 	}
 	var pointer structs.FederationPointer
 	if err := json.Unmarshal(msg.Data, &pointer); err != nil {
-		return nil, msg.Sequence, fmt.Errorf("%w: %w", errFederationPointerInvalid, err)
+		return nil, msg.Sequence, &federationPointerError{revision: msg.Sequence, err: err}
 	}
 	// JSON that is no pointer decodes into a zero value; Validate refuses it.
 	if err := pointer.Validate(); err != nil {
-		return nil, msg.Sequence, fmt.Errorf("%w: %w", errFederationPointerInvalid, err)
+		return nil, msg.Sequence, &federationPointerError{revision: msg.Sequence, err: err}
 	}
 	return &pointer, msg.Sequence, nil
 }
 
 // federationHistoryEpoch returns the highest epoch of the history keys of the
-// copy of fed-config, 0 without one. Keys that do not parse are skipped.
+// copy of fed-config that hold a history entry (federationHistory), 0 without
+// one. A key whose name does not parse or whose value is no history entry,
+// e.g. a JetStream API answer that reached history.18446744073709551615.1,
+// does not count.
 func federationHistoryEpoch(ctx context.Context, configStream jetstream.Stream) (uint64, error) {
-	prefix := "$KV." + bus.FederationConfigBucket + "."
-	info, err := configStream.Info(ctx, jetstream.WithSubjectFilter(prefix+"history.>"))
+	keys, _, err := federationHistory(ctx, configStream)
 	if err != nil {
-		return 0, fmt.Errorf("listing the federation history: %w", err)
+		return 0, err
 	}
 	var highest uint64
-	for subject := range info.State.Subjects {
-		epoch, _, err := structs.ParseFederationHistoryKey(strings.TrimPrefix(subject, prefix))
-		if err == nil {
-			highest = max(highest, epoch)
-		}
+	for _, k := range keys {
+		highest = max(highest, k.pointer.Epoch)
 	}
 	return highest, nil
 }
 
-// federationMetaEpoch parses an epoch of the metadata of a stream: ok is false
-// when the key is absent.
-func federationMetaEpoch(meta map[string]string, key string) (epoch uint64, ok bool, err error) {
+// federationMetaEpoch parses an epoch of the metadata of the stream name: ok
+// is false when the key is absent.
+func federationMetaEpoch(name string, meta map[string]string, key string) (epoch uint64, ok bool, err error) {
 	v, ok := meta[key]
 	if !ok {
 		return 0, false, nil
 	}
 	epoch, err = strconv.ParseUint(v, 10, 64)
 	if err != nil {
-		return 0, false, fmt.Errorf("the metadata %s of %s: %w", key, bus.FederationConfigStream, err)
+		return 0, false, fmt.Errorf("the metadata %s of %s: %w", key, name, err)
 	}
 	return epoch, true, nil
 }
@@ -495,19 +534,29 @@ func federationMetaEpoch(meta map[string]string, key string) (epoch uint64, ok b
 // current configuration without its mirror, with the subjects of spec and the
 // metadata merged in, in one update. JetStream allows removing a mirror; it
 // stops the mirror and deletes its consumer at the source.
-func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, metadata map[string]string) error {
-	err := updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
+//
+// The configuration is read again right before the update, and a stream that
+// is no mirror any more is left as it is: another reconcile (a leader that
+// has not noticed yet that it lost the leadership) promoted it meanwhile, and
+// a second promotion would record a second epoch. It reports whether it
+// promoted.
+func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, metadata map[string]string) (bool, error) {
+	promoted, err := updateFederationStreamIf(ctx, js, spec.Name, func(c *jetstream.StreamConfig) bool {
+		if c.Mirror == nil {
+			return false
+		}
 		c.Mirror = nil
 		c.Subjects = slices.Clone(spec.Subjects)
 		if len(metadata) > 0 && c.Metadata == nil {
 			c.Metadata = make(map[string]string, len(metadata))
 		}
 		maps.Copy(c.Metadata, metadata)
+		return true
 	})
 	if err != nil {
-		return fmt.Errorf("promoting the federation mirror %s: %w", spec.Name, err)
+		return false, fmt.Errorf("promoting the federation mirror %s: %w", spec.Name, err)
 	}
-	return nil
+	return promoted, nil
 }
 
 // ensureFederationOriginStream keeps a stream the origin is the source of (the
@@ -530,8 +579,13 @@ func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.
 		metadata = map[string]string{bus.MetaFederationEpoch: strconv.FormatUint(epoch, 10)}
 		logArgs = append(logArgs, "epoch", epoch)
 	}
-	if err := promoteFederationStream(ctx, js, spec, metadata); err != nil {
+	promoted, err := promoteFederationStream(ctx, js, spec, metadata)
+	if err != nil {
 		return err
+	}
+	if !promoted {
+		s.logger.Info("federation: the mirror was promoted meanwhile, leaving it", "stream", spec.Name)
+		return nil
 	}
 	s.logger.Info("federation: promoted the mirror to the source of the origin", logArgs...)
 	return nil
@@ -540,17 +594,18 @@ func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.
 // federationPromotionEpoch returns the epoch the promotion of the mirror of the
 // config records: one above the epoch of its pointer. Without a valid pointer
 // (a mirror that never received one, or a value on current that is no
-// pointer, which is logged), one above the highest epoch of its history keys,
-// 1 without any: a value on current can't lower the epoch.
+// pointer, which is logged), one above the highest epoch of its history
+// entries (federationHistoryEpoch), 1 without any: a value on current can't
+// lower the epoch.
 func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jetstream.Stream) (uint64, error) {
 	pointer, _, err := federationCurrent(ctx, configStream)
 	switch {
 	case errors.Is(err, errFederationPointerInvalid):
-		s.logger.Warn("federation: the mirror of the config holds no valid pointer, promoting it without one", "error", err)
+		s.logInvalidFederationPointer("federation: the mirror of the config holds no valid pointer, promoting it without one", err)
 	case err != nil:
 		return 0, err
 	}
-	epoch := uint64(0)
+	var epoch uint64
 	if pointer != nil {
 		epoch = pointer.Epoch
 	} else {
@@ -573,7 +628,7 @@ func (s *Server) finishFederationPromotion(ctx context.Context, js jetstream.Jet
 	written, err := repairFederationEpoch(ctx, js)
 	switch {
 	case errors.Is(err, errFederationPointerInvalid):
-		s.logger.Warn("federation: the config holds no valid pointer, taking it as none", "error", err)
+		s.logInvalidFederationPointer("federation: the config holds no valid pointer, taking it as none", err)
 	case err != nil:
 		return err
 	case written:
@@ -599,7 +654,7 @@ func repairFederationEpoch(ctx context.Context, js jetstream.JetStream) (written
 	if err != nil {
 		return false, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
 	}
-	recorded, ok, err := federationMetaEpoch(stream.CachedInfo().Config.Metadata, bus.MetaFederationEpoch)
+	recorded, ok, err := federationMetaEpoch(bus.FederationConfigStream, stream.CachedInfo().Config.Metadata, bus.MetaFederationEpoch)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -638,11 +693,11 @@ func notifyFederationPromotion(ctx context.Context, js jetstream.JetStream, hook
 		return false, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
 	}
 	meta := stream.CachedInfo().Config.Metadata
-	recorded, ok, err := federationMetaEpoch(meta, bus.MetaFederationEpoch)
+	recorded, ok, err := federationMetaEpoch(bus.FederationConfigStream, meta, bus.MetaFederationEpoch)
 	if err != nil || !ok {
 		return false, err
 	}
-	notified, ok, err := federationMetaEpoch(meta, bus.MetaFederationPromotionNotified)
+	notified, ok, err := federationMetaEpoch(bus.FederationConfigStream, meta, bus.MetaFederationPromotionNotified)
 	if err != nil {
 		return false, err
 	}

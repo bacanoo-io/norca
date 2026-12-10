@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"testing"
@@ -56,22 +57,33 @@ func (h *recordingPromotionHook) Calls() []promotionCall {
 }
 
 // startPromotionServer starts a server of the region us with the federation
-// block and its loops off, and returns it with a JetStream connection into
-// the account FEDERATION and a recording promotion hook. No loop runs, so the
-// hook is set after the start.
+// block, its loops off and a recording promotion hook, and returns it with a
+// JetStream connection into the account FEDERATION and the hook.
 func startPromotionServer(t *testing.T, fed *config.FederationConfig) (*Server, jetstream.JetStream, *recordingPromotionHook) {
 	t.Helper()
+	hook := &recordingPromotionHook{}
 	enable := enableFederation(t, fed)
 	s, cleanup := TestServer(t, func(c *Config) {
 		enable(c)
 		c.Region = "us"
 		c.federationLoopsOff = true
+		c.federationPromotionHook = hook
 	})
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
-	hook := &recordingPromotionHook{}
-	s.federationPromotionHook = hook
 	return s, federationJS(t, s), hook
+}
+
+// createConfigSource makes KV_fed-config by hand as a source of the origin us
+// with the metadata given.
+func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]string) {
+	t.Helper()
+	cfg := federationConfigSpec("us", []string{"us"}).SourceConfig(1)
+	cfg.Metadata = meta
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(t.Context(), cfg)
+		return err == nil, err
+	})
 }
 
 // federationConfigSpec is the spec of KV_fed-config in a federation of the
@@ -112,12 +124,7 @@ func TestFederation_PromotionEpochRepair(t *testing.T) {
 	s, js, hook := startPromotionServer(t, fed)
 	ctx := t.Context()
 
-	cfg := federationConfigSpec("us", fed.Regions).SourceConfig(1)
-	cfg.Metadata = map[string]string{bus.MetaFederationEpoch: "5"}
-	waitBus(t, func() (bool, error) {
-		_, err := js.CreateStream(ctx, cfg)
-		return err == nil, err
-	})
+	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "5"})
 	d := pruneDigest("d")
 	putFederationPointer(t, js, structs.FederationPointer{
 		Epoch: 4, Version: 9, Digest: d, Object: structs.FederationObjectName(4, 9, d),
@@ -142,53 +149,111 @@ func TestFederation_PromotionEpochRepair(t *testing.T) {
 	must.SliceLen(t, 1, hook.Calls())
 }
 
-// A value on current that is no pointer (a JetStream API answer that reached
-// the key) counts as no pointer: the promotion records one above the highest
-// epoch of the history keys, nothing is written on current, and the hook gets
-// no pointer.
-func TestFederation_PromoteInvalidPointer(t *testing.T) {
+// A pointer above the epoch the metadata records (no writer of Norca makes
+// one) needs no repair: nothing is written, and the hook is still called once,
+// with the recorded epoch and the pointer.
+func TestFederation_PromotionPointerAboveRecorded(t *testing.T) {
 	ci.Parallel(t)
 
 	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
 	s, js, hook := startPromotionServer(t, fed)
 	ctx := t.Context()
 
-	// A local stream feeds the mirror of the config, then goes, so the
-	// promoted config can take its subjects.
-	const feeder = "FEDERATION_TEST_FEEDER"
-	spec := federationConfigSpec("us", fed.Regions)
-	feed := spec.SourceConfig(1)
-	feed.Name = feeder
-	waitBus(t, func() (bool, error) {
-		_, err := js.CreateStream(ctx, feed)
-		return err == nil, err
-	})
-	prefix := "$KV." + bus.FederationConfigBucket + "."
-	_, err := js.Publish(ctx, prefix+structs.FederationHistoryKey(4, 2), []byte(`{}`))
-	must.NoError(t, err)
-	_, err = js.Publish(ctx, prefix+structs.FederationCurrentKey,
-		[]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"X"}}`))
-	must.NoError(t, err)
-	mirror := spec.MirrorConfig(1)
-	mirror.Mirror = &jetstream.StreamSource{Name: feeder}
-	_, err = js.CreateStream(ctx, mirror)
-	must.NoError(t, err)
-	waitBus(t, func() (bool, error) {
-		state, _, err := federationStreamState(ctx, js, bus.FederationConfigStream)
-		return err == nil && state.Msgs == 2, err
-	})
-	must.NoError(t, js.DeleteStream(ctx, feeder))
+	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "3"})
+	d := pruneDigest("d")
+	above := structs.FederationPointer{Epoch: 5, Version: 2, Digest: d, Object: structs.FederationObjectName(5, 2, d)}
+	putFederationPointer(t, js, above)
+	_, before := currentEntry(t, js)
 
 	must.NoError(t, s.reconcileFederation(ctx, js, fed))
-	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	got, revision := currentEntry(t, js)
+	must.Eq(t, above, got)
+	must.Eq(t, before, revision)
+	must.Eq(t, []promotionCall{{Region: "us", Epoch: 3, Pointer: &above}}, hook.Calls())
+	meta, err := federationStreamMeta(ctx, js, bus.FederationConfigStream)
 	must.NoError(t, err)
-	info := stream.CachedInfo()
-	must.Nil(t, info.Config.Mirror)
-	must.Eq(t, spec.Subjects, info.Config.Subjects)
-	must.Eq(t, "5", info.Config.Metadata[bus.MetaFederationEpoch])
-	must.Eq(t, "5", info.Config.Metadata[bus.MetaFederationPromotionNotified])
-	must.Eq(t, 2, info.State.Msgs, must.Sprint("nothing was written on current"))
-	must.Eq(t, []promotionCall{{Region: "us", Epoch: 5}}, hook.Calls())
+	must.Eq(t, "3", meta[bus.MetaFederationPromotionNotified])
+}
+
+// Without a valid pointer (none, or a JetStream API answer that reached the
+// key) the promotion records one above the highest epoch of the history
+// entries; a key that holds no history entry, e.g. an API answer on
+// history.18446744073709551615.1, does not count. Nothing is written on
+// current, and the hook gets no pointer.
+func TestFederation_PromoteFromHistory(t *testing.T) {
+	ci.Parallel(t)
+
+	prefix := "$KV." + bus.FederationConfigBucket + "."
+	forged := prefix + structs.FederationHistoryKey(math.MaxUint64, 1)
+	cases := []struct {
+		name     string
+		messages func(t *testing.T) map[string][]byte
+	}{
+		{
+			name: "invalid current",
+			messages: func(t *testing.T) map[string][]byte {
+				return map[string][]byte{
+					prefix + structs.FederationHistoryKey(4, 2): historyEntry(t),
+					forged:                                []byte(jetStreamAPIAnswer),
+					prefix + structs.FederationCurrentKey: []byte(jetStreamAPIAnswer),
+					prefix + structs.FederationHistoryKey(2, 11): historyEntry(t),
+				}
+			},
+		},
+		{
+			name: "no current",
+			messages: func(t *testing.T) map[string][]byte {
+				return map[string][]byte{
+					prefix + structs.FederationHistoryKey(3, 7): historyEntry(t),
+					prefix + structs.FederationHistoryKey(4, 1): historyEntry(t),
+					forged: []byte(jetStreamAPIAnswer),
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+			s, js, hook := startPromotionServer(t, fed)
+			ctx := t.Context()
+
+			// A local stream feeds the mirror of the config, then goes, so
+			// the promoted config can take its subjects.
+			const feeder = "FEDERATION_TEST_FEEDER"
+			spec := federationConfigSpec("us", fed.Regions)
+			feed := spec.SourceConfig(1)
+			feed.Name = feeder
+			waitBus(t, func() (bool, error) {
+				_, err := js.CreateStream(ctx, feed)
+				return err == nil, err
+			})
+			messages := tc.messages(t)
+			for subject, data := range messages {
+				_, err := js.Publish(ctx, subject, data)
+				must.NoError(t, err)
+			}
+			mirror := spec.MirrorConfig(1)
+			mirror.Mirror = &jetstream.StreamSource{Name: feeder}
+			_, err := js.CreateStream(ctx, mirror)
+			must.NoError(t, err)
+			waitBus(t, func() (bool, error) {
+				state, _, err := federationStreamState(ctx, js, bus.FederationConfigStream)
+				return err == nil && state.Msgs == uint64(len(messages)), err
+			})
+			must.NoError(t, js.DeleteStream(ctx, feeder))
+
+			must.NoError(t, s.reconcileFederation(ctx, js, fed))
+			stream, err := js.Stream(ctx, bus.FederationConfigStream)
+			must.NoError(t, err)
+			info := stream.CachedInfo()
+			must.Nil(t, info.Config.Mirror)
+			must.Eq(t, spec.Subjects, info.Config.Subjects)
+			must.Eq(t, "5", info.Config.Metadata[bus.MetaFederationEpoch])
+			must.Eq(t, "5", info.Config.Metadata[bus.MetaFederationPromotionNotified])
+			must.Eq(t, uint64(len(messages)), info.State.Msgs, must.Sprint("nothing was written on current"))
+			must.Eq(t, []promotionCall{{Region: "us", Epoch: 5}}, hook.Calls())
+		})
+	}
 }
 
 // A crash between the promotion of a config without a pointer and the call of
@@ -205,10 +270,18 @@ func TestFederation_PromotionNotifiedAfterCrash(t *testing.T) {
 		_, err := js.CreateStream(ctx, federationConfigSpec("eu", []string{"eu", "us"}).MirrorConfig(1))
 		return err == nil, err
 	})
-	must.NoError(t, promoteFederationStream(ctx, js, federationConfigSpec("us", fed.Regions),
-		map[string]string{bus.MetaFederationEpoch: "1"}))
+	spec := federationConfigSpec("us", fed.Regions)
+	promoted, err := promoteFederationStream(ctx, js, spec, map[string]string{bus.MetaFederationEpoch: "1"})
+	must.NoError(t, err)
+	must.True(t, promoted)
+	// A second promotion that worked from the stale view of the mirror (an
+	// overlapping reconcile) leaves the source and its epoch alone.
+	promoted, err = promoteFederationStream(ctx, js, spec, map[string]string{bus.MetaFederationEpoch: "9"})
+	must.NoError(t, err)
+	must.False(t, promoted)
 	meta, err := federationStreamMeta(ctx, js, bus.FederationConfigStream)
 	must.NoError(t, err)
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
 	_, marked := meta[bus.MetaFederationPromotionNotified]
 	must.False(t, marked)
 
@@ -231,10 +304,12 @@ func TestFederation_PromoteWithoutPointer(t *testing.T) {
 	ci.Parallel(t)
 
 	regions := []string{"eu", "us"}
+	hook := &recordingPromotionHook{}
 	enable := enableFederation(t, &config.FederationConfig{Origin: "eu", Regions: regions})
 	s, cleanup := TestServer(t, func(c *Config) {
 		enable(c)
 		c.Region = "us"
+		c.federationPromotionHook = hook
 	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
@@ -251,10 +326,6 @@ func TestFederation_PromoteWithoutPointer(t *testing.T) {
 		})
 	}
 
-	// The loop reads the hook only in the origin, after it has read the
-	// reloaded block, so setting it before the reload does not race.
-	hook := &recordingPromotionHook{}
-	s.federationPromotionHook = hook
 	cfg := s.GetConfig().Copy()
 	cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
 	must.NoError(t, s.Reload(cfg))
@@ -282,7 +353,8 @@ func TestFederation_PromoteWithoutPointer(t *testing.T) {
 	_, err := readFederationPointer(ctx, js)
 	must.ErrorIs(t, err, jetstream.ErrKeyNotFound)
 
-	// Three more passes call nothing more.
+	// Three more passes call nothing more. A pass leaves nothing to observe
+	// once the step is done, so the test waits out the loop's 1 s period.
 	for range 3 {
 		s.signalFederationReconcile()
 		time.Sleep(1200 * time.Millisecond)

@@ -537,6 +537,9 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		federationPins:          noFederationPins{},
 		federationPromotionHook: noFederationPromotionHook{},
 	}
+	if config.federationPromotionHook != nil {
+		s.federationPromotionHook = config.federationPromotionHook
+	}
 
 	s.tlsConfig.Store(config.TLSConfig)
 	s.rpcTLS.Store(incomingTLS)

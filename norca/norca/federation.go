@@ -34,6 +34,10 @@ type federationState struct {
 
 	reconcile chan struct{}
 	remote    chan struct{}
+
+	// warnedPointer is the revision of the last value on the key current
+	// that was logged as no valid pointer (logInvalidFederationPointer).
+	warnedPointer atomic.Uint64
 }
 
 // newFederationState returns the state for the block of the configuration

@@ -542,6 +542,10 @@ type Config struct {
 	// tests set it, to call the steps of the loops directly.
 	federationLoopsOff bool
 
+	// federationPromotionHook replaces the promotion hook of the server
+	// (Server.federationPromotionHook) when set. Only tests set it.
+	federationPromotionHook FederationPromotionHook
+
 	// MetricsStore configures the history of the task group usage the
 	// clients publish on the bus, kept in <DataDir>/tsdb. nil (the default
 	// here) disables it; the agent enables it on servers.
