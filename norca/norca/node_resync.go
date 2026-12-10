@@ -31,7 +31,12 @@ type resyncInput struct {
 	// the cluster has a lineage.
 	Settled        bool
 	ClusterLineage string
-	AppliedIndex   uint64
+
+	// LastIndex is the leader's last log index, which the index rule
+	// compares with. AppliedIndex, what its FSM applied, can lag an index a
+	// follower already served; it is only recorded with a mark.
+	LastIndex    uint64
+	AppliedIndex uint64
 
 	// Origin is what the node reported; nil when the caller is not the node
 	// itself.
@@ -76,8 +81,10 @@ func (o resyncOutcome) String() string {
 
 // decideResync decides on a reported origin. The state of the client is of
 // another history when it reports another lineage, or an index above the
-// leader's applied index (a settled leader has applied every index of this
-// history). With both, the reason is the lineage.
+// leader's last log index. Every index a server of this history applied, and
+// so every index a client saw from one, is in the leader's log; the leader's
+// applied index is not enough, as its FSM can lag an entry a follower already
+// applied and served. With both, the reason is the lineage.
 func decideResync(in resyncInput) (resyncOutcome, string) {
 	if !in.Settled || in.Origin == nil {
 		return resyncNone, ""
@@ -88,7 +95,7 @@ func decideResync(in resyncInput) (resyncOutcome, string) {
 	switch {
 	case origin.Lineage != "" && origin.Lineage != in.ClusterLineage:
 		reason = structs.NodeResyncReasonLineage
-	case origin.Index > in.AppliedIndex:
+	case origin.Index > in.LastIndex:
 		reason = structs.NodeResyncReasonIndex
 	}
 
@@ -171,6 +178,7 @@ func (n *Node) resyncSettled(in *resyncInput) (bool, string, error) {
 	in.Settled = true
 	in.ClusterLineage = meta.Lineage
 	in.AppliedIndex = s.raft.AppliedIndex()
+	in.LastIndex = s.raft.LastIndex()
 	return true, "", nil
 }
 
@@ -261,6 +269,7 @@ func (n *Node) commitResync(node *structs.Node, plan resyncPlan, reply *structs.
 		AddDetail("reported_lineage", origin.Lineage).
 		AddDetail("reported_index", strconv.FormatUint(origin.Index, 10)).
 		AddDetail("cluster_lineage", plan.in.ClusterLineage).
+		AddDetail("last_index", strconv.FormatUint(plan.in.LastIndex, 10)).
 		AddDetail("applied_index", strconv.FormatUint(plan.in.AppliedIndex, 10)).
 		AddDetail("lost", strconv.Itoa(len(req.Lost)))
 
@@ -275,6 +284,7 @@ func (n *Node) commitResync(node *structs.Node, plan resyncPlan, reply *structs.
 		"reported_lineage", origin.Lineage,
 		"reported_index", origin.Index,
 		"cluster_lineage", plan.in.ClusterLineage,
+		"last_index", plan.in.LastIndex,
 		"applied_index", plan.in.AppliedIndex,
 		"lost", len(req.Lost),
 		"manual", req.Manual,

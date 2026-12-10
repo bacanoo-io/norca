@@ -23,14 +23,18 @@ import (
 
 // TestDecideResync checks the rules of the decision: only a settled leader
 // decides on an origin of the node itself; a foreign lineage or an index
-// above the applied one is a mismatch (the lineage wins as the reason); an
-// open mark that covers the report is answered, anything else is committed;
-// a report without a mismatch completes an open mark.
+// above the leader's last index is a mismatch (the lineage wins as the
+// reason), an index above the applied one alone is not; an open mark that
+// covers the report is answered, anything else is committed; a report
+// without a mismatch completes an open mark.
 func TestDecideResync(t *testing.T) {
 	ci.Parallel(t)
 
 	const cluster = "lineage-of-the-cluster"
-	const applied = uint64(100)
+	// The leader's FSM lags its log: a follower may have applied and served
+	// indexes up to last already.
+	const applied = uint64(90)
+	const last = uint64(100)
 	origin := func(lineage string, index uint64, auto bool) *structs.StateOrigin {
 		return &structs.StateOrigin{Lineage: lineage, Index: index, AutoResync: auto}
 	}
@@ -52,29 +56,35 @@ func TestDecideResync(t *testing.T) {
 		{name: "origin nil", settled: true, origin: nil, wantResult: resyncNone},
 		{name: "origin nil open mark", settled: true, origin: nil, open: open(origin("other", 5, true), false), wantResult: resyncNone},
 
-		{name: "equal lineage index below", settled: true, origin: origin(cluster, applied-1, true), wantResult: resyncNone},
-		{name: "equal lineage index equal", settled: true, origin: origin(cluster, applied, true), wantResult: resyncNone},
-		{name: "equal lineage index above", settled: true, origin: origin(cluster, applied+1, true),
+		{name: "equal lineage index below", settled: true, origin: origin(cluster, last-1, true), wantResult: resyncNone},
+		{name: "equal lineage index equal", settled: true, origin: origin(cluster, last, true), wantResult: resyncNone},
+		{name: "equal lineage index above applied not above last", settled: true, origin: origin(cluster, applied+1, true),
+			wantResult: resyncNone},
+		{name: "equal lineage index above", settled: true, origin: origin(cluster, last+1, true),
 			wantResult: resyncCommit, wantReason: structs.NodeResyncReasonIndex},
 
-		{name: "different lineage index below", settled: true, origin: origin("other", applied-1, true),
+		{name: "different lineage index below", settled: true, origin: origin("other", last-1, true),
 			wantResult: resyncCommit, wantReason: structs.NodeResyncReasonLineage},
-		{name: "different lineage index equal", settled: true, origin: origin("other", applied, true),
+		{name: "different lineage index equal", settled: true, origin: origin("other", last, true),
 			wantResult: resyncCommit, wantReason: structs.NodeResyncReasonLineage},
-		{name: "different lineage index above lineage wins", settled: true, origin: origin("other", applied+1, true),
+		{name: "different lineage index above lineage wins", settled: true, origin: origin("other", last+1, true),
 			wantResult: resyncCommit, wantReason: structs.NodeResyncReasonLineage},
 
 		{name: "empty lineage index zero", settled: true, origin: origin("", 0, true), wantResult: resyncNone},
-		{name: "empty lineage index below", settled: true, origin: origin("", applied-1, true), wantResult: resyncNone},
-		{name: "empty lineage index equal", settled: true, origin: origin("", applied, true), wantResult: resyncNone},
-		{name: "empty lineage index above", settled: true, origin: origin("", applied+1, true),
+		{name: "empty lineage index below", settled: true, origin: origin("", last-1, true), wantResult: resyncNone},
+		{name: "empty lineage index equal", settled: true, origin: origin("", last, true), wantResult: resyncNone},
+		{name: "empty lineage index above applied not above last", settled: true, origin: origin("", applied+1, true),
+			wantResult: resyncNone},
+		{name: "empty lineage index above", settled: true, origin: origin("", last+1, true),
 			wantResult: resyncCommit, wantReason: structs.NodeResyncReasonIndex},
 
 		{name: "open mark covering", settled: true, origin: origin("other", 5, true),
 			open: open(origin("other", 5, true), false), wantResult: resyncAnswerOpen, wantReason: structs.NodeResyncReasonLineage},
-		{name: "open mark covering index reason", settled: true, origin: origin(cluster, applied+7, true),
-			open: open(origin(cluster, applied+7, true), false), wantResult: resyncAnswerOpen, wantReason: structs.NodeResyncReasonIndex},
-		{name: "open mark not covering", settled: true, origin: origin(cluster, applied+1, true),
+		{name: "open mark covering index reason", settled: true, origin: origin(cluster, last+7, true),
+			open: open(origin(cluster, last+7, true), false), wantResult: resyncAnswerOpen, wantReason: structs.NodeResyncReasonIndex},
+		{name: "open mark index above applied not above last completes", settled: true, origin: origin(cluster, applied+1, true),
+			open: open(origin("other", 5, true), false), wantResult: resyncComplete},
+		{name: "open mark not covering", settled: true, origin: origin(cluster, last+1, true),
 			open: open(origin("other", 5, true), false), wantResult: resyncCommit, wantReason: structs.NodeResyncReasonIndex},
 		{name: "open mark no mismatch completes", settled: true, origin: origin(cluster, 0, true),
 			open: open(origin("other", 5, true), false), wantResult: resyncComplete},
@@ -87,7 +97,7 @@ func TestDecideResync(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			in := resyncInput{Settled: tc.settled, AppliedIndex: applied, Origin: tc.origin, Open: tc.open}
+			in := resyncInput{Settled: tc.settled, AppliedIndex: applied, LastIndex: last, Origin: tc.origin, Open: tc.open}
 			if tc.settled {
 				in.ClusterLineage = cluster
 			}
@@ -141,6 +151,7 @@ func TestNodeResync_UpdateStatusCommitsMark(t *testing.T) {
 	must.Eq(t, "2", last.Details["lost"])
 	must.Eq(t, "other", last.Details["reported_lineage"])
 	must.Eq(t, lineage, last.Details["cluster_lineage"])
+	must.MapContainsKey(t, last.Details, "last_index")
 
 	for _, a := range allocs {
 		out, err := s.State().AllocByID(nil, a.ID)
@@ -607,8 +618,9 @@ func TestNodeResync_FollowerForwardsOnly(t *testing.T) {
 }
 
 // TestNodeResync_SameLineageNoResync checks a client of this history: an
-// index at the applied index is in step, and the reply carries the lineage,
-// as it does for a new client.
+// index at the leader's last index is in step (a follower may have served
+// it before the leader applied it), and the reply carries the lineage, as it
+// does for a new client.
 func TestNodeResync_SameLineageNoResync(t *testing.T) {
 	ci.Parallel(t)
 	s, codec, lineage := resyncTestServer(t, nil)
@@ -618,7 +630,7 @@ func TestNodeResync_SameLineageNoResync(t *testing.T) {
 	must.Nil(t, fresh.Resync)
 	must.Eq(t, lineage, fresh.Lineage)
 
-	origin := &structs.StateOrigin{Lineage: lineage, Index: s.raft.AppliedIndex(), AutoResync: true}
+	origin := &structs.StateOrigin{Lineage: lineage, Index: s.raft.LastIndex(), AutoResync: true}
 	resp := resyncHeartbeat(t, codec, node.ID, structs.NodeStatusReady, origin)
 	must.Nil(t, resp.Resync)
 	must.Eq(t, lineage, resp.Lineage)
