@@ -64,7 +64,43 @@ func TestFederationConfig_Validate(t *testing.T) {
 		}, wantErrIn: "federation.origin_servers"},
 		{name: "origin server with a bad port", edit: func(f *FederationConfig) {
 			f.OriginServers = []string{"eu.example.com:http"}
+		}, wantErrIn: "is not a host:port address"},
+		{name: "origin server with port 0", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"h:0"}
 		}, wantErrIn: "no valid port"},
+		{name: "origin server with a port above 65535", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"h:65536"}
+		}, wantErrIn: "no valid port"},
+		{name: "origin server without a host", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{":4652"}
+		}, wantErrIn: "is not a host:port address"},
+		// A path, a query or a fragment after the port.
+		{name: "origin server with a path", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"host:4652/x"}
+		}, wantErrIn: "federation.origin_servers"},
+		{name: "origin server with a query", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"host:4652?a=1"}
+		}, wantErrIn: "federation.origin_servers"},
+		{name: "origin server with a fragment", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"host:4652#f"}
+		}, wantErrIn: "federation.origin_servers"},
+		// A path, a query or a fragment inside the host, which a split at the
+		// last colon takes as part of it.
+		{name: "origin server with a path in the host", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"ho/st:4652"}
+		}, wantErrIn: "has a path"},
+		{name: "origin server with a query in the host", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"host?a=1:4652"}
+		}, wantErrIn: "has a query"},
+		{name: "origin server with a fragment in the host", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"host#f:4652"}
+		}, wantErrIn: "has a fragment"},
+		{name: "origin server URL with a user and a short host", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"nats-leaf://u@h:1"}
+		}, wantErrIn: "authenticates by certificate"},
+		{name: "origin server IPv6 and URL forms", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"[::1]:4652", "nats-leaf://h:4652"}
+		}, noErrCheck: true},
 		{name: "origin server with a user", edit: func(f *FederationConfig) {
 			f.OriginServers = []string{"us@eu.example.com:4652"}
 		}, wantErrIn: "authenticates by certificate"},

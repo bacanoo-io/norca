@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -217,11 +217,15 @@ func LeafAddress(s string) string {
 	return strings.TrimPrefix(s, LeafURLScheme)
 }
 
-// validateLeafAddress checks a host:port with an optional nats-leaf:// scheme
-// and no user: the federation link authenticates by certificate, and a URL
-// user would be sent as the token of a leaf reader of the change feed. An
-// entry with whitespace around it is refused: the remote of the bus could
-// never parse it.
+// validateLeafAddress checks a host:port with an optional nats-leaf:// scheme,
+// parsed as the remote of the bus parses it (url.Parse of the entry with the
+// scheme): it must hold a host and a port from 1 to 65535, and nothing else.
+//
+//   - No user: the federation link authenticates by certificate, and a URL
+//     user would be sent as the token of a leaf reader of the change feed.
+//   - No path, query or fragment: the remote would drop them and dial
+//     another address than the one written, e.g. the host ho of ho/st:4652.
+//   - No whitespace around the entry: the remote could never parse it.
 func validateLeafAddress(s string) error {
 	if strings.TrimSpace(s) != s {
 		return fmt.Errorf("%q has surrounding whitespace", s)
@@ -233,14 +237,29 @@ func validateLeafAddress(s string) error {
 		}
 		addr = rest
 	}
-	if strings.Contains(addr, "@") {
-		return fmt.Errorf("%q names a user: the federation link authenticates by certificate", s)
+	u, err := url.Parse(LeafURLScheme + addr)
+	if err != nil {
+		// The error of net/url quotes the whole URL again.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return fmt.Errorf("%q is not a host:port address: %w", s, err)
 	}
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil || host == "" {
+	switch {
+	case u.User != nil:
+		return fmt.Errorf("%q names a user: the federation link authenticates by certificate", s)
+	case u.Path != "" || u.RawPath != "":
+		return fmt.Errorf("%q has a path: want host:port", s)
+	case u.RawQuery != "" || u.ForceQuery:
+		return fmt.Errorf("%q has a query: want host:port", s)
+	case strings.Contains(addr, "#"):
+		// An empty fragment leaves no trace in u.
+		return fmt.Errorf("%q has a fragment: want host:port", s)
+	case u.Hostname() == "":
 		return fmt.Errorf("%q is not a host:port address", s)
 	}
-	if n, err := strconv.Atoi(port); err != nil || n <= 0 || n > 65535 {
+	if n, err := strconv.Atoi(u.Port()); err != nil || n <= 0 || n > 65535 {
 		return fmt.Errorf("%q has no valid port", s)
 	}
 	return nil
