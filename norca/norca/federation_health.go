@@ -78,6 +78,9 @@ type federationHealth struct {
 	mirrors  map[string]*federationMirrorState
 	durables map[string]*federationDurableState
 	losses   map[string]*federationLossState
+	// accountOver is whether the account FEDERATION was last seen storing
+	// more than its limit (account).
+	accountOver bool
 }
 
 // federationMirrorState is what the passes before saw of a mirror.
@@ -267,7 +270,8 @@ func (h *federationHealth) durable(logger log.Logger, stream, dst string, info *
 // federationLossPasses passes in a row found the same subjects missing: a
 // pass with other missing subjects starts the count again, and a pass with
 // none clears it. A loss that counts rebuilds the mirror unless it was
-// rebuilt within federationHealInterval. A rebuild is logged once at Warn
+// rebuilt within federationHealInterval, by this health or as the mirror
+// records it (noteHeal). A rebuild is logged once at Warn
 // with the stream and the missing count (logger carries the source region).
 // Inside the interval nothing is rebuilt, and a loss is logged once at Warn:
 // the first one that counts after the rebuild (the rebuild did not hold),
@@ -308,11 +312,100 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 	if l.warned != key {
 		l.warned = key
 		logger.Warn("federation: the mirror lacks messages its source holds; it was rebuilt within the heal interval, so it is kept as it is",
-			"stream", stream, "missing", len(missing), "rebuilt", l.healed, "next_rebuild_after", l.healed.Add(federationHealInterval))
+			"stream", stream, "missing", len(missing), "rebuilt", l.healed, "heal_interval", federationHealInterval,
+			"next_rebuild_after", l.healed.Add(federationHealInterval))
 		return false
 	}
 	logger.Debug("federation: the mirror still lacks messages its source holds", "stream", stream, "missing", len(missing))
 	return false
+}
+
+// noteHeal takes the time of the last rebuild of the mirror of stream that
+// the mirror itself records (MetaFederationHealed), read in this pass: the
+// heal interval of loss runs from the later of it and the rebuild this
+// health made. So a leader that did not make the rebuild, after the
+// leadership moved, keeps the interval too. A zero time, or one later than
+// now (a clock ahead, a hand edit), is not used.
+func (h *federationHealth) noteHeal(stream string, healed, now time.Time) {
+	if healed.IsZero() || healed.After(now) {
+		return
+	}
+	h.l.Lock()
+	defer h.l.Unlock()
+	l := h.losses[stream]
+	if l == nil {
+		l = &federationLossState{}
+		h.losses[stream] = l
+	}
+	if healed.After(l.healed) {
+		l.healed = healed
+	}
+}
+
+// lossUnchecked starts the count of federationLossPasses again for every
+// mirror whose loss this pass did not check (checked, pass.lossChecked), as
+// a pass that finds no loss does: a pass that never reaches the check, for
+// an error or a region not reachable before it, breaks the passes in a row.
+func (h *federationHealth) lossUnchecked(checked map[string]bool) {
+	h.l.Lock()
+	defer h.l.Unlock()
+	for name, l := range h.losses {
+		if !checked[name] {
+			l.seen, l.passes = "", 0
+		}
+	}
+}
+
+// reset forgets everything seen. A server that starts the loops of a leader
+// resets its health: what it saw while it led before is stale, and the
+// counts of passes in a row must start with its own passes. The time of the
+// last rebuild of a mirror is kept on the mirror (noteHeal).
+func (h *federationHealth) reset() {
+	h.l.Lock()
+	defer h.l.Unlock()
+	clear(h.mirrors)
+	clear(h.durables)
+	clear(h.losses)
+	h.accountOver = false
+}
+
+// account takes the info of the account FEDERATION, read once per pass
+// (federationPass.accountInfo), and logs a change of whether its storage is
+// above its limit (bus.federation_max_bytes): once at Warn on the way above,
+// once at Info on the way back. A read that fails, or an account without a
+// limit, changes nothing.
+//
+// NATS holds a mirror to the limit of its account only on a single server.
+// In a clustered region it stores what a mirror receives past the limit:
+// the replicated path of a mirror checks only the server's own JetStream
+// limits, not the account's. The limit still stops the writes of clients,
+// so the account can only grow past it through the mirrors, and this Warn is
+// what tells. The bus sets no limit of its own on a mirror.
+func (h *federationHealth) account(logger log.Logger, account func() (*jetstream.AccountInfo, error)) {
+	acct, err := account()
+	if err != nil {
+		logger.Debug("federation: the account FEDERATION is not readable, its storage is checked on a later pass", "error", err)
+		return
+	}
+	store, limit := acct.Store, acct.Limits.MaxStore
+	if limit <= 0 {
+		return
+	}
+	over := store > uint64(limit)
+	h.l.Lock()
+	defer h.l.Unlock()
+	if over == h.accountOver {
+		return
+	}
+	h.accountOver = over
+	if over {
+		logger.Warn("federation: the account FEDERATION stores more than its limit; NATS does not hold the mirrors of a clustered region to it",
+			"account_store", store, "account_max_store", limit,
+			"remedy", "raise bus.federation_max_bytes, or find the mirror that grows")
+		return
+	}
+	logger.Info("federation: the account FEDERATION is within its limit again",
+		"account_store", store, "account_max_store", limit)
 }
 
 // forget drops the states of the mirrors and durables that are not in the
@@ -574,9 +667,12 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 //     check, starts the count again.
 //
 // A mirror with a lost message is rebuilt (deleted, then made again from the
-// first sequence by createFederationMirror, with the generation it recorded)
-// when federationHealth.loss allows it, at most once per
-// federationHealInterval.
+// first sequence by createFederationMirror, with the replicas of the pass and
+// the generation it recorded) when federationHealth.loss allows it, at most
+// once per federationHealInterval. The rebuilt mirror records the time of
+// the rebuild (MetaFederationHealed), and the check reads it back from the
+// mirror (federationHealth.noteHeal), so a leader that did not make the
+// rebuild keeps the interval too.
 //
 // The rebuild is the only delete of a mirror that the reconcile starts by
 // itself, so it rests only on successful reads: any read that fails, or a
@@ -584,7 +680,7 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 // does not answer is not read again in the pass. A region already found not
 // reachable in the pass is not read, and the stream must be a mirror of spec.
 // A mirror is checked at most once per pass (pass.lossChecked).
-func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, pass *federationPass) error {
+func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, pass *federationPass) error {
 	if !federationOnce(pass.lossChecked, spec.Name) {
 		return nil
 	}
@@ -646,11 +742,31 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 	if len(missing) == 0 {
 		return nil
 	}
-	if !s.federation.health.loss(logger, spec.Name, missing, time.Now()) {
+	now := time.Now()
+	s.federation.health.noteHeal(spec.Name, federationHealedAt(logger, mirror), now)
+	if !s.federation.health.loss(logger, spec.Name, missing, now) {
 		return nil
 	}
 	if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("deleting the federation mirror %s to rebuild it: %w", spec.Name, err)
 	}
-	return s.createFederationMirror(ctx, js, spec, s.busReplicas(), mirror.Config.Metadata[bus.MetaFederationSourceGeneration])
+	return s.createFederationMirror(ctx, js, spec, replicas, mirror.Config.Metadata[bus.MetaFederationSourceGeneration], now)
+}
+
+// federationHealedAt returns the time of the last rebuild of a mirror for a
+// lost message, as the mirror records it (MetaFederationHealed), or the zero
+// time when it records none. A value that does not parse is logged at debug
+// level and counts as none.
+func federationHealedAt(logger log.Logger, info *jetstream.StreamInfo) time.Time {
+	v := info.Config.Metadata[bus.MetaFederationHealed]
+	if v == "" {
+		return time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		logger.Debug("federation: the time of the last rebuild the mirror records does not parse, it is not used",
+			"stream", info.Config.Name, "value", v, "error", err)
+		return time.Time{}
+	}
+	return at
 }

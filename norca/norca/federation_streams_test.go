@@ -728,3 +728,51 @@ func TestFederationKeepMirror_ResetsOnError(t *testing.T) {
 		})
 	}
 }
+
+// TestFederationKeepMirror_LogsReplicas checks that a pass that sets the
+// replicas of a mirror logs it once at Info, with the replicas the mirror had
+// and those it gets; a mirror that has them already logs nothing. The mirror
+// is one of zz, a region nobody serves, handed in once as it is and once as
+// an info with three replicas.
+func TestFederationKeepMirror_LogsReplicas(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := newFederationLogs("eu")
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+		logs.capture(c)
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+
+	zz := federationSpecNamed(t, "eu", []string{"eu", "zz"}, bus.FederationCapacityStream("zz"))
+	_, err := js.CreateStream(ctx, zz.MirrorConfig("eu", 1))
+	must.NoError(t, err)
+	stream, err := js.Stream(ctx, zz.Name)
+	must.NoError(t, err)
+	info := stream.CachedInfo()
+	pass := s.newFederationPass(js)
+	pass.ready["zz"] = false
+	set := []string{"[INFO]", "federation: set the replicas of the mirror", "stream=" + zz.Name + " "}
+
+	must.NoError(t, s.keepFederationMirror(ctx, js, zz, info, 1, pass))
+	must.SliceEmpty(t, logs.lines("eu", set...))
+	scaled := *info
+	scaled.Config.Replicas = 3
+	must.NoError(t, s.keepFederationMirror(ctx, js, zz, &scaled, 1, pass))
+	lines := logs.lines("eu", set...)
+	must.Len(t, 1, lines)
+	must.StrContains(t, lines[0], "replicas=1")
+	must.StrContains(t, lines[0], "was=3")
+	must.StrContains(t, lines[0], "source_region=zz")
+}

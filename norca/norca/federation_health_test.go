@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"testing"
@@ -293,6 +294,168 @@ func TestFederationHealth_Forget(t *testing.T) {
 	must.Eq(t, 2, federationLogLines(logs, "[WARN]", "stalled"))
 	h.mirror(logger, stalled(dropped), account, 0)
 	must.Eq(t, 3, federationLogLines(logs, "[WARN]", "stalled"))
+}
+
+// TestFederationHealth_LossRecordedHeal checks that the heal time recorded on
+// a mirror holds for a health that did not heal it, as a new leader's: a loss
+// inside federationHealInterval of the recorded time is kept, with one Warn
+// that names the interval; past it, the loss heals. A recorded time later
+// than now is not used.
+func TestFederationHealth_LossRecordedHeal(t *testing.T) {
+	ci.Parallel(t)
+
+	stream := bus.FederationCapacityStream("eu")
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	a := []string{bus.FederationCapacitySubject("eu")}
+	for _, tt := range []struct {
+		name     string
+		recorded time.Time
+		now      time.Time
+		heal     bool
+	}{
+		{"inside the interval", t0, t0.Add(time.Minute), false},
+		{"past the interval", t0, t0.Add(federationHealInterval + time.Second), true},
+		{"later than now", t0.Add(time.Hour), t0, true},
+		{"none", time.Time{}, t0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			logs := &syncBuffer{}
+			logger := federationHealthLogger(logs)
+			h := newFederationHealth()
+			h.noteHeal(stream, tt.recorded, tt.now)
+			must.False(t, h.loss(logger, stream, a, tt.now))
+			h.noteHeal(stream, tt.recorded, tt.now.Add(time.Second))
+			must.Eq(t, tt.heal, h.loss(logger, stream, a, tt.now.Add(time.Second)))
+			if tt.heal {
+				must.Eq(t, 1, federationLogLines(logs, "[WARN]", "stream="+stream, "rebuilding it"))
+				return
+			}
+			must.Eq(t, 1, federationLogLines(logs, "[WARN]", "stream="+stream, "kept as it is",
+				"heal_interval="+federationHealInterval.String()))
+			must.Eq(t, 0, federationLogLines(logs, "rebuilding it"))
+		})
+	}
+}
+
+// TestFederationHealth_LossUnchecked checks that a pass that did not check a
+// mirror for loss starts its count again, as one that found none: the same
+// loss found before and after such a pass counts once, not twice. A mirror
+// the pass checked keeps its count.
+func TestFederationHealth_LossUnchecked(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	logger := federationHealthLogger(logs)
+	h := newFederationHealth()
+	skipped, checked := bus.FederationCapacityStream("eu"), bus.FederationRegistryStream("eu")
+	a := []string{"subject.a"}
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	must.False(t, h.loss(logger, skipped, a, t0))
+	must.False(t, h.loss(logger, checked, a, t0))
+	h.lossUnchecked(map[string]bool{checked: true})
+	must.False(t, h.loss(logger, skipped, a, t0.Add(time.Second)))
+	must.True(t, h.loss(logger, checked, a, t0.Add(time.Second)))
+	must.True(t, h.loss(logger, skipped, a, t0.Add(2*time.Second)))
+}
+
+// TestFederationHealth_Reset checks that a reset health, as a leader's that
+// starts its loops, has seen nothing: a mirror lagging at the same sequence,
+// a durable without progress and a loss all count from the start again.
+func TestFederationHealth_Reset(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	logger := federationHealthLogger(logs)
+	h := newFederationHealth()
+	stream := bus.FederationCapacityStream("eu")
+	account := func() (*jetstream.AccountInfo, error) { return &jetstream.AccountInfo{}, nil }
+	stalled := &jetstream.StreamInfo{
+		Config: jetstream.StreamConfig{Name: stream},
+		State:  jetstream.StreamState{LastSeq: 3},
+		Mirror: &jetstream.StreamSourceInfo{Name: stream, Lag: 1},
+	}
+	stuck := &jetstream.ConsumerInfo{Name: bus.FederationMirrorConsumer("us", "eu"), NumPending: 1}
+	a := []string{"subject.a"}
+	t0 := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	for range federationStallPasses - 1 {
+		h.mirror(logger, stalled, account, 0)
+		h.durable(logger, bus.FederationCapacityStream("us"), "eu", stuck)
+	}
+	must.False(t, h.loss(logger, stream, a, t0))
+	h.reset()
+	h.mirror(logger, stalled, account, 0)
+	h.durable(logger, bus.FederationCapacityStream("us"), "eu", stuck)
+	must.False(t, h.loss(logger, stream, a, t0.Add(time.Second)))
+	must.Eq(t, 0, federationLogLines(logs, "[WARN]"))
+}
+
+// TestFederation_LeaderStartResetsHealth checks that a server that starts the
+// federation loops of a leader starts from a health that has seen nothing:
+// what it saw while it led before is stale.
+func TestFederation_LeaderStartResetsHealth(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	h := s.federation.health
+	must.False(t, h.loss(hclog.NewNullLogger(), bus.FederationCapacityStream("us"), []string{"subject.a"}, time.Now()))
+	stop := make(chan struct{})
+	close(stop)
+	s.federationLeader(stop)
+	h.l.Lock()
+	defer h.l.Unlock()
+	must.MapEmpty(t, h.losses, must.Sprint("the health kept what an earlier leadership saw"))
+}
+
+// TestFederationHealth_Account checks the Warn of an account FEDERATION that
+// stores more than its limit, which NATS lets the mirrors of a clustered
+// region do: one Warn on the way above, naming bus.federation_max_bytes, one
+// Info on the way back, nothing for a read that fails or an account without
+// a limit.
+func TestFederationHealth_Account(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	logger := federationHealthLogger(logs)
+	h := newFederationHealth()
+	read := func(store uint64, limit int64, err error) func() (*jetstream.AccountInfo, error) {
+		return func() (*jetstream.AccountInfo, error) {
+			if err != nil {
+				return nil, err
+			}
+			info := &jetstream.AccountInfo{}
+			info.Store, info.Limits.MaxStore = store, limit
+			return info, nil
+		}
+	}
+	warns := func() int { return federationLogLines(logs, "[WARN]", "federation: the account FEDERATION") }
+	infos := func() int { return federationLogLines(logs, "[INFO]", "federation: the account FEDERATION") }
+
+	h.account(logger, read(10, 100, nil))
+	must.Eq(t, 0, warns())
+	h.account(logger, read(150, 100, nil))
+	must.Eq(t, 1, warns())
+	must.Eq(t, 1, federationLogLines(logs, "[WARN]", "account_store=150", "account_max_store=100", "bus.federation_max_bytes"))
+	h.account(logger, read(160, 100, nil))
+	h.account(logger, read(0, 0, errors.New("no answer")))
+	must.Eq(t, 1, warns())
+	must.Eq(t, 0, infos())
+	h.account(logger, read(90, 100, nil))
+	must.Eq(t, 1, infos())
+	h.account(logger, read(1000, 0, nil))
+	h.account(logger, read(100, 100, nil))
+	must.Eq(t, 1, warns())
+	must.Eq(t, 1, infos())
 }
 
 // TestFederationMirrorLoss checks the loss check of a mirror: only a mirror

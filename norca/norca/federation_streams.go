@@ -45,7 +45,14 @@ func federationInterval(configured, def time.Duration) time.Duration {
 // federationLeader runs the federation loops of the Raft leader until stopCh
 // closes or the server shuts down. It returns at once on a server without the
 // bus or without the federation block (adding the block needs a restart).
+//
+// It resets the health of the mirrors and durables first
+// (federationHealth.reset): what this server saw while it led before is
+// stale, and the counts of passes in a row start with this leadership. The
+// reconcile loop itself is restarted after an error, within the leadership,
+// and keeps the counts.
 func (s *Server) federationLeader(stopCh chan struct{}) {
+	s.federation.health.reset()
 	if s.bus == nil || s.federationConfig() == nil || s.config.federationLoopsOff {
 		return
 	}
@@ -124,8 +131,9 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 // The health of the mirrors and durables is logged once per change of state
 // (federationHealth): a mirror in error or stalled, a durable without
-// progress. A mirror that lost a message its source still holds is rebuilt,
-// at most once per federationHealInterval (checkFederationMirrorLoss).
+// progress, and the account FEDERATION above its limit. A mirror that lost a
+// message its source still holds is rebuilt, at most once per
+// federationHealInterval (checkFederationMirrorLoss).
 //
 // Known limits of the links:
 //
@@ -135,6 +143,10 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //     an _R_ subject is answered only by the service import that made it.
 //   - The hub region is a trusted transit: the traffic between two spokes
 //     passes the servers of the hub, which see it and could hold it back.
+//   - The bus does not hold the mirrors of a clustered region to
+//     bus.federation_max_bytes: NATS checks the account's limit for a
+//     mirror only on a single server. The account can grow past the limit
+//     there, which is logged at Warn (federationHealth.account).
 //
 // Nothing is done while the FEDERATION streams of this server's standalone
 // store are still to be carried over (federationCarryPending); the carry-over
@@ -191,7 +203,8 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
 		errs = append(errs, err)
 	}
-	s.forgetFederationHealth(region, cfg.Regions, specs)
+	s.federation.health.account(s.logger, pass.accountInfo(ctx))
+	s.forgetFederationHealth(region, cfg.Regions, specs, pass)
 	return errors.Join(errs...)
 }
 
@@ -245,8 +258,10 @@ func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStr
 // the mirrors and durables that the federation of the region list no longer
 // has: a mirror of every stream of specs that another region is the source
 // of, and a durable of every other region on every stream this region can be
-// the source of.
-func (s *Server) forgetFederationHealth(region string, regions []string, specs []bus.FederationStreamSpec) {
+// the source of. It ends a pass: the loss count of every mirror the pass did
+// not check (pass.lossChecked) starts again (federationHealth.lossUnchecked).
+func (s *Server) forgetFederationHealth(region string, regions []string, specs []bus.FederationStreamSpec, pass *federationPass) {
+	s.federation.health.lossUnchecked(pass.lossChecked)
 	mirrors := map[string]bool{}
 	for _, spec := range specs {
 		if spec.SourceRegion != region {
@@ -675,11 +690,12 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 	if !isFederationOriginStream(spec.Name) {
 		generation = pass.sourceGeneration(ctx, spec)
 	}
-	return s.createFederationMirror(ctx, js, spec, replicas, generation)
+	return s.createFederationMirror(ctx, js, spec, replicas, generation, time.Time{})
 }
 
 // keepFederationMirror keeps a mirror that follows the source of spec: it
-// sets its replicas, and a capacity or registry mirror follows the generation
+// sets its replicas (a change is logged at Info), and a capacity or registry
+// mirror follows the generation
 // of its source, read over the links (pass.sourceGeneration):
 //
 //   - the mirror records no generation (made before generations, or while its
@@ -723,7 +739,7 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 			return fmt.Errorf("deleting the federation mirror %s: %w", spec.Name, err)
 		}
-		return s.createFederationMirror(ctx, js, spec, replicas, generation)
+		return s.createFederationMirror(ctx, js, spec, replicas, generation, time.Time{})
 	}
 	s.resetFederationMirrorOnError(ctx, js, spec, info, pass)
 	s.federation.health.mirror(s.logger.With("source_region", spec.SourceRegion), info,
@@ -743,8 +759,12 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		if err != nil {
 			return err
 		}
+		if info.Config.Replicas != replicas {
+			s.logger.Info("federation: set the replicas of the mirror",
+				"stream", spec.Name, "source_region", spec.SourceRegion, "replicas", replicas, "was", info.Config.Replicas)
+		}
 	}
-	return s.checkFederationMirrorLoss(ctx, js, spec, pass)
+	return s.checkFederationMirrorLoss(ctx, js, spec, replicas, pass)
 }
 
 // busMaxPayload is the largest message of the bus: the margin within which
@@ -795,7 +815,9 @@ func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.
 // (FederationStreamSpec.MirrorConfig: no subjects, MirrorDirect off, the API
 // prefix of the domain of the source's region, and the durable of this
 // region on the source with its delivery subject). A generation that is not
-// empty is recorded as the generation of the source.
+// empty is recorded as the generation of the source, and a healed time that
+// is not zero as the time of the rebuild for a lost message
+// (MetaFederationHealed), which every later leader reads.
 //
 // The durable is reset to sequence 1 first (resetFederationDurable): it keeps
 // its position across mirrors, and a new mirror starts empty, so it must be
@@ -805,7 +827,7 @@ func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.
 // JetStream is not up, or no answer comes over the links), no mirror is
 // made: the error is logged at debug level and the next pass tries again.
 // Any other error of the reset is returned.
-func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, generation string) error {
+func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, generation string, healed time.Time) error {
 	own := s.config.Region
 	if err := resetFederationDurable(ctx, js, spec, own, 1); err != nil {
 		if federationDurableNotReady(err) {
@@ -816,8 +838,14 @@ func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStr
 		return err
 	}
 	cfg := spec.MirrorConfig(own, replicas)
+	if generation != "" || !healed.IsZero() {
+		cfg.Metadata = map[string]string{}
+	}
 	if generation != "" {
-		cfg.Metadata = map[string]string{bus.MetaFederationSourceGeneration: generation}
+		cfg.Metadata[bus.MetaFederationSourceGeneration] = generation
+	}
+	if !healed.IsZero() {
+		cfg.Metadata[bus.MetaFederationHealed] = healed.UTC().Format(time.RFC3339)
 	}
 	if _, err := js.CreateStream(ctx, cfg); err != nil {
 		return fmt.Errorf("creating the federation mirror %s: %w", spec.Name, err)

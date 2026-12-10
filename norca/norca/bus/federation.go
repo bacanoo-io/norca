@@ -46,6 +46,10 @@ const (
 	MetaFederationPromotionNotified = "norca.federation.promotion_notified"
 	MetaFederationGeneration        = "norca.federation.generation"
 	MetaFederationSourceGeneration  = "norca.federation.source_generation"
+	// MetaFederationHealed is the time (RFC 3339) at which a mirror was last
+	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
+	// every leader of the region keeps the interval between two rebuilds.
+	MetaFederationHealed = "norca.federation.healed"
 )
 
 const federationKeyValueDuplicates = 2 * time.Minute

@@ -1205,6 +1205,80 @@ func TestFederation_MirrorLossHealed(t *testing.T) {
 	must.Eq(t, healed, federationCreatedOf(t, js["us"], streams...), must.Sprint("a mirror was made again within the heal interval"))
 }
 
+// A pass that never reaches the loss check of a mirror starts its count
+// again, as one that finds no loss does: us's mirror of eu's capacity lacks
+// its message in one pass, the next pass skips the mirror (its region is not
+// reachable), and the pass after that finds the loss again. That is one pass
+// in a row, not two, so nothing is rebuilt; nor after a pass that reaches the
+// check with the region not reachable. The test runs us's passes itself,
+// with us's loop quiet. The rebuild that follows makes the mirror with the
+// replicas the pass gives: three, which a region of one server refuses.
+func TestFederation_LossCountResetsOnSkippedPass(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture, func(c *Config) {
+		if c.Region == "us" {
+			c.FederationReconcileInterval = time.Hour
+		}
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	us := servers["us"]
+	capacity := bus.FederationCapacityStream("eu")
+	spec := federationSpecNamed(t, "eu", regions, capacity)
+	specs := bus.FederationStreamSpecs("eu", regions)
+
+	publishFederationReports(t, js["eu"], "eu", "capacity of eu")
+	waitFederation(t, func() error {
+		us.signalFederationReconcile()
+		return checkMirrorHoldsSource(ctx, js["eu"], js["us"], capacity)
+	})
+	quietFederationLoop(t, us)
+	created := federationCreatedOf(t, js["us"], capacity)
+	st, err := js["us"].Stream(ctx, capacity)
+	must.NoError(t, err)
+	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], capacity, bus.FederationCapacitySubject("eu"))))
+
+	// pass runs one pass of us over the capacity mirror: it reaches the
+	// mirror only when reach is set, with eu marked not reachable unless
+	// ready is set.
+	pass := func(reach, ready bool) {
+		t.Helper()
+		p := us.newFederationPass(js["us"])
+		if !ready {
+			p.ready["eu"] = false
+		}
+		if reach {
+			must.NoError(t, us.ensureFederationMirror(ctx, js["us"], spec, 1, p))
+		}
+		us.forgetFederationHealth("us", regions, specs, p)
+	}
+	firstPass := func() int {
+		return len(logs.lines("us", "lacks messages its source holds, checking again on the next pass", "stream="+capacity+" "))
+	}
+	pass(true, true)
+	must.Eq(t, 1, firstPass())
+	pass(false, false)
+	pass(true, true)
+	must.Eq(t, 2, firstPass(), must.Sprint("the loss after a pass that skipped the mirror is not a first pass"))
+	pass(true, false)
+	pass(true, true)
+	must.Eq(t, 3, firstPass(), must.Sprint("the loss after a pass with the region not reachable is not a first pass"))
+	losses, heals := federationLossWarns(logs, "us", capacity)
+	must.Zero(t, losses)
+	must.Zero(t, heals)
+	must.Eq(t, created, federationCreatedOf(t, js["us"], capacity))
+
+	// The second pass in a row rebuilds the mirror with the pass's replicas.
+	p := us.newFederationPass(js["us"])
+	err = us.checkFederationMirrorLoss(ctx, js["us"], spec, 3, p)
+	must.ErrorContains(t, err, "creating the federation mirror "+capacity)
+	_, heals = federationLossWarns(logs, "us", capacity)
+	must.Eq(t, 1, heals)
+}
+
 // A durable reset ahead by hand at the source, past the messages the mirror
 // still lacks, ends with a complete mirror: us's mirror of the config holds
 // every history key and current, whichever of NATS's own retry, the reset of
@@ -2210,6 +2284,36 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	losses, heals = federationLossWarns(logs, "us", capacity)
 	must.Eq(t, 1, losses, must.Sprintf("loss Warns of %s in us", capacity))
 	must.Eq(t, 1, heals, must.Sprintf("rebuilds of %s in us", capacity))
+
+	// The leadership moves again, to a server that did not rebuild the
+	// mirror, and the mirror loses its message again within the heal
+	// interval. The new leader reads the time of the rebuild from the mirror:
+	// it keeps the mirror, and logs one Warn that names the interval.
+	_, rebuilt, err := federationStreamState(ctx, usJS, capacity)
+	must.NoError(t, err)
+	third := moveFederationLeader(t, us)
+	must.NotEq(t, leader.config.NodeName, third.config.NodeName)
+	quietFederationLoop(t, third)
+	st, err = usJS.Stream(ctx, capacity)
+	must.NoError(t, err)
+	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, usJS, capacity, bus.FederationCapacitySubject("eu"))))
+	waitFederation(t, func() error {
+		wakeFederationRegion(us)
+		if warns, _ := federationLossWarns(logs, "us", capacity); warns < 2 {
+			return fmt.Errorf("us: %s has not reported the second loss of %s yet", third.config.NodeName, capacity)
+		}
+		return nil
+	})
+	driveFederationPasses(t, third, 3)
+	losses, heals = federationLossWarns(logs, "us", capacity)
+	must.Eq(t, 2, losses, must.Sprintf("loss Warns of %s in us", capacity))
+	must.Eq(t, 1, heals, must.Sprintf("rebuilds of %s in us", capacity))
+	kept := logs.lines("us", "[WARN]", "lacks messages its source holds", "kept as it is", "stream="+capacity+" ")
+	must.Len(t, 1, kept, must.Sprintf("Warns of %s in us that keep the mirror", capacity))
+	must.StrContains(t, kept[0], "heal_interval="+federationHealInterval.String())
+	_, after, err = federationStreamState(ctx, usJS, capacity)
+	must.NoError(t, err)
+	must.Eq(t, rebuilt, after, must.Sprintf("us rebuilt the mirror %s within the heal interval", capacity))
 
 	// The account of us gets an R3 stream of the test with 1.25 MiB: one
 	// replica of it is not within the largest message of the limit, the

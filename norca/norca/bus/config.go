@@ -136,6 +136,11 @@ type Config struct {
 	// replica of every stream, so in a region of three servers (R3 streams)
 	// the account holds about a third of it as data; the storage plan books
 	// the whole limit on every server, which over-books and is safe.
+	//
+	// The limit stops the writes of clients everywhere, but NATS holds the
+	// mirrors to it only on a single server: in a region of several servers
+	// a mirror stores what it receives past the limit. The Norca server logs
+	// an account above its limit at Warn.
 	FederationMaxBytes int64
 
 	// FederationRegions is the region list of the federation block. The
