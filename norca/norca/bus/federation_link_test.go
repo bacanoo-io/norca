@@ -128,6 +128,7 @@ func TestFederationDurableDiffers(t *testing.T) {
 
 	want := FederationDurableConfig("eu", "us", FederationConfigStream)
 	must.False(t, FederationDurableDiffers(want, want))
+	must.Len(t, 0, FederationDurableDiff(want, want))
 
 	// The server fills in what the source leaves out: that is no difference.
 	filled := want
@@ -135,38 +136,43 @@ func TestFederationDurableDiffers(t *testing.T) {
 	filled.ReplayPolicy = jetstream.ReplayInstantPolicy
 	filled.Description = "set by hand"
 	must.False(t, FederationDurableDiffers(filled, want), must.Sprint("replicas 3 against 0"))
+	must.Len(t, 0, FederationDurableDiff(filled, want))
 
+	// Each row changes one field; the diff names it by its key in the
+	// server's configuration.
 	for _, tt := range []struct {
-		name string
-		edit func(c *jetstream.ConsumerConfig)
+		name  string
+		field string
+		edit  func(c *jetstream.ConsumerConfig)
 	}{
-		{"deliver subject", func(c *jetstream.ConsumerConfig) {
+		{"deliver subject", "deliver_subject", func(c *jetstream.ConsumerConfig) {
 			c.DeliverSubject = FederationDeliverSubject("eu", "ap", FederationConfigStream)
 		}},
-		{"deliver new", func(c *jetstream.ConsumerConfig) { c.DeliverPolicy = jetstream.DeliverNewPolicy }},
-		{"start sequence", func(c *jetstream.ConsumerConfig) { c.OptStartSeq = 5 }},
-		{"ack explicit", func(c *jetstream.ConsumerConfig) { c.AckPolicy = jetstream.AckExplicitPolicy }},
-		{"no flow control", func(c *jetstream.ConsumerConfig) { c.FlowControl = false }},
-		{"heartbeat", func(c *jetstream.ConsumerConfig) { c.IdleHeartbeat = 5 * time.Second }},
-		{"ack wait", func(c *jetstream.ConsumerConfig) { c.AckWait = 30 * time.Second }},
-		{"max deliver 5", func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 5 }},
-		{"max ack pending 10", func(c *jetstream.ConsumerConfig) { c.MaxAckPending = 10 }},
-		{"filter subject", func(c *jetstream.ConsumerConfig) { c.FilterSubject = "$KV.fed-config.current" }},
-		{"filter subjects", func(c *jetstream.ConsumerConfig) {
+		{"deliver new", "deliver_policy", func(c *jetstream.ConsumerConfig) { c.DeliverPolicy = jetstream.DeliverNewPolicy }},
+		{"start sequence", "opt_start_seq", func(c *jetstream.ConsumerConfig) { c.OptStartSeq = 5 }},
+		{"ack explicit", "ack_policy", func(c *jetstream.ConsumerConfig) { c.AckPolicy = jetstream.AckExplicitPolicy }},
+		{"no flow control", "flow_control", func(c *jetstream.ConsumerConfig) { c.FlowControl = false }},
+		{"heartbeat", "idle_heartbeat", func(c *jetstream.ConsumerConfig) { c.IdleHeartbeat = 5 * time.Second }},
+		{"ack wait", "ack_wait", func(c *jetstream.ConsumerConfig) { c.AckWait = 30 * time.Second }},
+		{"max deliver 5", "max_deliver", func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 5 }},
+		{"max ack pending 10", "max_ack_pending", func(c *jetstream.ConsumerConfig) { c.MaxAckPending = 10 }},
+		{"filter subject", "filter_subject", func(c *jetstream.ConsumerConfig) { c.FilterSubject = "$KV.fed-config.current" }},
+		{"filter subjects", "filter_subjects", func(c *jetstream.ConsumerConfig) {
 			c.FilterSubjects = []string{"$KV.fed-config.current"}
 		}},
-		{"back-off", func(c *jetstream.ConsumerConfig) { c.BackOff = []time.Duration{time.Second} }},
+		{"back-off", "backoff", func(c *jetstream.ConsumerConfig) { c.BackOff = []time.Duration{time.Second} }},
 		// The server deletes a durable that is idle past its threshold: an
 		// outage of the destination region must not delete it.
-		{"inactive threshold", func(c *jetstream.ConsumerConfig) { c.InactiveThreshold = time.Hour }},
+		{"inactive threshold", "inactive_threshold", func(c *jetstream.ConsumerConfig) { c.InactiveThreshold = time.Hour }},
 		// A headers-only durable delivers messages without their bodies,
 		// which the mirror would store as they come.
-		{"headers only", func(c *jetstream.ConsumerConfig) { c.HeadersOnly = true }},
+		{"headers only", "headers_only", func(c *jetstream.ConsumerConfig) { c.HeadersOnly = true }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			have := FederationDurableConfig("eu", "us", FederationConfigStream)
 			tt.edit(&have)
 			must.True(t, FederationDurableDiffers(have, want))
+			must.Eq(t, []string{tt.field}, FederationDurableDiff(have, want))
 		})
 	}
 
@@ -174,7 +180,15 @@ func TestFederationDurableDiffers(t *testing.T) {
 		r3 := want
 		r3.Replicas = 3
 		must.True(t, FederationDurableDiffers(want, r3), must.Sprint("replicas 0 against 3"))
+		must.Eq(t, []string{"num_replicas"}, FederationDurableDiff(want, r3))
 		must.False(t, FederationDurableDiffers(r3, r3))
+	})
+
+	t.Run("several fields, in a fixed order", func(t *testing.T) {
+		have := want
+		have.AckPolicy = jetstream.AckExplicitPolicy
+		have.DeliverSubject = "_NORCA_FEDD.eu.us.wrong"
+		must.Eq(t, []string{"deliver_subject", "ack_policy"}, FederationDurableDiff(have, want))
 	})
 }
 

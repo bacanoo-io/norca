@@ -110,21 +110,39 @@ func FederationDurableConfig(src, dst, stream string) jetstream.ConsumerConfig {
 // sets them; 0 takes those of the stream. The other fields are the server's
 // defaults and are not compared.
 func FederationDurableDiffers(have, want jetstream.ConsumerConfig) bool {
-	return have.DeliverSubject != want.DeliverSubject ||
-		have.DeliverPolicy != want.DeliverPolicy ||
-		have.OptStartSeq != want.OptStartSeq ||
-		have.AckPolicy != want.AckPolicy ||
-		have.FlowControl != want.FlowControl ||
-		have.IdleHeartbeat != want.IdleHeartbeat ||
-		have.AckWait != want.AckWait ||
-		have.MaxDeliver != want.MaxDeliver ||
-		have.MaxAckPending != want.MaxAckPending ||
-		have.FilterSubject != want.FilterSubject ||
-		!slices.Equal(have.FilterSubjects, want.FilterSubjects) ||
-		!slices.Equal(have.BackOff, want.BackOff) ||
-		have.InactiveThreshold != want.InactiveThreshold ||
-		have.HeadersOnly != want.HeadersOnly ||
-		(want.Replicas != 0 && have.Replicas != want.Replicas)
+	return len(FederationDurableDiff(have, want)) > 0
+}
+
+// FederationDurableDiff names the owned fields in which have differs from
+// want (see FederationDurableDiffers), by their keys in the server's consumer
+// configuration and in a fixed order; nil when none does.
+func FederationDurableDiff(have, want jetstream.ConsumerConfig) []string {
+	var diff []string
+	for _, f := range []struct {
+		key    string
+		differ bool
+	}{
+		{"deliver_subject", have.DeliverSubject != want.DeliverSubject},
+		{"deliver_policy", have.DeliverPolicy != want.DeliverPolicy},
+		{"opt_start_seq", have.OptStartSeq != want.OptStartSeq},
+		{"ack_policy", have.AckPolicy != want.AckPolicy},
+		{"flow_control", have.FlowControl != want.FlowControl},
+		{"idle_heartbeat", have.IdleHeartbeat != want.IdleHeartbeat},
+		{"ack_wait", have.AckWait != want.AckWait},
+		{"max_deliver", have.MaxDeliver != want.MaxDeliver},
+		{"max_ack_pending", have.MaxAckPending != want.MaxAckPending},
+		{"filter_subject", have.FilterSubject != want.FilterSubject},
+		{"filter_subjects", !slices.Equal(have.FilterSubjects, want.FilterSubjects)},
+		{"backoff", !slices.Equal(have.BackOff, want.BackOff)},
+		{"inactive_threshold", have.InactiveThreshold != want.InactiveThreshold},
+		{"headers_only", have.HeadersOnly != want.HeadersOnly},
+		{"num_replicas", want.Replicas != 0 && have.Replicas != want.Replicas},
+	} {
+		if f.differ {
+			diff = append(diff, f.key)
+		}
+	}
+	return diff
 }
 
 // FederationPair is what a link carries for one durable: the mirror in

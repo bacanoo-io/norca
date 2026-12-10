@@ -114,6 +114,13 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // KV_fed-config while that stream is a source (syncFederationCapacityEpoch):
 // an old origin reads it to tell that the new origin has promoted.
 //
+// Every stream the region is the source of, whatever the block names as the
+// origin, holds one durable per other listed region, which that region's
+// mirror follows (keepFederationDurables). The durables follow the region
+// list only, and the source owns their configuration. A move of a
+// single-server store carries no consumers over; the next pass makes them
+// again.
+//
 // Nothing is done while the FEDERATION streams of this server's standalone
 // store are still to be carried over (federationCarryPending); the carry-over
 // wakes the loop once they are.
@@ -154,6 +161,9 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 			}
 		}
 	}
+	if err := s.keepFederationDurables(ctx, js, region, cfg.Regions); err != nil {
+		errs = append(errs, err)
+	}
 	if region == cfg.Origin {
 		if originErr == nil {
 			originErr = s.finishFederationPromotion(ctx, js, region)
@@ -167,6 +177,147 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// keepFederationDurables keeps the durables (ensureFederationDurables) on the
+// streams region can be the source of: the packages, the config, and its own
+// capacity and registry. Each stream is read first; one that is missing, or a
+// mirror, is skipped. So an old origin that keeps its sources keeps their
+// durables, and a stream promoted in this pass gets its durables in it.
+func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStream, region string, regions []string) error {
+	var errs []error
+	for _, name := range []string{
+		bus.FederationPackagesStream,
+		bus.FederationConfigStream,
+		bus.FederationCapacityStream(region),
+		bus.FederationRegistryStream(region),
+	} {
+		stream, err := js.Stream(ctx, name)
+		switch {
+		case errors.Is(err, jetstream.ErrStreamNotFound):
+			continue
+		case err != nil:
+			errs = append(errs, fmt.Errorf("reading the federation stream %s: %w", name, err))
+			continue
+		case stream.CachedInfo().Config.Mirror != nil:
+			continue
+		}
+		if _, err := s.ensureFederationDurables(ctx, js, name, region, regions); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ensureFederationDurables keeps the durables on the source stream of region
+// src: one durable FederationMirrorConsumer(src, d) for every other region d
+// of regions, which the mirror of the stream in d follows. It returns the
+// infos of the wanted durables it holds after the pass.
+//
+// The durables follow the region list only. One is made for each listed
+// region, and deleted only when its region has left the list: never because
+// the region is down, a request failed, or the durable makes no progress. A
+// consumer is the reconcile's when its name starts with
+// FederationMirrorConsumer(src, ""); names are compared whole against the
+// wanted ones, never parsed. Every other consumer is left alone.
+//
+// The source owns the configuration of its durables
+// (FederationDurableConfig). A durable that differs in an owned field
+// (FederationDurableDiff) is updated in place when the server takes the
+// update; when the server refuses it, the durable is deleted and made again in
+// the same pass. The mirror then sets its position itself, by a reset, so a
+// durable made again loses nothing the mirror needs. A failed request that got
+// no refusal from the server deletes nothing; the next pass tries again.
+//
+// The consumers are listed once. If the listing fails, nothing is created,
+// updated or deleted. Each change is logged once at Info, with the stream, the
+// consumer and what differed.
+func (s *Server) ensureFederationDurables(ctx context.Context, js jetstream.JetStream, stream, src string, regions []string) ([]*jetstream.ConsumerInfo, error) {
+	st, err := js.Stream(ctx, stream)
+	if err != nil {
+		return nil, fmt.Errorf("reading the federation stream %s: %w", stream, err)
+	}
+	have := map[string]*jetstream.ConsumerInfo{}
+	lister := st.ListConsumers(ctx)
+	for info := range lister.Info() {
+		have[info.Name] = info
+	}
+	if err := lister.Err(); err != nil {
+		return nil, fmt.Errorf("listing the consumers of the federation stream %s: %w", stream, err)
+	}
+
+	dsts := slices.Clone(regions)
+	slices.Sort(dsts)
+	dsts = slices.Compact(dsts)
+	wanted := make(map[string]bool, len(dsts))
+	var infos []*jetstream.ConsumerInfo
+	var errs []error
+	for _, dst := range dsts {
+		if dst == src {
+			continue
+		}
+		want := bus.FederationDurableConfig(src, dst, stream)
+		wanted[want.Durable] = true
+		info, err := s.ensureFederationDurable(ctx, js, stream, want, have[want.Durable])
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		infos = append(infos, info)
+	}
+
+	prefix := bus.FederationMirrorConsumer(src, "")
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if wanted[name] || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		if err := js.DeleteConsumer(ctx, stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			errs = append(errs, fmt.Errorf("deleting the durable %s of the federation stream %s: %w", name, stream, err))
+			continue
+		}
+		s.logger.Info("federation: deleted the durable of a region no longer in the list",
+			"stream", stream, "consumer", name)
+	}
+	return infos, errors.Join(errs...)
+}
+
+// ensureFederationDurable makes the durable want on stream when have, its
+// listed info, is nil; updates it when it differs in an owned field; and
+// deletes and makes it again when the server refuses the update. It returns
+// the info of the durable as it is now.
+func (s *Server) ensureFederationDurable(ctx context.Context, js jetstream.JetStream, stream string, want jetstream.ConsumerConfig, have *jetstream.ConsumerInfo) (*jetstream.ConsumerInfo, error) {
+	if have == nil {
+		consumer, err := js.CreatePushConsumer(ctx, stream, want)
+		if err != nil {
+			return nil, fmt.Errorf("creating the durable %s of the federation stream %s: %w", want.Durable, stream, err)
+		}
+		s.logger.Info("federation: created the durable of a region", "stream", stream, "consumer", want.Durable)
+		return consumer.CachedInfo(), nil
+	}
+	diff := bus.FederationDurableDiff(have.Config, want)
+	if len(diff) == 0 {
+		return have, nil
+	}
+
+	consumer, err := js.UpdatePushConsumer(ctx, stream, want)
+	if err == nil {
+		s.logger.Info("federation: updated the durable", "stream", stream, "consumer", want.Durable, "differs", diff)
+		return consumer.CachedInfo(), nil
+	}
+	var refused *jetstream.APIError
+	if !errors.As(err, &refused) {
+		return nil, fmt.Errorf("updating the durable %s of the federation stream %s: %w", want.Durable, stream, err)
+	}
+	if err := js.DeleteConsumer(ctx, stream, want.Durable); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		return nil, fmt.Errorf("deleting the durable %s of the federation stream %s, whose update was refused: %w", want.Durable, stream, err)
+	}
+	consumer, err = js.CreatePushConsumer(ctx, stream, want)
+	if err != nil {
+		return nil, fmt.Errorf("creating again the durable %s of the federation stream %s: %w", want.Durable, stream, err)
+	}
+	s.logger.Info("federation: made the durable again, the server refused the update",
+		"stream", stream, "consumer", want.Durable, "differs", diff, "refusal", refused.Description)
+	return consumer.CachedInfo(), nil
 }
 
 // federationPass is what one pass of the reconcile learns about the other

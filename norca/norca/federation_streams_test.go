@@ -6,14 +6,17 @@ package norca
 import (
 	"bytes"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
@@ -290,6 +293,234 @@ func TestFederation_SourceGeneration(t *testing.T) {
 	got, err = federationSourceGeneration(ctx, js, spec)
 	must.ErrorIs(t, err, nats.ErrNoResponders)
 	must.Eq(t, "", got)
+}
+
+// federationSourceStreams are the four streams region can be the source of.
+func federationSourceStreams(region string) []string {
+	return []string{
+		bus.FederationPackagesStream,
+		bus.FederationConfigStream,
+		bus.FederationCapacityStream(region),
+		bus.FederationRegistryStream(region),
+	}
+}
+
+// federationConsumers lists the consumers of a stream by name.
+func federationConsumers(t *testing.T, js jetstream.JetStream, stream string) map[string]*jetstream.ConsumerInfo {
+	t.Helper()
+	st, err := js.Stream(t.Context(), stream)
+	must.NoError(t, err)
+	out := map[string]*jetstream.ConsumerInfo{}
+	lister := st.ListConsumers(t.Context())
+	for info := range lister.Info() {
+		out[info.Name] = info
+	}
+	must.NoError(t, lister.Err())
+	return out
+}
+
+// mustHoldDurables checks that the consumers of stream are exactly the
+// durables of eu for dsts plus others, and that each durable has the
+// configuration of FederationDurableConfig as the server reports it back: the
+// server fills in defaults of its own, so the owned fields are compared, not
+// the whole configuration.
+func mustHoldDurables(t *testing.T, js jetstream.JetStream, stream string, dsts []string, others ...string) map[string]*jetstream.ConsumerInfo {
+	t.Helper()
+	consumers := federationConsumers(t, js, stream)
+	want := slices.Clone(others)
+	for _, dst := range dsts {
+		want = append(want, bus.FederationMirrorConsumer("eu", dst))
+	}
+	slices.Sort(want)
+	must.Eq(t, want, slices.Sorted(maps.Keys(consumers)), must.Sprintf("consumers of %s", stream))
+	for _, dst := range dsts {
+		wantCfg := bus.FederationDurableConfig("eu", dst, stream)
+		info := consumers[wantCfg.Durable]
+		must.Eq(t, wantCfg.Durable, info.Config.Durable)
+		must.False(t, bus.FederationDurableDiffers(info.Config, wantCfg),
+			must.Sprintf("%s on %s: %v", wantCfg.Durable, stream, bus.FederationDurableDiff(info.Config, wantCfg)))
+		// The values the server must echo as they are sent: it fills in an
+		// ack wait only for the explicit and all policies.
+		must.Eq(t, time.Duration(0), info.Config.AckWait)
+		must.Eq(t, -1, info.Config.MaxDeliver)
+		must.Eq(t, time.Second, info.Config.IdleHeartbeat)
+	}
+	return consumers
+}
+
+// federationCreated maps each consumer of a stream to its creation time.
+func federationCreated(consumers map[string]*jetstream.ConsumerInfo) map[string]time.Time {
+	out := make(map[string]time.Time, len(consumers))
+	for name, info := range consumers {
+		out[name] = info.Created
+	}
+	return out
+}
+
+// TestFederation_MirrorDurables checks that the leader keeps one durable per
+// other listed region on every stream its region is the source of, that the
+// durables follow the region list only, and that a consumer of another name
+// is left alone. The source streams keep limits retention, so several
+// consumers may follow them and none removes a message.
+func TestFederation_MirrorDurables(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us", "ap"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	for _, stream := range federationSourceStreams("eu") {
+		st, err := js.Stream(ctx, stream)
+		must.NoError(t, err)
+		must.Eq(t, jetstream.LimitsPolicy, st.CachedInfo().Config.Retention, must.Sprintf("retention of %s", stream))
+		mustHoldDurables(t, js, stream, []string{"ap", "us"})
+	}
+
+	// A consumer of another name is not the reconcile's.
+	_, err := js.CreateConsumer(ctx, bus.FederationConfigStream, jetstream.ConsumerConfig{Durable: "OTHER"})
+	must.NoError(t, err)
+
+	// The direct call returns the wanted durables.
+	infos, err := s.ensureFederationDurables(ctx, js, bus.FederationCapacityStream("eu"), "eu", fed.Regions)
+	must.NoError(t, err)
+	var names []string
+	for _, info := range infos {
+		names = append(names, info.Name)
+	}
+	slices.Sort(names)
+	must.Eq(t, []string{"FEDM_eu_ap", "FEDM_eu_us"}, names)
+
+	// ap leaves the list: its durables go, the others stay as they are.
+	before := map[string]map[string]time.Time{}
+	for _, stream := range federationSourceStreams("eu") {
+		before[stream] = federationCreated(federationConsumers(t, js, stream))
+	}
+	dropped := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	must.NoError(t, s.reconcileFederation(ctx, js, dropped))
+	after := map[string]map[string]time.Time{}
+	for _, stream := range federationSourceStreams("eu") {
+		var others []string
+		if stream == bus.FederationConfigStream {
+			others = []string{"OTHER"}
+		}
+		consumers := mustHoldDurables(t, js, stream, []string{"us"}, others...)
+		after[stream] = federationCreated(consumers)
+		must.Eq(t, before[stream]["FEDM_eu_us"], after[stream]["FEDM_eu_us"], must.Sprintf("FEDM_eu_us on %s made again", stream))
+		if stream == bus.FederationConfigStream {
+			must.Eq(t, before[stream]["OTHER"], after[stream]["OTHER"])
+		}
+	}
+	deleted := federationLogLines(logs, "[INFO]", "deleted the durable")
+	must.Eq(t, 4, deleted, must.Sprint("one line per deleted durable"))
+
+	// Another pass with the same list changes nothing.
+	lines := strings.Count(logs.String(), "durable")
+	must.NoError(t, s.reconcileFederation(ctx, js, dropped))
+	for _, stream := range federationSourceStreams("eu") {
+		must.Eq(t, after[stream], federationCreated(federationConsumers(t, js, stream)), must.Sprintf("consumers of %s", stream))
+	}
+	must.Eq(t, lines, strings.Count(logs.String(), "durable"), must.Sprint("a pass with nothing to do logged about durables"))
+}
+
+// federationLogLines counts the lines of the logs at the level given (e.g.
+// "[INFO]") that hold every one of the parts.
+func federationLogLines(logs *syncBuffer, level string, parts ...string) int {
+	n := 0
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if !strings.Contains(line, level) {
+			continue
+		}
+		all := true
+		for _, part := range parts {
+			all = all && strings.Contains(line, part)
+		}
+		if all {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFederation_DurableConfigOwnedBySource checks that the source owns the
+// configuration of its durables: a difference the server can update is
+// updated in place, and one it refuses to update is deleted and made again,
+// in the same pass; each change is logged once.
+func TestFederation_DurableConfigOwnedBySource(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us", "ap"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	// The sources exist before the pass, with the two durables made by hand.
+	for _, spec := range bus.FederationStreamSpecs(fed.Origin, fed.Regions) {
+		if spec.SourceRegion != "eu" {
+			continue
+		}
+		waitBus(t, func() (bool, error) {
+			_, err := ensureFederationSource(ctx, js, spec, 1)
+			return err == nil, err
+		})
+	}
+	capacity := bus.FederationCapacityStream("eu")
+	wrongSubject := bus.FederationDurableConfig("eu", "us", capacity)
+	wrongSubject.DeliverSubject = "_NORCA_FEDD.eu.us.wrong"
+	_, err := js.CreatePushConsumer(ctx, capacity, wrongSubject)
+	must.NoError(t, err)
+	explicit := bus.FederationDurableConfig("eu", "ap", bus.FederationConfigStream)
+	explicit.AckPolicy = jetstream.AckExplicitPolicy
+	_, err = js.CreatePushConsumer(ctx, bus.FederationConfigStream, explicit)
+	must.NoError(t, err)
+	updatedBefore := federationConsumers(t, js, capacity)["FEDM_eu_us"]
+	replacedBefore := federationConsumers(t, js, bus.FederationConfigStream)["FEDM_eu_ap"]
+	must.Eq(t, "_NORCA_FEDD.eu.us.wrong", updatedBefore.Config.DeliverSubject)
+	must.Eq(t, jetstream.AckExplicitPolicy, replacedBefore.Config.AckPolicy)
+
+	must.NoError(t, s.reconcileFederation(ctx, js, fed))
+
+	// The deliver subject is updated in place.
+	updated := mustHoldDurables(t, js, capacity, []string{"ap", "us"})["FEDM_eu_us"]
+	must.Eq(t, updatedBefore.Created, updated.Created, must.Sprint("an editable difference made the durable again"))
+	// The ack policy can't be updated: the durable is made again.
+	replaced := mustHoldDurables(t, js, bus.FederationConfigStream, []string{"ap", "us"})["FEDM_eu_ap"]
+	must.True(t, replaced.Created.After(replacedBefore.Created),
+		must.Sprintf("created %v, before %v", replaced.Created, replacedBefore.Created))
+
+	for _, tt := range []struct {
+		stream, consumer string
+	}{
+		{capacity, "FEDM_eu_us"},
+		{bus.FederationConfigStream, "FEDM_eu_ap"},
+	} {
+		n := federationLogLines(logs, "[INFO]", "stream="+tt.stream, "consumer="+tt.consumer)
+		must.Eq(t, 1, n, must.Sprintf("Info lines for %s on %s:\n%s", tt.consumer, tt.stream, logs.String()))
+	}
+	must.Eq(t, 1, federationLogLines(logs, "[INFO]", "stream="+capacity, "consumer=FEDM_eu_us", "deliver_subject"))
+	must.Eq(t, 1, federationLogLines(logs, "[INFO]", "stream="+bus.FederationConfigStream, "consumer=FEDM_eu_ap", "ack_policy"))
 }
 
 // federationSpecNamed returns the spec of the stream name in the federation
