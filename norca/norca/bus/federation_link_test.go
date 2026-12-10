@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -580,6 +581,41 @@ func TestFederationLink_Boundaries(t *testing.T) {
 	// refused.
 	_, err = nats.Connect(tree.eu.ClientURL(), nats.Token("us"), nats.MaxReconnects(0))
 	must.Error(t, err)
+}
+
+// TestFederationLink_KnownLimitReplySubjectWrite documents a known limit of
+// the link (spec 3.2, "Known limits", hardened in phase F1d): an allowed read
+// from us with the reply subject $KV.fed-config.current stores the answer of
+// the JetStream API of eu in the source of the bucket in eu. The F1d
+// hardening must turn it into a refusal: no message on the subject.
+func TestFederationLink_KnownLimitReplySubjectWrite(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	fc, _ := federationJetStream(t, tree.us)
+
+	createStream(t, eujs, federationSpec(t, "eu", FederationConfigStream).SourceConfig(1))
+	const current = "$KV." + FederationConfigBucket + ".current"
+	must.NoError(t, fc.PublishRequest(streamInfoSubject("eu"), current, nil))
+	must.NoError(t, fc.Flush())
+
+	var msg *jetstream.RawStreamMsg
+	eventually(t, federationLinkTimeout, func() error {
+		st, err := eujs.Stream(t.Context(), FederationConfigStream)
+		if err != nil {
+			return err
+		}
+		msg, err = st.GetLastMsgForSubject(t.Context(), current)
+		return err
+	})
+
+	var answer struct {
+		Type string `json:"type"`
+	}
+	must.NoError(t, json.Unmarshal(msg.Data, &answer))
+	must.Eq(t, "io.nats.jetstream.api.v1.stream_info_response", answer.Type)
+	var pointer structs.FederationPointer
+	must.NoError(t, json.Unmarshal(msg.Data, &pointer))
+	must.Error(t, pointer.Validate())
 }
 
 // A reload of the hub's options keeps the links, and the mirrors keep

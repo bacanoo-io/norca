@@ -205,6 +205,9 @@ func FederationLinkDeny() []string {
 // the leaf, sends them to the spoke, which enforces them on its side, and
 // reverses them inside the hub. The regions are sorted and deduplicated and
 // so are the lists, so the same set of regions gives an Equal grant.
+//
+// The grant checks the subjects of messages, not their reply subjects (spec
+// 3.2, "Known limits", hardened in phase F1d).
 func FederationLinkGrant(name string, regions []string) *Grant {
 	sorted := slices.Clone(regions)
 	slices.Sort(sorted)
