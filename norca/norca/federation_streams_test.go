@@ -6,6 +6,7 @@ package norca
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -428,12 +429,12 @@ func TestFederation_MirrorDurables(t *testing.T) {
 	must.Eq(t, 4, deleted, must.Sprint("one line per deleted durable"))
 
 	// Another pass with the same list changes nothing.
-	lines := strings.Count(logs.String(), "durable")
+	lines := federationLogLines(logs, "[INFO]", "durable")
 	must.NoError(t, s.reconcileFederation(ctx, js, dropped))
 	for _, stream := range federationSourceStreams("eu") {
 		must.Eq(t, after[stream], federationCreated(federationConsumers(t, js, stream)), must.Sprintf("consumers of %s", stream))
 	}
-	must.Eq(t, lines, strings.Count(logs.String(), "durable"), must.Sprint("a pass with nothing to do logged about durables"))
+	must.Eq(t, lines, federationLogLines(logs, "[INFO]", "durable"), must.Sprint("a pass with nothing to do logged a change of a durable"))
 }
 
 // federationLogLines counts the lines of the logs at the level given (e.g.
@@ -521,6 +522,43 @@ func TestFederation_DurableConfigOwnedBySource(t *testing.T) {
 	}
 	must.Eq(t, 1, federationLogLines(logs, "[INFO]", "stream="+capacity, "consumer=FEDM_eu_us", "deliver_subject"))
 	must.Eq(t, 1, federationLogLines(logs, "[INFO]", "stream="+bus.FederationConfigStream, "consumer=FEDM_eu_ap", "ack_policy"))
+}
+
+// TestFederationUpdateRefused checks which errors of an update of a durable
+// let the source delete and make it again: only the server refusing the
+// configuration change, never an error of an outage, of resources, or of no
+// answer.
+func TestFederationUpdateRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	api := func(code jetstream.ErrorCode, description string) error {
+		return &jetstream.APIError{Code: 500, ErrorCode: code, Description: description}
+	}
+	for _, tt := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"10012 ack policy", api(10012, "ack policy can not be updated"), true},
+		{"10012 push to pull", api(10012, "can not update push consumer to pull based"), true},
+		{"10012 wrapped", fmt.Errorf("updating: %w", api(10012, "deliver policy can not be updated")), true},
+		{"10013 deliver subject bound", api(10013, "consumer name already in use"), true},
+		{"10012 consumer closed", api(10012, "consumer closed"), false},
+		{"10012 store failed", api(10012, "error creating store for consumer"), false},
+		{"10008 not available", api(10008, "JetStream system temporarily unavailable"), false},
+		{"10009 not available", api(10009, "JetStream system temporarily unavailable"), false},
+		{"10119 consumer offline", api(10119, "consumer is offline"), false},
+		{"10023 insufficient resources", api(10023, "insufficient resources"), false},
+		{"stream not found", jetstream.ErrStreamNotFound, false},
+		{"maximum consumers", jetstream.ErrMaximumConsumersLimit, false},
+		{"no responders", nats.ErrNoResponders, false},
+		{"deadline", context.DeadlineExceeded, false},
+		{"nil", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			must.Eq(t, tt.want, federationUpdateRefused(tt.err))
+		})
+	}
 }
 
 // federationSpecNamed returns the spec of the stream name in the federation

@@ -224,10 +224,11 @@ func (s *Server) keepFederationDurables(ctx context.Context, js jetstream.JetStr
 // The source owns the configuration of its durables
 // (FederationDurableConfig). A durable that differs in an owned field
 // (FederationDurableDiff) is updated in place when the server takes the
-// update; when the server refuses it, the durable is deleted and made again in
-// the same pass. The mirror then sets its position itself, by a reset, so a
-// durable made again loses nothing the mirror needs. A failed request that got
-// no refusal from the server deletes nothing; the next pass tries again.
+// update; when the server refuses the change itself (federationUpdateRefused),
+// the durable is deleted and made again in the same pass. The mirror then sets
+// its position itself, by a reset, so a durable made again loses nothing the
+// mirror needs. Any other failed update (no answer, an outage, a lack of
+// resources) deletes nothing; the next pass tries again.
 //
 // The consumers are listed once. If the listing fails, nothing is created,
 // updated or deleted. Each change is logged once at Info, with the stream, the
@@ -271,12 +272,16 @@ func (s *Server) ensureFederationDurables(ctx context.Context, js jetstream.JetS
 		if wanted[name] || !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		if err := js.DeleteConsumer(ctx, stream, name); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+		err := js.DeleteConsumer(ctx, stream, name)
+		switch {
+		case errors.Is(err, jetstream.ErrConsumerNotFound):
+			// Gone meanwhile: nothing was deleted here.
+		case err != nil:
 			errs = append(errs, fmt.Errorf("deleting the durable %s of the federation stream %s: %w", name, stream, err))
-			continue
+		default:
+			s.logger.Info("federation: deleted the durable of a region no longer in the list",
+				"stream", stream, "consumer", name)
 		}
-		s.logger.Info("federation: deleted the durable of a region no longer in the list",
-			"stream", stream, "consumer", name)
 	}
 	return infos, errors.Join(errs...)
 }
@@ -304,20 +309,52 @@ func (s *Server) ensureFederationDurable(ctx context.Context, js jetstream.JetSt
 		s.logger.Info("federation: updated the durable", "stream", stream, "consumer", want.Durable, "differs", diff)
 		return consumer.CachedInfo(), nil
 	}
-	var refused *jetstream.APIError
-	if !errors.As(err, &refused) {
+	if !federationUpdateRefused(err) {
 		return nil, fmt.Errorf("updating the durable %s of the federation stream %s: %w", want.Durable, stream, err)
 	}
 	if err := js.DeleteConsumer(ctx, stream, want.Durable); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		return nil, fmt.Errorf("deleting the durable %s of the federation stream %s, whose update was refused: %w", want.Durable, stream, err)
 	}
+	// Logged before the create, so a create that fails leaves a record of
+	// the delete.
+	s.logger.Info("federation: deleted the durable, the server refused the update; making it again",
+		"stream", stream, "consumer", want.Durable, "differs", diff, "refusal", err)
 	consumer, err = js.CreatePushConsumer(ctx, stream, want)
 	if err != nil {
 		return nil, fmt.Errorf("creating again the durable %s of the federation stream %s: %w", want.Durable, stream, err)
 	}
-	s.logger.Info("federation: made the durable again, the server refused the update",
-		"stream", stream, "consumer", want.Durable, "differs", diff, "refusal", refused.Description)
+	s.logger.Debug("federation: made the durable again", "stream", stream, "consumer", want.Durable)
 	return consumer.CachedInfo(), nil
+}
+
+// federationUpdateRefused reports whether err is the server refusing an
+// update of a durable for its configuration, which a delete and a new create
+// get past. Only two answers are such a refusal:
+//
+//   - 10013, the name is in use: the old deliver subject is still bound, e.g.
+//     by a stuck old mirror;
+//   - 10012 with a text that says a field can not be updated: the server's
+//     check of an updated consumer configuration. The server also answers
+//     10012 for a consumer that closed meanwhile and for a store it could not
+//     make, which are no refusal, so the text is checked too.
+//
+// Every other error (no answer, a timeout, JetStream unavailable, a consumer
+// offline, insufficient resources, a missing stream) is no refusal: the
+// durable is then never deleted, and the next pass tries again.
+func federationUpdateRefused(err error) bool {
+	var answer *jetstream.APIError
+	if !errors.As(err, &answer) {
+		return false
+	}
+	switch answer.ErrorCode {
+	case jetstream.JSErrCodeConsumerNameExists:
+		return true
+	case jetstream.JSErrCodeConsumerCreate:
+		return strings.Contains(answer.Description, "can not be updated") ||
+			strings.Contains(answer.Description, "can not update")
+	default:
+		return false
+	}
 }
 
 // federationPass is what one pass of the reconcile learns about the other
