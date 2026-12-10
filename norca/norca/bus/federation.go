@@ -385,6 +385,13 @@ func (s *Server) FederationRemote() *FederationRemote {
 // and does not wait behind a route change that is still running, such as a
 // restart of the bus clustered. A new set waits for it, and is compared
 // again under routesLock.
+//
+// Calls must not overlap: one that finds the set it asks for while another
+// call is still applying a different set returns at once, and the other
+// set is applied after it. The Norca server calls it only from its
+// configuration reload (Server.Reload, through reloadFederation), which the
+// agent runs on the one goroutine that waits for SIGHUP
+// (command/agent Command.handleReload), one reload after the other.
 func (s *Server) SetFederationRegions(regions []string) error {
 	sorted := slices.Clone(regions)
 	slices.Sort(sorted)
