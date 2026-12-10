@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -571,5 +573,92 @@ func TestBus_ReloadAuthenticatesReader(t *testing.T) {
 		must.NoError(t, err)
 	case <-time.After(30 * time.Second):
 		t.Fatal("the reload of the routes waits for itself")
+	}
+}
+
+// TestBus_ReloadWhileClientsConnect reloads the bus while clients connect,
+// in process and over TCP. nats-server authenticates every listed client
+// again during a reload, also one whose CONNECT is still being read: such a
+// client is neither refused by the reload (an authorization violation) nor
+// read by it (-race), and its own CONNECT decides. A client that the reload
+// closes because the custom authentication registered it (its user is not in
+// the server's configuration) may still be in its own connect; that closure
+// is not a refusal. A client that authenticated does not outlive a reload
+// once its token is revoked.
+func TestBus_ReloadWhileClientsConnect(t *testing.T) {
+	ci.Parallel(t)
+	c := testConfig(t, "s1")
+	c.Clustered = true
+	authz := newTestAuthz()
+	s := startServer(t, c, authz.authorize)
+	url := s.ClientURL()
+
+	var (
+		l    sync.Mutex
+		errs []error
+		n    int
+		wg   sync.WaitGroup
+	)
+	stop := make(chan struct{})
+	// Each connector pauses a little between its connects: the server sends
+	// an event of every connect and close, and an unpaced flood keeps its
+	// send loop from taking the reload's signal for minutes under -race.
+	connect := func(dial func() (*nats.Conn, error)) {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+			nc, err := dial()
+			l.Lock()
+			n++
+			if err != nil {
+				errs = append(errs, err)
+			}
+			l.Unlock()
+			if err == nil {
+				nc.Close()
+			}
+		}
+	}
+	for range 3 {
+		wg.Add(2)
+		go connect(func() (*nats.Conn, error) { return s.Connect(nats.MaxReconnects(0)) })
+		go connect(func() (*nats.Conn, error) { return nats.Connect(url, nats.Token("admin"), nats.MaxReconnects(0)) })
+	}
+	var reloadErr error
+	for i := range 100 {
+		if reloadErr = s.SetRoutes([]string{"127.0.0.1:" + strconv.Itoa(1+i%2)}); reloadErr != nil {
+			break
+		}
+	}
+	close(stop)
+	wg.Wait()
+	must.NoError(t, reloadErr)
+	l.Lock()
+	t.Logf("%d connects during 100 reloads, %d closed before they were made: %v", n, len(errs), errs)
+	must.Positive(t, n)
+	refused := slices.DeleteFunc(slices.Clone(errs), func(err error) bool {
+		return !strings.Contains(strings.ToLower(err.Error()), "authorization violation")
+	})
+	must.SliceEmpty(t, refused, must.Sprintf("connects refused by the reloads: %v", refused))
+	l.Unlock()
+
+	// A client that authenticated does not outlive a reload once its token
+	// is revoked.
+	closed := make(chan struct{})
+	nc, err := nats.Connect(url, nats.Token("admin"), nats.NoReconnect(),
+		nats.ClosedHandler(func(*nats.Conn) { close(closed) }))
+	must.NoError(t, err)
+	defer nc.Close()
+	must.NoError(t, nc.Flush())
+	authz.set("admin", nil)
+	must.NoError(t, s.SetRoutes([]string{"127.0.0.1:3"}))
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a reload keeps a client whose token was revoked")
 	}
 }

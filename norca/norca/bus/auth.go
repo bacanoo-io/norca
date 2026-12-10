@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -134,8 +135,102 @@ type clientAuth struct {
 
 // Check authenticates a client connection and registers its permissions
 // and account.
+//
+// nats-server calls it on two paths. On a connection's own CONNECT it runs
+// on the connection's goroutine after the options are read, and Check takes
+// the credentials from them. During an options reload, nats-server's
+// reloadAuthorization calls it for every connection it lists, without the
+// connection's lock, and that list also holds connections whose CONNECT is
+// still being read: their options may be written while Check runs. So on
+// the reload path Check never reads the options (onReloadPath):
+//
+//   - A connection Check has authenticated is checked again with the
+//     credentials it authenticated with, which it recorded, and kept only
+//     with the same grant (recheck). Nothing is registered on it again: its
+//     own CONNECT may still be running. (nats-server mostly closes such a
+//     connection on the reload before it gets here: the user Check
+//     registered is not in its configuration, so it counts as moved to
+//     another account. One that registered after the reload listed the
+//     connections gets here.)
+//   - Any other connection has not finished its CONNECT, or was refused on
+//     it. It is kept, and its own CONNECT decides: it holds no grant until
+//     then, and nats-server takes nothing but a CONNECT from it.
+//
+// The reload path is told by the call stack, as the ClientAuthentication
+// interface does not say which path calls it and has no locked accessor of
+// the options. Should nats-server rename reloadAuthorization, the reload
+// path falls back to reading the options, as on a CONNECT.
 func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
+	if onReloadPath() {
+		return a.recheck(c)
+	}
+	creds, ok := connectCredentials(c)
+	if !ok {
+		return false
+	}
+	return a.authorize(c, creds)
+}
+
+// natsReloadAuthorization is the function of nats-server that authenticates
+// every listed connection again during an options reload.
+const natsReloadAuthorization = "github.com/nats-io/nats-server/v2/server.(*Server).reloadAuthorization"
+
+// onReloadPath reports whether Check, its caller, runs below nats-server's
+// reloadAuthorization.
+func onReloadPath() bool {
+	var pcs [16]uintptr
+	// Skip runtime.Callers, onReloadPath and Check.
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		frame, more := frames.Next()
+		if frame.Function == natsReloadAuthorization {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// recheck is Check on the reload path: a connection it authenticated before
+// is authenticated again with the credentials it recorded then; any other is
+// kept for its own CONNECT to decide. The options are not read, and nothing
+// is registered on the connection: its CONNECT may still be running on its
+// own goroutine, which reads what a registration writes. A connection whose
+// grant is not the one it holds now is refused, and so closed; it reconnects
+// and gets the new grant, as Revalidate does it.
+func (a *clientAuth) recheck(c natsserver.ClientAuthentication) bool {
 	s := a.s
+	s.l.Lock()
+	known := s.clients[c.GetID()]
+	s.l.Unlock()
+	if known == nil {
+		s.logger.Trace("bus connection kept through a reload before its CONNECT is authenticated",
+			"connection_id", c.GetID())
+		return true
+	}
+	grant, accName, ok := a.grantOf(known.creds)
+	if !ok {
+		return false
+	}
+	if !grant.Equal(known.grant) {
+		s.logger.Info("closing a bus connection whose rights changed",
+			"identity", known.grant.Kind+":"+known.grant.Name, "remote", addrString(known.creds.Remote))
+		return false
+	}
+	if _, err := a.ns.LookupAccount(accName); err != nil {
+		s.logger.Info("closing a bus connection whose account is gone", "account", accName,
+			"identity", grant.Kind+":"+grant.Name, "remote", addrString(known.creds.Remote), "error", err)
+		return false
+	}
+	return true
+}
+
+// connectCredentials reads the credentials of a connection from the options
+// of its CONNECT: those of a client, or the token of a leaf node. It reports
+// false for any other kind of connection.
+func connectCredentials(c natsserver.ClientAuthentication) (Credentials, bool) {
 	opts := c.GetOpts()
 	creds := Credentials{
 		Remote: c.RemoteAddress(),
@@ -153,38 +248,17 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 			creds.Token = opts.Username
 		}
 	default:
-		return false
+		return Credentials{}, false
 	}
+	return creds, true
+}
 
-	var grant *Grant
-	internal := false
-	switch {
-	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1:
-		grant, internal = &Grant{Kind: KindInternal, Name: "server", All: true}, true
-	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalFedToken)) == 1:
-		grant, internal = &Grant{Kind: KindInternal, Name: internalFederationName, All: true, Account: FederationAccountName}, true
-	default:
-		g, err := s.authz(creds)
-		if err != nil || g == nil {
-			s.logRefusal(creds, err)
-			return false
-		}
-		grant = g
-	}
-	if err := grantShapeError(creds.Leaf, internal, grant); err != nil {
-		s.logger.Warn("bus connection refused: the grant does not fit the connection",
-			"identity", grant.Kind+":"+grant.Name, "account", grant.Account, "remote", addrString(creds.Remote),
-			"error", err)
-		return false
-	}
-
-	accName := grant.Account
-	if accName == "" {
-		accName = AccountName
-	}
-	if until := s.readerBanned(accName); !until.IsZero() {
-		s.logger.Debug("bus connection refused: the account is cut off for its waiting fetches", "account", accName,
-			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote), "until", until)
+// authorize authenticates a connection with its credentials, and registers
+// its permissions and account; the second half of Check.
+func (a *clientAuth) authorize(c natsserver.ClientAuthentication, creds Credentials) bool {
+	s := a.s
+	grant, accName, ok := a.grantOf(creds)
+	if !ok {
 		return false
 	}
 	acc, err := a.ns.LookupAccount(accName)
@@ -217,6 +291,44 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	s.clients[c.GetID()] = &client{creds: creds, grant: grant, at: time.Now(), acc: acc}
 	s.l.Unlock()
 	return true
+}
+
+// grantOf authenticates credentials: the grant of the server's own
+// connections for an internal token, otherwise the Authorizer's. It checks
+// that the grant fits the connection and that its account (accName) is not
+// cut off, and logs why when it refuses (ok false).
+func (a *clientAuth) grantOf(creds Credentials) (grant *Grant, accName string, ok bool) {
+	s := a.s
+	internal := false
+	switch {
+	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1:
+		grant, internal = &Grant{Kind: KindInternal, Name: "server", All: true}, true
+	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalFedToken)) == 1:
+		grant, internal = &Grant{Kind: KindInternal, Name: internalFederationName, All: true, Account: FederationAccountName}, true
+	default:
+		g, err := s.authz(creds)
+		if err != nil || g == nil {
+			s.logRefusal(creds, err)
+			return nil, "", false
+		}
+		grant = g
+	}
+	if err := grantShapeError(creds.Leaf, internal, grant); err != nil {
+		s.logger.Warn("bus connection refused: the grant does not fit the connection",
+			"identity", grant.Kind+":"+grant.Name, "account", grant.Account, "remote", addrString(creds.Remote),
+			"error", err)
+		return nil, "", false
+	}
+	accName = grant.Account
+	if accName == "" {
+		accName = AccountName
+	}
+	if until := s.readerBanned(accName); !until.IsZero() {
+		s.logger.Debug("bus connection refused: the account is cut off for its waiting fetches", "account", accName,
+			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote), "until", until)
+		return nil, "", false
+	}
+	return grant, accName, true
 }
 
 // ErrFederationLinkRefused marks the error of an Authorizer that refused a
