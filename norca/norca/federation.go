@@ -6,6 +6,7 @@ package norca
 import (
 	"net"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -120,14 +121,16 @@ func federationRemoteURLs(cfg *config.FederationConfig, own string, members []se
 		if m.Status != serf.StatusAlive && m.Status != serf.StatusFailed {
 			continue
 		}
+		// Not isNomadServer: it also demands the port and build tags, which
+		// this list doesn't need.
 		if m.Tags["role"] != "nomad" || m.Tags["region"] != cfg.Origin {
 			continue
 		}
-		port := m.Tags[busLeafTag]
-		if port == "" {
+		port, err := strconv.Atoi(m.Tags[busLeafTag])
+		if err != nil || port < 1 || port > 65535 {
 			continue
 		}
-		urls = append(urls, net.JoinHostPort(m.Addr.String(), port))
+		urls = append(urls, net.JoinHostPort(m.Addr.String(), strconv.Itoa(port)))
 	}
 	slices.Sort(urls)
 	return urls

@@ -361,14 +361,6 @@ func TestCDCLeaf_RefusedWhenLeafNodesOff(t *testing.T) {
 			tok.SetHash()
 			must.NoError(t, st.UpsertACLTokens(structs.MsgTypeTestSetup, 101, []*structs.ACLToken{tok}))
 
-			js := busJS(t, s1)
-			for _, name := range []string{bus.EventStreamName("global"), bus.ConsulKVChangesStreamName("global")} {
-				waitBus(t, func() (bool, error) {
-					_, err := js.Stream(t.Context(), name)
-					return err == nil, err
-				})
-			}
-
 			grant, err := s1.busLeafGrant(bus.Credentials{Token: tok.SecretID})
 			if !tc.leafNodes {
 				must.ErrorContains(t, err, "bus.leafnodes")
@@ -377,6 +369,14 @@ func TestCDCLeaf_RefusedWhenLeafNodesOff(t *testing.T) {
 			}
 			must.NoError(t, err)
 			must.Eq(t, bus.KindLeaf, grant.Kind)
+
+			js := busJS(t, s1)
+			for _, name := range []string{bus.EventStreamName("global"), bus.ConsulKVChangesStreamName("global")} {
+				waitBus(t, func() (bool, error) {
+					_, err := js.Stream(t.Context(), name)
+					return err == nil, err
+				})
+			}
 
 			leaf := startLeafNode(t, s1, tok.SecretID)
 			waitBus(t, func() (bool, error) {

@@ -112,8 +112,8 @@ func TestServer_ReloadFederation_NoBlock(t *testing.T) {
 }
 
 // The remote of a region connects to the servers of the origin: the failed
-// ones stay in the list, the ones that left don't, and the origin has no
-// remote.
+// ones stay in the list, the ones that left or have no valid leaf port
+// don't, and the origin (or a region without the block) has no remote.
 func TestFederationRemoteURLs_KeepsFailedMembers(t *testing.T) {
 	ci.Parallel(t)
 
@@ -135,12 +135,19 @@ func TestFederationRemoteURLs_KeepsFailedMembers(t *testing.T) {
 		{Name: "eu-5", Addr: net.ParseIP("10.0.0.5"), Status: serf.StatusAlive,
 			Tags: map[string]string{"role": "client", "region": "eu", "bus_leaf": "4652"}},
 		member("eu-6", "eu", "fd00::6", serf.StatusAlive),
+		{Name: "eu-7", Addr: net.ParseIP("10.0.0.7"), Status: serf.StatusAlive,
+			Tags: map[string]string{"role": "nomad", "region": "eu", "bus_leaf": "abc"}},
+		{Name: "eu-8", Addr: net.ParseIP("10.0.0.8"), Status: serf.StatusAlive,
+			Tags: map[string]string{"role": "nomad", "region": "eu", "bus_leaf": "0"}},
+		{Name: "eu-9", Addr: net.ParseIP("10.0.0.10"), Status: serf.StatusAlive,
+			Tags: map[string]string{"role": "nomad", "region": "eu", "bus_leaf": "99999"}},
 	}
 	cfg := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
 
 	must.Eq(t, []string{"10.0.0.1:4652", "10.0.0.2:4652", "[fd00::6]:4652"},
 		federationRemoteURLs(cfg, "us", members))
 	must.SliceEmpty(t, federationRemoteURLs(cfg, "eu", members))
+	must.SliceEmpty(t, federationRemoteURLs(nil, "us", members))
 
 	cfg.OriginServers = []string{"10.0.0.9:4652"}
 	must.Eq(t, []string{"10.0.0.9:4652"}, federationRemoteURLs(cfg, "us", members))
