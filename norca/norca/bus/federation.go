@@ -375,10 +375,19 @@ func (s *Server) FederationRemote() *FederationRemote {
 // the bus. The new list is kept for every later reload and for a restart of
 // the bus clustered. Whether a link's grant still fits the new list is for
 // the caller to check (Revalidate).
+//
+// The same set is found under nsLock alone, before routesLock is taken: a
+// reload of the agent's configuration that keeps the list returns at once,
+// and does not wait behind a route change that is still running, such as a
+// restart of the bus clustered. A new set waits for it, and is compared
+// again under routesLock.
 func (s *Server) SetFederationRegions(regions []string) error {
 	sorted := slices.Clone(regions)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
+	if slices.Equal(s.FederationRegions(), sorted) {
+		return nil
+	}
 
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()

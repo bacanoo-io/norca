@@ -307,6 +307,47 @@ func TestFederation_LinkAccounts(t *testing.T) {
 	must.Eq(t, baseLink, numServiceImports(t, s, FederationLinkAccountName))
 }
 
+// An unchanged region list returns at once, without the lock of the route
+// changes: a reload of the agent's configuration that keeps the list is not
+// held up behind a route change that is still running, such as a restart of
+// the bus clustered. A new list still waits for it.
+func TestFederation_SetRegionsUnchangedSkipsRouteLock(t *testing.T) {
+	ci.Parallel(t)
+	c := federationTestConfig(t, "s1", "eu")
+	c.FederationRegions = []string{"eu", "us"}
+	s := startServer(t, c, newTestAuthz().authorize)
+	waitJetStream(t, s)
+
+	set := func(regions []string) <-chan error {
+		done := make(chan error, 1)
+		go func() { done <- s.SetFederationRegions(regions) }()
+		return done
+	}
+	s.routesLock.Lock()
+	unchanged, changed := set([]string{"us", "eu", "us"}), set([]string{"eu", "us", "ap"})
+	var unchangedErr error
+	var waited bool
+	select {
+	case unchangedErr = <-unchanged:
+	case <-time.After(5 * time.Second):
+		waited = true
+	}
+	select {
+	case err := <-changed:
+		s.routesLock.Unlock()
+		t.Fatalf("a new region list did not wait for the route change: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	s.routesLock.Unlock()
+	if waited {
+		unchangedErr = <-unchanged
+	}
+	must.NoError(t, <-changed)
+	must.False(t, waited, must.Sprint("an unchanged region list waited for the route change"))
+	must.NoError(t, unchangedErr)
+	must.Eq(t, []string{"ap", "eu", "us"}, s.FederationRegions())
+}
+
 // A reload of the options of the embedded server (a route change) keeps the
 // account FEDERATION and the stream of it, with its messages.
 func TestFederation_AccountSurvivesReload(t *testing.T) {
