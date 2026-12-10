@@ -43,6 +43,17 @@ const (
 	resyncStepRetry = 5 * time.Second
 )
 
+// resyncManualProcedure is the Error line of a client with auto_resync
+// false that the leader told to resync. The host restart or the unmount
+// comes before the removal: a stopped agent leaves the alloc-dir mounts in
+// place, and removing the alloc dir through them deletes the data of the
+// host volumes mounted there.
+const resyncManualProcedure = "the client's state is of another cluster history and client.auto_resync is false: " +
+	"resync it by hand: save the dynamic node metadata, stop the agent, restart the host " +
+	"(or stop the tasks and unmount the alloc-dir mounts), remove the client state and the alloc dir " +
+	"but keep client-id and secret-id in the state dir, then start the agent and apply the metadata " +
+	"(see 'norca operator backup restore-bootstrap -h')"
+
 // errResyncRunning is returned by procedure while another one runs.
 var errResyncRunning = errors.New("a resync is running")
 
@@ -155,11 +166,7 @@ func (r *resyncer) handle(reply *structs.NodeResyncReply, sent *structs.StateOri
 
 	if !c.GetConfig().AutoResync {
 		if r.firstRefusal(reply.MarkIndex) {
-			r.logger.Error("the client's state is of another cluster history and client.auto_resync is false: "+
-				"resync it by hand: stop the agent and the tasks it left running, remove the client state and "+
-				"the alloc dir but keep client-id and secret-id in the state dir, then start it "+
-				"(see 'norca operator backup restore-bootstrap -h')",
-				"mark_index", reply.MarkIndex, "lineage", reply.Lineage)
+			r.logger.Error(resyncManualProcedure, "mark_index", reply.MarkIndex, "lineage", reply.Lineage)
 		}
 		return
 	}

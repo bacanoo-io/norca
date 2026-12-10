@@ -42,6 +42,21 @@ func TestOperatorBackupCommands_Implement(t *testing.T) {
 	var _ cli.Command = &OperatorBackupRestoreBootstrapCommand{}
 }
 
+// TestOperatorBackup_RestoreBootstrapHelpManualProcedure checks that the
+// short manual procedure of the help keeps the step that makes removing the
+// alloc directory safe: removing it through the alloc-dir mounts a stopped
+// agent leaves in place would delete the host volumes mounted there.
+func TestOperatorBackup_RestoreBootstrapHelpManualProcedure(t *testing.T) {
+	ci.Parallel(t)
+	help := strings.Join(strings.Fields((&OperatorBackupRestoreBootstrapCommand{}).Help()), " ")
+	stop := strings.Index(help, "stop the agent")
+	unmount := strings.Index(help, "restart the host (or stop the tasks and unmount the alloc-dir mounts)")
+	remove := strings.Index(help, "remove the client state")
+	must.Positive(t, stop)
+	must.Greater(t, stop, unmount, must.Sprint("the host restart or unmount step after stopping the agent"))
+	must.Greater(t, unmount, remove, must.Sprint("the client state and alloc dir removed after the unmount step"))
+}
+
 func TestOperatorBackup_ParseBackupURL(t *testing.T) {
 	ci.Parallel(t)
 

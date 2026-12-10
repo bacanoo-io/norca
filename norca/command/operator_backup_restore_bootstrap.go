@@ -76,10 +76,13 @@ Usage: norca operator backup restore-bootstrap [options] -from <url>
   state and follows the new cluster. Point such a client at the new servers
   (and, if they use another CA, give it the new CA); there is nothing else to
   do. A client with 'auto_resync = false' in its client block does not do
-  it: follow the manual procedure of the documentation for it (save the
-  dynamic node metadata, stop the agent, remove the client state and the
+  it: follow the manual procedure of the documentation for it. Save the
+  dynamic node metadata, stop the agent, restart the host (or stop the
+  tasks and unmount the alloc-dir mounts), remove the client state and the
   alloc directory but keep 'client-id' and 'secret-id', start the agent
-  again and apply the metadata). 'norca node status' shows the progress:
+  again and apply the metadata. Removing the alloc directory through the
+  mounts a stopped agent leaves in place deletes the data of the host
+  volumes mounted there. 'norca node status' shows the progress:
   while a client resyncs by itself its node is initializing; the node
   carries the open resync mark until the client has resynced (with
   'auto_resync = false' the status stays unchanged and the mark waits for the

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1148,6 +1149,21 @@ func TestResyncer_CompletedLineage(t *testing.T) {
 			must.Eq(t, tc.want, c.resyncer.completedLineage())
 		})
 	}
+}
+
+// TestResyncer_ManualProcedureText checks that the manual procedure the
+// client logs with auto_resync false keeps the step that makes removing the
+// alloc dir safe (review I3): a stopped agent leaves the alloc-dir mounts in
+// place, and removing the alloc dir through them deletes host volume data.
+func TestResyncer_ManualProcedureText(t *testing.T) {
+	ci.Parallel(t)
+	text := resyncManualProcedure
+	stop := strings.Index(text, "stop the agent")
+	unmount := strings.Index(text, "restart the host (or stop the tasks and unmount the alloc-dir mounts)")
+	remove := strings.Index(text, "remove the client state")
+	must.Positive(t, stop)
+	must.Greater(t, stop, unmount, must.Sprint("the host restart or unmount step after stopping the agent"))
+	must.Greater(t, unmount, remove, must.Sprint("the client state and alloc dir removed after the unmount step"))
 }
 
 func TestResyncer_NoAllocUpdatesAfterStop(t *testing.T) {
