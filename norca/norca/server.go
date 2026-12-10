@@ -288,6 +288,10 @@ type Server struct {
 	// newest ten (federation_prune.go).
 	federationPins FederationPins
 
+	// federationPromotionHook is told when the origin finished the
+	// promotion of its mirrors (federation_streams.go).
+	federationPromotionHook FederationPromotionHook
+
 	// cdcLeafConsumers remembers the consumers made for the leaf nodes
 	// (cdc_leaf.go).
 	cdcLeafConsumers cdcLeafConsumers
@@ -531,6 +535,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		workersEventCh:          make(chan interface{}, 1),
 		federation:              newFederationState(config.Federation),
 		federationPins:          noFederationPins{},
+		federationPromotionHook: noFederationPromotionHook{},
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)

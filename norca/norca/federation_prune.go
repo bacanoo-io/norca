@@ -6,7 +6,6 @@ package norca
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -109,29 +108,14 @@ func pruneFederation(ctx context.Context, js jetstream.JetStream, pins []string,
 }
 
 // currentFederationObject returns the object the key current names, or "" when
-// there is no pointer yet (or it was removed).
+// there is no pointer yet (or it was removed). A value that is no valid pointer
+// (federationCurrent) is an error: nothing is pruned when the object to keep
+// is not known, and a JetStream API answer that reached the key must not pass
+// for "no object to keep".
 func currentFederationObject(ctx context.Context, configStream jetstream.Stream) (string, error) {
-	msg, err := configStream.GetLastMsgForSubject(ctx, "$KV."+bus.FederationConfigBucket+"."+structs.FederationCurrentKey)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("reading the federation pointer: %w", err)
-	}
-	// A deleted or purged key leaves a marker without a value.
-	if len(msg.Data) == 0 {
-		return "", nil
-	}
-	var pointer structs.FederationPointer
-	if err := json.Unmarshal(msg.Data, &pointer); err != nil {
-		// Nothing is pruned when the pointer can't be read: the object it
-		// names is not known.
-		return "", fmt.Errorf("decoding the federation pointer: %w", err)
-	}
-	// JSON that is no pointer (a JetStream API answer that reached the key)
-	// decodes into a zero value: it must not pass for "no object to keep".
-	if err := pointer.Validate(); err != nil {
-		return "", fmt.Errorf("the federation pointer is not valid: %w", err)
+	pointer, _, err := federationCurrent(ctx, configStream)
+	if err != nil || pointer == nil {
+		return "", err
 	}
 	return pointer.Object, nil
 }

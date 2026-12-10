@@ -5,14 +5,19 @@ package norca
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -84,9 +89,11 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 // The streams this region is the source of exist: the object store of the
 // packages and the bucket of the config when the region is the origin, the
-// capacity and registry stream of the region always. A stream that is a
-// mirror there is left alone (the promotion turns it into a source) and
-// logged.
+// capacity and registry stream of the region always. In the origin, a mirror
+// of the packages or the config is promoted (ensureFederationOriginStream),
+// the packages first; once both are sources, every pass finishes a promotion
+// that a crash interrupted (finishFederationPromotion). A capacity or
+// registry stream of the region that is a mirror is left alone and logged.
 //
 // Every other stream of the list is a mirror of the stream of its source's
 // region (ensureFederationMirror): in a spoke the packages and the config of
@@ -119,25 +126,45 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	}
 
 	var errs []error
+	// The config is promoted only after the packages, and the promotion is
+	// finished only once both are sources.
+	var originErr error
 	for _, spec := range specs {
-		if spec.SourceRegion != region {
+		switch {
+		case spec.SourceRegion != region:
 			if err := s.ensureFederationMirror(ctx, js, spec, replicas, sourceReady); err != nil {
 				errs = append(errs, err)
 			}
-			continue
+		case isFederationOriginStream(spec.Name):
+			if originErr == nil {
+				originErr = s.ensureFederationOriginStream(ctx, js, spec, replicas)
+			}
+		default:
+			_, err := ensureFederationSource(ctx, js, spec, replicas)
+			switch {
+			case errors.Is(err, errFederationMirror):
+				s.logger.Warn("federation: the stream of the region is a mirror, leaving it", "stream", spec.Name)
+			case err != nil:
+				errs = append(errs, err)
+			}
 		}
-		_, err := ensureFederationSource(ctx, js, spec, replicas)
-		switch {
-		case errors.Is(err, errFederationMirror):
-			s.logger.Warn("federation: the stream is still a mirror, leaving it to the promotion", "stream", spec.Name)
-		case err != nil:
-			errs = append(errs, err)
+	}
+	if region == cfg.Origin {
+		if originErr == nil {
+			originErr = s.finishFederationPromotion(ctx, js, region)
 		}
+		errs = append(errs, originErr)
 	}
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// isFederationOriginStream reports whether the stream is one the origin is
+// the source of: the packages or the config.
+func isFederationOriginStream(name string) bool {
+	return name == bus.FederationPackagesStream || name == bus.FederationConfigStream
 }
 
 // ensureFederationSource creates the source stream of spec when it is
@@ -190,15 +217,23 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // its back-off after a failed setup (up to 2 minutes); made after, NATS keeps
 // it following, also across a link that drops and comes back. NATS can't
 // point a mirror at another source, so a mirror that follows another domain
-// or stream is deleted and made again, under the same gate. A stream that is
-// a source where the mirror belongs is left alone and logged: dropping a
-// source is the origin change.
+// or stream is deleted and made again, under the same gate.
+//
+// A source of the packages or the config found here is that of an old origin
+// (spec 3.4: the old origin discards its sources and mirrors the new one). It
+// is deleted and the mirror of the new origin made, under the same gate: as
+// soon as the new origin is reachable, whether or not it has promoted its
+// mirrors yet (a mirror of a mirror follows it through the promotion), and
+// not before, so the region keeps its copy while it can't follow the new
+// origin. A capacity or registry stream that is a source where a mirror
+// belongs is left alone and logged: only its region writes it.
 func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, sourceReady func(region string) bool) error {
 	stream, err := js.Stream(ctx, spec.Name)
 	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("reading the federation stream %s: %w", spec.Name, err)
 	}
 	var stale *jetstream.StreamSource
+	var oldSource bool
 	if err == nil {
 		info := stream.CachedInfo()
 		switch {
@@ -209,18 +244,26 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 			return updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
 				c.Replicas = replicas
 			})
-		case info.Config.Mirror == nil:
-			s.logger.Warn("federation: the stream is a source where a mirror belongs, leaving it to the origin change",
+		case info.Config.Mirror == nil && !isFederationOriginStream(spec.Name):
+			s.logger.Warn("federation: the stream is a source where a mirror belongs, leaving it",
 				"stream", spec.Name, "source_region", spec.SourceRegion)
 			return nil
 		}
 		stale = info.Config.Mirror
+		oldSource = stale == nil
 	}
 
 	if !sourceReady(spec.SourceRegion) {
 		return nil
 	}
-	if stale != nil {
+	switch {
+	case oldSource:
+		s.logger.Info("federation: discarding the source of the old origin",
+			"stream", spec.Name, "origin", spec.SourceRegion)
+		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+			return fmt.Errorf("deleting the federation source %s: %w", spec.Name, err)
+		}
+	case stale != nil:
 		var prefix string
 		if stale.External != nil {
 			prefix = stale.External.APIPrefix
@@ -358,4 +401,271 @@ func updateFederationStream(ctx context.Context, js jetstream.JetStream, name st
 		return fmt.Errorf("updating the federation stream %s: %w", name, err)
 	}
 	return nil
+}
+
+// FederationPromotionHook is told that the origin finished the promotion of
+// its mirrors (spec 3.4 step 3); F2a emits FederationOriginPromoted from it.
+// The leader calls it from its reconcile loop, so it must not block for long.
+//
+// It is called at least once per promotion: the mark that it was called is
+// written to the metadata of KV_fed-config after it returns, so after a crash
+// or a failed write in between it is called again, by this leader or the
+// next, with the same epoch. What it does must tolerate a duplicate.
+type FederationPromotionHook interface {
+	// FederationOriginPromoted reports that region, the origin, promoted
+	// its mirrors and recorded epoch. pointer is the pointer the promotion
+	// wrote, nil when the region had none (or the key current holds no
+	// valid pointer).
+	FederationOriginPromoted(ctx context.Context, region string, epoch uint64, pointer *structs.FederationPointer)
+}
+
+// noFederationPromotionHook does nothing.
+type noFederationPromotionHook struct{}
+
+// FederationOriginPromoted does nothing.
+func (noFederationPromotionHook) FederationOriginPromoted(context.Context, string, uint64, *structs.FederationPointer) {
+}
+
+// errFederationPointerInvalid reports a value on the key current that is not
+// a valid pointer, e.g. a JetStream API answer that reached the key (spec 3.2,
+// known limits). Every reader takes it as no pointer or refuses to act.
+var errFederationPointerInvalid = errors.New("the federation pointer is not valid")
+
+// federationCurrent reads the key current of the copy of fed-config that
+// configStream is: the pointer and its revision, or nil and 0 when there is
+// none (never written, deleted or purged). A value that does not decode or
+// does not validate is returned with errFederationPointerInvalid and its
+// revision.
+func federationCurrent(ctx context.Context, configStream jetstream.Stream) (*structs.FederationPointer, uint64, error) {
+	msg, err := configStream.GetLastMsgForSubject(ctx, "$KV."+bus.FederationConfigBucket+"."+structs.FederationCurrentKey)
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading the federation pointer: %w", err)
+	}
+	// A deleted or purged key leaves a marker without a value.
+	if len(msg.Data) == 0 {
+		return nil, 0, nil
+	}
+	var pointer structs.FederationPointer
+	if err := json.Unmarshal(msg.Data, &pointer); err != nil {
+		return nil, msg.Sequence, fmt.Errorf("%w: %w", errFederationPointerInvalid, err)
+	}
+	// JSON that is no pointer decodes into a zero value; Validate refuses it.
+	if err := pointer.Validate(); err != nil {
+		return nil, msg.Sequence, fmt.Errorf("%w: %w", errFederationPointerInvalid, err)
+	}
+	return &pointer, msg.Sequence, nil
+}
+
+// federationHistoryEpoch returns the highest epoch of the history keys of the
+// copy of fed-config, 0 without one. Keys that do not parse are skipped.
+func federationHistoryEpoch(ctx context.Context, configStream jetstream.Stream) (uint64, error) {
+	prefix := "$KV." + bus.FederationConfigBucket + "."
+	info, err := configStream.Info(ctx, jetstream.WithSubjectFilter(prefix+"history.>"))
+	if err != nil {
+		return 0, fmt.Errorf("listing the federation history: %w", err)
+	}
+	var highest uint64
+	for subject := range info.State.Subjects {
+		epoch, _, err := structs.ParseFederationHistoryKey(strings.TrimPrefix(subject, prefix))
+		if err == nil {
+			highest = max(highest, epoch)
+		}
+	}
+	return highest, nil
+}
+
+// federationMetaEpoch parses an epoch of the metadata of a stream: ok is false
+// when the key is absent.
+func federationMetaEpoch(meta map[string]string, key string) (epoch uint64, ok bool, err error) {
+	v, ok := meta[key]
+	if !ok {
+		return 0, false, nil
+	}
+	epoch, err = strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("the metadata %s of %s: %w", key, bus.FederationConfigStream, err)
+	}
+	return epoch, true, nil
+}
+
+// promoteFederationStream turns the mirror of spec into a source: the stream's
+// current configuration without its mirror, with the subjects of spec and the
+// metadata merged in, in one update. JetStream allows removing a mirror; it
+// stops the mirror and deletes its consumer at the source.
+func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, metadata map[string]string) error {
+	err := updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
+		c.Mirror = nil
+		c.Subjects = slices.Clone(spec.Subjects)
+		if len(metadata) > 0 && c.Metadata == nil {
+			c.Metadata = make(map[string]string, len(metadata))
+		}
+		maps.Copy(c.Metadata, metadata)
+	})
+	if err != nil {
+		return fmt.Errorf("promoting the federation mirror %s: %w", spec.Name, err)
+	}
+	return nil
+}
+
+// ensureFederationOriginStream keeps a stream the origin is the source of (the
+// packages or the config) with ensureFederationSource, and promotes it when it
+// is a mirror (spec 3.4 step 2). The promotion of the config records the epoch
+// of the origin's first pointer, federationPromotionEpoch, in its metadata in
+// the same update, so it is recorded before anything else is written.
+func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int) error {
+	stream, err := ensureFederationSource(ctx, js, spec, replicas)
+	if !errors.Is(err, errFederationMirror) {
+		return err
+	}
+	var metadata map[string]string
+	logArgs := []any{"stream", spec.Name}
+	if spec.Name == bus.FederationConfigStream {
+		epoch, err := s.federationPromotionEpoch(ctx, stream)
+		if err != nil {
+			return err
+		}
+		metadata = map[string]string{bus.MetaFederationEpoch: strconv.FormatUint(epoch, 10)}
+		logArgs = append(logArgs, "epoch", epoch)
+	}
+	if err := promoteFederationStream(ctx, js, spec, metadata); err != nil {
+		return err
+	}
+	s.logger.Info("federation: promoted the mirror to the source of the origin", logArgs...)
+	return nil
+}
+
+// federationPromotionEpoch returns the epoch the promotion of the mirror of the
+// config records: one above the epoch of its pointer. Without a valid pointer
+// (a mirror that never received one, or a value on current that is no
+// pointer, which is logged), one above the highest epoch of its history keys,
+// 1 without any: a value on current can't lower the epoch.
+func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jetstream.Stream) (uint64, error) {
+	pointer, _, err := federationCurrent(ctx, configStream)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		s.logger.Warn("federation: the mirror of the config holds no valid pointer, promoting it without one", "error", err)
+	case err != nil:
+		return 0, err
+	}
+	epoch := uint64(0)
+	if pointer != nil {
+		epoch = pointer.Epoch
+	} else {
+		epoch, err = federationHistoryEpoch(ctx, configStream)
+		if err != nil {
+			return 0, err
+		}
+	}
+	if epoch == math.MaxUint64 {
+		return 0, fmt.Errorf("promoting %s: the epoch %d can't be raised", bus.FederationConfigStream, epoch)
+	}
+	return epoch + 1, nil
+}
+
+// finishFederationPromotion runs in every reconcile of the origin once the
+// packages and the config are sources: repairFederationEpoch, then
+// notifyFederationPromotion. A promotion that a crash or an error
+// interrupted is so finished by the next pass, on this leader or the next.
+func (s *Server) finishFederationPromotion(ctx context.Context, js jetstream.JetStream, region string) error {
+	written, err := repairFederationEpoch(ctx, js)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		s.logger.Warn("federation: the config holds no valid pointer, taking it as none", "error", err)
+	case err != nil:
+		return err
+	case written:
+		s.logger.Info("federation: wrote the pointer with the epoch of the promotion")
+	}
+	called, err := notifyFederationPromotion(ctx, js, s.federationPromotionHook, region)
+	if called {
+		s.logger.Info("federation: the promotion of the origin is done", "region", region)
+	}
+	return err
+}
+
+// repairFederationEpoch raises the epoch of the pointer of the source of the
+// config to the epoch its metadata records, when it is below (spec 3.4 step
+// 3): it writes {recorded epoch, version, digest, object} on current once,
+// with the revision check of the key, so a leader that takes over after a
+// crash finishes the step and a second pass finds nothing to do. It reports
+// whether it wrote. No recorded epoch, no pointer, or a pointer already at the
+// epoch or above: nothing. A value on current that is no pointer counts as
+// none: nothing is written, and the error says so (errFederationPointerInvalid).
+func repairFederationEpoch(ctx context.Context, js jetstream.JetStream) (written bool, err error) {
+	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	if err != nil {
+		return false, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
+	}
+	recorded, ok, err := federationMetaEpoch(stream.CachedInfo().Config.Metadata, bus.MetaFederationEpoch)
+	if err != nil || !ok {
+		return false, err
+	}
+	pointer, revision, err := federationCurrent(ctx, stream)
+	if err != nil || pointer == nil || pointer.Epoch >= recorded {
+		return false, err
+	}
+
+	raised := *pointer
+	raised.Epoch = recorded
+	value, err := json.Marshal(raised)
+	if err != nil {
+		return false, fmt.Errorf("encoding the federation pointer: %w", err)
+	}
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	if err != nil {
+		return false, fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err)
+	}
+	if _, err := kv.Update(ctx, structs.FederationCurrentKey, value, revision); err != nil {
+		return false, fmt.Errorf("writing the federation pointer with the epoch %d: %w", recorded, err)
+	}
+	return true, nil
+}
+
+// notifyFederationPromotion calls the hook once the promotion is done and
+// marks it in the metadata of the source of the config (spec 3.4 step 3,
+// 4.3). The step is done when the pointer's epoch has reached the recorded
+// one (repairFederationEpoch), or there is no valid pointer. The hook is
+// called, with the recorded epoch and the pointer, when the mark is absent or
+// below the recorded epoch; the mark is written after it returns, so a crash
+// in between makes the next pass call it again (at least once). It reports
+// whether it called the hook.
+func notifyFederationPromotion(ctx context.Context, js jetstream.JetStream, hook FederationPromotionHook, region string) (called bool, err error) {
+	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	if err != nil {
+		return false, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
+	}
+	meta := stream.CachedInfo().Config.Metadata
+	recorded, ok, err := federationMetaEpoch(meta, bus.MetaFederationEpoch)
+	if err != nil || !ok {
+		return false, err
+	}
+	notified, ok, err := federationMetaEpoch(meta, bus.MetaFederationPromotionNotified)
+	if err != nil {
+		return false, err
+	}
+	if ok && notified >= recorded {
+		return false, nil
+	}
+	pointer, _, err := federationCurrent(ctx, stream)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		pointer = nil
+	case err != nil:
+		return false, err
+	case pointer != nil && pointer.Epoch < recorded:
+		// repairFederationEpoch has not written it yet.
+		return false, nil
+	}
+
+	hook.FederationOriginPromoted(ctx, region, recorded, pointer)
+	err = updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+		if c.Metadata == nil {
+			c.Metadata = map[string]string{}
+		}
+		c.Metadata[bus.MetaFederationPromotionNotified] = strconv.FormatUint(recorded, 10)
+	})
+	return true, err
 }
