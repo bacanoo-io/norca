@@ -523,6 +523,11 @@ type Config struct {
 	// disabled by default here; the agent enables it on servers.
 	Bus *bus.Config
 
+	// Federation is the federation block of the agent: the regions that
+	// share a configuration package and the origin that publishes it. nil
+	// without the block. It is validated by the agent.
+	Federation *config.FederationConfig
+
 	// MetricsStore configures the history of the task group usage the
 	// clients publish on the bus, kept in <DataDir>/tsdb. nil (the default
 	// here) disables it; the agent enables it on servers.
@@ -654,6 +659,7 @@ func (c *Config) Copy() *Config {
 	nc.AdmissionConfig = c.AdmissionConfig.Copy()
 	nc.MTLSConfig = c.MTLSConfig.Copy()
 	nc.KeyringConfig = c.KeyringConfig.Copy()
+	nc.Federation = c.Federation.Copy()
 
 	return &nc
 }

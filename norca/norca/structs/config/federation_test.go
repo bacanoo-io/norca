@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package config
+
+import (
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/shoenig/test/must"
+)
+
+func TestFederationConfig_Validate(t *testing.T) {
+	ci.Parallel(t)
+
+	valid := func() *FederationConfig {
+		return &FederationConfig{Origin: "eu", Regions: []string{"eu", "us", "ap"}}
+	}
+
+	tests := []struct {
+		name       string
+		edit       func(f *FederationConfig)
+		region     string
+		tlsOff     bool
+		aclOff     bool
+		wantErrIn  string
+		noErrCheck bool
+	}{
+		{name: "ok", noErrCheck: true},
+		{name: "ok with every key", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"10.0.0.1:4652", "nats-leaf://eu.example.com:4652"}
+			f.Labels = map[string]string{"tier": "gold"}
+			f.Weight = 100
+			f.AllowedKinds = []string{"custom"}
+		}, noErrCheck: true},
+		{name: "eu-1 and eu_1 are distinct tokens", edit: func(f *FederationConfig) {
+			f.Origin = "eu-1"
+			f.Regions = []string{"eu-1", "eu_1", "us"}
+		}, noErrCheck: true},
+		{name: "origin missing", edit: func(f *FederationConfig) { f.Origin = "" }, wantErrIn: "federation.origin is required"},
+		{name: "regions missing", edit: func(f *FederationConfig) { f.Regions = nil }, wantErrIn: "federation.regions is required"},
+		{name: "origin not in regions", edit: func(f *FederationConfig) { f.Origin = "sa" }, wantErrIn: "federation.origin \"sa\" is not in"},
+		{name: "own region not in regions", region: "sa", wantErrIn: "own region \"sa\" is not in"},
+		{name: "tls.rpc off", tlsOff: true, wantErrIn: "tls.rpc"},
+		{name: "acl off", aclOff: true, wantErrIn: "acl"},
+		{name: "duplicate region", edit: func(f *FederationConfig) {
+			f.Regions = []string{"eu", "us", "eu"}
+		}, wantErrIn: "are the same region"},
+		{name: "case-only duplicate", edit: func(f *FederationConfig) {
+			f.Regions = []string{"EU", "eu", "us"}
+		}, wantErrIn: "are the same region"},
+		{name: "region with dot", edit: func(f *FederationConfig) {
+			f.Regions = []string{"eu", "us", "eu.west"}
+		}, wantErrIn: "\"eu.west\" is not a region name"},
+		{name: "region not a token", edit: func(f *FederationConfig) {
+			f.Regions = []string{"eu", "us", "eu west"}
+		}, wantErrIn: "\"eu west\" is not a region name"},
+		{name: "empty region", edit: func(f *FederationConfig) {
+			f.Regions = []string{"eu", "us", ""}
+		}, wantErrIn: "is not a region name"},
+		{name: "origin server without a port", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"eu.example.com"}
+		}, wantErrIn: "federation.origin_servers"},
+		{name: "origin server with a bad port", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"eu.example.com:http"}
+		}, wantErrIn: "no valid port"},
+		{name: "negative weight", edit: func(f *FederationConfig) { f.Weight = -1 }, wantErrIn: "federation.weight"},
+		{name: "empty allowed kind", edit: func(f *FederationConfig) {
+			f.AllowedKinds = []string{"custom", ""}
+		}, wantErrIn: "empty kind"},
+		{name: "duplicate allowed kind", edit: func(f *FederationConfig) {
+			f.AllowedKinds = []string{"custom", "custom"}
+		}, wantErrIn: "names \"custom\" twice"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := valid()
+			if tt.edit != nil {
+				tt.edit(f)
+			}
+			region := tt.region
+			if region == "" {
+				region = "us"
+			}
+			err := f.Validate(region, !tt.tlsOff, !tt.aclOff)
+			if tt.noErrCheck {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tt.wantErrIn)
+		})
+	}
+
+	t.Run("nil block", func(t *testing.T) {
+		must.NoError(t, (*FederationConfig)(nil).Validate("us", false, false))
+	})
+}
+
+func TestFederationConfig_CopyMerge(t *testing.T) {
+	ci.Parallel(t)
+
+	a := &FederationConfig{
+		Origin:        "eu",
+		Regions:       []string{"eu", "us"},
+		OriginServers: []string{"a:1"},
+		Labels:        map[string]string{"tier": "gold"},
+		Weight:        100,
+		AllowedKinds:  []string{"k"},
+	}
+
+	cp := a.Copy()
+	must.Eq(t, a, cp)
+	cp.Regions[0] = "changed"
+	cp.Labels["tier"] = "changed"
+	must.Eq(t, "eu", a.Regions[0])
+	must.Eq(t, "gold", a.Labels["tier"])
+
+	merged := a.Merge(&FederationConfig{Origin: "us", Labels: map[string]string{"x": "y"}})
+	must.Eq(t, "us", merged.Origin)
+	must.Eq(t, []string{"eu", "us"}, merged.Regions)
+	must.Eq(t, map[string]string{"x": "y"}, merged.Labels)
+	must.Eq(t, 100, merged.Weight)
+	must.Eq(t, "eu", a.Origin)
+
+	must.Nil(t, (*FederationConfig)(nil).Merge(nil))
+	must.Eq(t, a, (*FederationConfig)(nil).Merge(a))
+	must.Eq(t, a, a.Merge(nil))
+}

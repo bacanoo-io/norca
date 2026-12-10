@@ -40,3 +40,71 @@ func TestConfig_RiggerBundlesBytes(t *testing.T) {
 	set.RiggerBundlesMaxBytes = 300 << 20
 	must.Eq(t, int64(300<<20), set.RiggerBundlesBytes())
 }
+
+// The account FEDERATION has its own share of the storage plan, only when the
+// agent has the federation block.
+func TestConfig_FederationBudget(t *testing.T) {
+	t.Parallel()
+
+	must.Eq(t, int64(1<<30), DefaultConfig().FederationMaxBytes)
+	must.Eq(t, "", DefaultConfig().JetStreamDomain)
+
+	t.Run("planned storage", func(t *testing.T) {
+		t.Parallel()
+
+		off := DefaultConfig()
+		on := DefaultConfig()
+		on.Federation = true
+		on.FederationMaxBytes = 256 << 20
+
+		must.Eq(t, int64(0), off.FederationBytes())
+		must.Eq(t, int64(256<<20), on.FederationBytes())
+		must.Eq(t, off.PlannedStorage()+(256<<20)-(off.RiggerBundlesBytes()-on.RiggerBundlesBytes()), on.PlannedStorage())
+	})
+
+	t.Run("default bundles shrink by the federation share", func(t *testing.T) {
+		t.Parallel()
+
+		off := DefaultConfig()
+		off.Enabled = true
+		off.MaxStorage = 2 << 30
+		off.Events.MaxBytes = 512 << 20
+		on := off.Copy()
+		on.Federation = true
+		on.FederationMaxBytes = 256 << 20
+
+		must.Eq(t, int64(128<<20), off.RiggerBundlesBytes()-on.RiggerBundlesBytes())
+		must.NoError(t, off.Validate())
+		must.NoError(t, on.Validate())
+		must.LessEq(t, on.MaxStorage, on.PlannedStorage())
+	})
+
+	t.Run("over budget is refused", func(t *testing.T) {
+		t.Parallel()
+
+		c := DefaultConfig()
+		c.Enabled = true
+		c.MaxStorage = 2 << 30
+		c.Events.MaxBytes = 1 << 30
+		c.FederationMaxBytes = 1 << 30
+
+		// The same config passes without the block.
+		must.NoError(t, c.Validate())
+
+		c.Federation = true
+		must.ErrorContains(t, c.Validate(), "bus.federation_max_bytes")
+	})
+
+	t.Run("zero limit is refused", func(t *testing.T) {
+		t.Parallel()
+
+		c := DefaultConfig()
+		c.Enabled = true
+		c.Federation = true
+		c.FederationMaxBytes = 0
+		must.ErrorContains(t, c.Validate(), "bus.federation_max_bytes")
+
+		c.Federation = false
+		must.NoError(t, c.Validate())
+	})
+}

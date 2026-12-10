@@ -302,6 +302,12 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 	if agentConfig.ACL.Enabled {
 		conf.ACLEnabled = true
 	}
+	// The federation block needs the RPC TLS and the ACLs, which are known
+	// here.
+	if err := validateFederation(conf.Region, agentConfig.Server, agentConfig.TLSConfig, agentConfig.ACL); err != nil {
+		return nil, err
+	}
+	conf.Federation = agentConfig.Server.Federation.Copy()
 	if agentConfig.ACL.ReplicationToken != "" {
 		conf.ReplicationToken = agentConfig.ACL.ReplicationToken
 	}

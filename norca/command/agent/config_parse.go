@@ -312,6 +312,13 @@ func extraKeys(c *Config) error {
 		return err
 	}
 
+	// Check the federation block
+	if c.Server.Federation != nil {
+		if err := helper.UnusedKeys(c.Server.Federation); err != nil {
+			return fmt.Errorf("server.federation: %w", err)
+		}
+	}
+
 	// Remove the labels of the keyring seal blocks
 	if c.Server.Keyring != nil {
 		for _, seal := range c.Server.Keyring.Seals {

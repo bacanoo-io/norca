@@ -32,6 +32,7 @@ import (
 //	  rigger_logs_max_bytes    = "256MiB"
 //	  rigger_logs_max_age      = "720h"
 //	  rigger_bundles_max_bytes = "1GiB"
+//	  federation_max_bytes     = "1GiB"
 //	  reader_compact_threshold = 2000
 //
 //	  events {
@@ -73,6 +74,11 @@ type BusConfig struct {
 	// imported into the cluster; an import beyond it fails. Default 1GiB, or
 	// half of what the other streams leave of max_storage when that is less.
 	RiggerBundlesMaxBytes string `hcl:"rigger_bundles_max_bytes"`
+
+	// FederationMaxBytes bounds the storage of the account FEDERATION of the
+	// regions of a federation; it counts in the storage plan only with a
+	// federation block. Default 1GiB.
+	FederationMaxBytes string `hcl:"federation_max_bytes"`
 
 	// MaxConnections bounds the client connections of a server.
 	MaxConnections int `hcl:"max_connections"`
@@ -245,6 +251,9 @@ func (a *BusConfig) Merge(b *BusConfig) *BusConfig {
 	if b.RiggerBundlesMaxBytes != "" {
 		result.RiggerBundlesMaxBytes = b.RiggerBundlesMaxBytes
 	}
+	if b.FederationMaxBytes != "" {
+		result.FederationMaxBytes = b.FederationMaxBytes
+	}
 	if b.MaxConnections != 0 {
 		result.MaxConnections = b.MaxConnections
 	}
@@ -262,10 +271,12 @@ func (a *BusConfig) Merge(b *BusConfig) *BusConfig {
 
 // toServerConfig converts the agent configuration into the server's bus
 // configuration, applying defaults and validating it. The ports come from
-// the agent's ports block.
-func (b *BusConfig) toServerConfig(ports *Ports) (*bus.Config, error) {
+// the agent's ports block. federation is whether the server has a federation
+// block: the account FEDERATION then counts in the storage plan.
+func (b *BusConfig) toServerConfig(ports *Ports, federation bool) (*bus.Config, error) {
 	cfg := bus.DefaultConfig()
 	cfg.Enabled = true
+	cfg.Federation = federation
 	if ports != nil {
 		if ports.Bus != 0 {
 			cfg.Port = ports.Bus
@@ -345,6 +356,13 @@ func (b *BusConfig) toServerConfig(ports *Ports) (*bus.Config, error) {
 			return nil, fmt.Errorf("bus.rigger_bundles_max_bytes can't parse size %s", b.RiggerBundlesMaxBytes)
 		}
 		cfg.RiggerBundlesMaxBytes = int64(v)
+	}
+	if b.FederationMaxBytes != "" {
+		v, err := humanize.ParseBytes(b.FederationMaxBytes)
+		if err != nil || v > math.MaxInt64 {
+			return nil, fmt.Errorf("bus.federation_max_bytes can't parse size %s", b.FederationMaxBytes)
+		}
+		cfg.FederationMaxBytes = int64(v)
 	}
 	if b.RiggerLogsMaxAge != "" {
 		d, err := time.ParseDuration(b.RiggerLogsMaxAge)

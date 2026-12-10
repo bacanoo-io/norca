@@ -124,6 +124,20 @@ type Config struct {
 	// default (RiggerBundlesBytes).
 	RiggerBundlesMaxBytes int64
 
+	// Federation turns on the account FEDERATION with its own storage
+	// budget, and the leaf listener of the regions. It is set by the agent
+	// when the server has a federation block.
+	Federation bool
+
+	// FederationMaxBytes bounds the storage of the account FEDERATION; no
+	// stream of it has a limit of its own. It counts in the storage plan only
+	// when Federation is on.
+	FederationMaxBytes int64
+
+	// JetStreamDomain is the JetStream domain of the server; empty keeps
+	// the NATS default.
+	JetStreamDomain string
+
 	// MaxPayload bounds the size of a message in bytes.
 	MaxPayload int32
 
@@ -185,9 +199,10 @@ func DefaultConfig() *Config {
 		MaxMemory:   DefaultMaxMemory,
 		MaxStorage:  DefaultMaxStorage,
 
-		ConsulKVMaxBytes: DefaultConsulKVMaxBytes,
-		MaxPayload:       DefaultMaxPayload,
-		MaxConnections:   DefaultMaxConnections,
+		ConsulKVMaxBytes:   DefaultConsulKVMaxBytes,
+		FederationMaxBytes: DefaultFederationMaxBytes,
+		MaxPayload:         DefaultMaxPayload,
+		MaxConnections:     DefaultMaxConnections,
 
 		ReaderCompactThreshold: DefaultReaderCompactThreshold,
 		Events: EventsConfig{
@@ -247,6 +262,9 @@ func (c *Config) Validate() error {
 	if c.ConsulKVMaxBytes <= 0 {
 		errs = append(errs, fmt.Errorf("bus.consul_kv_max_bytes must be positive"))
 	}
+	if c.Federation && c.FederationMaxBytes <= 0 {
+		errs = append(errs, fmt.Errorf("bus.federation_max_bytes must be positive"))
+	}
 	if c.MaxConnections <= 0 {
 		errs = append(errs, fmt.Errorf("bus.max_connections must be positive"))
 	}
@@ -275,10 +293,12 @@ func (c *Config) Validate() error {
 	if c.MaxStorage > 0 && c.ConsulKVMaxBytes > 0 {
 		if planned := c.PlannedStorage(); planned > c.MaxStorage {
 			errs = append(errs, fmt.Errorf("the streams of the bus need %dMiB (events %dMiB, "+
-				"usage reports %dMiB, Consul KV %dMiB, Rigger logs %dMiB, Rigger bundles %dMiB) and bus.max_storage is %dMiB: "+
-				"raise it, or lower bus.events.max_bytes, bus.consul_kv_max_bytes, bus.rigger_logs_max_bytes or bus.rigger_bundles_max_bytes",
+				"usage reports %dMiB, Consul KV %dMiB, Rigger logs %dMiB, Rigger bundles %dMiB, federation %dMiB) "+
+				"and bus.max_storage is %dMiB: raise it, or lower bus.events.max_bytes, bus.consul_kv_max_bytes, "+
+				"bus.rigger_logs_max_bytes, bus.rigger_bundles_max_bytes or bus.federation_max_bytes",
 				planned>>20, c.eventsStorage()>>20, c.TelemetryMaxBytes()>>20,
-				c.ConsulKVMaxBytes>>20, c.RiggerLogsBytes()>>20, c.RiggerBundlesBytes()>>20, c.MaxStorage>>20))
+				c.ConsulKVMaxBytes>>20, c.RiggerLogsBytes()>>20, c.RiggerBundlesBytes()>>20,
+				c.FederationBytes()>>20, c.MaxStorage>>20))
 		}
 	}
 	return errors.Join(errs...)
@@ -321,7 +341,16 @@ func (c *Config) PlannedStorage() int64 {
 // streamsStorage is what the streams of the bus but the object store of
 // the bundles of Rigger may take on disk together.
 func (c *Config) streamsStorage() int64 {
-	return c.eventsStorage() + c.TelemetryMaxBytes() + c.ConsulKVMaxBytes + c.RiggerLogsBytes()
+	return c.eventsStorage() + c.TelemetryMaxBytes() + c.ConsulKVMaxBytes + c.RiggerLogsBytes() + c.FederationBytes()
+}
+
+// FederationBytes is the storage the account FEDERATION may take: its limit
+// with the federation block, else nothing.
+func (c *Config) FederationBytes() int64 {
+	if !c.Federation {
+		return 0
+	}
+	return c.FederationMaxBytes
 }
 
 // minRiggerBundlesBytes is the least room a default gives the bundles;

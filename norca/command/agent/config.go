@@ -779,6 +779,11 @@ type ServerConfig struct {
 	// discovery: the default overflow fraction filled in at job registration
 	// (Norca).
 	NativeServiceDiscovery *config.ServerNativeServiceDiscoveryConfig `hcl:"native_service_discovery"`
+
+	// Federation links this region to the other regions of a federation: the
+	// origin that publishes the configuration package and the regions that
+	// follow it (Norca). Adding or removing the block needs a restart.
+	Federation *config.FederationConfig `hcl:"federation"`
 }
 
 func (s *ServerConfig) Copy() *ServerConfig {
@@ -818,6 +823,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns.MTLS = s.MTLS.Copy()
 	ns.Keyring = s.Keyring.Copy()
 	ns.NativeServiceDiscovery = s.NativeServiceDiscovery.Copy()
+	ns.Federation = s.Federation.Copy()
 	return &ns
 }
 
@@ -2234,6 +2240,10 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 
 	if b.Bus != nil {
 		result.Bus = result.Bus.Merge(b.Bus)
+	}
+
+	if b.Federation != nil {
+		result.Federation = result.Federation.Merge(b.Federation)
 	}
 
 	if b.MetricsStore != nil {

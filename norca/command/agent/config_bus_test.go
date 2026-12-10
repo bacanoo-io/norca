@@ -77,7 +77,7 @@ func TestConfig_Bus_Defaults(t *testing.T) {
 
 	// enabled = false turns it off; a later file merges field by field.
 	off := (&BusConfig{Enabled: pointer.Of(false)}).Merge(&BusConfig{MaxMemory: "64MiB"})
-	cfg, err := off.toServerConfig(c.Ports)
+	cfg, err := off.toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.False(t, cfg.Enabled)
 	must.Eq(t, int64(64<<20), cfg.MaxMemory)
@@ -89,10 +89,10 @@ func TestConfig_Bus_Defaults(t *testing.T) {
 	kept := set.Merge(&BusConfig{MaxMemory: "64MiB"})
 	must.Eq(t, 50, kept.ReaderCompactThreshold)
 	must.Eq(t, 50, kept.Copy().ReaderCompactThreshold)
-	cfg, err = kept.toServerConfig(c.Ports)
+	cfg, err = kept.toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.Eq(t, 50, cfg.ReaderCompactThreshold)
-	cfg, err = (&BusConfig{ReaderCompactThreshold: 0}).toServerConfig(c.Ports)
+	cfg, err = (&BusConfig{ReaderCompactThreshold: 0}).toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.Eq(t, bus.DefaultReaderCompactThreshold, cfg.ReaderCompactThreshold)
 }
@@ -106,16 +106,16 @@ func TestConfig_Bus_Invalid(t *testing.T) {
 		"payload":     {MaxPayload: "128MiB"},
 		"connections": {MaxConnections: -1},
 	} {
-		_, err := b.toServerConfig(ports)
+		_, err := b.toServerConfig(ports, false)
 		must.Error(t, err, must.Sprint(name))
 	}
 
-	_, err := (&BusConfig{ReaderCompactThreshold: -1}).toServerConfig(ports)
+	_, err := (&BusConfig{ReaderCompactThreshold: -1}).toServerConfig(ports, false)
 	must.ErrorContains(t, err, "bus.reader_compact_threshold must be positive")
 
 	same := ports.Copy()
 	same.BusCluster = same.Bus
-	_, err = (&BusConfig{}).toServerConfig(same)
+	_, err = (&BusConfig{}).toServerConfig(same, false)
 	must.ErrorContains(t, err, "must differ")
 }
 
@@ -153,30 +153,30 @@ server {
 
 	// Without events.max_bytes the stream takes at most a quarter of the
 	// storage.
-	small, err := (&BusConfig{MaxStorage: "1GiB"}).toServerConfig(c.Ports)
+	small, err := (&BusConfig{MaxStorage: "1GiB"}).toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.Eq(t, int64(256<<20), small.Events.MaxBytes)
 
 	// An explicit limit beyond the storage, a bad prefix and unknown keys
 	// are refused.
-	_, err = (&BusConfig{MaxStorage: "1GiB", Events: &BusEventsConfig{MaxBytes: "2GiB"}}).toServerConfig(c.Ports)
+	_, err = (&BusConfig{MaxStorage: "1GiB", Events: &BusEventsConfig{MaxBytes: "2GiB"}}).toServerConfig(c.Ports, false)
 	must.ErrorContains(t, err, "bus.max_storage is 1024MiB")
 
 	// The bucket of the Consul KV: 256MiB, an eighth of a small storage, or
 	// what is set; everything the bus keeps must fit into the storage.
 	must.Eq(t, int64(256<<20), blocks.bus.ConsulKVMaxBytes)
 	must.Eq(t, int64(128<<20), small.ConsulKVMaxBytes)
-	kv, err := (&BusConfig{MaxStorage: "1GiB", ConsulKVMaxBytes: "64MiB"}).toServerConfig(c.Ports)
+	kv, err := (&BusConfig{MaxStorage: "1GiB", ConsulKVMaxBytes: "64MiB"}).toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.Eq(t, int64(64<<20), kv.ConsulKVMaxBytes)
 	must.Eq(t, int64((256+64+64+64+288)<<20), kv.PlannedStorage()) // events, usage reports, KV, Rigger logs and bundles (half of what they leave)
-	_, err = (&BusConfig{MaxStorage: "1GiB", ConsulKVMaxBytes: "900MiB"}).toServerConfig(c.Ports)
+	_, err = (&BusConfig{MaxStorage: "1GiB", ConsulKVMaxBytes: "900MiB"}).toServerConfig(c.Ports, false)
 	must.ErrorContains(t, err, "Consul KV 900MiB")
-	_, err = (&BusConfig{ConsulKVMaxBytes: "lots"}).toServerConfig(c.Ports)
+	_, err = (&BusConfig{ConsulKVMaxBytes: "lots"}).toServerConfig(c.Ports, false)
 	must.ErrorContains(t, err, "consul_kv_max_bytes")
 	merged := (&BusConfig{ConsulKVMaxBytes: "1GiB"}).Merge(&BusConfig{ConsulKVMaxBytes: "2GiB"})
 	must.Eq(t, "2GiB", merged.ConsulKVMaxBytes)
-	_, err = (&BusConfig{Events: &BusEventsConfig{SubjectPrefix: "a..b"}}).toServerConfig(c.Ports)
+	_, err = (&BusConfig{Events: &BusEventsConfig{SubjectPrefix: "a..b"}}).toServerConfig(c.Ports, false)
 	must.ErrorContains(t, err, "subject_prefix")
 	must.NoError(t, os.WriteFile(path, []byte(`server { bus { events { stream = "X" } } }`), 0o600))
 	_, err = ParseConfigFile(path)
@@ -220,7 +220,7 @@ server {
 	kept := c.Server.Bus.Merge(&BusConfig{MaxMemory: "64MiB"})
 	must.True(t, *kept.LeafNodes.Enabled)
 	off := c.Server.Bus.Merge(&BusConfig{LeafNodes: &BusLeafNodesConfig{Enabled: pointer.Of(false)}})
-	cfg, err := off.toServerConfig(c.Ports)
+	cfg, err := off.toServerConfig(c.Ports, false)
 	must.NoError(t, err)
 	must.False(t, cfg.LeafNodes.Enabled)
 
@@ -228,7 +228,7 @@ server {
 	// refused.
 	same := c.Ports.Copy()
 	same.BusLeafNode = same.Bus
-	_, err = c.Server.Bus.toServerConfig(same)
+	_, err = c.Server.Bus.toServerConfig(same, false)
 	must.ErrorContains(t, err, "bus_leafnode")
 	must.NoError(t, os.WriteFile(path, []byte(`server { bus { leafnodes { port = 1 } } }`), 0o600))
 	_, err = ParseConfigFile(path)
