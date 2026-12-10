@@ -64,6 +64,15 @@ func TestFederationConfig_Validate(t *testing.T) {
 		{name: "origin server with a bad port", edit: func(f *FederationConfig) {
 			f.OriginServers = []string{"eu.example.com:http"}
 		}, wantErrIn: "no valid port"},
+		{name: "origin server with a user", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"us@eu.example.com:4652"}
+		}, wantErrIn: "authenticates by certificate"},
+		{name: "origin server URL with a user", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"nats-leaf://us@eu.example.com:4652"}
+		}, wantErrIn: "authenticates by certificate"},
+		{name: "origin server with another scheme", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"tls://eu.example.com:4652"}
+		}, wantErrIn: "the only URL scheme is nats-leaf://"},
 		{name: "negative weight", edit: func(f *FederationConfig) { f.Weight = -1 }, wantErrIn: "federation.weight"},
 		{name: "empty allowed kind", edit: func(f *FederationConfig) {
 			f.AllowedKinds = []string{"custom", ""}

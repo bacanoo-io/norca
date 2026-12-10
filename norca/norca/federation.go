@@ -11,7 +11,9 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
@@ -129,8 +131,20 @@ type busFederationTrust struct {
 	minVersion   uint16
 	cipherSuites []uint16
 
+	// verified is the last hub the remote verified. The trusts of the
+	// generations share it, so the next one checks the hub of the open link
+	// again (recheckFederationHub).
+	verified *atomic.Pointer[federationHubState]
+
 	l      sync.Mutex
 	remote map[string]*tls.Config
+}
+
+// federationHubState is the TLS state of the last handshake of the remote
+// whose hub certificate was verified, and the origin it was verified for.
+type federationHubState struct {
+	origin string
+	cs     tls.ConnectionState
 }
 
 // newBusFederationTrust makes the trust of the links from the agent TLS
@@ -161,6 +175,7 @@ func newBusFederationTrust(conf *config.TLSConfig, generation uint64) (*busFeder
 		generation:    generation,
 		minVersion:    outgoing.MinVersion,
 		cipherSuites:  outgoing.CipherSuites,
+		verified:      new(atomic.Pointer[federationHubState]),
 		remote:        map[string]*tls.Config{},
 	}, nil
 }
@@ -205,24 +220,40 @@ func (t *busFederationTrust) leafRegion(cs *tls.ConnectionState, own string, reg
 // chain and the name server.<origin>.norca of the hub checked by
 // VerifyConnection (the remote dials IP addresses, which the certificates
 // don't name), with the checks of the incoming configuration on the chains
-// it verified.
+// it verified. The state of a handshake it verified is kept (verified). NATS
+// logs its warning about an insecure leaf remote TLS for it
+// (InsecureSkipVerify): the check is VerifyConnection's, as for the routes.
 func (t *busFederationTrust) remoteTLS(origin string) *tls.Config {
 	t.l.Lock()
 	defer t.l.Unlock()
 	if conf, ok := t.remote[origin]; ok {
 		return conf
 	}
+	verify := t.hubVerifier(origin)
+	verified := t.verified
 	conf := &tls.Config{
 		RootCAs:              t.pool,
 		GetClientCertificate: t.getClientCert,
 		MinVersion:           t.minVersion,
 		CipherSuites:         t.cipherSuites,
 		InsecureSkipVerify:   true,
-		VerifyConnection: busPeerVerifier("bus federation link", t.pool,
-			[]string{federationServerName(origin)}, t.checks),
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if err := verify(cs); err != nil {
+				return err
+			}
+			verified.Store(&federationHubState{origin: origin, cs: cs})
+			return nil
+		},
 	}
 	t.remote[origin] = conf
 	return conf
+}
+
+// hubVerifier checks the certificate of a hub of the origin: a chain of the
+// pool naming server.<origin>.norca, with the checks of the incoming
+// configuration (busPeerVerifier).
+func (t *busFederationTrust) hubVerifier(origin string) tlsutil.ConnectionVerifier {
+	return busPeerVerifier("bus federation link", t.pool, []string{federationServerName(origin)}, t.checks)
 }
 
 // busFederationGrant authenticates a leaf node without a token: a server of
@@ -272,9 +303,9 @@ func (s *Server) federationRemoteLoop(stopCh <-chan struct{}) {
 // origin itself, or no server of the origin known).
 func (s *Server) updateFederationRemote() {
 	cfg := s.federationConfig()
+	trust := s.busFedTrust.Load()
 	var remote *bus.FederationRemote
 	if urls := federationRemoteURLs(cfg, s.config.Region, s.serf.Members()); len(urls) > 0 {
-		trust := s.busFedTrust.Load()
 		if trust == nil {
 			// The agent refuses the block without the TLS of the RPC.
 			s.logger.Debug("federation: no remote without TLS")
@@ -285,6 +316,7 @@ func (s *Server) updateFederationRemote() {
 				TLS:           trust.remoteTLS(cfg.Origin),
 				TLSGeneration: trust.generation,
 			}
+			s.recheckFederationHub(remote, trust)
 		}
 	}
 	if err := s.bus.SetFederationRemote(remote); err != nil {
@@ -292,22 +324,63 @@ func (s *Server) updateFederationRemote() {
 	}
 }
 
+// recheckFederationHub checks the hub of the open link again before the
+// remote takes a new TLS generation, or a new origin on the same URLs: NATS
+// gives such a remote its new TLS configuration for the next dial only and
+// keeps the link. The last hub the remote verified is checked with the new
+// trust; when it refuses it (its CA is distrusted now, say), the remote is
+// removed, which closes the link, and the caller sets it again, so the link is
+// dialed under the new configuration. A hub the new trust takes keeps its
+// link. A remote with other URLs is dialed again by NATS anyway.
+func (s *Server) recheckFederationHub(remote *bus.FederationRemote, trust *busFederationTrust) {
+	current := s.bus.FederationRemote()
+	if current == nil || current.Equal(remote) ||
+		!slices.Equal(current.URLs, slices.Sorted(slices.Values(remote.URLs))) {
+		return
+	}
+	hub := trust.verified.Load()
+	if hub == nil {
+		return
+	}
+	err := trust.hubVerifier(remote.Origin)(hub.cs)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("federation: the TLS configuration refuses the hub of the open link: dialing it again",
+		"origin", remote.Origin, "tls_generation", remote.TLSGeneration, "error", err)
+	trust.verified.CompareAndSwap(hub, nil)
+	if err := s.bus.SetFederationRemote(nil); err != nil {
+		s.logger.Error("federation: removing the leaf remote of the bus failed", "error", err)
+	}
+}
+
 // reloadFederationTrust replaces the trust of the links after a TLS reload
 // with one of the next generation, and wakes the remote loop, which gives the
-// remote the new TLS configuration.
+// remote the new TLS configuration. The new trust keeps the last hub the
+// remote verified, which the remote loop checks again.
 func (s *Server) reloadFederationTrust(conf *config.TLSConfig) error {
 	if s.config.Federation == nil {
 		return nil
 	}
-	var generation uint64 = 1
-	if old := s.busFedTrust.Load(); old != nil {
-		generation = old.generation + 1
+	// The agent reloads one at a time; the swap still makes sure that no
+	// generation is given twice.
+	for {
+		old := s.busFedTrust.Load()
+		var generation uint64 = 1
+		if old != nil {
+			generation = old.generation + 1
+		}
+		trust, err := newBusFederationTrust(conf, generation)
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			trust.verified = old.verified
+		}
+		if s.busFedTrust.CompareAndSwap(old, trust) {
+			break
+		}
 	}
-	trust, err := newBusFederationTrust(conf, generation)
-	if err != nil {
-		return err
-	}
-	s.busFedTrust.Store(trust)
 	s.signalFederationRemote()
 	return nil
 }
@@ -324,7 +397,14 @@ func federationRemoteURLs(cfg *config.FederationConfig, own string, members []se
 		return nil
 	}
 	if len(cfg.OriginServers) > 0 {
-		return slices.Sorted(slices.Values(cfg.OriginServers))
+		// The block takes host:port and nats-leaf://host:port (no user, the
+		// validation refuses one); the remote of the bus adds the scheme.
+		urls := make([]string, 0, len(cfg.OriginServers))
+		for _, server := range cfg.OriginServers {
+			urls = append(urls, strings.TrimPrefix(server, config.LeafURLScheme))
+		}
+		slices.Sort(urls)
+		return urls
 	}
 	var urls []string
 	for _, m := range members {

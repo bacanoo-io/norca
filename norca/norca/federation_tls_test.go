@@ -9,7 +9,6 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -21,16 +20,38 @@ import (
 )
 
 // federationPeer returns the chain a peer presents: a certificate of the node
-// CA for the DNS names, then the node CA.
+// CA for the DNS names, for server and client use, then the node CA.
 func federationPeer(p *busPKI, ca *busNodeCA, names ...string) []*x509.Certificate {
+	return federationPeerEKU(p, ca, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}, names...)
+}
+
+// federationPeerEKU is federationPeer with the extended key usages given.
+func federationPeerEKU(p *busPKI, ca *busNodeCA, eku []x509.ExtKeyUsage, names ...string) []*x509.Certificate {
 	key := p.key()
 	cert := p.sign(&x509.Certificate{
 		Subject:     pkix.Name{CommonName: names[0]},
 		DNSNames:    names,
 		KeyUsage:    x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+		ExtKeyUsage: eku,
 	}, key.Public(), ca.cert, ca.key)
 	return []*x509.Certificate{cert, ca.cert}
+}
+
+// federationPeerTwoIntermediates returns the chain of a peer whose
+// certificate is two intermediates below the cluster CA: a CA of the cluster
+// CA, and a node CA of that one.
+func federationPeerTwoIntermediates(p *busPKI, names ...string) []*x509.Certificate {
+	midKey := p.key()
+	mid := &busNodeCA{key: midKey, cert: p.sign(&x509.Certificate{
+		Subject: pkix.Name{CommonName: "intermediate CA"}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign,
+	}, midKey.Public(), p.ca, p.caKey)}
+	nodeKey := p.key()
+	node := &busNodeCA{key: nodeKey, cert: p.sign(&x509.Certificate{
+		Subject: pkix.Name{CommonName: "node CA below the intermediate"}, IsCA: true, BasicConstraintsValid: true,
+		MaxPathLenZero: true, KeyUsage: x509.KeyUsageCertSign,
+	}, nodeKey.Public(), mid.cert, mid.key)}
+	return append(federationPeer(p, node, names...), mid.cert)
 }
 
 // The hub takes a leaf of a region of the list other than its own, by a
@@ -61,6 +82,13 @@ func TestBusFederationTrust_LeafRegion(t *testing.T) {
 		{name: "no TLS", cs: nil, err: "no certificate"},
 		{name: "distrusted node CA", cs: &tls.ConnectionState{PeerCertificates: federationPeer(p, stolen, "server.us.norca")}, err: "distrusted CA"},
 		{name: "other CA", cs: &tls.ConnectionState{PeerCertificates: federationPeer(foreign, foreign.nodeCA("other"), "server.us.norca")}, err: "unknown authority"},
+		// Today's behaviour, as for the routes: a wildcard name, a deeper
+		// chain and any key usage are taken. (The listener verifies a client
+		// certificate it is given for client use before the grant runs.)
+		{name: "wildcard name", cs: &tls.ConnectionState{PeerCertificates: federationPeer(p, good, "*.us.norca")}, want: "us"},
+		{name: "two intermediates", cs: &tls.ConnectionState{PeerCertificates: federationPeerTwoIntermediates(p, "server.us.norca")}, want: "us"},
+		{name: "server use only", cs: &tls.ConnectionState{PeerCertificates: federationPeerEKU(p, good,
+			[]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, "server.us.norca")}, want: "us"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,11 +138,22 @@ func TestBusFederationTrust_RemoteTLS(t *testing.T) {
 	verify := func(certs []*x509.Certificate) error {
 		return conf.VerifyConnection(tls.ConnectionState{PeerCertificates: certs})
 	}
-	must.NoError(t, verify(federationPeer(p, good, "server.eu.norca")))
+	must.Nil(t, trust.verified.Load())
+	hub := federationPeer(p, good, "server.eu.norca")
+	must.NoError(t, verify(hub))
 	must.ErrorContains(t, verify(federationPeer(p, good, "server.ap.norca")), "bus federation link")
 	must.ErrorContains(t, verify(federationPeer(p, good, "client.eu.norca")), "bus federation link")
 	must.ErrorContains(t, verify(federationPeer(p, stolen, "server.eu.norca")), "distrusted CA")
 	must.ErrorContains(t, verify(nil), "no certificate")
+
+	// The last hub it verified is kept, for the check of the next
+	// generation; the refused ones are not.
+	last := trust.verified.Load()
+	must.NotNil(t, last)
+	must.Eq(t, "eu", last.origin)
+	must.True(t, last.cs.PeerCertificates[0].Equal(hub[0]))
+	must.NoError(t, trust.hubVerifier("eu")(last.cs))
+	must.ErrorContains(t, trust.hubVerifier("ap")(last.cs), "bus federation link")
 }
 
 // The grant of a leaf without a token is the federation link, chosen before
@@ -300,14 +339,11 @@ func startFederationLeaf(t *testing.T, p *federationPKI, addr, dnsName string) *
 	}
 	u, err := url.Parse("nats-leaf://" + addr)
 	must.NoError(t, err)
-	store, err := os.MkdirTemp("", "norca-leaf-test")
-	must.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(store) })
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		ServerName: fmt.Sprintf("leaf-%s-%d", dnsName, time.Now().UnixNano()),
 		Host:       "127.0.0.1",
 		Port:       -1,
-		StoreDir:   store,
+		StoreDir:   t.TempDir(),
 		NoSigs:     true,
 		Accounts:   []*natsserver.Account{natsserver.NewAccount(bus.FederationAccountName)},
 		LeafNode: natsserver.LeafNodeOpts{
@@ -390,12 +426,51 @@ func TestFederation_SpokeRefusesWrongHub(t *testing.T) {
 	must.SliceEmpty(t, us.bus.FederationLinks())
 	must.SliceEmpty(t, ap.bus.FederationLinks())
 
-	// The positive control: the origin servers point at eu.
+	// The positive control: the origin servers point at eu, in the URL form
+	// the block takes too.
 	cfg := us.GetConfig().Copy()
 	right := fed.Copy()
-	right.OriginServers = []string{federationLeafAddr(eu)}
+	right.OriginServers = []string{config.LeafURLScheme + federationLeafAddr(eu)}
 	cfg.Federation = right
 	must.NoError(t, us.Reload(cfg))
 	waitFederationTree(t, map[string]*Server{"eu": eu, "us": us}, "eu")
 	must.SliceEmpty(t, ap.bus.FederationLinks())
+}
+
+// A spoke whose TLS reload distrusts the CA of the hub of its open link drops
+// the link, and does not take the hub again: NATS gives the remote the new
+// configuration for the next dial only and would keep the link.
+func TestFederation_SpokeDropsDistrustedHub(t *testing.T) {
+	p := newFederationPKI(t)
+	hubCA, other := p.nodeCA("hub CA"), p.nodeCA("other CA")
+	list := p.distrust(0, other)
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	eu := startFederationServerTLS(t, "eu", fed, p.agent("hub", "server.eu.norca", hubCA, ""))
+	spoke := fed.Copy()
+	spoke.OriginServers = []string{config.LeafURLScheme + federationLeafAddr(eu)}
+	usTLS := p.agent("spoke", "server.us.norca", p.serverCA, list)
+	us := startFederationServerTLS(t, "us", spoke, usTLS)
+	waitFederationTree(t, map[string]*Server{"eu": eu, "us": us}, "eu")
+	generation := us.busFedTrust.Load().generation
+
+	// The spoke distrusts the CA of the hub, and reloads its TLS.
+	p.distrust(1, hubCA)
+	must.NoError(t, us.reloadBusTLS(usTLS))
+	noLinks := func() error {
+		if links := us.bus.FederationLinks(); len(links) > 0 {
+			return fmt.Errorf("links of us: %+v", links)
+		}
+		if links := eu.bus.FederationLinks(); len(links) > 0 {
+			return fmt.Errorf("links of eu: %+v", links)
+		}
+		return nil
+	}
+	waitFederation(t, noLinks)
+
+	// The remote stays, with the new generation, and its dials are refused.
+	remote := us.bus.FederationRemote()
+	must.NotNil(t, remote)
+	must.Eq(t, generation+1, remote.TLSGeneration)
+	time.Sleep(5 * time.Second)
+	must.NoError(t, noLinks())
 }

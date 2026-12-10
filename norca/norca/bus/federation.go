@@ -255,10 +255,12 @@ type FederationRemote struct {
 	// Origin is the region of the hub.
 	Origin string
 
-	// URLs are the leaf listeners of the origin's servers, "host:port" or
-	// "user@host:port". The user, if any, names the peer to the hub's
-	// authentication (it arrives as Credentials.Token of the leaf). The logs
-	// and errors of the bus show the URLs as host:port (urlsWithoutUser).
+	// URLs are the leaf listeners of the origin's servers, "host:port". The
+	// URLs a Norca server computes carry no user: the federation link
+	// authenticates by certificate. "user@host:port" is a test path of this
+	// package only: the user arrives as Credentials.Token of the leaf, which
+	// the test authorizers read. The logs and errors of the bus show the URLs
+	// as host:port (urlsWithoutUser).
 	URLs []string
 
 	// TLS is the configuration of the dial, nil without TLS. TLSGeneration
@@ -355,7 +357,10 @@ func (r *FederationRemote) leafRemote() (*natsserver.RemoteLeafOpts, error) {
 //
 // A new TLS configuration (a new TLSGeneration) is used by the next dial
 // only: NATS keeps an existing link and does not check it again from this
-// side.
+// side. A caller that must have the link checked under the new configuration
+// removes the remote first (nil), which closes the link, then sets the new
+// one; the Norca server does so when the new configuration refuses the hub of
+// the open link.
 func (s *Server) SetFederationRemote(r *FederationRemote) error {
 	var remotes []*natsserver.RemoteLeafOpts
 	if r != nil {

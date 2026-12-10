@@ -182,10 +182,14 @@ func (s *Server) shutdownBus() {
 // bus: ReloadTLS for the listeners, then, from the remote loop,
 // SetFederationRemote with the TLS configuration of the next TLSGeneration
 // (the trust of the links is replaced here). NATS uses the new configuration
-// of the remote for its next dial only: an existing link keeps its connection
-// and is not checked again from the spoke side. The hub side is: the
-// connections ReloadTLS finds refused by the new configuration are closed,
-// and Revalidate runs the grant of every link again with the new trust.
+// of the remote for its next dial only and keeps the open link, so on the
+// spoke side the remote loop first checks the hub of that link with the new
+// trust (recheckFederationHub): a hub it still takes keeps the link, one it
+// refuses has the remote removed and set again, a third reload, and the link
+// is dialed under the new configuration. On the hub side ReloadTLS closes at
+// once the connections, federation links included, whose certificate the new
+// configuration refuses (recheckTrust); the periodic Revalidate, within about
+// a minute, runs the grant of every link again with the new trust.
 func (s *Server) reloadBusTLS(conf *config.TLSConfig) error {
 	if s.bus == nil {
 		return nil

@@ -160,12 +160,19 @@ func (p *federationPKI) agentTLS(dnsName string) *config.TLSConfig {
 // for its leader. The leaf nodes of the change feed stay off.
 func startFederationServer(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig) *Server {
 	t.Helper()
+	return startFederationServerTLS(t, region, fed, p.agentTLS("server."+region+".norca"))
+}
+
+// startFederationServerTLS is startFederationServer with the TLS
+// configuration given.
+func startFederationServerTLS(t *testing.T, region string, fed *config.FederationConfig, tlsConf *config.TLSConfig) *Server {
+	t.Helper()
 	enable := enableFederation(t, fed.Copy())
 	s, _, cleanup := TestACLServer(t, func(c *Config) {
 		enable(c)
 		c.Region = region
 		c.AuthoritativeRegion = region
-		c.TLSConfig = p.agentTLS("server." + region + ".norca")
+		c.TLSConfig = tlsConf
 	})
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
@@ -294,4 +301,9 @@ func TestFederationRemoteURLs_KeepsFailedMembers(t *testing.T) {
 	cfg.OriginServers = []string{"10.0.0.9:4652"}
 	must.Eq(t, []string{"10.0.0.9:4652"}, federationRemoteURLs(cfg, "us", members))
 	must.SliceEmpty(t, federationRemoteURLs(cfg, "eu", members))
+
+	// The URL form of the block is taken without its scheme, which the
+	// remote of the bus adds.
+	cfg.OriginServers = []string{"nats-leaf://eu.example.com:4652", "10.0.0.9:4652"}
+	must.Eq(t, []string{"10.0.0.9:4652", "eu.example.com:4652"}, federationRemoteURLs(cfg, "us", members))
 }

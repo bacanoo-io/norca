@@ -200,9 +200,11 @@ func (s *Server) liveRoutes() map[string]bool {
 // NATS (v2.15) closes the client connections itself on any reload of its
 // options (it reloads the authorization, and the users the custom
 // authentication registers are not in its list): they reconnect under the
-// new configuration. It keeps the leaf nodes, which are all in reader
-// accounts: reload closes them. The check of the clients stays for a NATS
-// that keeps them. The routes NATS keeps.
+// new configuration. It keeps the leaf nodes. Those of the reader accounts
+// are closed by reload (closeStaleReaders); the federation links stay in the
+// account FEDERATION, which the configuration declares, and this check is
+// what closes one whose certificate the new configuration refuses. The check
+// of the clients stays for a NATS that keeps them. The routes NATS keeps.
 func (s *Server) recheckTrust(clientTLS, clusterTLS *tls.Config) error {
 	s.l.Lock()
 	var refused []uint64

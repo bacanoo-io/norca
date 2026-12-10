@@ -174,6 +174,11 @@ func TestServerErr(t testing.T, cb func(*Config)) (*Server, func(), error) {
 		if config.Bus != nil && config.Bus.Enabled {
 			busPorts := ci.PortAllocator.Grab(2)
 			config.Bus.Port, config.Bus.ClusterPort = busPorts[0], busPorts[1]
+			// Norca: the leaf listener runs for the change feed or the
+			// federation.
+			if config.Bus.LeafNodes.Enabled || config.Federation != nil {
+				config.Bus.LeafNodes.Port = ci.PortAllocator.Grab(1)[0]
+			}
 		}
 	}
 

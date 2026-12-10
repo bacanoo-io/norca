@@ -34,8 +34,9 @@ type FederationConfig struct {
 	// Regions are all regions of the federation, the own one included.
 	Regions []string `hcl:"regions"`
 
-	// OriginServers are the leaf addresses (host:port) of the servers of the
-	// origin; empty takes them from the Serf tags of the servers.
+	// OriginServers are the leaf addresses of the servers of the origin,
+	// host:port or nats-leaf://host:port, without a user; empty takes them
+	// from the Serf tags of the servers.
 	OriginServers []string `hcl:"origin_servers"`
 
 	// Labels and Weight describe this region to the operator that picks
@@ -160,11 +161,23 @@ func (f *FederationConfig) Validate(region string, tlsRPC, aclEnabled bool) erro
 	return errors.Join(errs...)
 }
 
-// validateLeafAddress checks a host:port with an optional URL scheme.
+// LeafURLScheme is the one URL scheme an entry of origin_servers may carry
+// (nats-leaf://host:port); the remote of the bus takes the entry without it.
+const LeafURLScheme = "nats-leaf://"
+
+// validateLeafAddress checks a host:port with an optional nats-leaf:// scheme
+// and no user: the federation link authenticates by certificate, and a URL
+// user would be sent as the token of a leaf reader of the change feed.
 func validateLeafAddress(s string) error {
 	addr := s
-	if _, rest, ok := strings.Cut(s, "://"); ok {
+	if scheme, rest, ok := strings.Cut(s, "://"); ok {
+		if scheme+"://" != LeafURLScheme {
+			return fmt.Errorf("%q: the only URL scheme is %s", s, LeafURLScheme)
+		}
 		addr = rest
+	}
+	if strings.Contains(addr, "@") {
+		return fmt.Errorf("%q names a user: the federation link authenticates by certificate", s)
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil || host == "" {
