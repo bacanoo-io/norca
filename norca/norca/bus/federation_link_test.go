@@ -513,10 +513,20 @@ func (f *federationTree) remote(region string) *FederationRemote {
 
 func startFederationTree(t *testing.T) *federationTree {
 	t.Helper()
+	return startFederationTreeLists(t, nil)
+}
+
+// startFederationTreeLists starts the tree where the regions in lists have
+// their own list of regions instead of the three of federationLinkRegions.
+func startFederationTreeLists(t *testing.T, lists map[string][]string) *federationTree {
+	t.Helper()
 	authz := federationAuthz{regions: federationLinkRegions}
 	config := func(name, region string) *Config {
 		c := federationTestConfig(t, name, region)
 		c.FederationRegions = federationLinkRegions
+		if list, ok := lists[region]; ok {
+			c.FederationRegions = list
+		}
 		return c
 	}
 	hub := config("eu1", "eu")
@@ -543,7 +553,11 @@ func startFederationTree(t *testing.T) *federationTree {
 	for from, s := range tree.servers() {
 		fc, _ := federationJetStream(t, s)
 		for _, to := range federationLinkRegions {
-			if to != from {
+			list, ok := lists[from]
+			if !ok {
+				list = federationLinkRegions
+			}
+			if to != from && slices.Contains(list, to) {
 				waitReachable(t, fc, to)
 			}
 		}
@@ -742,6 +756,36 @@ func TestFederationLink_SpokeToSpoke(t *testing.T) {
 	msg, err := st.GetLastMsgForSubject(t.Context(), FederationCapacitySubject("ap"))
 	must.NoError(t, err)
 	must.Eq(t, "capacity-3", string(msg.Data))
+}
+
+// A reset for a pair the source's region does not list is not served: ap lists
+// [eu ap], so its link does not carry the pair ap to us, while the stream info
+// of ap is read by us as before. A link may answer such a request with
+// JetStream error 10039 (not enabled) or not at all; the norca package takes
+// both as no answer.
+func TestFederationLink_UnlistedPairAnswersNotEnabled(t *testing.T) {
+	tree := startFederationTreeLists(t, map[string][]string{"ap": {"eu", "ap"}})
+	fc, _ := federationJetStream(t, tree.us)
+
+	subject := "$JS." + FederationDomain("ap") + ".API.CONSUMER.RESET." +
+		FederationCapacityStream("ap") + "." + FederationMirrorConsumer("ap", "us")
+	// The link of ap does not serve the reset: the asker gets no answer (a
+	// timeout, no responders) or error 10039, never a reset that worked.
+	msg, err := fc.Request(subject, []byte(`{"seq":1}`), 3*time.Second)
+	if err == nil {
+		var answer struct {
+			Error *struct {
+				ErrCode int `json:"err_code"`
+			} `json:"error"`
+		}
+		must.NoError(t, json.Unmarshal(msg.Data, &answer))
+		must.NotNil(t, answer.Error, must.Sprintf("the reset was answered: %s", msg.Data))
+		must.Eq(t, 10039, answer.Error.ErrCode)
+	} else if !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatal(err)
+	}
+
+	must.NoError(t, readCapacityInfo(fc, "ap"))
 }
 
 // The grants and the accounts carry the plumbing towards the domain of every

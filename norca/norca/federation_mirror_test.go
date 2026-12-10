@@ -108,6 +108,80 @@ func TestFederationProbeRegion(t *testing.T) {
 	must.NoError(t, federationProbeRegion(ctx, js, "eu"))
 }
 
+// A read gets no answer from JetStream when nobody answers (no responders, a
+// timeout) and when the account's JetStream answers "not enabled" (10039),
+// which is what a link answers for a domain the region does not import. Any
+// other answer of the API is an answer.
+func TestFederationNoAnswer(t *testing.T) {
+	ci.Parallel(t)
+
+	api := func(code jetstream.ErrorCode) error {
+		return fmt.Errorf("reading: %w", &jetstream.APIError{Code: 503, ErrorCode: code})
+	}
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no responders", nats.ErrNoResponders, true},
+		{"wrapped no responders", fmt.Errorf("reading: %w", nats.ErrNoResponders), true},
+		{"deadline", context.DeadlineExceeded, true},
+		{"timeout", nats.ErrTimeout, true},
+		{"not enabled", api(jetstream.JSErrCodeJetStreamNotEnabledForAccount), true},
+		{"stream not found", jetstream.ErrStreamNotFound, false},
+		{"another API error", api(10077), false},
+		{"nil", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, federationNoAnswer(tc.err))
+		})
+	}
+}
+
+// The probe never opens the gate for a region that answers "not enabled".
+func TestFederationProbeRegion_NotEnabledIsClosed(t *testing.T) {
+	ci.Parallel(t)
+
+	notEnabled := fmt.Errorf("reading: %w", &jetstream.APIError{Code: 503, ErrorCode: jetstream.JSErrCodeJetStreamNotEnabledForAccount})
+	must.Error(t, federationProbeOutcome(notEnabled))
+	must.Error(t, federationProbeOutcome(fmt.Errorf("reading: %w", jetstream.ErrStreamNotFound)))
+	must.Error(t, federationProbeOutcome(nats.ErrNoResponders))
+	must.Error(t, federationProbeOutcome(nats.ErrConnectionClosed))
+	must.NoError(t, federationProbeOutcome(nil))
+	must.NoError(t, federationProbeOutcome(&jetstream.APIError{Code: 400, ErrorCode: 10077}))
+}
+
+// A reset waits for a later pass only when the source is not ready: a missing
+// durable or stream, JetStream not enabled, or no answer. A deterministic
+// failure is returned, so it is not hidden at debug level for ever.
+func TestFederationDurableNotReady(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"consumer not found", fmt.Errorf("r: %w", jetstream.ErrConsumerNotFound), true},
+		{"stream not found", fmt.Errorf("r: %w", jetstream.ErrStreamNotFound), true},
+		{"not enabled", fmt.Errorf("r: %w", jetstream.ErrJetStreamNotEnabledForAccount), true},
+		{"no responders", fmt.Errorf("r: %w", nats.ErrNoResponders), true},
+		{"timeout", fmt.Errorf("r: %w", nats.ErrTimeout), true},
+		{"deadline", fmt.Errorf("r: %w", context.DeadlineExceeded), true},
+		{"empty reset response", fmt.Errorf("r: %w", jetstream.ErrConsumerResetResponseEmpty), false},
+		{"invalid name", fmt.Errorf("r: %w", jetstream.ErrInvalidConsumerName), false},
+		{"json", fmt.Errorf("r: %w", &json.SyntaxError{}), false},
+		{"closed connection", fmt.Errorf("r: %w", nats.ErrConnectionClosed), false},
+		{"another API error", fmt.Errorf("r: %w", &jetstream.APIError{Code: 500, ErrorCode: 10077}), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, federationDurableNotReady(tc.err))
+		})
+	}
+}
+
 // federationStreamNames lists the streams of the account FEDERATION, sorted.
 func federationStreamNames(ctx context.Context, js jetstream.JetStream) ([]string, error) {
 	var names []string

@@ -21,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	log "github.com/hashicorp/go-hclog"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -431,9 +432,8 @@ func (p *federationPass) sourceGeneration(ctx context.Context, spec bus.Federati
 		return ""
 	}
 	generation, err := p.readGeneration(ctx, p.js, spec)
-	var answer *jetstream.APIError
 	switch {
-	case err != nil && !errors.As(err, &answer):
+	case federationNoAnswer(err):
 		p.ready[spec.SourceRegion] = false
 		p.logger.Debug("federation: the region gave no answer, its mirrors stay as they are in this pass",
 			"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)
@@ -750,14 +750,49 @@ func resetFederationDurable(ctx context.Context, js jetstream.JetStream, spec bu
 // federationDurableNotReady reports whether a reset of a durable failed
 // because the source region is not ready for it yet: the durable or its
 // stream is not made, the JetStream of the region's account is not up, or no
-// answer came over the links. A mirror then waits for a later pass.
+// answer came over the links. A mirror then waits for a later pass. Only
+// those errors count: a deterministic failure (an empty reset response, an
+// invalid name, an answer that can't be decoded, a closed connection) is not
+// a wait, and is returned.
 func federationDurableNotReady(err error) bool {
-	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) ||
-		errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount) {
+	return errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) ||
+		errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount) ||
+		errors.Is(err, nats.ErrNoResponders) || errors.Is(err, nats.ErrTimeout) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// federationNoAnswer reports whether a read over the federation links got no
+// answer from the region's JetStream: nobody answered (no responders, a
+// timeout, any error that is not an answer of the JetStream API), or the
+// answer is error 10039, JetStream not enabled. The links answer 10039 for a
+// domain the region does not import (a pair whose source does not list the
+// asker), so it says nothing of the region: it is no answer, never a
+// reachable region, and nothing is deleted because of it. A missing stream and
+// every other error of the API are answers.
+func federationNoAnswer(err error) bool {
+	if err == nil || errors.Is(err, jetstream.ErrStreamNotFound) {
+		return false
+	}
+	var answer *jetstream.APIError
+	if !errors.As(err, &answer) {
 		return true
 	}
-	var apiErr *jetstream.APIError
-	return !errors.As(err, &apiErr)
+	return errors.Is(err, jetstream.ErrJetStreamNotEnabledForAccount)
+}
+
+// federationProbeOutcome is the result of the probe for the error of the read
+// of a region's capacity stream: nil, the gate opens, only for a read that
+// worked or an answer of the API that is not "not found" and not "not
+// enabled"; otherwise the error.
+func federationProbeOutcome(err error) error {
+	if err == nil {
+		return nil
+	}
+	var answer *jetstream.APIError
+	if errors.As(err, &answer) && !federationNoAnswer(err) && !errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	return err
 }
 
 // federationSourceGeneration reads the generation of the source of spec, a
@@ -835,18 +870,19 @@ func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, s
 //     but a mirror made now would fail its setup and wait in NATS's back-off,
 //     up to 2 minutes, which only a new leaf connection resets. The gate stays
 //     closed.
+//   - Error 10039, JetStream not enabled: the gate stays closed. A link
+//     answers 10039 for a domain the region does not import, e.g. a pair whose
+//     source does not list the asker, so the answer comes from the link, not
+//     from the region's JetStream.
 //   - Any other answer of the JetStream API: the path is up, the gate opens.
-//   - No answer (no responders, a timeout): the gate stays closed.
+//   - No answer (no responders, a timeout, any other error): the gate stays
+//     closed.
 //
 // The local list of links can't tell: a server of the hub without the link of
 // a region still reaches it through the server of the hub that has it.
 func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region string) error {
 	_, err := federationStreamInfo(ctx, js, region, bus.FederationCapacityStream(region))
-	var answer *jetstream.APIError
-	if err == nil || (errors.As(err, &answer) && !errors.Is(err, jetstream.ErrStreamNotFound)) {
-		return nil
-	}
-	return err
+	return federationProbeOutcome(err)
 }
 
 // oldOriginMayDiscard is the gate of the sources of the packages and the
@@ -916,8 +952,7 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if err != nil {
 		// As the gate of the mirrors: no answer, or no capacity stream yet,
 		// is a region not reachable for the rest of the pass.
-		var answer *jetstream.APIError
-		if !errors.As(err, &answer) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		if federationNoAnswer(err) || errors.Is(err, jetstream.ErrStreamNotFound) {
 			pass.ready[newOrigin] = false
 		}
 		if s.noteOldOriginState("unreachable/" + newOrigin) {
