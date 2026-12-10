@@ -1,0 +1,684 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package bus
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/shoenig/test/must"
+)
+
+func TestFederationLinkGrant_Subjects(t *testing.T) {
+	t.Parallel()
+
+	regions := []string{"eu", "us", "ap"}
+	g := FederationLinkGrant("us", regions)
+	must.Eq(t, KindFederation, g.Kind)
+	must.Eq(t, "us", g.Name)
+	must.Eq(t, FederationAccountName, g.Account)
+	must.False(t, g.All)
+	must.Eq(t, "", g.Inbox)
+
+	must.SliceContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.KV_fed-config")
+	must.SliceContains(t, g.Publish, "$JS.fed-ap.API.STREAM.INFO.FED_CAPACITY_ap")
+	must.SliceContains(t, g.Publish, "_NORCA_FED_INBOX.>")
+	must.SliceNotContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.FED_CAPACITY_eu")
+	must.SliceNotContains(t, g.Publish, "$JS.fed-ap.API.CONSUMER.CREATE.FED_CAPACITY_eu.>")
+	for _, subject := range g.Publish {
+		must.StrNotContains(t, subject, "STREAM.INFO."+FederationPackagesStream)
+		first, _, _ := strings.Cut(subject, ".")
+		must.NotEq(t, InternalInboxPrefix, first, must.Sprintf("subject %s", subject))
+	}
+	must.True(t, slices.IsSorted(g.Publish))
+	// Three regions: four streams with three consumer subjects and two
+	// stream reads each, and the replies, deliveries, flow control and
+	// inboxes.
+	must.Len(t, 3*(4*3+2)+4, g.Publish)
+
+	must.Eq(t, g.Publish, g.Subscribe)
+	deny := []string{"$O.>", "$KV.>", "norca.federation.>"}
+	must.Eq(t, deny, g.PublishDeny)
+	must.Eq(t, deny, g.SubscribeDeny)
+
+	// The same set of regions in another order, or with a duplicate, is the
+	// same grant.
+	must.True(t, g.Equal(FederationLinkGrant("us", []string{"ap", "eu", "us"})))
+	must.True(t, g.Equal(FederationLinkGrant("us", []string{"us", "ap", "eu", "us"})))
+	must.False(t, g.Equal(FederationLinkGrant("ap", regions)))
+	must.False(t, g.Equal(FederationLinkGrant("us", []string{"eu", "us"})))
+
+	// The full list of one region.
+	one := FederationLinkGrant("us", []string{"eu"})
+	must.Eq(t, []string{
+		"$JS.FC.>",
+		"$JS.M.>",
+		"$JS.fed-eu.API.CONSUMER.CREATE.FED_CAPACITY_eu",
+		"$JS.fed-eu.API.CONSUMER.CREATE.FED_CAPACITY_eu.>",
+		"$JS.fed-eu.API.CONSUMER.CREATE.FED_REGISTRY_eu",
+		"$JS.fed-eu.API.CONSUMER.CREATE.FED_REGISTRY_eu.>",
+		"$JS.fed-eu.API.CONSUMER.CREATE.KV_fed-config",
+		"$JS.fed-eu.API.CONSUMER.CREATE.KV_fed-config.>",
+		"$JS.fed-eu.API.CONSUMER.CREATE.OBJ_fed-packages",
+		"$JS.fed-eu.API.CONSUMER.CREATE.OBJ_fed-packages.>",
+		"$JS.fed-eu.API.CONSUMER.DELETE.FED_CAPACITY_eu.>",
+		"$JS.fed-eu.API.CONSUMER.DELETE.FED_REGISTRY_eu.>",
+		"$JS.fed-eu.API.CONSUMER.DELETE.KV_fed-config.>",
+		"$JS.fed-eu.API.CONSUMER.DELETE.OBJ_fed-packages.>",
+		"$JS.fed-eu.API.STREAM.INFO.FED_CAPACITY_eu",
+		"$JS.fed-eu.API.STREAM.INFO.FED_REGISTRY_eu",
+		"$JSC.R.>",
+		"_NORCA_FED_INBOX.>",
+	}, one.Publish)
+}
+
+func TestFederationRemote_Equal(t *testing.T) {
+	t.Parallel()
+
+	base := func() *FederationRemote {
+		return &FederationRemote{
+			Origin:        "eu",
+			URLs:          []string{"us@10.0.0.1:4652", "us@10.0.0.2:4652"},
+			TLS:           &tls.Config{MinVersion: tls.VersionTLS12},
+			TLSGeneration: 3,
+		}
+	}
+	tests := []struct {
+		name   string
+		change func(r *FederationRemote)
+		equal  bool
+	}{
+		{name: "same", change: func(*FederationRemote) {}, equal: true},
+		{
+			name:   "URLs in another order",
+			change: func(r *FederationRemote) { r.URLs = []string{"us@10.0.0.2:4652", "us@10.0.0.1:4652"} },
+			equal:  true,
+		},
+		{
+			name:   "a new TLS configuration of the same generation",
+			change: func(r *FederationRemote) { r.TLS = &tls.Config{MinVersion: tls.VersionTLS12} },
+			equal:  true,
+		},
+		{
+			name:   "another URL",
+			change: func(r *FederationRemote) { r.URLs = []string{"us@10.0.0.1:4652", "us@10.0.0.3:4652"} },
+		},
+		{
+			name:   "a URL less",
+			change: func(r *FederationRemote) { r.URLs = r.URLs[:1] },
+		},
+		{name: "another origin", change: func(r *FederationRemote) { r.Origin = "ap" }},
+		{name: "another TLS generation", change: func(r *FederationRemote) { r.TLSGeneration = 4 }},
+		{name: "no remote", change: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var other *FederationRemote
+			if tt.change != nil {
+				other = base()
+				tt.change(other)
+			}
+			must.Eq(t, tt.equal, base().Equal(other))
+			must.Eq(t, tt.equal, other.Equal(base()))
+		})
+	}
+
+	var none *FederationRemote
+	must.True(t, none.Equal(nil))
+}
+
+// federationLinkTimeout bounds the waits for a link, a path through the hub
+// and a mirror. They take a second or two; a consumer create of a mirror
+// that got lost waits 30 s in NATS before it is sent again.
+const federationLinkTimeout = 90 * time.Second
+
+// eventually calls check every 100 ms until it returns nil, and fails the
+// test with its last error after timeout.
+func eventually(t *testing.T, timeout time.Duration, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// federationAuthz grants a federation link to a connection whose token is a
+// region of the list, as the server does for the region of the certificate
+// of the peer, and refuses everything else. It grants a client the link
+// too: the bus must refuse it.
+type federationAuthz struct {
+	regions []string
+}
+
+func (a federationAuthz) authorize(c Credentials) (*Grant, error) {
+	if !slices.Contains(a.regions, c.Token) {
+		return nil, errors.New("unknown credentials")
+	}
+	return FederationLinkGrant(c.Token, a.regions), nil
+}
+
+var federationLinkRegions = []string{"eu", "us", "ap"}
+
+// federationTree is a federation of three standalone buses: eu is the hub,
+// us and ap dial it. Every region has the source of its capacity stream, and
+// every region reaches the capacity stream of every other one.
+type federationTree struct {
+	eu, us, ap *Server
+	// hubAddr is the address of the leaf listener of eu.
+	hubAddr string
+}
+
+func (f *federationTree) servers() map[string]*Server {
+	return map[string]*Server{"eu": f.eu, "us": f.us, "ap": f.ap}
+}
+
+// remote is the remote of a spoke region to the hub.
+func (f *federationTree) remote(region string) *FederationRemote {
+	return &FederationRemote{Origin: "eu", URLs: []string{region + "@" + f.hubAddr}}
+}
+
+func startFederationTree(t *testing.T) *federationTree {
+	t.Helper()
+	authz := federationAuthz{regions: federationLinkRegions}
+	hub := federationTestConfig(t, "eu1", "eu")
+	tree := &federationTree{
+		eu:      startServer(t, hub, authz.authorize),
+		us:      startServer(t, federationTestConfig(t, "us1", "us"), authz.authorize),
+		ap:      startServer(t, federationTestConfig(t, "ap1", "ap"), authz.authorize),
+		hubAddr: net.JoinHostPort(hub.BindAddr, strconv.Itoa(hub.LeafNodes.Port)),
+	}
+	for _, s := range tree.servers() {
+		waitJetStream(t, s)
+	}
+	for _, region := range []string{"us", "ap"} {
+		must.NoError(t, tree.servers()[region].SetFederationRemote(tree.remote(region)))
+	}
+	waitFederationLeafs(t, tree.eu, 2)
+	waitFederationLeafs(t, tree.us, 1)
+	waitFederationLeafs(t, tree.ap, 1)
+
+	for region, s := range tree.servers() {
+		_, js := federationJetStream(t, s)
+		createStream(t, js, federationSpec(t, "eu", FederationCapacityStream(region)).SourceConfig(1))
+	}
+	for from, s := range tree.servers() {
+		fc, _ := federationJetStream(t, s)
+		for _, to := range federationLinkRegions {
+			if to != from {
+				waitReachable(t, fc, to)
+			}
+		}
+	}
+	return tree
+}
+
+// waitFederationLeafs waits until the server has n leaf connections in the
+// account FEDERATION.
+func waitFederationLeafs(t *testing.T, s *Server, n int) {
+	t.Helper()
+	eventually(t, federationLinkTimeout, func() error {
+		leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+		if err != nil {
+			return err
+		}
+		if len(leafz.Leafs) != n {
+			return fmt.Errorf("%s: %d FEDERATION leaf connections, want %d", s.config.ServerName, len(leafz.Leafs), n)
+		}
+		return nil
+	})
+}
+
+// federationLeafID is the ID of the leaf connection of the server in the
+// account FEDERATION whose other end is the named server.
+func federationLeafID(t *testing.T, s *Server, peer string) uint64 {
+	t.Helper()
+	leafz, err := s.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+	must.NoError(t, err)
+	for _, l := range leafz.Leafs {
+		if l.Name == peer {
+			return l.ID
+		}
+	}
+	t.Fatalf("%s has no FEDERATION leaf connection to %s", s.config.ServerName, peer)
+	return 0
+}
+
+func federationJetStream(t *testing.T, s *Server) (*nats.Conn, jetstream.JetStream) {
+	t.Helper()
+	nc, err := s.ConnectFederation()
+	must.NoError(t, err)
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	must.NoError(t, err)
+	return nc, js
+}
+
+// federationSpec is the stream of the name in a federation of the three
+// regions with the origin.
+func federationSpec(t *testing.T, origin, name string) FederationStreamSpec {
+	t.Helper()
+	for _, spec := range FederationStreamSpecs(origin, federationLinkRegions) {
+		if spec.Name == name {
+			return spec
+		}
+	}
+	t.Fatalf("no FEDERATION stream %s", name)
+	return FederationStreamSpec{}
+}
+
+// streamInfoAnswer is the part of an answer of the JetStream API to a
+// stream info request the tests look at.
+type streamInfoAnswer struct {
+	Config struct {
+		Name string `json:"name"`
+	} `json:"config"`
+	Error *struct {
+		Description string `json:"description"`
+	} `json:"error"`
+}
+
+// streamInfoSubject is the stream info request of the capacity stream of
+// the region, the read the links allow.
+func streamInfoSubject(region string) string {
+	return "$JS." + FederationDomain(region) + ".API.STREAM.INFO." + FederationCapacityStream(region)
+}
+
+// readCapacityInfo asks the capacity stream of the region for its info and
+// returns the error of the request or of the answer.
+func readCapacityInfo(fc *nats.Conn, region string) error {
+	msg, err := fc.Request(streamInfoSubject(region), nil, 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("stream info of %s: %w", FederationCapacityStream(region), err)
+	}
+	var answer streamInfoAnswer
+	if err := json.Unmarshal(msg.Data, &answer); err != nil {
+		return err
+	}
+	if answer.Error != nil {
+		return errors.New(answer.Error.Description)
+	}
+	if answer.Config.Name != FederationCapacityStream(region) {
+		return fmt.Errorf("stream info of %s answered for %q", FederationCapacityStream(region), answer.Config.Name)
+	}
+	return nil
+}
+
+// waitReachable waits until the federation connection fc reads the
+// capacity stream of the region: the path to its domain is up.
+func waitReachable(t *testing.T, fc *nats.Conn, region string) {
+	t.Helper()
+	eventually(t, federationLinkTimeout, func() error { return readCapacityInfo(fc, region) })
+}
+
+// waitLastSeq waits until the stream has the sequence as its last one.
+func waitLastSeq(t *testing.T, js jetstream.JetStream, stream string, seq uint64) {
+	t.Helper()
+	eventually(t, federationLinkTimeout, func() error {
+		info, err := streamInfo(t, js, stream)
+		if err != nil {
+			return err
+		}
+		if info.State.LastSeq != seq {
+			return fmt.Errorf("%s: last sequence %d, want %d; mirror %+v", stream, info.State.LastSeq, seq, info.Mirror)
+		}
+		return nil
+	})
+}
+
+func streamInfo(t *testing.T, js jetstream.JetStream, stream string) (*jetstream.StreamInfo, error) {
+	t.Helper()
+	st, err := js.Stream(t.Context(), stream)
+	if err != nil {
+		return nil, err
+	}
+	return st.Info(t.Context())
+}
+
+// mustNoAnswer sends a request on fc and checks that no answer comes within
+// 2 s: the link refused it.
+func mustNoAnswer(t *testing.T, fc *nats.Conn, subject string, data []byte) {
+	t.Helper()
+	msg, err := fc.Request(subject, data, 2*time.Second)
+	if err == nil {
+		t.Fatalf("%s was answered: %s", subject, msg.Data)
+	}
+	if !errors.Is(err, nats.ErrTimeout) && !errors.Is(err, nats.ErrNoResponders) {
+		t.Fatalf("%s: %v", subject, err)
+	}
+}
+
+// A mirror of the origin's bucket in a spoke follows it over the link, with
+// the sequences of the source.
+func TestFederationLink_MirrorThroughHub(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	_, usjs := federationJetStream(t, tree.us)
+
+	spec := federationSpec(t, "eu", FederationConfigStream)
+	createStream(t, eujs, spec.SourceConfig(1))
+	_, err := eujs.Publish(t.Context(), "$KV.fed-config.other", []byte("first"))
+	must.NoError(t, err)
+	createStream(t, usjs, spec.MirrorConfig(1))
+
+	ack, err := eujs.Publish(t.Context(), "$KV.fed-config.current", []byte("pointer"))
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), ack.Sequence)
+	waitLastSeq(t, usjs, FederationConfigStream, ack.Sequence)
+
+	st, err := usjs.Stream(t.Context(), FederationConfigStream)
+	must.NoError(t, err)
+	msg, err := st.GetLastMsgForSubject(t.Context(), "$KV.fed-config.current")
+	must.NoError(t, err)
+	must.Eq(t, ack.Sequence, msg.Sequence)
+	must.Eq(t, "pointer", string(msg.Data))
+}
+
+// A mirror of one spoke's stream in another spoke goes through the hub: two
+// links.
+func TestFederationLink_SpokeToSpoke(t *testing.T) {
+	tree := startFederationTree(t)
+	_, apjs := federationJetStream(t, tree.ap)
+	_, usjs := federationJetStream(t, tree.us)
+
+	stream := FederationCapacityStream("ap")
+	createStream(t, usjs, federationSpec(t, "eu", stream).MirrorConfig(1))
+	for i := range 3 {
+		_, err := apjs.Publish(t.Context(), FederationCapacitySubject("ap"), []byte("capacity-"+strconv.Itoa(i+1)))
+		must.NoError(t, err)
+	}
+	waitLastSeq(t, usjs, stream, 3)
+
+	st, err := usjs.Stream(t.Context(), stream)
+	must.NoError(t, err)
+	msg, err := st.GetLastMsgForSubject(t.Context(), FederationCapacitySubject("ap"))
+	must.NoError(t, err)
+	must.Eq(t, "capacity-3", string(msg.Data))
+}
+
+// The grant allows the plumbing towards the domain of every region of the
+// list, not only the origin's: a bucket whose source is in a spoke is
+// mirrored in the other spoke and in the hub with the same grants.
+func TestFederationLink_PlumbingTowardsEveryDomain(t *testing.T) {
+	tree := startFederationTree(t)
+	_, usjs := federationJetStream(t, tree.us)
+
+	spec := federationSpec(t, "us", FederationConfigStream)
+	must.Eq(t, "us", spec.SourceRegion)
+	createStream(t, usjs, spec.SourceConfig(1))
+	var mirrors []jetstream.JetStream
+	for _, s := range []*Server{tree.ap, tree.eu} {
+		_, js := federationJetStream(t, s)
+		createStream(t, js, spec.MirrorConfig(1))
+		mirrors = append(mirrors, js)
+	}
+
+	ack, err := usjs.Publish(t.Context(), "$KV.fed-config.current", []byte("pointer"))
+	must.NoError(t, err)
+	for _, js := range mirrors {
+		waitLastSeq(t, js, FederationConfigStream, ack.Sequence)
+	}
+}
+
+// The links carry the mirror plumbing and the reads of the capacity and
+// registry streams, and nothing else (spec 3.2).
+func TestFederationLink_Boundaries(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	fc, usjs := federationJetStream(t, tree.us)
+	eufc, _ := federationJetStream(t, tree.eu)
+
+	packages := federationSpec(t, "eu", FederationPackagesStream)
+	createStream(t, eujs, packages.SourceConfig(1))
+	_, err := eujs.Publish(t.Context(), "$O.fed-packages.C.local", []byte("chunk"))
+	must.NoError(t, err)
+	createStream(t, eujs, jetstream.StreamConfig{Name: "NOTFED", Subjects: []string{"notfed.>"}})
+	before, err := streamInfo(t, eujs, FederationPackagesStream)
+	must.NoError(t, err)
+	must.Eq(t, uint64(1), before.State.Msgs)
+
+	// The positive control: an allowed read is answered.
+	positive := streamInfoSubject("ap")
+	must.NoError(t, readCapacityInfo(fc, "ap"))
+
+	// No stream of another domain is deleted, updated or read, and no
+	// consumer is made on a stream outside the grant.
+	mustNoAnswer(t, fc, "$JS.fed-eu.API.STREAM.DELETE."+FederationPackagesStream, nil)
+	update, err := json.Marshal(jetstream.StreamConfig{
+		Name:     FederationPackagesStream,
+		Subjects: []string{"$O.fed-packages.C.>", "$O.fed-packages.M.>", "stolen.>"},
+		Storage:  jetstream.FileStorage,
+	})
+	must.NoError(t, err)
+	mustNoAnswer(t, fc, "$JS.fed-eu.API.STREAM.UPDATE."+FederationPackagesStream, update)
+	consumer, err := json.Marshal(map[string]any{
+		"stream_name": "NOTFED",
+		"config":      map[string]any{"ack_policy": "explicit"},
+	})
+	must.NoError(t, err)
+	mustNoAnswer(t, fc, "$JS.fed-eu.API.CONSUMER.CREATE.NOTFED", consumer)
+	mustNoAnswer(t, fc, "$JS.fed-eu.API.STREAM.INFO."+FederationPackagesStream, nil)
+
+	after, err := streamInfo(t, eujs, FederationPackagesStream)
+	must.NoError(t, err)
+	must.Eq(t, before.Config.Subjects, after.Config.Subjects)
+	must.Eq(t, before.Config.Discard, after.Config.Discard)
+	must.Eq(t, before.Config.AllowRollup, after.Config.AllowRollup)
+	must.Eq(t, before.State.Msgs, after.State.Msgs)
+	must.Eq(t, before.State.LastSeq, after.State.LastSeq)
+	notfed, err := streamInfo(t, eujs, "NOTFED")
+	must.NoError(t, err)
+	must.Eq(t, 0, notfed.State.Consumers)
+	// The same consumer request inside eu is answered: the link refused it.
+	_, err = eufc.Request("$JS.fed-eu.API.CONSUMER.CREATE.NOTFED", consumer, 2*time.Second)
+	must.NoError(t, err)
+	notfed, err = streamInfo(t, eujs, "NOTFED")
+	must.NoError(t, err)
+	must.Eq(t, 1, notfed.State.Consumers)
+
+	// The regional inbox never crosses a link: the answer of the allowed read
+	// to a reply subject below _NORCA_INBOX does not come back.
+	inbox, err := fc.SubscribeSync(InternalInboxPrefix + ".test")
+	must.NoError(t, err)
+	must.NoError(t, fc.Flush())
+	must.NoError(t, fc.PublishRequest(positive, InternalInboxPrefix+".test", nil))
+	_, err = inbox.NextMsg(2 * time.Second)
+	must.ErrorIs(t, err, nats.ErrTimeout)
+
+	// A chunk published in us does not reach the object store of eu.
+	must.NoError(t, fc.Publish("$O.fed-packages.C.x", []byte("forged")))
+	must.NoError(t, fc.Flush())
+
+	// A capacity report published in eu does not reach the source of us.
+	usCapacity := FederationCapacityStream("us")
+	_, err = usjs.Publish(t.Context(), FederationCapacitySubject("us"), []byte("local"))
+	must.NoError(t, err)
+	must.NoError(t, eufc.Publish(FederationCapacitySubject("us"), []byte("forged")))
+	must.NoError(t, eufc.Flush())
+
+	// A subscription of NORCA in us gets nothing published in NORCA of eu; a
+	// publish in us shows the subscription works.
+	usNorca, err := tree.us.Connect()
+	must.NoError(t, err)
+	defer usNorca.Close()
+	all, err := usNorca.SubscribeSync(">")
+	must.NoError(t, err)
+	must.NoError(t, usNorca.Flush())
+	euNorca, err := tree.eu.Connect()
+	must.NoError(t, err)
+	defer euNorca.Close()
+	must.NoError(t, euNorca.Publish("boundary.probe", []byte("from eu")))
+	must.NoError(t, euNorca.Flush())
+	time.Sleep(time.Second)
+	must.NoError(t, usNorca.Publish("boundary.probe", []byte("from us")))
+	must.NoError(t, usNorca.Flush())
+	var probes []string
+	for {
+		msg, err := all.NextMsg(time.Second)
+		if errors.Is(err, nats.ErrTimeout) {
+			break
+		}
+		must.NoError(t, err)
+		if msg.Subject == "boundary.probe" {
+			probes = append(probes, string(msg.Data))
+		}
+	}
+	must.Eq(t, []string{"from us"}, probes)
+
+	packagesNow, err := streamInfo(t, eujs, FederationPackagesStream)
+	must.NoError(t, err)
+	must.Eq(t, before.State.Msgs, packagesNow.State.Msgs)
+	must.Eq(t, before.State.LastSeq, packagesNow.State.LastSeq)
+	capacityNow, err := streamInfo(t, usjs, usCapacity)
+	must.NoError(t, err)
+	must.Eq(t, uint64(1), capacityNow.State.LastSeq)
+
+	// A federation grant is for a leaf node only: a client that gets one is
+	// refused.
+	_, err = nats.Connect(tree.eu.ClientURL(), nats.Token("us"), nats.MaxReconnects(0))
+	must.Error(t, err)
+}
+
+// A reload of the hub's options keeps the links, and the mirrors keep
+// following.
+func TestFederationLink_HubReloadKeepsLinks(t *testing.T) {
+	tree := startFederationTree(t)
+	_, eujs := federationJetStream(t, tree.eu)
+	_, usjs := federationJetStream(t, tree.us)
+
+	spec := federationSpec(t, "eu", FederationConfigStream)
+	createStream(t, eujs, spec.SourceConfig(1))
+	createStream(t, usjs, spec.MirrorConfig(1))
+	ack, err := eujs.Publish(t.Context(), "$KV.fed-config.current", []byte("before"))
+	must.NoError(t, err)
+	waitLastSeq(t, usjs, FederationConfigStream, ack.Sequence)
+
+	hubSide := federationLeafID(t, tree.eu, "us1")
+	spokeSide := federationLeafID(t, tree.us, "eu1")
+	// The bus stays standalone: the options are reloaded unchanged, as a
+	// compaction of the reader accounts does.
+	tree.eu.routesLock.Lock()
+	err = tree.eu.reload(tree.eu.ns, tree.eu.opts.Clone())
+	tree.eu.routesLock.Unlock()
+	must.NoError(t, err)
+	must.False(t, tree.eu.Clustered())
+
+	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
+	must.Eq(t, spokeSide, federationLeafID(t, tree.us, "eu1"))
+	waitFederationLeafs(t, tree.eu, 2)
+
+	// The reload reconnects the clients of eu, the federation connection of
+	// the test too; the publish waits for that.
+	var ack2 *jetstream.PubAck
+	eventually(t, federationLinkTimeout, func() error {
+		ack2, err = eujs.Publish(t.Context(), "$KV.fed-config.current", []byte("after"))
+		return err
+	})
+	waitLastSeq(t, usjs, FederationConfigStream, ack2.Sequence)
+}
+
+// A spoke whose bus restarts clustered (a second server joined its region)
+// starts with its remote and dials the hub again.
+func TestFederationLink_ClusteredKeepsRemote(t *testing.T) {
+	tree := startFederationTree(t)
+	before := federationLeafID(t, tree.eu, "us1")
+
+	// A route to nowhere: the bus restarts clustered and waits for the peer.
+	must.NoError(t, tree.us.SetRoutes([]string{"127.0.0.1:1"}))
+	must.True(t, tree.us.Clustered())
+	waitFederationLeafs(t, tree.us, 1)
+	must.Eq(t, "eu", tree.us.FederationLinks()[0].Region)
+	eventually(t, federationLinkTimeout, func() error {
+		leafz, err := tree.eu.server().Leafz(&natsserver.LeafzOptions{Account: FederationAccountName})
+		if err != nil {
+			return err
+		}
+		for _, l := range leafz.Leafs {
+			if l.Name == "us1" && l.ID != before {
+				return nil
+			}
+		}
+		return fmt.Errorf("the hub has no new link of us1: %d links", len(leafz.Leafs))
+	})
+}
+
+// The links of the hub are incoming, one per spoke; a spoke has one outgoing
+// link to the origin.
+func TestFederationLink_Links(t *testing.T) {
+	tree := startFederationTree(t)
+
+	hub := tree.eu.FederationLinks()
+	must.Len(t, 2, hub)
+	must.Eq(t, "ap", hub[0].Region)
+	must.Eq(t, "us", hub[1].Region)
+	for i, peer := range []string{"ap1", "us1"} {
+		must.False(t, hub[i].Outgoing)
+		must.Eq(t, peer, hub[i].Server)
+		must.StrHasPrefix(t, "127.0.0.1:", hub[i].Address)
+		must.NotEq(t, "", hub[i].RTT)
+	}
+
+	spoke := tree.us.FederationLinks()
+	must.Len(t, 1, spoke)
+	must.Eq(t, FederationLink{
+		Region:   "eu",
+		Server:   "eu1",
+		Address:  tree.hubAddr,
+		Outgoing: true,
+		RTT:      spoke[0].RTT,
+	}, spoke[0])
+}
+
+// An equal remote is no change: the links stay and the clients of the bus
+// are not reconnected. A changed one is a reload, which reconnects them.
+func TestFederationLink_SetRemoteUnchanged(t *testing.T) {
+	tree := startFederationTree(t)
+	_, port, err := net.SplitHostPort(tree.hubAddr)
+	must.NoError(t, err)
+	urls := []string{"us@" + tree.hubAddr, "us@localhost:" + port}
+
+	// A changed remote: the reload reconnects the client.
+	changed, err := tree.us.Connect(nats.ReconnectWait(20 * time.Millisecond))
+	must.NoError(t, err)
+	defer changed.Close()
+	must.NoError(t, tree.us.SetFederationRemote(&FederationRemote{Origin: "eu", URLs: urls}))
+	eventually(t, federationLinkTimeout, func() error {
+		if changed.Stats().Reconnects == 0 || !changed.IsConnected() {
+			return fmt.Errorf("%v, %d reconnects", changed.Status(), changed.Stats().Reconnects)
+		}
+		return nil
+	})
+	waitFederationLeafs(t, tree.us, 1)
+	waitFederationLeafs(t, tree.eu, 2)
+
+	hubSide := federationLeafID(t, tree.eu, "us1")
+	kept, err := tree.us.Connect()
+	must.NoError(t, err)
+	defer kept.Close()
+	must.NoError(t, kept.Flush())
+
+	reordered := &FederationRemote{Origin: "eu", URLs: []string{urls[1], urls[0]}}
+	must.NoError(t, tree.us.SetFederationRemote(reordered))
+	time.Sleep(time.Second)
+	must.NoError(t, kept.Flush())
+	must.Eq(t, uint64(0), kept.Stats().Reconnects)
+	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
+}

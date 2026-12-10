@@ -24,6 +24,10 @@ const (
 	KindWorkload = "workload"
 	// KindLeaf is a NATS server attached as a leaf node with an ACL token.
 	KindLeaf = "leaf"
+	// KindFederation is a server of another region of the federation,
+	// attached as a leaf node into the account FEDERATION
+	// (FederationLinkGrant).
+	KindFederation = "federation"
 )
 
 // Credentials are what a connection presented in its CONNECT message.
@@ -48,12 +52,14 @@ type Credentials struct {
 
 // Grant is what an authenticated connection may do.
 type Grant struct {
-	// Kind is KindNode, KindToken or KindWorkload (KindInternal for the
-	// server's own connections).
+	// Kind is KindNode, KindToken or KindWorkload, KindLeaf or
+	// KindFederation for a leaf node (KindInternal for the server's own
+	// connections).
 	Kind string
 
 	// Name identifies the connection in the status: the node ID, the
-	// token accessor ID, or <allocation ID>/<task> of a workload identity.
+	// token accessor ID, <allocation ID>/<task> of a workload identity, or
+	// the region of a federation link.
 	Name string
 
 	// All grants every subject of the bus.
@@ -162,8 +168,10 @@ func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 		}
 		grant = g
 	}
-	if creds.Leaf != (grant.Kind == KindLeaf) {
-		s.logger.Warn("bus connection refused: a leaf node connection needs a leaf grant, and only a leaf node gets one",
+	// A leaf node holds a leaf grant (a change data capture reader) or a
+	// federation link, and only a leaf node holds one of them.
+	if creds.Leaf != (grant.Kind == KindLeaf || grant.Kind == KindFederation) {
+		s.logger.Warn("bus connection refused: a leaf node connection needs a leaf or federation grant, and only a leaf node gets one",
 			"identity", grant.Kind+":"+grant.Name, "remote", addrString(creds.Remote))
 		return false
 	}

@@ -66,13 +66,17 @@ type Server struct {
 	storeAside bool
 
 	// nsLock guards the embedded server, replaced when the bus becomes
-	// clustered. ns, opts, clustered and the TLS of config change only under
-	// routesLock as well, so a holder of routesLock reads them without
-	// nsLock; opts is used under routesLock only.
+	// clustered. ns, opts, clustered, fedRemote and the TLS of config change
+	// only under routesLock as well, so a holder of routesLock reads them
+	// without nsLock; opts is used under routesLock only.
 	nsLock    sync.RWMutex
 	ns        *natsserver.Server
 	opts      *natsserver.Options
 	clustered bool
+
+	// fedRemote is the leaf node remote of the account FEDERATION
+	// (SetFederationRemote); nil without one.
+	fedRemote *FederationRemote
 
 	// registerLock serializes the limit check and the registration of a
 	// connection in its account (clientAuth.Check).
@@ -235,6 +239,10 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 			opts.LeafNode.TLSTimeout = 5
 		}
 	}
+	// A server started clustered keeps the remote of the federation.
+	if opts.LeafNode.Remotes, err = s.federationRemotes(); err != nil {
+		return nil, nil, err
+	}
 
 	ns, err := natsserver.NewServer(opts)
 	if err != nil {
@@ -373,7 +381,9 @@ var ErrTLSNeedsRestart = errors.New("bus: turning TLS on or off needs a restart"
 // connections made from now on use them. The open connections are checked
 // against them, and those a new handshake would refuse (a certificate of a
 // distrusted or removed CA) are closed; the others keep the TLS they were
-// made with. A bus that becomes clustered later starts with them.
+// made with. A bus that becomes clustered later starts with them. The
+// federation remote is kept as it is: its TLS configuration is replaced by
+// SetFederationRemote.
 func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()
