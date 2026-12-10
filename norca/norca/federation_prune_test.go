@@ -26,6 +26,53 @@ func pruneDigest(c string) string {
 	return "sha256:" + strings.Repeat(c, 64)
 }
 
+// TestFederation_PruneRefusesInvalidPointer checks that a value on current
+// that decodes but is no pointer (a JetStream API answer that reached the key)
+// stops the pruning: nothing is removed.
+func TestFederation_PruneRefusesInvalidPointer(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	obs, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+
+	var names []string
+	for v := uint64(1); v <= 12; v++ {
+		name := structs.FederationObjectName(1, v, pruneDigest("a"))
+		names = append(names, name)
+		_, err := obs.PutBytes(ctx, name, []byte("package"))
+		must.NoError(t, err)
+	}
+	_, err = kv.Put(ctx, structs.FederationCurrentKey,
+		[]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"X"}}`))
+	must.NoError(t, err)
+
+	removed, _, err := pruneFederation(ctx, js, nil, hclog.NewNullLogger())
+	must.Error(t, err)
+	must.SliceEmpty(t, removed)
+	for _, name := range names {
+		_, err := obs.GetBytes(ctx, name)
+		must.NoError(t, err, must.Sprintf("object %s", name))
+	}
+}
+
 // TestFederation_PruneKeepsCurrentObject checks that the object the key
 // current names survives when it is outside the newest ten and not pinned.
 func TestFederation_PruneKeepsCurrentObject(t *testing.T) {

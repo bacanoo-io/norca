@@ -128,6 +128,11 @@ func currentFederationObject(ctx context.Context, configStream jetstream.Stream)
 		// names is not known.
 		return "", fmt.Errorf("decoding the federation pointer: %w", err)
 	}
+	// JSON that is no pointer (a JetStream API answer that reached the key)
+	// decodes into a zero value: it must not pass for "no object to keep".
+	if err := pointer.Validate(); err != nil {
+		return "", fmt.Errorf("the federation pointer is not valid: %w", err)
+	}
 	return pointer.Object, nil
 }
 
