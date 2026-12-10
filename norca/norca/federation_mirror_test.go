@@ -1624,6 +1624,61 @@ func waitFederationLog(t *testing.T, logs federationLogs, region string, from in
 	return lines
 }
 
+// wakeFederationRegion wakes the reconcile of every server of a region, for a
+// test whose region runs its loop only when woken. Only the leader's loop
+// takes the signal at once; a follower keeps it for when it leads.
+func wakeFederationRegion(servers []*Server) {
+	for _, s := range servers {
+		s.signalFederationReconcile()
+	}
+}
+
+// waitFederationLogWoken waits as waitFederationLog does, waking the
+// reconcile of the region's servers on every check.
+func waitFederationLogWoken(t *testing.T, logs federationLogs, servers []*Server, region string, from int, parts ...string) []string {
+	t.Helper()
+	var lines []string
+	waitFederation(t, func() error {
+		wakeFederationRegion(servers)
+		lines = logs.lines(region, parts...)
+		if len(lines) <= from {
+			return fmt.Errorf("the log of %s has %d lines with %q, want more than %d", region, len(lines), parts, from)
+		}
+		return nil
+	})
+	return lines
+}
+
+// driveFederationPasses waits for n passes of the reconcile of s, each begun
+// after the one before, waking a loop that runs only when woken.
+func driveFederationPasses(t *testing.T, s *Server, n int) {
+	t.Helper()
+	for range n {
+		before := s.federation.passes.Load()
+		waitFederation(t, func() error {
+			s.signalFederationReconcile()
+			if got := s.federation.passes.Load(); got < before+2 {
+				return fmt.Errorf("%s: %d passes, want %d", s.config.NodeName, got, before+2)
+			}
+			return nil
+		})
+	}
+}
+
+// quietFederationLoop waits until the reconcile of s, which runs only when
+// woken, makes no pass for half a second: no pass runs, and no signal waits.
+func quietFederationLoop(t *testing.T, s *Server) {
+	t.Helper()
+	waitFederation(t, func() error {
+		before := s.federation.passes.Load()
+		time.Sleep(500 * time.Millisecond)
+		if got := s.federation.passes.Load(); got != before {
+			return fmt.Errorf("%s: %d passes in half a second", s.config.NodeName, got-before)
+		}
+		return nil
+	})
+}
+
 // checkMirrorHoldsSource checks that the mirror of stream that dst sees holds
 // what its source in src holds (mirrorEqualsSource), with as many messages:
 // none lost, none repeated.
@@ -1659,8 +1714,9 @@ func mustLossHealedAtMostOnce(t *testing.T, logs federationLogs, region string, 
 // writeFederationHistory puts the history keys of the versions from to to
 // through js, as putFederationHistory does, from a goroutine other than the
 // test's: it closes started once the key of the version at has been put, or
-// when it stops before, and sends the result to done.
-func writeFederationHistory(ctx context.Context, js jetstream.JetStream, entry []byte, from, to, at uint64, started chan<- struct{}, done chan<- error) {
+// when it stops before, then waits for resume to close before it puts the
+// rest, and sends the result to done.
+func writeFederationHistory(ctx context.Context, js jetstream.JetStream, entry []byte, from, to, at uint64, started chan<- struct{}, resume <-chan struct{}, done chan<- error) {
 	var err error
 	defer func() { done <- err }()
 	signaled := false
@@ -1681,6 +1737,12 @@ func writeFederationHistory(ctx context.Context, js jetstream.JetStream, entry [
 		if v == at {
 			signaled = true
 			close(started)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				err = ctx.Err()
+				return
+			}
 		}
 	}
 }
@@ -1772,8 +1834,8 @@ func TestFederation_ClusteredDurableStepdown(t *testing.T) {
 	must.NoError(t, err)
 	object := structs.FederationObjectName(1, 1, pruneDigest("a"))
 	writes := make(chan error, 2)
-	started := make(chan struct{})
-	go writeFederationHistory(ctx, usJS, historyEntry(t), 1, 50, 10, started, writes)
+	started, resume := make(chan struct{}), make(chan struct{})
+	go writeFederationHistory(ctx, usJS, historyEntry(t), 1, 50, 10, started, resume, writes)
 	go func() {
 		info, err := obs.PutBytes(ctx, object, payload)
 		if err == nil && info.Chunks != 72 {
@@ -1785,6 +1847,7 @@ func TestFederation_ClusteredDurableStepdown(t *testing.T) {
 	federationStepDown(t, usJS, kvStream, durable)
 	federationStepDown(t, usJS, objStream, durable)
 	moveFederationLeader(t, us)
+	close(resume)
 	for range 2 {
 		must.NoError(t, <-writes)
 	}
@@ -1871,12 +1934,15 @@ func TestFederation_ClusteredMirrorStepdown(t *testing.T) {
 	stream := bus.FederationConfigStream
 	leader, err := federationStreamLeader(ctx, usJS, stream)
 	must.NoError(t, err)
+	// The writer stops after the tenth key until the leaders have moved, so
+	// the other 40 keys come in under the new ones.
 	writes := make(chan error, 1)
-	started := make(chan struct{})
-	go writeFederationHistory(ctx, euJS, historyEntry(t), 1, 50, 10, started, writes)
+	started, resume := make(chan struct{}), make(chan struct{})
+	go writeFederationHistory(ctx, euJS, historyEntry(t), 1, 50, 10, started, resume, writes)
 	<-started
 	federationStepDown(t, usJS, stream, "")
 	moveFederationLeader(t, us)
+	close(resume)
 	must.NoError(t, <-writes)
 	waitFederation(t, func() error {
 		got, err := federationStreamLeader(ctx, usJS, stream)
@@ -1911,13 +1977,14 @@ func TestFederation_ClusteredMirrorStepdown(t *testing.T) {
 // waitClusteredFederationMirrors waits until eu, the origin of one server,
 // and us, a region of three, hold the streams of the federation, with three
 // replicas in us; every server of us holds its own link to eu, and eu the
-// three links of us. It wakes the reconcile of eu on every check, for a test
-// that stops its own loop.
+// three links of us. It wakes the reconcile of eu and us on every check, for
+// a test that stops their loops.
 func waitClusteredFederationMirrors(t *testing.T, eu *Server, us []*Server, euJS, usJS jetstream.JetStream, regions []string) {
 	t.Helper()
 	ctx := t.Context()
 	waitFederation(t, func() error {
 		eu.signalFederationReconcile()
+		wakeFederationRegion(us)
 		if err := checkClusteredFederationStreams(ctx, usJS, "us", "eu", regions, 3); err != nil {
 			return err
 		}
@@ -1941,8 +2008,8 @@ func waitClusteredFederationMirrors(t *testing.T, eu *Server, us []*Server, euJS
 }
 
 // The repairs of a mirror hold in a clustered region: us has three servers
-// and R3 mirrors of eu, a region of one server whose reconcile runs only when
-// the test wakes it.
+// and R3 mirrors of eu, a region of one server. The reconciles of both run
+// only when the test wakes them, so the test knows which pass does what.
 //
 //   - A mirror deleted by hand is made again with three replicas, from the
 //     first sequence: its durable is reset to 1 before it is made.
@@ -1953,8 +2020,10 @@ func waitClusteredFederationMirrors(t *testing.T, eu *Server, us []*Server, euJS
 //     replaced the durable with its own, from the first sequence, the
 //     reconcile of us resets that one to the same position. The mirror then
 //     follows new keys, the same stream with every message of its source.
-//   - A message deleted from us's mirror of eu's capacity is a loss: the
-//     mirror is rebuilt once, with three replicas, and holds its source.
+//   - A message deleted from us's mirror of eu's capacity is a loss. The
+//     leader of us sees it on one pass, and then the Raft leadership of us
+//     moves: the loss is reported once in all, by the new leader, and the
+//     mirror rebuilt once, with three replicas, holding its source.
 //   - With the account of us near its limit only when its storage is
 //     counted over every replica, a mirror that reports an error is logged
 //     once, with the account's limit and bus.federation_max_bytes as the
@@ -1967,10 +2036,8 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	logFederationFailure(t, logs, regions...)
 	const usMaxBytes = 4 << 20
 	limits := func(c *Config) {
-		switch c.Region {
-		case "eu":
-			c.FederationReconcileInterval = time.Hour
-		case "us":
+		c.FederationReconcileInterval = time.Hour
+		if c.Region == "us" {
 			c.Bus.FederationMaxBytes = usMaxBytes
 		}
 	}
@@ -1991,6 +2058,7 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	must.NoError(t, usJS.DeleteStream(ctx, kvStream))
 	var remade time.Time
 	waitFederation(t, func() error {
+		wakeFederationRegion(us)
 		_, created, err := federationStreamState(ctx, usJS, kvStream)
 		if err != nil {
 			return err
@@ -2026,6 +2094,7 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	hand.DeliverSubject = bus.FederationDeliverSubject("eu", "us", kvStream) + ".hand"
 	replaceFederationDurable(t, euJS, kvStream, hand)
 	waitFederation(t, func() error {
+		wakeFederationRegion(us)
 		st, err := usJS.Stream(ctx, kvStream)
 		if err != nil {
 			return err
@@ -2039,13 +2108,14 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	must.StrContains(t, warns[len(warns)-1], "account_max_store="+strconv.Itoa(usMaxBytes)+" ")
 	must.StrContains(t, warns[len(warns)-1], "check the link and the source region")
 	// us resets the durable to the sequence after the mirror's last.
-	lines := waitFederationLog(t, logs, "us", resets, reset...)
+	lines := waitFederationLogWoken(t, logs, us, "us", resets, reset...)
 	must.StrContains(t, lines[len(lines)-1], position)
-	resets = len(lines)
 
 	// eu replaces the durable with its own, from the first sequence; while
 	// the mirror still reports the error, us resets the new durable to the
-	// mirror's position too.
+	// mirror's position too. The resets are counted once eu has made the
+	// durable again, and the second after that begins after the first ends,
+	// so it reaches the new durable.
 	waitFederation(t, func() error {
 		eu.signalFederationReconcile()
 		info, err := federationDurableInfo(ctx, euJS, kvStream, durable)
@@ -2058,16 +2128,19 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 		return nil
 	})
 	waitFederationLog(t, logs, "eu", remakes, replaced...)
-	lines = waitFederationLog(t, logs, "us", resets, reset...)
+	resets = len(logs.lines("us", reset...))
+	lines = waitFederationLogWoken(t, logs, us, "us", resets+1, reset...)
 	must.StrContains(t, lines[len(lines)-1], position)
 	putFederationHistory(t, euJS, 6, 8)
 	waitFederation(t, func() error { return checkMirrorHoldsSource(ctx, euJS, usJS, kvStream) })
-	waitFederationLog(t, logs, "us", recovered, healthy...)
+	waitFederationLogWoken(t, logs, us, "us", recovered, healthy...)
 	_, after, err := federationStreamState(ctx, usJS, kvStream)
 	must.NoError(t, err)
 	must.Eq(t, remade, after, must.Sprintf("us made the mirror %s again", kvStream))
 
-	// A lost message of us's mirror of eu's capacity: rebuilt once, R3.
+	// A lost message of us's mirror of eu's capacity: the leader of us sees
+	// it on one pass, the leadership moves, and the mirror is rebuilt once,
+	// R3, with one Warn in all.
 	capacity := bus.FederationCapacityStream("eu")
 	_, err = euJS.Publish(ctx, bus.FederationCapacitySubject("eu"), []byte("capacity of eu"))
 	must.NoError(t, err)
@@ -2080,10 +2153,38 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	must.NoError(t, err)
 	t.Cleanup(func() { _ = updated.Unsubscribe() })
 	must.NoError(t, usJS.Conn().Flush())
+	old := federationRegionLeader(t, us)
+	quietFederationLoop(t, old)
 	st, err := usJS.Stream(ctx, capacity)
 	must.NoError(t, err)
 	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, usJS, capacity, bus.FederationCapacitySubject("eu"))))
+	// One pass of the old leader sees the loss. It is woken again only when
+	// a pass has ended without that line, so no second pass can heal.
+	firstPass := []string{"lacks messages its source holds, checking again on the next pass", "stream=" + capacity + " "}
+	passes := old.federation.passes.Load()
+	old.signalFederationReconcile()
 	waitFederation(t, func() error {
+		got := old.federation.passes.Load()
+		if len(logs.lines("us", firstPass...)) > 0 {
+			return nil
+		}
+		if warns, _ := federationLossWarns(logs, "us", capacity); warns > 0 {
+			return nil // a Warn before the move fails the check below
+		}
+		if got > passes {
+			passes = got
+			old.signalFederationReconcile()
+		}
+		return fmt.Errorf("us: no pass of %s has seen the loss of %s yet", old.config.NodeName, capacity)
+	})
+	losses, heals := federationLossWarns(logs, "us", capacity)
+	must.Zero(t, losses, must.Sprintf("loss Warns of %s in us before the leadership moves", capacity))
+	must.Len(t, 1, logs.lines("us", firstPass...), must.Sprintf("first passes over the loss of %s in us", capacity))
+	leader := moveFederationLeader(t, us)
+	// Every server is woken, the old leader too: a loop of it that still
+	// ran would see the loss a second time, and Warn and rebuild again.
+	waitFederation(t, func() error {
+		wakeFederationRegion(us)
 		_, created, err := federationStreamState(ctx, usJS, capacity)
 		if err != nil {
 			return err
@@ -2096,11 +2197,17 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 		}
 		return checkMirrorHoldsSource(ctx, euJS, usJS, capacity)
 	})
-	waitFederationPasses(t, federationRegionLeader(t, us), 3)
+	losses, heals = federationLossWarns(logs, "us", capacity)
+	must.Eq(t, 1, losses, must.Sprintf("loss Warns of %s in us", capacity))
+	must.Eq(t, 1, heals, must.Sprintf("rebuilds of %s in us", capacity))
+	t.Logf("the loss of %s: %s led, then %s:\n%s", capacity, old.config.NodeName, leader.config.NodeName,
+		strings.Join(logs.lines("us", "lacks messages its source holds", "stream="+capacity+" "), "\n"))
+	wakeFederationRegion(us)
+	driveFederationPasses(t, leader, 3)
 	pending, _, err := updated.Pending()
 	must.NoError(t, err)
 	must.Zero(t, pending, must.Sprintf("updates of the rebuilt mirror %s in us", capacity))
-	losses, heals := federationLossWarns(logs, "us", capacity)
+	losses, heals = federationLossWarns(logs, "us", capacity)
 	must.Eq(t, 1, losses, must.Sprintf("loss Warns of %s in us", capacity))
 	must.Eq(t, 1, heals, must.Sprintf("rebuilds of %s in us", capacity))
 
@@ -2144,11 +2251,11 @@ func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
 	hand.AckPolicy = jetstream.AckExplicitPolicy
 	hand.DeliverSubject = bus.FederationDeliverSubject("eu", "us", capacity) + ".hand"
 	replaceFederationDurable(t, euJS, capacity, hand)
-	full := waitFederationLog(t, logs, "us", 0, errorFull...)
+	full := waitFederationLogWoken(t, logs, us, "us", 0, errorFull...)
 	must.Len(t, 1, full, must.Sprintf("Warns of the error of the mirror %s in us", capacity))
 	must.StrContains(t, full[0], "account_max_store="+strconv.Itoa(usMaxBytes)+" ")
 	must.StrContains(t, full[0], "raise bus.federation_max_bytes")
-	waitFederationPasses(t, federationRegionLeader(t, us), 5)
+	driveFederationPasses(t, federationRegionLeader(t, us), 5)
 	must.Len(t, 1, logs.lines("us", errorFull...), must.Sprintf("Warns of the error of the mirror %s in us", capacity))
 	logs.mustNoLinkViolation(t)
 }
