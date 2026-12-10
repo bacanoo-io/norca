@@ -34,6 +34,8 @@ func TestFederationNames(t *testing.T) {
 	must.Eq(t, "norca.federation.registry.ap", FederationRegistrySubject("ap"))
 	must.Eq(t, "OBJ_fed-packages", FederationPackagesStream)
 	must.Eq(t, "KV_fed-config", FederationConfigStream)
+	must.Eq(t, "FEDM_eu_us", FederationMirrorConsumer("eu", "us"))
+	must.Eq(t, "_NORCA_FEDD.eu.us.KV_fed-config", FederationDeliverSubject("eu", "us", "KV_fed-config"))
 
 	// The mapping moved to structs; the bucket of Rigger is unchanged.
 	must.Eq(t, "NORCA_RIGGER_BUNDLES_a_b", RiggerBundleBucket("a.b"))
@@ -153,6 +155,17 @@ func TestFederationStreamSpec_Configs(t *testing.T) {
 		must.Eq(t, "fed-us", mir.Mirror.Domain)
 		mir = specs[FederationConfigStream].MirrorConfig(1)
 		must.Eq(t, "fed-eu", mir.Mirror.Domain)
+	})
+
+	// Every source and mirror keeps its messages by its limits only: with
+	// WorkQueue or Interest retention an ack of one durable would remove a
+	// message the durables of the other regions still have to deliver, and
+	// WorkQueue allows one consumer only.
+	t.Run("retention is limits", func(t *testing.T) {
+		for name, spec := range specs {
+			must.Eq(t, jetstream.LimitsPolicy, spec.SourceConfig(3).Retention, must.Sprintf("source %s", name))
+			must.Eq(t, jetstream.LimitsPolicy, spec.MirrorConfig(3).Retention, must.Sprintf("mirror %s", name))
+		}
 	})
 }
 

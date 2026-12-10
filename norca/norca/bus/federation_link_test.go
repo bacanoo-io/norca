@@ -4,6 +4,7 @@
 package bus
 
 import (
+	"cmp"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -83,6 +84,317 @@ func TestFederationLinkGrant_Subjects(t *testing.T) {
 		"$JSC.R.>",
 		"_NORCA_FED_INBOX.>",
 	}, one.Publish)
+}
+
+// The durable of a pair has the same configuration on every stream kind.
+func TestFederationDurableConfig(t *testing.T) {
+	t.Parallel()
+
+	streams := []string{
+		FederationPackagesStream,
+		FederationConfigStream,
+		FederationCapacityStream("eu"),
+		FederationRegistryStream("eu"),
+	}
+	for _, stream := range streams {
+		t.Run(stream, func(t *testing.T) {
+			cfg := FederationDurableConfig("eu", "us", stream)
+			must.Eq(t, "FEDM_eu_us", cfg.Durable)
+			must.Eq(t, "FEDM_eu_us", cfg.Name)
+			must.Eq(t, "_NORCA_FEDD.eu.us."+stream, cfg.DeliverSubject)
+			must.Eq(t, FederationDeliverSubject("eu", "us", stream), cfg.DeliverSubject)
+			must.Eq(t, jetstream.DeliverAllPolicy, cfg.DeliverPolicy)
+			must.Eq(t, jetstream.AckFlowControlPolicy, cfg.AckPolicy)
+			must.True(t, cfg.FlowControl)
+			must.Eq(t, time.Second, cfg.IdleHeartbeat)
+			must.Eq(t, time.Duration(0), cfg.AckWait)
+			must.Eq(t, -1, cfg.MaxDeliver)
+			must.Eq(t, 1000, cfg.MaxAckPending)
+			must.Eq(t, FederationDurableMaxAckPending, cfg.MaxAckPending)
+			must.Eq(t, uint64(0), cfg.OptStartSeq)
+			must.Nil(t, cfg.OptStartTime)
+			must.Eq(t, "", cfg.FilterSubject)
+			must.Len(t, 0, cfg.FilterSubjects)
+			must.Len(t, 0, cfg.BackOff)
+			must.Eq(t, time.Duration(0), cfg.InactiveThreshold)
+			must.Eq(t, 0, cfg.Replicas)
+			must.False(t, FederationDurableDiffers(cfg, cfg))
+		})
+	}
+}
+
+func TestFederationDurableDiffers(t *testing.T) {
+	t.Parallel()
+
+	want := FederationDurableConfig("eu", "us", FederationConfigStream)
+	must.False(t, FederationDurableDiffers(want, want))
+
+	// The server fills in what the source leaves out: that is no difference.
+	filled := want
+	filled.Replicas = 3
+	filled.ReplayPolicy = jetstream.ReplayInstantPolicy
+	filled.Description = "set by hand"
+	must.False(t, FederationDurableDiffers(filled, want), must.Sprint("replicas 3 against 0"))
+
+	for _, tt := range []struct {
+		name string
+		edit func(c *jetstream.ConsumerConfig)
+	}{
+		{"deliver subject", func(c *jetstream.ConsumerConfig) {
+			c.DeliverSubject = FederationDeliverSubject("eu", "ap", FederationConfigStream)
+		}},
+		{"deliver new", func(c *jetstream.ConsumerConfig) { c.DeliverPolicy = jetstream.DeliverNewPolicy }},
+		{"start sequence", func(c *jetstream.ConsumerConfig) {
+			c.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+			c.OptStartSeq = 5
+		}},
+		{"ack explicit", func(c *jetstream.ConsumerConfig) { c.AckPolicy = jetstream.AckExplicitPolicy }},
+		{"no flow control", func(c *jetstream.ConsumerConfig) { c.FlowControl = false }},
+		{"heartbeat", func(c *jetstream.ConsumerConfig) { c.IdleHeartbeat = 5 * time.Second }},
+		{"ack wait", func(c *jetstream.ConsumerConfig) { c.AckWait = 30 * time.Second }},
+		{"max deliver 5", func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 5 }},
+		{"max ack pending 10", func(c *jetstream.ConsumerConfig) { c.MaxAckPending = 10 }},
+		{"filter subject", func(c *jetstream.ConsumerConfig) { c.FilterSubject = "$KV.fed-config.current" }},
+		{"filter subjects", func(c *jetstream.ConsumerConfig) {
+			c.FilterSubjects = []string{"$KV.fed-config.current"}
+		}},
+		{"back-off", func(c *jetstream.ConsumerConfig) { c.BackOff = []time.Duration{time.Second} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			have := FederationDurableConfig("eu", "us", FederationConfigStream)
+			tt.edit(&have)
+			must.True(t, FederationDurableDiffers(have, want))
+		})
+	}
+
+	t.Run("replicas the source sets", func(t *testing.T) {
+		r3 := want
+		r3.Replicas = 3
+		must.True(t, FederationDurableDiffers(want, r3), must.Sprint("replicas 0 against 3"))
+		must.False(t, FederationDurableDiffers(r3, r3))
+	})
+}
+
+// federationPairOrder orders pairs by source, destination and stream.
+func federationPairOrder(a, b FederationPair) int {
+	return cmp.Or(cmp.Compare(a.Src, b.Src), cmp.Compare(a.Dst, b.Dst), cmp.Compare(a.Stream, b.Stream))
+}
+
+func TestFederationLinkPlan_Pairs(t *testing.T) {
+	t.Parallel()
+
+	pairs := NewFederationLinkPlan([]string{"eu", "us", "ap"}).Pairs()
+	must.Len(t, 24, pairs)
+	must.True(t, slices.IsSortedFunc(pairs, federationPairOrder))
+
+	perPair := map[[2]string]int{}
+	for _, p := range pairs {
+		must.NotEq(t, p.Src, p.Dst)
+		must.SliceContains(t, []string{
+			FederationPackagesStream,
+			FederationConfigStream,
+			FederationCapacityStream(p.Src),
+			FederationRegistryStream(p.Src),
+		}, p.Stream, must.Sprintf("pair %s %s", p.Src, p.Dst))
+		perPair[[2]string{p.Src, p.Dst}]++
+	}
+	must.MapLen(t, 6, perPair)
+	for k, n := range perPair {
+		must.Eq(t, 4, n, must.Sprintf("pair %v", k))
+	}
+
+	find := func(src, dst, stream string) FederationPair {
+		t.Helper()
+		i := slices.IndexFunc(pairs, func(p FederationPair) bool {
+			return p.Src == src && p.Dst == dst && p.Stream == stream
+		})
+		must.NonNegative(t, i, must.Sprintf("pair %s %s %s", src, dst, stream))
+		return pairs[i]
+	}
+	must.Eq(t, FederationPair{
+		Src:        "ap",
+		Dst:        "us",
+		Stream:     "FED_REGISTRY_ap",
+		Reset:      "$JS.fed-ap.API.CONSUMER.RESET.FED_REGISTRY_ap.FEDM_ap_us",
+		LocalReset: "$JS.API.CONSUMER.RESET.FED_REGISTRY_ap.FEDM_ap_us",
+		FC:         "$JS.FC.FED_REGISTRY_ap.FEDM_ap_us.*",
+		Deliver:    "_NORCA_FEDD.ap.us.FED_REGISTRY_ap",
+		Info:       "$JS.fed-ap.API.STREAM.INFO.FED_REGISTRY_ap",
+		LocalInfo:  "$JS.API.STREAM.INFO.FED_REGISTRY_ap",
+	}, find("ap", "us", "FED_REGISTRY_ap"))
+	kv := find("eu", "us", "KV_fed-config")
+	must.Eq(t, "$JS.fed-eu.API.STREAM.INFO.KV_fed-config", kv.Info)
+	must.Eq(t, "$JS.fed-eu.API.CONSUMER.RESET.KV_fed-config.FEDM_eu_us", kv.Reset)
+	must.Eq(t, "_NORCA_FEDD.eu.us.KV_fed-config", kv.Deliver)
+
+	// The regions are sorted and deduplicated.
+	must.Eq(t, pairs, NewFederationLinkPlan([]string{"ap", "eu", "us", "eu"}).Pairs())
+
+	// One region has no pair.
+	must.Len(t, 0, NewFederationLinkPlan([]string{"eu"}).Pairs())
+}
+
+func TestFederationLinkPlan_Grant(t *testing.T) {
+	t.Parallel()
+
+	g := NewFederationLinkPlan([]string{"eu", "us", "ap"}).Grant("us")
+	must.Eq(t, KindFederation, g.Kind)
+	must.Eq(t, "us", g.Name)
+	must.Eq(t, FederationLinkAccountName, g.Account)
+	must.Eq(t, "FEDLINK", g.Account)
+	must.False(t, g.All)
+	must.Eq(t, "", g.Inbox)
+
+	for _, s := range []string{
+		"$JS.fed-eu.API.CONSUMER.RESET.KV_fed-config.FEDM_eu_us",
+		"$JS.fed-ap.API.STREAM.INFO.FED_CAPACITY_ap",
+		"$JS.FC.OBJ_fed-packages.FEDM_eu_us.*",
+		"_NORCA_FEDD.us.>",
+		"_R_.>",
+	} {
+		must.SliceContains(t, g.Publish, s)
+	}
+	for _, s := range []string{
+		"$JS.fed-us.API.>",
+		"_NORCA_FEDD.*.us.>",
+		"$JS.FC.KV_fed-config.FEDM_us_ap.*",
+		"_R_.>",
+	} {
+		must.SliceContains(t, g.Subscribe, s)
+	}
+	// The durables of the other pairs are not the peer's.
+	for _, list := range [][]string{g.Publish, g.Subscribe} {
+		must.SliceNotContains(t, list, "$JS.fed-eu.API.CONSUMER.RESET.KV_fed-config.FEDM_eu_ap")
+		must.SliceNotContains(t, list, "$JS.FC.KV_fed-config.FEDM_eu_ap.*")
+		for _, s := range list {
+			for _, gone := range []string{"CREATE", "DELETE", "$JS.M", "$JSC.R", "_NORCA_FED_INBOX"} {
+				must.StrNotContains(t, s, gone)
+			}
+		}
+		must.True(t, slices.IsSorted(list))
+	}
+	// Two other regions with four streams each: a reset, an info read and
+	// the flow control for each stream, plus the own deliveries and the
+	// replies. The flow control of the own four streams for two regions,
+	// plus the own domain, the deliveries to the region and the replies.
+	must.Len(t, 26, g.Publish)
+	must.Len(t, 11, g.Subscribe)
+
+	must.Eq(t, FederationLinkDeny(), g.PublishDeny)
+	must.Eq(t, FederationLinkDeny(), g.SubscribeDeny)
+
+	must.True(t, g.Equal(NewFederationLinkPlan([]string{"ap", "eu", "us"}).Grant("us")))
+	must.False(t, g.Equal(NewFederationLinkPlan([]string{"eu", "us"}).Grant("us")))
+}
+
+func TestFederationLinkPlan_Accounts(t *testing.T) {
+	t.Parallel()
+
+	a := NewFederationLinkPlan([]string{"eu", "us", "ap"}).Accounts("eu")
+
+	// The sources of eu, for two other regions: a reset and a flow control
+	// per durable, one info read per stream.
+	must.Len(t, 8+8+4, a.ServiceExports)
+	must.SliceContains(t, a.ServiceExports, "$JS.API.CONSUMER.RESET.KV_fed-config.FEDM_eu_us")
+	must.SliceContains(t, a.ServiceExports, "$JS.FC.FED_CAPACITY_eu.FEDM_eu_ap.*")
+	must.SliceContains(t, a.ServiceExports, "$JS.API.STREAM.INFO.OBJ_fed-packages")
+	must.Len(t, 8, a.StreamExports)
+	must.SliceContains(t, a.StreamExports, "_NORCA_FEDD.eu.ap.FED_REGISTRY_eu")
+
+	// The mirrors in eu of the two other regions: a reset, a flow control
+	// and an info read per durable.
+	must.Len(t, 8+8+8, a.ServiceImports)
+	must.SliceContains(t, a.ServiceImports, "$JS.fed-us.API.CONSUMER.RESET.FED_CAPACITY_us.FEDM_us_eu")
+	must.SliceContains(t, a.ServiceImports, "$JS.FC.KV_fed-config.FEDM_ap_eu.*")
+	must.SliceContains(t, a.ServiceImports, "$JS.fed-ap.API.STREAM.INFO.KV_fed-config")
+	must.Len(t, 8, a.StreamImports)
+	must.SliceContains(t, a.StreamImports, "_NORCA_FEDD.us.eu.OBJ_fed-packages")
+
+	for _, list := range [][]string{a.ServiceExports, a.StreamExports, a.ServiceImports, a.StreamImports} {
+		must.True(t, slices.IsSorted(list))
+		must.Eq(t, len(list), len(slices.Compact(slices.Clone(list))))
+	}
+
+	// The same entries for the same set of regions; none for one region.
+	must.Eq(t, a, NewFederationLinkPlan([]string{"us", "ap", "eu", "us"}).Accounts("eu"))
+	one := NewFederationLinkPlan([]string{"eu"}).Accounts("eu")
+	must.Len(t, 0, one.ServiceExports)
+	must.Len(t, 0, one.ServiceImports)
+}
+
+// Every subject a link carries for a pair is in the grants of both ends and
+// in the accounts of both regions, and in no grant of another region: one
+// missing subject closes the whole link, one extra hands a region the
+// traffic of another pair.
+func TestFederationLinkPlan_Complete(t *testing.T) {
+	t.Parallel()
+
+	regions := []string{"eu", "us", "ap"}
+	plan := NewFederationLinkPlan(regions)
+	grants := map[string]*Grant{}
+	accounts := map[string]FederationLinkAccounts{}
+	for _, r := range regions {
+		grants[r] = plan.Grant(r)
+		accounts[r] = plan.Accounts(r)
+	}
+
+	// covered reports whether an entry of the list matches the subject; a
+	// subject with a wildcard last token is sampled with x1.
+	covered := func(list []string, subject string) bool {
+		if s, ok := strings.CutSuffix(subject, ".*"); ok {
+			subject = s + ".x1"
+		}
+		return slices.ContainsFunc(list, func(filter string) bool {
+			return natsserver.SubjectMatchesFilter(subject, filter)
+		})
+	}
+
+	for _, p := range plan.Pairs() {
+		pair := fmt.Sprintf("%s to %s, %s", p.Src, p.Dst, p.Stream)
+
+		// The requests and answers of the mirror go from Dst to Src.
+		for _, req := range []struct{ what, remote, local string }{
+			{"reset", p.Reset, p.LocalReset},
+			{"flow control", p.FC, p.FC},
+			{"info", p.Info, p.LocalInfo},
+		} {
+			must.True(t, covered(grants[p.Dst].Publish, req.remote), must.Sprintf("%s: %s publish of %s", pair, req.what, p.Dst))
+			must.True(t, covered(grants[p.Src].Subscribe, req.remote), must.Sprintf("%s: %s subscribe of %s", pair, req.what, p.Src))
+			must.True(t, covered(accounts[p.Src].ServiceExports, req.local), must.Sprintf("%s: %s export of %s", pair, req.what, p.Src))
+			must.True(t, covered(accounts[p.Dst].ServiceImports, req.remote), must.Sprintf("%s: %s import of %s", pair, req.what, p.Dst))
+		}
+
+		// The deliveries go from Src to Dst.
+		must.True(t, covered(grants[p.Src].Publish, p.Deliver), must.Sprintf("%s: delivery publish of %s", pair, p.Src))
+		must.True(t, covered(grants[p.Dst].Subscribe, p.Deliver), must.Sprintf("%s: delivery subscribe of %s", pair, p.Dst))
+		must.True(t, covered(accounts[p.Src].StreamExports, p.Deliver), must.Sprintf("%s: delivery export of %s", pair, p.Src))
+		must.True(t, covered(accounts[p.Dst].StreamImports, p.Deliver), must.Sprintf("%s: delivery import of %s", pair, p.Dst))
+
+		// No other region may answer for Dst or read its deliveries.
+		for _, other := range regions {
+			if other == p.Dst {
+				continue
+			}
+			must.False(t, covered(grants[other].Publish, p.FC), must.Sprintf("%s: flow control publish of %s", pair, other))
+			must.False(t, covered(grants[other].Publish, p.Reset), must.Sprintf("%s: reset publish of %s", pair, other))
+			must.False(t, covered(grants[other].Subscribe, p.Deliver), must.Sprintf("%s: delivery subscribe of %s", pair, other))
+		}
+	}
+
+	// The answers of the service imports come back on _R_ subjects.
+	for r, g := range grants {
+		must.True(t, covered(g.Publish, "_R_.x1"), must.Sprintf("replies publish of %s", r))
+		must.True(t, covered(g.Subscribe, "_R_.x1"), must.Sprintf("replies subscribe of %s", r))
+	}
+}
+
+func TestFederationLinkMappings(t *testing.T) {
+	t.Parallel()
+
+	must.Eq(t, map[string]string{
+		"$JS.fed-us.API.CONSUMER.>": "$JS.API.CONSUMER.>",
+		"$JS.fed-us.API.STREAM.>":   "$JS.API.STREAM.>",
+	}, FederationLinkMappings("us"))
 }
 
 func TestFederationRemote_Equal(t *testing.T) {

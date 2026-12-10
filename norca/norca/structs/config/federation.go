@@ -135,6 +135,7 @@ func (f *FederationConfig) Validate(region string, tlsRPC, aclEnabled bool) erro
 		if !slices.Contains(f.Regions, region) {
 			errs = append(errs, fmt.Errorf("the own region %q is not in federation.regions", region))
 		}
+		errs = append(errs, durableNameCollisions(f.Regions)...)
 	}
 	for i, s := range f.OriginServers {
 		if err := validateLeafAddress(s); err != nil {
@@ -168,6 +169,42 @@ func (f *FederationConfig) Validate(region string, tlsRPC, aclEnabled bool) erro
 		errs = append(errs, errors.New("federation needs acl.enabled: its endpoints need tokens"))
 	}
 	return errors.Join(errs...)
+}
+
+// durableNameCollisions refuses two ordered pairs of regions that join to the
+// same text source + "_" + destination. The bus names the durable consumer a
+// region's mirror follows, and the flow-control subject of that durable,
+// after this text: two pairs with one text would share a durable, and the
+// link grant of one destination would cover the flow control of the other
+// pair. Region names may hold underscores, so a_b to c and a to b_c collide.
+// Regions that are no token or are named twice are refused elsewhere and
+// skipped here.
+func durableNameCollisions(regions []string) []error {
+	var valid []string
+	for _, r := range regions {
+		if r != "" && r == structs.BusAssetToken(r) && !slices.Contains(valid, r) {
+			valid = append(valid, r)
+		}
+	}
+	type pair struct{ src, dst string }
+	seen := make(map[string]pair, len(valid)*len(valid))
+	var errs []error
+	for _, src := range valid {
+		for _, dst := range valid {
+			if src == dst {
+				continue
+			}
+			name := src + "_" + dst
+			first, ok := seen[name]
+			if !ok {
+				seen[name] = pair{src, dst}
+				continue
+			}
+			errs = append(errs, fmt.Errorf("federation.regions: the region pairs (%q, %q) and (%q, %q) both join to %q, "+
+				"which names the durable consumer of a pair: rename a region", first.src, first.dst, src, dst, name))
+		}
+	}
+	return errs
 }
 
 // LeafURLScheme is the one URL scheme an entry of origin_servers may carry

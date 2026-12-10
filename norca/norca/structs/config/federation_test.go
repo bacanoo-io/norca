@@ -24,6 +24,7 @@ func TestFederationConfig_Validate(t *testing.T) {
 		tlsOff     bool
 		aclOff     bool
 		wantErrIn  string
+		alsoErrIn  []string
 		noErrCheck bool
 	}{
 		{name: "ok", noErrCheck: true},
@@ -95,6 +96,16 @@ func TestFederationConfig_Validate(t *testing.T) {
 		{name: "duplicate allowed kind", edit: func(f *FederationConfig) {
 			f.AllowedKinds = []string{"custom", "custom"}
 		}, wantErrIn: "names \"custom\" twice"},
+		// a_b to c and a to b_c both join to a_b_c, the name of a durable
+		// and of its flow control.
+		{name: "durable names collide", edit: func(f *FederationConfig) {
+			f.Origin = "a"
+			f.Regions = []string{"a_b", "c", "a", "b_c"}
+		}, region: "a", wantErrIn: `("a_b", "c")`, alsoErrIn: []string{`("a", "b_c")`, `"a_b_c"`}},
+		{name: "underscore without collision", edit: func(f *FederationConfig) {
+			f.Origin = "ap"
+			f.Regions = []string{"eu-west", "us_east", "ap"}
+		}, region: "ap", noErrCheck: true},
 	}
 
 	for _, tt := range tests {
@@ -113,6 +124,9 @@ func TestFederationConfig_Validate(t *testing.T) {
 				return
 			}
 			must.ErrorContains(t, err, tt.wantErrIn)
+			for _, s := range tt.alsoErrIn {
+				must.ErrorContains(t, err, s)
+			}
 		})
 	}
 
