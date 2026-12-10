@@ -141,10 +141,12 @@ type busFederationTrust struct {
 }
 
 // federationHubState is the TLS state of the last handshake of the remote
-// whose hub certificate was verified, and the origin it was verified for.
+// whose hub certificate was verified, with the origin and the generation of
+// the trust it was verified for.
 type federationHubState struct {
-	origin string
-	cs     tls.ConnectionState
+	origin     string
+	generation uint64
+	cs         tls.ConnectionState
 }
 
 // newBusFederationTrust makes the trust of the links from the agent TLS
@@ -230,7 +232,7 @@ func (t *busFederationTrust) remoteTLS(origin string) *tls.Config {
 		return conf
 	}
 	verify := t.hubVerifier(origin)
-	verified := t.verified
+	verified, generation := t.verified, t.generation
 	conf := &tls.Config{
 		RootCAs:              t.pool,
 		GetClientCertificate: t.getClientCert,
@@ -241,7 +243,7 @@ func (t *busFederationTrust) remoteTLS(origin string) *tls.Config {
 			if err := verify(cs); err != nil {
 				return err
 			}
-			verified.Store(&federationHubState{origin: origin, cs: cs})
+			verified.Store(&federationHubState{origin: origin, generation: generation, cs: cs})
 			return nil
 		},
 	}
@@ -316,7 +318,12 @@ func (s *Server) updateFederationRemote() {
 				TLS:           trust.remoteTLS(cfg.Origin),
 				TLSGeneration: trust.generation,
 			}
-			s.recheckFederationHub(remote, trust)
+			if err := s.recheckFederationHub(remote, trust); err != nil {
+				// Not set: a remote of the new generation would keep the
+				// refused link. The next pass checks the hub again.
+				s.logger.Error("federation: closing the link to a refused hub failed", "error", err)
+				return
+			}
 		}
 	}
 	if err := s.bus.SetFederationRemote(remote); err != nil {
@@ -324,34 +331,45 @@ func (s *Server) updateFederationRemote() {
 	}
 }
 
-// recheckFederationHub checks the hub of the open link again before the
-// remote takes a new TLS generation, or a new origin on the same URLs: NATS
-// gives such a remote its new TLS configuration for the next dial only and
-// keeps the link. The last hub the remote verified is checked with the new
-// trust; when it refuses it (its CA is distrusted now, say), the remote is
-// removed, which closes the link, and the caller sets it again, so the link is
-// dialed under the new configuration. A hub the new trust takes keeps its
-// link. A remote with other URLs is dialed again by NATS anyway.
-func (s *Server) recheckFederationHub(remote *bus.FederationRemote, trust *busFederationTrust) {
-	current := s.bus.FederationRemote()
-	if current == nil || current.Equal(remote) ||
-		!slices.Equal(current.URLs, slices.Sorted(slices.Values(remote.URLs))) {
-		return
-	}
+// recheckFederationHub checks the hub of the open link with the trust of the
+// remote about to be set, when that hub was verified by an older generation
+// of the trust or for another origin: NATS gives a remote its new TLS
+// configuration for the next dial only and keeps the link. It runs on every
+// pass until the hub is checked by the current trust, so a dial under the old
+// configuration that ends after one pass is checked by the next one.
+//
+// A hub the trust takes is recorded as verified by it, and keeps its link.
+// When the trust refuses it (its CA is distrusted now, say), the remote is
+// removed, which closes the link, and the caller sets it again, so the link
+// is dialed under the new configuration. When the removal fails, the error is
+// returned and the hub stays recorded, so the caller must not set the remote
+// (that would keep the link) and the next pass checks again. A remote whose
+// URLs change is dialed again by NATS anyway.
+func (s *Server) recheckFederationHub(remote *bus.FederationRemote, trust *busFederationTrust) error {
 	hub := trust.verified.Load()
-	if hub == nil {
-		return
+	if hub == nil || (hub.generation >= trust.generation && hub.origin == remote.Origin) {
+		return nil
+	}
+	current := s.bus.FederationRemote()
+	if current == nil || !slices.Equal(current.URLs, slices.Sorted(slices.Values(remote.URLs))) {
+		return nil
 	}
 	err := trust.hubVerifier(remote.Origin)(hub.cs)
 	if err == nil {
-		return
+		trust.verified.CompareAndSwap(hub, &federationHubState{
+			origin:     remote.Origin,
+			generation: trust.generation,
+			cs:         hub.cs,
+		})
+		return nil
 	}
 	s.logger.Warn("federation: the TLS configuration refuses the hub of the open link: dialing it again",
 		"origin", remote.Origin, "tls_generation", remote.TLSGeneration, "error", err)
-	trust.verified.CompareAndSwap(hub, nil)
 	if err := s.bus.SetFederationRemote(nil); err != nil {
-		s.logger.Error("federation: removing the leaf remote of the bus failed", "error", err)
+		return fmt.Errorf("removing the leaf remote of the bus: %w", err)
 	}
+	trust.verified.CompareAndSwap(hub, nil)
+	return nil
 }
 
 // reloadFederationTrust replaces the trust of the links after a TLS reload

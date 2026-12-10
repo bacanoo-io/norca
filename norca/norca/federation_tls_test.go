@@ -151,6 +151,7 @@ func TestBusFederationTrust_RemoteTLS(t *testing.T) {
 	last := trust.verified.Load()
 	must.NotNil(t, last)
 	must.Eq(t, "eu", last.origin)
+	must.Eq(t, uint64(3), last.generation)
 	must.True(t, last.cs.PeerCertificates[0].Equal(hub[0]))
 	must.NoError(t, trust.hubVerifier("eu")(last.cs))
 	must.ErrorContains(t, trust.hubVerifier("ap")(last.cs), "bus federation link")
@@ -277,6 +278,11 @@ func TestFederation_RemoteLoopDoesNotReload(t *testing.T) {
 		}
 		if after.TLS == before.TLS {
 			return fmt.Errorf("the remote kept the TLS configuration of before")
+		}
+		// The hub of the open link was checked by the new trust, which took
+		// it: no later pass checks it again.
+		if hub := us.busFedTrust.Load().verified.Load(); hub == nil || hub.generation != generation+1 {
+			return fmt.Errorf("the hub of the link is not recorded as checked by the new trust: %+v", hub)
 		}
 		return nil
 	})
