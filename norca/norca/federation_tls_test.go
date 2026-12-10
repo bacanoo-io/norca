@@ -255,14 +255,18 @@ func TestFederation_ReloadRevalidatesLinks(t *testing.T) {
 	servers := startFederationRegions(t, "eu", "eu", "us", "ap")
 	waitFederationTree(t, servers, "eu")
 	eu := servers["eu"]
+	// The revalidate loop checks every connection at its first tick, after
+	// busRevalidateInterval, then only on a change of the ACL objects or
+	// nodes, or every busRevalidateFullInterval: the reload comes after the
+	// first tick, so that only the reload can close the links in time.
+	time.Sleep(busRevalidateInterval + 2*time.Second)
 	usLink := federationLinkID(t, eu, "us")
 
 	cfg := eu.GetConfig().Copy()
 	cfg.Federation = &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
 	must.NoError(t, eu.Reload(cfg))
 
-	// Sooner than the full check of the connections, every minute.
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		links := eu.bus.FederationLinks()
 		if len(links) == 1 && links[0].Region == "us" && links[0].ID != usLink {
