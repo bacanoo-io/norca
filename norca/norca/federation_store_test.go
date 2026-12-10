@@ -236,3 +236,132 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 	must.NoError(t, err)
 	waitFederationObject(t, js["us"], "us", third, []byte("third package"))
 }
+
+// federationMirrorGeneration checks that the mirror of name that js sees
+// records the generation of its source, and returns its info.
+func federationMirrorGeneration(ctx context.Context, js jetstream.JetStream, region, name, generation string) (*jetstream.StreamInfo, error) {
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %s: %w", region, name, err)
+	}
+	info := stream.CachedInfo()
+	if got := info.Config.Metadata[bus.MetaFederationSourceGeneration]; got != generation {
+		return nil, fmt.Errorf("%s: %s records the source generation %q, want %q", region, name, got, generation)
+	}
+	return info, nil
+}
+
+// A capacity source that is deleted and made again starts its sequences anew,
+// so a mirror that kept the old ones would drop its messages. The leader of the
+// source's region makes it again with a new generation; the leader of every
+// region that mirrors it sees the new generation, makes its mirror again and
+// records the new generation, and the mirror holds the first message of the
+// new source as sequence 1. A mirror that lost its record of the generation
+// records it again and stays as it is.
+func TestFederation_GenerationRecreatesMirror(t *testing.T) {
+	regions := []string{"eu", "us"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	eu, us := servers["eu"], servers["us"]
+	waitFederationStreams(t, servers, js, "eu", regions)
+
+	name := bus.FederationCapacityStream("us")
+	subject := bus.FederationCapacitySubject("us")
+
+	// The source has a generation, and eu's mirror records it.
+	meta, err := federationStreamMeta(ctx, js["us"], name)
+	must.NoError(t, err)
+	first := meta[bus.MetaFederationGeneration]
+	must.NotEq(t, "", first, must.Sprintf("%s in us has no generation", name))
+	waitFederation(t, func() error {
+		_, err := federationMirrorGeneration(ctx, js["eu"], "eu", name, first)
+		return err
+	})
+
+	// Three reports of us; eu's mirror reaches the sequence 3.
+	for i := 1; i <= 3; i++ {
+		ack, err := js["us"].Publish(ctx, subject, []byte("old "+strconv.Itoa(i)))
+		must.NoError(t, err)
+		must.Eq(t, uint64(i), ack.Sequence)
+	}
+	waitFederation(t, func() error {
+		state, _, err := federationStreamState(ctx, js["eu"], name)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if state.LastSeq != 3 {
+			return fmt.Errorf("eu: %s has last sequence %d, want 3", name, state.LastSeq)
+		}
+		return nil
+	})
+	_, created, err := federationStreamState(ctx, js["eu"], name)
+	must.NoError(t, err)
+
+	// The record of the generation is lost: eu's leader records it again,
+	// and the mirror stays, with its sequences.
+	must.NoError(t, updateFederationStream(ctx, js["eu"], name, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationSourceGeneration)
+	}))
+	waitFederation(t, func() error {
+		eu.signalFederationReconcile()
+		info, err := federationMirrorGeneration(ctx, js["eu"], "eu", name, first)
+		if err != nil {
+			return err
+		}
+		if !info.Created.Equal(created) || info.State.LastSeq != 3 {
+			return fmt.Errorf("eu: %s was created %v with last sequence %d, want %v and 3",
+				name, info.Created, info.State.LastSeq, created)
+		}
+		return nil
+	})
+
+	// The source is deleted; the leader of us makes it again with a new
+	// generation, and its first report has the sequence 1.
+	must.NoError(t, js["us"].DeleteStream(ctx, name))
+	var second string
+	waitFederation(t, func() error {
+		us.signalFederationReconcile()
+		meta, err := federationStreamMeta(ctx, js["us"], name)
+		if err != nil {
+			return fmt.Errorf("us: %s: %w", name, err)
+		}
+		second = meta[bus.MetaFederationGeneration]
+		if second == "" || second == first {
+			return fmt.Errorf("us: %s has the generation %q, want a new one (old %q)", name, second, first)
+		}
+		return nil
+	})
+	ack, err := js["us"].Publish(ctx, subject, []byte("new"))
+	must.NoError(t, err)
+	must.Eq(t, uint64(1), ack.Sequence)
+
+	// eu's mirror is made again, records the new generation, and holds the
+	// new report as sequence 1; it is a mirror of the domain of us, without
+	// subjects and with the replicas of the bus.
+	waitFederation(t, func() error {
+		eu.signalFederationReconcile()
+		info, err := federationMirrorGeneration(ctx, js["eu"], "eu", name, second)
+		if err != nil {
+			return err
+		}
+		if !info.Created.After(created) {
+			return fmt.Errorf("eu: %s was created %v, want a new mirror (old %v)", name, info.Created, created)
+		}
+		if info.State.FirstSeq != 1 || info.State.LastSeq != 1 {
+			return fmt.Errorf("eu: %s holds the sequences %d to %d, want 1 to 1", name, info.State.FirstSeq, info.State.LastSeq)
+		}
+		stream, err := js["eu"].Stream(ctx, name)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		msg, err := stream.GetLastMsgForSubject(ctx, subject)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if msg.Sequence != 1 || string(msg.Data) != "new" {
+			return fmt.Errorf("eu: the last report of us is %d %q, want 1 %q", msg.Sequence, msg.Data, "new")
+		}
+		return checkFederationStreams(ctx, eu, js["eu"], "eu", regions)
+	})
+}

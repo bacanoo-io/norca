@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
@@ -208,4 +209,77 @@ func TestFederation_UpdateKeepsMetadata(t *testing.T) {
 	must.NoError(t, err)
 	_, err = ensureFederationSource(t.Context(), js, mirror, 1)
 	must.ErrorIs(t, err, errFederationMirror)
+}
+
+// TestFederation_SourceGeneration checks that the capacity and registry
+// sources are made with a generation each, and the packages and the config
+// without; that a further pass keeps them; that a source without one gets a
+// new one; and that federationSourceGeneration reads it over the domain of
+// the region (the server's own domain stands in for another region), and
+// reports a region nobody serves as an error.
+func TestFederation_SourceGeneration(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	generations := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, spec := range bus.FederationStreamSpecs("eu", []string{"eu"}) {
+			stream, err := js.Stream(ctx, spec.Name)
+			must.NoError(t, err)
+			out[spec.Name] = stream.CachedInfo().Config.Metadata[bus.MetaFederationGeneration]
+		}
+		return out
+	}
+	capacity, registry := bus.FederationCapacityStream("eu"), bus.FederationRegistryStream("eu")
+
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	first := generations()
+	must.NotEq(t, "", first[capacity])
+	must.NotEq(t, "", first[registry])
+	must.NotEq(t, first[capacity], first[registry])
+	must.Eq(t, "", first[bus.FederationPackagesStream])
+	must.Eq(t, "", first[bus.FederationConfigStream])
+
+	// A further pass keeps them.
+	must.NoError(t, s.reconcileFederation(ctx, js, fed))
+	must.Eq(t, first, generations())
+
+	// A source without a generation gets a new one; the other keeps its own.
+	must.NoError(t, updateFederationStream(ctx, js, registry, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationGeneration)
+	}))
+	must.Eq(t, "", generations()[registry])
+	must.NoError(t, s.reconcileFederation(ctx, js, fed))
+	second := generations()
+	must.NotEq(t, "", second[registry])
+	must.NotEq(t, first[registry], second[registry])
+	must.Eq(t, first[capacity], second[capacity])
+
+	// Read over the domain of the region.
+	spec := bus.FederationStreamSpecs("eu", []string{"eu"})[2]
+	must.Eq(t, capacity, spec.Name)
+	got, err := federationSourceGeneration(ctx, js, spec)
+	must.NoError(t, err)
+	must.Eq(t, first[capacity], got)
+
+	// Nobody serves the domain of zz.
+	spec.SourceRegion = "zz"
+	got, err = federationSourceGeneration(ctx, js, spec)
+	must.ErrorIs(t, err, nats.ErrNoResponders)
+	must.Eq(t, "", got)
 }
