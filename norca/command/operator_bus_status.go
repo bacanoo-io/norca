@@ -4,6 +4,7 @@
 package command
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -125,6 +126,7 @@ func formatBusStatus(st *api.BusStatus) string {
 		fmt.Sprintf("Cluster Port|%d", st.ClusterPort),
 		fmt.Sprintf("Leaf Node Port|%s", leafNodePort(st.LeafNodePort)),
 		fmt.Sprintf("TLS|%t", st.TLS),
+		fmt.Sprintf("JetStream Domain|%s", cmp.Or(st.Domain, "<none>")),
 		fmt.Sprintf("Started|%s", formatTime(st.Started)),
 	}))
 
@@ -147,7 +149,7 @@ func formatBusStatus(st *api.BusStatus) string {
 
 	if js := st.JetStream; js != nil && len(js.StreamDetails) > 0 {
 		b.WriteString("\n\n[bold]Streams[reset]\n")
-		rows := []string{"Name|Replicas|Leader|Messages|Size|Max Age|Max Bytes"}
+		rows := []string{"Name|Account|Replicas|Leader|Messages|Size|Max Age|Max Bytes"}
 		for _, s := range js.StreamDetails {
 			maxAge, maxBytes := "unlimited", "unlimited"
 			if s.MaxAge > 0 {
@@ -156,8 +158,8 @@ func formatBusStatus(st *api.BusStatus) string {
 			if s.MaxBytes > 0 {
 				maxBytes = humanize.IBytes(uint64(s.MaxBytes))
 			}
-			rows = append(rows, fmt.Sprintf("%s|%d|%s|%d|%s|%s|%s",
-				s.Name, s.Replicas, s.Leader, s.Messages, humanize.IBytes(s.Bytes), maxAge, maxBytes))
+			rows = append(rows, fmt.Sprintf("%s|%s|%d|%s|%d|%s|%s|%s",
+				s.Name, s.Account, s.Replicas, s.Leader, s.Messages, humanize.IBytes(s.Bytes), maxAge, maxBytes))
 		}
 		b.WriteString(formatList(rows))
 	}
@@ -175,6 +177,21 @@ func formatBusStatus(st *api.BusStatus) string {
 			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s", r.Server, r.Address, dir, r.RTT))
 		}
 		b.WriteString(formatList(rows))
+	}
+
+	if len(st.FederationLinks) > 0 {
+		b.WriteString("\n\n[bold]Federation Links[reset]\n")
+		rows := []string{"Region|Server|Address|Direction|RTT"}
+		for _, l := range st.FederationLinks {
+			dir := "in"
+			if l.Outgoing {
+				dir = "out"
+			}
+			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s|%s", l.Region, l.Server, l.Address, dir, l.RTT))
+		}
+		b.WriteString(formatList(rows))
+	} else {
+		b.WriteString("\n\nNo federation links")
 	}
 
 	if conns := st.Connections; conns != nil {

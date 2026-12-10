@@ -38,6 +38,17 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		},
 	}
 
+	st.FederationLinks = []*structs.BusFederationLink{}
+	for _, l := range s.FederationLinks() {
+		st.FederationLinks = append(st.FederationLinks, &structs.BusFederationLink{
+			Region:   l.Region,
+			Server:   l.Server,
+			Address:  l.Address,
+			Outgoing: l.Outgoing,
+			RTT:      l.RTT,
+		})
+	}
+
 	routez, err := ns.Routez(nil)
 	if err != nil {
 		return nil, err
@@ -66,6 +77,7 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 			Messages:   jsz.Messages,
 			Bytes:      jsz.Bytes,
 		}
+		st.Domain = jsz.Config.Domain
 		if jsz.Meta != nil {
 			js.MetaLeader = jsz.Meta.Leader
 			js.ClusterSize = jsz.Meta.Size
@@ -75,7 +87,9 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		}
 		for _, acc := range jsz.AccountDetails {
 			for _, sd := range acc.Streams {
-				js.StreamDetails = append(js.StreamDetails, busStream(&sd, s.config.ServerName))
+				stream := busStream(&sd, s.config.ServerName)
+				stream.Account = acc.Name
+				js.StreamDetails = append(js.StreamDetails, stream)
 			}
 		}
 		st.JetStream = js
@@ -86,8 +100,13 @@ func (s *Server) Status() (*structs.BusStatus, error) {
 		return nil, err
 	}
 	conns := st.Connections
+	// The leaves of CDC readers; the links of FEDERATION are listed apart.
 	if leafz, err := ns.Leafz(nil); err == nil {
-		conns.Leaves = len(leafz.Leafs)
+		for _, l := range leafz.Leafs {
+			if l.Account != FederationAccountName {
+				conns.Leaves++
+			}
+		}
 	}
 	for _, c := range connz.Conns {
 		conns.Total++

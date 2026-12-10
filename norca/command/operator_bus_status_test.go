@@ -5,6 +5,7 @@ package command
 
 import (
 	"encoding/json"
+	"regexp"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -57,4 +58,40 @@ func TestOperatorBusStatusCommand(t *testing.T) {
 	cmd = &OperatorBusStatusCommand{Meta: Meta{Ui: ui}}
 	must.Zero(t, cmd.Run([]string{"-address=" + addr2}))
 	must.StrContains(t, ui.OutputWriter.String(), "disabled")
+}
+
+func TestFormatBusStatus_FederationLinks(t *testing.T) {
+	ci.Parallel(t)
+
+	st := &api.BusStatus{
+		Enabled: true,
+		Server:  "us1",
+		Cluster: "us",
+		Domain:  "fed-us",
+		JetStream: &api.BusJetStream{
+			StreamDetails: []*api.BusStream{
+				{Name: "FED_CAPACITY_us", Account: "FEDERATION", Replicas: 1, Leader: "us1"},
+				{Name: "NORCA", Account: "NORCA", Replicas: 1, Leader: "us1"},
+			},
+		},
+		FederationLinks: []*api.BusFederationLink{
+			{Region: "eu", Server: "eu1", Address: "10.0.0.1:4652", Outgoing: true, RTT: "1ms"},
+			{Region: "ap", Server: "ap1", Address: "10.0.0.2:4652", RTT: "2ms"},
+		},
+	}
+	out := formatBusStatus(st)
+	must.StrContains(t, out, "JetStream Domain")
+	must.StrContains(t, out, "fed-us")
+	must.StrContains(t, out, "Federation Links")
+	must.StrContains(t, out, "Region")
+	must.StrContains(t, out, "Direction")
+	must.RegexMatch(t, regexp.MustCompile(`eu\s+eu1\s+10\.0\.0\.1:4652\s+out\s+1ms`), out)
+	must.RegexMatch(t, regexp.MustCompile(`ap\s+ap1\s+10\.0\.0\.2:4652\s+in\s+2ms`), out)
+	must.RegexMatch(t, regexp.MustCompile(`Name\s+Account\s+Replicas`), out)
+	must.RegexMatch(t, regexp.MustCompile(`FED_CAPACITY_us\s+FEDERATION\s+1`), out)
+
+	st.FederationLinks = nil
+	out = formatBusStatus(st)
+	must.StrContains(t, out, "No federation links")
+	must.StrNotContains(t, out, "Federation Links")
 }

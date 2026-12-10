@@ -752,3 +752,46 @@ func TestFederationLink_SetRemoteUnchanged(t *testing.T) {
 	must.Eq(t, uint64(0), kept.Stats().Reconnects)
 	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
 }
+
+// Status lists the links of FEDERATION apart from the CDC leaves, the
+// JetStream domain, and the account of every stream.
+func TestFederationLink_Status(t *testing.T) {
+	tree := startFederationTree(t)
+
+	hub, err := tree.eu.Status()
+	must.NoError(t, err)
+	must.Eq(t, "fed-eu", hub.Domain)
+	must.Len(t, 2, hub.FederationLinks)
+	for i, region := range []string{"ap", "us"} {
+		l := hub.FederationLinks[i]
+		must.Eq(t, region, l.Region)
+		must.Eq(t, region+"1", l.Server)
+		must.False(t, l.Outgoing)
+		must.NotEq(t, "", l.Address)
+	}
+	// The federation leaves are no CDC leaves.
+	must.Zero(t, hub.Connections.Leaves)
+
+	spoke, err := tree.us.Status()
+	must.NoError(t, err)
+	must.Eq(t, "fed-us", spoke.Domain)
+	must.Len(t, 1, spoke.FederationLinks)
+	want := structs.BusFederationLink{
+		Region:   "eu",
+		Server:   "eu1",
+		Address:  tree.hubAddr,
+		Outgoing: true,
+		RTT:      spoke.FederationLinks[0].RTT,
+	}
+	must.Eq(t, want, *spoke.FederationLinks[0])
+	must.Zero(t, spoke.Connections.Leaves)
+
+	var found bool
+	for _, sd := range spoke.JetStream.StreamDetails {
+		if sd.Name == FederationCapacityStream("us") {
+			found = true
+			must.Eq(t, FederationAccountName, sd.Account)
+		}
+	}
+	must.True(t, found, must.Sprint("the capacity stream is listed"))
+}

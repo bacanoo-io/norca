@@ -231,11 +231,12 @@ func TestFederation_LinksFormWithTLS(t *testing.T) {
 		must.Eq(t, servers["eu"].config.NodeName+".eu", links[0].Server)
 		must.Eq(t, federationLeafAddr(servers["eu"]), links[0].Address)
 	}
-	// Every leaf of a server is a link of FEDERATION.
+	// Every federation leaf of a server is a link, and no CDC leaf.
 	for region, s := range servers {
 		st, err := s.busStatus()
 		must.NoError(t, err)
-		must.Eq(t, len(s.bus.FederationLinks()), st.Connections.Leaves, must.Sprintf("leaves of %s", region))
+		must.Len(t, len(s.bus.FederationLinks()), st.FederationLinks, must.Sprintf("links of %s", region))
+		must.Zero(t, st.Connections.Leaves, must.Sprintf("CDC leaves of %s", region))
 	}
 }
 
