@@ -345,6 +345,117 @@ func TestFederation_SpokeToSpokeMirror(t *testing.T) {
 	}
 }
 
+// federationStreamMark is what shows that a stream was neither made again nor
+// changed: its creation time, last sequence and generation.
+type federationStreamMark struct {
+	Created    time.Time
+	LastSeq    uint64
+	Generation string
+}
+
+// federationStreamMarks reads the marks of the streams named.
+func federationStreamMarks(ctx context.Context, js jetstream.JetStream, names []string) (map[string]federationStreamMark, error) {
+	marks := make(map[string]federationStreamMark, len(names))
+	for _, name := range names {
+		stream, err := js.Stream(ctx, name)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		info := stream.CachedInfo()
+		marks[name] = federationStreamMark{
+			Created:    info.Created,
+			LastSeq:    info.State.LastSeq,
+			Generation: info.Config.Metadata[bus.MetaFederationGeneration],
+		}
+	}
+	return marks, nil
+}
+
+// A region that is down keeps its mirrors in the others: passes of the
+// reconcile in eu and us after the server of ap stopped leave the mirrors of
+// ap's capacity and registry as they are, with their sequences. ap restarts
+// on its store, finds its sources untouched, and its next report reaches the
+// same mirrors.
+func TestFederation_RegionDownKeepsMirrors(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	p := newFederationPKI(t)
+	servers := startFederationRegionsPKI(t, p, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+
+	apStreams := []string{bus.FederationCapacityStream("ap"), bus.FederationRegistryStream("ap")}
+	for _, subject := range []string{bus.FederationCapacitySubject("ap"), bus.FederationRegistrySubject("ap")} {
+		_, err := js["ap"].Publish(ctx, subject, []byte("report of ap"))
+		must.NoError(t, err)
+	}
+	followers := []string{"eu", "us"}
+	waitFederation(t, func() error {
+		for _, region := range followers {
+			marks, err := federationStreamMarks(ctx, js[region], apStreams)
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			for name, m := range marks {
+				if m.LastSeq != 1 {
+					return fmt.Errorf("%s: %s has last sequence %d, want 1", region, name, m.LastSeq)
+				}
+			}
+		}
+		return nil
+	})
+	mirrors := map[string]map[string]federationStreamMark{}
+	for _, region := range followers {
+		marks, err := federationStreamMarks(ctx, js[region], apStreams)
+		must.NoError(t, err)
+		mirrors[region] = marks
+	}
+	sources, err := federationStreamMarks(ctx, js["ap"], apStreams)
+	must.NoError(t, err)
+
+	ap := servers["ap"]
+	store := ap.config.Bus.StoreDir
+	must.NoError(t, ap.Shutdown())
+
+	for _, region := range followers {
+		waitFederationPasses(t, servers[region], 3)
+	}
+	for _, region := range followers {
+		marks, err := federationStreamMarks(ctx, js[region], apStreams)
+		must.NoError(t, err, must.Sprintf("%s lost a mirror of ap", region))
+		must.Eq(t, mirrors[region], marks, must.Sprintf("the mirrors of ap in %s", region))
+	}
+
+	// ap comes back on its store.
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	back := startFederationServer(t, p, "ap", fed, func(c *Config) { c.Bus.StoreDir = store })
+	TestJoin(t, servers["eu"], back)
+	backJS := federationJS(t, back)
+	var marks map[string]federationStreamMark
+	waitBus(t, func() (bool, error) {
+		marks, err = federationStreamMarks(ctx, backJS, apStreams)
+		return err == nil, err
+	})
+	must.Eq(t, sources, marks, must.Sprint("the sources of ap after its restart"))
+
+	ack, err := backJS.Publish(ctx, bus.FederationCapacitySubject("ap"), []byte("ap is back"))
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), ack.Sequence)
+	waitFederation(t, func() error {
+		for _, region := range followers {
+			marks, err := federationStreamMarks(ctx, js[region], apStreams[:1])
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			m := marks[apStreams[0]]
+			if m.LastSeq != 2 || !m.Created.Equal(mirrors[region][apStreams[0]].Created) {
+				return fmt.Errorf("%s: %s %+v, want last sequence 2 in the same mirror", region, apStreams[0], m)
+			}
+		}
+		return nil
+	})
+}
+
 // A reload that drops a region from the list removes the mirrors of its
 // streams and its link; the mirrors of the regions that stay keep their
 // sequences, and the dropped region gets nothing new.
