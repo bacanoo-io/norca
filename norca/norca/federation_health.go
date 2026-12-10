@@ -650,9 +650,10 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 // what it stored, so a mirror can skip a message: neither can always be
 // prevented, so the loss is found and healed.
 //
-// It reads the source over the links (federationStreamInfo): first without
-// subjects, and skips the check at debug level when the source holds more
-// than federationLossCheckMax subjects; then with the count of every subject.
+// It reads the source over the links (federationSourceSubjects): first
+// without subjects, and skips the check at debug level when the source holds
+// more than federationLossCheckMax subjects; then with the count of every
+// subject, from the same stream handle.
 // It then reads the mirror the same way (federationMirrorLoss). Two rules
 // keep a mirror that lost nothing from being rebuilt:
 //
@@ -705,18 +706,12 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		return nil
 	}
 
-	src, err := federationStreamInfo(ctx, js, spec.SourceRegion, spec.Name)
+	src, checked, err := federationSourceSubjects(ctx, js, spec, logger)
 	if err != nil {
 		return readFailed("source", err)
 	}
-	if src.State.NumSubjects > federationLossCheckMax {
-		logger.Debug("federation: the source holds too many subjects for the loss check of its mirror, skipping it",
-			"stream", spec.Name, "subjects", src.State.NumSubjects, "max", federationLossCheckMax)
+	if !checked {
 		return nil
-	}
-	src, err = federationStreamInfo(ctx, js, spec.SourceRegion, spec.Name, jetstream.WithSubjectFilter(">"))
-	if err != nil {
-		return readFailed("source", err)
 	}
 	stream, err := js.Stream(ctx, spec.Name)
 	if err != nil {
@@ -751,6 +746,33 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		return fmt.Errorf("deleting the federation mirror %s to rebuild it: %w", spec.Name, err)
 	}
 	return s.createFederationMirror(ctx, js, spec, replicas, mirror.Config.Metadata[bus.MetaFederationSourceGeneration], now)
+}
+
+// federationSourceSubjects reads the source of spec over the links for the
+// loss check, in two requests within federationProbeTimeout each: the info
+// without subjects (federationRemoteStream), and, from the same handle, the
+// info with the count of every subject. A source of more than
+// federationLossCheckMax subjects is not read the second time: checked is
+// false, logged at debug level.
+func federationSourceSubjects(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, logger log.Logger) (src *jetstream.StreamInfo, checked bool, err error) {
+	readCtx, cancel := context.WithTimeout(ctx, federationProbeTimeout)
+	defer cancel()
+	st, err := federationRemoteStream(readCtx, js, spec.SourceRegion, spec.Name)
+	if err != nil {
+		return nil, false, err
+	}
+	if n := st.CachedInfo().State.NumSubjects; n > federationLossCheckMax {
+		logger.Debug("federation: the source holds too many subjects for the loss check of its mirror, skipping it",
+			"stream", spec.Name, "subjects", n, "max", federationLossCheckMax)
+		return nil, false, nil
+	}
+	subjectsCtx, cancel := context.WithTimeout(ctx, federationProbeTimeout)
+	defer cancel()
+	src, err = st.Info(subjectsCtx, jetstream.WithSubjectFilter(">"))
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the stream %s of the region %s: %w", spec.Name, spec.SourceRegion, err)
+	}
+	return src, true, nil
 }
 
 // federationHealedAt returns the time of the last rebuild of a mirror for a

@@ -972,21 +972,17 @@ const federationProbeTimeout = 2 * time.Second
 // within federationProbeTimeout nats.ErrNoResponders (nobody serves the
 // domain) or the deadline of the context.
 //
-// It is the probe of the mirrors (federationProbeRegion), the read of a
-// source's metadata (federationSourceGeneration) and the read of a source's
-// subjects for the loss check (checkFederationMirrorLoss). With opts, e.g.
+// It is the probe of the mirrors (federationProbeRegion) and the read of a
+// source's metadata (federationSourceGeneration); the loss check reads a
+// source's subjects through federationRemoteStream. With opts, e.g.
 // jetstream.WithSubjectFilter, the info is read again with them, in the same
 // federationProbeTimeout; nats.go asks for every page of the subjects.
 func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, stream string, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
-	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(region))
-	if err != nil {
-		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
-	}
 	ctx, cancel := context.WithTimeout(ctx, federationProbeTimeout)
 	defer cancel()
-	st, err := remote.Stream(ctx, stream)
+	st, err := federationRemoteStream(ctx, js, region, stream)
 	if err != nil {
-		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+		return nil, err
 	}
 	if len(opts) == 0 {
 		return st.CachedInfo(), nil
@@ -996,6 +992,22 @@ func federationStreamInfo(ctx context.Context, js jetstream.JetStream, region, s
 		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
 	}
 	return info, nil
+}
+
+// federationRemoteStream reads a stream of another region over the
+// federation links, in one request, as federationStreamInfo does, and returns
+// its handle: CachedInfo is what was read, and Info reads again through the
+// same domain. ctx bounds the request; the caller sets the timeout.
+func federationRemoteStream(ctx context.Context, js jetstream.JetStream, region, stream string) (jetstream.Stream, error) {
+	remote, err := jetstream.NewWithDomain(js.Conn(), bus.FederationDomain(region))
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+	}
+	st, err := remote.Stream(ctx, stream)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s of the region %s: %w", stream, region, err)
+	}
+	return st, nil
 }
 
 // federationProbeRegion is the gate of a mirror of any stream of the region:
