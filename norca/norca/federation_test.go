@@ -312,4 +312,13 @@ func TestFederationRemoteURLs_KeepsFailedMembers(t *testing.T) {
 	// remote of the bus adds.
 	cfg.OriginServers = []string{"nats-leaf://eu.example.com:4652", "10.0.0.9:4652"}
 	must.Eq(t, []string{"10.0.0.9:4652", "eu.example.com:4652"}, federationRemoteURLs(cfg, "us", members))
+	cfg.OriginServers = []string{"nats-leaf://[::1]:4652"}
+	must.Eq(t, []string{"[::1]:4652"}, federationRemoteURLs(cfg, "us", members))
+
+	// An address given twice, in the URL form and as host:port or repeated,
+	// is in the list once: the list compares equal to the remote of the bus,
+	// whose URLs are deduplicated, so the hub of the open link is checked
+	// again on a TLS reload (recheckFederationHub).
+	cfg.OriginServers = []string{"10.0.0.9:4652", "nats-leaf://10.0.0.9:4652", "eu.example.com:4652", "eu.example.com:4652"}
+	must.Eq(t, []string{"10.0.0.9:4652", "eu.example.com:4652"}, federationRemoteURLs(cfg, "us", members))
 }

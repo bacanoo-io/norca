@@ -11,7 +11,6 @@ import (
 	"net"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -360,7 +359,7 @@ func (s *Server) recheckFederationHub(remote *bus.FederationRemote, trust *busFe
 		return nil
 	}
 	current := s.bus.FederationRemote()
-	if current == nil || !slices.Equal(current.URLs, slices.Sorted(slices.Values(remote.URLs))) {
+	if current == nil || !current.SameURLs(remote) {
 		return nil
 	}
 	err := trust.hubVerifier(remote.Origin)(hub.cs)
@@ -413,7 +412,8 @@ func (s *Server) reloadFederationTrust(conf *config.TLSConfig) error {
 }
 
 // federationRemoteURLs returns the leaf addresses (host:port) of the servers
-// of the origin region that this region's leaf remote connects to, sorted:
+// of the origin region that this region's leaf remote connects to, sorted and
+// each once, as the remote of the bus keeps them:
 // none in the origin itself, origin_servers when set, otherwise the leaf port
 // (the bus_leaf tag) at the address of every server of the origin in Serf.
 // Failed members stay in the list: a server that is down for a while comes
@@ -428,10 +428,10 @@ func federationRemoteURLs(cfg *config.FederationConfig, own string, members []se
 		// validation refuses one); the remote of the bus adds the scheme.
 		urls := make([]string, 0, len(cfg.OriginServers))
 		for _, server := range cfg.OriginServers {
-			urls = append(urls, strings.TrimPrefix(server, config.LeafURLScheme))
+			urls = append(urls, config.LeafAddress(server))
 		}
 		slices.Sort(urls)
-		return urls
+		return slices.Compact(urls)
 	}
 	var urls []string
 	for _, m := range members {
@@ -450,5 +450,5 @@ func federationRemoteURLs(cfg *config.FederationConfig, own string, members []se
 		urls = append(urls, net.JoinHostPort(m.Addr.String(), strconv.Itoa(port)))
 	}
 	slices.Sort(urls)
-	return urls
+	return slices.Compact(urls)
 }

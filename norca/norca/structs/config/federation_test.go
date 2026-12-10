@@ -73,6 +73,21 @@ func TestFederationConfig_Validate(t *testing.T) {
 		{name: "origin server with another scheme", edit: func(f *FederationConfig) {
 			f.OriginServers = []string{"tls://eu.example.com:4652"}
 		}, wantErrIn: "the only URL scheme is nats-leaf://"},
+		{name: "origin server IPv6 URL", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"nats-leaf://[::1]:4652", "[fd00::1]:4652"}
+		}, noErrCheck: true},
+		{name: "origin server twice", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"10.0.0.1:4652", "10.0.0.2:4652", "10.0.0.1:4652"}
+		}, wantErrIn: `"10.0.0.1:4652" and "10.0.0.1:4652" are the same address`},
+		{name: "origin server twice, once as URL", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"10.0.0.1:4652", "nats-leaf://10.0.0.1:4652"}
+		}, wantErrIn: `"10.0.0.1:4652" and "nats-leaf://10.0.0.1:4652" are the same address`},
+		{name: "origin server with leading whitespace", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{" 10.0.0.1:4652"}
+		}, wantErrIn: "surrounding whitespace"},
+		{name: "origin server URL with trailing whitespace", edit: func(f *FederationConfig) {
+			f.OriginServers = []string{"nats-leaf://10.0.0.1:4652\t"}
+		}, wantErrIn: "surrounding whitespace"},
 		{name: "negative weight", edit: func(f *FederationConfig) { f.Weight = -1 }, wantErrIn: "federation.weight"},
 		{name: "empty allowed kind", edit: func(f *FederationConfig) {
 			f.AllowedKinds = []string{"custom", ""}

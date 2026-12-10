@@ -136,9 +136,18 @@ func (f *FederationConfig) Validate(region string, tlsRPC, aclEnabled bool) erro
 			errs = append(errs, fmt.Errorf("the own region %q is not in federation.regions", region))
 		}
 	}
-	for _, s := range f.OriginServers {
+	for i, s := range f.OriginServers {
 		if err := validateLeafAddress(s); err != nil {
 			errs = append(errs, fmt.Errorf("federation.origin_servers: %w", err))
+			continue
+		}
+		// One address given twice, as host:port and in the URL form or
+		// repeated, would be one URL of the remote twice.
+		for _, other := range f.OriginServers[:i] {
+			if LeafAddress(other) == LeafAddress(s) {
+				errs = append(errs, fmt.Errorf("federation.origin_servers: %q and %q are the same address", other, s))
+				break
+			}
 		}
 	}
 	if f.Weight < 0 {
@@ -165,10 +174,21 @@ func (f *FederationConfig) Validate(region string, tlsRPC, aclEnabled bool) erro
 // (nats-leaf://host:port); the remote of the bus takes the entry without it.
 const LeafURLScheme = "nats-leaf://"
 
+// LeafAddress returns the host:port of an entry of origin_servers: the entry
+// without its nats-leaf:// scheme.
+func LeafAddress(s string) string {
+	return strings.TrimPrefix(s, LeafURLScheme)
+}
+
 // validateLeafAddress checks a host:port with an optional nats-leaf:// scheme
 // and no user: the federation link authenticates by certificate, and a URL
-// user would be sent as the token of a leaf reader of the change feed.
+// user would be sent as the token of a leaf reader of the change feed. An
+// entry with whitespace around it is refused: the remote of the bus could
+// never parse it.
 func validateLeafAddress(s string) error {
+	if strings.TrimSpace(s) != s {
+		return fmt.Errorf("%q has surrounding whitespace", s)
+	}
 	addr := s
 	if scheme, rest, ok := strings.Cut(s, "://"); ok {
 		if scheme+"://" != LeafURLScheme {

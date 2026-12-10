@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/shoenig/test/must"
 )
@@ -108,6 +109,25 @@ server {
 
 		// A client-only agent has no federation to validate.
 		c.Server.Enabled = false
+		must.NoError(t, validateNorcaBlocks(c))
+	})
+
+	t.Run("validate needs the bus", func(t *testing.T) {
+		ci.Parallel(t)
+
+		c, err := parseFederationHCL(t, block)
+		must.NoError(t, err)
+		c.Server.Bus = &BusConfig{Enabled: pointer.Of(false)}
+		err = validateNorcaBlocks(c)
+		must.ErrorContains(t, err, "server.federation")
+		must.ErrorContains(t, err, "server.bus")
+
+		must.NoError(t, c.normalizeAddrs())
+		conf, err := convertServerConfig(c)
+		must.Nil(t, conf)
+		must.ErrorContains(t, err, "server.bus")
+
+		c.Server.Bus.Enabled = pointer.Of(true)
 		must.NoError(t, validateNorcaBlocks(c))
 	})
 

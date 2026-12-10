@@ -282,10 +282,19 @@ func (r *FederationRemote) Equal(o *FederationRemote) bool {
 	if r == nil || o == nil {
 		return r == o
 	}
-	return r.Origin == o.Origin && r.TLSGeneration == o.TLSGeneration &&
-		slices.Equal(sortedURLs(r.URLs), sortedURLs(o.URLs))
+	return r.Origin == o.Origin && r.TLSGeneration == o.TLSGeneration && r.SameURLs(o)
 }
 
+// SameURLs reports whether two remotes dial the same URLs, in any order and
+// each counted once, whatever their origin and TLS.
+func (r *FederationRemote) SameURLs(o *FederationRemote) bool {
+	if r == nil || o == nil {
+		return r == o
+	}
+	return slices.Equal(sortedURLs(r.URLs), sortedURLs(o.URLs))
+}
+
+// sortedURLs returns a sorted copy of the URLs, each once.
 func sortedURLs(urls []string) []string {
 	sorted := slices.Clone(urls)
 	slices.Sort(sorted)

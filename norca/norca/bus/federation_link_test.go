@@ -140,6 +140,25 @@ func TestFederationRemote_Equal(t *testing.T) {
 	must.True(t, none.Equal(nil))
 }
 
+// SameURLs compares the URLs only, in any order and each once, as the remote
+// of the bus keeps them.
+func TestFederationRemote_SameURLs(t *testing.T) {
+	t.Parallel()
+
+	r := &FederationRemote{Origin: "eu", URLs: []string{"10.0.0.2:4652", "10.0.0.1:4652"}, TLSGeneration: 1}
+	must.True(t, r.SameURLs(&FederationRemote{
+		Origin:        "ap",
+		URLs:          []string{"10.0.0.1:4652", "10.0.0.2:4652", "10.0.0.1:4652"},
+		TLSGeneration: 2,
+	}))
+	must.True(t, r.SameURLs(r.clone()))
+	must.False(t, r.SameURLs(&FederationRemote{Origin: "eu", URLs: []string{"10.0.0.1:4652"}, TLSGeneration: 1}))
+	must.False(t, r.SameURLs(nil))
+	var none *FederationRemote
+	must.False(t, none.SameURLs(r))
+	must.True(t, none.SameURLs(nil))
+}
+
 // The logs and errors of the remote show its URLs without the user.
 func TestFederationRemote_URLsWithoutUser(t *testing.T) {
 	t.Parallel()

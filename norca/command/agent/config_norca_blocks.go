@@ -199,11 +199,17 @@ func validateNorcaBlocks(c *Config) error {
 }
 
 // validateFederation checks the federation block of the server of the given
-// region against the agent's TLS and ACL settings. The agent runs it when it
-// starts the server and config validate runs it on the files.
+// region against the agent's TLS and ACL settings and the bus block. The agent
+// runs it when it starts the server and config validate runs it on the files.
 func validateFederation(region string, s *ServerConfig, tls *config.TLSConfig, acl *ACLConfig) error {
 	if s == nil || s.Federation == nil {
 		return nil
+	}
+	// The federation runs on the system bus: without it the block would do
+	// nothing.
+	if s.Bus != nil && s.Bus.Enabled != nil && !*s.Bus.Enabled {
+		return errors.New("invalid server federation configuration: server.federation needs the system bus, " +
+			"but server.bus is disabled (enabled = false)")
 	}
 	if err := s.Federation.Validate(region, tls != nil && tls.EnableRPC, acl != nil && acl.Enabled); err != nil {
 		return fmt.Errorf("invalid server federation configuration: %w", err)
