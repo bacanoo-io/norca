@@ -12,9 +12,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -134,11 +136,12 @@ func leafHandshake(t *testing.T, addr string, conf *tls.Config) error {
 // a region does that holds the credentials of a link but ignores its own
 // server's checks: only the checks of the hub apply to it.
 type rawLeaf struct {
-	t      *testing.T
-	conn   net.Conn
-	mu     sync.Mutex
-	got    []string
-	closed bool
+	t        *testing.T
+	conn     net.Conn
+	mu       sync.Mutex
+	got      []string
+	payloads []string
+	closed   bool
 }
 
 // dialRawLeaf connects to the leaf listener on port as the leaf of the user,
@@ -161,26 +164,59 @@ func dialRawLeaf(t *testing.T, port int, user string) *rawLeaf {
 // read answers the pings of the hub and keeps its messages and errors, until
 // the connection closes.
 func (l *rawLeaf) read() {
-	buf := make([]byte, 64*1024)
+	r := bufio.NewReaderSize(l.conn, 64*1024)
 	for {
-		n, err := l.conn.Read(buf)
+		line, err := r.ReadString('\n')
 		if err != nil {
 			l.mu.Lock()
 			l.closed = true
 			l.mu.Unlock()
 			return
 		}
-		l.mu.Lock()
-		for _, line := range strings.Split(string(buf[:n]), "\r\n") {
-			if strings.HasPrefix(line, "PING") {
-				_, _ = l.conn.Write([]byte("PONG\r\n"))
+		line = strings.TrimRight(line, "\r\n")
+		switch {
+		case strings.HasPrefix(line, "PING"):
+			_, _ = l.conn.Write([]byte("PONG\r\n"))
+		case strings.HasPrefix(line, "-ERR"):
+			l.mu.Lock()
+			l.got = append(l.got, line)
+			l.payloads = append(l.payloads, "")
+			l.mu.Unlock()
+		case strings.HasPrefix(line, "LMSG") || strings.HasPrefix(line, "HMSG"):
+			// The last field is the size of the headers and the data, which
+			// follow the line, then CRLF.
+			f := strings.Fields(line)
+			size, err := strconv.Atoi(f[len(f)-1])
+			if err != nil {
+				continue
 			}
-			if strings.HasPrefix(line, "LMSG") || strings.HasPrefix(line, "HMSG") || strings.HasPrefix(line, "-ERR") {
-				l.got = append(l.got, line)
+			payload := make([]byte, size+2)
+			if _, err := io.ReadFull(r, payload); err != nil {
+				l.mu.Lock()
+				l.closed = true
+				l.mu.Unlock()
+				return
 			}
+			l.mu.Lock()
+			l.got = append(l.got, line)
+			l.payloads = append(l.payloads, string(payload[:size]))
+			l.mu.Unlock()
 		}
-		l.mu.Unlock()
 	}
+}
+
+// payloadsOf returns the data (with the headers) of the messages the hub sent
+// on the subject.
+func (l *rawLeaf) payloadsOf(subject string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for i, line := range l.got {
+		if f := strings.Fields(line); len(f) >= 2 && f[1] == subject {
+			out = append(out, l.payloads[i])
+		}
+	}
+	return out
 }
 
 // send writes to the hub. A write on a link the hub closed fails, and the

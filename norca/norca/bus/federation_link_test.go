@@ -1457,15 +1457,18 @@ func (f *federationTree) leafPort() int {
 
 // forge runs send on a fresh raw leaf of the hub as the region user: a link
 // the hub closes for a forbidden subject must not hide the next forgery. It
-// logs whether the hub closed the link.
-func (f *federationTree) forge(t *testing.T, name, user string, send func(l *rawLeaf)) {
+// returns whether the hub closed the link: it does for a subject the grant of
+// the link does not allow, and only then.
+func (f *federationTree) forge(t *testing.T, name, user string, send func(l *rawLeaf)) bool {
 	t.Helper()
 	l := dialRawLeaf(t, f.leafPort(), user)
 	send(l)
 	l.send("PING\r\n")
 	time.Sleep(700 * time.Millisecond)
-	t.Logf("forgery %-40s link closed by the hub: %v", name, l.isClosed())
+	closed := l.isClosed()
+	t.Logf("forgery %-40s link closed by the hub: %v", name, closed)
 	_ = l.conn.Close()
+	return closed
 }
 
 // mustNotServed sends a request on fc and checks that the link does not serve
@@ -1567,24 +1570,28 @@ func TestFederationLink_ForeignConsumersRefused(t *testing.T) {
 	deleteUsEu := "$JS.fed-us.API.CONSUMER.DELETE." + capacityUs + "." + usEu
 	resetEuUs := "$JS.fed-eu.API.CONSUMER.RESET." + FederationConfigStream + "." + euUs
 
-	// From a client of a region: us asks eu, eu asks us.
+	// From a client of a region: us asks eu, eu asks us. The reads the links
+	// allow are answered on the same connections first, so a link that is
+	// down does not pass for a refusal.
+	must.NoError(t, readCapacityInfo(fc, "eu"))
+	must.NoError(t, readCapacityInfo(eufc, "us"))
 	mustNotServed(t, fc, createSubject, create)
 	mustNotServed(t, fc, deleteEuUs, nil)
 	mustNotServed(t, eufc, deleteUsEu, nil)
 
 	// From a raw leaf with the credentials of ap, each on a link of its own.
-	tree.forge(t, "consumer create eu", "ap", func(l *rawLeaf) {
+	must.True(t, tree.forge(t, "consumer create eu", "ap", func(l *rawLeaf) {
 		l.lmsg(createSubject, "_R_.evil.1", "", string(create))
-	})
-	tree.forge(t, "consumer delete eu (us's)", "ap", func(l *rawLeaf) {
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
+	must.True(t, tree.forge(t, "consumer delete eu (us's)", "ap", func(l *rawLeaf) {
 		l.lmsg(deleteEuUs, "_R_.evil.2", "", "")
-	})
-	tree.forge(t, "consumer reset eu (us's)", "ap", func(l *rawLeaf) {
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
+	must.True(t, tree.forge(t, "consumer reset eu (us's)", "ap", func(l *rawLeaf) {
 		l.lmsg(resetEuUs, "_R_.evil.3", "", `{"seq":1}`)
-	})
-	tree.forge(t, "consumer delete us (eu's)", "ap", func(l *rawLeaf) {
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
+	must.True(t, tree.forge(t, "consumer delete us (eu's)", "ap", func(l *rawLeaf) {
 		l.lmsg(deleteUsEu, "_R_.evil.4", "", "")
-	})
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
 	time.Sleep(time.Second)
 
 	packages, err := streamInfo(t, m.eujs, FederationPackagesStream)
@@ -1606,7 +1613,7 @@ func TestFederationLink_ForeignConsumersRefused(t *testing.T) {
 		st, err := js.Stream(t.Context(), FederationConfigStream)
 		must.NoError(t, err)
 		_, err = st.GetLastMsgForSubject(t.Context(), history)
-		must.Error(t, err, must.Sprintf("%s holds %s", region, history))
+		must.True(t, errors.Is(err, jetstream.ErrMsgNotFound), must.Sprintf("%s holds %s: %v", region, history, err))
 	}
 }
 
@@ -1669,15 +1676,15 @@ func TestFederationLink_ForeignDeliveriesRefused(t *testing.T) {
 	// A delivery the durable of us would take: the next sequence, with a
 	// valid ack reply.
 	delivery := FederationDeliverSubject("eu", "us", FederationConfigStream)
-	tree.forge(t, "delivery eu to us", "ap", func(l *rawLeaf) {
+	must.True(t, tree.forge(t, "delivery eu to us", "ap", func(l *rawLeaf) {
 		l.lmsg(delivery, "$JS.ACK."+FederationConfigStream+"."+euUs+".1.9.9.1700000000000000000.0", "", "epoch-forged")
-	})
-	tree.forge(t, "delivery eu to us, no reply", "ap", func(l *rawLeaf) {
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
+	must.True(t, tree.forge(t, "delivery eu to us, no reply", "ap", func(l *rawLeaf) {
 		l.lmsg(delivery, "", "", "epoch-forged")
-	})
-	tree.forge(t, "flow control answer of us", "ap", func(l *rawLeaf) {
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
+	must.True(t, tree.forge(t, "flow control answer of us", "ap", func(l *rawLeaf) {
 		l.lmsg("$JS.FC."+FederationConfigStream+"."+euUs+".abcd", "", "", "")
-	})
+	}), must.Sprint("the hub kept the link of a forbidden subject"))
 	time.Sleep(2 * time.Second)
 
 	must.Eq(t, "epoch-4", current())
@@ -1688,8 +1695,22 @@ func TestFederationLink_ForeignDeliveriesRefused(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, uint64(8), usInfo.State.LastSeq)
 
-	// What the hub sent to the sniffer: nothing of another region's pair.
+	// What the hub sent to the sniffer: nothing of another region's pair. The
+	// sniffer does receive what its grant allows: the answers of the reads
+	// that passed, and the deliveries of the mirror of ap.
 	must.False(t, sniffer.isClosed())
+	var replies, own int
+	for _, subject := range sniffer.subjects() {
+		if strings.HasPrefix(subject, federationReplyRoot+".") {
+			replies++
+		}
+		if strings.HasPrefix(subject, FederationDeliverRoot+".eu.ap.") {
+			own++
+		}
+	}
+	t.Logf("the sniffer got %d replies and %d deliveries of ap", replies, own)
+	must.True(t, replies > 0, must.Sprint("the sniffer got no _R_ message: its interest or the parse is broken"))
+	must.True(t, own > 0, must.Sprint("the sniffer got no delivery of its own region"))
 	for _, subject := range sniffer.subjects() {
 		tokens := strings.Split(subject, ".")
 		switch {
@@ -1733,17 +1754,22 @@ func TestFederationLink_KnownLimitReplyRead(t *testing.T) {
 	must.NoError(t, json.Unmarshal(answer.Data, &info))
 	must.Eq(t, FederationCapacityStream("eu"), info.Config.Name)
 
-	// The pin: the sniffer saw the answer on an _R_ subject.
+	// The pin: the sniffer saw the stream info of eu on an _R_ subject.
 	var seen []string
 	eventually(t, 5*time.Second, func() error {
 		seen = nil
 		for _, subject := range sniffer.subjects() {
-			if strings.HasPrefix(subject, federationReplyRoot+".") {
-				seen = append(seen, subject)
+			if !strings.HasPrefix(subject, federationReplyRoot+".") {
+				continue
+			}
+			for _, data := range sniffer.payloadsOf(subject) {
+				if strings.Contains(data, `"name":"`+FederationCapacityStream("eu")+`"`) {
+					seen = append(seen, subject)
+				}
 			}
 		}
 		if len(seen) == 0 {
-			return errors.New("the sniffer saw no _R_ message")
+			return errors.New("the sniffer did not read the stream info of eu on an _R_ subject")
 		}
 		return nil
 	})
@@ -1752,9 +1778,10 @@ func TestFederationLink_KnownLimitReplyRead(t *testing.T) {
 	// Forged answers on the subject it read and on a guessed one reach no
 	// inbox: the requester has one message.
 	for _, subject := range append(slices.Clone(seen), "_R_.abcdef.ghijkl") {
-		tree.forge(t, "answer on "+subject, "ap", func(l *rawLeaf) {
+		// The grant allows _R_.>, so the hub keeps the link: that is the limit.
+		must.False(t, tree.forge(t, "answer on "+subject, "ap", func(l *rawLeaf) {
 			l.lmsg(subject, "", "", `{"config":{"name":"forged"}}`)
-		})
+		}))
 	}
 	time.Sleep(time.Second)
 	must.Eq(t, 0, func() int { n, _, _ := inbox.Pending(); return n }(), must.Sprint("a forged answer arrived"))
