@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	log "github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go/jetstream"
 )
 
@@ -121,22 +122,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	region := s.config.Region
 	replicas := s.busReplicas()
 	specs := bus.FederationStreamSpecs(cfg.Origin, cfg.Regions)
-
-	// One probe per region and pass, and only for a mirror to be made.
-	ready := map[string]bool{}
-	sourceReady := func(source string) bool {
-		up, ok := ready[source]
-		if !ok {
-			err := federationProbeRegion(ctx, js, source)
-			up = err == nil
-			ready[source] = up
-			if !up {
-				s.logger.Debug("federation: the sources of the region are not reachable yet, its mirrors wait",
-					"region", source, "error", err)
-			}
-		}
-		return up
-	}
+	pass := s.newFederationPass(js)
 
 	var errs []error
 	// The config is promoted only after the packages, and the promotion is
@@ -145,7 +131,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 	for _, spec := range specs {
 		switch {
 		case spec.SourceRegion != region:
-			if err := s.ensureFederationMirror(ctx, js, spec, replicas, sourceReady); err != nil {
+			if err := s.ensureFederationMirror(ctx, js, spec, replicas, pass); err != nil {
 				errs = append(errs, err)
 			}
 		case isFederationOriginStream(spec.Name):
@@ -172,6 +158,77 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// federationPass is what one pass of the reconcile learns about the other
+// regions: whether the sources of each are reachable. A region is probed once
+// per pass, and only for a mirror to be made; a region that gives no answer to
+// a read of a source's generation is taken as not reachable for the rest of
+// the pass, so a region that stalls costs one federationProbeTimeout per pass,
+// not one per stream. It is used by one goroutine.
+type federationPass struct {
+	js     jetstream.JetStream
+	logger log.Logger
+	ready  map[string]bool
+
+	// readGeneration reads the generation of a source:
+	// federationSourceGeneration, replaced by tests that count the reads.
+	readGeneration func(context.Context, jetstream.JetStream, bus.FederationStreamSpec) (string, error)
+}
+
+// newFederationPass starts what one pass of the reconcile learns.
+func (s *Server) newFederationPass(js jetstream.JetStream) *federationPass {
+	return &federationPass{
+		js:             js,
+		logger:         s.logger,
+		ready:          map[string]bool{},
+		readGeneration: federationSourceGeneration,
+	}
+}
+
+// sourceReady is the gate of the mirrors of the region's streams: whether
+// its sources are reachable (federationProbeRegion), probed once per pass.
+func (p *federationPass) sourceReady(ctx context.Context, region string) bool {
+	up, ok := p.ready[region]
+	if ok {
+		return up
+	}
+	err := federationProbeRegion(ctx, p.js, region)
+	up = err == nil
+	p.ready[region] = up
+	if !up {
+		p.logger.Debug("federation: the sources of the region are not reachable yet, its mirrors wait",
+			"region", region, "error", err)
+	}
+	return up
+}
+
+// sourceGeneration returns the generation of the source of spec, a capacity
+// or registry stream of another region (federationSourceGeneration), or ""
+// when it can't tell: the source is not reachable, not found, or has no
+// generation. Why is logged at debug level; the next pass reads it again. A
+// read that gets no answer of the region's JetStream API (no responders, a
+// timeout) marks the region not reachable for the rest of the pass: its
+// other source is not read, and no mirror of it is made.
+func (p *federationPass) sourceGeneration(ctx context.Context, spec bus.FederationStreamSpec) string {
+	if up, ok := p.ready[spec.SourceRegion]; ok && !up {
+		return ""
+	}
+	generation, err := p.readGeneration(ctx, p.js, spec)
+	var answer *jetstream.APIError
+	switch {
+	case err != nil && !errors.As(err, &answer):
+		p.ready[spec.SourceRegion] = false
+		p.logger.Debug("federation: the region gave no answer, its mirrors stay as they are in this pass",
+			"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)
+	case err != nil:
+		p.logger.Debug("federation: the generation of the source is not readable, the mirror stays as it is",
+			"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)
+	case generation == "":
+		p.logger.Debug("federation: the source has no generation yet, the mirror stays as it is",
+			"stream", spec.Name, "source_region", spec.SourceRegion)
+	}
+	return generation
 }
 
 // isFederationOriginStream reports whether the stream is one the origin is
@@ -245,7 +302,7 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // mirror that follows that source is kept by keepFederationMirror: its
 // replicas, and the generation of a capacity or registry source.
 //
-// A missing mirror is made only once sourceReady reports that the sources of
+// A missing mirror is made only once pass.sourceReady reports that the sources of
 // the source's region are reachable over the links (federationProbeRegion).
 // Made before that, it would sit in NATS's wait for its consumer (30 s) or in
 // its back-off after a failed setup (up to 2 minutes); made after, NATS keeps
@@ -265,7 +322,7 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // A capacity or registry mirror records the generation of its source
 // (keepFederationMirror); a mirror made here records it from the start when
 // the source answers with one.
-func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, sourceReady func(region string) bool) error {
+func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, pass *federationPass) error {
 	stream, err := js.Stream(ctx, spec.Name)
 	if err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("reading the federation stream %s: %w", spec.Name, err)
@@ -276,7 +333,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		info := stream.CachedInfo()
 		switch {
 		case federationMirrorOK(info, spec):
-			return s.keepFederationMirror(ctx, js, spec, info, replicas)
+			return s.keepFederationMirror(ctx, js, spec, info, replicas, pass)
 		case info.Config.Mirror == nil && !isFederationOriginStream(spec.Name):
 			s.logger.Warn("federation: the stream is a source where a mirror belongs, leaving it",
 				"stream", spec.Name, "source_region", spec.SourceRegion)
@@ -286,7 +343,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		oldSource = stale == nil
 	}
 
-	if !sourceReady(spec.SourceRegion) {
+	if !pass.sourceReady(ctx, spec.SourceRegion) {
 		return nil
 	}
 	switch {
@@ -309,15 +366,14 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 	}
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
-		generation = s.federationMirrorSourceGeneration(ctx, js, spec)
+		generation = pass.sourceGeneration(ctx, spec)
 	}
 	return s.createFederationMirror(ctx, js, spec, replicas, generation)
 }
 
 // keepFederationMirror keeps a mirror that follows the source of spec: it
 // sets its replicas, and a capacity or registry mirror follows the generation
-// of its source (spec 3.4), read over the links
-// (federationMirrorSourceGeneration):
+// of its source (spec 3.4), read over the links (pass.sourceGeneration):
 //
 //   - the mirror records no generation (made before generations, or while its
 //     source had none): it records the source's, in one update with the
@@ -329,10 +385,16 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 //   - the source is not reachable, not found, or has no generation: the
 //     generation is left as it is. A mirror is deleted only for a generation
 //     its source answered with, never for a lost link.
-func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int) error {
+//
+// A mirror without a record records whatever generation its source answers
+// with now, so a source made again between the mirror's creation and its
+// first record binds the mirror to the new generation, past the sequences it
+// already has; ensureFederationMirror records the generation when it makes a
+// mirror, which narrows that window to a source that had none at the time.
+func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int, pass *federationPass) error {
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
-		generation = s.federationMirrorSourceGeneration(ctx, js, spec)
+		generation = pass.sourceGeneration(ctx, spec)
 	}
 	recorded := info.Config.Metadata[bus.MetaFederationSourceGeneration]
 	if generation != "" && recorded != "" && generation != recorded {
@@ -374,23 +436,6 @@ func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStr
 	}
 	s.logger.Info("federation: mirror created", "stream", spec.Name, "source_region", spec.SourceRegion)
 	return nil
-}
-
-// federationMirrorSourceGeneration returns the generation of the source of a
-// capacity or registry mirror (federationSourceGeneration), or "" when it
-// can't tell: the source is not reachable, not found, or has no generation.
-// Why is logged at debug level; the next pass of the reconcile reads it again.
-func (s *Server) federationMirrorSourceGeneration(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec) string {
-	generation, err := federationSourceGeneration(ctx, js, spec)
-	switch {
-	case err != nil:
-		s.logger.Debug("federation: the generation of the source is not readable, the mirror stays as it is",
-			"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)
-	case generation == "":
-		s.logger.Debug("federation: the source has no generation yet, the mirror stays as it is",
-			"stream", spec.Name, "source_region", spec.SourceRegion)
-	}
-	return generation
 }
 
 // federationSourceGeneration reads the generation of the source of spec, a

@@ -138,6 +138,21 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 	must.Eq(t, uint64(4), before[capacityStream])
 	must.Positive(t, before[bus.FederationPackagesStream])
 
+	// The generation of the capacity source of us, recorded by eu's mirror.
+	meta, err := federationStreamMeta(ctx, js["us"], capacityStream)
+	must.NoError(t, err)
+	generation := meta[bus.MetaFederationGeneration]
+	must.NotEq(t, "", generation)
+	var mirrorCreated time.Time
+	waitFederation(t, func() error {
+		info, err := federationMirrorGeneration(ctx, js["eu"], "eu", capacityStream, generation)
+		if err != nil {
+			return err
+		}
+		mirrorCreated = info.Created
+		return nil
+	})
+
 	// A second server joins us: both buses become clustered. eu's mirror of
 	// the capacity of us backs off while us is between stores, so the checks
 	// wait as long as waitFederation does.
@@ -204,6 +219,15 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 		}
 		return nil
 	})
+
+	// The carried-over source keeps its generation, so eu's mirror is the
+	// same stream, with the same record.
+	meta, err = federationStreamMeta(ctx, js["us"], capacityStream)
+	must.NoError(t, err)
+	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
+	info, err := federationMirrorGeneration(ctx, js["eu"], "eu", capacityStream, generation)
+	must.NoError(t, err)
+	must.Eq(t, mirrorCreated, info.Created, must.Sprint("eu's mirror of the capacity of us was made again"))
 
 	// A new object of eu reaches us.
 	second := structs.FederationObjectName(1, 2, pruneDigest("a"))
@@ -364,4 +388,15 @@ func TestFederation_GenerationRecreatesMirror(t *testing.T) {
 		}
 		return checkFederationStreams(ctx, eu, js["eu"], "eu", regions)
 	})
+
+	// Further passes leave the new mirror as it is (the loop runs every
+	// second).
+	_, recreated, err := federationStreamState(ctx, js["eu"], name)
+	must.NoError(t, err)
+	eu.signalFederationReconcile()
+	time.Sleep(3 * time.Second)
+	info, err := federationMirrorGeneration(ctx, js["eu"], "eu", name, second)
+	must.NoError(t, err)
+	must.True(t, info.Created.Equal(recreated), must.Sprintf("eu's mirror was made again: %v, then %v", recreated, info.Created))
+	must.Eq(t, uint64(1), info.State.LastSeq)
 }

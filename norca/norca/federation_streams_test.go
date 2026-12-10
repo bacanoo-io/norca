@@ -5,6 +5,7 @@ package norca
 
 import (
 	"bytes"
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -271,8 +272,7 @@ func TestFederation_SourceGeneration(t *testing.T) {
 	must.Eq(t, first[capacity], second[capacity])
 
 	// Read over the domain of the region.
-	spec := bus.FederationStreamSpecs("eu", []string{"eu"})[2]
-	must.Eq(t, capacity, spec.Name)
+	spec := federationSpecNamed(t, "eu", []string{"eu"}, capacity)
 	got, err := federationSourceGeneration(ctx, js, spec)
 	must.NoError(t, err)
 	must.Eq(t, first[capacity], got)
@@ -282,4 +282,114 @@ func TestFederation_SourceGeneration(t *testing.T) {
 	got, err = federationSourceGeneration(ctx, js, spec)
 	must.ErrorIs(t, err, nats.ErrNoResponders)
 	must.Eq(t, "", got)
+}
+
+// federationSpecNamed returns the spec of the stream name in the federation
+// {origin, regions}.
+func federationSpecNamed(t *testing.T, origin string, regions []string, name string) bus.FederationStreamSpec {
+	t.Helper()
+	for _, spec := range bus.FederationStreamSpecs(origin, regions) {
+		if spec.Name == name {
+			return spec
+		}
+	}
+	t.Fatalf("no stream %s in the federation of %v", name, regions)
+	return bus.FederationStreamSpec{}
+}
+
+// TestFederationKeepMirror checks the branches of keepFederationMirror that
+// must delete nothing, and that a region that gives no answer is read once
+// per pass. The server's own domain stands in for a region that answers.
+//
+//   - A mirror of a region nobody serves (zz), recording a generation, stays
+//     the same stream with the same record; the region is marked not
+//     reachable, so the mirror of its registry is not read again in the pass.
+//   - A source that answers without a generation: nothing is deleted.
+//   - A source that is not found: nothing is deleted or made, and the region
+//     still counts as reachable.
+//
+// The last two hand keepFederationMirror the info of a mirror of a stream of
+// the own domain, which the account can't hold beside the stream itself; a
+// delete would hit the stream of spec.Name.
+func TestFederationKeepMirror(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+
+	reads := map[string]int{}
+	pass := s.newFederationPass(js)
+	pass.readGeneration = func(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec) (string, error) {
+		reads[spec.Name]++
+		return federationSourceGeneration(ctx, js, spec)
+	}
+	streamInfo := func(name string) *jetstream.StreamInfo {
+		t.Helper()
+		stream, err := js.Stream(ctx, name)
+		must.NoError(t, err)
+		return stream.CachedInfo()
+	}
+
+	// A region nobody serves.
+	zz := federationSpecNamed(t, "eu", []string{"eu", "zz"}, bus.FederationCapacityStream("zz"))
+	zzRegistry := federationSpecNamed(t, "eu", []string{"eu", "zz"}, bus.FederationRegistryStream("zz"))
+	for _, spec := range []bus.FederationStreamSpec{zz, zzRegistry} {
+		cfg := spec.MirrorConfig(1)
+		cfg.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
+		_, err := js.CreateStream(ctx, cfg)
+		must.NoError(t, err)
+	}
+	before := streamInfo(zz.Name)
+	must.NoError(t, s.keepFederationMirror(ctx, js, zz, before, 1, pass))
+	after := streamInfo(zz.Name)
+	must.Eq(t, before.Created, after.Created)
+	must.Eq(t, "G", after.Config.Metadata[bus.MetaFederationSourceGeneration])
+	must.True(t, federationMirrorOK(after, zz))
+	must.Eq(t, map[string]bool{"zz": false}, pass.ready)
+
+	must.NoError(t, s.keepFederationMirror(ctx, js, zzRegistry, streamInfo(zzRegistry.Name), 1, pass))
+	must.Eq(t, map[string]int{zz.Name: 1}, reads, must.Sprint("the registry of zz was read after zz gave no answer"))
+	must.Eq(t, "G", streamInfo(zzRegistry.Name).Config.Metadata[bus.MetaFederationSourceGeneration])
+
+	// The source answers without a generation.
+	capacity := federationSpecNamed(t, "eu", []string{"eu"}, bus.FederationCapacityStream("eu"))
+	must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationGeneration)
+	}))
+	source := streamInfo(capacity.Name)
+	recorded := capacity.MirrorConfig(1)
+	recorded.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
+	must.NoError(t, s.keepFederationMirror(ctx, js, capacity, &jetstream.StreamInfo{Config: recorded}, 1, pass))
+	kept := streamInfo(capacity.Name)
+	must.Eq(t, source.Created, kept.Created)
+	must.Nil(t, kept.Config.Mirror)
+	must.Eq(t, "", kept.Config.Metadata[bus.MetaFederationGeneration])
+
+	// The source is not found.
+	missing := bus.FederationStreamSpec{
+		Name:         bus.FederationCapacityStream("yy"),
+		Subjects:     []string{bus.FederationCapacitySubject("yy")},
+		SourceRegion: "eu",
+	}
+	recorded = missing.MirrorConfig(1)
+	recorded.Metadata = map[string]string{bus.MetaFederationSourceGeneration: "G"}
+	must.NoError(t, s.keepFederationMirror(ctx, js, missing, &jetstream.StreamInfo{Config: recorded}, 1, pass))
+	_, err := js.Stream(ctx, missing.Name)
+	must.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+	must.Eq(t, 1, reads[missing.Name])
+	_, marked := pass.ready["eu"]
+	must.False(t, marked, must.Sprint("a source that is not found marked its region"))
 }
