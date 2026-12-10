@@ -4,10 +4,12 @@
 package bus
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -661,4 +663,47 @@ func TestBus_ReloadWhileClientsConnect(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("a reload keeps a client whose token was revoked")
 	}
+}
+
+// TestBus_ReloadKeepsConnectionBeforeConnect pins, without a race, that a
+// reload keeps a connection whose CONNECT has not come yet, which is what
+// Check's reload path (onReloadPath, recheck) does. The connection is
+// listed by nats-server from its INFO on and, with no user in its options,
+// does not count as moved to another account, so the reload authenticates
+// it. A Check that read its options there would find no credentials and
+// refuse it: the CONNECT that follows would get an authorization error, not
+// a PONG. So the test fails as soon as onReloadPath no longer recognizes the
+// reload of nats-server.
+func TestBus_ReloadKeepsConnectionBeforeConnect(t *testing.T) {
+	ci.Parallel(t)
+	c := testConfig(t, "s1")
+	c.Clustered = true
+	authz := newTestAuthz()
+	s := startServer(t, c, authz.authorize)
+	ns := s.server()
+	before := ns.NumClients()
+
+	u, err := url.Parse(s.ClientURL())
+	must.NoError(t, err)
+	conn, err := net.DialTimeout("tcp", u.Host, 5*time.Second)
+	must.NoError(t, err)
+	defer conn.Close()
+	must.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	r := bufio.NewReader(conn)
+	line, err := r.ReadString('\n')
+	must.NoError(t, err)
+	must.StrHasPrefix(t, "INFO ", line)
+	// nats-server sends the INFO before it lists the connection.
+	testutil.WaitForResult(func() (bool, error) {
+		n := ns.NumClients()
+		return n > before, fmt.Errorf("the server lists %d clients, want more than %d", n, before)
+	}, func(err error) { t.Fatal(err) })
+
+	must.NoError(t, s.SetRoutes([]string{"127.0.0.1:1"}))
+
+	_, err = conn.Write([]byte("CONNECT {\"auth_token\":\"admin\",\"verbose\":false,\"pedantic\":false}\r\nPING\r\n"))
+	must.NoError(t, err)
+	line, err = r.ReadString('\n')
+	must.NoError(t, err, must.Sprint("the connection was closed by the reload before its CONNECT"))
+	must.Eq(t, "PONG\r\n", line, must.Sprint("the reload refused a connection before its CONNECT"))
 }

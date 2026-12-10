@@ -159,7 +159,9 @@ type clientAuth struct {
 // The reload path is told by the call stack, as the ClientAuthentication
 // interface does not say which path calls it and has no locked accessor of
 // the options. Should nats-server rename reloadAuthorization, the reload
-// path falls back to reading the options, as on a CONNECT.
+// path falls back to reading the options, as on a CONNECT, and a reload
+// refuses every connection still before its CONNECT again:
+// TestBus_ReloadKeepsConnectionBeforeConnect fails then on every run.
 func (a *clientAuth) Check(c natsserver.ClientAuthentication) bool {
 	if onReloadPath() {
 		return a.recheck(c)
