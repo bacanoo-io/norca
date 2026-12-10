@@ -23,9 +23,10 @@ import (
 )
 
 // The streams of the account FEDERATION of a stopped standalone store are
-// carried over into another bus with their sequences: a source stream with a
-// purged head whose snapshot is smaller than one chunk (it ends with an empty
-// message without a header), an empty stream, an object store of several
+// carried over into another bus with their sequences: a source stream that
+// kept only the last of its messages (one per subject), whose snapshot is
+// smaller than one chunk (it ends with an empty message without a header),
+// an empty stream, an object store of several
 // chunks (it ends with a 204) and a mirror that never reached its source. A
 // stream the target already has is replaced when it is behind the store and
 // kept when it is not.
@@ -37,16 +38,11 @@ func TestCarryOverAccount(t *testing.T) {
 	_, sjs := federationJetStream(t, src)
 
 	capacity := federationSpec(t, "eu", FederationCapacityStream("us")).SourceConfig(1)
-	// Every message is kept, so the purged head shows in the first sequence.
-	capacity.MaxMsgsPerSubject = 0
 	createStream(t, sjs, capacity)
 	for i := range 5 {
 		_, err := sjs.Publish(t.Context(), FederationCapacitySubject("us"), []byte(strconv.Itoa(i)))
 		must.NoError(t, err)
 	}
-	stream, err := sjs.Stream(t.Context(), capacity.Name)
-	must.NoError(t, err)
-	must.NoError(t, stream.Purge(t.Context(), jetstream.WithPurgeSequence(3)))
 
 	createStream(t, sjs, federationSpec(t, "eu", FederationRegistryStream("us")).SourceConfig(1))
 	createStream(t, sjs, federationSpec(t, "eu", FederationPackagesStream).SourceConfig(1))
@@ -71,8 +67,9 @@ func TestCarryOverAccount(t *testing.T) {
 		must.NoError(t, err)
 		want[name] = st.CachedInfo().State
 	}
-	must.Eq(t, uint64(3), want[capacity.Name].FirstSeq)
+	must.Eq(t, uint64(5), want[capacity.Name].FirstSeq)
 	must.Eq(t, uint64(5), want[capacity.Name].LastSeq)
+	must.Eq(t, uint64(1), want[capacity.Name].Msgs)
 	must.Greater(t, uint64(1), want[FederationPackagesStream].LastSeq)
 	src.Shutdown()
 
@@ -109,7 +106,11 @@ func TestCarryOverAccount(t *testing.T) {
 	}
 	st, err := djs.Stream(t.Context(), capacity.Name)
 	must.NoError(t, err)
+	must.Eq(t, uint64(5), st.CachedInfo().State.FirstSeq)
+	must.Eq(t, uint64(5), st.CachedInfo().State.LastSeq)
+	must.Eq(t, uint64(1), st.CachedInfo().State.Msgs)
 	must.Eq(t, []string{FederationCapacitySubject("us")}, st.CachedInfo().Config.Subjects)
+	must.Eq(t, int64(1), st.CachedInfo().Config.MaxMsgsPerSubject)
 	dobs, err := djs.ObjectStore(t.Context(), FederationPackagesBucket)
 	must.NoError(t, err)
 	got, err := dobs.GetBytes(t.Context(), "1.1-digest")
@@ -143,9 +144,9 @@ func TestCarryOverAccount(t *testing.T) {
 	st, err = djs.Stream(t.Context(), capacity.Name)
 	must.NoError(t, err)
 	must.Eq(t, uint64(6), st.CachedInfo().State.LastSeq)
-	must.Eq(t, uint64(4), st.CachedInfo().State.Msgs)
+	must.Eq(t, uint64(1), st.CachedInfo().State.Msgs)
 
-	// A missing store has no streams; an account without a reader user is
+	// A missing store has no streams; another account than FEDERATION is
 	// refused.
 	missing := dstConfig.StoreDir + ".missing"
 	t.Cleanup(func() { _ = os.RemoveAll(missing) })
@@ -153,9 +154,11 @@ func TestCarryOverAccount(t *testing.T) {
 		srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
 	must.NoError(t, err)
 	must.SliceEmpty(t, carried)
-	_, err = CarryOverAccount(t.Context(), srcConfig.StoreDir, "OTHER",
-		srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
-	must.ErrorContains(t, err, "no user in the account OTHER")
+	for _, account := range []string{AccountName, "OTHER"} {
+		_, err = CarryOverAccount(t.Context(), srcConfig.StoreDir, account,
+			srcConfig.MaxStorage, dnc, hclog.NewNullLogger())
+		must.ErrorContains(t, err, "only the account FEDERATION can be carried over, not "+account)
+	}
 }
 
 // A restore whose source fails or stops sending leaves no stream behind in

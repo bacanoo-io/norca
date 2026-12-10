@@ -69,25 +69,23 @@ const (
 // the JetStream snapshot and restore, which keeps its sequences
 // (streamSnapshotRestore). A stream that dst already has is replaced, deleted
 // and restored, when its last sequence is below the store's, and kept
-// otherwise. A missing store has no streams.
+// otherwise. A missing store has no streams. Only the account
+// FederationAccountName can be carried over.
+//
+// The stream to replace is deleted before its snapshot starts: when the
+// stream of the store can't be snapshotted or restored, dst is left without
+// it until it is made again (by another call, or by whoever owns it). The
+// check of the last sequences and the delete are not guarded against a
+// writer of dst: the caller holds off its own writers of the account during
+// the call (a stream made in between is replaced or kept by the next call).
 //
 // The streams are carried over in the order of their names; each is logged.
 // On an error, the streams carried over before it are returned with it; the
-// failed stream is not left in dst (streamSnapshotRestore), and a stream that
-// was to be replaced is then missing. A call again carries over what is left:
-// the streams already carried over are kept.
-//
-// Only the accounts of storeReaderConfig can be read: AccountName and
-// FederationAccountName.
+// failed stream is not left in dst (streamSnapshotRestore). A call again
+// carries over what is left: the streams already carried over are kept.
 func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage int64, dst *nats.Conn, logger hclog.Logger) ([]CarriedStream, error) {
-	var user string
-	switch account {
-	case FederationAccountName:
-		user = StoreReaderFederationUser
-	case AccountName:
-		// The connection without credentials lands in the bus account.
-	default:
-		return nil, fmt.Errorf("bus: the store reader has no user in the account %s", account)
+	if account != FederationAccountName {
+		return nil, fmt.Errorf("bus: only the account %s can be carried over, not %s", FederationAccountName, account)
 	}
 	ns, closeStore, err := openStore(storeDir, maxStorage, logger)
 	if err != nil {
@@ -95,22 +93,19 @@ func CarryOverAccount(ctx context.Context, storeDir, account string, maxStorage 
 	}
 	defer closeStore()
 
-	options := []nats.Option{nats.InProcessServer(ns), nats.Name("norca-bus-store-reader")}
-	if user != "" {
-		options = append(options, nats.UserInfo(user, ""))
-	}
-	src, err := nats.Connect("", options...)
+	src, err := nats.Connect("", nats.InProcessServer(ns), nats.Name("norca-bus-store-reader"),
+		nats.UserInfo(StoreReaderFederationUser, ""))
 	if err != nil {
 		return nil, fmt.Errorf("bus: connecting to the store %s: %w", storeDir, err)
 	}
 	defer src.Close()
 	srcJS, err := jetstream.New(src)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bus: opening JetStream on the store %s: %w", storeDir, err)
 	}
 	dstJS, err := jetstream.New(dst)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("bus: opening JetStream on the target of the carry-over: %w", err)
 	}
 
 	names, err := storeStreamNames(ctx, srcJS)
@@ -251,12 +246,20 @@ type restoredStream struct {
 //     of the restore. An empty request ends the restore; it is answered once
 //     the stream is restored, with the stream or the error.
 //
-// The restore makes the stream with its first chunk (RestoreStreamV2), and a
-// failed restore can leave the stream with part of its messages. So on any
-// failure after the restore started, the restore is ended on the server and
-// the stream is deleted from dst, also after ctx ended (restoreCleanupWait).
-// A stream that dst made of its own meanwhile makes the restore fail and is
-// left alone.
+// The restore makes the stream with its first s2 block (RestoreStreamV2), and
+// a failed restore can leave the stream with part of its messages. So on any
+// failure after the restore request was answered, the restore is ended on
+// the server and the stream is deleted from dst by name, also after ctx ended
+// (restoreCleanupWait). A clustered dst holds the name for the restore from
+// its request on, so the deleted stream is the restore's. A standalone dst
+// holds it only from the first block on: a stream of the name made in
+// between fails the restore and is deleted with it.
+//
+// A restore request that is refused, or not answered, is not cleaned up: a
+// stream of the name in dst may be another's. An unanswered request may still
+// start a restore on a clustered dst; without chunks it fails as stalled
+// after 5 seconds without making data, and nats-server keeps its stream
+// assignment until it is deleted.
 func streamSnapshotRestore(ctx context.Context, src, dst *nats.Conn, stream string) (lastSeq uint64, err error) {
 	inbox := src.NewInbox()
 	sub, err := src.SubscribeSync(inbox)
@@ -289,9 +292,8 @@ func streamSnapshotRestore(ctx context.Context, src, dst *nats.Conn, stream stri
 	answer, err = apiRequest(ctx, dst, "$JS.API.STREAM.RESTORE."+stream,
 		restoreRequest{Config: snapshot.Config, State: snapshot.State})
 	if err != nil {
-		// Unanswered: a clustered meta leader may still start the restore,
-		// which then stalls without chunks.
-		return 0, errors.Join(fmt.Errorf("starting the restore: %w", err), cleanupRestore(ctx, dst, "", stream))
+		// Unanswered: nothing is deleted, see above.
+		return 0, fmt.Errorf("starting the restore: %w", err)
 	}
 	// An answer that can't be read, or an error, started no restore; a
 	// stream of the name is not ours.
@@ -423,7 +425,7 @@ func cleanupRestore(ctx context.Context, dst *nats.Conn, deliver, stream string)
 	}
 	js, err := jetstream.New(dst)
 	if err != nil {
-		return err
+		return fmt.Errorf("opening JetStream to delete the stream of the failed restore: %w", err)
 	}
 	if err := js.DeleteStream(ctx, stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("deleting the stream of the failed restore: %w", err)
