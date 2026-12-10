@@ -55,11 +55,12 @@ func (s *Server) pruneFederationLoop(ctx context.Context, js jetstream.JetStream
 			return fmt.Errorf("reading the pinned federation objects: %w", err)
 		}
 		objects, keys, err := pruneFederation(ctx, js, pins, s.logger)
-		if err != nil {
-			return err
-		}
+		// What was removed before a failure is logged too.
 		if len(objects) > 0 || len(keys) > 0 {
 			s.logger.Info("federation: pruned old package versions", "objects", objects, "history_keys", keys)
+		}
+		if err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():

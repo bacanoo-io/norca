@@ -26,6 +26,57 @@ func pruneDigest(c string) string {
 	return "sha256:" + strings.Repeat(c, 64)
 }
 
+// TestFederation_PruneKeepsCurrentObject checks that the object the key
+// current names survives when it is outside the newest ten and not pinned.
+func TestFederation_PruneKeepsCurrentObject(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	obs, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+
+	payload := []byte("package")
+	names := map[uint64]string{}
+	for v := uint64(1); v <= 12; v++ {
+		names[v] = structs.FederationObjectName(1, v, pruneDigest("a"))
+		_, err := obs.PutBytes(ctx, names[v], payload)
+		must.NoError(t, err)
+	}
+	// The pointer names the oldest version, as after a rollback.
+	raw, err := json.Marshal(structs.FederationPointer{Epoch: 1, Version: 1, Digest: pruneDigest("a"), Object: names[1]})
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, structs.FederationCurrentKey, raw)
+	must.NoError(t, err)
+
+	removed, _, err := pruneFederation(ctx, js, nil, hclog.NewNullLogger())
+	must.NoError(t, err)
+	slices.Sort(removed)
+	must.Eq(t, []string{names[2]}, removed)
+
+	got, err := obs.GetBytes(ctx, names[1])
+	must.NoError(t, err)
+	must.Eq(t, payload, got)
+	_, err = obs.GetBytes(ctx, names[2])
+	must.ErrorIs(t, err, jetstream.ErrObjectNotFound)
+}
+
 func TestFederation_PruneKeepsNewest(t *testing.T) {
 	ci.Parallel(t)
 
