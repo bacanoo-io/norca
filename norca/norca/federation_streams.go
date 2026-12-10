@@ -74,7 +74,9 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		if err := s.reconcileFederation(ctx, js, s.federationConfig()); err != nil {
+		err := s.reconcileFederation(ctx, js, s.federationConfig())
+		s.federation.passes.Add(1)
+		if err != nil {
 			return err
 		}
 		select {
@@ -106,7 +108,11 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 // The capacity and registry sources carry a generation, and their mirrors
 // record it; a mirror whose source answers with another generation, a source
-// made again, is made again (spec 3.4, keepFederationMirror).
+// made again, is made again (keepFederationMirror).
+//
+// The capacity source of the region carries the epoch recorded on its
+// KV_fed-config while that stream is a source (syncFederationCapacityEpoch):
+// an old origin reads it to tell that the new origin has promoted.
 //
 // Nothing is done while the FEDERATION streams of this server's standalone
 // store are still to be carried over (federationCarryPending); the carry-over
@@ -154,6 +160,9 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		}
 		errs = append(errs, originErr)
 	}
+	if err := syncFederationCapacityEpoch(ctx, js, region); err != nil {
+		errs = append(errs, err)
+	}
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
 		errs = append(errs, err)
 	}
@@ -174,6 +183,10 @@ type federationPass struct {
 	// readGeneration reads the generation of a source:
 	// federationSourceGeneration, replaced by tests that count the reads.
 	readGeneration func(context.Context, jetstream.JetStream, bus.FederationStreamSpec) (string, error)
+
+	// discardOld is the answer of the gate of an old origin's sources in
+	// this pass (oldOriginMayDiscard), nil until it is asked.
+	discardOld *bool
 }
 
 // newFederationPass starts what one pass of the reconcile learns.
@@ -310,14 +323,13 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // point a mirror at another source, so a mirror that follows another domain
 // or stream is deleted and made again, under the same gate.
 //
-// A source of the packages or the config found here is that of an old origin
-// (spec 3.4: the old origin discards its sources and mirrors the new one). It
-// is deleted and the mirror of the new origin made, under the same gate: as
-// soon as the new origin is reachable, whether or not it has promoted its
-// mirrors yet (a mirror of a mirror follows it through the promotion), and
-// not before, so the region keeps its copy while it can't follow the new
-// origin. A capacity or registry stream that is a source where a mirror
-// belongs is left alone and logged: only its region writes it.
+// A source of the packages or the config found here is that of an old origin,
+// which discards its sources and mirrors the new one once the new origin has
+// promoted its own copy, and not before (oldOriginMayDiscard): its sources may
+// be the only authoritative copy, while the block may name a region by
+// mistake, or one whose mirror lags or is missing. A capacity or registry
+// stream that is a source where a mirror belongs is left alone and logged:
+// only its region writes it.
 //
 // A capacity or registry mirror records the generation of its source
 // (keepFederationMirror); a mirror made here records it from the start when
@@ -343,7 +355,12 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		oldSource = stale == nil
 	}
 
-	if !pass.sourceReady(ctx, spec.SourceRegion) {
+	if oldSource {
+		discard, err := s.oldOriginMayDiscard(ctx, js, spec.SourceRegion, pass)
+		if err != nil || !discard {
+			return err
+		}
+	} else if !pass.sourceReady(ctx, spec.SourceRegion) {
 		return nil
 	}
 	switch {
@@ -515,6 +532,159 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 	if err == nil || (errors.As(err, &answer) && !errors.Is(err, jetstream.ErrStreamNotFound)) {
 		return nil
 	}
+	return err
+}
+
+// oldOriginMayDiscard is the gate of the sources of the packages and the
+// config of an old origin: a region whose KV_fed-config is a source while its
+// block names another origin, newOrigin. It reports whether they may be
+// discarded for mirrors of the new origin, which is so only when both hold:
+//
+//   - the capacity stream of the new origin answers over the links
+//     (federationStreamInfo, a read the link grant allows);
+//   - its metadata records an epoch (MetaFederationEpoch, which
+//     syncFederationCapacityEpoch writes once the new origin's KV_fed-config
+//     is a source) above the epoch of this region's own pointer, or above 0
+//     when this region holds no valid pointer.
+//
+// The epoch is above only once the new origin has promoted a copy of this
+// region's config (federationPromotionEpoch raises the epoch it finds), so
+// the sources, which may be the only authoritative copy, are kept while the
+// block names a region by mistake, or one whose mirror lags or is missing. A
+// new origin with no mirror at all still makes fresh sources at epoch 1
+// (ensureFederationSource), which an old origin with a pointer never takes
+// as promoted; checking a region before it becomes the origin is a procedure
+// of a later phase (origin check).
+//
+// Otherwise the sources are kept, and why is logged once per change of what
+// the new origin answers (noteOldOriginState): at error level when it answers
+// without an epoch or with one that is not above, at debug level when it is
+// not reachable. An error or no answer never discards. A region whose
+// KV_fed-config is a mirror already, or missing, is no old origin: the gate
+// of the mirrors decides (federationPass.sourceReady). The answer holds for
+// the rest of the pass, so the packages and the config go together.
+func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream, newOrigin string, pass *federationPass) (bool, error) {
+	if pass.discardOld != nil {
+		return *pass.discardOld, nil
+	}
+	discard, err := s.decideOldOrigin(ctx, js, newOrigin, pass)
+	if err != nil {
+		return false, err
+	}
+	pass.discardOld = &discard
+	return discard, nil
+}
+
+// decideOldOrigin is the decision of oldOriginMayDiscard, made once per pass.
+func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, newOrigin string, pass *federationPass) (bool, error) {
+	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+	switch {
+	case errors.Is(err, jetstream.ErrStreamNotFound):
+		return pass.sourceReady(ctx, newOrigin), nil
+	case err != nil:
+		return false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
+	case configStream.CachedInfo().Config.Mirror != nil:
+		return pass.sourceReady(ctx, newOrigin), nil
+	}
+	var own uint64
+	pointer, _, err := federationCurrent(ctx, configStream)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		s.logInvalidFederationPointer("federation: the config of the old origin holds no valid pointer, taking it as none", err)
+	case err != nil:
+		return false, err
+	case pointer != nil:
+		own = pointer.Epoch
+	}
+
+	name := bus.FederationCapacityStream(newOrigin)
+	info, err := federationStreamInfo(ctx, js, newOrigin, name)
+	if err != nil {
+		// As the gate of the mirrors: no answer, or no capacity stream yet,
+		// is a region not reachable for the rest of the pass.
+		var answer *jetstream.APIError
+		if !errors.As(err, &answer) || errors.Is(err, jetstream.ErrStreamNotFound) {
+			pass.ready[newOrigin] = false
+		}
+		if s.noteOldOriginState("unreachable/" + newOrigin) {
+			s.logger.Debug("federation: the new origin is not reachable, keeping the sources of the old origin",
+				"origin", newOrigin, "error", err)
+		}
+		return false, nil
+	}
+	pass.ready[newOrigin] = true
+	recorded := info.Config.Metadata[bus.MetaFederationEpoch]
+	epoch, ok, err := federationMetaEpoch(name, info.Config.Metadata, bus.MetaFederationEpoch)
+	if err == nil && ok && epoch > own {
+		s.noteOldOriginState("")
+		return true, nil
+	}
+	if s.noteOldOriginState(fmt.Sprintf("epoch/%s/%q/%d", newOrigin, recorded, own)) {
+		args := []any{"origin", newOrigin, "origin_epoch", recorded, "epoch", own}
+		if err != nil {
+			args = append(args, "error", err)
+		}
+		s.logger.Error("federation: the new origin has not promoted the config above the epoch of this region, "+
+			"keeping the sources of the old origin", args...)
+	}
+	return false, nil
+}
+
+// noteOldOriginState records what the new origin answered an old origin that
+// keeps its sources, "" once it discards them, and reports whether that
+// changed: only a change is logged.
+func (s *Server) noteOldOriginState(state string) bool {
+	prev := s.federation.oldOriginState.Swap(&state)
+	if prev == nil {
+		return state != ""
+	}
+	return *prev != state
+}
+
+// syncFederationCapacityEpoch keeps the epoch recorded on the region's
+// KV_fed-config (MetaFederationEpoch) in the metadata of its capacity source
+// while that stream is a source: the origin that promoted, or an old origin
+// that still keeps its sources. A region whose KV_fed-config is a mirror, or
+// missing, has the key removed. The other metadata, the generation among
+// them, is kept (updateFederationStream). A capacity stream that is a mirror
+// or missing is left to the reconcile.
+func syncFederationCapacityEpoch(ctx context.Context, js jetstream.JetStream, region string) error {
+	var want string
+	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+	switch {
+	case errors.Is(err, jetstream.ErrStreamNotFound):
+	case err != nil:
+		return fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
+	case configStream.CachedInfo().Config.Mirror == nil:
+		want = configStream.CachedInfo().Config.Metadata[bus.MetaFederationEpoch]
+	}
+
+	name := bus.FederationCapacityStream(region)
+	capacity, err := js.Stream(ctx, name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the federation stream %s: %w", name, err)
+	}
+	cfg := capacity.CachedInfo().Config
+	if cfg.Mirror != nil || cfg.Metadata[bus.MetaFederationEpoch] == want {
+		return nil
+	}
+	_, err = updateFederationStreamIf(ctx, js, name, func(c *jetstream.StreamConfig) bool {
+		if c.Mirror != nil || c.Metadata[bus.MetaFederationEpoch] == want {
+			return false
+		}
+		if want == "" {
+			delete(c.Metadata, bus.MetaFederationEpoch)
+			return true
+		}
+		if c.Metadata == nil {
+			c.Metadata = map[string]string{}
+		}
+		c.Metadata[bus.MetaFederationEpoch] = want
+		return true
+	})
 	return err
 }
 
@@ -731,9 +901,14 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 
 // ensureFederationOriginStream keeps a stream the origin is the source of (the
 // packages or the config) with ensureFederationSource, and promotes it when it
-// is a mirror (spec 3.4 step 2). The promotion of the config records the epoch
-// of the origin's first pointer, federationPromotionEpoch, in its metadata in
-// the same update, so it is recorded before anything else is written.
+// is a mirror. The promotion of the config records the epoch of the origin's
+// first pointer, federationPromotionEpoch, in its metadata in the same update,
+// so it is recorded before anything else is written.
+//
+// A new origin with no mirror at all makes fresh sources, the config at epoch
+// 1; the old origin keeps its own sources then, as long as it holds a pointer
+// (oldOriginMayDiscard). Checking a region before it becomes the origin is a
+// procedure of a later phase (origin check).
 func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int) error {
 	stream, err := ensureFederationSource(ctx, js, spec, replicas)
 	if !errors.Is(err, errFederationMirror) {

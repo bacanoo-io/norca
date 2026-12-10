@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 )
@@ -365,6 +368,147 @@ func TestFederation_PromoteWithoutPointer(t *testing.T) {
 	must.Eq(t, "1", meta[bus.MetaFederationPromotionNotified])
 }
 
+// oldOriginLogLines counts the lines of the logs at the level given (e.g.
+// "[ERROR]") that say an old origin keeps its sources.
+func oldOriginLogLines(logs *syncBuffer, level string) int {
+	n := 0
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(line, level) && strings.Contains(line, "keeping the sources of the old origin") {
+			n++
+		}
+	}
+	return n
+}
+
+// The gate of an old origin's sources opens only when the new origin's
+// capacity stream answers with an epoch above the epoch of the region's own
+// pointer, or above 0 without one. While it stays shut, what the new origin
+// answered is logged once per change: at error level for an epoch that is
+// missing or not above, at debug level when the new origin does not answer.
+// One pass decides once. The server's own domain stands in for the new
+// origin: its JetStream answers it like a region over the links.
+func TestFederation_OldOriginGate(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "1"})
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{
+		Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d),
+	})
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	_, err := js.CreateStream(ctx, capacity.SourceConfig(1))
+	must.NoError(t, err)
+	setEpoch := func(epoch string) {
+		t.Helper()
+		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+			if c.Metadata == nil {
+				c.Metadata = map[string]string{}
+			}
+			c.Metadata[bus.MetaFederationEpoch] = epoch
+		}))
+	}
+	gate := func(origin string) bool {
+		t.Helper()
+		discard, err := s.oldOriginMayDiscard(ctx, js, origin, s.newFederationPass(js))
+		must.NoError(t, err)
+		return discard
+	}
+
+	// No epoch: shut, logged once over two passes.
+	must.False(t, gate("eu"))
+	must.False(t, gate("eu"))
+	must.Eq(t, 1, oldOriginLogLines(logs, "[ERROR]"))
+	// No answer: shut, at debug level.
+	must.False(t, gate("zz"))
+	must.Eq(t, 1, oldOriginLogLines(logs, "[DEBUG]"))
+	must.Eq(t, 1, oldOriginLogLines(logs, "[ERROR]"))
+	// The epoch of the own pointer is not above it.
+	setEpoch("1")
+	must.False(t, gate("eu"))
+	must.False(t, gate("eu"))
+	must.Eq(t, 2, oldOriginLogLines(logs, "[ERROR]"))
+	// An epoch that does not parse.
+	setEpoch("x")
+	must.False(t, gate("eu"))
+	must.Eq(t, 3, oldOriginLogLines(logs, "[ERROR]"))
+
+	// Above: open, and the pass keeps its answer.
+	setEpoch("2")
+	pass := s.newFederationPass(js)
+	discard, err := s.oldOriginMayDiscard(ctx, js, "eu", pass)
+	must.NoError(t, err)
+	must.True(t, discard)
+	setEpoch("1")
+	discard, err = s.oldOriginMayDiscard(ctx, js, "eu", pass)
+	must.NoError(t, err)
+	must.True(t, discard, must.Sprint("one pass decides once"))
+	must.False(t, gate("eu"))
+
+	// Without a pointer of its own, an epoch above 0 opens it.
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	must.NoError(t, kv.Purge(ctx, structs.FederationCurrentKey))
+	must.True(t, gate("eu"))
+	setEpoch("0")
+	must.False(t, gate("eu"))
+}
+
+// The capacity source carries the epoch the region's KV_fed-config records
+// while that is a source, and loses it once the config is a mirror; its
+// generation stays.
+func TestFederation_CapacityEpoch(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+	s, js, _ := startPromotionServer(t, fed)
+	ctx := t.Context()
+	name := bus.FederationCapacityStream("us")
+
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	meta, err := federationStreamMeta(ctx, js, name)
+	must.NoError(t, err)
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
+	generation := meta[bus.MetaFederationGeneration]
+	must.NotEq(t, "", generation)
+
+	must.NoError(t, updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+		c.Metadata[bus.MetaFederationEpoch] = "4"
+	}))
+	must.NoError(t, syncFederationCapacityEpoch(ctx, js, "us"))
+	meta, err = federationStreamMeta(ctx, js, name)
+	must.NoError(t, err)
+	must.Eq(t, "4", meta[bus.MetaFederationEpoch])
+	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
+
+	// The config becomes a mirror of eu, never connected.
+	must.NoError(t, js.DeleteStream(ctx, bus.FederationConfigStream))
+	_, err = js.CreateStream(ctx, federationConfigSpec("eu", []string{"eu", "us"}).MirrorConfig(1))
+	must.NoError(t, err)
+	must.NoError(t, syncFederationCapacityEpoch(ctx, js, "us"))
+	meta, err = federationStreamMeta(ctx, js, name)
+	must.NoError(t, err)
+	_, ok := meta[bus.MetaFederationEpoch]
+	must.False(t, ok)
+	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
+}
+
 // mirrorOf returns the API prefix and the creation time of a stream of the
 // copy js sees, and an error when it is no mirror.
 func mirrorOf(ctx context.Context, js jetstream.JetStream, name string) (string, time.Time, error) {
@@ -380,8 +524,9 @@ func mirrorOf(ctx context.Context, js jetstream.JetStream, name string) (string,
 	return m.External.APIPrefix, info.Created, nil
 }
 
-// The origin moves from eu to us: us promotes its mirrors and writes the
-// pointer once more with the epoch raised; eu discards its sources and ap its
+// The origin moves from eu to us: us promotes its mirrors, writes the pointer
+// once more with the epoch raised and records that epoch on its capacity
+// stream; eu keeps its sources until then, then discards them, and ap its
 // mirrors of eu, both mirror us; the links re-root at us; a new put in us
 // reaches eu and ap.
 func TestFederation_OriginChange(t *testing.T) {
@@ -422,12 +567,32 @@ func TestFederation_OriginChange(t *testing.T) {
 		}
 	}
 
-	for _, region := range regions {
+	moveOrigin := func(region string) {
+		t.Helper()
 		cfg := servers[region].GetConfig().Copy()
 		cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
 		must.NoError(t, servers[region].Reload(cfg))
 	}
 
+	// eu and ap move first: while us still names eu, its mirrors are not
+	// promoted and its capacity stream records no epoch, so eu keeps its
+	// sources.
+	moveOrigin("eu")
+	moveOrigin("ap")
+	waitFederationPasses(t, servers["eu"], 3)
+	for _, name := range moved {
+		stream, err := js["eu"].Stream(ctx, name)
+		must.NoError(t, err)
+		info := stream.CachedInfo()
+		must.Nil(t, info.Config.Mirror, must.Sprintf("eu discarded %s before us promoted", name))
+		must.Eq(t, created["eu/"+name], info.Created)
+	}
+	meta, err := federationStreamMeta(ctx, js["us"], bus.FederationCapacityStream("us"))
+	must.NoError(t, err)
+	_, recorded := meta[bus.MetaFederationEpoch]
+	must.False(t, recorded, must.Sprintf("the capacity stream of us records an epoch: %v", meta))
+
+	moveOrigin("us")
 	want := structs.FederationPointer{Epoch: 2, Version: 3, Digest: d, Object: object}
 	wantRaw, err := json.Marshal(want)
 	must.NoError(t, err)
@@ -452,6 +617,25 @@ func TestFederation_OriginChange(t *testing.T) {
 	})
 	waitFederationStreams(t, servers, js, "us", regions)
 	waitFederationTree(t, servers, "us")
+	// The capacity stream of us records the promoted epoch; that of eu, whose
+	// config is a mirror now, none.
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, js["us"], bus.FederationCapacityStream("us"))
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "2" {
+			return fmt.Errorf("us: capacity metadata %v", meta)
+		}
+		meta, err = federationStreamMeta(ctx, js["eu"], bus.FederationCapacityStream("eu"))
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if epoch, ok := meta[bus.MetaFederationEpoch]; ok {
+			return fmt.Errorf("eu: capacity records the epoch %s", epoch)
+		}
+		return nil
+	})
 
 	// eu and ap made their mirrors of us once.
 	after := map[string]time.Time{}
@@ -505,4 +689,75 @@ func TestFederation_OriginChange(t *testing.T) {
 			return nil
 		})
 	}
+}
+
+// An origin change that the new origin never takes up: eu alone names us,
+// while us keeps naming eu and so never promotes its mirrors. eu keeps its
+// sources, with their messages, and logs at error level why.
+func TestFederation_OriginChangeNotPromoted(t *testing.T) {
+	regions := []string{"eu", "us"}
+	p := newFederationPKI(t)
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	logs := &syncBuffer{}
+	eu := startFederationServer(t, p, "eu", fed, func(c *Config) {
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	us := startFederationServer(t, p, "us", fed)
+	TestJoin(t, eu, us)
+	servers := map[string]*Server{"eu": eu, "us": us}
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+
+	d := pruneDigest("d")
+	pointer := putFederationPointer(t, js["eu"], structs.FederationPointer{
+		Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d),
+	})
+	waitFederation(t, func() error {
+		got, err := readFederationPointer(ctx, js["us"])
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(pointer, got) {
+			return fmt.Errorf("us: pointer %s, want %s", got, pointer)
+		}
+		return nil
+	})
+	moved := []string{bus.FederationPackagesStream, bus.FederationConfigStream}
+	created := map[string]time.Time{}
+	for _, name := range moved {
+		_, at, err := federationStreamState(ctx, js["eu"], name)
+		must.NoError(t, err)
+		created[name] = at
+	}
+
+	cfg := eu.GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
+	must.NoError(t, eu.Reload(cfg))
+
+	// eu reaches us over the link us keeps to eu, and finds no epoch: it logs
+	// the error (or, wrongly, discards its config).
+	waitFederation(t, func() error {
+		if oldOriginLogLines(logs, "[ERROR]") > 0 {
+			return nil
+		}
+		if _, _, err := mirrorOf(ctx, js["eu"], bus.FederationConfigStream); err == nil {
+			return nil
+		}
+		return errors.New("eu logged no error for the sources it keeps")
+	})
+	waitFederationPasses(t, eu, 3)
+	for _, name := range moved {
+		stream, err := js["eu"].Stream(ctx, name)
+		must.NoError(t, err)
+		info := stream.CachedInfo()
+		must.Nil(t, info.Config.Mirror, must.Sprintf("eu discarded %s", name))
+		must.Eq(t, created[name], info.Created)
+	}
+	got, err := readFederationPointer(ctx, js["eu"])
+	must.NoError(t, err)
+	must.Eq(t, pointer, got)
+	meta, err := federationStreamMeta(ctx, js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
 }

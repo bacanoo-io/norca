@@ -38,6 +38,13 @@ type federationState struct {
 	// that was logged as no valid pointer (logInvalidFederationPointer).
 	warnedPointer atomic.Uint64
 
+	// oldOriginState is the last state of the new origin that an old origin
+	// logged while it kept its sources (noteOldOriginState), "" when none.
+	oldOriginState atomic.Pointer[string]
+
+	// passes counts the passes of the reconcile loop, failed ones included.
+	passes atomic.Uint64
+
 	// carryFailed is the stream whose carry-over from the standalone store
 	// failed last, deleted by name before the next try (carryOverFederation).
 	// Only busCarryOverLoop uses it.

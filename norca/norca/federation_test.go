@@ -137,6 +137,24 @@ func waitFederation(t *testing.T, check func() error) {
 	}
 }
 
+// waitFederationPasses signals the reconcile loop of the server n times and
+// waits each time for a pass that started after the signal: the count of
+// passes grows by two, since a pass under way when the signal came may have
+// missed it, and the next pass comes on the signal or the 1 s tick.
+func waitFederationPasses(t *testing.T, s *Server, n int) {
+	t.Helper()
+	for range n {
+		before := s.federation.passes.Load()
+		s.signalFederationReconcile()
+		waitFederation(t, func() error {
+			if got := s.federation.passes.Load(); got < before+2 {
+				return fmt.Errorf("%s: %d passes, want %d", s.config.NodeName, got, before+2)
+			}
+			return nil
+		})
+	}
+}
+
 // federationPKI is the PKI of a federation test: the certificates of the
 // servers of every region come from one node CA.
 type federationPKI struct {
@@ -157,15 +175,16 @@ func (p *federationPKI) agentTLS(dnsName string) *config.TLSConfig {
 
 // startFederationServer starts an ACL server of the region with TLS (the
 // certificate of server.<region>.norca) and the federation block, and waits
-// for its leader. The leaf nodes of the change feed stay off.
-func startFederationServer(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig) *Server {
+// for its leader. The leaf nodes of the change feed stay off. opts change the
+// configuration last.
+func startFederationServer(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig, opts ...func(*Config)) *Server {
 	t.Helper()
-	return startFederationServerTLS(t, region, fed, p.agentTLS("server."+region+".norca"))
+	return startFederationServerTLS(t, region, fed, p.agentTLS("server."+region+".norca"), opts...)
 }
 
 // startFederationServerTLS is startFederationServer with the TLS
 // configuration given.
-func startFederationServerTLS(t *testing.T, region string, fed *config.FederationConfig, tlsConf *config.TLSConfig) *Server {
+func startFederationServerTLS(t *testing.T, region string, fed *config.FederationConfig, tlsConf *config.TLSConfig, opts ...func(*Config)) *Server {
 	t.Helper()
 	enable := enableFederation(t, fed.Copy())
 	s, _, cleanup := TestACLServer(t, func(c *Config) {
@@ -173,6 +192,9 @@ func startFederationServerTLS(t *testing.T, region string, fed *config.Federatio
 		c.Region = region
 		c.AuthoritativeRegion = region
 		c.TLSConfig = tlsConf
+		for _, opt := range opts {
+			opt(c)
+		}
 	})
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
