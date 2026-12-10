@@ -381,6 +381,11 @@ type federationPass struct {
 	// federationSourceGeneration, replaced by tests that count the reads.
 	readGeneration func(context.Context, jetstream.JetStream, bus.FederationStreamSpec) (string, error)
 
+	// resetDurable resets the durable of a mirror in its source's region to a
+	// sequence: resetFederationDurable, replaced by tests that record the
+	// resets.
+	resetDurable func(context.Context, jetstream.JetStream, bus.FederationStreamSpec, string, uint64) error
+
 	// discardOld is the answer of the gate of an old origin's sources in
 	// this pass (oldOriginMayDiscard), nil until it is asked.
 	discardOld *bool
@@ -393,6 +398,7 @@ func (s *Server) newFederationPass(js jetstream.JetStream) *federationPass {
 		logger:         s.logger,
 		ready:          map[string]bool{},
 		readGeneration: federationSourceGeneration,
+		resetDurable:   resetFederationDurable,
 	}
 }
 
@@ -610,6 +616,13 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 // first record binds the mirror to the new generation, past the sequences it
 // already has; ensureFederationMirror records the generation when it makes a
 // mirror, which narrows that window to a source that had none at the time.
+//
+// A mirror that reports an error, while its source's region is reachable, has
+// its durable reset to the sequence after its own last one, once in the pass
+// (resetFederationMirrorOnError). The mirror's own last sequence is the
+// position, so a durable that was lost or made again replays nothing and
+// skips nothing. NATS's own setup of the mirror, which it retries after an
+// error, resets the durable to its ack floor instead, and it can run first.
 func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int, pass *federationPass) error {
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
@@ -625,6 +638,7 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		}
 		return s.createFederationMirror(ctx, js, spec, replicas, generation)
 	}
+	s.resetFederationMirrorOnError(ctx, js, spec, info, pass)
 
 	record := generation != "" && recorded == ""
 	if !record && info.Config.Replicas == replicas {
@@ -639,6 +653,40 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 			c.Metadata[bus.MetaFederationSourceGeneration] = generation
 		}
 	})
+}
+
+// resetFederationMirrorOnError resets the durable a mirror follows to the
+// sequence after the mirror's own last one (pass.resetDurable) when the mirror
+// reports an error (Mirror.Error of info) and the region of its source is
+// reachable in this pass (pass.sourceReady). keepFederationMirror runs once
+// per mirror in a pass, so the reset is sent at most once per pass.
+//
+// The mirror's own last sequence is its position, not the durable's: NATS
+// stores a mirror by source sequence, drops a delivery at or below the last
+// one, and fills a jump past the next one with markers of a skip. Reset to the
+// sequence after it, a durable that was lost or made again replays nothing,
+// and one that went past the mirror is brought back, so it skips nothing.
+//
+// A reset that fails is logged at debug level, and the next pass tries again;
+// the error of the mirror stays visible in its info.
+//
+// The reset does not win every race: NATS's own setup of the mirror, which it
+// retries after an error, resets the durable to its ack floor, and it can run
+// before this reset. A durable whose ack floor is past the mirror's last
+// sequence then makes the mirror skip.
+func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, pass *federationPass) {
+	if info.Mirror == nil || info.Mirror.Error == nil || !pass.sourceReady(ctx, spec.SourceRegion) {
+		return
+	}
+	seq := info.State.LastSeq + 1
+	if err := pass.resetDurable(ctx, js, spec, s.config.Region, seq); err != nil {
+		s.logger.Debug("federation: the durable of a mirror that reports an error can't be reset yet, the next pass tries again",
+			"stream", spec.Name, "source_region", spec.SourceRegion, "seq", seq,
+			"mirror_error", info.Mirror.Error, "error", err)
+		return
+	}
+	s.logger.Debug("federation: reset the durable of a mirror that reports an error to the mirror's own position",
+		"stream", spec.Name, "source_region", spec.SourceRegion, "seq", seq, "mirror_error", info.Mirror.Error)
 }
 
 // createFederationMirror makes the mirror of spec with the given replicas

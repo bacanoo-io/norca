@@ -536,6 +536,388 @@ func TestFederation_RegionDownKeepsMirrors(t *testing.T) {
 	})
 }
 
+// putFederationHistory puts the history keys of the versions from to to, all
+// of epoch 1 and each with a history entry, to fed-config through js. Each key
+// is its own subject, so the bucket keeps every one.
+func putFederationHistory(t *testing.T, js jetstream.JetStream, from, to uint64) {
+	t.Helper()
+	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+	for v := from; v <= to; v++ {
+		_, err := kv.Put(t.Context(), structs.FederationHistoryKey(1, v), historyEntry(t))
+		must.NoError(t, err)
+	}
+}
+
+// waitMirrorEqualsSource waits until the mirror of every stream named that dst
+// sees holds what its source in src holds (mirrorEqualsSource).
+func waitMirrorEqualsSource(t *testing.T, src, dst jetstream.JetStream, streams ...string) {
+	t.Helper()
+	waitFederation(t, func() error {
+		for _, stream := range streams {
+			if err := mirrorEqualsSource(t.Context(), src, dst, stream); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// federationDurableInfo reads the info of the durable name on stream.
+func federationDurableInfo(ctx context.Context, js jetstream.JetStream, stream, name string) (*jetstream.ConsumerInfo, error) {
+	consumer, err := js.PushConsumer(ctx, stream, name)
+	if err != nil {
+		return nil, fmt.Errorf("durable %s on %s: %w", name, stream, err)
+	}
+	return consumer.CachedInfo(), nil
+}
+
+// waitFederationDurableOwned waits until the durable of want on stream has the
+// configuration of the source again (FederationDurableDiff).
+func waitFederationDurableOwned(t *testing.T, js jetstream.JetStream, stream string, want jetstream.ConsumerConfig) {
+	t.Helper()
+	waitFederation(t, func() error {
+		info, err := federationDurableInfo(t.Context(), js, stream, want.Durable)
+		if err != nil {
+			return err
+		}
+		if diff := bus.FederationDurableDiff(info.Config, want); len(diff) > 0 {
+			return fmt.Errorf("durable %s on %s differs in %v", want.Durable, stream, diff)
+		}
+		return nil
+	})
+}
+
+// replaceFederationDurable deletes the durable cfg.Durable on stream and makes
+// it with cfg, as an operator would by hand. It tries again while the
+// reconcile of the source makes the durable in between, and returns the info
+// of the durable made by hand.
+func replaceFederationDurable(t *testing.T, js jetstream.JetStream, stream string, cfg jetstream.ConsumerConfig) *jetstream.ConsumerInfo {
+	t.Helper()
+	ctx := t.Context()
+	var info *jetstream.ConsumerInfo
+	waitFederation(t, func() error {
+		if err := js.DeleteConsumer(ctx, stream, cfg.Durable); err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
+			return fmt.Errorf("deleting the durable %s on %s: %w", cfg.Durable, stream, err)
+		}
+		consumer, err := js.CreatePushConsumer(ctx, stream, cfg)
+		if err != nil {
+			return fmt.Errorf("making the durable %s on %s: %w", cfg.Durable, stream, err)
+		}
+		info = consumer.CachedInfo()
+		return nil
+	})
+	return info
+}
+
+// A mirror deleted by hand in a spoke, once caught up, and made again by the
+// reconcile holds every message of its source. The durable of the pair has
+// taken the old mirror's acks up to the source's last sequence; a new mirror
+// that started from there would hold none of the messages before it. The
+// reset of the durable to the first sequence before the mirror is made hands
+// the new mirror every message again.
+func TestFederation_MirrorRemadeHoldsAll(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationConfigStream
+	durable := bus.FederationMirrorConsumer("eu", "us")
+
+	putFederationHistory(t, js["eu"], 1, 5)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	waitFederation(t, func() error {
+		state, _, err := federationStreamState(ctx, js["eu"], stream)
+		if err != nil {
+			return err
+		}
+		info, err := federationDurableInfo(ctx, js["eu"], stream, durable)
+		if err != nil {
+			return err
+		}
+		if info.AckFloor.Stream != state.LastSeq {
+			return fmt.Errorf("durable %s has the ack floor %d, the source the last sequence %d",
+				durable, info.AckFloor.Stream, state.LastSeq)
+		}
+		return nil
+	})
+	_, created, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+
+	must.NoError(t, js["us"].DeleteStream(ctx, stream))
+	waitFederation(t, func() error {
+		_, remade, err := federationStreamState(ctx, js["us"], stream)
+		if err != nil {
+			return err
+		}
+		if !remade.After(created) {
+			return fmt.Errorf("the mirror %s in us is not made again: created %v", stream, remade)
+		}
+		return mirrorEqualsSource(ctx, js["eu"], js["us"], stream)
+	})
+}
+
+// A durable that the source deletes and makes again while the mirror of us
+// holds five keys costs the mirror no message and repeats none: the mirror's
+// own last sequence is its position, so it stores only what comes after it.
+// The mirror stays the same stream, with exactly the five keys and the three
+// put after the durable came back.
+func TestFederation_DurableRecreatedKeepsMirror(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationConfigStream
+	durable := bus.FederationMirrorConsumer("eu", "us")
+
+	const n = 5
+	putFederationHistory(t, js["eu"], 1, n)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	_, created, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+	before, err := federationDurableInfo(ctx, js["eu"], stream, durable)
+	must.NoError(t, err)
+
+	// The durable goes, and the next pass of eu makes it again.
+	must.NoError(t, js["eu"].DeleteConsumer(ctx, stream, durable))
+	waitFederation(t, func() error {
+		info, err := federationDurableInfo(ctx, js["eu"], stream, durable)
+		if err != nil {
+			return err
+		}
+		if !info.Created.After(before.Created) {
+			return fmt.Errorf("durable %s created %v, the deleted one %v", durable, info.Created, before.Created)
+		}
+		return nil
+	})
+
+	putFederationHistory(t, js["eu"], n+1, n+3)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	state, after, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+	must.Eq(t, uint64(n+3), state.Msgs, must.Sprintf("messages of the mirror %s in us", stream))
+	must.Eq(t, created, after, must.Sprintf("the mirror %s in us was made again", stream))
+}
+
+// A durable placed ahead of its mirror never makes the mirror skip. While us
+// is down, the durable of eu for us is made by hand to start five sequences
+// past the mirror's last one; the next pass of eu replaces it with its own,
+// which delivers from the first sequence, since the start of a durable can't
+// be updated. Once us is back, its mirror holds every message of the source,
+// with no marker of a skip, and is the same stream.
+func TestFederation_DurableAheadNeverSkips(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	p := newFederationPKI(t)
+	servers := startFederationRegionsPKI(t, p, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationConfigStream
+	want := bus.FederationDurableConfig("eu", "us", stream)
+
+	// Three keys before and six after stay within the ten history keys the
+	// pruning keeps.
+	putFederationHistory(t, js["eu"], 1, 3)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	state, created, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+
+	us := servers["us"]
+	store := us.config.Bus.StoreDir
+	must.NoError(t, us.Shutdown())
+
+	ahead := want
+	ahead.DeliverPolicy = jetstream.DeliverByStartSequencePolicy
+	ahead.OptStartSeq = state.LastSeq + 5
+	hand := replaceFederationDurable(t, js["eu"], stream, ahead)
+	must.Eq(t, jetstream.DeliverByStartSequencePolicy, hand.Config.DeliverPolicy)
+	must.Eq(t, ahead.OptStartSeq, hand.Config.OptStartSeq)
+	waitFederationDurableOwned(t, js["eu"], stream, want)
+
+	putFederationHistory(t, js["eu"], 4, 9)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	back := startFederationServer(t, p, "us", fed, func(c *Config) { c.Bus.StoreDir = store })
+	TestJoin(t, servers["eu"], back)
+	backJS := federationJS(t, back)
+	waitMirrorEqualsSource(t, js["eu"], backJS, stream)
+	_, after, err := federationStreamState(ctx, backJS, stream)
+	must.NoError(t, err)
+	must.Eq(t, created, after, must.Sprintf("the mirror %s in us was made again", stream))
+}
+
+// A durable replaced by hand with one that delivers elsewhere is restored by
+// the next pass of the source, and the mirror that followed the old one goes
+// on: the capacity messages eu publishes after that reach the same mirror in
+// us, which holds what the source holds.
+func TestFederation_DurableReplacedMirrorContinues(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	stream := bus.FederationCapacityStream("eu")
+	subject := bus.FederationCapacitySubject("eu")
+	want := bus.FederationDurableConfig("eu", "us", stream)
+
+	_, err := js["eu"].Publish(ctx, subject, []byte("capacity 1"))
+	must.NoError(t, err)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	_, created, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+
+	wrong := want
+	wrong.DeliverSubject = "_NORCA_FEDD.eu.us.wrong"
+	hand := replaceFederationDurable(t, js["eu"], stream, wrong)
+	must.Eq(t, wrong.DeliverSubject, hand.Config.DeliverSubject)
+	waitFederationDurableOwned(t, js["eu"], stream, want)
+
+	var last *jetstream.PubAck
+	for i := 2; i <= 4; i++ {
+		last, err = js["eu"].Publish(ctx, subject, fmt.Appendf(nil, "capacity %d", i))
+		must.NoError(t, err)
+	}
+	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
+	state, after, err := federationStreamState(ctx, js["us"], stream)
+	must.NoError(t, err)
+	must.Eq(t, last.Sequence, state.LastSeq)
+	must.Eq(t, created, after, must.Sprintf("the mirror %s in us was made again", stream))
+}
+
+// A mirror that lags while its source prunes gets every message the source
+// still holds, and a marker of a skip only where the source holds none. us is
+// down while eu publishes twelve more versions, objects and pointers; eu keeps
+// the newest ten objects and history keys, and current only its newest
+// pointer. Once us is back, its mirrors of the config and the packages equal
+// their sources, its current is eu's, and every object eu lists reads back the
+// same in us.
+func TestFederation_LaggingMirrorAfterPrune(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	p := newFederationPKI(t)
+	servers := startFederationRegionsPKI(t, p, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	streams := []string{bus.FederationConfigStream, bus.FederationPackagesStream}
+
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	kv, err := js["eu"].KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	objectName := func(v uint64) string { return structs.FederationObjectName(1, v, pruneDigest("a")) }
+	publish := func(v uint64) {
+		t.Helper()
+		_, err := obs.PutBytes(ctx, objectName(v), fmt.Appendf(nil, "package of version %d", v))
+		must.NoError(t, err)
+		_, err = kv.Put(ctx, structs.FederationHistoryKey(1, v), historyEntry(t))
+		must.NoError(t, err)
+		putFederationPointer(t, js["eu"], structs.FederationPointer{
+			Epoch: 1, Version: v, Digest: pruneDigest("a"), Object: objectName(v),
+		})
+	}
+
+	publish(1)
+	waitMirrorEqualsSource(t, js["eu"], js["us"], streams...)
+	lastSeq := map[string]uint64{}
+	created := map[string]time.Time{}
+	for _, name := range streams {
+		state, at, err := federationStreamState(ctx, js["us"], name)
+		must.NoError(t, err)
+		lastSeq[name], created[name] = state.LastSeq, at
+	}
+
+	us := servers["us"]
+	store := us.config.Bus.StoreDir
+	must.NoError(t, us.Shutdown())
+
+	for v := uint64(2); v <= 13; v++ {
+		publish(v)
+	}
+	// The pruning of eu keeps the versions 4 to 13.
+	var kept, keptKeys []string
+	for v := uint64(4); v <= 13; v++ {
+		kept = append(kept, objectName(v))
+		keptKeys = append(keptKeys, "$KV."+bus.FederationConfigBucket+"."+structs.FederationHistoryKey(1, v))
+	}
+	slices.Sort(kept)
+	slices.Sort(keptKeys)
+	configStream, err := js["eu"].Stream(ctx, bus.FederationConfigStream)
+	must.NoError(t, err)
+	waitFederation(t, func() error {
+		objects, err := listFederationObjects(ctx, js["eu"])
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(kept, objects) {
+			return fmt.Errorf("eu: objects %v, want %v", objects, kept)
+		}
+		info, err := configStream.Info(ctx, jetstream.WithSubjectFilter("$KV."+bus.FederationConfigBucket+".history.>"))
+		if err != nil {
+			return err
+		}
+		if keys := slices.Sorted(maps.Keys(info.State.Subjects)); !slices.Equal(keptKeys, keys) {
+			return fmt.Errorf("eu: history keys %v, want %v", keys, keptKeys)
+		}
+		return nil
+	})
+	// The source no longer holds the message after the last one of the mirror:
+	// the mirror has to skip.
+	for _, name := range streams {
+		source, err := js["eu"].Stream(ctx, name)
+		must.NoError(t, err)
+		_, err = source.GetMsg(ctx, lastSeq[name]+1)
+		must.ErrorIs(t, err, jetstream.ErrMsgNotFound, must.Sprintf("%s sequence %d", name, lastSeq[name]+1))
+	}
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	back := startFederationServer(t, p, "us", fed, func(c *Config) { c.Bus.StoreDir = store })
+	TestJoin(t, servers["eu"], back)
+	backJS := federationJS(t, back)
+	waitFederation(t, func() error {
+		for _, name := range streams {
+			if err := mirrorEqualsSource(ctx, js["eu"], backJS, name); err != nil {
+				return err
+			}
+		}
+		want, err := readFederationPointer(ctx, js["eu"])
+		if err != nil {
+			return fmt.Errorf("eu: pointer: %w", err)
+		}
+		got, err := readFederationPointer(ctx, backJS)
+		if err != nil {
+			return fmt.Errorf("us: pointer: %w", err)
+		}
+		if !bytes.Equal(want, got) {
+			return fmt.Errorf("us: pointer %s, want %s", got, want)
+		}
+		objects, err := listFederationObjects(ctx, js["eu"])
+		if err != nil {
+			return err
+		}
+		for _, name := range objects {
+			want, err := readFederationObject(ctx, js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu: object %s: %w", name, err)
+			}
+			got, err := readFederationObject(ctx, backJS, name)
+			if err != nil {
+				return fmt.Errorf("us: object %s: %w", name, err)
+			}
+			if !bytes.Equal(want, got) {
+				return fmt.Errorf("us: object %s holds %q, want %q", name, got, want)
+			}
+		}
+		return nil
+	})
+	for _, name := range streams {
+		_, at, err := federationStreamState(ctx, backJS, name)
+		must.NoError(t, err)
+		must.Eq(t, created[name], at, must.Sprintf("the mirror %s in us was made again", name))
+	}
+}
+
 // A reload that drops a region from the list removes the mirrors of its
 // streams and its link; the mirrors of the regions that stay keep their
 // sequences, and the dropped region gets nothing new.

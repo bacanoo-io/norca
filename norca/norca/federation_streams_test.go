@@ -670,3 +670,61 @@ func TestFederationKeepMirror(t *testing.T) {
 	_, marked := pass.ready["eu"]
 	must.False(t, marked, must.Sprint("a source that is not found marked its region"))
 }
+
+// TestFederationKeepMirror_ResetsOnError checks that a mirror that reports an
+// error has its durable reset to the sequence after its own last one, once in
+// the pass, and only while its source's region is reachable; a mirror without
+// an error is not reset, and a reset that fails is no error of the pass. The
+// mirror is one of the config of us in eu, handed in as an info, so the
+// stream itself is never touched.
+func TestFederationKeepMirror_ResetsOnError(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+
+	spec := federationSpecNamed(t, "us", []string{"eu", "us"}, bus.FederationConfigStream)
+	setupFailed := &jetstream.APIError{Code: 500, ErrorCode: 10029, Description: "mirror consumer setup failed"}
+	type reset struct {
+		Stream string
+		Own    string
+		Seq    uint64
+	}
+	for _, tt := range []struct {
+		name     string
+		err      *jetstream.APIError
+		ready    bool
+		resetErr error
+		want     []reset
+	}{
+		{"error, source reachable", setupFailed, true, nil, []reset{{spec.Name, "eu", 8}}},
+		{"no error", nil, true, nil, nil},
+		{"error, source not reachable", setupFailed, false, nil, nil},
+		{"error, the reset fails", setupFailed, true, nats.ErrTimeout, []reset{{spec.Name, "eu", 8}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var resets []reset
+			pass := s.newFederationPass(js)
+			pass.ready[spec.SourceRegion] = tt.ready
+			pass.resetDurable = func(_ context.Context, _ jetstream.JetStream, of bus.FederationStreamSpec, own string, seq uint64) error {
+				resets = append(resets, reset{of.Name, own, seq})
+				return tt.resetErr
+			}
+			info := &jetstream.StreamInfo{
+				Config: spec.MirrorConfig("eu", 1),
+				State:  jetstream.StreamState{LastSeq: 7},
+				Mirror: &jetstream.StreamSourceInfo{Name: spec.Name, Error: tt.err},
+			}
+			must.NoError(t, s.keepFederationMirror(t.Context(), js, spec, info, 1, pass))
+			must.Eq(t, tt.want, resets)
+		})
+	}
+}
