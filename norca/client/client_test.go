@@ -666,6 +666,25 @@ func TestClient_SaveRestoreState(t *testing.T) {
 	// Wait until the node is ready
 	waitTilNodeReady(c1, t)
 
+	// The client sees itself ready right after it registers, but the server
+	// keeps the node initializing until the first heartbeat, which comes up
+	// to 10 s later outside dev mode. The scheduler places nothing on an
+	// initializing node, so wait for the server's view as well.
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			node, err := s1.State().NodeByID(nil, c1.NodeID())
+			if err != nil {
+				return err
+			}
+			if node == nil || node.Status != structs.NodeStatusReady {
+				return fmt.Errorf("node is not ready on the server")
+			}
+			return nil
+		}),
+		wait.Timeout(time.Second*20),
+		wait.Gap(time.Millisecond*50),
+	))
+
 	migrateStrategy := structs.DefaultMigrateStrategy()
 	migrateStrategy.MinHealthyTime = time.Millisecond
 	migrateStrategy.HealthCheck = structs.MigrateStrategyHealthStates
