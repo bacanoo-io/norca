@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -352,9 +353,10 @@ const (
 
 // repeatedFailure picks the level of a failure that a loop logs on every
 // try: warning level for the first repeatedFailureWarnings tries in a row that
-// fail with the same error, then debug level with one warning every
-// repeatedFailureWarnEvery. Another error starts the count again, and so does
-// reset, for a try that did not fail. It is used by one goroutine.
+// fail with the same class of error (failureClass), then debug level with one
+// warning every repeatedFailureWarnEvery. Another class starts the count
+// again, and so does reset, for a try that did not fail. It is used by one
+// goroutine.
 type repeatedFailure struct {
 	last     string
 	count    int
@@ -363,8 +365,8 @@ type repeatedFailure struct {
 
 // level returns the level to log the failure err of a try made at now.
 func (r *repeatedFailure) level(err error, now time.Time) hclog.Level {
-	if msg := err.Error(); msg != r.last {
-		r.last, r.count = msg, 0
+	if class := failureClass(err); class != r.last {
+		r.last, r.count = class, 0
 	}
 	r.count++
 	if r.count <= repeatedFailureWarnings || now.Sub(r.warnedAt) >= repeatedFailureWarnEvery {
@@ -372,6 +374,50 @@ func (r *repeatedFailure) level(err error, now time.Time) hclog.Level {
 		return hclog.Warn
 	}
 	return hclog.Debug
+}
+
+// failureDigits are the runs of digits that failureClass masks.
+var failureDigits = regexp.MustCompile(`[0-9]+`)
+
+// failureClass is the class of an error for repeatedFailure: two failures of
+// one class are the same failure, whatever counts, sequences, addresses or
+// descriptions their texts carry. It is made of:
+//
+//   - the type of each error along its chain (errors.Unwrap; the first error
+//     of a joined error);
+//   - when an answer of the JetStream API (*jetstream.APIError) is in the
+//     chain, its error code, and no text: the server words one code in
+//     several ways;
+//   - otherwise the text of the innermost error, with each run of digits
+//     replaced by #.
+func failureClass(err error) string {
+	var b strings.Builder
+	inner := err
+	for e := err; e != nil; e = unwrapFirst(e) {
+		fmt.Fprintf(&b, "%T/", e)
+		inner = e
+	}
+	var answer *jetstream.APIError
+	if errors.As(err, &answer) {
+		fmt.Fprintf(&b, "code %d", answer.ErrorCode)
+		return b.String()
+	}
+	if inner != nil {
+		b.WriteString(failureDigits.ReplaceAllString(inner.Error(), "#"))
+	}
+	return b.String()
+}
+
+// unwrapFirst is errors.Unwrap, which also takes the first error of a joined
+// one.
+func unwrapFirst(err error) error {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		if errs := joined.Unwrap(); len(errs) > 0 {
+			return errs[0]
+		}
+		return nil
+	}
+	return errors.Unwrap(err)
 }
 
 // reset forgets the failures so far.

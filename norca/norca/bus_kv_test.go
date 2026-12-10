@@ -401,6 +401,73 @@ func TestRepeatedFailure_Level(t *testing.T) {
 		must.Eq(t, hclog.Warn, r.level(errB, at(7*time.Minute+time.Duration(i)*5*time.Second)))
 	}
 	must.Eq(t, hclog.Debug, r.level(errB, at(7*time.Minute+15*time.Second)))
+
+	// One class of error whose text carries a count is one failure; a wrapped
+	// errA and then errB start the count again.
+	r.reset()
+	for n := 1; n <= 5; n++ {
+		want := hclog.Warn
+		if n > 3 {
+			want = hclog.Debug
+		}
+		must.Eq(t, want, r.level(fmt.Errorf("pass %d: %w", n, errA), at(8*time.Minute+time.Duration(n)*time.Second)),
+			must.Sprintf("pass %d", n))
+	}
+	must.Eq(t, hclog.Warn, r.level(fmt.Errorf("pass %d: %w", 6, errB), at(8*time.Minute+6*time.Second)))
+
+	// Two answers of the JetStream API with the same code are one class,
+	// whatever their description.
+	r.reset()
+	notEnabled := func(description string) error {
+		return fmt.Errorf("reading the stream: %w",
+			&jetstream.APIError{Code: 503, ErrorCode: jetstream.JSErrCodeJetStreamNotEnabledForAccount, Description: description})
+	}
+	for i, description := range []string{"jetstream not enabled", "jetstream not enabled for account", "not enabled", "x"} {
+		want := hclog.Warn
+		if i >= 3 {
+			want = hclog.Debug
+		}
+		must.Eq(t, want, r.level(notEnabled(description), at(9*time.Minute+time.Duration(i)*time.Second)),
+			must.Sprintf("description %q", description))
+	}
+}
+
+// The class of an error is the type of each error of its chain, the code of
+// an answer of the JetStream API in it, and otherwise the text of the
+// innermost error with its digits masked.
+func TestFailureClass(t *testing.T) {
+	ci.Parallel(t)
+
+	errA := errors.New("dial 10.0.0.1:4652")
+	apiErr := func(code jetstream.ErrorCode, description string) error {
+		return &jetstream.APIError{Code: 503, ErrorCode: code, Description: description}
+	}
+	tests := []struct {
+		name string
+		a, b error
+		same bool
+	}{
+		{"digits of the innermost text", errA, errors.New("dial 10.0.0.22:1"), true},
+		{"another innermost text", errA, errors.New("listen 10.0.0.1:4652"), false},
+		{"text of a wrapper", fmt.Errorf("pass 1: %w", errA), fmt.Errorf("try 2 of the pass: %w", errA), true},
+		{"wrapped or not", fmt.Errorf("pass 1: %w", errA), errA, false},
+		{"first of a joined error", errors.Join(errA, errors.New("b")), errors.Join(errA, errors.New("c")), true},
+		{"joined, another first", errors.Join(errA, errors.New("b")), errors.Join(errors.New("c"), errA), false},
+		{"same API code", apiErr(10039, "one"), apiErr(10039, "two"), true},
+		{"another API code", apiErr(10039, "one"), apiErr(10059, "one"), false},
+		{"wrapped API code", fmt.Errorf("pass 1: %w", apiErr(10039, "one")), fmt.Errorf("pass 2: %w", apiErr(10039, "two")), true},
+		{"sentinel of nats.go", fmt.Errorf("reading: %w", jetstream.ErrStreamNotFound), fmt.Errorf("reading again: %w", jetstream.ErrStreamNotFound), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, b := failureClass(tt.a), failureClass(tt.b)
+			if tt.same {
+				must.Eq(t, a, b)
+			} else {
+				must.NotEq(t, a, b)
+			}
+		})
+	}
 }
 
 // The carry-over of FEDERATION is pending only on a clustered bus with the
