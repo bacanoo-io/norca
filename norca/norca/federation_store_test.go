@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,8 +28,8 @@ import (
 // startFederationJoiner starts another ACL server of the region with the
 // certificate of server.<region>.norca from p and the federation block,
 // without bootstrapping: it joins the Raft cluster of the region once it is
-// joined in Serf.
-func startFederationJoiner(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig) *Server {
+// joined in Serf. opts change the configuration last.
+func startFederationJoiner(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig, opts ...func(*Config)) *Server {
 	t.Helper()
 	enable := enableFederation(t, fed.Copy())
 	s, cleanup := TestServer(t, func(c *Config) {
@@ -38,9 +39,180 @@ func startFederationJoiner(t *testing.T, p *federationPKI, region string, fed *c
 		c.Region = region
 		c.AuthoritativeRegion = region
 		c.TLSConfig = p.agentTLS("server." + region + ".norca")
+		for _, opt := range opts {
+			opt(c)
+		}
 	})
 	t.Cleanup(cleanup)
 	return s
+}
+
+// startClusteredFederationRegion starts a region of n servers with the
+// certificates of p and the federation block: the first bootstraps the Raft
+// cluster of the region (startFederationServer), the others join it
+// (startFederationJoiner), and all are joined in Serf. The first starts with
+// a standalone bus, whose store the bus moves aside once the others join. It
+// waits until every bus is clustered and the Raft configuration of every
+// server holds the n servers, and returns the servers, the first one first.
+// opts change the configuration of every server last.
+func startClusteredFederationRegion(t *testing.T, p *federationPKI, region string, fed *config.FederationConfig, n int, opts ...func(*Config)) []*Server {
+	t.Helper()
+	servers := []*Server{startFederationServer(t, p, region, fed, opts...)}
+	for range n - 1 {
+		servers = append(servers, startFederationJoiner(t, p, region, fed, opts...))
+	}
+	TestJoin(t, servers...)
+	for _, s := range servers {
+		testutil.WaitForLeader(t, s.RPC)
+	}
+	waitFederation(t, func() error {
+		for _, s := range servers {
+			if !s.bus.Clustered() {
+				return fmt.Errorf("%s: the bus is not clustered yet", s.config.NodeName)
+			}
+			if got := s.raftServers(); got != n {
+				return fmt.Errorf("%s: %d servers in the Raft configuration, want %d", s.config.NodeName, got, n)
+			}
+		}
+		return nil
+	})
+	return servers
+}
+
+// federationRegionLeader waits for the Raft leader among the servers of a
+// region, the server that runs the federation loops, and returns it.
+func federationRegionLeader(t *testing.T, servers []*Server) *Server {
+	t.Helper()
+	var leader *Server
+	waitFederation(t, func() error {
+		for _, s := range servers {
+			if s.IsLeader() {
+				leader = s
+				return nil
+			}
+		}
+		return errors.New("no server of the region leads")
+	})
+	return leader
+}
+
+// moveFederationLeader moves the Raft leadership of a region away from its
+// leader, and waits for another server of the region to lead. It returns the
+// new leader.
+func moveFederationLeader(t *testing.T, servers []*Server) *Server {
+	t.Helper()
+	old := federationRegionLeader(t, servers)
+	must.NoError(t, old.raft.LeadershipTransfer().Error())
+	var leader *Server
+	waitFederation(t, func() error {
+		for _, s := range servers {
+			if s != old && s.IsLeader() {
+				leader = s
+				return nil
+			}
+		}
+		return fmt.Errorf("%s still leads", old.config.NodeName)
+	})
+	return leader
+}
+
+// checkClusteredFederationStreams checks that the account FEDERATION of the
+// server of region holds exactly the streams of the federation {origin,
+// regions}, the sources of the region and a mirror of every other stream
+// that follows its source (federationMirrorOK), each with n replicas: the
+// configured count, and n-1 peers besides the leader, all current.
+func checkClusteredFederationStreams(ctx context.Context, js jetstream.JetStream, region, origin string, regions []string, n int) error {
+	var want []string
+	for _, spec := range bus.FederationStreamSpecs(origin, regions) {
+		want = append(want, spec.Name)
+		stream, err := js.Stream(ctx, spec.Name)
+		if err != nil {
+			return fmt.Errorf("%s: stream %s: %w", region, spec.Name, err)
+		}
+		info := stream.CachedInfo()
+		mirror := spec.SourceRegion != region
+		if mirror != federationMirrorOK(info, spec, region) || (!mirror && info.Config.Mirror != nil) {
+			return fmt.Errorf("%s: %s has the mirror %+v, want a mirror: %v", region, spec.Name, info.Config.Mirror, mirror)
+		}
+		if err := checkFederationPeers(region, spec.Name, info.Config.Replicas, info.Cluster, n); err != nil {
+			return err
+		}
+	}
+	got, err := federationStreamNames(ctx, js)
+	if err != nil {
+		return fmt.Errorf("%s: listing the streams: %w", region, err)
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("%s: streams %v, want %v", region, got, want)
+	}
+	return nil
+}
+
+// checkFederationPeers checks that a stream or durable named name has n
+// replicas: the configured count (0 for a durable that takes those of its
+// stream), and n-1 current peers besides its leader.
+func checkFederationPeers(region, name string, replicas int, cluster *jetstream.ClusterInfo, n int) error {
+	if replicas != n && replicas != 0 {
+		return fmt.Errorf("%s: %s has %d replicas configured, want %d", region, name, replicas, n)
+	}
+	if n == 1 {
+		return nil
+	}
+	if cluster == nil || cluster.Leader == "" {
+		return fmt.Errorf("%s: %s has no leader", region, name)
+	}
+	if len(cluster.Replicas) != n-1 {
+		return fmt.Errorf("%s: %s has %d peers besides its leader, want %d", region, name, len(cluster.Replicas), n-1)
+	}
+	for _, peer := range cluster.Replicas {
+		if !peer.Current || peer.Offline {
+			return fmt.Errorf("%s: the peer %s of %s is not current", region, peer.Name, name)
+		}
+	}
+	return nil
+}
+
+// checkFederationStreamPeers checks that the stream name that js sees has the
+// replicas of a region of n servers (checkFederationPeers).
+func checkFederationStreamPeers(ctx context.Context, js jetstream.JetStream, region, name string, n int) error {
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return fmt.Errorf("%s: stream %s: %w", region, name, err)
+	}
+	info := stream.CachedInfo()
+	return checkFederationPeers(region, name, info.Config.Replicas, info.Cluster, n)
+}
+
+// checkFederationDurablePeers checks that the durable name on stream has the
+// replicas of a stream of n servers (checkFederationPeers), and returns its
+// info.
+func checkFederationDurablePeers(ctx context.Context, js jetstream.JetStream, region, stream, name string, n int) (*jetstream.ConsumerInfo, error) {
+	info, err := federationDurableInfo(ctx, js, stream, name)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", region, err)
+	}
+	return info, checkFederationPeers(region, stream+"/"+name, info.Config.Replicas, info.Cluster, n)
+}
+
+// federationStepDown asks the JetStream API of the server js is connected to
+// for a new leader of the stream, or of its consumer when consumer is not
+// empty, and checks that the answer is a success.
+func federationStepDown(t *testing.T, js jetstream.JetStream, stream, consumer string) {
+	t.Helper()
+	subject := "$JS.API.STREAM.LEADER.STEPDOWN." + stream
+	if consumer != "" {
+		subject = "$JS.API.CONSUMER.LEADER.STEPDOWN." + stream + "." + consumer
+	}
+	answer, err := js.Conn().Request(subject, nil, 10*time.Second)
+	must.NoError(t, err)
+	var stepdown struct {
+		Error   *natsserver.ApiError `json:"error,omitempty"`
+		Success bool                 `json:"success,omitempty"`
+	}
+	must.NoError(t, json.Unmarshal(answer.Data, &stepdown))
+	must.Nil(t, stepdown.Error, must.Sprintf("the step down of %s", subject))
+	must.True(t, stepdown.Success, must.Sprintf("the step down of %s", subject))
 }
 
 // checkFederationOutgoingLink checks that the server holds exactly one
@@ -90,6 +262,9 @@ func waitFederationObject(t *testing.T, js jetstream.JetStream, region, name str
 // the cluster, every server of the spoke holds its own link to the origin,
 // the origin's mirror of the capacity goes on with the next sequence, and
 // the spoke's mirror of the packages follows on whichever server leads it.
+// The move carries no consumer over: the reconcile of the spoke makes the
+// durables of the origin on its capacity and registry again, and the next
+// capacity report reaches the origin's mirror through the new durable.
 func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 	regions := []string{"eu", "us"}
 	p := newFederationPKI(t)
@@ -153,6 +328,17 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 		return nil
 	})
 
+	// The durables of eu on the capacity and the registry of us. The move of
+	// the store carries no consumer over.
+	durable := bus.FederationMirrorConsumer("us", "eu")
+	usSources := []string{capacityStream, bus.FederationRegistryStream("us")}
+	durableCreated := map[string]time.Time{}
+	for _, name := range usSources {
+		info, err := federationDurableInfo(ctx, js["us"], name, durable)
+		must.NoError(t, err)
+		durableCreated[name] = info.Created
+	}
+
 	// A second server joins us: both buses become clustered. eu's mirror of
 	// the capacity of us backs off while us is between stores, so the checks
 	// wait as long as waitFederation does.
@@ -202,6 +388,21 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 	_, err = os.Stat(filepath.Join(us1.bus.StandaloneStoreDir(), busFederationCarriedOverMarker))
 	must.NoError(t, err)
 
+	// The reconcile of us made the durables of eu again, after the move.
+	waitFederation(t, func() error {
+		for _, name := range usSources {
+			info, err := federationDurableInfo(ctx, js["us"], name, durable)
+			if err != nil {
+				return fmt.Errorf("us: %w", err)
+			}
+			if !info.Created.After(durableCreated[name]) {
+				return fmt.Errorf("us: the durable %s on %s was created %v, before the move (%v)",
+					durable, name, info.Created, durableCreated[name])
+			}
+		}
+		return nil
+	})
+
 	// The fifth report of us is the fifth in eu's mirror.
 	ack, err := js["us"].Publish(ctx, capacitySubject, []byte("capacity 5"))
 	must.NoError(t, err)
@@ -220,6 +421,9 @@ func TestFederation_StoreMoveKeepsMirrors(t *testing.T) {
 		}
 		return nil
 	})
+	// It came through the durable made after the move, and eu's mirror holds
+	// what the source holds.
+	waitMirrorEqualsSource(t, js["us"], js["eu"], capacityStream)
 
 	// The carried-over source keeps its generation, so eu's mirror is the
 	// same stream, with the same record.

@@ -6,11 +6,13 @@ package norca
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1585,5 +1587,568 @@ func TestFederation_RegionDropped(t *testing.T) {
 				must.Sprintf("%s in %s", name, region))
 		}
 	}
+	logs.mustNoLinkViolation(t)
+}
+
+// logFederationFailure logs the federation lines of the logs of the regions
+// when the test fails.
+func logFederationFailure(t *testing.T, logs federationLogs, regions ...string) {
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, region := range regions {
+			var lines []string
+			for line := range strings.SplitSeq(logs[region].String(), "\n") {
+				if strings.Contains(line, "federation: ") || strings.Contains(line, "mirror") {
+					lines = append(lines, line)
+				}
+			}
+			t.Logf("the federation and mirror lines of the log of %s:\n%s", region, strings.Join(lines, "\n"))
+		}
+	})
+}
+
+// waitFederationLog waits until the region's log holds more than from lines
+// with every one of the parts, and returns those lines.
+func waitFederationLog(t *testing.T, logs federationLogs, region string, from int, parts ...string) []string {
+	t.Helper()
+	var lines []string
+	waitFederation(t, func() error {
+		lines = logs.lines(region, parts...)
+		if len(lines) <= from {
+			return fmt.Errorf("the log of %s has %d lines with %q, want more than %d", region, len(lines), parts, from)
+		}
+		return nil
+	})
+	return lines
+}
+
+// checkMirrorHoldsSource checks that the mirror of stream that dst sees holds
+// what its source in src holds (mirrorEqualsSource), with as many messages:
+// none lost, none repeated.
+func checkMirrorHoldsSource(ctx context.Context, src, dst jetstream.JetStream, stream string) error {
+	if err := mirrorEqualsSource(ctx, src, dst, stream); err != nil {
+		return err
+	}
+	source, _, err := federationStreamState(ctx, src, stream)
+	if err != nil {
+		return fmt.Errorf("source %s: %w", stream, err)
+	}
+	mirror, _, err := federationStreamState(ctx, dst, stream)
+	if err != nil {
+		return fmt.Errorf("mirror %s: %w", stream, err)
+	}
+	if source.Msgs != mirror.Msgs {
+		return fmt.Errorf("the mirror %s holds %d messages, the source %d", stream, mirror.Msgs, source.Msgs)
+	}
+	return nil
+}
+
+// mustLossHealedAtMostOnce checks that the region's log reports a loss of the
+// mirror of every stream at most once, and so rebuilds it at most once.
+func mustLossHealedAtMostOnce(t *testing.T, logs federationLogs, region string, streams ...string) {
+	t.Helper()
+	for _, name := range streams {
+		warns, heals := federationLossWarns(logs, region, name)
+		must.LessEq(t, 1, warns, must.Sprintf("loss Warns of %s in %s", name, region))
+		must.LessEq(t, 1, heals, must.Sprintf("rebuilds of %s in %s", name, region))
+	}
+}
+
+// writeFederationHistory puts the history keys of the versions from to to
+// through js, as putFederationHistory does, from a goroutine other than the
+// test's: it closes started once the key of the version at has been put, or
+// when it stops before, and sends the result to done.
+func writeFederationHistory(ctx context.Context, js jetstream.JetStream, entry []byte, from, to, at uint64, started chan<- struct{}, done chan<- error) {
+	var err error
+	defer func() { done <- err }()
+	signaled := false
+	defer func() {
+		if !signaled {
+			close(started)
+		}
+	}()
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	if err != nil {
+		return
+	}
+	for v := from; v <= to; v++ {
+		if _, err = kv.Put(ctx, structs.FederationHistoryKey(1, v), entry); err != nil {
+			err = fmt.Errorf("putting the history key of version %d: %w", v, err)
+			return
+		}
+		if v == at {
+			signaled = true
+			close(started)
+		}
+	}
+}
+
+// In a clustered origin, the durables of a spoke have the replicas of their
+// streams, and a new leader of a durable, chosen while the origin writes,
+// costs the spoke's mirror no message and repeats none. us, the origin, has
+// three servers and R3 streams; eu is one server.
+//
+//   - Every durable of eu on a source of us has three replicas, though the
+//     reconcile makes it with Replicas 0; so does one made again.
+//   - While us writes 50 history keys and an object of 72 chunks, the
+//     durables of eu on the config and on the packages each get a new leader,
+//     and the Raft leadership of us moves. eu's mirrors then hold what their
+//     sources hold, message for message, and the object reads back the same.
+//     The loss check of eu reports a loss of each at most once, so rebuilds
+//     it at most once, and the durables are the ones made before.
+//   - A durable updated by hand in a field the server updates in place, with
+//     its replicas named, is updated back by the reconcile with Replicas 0,
+//     and keeps its three replicas.
+func TestFederation_ClusteredDurableStepdown(t *testing.T) {
+	regions := []string{"eu", "us"}
+	fed := &config.FederationConfig{Origin: "us", Regions: regions}
+	p := newFederationPKI(t)
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	// The object takes 9 MiB, three times in us.
+	room := func(c *Config) {
+		c.Bus.MaxStorage = 256 << 20
+		c.Bus.FederationMaxBytes = 64 << 20
+	}
+	us := startClusteredFederationRegion(t, p, "us", fed, 3, logs.capture, room)
+	eu := startFederationServer(t, p, "eu", fed, logs.capture, room)
+	TestJoin(t, us[0], eu)
+	usJS, euJS := federationJS(t, us[0]), federationJS(t, eu)
+	ctx := t.Context()
+	waitFederation(t, func() error {
+		if err := checkClusteredFederationStreams(ctx, usJS, "us", "us", regions, 3); err != nil {
+			return err
+		}
+		if err := checkClusteredFederationStreams(ctx, euJS, "eu", "us", regions, 1); err != nil {
+			return err
+		}
+		return checkFederationOutgoingLink(eu, "us")
+	})
+
+	// The durables of eu have three replicas; one deleted is made again with
+	// three.
+	durable := bus.FederationMirrorConsumer("us", "eu")
+	waitFederation(t, func() error {
+		for _, name := range federationSourceStreams("us") {
+			if _, err := checkFederationDurablePeers(ctx, usJS, "us", name, durable, 3); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	registry := bus.FederationRegistryStream("us")
+	gone, err := federationDurableInfo(ctx, usJS, registry, durable)
+	must.NoError(t, err)
+	must.NoError(t, usJS.DeleteConsumer(ctx, registry, durable))
+	waitFederation(t, func() error {
+		info, err := checkFederationDurablePeers(ctx, usJS, "us", registry, durable, 3)
+		if err != nil {
+			return err
+		}
+		if !info.Created.After(gone.Created) {
+			return fmt.Errorf("us: the durable %s on %s is not made again", durable, registry)
+		}
+		return nil
+	})
+
+	kvStream, objStream := bus.FederationConfigStream, bus.FederationPackagesStream
+	streams := []string{kvStream, objStream}
+	leaders := map[string]string{}
+	created := map[string]time.Time{}
+	for _, name := range streams {
+		info, err := federationDurableInfo(ctx, usJS, name, durable)
+		must.NoError(t, err)
+		leaders[name], created[name] = info.Cluster.Leader, info.Created
+	}
+
+	// us writes the keys and the object; the durables and us move their
+	// leaders meanwhile.
+	payload := make([]byte, 9<<20)
+	_, err = rand.Read(payload)
+	must.NoError(t, err)
+	obs, err := usJS.ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	object := structs.FederationObjectName(1, 1, pruneDigest("a"))
+	writes := make(chan error, 2)
+	started := make(chan struct{})
+	go writeFederationHistory(ctx, usJS, historyEntry(t), 1, 50, 10, started, writes)
+	go func() {
+		info, err := obs.PutBytes(ctx, object, payload)
+		if err == nil && info.Chunks != 72 {
+			err = fmt.Errorf("the object has %d chunks, want 72", info.Chunks)
+		}
+		writes <- err
+	}()
+	<-started
+	federationStepDown(t, usJS, kvStream, durable)
+	federationStepDown(t, usJS, objStream, durable)
+	moveFederationLeader(t, us)
+	for range 2 {
+		must.NoError(t, <-writes)
+	}
+	waitFederation(t, func() error {
+		for _, name := range streams {
+			info, err := federationDurableInfo(ctx, usJS, name, durable)
+			if err != nil {
+				return fmt.Errorf("us: %w", err)
+			}
+			if info.Cluster == nil || info.Cluster.Leader == "" || info.Cluster.Leader == leaders[name] {
+				return fmt.Errorf("us: the durable %s on %s has the leader %+v, want another than %s",
+					durable, name, info.Cluster, leaders[name])
+			}
+		}
+		return nil
+	})
+
+	waitFederation(t, func() error {
+		for _, name := range streams {
+			if err := checkMirrorHoldsSource(ctx, usJS, euJS, name); err != nil {
+				return err
+			}
+		}
+		got, err := readFederationObject(ctx, euJS, object)
+		if err != nil {
+			return fmt.Errorf("eu: object %s: %w", object, err)
+		}
+		if !bytes.Equal(payload, got) {
+			return fmt.Errorf("eu: the object %s has %d bytes, not those of the source", object, len(got))
+		}
+		return nil
+	})
+	mustLossHealedAtMostOnce(t, logs, "eu", streams...)
+	for _, name := range streams {
+		info, err := checkFederationDurablePeers(ctx, usJS, "us", name, durable, 3)
+		must.NoError(t, err)
+		must.Eq(t, created[name], info.Created, must.Sprintf("the durable %s on %s was made again", durable, name))
+	}
+
+	// MaxAckPending changed by hand, with the replicas named: the reconcile
+	// updates it back with Replicas 0, in place, and the durable keeps its
+	// three replicas.
+	updates := len(logs.lines("us", "federation: updated the durable", "stream="+kvStream+" ", "consumer="+durable))
+	info, err := federationDurableInfo(ctx, usJS, kvStream, durable)
+	must.NoError(t, err)
+	hand := info.Config
+	hand.MaxAckPending = 500
+	hand.Replicas = 3
+	_, err = usJS.UpdatePushConsumer(ctx, kvStream, hand)
+	must.NoError(t, err)
+	waitFederationDurableOwned(t, usJS, kvStream, bus.FederationDurableConfig("us", "eu", kvStream))
+	waitFederationLog(t, logs, "us", updates, "federation: updated the durable", "stream="+kvStream+" ", "consumer="+durable)
+	waitFederation(t, func() error {
+		_, err := checkFederationDurablePeers(ctx, usJS, "us", kvStream, durable, 3)
+		return err
+	})
+	info, err = federationDurableInfo(ctx, usJS, kvStream, durable)
+	must.NoError(t, err)
+	must.Eq(t, created[kvStream], info.Created, must.Sprintf("the durable %s on %s was made again", durable, kvStream))
+	logs.mustNoLinkViolation(t)
+}
+
+// A mirror of a clustered region follows its source on whichever server
+// leads it. eu, the origin, is one server; us has three, with R3 mirrors,
+// and every server of us holds its own link to eu. While eu writes 50
+// history keys, the stream leader of us's mirror of the config moves, and so
+// does the Raft leadership of us. The mirror then holds what its source
+// holds, message for message, eu's durable of us has nothing pending, and
+// the loss check of us, on either leader, reports a loss of each mirror at
+// most once, so rebuilds it at most once.
+func TestFederation_ClusteredMirrorStepdown(t *testing.T) {
+	regions := []string{"eu", "us"}
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	p := newFederationPKI(t)
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	eu := startFederationServer(t, p, "eu", fed, logs.capture)
+	us := startClusteredFederationRegion(t, p, "us", fed, 3, logs.capture)
+	TestJoin(t, eu, us[0])
+	euJS, usJS := federationJS(t, eu), federationJS(t, us[0])
+	ctx := t.Context()
+	waitClusteredFederationMirrors(t, eu, us, euJS, usJS, regions)
+
+	stream := bus.FederationConfigStream
+	leader, err := federationStreamLeader(ctx, usJS, stream)
+	must.NoError(t, err)
+	writes := make(chan error, 1)
+	started := make(chan struct{})
+	go writeFederationHistory(ctx, euJS, historyEntry(t), 1, 50, 10, started, writes)
+	<-started
+	federationStepDown(t, usJS, stream, "")
+	moveFederationLeader(t, us)
+	must.NoError(t, <-writes)
+	waitFederation(t, func() error {
+		got, err := federationStreamLeader(ctx, usJS, stream)
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if got == leader {
+			return fmt.Errorf("us: the mirror %s is still led by %s", stream, leader)
+		}
+		return nil
+	})
+
+	durable := bus.FederationMirrorConsumer("eu", "us")
+	waitFederation(t, func() error {
+		if err := checkMirrorHoldsSource(ctx, euJS, usJS, stream); err != nil {
+			return err
+		}
+		info, err := federationDurableInfo(ctx, euJS, stream, durable)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if info.NumPending != 0 {
+			return fmt.Errorf("eu: the durable %s on %s has %d messages pending", durable, stream, info.NumPending)
+		}
+		return nil
+	})
+	waitFederation(t, func() error { return checkFederationStreamPeers(ctx, usJS, "us", stream, 3) })
+	mustLossHealedAtMostOnce(t, logs, "us", federationSourceStreams("eu")...)
+	logs.mustNoLinkViolation(t)
+}
+
+// waitClusteredFederationMirrors waits until eu, the origin of one server,
+// and us, a region of three, hold the streams of the federation, with three
+// replicas in us; every server of us holds its own link to eu, and eu the
+// three links of us. It wakes the reconcile of eu on every check, for a test
+// that stops its own loop.
+func waitClusteredFederationMirrors(t *testing.T, eu *Server, us []*Server, euJS, usJS jetstream.JetStream, regions []string) {
+	t.Helper()
+	ctx := t.Context()
+	waitFederation(t, func() error {
+		eu.signalFederationReconcile()
+		if err := checkClusteredFederationStreams(ctx, usJS, "us", "eu", regions, 3); err != nil {
+			return err
+		}
+		if err := checkClusteredFederationStreams(ctx, euJS, "eu", "eu", regions, 1); err != nil {
+			return err
+		}
+		for _, s := range us {
+			if err := checkFederationOutgoingLink(s, "eu"); err != nil {
+				return err
+			}
+		}
+		got, err := federationLinkRegions(eu, false)
+		if err != nil {
+			return err
+		}
+		if !slices.Equal(got, []string{"us", "us", "us"}) {
+			return fmt.Errorf("links of eu: %v, want [us us us]", got)
+		}
+		return nil
+	})
+}
+
+// The repairs of a mirror hold in a clustered region: us has three servers
+// and R3 mirrors of eu, a region of one server whose reconcile runs only when
+// the test wakes it.
+//
+//   - A mirror deleted by hand is made again with three replicas, from the
+//     first sequence: its durable is reset to 1 before it is made.
+//   - eu's durable of us on the config is replaced by hand with one the
+//     mirror can't follow, so the mirror reports an error. The reconcile of
+//     us logs it, with the account's limit and the remedy for a link, and
+//     resets the durable to the mirror's own last sequence + 1. Once eu has
+//     replaced the durable with its own, from the first sequence, the
+//     reconcile of us resets that one to the same position. The mirror then
+//     follows new keys, the same stream with every message of its source.
+//   - A message deleted from us's mirror of eu's capacity is a loss: the
+//     mirror is rebuilt once, with three replicas, and holds its source.
+//   - With the account of us near its limit only when its storage is
+//     counted over every replica, a mirror that reports an error is logged
+//     once, with the account's limit and bus.federation_max_bytes as the
+//     remedy.
+func TestFederation_ClusteredMirrorResetAndHeal(t *testing.T) {
+	regions := []string{"eu", "us"}
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	p := newFederationPKI(t)
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	const usMaxBytes = 4 << 20
+	limits := func(c *Config) {
+		switch c.Region {
+		case "eu":
+			c.FederationReconcileInterval = time.Hour
+		case "us":
+			c.Bus.FederationMaxBytes = usMaxBytes
+		}
+	}
+	eu := startFederationServer(t, p, "eu", fed, logs.capture, limits)
+	us := startClusteredFederationRegion(t, p, "us", fed, 3, logs.capture, limits)
+	TestJoin(t, eu, us[0])
+	euJS, usJS := federationJS(t, eu), federationJS(t, us[0])
+	ctx := t.Context()
+	waitClusteredFederationMirrors(t, eu, us, euJS, usJS, regions)
+	kvStream := bus.FederationConfigStream
+	durable := bus.FederationMirrorConsumer("eu", "us")
+
+	// A mirror deleted by hand is made again from the first sequence.
+	putFederationHistory(t, euJS, 1, 5)
+	waitFederation(t, func() error { return checkMirrorHoldsSource(ctx, euJS, usJS, kvStream) })
+	_, first, err := federationStreamState(ctx, usJS, kvStream)
+	must.NoError(t, err)
+	must.NoError(t, usJS.DeleteStream(ctx, kvStream))
+	var remade time.Time
+	waitFederation(t, func() error {
+		_, created, err := federationStreamState(ctx, usJS, kvStream)
+		if err != nil {
+			return err
+		}
+		if !created.After(first) {
+			return fmt.Errorf("us: the mirror %s is not made again", kvStream)
+		}
+		if err := checkFederationStreamPeers(ctx, usJS, "us", kvStream, 3); err != nil {
+			return err
+		}
+		remade = created
+		return checkMirrorHoldsSource(ctx, euJS, usJS, kvStream)
+	})
+
+	// eu's durable of us on the config is replaced by hand with one that
+	// acknowledges explicitly and delivers elsewhere: the mirror stalls, and
+	// its setup, answered by that durable, fails with error 10214 (a mirror
+	// needs the flow control ack policy). A durable that is only missing
+	// would not do: its reset subject is served by the durable itself, so
+	// the setup times out and NATS sets no error.
+	state, _, err := federationStreamState(ctx, usJS, kvStream)
+	must.NoError(t, err)
+	position := "seq=" + strconv.FormatUint(state.LastSeq+1, 10) + " "
+	errorWarn := []string{"[WARN]", "federation: the mirror reports an error", "stream=" + kvStream + " ", "state=error:10214"}
+	reset := []string{"reset the durable of a mirror that reports an error to the mirror's own position", "stream=" + kvStream + " "}
+	healthy := []string{"federation: the mirror is healthy again", "stream=" + kvStream + " "}
+	replaced := []string{"federation: deleted the durable, the server refused the update", "stream=" + kvStream + " ", "consumer=" + durable}
+	warned, resets := len(logs.lines("us", errorWarn...)), len(logs.lines("us", reset...))
+	recovered, remakes := len(logs.lines("us", healthy...)), len(logs.lines("eu", replaced...))
+	want := bus.FederationDurableConfig("eu", "us", kvStream)
+	hand := want
+	hand.AckPolicy = jetstream.AckExplicitPolicy
+	hand.DeliverSubject = bus.FederationDeliverSubject("eu", "us", kvStream) + ".hand"
+	replaceFederationDurable(t, euJS, kvStream, hand)
+	waitFederation(t, func() error {
+		st, err := usJS.Stream(ctx, kvStream)
+		if err != nil {
+			return err
+		}
+		if n := len(logs.lines("us", errorWarn...)); n <= warned {
+			return fmt.Errorf("us: no Warn of the error of the mirror %s yet; it reports %+v", kvStream, st.CachedInfo().Mirror)
+		}
+		return nil
+	})
+	warns := logs.lines("us", errorWarn...)
+	must.StrContains(t, warns[len(warns)-1], "account_max_store="+strconv.Itoa(usMaxBytes)+" ")
+	must.StrContains(t, warns[len(warns)-1], "check the link and the source region")
+	// us resets the durable to the sequence after the mirror's last.
+	lines := waitFederationLog(t, logs, "us", resets, reset...)
+	must.StrContains(t, lines[len(lines)-1], position)
+	resets = len(lines)
+
+	// eu replaces the durable with its own, from the first sequence; while
+	// the mirror still reports the error, us resets the new durable to the
+	// mirror's position too.
+	waitFederation(t, func() error {
+		eu.signalFederationReconcile()
+		info, err := federationDurableInfo(ctx, euJS, kvStream, durable)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if diff := bus.FederationDurableDiff(info.Config, want); len(diff) > 0 {
+			return fmt.Errorf("eu: the durable %s on %s differs in %v", durable, kvStream, diff)
+		}
+		return nil
+	})
+	waitFederationLog(t, logs, "eu", remakes, replaced...)
+	lines = waitFederationLog(t, logs, "us", resets, reset...)
+	must.StrContains(t, lines[len(lines)-1], position)
+	putFederationHistory(t, euJS, 6, 8)
+	waitFederation(t, func() error { return checkMirrorHoldsSource(ctx, euJS, usJS, kvStream) })
+	waitFederationLog(t, logs, "us", recovered, healthy...)
+	_, after, err := federationStreamState(ctx, usJS, kvStream)
+	must.NoError(t, err)
+	must.Eq(t, remade, after, must.Sprintf("us made the mirror %s again", kvStream))
+
+	// A lost message of us's mirror of eu's capacity: rebuilt once, R3.
+	capacity := bus.FederationCapacityStream("eu")
+	_, err = euJS.Publish(ctx, bus.FederationCapacitySubject("eu"), []byte("capacity of eu"))
+	must.NoError(t, err)
+	waitFederation(t, func() error { return checkMirrorHoldsSource(ctx, euJS, usJS, capacity) })
+	_, lossy, err := federationStreamState(ctx, usJS, capacity)
+	must.NoError(t, err)
+	// The rebuild makes the mirror at three replicas itself: a later pass
+	// has no replicas to set, so no update of the stream follows.
+	updated, err := usJS.Conn().SubscribeSync("$JS.EVENT.ADVISORY.STREAM.UPDATED." + capacity)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = updated.Unsubscribe() })
+	must.NoError(t, usJS.Conn().Flush())
+	st, err := usJS.Stream(ctx, capacity)
+	must.NoError(t, err)
+	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, usJS, capacity, bus.FederationCapacitySubject("eu"))))
+	waitFederation(t, func() error {
+		_, created, err := federationStreamState(ctx, usJS, capacity)
+		if err != nil {
+			return err
+		}
+		if !created.After(lossy) {
+			return fmt.Errorf("us: the mirror %s is not made again", capacity)
+		}
+		if err := checkFederationStreamPeers(ctx, usJS, "us", capacity, 3); err != nil {
+			return err
+		}
+		return checkMirrorHoldsSource(ctx, euJS, usJS, capacity)
+	})
+	waitFederationPasses(t, federationRegionLeader(t, us), 3)
+	pending, _, err := updated.Pending()
+	must.NoError(t, err)
+	must.Zero(t, pending, must.Sprintf("updates of the rebuilt mirror %s in us", capacity))
+	losses, heals := federationLossWarns(logs, "us", capacity)
+	must.Eq(t, 1, losses, must.Sprintf("loss Warns of %s in us", capacity))
+	must.Eq(t, 1, heals, must.Sprintf("rebuilds of %s in us", capacity))
+
+	// The account of us gets an R3 stream of the test with 1.25 MiB: one
+	// replica of it is not within the largest message of the limit, the
+	// three together are. A mirror that reports an error now gets the
+	// storage remedy, once, with the limit of the account: the Warn reads
+	// the account's storage over every replica, as the limit counts it.
+	_, err = usJS.CreateStream(ctx, jetstream.StreamConfig{
+		Name: "FILL", Subjects: []string{"fill.>"}, Storage: jetstream.FileStorage, Replicas: 3,
+	})
+	must.NoError(t, err)
+	chunk := bytes.Repeat([]byte("f"), 64<<10)
+	for i := range 20 {
+		_, err = usJS.Publish(ctx, "fill."+strconv.Itoa(i), chunk)
+		must.NoError(t, err)
+	}
+	filled, _, err := federationStreamState(ctx, usJS, "FILL")
+	must.NoError(t, err)
+	margin := uint64(bus.DefaultMaxPayload)
+	must.Less(t, uint64(usMaxBytes), filled.Bytes+margin, must.Sprint("one replica of FILL is not within the largest message of the limit"))
+	// The servers share their usage of the account now and then, so the
+	// account's storage counts every replica only once that has come round.
+	waitFederation(t, func() error {
+		account, err := usJS.AccountInfo(ctx)
+		if err != nil {
+			return err
+		}
+		if account.Limits.MaxStore != usMaxBytes || account.Store < 3*filled.Bytes {
+			return fmt.Errorf("us: the account stores %d of %d, want at least %d, three replicas of %d",
+				account.Store, account.Limits.MaxStore, 3*filled.Bytes, filled.Bytes)
+		}
+		if account.Store+margin < usMaxBytes {
+			return fmt.Errorf("us: the account stores %d, not within %d of its limit %d", account.Store, margin, usMaxBytes)
+		}
+		return nil
+	})
+
+	errorFull := []string{"[WARN]", "federation: the mirror reports an error", "stream=" + capacity + " ", "state=error:10214"}
+	hand = bus.FederationDurableConfig("eu", "us", capacity)
+	hand.AckPolicy = jetstream.AckExplicitPolicy
+	hand.DeliverSubject = bus.FederationDeliverSubject("eu", "us", capacity) + ".hand"
+	replaceFederationDurable(t, euJS, capacity, hand)
+	full := waitFederationLog(t, logs, "us", 0, errorFull...)
+	must.Len(t, 1, full, must.Sprintf("Warns of the error of the mirror %s in us", capacity))
+	must.StrContains(t, full[0], "account_max_store="+strconv.Itoa(usMaxBytes)+" ")
+	must.StrContains(t, full[0], "raise bus.federation_max_bytes")
+	waitFederationPasses(t, federationRegionLeader(t, us), 5)
+	must.Len(t, 1, logs.lines("us", errorFull...), must.Sprintf("Warns of the error of the mirror %s in us", capacity))
 	logs.mustNoLinkViolation(t)
 }
