@@ -37,6 +37,7 @@ busl,javascript,"ui/tests/acceptance/token-test.js","ui/tests/acceptance/roles-t
 busl,javascript,"ui/mirage/models/csi-volume.js","ui/mirage/models/token.js",0.5600,7,14,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/storage/volumes/list.js","ui/tests/pages/access-control.js",0.5476,8,46,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/objects-test.js","ui/tests/acceptance/roles-test.js",0.5431,16,712,false,new,0.5646,,false
+bugfix,char,"76f935c9b70b nomad/structs/structs.generated.go","nomad/structs/structs.generated.go",0.5416,352,217657,true,,,,
 busl,javascript,"ui/tests/pages/components/allocations.js","ui/tests/pages/access-control.js",0.5339,8,63,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/allocations/fs.js","ui/tests/pages/access-control.js",0.5333,13,56,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/rigger-catalog-test.js","ui/tests/acceptance/roles-test.js",0.5297,14,785,false,new,0.5646,,false
@@ -65,6 +66,7 @@ busl,javascript,"ui/tests/acceptance/backups-test.js","ui/tests/acceptance/roles
 busl,javascript,"ui/tests/acceptance/secrets-test.js","ui/tests/acceptance/roles-test.js",0.4880,15,670,false,new,0.5646,,false
 busl,javascript,"ui/tests/pages/storage/volumes/detail.js","ui/tests/pages/access-control.js",0.4861,10,35,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/acceptance/quotas-test.js","ui/tests/acceptance/roles-test.js",0.4857,14,426,false,new,0.5646,,false
+busl,javascript,"ui/tests/acceptance/deployments-test.js","ui/tests/acceptance/roles-test.js",0.4855,13,484,false,new,0.5646,,false
 busl,char,"ui/app/components/trigger.hbs","ui/app/templates/access-control/policies.hbs",0.4828,7,14,false,mpl,0.4828,,false
 busl,char,"ui/app/components/trigger.hbs","ui/app/templates/access-control/tokens.hbs",0.4828,7,14,false,mpl,0.4828,,false
 busl,char,"ui/app/templates/settings.hbs","ui/app/templates/access-control/roles.hbs",0.4828,7,14,false,mpl,0.5000,,false
@@ -89,7 +91,7 @@ busl,javascript,"ui/app/components/exec/open-button.js","ui/app/components/acces
 busl,javascript,"ui/tests/pages/components/topo-viz/datacenter.js","ui/tests/pages/access-control.js",0.4444,2,12,false,mpl,1.0000,,false
 busl,javascript,"ui/tests/pages/jobs/detail.js","ui/tests/pages/access-control.js",0.4396,9,91,false,mpl,1.0000,,false
 busl,javascript,"ui/app/routes/access-control/policies/new.js","ui/app/routes/access-control/tokens/new.js",0.4359,11,34,false,mpl,0.4359,,false
-busl,javascript,"ui/tests/acceptance/deployments-test.js","ui/tests/acceptance/roles-test.js",0.4322,14,357,false,new,0.5646,,false
+busl,javascript,"ui/tests/acceptance/job-approval-gate-test.js","ui/tests/acceptance/roles-test.js",0.4315,15,353,false,new,0.5646,,false
 busl,javascript,"ui/app/components/placement-failure.js","ui/app/abilities/role.js",0.4286,6,12,false,mpl,1.0000,,false
 busl,javascript,"ui/mirage/models/token.js","ui/tests/pages/access-control.js",0.4286,2,12,false,new,1.0000,,false
 busl,javascript,"ui/tests/acceptance/acl-roles-test.js","ui/tests/acceptance/roles-test.js",0.4278,11,391,false,new,0.5646,,false

@@ -2,21 +2,21 @@
 
 | Property | Value |
 | --- | --- |
-| norca_ref | `fix/release-interrupted-revision` |
-| norca_commit | `9c474906bfe9021124c8a3433ef95aee28d6f8e0` |
+| norca_ref | `main` |
+| norca_commit | `d180a5ae3e98f04bd274069d1a576e5a96e87383` |
 | base_tag | `v1.6.5` |
 | bsl_tag | `v1.11.3` |
 | bsl_commit | `173ab08a0210789da531847c4ce3c3518f7fb34b` |
 | dolos | `2.10.0` |
 | sets | `busl,bugfix` |
 | threshold | `0.4` |
-| date | `2026-11-29T16:03:29Z` |
+| date | `2026-12-10T14:47:12Z` |
 
 Only pairs at or above the threshold (0.4) are listed, here and in pairs.csv; the counts cover every pair.
 
 ## busl
 
-20575 cross pairs, 105 at or above 0.4; 0 candidates for the auditor: Norca-added files at or above the threshold and above the MPL baseline (the highest similarity of HashiCorp's own MPL files to the same BUSL file).
+20726 cross pairs, 106 at or above 0.4; 0 candidates for the auditor: Norca-added files at or above the threshold and above the MPL baseline (the highest similarity of HashiCorp's own MPL files to the same BUSL file).
 
 ### Candidates
 
@@ -99,6 +99,7 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | ui/tests/acceptance/secrets-test.js | new | ui/tests/acceptance/roles-test.js | 0.488 | 0.565 | – | false |
 | ui/tests/pages/storage/volumes/detail.js | mpl | ui/tests/pages/access-control.js | 0.486 | 1.000 | – | false |
 | ui/tests/acceptance/quotas-test.js | new | ui/tests/acceptance/roles-test.js | 0.486 | 0.565 | – | false |
+| ui/tests/acceptance/deployments-test.js | new | ui/tests/acceptance/roles-test.js | 0.485 | 0.565 | – | false |
 | ui/app/components/trigger.hbs | mpl | ui/app/templates/access-control/policies.hbs | 0.483 | 0.483 | – | false |
 | ui/app/components/trigger.hbs | mpl | ui/app/templates/access-control/tokens.hbs | 0.483 | 0.483 | – | false |
 | ui/app/templates/settings.hbs | mpl | ui/app/templates/access-control/roles.hbs | 0.483 | 0.500 | – | false |
@@ -123,7 +124,7 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | ui/tests/pages/components/topo-viz/datacenter.js | mpl | ui/tests/pages/access-control.js | 0.444 | 1.000 | – | false |
 | ui/tests/pages/jobs/detail.js | mpl | ui/tests/pages/access-control.js | 0.440 | 1.000 | – | false |
 | ui/app/routes/access-control/policies/new.js | mpl | ui/app/routes/access-control/tokens/new.js | 0.436 | 0.436 | – | false |
-| ui/tests/acceptance/deployments-test.js | new | ui/tests/acceptance/roles-test.js | 0.432 | 0.565 | – | false |
+| ui/tests/acceptance/job-approval-gate-test.js | new | ui/tests/acceptance/roles-test.js | 0.432 | 0.565 | – | false |
 | ui/app/components/placement-failure.js | mpl | ui/app/abilities/role.js | 0.429 | 1.000 | – | false |
 | ui/mirage/models/token.js | new | ui/tests/pages/access-control.js | 0.429 | 1.000 | – | false |
 | ui/tests/acceptance/acl-roles-test.js | new | ui/tests/acceptance/roles-test.js | 0.428 | 0.565 | – | false |
@@ -145,11 +146,12 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 
 ## bugfix
 
-97644 cross pairs, 8 at or above 0.4.
+103530 cross pairs, 9 at or above 0.4.
 
 | Norca commit and file | HashiCorp file | Similarity | Same path | Longest fragment | Total overlap |
 | --- | --- | --- | --- | --- | --- |
 | aea038a4f358 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.573 | true | 432 | 236645 |
+| 76f935c9b70b nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.542 | true | 352 | 217657 |
 | 112ee67371bc nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.512 | true | 432 | 204418 |
 | 77aa0af7e00e nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.507 | true | 361 | 201544 |
 | b8fd5e0e6895 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.499 | true | 433 | 197866 |
