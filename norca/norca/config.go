@@ -528,6 +528,20 @@ type Config struct {
 	// without the block. It is validated by the agent.
 	Federation *config.FederationConfig
 
+	// FederationReconcileInterval, FederationPruneInterval and
+	// FederationRemoteInterval are the periods of the federation loops
+	// (streams of the leader, pruning of the package versions, leaf remote
+	// of the bus). Zero means the defaults of 30 s, 1 min and 30 s. Each loop
+	// reads its period once when it starts. Not part of the agent
+	// configuration; tests shorten them.
+	FederationReconcileInterval time.Duration
+	FederationPruneInterval     time.Duration
+	FederationRemoteInterval    time.Duration
+
+	// federationLoopsOff stops federationLeader from starting any loop. Only
+	// tests set it, to call the steps of the loops directly.
+	federationLoopsOff bool
+
 	// MetricsStore configures the history of the task group usage the
 	// clients publish on the bus, kept in <DataDir>/tsdb. nil (the default
 	// here) disables it; the agent enables it on servers.

@@ -50,10 +50,15 @@ func TestFederationGrantChanged(t *testing.T) {
 func TestServer_ReloadFederation(t *testing.T) {
 	ci.Parallel(t)
 
-	s, cleanup := TestServer(t, enableFederation(t, &config.FederationConfig{
+	// The loops are off: they would drain the signal channels this test counts.
+	enable := enableFederation(t, &config.FederationConfig{
 		Origin:  "eu",
 		Regions: []string{"eu"},
-	}))
+	})
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.federationLoopsOff = true
+	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 

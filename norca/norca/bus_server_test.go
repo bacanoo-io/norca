@@ -53,13 +53,17 @@ func enableBus(t *testing.T) func(*Config) {
 // enableFederation returns a configuration callback that turns the bus on
 // (enableBus) with the given federation block: 16 MiB for the account
 // FEDERATION and a leaf port from the allocator, the default one is never
-// used in a test. The leaf nodes of the change feed stay off.
+// used in a test, and the periods of the federation loops at one second. The
+// leaf nodes of the change feed stay off.
 func enableFederation(t *testing.T, cfg *config.FederationConfig) func(*Config) {
 	return func(c *Config) {
 		enableBus(t)(c)
 		c.Federation = cfg
 		c.Bus.FederationMaxBytes = 16 << 20
 		c.Bus.LeafNodes.Port = ci.PortAllocator.Grab(1)[0]
+		c.FederationReconcileInterval = time.Second
+		c.FederationPruneInterval = time.Second
+		c.FederationRemoteInterval = time.Second
 	}
 }
 

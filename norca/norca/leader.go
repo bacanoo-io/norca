@@ -505,6 +505,9 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	// Publish the events to the system bus.
 	go s.busEventsLeader(stopCh)
 
+	// Keep the FEDERATION streams and buckets of the region.
+	go s.federationLeader(stopCh)
+
 	// Start the garbage collector of custom objects.
 	s.objectGC.SetEnabled(true)
 
