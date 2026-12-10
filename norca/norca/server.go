@@ -275,6 +275,10 @@ type Server struct {
 	bus         *bus.Server
 	busRoutesCh chan struct{}
 
+	// federation is the federation block in use and the channels of its
+	// loops (federation.go).
+	federation federationState
+
 	// cdcLeafConsumers remembers the consumers made for the leaf nodes
 	// (cdc_leaf.go).
 	cdcLeafConsumers cdcLeafConsumers
@@ -516,6 +520,7 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		csiVolumeStates:         newCSIVolumeStates(),
 		aclCache:                aclCache,
 		workersEventCh:          make(chan interface{}, 1),
+		federation:              newFederationState(config.Federation),
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)
@@ -1131,6 +1136,11 @@ func (s *Server) Reload(newConfig *Config) error {
 			reloadSchedulers(s, newVals)
 		}
 		reloadSchedulers(s, newVals)
+	}
+
+	if err := s.reloadFederation(newConfig.Federation); err != nil {
+		s.logger.Error("reloading the federation configuration failed", "error", err)
+		_ = multierror.Append(&mErr, err)
 	}
 
 	raftRC := raft.ReloadableConfig{
