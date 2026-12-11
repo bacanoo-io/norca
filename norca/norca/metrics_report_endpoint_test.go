@@ -386,11 +386,11 @@ func TestReportLimiters_FullMap(t *testing.T) {
 	var l reportLimiters
 	now := time.Now()
 	for i := 0; i < maxIdentityLimiters; i++ {
-		must.True(t, l.allow(fmt.Sprintf("token:busy-%d", i), now))
+		must.Eq(t, identityAllowed, l.allow(fmt.Sprintf("token:busy-%d", i), now))
 	}
-	must.True(t, l.allow("token:new", now))
-	must.True(t, l.allow("job:default/new", now))
-	must.False(t, l.allow("ip:10.0.0.1", now))
+	must.Eq(t, identityAllowed, l.allow("token:new", now))
+	must.Eq(t, identityAllowed, l.allow("job:default/new", now))
+	must.Eq(t, identityTableFull, l.allow("ip:10.0.0.1", now))
 
 	// The idle buckets are swept at most once per interval: the sweep of
 	// the first refusal found none idle, a later one finds them only after
@@ -400,11 +400,39 @@ func TestReportLimiters_FullMap(t *testing.T) {
 		il.lastUsed = now.Add(-time.Hour)
 	}
 	l.l.Unlock()
-	must.False(t, l.allow("ip:10.0.0.2", now.Add(time.Second)))
-	must.True(t, l.allow("ip:10.0.0.3", now.Add(reportSweepInterval+time.Second)))
+	must.Eq(t, identityTableFull, l.allow("ip:10.0.0.2", now.Add(time.Second)))
+	must.Eq(t, identityAllowed, l.allow("ip:10.0.0.3", now.Add(reportSweepInterval+time.Second)))
 	l.l.Lock()
 	must.Less(t, maxIdentityLimiters, len(l.byKey))
 	l.l.Unlock()
+
+	// A bucket used up is a refusal of its own.
+	for range reportIdentityBurst {
+		l.allow("ip:10.0.0.4", now)
+	}
+	must.Eq(t, identityOverBudget, l.allow("ip:10.0.0.4", now))
+}
+
+// A report from an address refused because the server tracks too many
+// callers says so, not that the address sent too many reports.
+func TestMetricsReport_IdentityTableFull(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	ep := NewMetricsEndpoint(s, nil)
+	now := time.Now()
+
+	for i := 0; i < maxIdentityLimiters; i++ {
+		s.reportLimits.identities.allow(fmt.Sprintf("token:busy-%d", i), now)
+	}
+	var resp structs.MetricsReportResponse
+	err := ep.report(reportRequest(job, ""), &resp, now)
+	must.Eq(t, 429, reportCode(t, err))
+	must.ErrorContains(t, err, "too many callers")
+	must.StrNotContains(t, err.Error(), "too many reports from this identity")
 }
 
 // A report refused by the bus takes no slot of its target.

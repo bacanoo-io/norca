@@ -104,9 +104,14 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 
 	// The limit of the identity comes before any state is read: a flood of
 	// reports costs little.
-	if !m.srv.reportLimits.identities.allow(reportIdentityKey(m.identityOf(args)), now) {
+	switch m.srv.reportLimits.identities.allow(reportIdentityKey(m.identityOf(args)), now) {
+	case identityOverBudget:
 		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
 			"too many reports from this identity, retry after %d second", structs.MetricsReportRetryAfterSeconds))
+	case identityTableFull:
+		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
+			"too many callers without a token report to this server, retry after %d second or report with an ACL token or a workload identity",
+			structs.MetricsReportRetryAfterSeconds))
 	}
 
 	if err := args.Validate(); err != nil {
@@ -357,12 +362,24 @@ type reportLimiters struct {
 	nextSweep time.Time
 }
 
+// identityVerdict is the answer of reportLimiters.allow.
+type identityVerdict int
+
+const (
+	// identityAllowed took a token of the bucket of the key.
+	identityAllowed identityVerdict = iota
+	// identityOverBudget found the bucket of the key empty.
+	identityOverBudget
+	// identityTableFull found no room for a bucket of a new address key.
+	identityTableFull
+)
+
 // allow takes a token of the bucket of key. When there are
 // maxIdentityLimiters buckets, a key without one first sweeps those idle for
 // identityLimiterIdle, at most once per reportSweepInterval. A token or job
 // key gets its bucket anyway: both name an authenticated identity. An address
 // key, which anyone can vary, is refused while the map is full.
-func (r *reportLimiters) allow(key string, now time.Time) bool {
+func (r *reportLimiters) allow(key string, now time.Time) identityVerdict {
 	r.l.Lock()
 	defer r.l.Unlock()
 	if r.byKey == nil {
@@ -380,14 +397,17 @@ func (r *reportLimiters) allow(key string, now time.Time) bool {
 				r.nextSweep = now.Add(reportSweepInterval)
 			}
 			if len(r.byKey) >= maxIdentityLimiters && strings.HasPrefix(key, "ip:") {
-				return false
+				return identityTableFull
 			}
 		}
 		il = &identityLimiter{limiter: rate.NewLimiter(rate.Limit(reportIdentityRate), reportIdentityBurst)}
 		r.byKey[key] = il
 	}
 	il.lastUsed = now
-	return il.limiter.AllowN(now, 1)
+	if !il.limiter.AllowN(now, 1) {
+		return identityOverBudget
+	}
+	return identityAllowed
 }
 
 // reportBusConn is the connection a server publishes reported values on,
