@@ -110,6 +110,11 @@ func BacklogShare(total float64, weights map[string]float64, region string) (flo
 // the region.
 func (c *Controller) ReportMetricsShare(ctx context.Context, target MetricsTarget, values map[string]float64,
 	weights map[string]float64, region string, opts ...ReportOption) error {
+	// Check the region and the weights once, so that a call with no values
+	// still fails for a region outside the share.
+	if _, err := BacklogShare(1, weights, region); err != nil {
+		return err
+	}
 	scaled := make(map[string]float64, len(values))
 	for name, v := range values {
 		share, err := BacklogShare(v, weights, region)

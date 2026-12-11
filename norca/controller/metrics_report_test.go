@@ -273,6 +273,15 @@ func TestController_ReportMetricsShare_Fake(t *testing.T) {
 	must.StrContains(t, err.Error(), "eu")
 	must.Eq(t, 1, b.Calls("ReportMetrics"))
 
+	// With no values the region and the weights are still checked, and
+	// nothing is reported for a region outside the share.
+	for _, values := range []map[string]float64{nil, {}} {
+		err = c.ReportMetricsShare(context.Background(), target, values, map[string]float64{"eu": 3, "us": 1}, "ap")
+		must.Error(t, err)
+		must.StrContains(t, err.Error(), "ap")
+		must.Eq(t, 1, b.Calls("ReportMetrics"))
+	}
+
 	// A failed report is returned.
 	b.FailNext("ReportMetrics", controller.NewStatusError(http.StatusForbidden, "Permission denied"))
 	err = c.ReportMetricsShare(context.Background(), target, map[string]float64{"queue_depth": 1000},
