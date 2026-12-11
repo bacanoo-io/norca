@@ -685,9 +685,11 @@ func gaugeLabelNames(metric string) ([]string, bool) {
 
 // objectReportedLocked adds the values reported for an object to the window
 // of the sample interval of at, as gauge series: the values of the same name
-// in one interval are averaged and their maximum kept. A name that is not
-// valid, a value that is not a number, a name beyond the cap of the object and
-// a series beyond max_series are left out; s.mu is held.
+// in one interval are averaged and their maximum kept. A new name at the cap
+// of the object takes the place of a name the object stopped reporting
+// (evictStaleObjectNameLocked). A name that is not valid, a value that is not
+// a number, a name beyond the cap of the object and a series beyond
+// max_series are left out; s.mu is held.
 func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time) {
 	kindRef, name, err := structs.ParseObjectTarget(msg.Target.Object)
 	if err != nil || len(msg.Values) == 0 {
@@ -716,8 +718,10 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 			continue
 		}
 		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && s.objectNames[objectKeyOf(labels)] >= structs.MaxAppMetricsPerGroup {
-			s.droppedNames.Add(1)
-			continue
+			if !s.evictStaleObjectNameLocked(objectKeyOf(labels)) {
+				s.droppedNames.Add(1)
+				continue
+			}
 		}
 		key, ok := s.gaugeSeriesLocked(metric, labels, start)
 		if !ok {
@@ -856,4 +860,35 @@ func (s *Store) countObjectNameLocked(g GaugeSeries, delta int) {
 	if s.objectNames[key] += delta; s.objectNames[key] <= 0 {
 		delete(s.objectNames, key)
 	}
+}
+
+// evictStaleObjectNameLocked frees the place of the reported value the object
+// no longer reports, by the rule of a task group's names (staleNameLocked). It
+// returns whether a place was freed; s.mu is held. The series leaves the count
+// as forget would, and its points stay until their partition expires. A series
+// whose newest window is not known is kept, as forget keeps it.
+func (s *Store) evictStaleObjectNameLocked(object ObjectKey) bool {
+	names := func(yield func(string, int64) bool) {
+		for key, g := range s.gauges {
+			if !isObjectReported(g.Metric) || objectKeyOf(g.Labels) != object {
+				continue
+			}
+			last, ok := s.gaugeLast[key]
+			if !ok {
+				continue
+			}
+			if !yield(key, last) {
+				return
+			}
+		}
+	}
+	key, ok := s.staleNameLocked(names)
+	if !ok {
+		return false
+	}
+	s.countObjectNameLocked(s.gauges[key], -1)
+	delete(s.gauges, key)
+	delete(s.gaugeLast, key)
+	s.seriesDirty = true
+	return true
 }

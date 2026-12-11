@@ -4,6 +4,7 @@
 package metricsstore
 
 import (
+	"iter"
 	"maps"
 	"math"
 	"slices"
@@ -267,29 +268,41 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 	return stored
 }
 
-// evictStaleNameLocked frees the place of the name of idx whose newest point
-// is the oldest, when that point is older than the newest written window: the
-// group no longer reports the name (it changed the names it reports). It
-// returns whether a place was freed; s.mu is held. The two series of the name
-// leave the count as forget would, and their points stay until their
-// partition expires. A name with a window not written yet is never older than
-// the newest written window, so it is kept.
+// evictStaleNameLocked frees the place of the name of idx that the group no
+// longer reports (staleNameLocked). It returns whether a place was freed; s.mu
+// is held. The two series of the name leave the count as forget would, and
+// their points stay until their partition expires.
 func (s *Store) evictStaleNameLocked(idx nameIndex) bool {
+	name, ok := s.staleNameLocked(maps.All(*idx.names))
+	if !ok {
+		return false
+	}
+	delete(*idx.names, name)
+	*idx.count--
+	s.seriesDirty = true
+	return true
+}
+
+// staleNameLocked returns, of names (each with the start of the newest window
+// that has a point of it), the one whose newest point is the oldest, when that
+// point is older than the newest written window: its group or object no
+// longer reports it (it changed the names it reports). A name with a window
+// not written yet is never older than the newest written window, so it is
+// never returned. Of equal points the first name in order is returned. s.mu
+// is held.
+func (s *Store) staleNameLocked(names iter.Seq2[string, int64]) (string, bool) {
 	newestWritten := s.written - int64(s.cfg.SampleInterval/time.Second)
 	oldest, found := "", false
 	var oldestLast int64
-	for name, last := range *idx.names {
+	for name, last := range names {
 		if !found || last < oldestLast || (last == oldestLast && name < oldest) {
 			oldest, oldestLast, found = name, last, true
 		}
 	}
 	if !found || oldestLast >= newestWritten {
-		return false
+		return "", false
 	}
-	delete(*idx.names, oldest)
-	*idx.count--
-	s.seriesDirty = true
-	return true
+	return oldest, true
 }
 
 // IngestReported adds the values an operator reported for a task group or a

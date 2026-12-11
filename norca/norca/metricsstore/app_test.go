@@ -5,6 +5,7 @@ package metricsstore
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -814,4 +815,63 @@ func TestStore_ObjectReportedNamesCount(t *testing.T) {
 	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
 	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"extra": 1}), later.Add(2*time.Minute), 4))
 	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+}
+
+// TestStore_ObjectNameCapFreesStaleName checks that an object at the cap of
+// names frees the place of a name it stopped reporting, as a task group does:
+// the name whose newest point is the oldest, once that point is older than the
+// newest written window.
+func TestStore_ObjectNameCapFreesStaleName(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	billing := ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	labels := map[string]string{"ns": billing.Namespace, "kind": billing.Kind, "name": billing.Name}
+	names := func(from, to int) map[string]float64 {
+		m := map[string]float64{}
+		for i := from; i < to; i++ {
+			m[fmt.Sprintf("a%02d", i)] = 1
+		}
+		return m
+	}
+	has := func(name string) bool {
+		for _, g := range s.Gauges() {
+			if g.Metric == ObjectReportedMetric(name) && maps.Equal(g.Labels, labels) {
+				return true
+			}
+		}
+		return false
+	}
+	// Sixteen names, then a01-a15 only: a00 is no longer reported.
+	must.True(t, s.IngestReported(objectReport("billing", names(0, 16)), base.Add(time.Second), 1))
+	must.True(t, s.IngestReported(objectReport("billing", names(1, 16)), base.Add(31*time.Second), 2))
+	// a00's newest point is in the newest written window: it stays.
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"b00": 1}), base.Add(32*time.Second), 3))
+	must.False(t, has("b00"))
+	must.Eq(t, uint64(1), s.Status().DroppedNames)
+
+	// The window of a01-a15 is written: a00 is the stale one and frees its
+	// place for the seventeenth name.
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	series := s.Status().Series
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"b00": 2}), base.Add(61*time.Second), 4))
+	must.True(t, has("b00"))
+	must.False(t, has("a00"))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, uint64(1), s.Status().DroppedNames)
+	must.Eq(t, series, s.Status().Series)
+
+	// Every other name had a point in the newest written window: an
+	// eighteenth name is dropped.
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"b01": 1}), base.Add(62*time.Second), 5))
+	must.False(t, has("b01"))
+	must.Eq(t, uint64(2), s.Status().DroppedNames)
+
+	// The evicted name's points stay until their partition expires.
+	pts, _, err := s.QueryGauge(ObjectReportedMetric("a00"), labels, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
 }
