@@ -437,6 +437,52 @@ func TestFederation_MirrorDurables(t *testing.T) {
 	must.Eq(t, lines, federationLogLines(logs, "[INFO]", "durable"), must.Sprint("a pass with nothing to do logged a change of a durable"))
 }
 
+// TestFederation_DurablesOfPrefixedRegion checks that the cleanup of the
+// durables of eu leaves alone the durable of a listed pair whose source is
+// another region: FEDM_eu_x_us, the durable of eu_x for us, starts with the
+// prefix of eu's durables, FEDM_eu_. A durable of eu for a region that left
+// the list is still deleted.
+func TestFederation_DurablesOfPrefixedRegion(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+
+	capacity := bus.FederationCapacityStream("eu")
+	other := bus.FederationDurableConfig("eu_x", "us", capacity)
+	gone := bus.FederationDurableConfig("eu", "ap", capacity)
+	for _, cfg := range []jetstream.ConsumerConfig{other, gone} {
+		_, err := js.CreatePushConsumer(ctx, capacity, cfg)
+		must.NoError(t, err)
+	}
+	must.Eq(t, "FEDM_eu_x_us", other.Durable)
+
+	regions := []string{"eu", "eu_x", "us"}
+	infos, err := s.ensureFederationDurables(ctx, js, capacity, "eu", regions)
+	must.NoError(t, err)
+	var names []string
+	for _, info := range infos {
+		names = append(names, info.Name)
+	}
+	slices.Sort(names)
+	must.Eq(t, []string{"FEDM_eu_eu_x", "FEDM_eu_us"}, names)
+	must.Eq(t, []string{"FEDM_eu_eu_x", "FEDM_eu_us", "FEDM_eu_x_us"},
+		slices.Sorted(maps.Keys(federationConsumers(t, js, capacity))))
+}
+
 // federationLogLines counts the lines of the logs at the level given (e.g.
 // "[INFO]") that hold every one of the parts.
 func federationLogLines(logs *syncBuffer, level string, parts ...string) int {

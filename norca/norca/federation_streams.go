@@ -298,8 +298,11 @@ func (s *Server) forgetFederationHealth(region string, regions []string, specs [
 // region, and deleted only when its region has left the list: never because
 // the region is down, a request failed, or the durable makes no progress. A
 // consumer is the reconcile's when its name starts with
-// FederationMirrorConsumer(src, ""); names are compared whole against the
-// wanted ones, never parsed. Every other consumer is left alone.
+// FederationMirrorConsumer(src, "") and is not the durable of a pair of
+// listed regions whose source is another region: a region named src_x has
+// durables with the same prefix. Names are matched by that prefix and
+// compared whole against the durables of the listed pairs; they are never
+// split into regions. Every other consumer is left alone.
 //
 // The source owns the configuration of its durables
 // (FederationDurableConfig). A durable that differs in an owned field
@@ -347,9 +350,20 @@ func (s *Server) ensureFederationDurables(ctx context.Context, js jetstream.JetS
 		infos = append(infos, info)
 	}
 
+	// A region whose name starts with src and an underscore (src_x) has
+	// durables with the prefix of src's: those of its listed pairs are not
+	// src's.
+	others := map[string]bool{}
+	for _, other := range dsts {
+		for _, dst := range dsts {
+			if other != src && dst != other {
+				others[bus.FederationMirrorConsumer(other, dst)] = true
+			}
+		}
+	}
 	prefix := bus.FederationMirrorConsumer(src, "")
 	for _, name := range slices.Sorted(maps.Keys(have)) {
-		if wanted[name] || !strings.HasPrefix(name, prefix) {
+		if wanted[name] || others[name] || !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		err := js.DeleteConsumer(ctx, stream, name)
