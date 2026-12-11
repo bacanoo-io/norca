@@ -353,7 +353,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			if gu == nil {
 				continue
 			}
-			took := gu.seedReported(width, cutoff, c.started, end, inProgress, s.Objects[key], s.ObjectsLast[key])
+			took := gu.seedReported(width, cutoff, c.started, end, now, inProgress, s.Objects[key], s.ObjectsLast[key])
 			release(tk, added, took)
 			if took {
 				taken = true
@@ -379,7 +379,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				if gu.addApp(slot, start, cutoff, g.App) {
 					groupTaken = true
 				}
-				if gu.seedReported(width, cutoff, c.started, end, inProgress, s.Reported, s.ReportedLast) {
+				if gu.seedReported(width, cutoff, c.started, end, now, inProgress, s.Reported, s.ReportedLast) {
 					groupTaken = true
 				}
 				release(gk, added, groupTaken)

@@ -455,7 +455,9 @@ func TestUsageCollector_SeedReportedWindowInProgress(t *testing.T) {
 
 	clock.Advance(time.Second)
 	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
-	clock.Advance(time.Second)
+	// The seed comes more than the clock skew after the live report, so the
+	// store's note of that report is taken at its own time (reportTakenAt).
+	clock.Advance(8 * time.Second)
 
 	must.Eq(t, 1, c.seed(clock.Now(), []UsageSeed{{
 		At: start.Add(-20 * time.Second), End: start.Add(10 * time.Second),
@@ -508,4 +510,27 @@ func TestUsageCollector_SeedReportedWindowInProgressWithoutNote(t *testing.T) {
 	ring := c.groups[webKey("api")].reported["queue_depth"]
 	must.Eq(t, start.Add(time.Second), ring.lastAt)
 	must.Eq(t, 5*time.Minute, ring.lastTTL)
+}
+
+// A seeded report time is taken as the live path takes it (reportTakenAt): a
+// time ahead of the leader's clock, from a server whose clock runs ahead, is
+// the leader's now, so the value does not stay current longer than it asked.
+func TestUsageCollector_SeedReportedClockAhead(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	now := start.Add(time.Second)
+
+	must.Eq(t, 1, c.seed(now, []UsageSeed{{
+		At: start.Add(-40 * time.Second), End: start.Add(-10 * time.Second),
+		Usage:        &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
+		Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 7}},
+		ReportedLast: map[string]metricsstore.ReportedLast{"queue_depth": {At: now.Add(30 * time.Second), TTL: time.Minute}},
+	}}))
+
+	ring := c.groups[webKey("api")].reported["queue_depth"]
+	must.Eq(t, now, ring.lastAt)
+	must.Eq(t, time.Minute, ring.lastTTL)
 }
