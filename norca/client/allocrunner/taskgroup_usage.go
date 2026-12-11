@@ -210,7 +210,8 @@ func (a *TaskGroupUsageAggregator) Observe(alloc *structs.Allocation, usage *cst
 }
 
 // ObserveApp adds one read of the application values of a running allocation:
-// one sample per name. A value that is not finite and a name longer than
+// one sample per name. A value that is not finite, a value that would make the
+// sum of its window not finite, and a name longer than
 // structs.MaxAppMetricNameLen are left out, and a group holds at most
 // structs.MaxAppMetricsPerGroup names per window (the first seen, the names
 // of one read in name order). The allocation is not counted in Allocs: that
@@ -242,6 +243,11 @@ func (a *TaskGroupUsageAggregator) ObserveApp(alloc *structs.Allocation, values 
 	for _, name := range names {
 		v := values[name]
 		w := acc.app[name]
+		// A read that would make the sum of the window not finite is left
+		// out: the window could not be sent.
+		if w != nil && math.IsInf(w.sum+v, 0) {
+			continue
+		}
 		if w == nil {
 			if len(acc.app) >= structs.MaxAppMetricsPerGroup {
 				continue

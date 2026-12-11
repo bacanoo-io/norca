@@ -71,6 +71,53 @@ func TestStore_AppSeries(t *testing.T) {
 	must.Eq(t, 10.0, cpu[0].Avg)
 }
 
+// A value whose window sum would not be finite is left out of the window:
+// two reports near the largest number, or one with more than one sample, keep
+// the point finite. The same holds for reported values and for the values of
+// an object.
+func TestStore_ValueSumOverflow(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	big := math.MaxFloat64
+	s.Ingest(appReport("api", 1, appVals(big, big, 1)), base.Add(time.Second))
+	s.Ingest(appReport("api", 1, appVals(big, big, 1)), base.Add(2*time.Second))
+	// One report whose samples alone overflow the sum.
+	other := GroupKey{Namespace: "default", Job: "other", Group: "web"}
+	s.Ingest(appReport("other", 1, appVals(big, big, 2)), base.Add(time.Second))
+	s.Ingest(appReport("other", 1, appVals(4, 5, 1)), base.Add(2*time.Second))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(big)), base.Add(3*time.Second), 1))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(big)), base.Add(4*time.Second), 2))
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"lag": big}), base.Add(5*time.Second), 3))
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"lag": big}), base.Add(6*time.Second), 4))
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+
+	pts, _, err := s.Query(web, AppMetric("inflight"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, big, pts[0].Avg)
+	must.Eq(t, big, pts[0].Max)
+
+	pts, _, err = s.Query(other, AppMetric("inflight"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 4.0, pts[0].Avg)
+	must.Eq(t, 5.0, pts[0].Max)
+
+	pts, _, err = s.Query(web, ReportedMetric("queue_depth"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, big, pts[0].Avg)
+
+	labels := map[string]string{"ns": "prod", "kind": "db.example.com/PostgresCluster", "name": "billing"}
+	pts, _, err = s.QueryGauge(ObjectReportedMetric("lag"), labels, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, big, pts[0].Avg)
+}
+
 // Every name is two series, counted toward max_series; a name that does not
 // fit is dropped and counted apart from the names beyond the cap of a group.
 func TestStore_AppSeriesCountTowardMaxSeries(t *testing.T) {

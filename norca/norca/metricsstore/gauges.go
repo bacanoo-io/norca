@@ -710,6 +710,11 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 			continue
 		}
 		metric := ObjectReportedMetric(value)
+		// A value that would make the sum of its window not finite is left
+		// out, as for the values of a group.
+		if g, ok := pending[gaugeKey(metric, labels)]; ok && math.IsInf(g.sum+v, 0) {
+			continue
+		}
 		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && s.objectNames[objectKeyOf(labels)] >= structs.MaxAppMetricsPerGroup {
 			s.droppedNames.Add(1)
 			continue

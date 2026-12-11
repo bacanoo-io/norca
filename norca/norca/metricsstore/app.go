@@ -65,21 +65,22 @@ type groupSeries struct {
 }
 
 // nameIndex is where the names of one kind of value of a group are kept and
-// counted, and how a value joins the window.
+// counted, and the values of the window they join.
 type nameIndex struct {
-	names *map[string]int64
-	count *int
-	add   func(name string, v structs.AppUsageValue)
+	names  *map[string]int64
+	count  *int
+	values *map[string]*appWindow
 }
 
 // appIndex is the nameIndex of the application values of a group.
 func (s *Store) appIndex(gs *groupSeries, w *window) nameIndex {
-	return nameIndex{names: &gs.app, count: &s.appNames, add: w.addApp}
+	return nameIndex{names: &gs.app, count: &s.appNames, values: &w.app}
 }
 
-// reportedIndex is the nameIndex of the reported values of a group.
+// reportedIndex is the nameIndex of the reported values of a group; each
+// report is one sample.
 func (s *Store) reportedIndex(gs *groupSeries, w *window) nameIndex {
-	return nameIndex{names: &gs.reported, count: &s.reportedNames, add: w.addReported}
+	return nameIndex{names: &gs.reported, count: &s.reportedNames, values: &w.reported}
 }
 
 // appWindow combines the values of an application value in one sample
@@ -90,16 +91,17 @@ type appWindow struct {
 	max    float64
 }
 
-// addApp adds an application value of a report.
-func (w *window) addApp(name string, v structs.AppUsageValue) {
-	addValue(&w.app, name, v)
+// fits reports whether v can join the window a (nil when the window has no
+// value of the name yet) with a finite sum.
+func (a *appWindow) fits(v structs.AppUsageValue) bool {
+	sum := v.Avg * float64(v.Samples)
+	if a != nil {
+		sum += a.sum
+	}
+	return !math.IsInf(sum, 0) && !math.IsNaN(sum)
 }
 
-// addReported adds a reported value; each report is one sample.
-func (w *window) addReported(name string, v structs.AppUsageValue) {
-	addValue(&w.reported, name, v)
-}
-
+// addValue adds v to the window of name in values; v fits (appWindow.fits).
 func addValue(values *map[string]*appWindow, name string, v structs.AppUsageValue) {
 	if *values == nil {
 		*values = map[string]*appWindow{}
@@ -132,7 +134,8 @@ func usableApp(v structs.AppUsageValue) bool {
 // with the series of a group not in the index yet. It returns whether any
 // value was stored. A name beyond the cap of the group is dropped
 // (DroppedNames), a name that does not fit under max_series is dropped
-// (DroppedScaledSeries).
+// (DroppedScaledSeries). A value that would make the sum of its window not
+// finite is left out.
 func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
 	return s.ingestNamesLocked(s.appIndex(gs, w), start, values, base)
 }
@@ -157,7 +160,7 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 	stored := false
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		v := values[name]
-		if !structs.ValidAppMetricName(name) || !usableApp(v) {
+		if !structs.ValidAppMetricName(name) || !usableApp(v) || !(*idx.values)[name].fits(v) {
 			continue
 		}
 		if _, known := (*idx.names)[name]; !known {
@@ -177,7 +180,7 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 			s.seriesDirty = true
 		}
 		(*idx.names)[name] = max((*idx.names)[name], start)
-		idx.add(name, v)
+		addValue(idx.values, name, v)
 		stored = true
 	}
 	return stored

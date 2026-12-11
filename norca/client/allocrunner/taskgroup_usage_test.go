@@ -177,6 +177,26 @@ func TestTaskGroupUsageAggregator_AppNonFinite(t *testing.T) {
 	must.NoError(t, err)
 }
 
+// TestTaskGroupUsageAggregator_AppSumOverflow checks that two finite reads
+// whose sum is not finite (two allocations of the group on one node) keep the
+// window finite: the read that would overflow the sum is left out.
+func TestTaskGroupUsageAggregator_AppSumOverflow(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	b := usageAlloc("api", "web")
+	agg.ObserveApp(a, map[string]float64{"x": math.MaxFloat64, "y": -math.MaxFloat64})
+	agg.ObserveApp(b, map[string]float64{"x": math.MaxFloat64, "y": -math.MaxFloat64})
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, structs.AppUsageValue{Avg: math.MaxFloat64, Max: math.MaxFloat64, Samples: 1}, out[0].App["x"])
+	must.Eq(t, structs.AppUsageValue{Avg: -math.MaxFloat64, Max: -math.MaxFloat64, Samples: 1}, out[0].App["y"])
+	_, err := json.Marshal(out)
+	must.NoError(t, err)
+}
+
 func TestTaskGroupUsageAggregator_AppNameTooLong(t *testing.T) {
 	ci.Parallel(t)
 
