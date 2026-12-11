@@ -135,11 +135,14 @@ type Summary struct {
 	Samples int
 }
 
-// Summarize returns the summary of a usage metric of a task group between
-// from and to, from the stored points.
+// Summarize returns the summary of a metric of a task group between from and
+// to, from the stored points. Samples is the number of intervals with a
+// point. For a state (the allocation counts) Avg is the mean of the values of
+// the intervals; for a counter (the OOM kills) it is the mean of the sums per
+// interval, so Avg times Samples is the total of the range.
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
 	if _, ok := appName(metric); !ok {
-		if idx := metricIndex(metric); idx < 0 || groupMetricDefs[idx].kind != kindUsage {
+		if metricIndex(metric) < 0 {
 			return nil, errUnknownMetric(metric)
 		}
 	}

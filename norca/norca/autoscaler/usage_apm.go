@@ -57,6 +57,8 @@ var historyMetrics = map[usageMetric]string{
 	usageMemoryPercent: "norca.group.memory",
 	usageCPUMHz:        "norca.group.cpu_mhz",
 	usageMemoryMB:      "norca.group.memory_mb",
+	usageCPUThrottled:  metricsstore.MetricCPUThrottled,
+	usageMemoryCacheMB: metricsstore.MetricMemoryCacheMB,
 }
 
 // historyInstantRange is the range of the metrics store read for an
@@ -72,7 +74,8 @@ type usageQuery struct {
 	metric usageMetric
 
 	// kind says what the query reads; name is the application value of a
-	// metricApp.
+	// metricApp, and the name in the metrics store of a metricState or a
+	// metricCounter.
 	kind metricKind
 	name string
 
@@ -82,8 +85,11 @@ type usageQuery struct {
 
 // historyName is the name of the queried value in the metrics store.
 func (q *usageQuery) historyName() string {
-	if q.kind == metricApp {
+	switch q.kind {
+	case metricApp:
 		return metricsstore.AppMetric(q.name)
+	case metricState, metricCounter:
+		return q.name
 	}
 	return historyMetrics[q.metric]
 }
@@ -96,9 +102,20 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 		return nil, err
 	}
 
+	if query.kind == metricState {
+		value, err := u.stateValue(query, r)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", q, err)
+		}
+		return sdk.TimestampedMetrics{{Timestamp: r.To, Value: value}}, nil
+	}
+
 	agg, err := u.aggregate(query, r)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", q, err)
+	}
+	if query.kind == metricCounter {
+		return sdk.TimestampedMetrics{{Timestamp: r.To, Value: agg.sum}}, nil
 	}
 
 	var value float64
@@ -141,8 +158,12 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 
 // collectorQuery reads the value of the query from the collector's rings.
 func (u *usageAPM) collectorQuery(query *usageQuery, now time.Time, r sdk.TimeRange) (usageAggregate, error) {
-	if query.kind == metricApp {
+	switch query.kind {
+	case metricApp:
 		return u.collector.queryApp(now, query.key, query.name, r.From, r.To)
+	case metricCounter:
+		kills, err := u.collector.queryKills(now, query.key, r.From, r.To)
+		return usageAggregate{sum: kills}, err
 	}
 	return u.collector.query(now, query.key, query.metric, r.From, r.To)
 }
@@ -161,7 +182,28 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 	if samples == 0 {
 		return usageAggregate{}, errNoUsage
 	}
-	return usageAggregate{avg: avg, max: mx}, nil
+	// For a counter the store's average is the mean per interval: the total
+	// of the range is that mean times the intervals.
+	return usageAggregate{avg: avg, max: mx, sum: avg * float64(samples)}, nil
+}
+
+// stateValue returns the mean of a count over the range from the metrics
+// store; when the store has no point, the current value from the state.
+func (u *usageAPM) stateValue(query *usageQuery, r sdk.TimeRange) (float64, error) {
+	if u.history != nil {
+		agg, err := u.fromHistory(query, r)
+		if err == nil {
+			return agg.avg, nil
+		}
+		if !errors.Is(err, errNoUsage) {
+			return 0, err
+		}
+	}
+	if query.name == metricsstore.MetricAllocsQueued {
+		return u.queuedAllocs(query.key)
+	}
+	n, err := u.runningAllocs(query.key)
+	return float64(n), err
 }
 
 // scopeOf says what population the value of a query belongs to. The usage
@@ -170,7 +212,8 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 // per instance of this one: both are used as they are.
 func (u *usageAPM) scopeOf(q string) valueScope {
 	query, err := u.parseQuery(q)
-	if err != nil || query.op == usageOpSum || query.key != u.target {
+	if err != nil || query.op == usageOpSum || query.key != u.target ||
+		query.kind == metricState || query.kind == metricCounter {
 		return valueScopeUnknown
 	}
 	return valueScopeWindow
@@ -212,7 +255,6 @@ func SplitGroupSuffix(q string) (expr string, key metricsstore.GroupKey, suffixe
 // without the /<group>/<job>@<namespace> suffix of the canonical form.
 func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	query := &usageQuery{key: u.target, op: usageOpAvg, scale: 1}
-
 	expr, key, suffixed, err := SplitGroupSuffix(q)
 	if err != nil {
 		return nil, err
@@ -276,6 +318,23 @@ func (u *usageAPM) runningAllocs(key targetKey) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// queuedAllocs counts the instances of a task group that wait for a
+// placement, from the summary of its job.
+func (u *usageAPM) queuedAllocs(key targetKey) (float64, error) {
+	store := u.state()
+	if store == nil {
+		return 0, fmt.Errorf("state store not available")
+	}
+	summary, err := store.JobSummaryByID(nil, key.namespace, key.job)
+	if err != nil {
+		return 0, err
+	}
+	if summary == nil {
+		return 0, fmt.Errorf("job %q not found", key.job)
+	}
+	return float64(summary.Summary[key.group].Queued), nil
 }
 
 // usageLooker returns the usage APM bound to the policy's task group. It is

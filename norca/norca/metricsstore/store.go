@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -732,6 +733,8 @@ var usageMetrics = []struct {
 	{MetricCPUMHz, func(g *structs.TaskGroupUsage) *structs.TaskGroupUsageValue { return &g.CPUMHz }},
 	{MetricMemory, func(g *structs.TaskGroupUsage) *structs.TaskGroupUsageValue { return &g.MemoryPercent }},
 	{MetricMemoryMB, func(g *structs.TaskGroupUsage) *structs.TaskGroupUsageValue { return &g.MemoryMB }},
+	{MetricCPUThrottled, func(g *structs.TaskGroupUsage) *structs.TaskGroupUsageValue { return &g.CPUThrottledPercent }},
+	{MetricMemoryCacheMB, func(g *structs.TaskGroupUsage) *structs.TaskGroupUsageValue { return &g.MemoryCacheMB }},
 }
 
 // UsageSince returns the CPU and memory usage and the application values of
@@ -786,6 +789,8 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 					avg, mx, _ := w.value(metricIndex(m.name))
 					*m.value(g) = structs.TaskGroupUsageValue{Avg: avg, Max: mx}
 				}
+				kills, _, _ := w.value(metricIndex(MetricOOMKills))
+				g.OOMKills = int(math.Round(kills))
 			}
 			for name := range w.app {
 				if avg, mx, ok := w.appValue(name); ok {
@@ -814,6 +819,17 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 			}
 			for _, p := range mx {
 				m.value(get(k, p.Timestamp, true)).Max = p.Value
+			}
+		}
+		// The kills of an interval go to the window of the usage; a count
+		// without usage in its interval is left out.
+		kills, err := s.selectPoints(MetricOOMKills+".avg", labels, from.Unix(), end)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range kills {
+			if g := found[wkey{k, p.Timestamp}]; g != nil {
+				g.OOMKills = int(math.Round(p.Value))
 			}
 		}
 		for _, name := range gs.App {

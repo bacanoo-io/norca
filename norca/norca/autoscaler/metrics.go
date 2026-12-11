@@ -39,6 +39,12 @@ const (
 	usageMemoryPercent
 	usageCPUMHz
 	usageMemoryMB
+
+	// usageCPUThrottled and usageMemoryCacheMB are read by their group.*
+	// names only: the built-in norca.* names and the legacy query form do
+	// not have them.
+	usageCPUThrottled
+	usageMemoryCacheMB
 	numUsageMetrics
 )
 
@@ -89,6 +95,10 @@ type usageBucket struct {
 	// sum is the weighted sum of the averages, max the largest maximum.
 	sum [numUsageMetrics]float64
 	max [numUsageMetrics]float64
+
+	// oomKills is the number of tasks killed for running out of memory in
+	// the reports of the bucket. It is a sum, not an average.
+	oomKills float64
 }
 
 // valueBucket aggregates the reads of one named application value received
@@ -138,6 +148,10 @@ type groupUsage struct {
 type usageAggregate struct {
 	avg float64
 	max float64
+
+	// sum is the total of a counter over the range; the other values leave
+	// it zero.
+	sum float64
 }
 
 // usageCollector keeps the task group usage reported by clients in memory,
@@ -364,6 +378,38 @@ func (c *usageCollector) query(now time.Time, key targetKey, metric usageMetric,
 	return usageAggregate{avg: sum / weight, max: maxValue}, nil
 }
 
+// queryKills returns the number of OOM kills of a task group reported in
+// [from, to], limited to the collector's window, like query.
+func (c *usageCollector) queryKills(now time.Time, key targetKey, from, to time.Time) (float64, error) {
+	c.l.Lock()
+	defer c.l.Unlock()
+
+	if !c.active || now.Sub(c.started) < c.window {
+		return 0, ErrInsufficientData
+	}
+	gu, ok := c.groups[key]
+	if !ok {
+		return 0, errNoUsage
+	}
+
+	fromNano, toNano := c.rangeLocked(now, from, to)
+	width := int64(c.bucketWidth)
+
+	var weight, kills float64
+	for i := range gu.buckets {
+		b := &gu.buckets[i]
+		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
+			continue
+		}
+		weight += b.weight
+		kills += b.oomKills
+	}
+	if weight == 0 {
+		return 0, errNoUsage
+	}
+	return kills, nil
+}
+
 // rangeLocked returns the range of a query in Unix nanoseconds: an instant
 // query uses the latest bucket, and the range is limited to the window.
 func (c *usageCollector) rangeLocked(now, from, to time.Time) (int64, int64) {
@@ -390,8 +436,11 @@ func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage)
 		usageMemoryPercent: g.MemoryPercent,
 		usageCPUMHz:        g.CPUMHz,
 		usageMemoryMB:      g.MemoryMB,
+		usageCPUThrottled:  g.CPUThrottledPercent,
+		usageMemoryCacheMB: g.MemoryCacheMB,
 	}
 	b.weight += w
+	b.oomKills += float64(max(g.OOMKills, 0))
 	for i, v := range values {
 		b.sum[i] += v.Avg * w
 		if v.Max > b.max[i] {

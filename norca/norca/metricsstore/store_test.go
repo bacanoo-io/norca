@@ -155,6 +155,72 @@ func TestStore_CounterAndState(t *testing.T) {
 	must.Eq(t, []GroupKey{web}, s.Groups())
 }
 
+// TestStore_SummarizeStateAndCounter checks the summary of a state (the mean
+// of the intervals) and of a counter (the mean of the sums per interval).
+func TestStore_SummarizeStateAndCounter(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(time.Minute)
+	for i, kills := range []int{1, 2} {
+		at := base.Add(time.Duration(i)*30*time.Second + time.Second)
+		r := usage("api", 1, 10, 10)
+		r.Groups[0].OOMKills = kills
+		s.Ingest(r, at)
+		s.RecordAllocs(at, map[GroupKey]AllocCounts{web: {Running: 2 + 2*i, Queued: i}})
+	}
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+
+	sum, err := s.Summarize(web, MetricAllocsRunning, base, base.Add(time.Minute))
+	must.NoError(t, err)
+	must.Eq(t, 2, sum.Samples)
+	must.Eq(t, 3.0, sum.Avg)
+	must.Eq(t, 4.0, sum.Max)
+
+	sum, err = s.Summarize(web, MetricOOMKills, base, base.Add(time.Minute))
+	must.NoError(t, err)
+	must.Eq(t, 2, sum.Samples)
+	must.Eq(t, 1.5, sum.Avg)
+	must.Eq(t, 2.0, sum.Max)
+
+	// A metric without a summary is still unknown.
+	_, err = s.Summarize(web, "norca.group.unknown", base, base.Add(time.Minute))
+	must.ErrorContains(t, err, "unknown metric")
+}
+
+// TestStore_UsageSinceExtra checks that the throttling, the page cache and
+// the OOM kills come back with the windows, stored and pending: a seed without
+// them would count as zeros.
+func TestStore_UsageSinceExtra(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-3 * time.Minute).Truncate(30 * time.Second)
+	extra := func(kills int) *structs.TaskGroupUsageReport {
+		r := usage("api", 2, 10, 20)
+		r.Groups[0].OOMKills = kills
+		r.Groups[0].CPUThrottledPercent = structs.TaskGroupUsageValue{Avg: 7, Max: 9}
+		r.Groups[0].MemoryCacheMB = structs.TaskGroupUsageValue{Avg: 30, Max: 40}
+		return r
+	}
+	s.Ingest(extra(2), base.Add(time.Second))
+	s.Ingest(extra(3), base.Add(31*time.Second))
+	must.NoError(t, s.flush(base.Add(30*time.Second))) // the second stays pending
+
+	windows, err := s.UsageSince(base)
+	must.NoError(t, err)
+	must.Len(t, 2, windows)
+	for i, kills := range []int{2, 3} {
+		u := windows[i].Usage
+		must.Eq(t, kills, u.OOMKills)
+		must.Eq(t, 7.0, u.CPUThrottledPercent.Avg)
+		must.Eq(t, 9.0, u.CPUThrottledPercent.Max)
+		must.Eq(t, 30.0, u.MemoryCacheMB.Avg)
+	}
+}
+
 // TestStore_UsageSince checks the usage read back for the autoscaler: the
 // stored windows and those not written yet.
 func TestStore_UsageSince(t *testing.T) {

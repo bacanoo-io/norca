@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	multierror "github.com/hashicorp/go-multierror"
 )
@@ -21,6 +22,13 @@ const (
 
 	// metricApp is a value the application reports, read by its name.
 	metricApp
+
+	// metricState is a count the server samples (the allocations of the
+	// group), read as the mean over the window.
+	metricState
+
+	// metricCounter is a count that adds up over the window (the OOM kills).
+	metricCounter
 )
 
 // Prefixes of the check metric names.
@@ -41,23 +49,37 @@ type metricRef struct {
 	// usage is the resource value of a metricResource.
 	usage usageMetric
 
-	// name is the name of the application value of a metricApp.
+	// name is the name of the application value of a metricApp, or the name
+	// in the metrics store of a metricState or metricCounter.
 	name string
 }
 
-// groupResourceMetrics maps the group.* names to the resource values. They
-// give the same values as the norca.* names.
+// groupResourceMetrics maps the group.* names to the resource values. The
+// first four give the same values as the norca.* names; the throttling and
+// the page cache have no norca.* name.
 var groupResourceMetrics = map[string]usageMetric{
-	groupMetricPrefix + "cpu":       usageCPUPercent,
-	groupMetricPrefix + "memory":    usageMemoryPercent,
-	groupMetricPrefix + "cpu_mhz":   usageCPUMHz,
-	groupMetricPrefix + "memory_mb": usageMemoryMB,
+	groupMetricPrefix + "cpu":             usageCPUPercent,
+	groupMetricPrefix + "memory":          usageMemoryPercent,
+	groupMetricPrefix + "cpu_mhz":         usageCPUMHz,
+	groupMetricPrefix + "memory_mb":       usageMemoryMB,
+	groupMetricPrefix + "cpu_throttled":   usageCPUThrottled,
+	groupMetricPrefix + "memory_cache_mb": usageMemoryCacheMB,
+}
+
+// groupCountMetrics maps the group.* names of the counts to their kind and
+// their name in the metrics store.
+var groupCountMetrics = map[string]metricRef{
+	groupMetricPrefix + "oom_kills":      {kind: metricCounter, name: metricsstore.MetricOOMKills},
+	groupMetricPrefix + "allocs_running": {kind: metricState, name: metricsstore.MetricAllocsRunning},
+	groupMetricPrefix + "allocs_queued":  {kind: metricState, name: metricsstore.MetricAllocsQueued},
 }
 
 // parseMetricName parses a check metric without the target suffix:
 //
 //	norca.cpu | norca.memory | norca.cpu_mhz | norca.memory_mb
 //	group.cpu | group.memory | group.cpu_mhz | group.memory_mb
+//	group.cpu_throttled | group.memory_cache_mb
+//	group.oom_kills | group.allocs_running | group.allocs_queued
 //	app.<name> | group.app.<name>
 //
 // The norca.* names are the built-in metrics and keep their meaning.
@@ -67,6 +89,9 @@ func parseMetricName(expr string) (metricRef, bool) {
 	}
 	if m, ok := groupResourceMetrics[expr]; ok {
 		return metricRef{kind: metricResource, usage: m}, true
+	}
+	if ref, ok := groupCountMetrics[expr]; ok {
+		return ref, true
 	}
 	for _, prefix := range []string{appMetricPrefix, groupAppMetricPrefix} {
 		if name, ok := strings.CutPrefix(expr, prefix); ok {
@@ -98,6 +123,9 @@ func CheckMetricForms() []string {
 	forms = append(forms,
 		groupMetricPrefix+"cpu", groupMetricPrefix+"memory",
 		groupMetricPrefix+"cpu_mhz", groupMetricPrefix+"memory_mb",
+		groupMetricPrefix+"cpu_throttled", groupMetricPrefix+"memory_cache_mb",
+		groupMetricPrefix+"oom_kills", groupMetricPrefix+"allocs_running",
+		groupMetricPrefix+"allocs_queued",
 		appMetricPrefix+"<name>", groupAppMetricPrefix+"<name>")
 	return forms
 }

@@ -152,3 +152,84 @@ func TestUsageAPM_AppHistory(t *testing.T) {
 	must.Eq(t, 75.0, ms[0].Value)
 	must.Eq(t, "", gotMetric)
 }
+
+// extraReport is a report of one group with throttling, page cache and OOM
+// kills.
+func extraReport(job, group string, throttled, cache float64, kills int) *structs.TaskGroupUsageReport {
+	r := usageReport(job, group, 10, 40, 64)
+	r.Groups[0].CPUThrottledPercent = structs.TaskGroupUsageValue{Avg: throttled, Max: throttled * 2}
+	r.Groups[0].MemoryCacheMB = structs.TaskGroupUsageValue{Avg: cache, Max: cache * 2}
+	r.Groups[0].OOMKills = kills
+	return r
+}
+
+func TestUsageAPM_GroupExtraNames(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, targetValuePolicy(nil), nil)
+	group := h.job.TaskGroups[0].Name
+	key := targetKey{namespace: h.job.Namespace, job: h.job.ID, group: group}
+
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, h.clock.Now())
+	h.clock.Advance(time.Minute)
+	c.record(h.clock.Now(), extraReport(h.job.ID, group, 10, 20, 1))
+	c.record(h.clock.Now(), extraReport(h.job.ID, group, 30, 40, 2))
+	// A window with application values only adds no sample to the new values.
+	c.record(h.clock.Now(), appReport(h.job.ID, group, 0, 0, map[string]structs.AppUsageValue{
+		"inflight": {Avg: 1, Max: 1, Samples: 1},
+	}))
+
+	// The summary of the job: five instances queued.
+	summary, err := h.store.JobSummaryByID(nil, h.job.Namespace, h.job.ID)
+	must.NoError(t, err)
+	summary = summary.Copy()
+	tgs := summary.Summary[group]
+	tgs.Queued = 5
+	summary.Summary[group] = tgs
+	must.NoError(t, h.store.UpsertJobSummary(5000, summary))
+
+	r := sdk.TimeRange{From: h.clock.Now().Add(-time.Minute), To: h.clock.Now()}
+	apm := &usageAPM{collector: c, state: h.deps.State, target: key, now: h.clock.Now}
+
+	must.Eq(t, 20.0, queryValue(t, apm, r, "group.cpu_throttled"))
+	must.Eq(t, 30.0, queryValue(t, apm, r, "group.memory_cache_mb"))
+	must.Eq(t, 3.0, queryValue(t, apm, r, "group.oom_kills"))
+	// Without history the allocation counts are the current ones: two are
+	// running in the harness.
+	must.Eq(t, 2.0, queryValue(t, apm, r, "group.allocs_running"))
+	must.Eq(t, 5.0, queryValue(t, apm, r, "group.allocs_queued"))
+
+	// The store's average over the window, when it has points.
+	var gotMetric string
+	apm.history = func(namespace, job, g, metric string, from, to time.Time) (float64, float64, int, error) {
+		gotMetric = metric
+		return 3, 4, 2, nil
+	}
+	must.Eq(t, 3.0, queryValue(t, apm, r, "group.allocs_running"))
+	must.Eq(t, "norca.group.allocs_running", gotMetric)
+	must.Eq(t, 3.0, queryValue(t, apm, r, "group.allocs_queued"))
+	must.Eq(t, "norca.group.allocs_queued", gotMetric)
+	// The kills of a range beyond the window: the store's mean per interval
+	// times the intervals.
+	old := sdk.TimeRange{From: h.clock.Now().Add(-time.Hour), To: h.clock.Now()}
+	must.Eq(t, 6.0, queryValue(t, apm, old, "group.oom_kills"))
+	must.Eq(t, "norca.group.oom_kills", gotMetric)
+	must.Eq(t, 3.0, queryValue(t, apm, old, "group.cpu_throttled"))
+	must.Eq(t, "norca.group.cpu_throttled", gotMetric)
+	must.Eq(t, 3.0, queryValue(t, apm, old, "group.memory_cache_mb"))
+	must.Eq(t, "norca.group.memory_cache_mb", gotMetric)
+
+	// Scope: only the throttling and the cache are per instance.
+	must.Eq(t, valueScopeWindow, apm.scopeOf("group.cpu_throttled"))
+	must.Eq(t, valueScopeWindow, apm.scopeOf("group.memory_cache_mb"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("group.oom_kills"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("group.allocs_running"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("group.allocs_queued"))
+
+	// The legacy query form does not take the new values.
+	_, err = apm.Query("taskgroup_avg_cpu_throttled", r)
+	must.ErrorContains(t, err, "invalid metric")
+	_, err = apm.Query("taskgroup_avg_memory_cache_mb", r)
+	must.ErrorContains(t, err, "invalid metric")
+}
