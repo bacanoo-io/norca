@@ -179,4 +179,102 @@ module('Integration | Component | Metrics scaling overview', function (hooks) {
 
     assert.dom('[data-test-held-band]').doesNotExist();
   });
+
+  test('a group page reads the series of the current policy of the group', async function (assert) {
+    // A purged and registered again job keeps the series of its old policy
+    // for the retention; it comes first in the list here.
+    this.server.metricsGauges = [
+      scalingGauge('norca.scaling.desired', { policy: 'policy-old' }),
+      scalingGauge('norca.scaling.held', {
+        policy: 'policy-old',
+        reason: 'gate',
+      }),
+      ...this.server.metricsGauges,
+    ];
+    await render(
+      hbs`<Metrics::ScalingOverview @namespace="default" @job="api" @group="web" @currentPolicy="policy-api-web" />`
+    );
+    await waitFor('[data-test-scaling-overview-chart]');
+
+    const urls = requests(this.server).filter((url) =>
+      url.includes('metric=norca.scaling.')
+    );
+    assert.ok(
+      urls.some(
+        (url) =>
+          url.includes('metric=norca.scaling.desired') &&
+          url.includes('policy=policy-api-web')
+      ),
+      'the series of the current policy are read'
+    );
+    assert.notOk(
+      urls.some((url) => url.includes('policy=policy-old')),
+      'the series of the old policy are not'
+    );
+  });
+
+  test('a group page without a series of the current policy has no overview', async function (assert) {
+    await render(
+      hbs`<Metrics::ScalingOverview @namespace="default" @job="api" @group="web" @currentPolicy="policy-new" />`
+    );
+
+    assert.dom('[data-test-scaling-overview]').doesNotExist();
+    assert.dom('[data-test-scaling-overview-error]').doesNotExist();
+  });
+
+  test('the policy page of a custom object shows the series of the object', async function (assert) {
+    assert.expect(5);
+    const object = {
+      kind: 'db.example.com/PostgresCluster',
+      name: 'billing',
+    };
+    this.server.metricsGauges = [
+      scalingGauge('norca.scaling.desired', object),
+      scalingGauge('norca.scaling.running', object),
+      scalingGauge('norca.scaling.held', { ...object, reason: 'cooldown' }),
+    ];
+    this.object = { ns: 'default', ...object };
+    await render(
+      hbs`<Metrics::ScalingOverview @namespace="default" @job="api" @group="web" @policy="policy-api-web" @checkMetrics={{array "norca.object.reported.lag"}} @object={{this.object}} />`
+    );
+    await waitFor('[data-test-scaling-overview-chart]');
+
+    assert.dom('[data-test-scaling-overview-error]').doesNotExist();
+    assert.dom('[data-test-held-band="cooldown"]').exists({ count: 1 });
+    const urls = requests(this.server).map((url) => decodeURIComponent(url));
+    for (const metric of ['norca.scaling.desired', 'norca.scaling.running']) {
+      assert.ok(
+        urls.some(
+          (url) =>
+            url.includes(`metric=${metric}`) &&
+            url.includes('policy=policy-api-web') &&
+            url.includes('kind=db.example.com/PostgresCluster') &&
+            url.includes('name=billing')
+        ),
+        `${metric} is read with the labels of the object`
+      );
+    }
+    assert.ok(
+      urls.some(
+        (url) =>
+          url.includes('metric=norca.object.reported.lag') &&
+          url.includes('name=billing')
+      ),
+      'the load is the value reported for the object'
+    );
+  });
+
+  test('the policy page of a custom object without its series has no overview', async function (assert) {
+    // The series of the task group are not those of the object.
+    this.object = {
+      ns: 'default',
+      kind: 'db.example.com/PostgresCluster',
+      name: 'billing',
+    };
+    await render(
+      hbs`<Metrics::ScalingOverview @namespace="default" @job="api" @group="web" @policy="policy-api-web" @object={{this.object}} />`
+    );
+
+    assert.dom('[data-test-scaling-overview]').doesNotExist();
+  });
 });

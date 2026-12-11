@@ -131,6 +131,52 @@ module('Acceptance | task group detail', function (hooks) {
     assert.dom('[data-test-scaling-overview]').doesNotExist();
   });
 
+  test('the scaling overview reads the series of the current policy of the group', async function (assert) {
+    server.db.taskGroups.update(taskGroup.id, {
+      scaling: { ID: 'p-new', Min: 1, Max: 5, Enabled: true },
+    });
+    server.metricsGroups = [
+      {
+        Namespace: 'default',
+        JobID: job.id,
+        Group: taskGroup.name,
+        Scaled: true,
+      },
+    ];
+    // The series of a policy of the job before it was purged and registered
+    // again stay for the retention; they come first here.
+    const desired = (policy) => ({
+      Metric: 'norca.scaling.desired',
+      Labels: {
+        ns: 'default',
+        job: job.id,
+        group: taskGroup.name,
+        policy,
+        kind: '',
+        name: '',
+      },
+    });
+    server.metricsGauges = [desired('p-old'), desired('p-new')];
+    await TaskGroup.visit({ id: job.id, name: taskGroup.name });
+
+    assert.dom('[data-test-scaling-overview]').exists();
+    const urls = server.pretender.handledRequests
+      .map((r) => r.url)
+      .filter(
+        (url) =>
+          url.includes('/v1/metrics/history') &&
+          url.includes('metric=norca.scaling.desired')
+      );
+    assert.ok(
+      urls.some((url) => url.includes('policy=p-new')),
+      'the series of the current policy are read'
+    );
+    assert.notOk(
+      urls.some((url) => url.includes('policy=p-old')),
+      'the series of the old policy are not'
+    );
+  });
+
   test('/jobs/:id/:task-group should list high-level metrics for the allocation', async function (assert) {
     const totalCPU = tasks.mapBy('resources.CPU').reduce(sum, 0);
     const totalMemory = tasks.mapBy('resources.MemoryMB').reduce(sum, 0);

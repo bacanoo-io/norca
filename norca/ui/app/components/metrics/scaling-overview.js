@@ -119,9 +119,12 @@ const LOAD_NAMES = { cpu: 'CPU', memory: 'Memory' };
  *     @policy="policy-id" @checkMetrics={{this.checkMetrics}} @range="24h" />
  *
  * The load is the first of @checkMetrics (store series, see checkSeries),
- * the CPU of the group without one; @object (see objectSeries) names the
- * custom object whose reported values it may be. Without @policy the policy
- * of the group's scaling series is used.
+ * the CPU of the group without one. @object (see objectSeries) names the
+ * custom object the policy scales: the counts and holds are the object's
+ * series, and the load may be a value reported for it. A group page passes
+ * @currentPolicy, the ID of the group's policy, instead of @policy: the
+ * series are those of that policy, and a failure leaves the card out as
+ * without a policy.
  */
 export default class MetricsScalingOverview extends MetricsComponent {
   @tracked history = {};
@@ -155,17 +158,24 @@ export default class MetricsScalingOverview extends MetricsComponent {
       : '';
   }
 
-  // The scaling series of the group: the labels of the policy's desired
-  // series and the reasons it was held for.
+  // The scaling series of the group, or of the custom object of @object: the
+  // labels of the policy's desired series and the reasons it was held for.
+  // The policy is @policy, else the current policy of the group
+  // (@currentPolicy): the series of a policy the group had before (a job
+  // purged and registered again) stay in the store for its retention.
   target(series) {
-    const { namespace, job, group, policy } = this.args;
+    const { namespace, job, group, object } = this.args;
+    const policy = this.args.policy || this.args.currentPolicy;
+    const ofTarget = object
+      ? (g) => g.Labels.kind === object.kind && g.Labels.name === object.name
+      : (g) => !g.Labels.kind;
     const mine = (series.Gauges || []).filter(
       (g) =>
         g.Metric.startsWith('norca.scaling.') &&
         g.Labels.ns === namespace &&
         g.Labels.job === job &&
         g.Labels.group === group &&
-        !g.Labels.kind &&
+        ofTarget(g) &&
         (!policy || g.Labels.policy === policy)
     );
     const desired = mine.find((g) => g.Metric === SCALING.desired);

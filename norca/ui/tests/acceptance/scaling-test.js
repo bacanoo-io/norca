@@ -250,6 +250,35 @@ module('Acceptance | scaling', function (hooks) {
     );
   });
 
+  test('the policy page of a custom object shows the scaling overview of the object', async function (assert) {
+    scaleObject(true);
+    const labels = {
+      ns: 'default',
+      job: 'api',
+      group: 'web',
+      policy: 'policy-api-web',
+      kind: 'db.example.com/PostgresCluster',
+      name: 'billing',
+    };
+    server.metricsGauges = [
+      { Metric: 'norca.scaling.desired', Labels: labels },
+      { Metric: 'norca.scaling.running', Labels: labels },
+    ];
+    await visit('/scaling/policy-api-web?namespace=default');
+
+    assert.dom('[data-test-scaling-overview]').exists();
+    assert.dom('[data-test-scaling-overview-error]').doesNotExist();
+    assert.ok(
+      historyUrls().some(
+        (url) =>
+          url.includes('metric=norca.scaling.desired') &&
+          url.includes('kind=db.example.com/PostgresCluster') &&
+          url.includes('name=billing')
+      ),
+      'the scaling series of the object are read'
+    );
+  });
+
   test('the policy is edited in the scaling block editor of its job', async function (assert) {
     seedScaling(server);
     server.create('namespace', { id: 'default' });

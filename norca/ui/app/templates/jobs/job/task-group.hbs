@@ -68,6 +68,7 @@
     @namespace={{or this.model.job.namespace.name "default"}}
     @job={{this.model.job.plainId}}
     @group={{this.model.name}}
+    @currentPolicy={{this.model.scaling.policyId}}
   />
 
   <Metrics::TaskGroupHistory

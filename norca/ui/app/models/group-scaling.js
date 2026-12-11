@@ -1,5 +1,6 @@
 /**
  * Copyright (c) HashiCorp, Inc.
+ * Modifications Copyright (c) 2026 Norca contributors
  * SPDX-License-Identifier: MPL-2.0
  */
 
@@ -17,4 +18,7 @@ export default class TaskGroup extends Fragment {
   @attr('number') min;
 
   @attr() policy;
+
+  // The ID of the scaling policy the servers registered for the group.
+  @attr('string') policyId;
 }
