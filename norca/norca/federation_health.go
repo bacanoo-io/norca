@@ -708,7 +708,7 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 //     check, starts the count again.
 //
 // A mirror with a lost message is rebuilt (deleted, then made again from the
-// first sequence by createFederationMirror, with the replicas of the pass and
+// first sequence by createFederationMirror, with the replicas it is given and
 // the generation it recorded) when federationHealth.loss allows it, at most
 // once per federationHealInterval. The rebuild is recorded
 // (federationHealth.rebuilt) only once the delete succeeded: a delete that
