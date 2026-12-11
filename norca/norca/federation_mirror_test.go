@@ -1414,9 +1414,11 @@ func TestFederation_HealDeleteFailedRetries(t *testing.T) {
 }
 
 // A mirror whose update fails on every pass is still checked for loss, and
-// healed: the update of the replicas of us's mirror of eu's capacity, handed
-// in as having three, fails in both passes, and the second pass rebuilds it.
-// The pass returns the error of the update.
+// healed with the replicas it has, not the target: us's mirror of eu's
+// capacity has one replica and the pass asks for three, which us (one server)
+// can't place. The update fails in both passes, and the second pass rebuilds
+// the mirror with one replica (a rebuild at three would fail too and leave no
+// mirror). The pass returns the error of the update only.
 func TestFederation_LossHealedWhileUpdateFails(t *testing.T) {
 	c := startFederationLostCapacity(t)
 	ctx := t.Context()
@@ -1424,22 +1426,26 @@ func TestFederation_LossHealedWhileUpdateFails(t *testing.T) {
 	faulty := &faultJS{JetStream: c.js["us"], updates: -1}
 	keep := func() error {
 		stream, err := c.js["us"].Stream(ctx, capacity)
-		must.NoError(t, err)
-		info := *stream.CachedInfo()
-		info.Config.Replicas = 3
-		return c.us.keepFederationMirror(ctx, faulty, c.spec, &info, 1, c.us.newFederationPass(faulty))
+		if err != nil {
+			return err
+		}
+		return c.us.keepFederationMirror(ctx, faulty, c.spec, stream.CachedInfo(), 3, c.us.newFederationPass(faulty))
 	}
 
 	for range 2 {
 		err := keep()
 		must.ErrorIs(t, err, errFaultJS)
 		must.ErrorContains(t, err, "updating the federation stream "+capacity)
+		must.StrNotContains(t, err.Error(), "creating the federation mirror")
 	}
-	rebuilt := federationCreatedOf(t, c.js["us"], capacity)[capacity]
-	must.True(t, rebuilt.After(c.created), must.Sprintf("the mirror was not rebuilt while its update failed:\n%s",
-		strings.Join(c.logs.lines("us", "federation: the mirror"), "\n")))
 	_, heals := federationLossWarns(c.logs, "us", capacity)
 	must.Eq(t, 1, heals)
+	st, err := c.js["us"].Stream(ctx, capacity)
+	must.NoError(t, err, must.Sprint("the mirror does not exist after the heal"))
+	must.Eq(t, 1, st.CachedInfo().Config.Replicas)
+	must.True(t, federationCreatedOf(t, c.js["us"], capacity)[capacity].After(c.created),
+		must.Sprintf("the mirror was not rebuilt while its update failed:\n%s",
+			strings.Join(c.logs.lines("us", "federation: the mirror"), "\n")))
 	waitFederation(t, func() error {
 		return checkMirrorHoldsSource(ctx, c.js["eu"], c.js["us"], capacity)
 	})

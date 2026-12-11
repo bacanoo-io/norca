@@ -772,6 +772,8 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 // mirror that lost a message its source still holds, which that race can
 // cause, is rebuilt (checkFederationMirrorLoss), also in a pass whose update
 // of the replicas or the generation failed; the errors of both are returned.
+// A rebuild in a pass whose update failed makes the mirror with the replicas
+// it has (info), not the target that could not be set.
 func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int, pass *federationPass) error {
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
@@ -792,7 +794,10 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		pass.accountInfo(ctx), s.busMaxPayload())
 
 	// A failed update does not skip the loss check: an update that fails on
-	// every pass (three replicas with a peer missing) would never heal.
+	// every pass (three replicas with a peer missing) would never heal. The
+	// rebuild then keeps the replicas the mirror has: the target failed to
+	// place, and a mirror made again with it would fail the same way and leave
+	// no mirror; a later pass raises the replicas once the update succeeds.
 	var updateErr error
 	record := generation != "" && recorded == ""
 	if record || info.Config.Replicas != replicas {
@@ -810,7 +815,11 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 				"stream", spec.Name, "source_region", spec.SourceRegion, "replicas", replicas, "was", info.Config.Replicas)
 		}
 	}
-	return errors.Join(updateErr, s.checkFederationMirrorLoss(ctx, js, spec, replicas, pass))
+	healReplicas := replicas
+	if updateErr != nil {
+		healReplicas = info.Config.Replicas
+	}
+	return errors.Join(updateErr, s.checkFederationMirrorLoss(ctx, js, spec, healReplicas, pass))
 }
 
 // busMaxPayload is the largest message of the bus: the margin within which
