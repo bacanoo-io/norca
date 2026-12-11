@@ -281,6 +281,10 @@ type Client struct {
 	// autoscaler and holds the report allocSync sends next.
 	taskGroupUsage *taskGroupUsageReporter
 
+	// appScrapes reads the application values of the running allocations
+	// for the usage report; nil when the client does not read them.
+	appScrapes *appScrapes
+
 	// consulService is the Consul handler implementation for managing services
 	// and checks.
 	consulService serviceregistration.Handler
@@ -471,6 +475,8 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		EnterpriseClient:     newEnterpriseClient(logger),
 		allocrunnerFactory:   cfg.AllocRunnerFactory,
 	}
+
+	c.appScrapes = newClientAppScrapes(cfg, c.taskGroupUsage.agg, logger.Named("app_metrics"))
 
 	// we can't have this set in the default Config because of import cycles
 	if c.allocrunnerFactory == nil {

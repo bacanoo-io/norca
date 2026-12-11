@@ -1016,6 +1016,12 @@ func convertClientConfig(agentConfig *Config) (*clientconfig.Config, error) {
 	conf.ConsulCompat = agentConfig.Client.ConsulCompat.Copy()
 	conf.BusDisabled = !agentConfig.Client.Bus.IsEnabled()
 	conf.UsageDisabled = !agentConfig.Client.Usage.IsEnabled()
+	conf.AppMetricsDisabled = !agentConfig.Client.Usage.AppMetricsEnabled()
+	scrapeTimeout, err := agentConfig.Client.Usage.AppScrapeTimeoutDuration()
+	if err != nil {
+		return nil, err
+	}
+	conf.AppScrapeTimeout = scrapeTimeout
 	conf.Secrets = secretsConf
 
 	artifactConfig, err := clientconfig.ArtifactConfigFromAgent(agentConfig.Client.Artifact)

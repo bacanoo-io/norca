@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package client
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/state"
+	"github.com/bacanoo-io/norca/norca/client/appmetrics"
+	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	hclog "github.com/hashicorp/go-hclog"
+	"github.com/shoenig/test/must"
+)
+
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+func appAlloc(interval time.Duration) *structs.Allocation {
+	alloc := mock.Alloc()
+	alloc.Job.TaskGroups[0].Metrics = &structs.TaskGroupMetrics{
+		Port:     "http",
+		Interval: interval,
+		Include:  []string{"queue"},
+	}
+	alloc.NetworkStatus = &structs.AllocNetworkStatus{InterfaceName: "eth0", Address: "10.0.0.5"}
+	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{
+		{Label: "http", Value: 9100, HostIP: "10.0.0.5"},
+	}
+	return alloc
+}
+
+// waitFor polls cond for up to five seconds.
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met in time")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func appState(alloc *structs.Allocation) *state.State {
+	return &state.State{NetworkStatus: alloc.NetworkStatus}
+}
+
+func appGroup(t *testing.T, agg *allocrunner.TaskGroupUsageAggregator) *structs.TaskGroupUsage {
+	t.Helper()
+	groups := agg.Flush()
+	if len(groups) == 0 {
+		return nil
+	}
+	must.Len(t, 1, groups)
+	return groups[0]
+}
+
+func TestAppScrapes_OneReadPerInterval(t *testing.T) {
+	ci.Parallel(t)
+
+	var reads atomic.Int32
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		reads.Add(1)
+		return map[string]appmetrics.Reading{"queue": {Value: 3}}, nil
+	}
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+
+	alloc := appAlloc(10 * time.Second)
+	for range 30 {
+		a.observe(context.Background(), alloc, appState(alloc), time.Minute)
+		a.wg.Wait()
+		clock.advance(time.Second)
+	}
+	must.Eq(t, 3, int(reads.Load()))
+
+	// Interval 0 reads at the report interval.
+	reads.Store(0)
+	alloc = appAlloc(0)
+	a = newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+	for range 30 {
+		a.observe(context.Background(), alloc, appState(alloc), 15*time.Second)
+		a.wg.Wait()
+		clock.advance(time.Second)
+	}
+	must.Eq(t, 2, int(reads.Load()))
+}
+
+func TestAppScrapes_SlowEndpointDoesNotDelayUsage(t *testing.T) {
+	ci.Parallel(t)
+
+	release := make(chan struct{})
+	var running, peak, started atomic.Int32
+	read := func(ctx context.Context, _ appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		started.Add(1)
+		n := running.Add(1)
+		defer running.Add(-1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return map[string]appmetrics.Reading{"queue": {Value: 1}}, nil
+	}
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	alloc := appAlloc(time.Second)
+	begin := time.Now()
+	a.observe(ctx, alloc, appState(alloc), time.Second)
+	must.Less(t, 50*time.Millisecond, time.Since(begin))
+
+	// More observes while the read is blocked start no second read.
+	for range 5 {
+		clock.advance(2 * time.Second)
+		a.observe(ctx, alloc, appState(alloc), time.Second)
+	}
+	waitFor(t, func() bool { return started.Load() == 1 })
+	time.Sleep(50 * time.Millisecond)
+	must.Eq(t, 1, int(started.Load()))
+
+	// 20 more allocations blocked: at most appScrapeConcurrency run.
+	for range 20 {
+		other := appAlloc(time.Second)
+		a.observe(ctx, other, appState(other), time.Second)
+	}
+	waitFor(t, func() bool { return running.Load() == appScrapeConcurrency })
+	time.Sleep(50 * time.Millisecond)
+	must.Eq(t, appScrapeConcurrency, int(peak.Load()))
+
+	// Shutdown ends the reads and leaves no goroutine behind.
+	cancel()
+	done := make(chan struct{})
+	go func() { a.wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("scrapes still running after the context ended")
+	}
+	close(release)
+}
+
+func TestAppScrapes_FailedReadGivesNoValue(t *testing.T) {
+	ci.Parallel(t)
+
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		return nil, errors.New("connection refused")
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	a.wg.Wait()
+	must.Nil(t, appGroup(t, agg))
+}
+
+func TestAppScrapes_ReadValueReachesAggregator(t *testing.T) {
+	ci.Parallel(t)
+
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		return map[string]appmetrics.Reading{"queue": {Value: 7}}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	a.wg.Wait()
+	g := appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 7, g.App["queue"].Avg)
+}
+
+func TestAppScrapes_NoMetricsBlockNoRead(t *testing.T) {
+	ci.Parallel(t)
+
+	var reads atomic.Int32
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		reads.Add(1)
+		return nil, nil
+	}
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+
+	alloc := mock.Alloc()
+	a.observe(context.Background(), alloc, &state.State{}, time.Second)
+	a.wg.Wait()
+	must.Eq(t, 0, int(reads.Load()))
+}
+
+func TestAppScrapes_OptOutBuildsNoReader(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	cfg := config.DefaultConfig()
+	must.NotNil(t, newClientAppScrapes(cfg, agg, hclog.NewNullLogger()))
+
+	cfg.AppMetricsDisabled = true
+	must.Nil(t, newClientAppScrapes(cfg, agg, hclog.NewNullLogger()))
+
+	cfg = config.DefaultConfig()
+	cfg.UsageDisabled = true
+	must.Nil(t, newClientAppScrapes(cfg, agg, hclog.NewNullLogger()))
+}
+
+func TestAppScrapes_ForgetStoppedAlloc(t *testing.T) {
+	ci.Parallel(t)
+
+	var n atomic.Int32
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		return map[string]appmetrics.Reading{"jobs": {Value: float64(100 * n.Add(1)), Counter: true}}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(time.Second)
+	alloc.Job.TaskGroups[0].Metrics.Include = []string{"jobs"}
+	step := func() {
+		a.observe(context.Background(), alloc, appState(alloc), time.Second)
+		a.wg.Wait()
+		clock.advance(time.Second)
+	}
+
+	// The first counter read gives no value, the second a rate.
+	step()
+	must.Nil(t, appGroup(t, agg))
+	step()
+	g := appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 100, g.App["jobs"].Avg)
+
+	// The allocation is gone and comes back: it starts over.
+	a.forget(map[string]struct{}{})
+	step()
+	must.Nil(t, appGroup(t, agg))
+}
+
+func TestAppScrapes_LogsOnlyChangedError(t *testing.T) {
+	ci.Parallel(t)
+
+	var cur atomic.Value
+	cur.Store(errors.New("connection refused"))
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		return nil, cur.Load().(error)
+	}
+	var buf bytes.Buffer
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+	a.logger = hclog.New(&hclog.LoggerOptions{Output: &buf, Level: hclog.Debug})
+
+	alloc := appAlloc(time.Second)
+	step := func() {
+		a.observe(context.Background(), alloc, appState(alloc), time.Second)
+		a.wg.Wait()
+		clock.advance(time.Second)
+	}
+	for range 5 {
+		step()
+	}
+	must.Eq(t, 1, bytes.Count(buf.Bytes(), []byte("connection refused")))
+
+	cur.Store(errors.New("status 500"))
+	step()
+	step()
+	must.Eq(t, 1, bytes.Count(buf.Bytes(), []byte("status 500")))
+}

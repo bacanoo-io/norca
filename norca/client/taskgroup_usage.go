@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
@@ -198,6 +199,10 @@ func (c *Client) collectTaskGroupUsage() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
+	// The reads of the application values end with the client.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	for {
 		select {
 		case <-c.shutdownCh:
@@ -219,10 +224,18 @@ func (c *Client) collectTaskGroupUsage() {
 			sampleInterval = interval
 		}
 
+		var running map[string]struct{}
+		if c.appScrapes != nil {
+			running = make(map[string]struct{})
+		}
 		for _, ar := range c.getAllocRunners() {
 			st := ar.AllocState()
 			if st == nil || st.ClientStatus != structs.AllocClientStatusRunning {
 				continue
+			}
+			if c.appScrapes != nil {
+				running[ar.Alloc().ID] = struct{}{}
+				c.appScrapes.observe(ctx, ar.Alloc(), st, interval)
 			}
 			c.taskGroupUsage.agg.ObserveTaskStates(ar.Alloc(), st.TaskStates)
 			usage, err := ar.StatsReporter().LatestAllocStats("")
@@ -230,6 +243,9 @@ func (c *Client) collectTaskGroupUsage() {
 				continue
 			}
 			c.taskGroupUsage.agg.Observe(ar.Alloc(), usage)
+		}
+		if c.appScrapes != nil {
+			c.appScrapes.forget(running)
 		}
 		if c.hostStatsCollector != nil {
 			c.taskGroupUsage.observeHost(c.hostStatsCollector.Stats(), float64(hstats.CpuTotalTicks()))
