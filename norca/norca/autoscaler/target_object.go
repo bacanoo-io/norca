@@ -6,6 +6,8 @@ package autoscaler
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,6 +112,57 @@ func PolicyObjectTarget(p *structs.ScalingPolicy) (*ObjectTargetRef, error) {
 		return nil, err
 	}
 	return &ObjectTargetRef{Group: o.group, Kind: o.kind, Namespace: o.namespace, Name: o.name}, nil
+}
+
+// JobTargetRef is a task group a scaling policy targets.
+type JobTargetRef struct {
+	Namespace string
+	Job       string
+	Group     string
+}
+
+// PolicyJobTargets returns the task groups a policy of a task group may
+// target, as the policy document parser merges them: without a target block
+// the Target the servers set; with one, each block's values over that Target
+// (parseTarget), which the parser takes for the evaluated policy, so the
+// short queries of the checks are completed with its group, and which an
+// external engine may scale. Every block is returned, since the parser takes
+// any one of several. A custom-object block, whose checks query the task
+// group of the policy, a block that names no job and group, and the policy of
+// a node group return none. An empty namespace is the default one.
+func PolicyJobTargets(p *structs.ScalingPolicy) []JobTargetRef {
+	if p == nil || p.Target[structs.ScalingTargetNodeGroup] != "" {
+		return nil
+	}
+	var targets []*sdk.ScalingPolicyTarget
+	if p.Policy[keyTarget] == nil {
+		targets = append(targets, parseTarget(nil, p.Target))
+	} else {
+		blocks := parseBlocks(normalizeBlocks(p.Policy[keyTarget]))
+		for _, name := range slices.Sorted(maps.Keys(blocks)) {
+			if name != TargetCustomObject {
+				targets = append(targets, parseTarget(normalizeBlocks(blocks[name]), p.Target))
+			}
+		}
+	}
+	var refs []JobTargetRef
+	for _, t := range targets {
+		if t == nil || !t.IsJobTaskGroupTarget() {
+			continue
+		}
+		ref := JobTargetRef{
+			Namespace: t.Config[sdk.TargetConfigKeyNamespace],
+			Job:       t.Config[sdk.TargetConfigKeyJob],
+			Group:     t.Config[sdk.TargetConfigKeyTaskGroup],
+		}
+		if ref.Namespace == "" {
+			ref.Namespace = structs.DefaultNamespace
+		}
+		if !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
 }
 
 // objectTargetFromPolicy returns the custom object target of a policy, nil

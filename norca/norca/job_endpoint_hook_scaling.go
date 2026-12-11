@@ -103,6 +103,10 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 //
 //   - a check that names a task group of another namespace through the
 //     /<group>/<job>@<namespace> suffix needs read-job in that namespace;
+//   - a target block in the policy document whose values, over the Target the
+//     servers set, name a task group of another namespace needs read-job and
+//     scale-job there (submit-job also does, as for Job.Scale): the checks of
+//     the evaluated policy read that group, and an engine may scale it;
 //   - a custom-object target in another namespace needs read-job there and
 //     the write capability on its kind there, the one CustomObject.Scale
 //     checks;
@@ -135,6 +139,14 @@ func checkScalingNamespaces(aclObj *acl.ACL, store *state.StateStore, job *struc
 			}
 			return &scalingDenial{reason: fmt.Sprintf(
 				"scaling policy of group %q: check %q reads namespace %q, which needs read-job there", tg.Name, ref.Check, ns)}
+		}
+		for _, ref := range autoscaler.PolicyJobTargets(tg.Scaling) {
+			ns := ref.Namespace
+			if ns == job.Namespace || (allowReadJobIn(aclObj, ns) && allowScaleJobIn(aclObj, ns)) {
+				continue
+			}
+			return &scalingDenial{reason: fmt.Sprintf("scaling policy of group %q: the target block of the policy "+
+				"names namespace %q, which needs read-job and scale-job there", tg.Name, ns)}
 		}
 		if err := checkScalingObjectTarget(aclObj, store, job, tg.Name, tg.Scaling); err != nil {
 			return err
@@ -300,6 +312,18 @@ func allowReadJobIn(aclObj *acl.ACL, ns string) bool {
 		return aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilityReadJob)
 	}
 	return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob)
+}
+
+// allowScaleJobIn reports whether the token may scale the jobs of the
+// namespace, by the rule of Job.Scale: scale-job or submit-job. The wildcard
+// "*" is taken as every namespace, see allowReadJobIn.
+func allowScaleJobIn(aclObj *acl.ACL, ns string) bool {
+	if ns == structs.AllNamespacesSentinel {
+		return aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilityScaleJob) ||
+			aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilitySubmitJob)
+	}
+	return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityScaleJob) ||
+		aclObj.AllowNsOp(ns, acl.NamespaceCapabilitySubmitJob)
 }
 
 // armsAutoRevert reports whether a registration of the job lets a failed

@@ -513,6 +513,69 @@ func TestJobEndpoint_Register_ScalingCheckNamespace_AnySource(t *testing.T) {
 	mustForbidden(t, plan, denied)
 }
 
+// TestJobEndpoint_Register_ScalingCheckNamespace_MetricAndQuery checks that
+// a check setting both a metric and a query is checked for both: the
+// document's parser keeps the query, but an engine may read the metric.
+func TestJobEndpoint_Register_ScalingCheckNamespace_MetricAndQuery(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+
+	check := queryCheck("taskgroup_avg_cpu-allocated/web/web@default")
+	check["metric"] = "app.orders/web/billing@other"
+	job := scalingJob(structs.ScalingPolicyEngineExternal, typedPolicyDocument(check))
+	job.TaskGroups[0].Scaling.EvaluationInterval = 10 * time.Second
+	register, plan, _ := scalingACLCalls(t, codec, job, submitToken.SecretID)
+	const denied = `Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+	mustForbidden(t, register, denied)
+	mustForbidden(t, plan, denied)
+}
+
+// TestJobEndpoint_Register_ScalingDocumentTarget_ACL checks that a nomad
+// target block in the policy document, which takes precedence over the
+// Target the servers set when the policy is evaluated, needs read-job and
+// scale-job in the namespace it names: the checks read that group and an
+// engine may scale it.
+func TestJobEndpoint_Register_ScalingDocumentTarget_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+	scaleOtherToken := mock.CreatePolicyAndToken(t, st, 1012, "submit-scale-other",
+		submitPolicy()+mock.NamespacePolicy("other", "",
+			[]string{acl.NamespaceCapabilityReadJob, acl.NamespaceCapabilityScaleJob}))
+
+	const denied = `Permission denied: scaling policy of group "web": the target block of the policy names ` +
+		`namespace "other", which needs read-job and scale-job there`
+
+	for _, engine := range []string{structs.ScalingPolicyEngineBuiltin, structs.ScalingPolicyEngineExternal} {
+		t.Run(engine, func(t *testing.T) {
+			doc := typedPolicyDocument(queryCheck("avg_cpu"))
+			doc["target"] = []interface{}{map[string]interface{}{
+				"nomad": []interface{}{map[string]interface{}{"Namespace": "other", "Job": "billing", "Group": "web"}},
+			}}
+			job := scalingJob(engine, doc)
+
+			for _, token := range []string{submitToken.SecretID, readOtherToken.SecretID} {
+				register, plan, validate := scalingACLCalls(t, codec, job, token)
+				mustForbidden(t, register, denied)
+				mustForbidden(t, plan, denied)
+				must.StrContains(t, validate, denied)
+			}
+
+			register, plan, validate := scalingACLCalls(t, codec, job, scaleOtherToken.SecretID)
+			must.NoError(t, register)
+			must.NoError(t, plan)
+			must.StrNotContains(t, validate, "Permission denied")
+		})
+	}
+}
+
 // TestJobEndpoint_ScalingNamespace_SteerTheRevert checks that the requests
 // that steer the automatic revert of a job (Job.Stable, Deployment.Fail,
 // Deployment.SetAllocHealth) need the rights of a registration for the

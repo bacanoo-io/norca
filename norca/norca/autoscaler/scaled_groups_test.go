@@ -225,12 +225,109 @@ func TestCheckGroupRefs_DocumentChecks(t *testing.T) {
 	both := scaledTestPolicy(true, "api", &structs.ScalingCheck{Name: "cpu", Metric: "norca.cpu"})
 	both.Policy = doc(map[string]any{"d2": map[string]any{"query": "taskgroup_avg_cpu-allocated/db/store@data"}})
 	must.Eq(t, []CheckGroupRef{{Check: "d2", Group: key("data", "store", "db")}}, SuffixedCheckGroupRefs(both))
+	// The built-in autoscaler evaluates the typed check only: the group the
+	// document names is not scaled by it.
+	must.SliceEmpty(t, CheckGroupRefs(both, nil))
+	must.Eq(t, []metricsstore.GroupKey{key("default", "web", "api")}, ScaledGroupKeys(both, nil))
 
 	// A check of the typed policy derived from the document is read once.
 	derived := scaledTestPolicy(true, "api")
 	derived.Policy = doc(map[string]any{"app": map[string]any{"metric": "app.orders/web/billing@other"}})
 	must.NoError(t, derived.FillTypedPolicy())
 	must.Eq(t, []CheckGroupRef{{Check: "app", Group: key("other", "billing", "web")}}, SuffixedCheckGroupRefs(derived))
+}
+
+// TestCheckGroupRefs_TypedMetricAnySource checks that a typed built-in
+// metric names its group whatever the source of its check, as it did before
+// the checks were read through the evaluated policy.
+func TestCheckGroupRefs_TypedMetricAnySource(t *testing.T) {
+	ci.Parallel(t)
+
+	other := metricsstore.GroupKey{Namespace: "other", Job: "billing", Group: "web"}
+	p := scaledTestPolicy(true, "api",
+		&structs.ScalingCheck{Name: "m", Source: "prom", Metric: "app.orders/web/billing@other"})
+	must.Eq(t, []CheckGroupRef{{Check: "m", Group: other}}, CheckGroupRefs(p, nil))
+	must.Eq(t, []metricsstore.GroupKey{{Namespace: "default", Job: "web", Group: "api"}, other},
+		ScaledGroupKeys(p, nil))
+}
+
+// TestSuffixedCheckGroupRefs_MetricAndQuery checks that a check setting both
+// a metric and a query is read for both, in the typed policy and in the
+// document: an engine may read either.
+func TestSuffixedCheckGroupRefs_MetricAndQuery(t *testing.T) {
+	ci.Parallel(t)
+
+	other := metricsstore.GroupKey{Namespace: "other", Job: "billing", Group: "web"}
+	data := metricsstore.GroupKey{Namespace: "data", Job: "store", Group: "db"}
+
+	typedQuery := scaledTestPolicy(true, "api", &structs.ScalingCheck{
+		Name: "two", Metric: "norca.cpu", Query: "taskgroup_avg_cpu/web/billing@other"})
+	must.Eq(t, []CheckGroupRef{{Check: "two", Group: other}}, SuffixedCheckGroupRefs(typedQuery))
+
+	typedBoth := scaledTestPolicy(true, "api", &structs.ScalingCheck{
+		Name: "two", Metric: "app.orders/web/billing@other", Query: "taskgroup_avg_cpu/db/store@data"})
+	must.Eq(t, []CheckGroupRef{{Check: "two", Group: other}, {Check: "two", Group: data}},
+		SuffixedCheckGroupRefs(typedBoth))
+
+	document := scaledTestPolicy(true, "api")
+	document.EvaluationInterval = 10 * time.Second
+	document.Policy = map[string]any{"check": []any{map[string]any{"two": []any{map[string]any{
+		"metric": "app.orders/web/billing@other",
+		"query":  "taskgroup_avg_cpu/db/store@data",
+	}}}}}
+	must.Eq(t, []CheckGroupRef{{Check: "two", Group: data}, {Check: "two", Group: other}},
+		SuffixedCheckGroupRefs(document))
+}
+
+// TestPolicyJobTargets checks that the task group target of a policy is the
+// one the evaluated policy uses: a nomad target block in the policy document
+// takes precedence over the Target the servers set, and the short queries of
+// the checks are completed with it.
+func TestPolicyJobTargets(t *testing.T) {
+	ci.Parallel(t)
+
+	withTarget := func(name string, cfg map[string]any) *structs.ScalingPolicy {
+		p := scaledTestPolicy(true, "api")
+		p.ID = "p1"
+		p.Policy = map[string]any{
+			"check": []any{map[string]any{"cpu": []any{map[string]any{"query": "avg_cpu"}}}},
+		}
+		if cfg != nil {
+			p.Policy["target"] = []any{map[string]any{name: []any{cfg}}}
+		}
+		return p
+	}
+
+	own := withTarget("", nil)
+	must.Eq(t, []JobTargetRef{{Namespace: "default", Job: "web", Group: "api"}}, PolicyJobTargets(own))
+
+	foreign := withTarget("nomad", map[string]any{"Namespace": "other", "Job": "billing", "Group": "web"})
+	must.Eq(t, []JobTargetRef{{Namespace: "other", Job: "billing", Group: "web"}}, PolicyJobTargets(foreign))
+
+	// The evaluated policy reads that group.
+	sp, _ := evaluatedPolicy(foreign, nil)
+	pr := &processor{nomadAPMs: []string{plugins.InternalAPMNomad}}
+	pr.canonicalizePolicy(&sp)
+	must.Eq(t, "taskgroup_avg_cpu/web/billing@other", sp.Checks[0].Query)
+
+	// Only the namespace set in the block: the job and group are the
+	// server's.
+	nsOnly := withTarget("nomad", map[string]any{"Namespace": "other"})
+	must.Eq(t, []JobTargetRef{{Namespace: "other", Job: "web", Group: "api"}}, PolicyJobTargets(nsOnly))
+
+	// A custom-object target is not a task group target.
+	object := withTarget(TargetCustomObject, map[string]any{"kind": "db.example.com/PostgresCluster", "name": "pg"})
+	must.SliceEmpty(t, PolicyJobTargets(object))
+	must.SliceEmpty(t, PolicyJobTargets(nil))
+
+	// Of several blocks the parser takes any one: each is returned, in
+	// either block shape.
+	several := withTarget("nomad", map[string]any{"Namespace": "other", "Job": "billing", "Group": "web"})
+	several.Policy["target"] = []map[string]any{
+		{TargetCustomObject: []any{map[string]any{"kind": "db.example.com/PostgresCluster", "name": "pg"}}},
+		{"nomad": []any{map[string]any{"Namespace": "other", "Job": "billing", "Group": "web"}}},
+	}
+	must.Eq(t, []JobTargetRef{{Namespace: "other", Job: "billing", Group: "web"}}, PolicyJobTargets(several))
 }
 
 func TestSplitGroupSuffix(t *testing.T) {
