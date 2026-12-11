@@ -786,9 +786,16 @@ module('Acceptance | task group detail', function (hooks) {
       'Unknown',
     ],
     async beforeEach() {
+      // The allocations are of this task group: one the factory placed in
+      // another job or group would leave a status without allocations here,
+      // and the filter test without an assertion.
       ['pending', 'running', 'complete', 'failed', 'lost', 'unknown'].forEach(
         (s) => {
-          server.createList('allocation', 5, { clientStatus: s });
+          server.createList('allocation', 5, {
+            clientStatus: s,
+            jobId: job.id,
+            taskGroup: taskGroup.name,
+          });
         }
       );
       await TaskGroup.visit({ id: job.id, name: taskGroup.name });
