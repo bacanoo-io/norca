@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -70,6 +71,11 @@ func (m *Metrics) refuse(reason string, err error) error {
 // system bus, for every server of the region. Only the region of the request
 // is asked for: a report is never forwarded to the leader, every server takes
 // reports and publishes them.
+//
+// With ACLs off, the budget of a caller is keyed by the address of its
+// connection, or for a request of the HTTP layer of this server by
+// SourceAddr. Callers behind a proxy, and the callers of a client agent, share
+// one address and so one budget.
 func (m *Metrics) Report(args *structs.MetricsReportRequest, reply *structs.MetricsReportResponse) error {
 	return m.report(args, reply, time.Now())
 }
@@ -167,7 +173,13 @@ func (m *Metrics) identityOf(args *structs.MetricsReportRequest) *structs.Authen
 	// that region: with ACLs off its callers share one budget there.
 	ip, err := m.srv.remoteIPFromRPCContext(m.ctx)
 	if err != nil || ip == nil {
-		return identity
+		// A request from the HTTP layer of this server has no connection; it
+		// carries the address of its caller. A connection always wins over
+		// the field, which a remote caller could set to anything.
+		ip = net.ParseIP(args.SourceAddr)
+		if ip == nil {
+			return identity
+		}
 	}
 	withIP := &structs.AuthenticatedIdentity{RemoteIP: ip}
 	if identity != nil {

@@ -234,6 +234,42 @@ func TestMetricsReport_IdentityRateLimit(t *testing.T) {
 	must.Eq(t, 429, reportCode(t, err))
 }
 
+func TestMetricsReport_SourceAddrKeysBudget(t *testing.T) {
+	ci.Parallel(t)
+
+	// ACLs off: the callers of an in-process request are told apart by the
+	// address the HTTP layer passed.
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	jobs := upsertReportJobs(t, s, reportIdentityBurst+1, 100)
+	ep := NewMetricsEndpoint(s, nil)
+	now := time.Now()
+
+	from := func(job *structs.Job, addr string) *structs.MetricsReportRequest {
+		req := reportRequest(job, "")
+		req.SourceAddr = addr
+		return req
+	}
+
+	var resp structs.MetricsReportResponse
+	for i := 0; i < reportIdentityBurst; i++ {
+		must.NoError(t, ep.report(from(jobs[i], "192.0.2.1"), &resp, now), must.Sprintf("report %d", i))
+	}
+	err := ep.report(from(jobs[reportIdentityBurst], "192.0.2.1"), &resp, now)
+	must.Error(t, err)
+	must.Eq(t, 429, reportCode(t, err))
+
+	// Another caller has a budget of its own.
+	must.NoError(t, ep.report(from(jobs[reportIdentityBurst], "192.0.2.2"), &resp, now))
+
+	// An address that is not an IP is no key: it shares the budget of the
+	// callers without an address.
+	must.NoError(t, ep.report(from(jobs[0], "not an address"), &resp, now.Add(time.Minute)))
+	must.MapContainsKey(t, s.reportLimits.identities.byKey, "ip:unknown")
+	must.MapContainsKey(t, s.reportLimits.identities.byKey, "ip:192.0.2.2")
+}
+
 func TestMetricsReport_WorkloadIdentitySharesJobBudget(t *testing.T) {
 	ci.Parallel(t)
 

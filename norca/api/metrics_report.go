@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package api
+
+import "time"
+
+// MetricsTarget names what reported values belong to: a task group of a job,
+// or an object of a job. Exactly one of Group and Object is set.
+type MetricsTarget struct {
+	Job string
+
+	// Group is the name of a task group of the job.
+	Group string `json:",omitempty"`
+
+	// Object is "<group>/<Kind>/<name>". The servers do not take object
+	// targets yet.
+	Object string `json:",omitempty"`
+}
+
+// MetricsReport reports the values an operator measured for a target, for a
+// scaling policy to read.
+type MetricsReport struct {
+	Namespace string
+	Target    MetricsTarget
+
+	// Values maps a value name (1 to 63 characters of a-z, 0-9 and _) to its
+	// value.
+	Values map[string]float64
+
+	// TTL is how long the values stay current, in nanoseconds on the wire like
+	// every duration of this package; 0 takes the default of the reading
+	// policy. Use time.Second, time.Minute and so on to set it.
+	TTL time.Duration `json:",omitempty"`
+}
+
+// Metrics is used to report metrics to the servers.
+type Metrics struct {
+	client *Client
+}
+
+// Metrics returns a handle on the metrics report endpoint.
+func (c *Client) Metrics() *Metrics {
+	return &Metrics{client: c}
+}
+
+// Report sends the values of r to the servers. A target may be reported once
+// per second; a report that comes sooner is refused with a 429 response
+// (UnexpectedResponseError with that status code), and so is one that
+// exceeds the budget of the caller. The report is published on the system
+// bus: a cluster without a bus refuses it with a 503 response.
+func (m *Metrics) Report(r *MetricsReport, q *WriteOptions) (*WriteMeta, error) {
+	var out struct{}
+	return m.client.put("/v1/metrics/report", r, &out, q)
+}

@@ -49,6 +49,13 @@ type MetricsReportRequest struct {
 	// reading policy.
 	TTL time.Duration
 
+	// SourceAddr is the address of the HTTP caller, set by the HTTP layer of
+	// a server agent for a request that reaches the endpoint without a
+	// connection. The endpoint reads it only then, to give the callers of one
+	// server a budget each when ACLs are off; a request that arrives on a
+	// connection is keyed by the address of the connection.
+	SourceAddr string
+
 	WriteRequest // Namespace, Region, AuthToken
 }
 
