@@ -196,6 +196,15 @@ func TestConfig_Autoscaler_Invalid(t *testing.T) {
 	must.ErrorContains(t, err, "takes no config block")
 	_, err = (&AutoscalerConfig{Strategies: []*AutoscalerPluginConfig{{Name: "tv", Driver: "target-value"}}}).toServerConfig()
 	must.NoError(t, err)
+
+	// A strategy block named backlog would take the place of the built-in
+	// backlog strategy, whichever driver it names.
+	for _, driver := range []string{"backlog", "target-value", "pid"} {
+		_, err = (&AutoscalerConfig{PluginDir: "/opt/p", Strategies: []*AutoscalerPluginConfig{
+			{Name: "backlog", Driver: driver},
+		}}).toServerConfig()
+		must.ErrorContains(t, err, "backlog is a built-in strategy name")
+	}
 }
 
 // TestConfig_Autoscaler_NoAdvice checks that the advice mode is gone: its

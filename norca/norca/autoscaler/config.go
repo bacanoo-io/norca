@@ -327,6 +327,13 @@ func (c *Config) Validate() error {
 			mErr = multierror.Append(mErr, fmt.Errorf("duplicate strategy %q", s.Name))
 		}
 		names[s.Name] = true
+		// The backlog strategy is the one the reported values of an operator
+		// are read with: a block of that name would take its place for every
+		// policy, whichever driver it names.
+		if s.Name == plugins.InternalStrategyBacklog {
+			mErr = multierror.Append(mErr, fmt.Errorf(
+				"strategy %q: backlog is a built-in strategy name; give the block another name", s.Name))
+		}
 		if !isBuiltinStrategyDriver(s.Driver) && c.PluginDir == "" {
 			mErr = multierror.Append(mErr, fmt.Errorf(
 				"strategy %q: driver %q is not a built-in plugin and plugin_dir is not set", s.Name, s.Driver))
