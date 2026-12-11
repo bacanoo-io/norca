@@ -187,7 +187,7 @@ func (l *rawLeaf) read() {
 			// follow the line, then CRLF.
 			f := strings.Fields(line)
 			size, err := strconv.Atoi(f[len(f)-1])
-			if err != nil {
+			if err != nil || size < 0 {
 				continue
 			}
 			payload := make([]byte, size+2)

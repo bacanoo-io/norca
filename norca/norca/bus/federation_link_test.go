@@ -1244,21 +1244,21 @@ func TestFederation_SetRegionsUnchanged(t *testing.T) {
 
 // A spoke whose region list names a region the hub's grant of its link does
 // not, as when a region-list change reaches the spoke before the hub, keeps
-// its link. The new accounts of the spoke import the flow control of its
-// durable for the new region, a subscription outside the grant. The spoke
-// sends the hub no subscription outside the grant the hub gave the link, so
-// the hub closes nothing for a permission violation (which would hold the
-// link back 30 s), and the pairs of the grant keep working on the same link.
+// its link. us starts with [eu us] and takes [eu us ap sa]: its new accounts
+// import the flow control of its durables for ap, which the grant has, and
+// for sa, which it has not. The spoke sends the hub the subscription of ap
+// and none outside the grant the hub gave the link, so the hub closes nothing
+// for a permission violation (which would hold the link back 30 s). The pair
+// us to eu keeps working on the same link, and the new pair us to ap works.
 func TestFederationLink_SpokeListAheadOfGrant(t *testing.T) {
-	tree := startFederationTree(t)
-	ctx := t.Context()
+	tree := startFederationTreeLists(t, map[string][]string{"us": {"eu", "us"}})
 	_, usjs := federationJetStream(t, tree.us)
+	_, eujs := federationJetStream(t, tree.eu)
 	_, apjs := federationJetStream(t, tree.ap)
 	spec := federationSpec(t, "eu", FederationCapacityStream("us"))
-	federationMirror(t, usjs, apjs, spec, "ap")
-	_, err := usjs.Publish(ctx, FederationCapacitySubject("us"), []byte("before"))
-	must.NoError(t, err)
-	waitLastSeq(t, apjs, spec.Name, 1)
+	federationMirror(t, usjs, eujs, spec, "eu")
+	TestPublish(t, tree.us, usjs, FederationCapacitySubject("us"), []byte("before"), 1)
+	waitLastSeq(t, eujs, spec.Name, 1)
 	hubSide := federationLeafID(t, tree.eu, "us1")
 	spokeSide := federationLeafID(t, tree.us, "eu1")
 
@@ -1274,33 +1274,31 @@ func TestFederationLink_SpokeListAheadOfGrant(t *testing.T) {
 		must.NoError(t, err)
 		return acc.SubscriptionInterest(subject)
 	}
-	must.True(t, interest(tree.eu, flowControl("ap")), must.Sprint("the hub has no interest of the listed pair"))
+	must.True(t, interest(tree.eu, flowControl("eu")), must.Sprint("the hub has no interest of the listed pair"))
+	must.False(t, interest(tree.eu, flowControl("ap")), must.Sprint("the hub has interest of a pair us does not list"))
 
-	// sa is in no grant of the hub.
+	// ap is in the grant of the hub, sa in none.
 	must.NoError(t, tree.us.SetFederationRegions([]string{"eu", "us", "ap", "sa"}))
-	must.True(t, interest(tree.us, flowControl("sa")), must.Sprint("the spoke does not import the new pair"))
+	must.True(t, interest(tree.us, flowControl("ap")), must.Sprint("the spoke does not import the new pair of ap"))
+	must.True(t, interest(tree.us, flowControl("sa")), must.Sprint("the spoke does not import the new pair of sa"))
 
-	// A delivery of the listed pair passes the link after the subscriptions
-	// of the new list; the clients of us reconnect after the reload.
+	// The positive control: the spoke sends the subscription of the new pair
+	// the grant has after the reload.
 	eventually(t, federationLinkTimeout, func() error {
-		_, err := usjs.Publish(ctx, FederationCapacitySubject("us"), []byte("after"))
-		return err
-	})
-	eventually(t, federationLinkTimeout, func() error {
-		source, err := streamInfo(t, usjs, spec.Name)
-		if err != nil {
-			return err
-		}
-		mirror, err := streamInfo(t, apjs, spec.Name)
-		if err != nil {
-			return err
-		}
-		if source.State.LastSeq < 2 || mirror.State.LastSeq != source.State.LastSeq {
-			return fmt.Errorf("the mirror in ap has the last sequence %d, the source %d",
-				mirror.State.LastSeq, source.State.LastSeq)
+		if !interest(tree.eu, flowControl("ap")) {
+			return errors.New("the hub has no interest of the new pair us to ap")
 		}
 		return nil
 	})
+
+	// A delivery of the listed pair passes the link after the subscriptions
+	// of the new list; the clients of us reconnect after the reload.
+	TestPublish(t, tree.us, usjs, FederationCapacitySubject("us"), []byte("after"), 1)
+	waitLastSeq(t, eujs, spec.Name, 2)
+	// The new pair works: a mirror in ap gets both messages.
+	federationMirror(t, usjs, apjs, spec, "ap")
+	waitLastSeq(t, apjs, spec.Name, 2)
+
 	time.Sleep(2 * time.Second)
 	must.False(t, interest(tree.eu, flowControl("sa")), must.Sprint("the spoke sent a subscription outside its grant"))
 	must.Eq(t, hubSide, federationLeafID(t, tree.eu, "us1"))
@@ -1455,16 +1453,22 @@ func (f *federationTree) leafPort() int {
 	return f.eu.config.LeafNodes.Port
 }
 
+// forgeCloseWait bounds the wait of forge for the hub to close a link.
+const forgeCloseWait = 3 * time.Second
+
 // forge runs send on a fresh raw leaf of the hub as the region user: a link
 // the hub closes for a forbidden subject must not hide the next forgery. It
-// returns whether the hub closed the link: it does for a subject the grant of
-// the link does not allow, and only then.
+// returns whether the hub closed the link within forgeCloseWait: it does for
+// a subject the grant of the link does not allow, and only then.
 func (f *federationTree) forge(t *testing.T, name, user string, send func(l *rawLeaf)) bool {
 	t.Helper()
 	l := dialRawLeaf(t, f.leafPort(), user)
 	send(l)
 	l.send("PING\r\n")
-	time.Sleep(700 * time.Millisecond)
+	deadline := time.Now().Add(forgeCloseWait)
+	for !l.isClosed() && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
 	closed := l.isClosed()
 	t.Logf("forgery %-40s link closed by the hub: %v", name, closed)
 	_ = l.conn.Close()
