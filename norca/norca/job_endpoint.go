@@ -826,7 +826,8 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 	// The stability flags choose the version an automatic revert registers
 	// (Norca, JOG-17).
 	mark := &stabilityMark{version: args.JobVersion, stable: args.Stable}
-	if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), args.RequestNamespace(), args.JobID, mark, nil); err != nil {
+	if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), args.RequestNamespace(), args.JobID,
+		mark, nil); err != nil {
 		return err
 	}
 
@@ -1331,8 +1332,9 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 		} else {
 			// A scale that starts a deployment of a version with
 			// auto_revert lets its failure register the latest stable
-			// version again: the token needs the rights of that version,
-			// as a registration that arms auto_revert does. The built-in
+			// version again: it steers the revert, so it runs the guard
+			// of the other steering requests, the policies bound to the
+			// job and the rights of that version. The built-in
 			// autoscaler is not checked: it scales with the server's own
 			// identity, for a policy checked when its version was
 			// registered.
@@ -1342,7 +1344,8 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 					return err
 				}
 				if starts {
-					if err := j.srv.steerRevertScalingNamespaces(snap, aclObj, job, nil); err != nil {
+					if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(),
+						job.Namespace, job.ID, nil, nil); err != nil {
 						return err
 					}
 				}

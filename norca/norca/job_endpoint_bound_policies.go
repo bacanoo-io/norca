@@ -254,18 +254,15 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 // job does (checkJobBoundPolicies): the revert registers a stable version
 // again without a token, and with the server option
 // auto_revert_bound_policies = "any_stable" it may be a version from before
-// the binding. A request that can lead to a revert also needs the rights the
-// scaling policies of the version the revert would register ask of a
-// registration (steerRevertScalingNamespaces): mark is the change of a
-// Job.Stable request, which moves what a revert registers and is always
-// checked; for the deployment requests mark is nil, and fails is the
-// deployment when the request can fail it (Deployment.Fail, or
-// Deployment.SetAllocHealth with an unhealthy allocation), nil otherwise.
-// A failed deployment reverts only when it, or the job's current version,
-// has auto_revert (revertsOnFailure). It returns nil for a job that doesn't
-// exist; the caller reports that.
+// the binding. Job.Scale runs the same guard when it starts a deployment of
+// a version with auto_revert. A request that can lead to a revert also needs
+// the rights the scaling policies of the version the revert would register
+// ask of a registration (steerRevertScalingNamespaces); canRevert decides
+// that for the job's current version, and nil means it can. mark is the
+// change of a Job.Stable request, nil for the other requests. It returns nil
+// for a job that doesn't exist; the caller reports that.
 func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl.ACL,
-	identity *structs.AuthenticatedIdentity, namespace, jobID string, mark *stabilityMark, fails *structs.Deployment) error {
+	identity *structs.AuthenticatedIdentity, namespace, jobID string, mark *stabilityMark, canRevert revertCheck) error {
 
 	if aclObj == nil || aclObj.IsManagement() {
 		return nil
@@ -281,23 +278,43 @@ func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl
 	if denied != nil {
 		return denied
 	}
-	if mark == nil && (fails == nil || !revertsOnFailure(fails, job)) {
-		return nil
+	if canRevert != nil {
+		reverts, err := canRevert(job)
+		if err != nil || !reverts {
+			return err
+		}
 	}
 	return s.steerRevertScalingNamespaces(snap, aclObj, job, mark)
 }
 
-// revertsOnFailure reports whether a failure of the deployment registers the
-// latest stable version of the job again. The deployment watcher reverts
-// when a group of the deployment has auto_revert in its state (copied from
-// the update block when the deployment started), or when the failed group's
-// update block in the job's current version sets it; either is taken here,
-// for any group, and so is auto_revert on the job's own update block.
-func revertsOnFailure(d *structs.Deployment, job *structs.Job) bool {
+// revertCheck reports whether a steering request can lead to an automatic
+// revert of the job, given its current version.
+type revertCheck func(job *structs.Job) (bool, error)
+
+// failureReverts is the revertCheck of a request that fails the deployment:
+// its failure registers the latest stable version again when a group of the
+// deployment has auto_revert in its state (copied from the update block when
+// the deployment started), or the failed group's update block in the job's
+// current version sets it. The deployment watcher reads both; either is
+// taken here, for any group, and so is auto_revert on the job's own update
+// block.
+func failureReverts(d *structs.Deployment) revertCheck {
+	return func(job *structs.Job) (bool, error) {
+		return deploymentAutoReverts(d) || armsAutoRevert(job), nil
+	}
+}
+
+// deploymentAutoReverts reports whether a group of the deployment has
+// auto_revert in its state.
+func deploymentAutoReverts(d *structs.Deployment) bool {
 	for _, ds := range d.TaskGroups {
 		if ds != nil && ds.AutoRevert {
 			return true
 		}
 	}
-	return armsAutoRevert(job)
+	return false
 }
+
+// neverReverts is the revertCheck of a request that cannot fail a
+// deployment, such as reporting healthy allocations only.
+func neverReverts(*structs.Job) (bool, error) { return false, nil }

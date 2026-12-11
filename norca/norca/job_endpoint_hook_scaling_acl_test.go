@@ -857,6 +857,64 @@ func TestJobEndpoint_Scale_SteerTheRevert(t *testing.T) {
 	must.NoError(t, scale(1, secret))
 }
 
+// TestJobEndpoint_Scale_SteerTheRevert_BoundPolicies checks that a Job.Scale
+// that starts a deployment of a version with auto_revert runs the whole
+// steering guard of such a registration: for a job with ACL policies bound
+// to it, the token must hold them, as for Job.Stable, Deployment.Fail and
+// Deployment.SetAllocHealth; a scale that starts no such deployment does not
+// need them.
+func TestJobEndpoint_Scale_SteerTheRevert_BoundPolicies(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+
+	// A job whose policy reads only its own namespace, with a policy bound
+	// to it.
+	job := scalingACLJob(metricCheck("norca.cpu"), nil)
+	job.TaskGroups[0].Scaling.Min = 0
+	job.TaskGroups[0].Count = 0
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Update.AutoRevert = true
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1010, nil, job.Copy()))
+	bound := &structs.ACLPolicy{
+		Name:   "job-policy",
+		Rules:  `namespace "*" { policy = "write" }`,
+		JobACL: &structs.JobACL{Namespace: job.Namespace, JobID: job.ID},
+	}
+	bound.SetHash()
+	must.NoError(t, st.UpsertACLPolicies(structs.MsgTypeTestSetup, 1011, []*structs.ACLPolicy{bound}))
+	scaleToken := mock.CreatePolicyAndToken(t, st, 1012, "scale",
+		mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityScaleJob}))
+	holderToken := mock.CreateToken(t, st, 1013, []string{"scale", "job-policy"})
+
+	scale := func(count int64, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Scale", &structs.JobScaleRequest{
+			JobID:  job.ID,
+			Target: map[string]string{structs.ScalingTargetGroup: "web"},
+			Count:  &count,
+			WriteRequest: structs.WriteRequest{
+				Region: "global", Namespace: job.Namespace, AuthToken: token,
+			},
+		}, &structs.JobRegisterResponse{})
+	}
+
+	// The scale up from 0 starts the armed deployment.
+	err := scale(1, scaleToken.SecretID)
+	must.ErrorContains(t, err, "403,Permission denied")
+	must.ErrorContains(t, err, `"job-policy"`)
+	must.NoError(t, scale(1, holderToken.SecretID))
+
+	// A scale down starts none.
+	must.NoError(t, scale(0, scaleToken.SecretID))
+
+	// Nor does a scale up of a version without auto_revert.
+	unarmed := job.Copy()
+	unarmed.TaskGroups[0].Update.AutoRevert = false
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1020, nil, unarmed))
+	must.NoError(t, scale(1, scaleToken.SecretID))
+}
+
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
 // answered with 403; any other error, such as one of the state, stays as it
 // is.
