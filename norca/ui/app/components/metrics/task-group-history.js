@@ -74,14 +74,18 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
     };
     try {
       const names = Object.keys(METRICS);
-      const results = yield Promise.all(
-        names.map((name) =>
-          this.fetch('history', {
-            ...base,
-            metric: METRICS[name],
-          })
-        )
-      );
+      // The application values are read while the usage is.
+      const [results, apps] = yield Promise.all([
+        Promise.all(
+          names.map((name) =>
+            this.fetch('history', {
+              ...base,
+              metric: METRICS[name],
+            })
+          )
+        ),
+        this.loadApps(base),
+      ]);
       if (!results[0].Enabled) {
         this.state = 'disabled';
         return;
@@ -89,16 +93,7 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       const history = {};
       names.forEach((name, i) => (history[name] = results[i]));
       this.history = history;
-      const appNames = yield this.appNames();
-      const appResults = yield Promise.all(
-        appNames.map((name) =>
-          this.fetch('history', { ...base, metric: `norca.group.app.${name}` })
-        )
-      );
-      this.apps = appNames.map((name, i) => ({
-        name,
-        history: appResults[i],
-      }));
+      this.apps = apps;
       this.summary = yield this.fetch('summary', {
         namespace: this.args.namespace,
         job: this.args.job,
@@ -110,6 +105,17 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       this.state = e instanceof MetricsForbidden ? 'forbidden' : 'error';
       this.error = e.message;
     }
+  }
+
+  // The history of every application value of the group, read together.
+  async loadApps(base) {
+    const names = await this.appNames();
+    const histories = await Promise.all(
+      names.map((name) =>
+        this.fetch('history', { ...base, metric: `norca.group.app.${name}` })
+      )
+    );
+    return names.map((name, i) => ({ name, history: histories[i] }));
   }
 
   // The names of the application values the group's allocations report, from

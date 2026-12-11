@@ -8,6 +8,7 @@ import { setupRenderingTest } from 'ember-qunit';
 import { render, waitFor } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import startMirage from 'ember-cli-mirage/start-mirage';
+import { Response } from 'miragejs';
 import { componentA11yAudit } from 'nomad-ui/tests/helpers/a11y-audit';
 
 const scalingGauge = (metric, extra = {}) => ({
@@ -141,6 +142,32 @@ module('Integration | Component | Metrics scaling overview', function (hooks) {
     await render(overview);
 
     assert.dom('[data-test-scaling-overview]').doesNotExist();
+  });
+
+  test('a failing series list leaves the overview out of a group page', async function (assert) {
+    this.server.get('/metrics/series', () => new Response(500, {}, 'boom'));
+    await render(overview);
+
+    assert.dom('[data-test-scaling-overview]').doesNotExist();
+    assert.dom('[data-test-scaling-overview-error]').doesNotExist();
+  });
+
+  test('a failing history of a scaled group shows the error', async function (assert) {
+    this.server.get('/metrics/history', () => new Response(500, {}, 'boom'));
+    await render(overview);
+    await waitFor('[data-test-scaling-overview-error]');
+
+    assert.dom('[data-test-scaling-overview-error]').includesText('boom');
+  });
+
+  test('a failing series list on a policy page shows the error', async function (assert) {
+    this.server.get('/metrics/series', () => new Response(500, {}, 'boom'));
+    await render(
+      hbs`<Metrics::ScalingOverview @namespace="default" @job="api" @group="web" @policy="policy-api-web" />`
+    );
+    await waitFor('[data-test-scaling-overview-error]');
+
+    assert.dom('[data-test-scaling-overview-error]').exists();
   });
 
   test('without a hold there is no band', async function (assert) {

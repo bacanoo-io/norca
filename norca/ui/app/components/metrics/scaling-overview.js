@@ -51,7 +51,12 @@ export function heldBands(held, { intervalMs = DEFAULT_STEP_MS, to } = {}) {
       const time = Date.parse(p.Time);
       const isHeld = Math.max(p.Avg ?? 0, p.Max ?? 0) > 0;
       if (from !== null && !isHeld) {
-        bands.push({ from, to: time, reason });
+        // A 0 that comes after a gap says nothing about the gap.
+        const closed =
+          time - last > GAP_STEPS * intervalMs
+            ? Math.min(time, end(last))
+            : time;
+        bands.push({ from, to: closed, reason });
         from = null;
       } else if (from !== null && time - last > GAP_STEPS * intervalMs) {
         bands.push({ from, to: end(last), reason });
@@ -65,6 +70,22 @@ export function heldBands(held, { intervalMs = DEFAULT_STEP_MS, to } = {}) {
     if (from !== null) bands.push({ from, to: end(last), reason });
   });
   return bands;
+}
+
+const HTML_ESCAPES = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/**
+ * heldTooltip is the tooltip text of a held band: ECharts shows it as HTML,
+ * and the reason is data of the API, so it is escaped.
+ */
+export function heldTooltip(reason) {
+  return `held: ${`${reason}`.replace(/[&<>"']/g, (c) => HTML_ESCAPES[c])}`;
 }
 
 /**
@@ -174,6 +195,10 @@ export default class MetricsScalingOverview extends MetricsComponent {
   *load() {
     const range = this.selectedRange;
     const { namespace, job, group } = this.args;
+    // A failure shows only once the group is known to be scaled: without a
+    // policy the series list says so, and the usage history shows its own
+    // failure of the same request.
+    let known = Boolean(this.args.policy);
     try {
       const series = yield this.fetch('series');
       const entry = (series.Groups || []).find(
@@ -184,6 +209,7 @@ export default class MetricsScalingOverview extends MetricsComponent {
         this.state = 'hidden';
         return;
       }
+      known = true;
       const base = { from: range.from, max_points: 240 };
       const [desired, running, load, ...holds] = yield Promise.all([
         this.fetch('history', {
@@ -220,7 +246,7 @@ export default class MetricsScalingOverview extends MetricsComponent {
       this.state = 'ready';
     } catch (e) {
       // A token that may not read the metrics leaves the card out.
-      if (e instanceof MetricsForbidden) {
+      if (e instanceof MetricsForbidden || !known) {
         this.state = 'hidden';
         return;
       }
@@ -297,7 +323,7 @@ export default class MetricsScalingOverview extends MetricsComponent {
                 itemStyle: { color: 'rgba(247, 103, 7, 0.15)' },
                 tooltip: { formatter: (p) => p.name },
                 data: this.bands.map((b) => [
-                  { name: `held: ${b.reason}`, xAxis: b.from },
+                  { name: heldTooltip(b.reason), xAxis: b.from },
                   { xAxis: b.to },
                 ]),
               }

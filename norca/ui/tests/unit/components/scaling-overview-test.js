@@ -6,6 +6,7 @@
 import { module, test } from 'qunit';
 import {
   heldBands,
+  heldTooltip,
   withGaps,
 } from 'nomad-ui/components/metrics/scaling-overview';
 
@@ -74,6 +75,37 @@ module('Unit | Component | scaling-overview', function () {
       { intervalMs: STEP, to: T(59) }
     );
     assert.deepEqual(bands, [{ from: T(0), to: T(10), reason: 'cooldown' }]);
+  });
+
+  test('heldBands: a 0 after a gap closes the band one interval after the last 1', function (assert) {
+    const late = {
+      Time: new Date(T(0) + 100e3).toISOString(),
+      Avg: 0,
+      Max: 0,
+    };
+    const bands = heldBands(
+      { cooldown: [pt(0, 1), late] },
+      { intervalMs: STEP, to: T(0) + 200e3 }
+    );
+    assert.deepEqual(bands, [
+      { from: T(0), to: T(0) + STEP, reason: 'cooldown' },
+    ]);
+  });
+
+  test('heldBands: a 0 within two intervals closes the band at its time', function (assert) {
+    const bands = heldBands(
+      { cooldown: [pt(0, 1), pt(20, 0)] },
+      { intervalMs: STEP, to: T(59) }
+    );
+    assert.deepEqual(bands, [{ from: T(0), to: T(20), reason: 'cooldown' }]);
+  });
+
+  test('heldTooltip: a reason with markup is text', function (assert) {
+    assert.strictEqual(
+      heldTooltip('<b>x</b> & "y"'),
+      'held: &lt;b&gt;x&lt;/b&gt; &amp; &quot;y&quot;'
+    );
+    assert.strictEqual(heldTooltip('cooldown'), 'held: cooldown');
   });
 
   test('heldBands: no points or no 1 is no band', function (assert) {
