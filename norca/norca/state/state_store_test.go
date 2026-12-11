@@ -10128,12 +10128,15 @@ func TestStateStore_UpsertJob_DerivedChildKeepsParentPolicy(t *testing.T) {
 			parent.Type = structs.JobTypeBatch
 			child := parent.Copy()
 			child.ParentID = parent.ID
-			child.ID = structs.DispatchedID(parent.ID, "", time.Now())
+			// The IDs the servers give a dispatched child and a periodic
+			// launch.
 			if kind == "dispatched" {
 				parent.ParameterizedJob = &structs.ParameterizedJobConfig{}
+				child.ID = structs.DispatchedID(parent.ID, "", time.Now())
 				child.Dispatched = true
 			} else {
 				parent.Periodic = &structs.PeriodicConfig{Enabled: true, SpecType: structs.PeriodicSpecCron, Spec: "*/5 * * * *"}
+				child.ID = fmt.Sprintf("%s%s%d", parent.ID, structs.PeriodicLaunchSuffix, time.Now().Unix())
 			}
 			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1000, nil, parent))
 			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1100, nil, child))
