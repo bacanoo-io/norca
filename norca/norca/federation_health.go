@@ -140,49 +140,19 @@ func newFederationHealth() *federationHealth {
 //   - ok otherwise.
 //
 // The Warn carries the account's storage and its limit, read with account
-// only then (the caller reads the account at most once per pass). When the
-// storage is within margin, the largest message, of the limit, the remedy
-// is to raise bus.federation_max_bytes; otherwise to check the link and the
-// source region.
+// only then, and only after the lock of the health is released: account may
+// read over the network (the caller reads the account at most once per
+// pass). When the storage is within margin, the largest message, of the
+// limit, the remedy is to raise bus.federation_max_bytes; otherwise to check
+// the link and the source region.
 func (h *federationHealth) mirror(logger log.Logger, info *jetstream.StreamInfo, account func() (*jetstream.AccountInfo, error), margin int64) {
-	h.l.Lock()
-	defer h.l.Unlock()
-
 	name := info.Config.Name
-	m := h.mirrors[name]
-	if m == nil {
-		m = &federationMirrorState{state: federationHealthOK}
-		h.mirrors[name] = m
-	}
 	var lag uint64
 	var mirrorErr *jetstream.APIError
 	if info.Mirror != nil {
 		lag, mirrorErr = info.Mirror.Lag, info.Mirror.Error
 	}
-	switch {
-	case lag == 0:
-		m.same, m.moving = 0, 0
-	case m.same > 0 && m.lastSeq == info.State.LastSeq:
-		m.same++
-		m.moving = 0
-	case m.same > 0:
-		m.same = 1
-		m.moving++
-	default:
-		m.same = 1
-	}
-	m.lastSeq = info.State.LastSeq
-
-	prev := m.state
-	state := federationHealthOK
-	switch {
-	case mirrorErr != nil:
-		state = "error:" + strconv.Itoa(int(mirrorErr.ErrorCode))
-	case m.same >= federationStallPasses,
-		prev == federationHealthStalled && lag > 0 && m.moving < federationStallPasses:
-		state = federationHealthStalled
-	}
-	m.state = state
+	prev, state := h.mirrorState(name, lag, mirrorErr, info.State.LastSeq)
 	if state == prev {
 		return
 	}
@@ -213,6 +183,45 @@ func (h *federationHealth) mirror(logger log.Logger, info *jetstream.StreamInfo,
 		msg = "federation: the mirror reports an error"
 	}
 	logger.Warn(msg, args...)
+}
+
+// mirrorState counts, under the lock of the health, the passes of the mirror
+// of stream name that saw it lag, and returns its state before this pass and
+// after it (see mirror).
+func (h *federationHealth) mirrorState(name string, lag uint64, mirrorErr *jetstream.APIError, lastSeq uint64) (prev, state string) {
+	h.l.Lock()
+	defer h.l.Unlock()
+
+	m := h.mirrors[name]
+	if m == nil {
+		m = &federationMirrorState{state: federationHealthOK}
+		h.mirrors[name] = m
+	}
+	switch {
+	case lag == 0:
+		m.same, m.moving = 0, 0
+	case m.same > 0 && m.lastSeq == lastSeq:
+		m.same++
+		m.moving = 0
+	case m.same > 0:
+		m.same = 1
+		m.moving++
+	default:
+		m.same = 1
+	}
+	m.lastSeq = lastSeq
+
+	prev = m.state
+	state = federationHealthOK
+	switch {
+	case mirrorErr != nil:
+		state = "error:" + strconv.Itoa(int(mirrorErr.ErrorCode))
+	case m.same >= federationStallPasses,
+		prev == federationHealthStalled && lag > 0 && m.moving < federationStallPasses:
+		state = federationHealthStalled
+	}
+	m.state = state
+	return prev, state
 }
 
 // durable takes the info of a durable of a mirror in the region dst, on a
