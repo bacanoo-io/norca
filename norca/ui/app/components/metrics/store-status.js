@@ -32,7 +32,9 @@ function mostCommon(values) {
 /**
  * The metrics store of every server (each keeps its own history): the
  * retention in effect, the oldest point, the disk use against max_disk_size,
- * the series against max_series, and what it dropped or forgot; and its hosts
+ * the series against max_series, and what it dropped (reports, task groups,
+ * value names beyond the cap of their group or object, series of scaled
+ * groups and of the scaling) or forgot; and its hosts
  * store (the host metrics, norca.node.*, norca.server.*, norca.bus.*): the
  * retention and the disk use against host_max_disk_size. A server whose
  * retentions or disk caps differ from the other servers of its region is
@@ -151,6 +153,8 @@ export default class MetricsStoreStatus extends Component {
         seriesFull: status.MaxSeries > 0 && status.Series >= status.MaxSeries,
         droppedReports: status.DroppedReports || 0,
         droppedGroups: status.DroppedGroups || 0,
+        droppedNames: status.DroppedNames || 0,
+        droppedScaled: status.DroppedScaledSeries || 0,
         forgotten: status.ForgottenSeries || 0,
         hosts: !!hosts,
         hostRetention: hosts ? formatDuration(hosts.Retention) : '',

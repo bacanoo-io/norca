@@ -5,7 +5,7 @@
 
 import { module, test } from 'qunit';
 import { setupRenderingTest } from 'ember-qunit';
-import { render } from '@ember/test-helpers';
+import { findAll, render } from '@ember/test-helpers';
 import hbs from 'htmlbars-inline-precompile';
 import startMirage from 'ember-cli-mirage/start-mirage';
 import { Response } from 'miragejs';
@@ -105,6 +105,41 @@ module('Integration | Component | Metrics store status', function (hooks) {
     assert
       .dom('[data-test-store-status-dropping]')
       .includesText('3 task groups left out');
+  });
+
+  test('the dropped value names and scaled series of each store are shown', async function (assert) {
+    this.server.metricsStoreStatusOf = (name) =>
+      name === 'server-2.global'
+        ? { DroppedNames: 4, DroppedScaledSeries: 7 }
+        : {};
+    await render(hbs`<Metrics::StoreStatus @servers={{this.servers}} />`);
+
+    assert.dom('table').includesText('Dropped names');
+    assert.dom('table').includesText('Dropped scaled series');
+    const names = findAll('[data-test-store-status-dropped-names]').map((td) =>
+      td.textContent.trim()
+    );
+    const scaled = findAll('[data-test-store-status-dropped-scaled]').map(
+      (td) => td.textContent.trim()
+    );
+    assert.deepEqual(names, ['0', '4', '0'], 'the dropped names per server');
+    assert.deepEqual(scaled, ['0', '7', '0'], 'the dropped scaled series');
+  });
+
+  test('a store row without status spans the new columns', async function (assert) {
+    this.server.metricsStoreStatusOf = (name) => {
+      if (name === 'server-1.global') return { Enabled: false };
+      if (name === 'server-3.global') {
+        return new Response(500, {}, 'no path to server');
+      }
+      return {};
+    };
+    await render(hbs`<Metrics::StoreStatus @servers={{this.servers}} />`);
+
+    assert
+      .dom('[data-test-store-status-disabled]')
+      .hasAttribute('colspan', '9');
+    assert.dom('[data-test-store-status-error]').hasAttribute('colspan', '9');
   });
 
   test('a disabled store and an unreachable server are rows of their own', async function (assert) {

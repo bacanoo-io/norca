@@ -678,6 +678,8 @@ function routes() {
         DroppedReports: 0,
         DuplicateReports: 0,
         DroppedGroups: 0,
+        DroppedNames: 0,
+        DroppedScaledSeries: 0,
         ForgottenSeries: 12,
         Retention: metricsRetention(),
         SampleInterval: 30e9,

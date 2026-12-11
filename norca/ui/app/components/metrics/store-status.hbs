@@ -53,6 +53,8 @@
           (hash key="hosts" label="Hosts store: retention, disk")
           (hash key="series" label="Series of max_series")
           (hash key="dropped" label="Dropped reports / groups")
+          (hash key="droppedNames" label="Dropped names")
+          (hash key="droppedScaled" label="Dropped scaled series")
           (hash key="forgotten" label="Forgotten series")
         }}
         @rows={{this.rows}}
@@ -63,9 +65,9 @@
           {{#if row.region}}<div class="small text-secondary">{{row.region}}</div>{{/if}}
         </td>
         {{#if row.error}}
-          <td colspan="7" class="text-secondary" data-test-store-status-error>{{row.error}}</td>
+          <td colspan="9" class="text-secondary" data-test-store-status-error>{{row.error}}</td>
         {{else if (not row.enabled)}}
-          <td colspan="7" class="text-secondary" data-test-store-status-disabled>The metrics store is disabled.</td>
+          <td colspan="9" class="text-secondary" data-test-store-status-disabled>The metrics store is disabled.</td>
         {{else}}
           <td data-test-store-status-retention>
             {{#if row.retentionDiffers}}
@@ -102,11 +104,13 @@
                 {{/if}}
               </div>
             {{else}}
-              –
+              â€“
             {{/if}}
           </td>
           <td class={{if row.seriesFull "text-warning"}}>{{row.series}} of {{row.maxSeries}}</td>
           <td>{{row.droppedReports}} / {{row.droppedGroups}}</td>
+          <td title="Application and reported values left out: their group or object has the most names already" data-test-store-status-dropped-names>{{row.droppedNames}}</td>
+          <td title="Series of scaled task groups and of the scaling left out: they did not fit under max_series" data-test-store-status-dropped-scaled>{{row.droppedScaled}}</td>
           <td>{{row.forgotten}}</td>
         {{/if}}
       </Ui::Table>
