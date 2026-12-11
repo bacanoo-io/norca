@@ -848,6 +848,82 @@ func TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed(t *testing.T) {
 	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
 }
 
+// TestJobEndpoint_ScalingNamespace_StableOfAnOlderVersion checks that
+// Job.Stable of a version other than the current one, allowed to a
+// submit-only token while nothing can revert, changes only that version's
+// flag: the older version does not take the job's place, so it neither arms
+// auto_revert nor makes its scaling policy, which reads another namespace,
+// the live one.
+func TestJobEndpoint_ScalingNamespace_StableOfAnOlderVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token}
+	}
+	registerJob := func(j *structs.Job, token string) {
+		t.Helper()
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Register",
+			&structs.JobRegisterRequest{Job: j.Copy(), WriteRequest: write(token)}, &structs.JobRegisterResponse{}))
+	}
+	stable := func(j *structs.Job, version uint64, mark bool, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Stable", &structs.JobStabilityRequest{
+			JobID: j.ID, JobVersion: version, Stable: mark, WriteRequest: write(token),
+		}, &structs.JobStabilityResponse{})
+	}
+
+	// v0 reads the other namespace, v1 has auto_revert, v2 is current and
+	// has neither; v0 and v1 are stable.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	registerJob(job, readOtherToken.SecretID)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	armed := job.Copy()
+	armed.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	armed.TaskGroups[0].Update.AutoRevert = true
+	registerJob(armed, readOtherToken.SecretID)
+	registerJob(job, readOtherToken.SecretID)
+	must.NoError(t, stable(job, 0, true, readOtherToken.SecretID))
+	must.NoError(t, stable(job, 1, true, readOtherToken.SecretID))
+
+	// mustStayV2 asserts that v2 is still the job, without auto_revert, and
+	// that the live scaling policy is v2's, which reads no other namespace.
+	mustStayV2 := func() {
+		t.Helper()
+		stored, err := st.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.Eq(t, uint64(2), stored.Version)
+		must.False(t, armsAutoRevert(stored))
+		iter, err := st.ScalingPoliciesByJob(nil, job.Namespace, job.ID, "")
+		must.NoError(t, err)
+		raw := iter.Next()
+		must.NotNil(t, raw)
+		live := raw.(*structs.ScalingPolicy)
+		must.Eq(t, stored.TaskGroups[0].Scaling.ID, live.ID)
+		must.StrNotContains(t, fmt.Sprint(live.Policy), "@other")
+	}
+	mustStayV2()
+
+	// Marking the armed v1 unstable moves the revert target to v0, but
+	// nothing can revert: v1 does not become the job.
+	must.NoError(t, stable(job, 1, false, submitToken.SecretID))
+	mustStayV2()
+
+	// Marking v0 stable again does not make its policy live.
+	must.NoError(t, stable(job, 0, false, readOtherToken.SecretID))
+	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
+	mustStayV2()
+	versions, err := st.JobVersionsByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Len(t, 3, versions)
+	must.True(t, armsAutoRevert(versions[1]))
+	must.True(t, versions[2].Stable)
+}
+
 // TestJobEndpoint_Scale_SteerTheRevert checks that a Job.Scale that starts a
 // deployment of a version with auto_revert, a scale up of a group with no
 // allocation of the version, needs the rights of a registration for the

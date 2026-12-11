@@ -4910,6 +4910,22 @@ func (s *StateStore) updateJobStabilityImpl(index uint64, namespace, jobID strin
 
 	copy := job.Copy()
 	copy.Stable = stable
+
+	// (Norca) Only the current version is the job. The flag of an older
+	// version is changed in the version history alone: written as the job,
+	// that version would take the job's place, make its scaling policies the
+	// live ones and lead the next registration to reuse a version number.
+	raw, err := txn.First("jobs", "id", namespace, jobID)
+	if err != nil {
+		return fmt.Errorf("job lookup failed: %v", err)
+	}
+	if current, ok := raw.(*structs.Job); !ok || current.Version != job.Version || current.CreateIndex != job.CreateIndex {
+		copy.ModifyIndex = index
+		if err := s.upsertJobVersion(index, copy, txn); err != nil {
+			return fmt.Errorf("unable to upsert job into job_version table: %v", err)
+		}
+		return nil
+	}
 	return s.upsertJobImpl(index, nil, copy, true, txn)
 }
 
