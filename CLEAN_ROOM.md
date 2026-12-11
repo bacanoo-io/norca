@@ -1107,3 +1107,72 @@ with its workload identity, a group at count 0 that scales to its maximum and
 back on it, a token with only `scale-job` that gets 403, and a reporter that
 stops, which leaves the check without data, the event published and the
 count unchanged.
+
+## The backlog strategy and the values of objects
+
+Two changes of 2026-12-11 (`Source-Rule: independent-development`) add to
+the values an operator reports. The strategy `backlog` reads one backlog for
+a whole group and asks for as many instances as it needs to carry it: the
+backlog divided by what one instance carries, rounded up, so a queue of 1240
+with a target of 100 gives 13. It scales up when that is above the count,
+and down when it is below the count and the load of the count that is there
+is under one minus a threshold (default 0.1); from a count of 0 it never
+scales down; `max_scale_up` and `max_scale_down` cap the step; a negative or
+not finite backlog is an error and no scaling happens. A report may also
+target a custom object (`<group>/<Kind>/<name>`, no job): the endpoint
+needs `submit-metrics` and read on the kind, the servers keep the values of
+the objects an enabled policy targets, the store keeps them as
+`norca.object.reported.<name>`, and the policy of the object reads them as
+`reported.<name>`. Before, a check on a shared backlog could only divide it
+by the count (the strategy `target-value` multiplies a value per instance
+by the count and overshoots), and only a task group could be reported for.
+
+```text
+strategy "backlog" in a check: no such strategy;
+a report for "<group>/<Kind>/<name>": refused, objects are not supported;
+a check of an object policy on reported.<name>: no value
+```
+
+The changes in the files that come from v1.6.5: none. Every file the two
+commits touch was classified by the first four lines of the file.
+
+The files that come from Nomad Autoscaler v0.6.0 (MPL 2.0, an IBM copyright
+line above the Norca one), under `norca/autoscaler`:
+
+- `evaluator.go`: the check runners take the object a policy scales, and a
+  backlog is not laid on the count as a value per instance, as
+  `pass-through` is not; 4 lines added, 2 changed in the first commit and 4
+  added, 3 changed in the second.
+- `plugins/plugins.go`: the constant of the name `backlog`; 6 lines added.
+- `policies.go`: one line, the object handed to the check runners.
+
+The rest is in Norca files: the strategy and the check of its options
+(`norca/autoscaler/plugins/strategy/backlog/plugin.go`, `validate.go`), its
+admission at job submit and its reserved name (`norca/autoscaler/admission.go`,
+`config.go`, `plugins.go`), the object side of the report
+(`api/metrics_report.go`, `controller/metrics_report.go`,
+`norca/structs/metrics_report.go`, `norca/metrics_report_endpoint.go`,
+`norca/bus_reported.go`), the objects the servers keep
+(`norca/scaled_groups.go`, `norca/autoscaler/scaled_groups.go`, `target.go`,
+`usage_apm.go`, `metrics_reported.go`), the series and their read check
+(`norca/metricsstore/app.go`, `gauges.go`, `scaling.go`, `store.go`,
+`norca/metrics_store_endpoint.go`), and their tests. It was written from the
+Norca tree alone; whether a later Nomad release changed these functions was
+not looked up, and no HashiCorp source or documentation of a BSL release was
+opened or used. The three files from Nomad Autoscaler v0.6.0 carry the
+changes above as lines of those files, which stay under MPL 2.0.
+
+Unit tests cover the formula and the band of the strategy (the rows of scale
+up, hold and scale down, the cap of the step, the count of 0, the bad values
+and options), its admission, the reserved name against a plugin of the same
+name and the plugins of the other strategies, which are unchanged, every
+refusal of the object report (the ACL cases without read on the kind, a
+cluster-scoped kind, another namespace, a missing kind or object), the set
+of scaled objects, the series of an object and its read check, and the
+policy of an object that reads its own value and, by suffix, the value of a
+group. The lab step `appscaling-backlog` runs the strategy on a cluster: a
+second reporter job with its own queue file and policy reports a queue of
+1240 for a group at count 0 with a maximum of 20, the group reaches exactly
+13 running instances, an empty queue takes it back to 0 after the cooldown,
+and the `ScalingDecision` events of its policy are one scale up, 0 to 13,
+and then scale downs that end at 0.
