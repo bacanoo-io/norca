@@ -306,6 +306,21 @@ func normalizeBlocks(raw interface{}) interface{} {
 	return raw
 }
 
+// evaluatedPolicy returns the policy the built-in autoscaler evaluates, and
+// its typed policy: the untyped document parsed, with the fields of the typed
+// policy set on it by applyTypedPolicy, so the typed checks replace those of
+// the document when there are any. A nil cfg reads the strategy parameters
+// without the configured strategy aliases.
+func evaluatedPolicy(p *structs.ScalingPolicy, cfg *Config) (sdk.ScalingPolicy, *structs.ScalingPolicy) {
+	if cfg == nil {
+		cfg = &Config{}
+	}
+	tp, _ := TypedPolicy(p)
+	sp := parsePolicy(p)
+	applyTypedPolicy(&sp, tp, cfg)
+	return sp, tp
+}
+
 // applyTypedPolicy sets the fields of the typed policy on a policy parsed
 // from the untyped document. The schedule and the target only exist in the
 // document; everything else comes from the typed policy when it is set.

@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -49,37 +50,60 @@ type CheckGroupRef struct {
 	Group metricsstore.GroupKey
 }
 
-// CheckGroupRefs returns, in the order of the checks, the task groups the
-// checks of a policy name through the /<group>/<job>@<namespace> suffix of a
-// built-in metric (Metric) or of a nomad-apm query (a check without a source,
-// or of one of the sources in nomadAPMs). Queries of other sources are not
-// read, and a check whose suffix does not parse names no group. It reads the
-// typed checks of the policy, whether the policy is enabled or not.
+// CheckGroupRefs returns the task groups the checks of a policy name through
+// the /<group>/<job>@<namespace> suffix, for the checks read from a nomad-apm
+// source: a check without a source, or of nomad-apm or one of the sources in
+// nomadAPMs. A built-in metric (Metric) is such a query. The checks are those
+// of policyChecks, whether the policy is enabled or not; a check whose
+// suffix does not parse names no group.
 func CheckGroupRefs(p *structs.ScalingPolicy, nomadAPMs []string) []CheckGroupRef {
-	if p == nil {
-		return nil
-	}
+	return checkGroupRefs(p, func(source string) bool {
+		return source == "" || source == plugins.InternalAPMNomad || slices.Contains(nomadAPMs, source)
+	})
+}
+
+// SuffixedCheckGroupRefs returns the task groups the checks of a policy name
+// through the /<group>/<job>@<namespace> suffix, whatever their source: a
+// source that is not a nomad-apm one now may be configured as one later.
+// The checks are those of policyChecks.
+func SuffixedCheckGroupRefs(p *structs.ScalingPolicy) []CheckGroupRef {
+	return checkGroupRefs(p, func(string) bool { return true })
+}
+
+// checkGroupRefs returns, in the order of policyChecks, the task groups the
+// checks whose source read accepts name through the suffix, each check and
+// group once.
+func checkGroupRefs(p *structs.ScalingPolicy, read func(source string) bool) []CheckGroupRef {
 	var refs []CheckGroupRef
-	for _, c := range p.Checks {
-		if c == nil {
+	for _, c := range policyChecks(p) {
+		if !read(c.Source) {
 			continue
 		}
-		var q string
-		switch {
-		case c.Metric != "":
-			q = c.Metric
-		case c.Source == "" || c.Source == plugins.InternalAPMNomad || slices.Contains(nomadAPMs, c.Source):
-			q = c.Query
-		default:
-			continue
-		}
-		_, key, suffixed, err := SplitGroupSuffix(q)
+		_, key, suffixed, err := SplitGroupSuffix(c.Query)
 		if err != nil || !suffixed {
 			continue
 		}
-		refs = append(refs, CheckGroupRef{Check: c.Name, Group: key})
+		ref := CheckGroupRef{Check: c.Name, Group: key}
+		if !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
 	}
 	return refs
+}
+
+// policyChecks returns every check that an engine may evaluate for the
+// policy: those the built-in autoscaler evaluates (evaluatedPolicy: the typed
+// checks, or the checks of the document when there are no typed ones), then
+// the checks of the document, which an external engine reads. A built-in
+// metric is in the Query of its check.
+func policyChecks(p *structs.ScalingPolicy) []*sdk.ScalingPolicyCheck {
+	if p == nil {
+		return nil
+	}
+	sp, _ := evaluatedPolicy(p, nil)
+	checks := slices.Clone(sp.Checks)
+	checks = append(checks, parsePolicy(p).Checks...)
+	return slices.DeleteFunc(checks, func(c *sdk.ScalingPolicyCheck) bool { return c == nil })
 }
 
 func containsKey(keys []metricsstore.GroupKey, key metricsstore.GroupKey) bool {

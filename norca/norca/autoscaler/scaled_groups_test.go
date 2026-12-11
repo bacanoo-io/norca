@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
@@ -185,6 +186,51 @@ func TestCheckGroupRefs(t *testing.T) {
 		{Check: "alias", Group: key("ops", "queue", "q")},
 	}, CheckGroupRefs(p, []string{plugins.InternalAPMNomad, "usage"}))
 	must.SliceEmpty(t, CheckGroupRefs(nil, nil))
+
+	// Whatever the source, for the check of a registration.
+	must.Eq(t, []CheckGroupRef{
+		{Check: "app", Group: key("other", "billing", "web")},
+		{Check: "d2", Group: key("data", "store", "db")},
+		{Check: "alias", Group: key("ops", "queue", "q")},
+		{Check: "prom", Group: key("hidden", "z", "y")},
+	}, SuffixedCheckGroupRefs(p))
+}
+
+// TestCheckGroupRefs_DocumentChecks checks that the checks of the policy
+// document are read as the engines read them: when a typed field is set but
+// no typed check (the built-in autoscaler then evaluates the document's
+// checks), and next to typed checks (an external engine reads the
+// document).
+func TestCheckGroupRefs_DocumentChecks(t *testing.T) {
+	ci.Parallel(t)
+
+	key := func(ns, job, group string) metricsstore.GroupKey {
+		return metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}
+	}
+	doc := func(checks map[string]any) map[string]any {
+		blocks := []any{}
+		for name, body := range checks {
+			blocks = append(blocks, map[string]any{name: []any{body}})
+		}
+		return map[string]any{"check": blocks}
+	}
+
+	mixed := scaledTestPolicy(true, "api")
+	mixed.EvaluationInterval = 10 * time.Second
+	mixed.Policy = doc(map[string]any{"app": map[string]any{"metric": "app.orders/web/billing@other"}})
+	must.Eq(t, []CheckGroupRef{{Check: "app", Group: key("other", "billing", "web")}}, CheckGroupRefs(mixed, nil))
+	must.Eq(t, []metricsstore.GroupKey{key("default", "web", "api"), key("other", "billing", "web")},
+		ScaledGroupKeys(mixed, nil))
+
+	both := scaledTestPolicy(true, "api", &structs.ScalingCheck{Name: "cpu", Metric: "norca.cpu"})
+	both.Policy = doc(map[string]any{"d2": map[string]any{"query": "taskgroup_avg_cpu-allocated/db/store@data"}})
+	must.Eq(t, []CheckGroupRef{{Check: "d2", Group: key("data", "store", "db")}}, SuffixedCheckGroupRefs(both))
+
+	// A check of the typed policy derived from the document is read once.
+	derived := scaledTestPolicy(true, "api")
+	derived.Policy = doc(map[string]any{"app": map[string]any{"metric": "app.orders/web/billing@other"}})
+	must.NoError(t, derived.FillTypedPolicy())
+	must.Eq(t, []CheckGroupRef{{Check: "app", Group: key("other", "billing", "web")}}, SuffixedCheckGroupRefs(derived))
 }
 
 func TestSplitGroupSuffix(t *testing.T) {

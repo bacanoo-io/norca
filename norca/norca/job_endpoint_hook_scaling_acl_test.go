@@ -4,8 +4,12 @@
 package norca
 
 import (
+	"errors"
+	"fmt"
+	"net/http"
 	"net/rpc"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -434,4 +438,107 @@ func TestJobEndpoint_Register_ScalingObjectUnknownKind(t *testing.T) {
 	}
 	err := msgpackrpc.CallWithCodec(codec, "Job.Revert", req, &structs.JobRegisterResponse{})
 	must.ErrorContains(t, err, "400,"+unknown)
+}
+
+// TestJobEndpoint_Register_ScalingCheckNamespace_DocumentChecks checks that
+// a policy with a typed field set and its checks only in the policy document
+// is checked for the checks of the document: the typed field does not take
+// them out of the check. The builtin engine refuses this shape ("policy must
+// have at least one check"); a policy of the external engine is not
+// validated by the servers, and its engine reads the document.
+func TestJobEndpoint_Register_ScalingCheckNamespace_DocumentChecks(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	const denied = `Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+
+	cases := []struct {
+		name  string
+		check map[string]interface{}
+		typed func(p *structs.ScalingPolicy)
+	}{
+		{
+			name:  "typed evaluation interval, app value in the document",
+			check: metricCheck("app.orders/web/billing@other"),
+			typed: func(p *structs.ScalingPolicy) { p.EvaluationInterval = 10 * time.Second },
+		},
+		{
+			name:  "typed on_check_error, D2 query in the document",
+			check: queryCheck("taskgroup_avg_cpu-allocated/web/billing@other"),
+			typed: func(p *structs.ScalingPolicy) { p.OnCheckError = structs.ScalingOnErrorFail },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := scalingJob(structs.ScalingPolicyEngineExternal, typedPolicyDocument(tc.check))
+			tc.typed(job.TaskGroups[0].Scaling)
+
+			register, plan, validate := scalingACLCalls(t, codec, job, submitToken.SecretID)
+			mustForbidden(t, register, denied)
+			mustForbidden(t, plan, denied)
+			must.StrContains(t, validate, denied)
+
+			register, plan, validate = scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+			must.NoError(t, register)
+			must.NoError(t, plan)
+			must.StrNotContains(t, validate, "Permission denied")
+		})
+	}
+}
+
+// TestJobEndpoint_Register_ScalingCheckNamespace_AnySource checks that a
+// suffixed query is checked whatever its source: a source that is not a
+// nomad-apm alias when the job is registered may become one by a later
+// configuration change, and the stored check would then read the other
+// namespace without having been checked.
+func TestJobEndpoint_Register_ScalingCheckNamespace_AnySource(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+
+	check := queryCheck("app.orders/web/billing@other")
+	check["source"] = "usage-later"
+	job := scalingJob(structs.ScalingPolicyEngineExternal, typedPolicyDocument(check))
+	register, plan, _ := scalingACLCalls(t, codec, job, submitToken.SecretID)
+	const denied = `Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+	mustForbidden(t, register, denied)
+	mustForbidden(t, plan, denied)
+}
+
+// TestCodedScalingNamespaceError checks that only a refusal of the token is
+// answered with 403; any other error, such as one of the state, stays as it
+// is.
+func TestCodedScalingNamespaceError(t *testing.T) {
+	ci.Parallel(t)
+
+	must.NoError(t, codedScalingNamespaceError(nil))
+	denied := fmt.Errorf("%w: scaling policy of group %q", structs.ErrPermissionDenied, "web")
+	must.EqError(t, codedScalingNamespaceError(denied),
+		structs.NewErrRPCCoded(http.StatusForbidden, denied.Error()).Error())
+	other := errors.New("state lookup failed")
+	must.Eq(t, other, codedScalingNamespaceError(other))
+}
+
+// TestCheckScalingNamespaces_NoForeignLookup checks that the refusal of a
+// check naming another namespace is decided without the state: nothing of
+// what exists there can show in the answer.
+func TestCheckScalingNamespaces_NoForeignLookup(t *testing.T) {
+	ci.Parallel(t)
+
+	policy, err := acl.Parse(submitPolicy())
+	must.NoError(t, err)
+	aclObj, err := acl.NewACL(false, []*acl.Policy{policy})
+	must.NoError(t, err)
+
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	err = checkScalingNamespaces(aclObj, nil, job)
+	must.ErrorIs(t, err, structs.ErrPermissionDenied)
+	must.ErrorContains(t, err, `reads namespace "other"`)
 }

@@ -117,7 +117,7 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 // wraps structs.ErrPermissionDenied and names the group of the policy, the
 // check and the namespace; nothing in it depends on what exists in the other
 // namespace.
-func checkScalingNamespaces(aclObj *acl.ACL, store *state.StateStore, nomadAPMs []string, job *structs.Job) error {
+func checkScalingNamespaces(aclObj *acl.ACL, store *state.StateStore, job *structs.Job) error {
 	if aclObj == nil || aclObj.IsManagement() || job == nil {
 		return nil
 	}
@@ -125,23 +125,36 @@ func checkScalingNamespaces(aclObj *acl.ACL, store *state.StateStore, nomadAPMs 
 		if tg.Scaling == nil {
 			continue
 		}
-		// A policy with only the untyped document is read as the
-		// autoscaler reads it; an error of the document leaves out what
-		// does not parse, which the autoscaler does not read either.
-		p, _ := autoscaler.TypedPolicy(tg.Scaling)
-		for _, ref := range autoscaler.CheckGroupRefs(p, nomadAPMs) {
+		// Every check an engine may evaluate, from the typed policy and from
+		// the document, whatever its source: a source may be configured as
+		// a nomad-apm one after the job is registered.
+		for _, ref := range autoscaler.SuffixedCheckGroupRefs(tg.Scaling) {
 			ns := ref.Group.Namespace
 			if ns == job.Namespace || allowReadJobIn(aclObj, ns) {
 				continue
 			}
-			return fmt.Errorf("%w: scaling policy of group %q: check %q reads namespace %q, which needs read-job there",
-				structs.ErrPermissionDenied, tg.Name, ref.Check, ns)
+			return &scalingDenial{reason: fmt.Sprintf(
+				"scaling policy of group %q: check %q reads namespace %q, which needs read-job there", tg.Name, ref.Check, ns)}
 		}
-		if err := checkScalingObjectTarget(aclObj, store, job, tg.Name, p); err != nil {
+		if err := checkScalingObjectTarget(aclObj, store, job, tg.Name, tg.Scaling); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// scalingDenial is a refusal of checkScalingNamespaces. It wraps
+// structs.ErrPermissionDenied; reason says what is refused.
+type scalingDenial struct {
+	reason string
+}
+
+func (e *scalingDenial) Error() string {
+	return structs.ErrPermissionDenied.Error() + ": " + e.reason
+}
+
+func (e *scalingDenial) Unwrap() error {
+	return structs.ErrPermissionDenied
 }
 
 // checkScalingObjectTarget checks the custom-object target of the policy of
@@ -162,9 +175,8 @@ func checkScalingObjectTarget(aclObj *acl.ACL, store *state.StateStore, job *str
 			aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, kindRef, acl.ObjectCapabilityWrite) {
 			return nil
 		}
-		return fmt.Errorf("%w: scaling policy of group %q: the custom-object target of a cluster-scoped kind "+
-			"needs read-job and the write capability on %s in namespace %q",
-			structs.ErrPermissionDenied, group, kindRef, acl.ObjectClusterNamespace)
+		return &scalingDenial{reason: fmt.Sprintf("scaling policy of group %q: the custom-object target of a cluster-scoped kind "+
+			"needs read-job and the write capability on %s in namespace %q", group, kindRef, acl.ObjectClusterNamespace)}
 	}
 	if o.Namespace == job.Namespace {
 		return nil
@@ -173,9 +185,8 @@ func checkScalingObjectTarget(aclObj *acl.ACL, store *state.StateStore, job *str
 		aclObj.AllowObjectOperation(o.Namespace, kindRef, acl.ObjectCapabilityWrite) {
 		return nil
 	}
-	return fmt.Errorf("%w: scaling policy of group %q: the custom-object target in namespace %q "+
-		"needs read-job and the write capability on %s there",
-		structs.ErrPermissionDenied, group, o.Namespace, kindRef)
+	return &scalingDenial{reason: fmt.Sprintf("scaling policy of group %q: the custom-object target in namespace %q "+
+		"needs read-job and the write capability on %s there", group, o.Namespace, kindRef)}
 }
 
 // errUnknownScalingKind is wrapped by the refusal of a custom-object target
@@ -210,6 +221,15 @@ func checkScalingObjectKinds(store *state.StateStore, job *structs.Job) error {
 		}
 	}
 	return nil
+}
+
+// codedScalingNamespaceError returns the refusal of checkScalingNamespaces
+// as a coded 403, and any other error, such as one of the state, as it is.
+func codedScalingNamespaceError(err error) error {
+	if errors.Is(err, structs.ErrPermissionDenied) {
+		return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
+	}
+	return err
 }
 
 // codedScalingKindError returns the refusal of checkScalingObjectKinds as a

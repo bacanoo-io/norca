@@ -240,10 +240,7 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 	if err := validatePolicy(p, r.cfg, false); err != nil {
 		return nil, err
 	}
-	tp, _ := TypedPolicy(p)
-
-	sp := parsePolicy(p)
-	applyTypedPolicy(&sp, tp, r.cfg)
+	sp, tp := evaluatedPolicy(p, r.cfg)
 	if object != nil {
 		// The checks of a custom object target query the metrics of the
 		// policy's task group, like a Nomad target.

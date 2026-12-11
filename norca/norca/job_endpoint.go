@@ -298,8 +298,8 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 
 		// Scaling policies read and scale other namespaces only with the
 		// submitter's rights there (Norca)
-		if err := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); err != nil {
-			return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
+		if err := checkScalingNamespaces(aclObj, j.srv.State(), args.Job); err != nil {
+			return codedScalingNamespaceError(err)
 		}
 	}
 
@@ -683,7 +683,7 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 	// namespace, or for an unknown kind of its custom-object target, is
 	// reported with the other errors (Norca).
 	validateWarnings, err := j.admissionValidators(args.Job)
-	if nsErr := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); nsErr != nil {
+	if nsErr := checkScalingNamespaces(aclObj, j.srv.State(), args.Job); nsErr != nil {
 		err = multierror.Append(err, nsErr)
 	}
 	if kindErr := checkScalingObjectKinds(j.srv.State(), args.Job); kindErr != nil {
@@ -2013,8 +2013,8 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		if err := checkSecretAccessGrants(aclObj, args.Job); err != nil {
 			return err
 		}
-		if err := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); err != nil {
-			return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
+		if err := checkScalingNamespaces(aclObj, j.srv.State(), args.Job); err != nil {
+			return codedScalingNamespaceError(err)
 		}
 	}
 
