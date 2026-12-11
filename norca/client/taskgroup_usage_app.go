@@ -150,7 +150,12 @@ func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Alloc
 		changed := s.lastErr != err.Error()
 		s.lastErr = err.Error()
 		a.mu.Unlock()
+		// A new error is told at Warn: at the default level the operator
+		// learns why a value of the group has no data. Its repeats, one per
+		// interval, stay at Debug.
 		if changed {
+			a.logger.Warn("reading application metrics failed", "alloc_id", alloc.ID, "error", err)
+		} else {
 			a.logger.Debug("reading application metrics failed", "alloc_id", alloc.ID, "error", err)
 		}
 		return

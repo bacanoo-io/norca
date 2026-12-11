@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -347,7 +348,9 @@ func TestAppScrapes_ForgottenAllocInFlightIsDropped(t *testing.T) {
 	must.Eq(t, 4, g.App["queue"].Avg)
 }
 
-func TestAppScrapes_LogsOnlyChangedError(t *testing.T) {
+// A new read error of an allocation is logged at Warn once, so an operator
+// sees it at the default level; its repeats are logged at Debug only.
+func TestAppScrapes_LogsChangedErrorAtWarn(t *testing.T) {
 	ci.Parallel(t)
 
 	var cur atomic.Value
@@ -360,6 +363,16 @@ func TestAppScrapes_LogsOnlyChangedError(t *testing.T) {
 	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
 	a.logger = hclog.New(&hclog.LoggerOptions{Output: &buf, Level: hclog.Debug})
 
+	// lines counts the log lines of the level that hold text.
+	lines := func(level, text string) int {
+		n := 0
+		for _, line := range strings.Split(buf.String(), "\n") {
+			if strings.Contains(line, "["+level+"]") && strings.Contains(line, text) {
+				n++
+			}
+		}
+		return n
+	}
 	alloc := appAlloc(time.Second)
 	step := func() {
 		a.observe(context.Background(), alloc, appState(alloc), time.Second)
@@ -369,10 +382,12 @@ func TestAppScrapes_LogsOnlyChangedError(t *testing.T) {
 	for range 5 {
 		step()
 	}
-	must.Eq(t, 1, bytes.Count(buf.Bytes(), []byte("connection refused")))
+	must.Eq(t, 1, lines("WARN", "connection refused"))
+	must.Eq(t, 4, lines("DEBUG", "connection refused"))
 
 	cur.Store(errors.New("status 500"))
 	step()
 	step()
-	must.Eq(t, 1, bytes.Count(buf.Bytes(), []byte("status 500")))
+	must.Eq(t, 1, lines("WARN", "status 500"))
+	must.Eq(t, 1, lines("DEBUG", "status 500"))
 }
