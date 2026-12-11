@@ -116,6 +116,34 @@ module('Acceptance | scaling', function (hooks) {
     await a11yAudit(assert, STRICT);
   });
 
+  test('the policy page draws the store series its checks read', async function (assert) {
+    seedScaling(server);
+    const policy = server.db.norcaScalingPolicies.findBy({
+      ID: 'policy-api-web',
+    });
+    server.db.norcaScalingPolicies.update(policy.id, {
+      Checks: [
+        { ...policy.Checks[0], Name: 'inflight', Query: 'app.inflight' },
+        // a query of the plugin-based scaling names no series of the store
+        { ...policy.Checks[0], Name: 'plugin', Query: 'avg_cpu' },
+      ],
+    });
+    await visit('/scaling/policy-api-web?namespace=default');
+
+    assert.dom('[data-test-scaling-history]').exists();
+    const urls = server.pretender.handledRequests
+      .map((r) => r.url)
+      .filter((url) => url.includes('/v1/metrics/history'));
+    assert.ok(
+      urls.some((url) => url.includes('metric=norca.group.app.inflight')),
+      'the series of the check is read'
+    );
+    assert.notOk(
+      urls.some((url) => url.includes('avg_cpu')),
+      'the plugin query is not read from the store'
+    );
+  });
+
   test('the policy is edited in the scaling block editor of its job', async function (assert) {
     seedScaling(server);
     server.create('namespace', { id: 'default' });

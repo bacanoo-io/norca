@@ -43,7 +43,8 @@ const ALLOC_STATES = [
  * where the driver measures it, OOM kills) per allocation, the allocations
  * by state with the task restarts, and the right-sizing view (the 95th
  * percentile of the CPU peaks and the memory peak of the range against the
- * allocation).
+ * allocation). A chart per application value the allocations report (average
+ * and peak per allocation).
  *
  *   <Metrics::TaskGroupHistory @namespace="default" @job="api" @group="web"
  *     @reservedCPU={{500}} @reservedMemory={{256}} />
@@ -52,6 +53,7 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   @tracked range = '1h';
   @tracked history = {};
   @tracked summary = null;
+  @tracked apps = [];
   @tracked state = 'loading'; // loading, ready, disabled, forbidden, error
   @tracked error = null;
 
@@ -87,6 +89,16 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       const history = {};
       names.forEach((name, i) => (history[name] = results[i]));
       this.history = history;
+      const appNames = yield this.appNames();
+      const appResults = yield Promise.all(
+        appNames.map((name) =>
+          this.fetch('history', { ...base, metric: `norca.group.app.${name}` })
+        )
+      );
+      this.apps = appNames.map((name, i) => ({
+        name,
+        history: appResults[i],
+      }));
       this.summary = yield this.fetch('summary', {
         namespace: this.args.namespace,
         job: this.args.job,
@@ -98,6 +110,58 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       this.state = e instanceof MetricsForbidden ? 'forbidden' : 'error';
       this.error = e.message;
     }
+  }
+
+  // The names of the application values the group's allocations report, from
+  // the series list. A list the token may not read, or that fails, leaves the
+  // values out: the rest of the card does not depend on it.
+  async appNames() {
+    try {
+      const series = await this.fetch('series');
+      const { namespace, job, group } = this.args;
+      const entry = (series.Groups || []).find(
+        (g) => g.Namespace === namespace && g.JobID === job && g.Group === group
+      );
+      return [...(entry?.App || [])].sort();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  get appCharts() {
+    return this.apps
+      .filter((a) => (a.history?.Points || []).length)
+      .map(({ name, history }) => {
+        const avg = points(history);
+        const peak = points(history, 'Max');
+        const last = avg.length ? avg[avg.length - 1][1] : 0;
+        return {
+          name,
+          summary: `Latest average of ${name}: ${last}. Peak in the range: ${Math.max(
+            ...peak.map((p) => p[1])
+          )}.`,
+          option: this.axisOption(
+            [
+              {
+                name: 'Average',
+                type: 'line',
+                showSymbol: false,
+                lineStyle: { width: 1.5 },
+                data: avg,
+              },
+              {
+                name: 'Peak',
+                type: 'line',
+                showSymbol: false,
+                lineStyle: { width: 0 },
+                areaStyle: { opacity: 0.2 },
+                data: peak,
+              },
+            ],
+            { type: 'value' }
+          ),
+        };
+      });
   }
 
   // The servers sample the allocations also of task groups whose clients
@@ -113,7 +177,7 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   }
 
   get isEmpty() {
-    return !this.hasUsage && !this.hasAllocations;
+    return !this.hasUsage && !this.hasAllocations && !this.appCharts.length;
   }
 
   // Swap only from the drivers that measure it: no points, no line.

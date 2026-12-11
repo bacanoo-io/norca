@@ -220,6 +220,69 @@ module('Integration | Component | Metrics history', function (hooks) {
     );
   });
 
+  test('the task group history draws a chart per application value', async function (assert) {
+    this.server.metricsGroups = [
+      {
+        Namespace: 'default',
+        JobID: 'api',
+        Group: 'web',
+        App: ['inflight', 'queue.depth'],
+        Scaled: false,
+      },
+      // another group's values are not drawn
+      {
+        Namespace: 'default',
+        JobID: 'api',
+        Group: 'worker',
+        App: ['jobs'],
+        Scaled: false,
+      },
+    ];
+    await render(taskGroup);
+    await waitFor('[data-test-app-metric="inflight"]');
+
+    assert.dom('[data-test-app-metric="inflight"]').exists({ count: 1 });
+    assert.dom('[data-test-app-metric="queue.depth"]').exists({ count: 1 });
+    assert.dom('[data-test-app-metric="jobs"]').doesNotExist();
+    const urls = requests(this.server, '/v1/metrics/history');
+    assert.ok(
+      urls.some(
+        (url) =>
+          url.includes('metric=norca.group.app.inflight') &&
+          url.includes('job=api') &&
+          url.includes('group=web')
+      ),
+      'the history of the value is read'
+    );
+  });
+
+  test('a group without application values has no such chart', async function (assert) {
+    await render(taskGroup);
+    await waitFor('[data-test-usage-cpu]');
+    assert.dom('[data-test-app-metric]').doesNotExist();
+  });
+
+  test('the scaling history draws the store series of the checks', async function (assert) {
+    await render(
+      hbs`<Metrics::ScalingHistory @namespace="default" @job="api" @group="web" @checkMetrics={{array "norca.group.app.inflight" "norca.group.cpu"}} />`
+    );
+    await waitFor('[data-test-scaling-history-chart]');
+
+    const urls = requests(this.server, '/v1/metrics/history');
+    assert.ok(
+      urls.some((url) => url.includes('metric=norca.group.app.inflight')),
+      'the series of a check is read'
+    );
+    assert
+      .dom('[data-test-scaling-history-chart] [data-test-chart-summary]')
+      .includesText('inflight');
+    assert.strictEqual(
+      urls.filter((url) => url.includes('metric=norca.group.cpu')).length,
+      1,
+      'the CPU series of the chart is not read twice'
+    );
+  });
+
   test('the cluster capacity offers the datacenters and node pools', async function (assert) {
     await render(hbs`<Metrics::ClusterHistory />`);
     await waitFor('[data-test-cluster-history-chart]');

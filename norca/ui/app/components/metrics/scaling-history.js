@@ -13,12 +13,25 @@ import { points, MetricsForbidden } from 'nomad-ui/utils/metrics-history';
  * of the allocation, against its running allocations: whether the scaling
  * relieved the load.
  *
+ * With @checkMetrics (store series, see checkSeries) the series the checks
+ * of the policy read are drawn too, on an axis of their own.
+ *
  *   <Metrics::ScalingHistory @namespace="default" @job="api" @group="web" />
  */
 export default class MetricsScalingHistory extends MetricsComponent {
   @tracked history = {};
   @tracked state = 'loading'; // loading, ready, disabled, forbidden, error
   @tracked error = null;
+  @tracked checked = [];
+
+  // The store series the checks of the policy read, less the usage series
+  // this chart draws anyway.
+  get checkMetrics() {
+    const drawn = ['norca.group.cpu', 'norca.group.memory'];
+    return [...new Set(this.args.checkMetrics || [])].filter(
+      (metric) => !drawn.includes(metric)
+    );
+  }
 
   constructor() {
     super(...arguments);
@@ -35,11 +48,13 @@ export default class MetricsScalingHistory extends MetricsComponent {
       max_points: 240,
     };
     try {
-      const [cpu, memory, running] = yield Promise.all(
+      const checks = this.checkMetrics;
+      const [cpu, memory, running, ...checked] = yield Promise.all(
         [
           'norca.group.cpu',
           'norca.group.memory',
           'norca.group.allocs_running',
+          ...checks,
         ].map((metric) => this.fetch('history', { ...base, metric }))
       );
       if (!cpu.Enabled) {
@@ -47,6 +62,11 @@ export default class MetricsScalingHistory extends MetricsComponent {
         return;
       }
       this.history = { cpu, memory, running };
+      this.checked = checks.map((metric, i) => ({
+        metric,
+        name: metric.replace(/^norca\.group\./, ''),
+        history: checked[i],
+      }));
       this.state = 'ready';
     } catch (e) {
       this.state = e instanceof MetricsForbidden ? 'forbidden' : 'error';
@@ -75,6 +95,10 @@ export default class MetricsScalingHistory extends MetricsComponent {
           minInterval: 1,
           splitLine: { show: false },
         },
+        // The values of the checks have their own unit.
+        ...(this.checked.length
+          ? [{ type: 'value', splitLine: { show: false }, offset: 48 }]
+          : []),
       ],
       series: [
         {
@@ -100,6 +124,14 @@ export default class MetricsScalingHistory extends MetricsComponent {
           lineStyle: { width: 2 },
           data: points(h.running),
         },
+        ...this.checked.map((c) => ({
+          name: `Check: ${c.name}`,
+          type: 'line',
+          yAxisIndex: 2,
+          showSymbol: false,
+          lineStyle: { width: 1.5, type: 'dashed' },
+          data: points(c.history),
+        })),
       ],
     };
   }
@@ -110,6 +142,8 @@ export default class MetricsScalingHistory extends MetricsComponent {
       points(this.history.memory)
     )}% of the allocation, ${last(
       points(this.history.running)
-    )} running allocations.`;
+    )} running allocations.${this.checked
+      .map((c) => ` Check ${c.name}: ${last(points(c.history))}.`)
+      .join('')}`;
   }
 }

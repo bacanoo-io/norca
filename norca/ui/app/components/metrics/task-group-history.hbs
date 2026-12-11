@@ -47,6 +47,19 @@
           {{this.allocationsSummary}}
         </Ui::Chart>
       {{/if}}
+      {{#if this.appCharts.length}}
+        <h3 class="h4 mt-3 mb-2">Application values</h3>
+        <div class="row row-cards">
+          {{#each this.appCharts as |app|}}
+            <div class="col-lg-6">
+              <h4 class="h5 mb-2 font-monospace">{{app.name}}</h4>
+              <Ui::Chart @label="Application value {{app.name}} of {{@group}} over time" @option={{app.option}} @height={{200}} data-test-app-metric={{app.name}}>
+                {{app.summary}}
+              </Ui::Chart>
+            </div>
+          {{/each}}
+        </div>
+      {{/if}}
       {{#if this.rightSizing}}
         <h3 class="h4 mt-3 mb-2">Right-sizing</h3>
         <Ui::Table

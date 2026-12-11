@@ -11,6 +11,7 @@ import { allowsNamespace } from 'nomad-ui/utils/norca-acl';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { checkSeries } from 'nomad-ui/utils/check-series';
 import {
   getPolicy,
   jobScale,
@@ -149,6 +150,16 @@ export default class ScalingPolicy extends Component {
         .join(': '),
       metric: c.Query || c.Metric || '–',
     }));
+  }
+
+  // The series of the metrics store the checks read: the application values
+  // and the usage of the group. The queries of the plugin-based scaling
+  // name none.
+  get checkMetrics() {
+    const metrics = (this.policy?.Checks || [])
+      .map((c) => checkSeries(c.Query || c.Metric))
+      .filter(Boolean);
+    return [...new Set(metrics)];
   }
 
   get events() {
