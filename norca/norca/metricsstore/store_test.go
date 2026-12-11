@@ -294,7 +294,7 @@ func TestStore_Downsample(t *testing.T) {
 func TestStore_MaxSeries(t *testing.T) {
 	ci.Parallel(t)
 	cfg := testConfig(t.TempDir())
-	cfg.MaxSeries = seriesPerGroup
+	cfg.MaxSeries = withReserve(seriesPerGroup) // groups that are not scaled stop 5 percent earlier
 	s := openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
 

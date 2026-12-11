@@ -36,13 +36,13 @@ type Point struct {
 // (DefaultMaxPoints when 0). Steps without stored points are left out.
 func (s *Store) Query(key GroupKey, metric string, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
 	if _, ok := appName(metric); ok {
-		return s.query(metric, key.labels(), false, from, to, maxPoints)
+		return s.query(metric, key.labels(), false, false, from, to, maxPoints)
 	}
 	idx := metricIndex(metric)
 	if idx < 0 {
 		return nil, 0, errUnknownMetric(metric)
 	}
-	return s.query(metric, key.labels(), groupMetricDefs[idx].kind == kindCounter, from, to, maxPoints)
+	return s.query(metric, key.labels(), groupMetricDefs[idx].kind == kindCounter, false, from, to, maxPoints)
 }
 
 func errUnknownMetric(metric string) error {
@@ -50,8 +50,10 @@ func errUnknownMetric(metric string) error {
 }
 
 // query reads and downsamples the series <metric>.avg and <metric>.max of
-// labels; counter sums the averages of a step.
-func (s *Store) query(metric string, labels []tstorage.Label, counter bool, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
+// labels; counter sums the averages of a step. A single-value series is
+// stored under the plain metric name, and its average and maximum are the
+// values of the step.
+func (s *Store) query(metric string, labels []tstorage.Label, counter, single bool, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
 	if !from.Before(to) {
 		return nil, 0, errors.New("from must be before to")
 	}
@@ -70,11 +72,17 @@ func (s *Store) query(metric string, labels []tstorage.Label, counter bool, from
 	if start == end {
 		end++
 	}
-	avg, err := s.selectPoints(metric+".avg", labels, start, end)
-	if err != nil {
-		return nil, 0, err
+	var avg, mx []*tstorage.DataPoint
+	var err error
+	if single {
+		avg, err = s.selectPoints(metric, labels, start, end)
+		mx = avg
+	} else {
+		avg, err = s.selectPoints(metric+".avg", labels, start, end)
+		if err == nil {
+			mx, err = s.selectPoints(metric+".max", labels, start, end)
+		}
 	}
-	mx, err := s.selectPoints(metric+".max", labels, start, end)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -90,8 +90,8 @@ func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values 
 				s.droppedNames.Add(1)
 				continue
 			}
-			if s.cfg.MaxSeries > 0 && base+2 > s.cfg.MaxSeries {
-				s.droppedScaledSeries.Add(1)
+			if !s.admitAtLocked(base, 2, true) {
+				s.refusedLocked(true)
 				continue
 			}
 			if gs.app == nil {

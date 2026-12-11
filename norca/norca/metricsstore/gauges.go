@@ -418,7 +418,15 @@ var gaugeLabels = map[string][]string{
 	MetricCSICapacityAvailable: {"plugin", "topology"},
 	MetricCSIMaximumVolumeSize: {"plugin", "topology"},
 	MetricCSIMinimumVolumeSize: {"plugin", "topology"},
+
+	MetricScalingDesired:  scalingTargetLabels,
+	MetricScalingRunning:  scalingTargetLabels,
+	MetricScalingObserved: scalingTargetLabels,
+	MetricScalingHeld:     append(slices.Clone(scalingTargetLabels), "reason"),
 }
+
+// scalingTargetLabels are the labels of the scaling metrics that count.
+var scalingTargetLabels = []string{"ns", "job", "group", "policy", "kind", "name"}
 
 // GaugeMetrics are the gauge metrics, sorted.
 var GaugeMetrics = slices.Sorted(maps.Keys(gaugeLabels))
@@ -489,7 +497,8 @@ func (s *Store) gaugeWindowLocked(ts int64) (map[string]gaugeValue, int64) {
 // gaugeSeriesLocked returns the key of the series of a gauge metric with the
 // labels, adds the series if it is new, and notes a point in the window that
 // starts at start; false for an unknown metric or a new series beyond
-// max_series. s.mu is held.
+// max_series (the scaling series may use the reserve, see admitAtLocked).
+// s.mu is held.
 func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start int64) (string, bool) {
 	names, ok := gaugeLabels[metric]
 	if !ok {
@@ -497,9 +506,13 @@ func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start
 	}
 	key := gaugeKey(metric, labels)
 	if _, ok := s.gauges[key]; !ok {
-		if s.cfg.MaxSeries > 0 && s.seriesCountLocked()+2 > s.cfg.MaxSeries {
-			s.droppedGroups.Add(1)
+		scaled := scalingGauge(metric)
+		if !s.admitLocked(gaugeSeriesCount(metric), scaled) {
+			s.refusedLocked(scaled)
 			return "", false
+		}
+		if SingleValueGauge(metric) {
+			s.singleGauges++
 		}
 		own := make(map[string]string, len(names))
 		for _, name := range names {
@@ -601,6 +614,10 @@ func (s *Store) gaugeRowsLocked(limit, interval int64) []tstorage.Row {
 				continue
 			}
 			labels := gaugeTSLabels(series.Metric, series.Labels)
+			if SingleValueGauge(series.Metric) {
+				rows = append(rows, tstorage.Row{Metric: series.Metric, Labels: labels, DataPoint: tstorage.DataPoint{Timestamp: start, Value: v.sum / v.weight}})
+				continue
+			}
 			rows = append(rows,
 				tstorage.Row{Metric: series.Metric + ".avg", Labels: labels, DataPoint: tstorage.DataPoint{Timestamp: start, Value: v.sum / v.weight}},
 				tstorage.Row{Metric: series.Metric + ".max", Labels: labels, DataPoint: tstorage.DataPoint{Timestamp: start, Value: v.max}})
@@ -627,5 +644,5 @@ func (s *Store) QueryGauge(metric string, labels map[string]string, from, to tim
 	if _, ok := gaugeLabels[metric]; !ok {
 		return nil, 0, errUnknownMetric(metric)
 	}
-	return s.query(metric, gaugeTSLabels(metric, labels), false, from, to, maxPoints)
+	return s.query(metric, gaugeTSLabels(metric, labels), false, SingleValueGauge(metric), from, to, maxPoints)
 }

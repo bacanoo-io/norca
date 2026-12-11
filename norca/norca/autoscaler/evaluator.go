@@ -317,9 +317,34 @@ func (r *runner) evaluate(ctx context.Context, c *compiledPolicy) error {
 	}
 	// A policy whose target is gone has no status: it goes away with it.
 	if eval.Outcome != outcomeTargetGone {
-		r.status.record(c.policy.ID, c.key, eval)
+		target := scalingTarget{key: c.key}
+		if c.object != nil {
+			target.objectKind = structs.ObjectKindRef(c.object.group, c.object.kind)
+			target.objectName = c.object.name
+		}
+		r.status.recordTarget(c.policy.ID, target, eval)
 	}
 	return err
+}
+
+// observedInstances is the average number of running instances over the
+// longest window the checks of a policy read, nil when it cannot be told.
+func observedInstances(c *compiledPolicy, pop population, now time.Time) *float64 {
+	if pop.average == nil {
+		return nil
+	}
+	var window, offset time.Duration
+	for _, check := range c.policy.Checks {
+		if !check.QueryInstant && check.QueryWindow > window {
+			window, offset = check.QueryWindow, check.QueryWindowOffset
+		}
+	}
+	to := now.Add(-offset)
+	avg, ok := pop.average(to.Add(-window), to)
+	if !ok {
+		return nil
+	}
+	return &avg
 }
 
 // outcomeTargetGone is the outcome of an evaluation that found no target; it
@@ -426,6 +451,7 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// two differ, and a result taken against the running count would ask
 	// again for what is already on its way, or take it back.
 	pop := population{desired: t.desired, running: t.status.Count, average: t.runningAverage}
+	eval.Observed = observedInstances(c, pop, now)
 	action, check, err := r.calculateNewCount(ctx, c, pop, eval)
 	if err != nil {
 		return fmt.Errorf("unable to execute policy: %w", err)

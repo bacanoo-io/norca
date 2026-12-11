@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package autoscaler
+
+import "slices"
+
+// ScalingSample is the state of a scaled target at the last evaluation of its
+// policy: what the metrics store keeps as the scaling series.
+type ScalingSample struct {
+	PolicyID  string
+	Namespace string
+	Job       string
+	Group     string
+
+	// Kind ("group/Kind") and Name are those of the custom object the policy
+	// scales; empty for a task group.
+	Kind string
+	Name string
+
+	Desired int64
+	Running int64
+
+	// Observed is nil while it is not known.
+	Observed *float64
+
+	// HoldReason is why the evaluation was held; empty when it was not.
+	HoldReason string
+}
+
+// ScalingSamples returns the last evaluation of every policy that has one, by
+// policy ID. It is empty while the autoscaler does not run on this server.
+func (a *Autoscaler) ScalingSamples() []ScalingSample {
+	r := a.runner.Load()
+	if r == nil {
+		return nil
+	}
+	return r.status.samples()
+}
+
+// samples is ScalingSamples of the book.
+func (b *statusBook) samples() []ScalingSample {
+	b.l.Lock()
+	defer b.l.Unlock()
+	out := make([]ScalingSample, 0, len(b.last))
+	for id, eval := range b.last {
+		target := b.targets[id]
+		s := ScalingSample{
+			PolicyID:  id,
+			Namespace: target.key.namespace,
+			Job:       target.key.job,
+			Group:     target.key.group,
+			Kind:      target.objectKind,
+			Name:      target.objectName,
+			Desired:   eval.Desired,
+			Running:   eval.Running,
+			Observed:  copyFloat(eval.Observed),
+		}
+		if eval.Outcome == OutcomeHeld {
+			s.HoldReason = eval.HoldReason
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(x, y ScalingSample) int {
+		switch {
+		case x.PolicyID < y.PolicyID:
+			return -1
+		case x.PolicyID > y.PolicyID:
+			return 1
+		}
+		return 0
+	})
+	return out
+}

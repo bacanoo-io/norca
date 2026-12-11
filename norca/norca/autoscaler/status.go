@@ -83,6 +83,12 @@ type Evaluation struct {
 	Desired int64
 	Running int64
 
+	// Observed is the average number of running instances over the window
+	// the checks looked at; nil when that cannot be told (an object target,
+	// a window beyond what the allocations tell) or the evaluation was held
+	// before the checks.
+	Observed *float64
+
 	Checks []CheckEvaluation
 
 	// Count is the result of the checks and Direction where it lies from
@@ -124,6 +130,16 @@ type statusBook struct {
 	l     sync.Mutex
 	last  map[string]*Evaluation
 	holds map[string]*policyHold
+	// targets are what the policies in last scale, for the scaling series.
+	targets map[string]scalingTarget
+}
+
+// scalingTarget is what a policy scales: its task group key, and for a custom
+// object the kind ("group/Kind") and the name of the object.
+type scalingTarget struct {
+	key        targetKey
+	objectKind string
+	objectName string
 }
 
 func newStatusBook(holdWarn time.Duration, publish EventPublisher) *statusBook {
@@ -135,12 +151,19 @@ func newStatusBook(holdWarn time.Duration, publish EventPublisher) *statusBook {
 		publish:  publish,
 		last:     map[string]*Evaluation{},
 		holds:    map[string]*policyHold{},
+		targets:  map[string]scalingTarget{},
 	}
 }
 
-// record stores the evaluation of a policy and publishes the events of its
-// hold.
+// record stores the evaluation of a policy that scales a task group and
+// publishes the events of its hold.
 func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
+	b.recordTarget(policyID, scalingTarget{key: key}, eval)
+}
+
+// recordTarget is record for a policy with the given target.
+func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *Evaluation) {
+	key := target.key
 	if eval.Direction == "" {
 		eval.Direction = "none"
 	}
@@ -164,6 +187,7 @@ func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
 		}
 	}
 	b.last[policyID] = eval
+	b.targets[policyID] = target
 	b.l.Unlock()
 
 	if b.publish == nil {
@@ -206,7 +230,16 @@ func (b *statusBook) get(policyID string) *Evaluation {
 	}
 	out := *eval
 	out.Checks = append([]CheckEvaluation(nil), eval.Checks...)
+	out.Observed = copyFloat(eval.Observed)
 	return &out
+}
+
+func copyFloat(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // forget drops a policy that is gone.
@@ -215,4 +248,5 @@ func (b *statusBook) forget(policyID string) {
 	defer b.l.Unlock()
 	delete(b.last, policyID)
 	delete(b.holds, policyID)
+	delete(b.targets, policyID)
 }

@@ -6,6 +6,7 @@ package norca
 import (
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -126,6 +127,17 @@ func (s *Server) sampleGauges(now time.Time) ([]metricsstore.Gauge, error) {
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbysReady, Value: float64(ready)},
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbyPromotions, Value: float64(promotions)},
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbyDemotions, Value: float64(demotions)})
+
+		// The scaled targets of the autoscaler, which runs on the leader.
+		if s.autoscaler != nil {
+			var scaling []metricsstore.Gauge
+			scaling, s.scalingHeld = scalingGauges(s.autoscaler.ScalingSamples(), s.scalingHeld)
+			gauges = append(gauges, scaling...)
+		}
+	} else {
+		// Not the leader (any more): the scaling series stop, and a later
+		// term as leader starts without the holds of this one.
+		s.scalingHeld = nil
 	}
 
 	quotas, err := s.sampleQuotas(snap, live)
@@ -328,4 +340,42 @@ func emptyGroupGauges(snap *state.StateSnapshot, cluster map[[3]string]*capacity
 		}
 	}
 	return gauges
+}
+
+// scalingGauges returns the scaling series of the scaled targets: the count
+// asked for, the count that runs, the average that ran (when it is known), and
+// the hold of the policy. A hold is 1 for the reason it lasts; in the sample
+// after it ended it is 0 once, and then it has no gauge. prevHeld is the hold
+// reason by policy ID of the previous sample, and the second result is what
+// to pass in the next sample.
+func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string]string) ([]metricsstore.Gauge, map[string]string) {
+	held := make(map[string]string, len(samples))
+	gauges := make([]metricsstore.Gauge, 0, 4*len(samples))
+	for _, sample := range samples {
+		labels := func(extra ...string) map[string]string {
+			l := map[string]string{
+				"ns": sample.Namespace, "job": sample.Job, "group": sample.Group, "policy": sample.PolicyID,
+				"kind": sample.Kind, "name": sample.Name,
+			}
+			if len(extra) > 0 {
+				l["reason"] = extra[0]
+			}
+			return l
+		}
+		gauges = append(gauges,
+			metricsstore.Gauge{Metric: metricsstore.MetricScalingDesired, Labels: labels(), Value: float64(sample.Desired)},
+			metricsstore.Gauge{Metric: metricsstore.MetricScalingRunning, Labels: labels(), Value: float64(sample.Running)})
+		if sample.Observed != nil {
+			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingObserved, Labels: labels(), Value: *sample.Observed})
+		}
+		// The hold that ended, or changed its reason, is set to 0 once.
+		if reason, was := prevHeld[sample.PolicyID]; was && reason != sample.HoldReason {
+			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 0})
+		}
+		if sample.HoldReason != "" {
+			held[sample.PolicyID] = sample.HoldReason
+			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(sample.HoldReason), Value: 1})
+		}
+	}
+	return gauges, held
 }

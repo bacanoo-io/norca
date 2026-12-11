@@ -150,6 +150,9 @@ type Store struct {
 	// not written yet by window start.
 	gauges       map[string]GaugeSeries
 	gaugePending map[int64]map[string]gaugeValue
+	// singleGauges is the number of gauge series stored as one series (see
+	// SingleValueGauge); the others are two.
+	singleGauges int
 
 	// groupLast and gaugeLast are the start of the newest window with a
 	// point of each task group and gauge series (Unix seconds): a series
@@ -169,8 +172,8 @@ type Store struct {
 	droppedGroups    atomic.Uint64
 	duplicateReports atomic.Uint64
 	// droppedNames counts the application values beyond the names of a
-	// group's cap, droppedScaledSeries the series of a scaled group refused
-	// at max_series.
+	// group's cap, droppedScaledSeries the series of the scaled groups and
+	// of the scaling gauges refused at max_series.
 	droppedNames        atomic.Uint64
 	droppedScaledSeries atomic.Uint64
 
@@ -288,8 +291,9 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 		gs, known := s.series[key]
 		count := s.seriesCountLocked()
 		if !known {
-			if s.cfg.MaxSeries > 0 && count+seriesPerGroup > s.cfg.MaxSeries {
-				s.droppedGroups.Add(1)
+			scaled := s.Scaled(key)
+			if !s.admitAtLocked(count, seriesPerGroup, scaled) {
+				s.refusedLocked(scaled)
 				continue
 			}
 			gs = &groupSeries{}
@@ -365,8 +369,9 @@ func (s *Store) RecordAllocs(at time.Time, groups map[GroupKey]AllocCounts) {
 			if !n.active() {
 				continue
 			}
-			if s.cfg.MaxSeries > 0 && s.seriesCountLocked()+seriesPerGroup > s.cfg.MaxSeries {
-				s.droppedGroups.Add(1)
+			scaled := s.Scaled(key)
+			if !s.admitLocked(seriesPerGroup, scaled) {
+				s.refusedLocked(scaled)
 				continue
 			}
 			s.series[key] = &groupSeries{}
@@ -568,7 +573,10 @@ func (s *Store) forget(now time.Time) int {
 		}
 		delete(s.gauges, key)
 		delete(s.gaugeLast, key)
-		n += 2
+		n += gaugeSeriesCount(g.Metric)
+		if SingleValueGauge(g.Metric) {
+			s.singleGauges--
+		}
 	}
 	if n > 0 {
 		s.seriesDirty = true
@@ -939,6 +947,9 @@ func (s *Store) loadSeries() error {
 	for _, g := range saved.Gauges {
 		if _, ok := gaugeLabels[g.Metric]; ok {
 			key := gaugeKey(g.Metric, g.Labels)
+			if _, dup := s.gauges[key]; !dup && SingleValueGauge(g.Metric) {
+				s.singleGauges++
+			}
 			s.gauges[key] = g
 			s.gaugeLast[key] = lastOr(key)
 		}
@@ -990,7 +1001,7 @@ type savedSeries struct {
 
 // seriesCountLocked is the number of series; s.mu is held.
 func (s *Store) seriesCountLocked() int {
-	return len(s.series)*seriesPerGroup + 2*s.appNames + 2*len(s.gauges)
+	return len(s.series)*seriesPerGroup + 2*s.appNames + 2*len(s.gauges) - s.singleGauges
 }
 
 // saveSeries writes the series when they changed, atomically.
@@ -1074,8 +1085,10 @@ type Status struct {
 	DroppedReports uint64
 	DroppedGroups  uint64
 	// DroppedNames counts the application values left out because their
-	// group has the most names already, DroppedScaledSeries those left out at
-	// max_series.
+	// group has the most names already, DroppedScaledSeries the series of the
+	// scaled groups (their usage and application values) and of the scaling
+	// gauges left out at max_series. The other groups and gauges are left
+	// out 5 percent of max_series earlier, and counted in DroppedGroups.
 	DroppedNames        uint64
 	DroppedScaledSeries uint64
 	// DuplicateReports counts the reports a stream delivered again.
