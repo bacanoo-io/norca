@@ -248,8 +248,9 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 // steerRevertBoundPolicies authorizes a request that steers the automatic
 // revert of a job (review finding JOG-17, option C): marking a version
 // stable or unstable (Job.Stable), failing a deployment (Deployment.Fail),
-// or setting the health of its allocations (Deployment.SetAllocHealth). For
-// a job with ACL policies bound to it, such a request needs a token that
+// setting the health of its allocations (Deployment.SetAllocHealth), or
+// promoting its canaries (Deployment.Promote). For a job with ACL policies
+// bound to it, such a request needs a token that
 // holds them, or a management token, as a registration that changes the
 // job does (checkJobBoundPolicies): the revert registers a stable version
 // again without a token, and with the server option
@@ -260,7 +261,8 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 // ask of a registration (steerRevertScalingNamespaces); canRevert decides
 // that for the job's current version, and nil means it can. mark is the
 // stability change the request makes (Job.Stable) or can bring about (the
-// success of a deployment reported healthy), nil otherwise. It returns nil
+// success of a deployment reported healthy or promoted), nil otherwise. It
+// returns nil
 // for a job that doesn't exist; the caller reports that.
 func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl.ACL,
 	identity *structs.AuthenticatedIdentity, namespace, jobID string, mark *stabilityMark, canRevert revertCheck) error {
@@ -305,9 +307,10 @@ func failureReverts(d *structs.Deployment) revertCheck {
 	}
 }
 
-// stabilityReverts is the revertCheck of Job.Stable, and of a
-// Deployment.SetAllocHealth with healthy allocations only, whose success
-// marks the deployment's version stable: the flags choose the
+// stabilityReverts is the revertCheck of Job.Stable, and of
+// Deployment.Promote and a Deployment.SetAllocHealth with healthy
+// allocations only, whose success marks the deployment's version stable:
+// the flags choose the
 // version a revert registers, and a revert can follow when the job's
 // current version has auto_revert, or an active deployment of the job has
 // it (a deployment of an older version may still run). Otherwise no revert

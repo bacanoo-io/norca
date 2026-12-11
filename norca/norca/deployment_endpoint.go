@@ -261,10 +261,21 @@ func (d *Deployment) Promote(args *structs.DeploymentPromoteRequest, reply *stru
 	}
 
 	// Check namespace submit-job permissions
-	if aclObj, err := d.srv.ResolveACL(args); err != nil {
+	aclObj, err := d.srv.ResolveACL(args)
+	if err != nil {
 		return err
 	} else if aclObj != nil && !aclObj.AllowNsOp(deploy.Namespace, acl.NamespaceCapabilitySubmitJob) {
 		return structs.ErrPermissionDenied
+	}
+
+	// A promotion can make the deployment succeed, which marks its version
+	// stable (Norca, JOG-17): it is checked as Job.Stable of that version,
+	// as healthy allocations are in SetAllocHealth. For a deployment of the
+	// current version that moves the revert target to the job itself, which
+	// reverts nothing.
+	mark := &stabilityMark{version: deploy.JobVersion, stable: true}
+	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, mark, stabilityReverts(snap)); err != nil {
+		return err
 	}
 
 	if !deploy.Active() {

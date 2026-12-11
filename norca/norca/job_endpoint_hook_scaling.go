@@ -252,7 +252,7 @@ type stabilityMark struct {
 }
 
 // steerRevertScalingNamespaces authorizes a request that steers the
-// automatic revert of a job (Job.Stable, Deployment.Fail,
+// automatic revert of a job (Job.Stable, Deployment.Fail, Deployment.Promote,
 // Deployment.SetAllocHealth, Job.Register of a version that arms
 // auto_revert, and Job.Scale that starts a deployment of such a version)
 // for the scaling policies of the version the

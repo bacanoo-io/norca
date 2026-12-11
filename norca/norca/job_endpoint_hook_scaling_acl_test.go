@@ -14,6 +14,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -1178,6 +1179,68 @@ func TestDeployment_ScalingNamespace_HealthyMarksStable(t *testing.T) {
 		`" would register version 0 again: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
 	mustPassGuard(t, healthy(older, readOtherToken.SecretID))
 	mustPassGuard(t, healthy(current, submitToken.SecretID))
+}
+
+// TestDeployment_ScalingNamespace_PromoteMarksStable checks that
+// Deployment.Promote, which can make the deployment succeed and so mark its
+// version stable, is checked like Job.Stable of that version: promoting the
+// healthy canaries of a superseded deployment moves the revert target of an
+// armed job, promoting those of the current version's deployment does not.
+func TestDeployment_ScalingNamespace_PromoteMarksStable(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token}
+	}
+
+	// v0 reads the other namespace; v1, the current version, does not and
+	// has auto_revert. Nothing is stable.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	register, _, _ := scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Update.AutoRevert = true
+	register, _, _ = scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+
+	// Each version has an active deployment with one healthy canary.
+	index, err := st.LatestIndex()
+	must.NoError(t, err)
+	deployment := func(version uint64) *structs.Deployment {
+		v, err := st.JobByIDAndVersion(nil, job.Namespace, job.ID, version)
+		must.NoError(t, err)
+		d := mock.Deployment()
+		d.Namespace, d.JobID, d.JobVersion, d.JobCreateIndex = job.Namespace, job.ID, version, v.CreateIndex
+		canary := mock.Alloc()
+		canary.Namespace, canary.JobID, canary.Job, canary.TaskGroup = job.Namespace, job.ID, v, "web"
+		canary.DeploymentID = d.ID
+		canary.DeploymentStatus = &structs.AllocDeploymentStatus{Healthy: pointer.Of(true), Canary: true}
+		canary.ClientStatus = structs.AllocClientStatusRunning
+		d.TaskGroups["web"].DesiredCanaries = 1
+		d.TaskGroups["web"].PlacedCanaries = []string{canary.ID}
+		index++
+		must.NoError(t, st.UpsertDeployment(index, d))
+		index++
+		must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{canary}))
+		return d
+	}
+	older, current := deployment(0), deployment(1)
+	promote := func(d *structs.Deployment, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.Promote", &structs.DeploymentPromoteRequest{
+			DeploymentID: d.ID, All: true, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+
+	mustForbidden(t, promote(older, submitToken.SecretID), `Permission denied: the automatic revert of job "`+job.ID+
+		`" would register version 0 again: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
+	must.NoError(t, promote(older, readOtherToken.SecretID))
+	must.NoError(t, promote(current, submitToken.SecretID))
 }
 
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
