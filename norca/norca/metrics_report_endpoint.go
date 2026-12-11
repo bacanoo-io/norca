@@ -62,7 +62,7 @@ func NewMetricsEndpoint(srv *Server, ctx *RPCContext) *Metrics {
 
 // refuse counts a refused report with its reason and returns err.
 func (m *Metrics) refuse(reason string, err error) error {
-	metrics.IncrCounterWithLabels([]string{"metrics", "report", "refused"}, 1,
+	metrics.IncrCounterWithLabels([]string{"server", "metrics", "report", "refused"}, 1,
 		[]metrics.Label{{Name: "reason", Value: reason}})
 	return err
 }

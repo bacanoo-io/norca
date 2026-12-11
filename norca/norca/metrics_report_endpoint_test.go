@@ -47,7 +47,7 @@ func (c *refusalSink) IncrCounterWithLabels(key []string, val float32, labels []
 func (c *refusalSink) refused(reason string) float32 {
 	c.l.Lock()
 	defer c.l.Unlock()
-	return c.counts["metrics.report.refused|reason="+reason]
+	return c.counts["server.metrics.report.refused|reason="+reason]
 }
 
 // installRefusalSink replaces the global metrics sink; a test that calls it
