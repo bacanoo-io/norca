@@ -205,6 +205,13 @@ type MetricsStoreStatus struct {
 	DuplicateReports uint64
 	DroppedGroups    uint64
 
+	// DroppedNames counts the application and reported values left out
+	// because their task group or object has the most names already, and
+	// DroppedScaledSeries the series of scaled task groups and of the scaling
+	// gauges left out at the series limit.
+	DroppedNames        uint64
+	DroppedScaledSeries uint64
+
 	// ForgottenSeries counts the series the store forgot for having no point
 	// within the retention, as they counted toward MaxSeries.
 	ForgottenSeries uint64

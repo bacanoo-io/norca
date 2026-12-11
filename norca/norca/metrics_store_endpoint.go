@@ -344,6 +344,8 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	status.DroppedReports = st.DroppedReports
 	status.DuplicateReports = st.DuplicateReports
 	status.DroppedGroups = st.DroppedGroups
+	status.DroppedNames = st.DroppedNames
+	status.DroppedScaledSeries = st.DroppedScaledSeries
 	status.ForgottenSeries = st.ForgottenSeries
 	status.Retention = st.Retention
 	status.SampleInterval = st.SampleInterval

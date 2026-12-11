@@ -5,6 +5,7 @@ package norca
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -207,6 +208,47 @@ func TestMetricsStore_History(t *testing.T) {
 			return err == nil && len(resp.Points) > 0 && resp.Points[0].Avg == want, err
 		})
 	}
+}
+
+// TestMetricsStore_StatusDroppedCounters checks that the status carries the
+// values left out at the name cap of a group and the series of scaled groups
+// left out at the series limit, as the store counts them.
+func TestMetricsStore_StatusDroppedCounters(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+
+	group := func(name string, app map[string]structs.AppUsageValue) *structs.TaskGroupUsageReport {
+		return &structs.TaskGroupUsageReport{NodeID: "n", Window: 10 * time.Second,
+			Groups: []*structs.TaskGroupUsage{{Namespace: "default", JobID: "api", TaskGroup: name, Allocs: 1, Samples: 5,
+				CPUMHz: structs.TaskGroupUsageValue{Avg: 100, Max: 200}, App: app}}}
+	}
+	app := map[string]structs.AppUsageValue{}
+	for i := range structs.MaxAppMetricsPerGroup + 1 {
+		app[fmt.Sprintf("n%02d", i)] = structs.AppUsageValue{Avg: 1, Max: 1, Samples: 1}
+	}
+	at := time.Now().Add(-time.Minute)
+	s.metricsStore.Ingest(group("web", app), at)
+
+	// A full store refuses the series of a scaled group.
+	cfg := *s.config.MetricsStore
+	cfg.MaxSeries = 1
+	must.NoError(t, s.metricsStore.Reload(&cfg))
+	s.metricsStore.SetScaledGroups(map[metricsstore.GroupKey]struct{}{
+		{Namespace: "default", Job: "api", Group: "db"}: {},
+	})
+	s.metricsStore.Ingest(group("db", nil), at)
+
+	var resp structs.MetricsStoreStatusResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreStatusRPCMethod, &structs.MetricsStoreStatusRequest{
+		QueryOptions: structs.QueryOptions{Region: "global"},
+	}, &resp))
+	must.Eq(t, uint64(1), resp.Status.DroppedNames)
+	must.Positive(t, resp.Status.DroppedScaledSeries)
+	must.LessEq(t, s.metricsStore.Status().DroppedScaledSeries, resp.Status.DroppedScaledSeries)
 }
 
 // TestMetricsStore_Disabled checks the answers of a server without the

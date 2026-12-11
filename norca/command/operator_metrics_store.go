@@ -185,6 +185,8 @@ func formatMetricsStoreStatus(st *api.MetricsStoreStatus) string {
 		fmt.Sprintf("Dropped Reports|%d", st.DroppedReports),
 		fmt.Sprintf("Duplicate Reports|%d", st.DuplicateReports),
 		fmt.Sprintf("Dropped Groups|%d", st.DroppedGroups),
+		fmt.Sprintf("Dropped Names|%d", st.DroppedNames),
+		fmt.Sprintf("Dropped Scaled Series|%d", st.DroppedScaledSeries),
 		fmt.Sprintf("Forgotten Series|%d", st.ForgottenSeries),
 	})
 	if h := st.Hosts; h != nil {
