@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/rpc"
+	"strings"
 	"testing"
 	"time"
 
@@ -111,6 +112,28 @@ func mustForbidden(t *testing.T, err error, msg string) {
 	t.Helper()
 	must.ErrorContains(t, err, "403,"+msg)
 	must.StrHasSuffix(t, msg, err.Error())
+}
+
+// mustPassGuard asserts that a deployment request passed the steering guard:
+// it succeeded, or it got one of the answers that come after the guard, the
+// endpoint's for a deployment that a previous request of the test ended, or
+// the deployment watcher's for the made-up allocation IDs the tests report.
+// Any other error, a refusal of the token included, fails the test.
+func mustPassGuard(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		return
+	}
+	for _, after := range []string{
+		"unknown alloc",
+		structs.ErrDeploymentTerminalNoSetHealth.Error(),
+		structs.ErrDeploymentTerminalNoFail.Error(),
+	} {
+		if strings.Contains(err.Error(), after) {
+			return
+		}
+	}
+	t.Fatalf("expected the request to pass the steering guard, got: %v", err)
 }
 
 // TestJobEndpoint_Register_ScalingCheckNamespace_ACL checks that a check
@@ -624,12 +647,6 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 			DeploymentID: d.ID, UnhealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
 		}, &structs.DeploymentUpdateResponse{})
 	}
-	notDenied := func(err error) {
-		t.Helper()
-		if err != nil {
-			must.StrNotContains(t, err.Error(), "Permission denied")
-		}
-	}
 	denied := `Permission denied: the automatic revert of job "` + job.ID + `" would register version 0 again: ` +
 		`scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
 
@@ -644,12 +661,12 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 
 	// A newer stable version without the read is the target instead.
 	must.NoError(t, stable(1, true, submitToken.SecretID))
-	notDenied(health(submitToken.SecretID))
+	mustPassGuard(t, health(submitToken.SecretID))
 
 	// Marking it unstable again would bring version 0 back.
 	mustForbidden(t, stable(1, false, submitToken.SecretID), denied)
 	must.NoError(t, stable(1, false, readOtherToken.SecretID))
-	notDenied(health(readOtherToken.SecretID))
+	mustPassGuard(t, health(readOtherToken.SecretID))
 
 	// A registration that arms auto_revert lets the deployment of the new
 	// version, when it fails, register version 0 again: it needs the rights
@@ -735,27 +752,21 @@ func TestDeployment_ScalingNamespace_SteerOnlyARevert(t *testing.T) {
 			UnhealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
 		}, &structs.DeploymentUpdateResponse{})
 	}
-	notDenied := func(err error) {
-		t.Helper()
-		if err != nil {
-			must.StrNotContains(t, err.Error(), "Permission denied")
-		}
-	}
 	denied := `Permission denied: the automatic revert of job "` + job.ID + `" would register version 0 again: ` +
 		`scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
 
 	// Healthy allocations cannot fail the deployment.
-	notDenied(healthy(armed, submitToken.SecretID))
+	mustPassGuard(t, healthy(armed, submitToken.SecretID))
 	// An unhealthy allocation, or failing it, reverts the armed deployment.
 	mustForbidden(t, unhealthy(armed, submitToken.SecretID), denied)
 	mustForbidden(t, fail(armed, submitToken.SecretID), denied)
 	// The other deployment reverts nothing when it fails.
-	notDenied(unhealthy(unarmed, submitToken.SecretID))
-	notDenied(fail(unarmed, submitToken.SecretID))
+	mustPassGuard(t, unhealthy(unarmed, submitToken.SecretID))
+	mustPassGuard(t, fail(unarmed, submitToken.SecretID))
 
 	// With read-job in the other namespace every request is allowed.
-	notDenied(healthy(armed, readOtherToken.SecretID))
-	notDenied(unhealthy(armed, readOtherToken.SecretID))
+	mustPassGuard(t, healthy(armed, readOtherToken.SecretID))
+	mustPassGuard(t, unhealthy(armed, readOtherToken.SecretID))
 
 	// The deployment watcher also reverts when the job's current version
 	// has auto_revert in the failed group: then a deployment without it in
@@ -767,9 +778,9 @@ func TestDeployment_ScalingNamespace_SteerOnlyARevert(t *testing.T) {
 	must.NoError(t, register)
 	mustForbidden(t, unhealthy(unarmed, submitToken.SecretID), denied)
 	mustForbidden(t, fail(unarmed, submitToken.SecretID), denied)
-	notDenied(healthy(unarmed, submitToken.SecretID))
+	mustPassGuard(t, healthy(unarmed, submitToken.SecretID))
 
-	notDenied(fail(armed, readOtherToken.SecretID))
+	mustPassGuard(t, fail(armed, readOtherToken.SecretID))
 }
 
 // TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed checks that Job.Stable
@@ -1162,17 +1173,11 @@ func TestDeployment_ScalingNamespace_HealthyMarksStable(t *testing.T) {
 			DeploymentID: d.ID, HealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
 		}, &structs.DeploymentUpdateResponse{})
 	}
-	notDenied := func(err error) {
-		t.Helper()
-		if err != nil {
-			must.StrNotContains(t, err.Error(), "Permission denied")
-		}
-	}
 
 	mustForbidden(t, healthy(older, submitToken.SecretID), `Permission denied: the automatic revert of job "`+job.ID+
 		`" would register version 0 again: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
-	notDenied(healthy(older, readOtherToken.SecretID))
-	notDenied(healthy(current, submitToken.SecretID))
+	mustPassGuard(t, healthy(older, readOtherToken.SecretID))
+	mustPassGuard(t, healthy(current, submitToken.SecretID))
 }
 
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
