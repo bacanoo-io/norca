@@ -63,8 +63,44 @@ func (c *capacity) add(o *capacity) {
 }
 
 // sampleGauges returns the cluster, nodes by state, server health, quota,
-// control plane, server internals and object gauges.
+// control plane, server internals, object and scaling gauges.
 func (s *Server) sampleGauges(now time.Time) ([]metricsstore.Gauge, error) {
+	return sampleGaugesOf(now, s.stateGauges, s.scalingSampleGauges)
+}
+
+// sampleGaugesOf returns the gauges of state, then those of scaling. Scaling
+// is taken last, once nothing can fail any more: taking it hands out the holds
+// latched since the previous sample, and a sample that is not written would
+// lose them.
+func sampleGaugesOf(now time.Time, state func(time.Time) ([]metricsstore.Gauge, error), scaling func() []metricsstore.Gauge) ([]metricsstore.Gauge, error) {
+	gauges, err := state(now)
+	if err != nil {
+		return nil, err
+	}
+	return append(gauges, scaling()...), nil
+}
+
+// scalingSampleGauges returns the gauges of the targets the autoscaler scales,
+// on the leader, where it runs. Taking the samples consumes the holds latched
+// since the previous sample.
+func (s *Server) scalingSampleGauges() []metricsstore.Gauge {
+	if !s.IsLeader() {
+		// Not the leader (any more): the scaling series stop, and a later
+		// term as leader starts without the holds of this one.
+		s.scalingHeld = nil
+		return nil
+	}
+	if s.autoscaler == nil {
+		return nil
+	}
+	var scaling []metricsstore.Gauge
+	scaling, s.scalingHeld = scalingGauges(s.autoscaler.ScalingSamples(), s.scalingHeld)
+	return scaling
+}
+
+// stateGauges returns the gauges sampleGauges takes from the state and from
+// this server, all but the scaling gauges.
+func (s *Server) stateGauges(now time.Time) ([]metricsstore.Gauge, error) {
 	snap, err := s.fsm.State().Snapshot()
 	if err != nil {
 		return nil, err
@@ -128,17 +164,6 @@ func (s *Server) sampleGauges(now time.Time) ([]metricsstore.Gauge, error) {
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbysReady, Value: float64(ready)},
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbyPromotions, Value: float64(promotions)},
 			metricsstore.Gauge{Metric: metricsstore.MetricAutopilotStandbyDemotions, Value: float64(demotions)})
-
-		// The scaled targets of the autoscaler, which runs on the leader.
-		if s.autoscaler != nil {
-			var scaling []metricsstore.Gauge
-			scaling, s.scalingHeld = scalingGauges(s.autoscaler.ScalingSamples(), s.scalingHeld)
-			gauges = append(gauges, scaling...)
-		}
-	} else {
-		// Not the leader (any more): the scaling series stop, and a later
-		// term as leader starts without the holds of this one.
-		s.scalingHeld = nil
 	}
 
 	quotas, err := s.sampleQuotas(snap, live)
