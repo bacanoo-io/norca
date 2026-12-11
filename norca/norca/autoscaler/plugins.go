@@ -10,6 +10,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/apm/nomadapm"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/apm/prometheus"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/external"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/backlog"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/fixedvalue"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/passthrough"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/targetvalue"
@@ -72,6 +73,8 @@ func newPluginHost(logger hclog.Logger, cfg *Config, deps *Deps, external Extern
 			return threshold.NewThresholdPlugin(l)
 		case plugins.InternalStrategyFixedValue:
 			return fixedvalue.NewFixedValuePlugin(l)
+		case plugins.InternalStrategyBacklog:
+			return backlog.NewBacklogPlugin(l)
 		case plugins.InternalStrategyPassThrough:
 			return passthrough.NewPassThroughPlugin(l)
 		}

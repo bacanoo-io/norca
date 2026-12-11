@@ -742,8 +742,10 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) 
 				return nil, fmt.Errorf("failed to get APM for strategy %s: %w", strategyName, err)
 			}
 		}
-		// A value handed on as the count is not a value per instance.
-		if driver == plugins.InternalStrategyPassThrough {
+		// A value handed on as the count is not a value per instance, and a
+		// backlog is one number for the whole group: neither is laid on the
+		// count.
+		if driver == plugins.InternalStrategyPassThrough || driver == plugins.InternalStrategyBacklog {
 			scope = valueScopeUnknown
 		}
 

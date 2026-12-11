@@ -350,6 +350,7 @@ var builtinStrategies = []string{
 	plugins.InternalStrategyThreshold,
 	plugins.InternalStrategyFixedValue,
 	plugins.InternalStrategyPassThrough,
+	plugins.InternalStrategyBacklog,
 }
 
 func isBuiltinAPMDriver(driver string) bool {
