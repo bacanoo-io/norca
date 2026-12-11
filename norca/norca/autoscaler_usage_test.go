@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -306,6 +307,185 @@ func TestBusTelemetry_NoBus(t *testing.T) {
 		WriteRequest: structs.WriteRequest{Region: "global"},
 	}, &regResp))
 	must.Eq(t, time.Duration(0), regResp.TaskGroupUsageInterval)
+}
+
+// reportedServer starts a server with the bus, the metrics store and the
+// built-in autoscaler, and a job whose group web a policy scales (scaled) or
+// not.
+func reportedServer(t *testing.T, scaled bool) (*Server, *structs.Job, func()) {
+	t.Helper()
+	s, cleanup := TestServer(t, func(c *Config) {
+		enableMetricsStore(t)(c)
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+	})
+	testutil.WaitForLeader(t, s.RPC)
+	// The leader creates the telemetry stream, and a message published before
+	// is lost; the server reads it with its consumer, and a message it reads
+	// late is behind the windows already written.
+	js := busJS(t, s)
+	waitBus(t, func() (bool, error) {
+		_, err := js.Consumer(t.Context(), bus.TelemetryStreamName(s.Region()),
+			"norca-usage-"+structs.BusSubjectToken(s.config.NodeID))
+		return err == nil, err
+	})
+	job := scaledTestJob(scaled)
+	must.NoError(t, s.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	waitScaled(t, s, scaledKey(job), scaled)
+	return s, job, cleanup
+}
+
+// reportedPoint waits for the point of a reported series of the group.
+func reportedPoint(t *testing.T, s *Server, key metricsstore.GroupKey, metric string) metricsstore.Point {
+	t.Helper()
+	var pts []metricsstore.Point
+	waitBus(t, func() (bool, error) {
+		var err error
+		pts, _, err = s.metricsStore.Query(key, metric, time.Now().Add(-time.Minute), time.Now().Add(time.Minute), 0)
+		return err == nil && len(pts) == 1, err
+	})
+	return pts[0]
+}
+
+// publishReported publishes a message of reported values on the subject of
+// this server, as Metrics.Report does.
+func publishReported(t *testing.T, s *Server, msg *structs.ReportedMetrics) {
+	t.Helper()
+	nc, err := s.bus.Connect()
+	must.NoError(t, err)
+	defer nc.Close()
+	b, err := json.Marshal(msg)
+	must.NoError(t, err)
+	must.NoError(t, nc.Publish(structs.BusReportedSubject(s.Region(), s.config.NodeID), b))
+	must.NoError(t, nc.Flush())
+}
+
+// TestBusTelemetry_Reported checks that the values an operator reports for a
+// scaled group are stored as norca.group.reported.<name> and handed to the
+// leader's autoscaler.
+func TestBusTelemetry_Reported(t *testing.T) {
+	ci.Parallel(t)
+
+	s, job, cleanup := reportedServer(t, true)
+	defer cleanup()
+	key := scaledKey(job)
+	codec := rpcClient(t, s)
+
+	req := reportRequest(job, "")
+	req.Values = map[string]float64{"queue_depth": 1240}
+	var resp structs.MetricsReportResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp))
+
+	pt := reportedPoint(t, s, key, metricsstore.ReportedMetric("queue_depth"))
+	must.Eq(t, 1240.0, pt.Avg)
+	must.Eq(t, 1240.0, pt.Max)
+	must.True(t, s.autoscaler.HasReported(key, "queue_depth"))
+	for _, g := range s.metricsStore.GroupSeries() {
+		must.Eq(t, []string{"queue_depth"}, g.Reported)
+	}
+}
+
+// TestBusTelemetry_ReportedUnscaledNotStored checks that a report for a group
+// no policy scales is accepted but dropped by every server: no series, no
+// ring, counted with the other values of unscaled groups.
+func TestBusTelemetry_ReportedUnscaledNotStored(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := &counterSink{}
+	conf := metrics.DefaultConfig("")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(metrics.Shutdown)
+
+	s, job, cleanup := reportedServer(t, false)
+	defer cleanup()
+	key := scaledKey(job)
+
+	var resp structs.MetricsReportResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), structs.MetricsReportRPCMethod, reportRequest(job, ""), &resp))
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return sink.count("bus.telemetry.unscaled_values") == 1 }),
+		wait.Timeout(30*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.SliceEmpty(t, s.metricsStore.GroupSeries())
+	must.False(t, s.autoscaler.HasReported(key, "queue_depth"))
+}
+
+// TestBusTelemetry_ReportedStaleAndObject checks the hand-off to the
+// autoscaler: values past their time to live are stored but not handed over,
+// and a message with an object target is dropped and counted.
+func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := &counterSink{}
+	conf := metrics.DefaultConfig("")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(metrics.Shutdown)
+
+	s, job, cleanup := reportedServer(t, true)
+	defer cleanup()
+	key := scaledKey(job)
+	target := structs.MetricsTarget{Job: job.ID, Group: job.TaskGroups[0].Name}
+
+	publishReported(t, s, &structs.ReportedMetrics{
+		Namespace: job.Namespace, Target: target, Values: map[string]float64{"old": 7},
+		TTL: time.Minute, At: time.Now().Add(-10 * time.Minute), Server: s.config.NodeID,
+	})
+	publishReported(t, s, &structs.ReportedMetrics{
+		Namespace: job.Namespace, Target: structs.MetricsTarget{Object: "x"}, Values: map[string]float64{"obj": 1},
+		TTL: time.Minute, At: time.Now(), Server: s.config.NodeID,
+	})
+	publishReported(t, s, &structs.ReportedMetrics{
+		Namespace: job.Namespace, Target: target, Values: map[string]float64{"fresh": 9},
+		TTL: time.Minute, At: time.Now(), Server: s.config.NodeID,
+	})
+
+	// The messages are in order: with the last one handled, the others are.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return s.autoscaler.HasReported(key, "fresh") }),
+		wait.Timeout(30*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.False(t, s.autoscaler.HasReported(key, "old"))
+	pt := reportedPoint(t, s, key, metricsstore.ReportedMetric("old"))
+	must.Eq(t, 7.0, pt.Avg)
+	must.Eq(t, float32(1), sink.count("bus.telemetry.dropped_reported_objects"))
+	for _, g := range s.metricsStore.GroupSeries() {
+		must.Eq(t, []string{"fresh", "old"}, g.Reported)
+	}
+}
+
+func TestReportedTTL(t *testing.T) {
+	ci.Parallel(t)
+
+	def := 3 * autoscaler.DefaultEvaluationInterval
+	for _, tc := range []struct {
+		name string
+		cfg  *autoscaler.Config
+		ttl  time.Duration
+		want time.Duration
+	}{
+		{"the ttl of the message", autoscaler.DefaultConfig(), 2 * time.Minute, 2 * time.Minute},
+		{"default", autoscaler.DefaultConfig(), 0, def},
+		{"default capped by the maximum", &autoscaler.Config{ReportedTTLMax: 10 * time.Second}, 0, 10 * time.Second},
+		{"no config", nil, 0, def},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := &structs.ReportedMetrics{TTL: tc.ttl}
+			must.Eq(t, tc.want, reportedTTL(msg, tc.cfg))
+		})
+	}
+
+	now := time.Now()
+	cfg := autoscaler.DefaultConfig()
+	must.True(t, reportedCurrent(&structs.ReportedMetrics{At: now.Add(-30 * time.Second), TTL: time.Minute}, now, cfg))
+	must.False(t, reportedCurrent(&structs.ReportedMetrics{At: now.Add(-2 * time.Minute), TTL: time.Minute}, now, cfg))
+	must.False(t, reportedCurrent(&structs.ReportedMetrics{TTL: time.Minute}, now, cfg), must.Sprint("no time"))
 }
 
 // autoscalerUsageGroupsForTest returns the number of task groups in the

@@ -318,8 +318,13 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
 // handleTelemetry stores a usage report of the bus in the metrics store and
 // hands it to the autoscaler, which keeps it only on the leader. The node of
 // the report must be the node of the subject, the only subject the node may
-// publish on.
+// publish on. A message on the subject of the servers for reported values
+// (structs.BusReportedSubject) is handled by handleReported instead.
 func (s *Server) handleTelemetry(m jetstream.Msg) {
+	if s.isReportedSubject(m.Subject()) {
+		s.handleReported(m)
+		return
+	}
 	var report structs.TaskGroupUsageReport
 	if err := json.Unmarshal(m.Data(), &report); err != nil {
 		s.logger.Debug("system bus: invalid task group usage report", "subject", m.Subject(), "error", err)

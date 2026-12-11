@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -32,11 +33,53 @@ func appName(metric string) (string, bool) {
 	return name, true
 }
 
+// ReportedMetricPrefix starts the metric name of a value an operator
+// reported for a task group. Like an application value it is stored as two
+// series, <prefix><name>.avg and .max, with the labels of the group.
+const ReportedMetricPrefix = "norca.group.reported."
+
+// ReportedMetric returns the metric name of a reported value.
+func ReportedMetric(name string) string {
+	return ReportedMetricPrefix + name
+}
+
+// reportedName returns the value name of a reported metric name, false when
+// the metric is not a reported value or its name is not valid.
+func reportedName(metric string) (string, bool) {
+	name, ok := strings.CutPrefix(metric, ReportedMetricPrefix)
+	if !ok || !structs.ValidAppMetricName(name) {
+		return "", false
+	}
+	return name, true
+}
+
 // groupSeries is the index entry of a task group with series.
 type groupSeries struct {
 	// app are the application value names of the group with the start of the
 	// newest window with a point of each (Unix seconds).
 	app map[string]int64
+
+	// reported are the names of the values reported for the group, the same
+	// way.
+	reported map[string]int64
+}
+
+// nameIndex is where the names of one kind of value of a group are kept and
+// counted, and how a value joins the window.
+type nameIndex struct {
+	names *map[string]int64
+	count *int
+	add   func(name string, v structs.AppUsageValue)
+}
+
+// appIndex is the nameIndex of the application values of a group.
+func (s *Store) appIndex(gs *groupSeries, w *window) nameIndex {
+	return nameIndex{names: &gs.app, count: &s.appNames, add: w.addApp}
+}
+
+// reportedIndex is the nameIndex of the reported values of a group.
+func (s *Store) reportedIndex(gs *groupSeries, w *window) nameIndex {
+	return nameIndex{names: &gs.reported, count: &s.reportedNames, add: w.addReported}
 }
 
 // appWindow combines the values of an application value in one sample
@@ -49,18 +92,33 @@ type appWindow struct {
 
 // addApp adds an application value of a report.
 func (w *window) addApp(name string, v structs.AppUsageValue) {
-	if w.app == nil {
-		w.app = map[string]*appWindow{}
+	addValue(&w.app, name, v)
+}
+
+// addReported adds a reported value; each report is one sample.
+func (w *window) addReported(name string, v structs.AppUsageValue) {
+	addValue(&w.reported, name, v)
+}
+
+func addValue(values *map[string]*appWindow, name string, v structs.AppUsageValue) {
+	if *values == nil {
+		*values = map[string]*appWindow{}
 	}
-	a := w.app[name]
+	a := (*values)[name]
 	if a == nil {
 		a = &appWindow{max: v.Max}
-		w.app[name] = a
+		(*values)[name] = a
 	}
 	s := float64(v.Samples)
 	a.sum += v.Avg * s
 	a.weight += s
 	a.max = max(a.max, v.Max)
+}
+
+// reportedUsage is a reported value as a sample of one: the average and the
+// maximum of the value.
+func reportedUsage(v float64) structs.AppUsageValue {
+	return structs.AppUsageValue{Avg: v, Max: v, Samples: 1}
 }
 
 // usableApp reports whether an application value of a report is stored: it has
@@ -76,6 +134,23 @@ func usableApp(v structs.AppUsageValue) bool {
 // (DroppedNames), a name that does not fit under max_series is dropped
 // (DroppedScaledSeries).
 func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
+	return s.ingestNamesLocked(s.appIndex(gs, w), start, values, base)
+}
+
+// ingestReportedLocked is ingestAppLocked for the values of a message of
+// reported values: each is one sample. The limits are the same, counted apart
+// from the application names of the group.
+func (s *Store) ingestReportedLocked(gs *groupSeries, w *window, start int64, values map[string]float64, base int) bool {
+	converted := make(map[string]structs.AppUsageValue, len(values))
+	for name, v := range values {
+		converted[name] = reportedUsage(v)
+	}
+	return s.ingestNamesLocked(s.reportedIndex(gs, w), start, converted, base)
+}
+
+// ingestNamesLocked adds values to the window and to the names of idx; s.mu
+// is held.
+func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]structs.AppUsageValue, base int) bool {
 	if len(values) == 0 {
 		return false
 	}
@@ -85,8 +160,8 @@ func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values 
 		if !structs.ValidAppMetricName(name) || !usableApp(v) {
 			continue
 		}
-		if _, known := gs.app[name]; !known {
-			if len(gs.app) >= structs.MaxAppMetricsPerGroup {
+		if _, known := (*idx.names)[name]; !known {
+			if len(*idx.names) >= structs.MaxAppMetricsPerGroup {
 				s.droppedNames.Add(1)
 				continue
 			}
@@ -94,18 +169,75 @@ func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values 
 				s.refusedLocked(true)
 				continue
 			}
-			if gs.app == nil {
-				gs.app = map[string]int64{}
+			if *idx.names == nil {
+				*idx.names = map[string]int64{}
 			}
 			base += 2
-			s.appNames++
+			*idx.count++
 			s.seriesDirty = true
 		}
-		gs.app[name] = max(gs.app[name], start)
-		w.addApp(name, v)
+		(*idx.names)[name] = max((*idx.names)[name], start)
+		idx.add(name, v)
 		stored = true
 	}
 	return stored
+}
+
+// IngestReported adds the values an operator reported for a task group, from
+// the stream of the system bus in order, with the publish time and the stream
+// sequence of the message, and tells whether the message was new. It shares
+// the position of IngestStream: one stream gives one order, and a message
+// delivered again counts once. A message for a target that is not a task
+// group is ignored.
+func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq uint64) bool {
+	if msg == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.takeStreamPositionLocked(at.UnixNano(), seq) {
+		return false
+	}
+	s.seriesDirty = true
+	if msg.Target.Object != "" || msg.Target.Job == "" || msg.Target.Group == "" || len(msg.Values) == 0 {
+		return true
+	}
+	ns := msg.Namespace
+	if ns == "" {
+		ns = structs.DefaultNamespace
+	}
+	key := GroupKey{Namespace: ns, Job: msg.Target.Job, Group: msg.Target.Group}
+
+	interval := int64(s.cfg.SampleInterval / time.Second)
+	ts := at.Unix()
+	start := ts - ts%interval
+	if start+interval <= s.written || ts < s.newest-int64(s.cfg.PartitionDuration/time.Second) {
+		s.droppedReports.Add(1)
+		return true
+	}
+	s.newest = max(s.newest, ts)
+	gs, known, count, ok := s.groupForIngestLocked(key)
+	if !ok {
+		return true
+	}
+	groups := s.pending[start]
+	if groups == nil {
+		groups = map[GroupKey]*window{}
+		s.pending[start] = groups
+	}
+	w := groups[key]
+	if w == nil {
+		w = &window{}
+	}
+	if !s.ingestReportedLocked(gs, w, start, msg.Values, count) {
+		return true
+	}
+	if !known {
+		s.series[key] = gs
+	}
+	groups[key] = w
+	s.groupLast[key] = max(s.groupLast[key], start)
+	return true
 }
 
 // appValue returns the average and the maximum of an application value of a
@@ -123,6 +255,16 @@ func (w *window) appValue(name string) (avg, mx float64, ok bool) {
 func (s *Store) appPendingLocked(key GroupKey, name string) bool {
 	for _, groups := range s.pending {
 		if w := groups[key]; w != nil && w.app[name] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reportedPendingLocked is appPendingLocked for a reported value.
+func (s *Store) reportedPendingLocked(key GroupKey, name string) bool {
+	for _, groups := range s.pending {
+		if w := groups[key]; w != nil && w.reported[name] != nil {
 			return true
 		}
 	}
@@ -156,7 +298,8 @@ func (s *Store) GroupSeries() []GroupSeries {
 	s.mu.Lock()
 	out := make([]GroupSeries, 0, len(s.series))
 	for k, gs := range s.series {
-		out = append(out, GroupSeries{Key: k, App: slices.Sorted(maps.Keys(gs.app))})
+		out = append(out, GroupSeries{Key: k, App: slices.Sorted(maps.Keys(gs.app)),
+			Reported: slices.Sorted(maps.Keys(gs.reported))})
 	}
 	s.mu.Unlock()
 	slices.SortFunc(out, func(a, b GroupSeries) int { return compareKeys(a.Key, b.Key) })

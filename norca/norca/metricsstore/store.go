@@ -135,6 +135,8 @@ type Store struct {
 	// appNames is the number of the application value names of all groups,
 	// two series each.
 	appNames int
+	// reportedNames is the same for the names of the reported values.
+	reportedNames int
 	// written is the end of the windows written so far: a later report of
 	// such a window is dropped rather than written twice.
 	written int64
@@ -248,17 +250,46 @@ func (s *Store) IngestStream(report *structs.TaskGroupUsageReport, at time.Time,
 	if report == nil {
 		return false
 	}
-	nanos := at.UnixNano()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.takeStreamPositionLocked(at.UnixNano(), seq) {
+		return false
+	}
+	s.seriesDirty = true
+	s.ingestLocked(report, at)
+	return true
+}
+
+// takeStreamPositionLocked moves the position in the stream to the message
+// published at nanos with sequence seq, and returns true; for a message at or
+// before the position (delivered again) it counts the duplicate and returns
+// false. The usage reports and the reported values are one stream, so they
+// share the position; s.mu is held.
+func (s *Store) takeStreamPositionLocked(nanos int64, seq uint64) bool {
 	if nanos < s.streamAt || (nanos == s.streamAt && seq == s.streamSeq) {
 		s.duplicateReports.Add(1)
 		return false
 	}
 	s.streamAt, s.streamSeq = nanos, seq
-	s.seriesDirty = true
-	s.ingestLocked(report, at)
 	return true
+}
+
+// groupForIngestLocked returns the index entry of a group a report adds to:
+// the one there is (known), or a new one when the group fits under
+// max_series (not stored until it has a point). count is the number of series
+// with the new group; ok is false when the group is refused; s.mu is held.
+func (s *Store) groupForIngestLocked(key GroupKey) (gs *groupSeries, known bool, count int, ok bool) {
+	gs, known = s.series[key]
+	count = s.seriesCountLocked()
+	if known {
+		return gs, true, count, true
+	}
+	scaled := s.Scaled(key)
+	if !s.admitAtLocked(count, seriesPerGroup, scaled) {
+		s.refusedLocked(scaled)
+		return nil, false, count, false
+	}
+	return &groupSeries{}, false, count + seriesPerGroup, true
 }
 
 // ingestLocked adds a report to its window; s.mu is held.
@@ -288,16 +319,9 @@ func (s *Store) ingestLocked(report *structs.TaskGroupUsageReport, at time.Time)
 			ns = structs.DefaultNamespace
 		}
 		key := GroupKey{Namespace: ns, Job: g.JobID, Group: g.TaskGroup}
-		gs, known := s.series[key]
-		count := s.seriesCountLocked()
-		if !known {
-			scaled := s.Scaled(key)
-			if !s.admitAtLocked(count, seriesPerGroup, scaled) {
-				s.refusedLocked(scaled)
-				continue
-			}
-			gs = &groupSeries{}
-			count += seriesPerGroup
+		gs, known, count, ok := s.groupForIngestLocked(key)
+		if !ok {
+			continue
 		}
 		w := groups[key]
 		if w == nil {
@@ -450,6 +474,16 @@ func (s *Store) flush(until time.Time) error {
 					tstorage.Row{Metric: AppMetric(name) + ".max", Labels: labels,
 						DataPoint: tstorage.DataPoint{Timestamp: start, Value: mx}})
 			}
+			for name, a := range w.reported {
+				if a.weight == 0 {
+					continue
+				}
+				rows = append(rows,
+					tstorage.Row{Metric: ReportedMetric(name) + ".avg", Labels: labels,
+						DataPoint: tstorage.DataPoint{Timestamp: start, Value: a.sum / a.weight}},
+					tstorage.Row{Metric: ReportedMetric(name) + ".max", Labels: labels,
+						DataPoint: tstorage.DataPoint{Timestamp: start, Value: a.max}})
+			}
 		}
 		delete(s.pending, start)
 	}
@@ -544,6 +578,14 @@ func (s *Store) forget(now time.Time) int {
 			s.appNames--
 			n += 2
 		}
+		for name, last := range gs.reported {
+			if last >= cutoff || s.reportedPendingLocked(key, name) {
+				continue
+			}
+			delete(gs.reported, name)
+			s.reportedNames--
+			n += 2
+		}
 		last, ok := s.groupLast[key]
 		if !ok {
 			s.groupLast[key] = now.Unix() // not known: a full retention from now
@@ -553,7 +595,8 @@ func (s *Store) forget(now time.Time) int {
 			continue
 		}
 		s.appNames -= len(gs.app)
-		n += 2 * len(gs.app)
+		s.reportedNames -= len(gs.reported)
+		n += 2 * (len(gs.app) + len(gs.reported))
 		delete(s.series, key)
 		delete(s.groupLast, key)
 		n += seriesPerGroup
@@ -730,6 +773,10 @@ func (s *Store) Reload(cfg *Config) error {
 type UsageWindow struct {
 	Start time.Time
 	Usage *structs.TaskGroupUsage
+
+	// Reported are the values reported for the group in the interval, by
+	// name.
+	Reported map[string]structs.TaskGroupUsageValue
 }
 
 // usageMetrics are the values of a UsageWindow.
@@ -779,6 +826,18 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 		set(&v)
 		g.App[name] = v
 	}
+	reported := map[wkey]map[string]structs.TaskGroupUsageValue{}
+	setReported := func(k GroupKey, start int64, name string, set func(*structs.TaskGroupUsageValue)) {
+		get(k, start, false)
+		values := reported[wkey{k, start}]
+		if values == nil {
+			values = map[string]structs.TaskGroupUsageValue{}
+			reported[wkey{k, start}] = values
+		}
+		v := values[name]
+		set(&v)
+		values[name] = v
+	}
 
 	// The windows not written yet.
 	s.mu.Lock()
@@ -788,7 +847,7 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 		}
 		for k, w := range groups {
 			hasCPU := w.has[metricIndex(MetricCPU)]
-			if !hasCPU && len(w.app) == 0 {
+			if !hasCPU && len(w.app) == 0 && len(w.reported) == 0 {
 				continue // only allocations
 			}
 			if hasCPU {
@@ -803,6 +862,12 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 			for name := range w.app {
 				if avg, mx, ok := w.appValue(name); ok {
 					setApp(k, start, name, func(v *structs.AppUsageValue) { v.Avg, v.Max = avg, mx })
+				}
+			}
+			for name, a := range w.reported {
+				if a.weight > 0 {
+					avg, mx := a.sum/a.weight, a.max
+					setReported(k, start, name, func(v *structs.TaskGroupUsageValue) { v.Avg, v.Max = avg, mx })
 				}
 			}
 		}
@@ -856,11 +921,27 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 				setApp(k, p.Timestamp, name, func(v *structs.AppUsageValue) { v.Max = p.Value })
 			}
 		}
+		for _, name := range gs.Reported {
+			avg, err := s.selectPoints(ReportedMetric(name)+".avg", labels, from.Unix(), end)
+			if err != nil {
+				return nil, err
+			}
+			mx, err := s.selectPoints(ReportedMetric(name)+".max", labels, from.Unix(), end)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range avg {
+				setReported(k, p.Timestamp, name, func(v *structs.TaskGroupUsageValue) { v.Avg = p.Value })
+			}
+			for _, p := range mx {
+				setReported(k, p.Timestamp, name, func(v *structs.TaskGroupUsageValue) { v.Max = p.Value })
+			}
+		}
 	}
 
 	out := make([]UsageWindow, 0, len(found))
 	for k, g := range found {
-		out = append(out, UsageWindow{Start: time.Unix(k.start, 0), Usage: g})
+		out = append(out, UsageWindow{Start: time.Unix(k.start, 0), Usage: g, Reported: reported[k]})
 	}
 	slices.SortFunc(out, func(a, b UsageWindow) int { return a.Start.Compare(b.Start) })
 	return out, nil
@@ -929,20 +1010,8 @@ func (s *Store) loadSeries() error {
 		s.groupLast[k] = lastOr(groupLastID(k))
 		// A name that is not valid or beyond the cap of the group is left
 		// out; a file without names loads none.
-		names := saved.App[groupLastID(k)]
-		for _, name := range slices.Sorted(maps.Keys(names)) {
-			if len(gs.app) >= structs.MaxAppMetricsPerGroup {
-				break
-			}
-			if !structs.ValidAppMetricName(name) {
-				continue
-			}
-			if gs.app == nil {
-				gs.app = map[string]int64{}
-			}
-			gs.app[name] = names[name]
-			s.appNames++
-		}
+		loadNames(&gs.app, &s.appNames, saved.App[groupLastID(k)])
+		loadNames(&gs.reported, &s.reportedNames, saved.Reported[groupLastID(k)])
 	}
 	for _, g := range saved.Gauges {
 		if _, ok := gaugeLabels[g.Metric]; ok {
@@ -955,6 +1024,24 @@ func (s *Store) loadSeries() error {
 		}
 	}
 	return nil
+}
+
+// loadNames adds the names of a saved group to its index, counting them: a
+// name that is not valid or beyond the cap of the group is left out.
+func loadNames(index *map[string]int64, count *int, saved map[string]int64) {
+	for _, name := range slices.Sorted(maps.Keys(saved)) {
+		if len(*index) >= structs.MaxAppMetricsPerGroup {
+			break
+		}
+		if !structs.ValidAppMetricName(name) {
+			continue
+		}
+		if *index == nil {
+			*index = map[string]int64{}
+		}
+		(*index)[name] = saved[name]
+		*count++
+	}
 }
 
 // groupLastID is the key of a task group in savedSeries.Last; the keys of
@@ -997,11 +1084,14 @@ type savedSeries struct {
 	// of the newest window with a point of each (Unix seconds), by
 	// groupLastID.
 	App map[string]map[string]int64 `json:",omitempty"`
+
+	// Reported are the names of the reported values, the same way.
+	Reported map[string]map[string]int64 `json:",omitempty"`
 }
 
 // seriesCountLocked is the number of series; s.mu is held.
 func (s *Store) seriesCountLocked() int {
-	return len(s.series)*seriesPerGroup + 2*s.appNames + 2*len(s.gauges) - s.singleGauges
+	return len(s.series)*seriesPerGroup + 2*(s.appNames+s.reportedNames) + 2*len(s.gauges) - s.singleGauges
 }
 
 // saveSeries writes the series when they changed, atomically.
@@ -1018,9 +1108,13 @@ func (s *Store) saveSeries() error {
 	streamAt, streamSeq := s.streamAt, s.streamSeq
 	last := s.lastLocked()
 	app := map[string]map[string]int64{}
+	reported := map[string]map[string]int64{}
 	for k, gs := range s.series {
 		if len(gs.app) > 0 {
 			app[groupLastID(k)] = maps.Clone(gs.app)
+		}
+		if len(gs.reported) > 0 {
+			reported[groupLastID(k)] = maps.Clone(gs.reported)
 		}
 	}
 	// Close flushes with a limit in the far future: what is written ends
@@ -1030,7 +1124,7 @@ func (s *Store) saveSeries() error {
 	s.mu.Unlock()
 
 	b, err := json.Marshal(savedSeries{Groups: s.Groups(), Gauges: s.Gauges(),
-		StreamAt: streamAt, StreamSeq: streamSeq, Written: written, Last: last, App: app})
+		StreamAt: streamAt, StreamSeq: streamSeq, Written: written, Last: last, App: app, Reported: reported})
 	if err != nil {
 		return err
 	}

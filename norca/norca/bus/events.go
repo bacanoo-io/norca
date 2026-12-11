@@ -472,11 +472,11 @@ func RiggerLogSubject(region, id string) string {
 
 // CheckSubjects checks that the subjects of the streams of a region do not
 // overlap: the events on <prefix>.<region>.>, the admin events on
-// <prefix>.admin.<region>.>, the usage reports on
-// norca.telemetry.<region>.* and norca.telemetry.<region>.reported.* and the logs of the operations of Rigger on
-// norca.rigger.oplog.<region>.*. JetStream refuses a stream whose subjects
-// another stream has. With the default prefix a region named "telemetry",
-// "admin" or "rigger" collides.
+// <prefix>.admin.<region>.>, the usage reports on norca.telemetry.<region>.*
+// and the reported values on norca.telemetry.<region>.reported.*, and the
+// logs of the operations of Rigger on norca.rigger.oplog.<region>.*.
+// JetStream refuses a stream whose subjects another stream has. With the
+// default prefix a region named "telemetry", "admin" or "rigger" collides.
 func CheckSubjects(prefix, region string) error {
 	events := prefix + "." + SubjectToken(region) + ".>"
 	admin := prefix + "." + AdminSubjectToken + "." + SubjectToken(region) + ".>"

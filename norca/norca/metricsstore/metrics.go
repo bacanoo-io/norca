@@ -123,6 +123,8 @@ type window struct {
 	max    [numGroupMetrics]float64
 	// app are the application values by name.
 	app map[string]*appWindow
+	// reported are the values reported for the group by name.
+	reported map[string]*appWindow
 }
 
 // numGroupMetrics is the number of entries of groupMetricDefs.

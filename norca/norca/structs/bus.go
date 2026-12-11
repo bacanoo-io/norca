@@ -22,7 +22,14 @@ func BusTelemetrySubject(region, nodeID string) string {
 // node, so that no node ID, "reported" included, reaches it; only the servers
 // publish on it.
 func BusReportedSubject(region, serverID string) string {
-	return "norca.telemetry." + BusSubjectToken(region) + ".reported." + BusSubjectToken(serverID)
+	return BusReportedSubjectPrefix(region) + BusSubjectToken(serverID)
+}
+
+// BusReportedSubjectPrefix starts the subjects of BusReportedSubject in a
+// region: a subject of the telemetry stream that starts with it carries
+// reported values, any other the usage report of a node.
+func BusReportedSubjectPrefix(region string) string {
+	return "norca.telemetry." + BusSubjectToken(region) + ".reported."
 }
 
 // BusSubjectToken replaces the characters a subject token can't contain.

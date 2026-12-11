@@ -89,8 +89,8 @@ func consumerNameToken(s string) string {
 //     the replication of the streams; a subscriber of $JS.API.> could
 //     answer the requests of other connections;
 //   - _R_.>: the deliveries of the consumers to the leaf readers;
-//   - norca.telemetry.>: the usage reports of the nodes, which move the
-//     autoscaler;
+//   - norca.telemetry.>: the usage reports of the nodes and the values the
+//     servers publish for reported metrics, which move the autoscaler;
 //   - $SYS.>: the services of the NATS system account that every account
 //     imports (the information of the user and of the account); they
 //     answer to the reply subject of the request;
@@ -136,7 +136,7 @@ func (s *Server) busGrantSubjects(g *acl.BusGrant, cdc *acl.CDCGrant) (publish, 
 	}
 	// A cdc subject is granted as written when it reaches the change
 	// streams; the other subjects of the servers under "norca" (the
-	// telemetry of the nodes, the logs of the Rigger operations) are denied
+	// telemetry of the nodes and servers, the logs of the Rigger operations) are denied
 	// (busNonChangeDeny), so that "norca.>" gives the changes only.
 	var receive []string
 	for _, subject := range busRuleSubjects(cdc.Receive) {
@@ -209,11 +209,12 @@ func (s *Server) busReaderGrant(aclObj *acl.ACL, kind, name string) (*bus.Grant,
 }
 
 // busNonChangeDeny are the subjects of the servers that are not change
-// streams: the telemetry of the nodes and the logs of the Rigger operations.
-// A connection without every right never receives them, whatever a cdc or
-// bus rule says; NATS withholds them also from a wider subscription such as
-// "norca.>". Only the nodes publish telemetry, and only the servers write
-// the logs and read both.
+// streams: the telemetry of the nodes and of the servers (the reported
+// values), and the logs of the Rigger operations. A connection without every
+// right never receives them, whatever a cdc or bus rule says; NATS withholds
+// them also from a wider subscription such as "norca.>". The nodes publish
+// their usage reports, each on its own subject, and the servers the reported
+// values on theirs; only the servers write the logs and read all of them.
 func (s *Server) busNonChangeDeny() []string {
 	return []string{
 		"norca.telemetry.>",

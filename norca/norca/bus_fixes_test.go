@@ -99,6 +99,10 @@ func TestBus_CheckSubjects(t *testing.T) {
 		{"norca.telemetry", "global"}, // norca.telemetry.global.> and norca.telemetry.global.*
 		{"norca", "rigger"},           // norca.rigger.> and norca.rigger.oplog.rigger.*
 		{"norca.rigger.oplog", "eu"},  // norca.rigger.oplog.eu.> and norca.rigger.oplog.eu.*
+		// Only the subject of the reported values collides: the events are on
+		// norca.telemetry.reported.reported.> and the reported values on
+		// norca.telemetry.reported.reported.*.
+		{"norca.telemetry.reported", "reported"},
 	} {
 		must.Error(t, bus.CheckSubjects(bad[0], bad[1]), must.Sprint(bad))
 	}

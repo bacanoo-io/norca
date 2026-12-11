@@ -35,7 +35,7 @@ type Point struct {
 // (inclusive) and to (exclusive), downsampled to at most maxPoints steps
 // (DefaultMaxPoints when 0). Steps without stored points are left out.
 func (s *Store) Query(key GroupKey, metric string, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
-	if _, ok := appName(metric); ok {
+	if isValueMetric(metric) {
 		return s.query(metric, key.labels(), false, false, from, to, maxPoints)
 	}
 	idx := metricIndex(metric)
@@ -43,6 +43,16 @@ func (s *Store) Query(key GroupKey, metric string, from, to time.Time, maxPoints
 		return nil, 0, errUnknownMetric(metric)
 	}
 	return s.query(metric, key.labels(), groupMetricDefs[idx].kind == kindCounter, false, from, to, maxPoints)
+}
+
+// isValueMetric reports whether the metric is an application value or a
+// reported value of a task group, whose names the tasks and operators choose.
+func isValueMetric(metric string) bool {
+	if _, ok := appName(metric); ok {
+		return true
+	}
+	_, ok := reportedName(metric)
+	return ok
 }
 
 func errUnknownMetric(metric string) error {
@@ -149,7 +159,7 @@ type Summary struct {
 // the intervals; for a counter (the OOM kills) it is the mean of the sums per
 // interval, so Avg times Samples is the total of the range.
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
-	if _, ok := appName(metric); !ok {
+	if !isValueMetric(metric) {
 		if metricIndex(metric) < 0 {
 			return nil, errUnknownMetric(metric)
 		}

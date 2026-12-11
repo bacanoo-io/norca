@@ -140,6 +140,9 @@ type groupUsage struct {
 	buckets [usageBuckets]usageBucket
 	app     map[string]*valueRing
 
+	// reported are the rings of the values reported for the group, by name.
+	reported map[string]*reportedRing
+
 	// last is when the latest report of the group was received.
 	last time.Time
 }
@@ -331,6 +334,7 @@ func (c *usageCollector) sweepLocked(now time.Time) {
 			continue
 		}
 		gu.dropStaleApp(now.UnixNano() - int64(c.window))
+		gu.dropStaleReported(now.UnixNano() - int64(c.window))
 	}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, float32(len(c.groups)))
 }

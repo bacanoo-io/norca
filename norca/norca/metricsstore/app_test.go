@@ -5,6 +5,7 @@ package metricsstore
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -308,4 +309,210 @@ func TestStore_GroupSeries(t *testing.T) {
 	must.SliceEmpty(t, got[1].App)
 	must.Eq(t, "zeta", got[2].Key.Job)
 	must.SliceEmpty(t, got[0].Reported)
+}
+
+// reportedMsg is a message of reported values for the group api/web.
+func reportedMsg(job string, values map[string]float64) *structs.ReportedMetrics {
+	return &structs.ReportedMetrics{
+		Namespace: "default",
+		Target:    structs.MetricsTarget{Job: job, Group: "web"},
+		Values:    values,
+		Server:    "srv",
+	}
+}
+
+func queueDepth(v float64) map[string]float64 {
+	return map[string]float64{"queue_depth": v}
+}
+
+func TestReportedMetricName(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, "norca.group.reported.queue_depth", ReportedMetric("queue_depth"))
+	name, ok := reportedName("norca.group.reported.queue_depth")
+	must.True(t, ok)
+	must.Eq(t, "queue_depth", name)
+	for _, bad := range []string{"norca.group.app.x", "norca.group.reported.", "norca.group.reported.Bad", "queue_depth"} {
+		_, ok := reportedName(bad)
+		must.False(t, ok, must.Sprintf("%q", bad))
+	}
+}
+
+// Two reports of one sample interval combine like the application values:
+// the average of the values, the largest. A name is two series, and the names
+// are listed apart from the application names.
+func TestStore_ReportedSeries(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1000)), base.Add(time.Second), 1))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1240)), base.Add(11*time.Second), 2))
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+
+	pts, _, err := s.Query(web, ReportedMetric("queue_depth"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 1120.0, pts[0].Avg)
+	must.Eq(t, 1240.0, pts[0].Max)
+
+	sum, err := s.Summarize(web, ReportedMetric("queue_depth"), base, base.Add(time.Minute))
+	must.NoError(t, err)
+	must.Eq(t, 1, sum.Samples)
+
+	must.Eq(t, seriesPerGroup+2, s.Status().Series)
+	got := s.GroupSeries()
+	must.Len(t, 1, got)
+	must.Eq(t, web, got[0].Key)
+	must.Eq(t, []string{"queue_depth"}, got[0].Reported)
+	must.SliceEmpty(t, got[0].App)
+	must.SliceEmpty(t, s.AppNames(web))
+}
+
+// A message delivered again (the same publish time and sequence) counts once,
+// and one stream gives one order: a node report and reported values share it.
+func TestStore_ReportedRedeliveryCountsOnce(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	t1, t2 := base.Add(time.Second), base.Add(2*time.Second)
+
+	must.True(t, s.IngestStream(appReport("api", 1, nil), t1, 5))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1000)), t2, 6))
+	must.False(t, s.IngestReported(reportedMsg("api", queueDepth(1000)), t2, 6), must.Sprint("redelivery"))
+	must.False(t, s.IngestStream(appReport("api", 1, nil), t1, 5), must.Sprint("an earlier node report after the reported message"))
+	must.Eq(t, uint64(2), s.Status().DuplicateReports)
+
+	// A newer one passes, whichever kind.
+	must.True(t, s.IngestStream(appReport("api", 1, nil), base.Add(3*time.Second), 7))
+	must.False(t, s.IngestReported(reportedMsg("api", queueDepth(5)), base.Add(2*time.Second), 6))
+
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	pts, _, err := s.Query(web, ReportedMetric("queue_depth"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 1000.0, pts[0].Avg)
+}
+
+// Reported names count two series each toward max_series, and are kept for
+// the next start.
+func TestStore_ReportedNamesLimitsAndReopen(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	cfg.MaxSeries = seriesPerGroup + 2
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	must.True(t, s.IngestReported(reportedMsg("api", map[string]float64{"a": 1, "b": 2}), base.Add(time.Second), 1))
+	st := s.Status()
+	must.Eq(t, seriesPerGroup+2, st.Series)
+	must.Eq(t, uint64(1), st.DroppedScaledSeries)
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	got := s.GroupSeries()
+	must.Len(t, 1, got)
+	must.Eq(t, []string{"a"}, got[0].Reported)
+	must.Eq(t, seriesPerGroup+2, s.Status().Series)
+	pts, _, err := s.Query(web, ReportedMetric("a"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+}
+
+func TestStore_ReportedNameCap(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	many := map[string]float64{}
+	for i := range 20 {
+		many[fmt.Sprintf("m%02d", i)] = 1
+	}
+	must.True(t, s.IngestReported(reportedMsg("api", many), base.Add(time.Second), 1))
+	got := s.GroupSeries()[0].Reported
+	must.Len(t, structs.MaxAppMetricsPerGroup, got)
+	must.Eq(t, "m15", got[15])
+	must.Eq(t, uint64(4), s.Status().DroppedNames)
+}
+
+// Values that are not usable, a name that is not valid and a target that is
+// not a group are not stored.
+func TestStore_ReportedUnusable(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now()
+	must.True(t, s.IngestReported(reportedMsg("api", map[string]float64{
+		"nan": math.NaN(), "inf": math.Inf(1), "Bad-Name": 1,
+	}), now, 1))
+	obj := reportedMsg("api", queueDepth(1))
+	obj.Target = structs.MetricsTarget{Object: "x"}
+	must.True(t, s.IngestReported(obj, now.Add(time.Second), 2))
+	must.False(t, s.IngestReported(nil, now, 3))
+	must.SliceEmpty(t, s.GroupSeries())
+	must.Eq(t, 0, s.Status().Series)
+}
+
+func TestStore_ForgetReportedName(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now().Truncate(30 * time.Second)
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1)), now.Add(-time.Hour), 1))
+	s.Ingest(appReport("api", 1, nil), now)
+	must.NoError(t, s.flush(now.Add(time.Minute)))
+
+	// The stored name is older than the retention of 24 hours, the group is
+	// not.
+	must.Eq(t, 2, s.forget(now.Add(23*time.Hour+30*time.Minute)))
+	must.SliceEmpty(t, s.GroupSeries()[0].Reported)
+	must.Eq(t, seriesPerGroup, s.Status().Series)
+
+	// A name with a point in a window not written yet is kept.
+	later := now.Add(2 * time.Minute)
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1)), later, 2))
+	must.Eq(t, 0, s.forget(now.Add(48*time.Hour)))
+	must.NoError(t, s.flush(later.Add(time.Minute)))
+	must.Eq(t, seriesPerGroup+2, s.forget(now.Add(60*time.Hour)))
+	must.SliceEmpty(t, s.Groups())
+	must.Eq(t, 0, s.Status().Series)
+}
+
+// The reported values of the windows, pending and stored, are in UsageSince
+// next to the usage.
+func TestStore_UsageSinceReported(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, nil), base.Add(time.Second))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1000)), base.Add(2*time.Second), 1))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1240)), base.Add(12*time.Second), 2))
+	// A window with reported values only.
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(7)), base.Add(31*time.Second), 3))
+
+	check := func(label string) {
+		t.Helper()
+		windows, err := s.UsageSince(base.Add(-time.Minute))
+		must.NoError(t, err, must.Sprint(label))
+		must.Len(t, 2, windows, must.Sprint(label))
+		must.Eq(t, 1, windows[0].Usage.Samples, must.Sprint(label))
+		must.Eq(t, map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 1120, Max: 1240}},
+			windows[0].Reported, must.Sprint(label))
+		must.Eq(t, 0, windows[1].Usage.Samples, must.Sprint(label))
+		must.Eq(t, map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 7}},
+			windows[1].Reported, must.Sprint(label))
+	}
+	check("pending")
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	check("stored")
 }
