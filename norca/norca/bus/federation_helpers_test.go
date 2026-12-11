@@ -30,6 +30,10 @@ import (
 // federation on: the domain of the region, 16 MiB for the account FEDERATION
 // and a leaf listener on a free port (the default port is never used in a
 // test). A test that checks the limit itself overrides FederationMaxBytes.
+//
+// The client, cluster and leaf ports come from one Grab: the allocator holds
+// the ports of one Grab open until it has them all, so they differ, while a
+// second Grab may get a port the first one has just let go.
 func federationTestConfig(t *testing.T, name, region string) *Config {
 	t.Helper()
 	c := testConfig(t, name)
@@ -37,7 +41,8 @@ func federationTestConfig(t *testing.T, name, region string) *Config {
 	c.JetStreamDomain = FederationDomain(region)
 	c.Federation = true
 	c.FederationMaxBytes = 16 << 20
-	c.LeafNodes.Port = ci.PortAllocator.Grab(1)[0]
+	ports := ci.PortAllocator.Grab(3)
+	c.Port, c.ClusterPort, c.LeafNodes.Port = ports[0], ports[1], ports[2]
 	return c
 }
 
