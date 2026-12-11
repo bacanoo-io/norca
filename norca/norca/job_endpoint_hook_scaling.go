@@ -361,7 +361,12 @@ func armsAutoRevert(job *structs.Job) bool {
 // update block of the version sets auto_revert (armsAutoRevert). Where the
 // scheduler may decide either way, the answer is yes: an allocation that
 // stopped is not counted, and the auto_revert of any group, or of the job's
-// own update block, counts.
+// own update block, counts. One case answers no although the scheduler may
+// start a deployment state for the group: it treats the spec as updated for
+// the whole evaluation when another group has in-place updates pending, so
+// a group that runs the version can get one too. That happens only before
+// the evaluation of the version's own registration has run, and that
+// registration ran the steering guard if it armed auto_revert.
 func scaleStartsRevertingDeployment(snap *state.StateSnapshot, job *structs.Job, group string, count int64) (bool, error) {
 	if count <= 0 || !armsAutoRevert(job) {
 		return false, nil
