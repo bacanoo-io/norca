@@ -14,8 +14,9 @@ import (
 
 // MetricsAPI is the part of the metrics API the SDK uses.
 type MetricsAPI interface {
-	// ReportMetrics reports the values of r, which the scaling policies of
-	// its target can read (the "report" source). A report the servers
+	// ReportMetrics reports the values of r, which the checks of the scaling
+	// policies of its target read as reported.<name> through the built-in
+	// metrics (a check with no source). A report the servers
 	// throttle (a target is reported once per second, and a caller has a
 	// budget) returns an error wrapping ErrThrottled; a token without the
 	// "submit-metrics" capability gets a 403 error.
@@ -35,8 +36,11 @@ func (o ObjectRef) String() string { return o.Kind.String() + "/" + o.Name }
 // MetricsTarget names what the reported values belong to: the task group of a
 // job (Job and Group), or a custom object (Object, with no Job and Group;
 // ReportMetrics refuses a target that names both). The namespace of an object
-// target is that of the object, and is ignored for an object of a
-// cluster-scoped kind.
+// target is that of the object. An object of a cluster-scoped kind has none:
+// the namespace is then only that of the request, where submit-metrics is
+// checked as for any report, and the token also needs submit-metrics and read
+// on the kind in the namespace "*", where cluster-scoped objects are
+// authorized.
 type MetricsTarget struct {
 	Namespace string
 	Job       string

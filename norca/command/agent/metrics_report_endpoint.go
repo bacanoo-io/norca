@@ -18,8 +18,8 @@ import (
 const metricsReportMaxBody = 1 << 20
 
 // MetricsReportRequest handles PUT|POST /v1/metrics/report, which reports
-// values an operator measured for a task group. The body is an
-// api.MetricsReport; the namespace and the region of the query override
+// values an operator measured for a task group or a custom object. The body
+// is an api.MetricsReport; the namespace and the region of the query override
 // those of the body. A report the limits of the servers refuse is answered
 // with 429 and a Retry-After header.
 //

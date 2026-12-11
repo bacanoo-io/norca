@@ -50,7 +50,9 @@ func ValidAppMetricName(name string) bool {
 }
 
 // TaskGroupMetrics declares the application values the client reads from an
-// endpoint of the group's tasks on the loopback address.
+// endpoint of the group's allocations: the address of the port label, the
+// host address of the port or, for a bridge or CNI network, the address of
+// the allocation.
 type TaskGroupMetrics struct {
 	// Port is a port label of the group's network.
 	Port string

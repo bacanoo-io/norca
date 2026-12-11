@@ -67,10 +67,10 @@ func (m *Metrics) refuse(reason string, err error) error {
 	return err
 }
 
-// Report publishes the values an operator measured for a task group on the
-// system bus, for every server of the region. Only the region of the request
-// is asked for: a report is never forwarded to the leader, every server takes
-// reports and publishes them.
+// Report publishes the values an operator measured for a task group or a
+// custom object on the system bus, for every server of the region. Only the
+// region of the request is asked for: a report is never forwarded to the
+// leader, every server takes reports and publishes them.
 //
 // With ACLs off, the budget of a caller is keyed by the address of its
 // connection, or for a request of the HTTP layer of this server by
