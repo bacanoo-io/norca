@@ -358,6 +358,15 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		return err
 	}
 
+	// A version that arms auto_revert lets its failed deployment register the
+	// latest stable version again: the token needs the scaling rights of that
+	// version (Norca).
+	if armsAutoRevert(args.Job) {
+		if err := j.srv.steerRevertScalingNamespaces(snap, aclObj, args.Job, nil); err != nil {
+			return err
+		}
+	}
+
 	// helper function that checks if the Consul token supplied with the job has
 	// sufficient ACL permissions for:
 	//   - registering services into namespace of each group

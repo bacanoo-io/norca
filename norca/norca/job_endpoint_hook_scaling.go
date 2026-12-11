@@ -241,7 +241,8 @@ type stabilityMark struct {
 
 // steerRevertScalingNamespaces authorizes a request that steers the
 // automatic revert of a job (Job.Stable, Deployment.Fail,
-// Deployment.SetAllocHealth) for the scaling policies of the version the
+// Deployment.SetAllocHealth, and Job.Register of a version that arms
+// auto_revert) for the scaling policies of the version the
 // revert would register again: a revert registers it through Raft without a
 // token, so the token that chooses or starts it needs what a registration of
 // that version needs from it (checkScalingNamespaces). The version is the
@@ -299,6 +300,26 @@ func allowReadJobIn(aclObj *acl.ACL, ns string) bool {
 		return aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilityReadJob)
 	}
 	return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob)
+}
+
+// armsAutoRevert reports whether a registration of the job lets a failed
+// deployment of it register the latest stable version again: a group's
+// update block sets auto_revert. The update block of the job is merged into
+// those of its groups before a job reaches the servers; one set on the job
+// is still counted.
+func armsAutoRevert(job *structs.Job) bool {
+	if job == nil {
+		return false
+	}
+	if job.Update.AutoRevert {
+		return true
+	}
+	for _, tg := range job.TaskGroups {
+		if tg.Update != nil && tg.Update.AutoRevert {
+			return true
+		}
+	}
+	return false
 }
 
 // autoscalerConfig returns the current configuration of the built-in

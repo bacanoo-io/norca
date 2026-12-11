@@ -586,6 +586,28 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 	mustForbidden(t, stable(1, false, submitToken.SecretID), denied)
 	must.NoError(t, stable(1, false, readOtherToken.SecretID))
 	notDenied(fail(readOtherToken.SecretID))
+
+	// A registration that arms auto_revert lets the deployment of the new
+	// version, when it fails, register version 0 again: it needs the rights
+	// of that version, whether the update block is the group's or the
+	// job's.
+	registerJob := func(j *structs.Job, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Register",
+			&structs.JobRegisterRequest{Job: j.Copy(), WriteRequest: write(token)}, &structs.JobRegisterResponse{})
+	}
+	groupArmed := job.Copy()
+	groupArmed.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	groupArmed.TaskGroups[0].Update.AutoRevert = true
+	jobArmed := job.Copy()
+	jobArmed.Update.AutoRevert = true
+	mustForbidden(t, registerJob(groupArmed, submitToken.SecretID), denied)
+	mustForbidden(t, registerJob(jobArmed, submitToken.SecretID), denied)
+	must.NoError(t, registerJob(groupArmed, readOtherToken.SecretID))
+
+	// Without auto_revert, a failed deployment registers nothing again.
+	unarmed := groupArmed.Copy()
+	unarmed.TaskGroups[0].Update.AutoRevert = false
+	must.NoError(t, registerJob(unarmed, submitToken.SecretID))
 }
 
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
