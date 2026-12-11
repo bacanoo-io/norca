@@ -628,7 +628,7 @@ func TestMetricsStore_SeriesListsReportedNames(t *testing.T) {
 	toks := metricsStoreACLTokens(t, s, "default", "prod", "other")
 
 	at := time.Now().Add(-time.Minute)
-	reported :=func(ns, group string, values map[string]float64) *structs.ReportedMetrics {
+	reported := func(ns, group string, values map[string]float64) *structs.ReportedMetrics {
 		return &structs.ReportedMetrics{Namespace: ns,
 			Target: structs.MetricsTarget{Job: "api", Group: group}, Values: values}
 	}
