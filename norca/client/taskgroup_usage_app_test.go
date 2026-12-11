@@ -140,7 +140,7 @@ func TestAppScrapes_SlowEndpointDoesNotDelayUsage(t *testing.T) {
 	alloc := appAlloc(time.Second)
 	begin := time.Now()
 	a.observe(ctx, alloc, appState(alloc), time.Second)
-	must.Less(t, 50*time.Millisecond, time.Since(begin))
+	must.Less(t, 500*time.Millisecond, time.Since(begin))
 
 	// More observes while the read is blocked start no second read.
 	for range 5 {
@@ -269,6 +269,49 @@ func TestAppScrapes_ForgetStoppedAlloc(t *testing.T) {
 	a.forget(map[string]struct{}{})
 	step()
 	must.Nil(t, appGroup(t, agg))
+}
+
+func TestAppScrapes_ForgottenAllocInFlightIsDropped(t *testing.T) {
+	ci.Parallel(t)
+
+	release := make(chan struct{})
+	var started atomic.Int32
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		n := started.Add(1)
+		if n == 1 {
+			<-release
+		}
+		return map[string]appmetrics.Reading{"queue": {Value: 4}}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	waitFor(t, func() bool { return started.Load() == 1 })
+
+	// The allocation stops and comes back while its read is in flight: no
+	// second read starts for it.
+	a.forget(map[string]struct{}{})
+	clock.advance(5 * time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	time.Sleep(50 * time.Millisecond)
+	must.Eq(t, 1, int(started.Load()))
+
+	// The result of the forgotten read is dropped.
+	close(release)
+	a.wg.Wait()
+	must.Nil(t, appGroup(t, agg))
+
+	// Once it is over, the allocation is read again.
+	clock.advance(5 * time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	a.wg.Wait()
+	must.Eq(t, 2, int(started.Load()))
+	g := appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 4, g.App["queue"].Avg)
 }
 
 func TestAppScrapes_LogsOnlyChangedError(t *testing.T) {

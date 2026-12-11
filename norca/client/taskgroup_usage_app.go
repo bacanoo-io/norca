@@ -45,7 +45,10 @@ type appScrapes struct {
 type appScrape struct {
 	last     time.Time
 	inFlight bool
-	rates    appmetrics.Rates
+	// forgotten marks an entry whose allocation stopped running while its
+	// read was in flight: the read's result is dropped.
+	forgotten bool
+	rates     appmetrics.Rates
 	// lastErr is the text of the error last logged, so an unchanged error
 	// is logged once.
 	lastErr string
@@ -97,7 +100,7 @@ func (a *appScrapes) observe(ctx context.Context, alloc *structs.Allocation, st 
 		s = &appScrape{}
 		a.allocs[alloc.ID] = s
 	}
-	if s.inFlight || (!s.last.IsZero() && now.Sub(s.last) < interval) {
+	if s.inFlight || s.forgotten || (!s.last.IsZero() && now.Sub(s.last) < interval) {
 		a.mu.Unlock()
 		return
 	}
@@ -124,6 +127,9 @@ func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Alloc
 	defer func() {
 		a.mu.Lock()
 		s.inFlight = false
+		if s.forgotten && a.allocs[alloc.ID] == s {
+			delete(a.allocs, alloc.ID)
+		}
 		a.mu.Unlock()
 	}()
 
@@ -150,10 +156,15 @@ func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Alloc
 		return
 	}
 
+	values := s.rates.Values(at, readings)
+
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if s.forgotten {
+		return
+	}
 	s.lastErr = ""
-	a.mu.Unlock()
-	if values := s.rates.Values(at, readings); len(values) > 0 {
+	if len(values) > 0 {
 		a.agg.ObserveApp(alloc, values)
 	}
 }
@@ -173,9 +184,16 @@ func (a *appScrapes) readTarget(ctx context.Context, alloc *structs.Allocation,
 func (a *appScrapes) forget(running map[string]struct{}) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for id := range a.allocs {
-		if _, ok := running[id]; !ok {
-			delete(a.allocs, id)
+	for id, s := range a.allocs {
+		if _, ok := running[id]; ok {
+			continue
 		}
+		if s.inFlight {
+			// The read in flight drops its result and removes the entry
+			// when it ends; until then no second read starts for the ID.
+			s.forgotten = true
+			continue
+		}
+		delete(a.allocs, id)
 	}
 }
