@@ -121,6 +121,8 @@ type window struct {
 	sum    [numGroupMetrics]float64
 	weight [numGroupMetrics]float64
 	max    [numGroupMetrics]float64
+	// app are the application values by name.
+	app map[string]*appWindow
 }
 
 // numGroupMetrics is the number of entries of groupMetricDefs.

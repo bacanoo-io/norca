@@ -1,0 +1,311 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package metricsstore
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
+)
+
+// appReport is a usage report of the group api/web with CPU values when
+// samples is positive, and the given application values.
+func appReport(job string, samples int, app map[string]structs.AppUsageValue) *structs.TaskGroupUsageReport {
+	g := &structs.TaskGroupUsage{
+		Namespace: "default", JobID: job, TaskGroup: "web", Allocs: 1, Samples: samples, App: app,
+	}
+	if samples > 0 {
+		g.CPUPercent = structs.TaskGroupUsageValue{Avg: 10, Max: 20}
+	}
+	return &structs.TaskGroupUsageReport{NodeID: "node", Window: 10 * time.Second, Groups: []*structs.TaskGroupUsage{g}}
+}
+
+func appVals(avg, max float64, samples int) map[string]structs.AppUsageValue {
+	return map[string]structs.AppUsageValue{"inflight": {Avg: avg, Max: max, Samples: samples}}
+}
+
+func TestAppMetricName(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, "norca.group.app.inflight", AppMetric("inflight"))
+	name, ok := appName("norca.group.app.inflight")
+	must.True(t, ok)
+	must.Eq(t, "inflight", name)
+	for _, bad := range []string{"norca.group.cpu", "norca.group.app.", "norca.group.app.Bad", "norca.group.app.a.avg", "inflight"} {
+		_, ok := appName(bad)
+		must.False(t, ok, must.Sprintf("%q", bad))
+	}
+}
+
+// Two reports of one sample interval combine like the usage: the average
+// weighted by the samples, the largest maximum.
+func TestStore_AppSeries(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), base.Add(time.Second))
+	s.Ingest(appReport("api", 1, appVals(20, 30, 4)), base.Add(11*time.Second))
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+
+	pts, _, err := s.Query(web, AppMetric("inflight"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 30.0, pts[0].Avg)
+	must.Eq(t, 50.0, pts[0].Max)
+	must.Eq(t, []string{"inflight"}, s.AppNames(web))
+
+	// The usage of the group is stored as before.
+	cpu, _, err := s.Query(web, MetricCPU, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, cpu)
+	must.Eq(t, 10.0, cpu[0].Avg)
+}
+
+// Every name is two series, counted toward max_series; a name that does not
+// fit is dropped and counted apart from the names beyond the cap of a group.
+func TestStore_AppSeriesCountTowardMaxSeries(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	cfg.MaxSeries = seriesPerGroup + 2
+	s := openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+
+	app := map[string]structs.AppUsageValue{"a": {Avg: 1, Max: 2, Samples: 1}, "b": {Avg: 3, Max: 4, Samples: 1}}
+	s.Ingest(appReport("api", 1, app), time.Now())
+
+	must.Eq(t, []string{"a"}, s.AppNames(web))
+	st := s.Status()
+	must.Eq(t, seriesPerGroup+2, st.Series)
+	must.Eq(t, uint64(1), st.DroppedScaledSeries)
+	must.Eq(t, uint64(0), st.DroppedNames)
+	must.Eq(t, uint64(0), st.DroppedGroups)
+}
+
+// A group keeps 16 names; the names beyond are dropped, in a report and
+// over time.
+func TestStore_AppNameCap(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	for i := range 20 {
+		app := map[string]structs.AppUsageValue{fmt.Sprintf("n%02d", i): {Avg: 1, Max: 1, Samples: 1}}
+		s.Ingest(appReport("api", 1, app), base.Add(time.Duration(i)*30*time.Second))
+	}
+	must.Len(t, structs.MaxAppMetricsPerGroup, s.AppNames(web))
+	must.Eq(t, uint64(4), s.Status().DroppedNames)
+	must.Eq(t, uint64(0), s.Status().DroppedScaledSeries)
+
+	// Twenty names in one report: the first 16 by name.
+	many := map[string]structs.AppUsageValue{}
+	for i := range 20 {
+		many[fmt.Sprintf("m%02d", i)] = structs.AppUsageValue{Avg: 1, Max: 1, Samples: 1}
+	}
+	s.Ingest(appReport("other", 1, many), base.Add(30*time.Minute))
+	other := GroupKey{Namespace: "default", Job: "other", Group: "web"}
+	names := s.AppNames(other)
+	must.Len(t, structs.MaxAppMetricsPerGroup, names)
+	must.Eq(t, "m00", names[0])
+	must.Eq(t, "m15", names[15])
+	must.Eq(t, uint64(8), s.Status().DroppedNames)
+}
+
+func TestStore_AppNamesSurviveReopen(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), base.Add(time.Second))
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	must.Eq(t, []string{"inflight"}, s.AppNames(web))
+	must.Eq(t, seriesPerGroup+2, s.Status().Series)
+	pts, _, err := s.Query(web, AppMetric("inflight"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 40.0, pts[0].Avg)
+}
+
+// A series file without names loads, and a file with names that are not
+// valid or beyond the cap loads the valid ones within the cap.
+func TestStore_AppNamesFromFile(t *testing.T) {
+	ci.Parallel(t)
+	dir := t.TempDir()
+	cfg := testConfig(dir)
+	group := `{"Namespace":"default","Job":"api","Group":"web"}`
+
+	must.NoError(t, os.WriteFile(filepath.Join(dir, seriesFile), []byte(`{"Groups":[`+group+`]}`), 0o600))
+	s := openTest(t, cfg)
+	must.Eq(t, []GroupKey{web}, s.Groups())
+	must.SliceEmpty(t, s.AppNames(web))
+	must.NoError(t, s.Close())
+
+	app := `{"\u0000default\u0000api\u0000web":{"ok":5,"../escape":5,"Bad Name":5`
+	for i := range 20 {
+		app += fmt.Sprintf(`,"n%02d":5`, i)
+	}
+	app += `},"\u0000default\u0000gone\u0000web":{"x":5}}`
+	must.NoError(t, os.WriteFile(filepath.Join(dir, seriesFile), []byte(`{"Groups":[`+group+`],"App":`+app+`}`), 0o600))
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	names := s.AppNames(web)
+	must.Len(t, structs.MaxAppMetricsPerGroup, names)
+	must.Eq(t, "n00", names[0])
+	must.SliceNotContains(t, names, "ok")
+	must.SliceNotContains(t, names, "../escape")
+	must.SliceNotContains(t, names, "Bad Name")
+	must.SliceEmpty(t, s.AppNames(GroupKey{Namespace: "default", Job: "gone", Group: "web"}))
+}
+
+// A name without a point within the retention leaves the index; the group,
+// which has points, stays.
+func TestStore_ForgetAppName(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now().Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), now.Add(-time.Hour))
+	s.Ingest(appReport("api", 1, nil), now)
+	must.NoError(t, s.flush(now.Add(time.Minute)))
+	must.Eq(t, []string{"inflight"}, s.AppNames(web))
+
+	// The retention is 24 hours: the name is older, the group is not.
+	must.Eq(t, 2, s.forget(now.Add(23*time.Hour+30*time.Minute)))
+	must.SliceEmpty(t, s.AppNames(web))
+	must.Eq(t, []GroupKey{web}, s.Groups())
+	must.Eq(t, seriesPerGroup, s.Status().Series)
+
+	// With its group, a name goes too.
+	later := now.Add(2 * time.Minute)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), later)
+	must.NoError(t, s.flush(later.Add(time.Minute)))
+	must.Eq(t, seriesPerGroup+2, s.forget(now.Add(26*time.Hour)))
+	must.SliceEmpty(t, s.Groups())
+	must.Eq(t, 0, s.Status().Series)
+}
+
+// A name with a point in a window not written yet is kept.
+func TestStore_ForgetKeepsPendingAppName(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now().Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), now)
+	must.Eq(t, 0, s.forget(now.Add(48*time.Hour)))
+	must.Eq(t, []string{"inflight"}, s.AppNames(web))
+}
+
+func TestStore_UsageSinceApp(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(40, 50, 4)), base.Add(time.Second))
+	s.Ingest(appReport("api", 1, appVals(20, 30, 4)), base.Add(11*time.Second))
+
+	check := func(label string) {
+		t.Helper()
+		windows, err := s.UsageSince(base.Add(-time.Minute))
+		must.NoError(t, err, must.Sprint(label))
+		must.Len(t, 1, windows, must.Sprint(label))
+		u := windows[0].Usage
+		must.Eq(t, 1, u.Samples, must.Sprint(label))
+		must.Eq(t, 10.0, u.CPUPercent.Avg, must.Sprint(label))
+		must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 30, Max: 50, Samples: 1}}, u.App, must.Sprint(label))
+	}
+	check("pending")
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	check("stored")
+}
+
+// A report with application values only adds the application series: the
+// series of the group get no point, the counters included, and the window is
+// in UsageSince with its values and no usage.
+func TestStore_AppOnlyReport(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, nil), base.Add(time.Second))
+	s.Ingest(appReport("api", 0, appVals(7, 9, 3)), base.Add(31*time.Second))
+
+	windows, err := s.UsageSince(base.Add(-time.Minute))
+	must.NoError(t, err)
+	must.Len(t, 2, windows)
+	must.Eq(t, 0, windows[1].Usage.Samples)
+	must.Eq(t, map[string]structs.AppUsageValue{"inflight": {Avg: 7, Max: 9, Samples: 1}}, windows[1].Usage.App)
+
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	for _, metric := range []string{MetricCPU, MetricMemoryMB, MetricOOMKills} {
+		pts, _, err := s.Query(web, metric, base, base.Add(2*time.Minute), 0)
+		must.NoError(t, err)
+		must.Len(t, 1, pts, must.Sprint(metric))
+	}
+	pts, _, err := s.Query(web, AppMetric("inflight"), base, base.Add(2*time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 7.0, pts[0].Avg)
+	must.Eq(t, 9.0, pts[0].Max)
+	must.Eq(t, []string{"inflight"}, s.AppNames(web))
+}
+
+func TestStore_SummarizeApp(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	for i := range 4 {
+		s.Ingest(appReport("api", 1, appVals(float64(10*(i+1)), float64(20*(i+1)), 2)), base.Add(time.Duration(i)*30*time.Second+time.Second))
+	}
+	must.NoError(t, s.flush(base.Add(5*time.Minute)))
+
+	sum, err := s.Summarize(web, AppMetric("inflight"), base, base.Add(5*time.Minute))
+	must.NoError(t, err)
+	must.Eq(t, 4, sum.Samples)
+	must.Eq(t, 25.0, sum.Avg)
+	must.Eq(t, 80.0, sum.Max)
+
+	_, err = s.Summarize(web, "norca.group.app.Bad-Name", base, base.Add(time.Minute))
+	must.Error(t, err)
+	_, _, err = s.Query(web, "norca.group.app.", base, base.Add(time.Minute), 0)
+	must.Error(t, err)
+}
+
+func TestStore_GroupSeries(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now()
+	s.Ingest(appReport("zeta", 1, appVals(1, 1, 1)), now)
+	app := map[string]structs.AppUsageValue{"b": {Avg: 1, Max: 1, Samples: 1}, "a": {Avg: 1, Max: 1, Samples: 1}}
+	s.Ingest(appReport("alpha", 1, app), now)
+	s.Ingest(appReport("plain", 1, nil), now)
+
+	got := s.GroupSeries()
+	must.Len(t, 3, got)
+	must.Eq(t, "alpha", got[0].Key.Job)
+	must.Eq(t, []string{"a", "b"}, got[0].App)
+	must.SliceEmpty(t, got[1].App)
+	must.Eq(t, "zeta", got[2].Key.Job)
+	must.SliceEmpty(t, got[0].Reported)
+}

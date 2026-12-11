@@ -35,6 +35,9 @@ type Point struct {
 // (inclusive) and to (exclusive), downsampled to at most maxPoints steps
 // (DefaultMaxPoints when 0). Steps without stored points are left out.
 func (s *Store) Query(key GroupKey, metric string, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
+	if _, ok := appName(metric); ok {
+		return s.query(metric, key.labels(), false, from, to, maxPoints)
+	}
 	idx := metricIndex(metric)
 	if idx < 0 {
 		return nil, 0, errUnknownMetric(metric)
@@ -135,8 +138,10 @@ type Summary struct {
 // Summarize returns the summary of a usage metric of a task group between
 // from and to, from the stored points.
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
-	if idx := metricIndex(metric); idx < 0 || groupMetricDefs[idx].kind != kindUsage {
-		return nil, errUnknownMetric(metric)
+	if _, ok := appName(metric); !ok {
+		if idx := metricIndex(metric); idx < 0 || groupMetricDefs[idx].kind != kindUsage {
+			return nil, errUnknownMetric(metric)
+		}
 	}
 	labels := key.labels()
 	avg, err := s.selectPoints(metric+".avg", labels, from.Unix(), to.Unix())
