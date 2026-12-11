@@ -6,6 +6,7 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +148,40 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 	msgs, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node", VolumesReported: true}, 2048)
 	must.NoError(t, err)
 	must.Len(t, 1, msgs)
+}
+
+func TestSplitTaskGroupUsage_App(t *testing.T) {
+	// Groups with sixteen application values of the longest names are the
+	// largest groups a client sends.
+	report := &structs.TaskGroupUsageReport{NodeID: "node", Window: 10 * time.Second}
+	const groups = 200
+	for i := 0; i < groups; i++ {
+		app := map[string]structs.AppUsageValue{}
+		for j := 0; j < structs.MaxAppMetricsPerGroup; j++ {
+			name := fmt.Sprintf("m%02d_%s", j, strings.Repeat("x", structs.MaxAppMetricNameLen-4))
+			app[name] = structs.AppUsageValue{Avg: 12345.678901, Max: 98765.432101, Samples: 12345}
+		}
+		report.Groups = append(report.Groups, &structs.TaskGroupUsage{
+			Namespace: "default", JobID: fmt.Sprintf("job-%03d", i), TaskGroup: "web", Allocs: 1, Samples: 5, App: app,
+		})
+	}
+
+	limit := structs.BusTelemetryMaxMsgSize
+	msgs, err := splitTaskGroupUsage(report, limit)
+	must.NoError(t, err)
+	must.Greater(t, 1, len(msgs))
+	seen := 0
+	for _, m := range msgs {
+		must.LessEq(t, limit, len(m))
+		var part structs.TaskGroupUsageReport
+		must.NoError(t, json.Unmarshal(m, &part))
+		for _, g := range part.Groups {
+			must.Eq(t, fmt.Sprintf("job-%03d", seen), g.JobID)
+			must.MapLen(t, structs.MaxAppMetricsPerGroup, g.App)
+			seen++
+		}
+	}
+	must.Eq(t, groups, seen)
 }
 
 // hostStats returns a host measurement: two cores, memory and the file

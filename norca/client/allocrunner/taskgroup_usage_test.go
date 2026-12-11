@@ -4,6 +4,7 @@
 package allocrunner
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -64,6 +65,72 @@ func TestTaskGroupUsageAggregator_AvgMax(t *testing.T) {
 
 	// Flush starts a new window.
 	must.Nil(t, agg.Flush())
+}
+
+func TestTaskGroupUsageAggregator_AppSamplesPerName(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	b := usageAlloc("api", "web")
+
+	// Alloc a reads inflight twice, alloc b reads inflight and queue once;
+	// five cgroup measurements in all.
+	agg.Observe(a, fakeUsage(100, 64))
+	agg.ObserveApp(a, map[string]float64{"inflight": 42})
+	agg.Observe(a, fakeUsage(100, 64))
+	agg.ObserveApp(a, map[string]float64{"inflight": 42})
+	agg.Observe(a, fakeUsage(100, 64))
+	agg.Observe(b, fakeUsage(100, 64))
+	agg.ObserveApp(b, map[string]float64{"inflight": 30, "queue": 7})
+	agg.Observe(b, fakeUsage(100, 64))
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	g := out[0]
+	must.Eq(t, structs.AppUsageValue{Avg: 38, Max: 42, Samples: 3}, g.App["inflight"])
+	must.Eq(t, structs.AppUsageValue{Avg: 7, Max: 7, Samples: 1}, g.App["queue"])
+	must.Eq(t, 5, g.Samples) // the cgroup samples are untouched
+
+	// The next window starts without app values.
+	agg.Observe(a, fakeUsage(100, 64))
+	out = agg.Flush()
+	must.Len(t, 1, out)
+	must.MapEmpty(t, out[0].App)
+}
+
+func TestTaskGroupUsageAggregator_AppNameCap(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	values := map[string]float64{}
+	for i := 0; i < 20; i++ {
+		values[fmt.Sprintf("m%02d", i)] = float64(i)
+	}
+	agg.ObserveApp(a, values)
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(out[0].App))
+	// The first names in name order are kept.
+	for i := 0; i < structs.MaxAppMetricsPerGroup; i++ {
+		must.MapContainsKey(t, out[0].App, fmt.Sprintf("m%02d", i))
+	}
+}
+
+func TestTaskGroupUsageAggregator_AppOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	agg.ObserveApp(a, map[string]float64{"inflight": 5})
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, 0, out[0].Samples)
+	must.Eq(t, "web", out[0].TaskGroup)
+	must.Eq(t, structs.AppUsageValue{Avg: 5, Max: 5, Samples: 1}, out[0].App["inflight"])
 }
 
 func TestTaskGroupUsageAggregator_Groups(t *testing.T) {

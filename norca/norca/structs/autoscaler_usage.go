@@ -116,6 +116,11 @@ type TaskGroupUsage struct {
 	// OOMKills is the number of tasks killed by the kernel for running out
 	// of memory in the window, of all allocations of the group on the node.
 	OOMKills int
+
+	// App holds the application values of the group by name, each with its
+	// own number of samples; at most MaxAppMetricsPerGroup names. A group can
+	// carry them without any cgroup measurement (Samples is 0).
+	App map[string]AppUsageValue `json:",omitempty"`
 }
 
 // TaskGroupUsageValue is the average and the maximum of a usage value.

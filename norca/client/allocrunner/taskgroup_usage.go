@@ -62,6 +62,15 @@ type taskGroupUsageAcc struct {
 	memorySwapSamples int
 
 	oomKills int
+
+	// app are the application values by name.
+	app map[string]*appAcc
+}
+
+// appAcc accumulates the reads of one application value.
+type appAcc struct {
+	usageAcc
+	samples int
 }
 
 // usageAcc accumulates the sum and maximum of a value.
@@ -199,6 +208,59 @@ func (a *TaskGroupUsageAggregator) Observe(alloc *structs.Allocation, usage *cst
 	}
 }
 
+// ObserveApp adds one read of the application values of a running allocation:
+// one sample per name.
+func (a *TaskGroupUsageAggregator) ObserveApp(alloc *structs.Allocation, values map[string]float64) {
+	if alloc == nil || len(values) == 0 {
+		return
+	}
+	a.l.Lock()
+	defer a.l.Unlock()
+
+	acc := a.group(alloc)
+	acc.allocs[alloc.ID] = struct{}{}
+	a.seen[alloc.ID] = struct{}{}
+	if acc.app == nil {
+		acc.app = make(map[string]*appAcc, len(values))
+	}
+	for name, v := range values {
+		w := acc.app[name]
+		if w == nil {
+			w = &appAcc{}
+			acc.app[name] = w
+		}
+		// The first read of a name must set the maximum even if negative.
+		if w.samples == 0 {
+			w.max = v
+		}
+		w.add(v)
+		w.samples++
+	}
+}
+
+// appValues returns the application values of the group, the first
+// MaxAppMetricsPerGroup names in name order.
+func (acc *taskGroupUsageAcc) appValues() map[string]structs.AppUsageValue {
+	if len(acc.app) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(acc.app))
+	for name := range acc.app {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if len(names) > structs.MaxAppMetricsPerGroup {
+		names = names[:structs.MaxAppMetricsPerGroup]
+	}
+	out := make(map[string]structs.AppUsageValue, len(names))
+	for _, name := range names {
+		w := acc.app[name]
+		v := w.value(w.samples)
+		out[name] = structs.AppUsageValue{Avg: v.Avg, Max: v.Max, Samples: w.samples}
+	}
+	return out
+}
+
 // Flush returns the usage of every task group observed since the previous
 // Flush, sorted by namespace, job and group, and starts a new window.
 func (a *TaskGroupUsageAggregator) Flush() []*structs.TaskGroupUsage {
@@ -219,7 +281,7 @@ func (a *TaskGroupUsageAggregator) Flush() []*structs.TaskGroupUsage {
 
 	out := make([]*structs.TaskGroupUsage, 0, len(groups))
 	for key, acc := range groups {
-		if acc.samples == 0 && acc.oomKills == 0 {
+		if acc.samples == 0 && acc.oomKills == 0 && len(acc.app) == 0 {
 			continue
 		}
 		out = append(out, &structs.TaskGroupUsage{
@@ -239,6 +301,7 @@ func (a *TaskGroupUsageAggregator) Flush() []*structs.TaskGroupUsage {
 
 			CPUThrottledPercent: acc.throttled.value(acc.throttledSamples),
 			OOMKills:            acc.oomKills,
+			App:                 acc.appValues(),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
