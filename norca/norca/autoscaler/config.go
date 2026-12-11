@@ -61,6 +61,10 @@ const (
 	// group usage on the clients, which is also how often they send it.
 	DefaultClientMetricsInterval = 10 * time.Second
 
+	// DefaultReportedTTLMax is the longest time the values an operator
+	// reports may stay current.
+	DefaultReportedTTLMax = 5 * time.Minute
+
 	// minClientMetricsInterval bounds the client reports to protect the
 	// leader.
 	minClientMetricsInterval = time.Second
@@ -156,6 +160,10 @@ type Config struct {
 	// usage on the clients and the interval of their reports.
 	ClientMetricsInterval time.Duration
 
+	// ReportedTTLMax is the longest TTL a report of values may ask for; a
+	// longer one is refused.
+	ReportedTTLMax time.Duration
+
 	// APMs configures named APM plugin instances in addition to the always
 	// available "nomad-apm".
 	APMs []*PluginConfig
@@ -190,6 +198,7 @@ func DefaultConfig() *Config {
 		HoldWarn:                  DefaultHoldWarn,
 		MetricsWindow:             DefaultMetricsWindow,
 		ClientMetricsInterval:     DefaultClientMetricsInterval,
+		ReportedTTLMax:            DefaultReportedTTLMax,
 	}
 }
 
@@ -261,6 +270,9 @@ func (c *Config) Validate() error {
 	}
 	if c.ClientMetricsInterval < minClientMetricsInterval {
 		mErr = multierror.Append(mErr, fmt.Errorf("client_metrics_interval must be at least %s", minClientMetricsInterval))
+	}
+	if c.ReportedTTLMax <= 0 {
+		mErr = multierror.Append(mErr, fmt.Errorf("reported_ttl_max must be greater than 0"))
 	}
 	if c.MetricsWindow < c.ClientMetricsInterval {
 		mErr = multierror.Append(mErr, fmt.Errorf("metrics_window must not be shorter than client_metrics_interval"))

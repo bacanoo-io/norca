@@ -1,0 +1,347 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	metrics "github.com/hashicorp/go-metrics"
+	"github.com/nats-io/nats.go"
+	"golang.org/x/time/rate"
+)
+
+const (
+	// reportIdentityRate is how many reports per second one identity may
+	// send to one server, and reportIdentityBurst how many at once.
+	reportIdentityRate  = 50
+	reportIdentityBurst = 100
+
+	// reportTargetIdle is how long the time of the last report of a target is
+	// kept.
+	reportTargetIdle = time.Minute
+
+	// reportFlushTimeout is how long a report waits for the bus to take its
+	// values.
+	reportFlushTimeout = 5 * time.Second
+)
+
+// Reasons a report is refused for, the label of the refused counter.
+const (
+	reportRefusedACL     = "acl"
+	reportRefusedInvalid = "invalid"
+	reportRefusedTarget  = "target"
+	reportRefusedRate    = "rate"
+	reportRefusedBus     = "bus"
+)
+
+// Metrics is the RPC endpoint of the values an operator reports for a task
+// group.
+type Metrics struct {
+	srv *Server
+	ctx *RPCContext
+}
+
+func NewMetricsEndpoint(srv *Server, ctx *RPCContext) *Metrics {
+	return &Metrics{srv: srv, ctx: ctx}
+}
+
+// refuse counts a refused report with its reason and returns err.
+func (m *Metrics) refuse(reason string, err error) error {
+	metrics.IncrCounterWithLabels([]string{"metrics", "report", "refused"}, 1,
+		[]metrics.Label{{Name: "reason", Value: reason}})
+	return err
+}
+
+// Report publishes the values an operator measured for a task group on the
+// system bus, for every server of the region. Only the region of the request
+// is asked for: a report is never forwarded to the leader, every server takes
+// reports and publishes them.
+func (m *Metrics) Report(args *structs.MetricsReportRequest, reply *structs.MetricsReportResponse) error {
+	return m.report(args, reply, time.Now())
+}
+
+// report is Report at the time now.
+func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.MetricsReportResponse, now time.Time) error {
+	authErr := m.srv.Authenticate(m.ctx, args)
+
+	if region := args.RequestRegion(); region != "" && region != m.srv.config.Region {
+		args.SetForwarded()
+		return m.srv.forwardRegion(region, structs.MetricsReportRPCMethod, args, reply)
+	}
+	m.srv.MeasureRPCRate("metrics_report", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return m.refuse(reportRefusedACL, structs.ErrPermissionDenied)
+	}
+
+	namespace := args.RequestNamespace()
+	aclObj, err := m.srv.ResolveACL(args)
+	if err != nil {
+		return m.refuse(reportRefusedACL, err)
+	}
+	if aclObj != nil && !aclObj.AllowNsOp(namespace, acl.NamespaceCapabilitySubmitMetrics) {
+		return m.refuse(reportRefusedACL, structs.ErrPermissionDenied)
+	}
+
+	// The limit of the identity comes before any state is read: a flood of
+	// reports costs little.
+	if !m.srv.reportLimits.identities.allow(reportIdentityKey(m.identityOf(args)), now) {
+		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
+			"too many reports from this identity, retry after %d second", structs.MetricsReportRetryAfterSeconds))
+	}
+
+	if err := args.Validate(); err != nil {
+		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error()))
+	}
+	ttlMax := autoscaler.DefaultReportedTTLMax
+	if cfg := m.srv.config.Autoscaler; cfg != nil {
+		ttlMax = cfg.ReportedTTLMax
+	}
+	if args.TTL > ttlMax {
+		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"ttl %s is longer than the %s a report may ask for", args.TTL, ttlMax))
+	}
+
+	// A group that no enabled policy scales is accepted: the servers drop its
+	// values on the bus.
+	if err := m.checkTarget(namespace, args.Target); err != nil {
+		return m.refuse(reportRefusedTarget, err)
+	}
+
+	if !m.srv.reportLimits.targets.allow(reportTargetKey(namespace, args.Target), now) {
+		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
+			"target %s was reported a moment ago, retry after %d second",
+			reportTargetKey(namespace, args.Target), structs.MetricsReportRetryAfterSeconds))
+	}
+
+	if m.srv.bus == nil {
+		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
+			"reported metrics need the system bus"))
+	}
+	err = m.srv.publishReported(&structs.ReportedMetrics{
+		Namespace: namespace,
+		Target:    args.Target,
+		Values:    args.Values,
+		TTL:       args.TTL,
+		At:        now.UTC(),
+		Server:    m.srv.config.NodeID,
+	})
+	if err != nil {
+		m.srv.logger.Warn("publishing reported metrics failed", "error", err)
+		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
+			"reported metrics could not be published on the system bus"))
+	}
+	return nil
+}
+
+// identityOf returns the identity of the request. Without an ACL token or a
+// workload identity (ACLs are off) it carries the address of the caller.
+func (m *Metrics) identityOf(args *structs.MetricsReportRequest) *structs.AuthenticatedIdentity {
+	identity := args.GetIdentity()
+	if identity.GetACLToken() != nil || identity.GetClaims() != nil || (identity != nil && identity.RemoteIP != nil) {
+		return identity
+	}
+	// The address is that of the connection the request arrived on. A request
+	// forwarded from another region arrives on the connection of a server of
+	// that region: with ACLs off its callers share one budget there.
+	ip, err := m.srv.remoteIPFromRPCContext(m.ctx)
+	if err != nil || ip == nil {
+		return identity
+	}
+	withIP := &structs.AuthenticatedIdentity{RemoteIP: ip}
+	if identity != nil {
+		withIP.ClientID, withIP.TLSName = identity.ClientID, identity.TLSName
+	}
+	return withIP
+}
+
+// checkTarget fails with a coded 404 unless the job exists in the namespace
+// and has the group (of an object: the group of the object) in its current
+// version.
+func (m *Metrics) checkTarget(namespace string, target structs.MetricsTarget) error {
+	job, err := m.srv.State().JobByID(nil, namespace, target.Job)
+	if err != nil {
+		return err
+	}
+	if job == nil {
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q not found", target.Job)
+	}
+	group := target.Group
+	if group == "" {
+		group, _, _ = strings.Cut(target.Object, "/")
+	}
+	if group == "" || job.LookupTaskGroup(group) == nil {
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q has no task group %q", target.Job, group)
+	}
+	return nil
+}
+
+// reportIdentityKey names the budget of the identity of a report: an ACL
+// token by its accessor, a workload identity by its job (every allocation of a
+// job shares one budget) and anything else by the remote address, which is
+// what remains when ACLs are off.
+func reportIdentityKey(id *structs.AuthenticatedIdentity) string {
+	if token := id.GetACLToken(); token != nil {
+		return "token:" + token.AccessorID
+	}
+	if claims := id.GetClaims(); claims != nil {
+		return "job:" + claims.Namespace + "/" + claims.JobID
+	}
+	if id != nil && id.RemoteIP != nil {
+		return "ip:" + id.RemoteIP.String()
+	}
+	return "ip:unknown"
+}
+
+// reportTargetKey names a target of a namespace.
+func reportTargetKey(namespace string, target structs.MetricsTarget) string {
+	name := target.Group
+	if name == "" {
+		name = target.Object
+	}
+	return namespace + "/" + target.Job + "/" + name
+}
+
+// reportLimits are the limits of the reports a server takes. They belong to
+// the server, not to the endpoint: an endpoint lives as long as one
+// connection.
+type reportLimits struct {
+	targets    reportLimiter
+	identities reportLimiters
+}
+
+// reportLimiter lets one report of a target through per
+// structs.MetricsReportMinInterval.
+type reportLimiter struct {
+	l         sync.Mutex
+	last      map[string]time.Time
+	nextSweep time.Time
+}
+
+// allow reports whether the target key may be reported at now; it takes the
+// slot when it may. The targets that were not reported for a minute are
+// forgotten.
+func (r *reportLimiter) allow(key string, now time.Time) bool {
+	r.l.Lock()
+	defer r.l.Unlock()
+	if r.last == nil {
+		r.last = make(map[string]time.Time)
+	}
+	if !now.Before(r.nextSweep) {
+		for k, at := range r.last {
+			if now.Sub(at) >= reportTargetIdle {
+				delete(r.last, k)
+			}
+		}
+		r.nextSweep = now.Add(reportTargetIdle)
+	}
+	if prev, ok := r.last[key]; ok && now.Sub(prev) < structs.MetricsReportMinInterval {
+		return false
+	}
+	r.last[key] = now
+	return true
+}
+
+// reportLimiters holds a token bucket per identity key.
+type reportLimiters struct {
+	l     sync.Mutex
+	byKey map[string]*identityLimiter
+}
+
+// allow takes a token of the bucket of key. Buckets idle for
+// identityLimiterIdle are dropped when there are maxIdentityLimiters; with
+// that many busy ones, a key without a bucket is refused.
+func (r *reportLimiters) allow(key string, now time.Time) bool {
+	r.l.Lock()
+	defer r.l.Unlock()
+	if r.byKey == nil {
+		r.byKey = make(map[string]*identityLimiter)
+	}
+	il := r.byKey[key]
+	if il == nil {
+		if len(r.byKey) >= maxIdentityLimiters {
+			for k, other := range r.byKey {
+				if now.Sub(other.lastUsed) > identityLimiterIdle {
+					delete(r.byKey, k)
+				}
+			}
+			if len(r.byKey) >= maxIdentityLimiters {
+				return false
+			}
+		}
+		il = &identityLimiter{limiter: rate.NewLimiter(rate.Limit(reportIdentityRate), reportIdentityBurst)}
+		r.byKey[key] = il
+	}
+	il.lastUsed = now
+	return il.limiter.AllowN(now, 1)
+}
+
+// reportBusConn is the connection a server publishes reported values on,
+// opened with the first report.
+type reportBusConn struct {
+	l      sync.Mutex
+	nc     *nats.Conn
+	closed bool
+}
+
+// get returns the open connection, opening it with connect when there is
+// none. A failed connect leaves nothing open.
+func (c *reportBusConn) get(connect func() (*nats.Conn, error)) (*nats.Conn, error) {
+	c.l.Lock()
+	defer c.l.Unlock()
+	if c.closed {
+		return nil, errors.New("the system bus is shut down")
+	}
+	if c.nc != nil && !c.nc.IsClosed() {
+		return c.nc, nil
+	}
+	nc, err := connect()
+	if err != nil {
+		return nil, err
+	}
+	c.nc = nc
+	return nc, nil
+}
+
+// close closes the connection, on the shutdown of the bus; there is no
+// connection opened after it.
+func (c *reportBusConn) close() {
+	c.l.Lock()
+	defer c.l.Unlock()
+	c.closed = true
+	if c.nc != nil {
+		c.nc.Close()
+		c.nc = nil
+	}
+}
+
+// publishReported publishes msg on the subject of this server for the reported
+// values and waits until the bus has taken it.
+func (s *Server) publishReported(msg *structs.ReportedMetrics) error {
+	if s.bus == nil {
+		return errors.New("the servers run no system bus")
+	}
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return fmt.Errorf("encoding the reported values: %w", err)
+	}
+	nc, err := s.reportBus.get(func() (*nats.Conn, error) {
+		return s.bus.Connect(nats.Name("norca-server-reported-metrics"))
+	})
+	if err != nil {
+		return err
+	}
+	if err := nc.Publish(structs.BusReportedSubject(s.config.Region, s.config.NodeID), data); err != nil {
+		return err
+	}
+	return nc.FlushTimeout(reportFlushTimeout)
+}

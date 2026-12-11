@@ -344,6 +344,11 @@ type Server struct {
 	// the Consul KV on the bus.
 	consulKV consulKVConn
 
+	// reportLimits are the limits of the reports of metric values this
+	// server takes, and reportBus the connection it publishes them on.
+	reportLimits reportLimits
+	reportBus    reportBusConn
+
 	// secretStore is the Raft storage and HA lock backend of the built-in
 	// secret store (see setupSecretStore).
 	secretStore *secretstore.Backend
@@ -1584,6 +1589,7 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewConsulKVEndpoint(s, ctx))
 	_ = server.Register(NewCDCEndpoint(s, ctx))
 	_ = server.Register(NewMetricsStoreEndpoint(s, ctx))
+	_ = server.Register(NewMetricsEndpoint(s, ctx))
 	_ = server.Register(NewPeriodicEndpoint(s, ctx))
 	_ = server.Register(NewPlanEndpoint(s, ctx))
 	_ = server.Register(NewQuotaEndpoint(s, ctx))
