@@ -942,3 +942,78 @@ the event broker; no value in them), `ConsulKV.List` with its rules, the
 topic policy, and the HTTP endpoint. With `-race` they pass with the tests
 of `norca/` named Release, ConsulKV, Event, Variable, Bus or Backup and the
 packages `norca/stream/...` and `norca/state/...`.
+
+## Application values in the usage report
+
+A task group can declare the values its tasks report about the application
+(the `metrics` block, 2026-12-11, `Source-Rule: independent-development`):
+the client reads them from an endpoint of the group's tasks, the usage
+report carries them to the servers, the servers keep them for the groups a
+scaling policy scales, and a check reads them as `app.<name>`. The leaders
+also sample the count that was asked for, the count that runs and the holds
+of every scaled target. Before, a group could be scaled on the usage the
+client measures (CPU, memory) or on a plugin-based query, but never on a
+value the application itself reports, and the report had no place for one.
+
+```text
+a job with a metrics block in a task group: refused by the job parser;
+no application value in the usage report or in the metrics store;
+no count that was asked for, nor hold, of a scaled target in the store
+```
+
+The changes in the files that come from v1.6.5:
+
+- `api/tasks.go`: the `metrics` field of the task group, two lines.
+- `command/agent/job_endpoint.go`: the conversion of the block from the API
+  type to the structs type (16 lines).
+- `norca/structs/structs.go` and `norca/structs/diff.go`: the task group
+  copies, canonicalizes, validates and diffs the block (the names of
+  `Include` as a set); 13 and 37 lines.
+- `norca/structs/structs.generated.go` is generated again for the new type
+  (additions, and the shifted field count of the task group).
+- `client/client.go`, `client/config/config.go` and `command/agent/agent.go`:
+  the client starts the reader of the application values and takes
+  `client { usage { app_metrics app_scrape_timeout } }` from the agent
+  configuration; `app_metrics = false`, or a usage report turned off, builds
+  no reader.
+- `norca/server.go`: the server starts the loop that keeps the set of scaled
+  groups current and passes the set to the metrics store; the sampler of the
+  scaled targets is wired in the same place.
+- `ui/app/templates/jobs/job/task-group.hbs` and `ui/mirage/config.js`: the
+  charts of the application values and of the scaling of a group, and the
+  fixtures of the test server that serve them.
+
+The rest is in Norca files: the block and its validation
+(`norca/structs/app_metrics.go`, `api/task_group_metrics.go`), the reader
+(`client/appmetrics/`, `client/taskgroup_usage_app.go`, with the changes of
+`client/taskgroup_usage.go` and `command/agent/config_bus.go`), the
+telemetry handler that drops the values of a group no policy scales
+(`norca/bus_telemetry.go`), the set of scaled groups
+(`norca/scaled_groups.go`, `norca/autoscaler/scaled_groups.go`, and the
+suffix split of `norca/autoscaler/usage_apm.go`), the store of the values
+and the series list (`norca/metricsstore/app.go`, `store.go`, `query.go`),
+the scaling series (`norca/metricsstore/scaling.go`, `gauges.go`,
+`norca/metrics_store_sample.go`, `norca/autoscaler/samples.go`,
+`evaluator.go` and `status.go`) and the pages of the user interface
+(`ui/app/components/metrics/`, `ui/app/components/scaling/`,
+`ui/app/utils/check-series.js`). A value is read on the address of the
+allocation for a group in a bridge or CNI network and on the host address
+otherwise, with a time and a size limit, and a failed read gives no value.
+The scaling series are single-value series, stored under their plain name
+and counted once toward `max_series`; 5 percent of `max_series` is kept
+for the series of scaled groups. It was written from the Norca tree alone;
+whether a later Nomad release changed these functions was not looked up,
+and no HashiCorp source or documentation of a BSL release was opened or
+used. The changes are in lines of files that come from v1.6.5, which are in
+the `bugfix` set of the audit.
+
+Unit tests cover the validation and the diff of the block, the formats
+(Prometheus text and flat JSON) with their limits, the schedule of the
+reads (one in flight per allocation, the interval, the semaphore, a
+forgotten allocation), the opt-out, the sets of scaled groups for every
+policy form, the telemetry handler, the admission of series and the
+reserve, the single-value series, the series list and the pages of the user
+interface. The lab case `appscaling-app` runs the whole path on a cluster:
+a host-mode and a bridge-mode group, a check on `app.<name>` that scales a
+group to its maximum and back, the `norca.scaling.*` series of the leader,
+and a group without a policy that keeps no application values.
