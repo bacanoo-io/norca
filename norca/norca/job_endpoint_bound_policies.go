@@ -254,10 +254,13 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 // job does (checkJobBoundPolicies): the revert registers a stable version
 // again without a token, and with the server option
 // auto_revert_bound_policies = "any_stable" it may be a version from before
-// the binding. It returns nil for a job that doesn't exist; the caller
-// reports that.
+// the binding. For every job, the request also needs the rights the scaling
+// policies of the version the revert would register ask of a registration
+// (steerRevertScalingNamespaces); mark is the change of a Job.Stable
+// request, nil for the deployment requests. It returns nil for a job that
+// doesn't exist; the caller reports that.
 func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl.ACL,
-	identity *structs.AuthenticatedIdentity, namespace, jobID string) error {
+	identity *structs.AuthenticatedIdentity, namespace, jobID string, mark *stabilityMark) error {
 
 	if aclObj == nil || aclObj.IsManagement() {
 		return nil
@@ -270,5 +273,8 @@ func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl
 	if err != nil {
 		return err
 	}
-	return denied
+	if denied != nil {
+		return denied
+	}
+	return s.steerRevertScalingNamespaces(snap, aclObj, job, mark)
 }

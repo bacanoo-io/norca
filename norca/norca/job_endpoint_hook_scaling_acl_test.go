@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -510,6 +511,81 @@ func TestJobEndpoint_Register_ScalingCheckNamespace_AnySource(t *testing.T) {
 	const denied = `Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
 	mustForbidden(t, register, denied)
 	mustForbidden(t, plan, denied)
+}
+
+// TestJobEndpoint_ScalingNamespace_SteerTheRevert checks that the requests
+// that steer the automatic revert of a job (Job.Stable, Deployment.Fail,
+// Deployment.SetAllocHealth) need the rights of a registration for the
+// version the revert would register again: a token without read-job in the
+// other namespace cannot bring back, through the revert, a version that
+// reads it.
+func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	// Version 0 reads the other namespace, version 1 does not.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	register, _, _ := scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	register, _, _ = scalingACLCalls(t, codec, job, submitToken.SecretID)
+	must.NoError(t, register)
+
+	index, err := st.LatestIndex()
+	must.NoError(t, err)
+	d := mock.Deployment()
+	d.Namespace, d.JobID, d.JobVersion = job.Namespace, job.ID, 1
+	must.NoError(t, st.UpsertDeployment(index+1, d))
+
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: token}
+	}
+	stable := func(version uint64, mark bool, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Stable", &structs.JobStabilityRequest{
+			JobID: job.ID, JobVersion: version, Stable: mark, WriteRequest: write(token),
+		}, &structs.JobStabilityResponse{})
+	}
+	fail := func(token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.Fail", &structs.DeploymentFailRequest{
+			DeploymentID: d.ID, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	health := func(token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.SetAllocHealth", &structs.DeploymentAllocHealthRequest{
+			DeploymentID: d.ID, UnhealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	notDenied := func(err error) {
+		t.Helper()
+		if err != nil {
+			must.StrNotContains(t, err.Error(), "Permission denied")
+		}
+	}
+	denied := `Permission denied: the automatic revert of job "` + job.ID + `" would register version 0 again: ` +
+		`scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+
+	// Marking version 0 stable makes it what a revert registers.
+	mustForbidden(t, stable(0, true, submitToken.SecretID), denied)
+	must.NoError(t, stable(0, true, readOtherToken.SecretID))
+
+	// Failing the deployment, or reporting an allocation unhealthy, would
+	// now register version 0 again.
+	mustForbidden(t, fail(submitToken.SecretID), denied)
+	mustForbidden(t, health(submitToken.SecretID), denied)
+
+	// A newer stable version without the read is the target instead.
+	must.NoError(t, stable(1, true, submitToken.SecretID))
+	notDenied(health(submitToken.SecretID))
+
+	// Marking it unstable again would bring version 0 back.
+	mustForbidden(t, stable(1, false, submitToken.SecretID), denied)
+	must.NoError(t, stable(1, false, readOtherToken.SecretID))
+	notDenied(fail(readOtherToken.SecretID))
 }
 
 // TestCodedScalingNamespaceError checks that only a refusal of the token is

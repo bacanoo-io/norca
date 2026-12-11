@@ -232,6 +232,55 @@ func codedScalingNamespaceError(err error) error {
 	return err
 }
 
+// stabilityMark is the change of a Job.Stable request: the version and the
+// stability it is given.
+type stabilityMark struct {
+	version uint64
+	stable  bool
+}
+
+// steerRevertScalingNamespaces authorizes a request that steers the
+// automatic revert of a job (Job.Stable, Deployment.Fail,
+// Deployment.SetAllocHealth) for the scaling policies of the version the
+// revert would register again: a revert registers it through Raft without a
+// token, so the token that chooses or starts it needs what a registration of
+// that version needs from it (checkScalingNamespaces). The version is the
+// latest stable one that does not wait for approval, after mark is applied
+// when it is not nil; the bound-policy rule of the deployment watcher, which
+// may refuse that version, is not taken into account, so the check is not
+// weaker than the revert.
+func (s *Server) steerRevertScalingNamespaces(snap *state.StateSnapshot, aclObj *acl.ACL, job *structs.Job, mark *stabilityMark) error {
+	if aclObj == nil || aclObj.IsManagement() || job == nil {
+		return nil
+	}
+	versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
+	if err != nil {
+		return err
+	}
+	var target *structs.Job
+	for _, v := range versions {
+		stable := v.Stable
+		if mark != nil && v.Version == mark.version {
+			stable = mark.stable
+		}
+		if stable && !v.Gated {
+			target = v
+			break
+		}
+	}
+	if target == nil {
+		return nil
+	}
+	err = checkScalingNamespaces(aclObj, &snap.StateStore, target)
+	var denial *scalingDenial
+	if !errors.As(err, &denial) {
+		return err
+	}
+	return structs.NewErrRPCCoded(http.StatusForbidden, fmt.Sprintf(
+		"%s: the automatic revert of job %q would register version %d again: %s",
+		structs.ErrPermissionDenied, job.ID, target.Version, denial.reason))
+}
+
 // codedScalingKindError returns the refusal of checkScalingObjectKinds as a
 // coded 400, and any other error as it is.
 func codedScalingKindError(err error) error {

@@ -816,7 +816,8 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 
 	// The stability flags choose the version an automatic revert registers
 	// (Norca, JOG-17).
-	if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), args.RequestNamespace(), args.JobID); err != nil {
+	mark := &stabilityMark{version: args.JobVersion, stable: args.Stable}
+	if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), args.RequestNamespace(), args.JobID, mark); err != nil {
 		return err
 	}
 
