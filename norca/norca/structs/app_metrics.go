@@ -139,6 +139,11 @@ func (m *TaskGroupMetrics) Validate(tg *TaskGroup) error {
 	if m.Path != "" && !strings.HasPrefix(m.Path, "/") {
 		add("path must start with /")
 	}
+	// The client puts the path into the URL as the path alone: a query or a
+	// fragment would be escaped into it and never reach the endpoint as such.
+	if strings.ContainsAny(m.Path, "?#") {
+		add("path must not hold a query")
+	}
 	if m.Interval != 0 && m.Interval < AppMetricsMinInterval {
 		add("interval must be at least %s", AppMetricsMinInterval)
 	}
