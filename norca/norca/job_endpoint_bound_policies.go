@@ -259,7 +259,8 @@ func (s *Server) releaseJobBoundPolicies(snap *state.StateSnapshot, aclObj *acl.
 // the rights the scaling policies of the version the revert would register
 // ask of a registration (steerRevertScalingNamespaces); canRevert decides
 // that for the job's current version, and nil means it can. mark is the
-// change of a Job.Stable request, nil for the other requests. It returns nil
+// stability change the request makes (Job.Stable) or can bring about (the
+// success of a deployment reported healthy), nil otherwise. It returns nil
 // for a job that doesn't exist; the caller reports that.
 func (s *Server) steerRevertBoundPolicies(snap *state.StateSnapshot, aclObj *acl.ACL,
 	identity *structs.AuthenticatedIdentity, namespace, jobID string, mark *stabilityMark, canRevert revertCheck) error {
@@ -304,7 +305,9 @@ func failureReverts(d *structs.Deployment) revertCheck {
 	}
 }
 
-// stabilityReverts is the revertCheck of Job.Stable: the flags choose the
+// stabilityReverts is the revertCheck of Job.Stable, and of a
+// Deployment.SetAllocHealth with healthy allocations only, whose success
+// marks the deployment's version stable: the flags choose the
 // version a revert registers, and a revert can follow when the job's
 // current version has auto_revert, or an active deployment of the job has
 // it (a deployment of an older version may still run). Otherwise no revert
@@ -340,7 +343,3 @@ func deploymentAutoReverts(d *structs.Deployment) bool {
 	}
 	return false
 }
-
-// neverReverts is the revertCheck of a request that cannot fail a
-// deployment, such as reporting healthy allocations only.
-func neverReverts(*structs.Job) (bool, error) { return false, nil }

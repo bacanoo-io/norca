@@ -373,12 +373,16 @@ func (d *Deployment) SetAllocHealth(args *structs.DeploymentAllocHealthRequest, 
 
 	// Unhealthy allocations start the automatic revert of the deployment,
 	// healthy ones make its version stable (Norca, JOG-17). Only the
-	// unhealthy ones can fail it.
-	reverts := revertCheck(neverReverts)
+	// unhealthy ones can fail it; healthy ones alone can make it succeed,
+	// which marks its version stable, so they are checked as Job.Stable of
+	// that version. For a deployment of the current version that moves the
+	// revert target to the job itself, which reverts nothing.
+	reverts := stabilityReverts(snap)
+	mark := &stabilityMark{version: deploy.JobVersion, stable: true}
 	if len(args.UnhealthyAllocationIDs) > 0 {
-		reverts = failureReverts(deploy)
+		reverts, mark = failureReverts(deploy), nil
 	}
-	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, nil, reverts); err != nil {
+	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, mark, reverts); err != nil {
 		return err
 	}
 

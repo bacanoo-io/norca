@@ -1118,6 +1118,63 @@ func TestJobEndpoint_Scale_SteerTheRevert_TargetIsCurrent(t *testing.T) {
 	}, &structs.JobRegisterResponse{}))
 }
 
+// TestDeployment_ScalingNamespace_HealthyMarksStable checks that a
+// SetAllocHealth with healthy allocations only, which can make the
+// deployment succeed and so mark its version stable, is checked like
+// Job.Stable of that version: for a deployment of an older version it moves
+// the revert target of an armed job, for one of the current version it does
+// not.
+func TestDeployment_ScalingNamespace_HealthyMarksStable(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token}
+	}
+
+	// v0 reads the other namespace; v1, the current version, does not and
+	// has auto_revert. Nothing is stable.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	register, _, _ := scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Update.AutoRevert = true
+	register, _, _ = scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+
+	index, err := st.LatestIndex()
+	must.NoError(t, err)
+	deployment := func(version uint64) *structs.Deployment {
+		d := mock.Deployment()
+		d.Namespace, d.JobID, d.JobVersion = job.Namespace, job.ID, version
+		index++
+		must.NoError(t, st.UpsertDeployment(index, d))
+		return d
+	}
+	older, current := deployment(0), deployment(1)
+	healthy := func(d *structs.Deployment, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.SetAllocHealth", &structs.DeploymentAllocHealthRequest{
+			DeploymentID: d.ID, HealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	notDenied := func(err error) {
+		t.Helper()
+		if err != nil {
+			must.StrNotContains(t, err.Error(), "Permission denied")
+		}
+	}
+
+	mustForbidden(t, healthy(older, submitToken.SecretID), `Permission denied: the automatic revert of job "`+job.ID+
+		`" would register version 0 again: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
+	notDenied(healthy(older, readOtherToken.SecretID))
+	notDenied(healthy(current, submitToken.SecretID))
+}
+
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
 // answered with 403; any other error, such as one of the state, stays as it
 // is.
