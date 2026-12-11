@@ -5621,6 +5621,16 @@ func (s *StateStore) updateSummaryWithJob(index uint64, job *structs.Job,
 // any previous scaling policies that were removed from the job
 func (s *StateStore) updateJobScalingPolicies(index uint64, job *structs.Job, txn *txn) error {
 
+	// A job the servers derived from another (a dispatched child or a launch
+	// of a periodic job, which name it in ParentID) carries the scaling block
+	// of its parent, whose policy targets the parent. The block is the
+	// parent's: the child registers no policy, and writing the child (when it
+	// is stopped, for one) must not put the block it was derived with back on
+	// the parent's policy.
+	if job.ParentID != "" {
+		return nil
+	}
+
 	ws := memdb.NewWatchSet()
 
 	scalingPolicies := job.GetScalingPolicies()

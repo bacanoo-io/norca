@@ -10112,6 +10112,59 @@ func TestStateStore_UpsertJob_UpdateScalingPolicy(t *testing.T) {
 	require.Greater(index, oldIndex, "table index should have advanced")
 }
 
+// A job the servers derive from another (a dispatched child, a launch of a
+// periodic job) carries the scaling block of its parent, whose policy targets
+// the parent. The child registers no policy, and writing the child again, here
+// when it is stopped, never puts the block it was derived with back on the
+// parent's policy.
+func TestStateStore_UpsertJob_DerivedChildKeepsParentPolicy(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, kind := range []string{"dispatched", "periodic"} {
+		t.Run(kind, func(t *testing.T) {
+			state := testStateStore(t)
+
+			parent, policy := mock.JobWithScalingPolicy()
+			parent.Type = structs.JobTypeBatch
+			child := parent.Copy()
+			child.ParentID = parent.ID
+			child.ID = structs.DispatchedID(parent.ID, "", time.Now())
+			if kind == "dispatched" {
+				parent.ParameterizedJob = &structs.ParameterizedJobConfig{}
+				child.Dispatched = true
+			} else {
+				parent.Periodic = &structs.PeriodicConfig{Enabled: true, SpecType: structs.PeriodicSpecCron, Spec: "*/5 * * * *"}
+			}
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1000, nil, parent))
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1100, nil, child))
+
+			// A new version of the parent changes its policy.
+			parent = parent.Copy()
+			parent.TaskGroups[0].Scaling.Max = 20
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1200, nil, parent))
+
+			child = child.Copy()
+			child.Stop = true
+			must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1300, nil, child))
+
+			out, err := state.ScalingPolicyByTargetAndType(nil, policy.Target, policy.Type)
+			must.NoError(t, err)
+			must.NotNil(t, out)
+			must.Eq(t, policy.ID, out.ID)
+			must.Eq(t, int64(20), out.Max)
+			must.Eq(t, uint64(1200), out.ModifyIndex)
+
+			iter, err := state.ScalingPolicies(nil)
+			must.NoError(t, err)
+			var ids []string
+			for raw := iter.Next(); raw != nil; raw = iter.Next() {
+				ids = append(ids, raw.(*structs.ScalingPolicy).ID)
+			}
+			must.Eq(t, []string{policy.ID}, ids)
+		})
+	}
+}
+
 func TestStateStore_DeleteScalingPolicies(t *testing.T) {
 	ci.Parallel(t)
 
