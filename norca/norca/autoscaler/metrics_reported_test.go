@@ -482,3 +482,30 @@ func TestUsageCollector_SeedReportedWindowInProgress(t *testing.T) {
 	must.Eq(t, start.Add(-5*time.Second), w.lastAt)
 	must.Eq(t, time.Minute, w.lastTTL)
 }
+
+// A seed of the window in progress that has no note of when the store's
+// report of a name was taken leaves the live report of the name as it is: the
+// end of the window is no report time, and its default time to live must not
+// replace the one the live report asked for.
+func TestUsageCollector_SeedReportedWindowInProgressWithoutNote(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+
+	clock.Advance(time.Second)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
+	clock.Advance(time.Second)
+
+	c.seed(clock.Now(), []UsageSeed{{
+		At: start.Add(-20 * time.Second), End: start.Add(10 * time.Second),
+		Usage:    &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
+		Reported: map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 70, Max: 100}},
+	}})
+
+	ring := c.groups[webKey("api")].reported["queue_depth"]
+	must.Eq(t, start.Add(time.Second), ring.lastAt)
+	must.Eq(t, 5*time.Minute, ring.lastTTL)
+}

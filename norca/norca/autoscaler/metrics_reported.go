@@ -218,11 +218,16 @@ func (gu *groupUsage) seedReported(width, cutoff int64, started, end time.Time, 
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		v := values[name]
 		takenAt, ttl := end, time.Duration(0)
-		if l, ok := last[name]; ok && !l.At.IsZero() {
+		l, noted := last[name]
+		noted = noted && !l.At.IsZero()
+		if noted {
 			takenAt, ttl = l.At, l.TTL
 		}
 		if ring := gu.reported[name]; inProgress && ring != nil && !ring.lastAt.Before(started) {
-			if takenAt.After(ring.lastAt) {
+			// Only a report time the store noted may move the live one: the
+			// end of the window is no report time, and its default time to
+			// live would replace the one the live report asked for.
+			if noted && takenAt.After(ring.lastAt) {
 				ring.lastAt, ring.lastTTL = takenAt, ttl
 			}
 			continue
