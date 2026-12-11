@@ -816,16 +816,31 @@ func TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed(t *testing.T) {
 	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
 	must.NoError(t, registerJob(job, submitToken.SecretID))
 
-	// Nothing reverts: marking version 0 stable needs no more than submit-job.
+	// mustStay asserts that the job is still the version, whose live scaling
+	// policy reads no other namespace: marking version 0 changed its flag
+	// only.
+	mustStay := func(version uint64) {
+		t.Helper()
+		stored, err := st.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.Eq(t, version, stored.Version)
+		iter, err := st.ScalingPoliciesByJob(nil, job.Namespace, job.ID, "")
+		must.NoError(t, err)
+		for raw := iter.Next(); raw != nil; raw = iter.Next() {
+			must.StrNotContains(t, fmt.Sprint(raw.(*structs.ScalingPolicy).Policy), "@other")
+		}
+	}
+
+	// Nothing reverts: marking version 0 stable needs no more than submit-job,
+	// and it does not make version 0 the job.
 	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
+	mustStay(1)
 
 	// The registration that arms auto_revert is checked against that target.
 	mustForbidden(t, registerJob(armed(job), submitToken.SecretID), denied(job))
 	must.NoError(t, registerJob(armed(job), readOtherToken.SecretID))
 
-	// With an armed current version, Job.Stable is checked. Marking version
-	// 0 puts a copy of it in the job's place in the state store; the newest
-	// version, the armed one, still counts.
+	// With an armed current version, Job.Stable is checked.
 	must.NoError(t, stable(job, 0, false, readOtherToken.SecretID))
 	mustForbidden(t, stable(job, 0, true, submitToken.SecretID), denied(job))
 
@@ -846,6 +861,7 @@ func TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed(t *testing.T) {
 	failed.Status = structs.DeploymentStatusFailed
 	must.NoError(t, st.UpsertDeployment(index+2, failed))
 	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
+	mustStay(stored.Version)
 }
 
 // TestJobEndpoint_ScalingNamespace_StableOfAnOlderVersion checks that

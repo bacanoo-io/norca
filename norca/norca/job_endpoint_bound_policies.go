@@ -310,18 +310,11 @@ func failureReverts(d *structs.Deployment) revertCheck {
 // it (a deployment of an older version may still run). Otherwise no revert
 // can follow from the flags alone: a later registration or scale that arms
 // auto_revert is checked against the revert target of its own time. The
-// current version is both the job as stored and its newest version: marking
-// an older version stores a copy of it in the job's place.
+// flags themselves never make another version the job: the state store
+// changes only the marked version's entry in the history.
 func stabilityReverts(snap *state.StateSnapshot) revertCheck {
 	return func(job *structs.Job) (bool, error) {
 		if armsAutoRevert(job) {
-			return true, nil
-		}
-		versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
-		if err != nil {
-			return false, err
-		}
-		if len(versions) > 0 && armsAutoRevert(versions[0]) {
 			return true, nil
 		}
 		deployments, err := snap.DeploymentsByJobID(nil, job.Namespace, job.ID, true)
