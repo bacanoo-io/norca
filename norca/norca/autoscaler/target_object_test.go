@@ -405,6 +405,60 @@ func TestScaledObjectKeys(t *testing.T) {
 	must.Eq(t, []metricsstore.ObjectKey{{Kind: "db.example.com/Region", Name: "eu"}}, got)
 }
 
+func TestPolicyObjectTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	policy := func(target map[string]interface{}) *structs.ScalingPolicy {
+		p := &structs.ScalingPolicy{
+			Type:   structs.ScalingPolicyTypeHorizontal,
+			Target: map[string]string{structs.ScalingTargetNamespace: "prod", structs.ScalingTargetJob: "j", structs.ScalingTargetGroup: "g"},
+			Policy: targetValuePolicy(nil),
+		}
+		if target != nil {
+			p.Policy["target"] = []interface{}{map[string]interface{}{TargetCustomObject: []interface{}{target}}}
+		}
+		return p
+	}
+
+	tests := []struct {
+		name     string
+		policy   *structs.ScalingPolicy
+		expected *ObjectTargetRef
+		err      string
+	}{
+		{name: "nil policy"},
+		{name: "group target", policy: policy(nil)},
+		{
+			name:     "namespace of the block",
+			policy:   policy(map[string]interface{}{"kind": "db.example.com/PostgresCluster", "name": "billing", "namespace": "other"}),
+			expected: &ObjectTargetRef{Group: "db.example.com", Kind: "PostgresCluster", Namespace: "other", Name: "billing"},
+		},
+		{
+			name:     "namespace of the policy target",
+			policy:   policy(map[string]interface{}{"kind": "db.example.com/PostgresCluster", "name": "billing"}),
+			expected: &ObjectTargetRef{Group: "db.example.com", Kind: "PostgresCluster", Namespace: "prod", Name: "billing"},
+		},
+		{
+			name:   "invalid kind",
+			policy: policy(map[string]interface{}{"kind": "PostgresCluster", "name": "billing"}),
+			err:    "policy.target[custom-object].kind",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := PolicyObjectTarget(tt.policy)
+			if tt.err != "" {
+				must.ErrorContains(t, err, tt.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tt.expected, got)
+		})
+	}
+	ref := &ObjectTargetRef{Group: "db.example.com", Kind: "PostgresCluster"}
+	must.Eq(t, "db.example.com/PostgresCluster", ref.KindRef())
+}
+
 func objectSeed(start time.Time, key metricsstore.ObjectKey, values map[string]structs.TaskGroupUsageValue) UsageSeed {
 	return UsageSeed{
 		At:      start.Add(-40 * time.Second),

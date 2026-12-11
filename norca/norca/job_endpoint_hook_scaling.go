@@ -6,7 +6,9 @@ package norca
 import (
 	"fmt"
 
+	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	multierror "github.com/hashicorp/go-multierror"
 )
@@ -80,6 +82,98 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 	}
 
 	return nil, mErr.ErrorOrNil()
+}
+
+// checkScalingNamespaces refuses a scaling policy of the job that reads or
+// scales across the job's namespace with rights the token does not hold
+// there. The values a policy reads show in its status, and its scaling runs
+// with the autoscaler's identity, so the submitter must hold what reading and
+// scaling there needs:
+//
+//   - a check that names a task group of another namespace through the
+//     /<group>/<job>@<namespace> suffix needs read-job in that namespace;
+//   - a custom-object target in another namespace needs read-job there and
+//     the write capability on its kind there, the one CustomObject.Scale
+//     checks;
+//   - a custom-object target of a cluster-scoped kind is in no namespace: it
+//     needs both by the rules of the namespace "*", whatever namespace it
+//     names.
+//
+// A kind store does not know yet is taken as namespaced. Without ACLs
+// (aclObj nil) and for a management token everything is allowed. The error
+// wraps structs.ErrPermissionDenied and names the group of the policy, the
+// check and the namespace; nothing in it depends on what exists in the other
+// namespace.
+func checkScalingNamespaces(aclObj *acl.ACL, store *state.StateStore, nomadAPMs []string, job *structs.Job) error {
+	if aclObj == nil || aclObj.IsManagement() || job == nil {
+		return nil
+	}
+	for _, tg := range job.TaskGroups {
+		if tg.Scaling == nil {
+			continue
+		}
+		// A policy with only the untyped document is read as the
+		// autoscaler reads it; an error of the document leaves out what
+		// does not parse, which the autoscaler does not read either.
+		p, _ := autoscaler.TypedPolicy(tg.Scaling)
+		for _, ref := range autoscaler.CheckGroupRefs(p, nomadAPMs) {
+			ns := ref.Group.Namespace
+			if ns == job.Namespace || allowReadJobIn(aclObj, ns) {
+				continue
+			}
+			return fmt.Errorf("%w: scaling policy of group %q: check %q reads namespace %q, which needs read-job there",
+				structs.ErrPermissionDenied, tg.Name, ref.Check, ns)
+		}
+		if err := checkScalingObjectTarget(aclObj, store, job, tg.Name, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkScalingObjectTarget checks the custom-object target of the policy of
+// a group, see checkScalingNamespaces. A policy without one, or with an
+// invalid target block, which scales nothing, passes.
+func checkScalingObjectTarget(aclObj *acl.ACL, store *state.StateStore, job *structs.Job, group string, p *structs.ScalingPolicy) error {
+	o, err := autoscaler.PolicyObjectTarget(p)
+	if err != nil || o == nil {
+		return nil
+	}
+	kindRef := o.KindRef()
+	kind, err := store.ObjectKindByName(nil, o.Group, o.Kind)
+	if err != nil {
+		return err
+	}
+	if kind != nil && !kind.Namespaced {
+		if aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilityReadJob) &&
+			aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, kindRef, acl.ObjectCapabilityWrite) {
+			return nil
+		}
+		return fmt.Errorf("%w: scaling policy of group %q: the custom-object target of a cluster-scoped kind "+
+			"needs read-job and the write capability on %s in namespace %q",
+			structs.ErrPermissionDenied, group, kindRef, acl.ObjectClusterNamespace)
+	}
+	if o.Namespace == job.Namespace {
+		return nil
+	}
+	if allowReadJobIn(aclObj, o.Namespace) &&
+		aclObj.AllowObjectOperation(o.Namespace, kindRef, acl.ObjectCapabilityWrite) {
+		return nil
+	}
+	return fmt.Errorf("%w: scaling policy of group %q: the custom-object target in namespace %q "+
+		"needs read-job and the write capability on %s there",
+		structs.ErrPermissionDenied, group, o.Namespace, kindRef)
+}
+
+// allowReadJobIn reports whether the token may read the jobs of the
+// namespace. The wildcard "*" is taken as every namespace, which only the
+// rules of the namespace "*" grant: AllowNsOp would allow it when any one
+// namespace does.
+func allowReadJobIn(aclObj *acl.ACL, ns string) bool {
+	if ns == structs.AllNamespacesSentinel {
+		return aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilityReadJob)
+	}
+	return aclObj.AllowNsOp(ns, acl.NamespaceCapabilityReadJob)
 }
 
 // autoscalerConfig returns the current configuration of the built-in

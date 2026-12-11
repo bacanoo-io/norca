@@ -1,0 +1,320 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"net/rpc"
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/shoenig/test/must"
+)
+
+const (
+	scalingACLKind        = "db.example.com/PostgresCluster"
+	scalingACLClusterKind = "db.example.com/Shard"
+)
+
+// scalingACLJob returns a job of the default namespace whose group "web" has
+// a builtin policy with the check "cpu" and, when target is not nil, a
+// custom-object target block with it.
+func scalingACLJob(check, target map[string]interface{}) *structs.Job {
+	doc := typedPolicyDocument(check)
+	if target != nil {
+		doc["target"] = []interface{}{map[string]interface{}{
+			autoscaler.TargetCustomObject: []interface{}{target},
+		}}
+	}
+	return scalingJob(structs.ScalingPolicyEngineBuiltin, doc)
+}
+
+// metricCheck is a check reading the metric with the target-value strategy.
+func metricCheck(metric string) map[string]interface{} {
+	return map[string]interface{}{"metric": metric, "strategy": "target-value", "target": 70}
+}
+
+// queryCheck is a check of the nomad-apm source (no source given) with the
+// query, the form of the plugin-based scaling.
+func queryCheck(query string) map[string]interface{} {
+	return map[string]interface{}{"query": query, "strategy": "target-value", "target": 70}
+}
+
+// scalingACLCalls runs Job.Register, Job.Plan and Job.Validate of the job
+// with the token and returns their errors; that of Job.Validate is the error
+// its reply carries.
+func scalingACLCalls(t *testing.T, codec rpc.ClientCodec, job *structs.Job, token string) (register, plan error, validate string) {
+	t.Helper()
+	wr := structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: token}
+	register = msgpackrpc.CallWithCodec(codec, "Job.Register",
+		&structs.JobRegisterRequest{Job: job.Copy(), WriteRequest: wr}, &structs.JobRegisterResponse{})
+	plan = msgpackrpc.CallWithCodec(codec, "Job.Plan",
+		&structs.JobPlanRequest{Job: job.Copy(), WriteRequest: wr}, &structs.JobPlanResponse{})
+	var reply structs.JobValidateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Validate",
+		&structs.JobValidateRequest{Job: job.Copy(), WriteRequest: wr}, &reply))
+	return register, plan, reply.Error
+}
+
+// scalingACLSetup starts an ACL server with the built-in autoscaler, the
+// namespace "other" with the job "billing", the namespaced kind
+// scalingACLKind with the object "billing" in "other", and the cluster-scoped
+// kind scalingACLClusterKind.
+func scalingACLSetup(t *testing.T) (*Server, *structs.ACLToken, rpc.ClientCodec) {
+	t.Helper()
+	s1, root, cleanupS1 := TestACLServer(t, testAutoscalerConfig)
+	t.Cleanup(cleanupS1)
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	st := s1.fsm.State()
+	ns := mock.Namespace()
+	ns.Name = "other"
+	must.NoError(t, st.UpsertNamespaces(1000, []*structs.Namespace{ns}))
+	billing := mock.Job()
+	billing.ID, billing.Namespace = "billing", "other"
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, billing))
+
+	scale := &structs.ObjectKindScale{SpecPath: "spec.replicas"}
+	must.NoError(t, st.UpsertObjectKind(structs.MsgTypeTestSetup, 1002, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "PostgresCluster", Namespaced: true, Schema: `{"type":"object"}`, Scale: scale,
+	}))
+	must.NoError(t, st.UpsertObjectKind(structs.MsgTypeTestSetup, 1003, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "Shard", Namespaced: false, Schema: `{"type":"object"}`, Scale: scale,
+	}))
+	must.NoError(t, st.UpsertCustomObject(structs.MsgTypeTestSetup, 1004, &structs.CustomObject{
+		ID: "billing", Group: "db.example.com", Kind: "PostgresCluster", Namespace: "other", Name: "billing",
+	}, 0))
+	return s1, root, codec
+}
+
+// submitPolicy is the namespace rule that lets a token submit jobs to the
+// default namespace.
+func submitPolicy() string {
+	return mock.NamespacePolicy(structs.DefaultNamespace, "",
+		[]string{acl.NamespaceCapabilityReadJob, acl.NamespaceCapabilitySubmitJob})
+}
+
+// mustForbidden asserts that err is the coded 403 refusal with the message.
+func mustForbidden(t *testing.T, err error, msg string) {
+	t.Helper()
+	must.ErrorContains(t, err, "403,"+msg)
+	must.StrHasSuffix(t, msg, err.Error())
+}
+
+// TestJobEndpoint_Register_ScalingCheckNamespace_ACL checks that a check
+// naming a task group of another namespace through the
+// /<group>/<job>@<namespace> suffix needs read-job in that namespace, for
+// every form a check can name it in, at Job.Register, Job.Plan and
+// Job.Validate; and that the refusal does not tell whether the group exists.
+func TestJobEndpoint_Register_ScalingCheckNamespace_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	const denied = `Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+
+	cases := []struct {
+		name   string
+		check  map[string]interface{}
+		token  string
+		denied bool
+	}{
+		{name: "D2 query of another namespace", check: queryCheck("taskgroup_avg_cpu-allocated/web/billing@other"), token: submitToken.SecretID, denied: true},
+		{name: "built-in metric of another namespace", check: metricCheck("norca.cpu/web/billing@other"), token: submitToken.SecretID, denied: true},
+		{name: "app value of another namespace", check: metricCheck("app.orders/web/billing@other"), token: submitToken.SecretID, denied: true},
+		{name: "reported value of another namespace", check: metricCheck("reported.backlog/web/billing@other"), token: submitToken.SecretID, denied: true},
+		{name: "group value of another namespace", check: metricCheck("group.app.orders/web/billing@other"), token: submitToken.SecretID, denied: true},
+		{name: "D2 query with read-job there", check: queryCheck("taskgroup_avg_cpu-allocated/web/billing@other"), token: readOtherToken.SecretID},
+		{name: "app value with read-job there", check: metricCheck("app.orders/web/billing@other"), token: readOtherToken.SecretID},
+		{name: "reported value with read-job there", check: metricCheck("reported.backlog/web/billing@other"), token: readOtherToken.SecretID},
+		{name: "no suffix", check: metricCheck("norca.cpu"), token: submitToken.SecretID},
+		{name: "D2 short query", check: queryCheck("avg_cpu-allocated"), token: submitToken.SecretID},
+		{name: "own namespace suffix", check: metricCheck("app.orders/api/billing@default"), token: submitToken.SecretID},
+		{name: "management", check: metricCheck("app.orders/web/billing@other"), token: root.SecretID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			register, plan, validate := scalingACLCalls(t, codec, scalingACLJob(tc.check, nil), tc.token)
+			if tc.denied {
+				mustForbidden(t, register, denied)
+				mustForbidden(t, plan, denied)
+				must.StrContains(t, validate, denied)
+				return
+			}
+			must.NoError(t, register)
+			must.NoError(t, plan)
+			must.StrNotContains(t, validate, "Permission denied")
+		})
+	}
+
+	// The refusal is the same whether the group of the other namespace
+	// exists or not.
+	existing, _, _ := scalingACLCalls(t, codec,
+		scalingACLJob(metricCheck("app.orders/web/billing@other"), nil), submitToken.SecretID)
+	missing, _, _ := scalingACLCalls(t, codec,
+		scalingACLJob(metricCheck("app.orders/web/missing@other"), nil), submitToken.SecretID)
+	must.EqError(t, missing, existing.Error())
+	register, _, _ := scalingACLCalls(t, codec,
+		scalingACLJob(metricCheck("app.orders/web/billing@missing"), nil), submitToken.SecretID)
+	mustForbidden(t, register,
+		`Permission denied: scaling policy of group "web": check "cpu" reads namespace "missing", which needs read-job there`)
+
+	// The wildcard namespace is not a way around it: it needs read-job in
+	// every namespace.
+	register, _, _ = scalingACLCalls(t, codec,
+		scalingACLJob(metricCheck("app.orders/web/billing@*"), nil), submitToken.SecretID)
+	must.ErrorContains(t, register, `reads namespace "*", which needs read-job there`)
+}
+
+// TestJobEndpoint_Register_ScalingCheckNamespace_ACLDisabled checks that
+// without ACLs a check may name a task group of any namespace.
+func TestJobEndpoint_Register_ScalingCheckNamespace_ACLDisabled(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, testAutoscalerConfig)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	register, plan, validate := scalingACLCalls(t, codec,
+		scalingACLJob(metricCheck("app.orders/web/billing@other"), map[string]interface{}{
+			"kind": scalingACLKind, "name": "billing", "namespace": "other",
+		}), "")
+	must.NoError(t, register)
+	must.NoError(t, plan)
+	must.StrNotContains(t, validate, "Permission denied")
+}
+
+// TestJobEndpoint_Register_ScalingObjectNamespace_ACL checks that a
+// custom-object target in another namespace needs read-job there and the
+// write capability on the kind there, the one CustomObject.Scale checks; that
+// one of a cluster-scoped kind needs them in the namespace "*"; and that a
+// target of a namespaced kind in the job's own namespace needs nothing more.
+func TestJobEndpoint_Register_ScalingObjectNamespace_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+
+	objectRule := func(ns, kind string, caps ...string) string {
+		hcl := `namespace "` + ns + `" {` + "\n"
+		if len(caps) > 0 {
+			hcl += `  capabilities = ["` + caps[0] + `"]` + "\n"
+		}
+		hcl += `  object "` + kind + `" { capabilities = ["read", "write"] }` + "\n}\n"
+		return hcl
+	}
+	readOther := mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob})
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "read-other", submitPolicy()+readOther)
+	writeOnlyToken := mock.CreatePolicyAndToken(t, st, 1012, "write-only",
+		submitPolicy()+objectRule("other", scalingACLKind))
+	scaleOtherToken := mock.CreatePolicyAndToken(t, st, 1013, "scale-other",
+		submitPolicy()+objectRule("other", scalingACLKind, acl.NamespaceCapabilityReadJob))
+	clusterInOtherToken := mock.CreatePolicyAndToken(t, st, 1014, "cluster-in-other",
+		submitPolicy()+objectRule("other", scalingACLClusterKind, acl.NamespaceCapabilityReadJob))
+	clusterToken := mock.CreatePolicyAndToken(t, st, 1015, "cluster",
+		submitPolicy()+objectRule("*", scalingACLClusterKind, acl.NamespaceCapabilityReadJob))
+
+	const (
+		deniedOther = `Permission denied: scaling policy of group "web": the custom-object target in namespace "other" ` +
+			`needs read-job and the write capability on ` + scalingACLKind + ` there`
+		deniedCluster = `Permission denied: scaling policy of group "web": the custom-object target of a cluster-scoped kind ` +
+			`needs read-job and the write capability on ` + scalingACLClusterKind + ` in namespace "*"`
+	)
+
+	target := func(kind, name, ns string) map[string]interface{} {
+		t := map[string]interface{}{"kind": kind, "name": name}
+		if ns != "" {
+			t["namespace"] = ns
+		}
+		return t
+	}
+	cases := []struct {
+		name   string
+		target map[string]interface{}
+		token  string
+		denied string
+	}{
+		{name: "other namespace, submit only", target: target(scalingACLKind, "billing", "other"), token: submitToken.SecretID, denied: deniedOther},
+		{name: "other namespace, read-job only", target: target(scalingACLKind, "billing", "other"), token: readOtherToken.SecretID, denied: deniedOther},
+		{name: "other namespace, write only", target: target(scalingACLKind, "billing", "other"), token: writeOnlyToken.SecretID, denied: deniedOther},
+		{name: "other namespace, missing object", target: target(scalingACLKind, "ghost", "other"), token: readOtherToken.SecretID, denied: deniedOther},
+		{name: "other namespace, read-job and write", target: target(scalingACLKind, "billing", "other"), token: scaleOtherToken.SecretID},
+		{name: "own namespace", target: target(scalingACLKind, "billing", ""), token: submitToken.SecretID},
+		{name: "own namespace named", target: target(scalingACLKind, "billing", structs.DefaultNamespace), token: submitToken.SecretID},
+		{name: "cluster-scoped, grant in other only", target: target(scalingACLClusterKind, "s1", "other"), token: clusterInOtherToken.SecretID, denied: deniedCluster},
+		{name: "cluster-scoped, own namespace", target: target(scalingACLClusterKind, "s1", ""), token: submitToken.SecretID, denied: deniedCluster},
+		{name: "cluster-scoped, grant in *", target: target(scalingACLClusterKind, "s1", "other"), token: clusterToken.SecretID},
+		{name: "management", target: target(scalingACLClusterKind, "s1", "other"), token: root.SecretID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := scalingACLJob(metricCheck("norca.cpu"), tc.target)
+			register, plan, validate := scalingACLCalls(t, codec, job, tc.token)
+			if tc.denied != "" {
+				mustForbidden(t, register, tc.denied)
+				mustForbidden(t, plan, tc.denied)
+				must.StrContains(t, validate, tc.denied)
+				return
+			}
+			must.NoError(t, register)
+			must.NoError(t, plan)
+			must.StrNotContains(t, validate, "Permission denied")
+		})
+	}
+}
+
+// TestJobEndpoint_Revert_ScalingCheckNamespace_ACL checks that a revert to a
+// version whose check reads another namespace needs read-job there, as its
+// registration did: the revert registers the version again with the token
+// of the revert.
+func TestJobEndpoint_Revert_ScalingCheckNamespace_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	// Version 0 reads the other namespace, version 1 does not.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	register, _, _ := scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	job.TaskGroups[0].Scaling.Checks = nil
+	register, _, _ = scalingACLCalls(t, codec, job, submitToken.SecretID)
+	must.NoError(t, register)
+
+	revert := func(token string) error {
+		req := &structs.JobRevertRequest{
+			JobID:        job.ID,
+			JobVersion:   0,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: token},
+		}
+		return msgpackrpc.CallWithCodec(codec, "Job.Revert", req, &structs.JobRegisterResponse{})
+	}
+	mustForbidden(t, revert(submitToken.SecretID),
+		`Permission denied: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
+	cur, err := st.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(1), cur.Version)
+
+	must.NoError(t, revert(readOtherToken.SecretID))
+	cur, err = st.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(2), cur.Version)
+	must.Eq(t, "app.orders/web/billing@other", cur.TaskGroups[0].Scaling.Checks[0].Metric)
+}

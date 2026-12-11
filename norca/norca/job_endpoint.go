@@ -295,6 +295,12 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		if err := checkSecretAccessGrants(aclObj, args.Job); err != nil {
 			return err
 		}
+
+		// Scaling policies read and scale other namespaces only with the
+		// submitter's rights there (Norca)
+		if err := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); err != nil {
+			return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
+		}
 	}
 
 	if ok, err := registrationsAreAllowed(aclObj, j.srv.State()); !ok || err != nil {
@@ -659,14 +665,20 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 	args.Job = job
 
 	// Check for read-job permissions
-	if aclObj, err := j.srv.ResolveACL(args); err != nil {
+	aclObj, err := j.srv.ResolveACL(args)
+	if err != nil {
 		return err
 	} else if aclObj != nil && !aclObj.AllowNsOp(args.RequestNamespace(), acl.NamespaceCapabilityReadJob) {
 		return structs.ErrPermissionDenied
 	}
 
-	// Validate the job and capture any warnings
+	// Validate the job and capture any warnings. A scaling policy that the
+	// registration would refuse for the rights of the token in another
+	// namespace is reported with the other errors (Norca).
 	validateWarnings, err := j.admissionValidators(args.Job)
+	if nsErr := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); nsErr != nil {
+		err = multierror.Append(err, nsErr)
+	}
 	if err != nil {
 		if merr, ok := err.(*multierror.Error); ok {
 			for _, err := range merr.Errors {
@@ -1990,6 +2002,9 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		}
 		if err := checkSecretAccessGrants(aclObj, args.Job); err != nil {
 			return err
+		}
+		if err := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); err != nil {
+			return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
 		}
 	}
 

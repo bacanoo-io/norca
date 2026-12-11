@@ -161,6 +161,32 @@ func TestScaledGroupKeys(t *testing.T) {
 	}
 }
 
+// TestCheckGroupRefs checks that every check naming a group through the
+// suffix is returned with its name, in check order and also for a disabled
+// policy, and that queries of other sources and broken suffixes name none.
+func TestCheckGroupRefs(t *testing.T) {
+	ci.Parallel(t)
+
+	key := func(ns, job, group string) metricsstore.GroupKey {
+		return metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}
+	}
+	p := scaledTestPolicy(false, "api",
+		&structs.ScalingCheck{Name: "own", Metric: "norca.cpu"},
+		&structs.ScalingCheck{Name: "app", Metric: "app.orders/web/billing@other"},
+		&structs.ScalingCheck{Name: "d2", Query: "taskgroup_avg_cpu-allocated/db/store@data"},
+		&structs.ScalingCheck{Name: "alias", Source: "usage", Query: "reported.backlog/q/queue@ops"},
+		&structs.ScalingCheck{Name: "prom", Source: "prom", Query: "x/y/z@hidden"},
+		&structs.ScalingCheck{Name: "broken", Metric: "app.orders/web"},
+		nil,
+	)
+	must.Eq(t, []CheckGroupRef{
+		{Check: "app", Group: key("other", "billing", "web")},
+		{Check: "d2", Group: key("data", "store", "db")},
+		{Check: "alias", Group: key("ops", "queue", "q")},
+	}, CheckGroupRefs(p, []string{plugins.InternalAPMNomad, "usage"}))
+	must.SliceEmpty(t, CheckGroupRefs(nil, nil))
+}
+
 func TestSplitGroupSuffix(t *testing.T) {
 	ci.Parallel(t)
 

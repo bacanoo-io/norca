@@ -77,6 +77,41 @@ func (o *objectTarget) String() string {
 	return fmt.Sprintf("%s/%s/%s/%s", o.namespace, o.group, o.kind, o.name)
 }
 
+// ObjectTargetRef is the custom object a scaling policy scales instead of
+// its task group.
+type ObjectTargetRef struct {
+	// Group and Kind make the kind reference "group/Kind".
+	Group string
+	Kind  string
+
+	// Namespace is the namespace the target names: that of the target
+	// block, or that of the policy's target when the block names none. An
+	// object of a cluster-scoped kind is in no namespace, whatever it says.
+	Namespace string
+
+	Name string
+}
+
+// KindRef returns the "group/Kind" reference of the target's kind.
+func (o *ObjectTargetRef) KindRef() string {
+	return structs.ObjectKindRef(o.Group, o.Kind)
+}
+
+// PolicyObjectTarget returns the custom object a scaling policy scales: the
+// object of its custom-object target block, or the node group a derived
+// policy scales. It returns nil when the policy scales its task group, and an
+// error when the target block is invalid.
+func PolicyObjectTarget(p *structs.ScalingPolicy) (*ObjectTargetRef, error) {
+	if p == nil {
+		return nil, nil
+	}
+	o, err := objectTargetFromPolicy(p)
+	if err != nil || o == nil {
+		return nil, err
+	}
+	return &ObjectTargetRef{Group: o.group, Kind: o.kind, Namespace: o.namespace, Name: o.name}, nil
+}
+
 // objectTargetFromPolicy returns the custom object target of a policy, nil
 // if the policy scales its task group, or an error if the target block is
 // invalid.

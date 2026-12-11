@@ -31,6 +31,35 @@ func ScaledGroupKeys(p *structs.ScalingPolicy, nomadAPMs []string) []metricsstor
 	}
 	keys := []metricsstore.GroupKey{{Namespace: target.namespace, Job: target.job, Group: target.group}}
 
+	for _, ref := range CheckGroupRefs(p, nomadAPMs) {
+		if !containsKey(keys, ref.Group) {
+			keys = append(keys, ref.Group)
+		}
+	}
+	return keys
+}
+
+// CheckGroupRef is a task group that a check of a scaling policy names
+// through the /<group>/<job>@<namespace> suffix.
+type CheckGroupRef struct {
+	// Check is the name of the check.
+	Check string
+
+	// Group is the task group the suffix names.
+	Group metricsstore.GroupKey
+}
+
+// CheckGroupRefs returns, in the order of the checks, the task groups the
+// checks of a policy name through the /<group>/<job>@<namespace> suffix of a
+// built-in metric (Metric) or of a nomad-apm query (a check without a source,
+// or of one of the sources in nomadAPMs). Queries of other sources are not
+// read, and a check whose suffix does not parse names no group. It reads the
+// typed checks of the policy, whether the policy is enabled or not.
+func CheckGroupRefs(p *structs.ScalingPolicy, nomadAPMs []string) []CheckGroupRef {
+	if p == nil {
+		return nil
+	}
+	var refs []CheckGroupRef
 	for _, c := range p.Checks {
 		if c == nil {
 			continue
@@ -48,11 +77,9 @@ func ScaledGroupKeys(p *structs.ScalingPolicy, nomadAPMs []string) []metricsstor
 		if err != nil || !suffixed {
 			continue
 		}
-		if !containsKey(keys, key) {
-			keys = append(keys, key)
-		}
+		refs = append(refs, CheckGroupRef{Check: c.Name, Group: key})
 	}
-	return keys
+	return refs
 }
 
 func containsKey(keys []metricsstore.GroupKey, key metricsstore.GroupKey) bool {
