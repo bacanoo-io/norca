@@ -25,19 +25,23 @@ func TestEventFromChange_SingleEventPerTable(t *testing.T) {
 	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
 	defer s.StopEventBroker()
 
+	// (Norca) A registration writes the job and the same version of it; a
+	// version written without the job has an event of its own
+	// (TestEventsFromChanges_JobVersionOnly).
+	job := mock.Job()
 	changes := Changes{
 		Index:   100,
 		MsgType: structs.JobRegisterRequestType,
 		Changes: memdb.Changes{
 			{
 				Table:  "job_version",
-				Before: mock.Job(),
-				After:  mock.Job(),
+				Before: job.Copy(),
+				After:  job.Copy(),
 			},
 			{
 				Table:  "jobs",
-				Before: mock.Job(),
-				After:  mock.Job(),
+				Before: job.Copy(),
+				After:  job.Copy(),
 			},
 		},
 	}

@@ -4880,7 +4880,8 @@ func (s *StateStore) clearJobGatedImpl(index uint64, d *structs.Deployment, txn 
 // UpdateJobStability updates the stability of the given job and version to the
 // desired status.
 func (s *StateStore) UpdateJobStability(index uint64, namespace, jobID string, jobVersion uint64, stable bool) error {
-	txn := s.db.WriteTxn(index)
+	// (Norca) The message type publishes the change (JobStabilityUpdated).
+	txn := s.db.WriteTxnMsgT(structs.JobStabilityRequestType, index)
 	defer txn.Abort()
 
 	if err := s.updateJobStabilityImpl(index, namespace, jobID, jobVersion, stable, txn); err != nil {

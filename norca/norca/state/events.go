@@ -129,6 +129,12 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			}
 		}
 	}
+	// Norca: a job version written without the job (events_norca.go).
+	for _, event := range versionOnlyJobEvents(changes) {
+		event.Type = eventType
+		event.Index = changes.Index
+		events = append(events, event)
+	}
 	events = append(events, quotaEvents...)
 
 	return &structs.Events{Index: changes.Index, Events: events}

@@ -41,6 +41,11 @@ func init() {
 	// type; the "nodes" case of eventFromChange builds their events.
 	MsgTypeEvents[structs.NodeBatchDeregisterRequestType] = structs.TypeNodeDeregistration
 
+	// Job.Stable writes the marked version: the "jobs" case of
+	// eventFromChange builds the event of the current version,
+	// versionOnlyJobEvents that of an older one.
+	MsgTypeEvents[structs.JobStabilityRequestType] = structs.TypeJobStabilityUpdated
+
 	tableEventFuncs[tableCSIVolumes] = csiVolumeEventFromChange
 	tableEventFuncs[tableSchedulerConfig] = schedulerConfigEventFromChange
 	tableEventFuncs[tableAutopilotConfig] = autopilotConfigEventFromChange
@@ -56,6 +61,47 @@ func tableEventFromChange(change memdb.Change) (structs.Event, bool) {
 		return structs.Event{}, false
 	}
 	return fn(change)
+}
+
+// versionOnlyJobEvents returns a Job topic event, without type and index,
+// for each job version that the transaction wrote without writing the job
+// at that version: the stability mark of a version other than the current
+// one, by Job.Stable or by the success of a deployment of that version. The
+// payload is the version. A version written together with the job (a
+// registration, the mark of the current version) has the job's event, and
+// a deleted version (the history limit, a purge) has none.
+func versionOnlyJobEvents(changes Changes) []structs.Event {
+	type versionKey struct {
+		namespace, id string
+		version       uint64
+	}
+	written := map[versionKey]bool{}
+	for _, change := range changes.Changes {
+		if change.Table != "jobs" || change.Deleted() {
+			continue
+		}
+		if job, ok := change.After.(*structs.Job); ok {
+			written[versionKey{job.Namespace, job.ID, job.Version}] = true
+		}
+	}
+
+	var events []structs.Event
+	for _, change := range changes.Changes {
+		if change.Table != "job_version" || change.Deleted() {
+			continue
+		}
+		version, ok := change.After.(*structs.Job)
+		if !ok || written[versionKey{version.Namespace, version.ID, version.Version}] {
+			continue
+		}
+		events = append(events, structs.Event{
+			Topic:     structs.TopicJob,
+			Key:       version.ID,
+			Namespace: version.Namespace,
+			Payload:   &structs.JobEvent{Job: version},
+		})
+	}
+	return events
 }
 
 // csiVolumeEventFromChange returns the event of a change of the CSI volumes
