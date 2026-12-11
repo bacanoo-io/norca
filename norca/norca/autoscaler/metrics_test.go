@@ -796,6 +796,33 @@ func TestUsageCollector_SeedWindowInProgressWithoutLiveReport(t *testing.T) {
 	must.Eq(t, 3.0, kills)
 }
 
+// TestUsageCollector_SeedWindowInProgressAfterLiveReportedValue checks that
+// a live reported value of a group, which travels apart from the usage
+// reports, does not make the store window in progress be left out of its
+// usage and application values: the collector took none of the usage
+// reports that window holds.
+func TestUsageCollector_SeedWindowInProgressAfterLiveReportedValue(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+
+	c.recordReported(start, reportedMsg("api", start, 0, map[string]float64{"queue_depth": 1}))
+	must.Eq(t, 11, c.seed(start, inProgressSeeds(start)))
+
+	kills, err := c.queryKills(start, key, start.Add(-5*time.Minute), start)
+	must.NoError(t, err)
+	must.Eq(t, 2.0, kills)
+	agg, err := c.query(start, key, usageCPUPercent, start.Add(-5*time.Minute), start)
+	must.NoError(t, err)
+	must.Eq(t, 90.0, agg.max)
+	app, err := c.queryApp(start, key, "inflight", start.Add(-5*time.Minute), start)
+	must.NoError(t, err)
+	must.Eq(t, 500.0, app.max)
+}
+
 // TestUsageAPM_History checks when the built-in metrics are read from the
 // metrics store: a range beyond the collector's window (metrics_window), and
 // a collector without a full window yet; otherwise from the collector.

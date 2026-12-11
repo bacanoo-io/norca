@@ -149,6 +149,11 @@ type groupUsage struct {
 
 	// last is when the latest report of the group was received.
 	last time.Time
+
+	// lastUsage is when the latest usage report of the group was received
+	// live (record). A reported value does not set it: it travels apart
+	// from the usage reports.
+	lastUsage time.Time
 }
 
 // usageAggregate is the result of a collector query.
@@ -244,6 +249,7 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 			c.groups[key] = gu
 		}
 		gu.last = now
+		gu.lastUsage = now
 
 		// A window with application values only (no group samples) adds no
 		// resource sample: a zero would pull the averages down.
@@ -289,11 +295,13 @@ type UsageSeed struct {
 // not older than the start (live reports cover them) or older than the
 // window, and seeds for a bucket holding newer data are left out. Of the
 // window in progress at the start (it ends after it), the usage and
-// application values of a group the collector already took a live report of
-// are left out, and so are the reported values it took live (seedReported):
-// the store holds those reports too. Such a group loses the part of that
-// window before the start; a group without a live report before the seed
-// (the usual case, the seed is read at once) keeps the whole window.
+// application values of a group the collector already took a live usage
+// report of are left out, and so are the reported values it took live
+// (seedReported): the store holds those reports too. A live reported value
+// does not leave out the usage of its group, which comes in other reports.
+// Such a group loses the part of that window before the start; a group
+// without a live usage report before the seed (the usual case, the seed is
+// read at once) keeps the whole window.
 func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -377,17 +385,19 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			gk := targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}
 			if gu, added := groupOf(gk); gu != nil {
 				groupTaken := false
-				// The window in progress at the start also holds the reports
-				// the collector took live before the seed was read: for a
-				// group with such a report its usage and application values
-				// would count them twice (a sum such as the OOM kills does),
-				// so they are left out, as seedReported rules for a reported
-				// value. A group without a live report since the start (the
-				// usual case: the seed is read at once) takes the window, of
-				// whose reports the collector took none. A seed only sets last
-				// to a time before the start. A window with application values
-				// only has no group samples: it adds no resource sample.
-				skip := inProgress && !gu.last.Before(c.started)
+				// The window in progress at the start also holds the usage
+				// reports the collector took live before the seed was read:
+				// for a group with such a report its usage and application
+				// values would count them twice (a sum such as the OOM kills
+				// does), so they are left out, as seedReported rules for a
+				// reported value. A group without a live usage report since
+				// the start (the usual case: the seed is read at once) takes
+				// the window, of whose reports the collector took none; a
+				// live reported value comes in other reports and does not
+				// count. Only record sets lastUsage. A window with
+				// application values only has no group samples: it adds no
+				// resource sample.
+				skip := inProgress && !gu.lastUsage.Before(c.started)
 				if !skip && g.Samples > 0 && gu.buckets[slot].start <= start {
 					gu.addResources(slot, start, g)
 					groupTaken = true
