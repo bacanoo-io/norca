@@ -838,3 +838,28 @@ func TestMetricsStore_HistoryObjectReportedACL(t *testing.T) {
 	must.Eq(t, []string{"prod"}, listed(reader))
 	must.SliceEmpty(t, listed(submitter))
 }
+
+// TestMetricsStore_SeedAutoscalerObjectReported checks that a new leader takes
+// the values operators reported for objects from its metrics store, too.
+func TestMetricsStore_SeedAutoscalerObjectReported(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		enableMetricsStore(t)(c)
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	at := time.Now().Add(-time.Minute)
+	key := metricsstore.ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	must.True(t, s.metricsStore.IngestReported(&structs.ReportedMetrics{
+		Namespace: "prod", Target: structs.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"},
+		Values: map[string]float64{"replication_lag_seconds": 15}, At: at, Server: "srv",
+	}, at, 1))
+
+	must.False(t, s.autoscaler.HasReportedObject(key, "replication_lag_seconds"))
+	s.seedAutoscalerUsage()
+	must.True(t, s.autoscaler.HasReportedObject(key, "replication_lag_seconds"))
+}

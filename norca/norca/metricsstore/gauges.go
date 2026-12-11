@@ -519,6 +519,7 @@ func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start
 			own[name] = labels[name]
 		}
 		s.gauges[key] = GaugeSeries{Metric: metric, Labels: own}
+		s.countObjectNameLocked(s.gauges[key], 1)
 		s.seriesDirty = true
 	}
 	s.gaugeLast[key] = max(s.gaugeLast[key], start)
@@ -709,7 +710,7 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 			continue
 		}
 		metric := ObjectReportedMetric(value)
-		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && s.objectReportedNamesLocked(labels) >= structs.MaxAppMetricsPerGroup {
+		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && s.objectNames[objectKeyOf(labels)] >= structs.MaxAppMetricsPerGroup {
 			s.droppedNames.Add(1)
 			continue
 		}
@@ -728,21 +729,109 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 	}
 }
 
-// objectReportedNamesLocked counts the names of values reported for the
-// object of labels; s.mu is held.
-func (s *Store) objectReportedNamesLocked(labels map[string]string) int {
-	n := 0
-	for _, g := range s.gauges {
-		if isObjectReported(g.Metric) && g.Labels["ns"] == labels["ns"] &&
-			g.Labels["kind"] == labels["kind"] && g.Labels["name"] == labels["name"] {
-			n++
-		}
-	}
-	return n
-}
-
 // gaugeLabelsOf is gaugeLabelNames for a metric known to be a gauge.
 func gaugeLabelsOf(metric string) []string {
 	labels, _ := gaugeLabelNames(metric)
 	return labels
+}
+
+// ObjectWindow is the values reported for custom objects in one sample
+// interval, by object and name.
+type ObjectWindow struct {
+	Start  time.Time
+	Values map[ObjectKey]map[string]structs.TaskGroupUsageValue
+}
+
+// ObjectReportedSince returns the values reported for objects since from, by
+// sample interval: the windows not written yet and the stored points. It
+// seeds the built-in autoscaler of a new leader.
+func (s *Store) ObjectReportedSince(from time.Time) ([]ObjectWindow, error) {
+	found := map[int64]map[ObjectKey]map[string]structs.TaskGroupUsageValue{}
+	set := func(start int64, series GaugeSeries, set func(*structs.TaskGroupUsageValue)) {
+		name, _ := strings.CutPrefix(series.Metric, ObjectReportedPrefix)
+		key := objectKeyOf(series.Labels)
+		objects := found[start]
+		if objects == nil {
+			objects = map[ObjectKey]map[string]structs.TaskGroupUsageValue{}
+			found[start] = objects
+		}
+		values := objects[key]
+		if values == nil {
+			values = map[string]structs.TaskGroupUsageValue{}
+			objects[key] = values
+		}
+		v := values[name]
+		set(&v)
+		values[name] = v
+	}
+
+	// The windows not written yet.
+	var stored []GaugeSeries
+	s.mu.Lock()
+	for start, values := range s.gaugePending {
+		if start < from.Unix() {
+			continue
+		}
+		for key, v := range values {
+			series, ok := s.gauges[key]
+			if !ok || v.weight <= 0 || !isObjectReported(series.Metric) {
+				continue
+			}
+			avg, mx := v.sum/v.weight, v.max
+			set(start, series, func(t *structs.TaskGroupUsageValue) { t.Avg, t.Max = avg, mx })
+		}
+	}
+	for _, series := range s.gauges {
+		if isObjectReported(series.Metric) {
+			stored = append(stored, series)
+		}
+	}
+	s.mu.Unlock()
+
+	end := time.Now().Add(s.cfg.SampleInterval).Unix()
+	for _, series := range stored {
+		labels := gaugeTSLabels(series.Metric, series.Labels)
+		avg, err := s.selectPoints(series.Metric+".avg", labels, from.Unix(), end)
+		if err != nil {
+			return nil, err
+		}
+		mx, err := s.selectPoints(series.Metric+".max", labels, from.Unix(), end)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range avg {
+			set(p.Timestamp, series, func(t *structs.TaskGroupUsageValue) { t.Avg = p.Value })
+		}
+		for _, p := range mx {
+			set(p.Timestamp, series, func(t *structs.TaskGroupUsageValue) { t.Max = p.Value })
+		}
+	}
+
+	out := make([]ObjectWindow, 0, len(found))
+	for start, values := range found {
+		out = append(out, ObjectWindow{Start: time.Unix(start, 0), Values: values})
+	}
+	slices.SortFunc(out, func(a, b ObjectWindow) int { return a.Start.Compare(b.Start) })
+	return out, nil
+}
+
+// objectKeyOf returns the object the labels of a series of reported values
+// name.
+func objectKeyOf(labels map[string]string) ObjectKey {
+	return ObjectKey{Namespace: labels["ns"], Kind: labels["kind"], Name: labels["name"]}
+}
+
+// countObjectNameLocked adds delta to the count of the names of the object of
+// a series of reported values; s.mu is held.
+func (s *Store) countObjectNameLocked(g GaugeSeries, delta int) {
+	if !isObjectReported(g.Metric) {
+		return
+	}
+	key := objectKeyOf(g.Labels)
+	if s.objectNames == nil {
+		s.objectNames = map[ObjectKey]int{}
+	}
+	if s.objectNames[key] += delta; s.objectNames[key] <= 0 {
+		delete(s.objectNames, key)
+	}
 }

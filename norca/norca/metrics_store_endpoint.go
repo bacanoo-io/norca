@@ -83,7 +83,7 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 // plugin read for the capacity of the CSI plugins, and read-job in the
 // namespace (label ns) for the counts of the scaled targets. The values
 // reported for an object need read on its kind (label kind) in the namespace
-// of label ns; a series without a namespace is for management tokens.
+// of label ns, or in the namespace "*" for a cluster-scoped kind (empty ns).
 func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 	if aclObj == nil {
 		return true
@@ -109,10 +109,13 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 	case strings.HasPrefix(metric, "norca.jobs."):
 		return labels["ns"] != "" && aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityListJobs)
 	case strings.HasPrefix(metric, metricsstore.ObjectReportedPrefix):
-		if labels["ns"] == "" {
-			return aclObj.IsManagement()
+		// The objects of a cluster-scoped kind have no namespace and are read in
+		// the namespace "*", like the node groups.
+		ns := labels["ns"]
+		if ns == "" {
+			ns = acl.ObjectClusterNamespace
 		}
-		return labels["kind"] != "" && aclObj.AllowObjectOperation(labels["ns"], labels["kind"], acl.ObjectCapabilityRead)
+		return labels["kind"] != "" && aclObj.AllowObjectOperation(ns, labels["kind"], acl.ObjectCapabilityRead)
 	case strings.HasPrefix(metric, "norca.backup."):
 		return aclObj.AllowBackupRead()
 	case strings.HasPrefix(metric, "norca.nodegroup."):

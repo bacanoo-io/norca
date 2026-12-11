@@ -5,10 +5,14 @@ package autoscaler
 
 import (
 	"errors"
+	"maps"
 	"math"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	metrics "github.com/hashicorp/go-metrics"
 )
@@ -266,6 +270,10 @@ type UsageSeed struct {
 	// The store keeps no time to live for them: a seeded value is current for
 	// the default time to live from End.
 	Reported map[string]structs.TaskGroupUsageValue
+
+	// Objects are the values reported for custom objects in the interval, by
+	// object and name, like Reported. A seed may carry them without Usage.
+	Objects map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue
 }
 
 // seed fills the window with usage of before the collector started, and
@@ -281,40 +289,33 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		return 0
 	}
 	width := int64(c.bucketWidth)
+	cutoff := now.UnixNano() - int64(c.window)
 	oldest := c.started
 	used := 0
-	for _, s := range seeds {
-		g := s.Usage
-		if g == nil || (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0) ||
-			g.JobID == "" || g.TaskGroup == "" || !s.At.Before(c.started) || now.Sub(s.At) > c.window {
-			continue
-		}
-		ns := g.Namespace
-		if ns == "" {
-			ns = structs.DefaultNamespace
-		}
-		key := targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}
+	// groupOf returns the entry of a target, adding it when there is room.
+	groupOf := func(key targetKey) *groupUsage {
 		gu, ok := c.groups[key]
 		if !ok {
 			if len(c.groups) >= maxUsageGroups {
-				continue
+				return nil
 			}
 			gu = &groupUsage{}
 			c.groups[key] = gu
+		}
+		return gu
+	}
+	for _, s := range seeds {
+		g := s.Usage
+		if g != nil && (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0 || g.JobID == "" || g.TaskGroup == "") {
+			g = nil
+		}
+		if (g == nil && len(s.Objects) == 0) || !s.At.Before(c.started) || now.Sub(s.At) > c.window {
+			continue
 		}
 		atNano := s.At.UnixNano()
 		start := atNano - atNano%width
 		slot := (atNano / width) % usageBuckets
 		taken := false
-		// A window with application values only has no group samples: it
-		// adds no resource sample.
-		if g.Samples > 0 && gu.buckets[slot].start <= start {
-			gu.addResources(slot, start, g)
-			taken = true
-		}
-		if gu.addApp(slot, start, now.UnixNano()-int64(c.window), g.App) {
-			taken = true
-		}
 		// A reported value is current from the end of its interval, never
 		// from a time that has not come yet.
 		end := s.End
@@ -324,14 +325,53 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		if end.After(now) {
 			end = now
 		}
-		if gu.seedReported(width, now.UnixNano()-int64(c.window), end, s.Reported) {
-			taken = true
+		for _, key := range slices.SortedFunc(maps.Keys(s.Objects), func(a, b metricsstore.ObjectKey) int {
+			return strings.Compare(a.Namespace+"\x00"+a.Kind+"\x00"+a.Name, b.Namespace+"\x00"+b.Kind+"\x00"+b.Name)
+		}) {
+			if key.Kind == "" || key.Name == "" {
+				continue
+			}
+			tk := targetKey{kind: targetKindObject, namespace: key.Namespace, job: key.Kind, group: key.Name}
+			gu := groupOf(tk)
+			if gu == nil {
+				continue
+			}
+			if gu.seedReported(width, cutoff, end, s.Objects[key]) {
+				taken = true
+				if s.At.After(gu.last) {
+					gu.last = s.At
+				}
+			}
+		}
+		if g != nil {
+			ns := g.Namespace
+			if ns == "" {
+				ns = structs.DefaultNamespace
+			}
+			if gu := groupOf(targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}); gu != nil {
+				groupTaken := false
+				// A window with application values only has no group samples:
+				// it adds no resource sample.
+				if g.Samples > 0 && gu.buckets[slot].start <= start {
+					gu.addResources(slot, start, g)
+					groupTaken = true
+				}
+				if gu.addApp(slot, start, cutoff, g.App) {
+					groupTaken = true
+				}
+				if gu.seedReported(width, cutoff, end, s.Reported) {
+					groupTaken = true
+				}
+				if groupTaken {
+					taken = true
+					if s.At.After(gu.last) {
+						gu.last = s.At
+					}
+				}
+			}
 		}
 		if !taken {
 			continue
-		}
-		if s.At.After(gu.last) {
-			gu.last = s.At
 		}
 		if s.At.Before(oldest) {
 			oldest = s.At
@@ -574,7 +614,9 @@ func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate
 	return usageAggregate{avg: sum / weight, max: maxValue}, true
 }
 
-// numGroups returns the number of task groups kept.
+// numGroups returns the number of targets kept: task groups, and the custom
+// objects values were reported for. The gauge autoscaler.usage.groups counts
+// them all.
 func (c *usageCollector) numGroups() int {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -588,7 +630,8 @@ func (a *Autoscaler) RecordUsage(report *structs.TaskGroupUsageReport) {
 	a.usage.record(a.now(), report)
 }
 
-// UsageGroups returns the number of task groups with usage data.
+// UsageGroups returns the number of targets with usage data: task groups and
+// custom objects (the gauge autoscaler.usage.groups counts both).
 func (a *Autoscaler) UsageGroups() int {
 	return a.usage.numGroups()
 }

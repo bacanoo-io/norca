@@ -567,3 +567,89 @@ func TestStore_ObjectReportedSeries(t *testing.T) {
 	must.True(t, ok)
 	must.Eq(t, []string{"ns", "kind", "name"}, got)
 }
+
+func objectReport(name string, values map[string]float64) *structs.ReportedMetrics {
+	return &structs.ReportedMetrics{
+		Namespace: "prod",
+		Target:    structs.MetricsTarget{Object: "db.example.com/PostgresCluster/" + name},
+		Values:    values,
+		Server:    "srv",
+	}
+}
+
+// The values reported for objects are returned by interval, the windows not
+// written yet and the stored ones, by object and name.
+func TestStore_ObjectReportedSince(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	billing := ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	orders := billing
+	orders.Name = "orders"
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"lag": 10, "waiters": 1}), base.Add(time.Second), 1))
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"lag": 20}), base.Add(10*time.Second), 2))
+	must.True(t, s.IngestReported(objectReport("orders", map[string]float64{"lag": 3}), base.Add(31*time.Second), 3))
+
+	check := func(label string) {
+		t.Helper()
+		windows, err := s.ObjectReportedSince(base.Add(-time.Minute))
+		must.NoError(t, err, must.Sprint(label))
+		must.Len(t, 2, windows, must.Sprint(label))
+		must.Eq(t, base, windows[0].Start, must.Sprint(label))
+		must.Eq(t, map[ObjectKey]map[string]structs.TaskGroupUsageValue{
+			billing: {"lag": {Avg: 15, Max: 20}, "waiters": {Avg: 1, Max: 1}},
+		}, windows[0].Values, must.Sprint(label))
+		must.Eq(t, map[ObjectKey]map[string]structs.TaskGroupUsageValue{
+			orders: {"lag": {Avg: 3, Max: 3}},
+		}, windows[1].Values, must.Sprint(label))
+	}
+	check("pending")
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	check("stored")
+
+	windows, err := s.ObjectReportedSince(base.Add(30 * time.Second))
+	must.NoError(t, err)
+	must.Len(t, 1, windows)
+}
+
+// The names of an object are counted as series come and go: the cap of an
+// object holds after a series is forgotten and after a restart.
+func TestStore_ObjectReportedNamesCount(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	names := func(prefix string) map[string]float64 {
+		m := map[string]float64{}
+		for i := range structs.MaxAppMetricsPerGroup {
+			m[fmt.Sprintf("%s%02d", prefix, i)] = 1
+		}
+		return m
+	}
+	billing := ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	must.True(t, s.IngestReported(objectReport("billing", names("a")), base.Add(time.Second), 1))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"extra": 1}), base.Add(2*time.Second), 2))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, uint64(1), s.Status().DroppedNames)
+
+	// They are forgotten with their series, and new names fit again.
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	must.Eq(t, 2*structs.MaxAppMetricsPerGroup, s.forget(base.Add(48*time.Hour)))
+	must.Eq(t, 0, s.objectNames[billing])
+	later := time.Now().Add(-time.Minute).Truncate(30 * time.Second)
+	must.True(t, s.IngestReported(objectReport("billing", names("b")), later, 3))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.NoError(t, s.flush(later.Add(time.Minute)))
+	must.NoError(t, s.Close())
+
+	// And are counted again from the saved series.
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"extra": 1}), later.Add(2*time.Minute), 4))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+}

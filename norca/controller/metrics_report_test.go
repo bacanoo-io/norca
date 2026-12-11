@@ -188,3 +188,25 @@ func TestController_ReportMetrics_ObjectTarget(t *testing.T) {
 		Values:    map[string]float64{"replication_lag_seconds": 15},
 	}, reports[0])
 }
+
+// A throttled report says what it was for: the task group or the object.
+func TestAPIBackend_ReportMetrics_ThrottleNamesTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	must.NoError(t, err)
+	c := newReportController(t, controller.NewBackend(client))
+
+	err = c.ReportMetrics(context.Background(), controller.MetricsTarget{Namespace: "prod", Job: "orders", Group: "worker"},
+		map[string]float64{"queue_depth": 1})
+	must.ErrorIs(t, err, controller.ErrThrottled)
+	must.StrContains(t, err.Error(), "metrics prod/orders/worker:")
+
+	object := &controller.ObjectRef{Kind: controller.Kind{Group: "db.example.com", Kind: "PostgresCluster"}, Name: "billing"}
+	err = c.ReportMetrics(context.Background(), controller.MetricsTarget{Namespace: "prod", Object: object},
+		map[string]float64{"replication_lag_seconds": 1})
+	must.ErrorIs(t, err, controller.ErrThrottled)
+	must.StrContains(t, err.Error(), "metrics prod/db.example.com/PostgresCluster/billing:")
+}

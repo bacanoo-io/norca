@@ -74,7 +74,11 @@ func (b *apiBackend) ReportMetrics(ctx context.Context, r *api.MetricsReport) er
 	w := (&api.WriteOptions{Namespace: r.Namespace}).WithContext(ctx)
 	_, err := b.client.Metrics().Report(r, w)
 	if IsThrottled(err) {
-		return fmt.Errorf("metrics %s/%s/%s%s: %w: %w", r.Namespace, r.Target.Job, r.Target.Group, r.Target.Object, ErrThrottled, err)
+		target := r.Target.Object
+		if target == "" {
+			target = r.Target.Job + "/" + r.Target.Group
+		}
+		return fmt.Errorf("metrics %s/%s: %w: %w", r.Namespace, target, ErrThrottled, err)
 	}
 	return err
 }

@@ -156,6 +156,9 @@ type Store struct {
 	// SingleValueGauge); the others are two.
 	singleGauges int
 
+	// objectNames counts the series of reported values of each object.
+	objectNames map[ObjectKey]int
+
 	// groupLast and gaugeLast are the start of the newest window with a
 	// point of each task group and gauge series (Unix seconds): a series
 	// without a point within the retention is forgotten (see forget).
@@ -614,6 +617,7 @@ func (s *Store) forget(now time.Time) int {
 		if last >= limit || s.gaugePendingLocked(key) {
 			continue
 		}
+		s.countObjectNameLocked(g, -1)
 		delete(s.gauges, key)
 		delete(s.gaugeLast, key)
 		n += gaugeSeriesCount(g.Metric)
@@ -1018,6 +1022,9 @@ func (s *Store) loadSeries() error {
 			key := gaugeKey(g.Metric, g.Labels)
 			if _, dup := s.gauges[key]; !dup && SingleValueGauge(g.Metric) {
 				s.singleGauges++
+			}
+			if _, dup := s.gauges[key]; !dup {
+				s.countObjectNameLocked(g, 1)
 			}
 			s.gauges[key] = g
 			s.gaugeLast[key] = lastOr(key)

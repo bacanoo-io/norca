@@ -455,3 +455,44 @@ func TestServer_Reload_MetricsStore(t *testing.T) {
 	must.NoError(t, s.Reload(cfg))
 	must.Eq(t, 7*24*time.Hour, s.metricsStore.Status().Retention)
 }
+
+// The values reported for an object are read with read on its kind; for a
+// cluster-scoped kind (no namespace label) that is read in the namespace "*",
+// like the node groups. The other series without a namespace stay for
+// management tokens.
+func TestMetricsStore_ObjectReportedClusterScopedACL(t *testing.T) {
+	ci.Parallel(t)
+
+	aclFor := func(rules string) *acl.ACL {
+		p, err := acl.Parse(rules)
+		must.NoError(t, err)
+		a, err := acl.NewACL(false, []*acl.Policy{p})
+		must.NoError(t, err)
+		return a
+	}
+	const kind = "db.example.com/Region"
+	cluster := aclFor(`namespace "*" { object "` + kind + `" { policy = "read" } }`)
+	inTeam := aclFor(`namespace "team" { object "` + kind + `" { policy = "read" } }`)
+	otherKind := aclFor(`namespace "*" { object "db.example.com/Other" { policy = "read" } }`)
+	jobs := aclFor(`namespace "team" { policy = "read" }`)
+	metric := metricsstore.ObjectReportedMetric("lag")
+
+	clusterSeries := map[string]string{"ns": "", "kind": kind, "name": "eu"}
+	must.True(t, allowGauge(cluster, metric, clusterSeries))
+	must.False(t, allowGauge(inTeam, metric, clusterSeries))
+	must.False(t, allowGauge(otherKind, metric, clusterSeries))
+	must.False(t, allowGauge(jobs, metric, clusterSeries))
+	must.True(t, allowGauge(acl.ManagementACL, metric, clusterSeries))
+	must.True(t, allowGauge(nil, metric, clusterSeries))
+	// A series without a kind is read by nobody but management.
+	must.False(t, allowGauge(cluster, metric, map[string]string{"ns": "", "name": "eu"}))
+
+	// A namespaced series is read in its namespace.
+	must.True(t, allowGauge(inTeam, metric, map[string]string{"ns": "team", "kind": kind, "name": "eu"}))
+	// A rule for the namespace "*" covers every namespace.
+	must.True(t, allowGauge(cluster, metric, map[string]string{"ns": "team", "kind": kind, "name": "eu"}))
+
+	// The other series without a namespace are for management tokens.
+	must.False(t, allowGauge(cluster, metricsstore.MetricScalingDesired, map[string]string{"kind": "group"}))
+	must.True(t, allowGauge(acl.ManagementACL, metricsstore.MetricScalingDesired, map[string]string{"kind": "group"}))
+}

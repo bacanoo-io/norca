@@ -740,3 +740,63 @@ namespace "*" { object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).
 		t.Fatal("the reported values were not published")
 	}
 }
+
+// Read on the kind is checked in the namespace of the object: a token that
+// reads the kind in default only learns nothing of an object in another
+// namespace, existing or not, although it may submit metrics there.
+func TestMetricsReport_ObjectACLOtherNamespace(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, enableBus(t))
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+	st := s.fsm.State()
+	upsertReportObject(t, s, true)
+	must.NoError(t, st.UpsertNamespaces(60, []*structs.Namespace{{Name: "elsewhere"}}))
+	must.NoError(t, st.UpsertCustomObject(structs.MsgTypeTestSetup, 61, &structs.CustomObject{
+		ID: "pg-else", Group: "db.example.com", Kind: "PostgresCluster", Namespace: "elsewhere", Name: "billing",
+	}, 0))
+
+	token := mock.CreatePolicyAndToken(t, st, 10, "wide-submit",
+		`namespace "default" { capabilities = ["submit-metrics"]
+object "`+reportedObjectKind+`" { capabilities = ["read"] } }
+namespace "elsewhere" { capabilities = ["submit-metrics"] }`).SecretID
+
+	var resp structs.MetricsReportResponse
+	req := reportObjectRequest(token)
+	req.Namespace = "elsewhere"
+	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.ErrorContains(t, err, "Permission denied")
+
+	req = reportObjectRequest(token)
+	req.Namespace = "elsewhere"
+	req.Target.Object = reportedObjectKind + "/missing"
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.ErrorContains(t, err, "Permission denied")
+
+	// In default the same token reports.
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(token), &resp))
+}
+
+// The release kinds are written by the release API alone and no policy scales
+// them: a report for one is refused, whatever the token may read.
+func TestMetricsReport_ReleaseKindRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, enableBus(t))
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+
+	token := mock.CreatePolicyAndToken(t, s.fsm.State(), 10, "reads-revisions",
+		`namespace "default" { capabilities = ["submit-metrics"]
+object "`+structs.ReleaseObjectGroup+`/`+structs.ReleaseRevisionKind+`" { capabilities = ["read"] } }`).SecretID
+	for _, kind := range []string{structs.ReleaseKind, structs.ReleaseRevisionKind} {
+		req := reportObjectRequest(token)
+		req.Target.Object = structs.ReleaseObjectGroup + "/" + kind + "/web.v3"
+		var resp structs.MetricsReportResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+		must.Eq(t, 400, reportCode(t, err), must.Sprint(kind))
+	}
+}

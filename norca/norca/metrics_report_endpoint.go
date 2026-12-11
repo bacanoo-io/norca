@@ -232,6 +232,13 @@ func (m *Metrics) checkObject(aclObj *acl.ACL, namespace, object string) (string
 	if err != nil {
 		return "", reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
 	}
+	// A release and its revisions are written by the release API alone and no
+	// policy scales them; refusing them before the ACL keeps a token that may
+	// read them from probing which revisions exist without read-job.
+	if isReleaseObjectKind(group, kindName) {
+		return "", reportRefusedInvalid, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"object kind %q cannot be a target of reported values", kindRef)
+	}
 	state := m.srv.State()
 	kind, err := state.ObjectKindByName(nil, group, kindName)
 	if err != nil {
