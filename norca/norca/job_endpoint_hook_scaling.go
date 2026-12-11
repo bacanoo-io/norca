@@ -4,7 +4,9 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
@@ -108,7 +110,9 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 //     needs both by the rules of the namespace "*", whatever namespace it
 //     names.
 //
-// A kind store does not know yet is taken as namespaced. Without ACLs
+// A kind store does not know is taken as namespaced here, so that the
+// refusal of the token comes first; checkScalingObjectKinds then refuses the
+// target for the unknown kind. Without ACLs
 // (aclObj nil) and for a management token everything is allowed. The error
 // wraps structs.ErrPermissionDenied and names the group of the policy, the
 // check and the namespace; nothing in it depends on what exists in the other
@@ -172,6 +176,49 @@ func checkScalingObjectTarget(aclObj *acl.ACL, store *state.StateStore, job *str
 	return fmt.Errorf("%w: scaling policy of group %q: the custom-object target in namespace %q "+
 		"needs read-job and the write capability on %s there",
 		structs.ErrPermissionDenied, group, o.Namespace, kindRef)
+}
+
+// errUnknownScalingKind is wrapped by the refusal of a custom-object target
+// whose kind the servers do not know.
+var errUnknownScalingKind = errors.New("unknown kind")
+
+// checkScalingObjectKinds refuses a scaling policy of the job whose
+// custom-object target names a kind that store does not know. Whether the
+// object is namespaced, and so which rights its scaling needs, is the kind's
+// to say: a target is accepted only once its kind is registered. It is a
+// rule of the job, not of the token: it applies without ACLs and to a
+// management token too. The error wraps errUnknownScalingKind.
+func checkScalingObjectKinds(store *state.StateStore, job *structs.Job) error {
+	if job == nil {
+		return nil
+	}
+	for _, tg := range job.TaskGroups {
+		if tg.Scaling == nil {
+			continue
+		}
+		o, err := autoscaler.PolicyObjectTarget(tg.Scaling)
+		if err != nil || o == nil {
+			continue
+		}
+		kind, err := store.ObjectKindByName(nil, o.Group, o.Kind)
+		if err != nil {
+			return err
+		}
+		if kind == nil {
+			return fmt.Errorf("scaling policy of group %q: %w %s; register the kind first",
+				tg.Name, errUnknownScalingKind, o.KindRef())
+		}
+	}
+	return nil
+}
+
+// codedScalingKindError returns the refusal of checkScalingObjectKinds as a
+// coded 400, and any other error as it is.
+func codedScalingKindError(err error) error {
+	if errors.Is(err, errUnknownScalingKind) {
+		return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+	}
+	return err
 }
 
 // allowReadJobIn reports whether the token may read the jobs of the

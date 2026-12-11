@@ -303,6 +303,12 @@ func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 		}
 	}
 
+	// A custom-object target needs a registered kind, after the rights of
+	// the token are checked (Norca)
+	if err := checkScalingObjectKinds(j.srv.State(), args.Job); err != nil {
+		return codedScalingKindError(err)
+	}
+
 	if ok, err := registrationsAreAllowed(aclObj, j.srv.State()); !ok || err != nil {
 		j.logger.Warn("job registration is currently disabled for non-management ACL")
 		return structs.ErrJobRegistrationDisabled
@@ -674,10 +680,14 @@ func (j *Job) Validate(args *structs.JobValidateRequest, reply *structs.JobValid
 
 	// Validate the job and capture any warnings. A scaling policy that the
 	// registration would refuse for the rights of the token in another
-	// namespace is reported with the other errors (Norca).
+	// namespace, or for an unknown kind of its custom-object target, is
+	// reported with the other errors (Norca).
 	validateWarnings, err := j.admissionValidators(args.Job)
 	if nsErr := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); nsErr != nil {
 		err = multierror.Append(err, nsErr)
+	}
+	if kindErr := checkScalingObjectKinds(j.srv.State(), args.Job); kindErr != nil {
+		err = multierror.Append(err, kindErr)
 	}
 	if err != nil {
 		if merr, ok := err.(*multierror.Error); ok {
@@ -2006,6 +2016,12 @@ func (j *Job) planJob(args *structs.JobPlanRequest, reply *structs.JobPlanRespon
 		if err := checkScalingNamespaces(aclObj, j.srv.State(), j.srv.nomadAPMNames(), args.Job); err != nil {
 			return structs.NewErrRPCCoded(http.StatusForbidden, err.Error())
 		}
+	}
+
+	// The plan refuses a custom-object target of an unknown kind, as the
+	// registration does (Norca)
+	if err := checkScalingObjectKinds(j.srv.State(), args.Job); err != nil {
+		return codedScalingKindError(err)
 	}
 
 	// Acquire a snapshot of the state

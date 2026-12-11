@@ -178,7 +178,8 @@ func TestJobEndpoint_Register_ScalingCheckNamespace_ACL(t *testing.T) {
 }
 
 // TestJobEndpoint_Register_ScalingCheckNamespace_ACLDisabled checks that
-// without ACLs a check may name a task group of any namespace.
+// without ACLs a check may name a task group of any namespace, and a
+// custom-object target an object of a known kind in any namespace.
 func TestJobEndpoint_Register_ScalingCheckNamespace_ACLDisabled(t *testing.T) {
 	ci.Parallel(t)
 
@@ -186,6 +187,10 @@ func TestJobEndpoint_Register_ScalingCheckNamespace_ACLDisabled(t *testing.T) {
 	defer cleanupS1()
 	codec := rpcClient(t, s1)
 	testutil.WaitForLeader(t, s1.RPC)
+	must.NoError(t, s1.fsm.State().UpsertObjectKind(structs.MsgTypeTestSetup, 1000, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "PostgresCluster", Namespaced: true, Schema: `{"type":"object"}`,
+		Scale: &structs.ObjectKindScale{SpecPath: "spec.replicas"},
+	}))
 
 	register, plan, validate := scalingACLCalls(t, codec,
 		scalingACLJob(metricCheck("app.orders/web/billing@other"), map[string]interface{}{
@@ -385,4 +390,48 @@ func TestJobEndpoint_Register_ScalingPolicyTarget(t *testing.T) {
 			must.Eq(t, billingPolicy.ModifyIndex, after.ModifyIndex)
 		})
 	}
+}
+
+// TestJobEndpoint_Register_ScalingObjectUnknownKind checks that a
+// custom-object target of a kind the servers do not know is refused at
+// Job.Register, Job.Plan, Job.Validate and Job.Revert, for a token of the
+// namespace and for a management token alike: the kind must be registered
+// first.
+func TestJobEndpoint_Register_ScalingObjectUnknownKind(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+
+	const unknown = `scaling policy of group "web": unknown kind db.example.com/Missing; register the kind first`
+	target := map[string]interface{}{"kind": "db.example.com/Missing", "name": "x"}
+	for _, token := range []string{submitToken.SecretID, root.SecretID} {
+		register, plan, validate := scalingACLCalls(t, codec, scalingACLJob(metricCheck("norca.cpu"), target), token)
+		must.ErrorContains(t, register, "400,"+unknown)
+		must.ErrorContains(t, plan, "400,"+unknown)
+		must.StrContains(t, validate, unknown)
+	}
+
+	// A version registered while its kind existed is not brought back by a
+	// revert once the kind is gone.
+	must.NoError(t, st.UpsertObjectKind(structs.MsgTypeTestSetup, 1020, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "Missing", Namespaced: true, Schema: `{"type":"object"}`,
+		Scale: &structs.ObjectKindScale{SpecPath: "spec.replicas"},
+	}))
+	job := scalingACLJob(metricCheck("norca.cpu"), target)
+	register, _, _ := scalingACLCalls(t, codec, job, submitToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	register, _, _ = scalingACLCalls(t, codec, job, submitToken.SecretID)
+	must.NoError(t, register)
+	must.NoError(t, st.DeleteObjectKind(structs.MsgTypeTestSetup, 1030, "db.example.com", "Missing"))
+
+	req := &structs.JobRevertRequest{
+		JobID:        job.ID,
+		JobVersion:   0,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: submitToken.SecretID},
+	}
+	err := msgpackrpc.CallWithCodec(codec, "Job.Revert", req, &structs.JobRegisterResponse{})
+	must.ErrorContains(t, err, "400,"+unknown)
 }
