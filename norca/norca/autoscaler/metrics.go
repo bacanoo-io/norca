@@ -271,8 +271,9 @@ type UsageSeed struct {
 
 	// ReportedLast are, by name of Reported, when the newest report the store
 	// took was taken and the time to live it asked for: a seeded value stays
-	// current as long as that report asked. A name without it is current for
-	// the default time to live from End.
+	// current as long as that report asked. A name without it (the store took
+	// no report of it since its server started) is current for the default
+	// time to live from End.
 	ReportedLast map[string]metricsstore.ReportedLast
 
 	// Objects are the values reported for custom objects in the interval, by

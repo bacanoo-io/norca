@@ -161,8 +161,12 @@ type Store struct {
 
 	// reportedLast is, by task group or object and name, when the newest
 	// report of a reported value was taken and the time to live it asked
-	// for. It is kept in memory only, since a restarted server takes the
-	// stream again, and only for names in the index (forget prunes it).
+	// for. It is kept in memory only, and only for names in the index
+	// (forget prunes it). A restarted server does not take the reports it
+	// handled before again (the consumer is durable, and the store refuses
+	// a message at or before its saved stream position), so it has no entry
+	// for a name until the name is reported again, and a seed of such a
+	// name falls back to the end of its window and no time to live.
 	reportedLast map[reportedLastKey]ReportedLast
 
 	// groupLast and gaugeLast are the start of the newest window with a
