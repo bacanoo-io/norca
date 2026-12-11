@@ -43,7 +43,7 @@ func finite(v float64) bool {
 // sets) are summed. A name of a counter family is a counter; an untyped name
 // is a gauge; histogram and summary names are dropped. Lines that cannot be
 // read, values that are NaN or infinite and sums that overflow are skipped.
-// At most maxBodyLen bytes are read; a line cut by that limit is dropped.
+// A body longer than maxBodyLen is an error, as is a read error.
 func ParsePrometheus(r io.Reader, include map[string]struct{}) (map[string]Reading, error) {
 	lr := &io.LimitedReader{R: r, N: maxBodyLen + 1}
 	br := bufio.NewReaderSize(lr, maxLineLen)
@@ -54,22 +54,18 @@ func ParsePrometheus(r io.Reader, include map[string]struct{}) (map[string]Readi
 
 	for {
 		line, err := br.ReadSlice('\n')
-		if errors.Is(err, bufio.ErrBufferFull) {
-			// Too long: discard the rest of the line.
-			for errors.Is(err, bufio.ErrBufferFull) {
-				_, err = br.ReadSlice('\n')
-			}
-			if err != nil {
-				break
-			}
-			continue
+		tooLong := errors.Is(err, bufio.ErrBufferFull)
+		for errors.Is(err, bufio.ErrBufferFull) {
+			// Discard the rest of an over-long line.
+			_, err = br.ReadSlice('\n')
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("read metrics: %w", err)
 		}
-		// A last line without newline that the body limit cut is not whole.
-		cut := err != nil && lr.N <= 0
-		if len(line) > 0 && !cut {
+		if lr.N <= 0 {
+			return nil, fmt.Errorf("metrics body is longer than %d bytes", maxBodyLen)
+		}
+		if len(line) > 0 && !tooLong {
 			parsePromLine(line, include, types, bad, out)
 		}
 		if err != nil {
@@ -106,12 +102,14 @@ func parsePromLine(line []byte, include map[string]struct{}, types map[string]st
 	rest := line[end:]
 
 	if len(rest) > 0 && rest[0] == '{' {
-		closing := labelsEnd(rest)
-		if closing < 0 {
+		closing, distribution := labelsEnd(rest)
+		if closing < 0 || distribution {
 			return
 		}
 		rest = rest[closing+1:]
 	}
+	// A line with an OpenMetrics exemplar has more than two fields and is
+	// skipped like any other malformed line.
 	fields := strings.Fields(string(rest))
 	if len(fields) == 0 || len(fields) > 2 {
 		return
@@ -126,14 +124,8 @@ func parsePromLine(line []byte, include map[string]struct{}, types map[string]st
 		return
 	}
 
-	typ, ok := types[name]
-	if !ok {
-		if base, found := strings.CutSuffix(name, "_total"); found {
-			typ = types[base]
-		}
-	}
-	switch typ {
-	case "histogram", "gaugehistogram", "summary":
+	typ, ignored := sampleType(name, types)
+	if ignored {
 		return
 	}
 
@@ -150,24 +142,59 @@ func parsePromLine(line []byte, include map[string]struct{}, types map[string]st
 	out[name] = cur
 }
 
-// parsePromType records "# TYPE <name> <type>" for the names that matter.
+// familySuffixes are the sample names a family adds to its own name.
+var familySuffixes = []string{"_total", "_bucket", "_sum", "_count", "_created"}
+
+// parsePromType records "# TYPE <family> <type>" when the family itself or one
+// of its sample names is included.
 func parsePromType(line []byte, include map[string]struct{}, types map[string]string) {
 	f := strings.Fields(string(line))
 	if len(f) != 4 || f[0] != "#" || f[1] != "TYPE" {
 		return
 	}
 	name := f[2]
-	_, direct := include[name]
-	_, viaTotal := include[name+"_total"]
-	if direct || viaTotal {
+	if _, ok := include[name]; ok {
 		types[name] = f[3]
+		return
+	}
+	for _, s := range familySuffixes {
+		if _, ok := include[name+s]; ok {
+			types[name] = f[3]
+			return
+		}
 	}
 }
 
+// sampleType returns the declared type of the family a sample belongs to and
+// whether the sample is a part of a histogram or summary (bucket, sum, count
+// or created series), which is never reported.
+func sampleType(name string, types map[string]string) (typ string, ignored bool) {
+	if t, ok := types[name]; ok {
+		return t, t == "histogram" || t == "gaugehistogram" || t == "summary"
+	}
+	for _, s := range familySuffixes {
+		base, found := strings.CutSuffix(name, s)
+		if !found {
+			continue
+		}
+		switch t := types[base]; {
+		case t == "counter" && s == "_total":
+			return t, false
+		case t == "histogram" || t == "gaugehistogram" || t == "summary":
+			if s != "_total" {
+				return t, true
+			}
+		}
+	}
+	return "", false
+}
+
 // labelsEnd returns the index of the '}' that closes the label set at the
-// start of b, or -1. Braces inside quoted label values do not count.
-func labelsEnd(b []byte) int {
+// start of b, or -1, and whether a label is named le or quantile (the series
+// of a histogram or summary). Braces inside quoted label values do not count.
+func labelsEnd(b []byte) (end int, distribution bool) {
 	inQuote, escaped := false, false
+	nameStart := 1
 	for i := 1; i < len(b); i++ {
 		c := b[i]
 		switch {
@@ -177,11 +204,19 @@ func labelsEnd(b []byte) int {
 			escaped = true
 		case c == '"':
 			inQuote = !inQuote
-		case c == '}' && !inQuote:
-			return i
+		case inQuote:
+		case c == '=':
+			switch string(bytes.TrimSpace(b[nameStart:i])) {
+			case "le", "quantile":
+				distribution = true
+			}
+		case c == ',':
+			nameStart = i + 1
+		case c == '}':
+			return i, distribution
 		}
 	}
-	return -1
+	return -1, false
 }
 
 // ParseJSON reads a flat JSON object and returns the members whose key is in

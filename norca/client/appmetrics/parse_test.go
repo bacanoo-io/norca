@@ -4,6 +4,7 @@
 package appmetrics
 
 import (
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -28,13 +29,14 @@ const promSeed = "# TYPE http_requests_in_flight gauge\n" +
 
 func TestParsePrometheus(t *testing.T) {
 	got, err := ParsePrometheus(strings.NewReader(promSeed),
-		set("http_requests_in_flight", "http_requests_total", "latency", "checkout_queue", "nan_value"))
+		set("http_requests_in_flight", "http_requests_total", "latency_bucket", "latency_sum",
+			"latency_count", "checkout_queue", "nan_value"))
 	must.NoError(t, err)
 	must.Eq(t, map[string]Reading{
 		"http_requests_in_flight": {Value: 42}, // label series summed
 		"http_requests_total":     {Value: 1000, Counter: true},
 		"checkout_queue":          {Value: 180}, // untyped is a gauge
-	}, got) // histogram, NaN and other names absent
+	}, got) // histogram parts, NaN and other names absent
 }
 
 func TestParsePrometheus_MalformedIncludedLine(t *testing.T) {
@@ -68,9 +70,44 @@ func TestParsePrometheus_LongLineSkipped(t *testing.T) {
 
 func TestParsePrometheus_BodyBounded(t *testing.T) {
 	body := "q 1\n" + strings.Repeat("# filler\n", maxBodyLen/8) + "r 2\n"
-	got, err := ParsePrometheus(strings.NewReader(body), set("q", "r"))
+	_, err := ParsePrometheus(strings.NewReader(body), set("q", "r"))
+	must.Error(t, err)
+}
+
+func TestParsePrometheus_HistogramAndSummaryParts(t *testing.T) {
+	body := "# TYPE latency histogram\n" +
+		"latency_bucket{le=\"1\"} 3\nlatency_bucket{le=\"+Inf\"} 5\nlatency_sum 2\nlatency_count 5\nlatency_created 17\n" +
+		"rpc_seconds{quantile=\"0.5\"} 1\nrpc_seconds{quantile=\"0.9\"} 2\n" +
+		"# TYPE sizes summary\nsizes_sum 9\nsizes_count 3\nsizes{quantile=\"0.5\"} 4\n" +
+		"# TYPE depth gauge\ndepth 7\n# TYPE jobs counter\njobs_total 11\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("latency_bucket", "latency_sum",
+		"latency_count", "latency_created", "rpc_seconds", "sizes_sum", "sizes_count", "sizes", "depth", "jobs_total"))
 	must.NoError(t, err)
-	must.Eq(t, map[string]Reading{"q": {Value: 1}}, got)
+	must.Eq(t, map[string]Reading{
+		"depth":      {Value: 7},
+		"jobs_total": {Value: 11, Counter: true},
+	}, got)
+}
+
+type failAfter struct {
+	data string
+	err  error
+}
+
+func (f *failAfter) Read(p []byte) (int, error) {
+	if f.data == "" {
+		return 0, f.err
+	}
+	n := copy(p, f.data)
+	f.data = f.data[n:]
+	return n, nil
+}
+
+func TestParsePrometheus_ReadErrorInLongLine(t *testing.T) {
+	boom := errors.New("boom")
+	r := &failAfter{data: "q 1\nq{l=\"" + strings.Repeat("x", 3*maxLineLen), err: boom}
+	_, err := ParsePrometheus(r, set("q"))
+	must.ErrorIs(t, err, boom)
 }
 
 func TestParsePrometheus_CRLFAndNoFinalNewline(t *testing.T) {
