@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -204,6 +205,23 @@ func TestConfig_Autoscaler_Invalid(t *testing.T) {
 			{Name: "backlog", Driver: driver},
 		}}).toServerConfig()
 		must.ErrorContains(t, err, "backlog is a built-in strategy name")
+	}
+
+	// A strategy block named after a built-in strategy takes its place for
+	// every check naming it: it must use that strategy's driver.
+	for _, driver := range []string{"threshold", "pid"} {
+		_, err = (&AutoscalerConfig{PluginDir: "/opt/p", Strategies: []*AutoscalerPluginConfig{
+			{Name: "target-value", Driver: driver},
+		}}).toServerConfig()
+		must.ErrorContains(t, err, fmt.Sprintf(
+			`strategy "target-value": target-value is a built-in strategy name; its block must use the driver "target-value", not %q`, driver))
+	}
+	for _, block := range []*AutoscalerPluginConfig{
+		{Name: "target-value", Driver: "target-value"},
+		{Name: "threshold"},
+	} {
+		_, err = (&AutoscalerConfig{Strategies: []*AutoscalerPluginConfig{block}}).toServerConfig()
+		must.NoError(t, err)
 	}
 
 	// The norca source is the servers' own, the cluster gauges: an apm block

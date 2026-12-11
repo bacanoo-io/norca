@@ -340,6 +340,13 @@ func (c *Config) Validate() error {
 		if s.Name == plugins.InternalStrategyBacklog {
 			mErr = multierror.Append(mErr, fmt.Errorf(
 				"strategy %q: backlog is a built-in strategy name; give the block another name", s.Name))
+		} else if isBuiltinStrategyDriver(s.Name) && s.Driver != "" && s.Driver != s.Name {
+			// A block named after another built-in strategy also takes its
+			// place for every check naming it: with another driver, those
+			// checks would run that driver without a word.
+			mErr = multierror.Append(mErr, fmt.Errorf(
+				"strategy %q: %s is a built-in strategy name; its block must use the driver %q, not %q",
+				s.Name, s.Name, s.Name, s.Driver))
 		}
 		if !isBuiltinStrategyDriver(s.Driver) && c.PluginDir == "" {
 			mErr = multierror.Append(mErr, fmt.Errorf(
