@@ -96,10 +96,12 @@ func reportedKey(msg *structs.ReportedMetrics) (targetKey, bool) {
 }
 
 // recordReported adds the values of a message to the rings of its task group
-// or custom object, at now. A name that is not valid, a value that is not a
-// number and a name beyond the limit per target are left out. When the limit
-// is reached, the rings of names that did not report since the start of the
-// window are freed first, as for the application values.
+// or custom object, received at now, in the bucket of the time its report was
+// taken (reportTakenAt). A value whose bucket holds newer data is dropped and
+// counted. A name that is not valid, a value that is not a number and a name
+// beyond the limit per target are left out. When the limit is reached, the
+// rings of names that did not report since the start of the window are freed
+// first, as for the application values.
 func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetrics) {
 	if msg == nil {
 		return
@@ -125,16 +127,25 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 		gu = &groupUsage{}
 	}
 
-	nowNano := now.UnixNano()
-	width := int64(c.bucketWidth)
-	start := nowNano - nowNano%width
-	slot := (nowNano / width) % usageBuckets
+	// The values go to the bucket of the time the report was taken: a message
+	// that comes late (a replay of the bus) is not averaged with the fresh
+	// values.
 	takenAt := reportTakenAt(msg.At, now)
-	cutoff := nowNano - int64(c.window)
+	takenNano := takenAt.UnixNano()
+	width := int64(c.bucketWidth)
+	start := takenNano - takenNano%width
+	slot := (takenNano / width) % usageBuckets
+	cutoff := now.UnixNano() - int64(c.window)
 
 	added := false
 	for _, name := range slices.Sorted(maps.Keys(msg.Values)) {
 		v := msg.Values[name]
+		if ring := gu.reported[name]; ring != nil && ring.buckets[slot].start > start {
+			// The bucket holds newer data: the report is older than the
+			// window of the ring.
+			metrics.IncrCounter([]string{"autoscaler", "usage", "dropped_late_reported"}, 1)
+			continue
+		}
 		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v, Max: v, Samples: 1}, takenAt, msg.TTL) {
 			added = true
 		}

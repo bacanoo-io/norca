@@ -181,6 +181,44 @@ func queryReportedValue(apm *usageAPM, clock *fakeClock, q string) (float64, err
 	return ms[0].Value, nil
 }
 
+// A message that arrives late (a replay of the bus after an outage) goes to the
+// bucket of the time its report was taken, not of its arrival, so it is not
+// averaged with the fresh values. A message whose bucket holds newer data
+// already is dropped and counted.
+func TestUsageCollector_ReportedLateGoesToItsBucket(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	count := inmemCounters(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+	query := func(from time.Time) float64 {
+		t.Helper()
+		agg, err := c.queryReported(clock.Now(), key, "queue_depth", 10*time.Second, 0, from, clock.Now())
+		must.NoError(t, err)
+		return agg.avg
+	}
+
+	clock.Advance(time.Minute)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 10}))
+	clock.Advance(5 * time.Second)
+	// Taken 45 seconds ago.
+	c.recordReported(clock.Now(), reportedMsg("api", start.Add(20*time.Second), 5*time.Minute, map[string]float64{"queue_depth": 1000}))
+	must.Eq(t, 10.0, query(clock.Now().Add(-30*time.Second)))
+	must.Eq(t, 505.0, query(start))
+	must.Eq(t, 0, count("test.autoscaler.usage.dropped_late_reported"))
+
+	// A full window later the bucket of a report taken at the start holds the
+	// newer value.
+	clock.Advance(4 * time.Minute)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 20}))
+	c.recordReported(clock.Now(), reportedMsg("api", start.Add(5*time.Second), 5*time.Minute, map[string]float64{"queue_depth": 9000}))
+	must.Eq(t, 20.0, query(clock.Now().Add(-5*time.Second)))
+	must.Eq(t, 1, count("test.autoscaler.usage.dropped_late_reported"))
+}
+
 // A reported value is valid for three evaluation intervals when its report
 // asked for no time to live, and is read as long as reports keep coming, over
 // more than one window.

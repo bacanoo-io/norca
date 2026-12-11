@@ -199,10 +199,11 @@ func TestStatusBook_HoldLatchedUntilSampled(t *testing.T) {
 	must.MapEmpty(t, book.latched)
 }
 
-// Holds are counted by reason, and a reported name beyond the limit of a group
-// is counted as dropped.
-func TestAutoscaler_HoldAndDropCounters(t *testing.T) {
-	// Not parallel: the test replaces the global metrics sink.
+// inmemCounters replaces the global metrics sink with one in memory for the
+// test, and returns how often the counter of a name (prefixed "test.") was
+// incremented. A test that calls it must not be parallel.
+func inmemCounters(t *testing.T) func(name string) int {
+	t.Helper()
 	sink := metrics.NewInmemSink(time.Minute, time.Hour)
 	cfg := metrics.DefaultConfig("test")
 	cfg.EnableHostname = false
@@ -212,7 +213,7 @@ func TestAutoscaler_HoldAndDropCounters(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = metrics.NewGlobal(cfg, &metrics.BlackholeSink{})
 	})
-	count := func(name string) int {
+	return func(name string) int {
 		total := 0
 		for _, in := range sink.Data() {
 			if c, ok := in.Counters[name]; ok {
@@ -221,6 +222,13 @@ func TestAutoscaler_HoldAndDropCounters(t *testing.T) {
 		}
 		return total
 	}
+}
+
+// Holds are counted by reason, and a reported name beyond the limit of a group
+// is counted as dropped.
+func TestAutoscaler_HoldAndDropCounters(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	count := inmemCounters(t)
 
 	base := time.Unix(1_700_000_000, 0)
 	key := targetKey{namespace: "default", job: "shop", group: "web"}
