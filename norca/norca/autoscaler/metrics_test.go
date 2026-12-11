@@ -700,6 +700,52 @@ func TestUsageCollector_Seed(t *testing.T) {
 	must.Eq(t, 0, idle.seed(start, seeds))
 }
 
+// TestUsageCollector_SeedWindowInProgressAddsNoUsage checks that the store
+// window in progress when the collector started gives no usage or application
+// value: the store took reports in it that the collector takes live too, and
+// a sum such as the OOM kills would count them twice.
+func TestUsageCollector_SeedWindowInProgressAddsNoUsage(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+
+	group := func(cpu, inflight float64, kills int) *structs.TaskGroupUsage {
+		r := appReport("api", "web", 1, cpu, map[string]structs.AppUsageValue{
+			"inflight": {Avg: inflight, Max: inflight, Samples: 1},
+		})
+		r.Groups[0].OOMKills = kills
+		return r.Groups[0]
+	}
+	var seeds []UsageSeed
+	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
+		seeds = append(seeds, UsageSeed{At: start.Add(-ago), End: start.Add(-ago + 30*time.Second), Usage: group(40, 10, 0)})
+	}
+	// The window in progress: it began before the start and ends after it.
+	seeds = append(seeds, UsageSeed{At: start.Add(-10 * time.Second), End: start.Add(20 * time.Second), Usage: group(90, 500, 2)})
+	must.Eq(t, 10, c.seed(start, seeds))
+
+	// The report the store also had in that window arrives live.
+	now := start.Add(5 * time.Second)
+	live := appReport("api", "web", 1, 40, map[string]structs.AppUsageValue{
+		"inflight": {Avg: 10, Max: 10, Samples: 1},
+	})
+	live.Groups[0].OOMKills = 2
+	c.record(now, live)
+
+	kills, err := c.queryKills(now, key, now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 2.0, kills)
+	agg, err := c.query(now, key, usageCPUPercent, now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 40.0, agg.max)
+	app, err := c.queryApp(now, key, "inflight", now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 10.0, app.max)
+}
+
 // TestUsageAPM_History checks when the built-in metrics are read from the
 // metrics store: a range beyond the collector's window (metrics_window), and
 // a collector without a full window yet; otherwise from the collector.

@@ -287,7 +287,9 @@ type UsageSeed struct {
 // moves its start back to the oldest seed: with a full window of seeds the
 // built-in metrics are available at once instead of after one window. Seeds
 // not older than the start (live reports cover them) or older than the
-// window, and seeds for a bucket holding newer data are left out.
+// window, and seeds for a bucket holding newer data are left out. Of the
+// window in progress at the start (it ends after it) only the reported values
+// are taken.
 func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -371,13 +373,17 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			gk := targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}
 			if gu, added := groupOf(gk); gu != nil {
 				groupTaken := false
-				// A window with application values only has no group samples:
-				// it adds no resource sample.
-				if g.Samples > 0 && gu.buckets[slot].start <= start {
+				// The window in progress at the start also holds reports the
+				// collector takes live: its usage and application values
+				// would count them twice (a sum such as the OOM kills does),
+				// so only its reported values are taken, as seedReported
+				// rules. A window with application values only has no group
+				// samples: it adds no resource sample.
+				if !inProgress && g.Samples > 0 && gu.buckets[slot].start <= start {
 					gu.addResources(slot, start, g)
 					groupTaken = true
 				}
-				if gu.addApp(slot, start, cutoff, g.App) {
+				if !inProgress && gu.addApp(slot, start, cutoff, g.App) {
 					groupTaken = true
 				}
 				if gu.seedReported(width, cutoff, c.started, end, now, inProgress, s.Reported, s.ReportedLast) {
