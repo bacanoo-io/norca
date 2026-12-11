@@ -93,7 +93,7 @@ func TestAutoscaler_ScalingCheckNoDataEvent(t *testing.T) {
 	ev := nextScalingEvent(t, sub, structs.TypeScalingCheckNoData, 10*time.Second)
 	must.NotNil(t, ev)
 	must.Eq(t, "backlog", ev.Check)
-	must.StrContains(t, ev.Reason, "reported.queue_depth")
+	must.Eq(t, "reported.queue_depth: no valid value", ev.Reason)
 	must.Eq(t, job.ID, ev.JobID)
 
 	// A report gives the check a value for a short time, and then it expires.
@@ -108,7 +108,7 @@ func TestAutoscaler_ScalingCheckNoDataEvent(t *testing.T) {
 	ev = nextScalingEvent(t, sub, structs.TypeScalingCheckNoData, 10*time.Second)
 	must.NotNil(t, ev)
 	must.Eq(t, "backlog", ev.Check)
-	must.StrContains(t, ev.Reason, "reported.queue_depth")
+	must.Eq(t, "reported.queue_depth: no valid value", ev.Reason)
 
 	// Not repeated while the check stays without data.
 	must.Nil(t, nextScalingEvent(t, sub, structs.TypeScalingCheckNoData, 3*time.Second))

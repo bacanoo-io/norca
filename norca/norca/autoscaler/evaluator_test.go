@@ -507,7 +507,7 @@ func TestRunner_LoadCheckRunners_Scope(t *testing.T) {
 				Checks: []*sdk.ScalingPolicyCheck{tt.check},
 				Target: groupTarget,
 			}
-			runners, err := h.runner.loadCheckRunners(policy, nil)
+			runners, err := h.runner.loadCheckRunners(policy, nil, nil)
 			must.NoError(t, err)
 			must.Len(t, 1, runners)
 			runner, ok := runners[0].(*checkRunner)

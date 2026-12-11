@@ -84,7 +84,7 @@ func TestLoadCheckRunners_BacklogValueNotRestated(t *testing.T) {
 			Strategy:    &sdk.ScalingPolicyStrategy{Name: plugins.InternalStrategyBacklog},
 		}},
 	}
-	runners, err := h.runner.loadCheckRunners(policy, nil)
+	runners, err := h.runner.loadCheckRunners(policy, nil, nil)
 	must.NoError(t, err)
 	must.Len(t, 1, runners)
 	runner, ok := runners[0].(*checkRunner)

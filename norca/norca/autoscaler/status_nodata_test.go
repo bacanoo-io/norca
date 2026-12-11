@@ -249,3 +249,25 @@ func TestAutoscaler_HoldAndDropCounters(t *testing.T) {
 	must.Eq(t, structs.MaxAppMetricsPerGroup, len(gu.reported))
 	must.Eq(t, 2, count("test.autoscaler.usage.dropped_reported_names"))
 }
+
+// The reason of ScalingCheckNoData names the metric as the policy wrote it,
+// whether or not the name has an underscore (the short query of the plugin
+// form is rewritten internally for a name with one).
+func TestEvaluator_NoDataReasonNamesWrittenMetric(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, metric := range []string{"reported.queue_depth", "reported.backlog"} {
+		t.Run(metric, func(t *testing.T) {
+			t.Parallel()
+			rec := &eventRecorder{}
+			h := newHarness(t, structs.ScalingPolicyEngineBuiltin, usagePolicy(metric, 50), nil)
+			h.deps.PublishEvent = rec.publish
+			h.withUsage(time.Minute)
+
+			_ = h.evaluate()
+			events := noDataEvents(rec)
+			must.Len(t, 1, events)
+			must.Eq(t, metric+": no valid value", events[0].ev.Reason)
+		})
+	}
+}

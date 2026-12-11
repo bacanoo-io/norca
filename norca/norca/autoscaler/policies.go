@@ -247,6 +247,15 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		sp.Target = parseTarget(nil, p.Target)
 		sp.Target.Name = plugins.InternalTargetNomad
 	}
+	// The queries as the policy wrote them: a short query is rewritten into
+	// its internal form below, and what the operator is told names the
+	// metric they wrote.
+	written := make([]string, len(sp.Checks))
+	for i, c := range sp.Checks {
+		if c != nil {
+			written[i] = c.Query
+		}
+	}
 	r.proc.canonicalizePolicy(&sp)
 
 	var mErr *multierror.Error
@@ -260,7 +269,7 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		return nil, err
 	}
 
-	runners, err := r.loadCheckRunners(&sp, object)
+	runners, err := r.loadCheckRunners(&sp, object, written)
 	if err != nil {
 		return nil, err
 	}

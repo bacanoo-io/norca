@@ -55,6 +55,11 @@ type CheckRunnerConfig struct {
 	// strategy a name of the agent configuration stands for (Norca).
 	StrategyDriver string
 
+	// WrittenQuery is the query of the check as the policy wrote it, before
+	// a short query is rewritten into its internal form; empty takes the
+	// check's query.
+	WrittenQuery string
+
 	// Now returns the current time.
 	Now func() time.Time
 }
@@ -99,6 +104,7 @@ type checkRunner struct {
 	policy         *sdk.ScalingPolicy
 	scope          valueScope
 	strategyDriver string
+	writtenQuery   string
 	schedule       *compiledSchedule
 	scheduleErr    error
 	scheduleOnce   sync.Once
@@ -145,6 +151,7 @@ func newCheckRunner(config *CheckRunnerConfig, c *sdk.ScalingPolicyCheck) *check
 		policy:         config.Policy,
 		scope:          config.Scope,
 		strategyDriver: config.StrategyDriver,
+		writtenQuery:   config.WrittenQuery,
 		now:            config.Now,
 	}
 }
@@ -436,9 +443,15 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 	return action, reading, nil
 }
 
-// noDataReason is the text of the event that tells the check has no data.
+// noDataReason is the text of the event that tells the check has no data. It
+// names the metric as the policy wrote it, not the internal form a short
+// query is rewritten into.
 func (ch *checkRunner) noDataReason() string {
-	return ch.check.Query + ": no valid value"
+	query := ch.writtenQuery
+	if query == "" {
+		query = ch.check.Query
+	}
+	return query + ": no valid value"
 }
 
 // failOnError reports whether an error in this check must abort the whole
