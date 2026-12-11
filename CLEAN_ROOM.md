@@ -1022,3 +1022,88 @@ interface. The lab case `appscaling-app` runs the whole path on a cluster:
 a host-mode and a bridge-mode group, a check on `app.<name>` that scales a
 group to its maximum and back, the `norca.scaling.*` series of the leader,
 and a group without a policy that keeps no application values.
+
+## Values reported by an operator
+
+An operator, a script or a workload can report the values it measured for a
+task group (`PUT /v1/metrics/report`, 2026-12-11, `Source-Rule:
+independent-development`): a token or a workload identity with the new
+namespace capability `submit-metrics` sends the values with a time to live,
+the servers publish them on the system bus, every server keeps them for the
+groups a scaling policy scales, the leader gives them to the autoscaler, and
+a check reads them as `reported.<name>`. A check that loses its value
+publishes one event, `ScalingCheckNoData`. Before, a group could be scaled
+on the usage the client measures, on the values its own tasks serve, or on a
+plugin-based query, but a process outside the group had no way to hand the
+cluster a number to scale on.
+
+```text
+PUT /v1/metrics/report: 404, no such endpoint;
+the capability submit-metrics in a policy: refused by the policy parser;
+a check on reported.<name>: no such source;
+a check that loses its data: no event, only the check status says no data
+```
+
+The changes in the files that come from v1.6.5:
+
+- `acl/policy.go`: the capability `submit-metrics` (a constant, its place in
+  the valid set of a namespace rule and in the expansion of `write`; `read`
+  and `scale` do not include it); 8 lines added, 1 changed.
+- `command/agent/http.go`: one line, the route of the endpoint.
+- `norca/server.go`: the server holds the limits of the endpoint and the
+  connection it publishes on, registers the endpoint, and keeps the held
+  reasons of a policy as a list, not one; 8 lines added, 2 changed.
+- `norca/structs/structs.generated.go` is generated again for the new request
+  fields (additions only).
+- `ui/mirage/config.js`: 4 lines added, the fixtures of the test server that
+  serve the reported series and a failing history.
+- `norca/autoscaler/check.go` and `norca/autoscaler/evaluator.go` come from
+  Nomad Autoscaler v0.6.0 (MPL 2.0), like the other files under
+  `norca/autoscaler` with an IBM copyright line below: a check without a
+  value is told apart from one that warms up and is recorded as no data
+  (8 and 16 lines).
+
+The rest is in Norca files: the endpoint with its order of checks and its
+limits (`norca/metrics_report_endpoint.go`: the ACL, then one budget of 50
+reports a second with a burst of 100 per token, per job of a workload
+identity or per address, then the shape of the request and the job and
+group, then one report a second per target, each limit kept on every server
+on its own), its HTTP handler (`command/agent/metrics_report_endpoint.go`,
+which reads the address of the connection and never a header, and caps the
+body), the request and the bus message (`norca/structs/metrics_report.go`,
+`norca/structs/bus.go`), the client of the API
+(`api/metrics_report.go`) and the controller side
+(`controller/metrics_report.go`, `controller/backend.go`,
+`controller/fake/fake.go`), `autoscaler { reported_ttl_max }`
+(`command/agent/config_autoscaler.go`, `norca/autoscaler/config.go`), the
+subject on the bus and the handler of every server (`norca/bus/events.go`,
+`norca/bus_reported.go`, `norca/bus_server.go`, `norca/bus_telemetry.go`,
+`norca/cdc.go`), the values in the store as `norca.group.reported.<name>`
+(`norca/metricsstore/app.go`, `store.go`, `query.go`, `metrics.go`), the
+rings the leader reads (`norca/autoscaler/metrics.go`,
+`norca/autoscaler/metrics_reported.go`), the event and the latch of the held
+reasons (`norca/structs/scaling_decision.go`, `norca/autoscaler/status.go`,
+`norca/autoscaler/samples.go`, `norca/metrics_store_sample.go`) and the
+charts of the reported values (`ui/app/components/metrics/task-group-history.hbs`
+and `.js`, `ui/app/utils/check-series.js`). A value that is older than its
+time to live is not read; a report that is not published takes no slot of
+its target; an object target is refused until objects are supported. It was
+written from the Norca tree alone; whether a later Nomad release changed
+these functions was not looked up, and no HashiCorp source or documentation
+of a BSL release was opened or used. The changes are in lines of files that
+come from v1.6.5, which are in the `bugfix` set of the audit.
+
+Unit tests cover the capability in the parser and in the checks of a policy,
+every refusal of the endpoint (403, 400, 404, 429, 503) and the order of the
+checks, the limits with a fixed clock (the full map of buckets, the slot of a
+report that was not published), the handler (405, `Retry-After`, the size of
+the body, the address of the connection), the API client, the controller and
+its fake, the handler of every server and the store, the time to live of the
+rings, the event of a check that loses its data (once, again after a value,
+not for a check that warms up), the latch of the held reasons, and the pages
+of the user interface. The lab step `appscaling-report` runs the whole path
+on a cluster: a job whose task reports a number over the task API socket
+with its workload identity, a group at count 0 that scales to its maximum and
+back on it, a token with only `scale-job` that gets 403, and a reporter that
+stops, which leaves the check without data, the event published and the
+count unchanged.
