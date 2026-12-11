@@ -462,6 +462,7 @@ type TaskGroup struct {
 	StopAfterClientDisconnect *time.Duration            `mapstructure:"stop_after_client_disconnect" hcl:"stop_after_client_disconnect,optional"`
 	MaxClientDisconnect       *time.Duration            `mapstructure:"max_client_disconnect" hcl:"max_client_disconnect,optional"`
 	Scaling                   *ScalingPolicy            `hcl:"scaling,block"`
+	Metrics                   *TaskGroupMetrics         `hcl:"metrics,block"`
 	Consul                    *Consul                   `hcl:"consul,block"`
 	Secrets                   *SecretsConfig            `hcl:"secrets,block" json:",omitempty"`
 	SecretAccess              []*SecretAccess           `mapstructure:"secret_access" hcl:"secret_access,block" json:",omitempty"`
@@ -491,6 +492,7 @@ func (g *TaskGroup) Canonicalize(job *Job) {
 	if g.Scaling != nil {
 		g.Scaling.Canonicalize(*g.Count)
 	}
+	g.Metrics.Canonicalize()
 	if g.EphemeralDisk == nil {
 		g.EphemeralDisk = DefaultEphemeralDisk()
 	} else {

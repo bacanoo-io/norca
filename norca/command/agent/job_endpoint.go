@@ -1084,6 +1084,22 @@ func ApiTgToStructsTG(job *structs.Job, taskGroup *api.TaskGroup, tg *structs.Ta
 		tg.Scaling = ApiScalingPolicyToStructs(tg.Count, taskGroup.Scaling).TargetTaskGroup(job, tg)
 	}
 
+	if m := taskGroup.Metrics; m != nil {
+		tg.Metrics = &structs.TaskGroupMetrics{
+			Port:    m.Port,
+			Include: slices.Clone(m.Include),
+		}
+		if m.Path != nil {
+			tg.Metrics.Path = *m.Path
+		}
+		if m.Format != nil {
+			tg.Metrics.Format = *m.Format
+		}
+		if m.Interval != nil {
+			tg.Metrics.Interval = *m.Interval
+		}
+	}
+
 	tg.EphemeralDisk = &structs.EphemeralDisk{
 		Sticky:  *taskGroup.EphemeralDisk.Sticky,
 		SizeMB:  *taskGroup.EphemeralDisk.SizeMB,
