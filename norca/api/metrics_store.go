@@ -215,11 +215,15 @@ type MetricsSeries struct {
 	Gauges []*MetricsGaugeSeries
 }
 
-// MetricsGroup is a task group with series.
+// MetricsGroup is a task group with series. App names its application
+// values (history metric norca.group.app.<name>), Scaled says a scaling policy
+// targets the group.
 type MetricsGroup struct {
 	Namespace string
 	JobID     string
 	Group     string
+	App       []string `json:",omitempty"`
+	Scaled    bool
 }
 
 // MetricsGaugeSeries is a series of a gauge metric.

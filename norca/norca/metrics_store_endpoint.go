@@ -80,7 +80,8 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 // backup read for the backups, read on the objects of the kind for the
 // node groups, the load balancers and the certificates (in the namespace of
 // label ns), csi-read-volume in the namespace (label ns) for the CSI volumes, and
-// plugin read for the capacity of the CSI plugins.
+// plugin read for the capacity of the CSI plugins, and read-job in the
+// namespace (label ns) for the counts of the scaled targets.
 func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 	if aclObj == nil {
 		return true
@@ -118,6 +119,11 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 		return labels["ns"] != "" && aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityCSIReadVolume)
 	case strings.HasPrefix(metric, "norca.csi."):
 		return aclObj.AllowPluginRead()
+	case strings.HasPrefix(metric, "norca.scaling."):
+		if labels["ns"] == "" {
+			return aclObj.IsManagement()
+		}
+		return aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityReadJob)
 	}
 	return false
 }
@@ -201,9 +207,12 @@ func (m *MetricsStore) Series(args *structs.MetricsSeriesRequest, reply *structs
 	reply.Enabled = true
 	reply.Retention = store.Retention()
 	reply.HostRetention = store.HostRetention()
-	for _, g := range store.Groups() {
-		if aclObj == nil || aclObj.AllowNsOp(g.Namespace, acl.NamespaceCapabilityReadJob) {
-			reply.Groups = append(reply.Groups, &structs.MetricsGroup{Namespace: g.Namespace, JobID: g.Job, Group: g.Group})
+	for _, g := range store.GroupSeries() {
+		if aclObj == nil || aclObj.AllowNsOp(g.Key.Namespace, acl.NamespaceCapabilityReadJob) {
+			reply.Groups = append(reply.Groups, &structs.MetricsGroup{
+				Namespace: g.Key.Namespace, JobID: g.Key.Job, Group: g.Key.Group,
+				App: g.App, Scaled: store.Scaled(g.Key),
+			})
 		}
 	}
 	for _, g := range store.Gauges() {

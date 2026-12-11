@@ -526,3 +526,168 @@ func TestMetricsStore_AutoscalerGaugeHistory(t *testing.T) {
 	_, _, _, err = s.autoscalerGaugeHistory("norca.cluster.no_such_gauge", all, from, to)
 	must.Error(t, err)
 }
+
+// metricsStoreACLTokens upserts a policy per namespace (read) and returns a
+// token for each, keyed by namespace.
+func metricsStoreACLTokens(t *testing.T, s *Server, namespaces ...string) map[string]string {
+	t.Helper()
+	st := s.fsm.State()
+	out := map[string]string{}
+	for i, ns := range namespaces {
+		p := &structs.ACLPolicy{Name: "read-" + ns, Rules: `namespace "` + ns + `" { policy = "read" }`}
+		p.SetHash()
+		must.NoError(t, st.UpsertACLPolicies(structs.MsgTypeTestSetup, uint64(1000+2*i), []*structs.ACLPolicy{p}))
+		tok := &structs.ACLToken{AccessorID: uuid.Generate(), SecretID: uuid.Generate(), Type: structs.ACLClientToken, Policies: []string{p.Name}}
+		tok.SetHash()
+		must.NoError(t, st.UpsertACLTokens(structs.MsgTypeTestSetup, uint64(1001+2*i), []*structs.ACLToken{tok}))
+		out[ns] = tok.SecretID
+	}
+	return out
+}
+
+func TestMetricsStore_SeriesListsAppNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	toks := metricsStoreACLTokens(t, s, "default", "prod")
+
+	at := time.Now().Add(-time.Minute)
+	report := func(ns, group string, app map[string]structs.AppUsageValue) *structs.TaskGroupUsageReport {
+		return &structs.TaskGroupUsageReport{NodeID: "n", Window: 10 * time.Second,
+			Groups: []*structs.TaskGroupUsage{{Namespace: ns, JobID: "api", TaskGroup: group, Allocs: 1, Samples: 5,
+				CPUMHz: structs.TaskGroupUsageValue{Avg: 100, Max: 200}, App: app}}}
+	}
+	s.metricsStore.Ingest(report("default", "web", map[string]structs.AppUsageValue{"inflight": {Avg: 3, Max: 5, Samples: 4}}), at)
+	s.metricsStore.Ingest(report("default", "db", nil), at)
+	s.metricsStore.Ingest(report("prod", "web", nil), at)
+	s.metricsStore.SetScaledGroups(map[metricsstore.GroupKey]struct{}{
+		{Namespace: "default", Job: "api", Group: "web"}: {},
+	})
+
+	list := func(tok string) []*structs.MetricsGroup {
+		var resp structs.MetricsSeriesResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: tok},
+		}, &resp))
+		return resp.Groups
+	}
+	groups := list(toks["default"])
+	must.Len(t, 2, groups)
+	byGroup := map[string]*structs.MetricsGroup{}
+	for _, g := range groups {
+		must.Eq(t, "default", g.Namespace)
+		byGroup[g.Group] = g
+	}
+	must.Eq(t, []string{"inflight"}, byGroup["web"].App)
+	must.True(t, byGroup["web"].Scaled)
+	must.SliceEmpty(t, byGroup["db"].App)
+	must.False(t, byGroup["db"].Scaled)
+
+	// A token without read-job in a namespace sees none of its groups.
+	for _, g := range list(toks["prod"]) {
+		must.Eq(t, "prod", g.Namespace)
+	}
+	must.Len(t, 1, list(toks["prod"]))
+}
+
+func TestMetricsStore_HistoryAppMetric(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+
+	at := time.Now().Add(-time.Minute)
+	s.metricsStore.Ingest(&structs.TaskGroupUsageReport{NodeID: "n", Window: 10 * time.Second,
+		Groups: []*structs.TaskGroupUsage{{Namespace: "default", JobID: "api", TaskGroup: "web", Allocs: 1, Samples: 5,
+			CPUMHz: structs.TaskGroupUsageValue{Avg: 100, Max: 200},
+			App:    map[string]structs.AppUsageValue{"inflight": {Avg: 3, Max: 5, Samples: 4}}}}}, at)
+
+	history := func(metric string) (*structs.MetricsHistoryResponse, error) {
+		var resp structs.MetricsHistoryResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.MetricsStoreHistoryRPCMethod, &structs.MetricsHistoryRequest{
+			Metric: metric, JobID: "api", Group: "web", From: at.Add(-time.Minute),
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: root.SecretID},
+		}, &resp)
+		return &resp, err
+	}
+	var resp *structs.MetricsHistoryResponse
+	waitBus(t, func() (bool, error) {
+		var err error
+		resp, err = history(metricsstore.AppMetric("inflight"))
+		return err == nil && len(resp.Points) == 1, err
+	})
+	must.Eq(t, 3.0, resp.Points[0].Avg)
+	must.Eq(t, 5.0, resp.Points[0].Max)
+
+	_, err := history("norca.group.app.Bad")
+	must.ErrorContains(t, err, "unknown metric")
+}
+
+func TestMetricsStore_HistoryScalingSeriesACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	toks := metricsStoreACLTokens(t, s, "prod", "default")
+
+	target := func(ns string) map[string]string {
+		return map[string]string{"ns": ns, "job": "api", "group": "web", "policy": "p1", "kind": "group", "name": "web"}
+	}
+	at := time.Now().Add(-time.Minute)
+	s.metricsStore.RecordGauges(at, []metricsstore.Gauge{
+		{Metric: metricsstore.MetricScalingDesired, Labels: target("prod"), Value: 4},
+		{Metric: metricsstore.MetricScalingDesired, Labels: target(""), Value: 7},
+	})
+
+	history := func(tok string, labels map[string]string) (*structs.MetricsHistoryResponse, error) {
+		var resp structs.MetricsHistoryResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.MetricsStoreHistoryRPCMethod, &structs.MetricsHistoryRequest{
+			Metric: metricsstore.MetricScalingDesired, Labels: labels, From: at.Add(-time.Minute),
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: tok},
+		}, &resp)
+		return &resp, err
+	}
+	var resp *structs.MetricsHistoryResponse
+	waitBus(t, func() (bool, error) {
+		var err error
+		resp, err = history(toks["prod"], target("prod"))
+		return err == nil && len(resp.Points) == 1, err
+	})
+	must.Eq(t, 4.0, resp.Points[0].Avg)
+
+	_, err := history(toks["default"], target("prod"))
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+
+	// A series without a namespace label is for management tokens only.
+	_, err = history(toks["prod"], target(""))
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+	resp, err = history(root.SecretID, target(""))
+	must.NoError(t, err)
+	must.Len(t, 1, resp.Points)
+	must.Eq(t, 7.0, resp.Points[0].Avg)
+
+	// The series list shows the gauge of prod to the prod token only.
+	series := func(tok string) []string {
+		var r structs.MetricsSeriesResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: tok},
+		}, &r))
+		var out []string
+		for _, g := range r.Gauges {
+			if g.Metric == metricsstore.MetricScalingDesired {
+				out = append(out, g.Labels["ns"])
+			}
+		}
+		return out
+	}
+	waitBus(t, func() (bool, error) { return len(series(toks["prod"])) == 1, nil })
+	must.Eq(t, []string{"prod"}, series(toks["prod"]))
+	must.SliceEmpty(t, series(toks["default"]))
+}
