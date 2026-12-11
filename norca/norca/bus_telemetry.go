@@ -75,7 +75,7 @@ func (s *Server) keepTelemetryStream(ctx context.Context, js jetstream.JetStream
 func (s *Server) ensureTelemetryStream(ctx context.Context, js jetstream.JetStream) error {
 	return bus.EnsureStream(ctx, js, bus.TelemetryStreamName(s.config.Region),
 		"Norca task group usage of region "+s.config.Region,
-		[]string{"norca.telemetry." + structs.BusSubjectToken(s.config.Region) + ".*"},
+		bus.TelemetrySubjects(s.config.Region),
 		bus.StreamSettings{
 			Replicas:    s.busReplicas(),
 			MaxAge:      telemetryStreamMaxAge,

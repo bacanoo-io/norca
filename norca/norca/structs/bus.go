@@ -17,6 +17,14 @@ func BusTelemetrySubject(region, nodeID string) string {
 	return "norca.telemetry." + BusSubjectToken(region) + "." + BusSubjectToken(nodeID)
 }
 
+// BusReportedSubject is the subject a server publishes the values an operator
+// reported on (ReportedMetrics). It has one token more than the subject of a
+// node, so that no node ID, "reported" included, reaches it; only the servers
+// publish on it.
+func BusReportedSubject(region, serverID string) string {
+	return "norca.telemetry." + BusSubjectToken(region) + ".reported." + BusSubjectToken(serverID)
+}
+
 // BusSubjectToken replaces the characters a subject token can't contain.
 func BusSubjectToken(s string) string {
 	if s == "" {

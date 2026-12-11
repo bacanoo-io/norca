@@ -223,6 +223,16 @@ func TelemetryStreamName(region string) string {
 	return regionStreamName("NORCA_TELEMETRY_", region)
 }
 
+// TelemetrySubjects are the subjects of the telemetry stream of a region: the
+// usage reports of the nodes, norca.telemetry.<region>.<node>, and the values
+// the servers publish for reported metrics,
+// norca.telemetry.<region>.reported.<server>. The second has one token more,
+// so the two never share a subject.
+func TelemetrySubjects(region string) []string {
+	token := SubjectToken(region)
+	return []string{"norca.telemetry." + token + ".*", "norca.telemetry." + token + ".reported.*"}
+}
+
 // RiggerLogStreamName is the name of the stream of the logs of the
 // operations of Rigger of a region.
 func RiggerLogStreamName(region string) string {
@@ -463,14 +473,14 @@ func RiggerLogSubject(region, id string) string {
 // CheckSubjects checks that the subjects of the streams of a region do not
 // overlap: the events on <prefix>.<region>.>, the admin events on
 // <prefix>.admin.<region>.>, the usage reports on
-// norca.telemetry.<region>.* and the logs of the operations of Rigger on
+// norca.telemetry.<region>.* and norca.telemetry.<region>.reported.* and the logs of the operations of Rigger on
 // norca.rigger.oplog.<region>.*. JetStream refuses a stream whose subjects
 // another stream has. With the default prefix a region named "telemetry",
 // "admin" or "rigger" collides.
 func CheckSubjects(prefix, region string) error {
 	events := prefix + "." + SubjectToken(region) + ".>"
 	admin := prefix + "." + AdminSubjectToken + "." + SubjectToken(region) + ".>"
-	telemetry := "norca.telemetry." + SubjectToken(region) + ".*"
+	telemetry := TelemetrySubjects(region)
 	riggerLogs := RiggerLogSubjects(region)
 	if natsserver.SubjectsCollide(events, admin) {
 		return fmt.Errorf("the events of region %q (%s) and its admin events (%s) would share subjects: "+
@@ -480,15 +490,17 @@ func CheckSubjects(prefix, region string) error {
 		return fmt.Errorf("the events of region %q (%s) and the logs of the Rigger operations (%s) would share subjects: "+
 			"use another region name or another bus.events.subject_prefix", region, events, riggerLogs)
 	}
-	for _, other := range []string{telemetry, riggerLogs} {
+	for _, other := range append([]string{riggerLogs}, telemetry...) {
 		if natsserver.SubjectsCollide(admin, other) {
 			return fmt.Errorf("the admin events of region %q (%s) and %s would share subjects: "+
 				"use another bus.events.subject_prefix", region, admin, other)
 		}
 	}
-	if natsserver.SubjectsCollide(events, telemetry) {
-		return fmt.Errorf("the events of region %q (%s) and its usage reports (%s) would share subjects: "+
-			"use another region name or another bus.events.subject_prefix", region, events, telemetry)
+	for _, other := range telemetry {
+		if natsserver.SubjectsCollide(events, other) {
+			return fmt.Errorf("the events of region %q (%s) and its usage reports (%s) would share subjects: "+
+				"use another region name or another bus.events.subject_prefix", region, events, other)
+		}
 	}
 	return nil
 }

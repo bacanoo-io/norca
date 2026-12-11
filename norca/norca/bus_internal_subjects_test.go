@@ -141,3 +141,74 @@ func TestBusServer_BusRuleInternalSubjects(t *testing.T) {
 	_, rootErrs := rootSpy.result()
 	must.SliceEmpty(t, rootErrs)
 }
+
+// TestTelemetryStream_ReportedSubject checks that the telemetry stream takes
+// the usage reports of the nodes and the values the servers publish for
+// reported metrics.
+func TestTelemetryStream_ReportedSubject(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+	js := busJS(t, s1)
+
+	var info *jetstream.StreamInfo
+	waitBus(t, func() (bool, error) {
+		stream, err := js.Stream(t.Context(), bus.TelemetryStreamName("global"))
+		if err != nil {
+			return false, err
+		}
+		info, err = stream.Info(t.Context())
+		return err == nil, err
+	})
+	must.Eq(t, []string{"norca.telemetry.global.*", "norca.telemetry.global.reported.*"}, info.Config.Subjects)
+}
+
+// TestBusGrant_NodeCannotPublishReported checks that a node, whatever its ID,
+// can publish its own usage subject only: not the subject of the reported
+// values, which only the servers publish on. The subject of a node ID with the
+// token "reported" is norca.telemetry.<region>.reported, one token short of
+// the subjects of the servers.
+func TestBusGrant_NodeCannotPublishReported(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, cleanup := TestACLServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	reported := structs.BusReportedSubject("global", "srv-1")
+
+	// The state keeps UUIDs as node IDs, but the subject of an ID with the
+	// token "reported" must still be apart from the subjects of the servers.
+	must.False(t, bus.SubjectsCollide(structs.BusTelemetrySubject("global", "reported"), reported))
+	for _, pattern := range bus.TelemetrySubjects("global") {
+		must.True(t, bus.SubjectsCollide(pattern, reported) == (pattern == "norca.telemetry.global.reported.*"),
+			must.Sprintf("%q and the reported subject", pattern))
+	}
+
+	node := mock.Node()
+	must.NoError(t, s1.fsm.State().UpsertNode(structs.MsgTypeTestSetup, 100, node))
+
+	grant, err := s1.busAuthorize(bus.Credentials{Username: node.ID, Password: node.SecretID})
+	must.NoError(t, err)
+	must.Eq(t, bus.KindNode, grant.Kind)
+	must.False(t, grant.All)
+	must.Eq(t, []string{structs.BusTelemetrySubject("global", node.ID)}, grant.Publish)
+
+	for _, allowed := range grant.Publish {
+		must.False(t, bus.SubjectsCollide(allowed, reported),
+			must.Sprintf("the node may publish on %q, which reaches %q", allowed, reported))
+	}
+
+	// The connection of the node is refused the subject too.
+	nc, err := nats.Connect(busURL(s1), nats.UserInfo(node.ID, node.SecretID))
+	must.NoError(t, err)
+	defer nc.Close()
+	must.NoError(t, nc.Publish(reported, []byte("{}")))
+	must.NoError(t, nc.Flush())
+	waitBus(t, func() (bool, error) {
+		err := nc.LastError()
+		return err != nil && strings.Contains(err.Error(), "Permissions Violation"), err
+	})
+}
