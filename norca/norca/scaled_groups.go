@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
@@ -48,7 +50,7 @@ func (s *Server) scaledGroupsLoop(ctx context.Context) {
 		ws := memdb.NewWatchSet()
 		ws.Add(store.AbandonCh())
 
-		groups, err := scaledGroupsOf(ws, s)
+		groups, err := scaledGroupsOf(ws, store, s.nomadAPMNames())
 		if err != nil {
 			s.logger.Error("failed to read the scaling policies for the scaled groups", "error", err)
 			select {
@@ -69,16 +71,28 @@ func (s *Server) scaledGroupsLoop(ctx context.Context) {
 	}
 }
 
-// scaledGroupsOf reads the scaled task groups of the scaling policies of the
-// current state, adding what it read to ws.
-func scaledGroupsOf(ws memdb.WatchSet, s *Server) (map[metricsstore.GroupKey]struct{}, error) {
-	iter, err := s.fsm.State().ScalingPolicies(ws)
+// nomadAPMNames returns the names of the APMs backed by the nomad-apm driver
+// in the autoscaler configuration. Where the server has no autoscaler, only
+// the built-in name is known.
+func (s *Server) nomadAPMNames() []string {
+	if s.autoscaler != nil {
+		if cfg := s.autoscaler.Config(); cfg != nil {
+			return cfg.NomadAPMNames()
+		}
+	}
+	return []string{plugins.InternalAPMNomad}
+}
+
+// scaledGroupsOf reads the scaled task groups of the scaling policies of
+// store, adding what it read to ws.
+func scaledGroupsOf(ws memdb.WatchSet, store *state.StateStore, nomadAPMs []string) (map[metricsstore.GroupKey]struct{}, error) {
+	iter, err := store.ScalingPolicies(ws)
 	if err != nil {
 		return nil, err
 	}
 	groups := map[metricsstore.GroupKey]struct{}{}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		for _, k := range autoscaler.ScaledGroupKeys(raw.(*structs.ScalingPolicy)) {
+		for _, k := range autoscaler.ScaledGroupKeys(raw.(*structs.ScalingPolicy), nomadAPMs) {
 			groups[k] = struct{}{}
 		}
 	}
@@ -95,6 +109,8 @@ func scaledGroupsOf(ws memdb.WatchSet, s *Server) (map[metricsstore.GroupKey]str
 // also those of a group that is left without application values.
 func (s *Server) keepScaledAppMetrics(report *structs.TaskGroupUsageReport) {
 	var unscaled, undeclared int
+	type jobKey struct{ namespace, job string }
+	jobs := map[jobKey]*structs.Job{}
 	for _, g := range report.Groups {
 		if g == nil || len(g.App) == 0 {
 			continue
@@ -105,7 +121,18 @@ func (s *Server) keepScaledAppMetrics(report *structs.TaskGroupUsageReport) {
 			g.App = nil
 			continue
 		}
-		declared := s.declaredAppMetrics(g)
+		jk := jobKey{g.Namespace, g.JobID}
+		job, seen := jobs[jk]
+		if !seen {
+			job = s.currentJob(g)
+			jobs[jk] = job
+		}
+		var declared *structs.TaskGroupMetrics
+		if job != nil {
+			if tg := job.LookupTaskGroup(g.TaskGroup); tg != nil {
+				declared = tg.Metrics
+			}
+		}
 		for name := range g.App {
 			if !structs.ValidAppMetricName(name) || !declared.Includes(name) {
 				delete(g.App, name)
@@ -124,16 +151,14 @@ func (s *Server) keepScaledAppMetrics(report *structs.TaskGroupUsageReport) {
 	}
 }
 
-// declaredAppMetrics returns the metrics block of the group in the current
-// version of its job; nil when the job or the group is not in the state.
-func (s *Server) declaredAppMetrics(g *structs.TaskGroupUsage) *structs.TaskGroupMetrics {
+// currentJob returns the current version of the job of the group; nil when
+// the state has none or cannot be read.
+func (s *Server) currentJob(g *structs.TaskGroupUsage) *structs.Job {
 	job, err := s.fsm.State().JobByID(nil, g.Namespace, g.JobID)
-	if err != nil || job == nil {
+	if err != nil {
+		s.logger.Debug("system bus: reading the job of a usage report failed; its application values are dropped",
+			"namespace", g.Namespace, "job_id", g.JobID, "error", err)
 		return nil
 	}
-	tg := job.LookupTaskGroup(g.TaskGroup)
-	if tg == nil {
-		return nil
-	}
-	return tg.Metrics
+	return job
 }

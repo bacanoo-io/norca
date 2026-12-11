@@ -373,9 +373,9 @@ func (c *Config) KnownStrategies() []string {
 	return names
 }
 
-// nomadAPMNames returns the names of the APMs backed by the nomad-apm
+// NomadAPMNames returns the names of the APMs backed by the nomad-apm
 // driver, including the always available nomad-apm.
-func (c *Config) nomadAPMNames() []string {
+func (c *Config) NomadAPMNames() []string {
 	names := []string{plugins.InternalAPMNomad}
 	for _, a := range c.APMs {
 		if a.Driver == plugins.InternalAPMNomad && !slices.Contains(names, a.Name) {

@@ -246,7 +246,7 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 		if c.Query != "" {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: only one of metric and query can be set", path))
 		}
-		if c.Source != "" && !slices.Contains(cfg.nomadAPMNames(), c.Source) {
+		if c.Source != "" && !slices.Contains(cfg.NomadAPMNames(), c.Source) {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s.metric requires the %s source", path, plugins.InternalAPMNomad))
 		}
 	case needsMetrics && c.Query == "":

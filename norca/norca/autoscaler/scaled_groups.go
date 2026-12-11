@@ -4,6 +4,9 @@
 package autoscaler
 
 import (
+	"slices"
+
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -11,11 +14,12 @@ import (
 // ScaledGroupKeys returns the task groups a scaling policy scales: its
 // target group, and every group its checks name through the
 // /<group>/<job>@<namespace> suffix of a built-in metric (Metric) or of a
-// nomad-apm query (a check without a source, or of the nomad-apm source).
-// Queries of other sources are not read. The target comes first; a group
-// appears once. It returns nil for a disabled policy and for a policy
-// without a task group (a cluster, node group or task policy).
-func ScaledGroupKeys(p *structs.ScalingPolicy) []metricsstore.GroupKey {
+// nomad-apm query (a check without a source, or of one of the sources in
+// nomadAPMs: the APMs backed by the nomad-apm driver, see
+// Config.NomadAPMNames). Queries of other sources are not read. The target
+// comes first; a group appears once. It returns nil for a disabled policy and
+// for a policy without a task group (a cluster, node group or task policy).
+func ScaledGroupKeys(p *structs.ScalingPolicy, nomadAPMs []string) []metricsstore.GroupKey {
 	if p == nil || !p.Enabled {
 		return nil
 	}
@@ -33,7 +37,7 @@ func ScaledGroupKeys(p *structs.ScalingPolicy) []metricsstore.GroupKey {
 		switch {
 		case c.Metric != "":
 			q = c.Metric
-		case c.Source == "" || c.Source == nomadAPMSource:
+		case c.Source == "" || c.Source == plugins.InternalAPMNomad || slices.Contains(nomadAPMs, c.Source):
 			q = c.Query
 		default:
 			continue
@@ -48,9 +52,6 @@ func ScaledGroupKeys(p *structs.ScalingPolicy) []metricsstore.GroupKey {
 	}
 	return keys
 }
-
-// nomadAPMSource is the name of the built-in source of the usage values.
-const nomadAPMSource = "nomad-apm"
 
 func containsKey(keys []metricsstore.GroupKey, key metricsstore.GroupKey) bool {
 	for _, k := range keys {

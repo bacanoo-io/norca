@@ -11,6 +11,8 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -131,6 +133,32 @@ func TestServer_ScaledGroupsWithoutStore(t *testing.T) {
 	job := scaledTestJob(true, "inflight")
 	must.NoError(t, s.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
 	waitScaled(t, s, scaledKey(job), true)
+}
+
+func TestServer_ScaledGroupsNomadAPMAlias(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+		c.Autoscaler.APMs = []*autoscaler.PluginConfig{
+			{Name: "usage", Driver: plugins.InternalAPMNomad},
+			{Name: "prom", Driver: plugins.InternalAPMPrometheus},
+		}
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	job := scaledTestJob(true, "inflight")
+	job.TaskGroups[0].Scaling.Checks = []*structs.ScalingCheck{
+		{Name: "alias", Source: "usage", Query: "taskgroup_avg_cpu/other/" + job.ID + "@" + job.Namespace},
+		{Name: "prom", Source: "prom", Query: "up/third/" + job.ID + "@" + job.Namespace},
+	}
+	must.NoError(t, s.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
+	key := scaledKey(job)
+	waitScaled(t, s, key, true)
+	waitScaled(t, s, metricsstore.GroupKey{Namespace: job.Namespace, Job: job.ID, Group: "other"}, true)
+	must.False(t, s.isScaledGroup(metricsstore.GroupKey{Namespace: job.Namespace, Job: job.ID, Group: "third"}))
 }
 
 func TestServer_KeepScaledAppMetrics(t *testing.T) {

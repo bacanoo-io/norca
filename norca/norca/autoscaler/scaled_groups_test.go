@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -104,6 +105,20 @@ func TestScaledGroupKeys(t *testing.T) {
 			expected: []metricsstore.GroupKey{key("default", "web", "api")},
 		},
 		{
+			name: "alias of the nomad-apm",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "alias", Source: "usage", Query: "taskgroup_avg_cpu/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api"), key("default", "web", "other")},
+		},
+		{
+			name: "query of an APM that is not a nomad-apm",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "prom", Source: "prom", Query: "sum(rate(x[1m]))/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
 			name: "query of another source is not read",
 			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
 				Name: "prom", Source: "prometheus", Query: "sum(rate(x[1m]))/other/web@default",
@@ -131,7 +146,12 @@ func TestScaledGroupKeys(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := ScaledGroupKeys(tt.policy)
+			cfg := DefaultConfig()
+			cfg.APMs = []*PluginConfig{
+				{Name: "usage", Driver: plugins.InternalAPMNomad},
+				{Name: "prom", Driver: plugins.InternalAPMPrometheus},
+			}
+			got := ScaledGroupKeys(tt.policy, cfg.NomadAPMNames())
 			if tt.expected == nil {
 				must.SliceEmpty(t, got)
 				return
