@@ -4,7 +4,10 @@
 package allocrunner
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -131,6 +134,88 @@ func TestTaskGroupUsageAggregator_AppOnly(t *testing.T) {
 	must.Eq(t, 0, out[0].Samples)
 	must.Eq(t, "web", out[0].TaskGroup)
 	must.Eq(t, structs.AppUsageValue{Avg: 5, Max: 5, Samples: 1}, out[0].App["inflight"])
+}
+
+func TestTaskGroupUsageAggregator_AppAllocsCountCgroupSamplesOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	b := usageAlloc("api", "web")
+	agg.Observe(a, fakeUsage(100, 64))
+	agg.ObserveApp(a, map[string]float64{"inflight": 1})
+	agg.ObserveApp(b, map[string]float64{"inflight": 3})
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, 1, out[0].Allocs)
+	must.Eq(t, 1, out[0].Samples)
+	must.Eq(t, structs.AppUsageValue{Avg: 2, Max: 3, Samples: 2}, out[0].App["inflight"])
+
+	// A group with app reads only has no allocation with a cgroup sample.
+	agg.ObserveApp(b, map[string]float64{"inflight": 3})
+	out = agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, 0, out[0].Allocs)
+}
+
+func TestTaskGroupUsageAggregator_AppNonFinite(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	agg.ObserveApp(a, map[string]float64{"x": math.NaN(), "y": math.Inf(1), "z": math.Inf(-1)})
+	must.Nil(t, agg.Flush())
+
+	agg.ObserveApp(a, map[string]float64{"x": math.NaN()})
+	agg.ObserveApp(a, map[string]float64{"x": 4})
+	agg.ObserveApp(a, map[string]float64{"x": math.Inf(1)})
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.Eq(t, structs.AppUsageValue{Avg: 4, Max: 4, Samples: 1}, out[0].App["x"])
+	_, err := json.Marshal(out)
+	must.NoError(t, err)
+}
+
+func TestTaskGroupUsageAggregator_AppNameTooLong(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	long := strings.Repeat("a", structs.MaxAppMetricNameLen+1)
+	ok := strings.Repeat("b", structs.MaxAppMetricNameLen)
+	agg.ObserveApp(a, map[string]float64{long: 1, ok: 2})
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.MapLen(t, 1, out[0].App)
+	must.MapContainsKey(t, out[0].App, ok)
+}
+
+func TestTaskGroupUsageAggregator_AppHeldNamesBounded(t *testing.T) {
+	ci.Parallel(t)
+
+	agg := NewTaskGroupUsageAggregator()
+	a := usageAlloc("api", "web")
+	first := map[string]float64{}
+	for i := 0; i < structs.MaxAppMetricsPerGroup; i++ {
+		first[fmt.Sprintf("m%02d", i)] = 1
+	}
+	agg.ObserveApp(a, first)
+	// A seventeenth name, sorting before all others, is not held; a name
+	// already held still gets its samples.
+	agg.ObserveApp(a, map[string]float64{"a_new": 9, "m05": 3})
+
+	out := agg.Flush()
+	must.Len(t, 1, out)
+	must.MapLen(t, structs.MaxAppMetricsPerGroup, out[0].App)
+	must.MapNotContainsKey(t, out[0].App, "a_new")
+	must.Eq(t, structs.AppUsageValue{Avg: 2, Max: 3, Samples: 2}, out[0].App["m05"])
+
+	// A new window holds names again.
+	agg.ObserveApp(a, map[string]float64{"a_new": 9})
+	out = agg.Flush()
+	must.Eq(t, structs.AppUsageValue{Avg: 9, Max: 9, Samples: 1}, out[0].App["a_new"])
 }
 
 func TestTaskGroupUsageAggregator_Groups(t *testing.T) {

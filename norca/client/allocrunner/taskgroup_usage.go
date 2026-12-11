@@ -4,6 +4,7 @@
 package allocrunner
 
 import (
+	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -209,23 +210,42 @@ func (a *TaskGroupUsageAggregator) Observe(alloc *structs.Allocation, usage *cst
 }
 
 // ObserveApp adds one read of the application values of a running allocation:
-// one sample per name.
+// one sample per name. A value that is not finite and a name longer than
+// structs.MaxAppMetricNameLen are left out, and a group holds at most
+// structs.MaxAppMetricsPerGroup names per window (the first seen, the names
+// of one read in name order). The allocation is not counted in Allocs: that
+// is the number of allocations with a cgroup sample.
 func (a *TaskGroupUsageAggregator) ObserveApp(alloc *structs.Allocation, values map[string]float64) {
 	if alloc == nil || len(values) == 0 {
 		return
 	}
+	names := make([]string, 0, len(values))
+	for name, v := range values {
+		if len(name) > structs.MaxAppMetricNameLen || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return
+	}
+	sort.Strings(names)
+
 	a.l.Lock()
 	defer a.l.Unlock()
 
 	acc := a.group(alloc)
-	acc.allocs[alloc.ID] = struct{}{}
 	a.seen[alloc.ID] = struct{}{}
 	if acc.app == nil {
-		acc.app = make(map[string]*appAcc, len(values))
+		acc.app = make(map[string]*appAcc, len(names))
 	}
-	for name, v := range values {
+	for _, name := range names {
+		v := values[name]
 		w := acc.app[name]
 		if w == nil {
+			if len(acc.app) >= structs.MaxAppMetricsPerGroup {
+				continue
+			}
 			w = &appAcc{}
 			acc.app[name] = w
 		}
