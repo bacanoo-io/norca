@@ -519,7 +519,7 @@ func (s *Store) gaugeSeriesLocked(metric string, labels map[string]string, start
 			own[name] = labels[name]
 		}
 		s.gauges[key] = GaugeSeries{Metric: metric, Labels: own}
-		s.countObjectNameLocked(s.gauges[key], 1)
+		s.indexObjectNameLocked(key, s.gauges[key], true)
 		s.seriesDirty = true
 	}
 	s.gaugeLast[key] = max(s.gaugeLast[key], start)
@@ -717,7 +717,7 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 		if g, ok := pending[gaugeKey(metric, labels)]; ok && math.IsInf(g.sum+v, 0) {
 			continue
 		}
-		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && s.objectNames[objectKeyOf(labels)] >= structs.MaxAppMetricsPerGroup {
+		if _, known := s.gauges[gaugeKey(metric, labels)]; !known && len(s.objectNames[objectKeyOf(labels)]) >= structs.MaxAppMetricsPerGroup {
 			if !s.evictStaleObjectNameLocked(objectKeyOf(labels)) {
 				s.droppedNames.Add(1)
 				continue
@@ -847,19 +847,28 @@ func objectKeyOf(labels map[string]string) ObjectKey {
 	return ObjectKey{Namespace: labels["ns"], Kind: labels["kind"], Name: labels["name"]}
 }
 
-// countObjectNameLocked adds delta to the count of the names of the object of
-// a series of reported values; s.mu is held.
-func (s *Store) countObjectNameLocked(g GaugeSeries, delta int) {
+// indexObjectNameLocked adds the series of key, g, to the series of its object
+// (add) or removes it, when it is a series of a reported value of an object;
+// s.mu is held.
+func (s *Store) indexObjectNameLocked(key string, g GaugeSeries, add bool) {
 	if !isObjectReported(g.Metric) {
 		return
 	}
-	key := objectKeyOf(g.Labels)
+	object := objectKeyOf(g.Labels)
+	if !add {
+		delete(s.objectNames[object], key)
+		if len(s.objectNames[object]) == 0 {
+			delete(s.objectNames, object)
+		}
+		return
+	}
 	if s.objectNames == nil {
-		s.objectNames = map[ObjectKey]int{}
+		s.objectNames = map[ObjectKey]map[string]struct{}{}
 	}
-	if s.objectNames[key] += delta; s.objectNames[key] <= 0 {
-		delete(s.objectNames, key)
+	if s.objectNames[object] == nil {
+		s.objectNames[object] = map[string]struct{}{}
 	}
+	s.objectNames[object][key] = struct{}{}
 }
 
 // evictStaleObjectNameLocked frees the place of the reported value the object
@@ -869,10 +878,7 @@ func (s *Store) countObjectNameLocked(g GaugeSeries, delta int) {
 // whose newest window is not known is kept, as forget keeps it.
 func (s *Store) evictStaleObjectNameLocked(object ObjectKey) bool {
 	names := func(yield func(string, int64) bool) {
-		for key, g := range s.gauges {
-			if !isObjectReported(g.Metric) || objectKeyOf(g.Labels) != object {
-				continue
-			}
+		for key := range s.objectNames[object] {
 			last, ok := s.gaugeLast[key]
 			if !ok {
 				continue
@@ -886,7 +892,7 @@ func (s *Store) evictStaleObjectNameLocked(object ObjectKey) bool {
 	if !ok {
 		return false
 	}
-	s.countObjectNameLocked(s.gauges[key], -1)
+	s.indexObjectNameLocked(key, s.gauges[key], false)
 	delete(s.gauges, key)
 	delete(s.gaugeLast, key)
 	s.seriesDirty = true

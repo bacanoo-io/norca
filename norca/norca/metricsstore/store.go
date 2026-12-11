@@ -156,8 +156,10 @@ type Store struct {
 	// SingleValueGauge); the others are two.
 	singleGauges int
 
-	// objectNames counts the series of reported values of each object.
-	objectNames map[ObjectKey]int
+	// objectNames holds the keys of the series of reported values of each
+	// object (in gauges): their number is the object's names under the cap,
+	// and a name to evict is looked for among them only.
+	objectNames map[ObjectKey]map[string]struct{}
 
 	// reportedLast is, by task group or object and name, when the newest
 	// report of a reported value was taken and the time to live it asked
@@ -627,7 +629,7 @@ func (s *Store) forget(now time.Time) int {
 		if last >= limit || s.gaugePendingLocked(key) {
 			continue
 		}
-		s.countObjectNameLocked(g, -1)
+		s.indexObjectNameLocked(key, g, false)
 		delete(s.gauges, key)
 		delete(s.gaugeLast, key)
 		n += gaugeSeriesCount(g.Metric)
@@ -1044,7 +1046,7 @@ func (s *Store) loadSeries() error {
 				s.singleGauges++
 			}
 			if _, dup := s.gauges[key]; !dup {
-				s.countObjectNameLocked(g, 1)
+				s.indexObjectNameLocked(key, g, true)
 			}
 			s.gauges[key] = g
 			s.gaugeLast[key] = lastOr(key)

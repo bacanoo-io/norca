@@ -777,6 +777,30 @@ func TestStore_ObjectReportedSince(t *testing.T) {
 	must.Len(t, 1, windows)
 }
 
+// mustIndexObjectNames checks that the index of the names of each object holds
+// exactly the series of reported values of objects in the gauges.
+func mustIndexObjectNames(t *testing.T, s *Store) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	want := map[ObjectKey]map[string]struct{}{}
+	for key, g := range s.gauges {
+		if !isObjectReported(g.Metric) {
+			continue
+		}
+		object := objectKeyOf(g.Labels)
+		if want[object] == nil {
+			want[object] = map[string]struct{}{}
+		}
+		want[object][key] = struct{}{}
+	}
+	got := s.objectNames
+	if got == nil {
+		got = map[ObjectKey]map[string]struct{}{}
+	}
+	must.Eq(t, want, got)
+}
+
 // The names of an object are counted as series come and go: the cap of an
 // object holds after a series is forgotten and after a restart.
 func TestStore_ObjectReportedNamesCount(t *testing.T) {
@@ -794,27 +818,31 @@ func TestStore_ObjectReportedNamesCount(t *testing.T) {
 	}
 	billing := ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
 	must.True(t, s.IngestReported(objectReport("billing", names("a")), base.Add(time.Second), 1))
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
+	mustIndexObjectNames(t, s)
 	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"extra": 1}), base.Add(2*time.Second), 2))
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
 	must.Eq(t, uint64(1), s.Status().DroppedNames)
 
 	// They are forgotten with their series, and new names fit again.
 	must.NoError(t, s.flush(base.Add(time.Minute)))
 	must.Eq(t, 2*structs.MaxAppMetricsPerGroup, s.forget(base.Add(48*time.Hour)))
-	must.Eq(t, 0, s.objectNames[billing])
+	must.Eq(t, 0, len(s.objectNames[billing]))
+	mustIndexObjectNames(t, s)
 	later := time.Now().Add(-time.Minute).Truncate(30 * time.Second)
 	must.True(t, s.IngestReported(objectReport("billing", names("b")), later, 3))
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
 	must.NoError(t, s.flush(later.Add(time.Minute)))
 	must.NoError(t, s.Close())
 
 	// And are counted again from the saved series.
 	s = openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
+	mustIndexObjectNames(t, s)
 	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"extra": 1}), later.Add(2*time.Minute), 4))
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
+	mustIndexObjectNames(t, s)
 }
 
 // TestStore_ObjectNameCapFreesStaleName checks that an object at the cap of
@@ -860,7 +888,8 @@ func TestStore_ObjectNameCapFreesStaleName(t *testing.T) {
 	must.True(t, s.IngestReported(objectReport("billing", map[string]float64{"b00": 2}), base.Add(61*time.Second), 4))
 	must.True(t, has("b00"))
 	must.False(t, has("a00"))
-	must.Eq(t, structs.MaxAppMetricsPerGroup, s.objectNames[billing])
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(s.objectNames[billing]))
+	mustIndexObjectNames(t, s)
 	must.Eq(t, uint64(1), s.Status().DroppedNames)
 	must.Eq(t, series, s.Status().Series)
 
