@@ -412,7 +412,7 @@ func (s *Server) ensureFederationDurable(ctx context.Context, js jetstream.JetSt
 	// Logged before the create, so a create that fails leaves a record of
 	// the delete.
 	s.logger.Info("federation: deleted the durable, the server refused the update; making it again",
-		"stream", stream, "consumer", want.Durable, "differs", diff, "refusal", err)
+		"stream", stream, "consumer", want.Durable, "differs", diff, "update_error", err)
 	consumer, err = js.CreatePushConsumer(ctx, stream, want)
 	if err != nil {
 		return nil, fmt.Errorf("creating again the durable %s of the federation stream %s: %w", want.Durable, stream, err)

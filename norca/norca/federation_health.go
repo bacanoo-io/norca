@@ -178,11 +178,11 @@ func (h *federationHealth) mirror(logger log.Logger, info *jetstream.StreamInfo,
 		}
 	}
 	args = append(args, "remedy", remedy)
-	msg := "federation: the mirror makes no progress"
 	if mirrorErr != nil {
-		msg = "federation: the mirror reports an error"
+		logger.Warn("federation: the mirror reports an error", args...)
+		return
 	}
-	logger.Warn(msg, args...)
+	logger.Warn("federation: the mirror makes no progress", args...)
 }
 
 // mirrorState counts, under the lock of the health, the passes of the mirror
@@ -744,8 +744,8 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		if federationNoAnswer(err) && what == "source" {
 			pass.ready[spec.SourceRegion] = false
 		}
-		logger.Debug("federation: the loss check of the mirror can't read the "+what+", it waits for a later pass",
-			"stream", spec.Name, "error", err)
+		logger.Debug("federation: the loss check of the mirror can't read a stream, it waits for a later pass",
+			"stream", spec.Name, "side", what, "error", err)
 		return nil
 	}
 
