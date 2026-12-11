@@ -1049,6 +1049,8 @@ The changes in the files that come from v1.6.5:
 - `acl/policy.go`: the capability `submit-metrics` (a constant, its place in
   the valid set of a namespace rule and in the expansion of `write`; `read`
   and `scale` do not include it); 8 lines added, 1 changed.
+- `acl/acl_test.go` and `acl/policy_test.go`: the tests of the capability in
+  the parser and in the checks of a policy; 29 and 20 lines added.
 - `command/agent/http.go`: one line, the route of the endpoint.
 - `norca/server.go`: the server holds the limits of the endpoint and the
   connection it publishes on, registers the endpoint, and keeps the held
@@ -1176,3 +1178,43 @@ second reporter job with its own queue file and policy reports a queue of
 13 running instances, an empty queue takes it back to 0 after the cooldown,
 and the `ScalingDecision` events of its policy are one scale up, 0 to 13,
 and then scale downs that end at 0.
+
+## The policy page of a custom object
+
+One change of 2026-12-11 (`Source-Rule: independent-development`): the
+policy page of a policy that scales a custom object draws the values
+reported for the object. In such a policy a check on `reported.<name>` reads
+`norca.object.reported.<name>` (labels `ns`, `kind` and `name`), and
+`group.reported.<name>` reads that of the task group. Before, the page
+mapped both to `norca.group.reported.<name>` and asked for the history with
+the namespace, job and group of the group, so it drew a series the decision
+does not read.
+
+```text
+the policy page of an object policy: a check on reported.<name> draws
+norca.group.reported.<name>, asked for with a namespace, job and group
+```
+
+The changes in the files that come from v1.6.5: `ui/mirage/config.js`, one
+line added, the fixture of the test server that answers points for
+`norca.object.reported.*`. Every file the commit touches was classified by
+the first four lines of the file: only `ui/mirage/config.js` has a HashiCorp
+header; the other nine files are Norca files.
+
+The rest is in Norca files: `ui/app/utils/check-series.js` and
+`ui/app/utils/scaling.js` (the object a policy scales, the series of a
+check and the parameters of a history request), the components
+`ui/app/components/metrics/scaling-history.js`,
+`ui/app/components/metrics/scaling-overview.js` and
+`ui/app/components/scaling/policy.js` and `.hbs`, and their tests. It was
+written from the Norca tree alone; whether a later Nomad release changed
+these functions was not looked up, and no HashiCorp source or documentation
+of a BSL release was opened or used.
+
+Unit tests cover the series of a check on an object policy and the
+parameters of a history request, and the custom object a policy document
+names (a list of one map, or a map; the namespace of the policy when the
+block names none). Two acceptance tests cover the page: a namespaced object,
+whose series is read with its namespace, kind and name and never as
+`norca.group.reported.<name>`, and an object of a kind that is not
+namespaced, which is read without a namespace.
