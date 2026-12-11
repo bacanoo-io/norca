@@ -127,16 +127,16 @@ func TestAutoscaler_RecordReportedLeaderOnly(t *testing.T) {
 	msg := reportedMsg("api", clock.Now(), time.Minute, map[string]float64{"queue_depth": 3})
 
 	a.RecordReported(msg)
-	must.False(t, a.HasReported(key, "queue_depth"), must.Sprint("followers ignore the message"))
+	must.False(t, TestHasReported(a, key, "queue_depth"), must.Sprint("followers ignore the message"))
 
 	a.SetLeader(true)
 	t.Cleanup(a.Stop)
 	a.RecordReported(msg)
-	must.True(t, a.HasReported(key, "queue_depth"))
-	must.False(t, a.HasReported(key, "other"))
+	must.True(t, TestHasReported(a, key, "queue_depth"))
+	must.False(t, TestHasReported(a, key, "other"))
 
 	a.SetLeader(false)
-	must.False(t, a.HasReported(key, "queue_depth"), must.Sprint("losing leadership drops the data"))
+	must.False(t, TestHasReported(a, key, "queue_depth"), must.Sprint("losing leadership drops the data"))
 }
 
 func TestEffectiveTTL(t *testing.T) {
@@ -358,7 +358,7 @@ func TestAutoscaler_RecordReportedFreshness(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			name := "v" + strconv.Itoa(i)
 			a.RecordReported(reportedMsg("api", tt.at, tt.ttl, map[string]float64{name: 1}))
-			must.Eq(t, tt.kept, a.HasReported(key, name))
+			must.Eq(t, tt.kept, TestHasReported(a, key, name))
 		})
 	}
 }

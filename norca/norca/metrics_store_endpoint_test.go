@@ -358,9 +358,9 @@ func TestMetricsStore_SeedAutoscalerReported(t *testing.T) {
 		Values: map[string]float64{"queue_depth": 7}, At: at, Server: "srv",
 	}, at, 1))
 
-	must.False(t, s.autoscaler.HasReported(key, "queue_depth"))
+	must.False(t, autoscaler.TestHasReported(s.autoscaler, key, "queue_depth"))
 	s.seedAutoscalerUsage()
-	must.True(t, s.autoscaler.HasReported(key, "queue_depth"))
+	must.True(t, autoscaler.TestHasReported(s.autoscaler, key, "queue_depth"))
 }
 
 // TestMetricsStore_SampleGauges checks the cluster and quota gauges a server
@@ -933,7 +933,7 @@ func TestMetricsStore_SeedAutoscalerObjectReported(t *testing.T) {
 		Values: map[string]float64{"replication_lag_seconds": 15}, At: at, Server: "srv",
 	}, at, 1))
 
-	must.False(t, s.autoscaler.HasReportedObject(key, "replication_lag_seconds"))
+	must.False(t, autoscaler.TestHasReportedObject(s.autoscaler, key, "replication_lag_seconds"))
 	s.seedAutoscalerUsage()
-	must.True(t, s.autoscaler.HasReportedObject(key, "replication_lag_seconds"))
+	must.True(t, autoscaler.TestHasReportedObject(s.autoscaler, key, "replication_lag_seconds"))
 }

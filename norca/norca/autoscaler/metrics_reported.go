@@ -321,30 +321,3 @@ func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
 	}
 	a.usage.recordReported(now, msg)
 }
-
-// HasReported reports whether the leader keeps values reported under name for
-// the task group. It is meant for tests.
-func (a *Autoscaler) HasReported(key metricsstore.GroupKey, name string) bool {
-	c := a.usage
-	c.l.Lock()
-	defer c.l.Unlock()
-	gu, ok := c.groups[targetKey{namespace: key.Namespace, job: key.Job, group: key.Group}]
-	if !ok {
-		return false
-	}
-	_, ok = gu.reported[name]
-	return ok
-}
-
-// HasReportedObject is HasReported for a custom object. It is meant for tests.
-func (a *Autoscaler) HasReportedObject(key metricsstore.ObjectKey, name string) bool {
-	c := a.usage
-	c.l.Lock()
-	defer c.l.Unlock()
-	gu, ok := c.groups[targetKey{kind: targetKindObject, namespace: key.Namespace, job: key.Kind, group: key.Name}]
-	if !ok {
-		return false
-	}
-	_, ok = gu.reported[name]
-	return ok
-}

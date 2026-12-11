@@ -379,7 +379,7 @@ func TestBusTelemetry_Reported(t *testing.T) {
 	pt := reportedPoint(t, s, key, metricsstore.ReportedMetric("queue_depth"))
 	must.Eq(t, 1240.0, pt.Avg)
 	must.Eq(t, 1240.0, pt.Max)
-	must.True(t, s.autoscaler.HasReported(key, "queue_depth"))
+	must.True(t, autoscaler.TestHasReported(s.autoscaler, key, "queue_depth"))
 	for _, g := range s.metricsStore.GroupSeries() {
 		must.Eq(t, []string{"queue_depth"}, g.Reported)
 	}
@@ -411,7 +411,7 @@ func TestBusTelemetry_ReportedUnscaledNotStored(t *testing.T) {
 		wait.Gap(50*time.Millisecond),
 	))
 	must.SliceEmpty(t, s.metricsStore.GroupSeries())
-	must.False(t, s.autoscaler.HasReported(key, "queue_depth"))
+	must.False(t, autoscaler.TestHasReported(s.autoscaler, key, "queue_depth"))
 }
 
 // TestBusTelemetry_ReportedStaleAndObject checks the hand-off to the
@@ -447,11 +447,11 @@ func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
 
 	// The messages are in order: with the last one handled, the others are.
 	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return s.autoscaler.HasReported(key, "fresh") }),
+		wait.BoolFunc(func() bool { return autoscaler.TestHasReported(s.autoscaler, key, "fresh") }),
 		wait.Timeout(30*time.Second),
 		wait.Gap(50*time.Millisecond),
 	))
-	must.False(t, s.autoscaler.HasReported(key, "old"))
+	must.False(t, autoscaler.TestHasReported(s.autoscaler, key, "old"))
 	pt := reportedPoint(t, s, key, metricsstore.ReportedMetric("old"))
 	must.Eq(t, 7.0, pt.Avg)
 	must.Eq(t, float32(1), sink.count("bus.telemetry.dropped_reported_objects"))
@@ -520,11 +520,11 @@ func TestBusTelemetry_ReportedObject(t *testing.T) {
 		})
 	}
 	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return s.autoscaler.HasReportedObject(billing, "replication_lag_seconds") }),
+		wait.BoolFunc(func() bool { return autoscaler.TestHasReportedObject(s.autoscaler, billing, "replication_lag_seconds") }),
 		wait.Timeout(30*time.Second),
 		wait.Gap(50*time.Millisecond),
 	))
-	must.False(t, s.autoscaler.HasReportedObject(orders, "replication_lag_seconds"))
+	must.False(t, autoscaler.TestHasReportedObject(s.autoscaler, orders, "replication_lag_seconds"))
 	must.Eq(t, float32(2), sink.count("bus.telemetry.unscaled_values"))
 	must.Eq(t, float32(0), sink.count("bus.telemetry.dropped_reported_objects"))
 
