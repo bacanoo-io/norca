@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -209,4 +210,73 @@ func TestAPIBackend_ReportMetrics_ThrottleNamesTarget(t *testing.T) {
 		map[string]float64{"replication_lag_seconds": 1})
 	must.ErrorIs(t, err, controller.ErrThrottled)
 	must.StrContains(t, err.Error(), "metrics prod/db.example.com/PostgresCluster/billing:")
+}
+
+func TestBacklogShare(t *testing.T) {
+	weights := map[string]float64{"eu": 3, "us": 1}
+	share, err := controller.BacklogShare(1000, weights, "eu")
+	must.NoError(t, err)
+	must.Eq(t, 750, share)
+	share, err = controller.BacklogShare(1000, weights, "us")
+	must.NoError(t, err)
+	must.Eq(t, 250, share)
+
+	nan, inf := math.NaN(), math.Inf(1)
+	for name, tc := range map[string]struct {
+		total   float64
+		weights map[string]float64
+		region  string
+	}{
+		"unknown region":        {1000, weights, "ap"},
+		"zero weight, only":     {1000, map[string]float64{"eu": 0}, "eu"},
+		"zero weight of region": {1000, map[string]float64{"eu": 0, "us": 1}, "eu"},
+		"no weights":            {1000, nil, "eu"},
+		"negative weight":       {1000, map[string]float64{"eu": 3, "us": -1}, "eu"},
+		"nan weight":            {1000, map[string]float64{"eu": 3, "us": nan}, "eu"},
+		"inf weight":            {1000, map[string]float64{"eu": inf, "us": 1}, "eu"},
+		"nan total":             {nan, weights, "eu"},
+		"inf total":             {inf, weights, "eu"},
+		"negative total":        {-1, weights, "eu"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := controller.BacklogShare(tc.total, tc.weights, tc.region)
+			must.Error(t, err)
+			must.StrContains(t, err.Error(), tc.region)
+		})
+	}
+}
+
+func TestController_ReportMetricsShare_Fake(t *testing.T) {
+	b := fake.New()
+	c := newReportController(t, b)
+	target := controller.MetricsTarget{Namespace: "prod", Job: "orders", Group: "worker"}
+
+	must.NoError(t, c.ReportMetricsShare(context.Background(), target,
+		map[string]float64{"queue_depth": 1000, "consumer_lag_seconds": 40},
+		map[string]float64{"eu": 3, "us": 1}, "eu", controller.WithTTL(30*time.Second)))
+
+	// One report, to the controller's own client, with every value scaled.
+	must.Eq(t, 1, b.Calls("ReportMetrics"))
+	reports := b.Reports()
+	must.Len(t, 1, reports)
+	must.Eq(t, &api.MetricsReport{
+		Namespace: "prod",
+		Target:    api.MetricsTarget{Job: "orders", Group: "worker"},
+		Values:    map[string]float64{"queue_depth": 750, "consumer_lag_seconds": 30},
+		TTL:       30 * time.Second,
+	}, reports[0])
+
+	// A region outside the share reports nothing.
+	err := c.ReportMetricsShare(context.Background(), target, map[string]float64{"queue_depth": 1000},
+		map[string]float64{"eu": 0, "us": 1}, "eu")
+	must.Error(t, err)
+	must.StrContains(t, err.Error(), "eu")
+	must.Eq(t, 1, b.Calls("ReportMetrics"))
+
+	// A failed report is returned.
+	b.FailNext("ReportMetrics", controller.NewStatusError(http.StatusForbidden, "Permission denied"))
+	err = c.ReportMetricsShare(context.Background(), target, map[string]float64{"queue_depth": 1000},
+		map[string]float64{"eu": 3, "us": 1}, "eu")
+	must.Error(t, err)
+	must.Len(t, 1, b.Reports())
 }

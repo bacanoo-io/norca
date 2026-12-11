@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -68,6 +69,59 @@ func (c *Controller) ReportMetrics(ctx context.Context, target MetricsTarget, va
 		opt(r)
 	}
 	return c.backend.ReportMetrics(ctx, r)
+}
+
+// BacklogShare returns the part of a shared backlog that belongs to region:
+// total times the weight of region over the sum of all weights. The total is a
+// count, so it must be finite and not negative. Every weight must be finite
+// and not negative, and the weight of region must be positive, so a region
+// that is not part of the share (unknown, or weighted zero) gets an error and
+// not a zero. Errors name the region.
+func BacklogShare(total float64, weights map[string]float64, region string) (float64, error) {
+	if math.IsNaN(total) || math.IsInf(total, 0) || total < 0 {
+		return 0, fmt.Errorf("backlog share of region %q: total %v is not a finite, non-negative count", region, total)
+	}
+	sum := 0.0
+	for name, w := range weights {
+		if math.IsNaN(w) || math.IsInf(w, 0) || w < 0 {
+			return 0, fmt.Errorf("backlog share of region %q: weight %v of region %q is not finite and non-negative", region, w, name)
+		}
+		sum += w
+	}
+	w, ok := weights[region]
+	if !ok {
+		return 0, fmt.Errorf("backlog share of region %q: no weight for the region", region)
+	}
+	if w <= 0 {
+		return 0, fmt.Errorf("backlog share of region %q: the region has no positive weight", region)
+	}
+	if math.IsInf(sum, 0) {
+		return 0, fmt.Errorf("backlog share of region %q: the weights sum to infinity", region)
+	}
+	return total * (w / sum), nil
+}
+
+// ReportMetricsShare reports values for the operator's own region, region,
+// where every value is a total of a backlog shared by the regions of weights:
+// each value is multiplied by the share of region (see BacklogShare). It makes
+// one ReportMetrics call, through the client of this controller, so the report
+// goes to the region that client talks to; the helper routes nowhere else. It
+// returns an error, and reports nothing, when region has no share. Errors name
+// the region.
+func (c *Controller) ReportMetricsShare(ctx context.Context, target MetricsTarget, values map[string]float64,
+	weights map[string]float64, region string, opts ...ReportOption) error {
+	scaled := make(map[string]float64, len(values))
+	for name, v := range values {
+		share, err := BacklogShare(v, weights, region)
+		if err != nil {
+			return fmt.Errorf("metric %q: %w", name, err)
+		}
+		scaled[name] = share
+	}
+	if err := c.ReportMetrics(ctx, target, scaled, opts...); err != nil {
+		return fmt.Errorf("report share of region %q: %w", region, err)
+	}
+	return nil
 }
 
 func (b *apiBackend) ReportMetrics(ctx context.Context, r *api.MetricsReport) error {
