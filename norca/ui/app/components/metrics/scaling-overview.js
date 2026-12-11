@@ -8,6 +8,7 @@ import { task } from 'ember-concurrency';
 import { waitForPromise } from '@ember/test-waiters';
 import MetricsComponent from 'nomad-ui/utils/metrics-component';
 import { points, MetricsForbidden } from 'nomad-ui/utils/metrics-history';
+import { seriesParams } from 'nomad-ui/utils/check-series';
 
 const SCALING = {
   desired: 'norca.scaling.desired',
@@ -118,8 +119,9 @@ const LOAD_NAMES = { cpu: 'CPU', memory: 'Memory' };
  *     @policy="policy-id" @checkMetrics={{this.checkMetrics}} @range="24h" />
  *
  * The load is the first of @checkMetrics (store series, see checkSeries),
- * the CPU of the group without one. Without @policy the policy of the
- * group's scaling series is used.
+ * the CPU of the group without one; @object (see objectSeries) names the
+ * custom object whose reported values it may be. Without @policy the policy
+ * of the group's scaling series is used.
  */
 export default class MetricsScalingOverview extends MetricsComponent {
   @tracked history = {};
@@ -143,7 +145,7 @@ export default class MetricsScalingOverview extends MetricsComponent {
   }
 
   get loadName() {
-    const name = this.loadMetric.replace(/^norca\.group\./, '');
+    const name = this.loadMetric.replace(/^norca\.(group|object)\./, '');
     return LOAD_NAMES[name] || name;
   }
 
@@ -224,10 +226,12 @@ export default class MetricsScalingOverview extends MetricsComponent {
         }),
         this.fetch('history', {
           ...base,
-          namespace,
-          job,
-          group,
-          metric: this.loadMetric,
+          ...seriesParams(this.loadMetric, {
+            namespace,
+            job,
+            group,
+            object: this.args.object,
+          }),
         }),
         ...target.reasons.map((reason) =>
           this.fetch('history', {

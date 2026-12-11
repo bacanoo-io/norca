@@ -7,6 +7,7 @@ import { tracked } from '@glimmer/tracking';
 import { task } from 'ember-concurrency';
 import MetricsComponent from 'nomad-ui/utils/metrics-component';
 import { points, MetricsForbidden } from 'nomad-ui/utils/metrics-history';
+import { seriesParams } from 'nomad-ui/utils/check-series';
 
 /**
  * The CPU and memory use of the target group of a scaling policy, in percent
@@ -14,7 +15,9 @@ import { points, MetricsForbidden } from 'nomad-ui/utils/metrics-history';
  * relieved the load.
  *
  * With @checkMetrics (store series, see checkSeries) the series the checks
- * of the policy read are drawn too, on an axis of their own.
+ * of the policy read are drawn too, on an axis of their own; @object (see
+ * objectSeries) names the custom object whose reported values are among
+ * them.
  *
  *   <Metrics::ScalingHistory @namespace="default" @job="api" @group="web" />
  */
@@ -40,13 +43,8 @@ export default class MetricsScalingHistory extends MetricsComponent {
 
   @task({ restartable: true })
   *load() {
-    const base = {
-      namespace: this.args.namespace,
-      job: this.args.job,
-      group: this.args.group,
-      from: this.selectedRange.from,
-      max_points: 240,
-    };
+    const { namespace, job, group, object } = this.args;
+    const range = { from: this.selectedRange.from, max_points: 240 };
     try {
       const checks = this.checkMetrics;
       const [cpu, memory, running, ...checked] = yield Promise.all(
@@ -55,16 +53,25 @@ export default class MetricsScalingHistory extends MetricsComponent {
           'norca.group.memory',
           'norca.group.allocs_running',
           ...checks,
-        ].map((metric) => this.fetch('history', { ...base, metric }))
+        ].map((metric) =>
+          this.fetch('history', {
+            ...range,
+            ...seriesParams(metric, { namespace, job, group, object }),
+          })
+        )
       );
       if (!cpu.Enabled) {
         this.state = 'disabled';
         return;
       }
       this.history = { cpu, memory, running };
+      // The names of the queries: in the policy of a custom object the
+      // values of the group are group.x, those of the object reported.x.
       this.checked = checks.map((metric, i) => ({
         metric,
-        name: metric.replace(/^norca\.group\./, ''),
+        name: metric.startsWith('norca.object.')
+          ? metric.slice('norca.object.'.length)
+          : metric.replace(/^norca\.group\./, object ? 'group.' : ''),
         history: checked[i],
       }));
       this.state = 'ready';

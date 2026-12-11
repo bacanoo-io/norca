@@ -10,6 +10,7 @@ import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
 import a11yAudit, { STRICT } from 'nomad-ui/tests/helpers/a11y-audit';
 import { seedScaling } from 'nomad-ui/mirage/norca/scaling';
+import { collection } from 'nomad-ui/mirage/norca/util';
 import { useToken, chartTexts } from 'nomad-ui/tests/helpers/norca';
 
 module('Acceptance | scaling', function (hooks) {
@@ -165,6 +166,87 @@ module('Acceptance | scaling', function (hooks) {
         url.includes('metric=norca.group.reported.queue_depth')
       ),
       'the series of the check is read'
+    );
+  });
+
+  // The policy of a custom object: reported.x is the value reported for the
+  // object, which the decision reads; group.reported.x is that of the group.
+  function scaleObject(namespaced) {
+    seedScaling(server);
+    collection(server.db, 'norcaObjectKinds').insert({
+      Group: 'db.example.com',
+      Kind: 'PostgresCluster',
+      Namespaced: namespaced,
+    });
+    const policy = server.db.norcaScalingPolicies.findBy({
+      ID: 'policy-api-web',
+    });
+    server.db.norcaScalingPolicies.update(policy.id, {
+      Policy: {
+        ...policy.Policy,
+        target: [
+          {
+            'custom-object': [
+              { kind: 'db.example.com/PostgresCluster', name: 'billing' },
+            ],
+          },
+        ],
+      },
+      Checks: [
+        { ...policy.Checks[0], Name: 'lag', Query: 'reported.lag' },
+        { ...policy.Checks[0], Name: 'queue', Query: 'group.reported.queue' },
+      ],
+    });
+  }
+
+  function historyUrls() {
+    return server.pretender.handledRequests
+      .map((r) => decodeURIComponent(r.url))
+      .filter((url) => url.includes('/v1/metrics/history'));
+  }
+
+  test('the policy page of a custom object draws the values reported for the object', async function (assert) {
+    scaleObject(true);
+    await visit('/scaling/policy-api-web?namespace=default');
+
+    assert.dom('[data-test-scaling-history]').exists();
+    const urls = historyUrls();
+    const objectReads = urls.filter((url) =>
+      url.includes('metric=norca.object.reported.lag')
+    );
+    assert.ok(objectReads.length, 'the series of the object is read');
+    assert.ok(
+      objectReads.every(
+        (url) =>
+          url.includes('ns=default') &&
+          url.includes('kind=db.example.com/PostgresCluster') &&
+          url.includes('name=billing')
+      ),
+      'with the labels of the object'
+    );
+    assert.notOk(
+      urls.some((url) => url.includes('metric=norca.group.reported.lag')),
+      'reported.lag is not the series of the group'
+    );
+    assert.ok(
+      urls.some((url) => url.includes('metric=norca.group.reported.queue')),
+      'group.reported.queue is the series of the group'
+    );
+  });
+
+  test('the object of a cluster-scoped kind is read without a namespace', async function (assert) {
+    scaleObject(false);
+    await visit('/scaling/policy-api-web?namespace=default');
+
+    const objectReads = historyUrls().filter((url) =>
+      url.includes('metric=norca.object.reported.lag')
+    );
+    assert.ok(objectReads.length, 'the series of the object is read');
+    assert.ok(
+      objectReads.every(
+        (url) => !/[?&]ns=/.test(url) && url.includes('name=billing')
+      ),
+      'without the ns label'
     );
   });
 

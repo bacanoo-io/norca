@@ -4,7 +4,7 @@
  */
 
 import { module, test } from 'qunit';
-import { checkSeries } from 'nomad-ui/utils/check-series';
+import { checkSeries, seriesParams } from 'nomad-ui/utils/check-series';
 
 module('Unit | Utility | check-series', function () {
   const table = [
@@ -51,5 +51,58 @@ module('Unit | Utility | check-series', function () {
     )}`, function (assert) {
       assert.strictEqual(checkSeries(metric), expected);
     });
+  });
+
+  // In the policy of a custom object reported.x is the value reported for
+  // the object; group.reported.x stays that of the task group.
+  const object = {
+    ns: 'prod',
+    kind: 'db.example.com/PostgresCluster',
+    name: 'billing',
+  };
+  const objectTable = [
+    ['reported.lag', 'norca.object.reported.lag'],
+    ['reported.lag.seconds', 'norca.object.reported.lag.seconds'],
+    ['group.reported.lag', 'norca.group.reported.lag'],
+    ['app.inflight', 'norca.group.app.inflight'],
+    ['group.cpu', 'norca.group.cpu'],
+    ['reported.lag/web/api@default', null],
+    ['reported.', null],
+  ];
+  objectTable.forEach(([metric, expected]) => {
+    test(`in an object policy ${JSON.stringify(metric)} reads ${JSON.stringify(
+      expected
+    )}`, function (assert) {
+      assert.strictEqual(checkSeries(metric, object), expected);
+    });
+  });
+
+  test('the history of an object series is asked for with its labels', function (assert) {
+    const where = { namespace: 'prod', job: 'db', group: 'pg', object };
+    assert.deepEqual(seriesParams('norca.object.reported.lag', where), {
+      metric: 'norca.object.reported.lag',
+      ns: 'prod',
+      kind: 'db.example.com/PostgresCluster',
+      name: 'billing',
+    });
+    assert.deepEqual(seriesParams('norca.group.reported.lag', where), {
+      metric: 'norca.group.reported.lag',
+      namespace: 'prod',
+      job: 'db',
+      group: 'pg',
+    });
+    // an object of a cluster-scoped kind has no namespace
+    assert.deepEqual(
+      seriesParams('norca.object.reported.lag', {
+        ...where,
+        object: { ...object, ns: '' },
+      }),
+      {
+        metric: 'norca.object.reported.lag',
+        ns: '',
+        kind: 'db.example.com/PostgresCluster',
+        name: 'billing',
+      }
+    );
   });
 });
