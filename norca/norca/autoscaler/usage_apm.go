@@ -156,7 +156,7 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 	now := u.now()
 	if query.kind == metricReported {
 		// A reported value lives for its time to live, in the collector only:
-		// the metrics store keeps no time to live for it.
+		// it is never read from the history of the metrics store.
 		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, u.reportedTTLMax, r.From, r.To)
 	}
 	if u.history != nil && r.From.Before(now.Add(-u.collector.windowSize())) {

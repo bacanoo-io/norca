@@ -159,6 +159,12 @@ type Store struct {
 	// objectNames counts the series of reported values of each object.
 	objectNames map[ObjectKey]int
 
+	// reportedLast is, by task group or object and name, when the newest
+	// report of a reported value was taken and the time to live it asked
+	// for. It is kept in memory only, since a restarted server takes the
+	// stream again, and only for names in the index (forget prunes it).
+	reportedLast map[reportedLastKey]ReportedLast
+
 	// groupLast and gaugeLast are the start of the newest window with a
 	// point of each task group and gauge series (Unix seconds): a series
 	// without a point within the retention is forgotten (see forget).
@@ -625,6 +631,7 @@ func (s *Store) forget(now time.Time) int {
 			s.singleGauges--
 		}
 	}
+	s.pruneReportedLastLocked()
 	if n > 0 {
 		s.seriesDirty = true
 		s.forgottenSeries.Add(uint64(n))
@@ -781,6 +788,12 @@ type UsageWindow struct {
 	// Reported are the values reported for the group in the interval, by
 	// name.
 	Reported map[string]structs.TaskGroupUsageValue
+
+	// ReportedLast are, by name of Reported, when the newest report of the
+	// value the store took was taken and the time to live it asked for: the
+	// newest of every interval, not of this one. A name the store took no
+	// report of since it started is not in it.
+	ReportedLast map[string]ReportedLast
 }
 
 // usageMetrics are the values of a UsageWindow.
@@ -944,9 +957,12 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 	}
 
 	out := make([]UsageWindow, 0, len(found))
+	s.mu.Lock()
 	for k, g := range found {
-		out = append(out, UsageWindow{Start: time.Unix(k.start, 0), Usage: g, Reported: reported[k]})
+		out = append(out, UsageWindow{Start: time.Unix(k.start, 0), Usage: g, Reported: reported[k],
+			ReportedLast: s.reportedLastLocked(reportedLastKey{group: k.group}, reported[k])})
 	}
+	s.mu.Unlock()
 	slices.SortFunc(out, func(a, b UsageWindow) int { return a.Start.Compare(b.Start) })
 	return out, nil
 }

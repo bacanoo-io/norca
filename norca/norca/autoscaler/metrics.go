@@ -267,13 +267,19 @@ type UsageSeed struct {
 	Usage *structs.TaskGroupUsage
 
 	// Reported are the values reported for the group in the interval, by name.
-	// The store keeps no time to live for them: a seeded value is current for
-	// the default time to live from End.
 	Reported map[string]structs.TaskGroupUsageValue
 
+	// ReportedLast are, by name of Reported, when the newest report the store
+	// took was taken and the time to live it asked for: a seeded value stays
+	// current as long as that report asked. A name without it is current for
+	// the default time to live from End.
+	ReportedLast map[string]metricsstore.ReportedLast
+
 	// Objects are the values reported for custom objects in the interval, by
-	// object and name, like Reported. A seed may carry them without Usage.
-	Objects map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue
+	// object and name, like Reported, and ObjectsLast their newest reports,
+	// like ReportedLast. A seed may carry them without Usage.
+	Objects     map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue
+	ObjectsLast map[metricsstore.ObjectKey]map[string]metricsstore.ReportedLast
 }
 
 // seed fills the window with usage of before the collector started, and
@@ -316,12 +322,14 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		start := atNano - atNano%width
 		slot := (atNano / width) % usageBuckets
 		taken := false
-		// A reported value is current from the end of its interval, never
-		// from a time that has not come yet.
+		// A reported value goes to the bucket of the end of its interval,
+		// never of a time that has not come yet. The interval in progress at
+		// the start of the collector also holds reports it took live.
 		end := s.End
 		if end.IsZero() {
 			end = s.At
 		}
+		inProgress := end.After(c.started)
 		if end.After(now) {
 			end = now
 		}
@@ -336,7 +344,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			if gu == nil {
 				continue
 			}
-			if gu.seedReported(width, cutoff, end, s.Objects[key]) {
+			if gu.seedReported(width, cutoff, c.started, end, inProgress, s.Objects[key], s.ObjectsLast[key]) {
 				taken = true
 				if s.At.After(gu.last) {
 					gu.last = s.At
@@ -359,7 +367,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				if gu.addApp(slot, start, cutoff, g.App) {
 					groupTaken = true
 				}
-				if gu.seedReported(width, cutoff, end, s.Reported) {
+				if gu.seedReported(width, cutoff, c.started, end, inProgress, s.Reported, s.ReportedLast) {
 					groupTaken = true
 				}
 				if groupTaken {

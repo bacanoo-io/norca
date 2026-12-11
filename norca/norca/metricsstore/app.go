@@ -117,6 +117,83 @@ func addValue(values *map[string]*appWindow, name string, v structs.AppUsageValu
 	a.max = max(a.max, v.Max)
 }
 
+// ReportedLast is when the newest report of a reported value was taken and the
+// time to live it asked for (0 when it asked for none).
+type ReportedLast struct {
+	At  time.Time
+	TTL time.Duration
+}
+
+// reportedLastKey is the task group or the custom object of a reported value,
+// and its name.
+type reportedLastKey struct {
+	group  GroupKey
+	object ObjectKey
+	name   string
+}
+
+// noteReportedLocked keeps when the report msg was taken and the time to live
+// it asked for as the newest report of key, unless a report taken later is
+// kept already (the servers' clocks differ, so the stream order is not the
+// order of the reports); s.mu is held.
+func (s *Store) noteReportedLocked(key reportedLastKey, msg *structs.ReportedMetrics) {
+	if msg.At.IsZero() {
+		return
+	}
+	if last, ok := s.reportedLast[key]; ok && last.At.After(msg.At) {
+		return
+	}
+	if s.reportedLast == nil {
+		s.reportedLast = map[reportedLastKey]ReportedLast{}
+	}
+	s.reportedLast[key] = ReportedLast{At: msg.At, TTL: msg.TTL}
+}
+
+// indexedLocked reports whether the name of k is in the index of the series:
+// a reported value of its task group, or a series of its object; s.mu is held.
+func (k reportedLastKey) indexedLocked(s *Store) bool {
+	if k.object.Kind != "" {
+		labels := map[string]string{"ns": k.object.Namespace, "kind": k.object.Kind, "name": k.object.Name}
+		_, ok := s.gauges[gaugeKey(ObjectReportedMetric(k.name), labels)]
+		return ok
+	}
+	gs := s.series[k.group]
+	if gs == nil {
+		return false
+	}
+	_, ok := gs.reported[k.name]
+	return ok
+}
+
+// pruneReportedLastLocked drops the newest reports of the names the index no
+// longer has; s.mu is held.
+func (s *Store) pruneReportedLastLocked() {
+	for k := range s.reportedLast {
+		if !k.indexedLocked(s) {
+			delete(s.reportedLast, k)
+		}
+	}
+}
+
+// reportedLastLocked returns the newest reports of names of the task group or
+// object of key (the name of key is not used); nil when it has none; s.mu is
+// held.
+func (s *Store) reportedLastLocked(key reportedLastKey, names map[string]structs.TaskGroupUsageValue) map[string]ReportedLast {
+	var out map[string]ReportedLast
+	for name := range names {
+		key.name = name
+		last, ok := s.reportedLast[key]
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = map[string]ReportedLast{}
+		}
+		out[name] = last
+	}
+	return out
+}
+
 // reportedUsage is a reported value as a sample of one: the average and the
 // maximum of the value.
 func reportedUsage(v float64) structs.AppUsageValue {
@@ -275,6 +352,11 @@ func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq u
 	}
 	groups[key] = w
 	s.groupLast[key] = max(s.groupLast[key], start)
+	for name, v := range msg.Values {
+		if _, ok := gs.reported[name]; ok && usableApp(reportedUsage(v)) {
+			s.noteReportedLocked(reportedLastKey{group: key, name: name}, msg)
+		}
+	}
 	return true
 }
 

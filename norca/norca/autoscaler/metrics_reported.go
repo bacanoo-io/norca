@@ -188,17 +188,35 @@ func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v stru
 }
 
 // seedReported adds the values the metrics store has for an interval that ended
-// at end (not after now) to their rings. The store keeps no time to live: a
-// seeded value gets the default one, and is current for it from the end of its
-// interval. It reports whether a value was added.
-func (gu *groupUsage) seedReported(width, cutoff int64, end time.Time, values map[string]structs.TaskGroupUsageValue) bool {
+// at end (not after now) to their rings, in the bucket of end. last holds, by
+// name, when the newest report the store took was taken and the time to live
+// it asked for; a seeded value keeps them, so it is current as long as that
+// report asked. A name without one (the store started after the report) is
+// current for the default time to live from end. The values of the interval in
+// progress when the collector started (at started; inProgress) are left out
+// for a name the collector already took a report of live: the store's average
+// of that interval holds the live report too, which would count twice. A seed
+// never takes the place of a report taken later. It reports whether a value
+// was added.
+func (gu *groupUsage) seedReported(width, cutoff int64, started, end time.Time, inProgress bool,
+	values map[string]structs.TaskGroupUsageValue, last map[string]metricsstore.ReportedLast) bool {
 	endNano := end.UnixNano()
 	start := endNano - endNano%width
 	slot := (endNano / width) % usageBuckets
 	added := false
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		v := values[name]
-		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v.Avg, Max: v.Max, Samples: 1}, end, 0) {
+		takenAt, ttl := end, time.Duration(0)
+		if l, ok := last[name]; ok && !l.At.IsZero() {
+			takenAt, ttl = l.At, l.TTL
+		}
+		if ring := gu.reported[name]; inProgress && ring != nil && !ring.lastAt.Before(started) {
+			if takenAt.After(ring.lastAt) {
+				ring.lastAt, ring.lastTTL = takenAt, ttl
+			}
+			continue
+		}
+		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v.Avg, Max: v.Max, Samples: 1}, takenAt, ttl) {
 			added = true
 		}
 	}

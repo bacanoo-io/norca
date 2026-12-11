@@ -203,22 +203,30 @@ func (s *Server) seedAutoscalerUsage() {
 		s.logger.Warn("metrics store: reading the usage for the autoscaler failed", "error", err)
 		return
 	}
-	interval := s.metricsStore.Status().SampleInterval
-	seeds := make([]autoscaler.UsageSeed, 0, len(windows))
-	for _, w := range windows {
-		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Usage: w.Usage, Reported: w.Reported})
-	}
 	// The values reported for objects are gauge series of their own.
 	objects, err := s.metricsStore.ObjectReportedSince(time.Now().Add(-s.autoscaler.MetricsWindow()))
 	if err != nil {
 		s.logger.Warn("metrics store: reading the values reported for objects for the autoscaler failed", "error", err)
 	}
-	for _, w := range objects {
-		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Objects: w.Values})
-	}
+	seeds := usageSeeds(windows, objects, s.metricsStore.Status().SampleInterval)
 	if n := s.autoscaler.SeedUsage(seeds); n > 0 {
 		s.logger.Info("autoscaler: usage window filled from the metrics store", "intervals", n)
 	}
+}
+
+// usageSeeds turns the windows of the metrics store, each interval long, into
+// the seeds of the autoscaler's usage window.
+func usageSeeds(windows []metricsstore.UsageWindow, objects []metricsstore.ObjectWindow, interval time.Duration) []autoscaler.UsageSeed {
+	seeds := make([]autoscaler.UsageSeed, 0, len(windows)+len(objects))
+	for _, w := range windows {
+		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Usage: w.Usage,
+			Reported: w.Reported, ReportedLast: w.ReportedLast})
+	}
+	for _, w := range objects {
+		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Objects: w.Values,
+			ObjectsLast: w.Last})
+	}
+	return seeds
 }
 
 // allocCounts returns the allocations of every task group by status, from

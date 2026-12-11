@@ -325,9 +325,9 @@ func TestAutoscaler_RecordReportedFreshness(t *testing.T) {
 	}
 }
 
-// The values of a new leader come from the metrics store, which keeps no time
-// to live: a seeded value is current until the default time to live after the
-// end of its interval has passed.
+// The values of a new leader come from the metrics store. A seeded value whose
+// report the store did not take (it started later) is current until the
+// default time to live after the end of its interval has passed.
 func TestUsageCollector_SeedReported(t *testing.T) {
 	ci.Parallel(t)
 
@@ -365,4 +365,80 @@ func TestUsageCollector_SeedReported(t *testing.T) {
 	bad.setActive(true, 5*time.Minute, start)
 	seed.Reported = map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: math.NaN()}, "Bad": {Avg: 1}}
 	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
+}
+
+// A seeded value keeps the time and the time to live of the newest report the
+// store took, not the default from the end of its interval.
+func TestUsageCollector_SeedReportedKeepsReportTTL(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	taken := start.Add(-45 * time.Second)
+	must.Eq(t, 1, c.seed(start, []UsageSeed{{
+		At: taken.Add(-10 * time.Second), End: taken.Add(20 * time.Second),
+		Usage:        &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
+		Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 7}},
+		ReportedLast: map[string]metricsstore.ReportedLast{"queue_depth": {At: taken, TTL: 3 * time.Minute}},
+	}}))
+	ring := c.groups[webKey("api")].reported["queue_depth"]
+	must.Eq(t, taken, ring.lastAt)
+	must.Eq(t, 3*time.Minute, ring.lastTTL)
+
+	clock.Advance(170*time.Second - 45*time.Second)
+	ms, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now(), To: clock.Now()})
+	must.NoError(t, err)
+	must.Eq(t, 7.0, ms[0].Value)
+	clock.Advance(10 * time.Second)
+	_, err = apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now(), To: clock.Now()})
+	must.ErrorIs(t, err, errNoReportedValue)
+}
+
+// A seed of the window in progress when the collector started (it ends after
+// the start) does not count a report twice. When the collector already took a
+// report of the name live, the store's average of that window, which holds
+// the live report too, is left out, and the live report keeps its time and
+// time to live. A name with no live report takes the seed, with the time and
+// time to live of its newest report.
+func TestUsageCollector_SeedReportedWindowInProgress(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	clock.Advance(time.Second)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
+	clock.Advance(time.Second)
+
+	must.Eq(t, 1, c.seed(clock.Now(), []UsageSeed{{
+		At: start.Add(-20 * time.Second), End: start.Add(10 * time.Second),
+		Usage: &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"},
+		// The store's average holds a 40 from before the start and the live 100.
+		Reported: map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 70, Max: 100}, "waiters": {Avg: 3, Max: 3}},
+		ReportedLast: map[string]metricsstore.ReportedLast{
+			"queue_depth": {At: start.Add(time.Second), TTL: 5 * time.Minute},
+			"waiters":     {At: start.Add(-5 * time.Second), TTL: time.Minute},
+		},
+	}}))
+
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+	ring := c.groups[webKey("api")].reported["queue_depth"]
+	must.Eq(t, start.Add(time.Second), ring.lastAt)
+	must.Eq(t, 5*time.Minute, ring.lastTTL)
+
+	v, err = queryReportedValue(apm, clock, "reported.waiters")
+	must.NoError(t, err)
+	must.Eq(t, 3.0, v)
+	w := c.groups[webKey("api")].reported["waiters"]
+	must.Eq(t, start.Add(-5*time.Second), w.lastAt)
+	must.Eq(t, time.Minute, w.lastTTL)
 }

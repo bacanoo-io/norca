@@ -731,6 +731,7 @@ func (s *Store) objectReportedLocked(msg *structs.ReportedMetrics, at time.Time)
 		g.weight++
 		g.max = max(g.max, v)
 		pending[key] = g
+		s.noteReportedLocked(reportedLastKey{object: objectKeyOf(labels), name: value}, msg)
 	}
 }
 
@@ -745,6 +746,11 @@ func gaugeLabelsOf(metric string) []string {
 type ObjectWindow struct {
 	Start  time.Time
 	Values map[ObjectKey]map[string]structs.TaskGroupUsageValue
+
+	// Last are, by object and name of Values, when the newest report of the
+	// value the store took was taken and the time to live it asked for, like
+	// UsageWindow.ReportedLast.
+	Last map[ObjectKey]map[string]ReportedLast
 }
 
 // ObjectReportedSince returns the values reported for objects since from, by
@@ -813,9 +819,20 @@ func (s *Store) ObjectReportedSince(from time.Time) ([]ObjectWindow, error) {
 	}
 
 	out := make([]ObjectWindow, 0, len(found))
+	s.mu.Lock()
 	for start, values := range found {
-		out = append(out, ObjectWindow{Start: time.Unix(start, 0), Values: values})
+		var last map[ObjectKey]map[string]ReportedLast
+		for key, names := range values {
+			if l := s.reportedLastLocked(reportedLastKey{object: key}, names); l != nil {
+				if last == nil {
+					last = map[ObjectKey]map[string]ReportedLast{}
+				}
+				last[key] = l
+			}
+		}
+		out = append(out, ObjectWindow{Start: time.Unix(start, 0), Values: values, Last: last})
 	}
+	s.mu.Unlock()
 	slices.SortFunc(out, func(a, b ObjectWindow) int { return a.Start.Compare(b.Start) })
 	return out, nil
 }

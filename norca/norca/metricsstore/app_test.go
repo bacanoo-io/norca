@@ -628,6 +628,57 @@ func TestStore_UsageSinceReported(t *testing.T) {
 	check("stored")
 }
 
+// The windows of the reported values carry when the newest report of each
+// value was taken and the time to live it asked for, for groups and objects;
+// a message taken earlier than the newest does not replace them, and a name
+// the index forgets leaves them.
+func TestStore_ReportedLast(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	msg := func(job string, at time.Time, ttl time.Duration, v float64) *structs.ReportedMetrics {
+		m := reportedMsg(job, queueDepth(v))
+		m.At, m.TTL = at, ttl
+		return m
+	}
+	t1, t2 := base.Add(2*time.Second), base.Add(35*time.Second)
+	must.True(t, s.IngestReported(msg("api", t1, time.Minute, 1), base.Add(2*time.Second), 1))
+	must.True(t, s.IngestReported(msg("api", t2, 3*time.Minute, 2), base.Add(35*time.Second), 2))
+	// Taken by a server whose clock is behind: published later, taken earlier.
+	must.True(t, s.IngestReported(msg("api", base.Add(30*time.Second), 9*time.Minute, 3), base.Add(36*time.Second), 3))
+	obj := objectReport("billing", map[string]float64{"lag": 4})
+	obj.At, obj.TTL = base.Add(40*time.Second), 2*time.Minute
+	must.True(t, s.IngestReported(obj, base.Add(40*time.Second), 4))
+
+	want := map[string]ReportedLast{"queue_depth": {At: t2, TTL: 3 * time.Minute}}
+	check := func(label string) {
+		t.Helper()
+		windows, err := s.UsageSince(base.Add(-time.Minute))
+		must.NoError(t, err, must.Sprint(label))
+		must.Len(t, 2, windows, must.Sprint(label))
+		for _, w := range windows {
+			must.Eq(t, want, w.ReportedLast, must.Sprint(label))
+		}
+		objects, err := s.ObjectReportedSince(base.Add(-time.Minute))
+		must.NoError(t, err, must.Sprint(label))
+		must.Len(t, 1, objects, must.Sprint(label))
+		billing := ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+		must.Eq(t, map[ObjectKey]map[string]ReportedLast{billing: {"lag": {At: obj.At, TTL: 2 * time.Minute}}},
+			objects[0].Last, must.Sprint(label))
+	}
+	check("pending")
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	check("stored")
+
+	// Forgotten with their names.
+	s.forget(base.Add(48 * time.Hour))
+	s.mu.Lock()
+	must.MapEmpty(t, s.reportedLast)
+	s.mu.Unlock()
+}
+
 // The values reported for a custom object are gauge series of the object,
 // named after the value, and survive a restart; a name that is not valid and
 // a value that is not a number are not stored.

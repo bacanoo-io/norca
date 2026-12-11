@@ -306,6 +306,38 @@ func TestMetricsStore_SeedAutoscaler(t *testing.T) {
 	must.Eq(t, 1, s.autoscalerUsageGroupsForTest())
 }
 
+// TestMetricsStore_UsageSeedsKeepReportedLast checks that the seeds of a new
+// leader carry when the newest report of each reported value was taken and
+// the time to live it asked for, for groups and objects.
+func TestMetricsStore_UsageSeedsKeepReportedLast(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	last := map[string]metricsstore.ReportedLast{"queue_depth": {At: start.Add(5 * time.Second), TTL: 3 * time.Minute}}
+	object := metricsstore.ObjectKey{Namespace: "prod", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	objectLast := map[metricsstore.ObjectKey]map[string]metricsstore.ReportedLast{
+		object: {"lag": {At: start.Add(7 * time.Second), TTL: time.Minute}},
+	}
+	seeds := usageSeeds(
+		[]metricsstore.UsageWindow{{
+			Start:        start,
+			Usage:        &structs.TaskGroupUsage{Namespace: "default", JobID: "api", TaskGroup: "web"},
+			Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 1240, Max: 1240}},
+			ReportedLast: last,
+		}},
+		[]metricsstore.ObjectWindow{{
+			Start:  start,
+			Values: map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue{object: {"lag": {Avg: 3, Max: 3}}},
+			Last:   objectLast,
+		}},
+		30*time.Second)
+
+	must.Len(t, 2, seeds)
+	must.Eq(t, start.Add(30*time.Second), seeds[0].End)
+	must.Eq(t, last, seeds[0].ReportedLast)
+	must.Eq(t, objectLast, seeds[1].ObjectsLast)
+}
+
 // TestMetricsStore_SeedAutoscalerReported checks that a new leader also takes
 // the values operators reported from its metrics store.
 func TestMetricsStore_SeedAutoscalerReported(t *testing.T) {
