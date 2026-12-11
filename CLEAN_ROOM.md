@@ -1218,3 +1218,86 @@ block names none). Two acceptance tests cover the page: a namespaced object,
 whose series is read with its namespace, kind and name and never as
 `norca.group.reported.<name>`, and an object of a kind that is not
 namespaced, which is read without a namespace.
+
+## The follow-up of the review of the application metrics
+
+Seven changes of 2026-12-11 (`Source-Rule: independent-development`) follow
+the review of the application values, the operator reports and the backlog
+strategy.
+
+- A dispatched or periodic child job writes no scaling policy. The copy of
+  its parent carries the parent's scaling block, and a later write of the
+  child (stopping it) put that block back on the parent's policy. A child,
+  one run of the template, has none of its own; the parent's policy is
+  unchanged.
+- A `ScalingCheckNoData` event names the metric as the policy wrote it, not
+  the long form the plugin query is rewritten to (`reported.queue_depth`,
+  not `taskgroup_reported.queue_depth/<group>/<job>@<namespace>`). The
+  written queries are kept by check, not by position in the list of checks.
+- The scaling overview of a task group page reads the series of the current
+  policy of the group, not the first one of any policy, and the policy page
+  of a custom object reads the series with the kind and name of the object.
+- The table of the metrics store status shows the dropped names and the
+  dropped scaled series of each store.
+- Two tests are changed: the Status facet test of a task group places its
+  allocations in the group, and the periodic case of the derived child test
+  has a launch ID of a periodic job.
+
+```text
+a stopped dispatched child: the parent's policy Max goes back from 20 to 10;
+the reason of a check on reported.queue_depth:
+  taskgroup_reported.queue_depth/web/worker@default: no value;
+a task group page: the series of the first policy of the group;
+the policy page of an object: no overview;
+the store status table: no column for the dropped names
+```
+
+The changes in the files that come from v1.6.5, classified by the first four
+lines of each file (a HashiCorp header above the Norca one):
+
+- `norca/state/state_store.go`: 10 lines added, the early return of the
+  upsert of the scaling policies for a job with a parent.
+- `norca/state/state_store_test.go`: 53 lines added in the first commit (the
+  test of a dispatched and a periodic child), 4 added and 1 changed in the
+  second.
+- `ui/mirage/config.js`: 2 lines added, the counters of dropped names and
+  scaled series in the default store status.
+- `ui/app/models/group-scaling.js`: 4 lines added, the ID of the scaling
+  policy of the group.
+- `ui/app/templates/jobs/job/task-group.hbs`: 1 line added, the current
+  policy handed to the overview.
+- `ui/tests/acceptance/task-group-detail-test.js`: 46 lines added for the
+  overview and 8 added, 1 changed for the allocations of the Status facet.
+
+The files that come from Nomad Autoscaler v0.6.0 (MPL 2.0, an IBM copyright
+line above the Norca one), under `norca/autoscaler`:
+
+- `check.go`: 15 lines added, 2 changed, the written query of a check runner.
+- `evaluator.go`: 9 lines added, 2 changed in the first commit, and 4 added,
+  7 changed in the second; the queries as written, kept by check.
+- `policies.go`: 10 lines added, 1 changed in the first commit, and 6 added,
+  4 changed in the second.
+
+The rest is in Norca files: `ui/app/serializers/group-scaling.js` (new, 16
+lines, the policy ID read from the ID of the scaling block),
+`ui/app/components/metrics/scaling-overview.js`,
+`ui/app/components/metrics/store-status.hbs` and `.js`, and the tests
+`norca/autoscaler/backlog_test.go`, `evaluator_test.go`,
+`status_nodata_test.go` (new test of the reason), `norca/autoscaler_checknodata_test.go`,
+`ui/tests/acceptance/scaling-test.js`,
+`ui/tests/integration/components/scaling-overview-test.js` and
+`ui/tests/integration/components/metrics-store-status-test.js`.
+`store-status.hbs` held one Windows-1252 byte (an en dash), now the UTF-8
+dash. It was written from the Norca tree alone; whether a later Nomad
+release changed these functions was not looked up, and no HashiCorp source or
+documentation of a BSL release was opened or used. The three files from Nomad
+Autoscaler v0.6.0 carry the changes above as lines of those files, which stay
+under MPL 2.0.
+
+Unit tests cover a dispatched and a periodic child that is written after a
+newer version of the parent (the policy of the parent stays), the reason of
+a check written as `reported.queue_depth` and as `reported.backlog`, the
+series of the current policy of a group and of an object policy (and the
+absence of an overview without them), and the dropped columns of the store
+status and the row of a store without status. The server test of the event
+asserts the whole reason.
