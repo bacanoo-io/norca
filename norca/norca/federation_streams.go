@@ -770,7 +770,8 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 // The health of the mirror is then taken from info (federationHealth.mirror):
 // an error, or a lag that does not move, is logged once per change. Last, a
 // mirror that lost a message its source still holds, which that race can
-// cause, is rebuilt (checkFederationMirrorLoss).
+// cause, is rebuilt (checkFederationMirrorLoss), also in a pass whose update
+// of the replicas or the generation failed; the errors of both are returned.
 func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, info *jetstream.StreamInfo, replicas int, pass *federationPass) error {
 	var generation string
 	if !isFederationOriginStream(spec.Name) {
@@ -790,9 +791,12 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 	s.federation.health.mirror(s.logger.With("source_region", spec.SourceRegion), info,
 		pass.accountInfo(ctx), s.busMaxPayload())
 
+	// A failed update does not skip the loss check: an update that fails on
+	// every pass (three replicas with a peer missing) would never heal.
+	var updateErr error
 	record := generation != "" && recorded == ""
 	if record || info.Config.Replicas != replicas {
-		err := updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
+		updateErr = updateFederationStream(ctx, js, spec.Name, func(c *jetstream.StreamConfig) {
 			c.Replicas = replicas
 			if record && c.Metadata[bus.MetaFederationSourceGeneration] == "" {
 				if c.Metadata == nil {
@@ -801,15 +805,12 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 				c.Metadata[bus.MetaFederationSourceGeneration] = generation
 			}
 		})
-		if err != nil {
-			return err
-		}
-		if info.Config.Replicas != replicas {
+		if updateErr == nil && info.Config.Replicas != replicas {
 			s.logger.Info("federation: set the replicas of the mirror",
 				"stream", spec.Name, "source_region", spec.SourceRegion, "replicas", replicas, "was", info.Config.Replicas)
 		}
 	}
-	return s.checkFederationMirrorLoss(ctx, js, spec, replicas, pass)
+	return errors.Join(updateErr, s.checkFederationMirrorLoss(ctx, js, spec, replicas, pass))
 }
 
 // busMaxPayload is the largest message of the bus: the margin within which

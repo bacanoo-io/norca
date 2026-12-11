@@ -1413,6 +1413,38 @@ func TestFederation_HealDeleteFailedRetries(t *testing.T) {
 	})
 }
 
+// A mirror whose update fails on every pass is still checked for loss, and
+// healed: the update of the replicas of us's mirror of eu's capacity, handed
+// in as having three, fails in both passes, and the second pass rebuilds it.
+// The pass returns the error of the update.
+func TestFederation_LossHealedWhileUpdateFails(t *testing.T) {
+	c := startFederationLostCapacity(t)
+	ctx := t.Context()
+	capacity := c.spec.Name
+	faulty := &faultJS{JetStream: c.js["us"], updates: -1}
+	keep := func() error {
+		stream, err := c.js["us"].Stream(ctx, capacity)
+		must.NoError(t, err)
+		info := *stream.CachedInfo()
+		info.Config.Replicas = 3
+		return c.us.keepFederationMirror(ctx, faulty, c.spec, &info, 1, c.us.newFederationPass(faulty))
+	}
+
+	for range 2 {
+		err := keep()
+		must.ErrorIs(t, err, errFaultJS)
+		must.ErrorContains(t, err, "updating the federation stream "+capacity)
+	}
+	rebuilt := federationCreatedOf(t, c.js["us"], capacity)[capacity]
+	must.True(t, rebuilt.After(c.created), must.Sprintf("the mirror was not rebuilt while its update failed:\n%s",
+		strings.Join(c.logs.lines("us", "federation: the mirror"), "\n")))
+	_, heals := federationLossWarns(c.logs, "us", capacity)
+	must.Eq(t, 1, heals)
+	waitFederation(t, func() error {
+		return checkMirrorHoldsSource(ctx, c.js["eu"], c.js["us"], capacity)
+	})
+}
+
 // A durable reset ahead by hand at the source, past the messages the mirror
 // still lacks, ends with a complete mirror: us's mirror of the config holds
 // every history key and current, whichever of NATS's own retry, the reset of
