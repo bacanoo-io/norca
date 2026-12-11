@@ -171,15 +171,19 @@ func (m *Metrics) identityOf(args *structs.MetricsReportRequest) *structs.Authen
 	// The address is that of the connection the request arrived on. A request
 	// forwarded from another region arrives on the connection of a server of
 	// that region: with ACLs off its callers share one budget there.
-	ip, err := m.srv.remoteIPFromRPCContext(m.ctx)
-	if err != nil || ip == nil {
-		// A request from the HTTP layer of this server has no connection; it
-		// carries the address of its caller. A connection always wins over
-		// the field, which a remote caller could set to anything.
+	var ip net.IP
+	if m.ctx == nil {
+		// Only the HTTP layer of this server calls the endpoint without a
+		// connection, and it sets the address of its caller.
 		ip = net.ParseIP(args.SourceAddr)
-		if ip == nil {
-			return identity
-		}
+	} else {
+		// A request on a connection is keyed by the address of the connection,
+		// never by SourceAddr, which a remote caller could set to anything. A
+		// connection without an IP address (not TCP) has no key of its own.
+		ip, _ = m.srv.remoteIPFromRPCContext(m.ctx)
+	}
+	if ip == nil {
+		return identity
 	}
 	withIP := &structs.AuthenticatedIdentity{RemoteIP: ip}
 	if identity != nil {

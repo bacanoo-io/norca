@@ -99,6 +99,22 @@ func TestHTTP_MetricsReport_Refusals(t *testing.T) {
 	})
 }
 
+func TestHTTP_MetricsReport_BodyLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	withBus := func(c *Config) { c.Server.Bus = &BusConfig{Enabled: pointer.Of(true)} }
+	httpTest(t, withBus, func(s *TestAgent) {
+		// A body over 1 MiB is refused before it is decoded, whatever it holds.
+		big := `{"Target":{"Job":"orders","Group":"` + strings.Repeat("a", 2<<20) + `"}}`
+		resp, body := putReport(t, s, http.MethodPut, big)
+		must.Eq(t, http.StatusRequestEntityTooLarge, resp.StatusCode, must.Sprintf("body: %s", body))
+
+		// An empty body stays a bad request.
+		resp, _ = putReport(t, s, http.MethodPut, "")
+		must.Eq(t, http.StatusBadRequest, resp.StatusCode)
+	})
+}
+
 func TestReportSourceAddr(t *testing.T) {
 	ci.Parallel(t)
 

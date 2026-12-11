@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"errors"
 	"net"
 	"net/http"
 	"strconv"
@@ -11,6 +12,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// metricsReportMaxBody is the largest body of a report; a report of the most
+// values a group may have is a few kilobytes.
+const metricsReportMaxBody = 1 << 20
 
 // MetricsReportRequest handles PUT|POST /v1/metrics/report, which reports
 // values an operator measured for a task group. The body is an
@@ -27,8 +32,15 @@ func (s *HTTPServer) MetricsReportRequest(resp http.ResponseWriter, req *http.Re
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}
 
+	if req.Body != http.NoBody {
+		req.Body = http.MaxBytesReader(resp, req.Body, metricsReportMaxBody)
+	}
 	var body api.MetricsReport
 	if err := decodeBody(req, &body); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return nil, CodedError(http.StatusRequestEntityTooLarge, "the report is larger than 1MiB")
+		}
 		return nil, CodedError(http.StatusBadRequest, err.Error())
 	}
 

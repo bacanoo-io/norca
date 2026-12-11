@@ -270,6 +270,48 @@ func TestMetricsReport_SourceAddrKeysBudget(t *testing.T) {
 	must.MapContainsKey(t, s.reportLimits.identities.byKey, "ip:192.0.2.2")
 }
 
+// addrConn is a connection that reports a given remote address.
+type addrConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (c addrConn) RemoteAddr() net.Addr { return c.remote }
+
+func TestMetricsReport_ConnectionIgnoresSourceAddr(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	jobs := upsertReportJobs(t, s, 2, 100)
+	now := time.Now()
+
+	// A caller on a connection cannot pick its key with SourceAddr: a
+	// connection whose address is not TCP is keyed unknown, one with a TCP
+	// address by that address.
+	tests := []struct {
+		name    string
+		remote  net.Addr
+		wantKey string
+		job     *structs.Job
+	}{
+		{"not a TCP address", &net.UnixAddr{Name: "/run/norca.sock", Net: "unix"}, "ip:unknown", jobs[0]},
+		{"TCP address", &net.TCPAddr{IP: net.ParseIP("198.51.100.4"), Port: 4647}, "ip:198.51.100.4", jobs[1]},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ep := NewMetricsEndpoint(s, &RPCContext{Conn: addrConn{remote: tt.remote}})
+			req := reportRequest(tt.job, "")
+			req.SourceAddr = "192.0.2.99"
+			var resp structs.MetricsReportResponse
+			must.NoError(t, ep.report(req, &resp, now))
+			must.MapContainsKey(t, s.reportLimits.identities.byKey, tt.wantKey)
+		})
+	}
+	must.MapNotContainsKey(t, s.reportLimits.identities.byKey, "ip:192.0.2.99")
+}
+
 func TestMetricsReport_WorkloadIdentitySharesJobBudget(t *testing.T) {
 	ci.Parallel(t)
 
