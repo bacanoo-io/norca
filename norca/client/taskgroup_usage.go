@@ -200,9 +200,16 @@ func (c *Client) collectTaskGroupUsage() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
-	// The reads of the application values end with the client.
+	// The reads of the application values end with the client: they are
+	// canceled, and Shutdown (which waits for this loop) returns only after
+	// they did, so none outlives the client.
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	defer func() {
+		cancel()
+		if c.appScrapes != nil {
+			c.appScrapes.wait()
+		}
+	}()
 
 	for {
 		select {

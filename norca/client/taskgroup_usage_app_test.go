@@ -272,6 +272,48 @@ func TestAppScrapes_OptOutBuildsNoReader(t *testing.T) {
 	must.Nil(t, newClientAppScrapes(cfg, agg, hclog.NewNullLogger()))
 }
 
+// The reads of application values end with the client: Shutdown returns only
+// after a read in flight has returned, so none outlives the client.
+func TestClient_ShutdownWaitsForAppReads(t *testing.T) {
+	ci.Parallel(t)
+
+	c, cleanup := TestClient(t, nil)
+	must.NotNil(t, c.appScrapes)
+
+	started := make(chan struct{})
+	var once sync.Once
+	var finished atomic.Bool
+	c.appScrapes.read = func(ctx context.Context, _ appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		once.Do(func() { close(started) })
+		<-ctx.Done()
+		// The read takes a moment to return after its context ended.
+		time.Sleep(200 * time.Millisecond)
+		finished.Store(true)
+		return nil, ctx.Err()
+	}
+	alloc := appAlloc(time.Second)
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	c.allocLock.Lock()
+	c.allocs[alloc.ID] = &emptyAllocRunner{
+		alloc: alloc,
+		allocState: &state.State{
+			ClientStatus:  structs.AllocClientStatusRunning,
+			NetworkStatus: alloc.NetworkStatus,
+		},
+	}
+	c.allocLock.Unlock()
+	// The servers ask for the usage: the collector reads the allocation.
+	_ = c.handleNodeUpdateResponse(structs.NodeUpdateResponse{TaskGroupUsageInterval: 10 * time.Second}, structs.StateOrigin{})
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no application read started")
+	}
+	must.NoError(t, cleanup())
+	must.True(t, finished.Load(), must.Sprint("Shutdown returned while a read was in flight"))
+}
+
 func TestAppScrapes_ForgetStoppedAlloc(t *testing.T) {
 	ci.Parallel(t)
 

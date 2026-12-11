@@ -35,7 +35,8 @@ type appScrapes struct {
 	logger hclog.Logger
 
 	sem chan struct{}
-	wg  sync.WaitGroup
+	// wg counts the reads in flight; wait waits for them.
+	wg sync.WaitGroup
 
 	mu     sync.Mutex
 	allocs map[string]*appScrape
@@ -185,6 +186,12 @@ func (a *appScrapes) readTarget(ctx context.Context, alloc *structs.Allocation,
 		return nil, err
 	}
 	return a.read(ctx, target)
+}
+
+// wait returns when no read is in flight. The reads end with the context
+// observe was given: the client cancels it and then waits, at shutdown.
+func (a *appScrapes) wait() {
+	a.wg.Wait()
 }
 
 // forget drops what is kept for the allocations that are not in running, so
