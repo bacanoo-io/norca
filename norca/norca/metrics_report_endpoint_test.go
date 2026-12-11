@@ -5,6 +5,7 @@ package norca
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -153,6 +154,12 @@ func TestMetricsReport_UnknownTarget(t *testing.T) {
 	must.Error(t, err)
 	must.Eq(t, 404, reportCode(t, err))
 
+	// ACLs are off: the budget is kept under the address of the connection.
+	s.reportLimits.identities.l.Lock()
+	_, kept := s.reportLimits.identities.byKey["ip:127.0.0.1"]
+	s.reportLimits.identities.l.Unlock()
+	must.True(t, kept, must.Sprint("no bucket for ip:127.0.0.1"))
+
 	noGroup := reportRequest(job, "")
 	noGroup.Target.Group = "nope"
 	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, noGroup, &resp)
@@ -273,6 +280,92 @@ func TestMetricsReport_WorkloadIdentitySharesJobBudget(t *testing.T) {
 	err = ep.report(reportRequest(jobs[reportIdentityBurst], identities[1]), &resp, now)
 	must.Error(t, err)
 	must.Eq(t, 429, reportCode(t, err))
+
+	// The workload identity of another job has a budget of its own.
+	second := mock.Job()
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 103, nil, second))
+	alloc := mock.Alloc()
+	alloc.Job, alloc.JobID, alloc.Namespace = second, second.ID, second.Namespace
+	alloc.TaskGroup = second.TaskGroups[0].Name
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	secondToken, _, err := s.encrypter.SignClaims(alloc.ToTaskIdentityClaims(second, "web"))
+	must.NoError(t, err)
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, 104, []*structs.Allocation{alloc}))
+	secondPolicy := mock.ACLPolicy()
+	secondPolicy.Rules = submitMetricsPolicy(second.Namespace)
+	secondPolicy.JobACL = &structs.JobACL{Namespace: second.Namespace, JobID: second.ID}
+	secondPolicy.SetHash()
+	must.NoError(t, st.UpsertACLPolicies(structs.MsgTypeTestSetup, 105, []*structs.ACLPolicy{secondPolicy}))
+	must.NoError(t, ep.report(reportRequest(jobs[reportIdentityBurst], secondToken), &resp, now))
+}
+
+// With busy buckets up to the bound, a new token or job key still gets one
+// (the sweep of idle ones runs at most once per interval); a new address
+// does not.
+func TestReportLimiters_FullMap(t *testing.T) {
+	ci.Parallel(t)
+
+	var l reportLimiters
+	now := time.Now()
+	for i := 0; i < maxIdentityLimiters; i++ {
+		must.True(t, l.allow(fmt.Sprintf("token:busy-%d", i), now))
+	}
+	must.True(t, l.allow("token:new", now))
+	must.True(t, l.allow("job:default/new", now))
+	must.False(t, l.allow("ip:10.0.0.1", now))
+
+	// The idle buckets are swept at most once per interval: the sweep of
+	// the first refusal found none idle, a later one finds them only after
+	// the interval.
+	l.l.Lock()
+	for _, il := range l.byKey {
+		il.lastUsed = now.Add(-time.Hour)
+	}
+	l.l.Unlock()
+	must.False(t, l.allow("ip:10.0.0.2", now.Add(time.Second)))
+	must.True(t, l.allow("ip:10.0.0.3", now.Add(reportSweepInterval+time.Second)))
+	l.l.Lock()
+	must.Less(t, maxIdentityLimiters, len(l.byKey))
+	l.l.Unlock()
+}
+
+// A report refused by the bus takes no slot of its target.
+func TestMetricsReport_PublishFailureFreesTargetSlot(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	ep := NewMetricsEndpoint(s, nil)
+	now := time.Now()
+
+	// The connection of the reports is closed: publishing fails.
+	s.reportBus.close()
+	var resp structs.MetricsReportResponse
+	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)))
+	// Not 429: the first attempt did not keep the slot.
+	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)))
+}
+
+// Until objects are supported a report of an object is refused.
+func TestMetricsReport_ObjectTargetRefused(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := installRefusalSink(t)
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	ep := NewMetricsEndpoint(s, nil)
+
+	req := reportRequest(job, "")
+	req.Target.Object = job.TaskGroups[0].Name + "/Queue/main"
+	req.Target.Group = ""
+	var resp structs.MetricsReportResponse
+	err := ep.report(req, &resp, time.Now())
+	must.Eq(t, 400, reportCode(t, err))
+	must.ErrorContains(t, err, "object targets are not supported yet")
+	must.Eq(t, float32(1), sink.refused("invalid"))
 }
 
 func TestReportIdentityKey(t *testing.T) {

@@ -30,6 +30,10 @@ const (
 	// kept.
 	reportTargetIdle = time.Minute
 
+	// reportSweepInterval is how often the idle identity buckets are looked
+	// for.
+	reportSweepInterval = time.Minute
+
 	// reportFlushTimeout is how long a report waits for the bus to take its
 	// values.
 	reportFlushTimeout = 5 * time.Second
@@ -102,6 +106,10 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 	if err := args.Validate(); err != nil {
 		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error()))
 	}
+	if args.Target.Object != "" {
+		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest,
+			"object targets are not supported yet"))
+	}
 	ttlMax := autoscaler.DefaultReportedTTLMax
 	if cfg := m.srv.config.Autoscaler; cfg != nil {
 		ttlMax = cfg.ReportedTTLMax
@@ -117,13 +125,16 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		return m.refuse(reportRefusedTarget, err)
 	}
 
-	if !m.srv.reportLimits.targets.allow(reportTargetKey(namespace, args.Target), now) {
+	targetKey := reportTargetKey(namespace, args.Target)
+	if !m.srv.reportLimits.targets.allow(targetKey, now) {
 		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
 			"target %s was reported a moment ago, retry after %d second",
-			reportTargetKey(namespace, args.Target), structs.MetricsReportRetryAfterSeconds))
+			targetKey, structs.MetricsReportRetryAfterSeconds))
 	}
 
+	// A report that is not published keeps no slot of its target.
 	if m.srv.bus == nil {
+		m.srv.reportLimits.targets.release(targetKey, now)
 		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
 			"reported metrics need the system bus"))
 	}
@@ -136,6 +147,7 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		Server:    m.srv.config.NodeID,
 	})
 	if err != nil {
+		m.srv.reportLimits.targets.release(targetKey, now)
 		m.srv.logger.Warn("publishing reported metrics failed", "error", err)
 		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
 			"reported metrics could not be published on the system bus"))
@@ -251,15 +263,28 @@ func (r *reportLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
-// reportLimiters holds a token bucket per identity key.
-type reportLimiters struct {
-	l     sync.Mutex
-	byKey map[string]*identityLimiter
+// release gives back the slot allow took for key at at, unless a later
+// report took it since.
+func (r *reportLimiter) release(key string, at time.Time) {
+	r.l.Lock()
+	defer r.l.Unlock()
+	if prev, ok := r.last[key]; ok && prev.Equal(at) {
+		delete(r.last, key)
+	}
 }
 
-// allow takes a token of the bucket of key. Buckets idle for
-// identityLimiterIdle are dropped when there are maxIdentityLimiters; with
-// that many busy ones, a key without a bucket is refused.
+// reportLimiters holds a token bucket per identity key.
+type reportLimiters struct {
+	l         sync.Mutex
+	byKey     map[string]*identityLimiter
+	nextSweep time.Time
+}
+
+// allow takes a token of the bucket of key. When there are
+// maxIdentityLimiters buckets, a key without one first sweeps those idle for
+// identityLimiterIdle, at most once per reportSweepInterval. A token or job
+// key gets its bucket anyway: both name an authenticated identity. An address
+// key, which anyone can vary, is refused while the map is full.
 func (r *reportLimiters) allow(key string, now time.Time) bool {
 	r.l.Lock()
 	defer r.l.Unlock()
@@ -269,12 +294,15 @@ func (r *reportLimiters) allow(key string, now time.Time) bool {
 	il := r.byKey[key]
 	if il == nil {
 		if len(r.byKey) >= maxIdentityLimiters {
-			for k, other := range r.byKey {
-				if now.Sub(other.lastUsed) > identityLimiterIdle {
-					delete(r.byKey, k)
+			if !now.Before(r.nextSweep) {
+				for k, other := range r.byKey {
+					if now.Sub(other.lastUsed) > identityLimiterIdle {
+						delete(r.byKey, k)
+					}
 				}
+				r.nextSweep = now.Add(reportSweepInterval)
 			}
-			if len(r.byKey) >= maxIdentityLimiters {
+			if len(r.byKey) >= maxIdentityLimiters && strings.HasPrefix(key, "ip:") {
 				return false
 			}
 		}
