@@ -112,8 +112,13 @@ func (r *MetricsReportRequest) Validate() error {
 		}
 	}
 
-	if r.TTL < 0 {
+	switch {
+	case r.TTL < 0:
 		add("ttl must not be negative")
+	case r.TTL > 0 && r.TTL < time.Second:
+		// A ttl under a second is a number of seconds sent as nanoseconds,
+		// which would expire the values at once.
+		add("ttl is in nanoseconds; use at least 1s")
 	}
 	return mErr.ErrorOrNil()
 }

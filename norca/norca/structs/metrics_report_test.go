@@ -117,6 +117,25 @@ func TestMetricsReportRequest_Validate(t *testing.T) {
 			want: "ttl",
 		},
 		{
+			// A ttl of 60 in a JSON body is 60 ns, not 60 s.
+			name: "ttl in seconds by mistake",
+			req:  MetricsReportRequest{Target: groupTarget, Values: values(1), TTL: 60},
+			want: "ttl is in nanoseconds; use at least 1s",
+		},
+		{
+			name: "ttl just under a second",
+			req:  MetricsReportRequest{Target: groupTarget, Values: values(1), TTL: time.Second - 1},
+			want: "ttl is in nanoseconds; use at least 1s",
+		},
+		{
+			name: "ttl of a second",
+			req:  MetricsReportRequest{Target: groupTarget, Values: values(1), TTL: time.Second},
+		},
+		{
+			name: "no ttl",
+			req:  MetricsReportRequest{Target: groupTarget, Values: values(1)},
+		},
+		{
 			name: "ttl",
 			req:  MetricsReportRequest{Target: groupTarget, Values: values(1), TTL: time.Minute},
 		},
