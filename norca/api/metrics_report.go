@@ -53,7 +53,18 @@ func (c *Client) Metrics() *Metrics {
 // (UnexpectedResponseError with that status code), and so is one that
 // exceeds the budget of the caller. The report is published on the system
 // bus: a cluster without a bus refuses it with a 503 response.
+//
+// The namespace of q, when set, overrides r.Namespace; otherwise r.Namespace,
+// when set, overrides the namespace of the client.
 func (m *Metrics) Report(r *MetricsReport, q *WriteOptions) (*WriteMeta, error) {
+	if r != nil && r.Namespace != "" && (q == nil || q.Namespace == "") {
+		opts := WriteOptions{}
+		if q != nil {
+			opts = *q
+		}
+		opts.Namespace = r.Namespace
+		q = &opts
+	}
 	var out struct{}
 	return m.client.put("/v1/metrics/report", r, &out, q)
 }

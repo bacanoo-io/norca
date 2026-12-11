@@ -49,6 +49,47 @@ func TestMetricsReport_JSON(t *testing.T) {
 	must.Eq(t, `{"Namespace":"","Target":{"Job":"orders","Group":"worker"},"Values":null}`, string(raw))
 }
 
+// The namespace of the report is the namespace of the request unless the
+// write options name one: the namespace of the client does not override it.
+func TestMetricsReport_Namespace(t *testing.T) {
+	testutil.Parallel(t)
+
+	var gotNs string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotNs = r.URL.Query().Get("namespace")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+
+	c, err := NewClient(&Config{Address: srv.URL, Namespace: "dev"})
+	must.NoError(t, err)
+	report := &MetricsReport{
+		Namespace: "prod",
+		Target:    MetricsTarget{Job: "orders", Group: "worker"},
+		Values:    map[string]float64{"queue_depth": 1},
+	}
+
+	_, err = c.Metrics().Report(report, nil)
+	must.NoError(t, err)
+	must.Eq(t, "prod", gotNs)
+
+	q := &WriteOptions{Region: "global"}
+	_, err = c.Metrics().Report(report, q)
+	must.NoError(t, err)
+	must.Eq(t, "prod", gotNs)
+	must.Eq(t, "", q.Namespace, must.Sprint("the options of the caller are not changed"))
+
+	_, err = c.Metrics().Report(report, &WriteOptions{Namespace: "staging"})
+	must.NoError(t, err)
+	must.Eq(t, "staging", gotNs)
+
+	// A report without a namespace takes that of the client.
+	_, err = c.Metrics().Report(&MetricsReport{Target: report.Target, Values: report.Values}, nil)
+	must.NoError(t, err)
+	must.Eq(t, "dev", gotNs)
+}
+
 func TestMetrics_Report(t *testing.T) {
 	testutil.Parallel(t)
 
