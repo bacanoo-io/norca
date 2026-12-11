@@ -183,10 +183,32 @@ adds.
       only what decodes and validates (`FederationPointer.Validate`, the summary's own check), and
       otherwise ignores the message and keeps its last valid value;
     - a test of F1 pins the reply-subject behaviour, so the hardening can show it is gone.
-  - **F1d:** the leaf links bind a separate link account that holds no stream. `FEDERATION` exports to
-    it only the JetStream API subjects of the mirrors, as services (NATS answers a service import on
-    an `_R_` subject of the importing account, never on a subject the caller chose). Deliveries take
-    per-region delivery prefixes (`External.DeliverPrefix`), and the inbox grants are per peer.
+  - **F1d (durable sourcing, decided 2026-12-10 after a spike):**
+    - **The link account.** The leaf links bind, at both ends, a separate link account `FEDLINK` that
+      holds no stream and has no JetStream. `FEDERATION` exports to it, as services, only the
+      JetStream API subjects the mirrors need: stream info and the reset of the region's own durable.
+      NATS answers a service import on an `_R_` subject of the importing account, never on a subject
+      the caller chose, so a reply subject can no longer cause a write.
+    - **Durable sourcing.** A source region keeps one durable push consumer per mirroring region,
+      `FEDM_<src>_<dst>`, delivering to `_NORCA_FEDD.<src>.<dst>.<stream>` with flow control. A mirror
+      names that durable (`StreamSource.Consumer`, nats-server 2.14 or later) and may only reset its
+      own. A new or recreated mirror first resets its durable to sequence 1.
+    - **Durable lifecycle.** The source creates the durables from its region list, and deletes one
+      only when that region leaves the list. A Serf change, an outage or an error never deletes one.
+    - **What no link carries:** a consumer create, delete or list. The deliveries and flow-control
+      answers are per region pair, and the grant lists them literally. The grant and the imports
+      come from one rendering, because a subject missing from the grant closes the whole link.
+    - **This replaces** the earlier direction ("`CONSUMER.CREATE` exported as a service,
+      `External.DeliverPrefix`"). NATS cannot filter a request by its payload, so that direction
+      would still let a region create a consumer with any configuration.
+    - **Known limits after F1d:**
+      - **R1: service answers are readable.** Any spoke can read the `_R_` answers that pass the hub
+        (stream and consumer info that it could request itself). It cannot forge one, because the
+        random token is visible only after the real answer has passed. Accepted 2026-12-10.
+      - **R3: the hub is a trusted transit.** The hub region carries the spoke-to-spoke traffic and
+        could read or forge it. The tree makes this unavoidable. Packages are signed (4.2); capacity
+        and registry messages are not, and stay unsigned (decided 2026-12-10): the origin already is
+        the source of the configuration, and capacity is only advice.
 
 ### 3.3 Streams and buckets of the account `FEDERATION`
 
@@ -577,7 +599,8 @@ F6 removes `authoritative_region` and `replication_token_file` from the block.
 The leader of a region publishes a notice on `norca.federation.registry.<region>` (registry name and
 revision) when a registry changes; the other regions sync a registry of the same name from that notice.
 Registries are configured per region by the deployer; a notice for a registry a region does not have is
-ignored.
+ignored. A mirror can deliver a notice again (a durable reset, a redelivery), so a region syncs only on a
+revision above the last one it synced for that registry and source region, and ignores a repeat.
 
 ### 7.4 What the regions give up
 
@@ -650,7 +673,7 @@ repositories and the lab cases `federation` and `gate`.
 | F1a | The agent `federation` block (3.5) with its validation and reload; the account `FEDERATION` in `accountConfig` with its limits and storage budget; the JetStream domain `fed-<region>`; the pointer type and its order; the streams and buckets of 3.3 in one region; the pruning loop. | In-process: the block validates and reloads; the account survives a reload; the budget is checked; the loop keeps the 10 newest versions; a CDC leaf reader still works with the domain set. |
 | F1b | The leaf tree: `bus_leaf` Serf tag; remotes on every server of a spoke (origin servers from Serf or `origin_servers`); the federation leaf grant (`KindFederation`) with the certificate checks on both sides and the allow and deny lists of 3.2; the reconcile of sources and mirrors from the configuration (origin, region list); promotion with the recorded epoch on an origin change; `operator bus status` shows the links. | Three in-process regions: mirrors follow their sources through the hub; a spoke-to-spoke mirror starts; the boundary tests of 3.2; an origin change promotes and re-dials, and a crash between promotion and epoch is repaired; a leaf with a certificate of the own region, of a region not in the list or without one is refused, and a spoke refuses a hub whose certificate names another region. |
 | F1c | The store move of a single-server region keeps `FEDERATION` (snapshot and restore); generations of the capacity and registry sources. | A single-server region becomes clustered and its mirrors in other regions keep following. |
-| F1d | The link hardening of 3.2 ("Known limits"): a link account without streams, with the mirror API of `FEDERATION` imported as services; per-region delivery prefixes; per-peer inbox grants. | The F1 test that pins the reply-subject write now shows the write refused; a consumer create or delete for another region's stream is refused; a region receives no delivery meant for another region; every F1b link test still passes. |
+| F1d | The link hardening of 3.2 ("Known limits"): the link account `FEDLINK` without streams, with stream info and the reset of the region's own durable imported as services; durable sourcing with one durable per region pair (`FEDM_<src>_<dst>`) and per-pair delivery and flow-control subjects. | The F1 test that pins the reply-subject write now shows the write refused; a consumer create or delete for another region's stream is refused; a region receives no delivery meant for another region; every F1b link test still passes. |
 | F2a | Rigger: the kind and field check function (4.1), vendoring, the signed payload with epoch and version. `norca-federation publish / status / history / origin check`; the server endpoints and RPCs of 4.3; the `federation` ACL block; the event topic `Federation`. | Unit tests of vendoring (a remote source rewritten; one left is refused), the digest over region files, the signature binding, the kind and field refusals (a job, a hook, a module rendering a job, a secret block, an auth method secret, the scheduler emergency switches), the version race through `Federation.Publish`, the ACL grants. |
 | F2b | The deployer: the extended `federation` block and its checks (7.2), per-region ACL bootstrap, the binding's token secret, the trust domain. | Plan validation tests; a three-region example renders. |
 | F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local. `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
@@ -691,6 +714,8 @@ Decided by the maintainer on 2026-12-10:
 - The writes through a reply subject, the consumers in another region and the deliveries through the
   hub are known limits of F1, recorded in 3.2. Readers validate and ignore what doesn't validate, and the
   link hardening is phase F1d.
+- F1d (2026-12-10, after a spike): durable sourcing instead of an exported `CONSUMER.CREATE`. The
+  readable `_R_` answers through the hub (R1) are a known limit.
 - `place -write <region>` (6.2, F4): the variant of a job for one region, written to a file for a person
   to submit; one region per call, nothing submitted, read back or ordered.
 
