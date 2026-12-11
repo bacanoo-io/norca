@@ -202,9 +202,10 @@ func TestFederationHealth_Durable(t *testing.T) {
 // heal. A loss counts only when federationLossPasses passes in a row find the
 // same subjects missing; other subjects, or a pass with none, start the count
 // again. A loss that counts heals once per mirror per federationHealInterval,
-// each with one Warn. Inside the interval nothing is healed, and a loss is
-// logged once: the first one that counts after the heal, then each change of
-// the missing subjects; a pass with none starts over.
+// each with one Warn; the interval starts only with rebuilt, which the caller
+// runs once its delete succeeded. Inside the interval nothing is healed, and
+// a loss is logged once: the first one that counts after the heal, then each
+// change of the missing subjects; a pass with none starts over.
 func TestFederationHealth_Loss(t *testing.T) {
 	ci.Parallel(t)
 
@@ -230,32 +231,38 @@ func TestFederationHealth_Loss(t *testing.T) {
 	must.False(t, h.loss(logger, stream, a, at(4*time.Second)))
 	must.True(t, h.loss(logger, stream, a, at(5*time.Second)))
 	must.Eq(t, 1, warns())
+	// The answer records nothing: a delete that failed is tried again on the
+	// next pass. The caller records the rebuild once its delete succeeded.
+	must.True(t, h.loss(logger, stream, a, at(6*time.Second)))
+	must.Eq(t, 2, warns())
+	must.Eq(t, 2, heals())
+	h.rebuilt(stream, at(6*time.Second))
 	// The mirror made again lacks a message in two passes: no second heal,
 	// one Warn.
 	must.False(t, h.loss(logger, stream, a, at(time.Minute)))
-	must.Eq(t, 1, warns())
+	must.Eq(t, 2, warns())
 	must.False(t, h.loss(logger, stream, a, at(70*time.Second)))
-	must.Eq(t, 2, warns())
+	must.Eq(t, 3, warns())
 	must.False(t, h.loss(logger, stream, a, at(90*time.Second)))
-	must.Eq(t, 2, warns())
+	must.Eq(t, 3, warns())
 	// None, then a new loss inside the interval: one Warn, no heal.
 	must.False(t, h.loss(logger, stream, nil, at(2*time.Minute)))
 	must.False(t, h.loss(logger, stream, a, at(3*time.Minute)))
 	must.False(t, h.loss(logger, stream, a, at(3*time.Minute+time.Second)))
-	must.Eq(t, 3, warns())
+	must.Eq(t, 4, warns())
 	must.False(t, h.loss(logger, stream, a, at(4*time.Minute)))
-	must.Eq(t, 3, warns())
+	must.Eq(t, 4, warns())
 	must.False(t, h.loss(logger, stream, b, at(5*time.Minute)))
 	must.False(t, h.loss(logger, stream, b, at(5*time.Minute+time.Second)))
-	must.Eq(t, 4, warns())
-	must.Eq(t, 1, heals())
+	must.Eq(t, 5, warns())
+	must.Eq(t, 2, heals())
 	// Past the interval the loss heals again once it counts.
 	late := federationHealInterval + time.Minute
 	must.False(t, h.loss(logger, stream, c, at(late)))
 	must.False(t, h.loss(logger, stream, b, at(late+time.Second)))
 	must.True(t, h.loss(logger, stream, b, at(late+2*time.Second)))
-	must.Eq(t, 5, warns())
-	must.Eq(t, 2, heals())
+	must.Eq(t, 6, warns())
+	must.Eq(t, 3, heals())
 	// Another mirror has its own count and interval.
 	other := bus.FederationCapacityStream("eu")
 	must.False(t, h.loss(logger, other, a, at(late+3*time.Second)))

@@ -1303,6 +1303,116 @@ func TestFederation_LossCountResetsOnSkippedPass(t *testing.T) {
 		must.Sprint("the mirror made again after a heal records no heal time"))
 }
 
+// faultJS is a JetStream whose DeleteStream and UpdateStream fail while
+// deletes and updates are above zero, each failure counting one down; -1
+// fails every call.
+type faultJS struct {
+	jetstream.JetStream
+	deletes, updates int
+}
+
+// errFaultJS is the error of a call that faultJS fails.
+var errFaultJS = errors.New("the call failed on purpose")
+
+// DeleteStream fails while deletes is not zero.
+func (f *faultJS) DeleteStream(ctx context.Context, name string) error {
+	if f.deletes != 0 {
+		if f.deletes > 0 {
+			f.deletes--
+		}
+		return errFaultJS
+	}
+	return f.JetStream.DeleteStream(ctx, name)
+}
+
+// UpdateStream fails while updates is not zero.
+func (f *faultJS) UpdateStream(ctx context.Context, cfg jetstream.StreamConfig) (jetstream.Stream, error) {
+	if f.updates != 0 {
+		if f.updates > 0 {
+			f.updates--
+		}
+		return nil, errFaultJS
+	}
+	return f.JetStream.UpdateStream(ctx, cfg)
+}
+
+// federationLostCapacity is a federation of eu and us whose mirror in us of
+// eu's capacity lacks the message its source holds. us's loop is quiet, so the
+// test runs us's passes itself.
+type federationLostCapacity struct {
+	logs    federationLogs
+	js      map[string]jetstream.JetStream
+	us      *Server
+	spec    bus.FederationStreamSpec
+	created time.Time
+}
+
+// startFederationLostCapacity starts the federation of
+// federationLostCapacity and deletes the message from us's mirror.
+func startFederationLostCapacity(t *testing.T) *federationLostCapacity {
+	t.Helper()
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture, func(c *Config) {
+		if c.Region == "us" {
+			c.FederationReconcileInterval = time.Hour
+		}
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	us := servers["us"]
+	capacity := bus.FederationCapacityStream("eu")
+
+	publishFederationReports(t, js["eu"], "eu", "capacity of eu")
+	waitFederation(t, func() error {
+		us.signalFederationReconcile()
+		return checkMirrorHoldsSource(ctx, js["eu"], js["us"], capacity)
+	})
+	quietFederationLoop(t, us)
+	created := federationCreatedOf(t, js["us"], capacity)[capacity]
+	st, err := js["us"].Stream(ctx, capacity)
+	must.NoError(t, err)
+	must.NoError(t, st.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], capacity, bus.FederationCapacitySubject("eu"))))
+	return &federationLostCapacity{
+		logs:    logs,
+		js:      js,
+		us:      us,
+		spec:    federationSpecNamed(t, "eu", regions, capacity),
+		created: created,
+	}
+}
+
+// A heal whose delete fails does not start the heal interval: the loss
+// counts on the next pass, which deletes the mirror and makes it again at
+// once, with no Warn that it was rebuilt within the interval.
+func TestFederation_HealDeleteFailedRetries(t *testing.T) {
+	c := startFederationLostCapacity(t)
+	ctx := t.Context()
+	capacity := c.spec.Name
+	faulty := &faultJS{JetStream: c.js["us"], deletes: 1}
+	check := func() error {
+		return c.us.checkFederationMirrorLoss(ctx, faulty, c.spec, 1, c.us.newFederationPass(faulty))
+	}
+
+	must.NoError(t, check())
+	err := check()
+	must.ErrorIs(t, err, errFaultJS)
+	must.ErrorContains(t, err, "deleting the federation mirror "+capacity+" to rebuild it")
+	must.Zero(t, faulty.deletes)
+	must.Eq(t, c.created, federationCreatedOf(t, c.js["us"], capacity)[capacity])
+
+	must.NoError(t, check())
+	rebuilt := federationCreatedOf(t, c.js["us"], capacity)[capacity]
+	must.True(t, rebuilt.After(c.created), must.Sprintf("the mirror was not made again after the failed delete:\n%s",
+		strings.Join(c.logs.lines("us", "federation: the mirror"), "\n")))
+	must.SliceEmpty(t, c.logs.lines("us", "[WARN]", "rebuilt within the heal interval", "stream="+capacity+" "))
+	waitFederation(t, func() error {
+		return checkMirrorHoldsSource(ctx, c.js["eu"], c.js["us"], capacity)
+	})
+}
+
 // A durable reset ahead by hand at the source, past the messages the mirror
 // still lacks, ends with a complete mirror: us's mirror of the config holds
 // every history key and current, whichever of NATS's own retry, the reset of

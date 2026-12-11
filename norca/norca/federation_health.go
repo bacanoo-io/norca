@@ -269,10 +269,13 @@ func (h *federationHealth) durable(logger log.Logger, stream, dst string, info *
 // reports whether the mirror may be rebuilt now. A loss counts only when
 // federationLossPasses passes in a row found the same subjects missing: a
 // pass with other missing subjects starts the count again, and a pass with
-// none clears it. A loss that counts rebuilds the mirror unless it was
-// rebuilt within federationHealInterval, by this health or as the mirror
-// records it (noteHeal). A rebuild is logged once at Warn
-// with the stream and the missing count (logger carries the source region).
+// none clears it. A loss that counts may rebuild the mirror unless it was
+// rebuilt within federationHealInterval, by this health (rebuilt) or as the
+// mirror records it (noteHeal). That answer is logged at Warn with the stream
+// and the missing count (logger carries the source region); it records
+// nothing, so a rebuild whose delete fails is tried again on the next pass
+// that finds the loss. Only rebuilt, once the delete succeeded, starts the
+// interval and the count again.
 // Inside the interval nothing is rebuilt, and a loss is logged once at Warn:
 // the first one that counts after the rebuild (the rebuild did not hold),
 // then each change of the missing subjects. A pass with none clears what was
@@ -302,9 +305,6 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 		return false
 	}
 	if l.healed.IsZero() || now.Sub(l.healed) >= federationHealInterval {
-		// Nothing is logged of the rebuilt mirror yet: a loss found in it is
-		// logged.
-		l.healed, l.warned, l.seen, l.passes = now, "", "", 0
 		logger.Warn("federation: the mirror lacks messages its source holds, rebuilding it from the first sequence",
 			"stream", stream, "missing", len(missing))
 		return true
@@ -318,6 +318,21 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 	}
 	logger.Debug("federation: the mirror still lacks messages its source holds", "stream", stream, "missing", len(missing))
 	return false
+}
+
+// rebuilt records that the mirror of stream was deleted at now to be rebuilt
+// for a lost message, after loss allowed it and the delete succeeded: the
+// heal interval runs from now, the count of passes starts again, and nothing
+// is logged of the rebuilt mirror yet, so a loss found in it is logged.
+func (h *federationHealth) rebuilt(stream string, now time.Time) {
+	h.l.Lock()
+	defer h.l.Unlock()
+	l := h.losses[stream]
+	if l == nil {
+		l = &federationLossState{}
+		h.losses[stream] = l
+	}
+	l.healed, l.warned, l.seen, l.passes = now, "", "", 0
 }
 
 // healedWithin returns the time of the last rebuild of the mirror of stream
@@ -686,7 +701,10 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 // A mirror with a lost message is rebuilt (deleted, then made again from the
 // first sequence by createFederationMirror, with the replicas of the pass and
 // the generation it recorded) when federationHealth.loss allows it, at most
-// once per federationHealInterval. The rebuilt mirror records the time of
+// once per federationHealInterval. The rebuild is recorded
+// (federationHealth.rebuilt) only once the delete succeeded: a delete that
+// fails is returned and records nothing, so the next pass that finds the loss
+// tries again. The rebuilt mirror records the time of
 // the rebuild (MetaFederationHealed), and the check reads it back from the
 // mirror (federationHealth.noteHeal), so a leader that did not make the
 // rebuild keeps the interval too.
@@ -759,8 +777,9 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		return nil
 	}
 	if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
-		return fmt.Errorf("deleting the federation mirror %s to rebuild it: %w", spec.Name, err)
+		return fmt.Errorf("deleting the federation mirror %s to rebuild it, the next pass tries again: %w", spec.Name, err)
 	}
+	s.federation.health.rebuilt(spec.Name, now)
 	return s.createFederationMirror(ctx, js, spec, replicas, mirror.Config.Metadata[bus.MetaFederationSourceGeneration], now, pass)
 }
 
