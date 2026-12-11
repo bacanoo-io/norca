@@ -353,9 +353,11 @@ func (p *FederationLinkPlan) Accounts(own string) FederationLinkAccounts {
 // FederationLinkMappings are the subject mappings configured on the account
 // FEDLINK of region own: the requests into the own domain become the local
 // JetStream API, which the imports of FEDLINK are keyed on. A leaf link adds
-// these mappings to FEDLINK when it connects, but an options reload replaces
-// the mappings of every account with the configured ones and adds the domain
-// mappings back only for accounts with JetStream, which FEDLINK has not.
+// these mappings to FEDLINK when it connects, and an options reload replaces
+// the mappings of every account with the configured ones; the embedded server
+// then adds the domain mappings back, to FEDLINK too. The configured mappings
+// are a defence: they keep the imports of FEDLINK reachable whatever that path
+// does.
 func FederationLinkMappings(own string) map[string]string {
 	api := "$JS." + FederationDomain(own) + ".API."
 	return map[string]string{
