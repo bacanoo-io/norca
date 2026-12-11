@@ -188,6 +188,19 @@ func TestController_ReportMetrics_ObjectTarget(t *testing.T) {
 		Target:    api.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"},
 		Values:    map[string]float64{"replication_lag_seconds": 15},
 	}, reports[0])
+
+	// A target naming both an object and a task group is an error of the
+	// caller: nothing is sent, rather than one of the two dropped.
+	for _, target := range []controller.MetricsTarget{
+		{Namespace: "prod", Object: object, Job: "orders"},
+		{Namespace: "prod", Object: object, Group: "worker"},
+		{Namespace: "prod", Object: object, Job: "orders", Group: "worker"},
+	} {
+		err := c.ReportMetrics(context.Background(), target, map[string]float64{"replication_lag_seconds": 15})
+		must.ErrorContains(t, err, "both an object and a task group")
+	}
+	must.Len(t, 1, b.Reports())
+	must.Eq(t, 1, b.Calls("ReportMetrics"))
 }
 
 // A throttled report says what it was for: the task group or the object.

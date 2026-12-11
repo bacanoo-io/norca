@@ -33,9 +33,10 @@ type ObjectRef struct {
 func (o ObjectRef) String() string { return o.Kind.String() + "/" + o.Name }
 
 // MetricsTarget names what the reported values belong to: the task group of a
-// job (Job and Group), or a custom object (Object, with no Job and Group). The
-// namespace of an object target is that of the object, and is ignored for an
-// object of a cluster-scoped kind.
+// job (Job and Group), or a custom object (Object, with no Job and Group;
+// ReportMetrics refuses a target that names both). The namespace of an object
+// target is that of the object, and is ignored for an object of a
+// cluster-scoped kind.
 type MetricsTarget struct {
 	Namespace string
 	Job       string
@@ -60,6 +61,10 @@ func WithTTL(ttl time.Duration) ReportOption {
 // second, so a controller that reports on every reconcile should expect it and
 // report again on its next pass.
 func (c *Controller) ReportMetrics(ctx context.Context, target MetricsTarget, values map[string]float64, opts ...ReportOption) error {
+	if target.Object != nil && (target.Job != "" || target.Group != "") {
+		return fmt.Errorf("metrics target %s names both an object and a task group (%s/%s)",
+			target.Object, target.Job, target.Group)
+	}
 	r := &api.MetricsReport{
 		Namespace: target.Namespace,
 		Target:    target.api(),
