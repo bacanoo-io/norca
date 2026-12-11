@@ -144,6 +144,30 @@ module('Acceptance | scaling', function (hooks) {
     );
   });
 
+  test('the policy page draws the series of a check on a reported value', async function (assert) {
+    seedScaling(server);
+    const policy = server.db.norcaScalingPolicies.findBy({
+      ID: 'policy-api-web',
+    });
+    server.db.norcaScalingPolicies.update(policy.id, {
+      Checks: [
+        { ...policy.Checks[0], Name: 'queue', Query: 'reported.queue_depth' },
+      ],
+    });
+    await visit('/scaling/policy-api-web?namespace=default');
+
+    assert.dom('[data-test-scaling-history]').exists();
+    const urls = server.pretender.handledRequests
+      .map((r) => r.url)
+      .filter((url) => url.includes('/v1/metrics/history'));
+    assert.ok(
+      urls.some((url) =>
+        url.includes('metric=norca.group.reported.queue_depth')
+      ),
+      'the series of the check is read'
+    );
+  });
+
   test('the policy is edited in the scaling block editor of its job', async function (assert) {
     seedScaling(server);
     server.create('namespace', { id: 'default' });

@@ -540,6 +540,7 @@ function routes() {
       return queryParams.reason === 'cooldown' && (i === 5 || i === 6) ? 1 : 0;
     }
     if (metric.startsWith('norca.group.app.')) return 10 + (i % 3);
+    if (metric.startsWith('norca.group.reported.')) return 20 + (i % 4);
     if (metric.endsWith('oom_kills')) return i === 3 ? 1 : 0;
     if (metric.endsWith('allocs_running')) return i < 10 ? 2 : 3;
     if (metric.endsWith('allocs_queued')) return 0;

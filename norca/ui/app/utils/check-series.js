@@ -14,6 +14,8 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
  * scaling policy reads, or null when it reads none the page can draw.
  *
  *   app.x, group.app.x   norca.group.app.x   (an application value)
+ *   reported.x,
+ *   group.reported.x     norca.group.reported.x (a value an operator reported)
  *   group.cpu            norca.group.cpu     (a usage series of the group)
  *   norca.cpu            norca.group.cpu     (the usage names of the
  *                                             plugin-based scaling)
@@ -34,14 +36,16 @@ export function checkSeries(metric) {
   }
   if (metric.startsWith('group.')) {
     rest = metric.slice('group.'.length);
-  } else if (metric.startsWith('app.')) {
+  } else if (metric.startsWith('app.') || metric.startsWith('reported.')) {
     rest = metric;
   } else {
     return null;
   }
-  const name = rest.startsWith('app.') ? rest.slice('app.'.length) : rest;
-  if (!NAME.test(name)) return null;
-  return rest.startsWith('app.')
-    ? `norca.group.app.${name}`
-    : `norca.group.${name}`;
+  for (const kind of ['app', 'reported']) {
+    if (rest.startsWith(`${kind}.`)) {
+      const name = rest.slice(kind.length + 1);
+      return NAME.test(name) ? `norca.group.${kind}.${name}` : null;
+    }
+  }
+  return NAME.test(rest) ? `norca.group.${rest}` : null;
 }

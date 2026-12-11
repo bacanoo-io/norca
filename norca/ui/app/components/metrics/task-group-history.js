@@ -44,7 +44,7 @@ const ALLOC_STATES = [
  * by state with the task restarts, and the right-sizing view (the 95th
  * percentile of the CPU peaks and the memory peak of the range against the
  * allocation). A chart per application value the allocations report (average
- * and peak per allocation).
+ * and peak per allocation) and per value an operator reported for the group.
  *
  *   <Metrics::TaskGroupHistory @namespace="default" @job="api" @group="web"
  *     @reservedCPU={{500}} @reservedMemory={{256}} />
@@ -54,6 +54,7 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   @tracked history = {};
   @tracked summary = null;
   @tracked apps = [];
+  @tracked reported = [];
   @tracked state = 'loading'; // loading, ready, disabled, forbidden, error
   @tracked error = null;
 
@@ -93,7 +94,8 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       const history = {};
       names.forEach((name, i) => (history[name] = results[i]));
       this.history = history;
-      this.apps = apps;
+      this.apps = apps.apps;
+      this.reported = apps.reported;
       this.summary = yield this.fetch('summary', {
         namespace: this.args.namespace,
         job: this.args.job,
@@ -107,35 +109,59 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
     }
   }
 
-  // The history of every application value of the group, read together.
+  // The history of every application value of the group and of every value an
+  // operator reported for it, read together.
   async loadApps(base) {
-    const names = await this.appNames();
-    const histories = await Promise.all(
-      names.map((name) =>
-        this.fetch('history', { ...base, metric: `norca.group.app.${name}` })
-      )
-    );
-    return names.map((name, i) => ({ name, history: histories[i] }));
+    const entry = await this.seriesEntry();
+    const read = (kind, names) =>
+      Promise.all(
+        names.map((name) =>
+          this.fetch('history', {
+            ...base,
+            metric: `norca.group.${kind}.${name}`,
+          })
+        )
+      );
+    const appNames = [...(entry?.App || [])].sort();
+    const reportedNames = [...(entry?.Reported || [])].sort();
+    const [appHistories, reportedHistories] = await Promise.all([
+      read('app', appNames),
+      read('reported', reportedNames),
+    ]);
+    return {
+      apps: appNames.map((name, i) => ({ name, history: appHistories[i] })),
+      reported: reportedNames.map((name, i) => ({
+        name,
+        history: reportedHistories[i],
+      })),
+    };
   }
 
-  // The names of the application values the group's allocations report, from
-  // the series list. A list the token may not read, or that fails, leaves the
-  // values out: the rest of the card does not depend on it.
-  async appNames() {
+  // The entry of the group in the series list, which names the values its
+  // allocations and operators report. A list the token may not read, or that
+  // fails, leaves the values out: the rest of the card does not depend on it.
+  async seriesEntry() {
     try {
       const series = await this.fetch('series');
       const { namespace, job, group } = this.args;
-      const entry = (series.Groups || []).find(
+      return (series.Groups || []).find(
         (g) => g.Namespace === namespace && g.JobID === job && g.Group === group
       );
-      return [...(entry?.App || [])].sort();
     } catch (e) {
-      return [];
+      return undefined;
     }
   }
 
   get appCharts() {
-    return this.apps
+    return this.valueCharts(this.apps);
+  }
+
+  get reportedCharts() {
+    return this.valueCharts(this.reported);
+  }
+
+  valueCharts(values) {
+    return values
       .filter((a) => (a.history?.Points || []).length)
       .map(({ name, history }) => {
         const avg = points(history);
@@ -183,7 +209,12 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   }
 
   get isEmpty() {
-    return !this.hasUsage && !this.hasAllocations && !this.appCharts.length;
+    return (
+      !this.hasUsage &&
+      !this.hasAllocations &&
+      !this.appCharts.length &&
+      !this.reportedCharts.length
+    );
   }
 
   // Swap only from the drivers that measure it: no points, no line.

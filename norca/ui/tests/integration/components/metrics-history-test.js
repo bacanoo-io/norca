@@ -256,6 +256,54 @@ module('Integration | Component | Metrics history', function (hooks) {
     );
   });
 
+  test('the task group history draws a chart per reported value', async function (assert) {
+    this.server.metricsGroups = [
+      {
+        Namespace: 'default',
+        JobID: 'api',
+        Group: 'web',
+        App: ['inflight'],
+        Reported: ['queue_depth', 'backlog'],
+        Scaled: false,
+      },
+      // another group's values are not drawn
+      {
+        Namespace: 'default',
+        JobID: 'api',
+        Group: 'worker',
+        Reported: ['jobs'],
+        Scaled: false,
+      },
+    ];
+    await render(taskGroup);
+    await waitFor('[data-test-reported-metric="queue_depth"]');
+
+    assert
+      .dom('[data-test-reported-metric="queue_depth"]')
+      .exists({ count: 1 });
+    assert.dom('[data-test-reported-metric="backlog"]').exists({ count: 1 });
+    assert.dom('[data-test-reported-metric="jobs"]').doesNotExist();
+    assert
+      .dom('[data-test-app-metric="inflight"]')
+      .exists({ count: 1 }, 'the application values are still drawn');
+    const urls = requests(this.server, '/v1/metrics/history');
+    assert.ok(
+      urls.some(
+        (url) =>
+          url.includes('metric=norca.group.reported.queue_depth') &&
+          url.includes('job=api') &&
+          url.includes('group=web')
+      ),
+      'the history of the value is read'
+    );
+  });
+
+  test('a group without reported values has no such chart', async function (assert) {
+    await render(taskGroup);
+    await waitFor('[data-test-usage-cpu]');
+    assert.dom('[data-test-reported-metric]').doesNotExist();
+  });
+
   test('a group without application values has no such chart', async function (assert) {
     await render(taskGroup);
     await waitFor('[data-test-usage-cpu]');

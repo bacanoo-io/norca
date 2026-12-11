@@ -12,6 +12,13 @@ module('Unit | Utility | check-series', function () {
     ['app.inflight', 'norca.group.app.inflight'],
     ['group.app.inflight', 'norca.group.app.inflight'],
     ['app.queue.depth', 'norca.group.app.queue.depth'],
+    // the values an operator reported for the group
+    ['reported.queue_depth', 'norca.group.reported.queue_depth'],
+    ['group.reported.queue_depth', 'norca.group.reported.queue_depth'],
+    ['reported.queue.depth', 'norca.group.reported.queue.depth'],
+    ['reported.queue_depth/web/api@default', null],
+    ['group.reported.queue_depth/web/api@default', null],
+    ['reported.', null],
     // the usage series of the group
     ['group.cpu', 'norca.group.cpu'],
     ['group.memory', 'norca.group.memory'],
