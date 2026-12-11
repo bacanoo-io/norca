@@ -608,8 +608,9 @@ func TestFederation_RegionDownKeepsMirrors(t *testing.T) {
 	})
 	must.Eq(t, sources, marks, must.Sprint("the sources of ap after its restart"))
 
-	ack, err := backJS.Publish(ctx, bus.FederationCapacitySubject("ap"), []byte("ap is back"))
-	must.NoError(t, err)
+	// The reload that sets ap's remote to the hub closes the connection of
+	// backJS; the publish waits for ap's link and tries again with one ID.
+	ack := bus.TestPublish(t, back.bus, backJS, bus.FederationCapacitySubject("ap"), []byte("ap is back"), 1)
 	must.Eq(t, uint64(2), ack.Sequence)
 	waitFederation(t, func() error {
 		for _, region := range followers {

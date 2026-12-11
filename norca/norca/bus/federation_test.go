@@ -382,9 +382,10 @@ func TestFederation_AccountSurvivesReload(t *testing.T) {
 	js, err := jetstream.New(nc)
 	must.NoError(t, err)
 	createStream(t, js, jetstream.StreamConfig{Name: "KEEP", Subjects: []string{"keep.>"}, Replicas: 2})
+	// The create returns before the leader of the R2 stream, which may be
+	// the other server, brought its interest to the server of nc.
 	for range 3 {
-		_, err := js.Publish(t.Context(), "keep.a", []byte("x"))
-		must.NoError(t, err)
+		TestPublish(t, servers[1], js, "keep.a", []byte("x"), 0)
 	}
 
 	// NATS closes the connections of the server being reloaded; this one
