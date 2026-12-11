@@ -403,6 +403,8 @@ func TestUsageCollector_SeedReported(t *testing.T) {
 	bad.setActive(true, 5*time.Minute, start)
 	seed.Reported = map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: math.NaN()}, "Bad": {Avg: 1}}
 	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
+	// A seed that takes nothing leaves no empty entry behind.
+	must.Eq(t, 0, bad.numGroups())
 }
 
 // A seeded value keeps the time and the time to live of the newest report the

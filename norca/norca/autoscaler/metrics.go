@@ -298,17 +298,26 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	cutoff := now.UnixNano() - int64(c.window)
 	oldest := c.started
 	used := 0
-	// groupOf returns the entry of a target, adding it when there is room.
-	groupOf := func(key targetKey) *groupUsage {
+	// groupOf returns the entry of a target, adding it when there is room;
+	// added tells that it is new.
+	groupOf := func(key targetKey) (gu *groupUsage, added bool) {
 		gu, ok := c.groups[key]
 		if !ok {
 			if len(c.groups) >= maxUsageGroups {
-				return nil
+				return nil, false
 			}
 			gu = &groupUsage{}
 			c.groups[key] = gu
+			added = true
 		}
-		return gu
+		return gu, added
+	}
+	// release drops an entry the seed added but did not fill: a seed whose
+	// values are all refused leaves no empty entry behind.
+	release := func(key targetKey, added, took bool) {
+		if added && !took {
+			delete(c.groups, key)
+		}
 	}
 	for _, s := range seeds {
 		g := s.Usage
@@ -340,11 +349,13 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				continue
 			}
 			tk := targetKey{kind: targetKindObject, namespace: key.Namespace, job: key.Kind, group: key.Name}
-			gu := groupOf(tk)
+			gu, added := groupOf(tk)
 			if gu == nil {
 				continue
 			}
-			if gu.seedReported(width, cutoff, c.started, end, inProgress, s.Objects[key], s.ObjectsLast[key]) {
+			took := gu.seedReported(width, cutoff, c.started, end, inProgress, s.Objects[key], s.ObjectsLast[key])
+			release(tk, added, took)
+			if took {
 				taken = true
 				if s.At.After(gu.last) {
 					gu.last = s.At
@@ -356,7 +367,8 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			if ns == "" {
 				ns = structs.DefaultNamespace
 			}
-			if gu := groupOf(targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}); gu != nil {
+			gk := targetKey{namespace: ns, job: g.JobID, group: g.TaskGroup}
+			if gu, added := groupOf(gk); gu != nil {
 				groupTaken := false
 				// A window with application values only has no group samples:
 				// it adds no resource sample.
@@ -370,6 +382,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				if gu.seedReported(width, cutoff, c.started, end, inProgress, s.Reported, s.ReportedLast) {
 					groupTaken = true
 				}
+				release(gk, added, groupTaken)
 				if groupTaken {
 					taken = true
 					if s.At.After(gu.last) {
