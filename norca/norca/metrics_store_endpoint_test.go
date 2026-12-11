@@ -625,10 +625,10 @@ func TestMetricsStore_SeriesListsReportedNames(t *testing.T) {
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 	codec := rpcClient(t, s)
-	toks := metricsStoreACLTokens(t, s, "default", "prod")
+	toks := metricsStoreACLTokens(t, s, "default", "prod", "other")
 
 	at := time.Now().Add(-time.Minute)
-	reported := func(ns, group string, values map[string]float64) *structs.ReportedMetrics {
+	reported :=func(ns, group string, values map[string]float64) *structs.ReportedMetrics {
 		return &structs.ReportedMetrics{Namespace: ns,
 			Target: structs.MetricsTarget{Job: "api", Group: group}, Values: values}
 	}
@@ -647,11 +647,14 @@ func TestMetricsStore_SeriesListsReportedNames(t *testing.T) {
 	must.Eq(t, "default", groups[0].Namespace)
 	must.Eq(t, []string{"backlog", "queue_depth"}, groups[0].Reported)
 
-	// A token without read-job in a namespace does not see its names.
+	// A token sees the names of the namespaces it may read jobs of only.
 	groups = list(toks["prod"])
 	must.Len(t, 1, groups)
 	must.Eq(t, "prod", groups[0].Namespace)
 	must.Eq(t, []string{"secret_rate"}, groups[0].Reported)
+
+	// A token that reads jobs in no namespace of the groups sees none.
+	must.SliceEmpty(t, list(toks["other"]))
 }
 
 func TestMetricsStore_HistoryAppMetric(t *testing.T) {
