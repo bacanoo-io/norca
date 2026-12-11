@@ -772,6 +772,82 @@ func TestDeployment_ScalingNamespace_SteerOnlyARevert(t *testing.T) {
 	notDenied(fail(armed, readOtherToken.SecretID))
 }
 
+// TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed checks that Job.Stable
+// needs the rights of a registration for the version a revert would register
+// only when a revert can follow from it: the job's current version, or an
+// active deployment of the job, has auto_revert. A later registration that
+// arms auto_revert is checked against the revert target of its own time.
+func TestJobEndpoint_ScalingNamespace_StableOnlyWhenArmed(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token}
+	}
+	registerJob := func(j *structs.Job, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Register",
+			&structs.JobRegisterRequest{Job: j.Copy(), WriteRequest: write(token)}, &structs.JobRegisterResponse{})
+	}
+	stable := func(j *structs.Job, version uint64, mark bool, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Stable", &structs.JobStabilityRequest{
+			JobID: j.ID, JobVersion: version, Stable: mark, WriteRequest: write(token),
+		}, &structs.JobStabilityResponse{})
+	}
+	denied := func(j *structs.Job) string {
+		return `Permission denied: the automatic revert of job "` + j.ID + `" would register version 0 again: ` +
+			`scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+	}
+	armed := func(j *structs.Job) *structs.Job {
+		out := j.Copy()
+		out.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+		out.TaskGroups[0].Update.AutoRevert = true
+		return out
+	}
+
+	// Version 0 reads the other namespace, version 1 does not; neither has
+	// auto_revert, and nothing is stable yet.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	must.NoError(t, registerJob(job, readOtherToken.SecretID))
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	must.NoError(t, registerJob(job, submitToken.SecretID))
+
+	// Nothing reverts: marking version 0 stable needs no more than submit-job.
+	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
+
+	// The registration that arms auto_revert is checked against that target.
+	mustForbidden(t, registerJob(armed(job), submitToken.SecretID), denied(job))
+	must.NoError(t, registerJob(armed(job), readOtherToken.SecretID))
+
+	// With an armed current version, Job.Stable is checked. Marking version
+	// 0 puts a copy of it in the job's place in the state store; the newest
+	// version, the armed one, still counts.
+	must.NoError(t, stable(job, 0, false, readOtherToken.SecretID))
+	mustForbidden(t, stable(job, 0, true, submitToken.SecretID), denied(job))
+
+	// With an unarmed current version but an active deployment with
+	// auto_revert, too; once the deployment is no longer active, not.
+	must.NoError(t, registerJob(job, submitToken.SecretID))
+	stored, err := st.JobByID(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	index, err := st.LatestIndex()
+	must.NoError(t, err)
+	d := mock.Deployment()
+	d.Namespace, d.JobID, d.JobVersion, d.JobCreateIndex = job.Namespace, job.ID, stored.Version, stored.CreateIndex
+	d.TaskGroups["web"].AutoRevert = true
+	must.NoError(t, st.UpsertDeployment(index+1, d))
+	mustForbidden(t, stable(job, 0, true, submitToken.SecretID), denied(job))
+
+	failed := d.Copy()
+	failed.Status = structs.DeploymentStatusFailed
+	must.NoError(t, st.UpsertDeployment(index+2, failed))
+	must.NoError(t, stable(job, 0, true, submitToken.SecretID))
+}
+
 // TestJobEndpoint_Scale_SteerTheRevert checks that a Job.Scale that starts a
 // deployment of a version with auto_revert, a scale up of a group with no
 // allocation of the version, needs the rights of a registration for the

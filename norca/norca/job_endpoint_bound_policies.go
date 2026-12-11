@@ -304,6 +304,39 @@ func failureReverts(d *structs.Deployment) revertCheck {
 	}
 }
 
+// stabilityReverts is the revertCheck of Job.Stable: the flags choose the
+// version a revert registers, and a revert can follow when the job's
+// current version has auto_revert, or an active deployment of the job has
+// it (a deployment of an older version may still run). Otherwise no revert
+// can follow from the flags alone: a later registration or scale that arms
+// auto_revert is checked against the revert target of its own time. The
+// current version is both the job as stored and its newest version: marking
+// an older version stores a copy of it in the job's place.
+func stabilityReverts(snap *state.StateSnapshot) revertCheck {
+	return func(job *structs.Job) (bool, error) {
+		if armsAutoRevert(job) {
+			return true, nil
+		}
+		versions, err := snap.JobVersionsByID(nil, job.Namespace, job.ID)
+		if err != nil {
+			return false, err
+		}
+		if len(versions) > 0 && armsAutoRevert(versions[0]) {
+			return true, nil
+		}
+		deployments, err := snap.DeploymentsByJobID(nil, job.Namespace, job.ID, true)
+		if err != nil {
+			return false, err
+		}
+		for _, d := range deployments {
+			if d.Active() && deploymentAutoReverts(d) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+}
+
 // deploymentAutoReverts reports whether a group of the deployment has
 // auto_revert in its state.
 func deploymentAutoReverts(d *structs.Deployment) bool {

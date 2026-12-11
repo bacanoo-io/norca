@@ -827,7 +827,7 @@ func (j *Job) Stable(args *structs.JobStabilityRequest, reply *structs.JobStabil
 	// (Norca, JOG-17).
 	mark := &stabilityMark{version: args.JobVersion, stable: args.Stable}
 	if err := j.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), args.RequestNamespace(), args.JobID,
-		mark, nil); err != nil {
+		mark, stabilityReverts(snap)); err != nil {
 		return err
 	}
 
