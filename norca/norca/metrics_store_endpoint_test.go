@@ -618,6 +618,42 @@ func TestMetricsStore_SeriesListsAppNames(t *testing.T) {
 	must.Len(t, 1, list(toks["prod"]))
 }
 
+func TestMetricsStore_SeriesListsReportedNames(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	toks := metricsStoreACLTokens(t, s, "default", "prod")
+
+	at := time.Now().Add(-time.Minute)
+	reported := func(ns, group string, values map[string]float64) *structs.ReportedMetrics {
+		return &structs.ReportedMetrics{Namespace: ns,
+			Target: structs.MetricsTarget{Job: "api", Group: group}, Values: values}
+	}
+	must.True(t, s.metricsStore.IngestReported(reported("default", "web", map[string]float64{"queue_depth": 7, "backlog": 2}), at, 1))
+	must.True(t, s.metricsStore.IngestReported(reported("prod", "web", map[string]float64{"secret_rate": 1}), at, 2))
+
+	list := func(tok string) []*structs.MetricsGroup {
+		var resp structs.MetricsSeriesResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "default", AuthToken: tok},
+		}, &resp))
+		return resp.Groups
+	}
+	groups := list(toks["default"])
+	must.Len(t, 1, groups)
+	must.Eq(t, "default", groups[0].Namespace)
+	must.Eq(t, []string{"backlog", "queue_depth"}, groups[0].Reported)
+
+	// A token without read-job in a namespace does not see its names.
+	groups = list(toks["prod"])
+	must.Len(t, 1, groups)
+	must.Eq(t, "prod", groups[0].Namespace)
+	must.Eq(t, []string{"secret_rate"}, groups[0].Reported)
+}
+
 func TestMetricsStore_HistoryAppMetric(t *testing.T) {
 	ci.Parallel(t)
 

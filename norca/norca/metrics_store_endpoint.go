@@ -211,7 +211,7 @@ func (m *MetricsStore) Series(args *structs.MetricsSeriesRequest, reply *structs
 		if aclObj == nil || aclObj.AllowNsOp(g.Key.Namespace, acl.NamespaceCapabilityReadJob) {
 			reply.Groups = append(reply.Groups, &structs.MetricsGroup{
 				Namespace: g.Key.Namespace, JobID: g.Key.Job, Group: g.Key.Group,
-				App: g.App, Scaled: store.Scaled(g.Key),
+				App: g.App, Reported: g.Reported, Scaled: store.Scaled(g.Key),
 			})
 		}
 	}

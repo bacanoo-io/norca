@@ -108,13 +108,15 @@ type MetricsSeriesResponse struct {
 }
 
 // MetricsGroup is a task group with series. App names its application
-// values (history metric norca.group.app.<name>), Scaled says a scaling policy
-// targets the group.
+// values (history metric norca.group.app.<name>), Reported the values an
+// operator reported for it (norca.group.reported.<name>), Scaled says a scaling
+// policy targets the group.
 type MetricsGroup struct {
 	Namespace string
 	JobID     string
 	Group     string
 	App       []string `json:",omitempty"`
+	Reported  []string `json:",omitempty"`
 	Scaled    bool
 }
 
