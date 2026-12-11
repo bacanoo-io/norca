@@ -700,18 +700,11 @@ func TestUsageCollector_Seed(t *testing.T) {
 	must.Eq(t, 0, idle.seed(start, seeds))
 }
 
-// TestUsageCollector_SeedWindowInProgressAddsNoUsage checks that the store
-// window in progress when the collector started gives no usage or application
-// value: the store took reports in it that the collector takes live too, and
-// a sum such as the OOM kills would count them twice.
-func TestUsageCollector_SeedWindowInProgressAddsNoUsage(t *testing.T) {
-	ci.Parallel(t)
-
-	start := time.Unix(1_700_000_000, 0)
-	c := newUsageCollector()
-	c.setActive(true, 5*time.Minute, start)
-	key := webKey("api")
-
+// inProgressSeeds returns a full window of store seeds of api/web before
+// start (cpu 40, inflight 10, no OOM kills), and last the store window in
+// progress at start (it began before start and ends after it) with cpu 90,
+// inflight 500 and 2 OOM kills.
+func inProgressSeeds(start time.Time) []UsageSeed {
 	group := func(cpu, inflight float64, kills int) *structs.TaskGroupUsage {
 		r := appReport("api", "web", 1, cpu, map[string]structs.AppUsageValue{
 			"inflight": {Avg: inflight, Max: inflight, Samples: 1},
@@ -723,18 +716,36 @@ func TestUsageCollector_SeedWindowInProgressAddsNoUsage(t *testing.T) {
 	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
 		seeds = append(seeds, UsageSeed{At: start.Add(-ago), End: start.Add(-ago + 30*time.Second), Usage: group(40, 10, 0)})
 	}
-	// The window in progress: it began before the start and ends after it.
-	seeds = append(seeds, UsageSeed{At: start.Add(-10 * time.Second), End: start.Add(20 * time.Second), Usage: group(90, 500, 2)})
-	must.Eq(t, 10, c.seed(start, seeds))
+	return append(seeds, UsageSeed{At: start.Add(-10 * time.Second), End: start.Add(20 * time.Second), Usage: group(90, 500, 2)})
+}
 
-	// The report the store also had in that window arrives live.
-	now := start.Add(5 * time.Second)
+// TestUsageCollector_SeedWindowInProgressAfterLiveReport checks that the
+// store window in progress when the collector started gives no usage or
+// application value for a group the collector already took a live report of:
+// the store holds that report too, and a sum such as the OOM kills would
+// count it twice.
+func TestUsageCollector_SeedWindowInProgressAfterLiveReport(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+
+	// A report arrives live before the seed is read; the store took it in
+	// the window in progress too.
 	live := appReport("api", "web", 1, 40, map[string]structs.AppUsageValue{
 		"inflight": {Avg: 10, Max: 10, Samples: 1},
 	})
 	live.Groups[0].OOMKills = 2
-	c.record(now, live)
+	c.record(start, live)
+	// The oldest seed has the slot of the live report's bucket in the ring,
+	// which holds newer data, so nine full windows are taken; the window in
+	// progress is not.
+	must.Eq(t, 9, c.seed(start, inProgressSeeds(start)))
 
+	// A full window after the oldest seed taken.
+	now := start.Add(30 * time.Second)
 	kills, err := c.queryKills(now, key, now.Add(-5*time.Minute), now)
 	must.NoError(t, err)
 	must.Eq(t, 2.0, kills)
@@ -744,6 +755,45 @@ func TestUsageCollector_SeedWindowInProgressAddsNoUsage(t *testing.T) {
 	app, err := c.queryApp(now, key, "inflight", now.Add(-5*time.Minute), now)
 	must.NoError(t, err)
 	must.Eq(t, 10.0, app.max)
+}
+
+// TestUsageCollector_SeedWindowInProgressWithoutLiveReport checks the usual
+// case of a new leader: the seed is read right after the collector started,
+// before any live report of the group. The store window in progress holds
+// reports the collector never takes live, so it is seeded: nothing of it is
+// lost, and a live report after the seed counts once.
+func TestUsageCollector_SeedWindowInProgressWithoutLiveReport(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+
+	now := start
+	must.Eq(t, 11, c.seed(now, inProgressSeeds(start)))
+
+	kills, err := c.queryKills(now, key, now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 2.0, kills)
+	agg, err := c.query(now, key, usageCPUPercent, now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 90.0, agg.max)
+	app, err := c.queryApp(now, key, "inflight", now.Add(-5*time.Minute), now)
+	must.NoError(t, err)
+	must.Eq(t, 500.0, app.max)
+
+	// A report after the seed was read is not in it: its OOM kill adds to
+	// the seeded ones.
+	later := start.Add(15 * time.Second)
+	live := appReport("api", "web", 1, 40, map[string]structs.AppUsageValue{
+		"inflight": {Avg: 10, Max: 10, Samples: 1},
+	})
+	live.Groups[0].OOMKills = 1
+	c.record(later, live)
+	kills, err = c.queryKills(later, key, later.Add(-5*time.Minute), later)
+	must.NoError(t, err)
+	must.Eq(t, 3.0, kills)
 }
 
 // TestUsageAPM_History checks when the built-in metrics are read from the
