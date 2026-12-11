@@ -298,6 +298,41 @@ module('Integration | Component | Metrics history', function (hooks) {
     );
   });
 
+  const valueGroup = {
+    Namespace: 'default',
+    JobID: 'api',
+    Group: 'web',
+    App: ['inflight'],
+    Reported: ['queue_depth', 'backlog'],
+    Scaled: false,
+  };
+
+  test('a reported value whose history fails leaves the other charts drawn', async function (assert) {
+    this.server.metricsGroups = [valueGroup];
+    this.server.metricsFailing = ['norca.group.reported.queue_depth'];
+    await render(taskGroup);
+    await waitFor('[data-test-reported-metric="backlog"]');
+
+    assert.dom('[data-test-usage-error]').doesNotExist();
+    assert.dom('[data-test-usage-cpu]').exists('the usage charts stay');
+    assert.dom('[data-test-app-metric="inflight"]').exists({ count: 1 });
+    assert.dom('[data-test-reported-metric="backlog"]').exists({ count: 1 });
+    assert.dom('[data-test-reported-metric="queue_depth"]').doesNotExist();
+  });
+
+  test('an application value whose history fails leaves the other charts drawn', async function (assert) {
+    this.server.metricsGroups = [valueGroup];
+    this.server.metricsFailing = ['norca.group.app.inflight'];
+    await render(taskGroup);
+    await waitFor('[data-test-reported-metric="queue_depth"]');
+
+    assert.dom('[data-test-usage-error]').doesNotExist();
+    assert.dom('[data-test-usage-cpu]').exists('the usage charts stay');
+    assert.dom('[data-test-app-metric="inflight"]').doesNotExist();
+    assert.dom('[data-test-reported-metric="queue_depth"]').exists();
+    assert.dom('[data-test-reported-metric="backlog"]').exists();
+  });
+
   test('a group without reported values has no such chart', async function (assert) {
     await render(taskGroup);
     await waitFor('[data-test-usage-cpu]');

@@ -583,6 +583,9 @@ function routes() {
     if (server.metricsStoreEnabled === false) {
       return { Enabled: false, Metric: metric, Step: 0, Points: [] };
     }
+    if ((server.metricsFailing ?? []).includes(metric)) {
+      return new Response(500, {}, 'the history could not be read');
+    }
     if (metricsWithoutPoints().includes(metric)) {
       return {
         Enabled: true,

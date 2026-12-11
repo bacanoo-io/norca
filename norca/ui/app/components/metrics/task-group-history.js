@@ -113,8 +113,10 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   // operator reported for it, read together.
   async loadApps(base) {
     const entry = await this.seriesEntry();
-    const read = (kind, names) =>
-      Promise.all(
+    // A value whose history cannot be read is left out on its own: the usage
+    // charts and the other values stay.
+    const read = async (kind, names) => {
+      const settled = await Promise.allSettled(
         names.map((name) =>
           this.fetch('history', {
             ...base,
@@ -122,19 +124,18 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
           })
         )
       );
-    const appNames = [...(entry?.App || [])].sort();
-    const reportedNames = [...(entry?.Reported || [])].sort();
-    const [appHistories, reportedHistories] = await Promise.all([
-      read('app', appNames),
-      read('reported', reportedNames),
-    ]);
-    return {
-      apps: appNames.map((name, i) => ({ name, history: appHistories[i] })),
-      reported: reportedNames.map((name, i) => ({
-        name,
-        history: reportedHistories[i],
-      })),
+      return names
+        .map((name, i) => ({
+          name,
+          history: settled[i].status === 'fulfilled' ? settled[i].value : null,
+        }))
+        .filter((value) => value.history);
     };
+    const [apps, reported] = await Promise.all([
+      read('app', [...(entry?.App || [])].sort()),
+      read('reported', [...(entry?.Reported || [])].sort()),
+    ]);
+    return { apps, reported };
   }
 
   // The entry of the group in the series list, which names the values its
