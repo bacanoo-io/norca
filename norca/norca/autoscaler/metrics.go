@@ -229,7 +229,7 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 		if g.Samples > 0 {
 			gu.addResources(slot, start, g)
 		}
-		gu.addApp(slot, start, g.App)
+		gu.addApp(slot, start, nowNano-int64(c.window), g.App)
 	}
 
 	if now.Sub(c.lastSweep) >= c.window {
@@ -289,7 +289,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			gu.addResources(slot, start, g)
 			taken = true
 		}
-		if gu.addApp(slot, start, g.App) {
+		if gu.addApp(slot, start, now.UnixNano()-int64(c.window), g.App) {
 			taken = true
 		}
 		if !taken {
@@ -314,7 +314,9 @@ func (c *usageCollector) sweepLocked(now time.Time) {
 	for key, gu := range c.groups {
 		if now.Sub(gu.last) > c.window {
 			delete(c.groups, key)
+			continue
 		}
+		gu.dropStaleApp(now.UnixNano() - int64(c.window))
 	}
 	metrics.SetGauge([]string{"autoscaler", "usage", "groups"}, float32(len(c.groups)))
 }
@@ -401,8 +403,11 @@ func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage)
 // addApp adds the application values of a report to their rings, each
 // weighted by its own samples. A name that is not valid, a value without a
 // read or that is not a number, and a name beyond the limit per group are
-// left out. It reports whether a value was added.
-func (gu *groupUsage) addApp(slot, start int64, app map[string]structs.AppUsageValue) bool {
+// left out. When the limit is reached, the rings of names that did not report
+// since cutoff (Unix nanoseconds) are freed first, so the names of a new job
+// version are not refused while old names hold the slots. It reports whether a
+// value was added.
+func (gu *groupUsage) addApp(slot, start, cutoff int64, app map[string]structs.AppUsageValue) bool {
 	added := false
 	for name, v := range app {
 		if !structs.ValidAppMetricName(name) || v.Samples <= 0 ||
@@ -412,21 +417,41 @@ func (gu *groupUsage) addApp(slot, start int64, app map[string]structs.AppUsageV
 		ring, ok := gu.app[name]
 		if !ok {
 			if len(gu.app) >= structs.MaxAppMetricsPerGroup {
-				continue
+				gu.dropStaleApp(cutoff)
+				if len(gu.app) >= structs.MaxAppMetricsPerGroup {
+					continue
+				}
 			}
+			// A new ring is empty: its bucket takes the value.
+			ring = &valueRing{}
+			ring.add(slot, start, v)
 			if gu.app == nil {
 				gu.app = map[string]*valueRing{}
 			}
-			ring = &valueRing{}
 			gu.app[name] = ring
+			added = true
+			continue
 		}
-		before := ring.buckets[slot].start
-		ring.add(slot, start, v)
-		if before <= start {
+		if ring.buckets[slot].start <= start {
+			ring.add(slot, start, v)
 			added = true
 		}
 	}
 	return added
+}
+
+// dropStaleApp frees the rings whose newest bucket starts before cutoff
+// (Unix nanoseconds).
+func (gu *groupUsage) dropStaleApp(cutoff int64) {
+	for name, ring := range gu.app {
+		var newest int64
+		for i := range ring.buckets {
+			newest = max(newest, ring.buckets[i].start)
+		}
+		if newest < cutoff {
+			delete(gu.app, name)
+		}
+	}
 }
 
 // queryApp aggregates one application value of a task group received in

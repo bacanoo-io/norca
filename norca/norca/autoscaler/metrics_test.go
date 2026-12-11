@@ -480,6 +480,59 @@ func TestUsageCollector_AppWeightedBySamplesPerName(t *testing.T) {
 	must.Eq(t, structs.MaxAppMetricsPerGroup, len(c.groups[moreKey].app))
 }
 
+// TestUsageCollector_StaleAppNamesFreed checks that the rings of names that
+// no longer report are freed while the group lives on, so a new job version
+// that includes other names is not refused by the limit per group.
+func TestUsageCollector_StaleAppNamesFreed(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	clock.Advance(time.Minute)
+	key := webKey("api")
+
+	names := func(prefix string, n int) map[string]structs.AppUsageValue {
+		m := map[string]structs.AppUsageValue{}
+		for i := 0; i < n; i++ {
+			m[fmt.Sprintf("%s%02d", prefix, i)] = structs.AppUsageValue{Avg: 5, Max: 6, Samples: 1}
+		}
+		return m
+	}
+
+	// The group fills its limit with the old names.
+	c.record(clock.Now(), appReport("api", "web", 1, 1, names("old", structs.MaxAppMetricsPerGroup)))
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(c.groups[key].app))
+
+	// Within the window the limit still holds.
+	clock.Advance(30 * time.Second)
+	c.record(clock.Now(), appReport("api", "web", 1, 1, names("new", 1)))
+	from, to := clock.Now().Add(-time.Minute), clock.Now()
+	_, err := c.queryApp(clock.Now(), key, "new00", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// Past the window the old names are stale: the new ones take their slots.
+	clock.Advance(45 * time.Second)
+	c.record(clock.Now(), appReport("api", "web", 1, 1, names("new", structs.MaxAppMetricsPerGroup)))
+	from, to = clock.Now().Add(-time.Minute), clock.Now()
+	for i := 0; i < structs.MaxAppMetricsPerGroup; i++ {
+		_, err := c.queryApp(clock.Now(), key, fmt.Sprintf("new%02d", i), from, to)
+		must.NoError(t, err)
+	}
+	_, err = c.queryApp(clock.Now(), key, "old00", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// The sweep frees stale names without a cap being hit; a name that keeps
+	// reporting stays.
+	clock.Advance(70 * time.Second)
+	c.record(clock.Now(), appReport("api", "web", 1, 1, names("new", 2)))
+	clock.Advance(70 * time.Second)
+	c.record(clock.Now(), appReport("api", "web", 1, 1, names("new", 1)))
+	must.Eq(t, 1, len(c.groups[key].app))
+	_, ok := c.groups[key].app["new00"]
+	must.True(t, ok)
+}
+
 // TestUsageCollector_SeedApp checks that application values of the metrics
 // store fill the ring of a new leader: a full window of seeds answers at
 // once, and a window that has app values only (the group has no samples) is
