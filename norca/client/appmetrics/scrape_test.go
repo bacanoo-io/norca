@@ -132,6 +132,38 @@ func TestScraper_ReadsJSON(t *testing.T) {
 	require.Equal(t, 3.0, got["queue_depth"].Value)
 }
 
+func TestScraper_TransportHasNoProxy(t *testing.T) {
+	tr, ok := NewScraper(time.Second).client.Transport.(*http.Transport)
+	require.True(t, ok, "the scraper must use its own *http.Transport")
+	require.Nil(t, tr.Proxy)
+}
+
+func TestScraper_TrickledBodyTimesOut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("queue_depth 7\n"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	start := time.Now()
+	got, err := NewScraper(time.Second).Read(context.Background(), Target{
+		URL: srv.URL, Format: structs.AppMetricsFormatPrometheus,
+		Include: map[string]struct{}{"queue_depth": {}},
+	})
+	require.Error(t, err)
+	require.Nil(t, got)
+	require.Less(t, time.Since(start), 1500*time.Millisecond)
+}
+
+func TestNewScraper_NonPositiveTimeoutStillBounds(t *testing.T) {
+	for _, d := range []time.Duration{0, -time.Second} {
+		require.Greater(t, NewScraper(d).client.Timeout, time.Duration(0))
+	}
+}
+
 func TestScraper_IgnoresProxy(t *testing.T) {
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	t.Setenv("http_proxy", "http://127.0.0.1:1")

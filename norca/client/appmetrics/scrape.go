@@ -96,8 +96,15 @@ type Scraper struct {
 	client *http.Client
 }
 
-// NewScraper returns a Scraper whose reads each take at most timeout.
+// defaultReadTimeout bounds a read when the caller gives no positive timeout.
+const defaultReadTimeout = 5 * time.Second
+
+// NewScraper returns a Scraper whose reads each take at most timeout. A
+// timeout that is not positive means defaultReadTimeout.
 func NewScraper(timeout time.Duration) *Scraper {
+	if timeout <= 0 {
+		timeout = defaultReadTimeout
+	}
 	tr := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
