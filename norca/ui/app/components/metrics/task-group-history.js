@@ -113,8 +113,8 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   // operator reported for it, read together.
   async loadApps(base) {
     const entry = await this.seriesEntry();
-    // A value whose history cannot be read is left out on its own: the usage
-    // charts and the other values stay.
+    // A value whose history cannot be read fails on its own, with its error:
+    // the usage charts and the other values stay.
     const read = async (kind, names) => {
       const settled = await Promise.allSettled(
         names.map((name) =>
@@ -124,12 +124,11 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
           })
         )
       );
-      return names
-        .map((name, i) => ({
-          name,
-          history: settled[i].status === 'fulfilled' ? settled[i].value : null,
-        }))
-        .filter((value) => value.history);
+      return names.map((name, i) =>
+        settled[i].status === 'fulfilled'
+          ? { name, history: settled[i].value }
+          : { name, error: settled[i].reason?.message || 'unknown error' }
+      );
     };
     const [apps, reported] = await Promise.all([
       read('app', [...(entry?.App || [])].sort()),
@@ -159,6 +158,15 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
 
   get reportedCharts() {
     return this.valueCharts(this.reported);
+  }
+
+  // The application and reported values whose history could not be read.
+  get appErrors() {
+    return this.apps.filter((a) => a.error);
+  }
+
+  get reportedErrors() {
+    return this.reported.filter((a) => a.error);
   }
 
   valueCharts(values) {
@@ -214,7 +222,9 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       !this.hasUsage &&
       !this.hasAllocations &&
       !this.appCharts.length &&
-      !this.reportedCharts.length
+      !this.reportedCharts.length &&
+      !this.appErrors.length &&
+      !this.reportedErrors.length
     );
   }
 

@@ -307,7 +307,7 @@ module('Integration | Component | Metrics history', function (hooks) {
     Scaled: false,
   };
 
-  test('a reported value whose history fails leaves the other charts drawn', async function (assert) {
+  test('a reported value whose history fails says so and leaves the other charts drawn', async function (assert) {
     this.server.metricsGroups = [valueGroup];
     this.server.metricsFailing = ['norca.group.reported.queue_depth'];
     await render(taskGroup);
@@ -318,9 +318,15 @@ module('Integration | Component | Metrics history', function (hooks) {
     assert.dom('[data-test-app-metric="inflight"]').exists({ count: 1 });
     assert.dom('[data-test-reported-metric="backlog"]').exists({ count: 1 });
     assert.dom('[data-test-reported-metric="queue_depth"]').doesNotExist();
+    assert
+      .dom('[data-test-reported-metric-error="queue_depth"]')
+      .exists({ count: 1 }, 'the failed value is named')
+      .includesText('queue_depth')
+      .includesText('The history could not be read');
+    assert.dom('[data-test-reported-metric-error="backlog"]').doesNotExist();
   });
 
-  test('an application value whose history fails leaves the other charts drawn', async function (assert) {
+  test('an application value whose history fails says so and leaves the other charts drawn', async function (assert) {
     this.server.metricsGroups = [valueGroup];
     this.server.metricsFailing = ['norca.group.app.inflight'];
     await render(taskGroup);
@@ -329,8 +335,36 @@ module('Integration | Component | Metrics history', function (hooks) {
     assert.dom('[data-test-usage-error]').doesNotExist();
     assert.dom('[data-test-usage-cpu]').exists('the usage charts stay');
     assert.dom('[data-test-app-metric="inflight"]').doesNotExist();
+    assert
+      .dom('[data-test-app-metric-error="inflight"]')
+      .exists({ count: 1 }, 'the failed value is named')
+      .includesText('inflight');
     assert.dom('[data-test-reported-metric="queue_depth"]').exists();
     assert.dom('[data-test-reported-metric="backlog"]').exists();
+  });
+
+  test('a group whose only value fails shows the failure, not an empty history', async function (assert) {
+    this.server.metricsGroups = [
+      { ...valueGroup, App: [], Reported: ['queue_depth'] },
+    ];
+    this.server.metricsFailing = ['norca.group.reported.queue_depth'];
+    this.server.metricsWithoutPoints = [
+      'cpu_mhz',
+      'cpu_throttled',
+      'memory_mb',
+      'memory_cache_mb',
+      'memory_swap_mb',
+      'oom_kills',
+      'restarts',
+      'allocs_running',
+      'allocs_starting',
+      'allocs_failed',
+      'allocs_lost',
+    ].map((name) => `norca.group.${name}`);
+    await render(taskGroup);
+    await waitFor('[data-test-reported-metric-error="queue_depth"]');
+
+    assert.dom('[data-test-usage-empty]').doesNotExist();
   });
 
   test('a group without reported values has no such chart', async function (assert) {

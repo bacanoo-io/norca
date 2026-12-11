@@ -47,7 +47,7 @@
           {{this.allocationsSummary}}
         </Ui::Chart>
       {{/if}}
-      {{#if this.appCharts.length}}
+      {{#if (or this.appCharts.length this.appErrors.length)}}
         <h3 class="h4 mt-3 mb-2">Application values</h3>
         <div class="row row-cards">
           {{#each this.appCharts as |app|}}
@@ -58,9 +58,16 @@
               </Ui::Chart>
             </div>
           {{/each}}
+          {{#each this.appErrors as |app|}}
+            <div class="col-lg-6">
+              <Ui::Alert @tone="warning" @title={{app.name}} data-test-app-metric-error={{app.name}}>
+                The history could not be read: {{app.error}}
+              </Ui::Alert>
+            </div>
+          {{/each}}
         </div>
       {{/if}}
-      {{#if this.reportedCharts.length}}
+      {{#if (or this.reportedCharts.length this.reportedErrors.length)}}
         <h3 class="h4 mt-3 mb-2">Reported values</h3>
         <div class="row row-cards">
           {{#each this.reportedCharts as |value|}}
@@ -69,6 +76,13 @@
               <Ui::Chart @label="Reported value {{value.name}} of {{@group}} over time" @option={{value.option}} @height={{200}} data-test-reported-metric={{value.name}}>
                 {{value.summary}}
               </Ui::Chart>
+            </div>
+          {{/each}}
+          {{#each this.reportedErrors as |value|}}
+            <div class="col-lg-6">
+              <Ui::Alert @tone="warning" @title={{value.name}} data-test-reported-metric-error={{value.name}}>
+                The history could not be read: {{value.error}}
+              </Ui::Alert>
             </div>
           {{/each}}
         </div>
