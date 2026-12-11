@@ -253,8 +253,9 @@ type stabilityMark struct {
 
 // steerRevertScalingNamespaces authorizes a request that steers the
 // automatic revert of a job (Job.Stable, Deployment.Fail,
-// Deployment.SetAllocHealth, and Job.Register of a version that arms
-// auto_revert) for the scaling policies of the version the
+// Deployment.SetAllocHealth, Job.Register of a version that arms
+// auto_revert, and Job.Scale that starts a deployment of such a version)
+// for the scaling policies of the version the
 // revert would register again: a revert registers it through Raft without a
 // token, so the token that chooses or starts it needs what a registration of
 // that version needs from it (checkScalingNamespaces). The version is the
@@ -344,6 +345,34 @@ func armsAutoRevert(job *structs.Job) bool {
 		}
 	}
 	return false
+}
+
+// scaleStartsRevertingDeployment reports whether scaling the group of the job
+// to count may make the scheduler start a deployment of the job's version
+// whose failure registers the latest stable version again. The scheduler
+// starts a deployment for a group with a count above 0 and no allocation of
+// the version yet: a version registered at count 0 has none, and a scale up
+// from there starts one. A group that runs an allocation of the version
+// (same Version and CreateIndex) gets none. The failure reverts when an
+// update block of the version sets auto_revert (armsAutoRevert). Where the
+// scheduler may decide either way, the answer is yes: an allocation that
+// stopped is not counted, and the auto_revert of any group, or of the job's
+// own update block, counts.
+func scaleStartsRevertingDeployment(snap *state.StateSnapshot, job *structs.Job, group string, count int64) (bool, error) {
+	if count <= 0 || !armsAutoRevert(job) {
+		return false, nil
+	}
+	allocs, err := snap.AllocsByJob(nil, job.Namespace, job.ID, false)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range allocs {
+		if a.TaskGroup == group && !a.TerminalStatus() && a.Job != nil &&
+			a.Job.Version == job.Version && a.Job.CreateIndex == job.CreateIndex {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // autoscalerConfig returns the current configuration of the built-in

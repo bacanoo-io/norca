@@ -673,6 +673,91 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 	must.NoError(t, registerJob(unarmed, submitToken.SecretID))
 }
 
+// TestJobEndpoint_Scale_SteerTheRevert checks that a Job.Scale that starts a
+// deployment of a version with auto_revert, a scale up of a group with no
+// allocation of the version, needs the rights of a registration for the
+// version a failure of that deployment would register again; and that a
+// scale that starts no such deployment, or the built-in autoscaler's own
+// scale, needs nothing more.
+func TestJobEndpoint_Scale_SteerTheRevert(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	scaleToken := mock.CreatePolicyAndToken(t, st, 1010, "scale",
+		mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityScaleJob}))
+	scaleReadOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "scale-read-other",
+		mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityScaleJob})+
+			mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	// Version 0 reads the other namespace and is stable.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	job.TaskGroups[0].Scaling.Min = 0
+	index := uint64(1020)
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, index, nil, job.Copy()))
+	index++
+	must.NoError(t, st.UpdateJobStability(index, job.Namespace, job.ID, 0, true))
+
+	// upsert stores the next version of the job: it does not read the other
+	// namespace, its group "web" is at count 0, and its update block arms
+	// auto_revert when armed is set.
+	upsert := func(armed bool) *structs.Job {
+		t.Helper()
+		next := job.Copy()
+		next.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+		next.TaskGroups[0].Count = 0
+		next.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+		next.TaskGroups[0].Update.AutoRevert = armed
+		index++
+		must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, index, nil, next))
+		stored, err := st.JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		return stored
+	}
+	scale := func(count int64, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Job.Scale", &structs.JobScaleRequest{
+			JobID:  job.ID,
+			Target: map[string]string{structs.ScalingTargetGroup: "web"},
+			Count:  &count,
+			WriteRequest: structs.WriteRequest{
+				Region: "global", Namespace: job.Namespace, AuthToken: token,
+			},
+		}, &structs.JobRegisterResponse{})
+	}
+
+	// A scale up from 0 of an armed version starts its deployment, whose
+	// failure registers version 0 again.
+	v1 := upsert(true)
+	must.Eq(t, uint64(1), v1.Version)
+	mustForbidden(t, scale(1, scaleToken.SecretID), `Permission denied: the automatic revert of job "`+job.ID+
+		`" would register version 0 again: scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`)
+	must.NoError(t, scale(1, scaleReadOtherToken.SecretID))
+
+	// A scale down starts no deployment.
+	must.NoError(t, scale(0, scaleToken.SecretID))
+
+	// A group that runs allocations of the version gets no new deployment.
+	alloc := mock.Alloc()
+	alloc.Namespace, alloc.JobID, alloc.TaskGroup = job.Namespace, job.ID, "web"
+	alloc.Job = v1
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	index++
+	must.NoError(t, st.UpsertAllocs(structs.MsgTypeTestSetup, index, []*structs.Allocation{alloc}))
+	must.NoError(t, scale(1, scaleToken.SecretID))
+
+	// A version without auto_revert reverts nothing when its deployment
+	// fails.
+	upsert(false)
+	must.NoError(t, scale(1, scaleToken.SecretID))
+
+	// The built-in autoscaler scales with its own identity, as the server
+	// does: its scale up of an armed version from 0 is not refused.
+	upsert(true)
+	secret := s1.getAutoscalerSecret()
+	must.NotEq(t, "", secret)
+	must.NoError(t, scale(1, secret))
+}
+
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
 // answered with 403; any other error, such as one of the state, stays as it
 // is.

@@ -1329,6 +1329,25 @@ func (j *Job) Scale(args *structs.JobScaleRequest, reply *structs.JobRegisterRes
 				return nil
 			}
 		} else {
+			// A scale that starts a deployment of a version with
+			// auto_revert lets its failure register the latest stable
+			// version again: the token needs the rights of that version,
+			// as a registration that arms auto_revert does. The built-in
+			// autoscaler is not checked: it scales with the server's own
+			// identity, for a policy checked when its version was
+			// registered.
+			if !byAutoscaler {
+				starts, err := scaleStartsRevertingDeployment(snap, job, groupName, *args.Count)
+				if err != nil {
+					return err
+				}
+				if starts {
+					if err := j.srv.steerRevertScalingNamespaces(snap, aclObj, job, nil); err != nil {
+						return err
+					}
+				}
+			}
+
 			// The new count is a change of the job like a registration
 			// of it: the admission policies, the validating webhooks
 			// and the quota decide on it too.
