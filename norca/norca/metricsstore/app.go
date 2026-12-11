@@ -132,8 +132,9 @@ func usableApp(v structs.AppUsageValue) bool {
 // ingestAppLocked adds the application values of a report to the window and
 // the index of the group; s.mu is held. base is the number of series now,
 // with the series of a group not in the index yet. It returns whether any
-// value was stored. A name beyond the cap of the group is dropped
-// (DroppedNames), a name that does not fit under max_series is dropped
+// value was stored. A new name at the cap of the group takes the place of a
+// name that stopped reporting (evictStaleNameLocked), or else is dropped
+// (DroppedNames); a name that does not fit under max_series is dropped
 // (DroppedScaledSeries). A value that would make the sum of its window not
 // finite is left out.
 func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
@@ -165,8 +166,11 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 		}
 		if _, known := (*idx.names)[name]; !known {
 			if len(*idx.names) >= structs.MaxAppMetricsPerGroup {
-				s.droppedNames.Add(1)
-				continue
+				if !s.evictStaleNameLocked(idx) {
+					s.droppedNames.Add(1)
+					continue
+				}
+				base -= 2
 			}
 			if !s.admitAtLocked(base, 2, true) {
 				s.refusedLocked(true)
@@ -184,6 +188,31 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 		stored = true
 	}
 	return stored
+}
+
+// evictStaleNameLocked frees the place of the name of idx whose newest point
+// is the oldest, when that point is older than the newest written window: the
+// group no longer reports the name (it changed the names it reports). It
+// returns whether a place was freed; s.mu is held. The two series of the name
+// leave the count as forget would, and their points stay until their
+// partition expires. A name with a window not written yet is never older than
+// the newest written window, so it is kept.
+func (s *Store) evictStaleNameLocked(idx nameIndex) bool {
+	newestWritten := s.written - int64(s.cfg.SampleInterval/time.Second)
+	oldest, found := "", false
+	var oldestLast int64
+	for name, last := range *idx.names {
+		if !found || last < oldestLast || (last == oldestLast && name < oldest) {
+			oldest, oldestLast, found = name, last, true
+		}
+	}
+	if !found || oldestLast >= newestWritten {
+		return false
+	}
+	delete(*idx.names, oldest)
+	*idx.count--
+	s.seriesDirty = true
+	return true
 }
 
 // IngestReported adds the values an operator reported for a task group or a

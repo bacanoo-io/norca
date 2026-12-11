@@ -168,6 +168,70 @@ func TestStore_AppNameCap(t *testing.T) {
 	must.Eq(t, uint64(8), s.Status().DroppedNames)
 }
 
+// A group at the cap that changes its names frees the name that stopped
+// reporting longest ago, once that name has no point in the newest written
+// window; while every name is current, a new name is still dropped. The same
+// holds for reported names.
+func TestStore_AppNameCapFreesStaleName(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	names := func(from, to int) map[string]structs.AppUsageValue {
+		app := map[string]structs.AppUsageValue{}
+		for i := from; i < to; i++ {
+			app[fmt.Sprintf("a%02d", i)] = structs.AppUsageValue{Avg: 1, Max: 1, Samples: 1}
+		}
+		return app
+	}
+	// Sixteen names, then a01-a15 only: a00 left the include list.
+	s.Ingest(appReport("api", 1, names(0, 16)), base.Add(time.Second))
+	s.Ingest(appReport("api", 1, names(1, 16)), base.Add(31*time.Second))
+	// a00's newest point is in the newest written window: it stays.
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+	s.Ingest(appReport("api", 1, map[string]structs.AppUsageValue{"b00": {Avg: 1, Max: 1, Samples: 1}}), base.Add(32*time.Second))
+	must.SliceNotContains(t, s.AppNames(web), "b00")
+	must.Eq(t, uint64(1), s.Status().DroppedNames)
+
+	// The window of a01-a15 is written: a00 is the stale one and frees its
+	// place for the seventeenth name.
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	s.Ingest(appReport("api", 1, map[string]structs.AppUsageValue{"b00": {Avg: 2, Max: 2, Samples: 1}}), base.Add(61*time.Second))
+	got := s.AppNames(web)
+	must.Len(t, structs.MaxAppMetricsPerGroup, got)
+	must.SliceContains(t, got, "b00")
+	must.SliceNotContains(t, got, "a00")
+	must.Eq(t, uint64(1), s.Status().DroppedNames)
+	must.Eq(t, seriesPerGroup+2*structs.MaxAppMetricsPerGroup, s.Status().Series)
+
+	// Every other name had a point in the newest written window: an
+	// eighteenth name is dropped.
+	s.Ingest(appReport("api", 1, map[string]structs.AppUsageValue{"b01": {Avg: 1, Max: 1, Samples: 1}}), base.Add(62*time.Second))
+	must.SliceNotContains(t, s.AppNames(web), "b01")
+	must.Eq(t, uint64(2), s.Status().DroppedNames)
+
+	// The evicted name's points stay until their partition expires.
+	pts, _, err := s.Query(web, AppMetric("a00"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+
+	// Reported names are freed the same way.
+	reported := map[string]float64{}
+	for i := range structs.MaxAppMetricsPerGroup {
+		reported[fmt.Sprintf("r%02d", i)] = 1
+	}
+	must.True(t, s.IngestReported(reportedMsg("api", reported), base.Add(63*time.Second), 1))
+	delete(reported, "r00")
+	must.True(t, s.IngestReported(reportedMsg("api", reported), base.Add(91*time.Second), 2))
+	must.NoError(t, s.flush(base.Add(2*time.Minute)))
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(1)), base.Add(121*time.Second), 3))
+	gs := s.GroupSeries()[0].Reported
+	must.SliceContains(t, gs, "queue_depth")
+	must.SliceNotContains(t, gs, "r00")
+	must.Eq(t, uint64(2), s.Status().DroppedNames)
+}
+
 func TestStore_AppNamesSurviveReopen(t *testing.T) {
 	ci.Parallel(t)
 	cfg := testConfig(t.TempDir())
