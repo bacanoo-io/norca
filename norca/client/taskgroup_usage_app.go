@@ -116,12 +116,12 @@ func (a *appScrapes) observe(ctx context.Context, alloc *structs.Allocation, st 
 	m := tg.Metrics.Copy()
 
 	a.wg.Add(1)
-	go a.run(ctx, s, alloc, netStatus, m, now)
+	go a.run(ctx, s, alloc, netStatus, m)
 }
 
 // run performs one read under the semaphore.
 func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Allocation,
-	netStatus *structs.AllocNetworkStatus, m *structs.TaskGroupMetrics, at time.Time) {
+	netStatus *structs.AllocNetworkStatus, m *structs.TaskGroupMetrics) {
 
 	defer a.wg.Done()
 	defer func() {
@@ -156,7 +156,10 @@ func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Alloc
 		return
 	}
 
-	values := s.rates.Values(at, readings)
+	// A counter's rate is taken over the time between the reads as they were
+	// taken: a read may have waited for the semaphore or a slow endpoint
+	// long after it was scheduled.
+	values := s.rates.Values(a.now(), readings)
 
 	a.mu.Lock()
 	defer a.mu.Unlock()

@@ -206,6 +206,39 @@ func TestAppScrapes_ReadValueReachesAggregator(t *testing.T) {
 	must.Eq(t, 7, g.App["queue"].Avg)
 }
 
+// A counter's rate is taken over the time between two reads as they were
+// taken, not as they were scheduled: a read that waited (on the semaphore or
+// a slow endpoint) is not divided by the shorter scheduled interval.
+func TestAppScrapes_CounterRateUsesReadTime(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	var reads atomic.Int32
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		if reads.Add(1) == 1 {
+			return map[string]appmetrics.Reading{"queue": {Value: 0, Counter: true}}, nil
+		}
+		// The second read is taken 3s after it was scheduled.
+		clock.advance(3 * time.Second)
+		return map[string]appmetrics.Reading{"queue": {Value: 40, Counter: true}}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	a.wg.Wait()
+	must.Nil(t, appGroup(t, agg), must.Sprint("a counter has no rate on its first read"))
+
+	clock.advance(time.Second)
+	a.observe(context.Background(), alloc, appState(alloc), time.Second)
+	a.wg.Wait()
+	g := appGroup(t, agg)
+	must.NotNil(t, g)
+	// 40 over the 4s between the reads, not over the 1s between the schedules.
+	must.Eq(t, 10, g.App["queue"].Avg)
+}
+
 func TestAppScrapes_NoMetricsBlockNoRead(t *testing.T) {
 	ci.Parallel(t)
 
