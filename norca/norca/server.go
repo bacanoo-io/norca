@@ -306,6 +306,10 @@ type Server struct {
 	// nil when it or the bus is disabled.
 	metricsStore *metricsstore.Store
 
+	// scaledGroups is what the scaling policies scale (scaledGroupsLoop);
+	// it is kept with or without the metrics store.
+	scaledGroups atomic.Pointer[scaledSet]
+
 	// metricsCounters count the security events and the RPC requests of
 	// this server and
 	// metricsCounterLast keeps their values at the last sample: the metrics
@@ -705,6 +709,10 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 	if s.metricsStore != nil {
 		go s.metricsStoreSampleLoop(s.metricsStore.Status().SampleInterval)
 	}
+
+	// Keep the set of the scaled task groups, on every server whether or not
+	// there is a metrics store.
+	go s.scaledGroupsLoop(s.shutdownCtx)
 
 	// Monitor leadership changes
 	go s.monitorLeadership()

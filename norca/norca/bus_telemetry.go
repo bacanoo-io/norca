@@ -335,6 +335,7 @@ func (s *Server) handleTelemetry(m jetstream.Msg) {
 	// The report is handled by the time it is acknowledged.
 	defer func() { _ = m.Ack() }()
 	s.keepOwnTaskGroups(&report)
+	s.keepScaledAppMetrics(&report)
 
 	published := time.Now()
 	var sequence uint64

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -154,6 +155,10 @@ type Store struct {
 
 	// live is the latest usage report of each node.
 	live map[string]*nodeLive
+
+	// scaled are the task groups a scaling policy scales, replaced as a
+	// whole (SetScaledGroups).
+	scaled atomic.Pointer[map[GroupKey]struct{}]
 
 	forgottenSeries  atomic.Uint64
 	droppedReports   atomic.Uint64
@@ -744,6 +749,26 @@ func (s *Store) UsageSince(from time.Time) ([]UsageWindow, error) {
 	}
 	slices.SortFunc(out, func(a, b UsageWindow) int { return a.Start.Compare(b.Start) })
 	return out, nil
+}
+
+// SetScaledGroups replaces the set of the task groups a scaling policy
+// scales. The store keeps its own copy.
+func (s *Store) SetScaledGroups(set map[GroupKey]struct{}) {
+	c := maps.Clone(set)
+	if c == nil {
+		c = map[GroupKey]struct{}{}
+	}
+	s.scaled.Store(&c)
+}
+
+// Scaled reports whether a scaling policy scales the task group.
+func (s *Store) Scaled(key GroupKey) bool {
+	set := s.scaled.Load()
+	if set == nil {
+		return false
+	}
+	_, ok := (*set)[key]
+	return ok
 }
 
 // Groups returns the task groups with series, sorted.

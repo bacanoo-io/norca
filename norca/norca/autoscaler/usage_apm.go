@@ -11,6 +11,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -163,21 +164,40 @@ func (u *usageAPM) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedMe
 	return []sdk.TimestampedMetrics{m}, nil
 }
 
+// SplitGroupSuffix splits the /<group>/<job>@<namespace> suffix of the
+// canonical form off a metric name or a nomad-apm query. It returns the
+// expression before the suffix and the task group the suffix names; suffixed
+// is false, and key empty, when the query has no suffix. A slash that does
+// not make a complete suffix is an error. The namespace is what follows the
+// last at sign, so a job name may contain one.
+func SplitGroupSuffix(q string) (expr string, key metricsstore.GroupKey, suffixed bool, err error) {
+	parts := strings.SplitN(q, "/", 3)
+	switch len(parts) {
+	case 1:
+		return q, metricsstore.GroupKey{}, false, nil
+	case 3:
+		idx := strings.LastIndex(parts[2], "@")
+		if idx > 0 && idx < len(parts[2])-1 && parts[1] != "" {
+			return parts[0], metricsstore.GroupKey{
+				Namespace: parts[2][idx+1:], Job: parts[2][:idx], Group: parts[1],
+			}, true, nil
+		}
+	}
+	return "", metricsstore.GroupKey{}, false,
+		fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
+}
+
 // parseQuery parses a built-in metric name or a nomad-apm query, with or
 // without the /<group>/<job>@<namespace> suffix of the canonical form.
 func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	query := &usageQuery{key: u.target, op: usageOpAvg, scale: 1}
 
-	expr := q
-	if parts := strings.SplitN(q, "/", 3); len(parts) == 3 {
-		idx := strings.LastIndex(parts[2], "@")
-		if idx <= 0 || idx == len(parts[2])-1 || parts[1] == "" {
-			return nil, fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
-		}
-		expr = parts[0]
-		query.key = targetKey{namespace: parts[2][idx+1:], job: parts[2][:idx], group: parts[1]}
-	} else if strings.Contains(q, "/") {
-		return nil, fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
+	expr, key, suffixed, err := SplitGroupSuffix(q)
+	if err != nil {
+		return nil, err
+	}
+	if suffixed {
+		query.key = targetKey{namespace: key.Namespace, job: key.Job, group: key.Group}
 	}
 	expr = strings.TrimPrefix(expr, usageQueryPrefix)
 

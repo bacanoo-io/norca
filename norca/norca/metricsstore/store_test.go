@@ -421,3 +421,25 @@ func TestStore_Reload(t *testing.T) {
 	must.ErrorContains(t, s.SetHostRetention(30*time.Minute), "host_retention")
 	must.NoError(t, s.Reload(nil))
 }
+
+func TestStore_ScaledGroups(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	key := GroupKey{Namespace: "default", Job: "web", Group: "api"}
+	other := GroupKey{Namespace: "default", Job: "web", Group: "other"}
+	must.False(t, s.Scaled(key))
+
+	set := map[GroupKey]struct{}{key: {}}
+	s.SetScaledGroups(set)
+	must.True(t, s.Scaled(key))
+	must.False(t, s.Scaled(other))
+
+	// The store keeps its own copy of the set.
+	set[other] = struct{}{}
+	must.False(t, s.Scaled(other))
+
+	s.SetScaledGroups(nil)
+	must.False(t, s.Scaled(key))
+}
