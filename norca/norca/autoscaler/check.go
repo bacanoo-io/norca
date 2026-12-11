@@ -407,7 +407,8 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 		if err != nil {
 			if ctx.Err() == nil && !ch.failOnError() {
 				ch.log.Warn("failed to query source, ignoring check", "error", err)
-				return sdk.ScalingAction{}, reading, errCheckSkipped
+				// The cause stays in the chain: only a lack of data is no data.
+				return sdk.ScalingAction{}, reading, fmt.Errorf("%w: %w", errCheckSkipped, err)
 			}
 			return sdk.ScalingAction{}, reading, fmt.Errorf("failed to query source: %w", err)
 		}
@@ -433,6 +434,11 @@ func (ch *checkRunner) runCheckAndCapCount(ctx context.Context, pop population, 
 	action.CapCount(ch.policy.Min, ch.policy.Max)
 
 	return action, reading, nil
+}
+
+// noDataReason is the text of the event that tells the check has no data.
+func (ch *checkRunner) noDataReason() string {
+	return ch.check.Query + ": no valid value"
 }
 
 // failOnError reports whether an error in this check must abort the whole

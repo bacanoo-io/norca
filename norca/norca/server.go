@@ -323,10 +323,10 @@ type Server struct {
 	metricsTelemetry    telemetryReader
 	secretsGauges       secretsGaugeValues
 
-	// scalingHeld is the hold reason of each policy at the last sample of
+	// scalingHeld are the hold reasons of each policy at the last sample of
 	// the scaling series; only the sample loop of the leader uses it, and it
 	// is empty again once the server is not the leader.
-	scalingHeld map[string]string
+	scalingHeld map[string][]string
 
 	// csiVolumeUsage is the latest usage and condition of the CSI volumes
 	// on the nodes, from the usage reports of the clients.

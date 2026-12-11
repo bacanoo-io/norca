@@ -38,6 +38,7 @@ type checker interface {
 	runCheckAndCapCount(ctx context.Context, pop population, cache *queryMetricsCache) (sdk.ScalingAction, checkReading, error)
 	group() string
 	name() string
+	noDataReason() string
 }
 
 // compiledPolicy is an immutable, ready to evaluate form of a builtin
@@ -582,9 +583,22 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 			continue
 		case errors.Is(err, errCheckSkipped):
 			// Its source gave no value and the check is set to be left out.
-			eval.Checks = append(eval.Checks, CheckEvaluation{Name: ch.name(), Direction: checkNoData})
+			// Only a lack of data is told as no data: a failed query or a
+			// source that is still warming up is not.
+			entry := CheckEvaluation{Name: ch.name(), Direction: checkNoData}
+			if isNoData(err) {
+				entry.NoDataReason = ch.noDataReason()
+			}
+			eval.Checks = append(eval.Checks, entry)
 			continue
 		case err != nil:
+			// A check that fails the evaluation after a lack of data is
+			// still recorded as without data.
+			if isNoData(err) {
+				eval.Checks = append(eval.Checks, CheckEvaluation{
+					Name: ch.name(), Direction: checkNoData, NoDataReason: ch.noDataReason(),
+				})
+			}
 			return sdk.ScalingAction{}, "", fmt.Errorf("failed to run check and cap count: %w", err)
 		}
 		eval.Checks = append(eval.Checks, CheckEvaluation{

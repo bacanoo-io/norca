@@ -3,7 +3,10 @@
 
 package autoscaler
 
-import "slices"
+import (
+	"maps"
+	"slices"
+)
 
 // ScalingSample is the state of a scaled target at the last evaluation of its
 // policy: what the metrics store keeps as the scaling series.
@@ -29,6 +32,11 @@ type ScalingSample struct {
 
 	// HoldReason is why the evaluation was held; empty when it was not.
 	HoldReason string
+
+	// HeldReasons are the reasons the policy was held for at any evaluation
+	// since the previous call of ScalingSamples, sorted. A hold shorter than
+	// the interval between two samples shows only here.
+	HeldReasons []string
 }
 
 // ScalingSamples returns the last evaluation of every policy that has one, by
@@ -63,8 +71,11 @@ func (b *statusBook) samples() []ScalingSample {
 		if eval.Outcome == OutcomeHeld {
 			s.HoldReason = eval.HoldReason
 		}
+		s.HeldReasons = slices.Sorted(maps.Keys(b.latched[id]))
 		out = append(out, s)
 	}
+	// What was latched is handed out: the next sample starts again.
+	clear(b.latched)
 	slices.SortFunc(out, func(x, y ScalingSample) int {
 		switch {
 		case x.PolicyID < y.PolicyID:

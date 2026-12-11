@@ -147,6 +147,7 @@ func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v stru
 		if len(gu.reported) >= structs.MaxAppMetricsPerGroup {
 			gu.dropStaleReported(cutoff)
 			if len(gu.reported) >= structs.MaxAppMetricsPerGroup {
+				metrics.IncrCounter([]string{"autoscaler", "usage", "dropped_reported_names"}, 1)
 				return false
 			}
 		}
@@ -223,7 +224,12 @@ func (c *usageCollector) queryReported(now time.Time, key targetKey, name string
 	if !now.Before(ring.lastAt.Add(ttl)) {
 		return usageAggregate{}, errNoReportedValue
 	}
-	if oldest := now.Add(-ttl); from.Before(oldest) || !from.Before(to) {
+	oldest := now.Add(-ttl)
+	if to.Before(oldest) {
+		// The window ended before the value was current: it is expired.
+		return usageAggregate{}, errNoReportedValue
+	}
+	if from.Before(oldest) || !from.Before(to) {
 		from = oldest
 	}
 

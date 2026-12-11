@@ -59,7 +59,7 @@ func TestScalingGauges(t *testing.T) {
 		"ns": "default", "job": "shop", "group": "web", "policy": "p1", "kind": "", "name": "",
 	}, got[metricsstore.MetricScalingDesired].Labels)
 	must.Eq(t, "cooldown", got[metricsstore.MetricScalingHeld+"/cooldown"].Labels["reason"])
-	must.Eq(t, map[string]string{"p1": "cooldown"}, prev)
+	must.Eq(t, map[string][]string{"p1": {"cooldown"}}, prev)
 
 	// The next sample after the hold ended: the hold is 0.
 	free := held
@@ -77,14 +77,14 @@ func TestScalingGauges(t *testing.T) {
 	must.False(t, ok)
 
 	// A change of the reason ends the old hold and starts the new one.
-	prev = map[string]string{"p1": "cooldown"}
+	prev = map[string][]string{"p1": {"cooldown"}}
 	other := held
 	other.HoldReason = autoscaler.HoldGate
 	gauges, prev = scalingGauges([]autoscaler.ScalingSample{other}, prev)
 	got = scalingValues(gauges)
 	must.Eq(t, 0.0, got[metricsstore.MetricScalingHeld+"/cooldown"].Value)
 	must.Eq(t, 1.0, got[metricsstore.MetricScalingHeld+"/gate"].Value)
-	must.Eq(t, map[string]string{"p1": "gate"}, prev)
+	must.Eq(t, map[string][]string{"p1": {"gate"}}, prev)
 
 	// Observed only when known.
 	unknown := free
@@ -103,12 +103,12 @@ func TestScalingGauges(t *testing.T) {
 	must.Eq(t, "billing", labels["name"])
 
 	// A policy that is gone leaves no hold to end.
-	gauges, prev = scalingGauges(nil, map[string]string{"p1": "cooldown"})
+	gauges, prev = scalingGauges(nil, map[string][]string{"p1": {"cooldown"}})
 	must.SliceEmpty(t, gauges)
 	must.MapEmpty(t, prev)
 }
 
-func mapKeys(m map[string]string) []string {
+func mapKeys(m map[string][]string) []string {
 	var out []string
 	for k := range m {
 		out = append(out, k)

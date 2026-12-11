@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"slices"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
@@ -344,13 +345,14 @@ func emptyGroupGauges(snap *state.StateSnapshot, cluster map[[3]string]*capacity
 
 // scalingGauges returns the scaling series of the scaled targets: the count
 // asked for, the count that runs, the average that ran (when it is known), and
-// the hold of the policy. A hold is 1 for the reason it lasts; in the sample
-// after it ended it is 0 once, and then it has no gauge. prevHeld is the hold
-// reason by policy ID of the previous sample, and the second result is what
-// to pass in the next sample. A held=1 series stops without a closing 0 when
+// the hold of the policy. A hold is 1 for the reasons it lasted since the
+// previous sample (also a hold that ended before this one); in the sample
+// after it is 0 once, and then it has no gauge. prevHeld is the hold reasons
+// by policy ID of the previous sample, and the second result is what to pass
+// in the next sample. A held=1 series stops without a closing 0 when
 // the server stops being the leader or the policy is forgotten.
-func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string]string) ([]metricsstore.Gauge, map[string]string) {
-	held := make(map[string]string, len(samples))
+func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string][]string) ([]metricsstore.Gauge, map[string][]string) {
+	held := make(map[string][]string, len(samples))
 	gauges := make([]metricsstore.Gauge, 0, 4*len(samples))
 	for _, sample := range samples {
 		labels := func(extra ...string) map[string]string {
@@ -373,13 +375,23 @@ func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string]strin
 				gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingObserved, Labels: labels(), Value: *sample.Observed})
 			}
 		}
-		// The hold that ended, or changed its reason, is set to 0 once.
-		if reason, was := prevHeld[sample.PolicyID]; was && reason != sample.HoldReason {
-			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 0})
+		// Every reason the policy was held for since the last sample is 1,
+		// the current one and those that began and ended in between.
+		reasons := sample.HeldReasons
+		if sample.HoldReason != "" && !slices.Contains(reasons, sample.HoldReason) {
+			reasons = append(slices.Clone(reasons), sample.HoldReason)
 		}
-		if sample.HoldReason != "" {
-			held[sample.PolicyID] = sample.HoldReason
-			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(sample.HoldReason), Value: 1})
+		// A hold that ended, or changed its reason, is set to 0 once.
+		for _, reason := range prevHeld[sample.PolicyID] {
+			if !slices.Contains(reasons, reason) {
+				gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 0})
+			}
+		}
+		for _, reason := range reasons {
+			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 1})
+		}
+		if len(reasons) > 0 {
+			held[sample.PolicyID] = reasons
 		}
 	}
 	return gauges, held

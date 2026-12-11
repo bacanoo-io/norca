@@ -36,7 +36,8 @@ func TestAutoscaler_ScalingSamples(t *testing.T) {
 	must.Eq(t, []ScalingSample{
 		{PolicyID: "p-a", Namespace: "default", Job: "shop", Group: "web", TargetRead: true, Desired: 4, Running: 4, Observed: &observed},
 		{PolicyID: "p-b", Namespace: "team", Job: "billing", Group: "db",
-			Kind: "db.example.com/PostgresCluster", Name: "main", TargetRead: true, Desired: 2, Running: 2, HoldReason: HoldGate},
+			Kind: "db.example.com/PostgresCluster", Name: "main", TargetRead: true, Desired: 2, Running: 2, HoldReason: HoldGate,
+			HeldReasons: []string{HoldGate}},
 	}, a.ScalingSamples())
 
 	// A policy that is gone has no sample.
