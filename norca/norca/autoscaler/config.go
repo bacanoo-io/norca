@@ -311,6 +311,13 @@ func (c *Config) Validate() error {
 			mErr = multierror.Append(mErr, fmt.Errorf("duplicate apm %q", a.Name))
 		}
 		names[a.Name] = true
+		// The norca source is the servers' own, the cluster gauges: a check
+		// naming it never reads a block of that name, and with the
+		// nomad-apm driver the block would take its place for every check.
+		if a.Name == plugins.InternalAPMNorca {
+			mErr = multierror.Append(mErr, fmt.Errorf(
+				"apm %q: norca is a built-in apm name; give the block another name", a.Name))
+		}
 		if !isBuiltinAPMDriver(a.Driver) && c.PluginDir == "" {
 			mErr = multierror.Append(mErr, fmt.Errorf(
 				"apm %q: driver %q is not a built-in plugin and plugin_dir is not set", a.Name, a.Driver))

@@ -205,6 +205,16 @@ func TestConfig_Autoscaler_Invalid(t *testing.T) {
 		}}).toServerConfig()
 		must.ErrorContains(t, err, "backlog is a built-in strategy name")
 	}
+
+	// The norca source is the servers' own, the cluster gauges: an apm block
+	// of that name would be ignored or, with the nomad-apm driver, take its
+	// place for every check.
+	for _, driver := range []string{"nomad-apm", "prometheus", "datadog"} {
+		_, err = (&AutoscalerConfig{PluginDir: "/opt/p", APMs: []*AutoscalerPluginConfig{
+			{Name: "norca", Driver: driver},
+		}}).toServerConfig()
+		must.ErrorContains(t, err, `apm "norca": norca is a built-in apm name; give the block another name`)
+	}
 }
 
 // TestConfig_Autoscaler_NoAdvice checks that the advice mode is gone: its
