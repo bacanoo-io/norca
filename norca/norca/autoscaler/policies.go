@@ -249,11 +249,13 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 	}
 	// The queries as the policy wrote them: a short query is rewritten into
 	// its internal form below, and what the operator is told names the
-	// metric they wrote.
-	written := make([]string, len(sp.Checks))
-	for i, c := range sp.Checks {
+	// metric they wrote. They are kept by check, not by index: canonicalizing
+	// changes a check in place, and the order of the checks is not its
+	// concern.
+	written := make(map[*sdk.ScalingPolicyCheck]string, len(sp.Checks))
+	for _, c := range sp.Checks {
 		if c != nil {
-			written[i] = c.Query
+			written[c] = c.Query
 		}
 	}
 	r.proc.canonicalizePolicy(&sp)

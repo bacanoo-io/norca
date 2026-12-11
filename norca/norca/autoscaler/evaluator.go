@@ -693,9 +693,9 @@ func (c checkResult) preempt(other checkResult) checkResult {
 
 // loadCheckRunners creates the check runners of a policy, which scales the
 // custom object (nil: its task group). written are the queries of the checks,
-// by index, as the policy wrote them before they were canonicalized (nil:
-// the queries of the checks).
-func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget, written []string) ([]checker, error) {
+// by check, as the policy wrote them before they were canonicalized (a check
+// without one: its query).
+func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget, written map[*sdk.ScalingPolicyCheck]string) ([]checker, error) {
 	runners := []checker{}
 
 	for i, check := range policy.Checks {
@@ -752,10 +752,7 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarge
 			scope = valueScopeUnknown
 		}
 
-		var writtenQuery string
-		if i < len(written) {
-			writtenQuery = written[i]
-		}
+		writtenQuery := written[check]
 		runners = append(runners, newCheckRunner(&CheckRunnerConfig{
 			Log: r.logger.Named("check_handler").With("policy_id", policy.ID, "check", check.Name,
 				"source", check.Source, "strategy", strategyName),
