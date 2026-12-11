@@ -603,6 +603,7 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 	must.NoError(t, err)
 	d := mock.Deployment()
 	d.Namespace, d.JobID, d.JobVersion = job.Namespace, job.ID, 1
+	d.TaskGroups["web"].AutoRevert = true
 	must.NoError(t, st.UpsertDeployment(index+1, d))
 
 	write := func(token string) structs.WriteRequest {
@@ -648,7 +649,7 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 	// Marking it unstable again would bring version 0 back.
 	mustForbidden(t, stable(1, false, submitToken.SecretID), denied)
 	must.NoError(t, stable(1, false, readOtherToken.SecretID))
-	notDenied(fail(readOtherToken.SecretID))
+	notDenied(health(readOtherToken.SecretID))
 
 	// A registration that arms auto_revert lets the deployment of the new
 	// version, when it fails, register version 0 again: it needs the rights
@@ -671,6 +672,104 @@ func TestJobEndpoint_ScalingNamespace_SteerTheRevert(t *testing.T) {
 	unarmed := groupArmed.Copy()
 	unarmed.TaskGroups[0].Update.AutoRevert = false
 	must.NoError(t, registerJob(unarmed, submitToken.SecretID))
+}
+
+// TestDeployment_ScalingNamespace_SteerOnlyARevert checks that
+// Deployment.Fail and Deployment.SetAllocHealth need the rights of a
+// registration for the version the automatic revert would register again
+// only when the request can start that revert: the deployment, or the job's
+// current version, has auto_revert, and the request fails the deployment
+// (Deployment.Fail, or an unhealthy allocation). Healthy allocations alone,
+// or a deployment that reverts nothing, need no more than submit-job.
+func TestDeployment_ScalingNamespace_SteerOnlyARevert(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	submitToken := mock.CreatePolicyAndToken(t, st, 1010, "submit", submitPolicy())
+	readOtherToken := mock.CreatePolicyAndToken(t, st, 1011, "submit-read-other",
+		submitPolicy()+mock.NamespacePolicy("other", "", []string{acl.NamespaceCapabilityReadJob}))
+
+	// Version 0 reads the other namespace and is stable; version 1 does not
+	// read it and has no auto_revert.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	register, _, _ := scalingACLCalls(t, codec, job, readOtherToken.SecretID)
+	must.NoError(t, register)
+	job.TaskGroups[0].Scaling.Policy = typedPolicyDocument(metricCheck("norca.cpu"))
+	register, _, _ = scalingACLCalls(t, codec, job, submitToken.SecretID)
+	must.NoError(t, register)
+
+	write := func(token string) structs.WriteRequest {
+		return structs.WriteRequest{Region: "global", Namespace: job.Namespace, AuthToken: token}
+	}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Stable", &structs.JobStabilityRequest{
+		JobID: job.ID, JobVersion: 0, Stable: true, WriteRequest: write(readOtherToken.SecretID),
+	}, &structs.JobStabilityResponse{}))
+
+	// Two deployments of version 1, one of them with auto_revert.
+	index, err := st.LatestIndex()
+	must.NoError(t, err)
+	deployment := func(autoRevert bool) *structs.Deployment {
+		d := mock.Deployment()
+		d.Namespace, d.JobID, d.JobVersion = job.Namespace, job.ID, 1
+		d.TaskGroups["web"].AutoRevert = autoRevert
+		index++
+		must.NoError(t, st.UpsertDeployment(index, d))
+		return d
+	}
+	armed, unarmed := deployment(true), deployment(false)
+
+	fail := func(d *structs.Deployment, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.Fail", &structs.DeploymentFailRequest{
+			DeploymentID: d.ID, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	healthy := func(d *structs.Deployment, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.SetAllocHealth", &structs.DeploymentAllocHealthRequest{
+			DeploymentID: d.ID, HealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	unhealthy := func(d *structs.Deployment, token string) error {
+		return msgpackrpc.CallWithCodec(codec, "Deployment.SetAllocHealth", &structs.DeploymentAllocHealthRequest{
+			DeploymentID: d.ID, HealthyAllocationIDs: []string{uuid.Generate()},
+			UnhealthyAllocationIDs: []string{uuid.Generate()}, WriteRequest: write(token),
+		}, &structs.DeploymentUpdateResponse{})
+	}
+	notDenied := func(err error) {
+		t.Helper()
+		if err != nil {
+			must.StrNotContains(t, err.Error(), "Permission denied")
+		}
+	}
+	denied := `Permission denied: the automatic revert of job "` + job.ID + `" would register version 0 again: ` +
+		`scaling policy of group "web": check "cpu" reads namespace "other", which needs read-job there`
+
+	// Healthy allocations cannot fail the deployment.
+	notDenied(healthy(armed, submitToken.SecretID))
+	// An unhealthy allocation, or failing it, reverts the armed deployment.
+	mustForbidden(t, unhealthy(armed, submitToken.SecretID), denied)
+	mustForbidden(t, fail(armed, submitToken.SecretID), denied)
+	// The other deployment reverts nothing when it fails.
+	notDenied(unhealthy(unarmed, submitToken.SecretID))
+	notDenied(fail(unarmed, submitToken.SecretID))
+
+	// With read-job in the other namespace every request is allowed.
+	notDenied(healthy(armed, readOtherToken.SecretID))
+	notDenied(unhealthy(armed, readOtherToken.SecretID))
+
+	// The deployment watcher also reverts when the job's current version
+	// has auto_revert in the failed group: then a deployment without it in
+	// its own state is guarded too.
+	armedJob := job.Copy()
+	armedJob.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	armedJob.TaskGroups[0].Update.AutoRevert = true
+	register, _, _ = scalingACLCalls(t, codec, armedJob, readOtherToken.SecretID)
+	must.NoError(t, register)
+	mustForbidden(t, unhealthy(unarmed, submitToken.SecretID), denied)
+	mustForbidden(t, fail(unarmed, submitToken.SecretID), denied)
+	notDenied(healthy(unarmed, submitToken.SecretID))
+
+	notDenied(fail(armed, readOtherToken.SecretID))
 }
 
 // TestJobEndpoint_Scale_SteerTheRevert checks that a Job.Scale that starts a

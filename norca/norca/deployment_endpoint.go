@@ -138,7 +138,7 @@ func (d *Deployment) Fail(args *structs.DeploymentFailRequest, reply *structs.De
 	}
 
 	// Failing the deployment starts its automatic revert (Norca, JOG-17).
-	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, nil); err != nil {
+	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, nil, deploy); err != nil {
 		return err
 	}
 
@@ -372,8 +372,13 @@ func (d *Deployment) SetAllocHealth(args *structs.DeploymentAllocHealthRequest, 
 	}
 
 	// Unhealthy allocations start the automatic revert of the deployment,
-	// healthy ones make its version stable (Norca, JOG-17).
-	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, nil); err != nil {
+	// healthy ones make its version stable (Norca, JOG-17). Only the
+	// unhealthy ones can fail it.
+	var fails *structs.Deployment
+	if len(args.UnhealthyAllocationIDs) > 0 {
+		fails = deploy
+	}
+	if err := d.srv.steerRevertBoundPolicies(snap, aclObj, args.GetIdentity(), deploy.Namespace, deploy.JobID, nil, fails); err != nil {
 		return err
 	}
 
