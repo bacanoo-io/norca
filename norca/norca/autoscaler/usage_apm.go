@@ -11,8 +11,10 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-memdb"
 )
 
 // Operations and metrics of the nomad-apm query form
@@ -45,8 +47,19 @@ type usageAPM struct {
 	target    targetKey
 	now       func() time.Time
 
+	// object is the custom object the policy scales; nil for a policy that
+	// scales its task group.
+	object *objectTarget
+
 	// history reads the metrics store (Deps.UsageHistory); nil without one.
 	history func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
+
+	// evalInterval is the evaluation interval of the policy, and
+	// reportedTTLMax the longest time a reported value may stay current: they
+	// give the time to live of a reported value that asked for none. Zero
+	// takes their defaults.
+	evalInterval   time.Duration
+	reportedTTLMax time.Duration
 }
 
 // historyMetrics are the names of the collected values in the metrics
@@ -56,6 +69,8 @@ var historyMetrics = map[usageMetric]string{
 	usageMemoryPercent: "norca.group.memory",
 	usageCPUMHz:        "norca.group.cpu_mhz",
 	usageMemoryMB:      "norca.group.memory_mb",
+	usageCPUThrottled:  metricsstore.MetricCPUThrottled,
+	usageMemoryCacheMB: metricsstore.MetricMemoryCacheMB,
 }
 
 // historyInstantRange is the range of the metrics store read for an
@@ -70,8 +85,25 @@ type usageQuery struct {
 	op     string
 	metric usageMetric
 
+	// kind says what the query reads; name is the application value of a
+	// metricApp, and the name in the metrics store of a metricState or a
+	// metricCounter.
+	kind metricKind
+	name string
+
 	// scale converts the collected value into the unit of the query.
 	scale float64
+}
+
+// historyName is the name of the queried value in the metrics store.
+func (q *usageQuery) historyName() string {
+	switch q.kind {
+	case metricApp:
+		return metricsstore.AppMetric(q.name)
+	case metricState, metricCounter:
+		return q.name
+	}
+	return historyMetrics[q.metric]
 }
 
 // Query returns one data point: the aggregate of the usage reported within
@@ -82,9 +114,20 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 		return nil, err
 	}
 
+	if query.kind == metricState {
+		value, err := u.stateValue(query, r)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", q, err)
+		}
+		return sdk.TimestampedMetrics{{Timestamp: r.To, Value: value}}, nil
+	}
+
 	agg, err := u.aggregate(query, r)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", q, err)
+	}
+	if query.kind == metricCounter {
+		return sdk.TimestampedMetrics{{Timestamp: r.To, Value: agg.sum}}, nil
 	}
 
 	var value float64
@@ -111,18 +154,35 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 // collector, which limits the range to its window.
 func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate, error) {
 	now := u.now()
+	if query.kind == metricReported {
+		// A reported value lives for its time to live, in the collector only:
+		// it is never read from the history of the metrics store.
+		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, u.reportedTTLMax, r.From, r.To)
+	}
 	if u.history != nil && r.From.Before(now.Add(-u.collector.windowSize())) {
 		if agg, err := u.fromHistory(query, r); !errors.Is(err, errNoUsage) {
 			return agg, err
 		}
 	}
-	agg, err := u.collector.query(now, query.key, query.metric, r.From, r.To)
+	agg, err := u.collectorQuery(query, now, r)
 	if errors.Is(err, ErrInsufficientData) && u.history != nil {
 		if hist, herr := u.fromHistory(query, r); herr == nil {
 			return hist, nil
 		}
 	}
 	return agg, err
+}
+
+// collectorQuery reads the value of the query from the collector's rings.
+func (u *usageAPM) collectorQuery(query *usageQuery, now time.Time, r sdk.TimeRange) (usageAggregate, error) {
+	switch query.kind {
+	case metricApp:
+		return u.collector.queryApp(now, query.key, query.name, r.From, r.To)
+	case metricCounter:
+		kills, err := u.collector.queryKills(now, query.key, r.From, r.To)
+		return usageAggregate{sum: kills}, err
+	}
+	return u.collector.query(now, query.key, query.metric, r.From, r.To)
 }
 
 // fromHistory reads the usage from the metrics store.
@@ -132,14 +192,35 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 		from = r.To.Add(-historyInstantRange)
 	}
 	avg, mx, samples, err := u.history(query.key.namespace, query.key.job, query.key.group,
-		historyMetrics[query.metric], from, r.To)
+		query.historyName(), from, r.To)
 	if err != nil {
 		return usageAggregate{}, err
 	}
 	if samples == 0 {
 		return usageAggregate{}, errNoUsage
 	}
-	return usageAggregate{avg: avg, max: mx}, nil
+	// For a counter the store's average is the mean per interval: the total
+	// of the range is that mean times the intervals.
+	return usageAggregate{avg: avg, max: mx, sum: avg * float64(samples)}, nil
+}
+
+// stateValue returns the mean of a count over the range from the metrics
+// store; when the store has no point, the current value from the state.
+func (u *usageAPM) stateValue(query *usageQuery, r sdk.TimeRange) (float64, error) {
+	if u.history != nil {
+		agg, err := u.fromHistory(query, r)
+		if err == nil {
+			return agg.avg, nil
+		}
+		if !errors.Is(err, errNoUsage) {
+			return 0, err
+		}
+	}
+	if query.name == metricsstore.MetricAllocsQueued {
+		return u.queuedAllocs(query.key)
+	}
+	n, err := u.runningAllocs(query.key)
+	return float64(n), err
 }
 
 // scopeOf says what population the value of a query belongs to. The usage
@@ -148,7 +229,8 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 // per instance of this one: both are used as they are.
 func (u *usageAPM) scopeOf(q string) valueScope {
 	query, err := u.parseQuery(q)
-	if err != nil || query.op == usageOpSum || query.key != u.target {
+	if err != nil || query.op == usageOpSum || query.key != u.target ||
+		query.kind == metricState || query.kind == metricCounter || query.kind == metricReported {
 		return valueScopeUnknown
 	}
 	return valueScopeWindow
@@ -163,33 +245,61 @@ func (u *usageAPM) QueryMultiple(q string, r sdk.TimeRange) ([]sdk.TimestampedMe
 	return []sdk.TimestampedMetrics{m}, nil
 }
 
+// SplitGroupSuffix splits the /<group>/<job>@<namespace> suffix of the
+// canonical form off a metric name or a nomad-apm query. It returns the
+// expression before the suffix and the task group the suffix names; suffixed
+// is false, and key empty, when the query has no suffix. A slash that does
+// not make a complete suffix is an error. The namespace is what follows the
+// last at sign, so a job name may contain one.
+func SplitGroupSuffix(q string) (expr string, key metricsstore.GroupKey, suffixed bool, err error) {
+	parts := strings.SplitN(q, "/", 3)
+	switch len(parts) {
+	case 1:
+		return q, metricsstore.GroupKey{}, false, nil
+	case 3:
+		idx := strings.LastIndex(parts[2], "@")
+		if idx > 0 && idx < len(parts[2])-1 && parts[1] != "" {
+			return parts[0], metricsstore.GroupKey{
+				Namespace: parts[2][idx+1:], Job: parts[2][:idx], Group: parts[1],
+			}, true, nil
+		}
+	}
+	return "", metricsstore.GroupKey{}, false,
+		fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
+}
+
 // parseQuery parses a built-in metric name or a nomad-apm query, with or
 // without the /<group>/<job>@<namespace> suffix of the canonical form.
 func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	query := &usageQuery{key: u.target, op: usageOpAvg, scale: 1}
-
-	expr := q
-	if parts := strings.SplitN(q, "/", 3); len(parts) == 3 {
-		idx := strings.LastIndex(parts[2], "@")
-		if idx <= 0 || idx == len(parts[2])-1 || parts[1] == "" {
-			return nil, fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
-		}
-		expr = parts[0]
-		query.key = targetKey{namespace: parts[2][idx+1:], job: parts[2][:idx], group: parts[1]}
-	} else if strings.Contains(q, "/") {
-		return nil, fmt.Errorf("expected <query>/<group>/<job>@<namespace>, received %s", q)
+	expr, key, suffixed, err := SplitGroupSuffix(q)
+	if err != nil {
+		return nil, err
+	}
+	if suffixed {
+		query.key = targetKey{namespace: key.Namespace, job: key.Job, group: key.Group}
 	}
 	expr = strings.TrimPrefix(expr, usageQueryPrefix)
 
-	if m, ok := builtinMetrics[expr]; ok {
-		query.metric = m
+	// The names of the built-in, group and application metrics are read
+	// before the legacy <op>_<metric> split: a name may hold an underscore.
+	if ref, ok := parseMetricName(expr); ok {
+		query.kind, query.metric, query.name = ref.kind, ref.usage, ref.name
+		// In the policy of a custom object reported.<name> is the value of the
+		// object, group.reported.<name> that of the task group. The canonical
+		// form names the policy's own group in a suffix, which does not take
+		// the value away from the object; another group's suffix does.
+		if ref.kind == metricReported && u.object != nil &&
+			strings.HasPrefix(expr, reportedMetricPrefix) && query.key == u.target {
+			query.key = u.objectKey()
+		}
 		return query, nil
 	}
 
 	op, metric, ok := strings.Cut(expr, "_")
 	if !ok {
-		return nil, fmt.Errorf("unsupported metric %q, allowed are %s, %s, %s, %s or taskgroup_<op>_<metric>",
-			expr, MetricCPU, MetricMemory, MetricCPUMHz, MetricMemoryMB)
+		return nil, fmt.Errorf("unsupported metric %q, allowed are %s or taskgroup_<op>_<metric>",
+			expr, strings.Join(CheckMetricForms(), ", "))
 	}
 
 	switch op {
@@ -235,10 +345,28 @@ func (u *usageAPM) runningAllocs(key targetKey) (int, error) {
 	return n, nil
 }
 
-// usageLooker returns the usage APM bound to the policy's task group. It is
-// used instead of the plugin host's nomad-apm for checks whose source is a
+// queuedAllocs counts the instances of a task group that wait for a
+// placement, from the summary of its job.
+func (u *usageAPM) queuedAllocs(key targetKey) (float64, error) {
+	store := u.state()
+	if store == nil {
+		return 0, fmt.Errorf("state store not available")
+	}
+	summary, err := store.JobSummaryByID(nil, key.namespace, key.job)
+	if err != nil {
+		return 0, err
+	}
+	if summary == nil {
+		return 0, fmt.Errorf("job %q not found", key.job)
+	}
+	return float64(summary.Summary[key.group].Queued), nil
+}
+
+// usageLooker returns the usage APM bound to the policy's task group, and to
+// the custom object it scales (nil when it scales its group). It is used
+// instead of the plugin host's nomad-apm for checks whose source is a
 // nomad-apm, so evaluations read the client pushed usage.
-func (r *runner) usageLooker(policy *sdk.ScalingPolicy) *usageAPM {
+func (r *runner) usageLooker(policy *sdk.ScalingPolicy, object *objectTarget) *usageAPM {
 	key := targetKey{}
 	if policy.Target != nil {
 		key = targetKey{
@@ -250,5 +378,43 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy) *usageAPM {
 	if key.namespace == "" {
 		key.namespace = structs.DefaultNamespace
 	}
-	return &usageAPM{collector: r.usage, state: r.deps.State, target: key, now: r.now, history: r.deps.UsageHistory}
+	return &usageAPM{
+		collector:      r.usage,
+		state:          r.deps.State,
+		target:         key,
+		object:         object,
+		now:            r.now,
+		history:        r.deps.UsageHistory,
+		evalInterval:   policy.EvaluationInterval,
+		reportedTTLMax: r.cfg.ReportedTTLMax,
+	}
+}
+
+// objectKey returns the key the values reported for the custom object of the
+// policy are kept under; the zero key for a policy that scales its group.
+func (u *usageAPM) objectKey() targetKey {
+	if u.object == nil {
+		return targetKey{}
+	}
+	var store *state.StateStore
+	if u.state != nil {
+		store = u.state()
+	}
+	return objectReportKey(nil, store, u.object)
+}
+
+// objectReportKey returns the key the values reported for a custom object are
+// kept under: the kind reference in job, the name in group, and the namespace
+// of the object, which is empty for an object of a cluster-scoped kind. The
+// kind is read from store (nil: not known, the namespace of the target
+// stays), and added to ws.
+func objectReportKey(ws memdb.WatchSet, store *state.StateStore, o *objectTarget) targetKey {
+	key := targetKey{kind: targetKindObject, namespace: o.namespace, job: structs.ObjectKindRef(o.group, o.kind), group: o.name}
+	if store == nil {
+		return key
+	}
+	if kind, err := store.ObjectKindByName(ws, o.group, o.kind); err == nil && kind != nil && !kind.Namespaced {
+		key.namespace = ""
+	}
+	return key
 }

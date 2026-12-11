@@ -61,6 +61,10 @@ const (
 	// group usage on the clients, which is also how often they send it.
 	DefaultClientMetricsInterval = 10 * time.Second
 
+	// DefaultReportedTTLMax is the longest time the values an operator
+	// reports may stay current.
+	DefaultReportedTTLMax = 5 * time.Minute
+
 	// minClientMetricsInterval bounds the client reports to protect the
 	// leader.
 	minClientMetricsInterval = time.Second
@@ -156,6 +160,10 @@ type Config struct {
 	// usage on the clients and the interval of their reports.
 	ClientMetricsInterval time.Duration
 
+	// ReportedTTLMax is the longest TTL a report of values may ask for; a
+	// longer one is refused.
+	ReportedTTLMax time.Duration
+
 	// APMs configures named APM plugin instances in addition to the always
 	// available "nomad-apm".
 	APMs []*PluginConfig
@@ -190,6 +198,7 @@ func DefaultConfig() *Config {
 		HoldWarn:                  DefaultHoldWarn,
 		MetricsWindow:             DefaultMetricsWindow,
 		ClientMetricsInterval:     DefaultClientMetricsInterval,
+		ReportedTTLMax:            DefaultReportedTTLMax,
 	}
 }
 
@@ -262,6 +271,9 @@ func (c *Config) Validate() error {
 	if c.ClientMetricsInterval < minClientMetricsInterval {
 		mErr = multierror.Append(mErr, fmt.Errorf("client_metrics_interval must be at least %s", minClientMetricsInterval))
 	}
+	if c.ReportedTTLMax <= 0 {
+		mErr = multierror.Append(mErr, fmt.Errorf("reported_ttl_max must be greater than 0"))
+	}
 	if c.MetricsWindow < c.ClientMetricsInterval {
 		mErr = multierror.Append(mErr, fmt.Errorf("metrics_window must not be shorter than client_metrics_interval"))
 	}
@@ -315,6 +327,13 @@ func (c *Config) Validate() error {
 			mErr = multierror.Append(mErr, fmt.Errorf("duplicate strategy %q", s.Name))
 		}
 		names[s.Name] = true
+		// The backlog strategy is the one the reported values of an operator
+		// are read with: a block of that name would take its place for every
+		// policy, whichever driver it names.
+		if s.Name == plugins.InternalStrategyBacklog {
+			mErr = multierror.Append(mErr, fmt.Errorf(
+				"strategy %q: backlog is a built-in strategy name; give the block another name", s.Name))
+		}
 		if !isBuiltinStrategyDriver(s.Driver) && c.PluginDir == "" {
 			mErr = multierror.Append(mErr, fmt.Errorf(
 				"strategy %q: driver %q is not a built-in plugin and plugin_dir is not set", s.Name, s.Driver))
@@ -338,6 +357,7 @@ var builtinStrategies = []string{
 	plugins.InternalStrategyThreshold,
 	plugins.InternalStrategyFixedValue,
 	plugins.InternalStrategyPassThrough,
+	plugins.InternalStrategyBacklog,
 }
 
 func isBuiltinAPMDriver(driver string) bool {
@@ -373,9 +393,9 @@ func (c *Config) KnownStrategies() []string {
 	return names
 }
 
-// nomadAPMNames returns the names of the APMs backed by the nomad-apm
+// NomadAPMNames returns the names of the APMs backed by the nomad-apm
 // driver, including the always available nomad-apm.
-func (c *Config) nomadAPMNames() []string {
+func (c *Config) NomadAPMNames() []string {
 	names := []string{plugins.InternalAPMNomad}
 	for _, a := range c.APMs {
 		if a.Driver == plugins.InternalAPMNomad && !slices.Contains(names, a.Name) {

@@ -15,6 +15,37 @@ import (
 	"github.com/shoenig/test/must"
 )
 
+func TestConfig_Autoscaler_ReportedTTLMax(t *testing.T) {
+	ci.Parallel(t)
+
+	parse := func(t *testing.T, block string) *AutoscalerConfig {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "server.hcl")
+		must.NoError(t, os.WriteFile(path, []byte("server {\n  enabled = true\n  autoscaler {\n"+block+"\n  }\n}\n"), 0o600))
+		c, err := ParseConfigFile(path)
+		must.NoError(t, err)
+		must.NotNil(t, c.Server.Autoscaler)
+		return c.Server.Autoscaler
+	}
+
+	cfg, err := parse(t, `reported_ttl_max = "2m"`).toServerConfig()
+	must.NoError(t, err)
+	must.Eq(t, 2*time.Minute, cfg.ReportedTTLMax)
+
+	// Not set: the default.
+	cfg, err = parse(t, `enabled = true`).toServerConfig()
+	must.NoError(t, err)
+	must.Eq(t, autoscaler.DefaultReportedTTLMax, cfg.ReportedTTLMax)
+
+	// Zero is refused, and the setting survives merging.
+	_, err = parse(t, `reported_ttl_max = "0s"`).toServerConfig()
+	must.ErrorContains(t, err, "reported_ttl_max")
+	merged := DefaultConfig().Merge(&Config{Server: &ServerConfig{Autoscaler: parse(t, `reported_ttl_max = "3m"`)}})
+	cfg, err = merged.Server.Autoscaler.toServerConfig()
+	must.NoError(t, err)
+	must.Eq(t, 3*time.Minute, cfg.ReportedTTLMax)
+}
+
 func TestConfig_Autoscaler_Parse(t *testing.T) {
 	ci.Parallel(t)
 
@@ -165,6 +196,15 @@ func TestConfig_Autoscaler_Invalid(t *testing.T) {
 	must.ErrorContains(t, err, "takes no config block")
 	_, err = (&AutoscalerConfig{Strategies: []*AutoscalerPluginConfig{{Name: "tv", Driver: "target-value"}}}).toServerConfig()
 	must.NoError(t, err)
+
+	// A strategy block named backlog would take the place of the built-in
+	// backlog strategy, whichever driver it names.
+	for _, driver := range []string{"backlog", "target-value", "pid"} {
+		_, err = (&AutoscalerConfig{PluginDir: "/opt/p", Strategies: []*AutoscalerPluginConfig{
+			{Name: "backlog", Driver: driver},
+		}}).toServerConfig()
+		must.ErrorContains(t, err, "backlog is a built-in strategy name")
+	}
 }
 
 // TestConfig_Autoscaler_NoAdvice checks that the advice mode is gone: its

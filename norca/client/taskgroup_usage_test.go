@@ -6,6 +6,8 @@ package client
 import (
 	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -83,11 +85,11 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 		})
 	}
 
-	msgs, err := splitTaskGroupUsage(report, 1<<20)
+	msgs, _, err := splitTaskGroupUsage(report, 1<<20)
 	must.NoError(t, err)
 	must.Len(t, 1, msgs)
 
-	msgs, err = splitTaskGroupUsage(report, 2048)
+	msgs, _, err = splitTaskGroupUsage(report, 2048)
 	must.NoError(t, err)
 	must.Greater(t, 1, len(msgs))
 	var groups []string
@@ -104,13 +106,13 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 	must.Len(t, 100, groups)
 	must.Eq(t, "job-099", groups[99])
 
-	msgs, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node"}, 2048)
+	msgs, _, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node"}, 2048)
 	must.NoError(t, err)
 	must.SliceEmpty(t, msgs)
 
 	// The usage of the node is in the first part only, also without groups.
 	report.Host = &structs.NodeHostUsage{Samples: 3, MemoryTotalMB: 1024}
-	msgs, err = splitTaskGroupUsage(report, 2048)
+	msgs, _, err = splitTaskGroupUsage(report, 2048)
 	must.NoError(t, err)
 	must.Greater(t, 1, len(msgs))
 	for i, m := range msgs {
@@ -123,7 +125,7 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 			must.Nil(t, part.Host)
 		}
 	}
-	msgs, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node", Host: report.Host}, 2048)
+	msgs, _, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node", Host: report.Host}, 2048)
 	must.NoError(t, err)
 	must.Len(t, 1, msgs)
 
@@ -131,7 +133,7 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 	// published volumes still says so, so that the servers forget them.
 	report.Volumes = []*structs.CSIVolumeNodeUsage{{Namespace: "default", VolumeID: "vol", PluginID: "p"}}
 	report.VolumesReported = true
-	msgs, err = splitTaskGroupUsage(report, 2048)
+	msgs, _, err = splitTaskGroupUsage(report, 2048)
 	must.NoError(t, err)
 	must.Greater(t, 1, len(msgs))
 	for i, m := range msgs {
@@ -144,9 +146,71 @@ func TestSplitTaskGroupUsage(t *testing.T) {
 			must.SliceEmpty(t, part.Volumes)
 		}
 	}
-	msgs, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node", VolumesReported: true}, 2048)
+	msgs, _, err = splitTaskGroupUsage(&structs.TaskGroupUsageReport{NodeID: "node", VolumesReported: true}, 2048)
 	must.NoError(t, err)
 	must.Len(t, 1, msgs)
+}
+
+func TestSplitTaskGroupUsage_App(t *testing.T) {
+	// Groups with sixteen application values of the longest names are the
+	// largest groups a client sends.
+	report := &structs.TaskGroupUsageReport{NodeID: "node", Window: 10 * time.Second}
+	const groups = 200
+	for i := 0; i < groups; i++ {
+		app := map[string]structs.AppUsageValue{}
+		for j := 0; j < structs.MaxAppMetricsPerGroup; j++ {
+			name := fmt.Sprintf("m%02d_%s", j, strings.Repeat("x", structs.MaxAppMetricNameLen-4))
+			app[name] = structs.AppUsageValue{Avg: 12345.678901, Max: 98765.432101, Samples: 12345}
+		}
+		report.Groups = append(report.Groups, &structs.TaskGroupUsage{
+			Namespace: "default", JobID: fmt.Sprintf("job-%03d", i), TaskGroup: "web", Allocs: 1, Samples: 5, App: app,
+		})
+	}
+
+	limit := structs.BusTelemetryMaxMsgSize
+	msgs, _, err := splitTaskGroupUsage(report, limit)
+	must.NoError(t, err)
+	must.Greater(t, 1, len(msgs))
+	seen := 0
+	for _, m := range msgs {
+		must.LessEq(t, limit, len(m))
+		var part structs.TaskGroupUsageReport
+		must.NoError(t, json.Unmarshal(m, &part))
+		for _, g := range part.Groups {
+			must.Eq(t, fmt.Sprintf("job-%03d", seen), g.JobID)
+			must.MapLen(t, structs.MaxAppMetricsPerGroup, g.App)
+			seen++
+		}
+	}
+	must.Eq(t, groups, seen)
+}
+
+// TestSplitTaskGroupUsage_GroupNotEncodable checks that a group that cannot
+// be encoded (a value that is not finite) is left out, and the rest of the
+// report, the usage of the node included, is still sent.
+func TestSplitTaskGroupUsage_GroupNotEncodable(t *testing.T) {
+	report := &structs.TaskGroupUsageReport{
+		NodeID: "node", Window: 10 * time.Second,
+		Host: &structs.NodeHostUsage{Samples: 3, MemoryTotalMB: 1024},
+		Groups: []*structs.TaskGroupUsage{
+			{Namespace: "default", JobID: "a", TaskGroup: "web", Allocs: 1, Samples: 5},
+			{Namespace: "default", JobID: "b", TaskGroup: "web", App: map[string]structs.AppUsageValue{
+				"x": {Avg: math.Inf(1), Max: math.MaxFloat64, Samples: 2},
+			}},
+			{Namespace: "default", JobID: "c", TaskGroup: "web", Allocs: 1, Samples: 5},
+		},
+	}
+
+	msgs, dropped, err := splitTaskGroupUsage(report, 1<<20)
+	must.NoError(t, err)
+	must.Eq(t, 1, dropped)
+	must.Len(t, 1, msgs)
+	var part structs.TaskGroupUsageReport
+	must.NoError(t, json.Unmarshal(msgs[0], &part))
+	must.Eq(t, report.Host, part.Host)
+	must.Len(t, 2, part.Groups)
+	must.Eq(t, "a", part.Groups[0].JobID)
+	must.Eq(t, "c", part.Groups[1].JobID)
 }
 
 // hostStats returns a host measurement: two cores, memory and the file

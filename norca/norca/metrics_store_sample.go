@@ -4,8 +4,10 @@
 package norca
 
 import (
+	"slices"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -61,8 +63,44 @@ func (c *capacity) add(o *capacity) {
 }
 
 // sampleGauges returns the cluster, nodes by state, server health, quota,
-// control plane, server internals and object gauges.
+// control plane, server internals, object and scaling gauges.
 func (s *Server) sampleGauges(now time.Time) ([]metricsstore.Gauge, error) {
+	return sampleGaugesOf(now, s.stateGauges, s.scalingSampleGauges)
+}
+
+// sampleGaugesOf returns the gauges of state, then those of scaling. Scaling
+// is taken last, once nothing can fail any more: taking it hands out the holds
+// latched since the previous sample, and a sample that is not written would
+// lose them.
+func sampleGaugesOf(now time.Time, state func(time.Time) ([]metricsstore.Gauge, error), scaling func() []metricsstore.Gauge) ([]metricsstore.Gauge, error) {
+	gauges, err := state(now)
+	if err != nil {
+		return nil, err
+	}
+	return append(gauges, scaling()...), nil
+}
+
+// scalingSampleGauges returns the gauges of the targets the autoscaler scales,
+// on the leader, where it runs. Taking the samples consumes the holds latched
+// since the previous sample.
+func (s *Server) scalingSampleGauges() []metricsstore.Gauge {
+	if !s.IsLeader() {
+		// Not the leader (any more): the scaling series stop, and a later
+		// term as leader starts without the holds of this one.
+		s.scalingHeld = nil
+		return nil
+	}
+	if s.autoscaler == nil {
+		return nil
+	}
+	var scaling []metricsstore.Gauge
+	scaling, s.scalingHeld = scalingGauges(s.autoscaler.ScalingSamples(), s.scalingHeld)
+	return scaling
+}
+
+// stateGauges returns the gauges sampleGauges takes from the state and from
+// this server, all but the scaling gauges.
+func (s *Server) stateGauges(now time.Time) ([]metricsstore.Gauge, error) {
 	snap, err := s.fsm.State().Snapshot()
 	if err != nil {
 		return nil, err
@@ -328,4 +366,58 @@ func emptyGroupGauges(snap *state.StateSnapshot, cluster map[[3]string]*capacity
 		}
 	}
 	return gauges
+}
+
+// scalingGauges returns the scaling series of the scaled targets: the count
+// asked for, the count that runs, the average that ran (when it is known), and
+// the hold of the policy. A hold is 1 for the reasons it lasted since the
+// previous sample (also a hold that ended before this one); in the sample
+// after it is 0 once, and then it has no gauge. prevHeld is the hold reasons
+// by policy ID of the previous sample, and the second result is what to pass
+// in the next sample. A held=1 series stops without a closing 0 when
+// the server stops being the leader or the policy is forgotten.
+func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string][]string) ([]metricsstore.Gauge, map[string][]string) {
+	held := make(map[string][]string, len(samples))
+	gauges := make([]metricsstore.Gauge, 0, 4*len(samples))
+	for _, sample := range samples {
+		labels := func(extra ...string) map[string]string {
+			l := map[string]string{
+				"ns": sample.Namespace, "job": sample.Job, "group": sample.Group, "policy": sample.PolicyID,
+				"kind": sample.Kind, "name": sample.Name,
+			}
+			if len(extra) > 0 {
+				l["reason"] = extra[0]
+			}
+			return l
+		}
+		// The counts are known once the target was read; before that no
+		// point is better than a 0 that reads as no instances.
+		if sample.TargetRead {
+			gauges = append(gauges,
+				metricsstore.Gauge{Metric: metricsstore.MetricScalingDesired, Labels: labels(), Value: float64(sample.Desired)},
+				metricsstore.Gauge{Metric: metricsstore.MetricScalingRunning, Labels: labels(), Value: float64(sample.Running)})
+			if sample.Observed != nil {
+				gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingObserved, Labels: labels(), Value: *sample.Observed})
+			}
+		}
+		// Every reason the policy was held for since the last sample is 1,
+		// the current one and those that began and ended in between.
+		reasons := sample.HeldReasons
+		if sample.HoldReason != "" && !slices.Contains(reasons, sample.HoldReason) {
+			reasons = append(slices.Clone(reasons), sample.HoldReason)
+		}
+		// A hold that ended, or changed its reason, is set to 0 once.
+		for _, reason := range prevHeld[sample.PolicyID] {
+			if !slices.Contains(reasons, reason) {
+				gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 0})
+			}
+		}
+		for _, reason := range reasons {
+			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingHeld, Labels: labels(reason), Value: 1})
+		}
+		if len(reasons) > 0 {
+			held[sample.PolicyID] = reasons
+		}
+	}
+	return gauges, held
 }

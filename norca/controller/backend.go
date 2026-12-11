@@ -137,6 +137,7 @@ type Backend interface {
 	ObjectsAPI
 	EventsAPI
 	JobsAPI
+	MetricsAPI
 }
 
 // NewBackend returns a Backend that uses the Nomad API client.

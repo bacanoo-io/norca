@@ -353,6 +353,13 @@ type Config struct {
 	// usage of its task groups, even when the servers ask for it (Norca).
 	UsageDisabled bool
 
+	// AppMetricsDisabled keeps the client from reading the metrics
+	// endpoints of its allocations (Norca).
+	AppMetricsDisabled bool
+
+	// AppScrapeTimeout bounds one read of a metrics endpoint (Norca).
+	AppScrapeTimeout time.Duration
+
 	// Secrets configures the secret providers of the client's secret
 	// delivery: the routes of secret paths to providers (Norca).
 	Secrets *SecretsConfig
@@ -819,6 +826,7 @@ func DefaultConfig() *Config {
 		ConsulConfig:            structsc.DefaultConsulConfig(),
 		Region:                  "global",
 		StatsCollectionInterval: 1 * time.Second,
+		AppScrapeTimeout:        2 * time.Second,
 		TLSConfig:               &structsc.TLSConfig{},
 		GCInterval:              1 * time.Minute,
 		GCParallelDestroys:      2,

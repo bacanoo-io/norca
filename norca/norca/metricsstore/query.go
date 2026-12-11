@@ -35,11 +35,24 @@ type Point struct {
 // (inclusive) and to (exclusive), downsampled to at most maxPoints steps
 // (DefaultMaxPoints when 0). Steps without stored points are left out.
 func (s *Store) Query(key GroupKey, metric string, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
+	if isValueMetric(metric) {
+		return s.query(metric, key.labels(), false, false, from, to, maxPoints)
+	}
 	idx := metricIndex(metric)
 	if idx < 0 {
 		return nil, 0, errUnknownMetric(metric)
 	}
-	return s.query(metric, key.labels(), groupMetricDefs[idx].kind == kindCounter, from, to, maxPoints)
+	return s.query(metric, key.labels(), groupMetricDefs[idx].kind == kindCounter, false, from, to, maxPoints)
+}
+
+// isValueMetric reports whether the metric is an application value or a
+// reported value of a task group, whose names the tasks and operators choose.
+func isValueMetric(metric string) bool {
+	if _, ok := appName(metric); ok {
+		return true
+	}
+	_, ok := reportedName(metric)
+	return ok
 }
 
 func errUnknownMetric(metric string) error {
@@ -47,8 +60,10 @@ func errUnknownMetric(metric string) error {
 }
 
 // query reads and downsamples the series <metric>.avg and <metric>.max of
-// labels; counter sums the averages of a step.
-func (s *Store) query(metric string, labels []tstorage.Label, counter bool, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
+// labels; counter sums the averages of a step. A single-value series is
+// stored under the plain metric name, and its average and maximum are the
+// values of the step.
+func (s *Store) query(metric string, labels []tstorage.Label, counter, single bool, from, to time.Time, maxPoints int) ([]Point, time.Duration, error) {
 	if !from.Before(to) {
 		return nil, 0, errors.New("from must be before to")
 	}
@@ -67,11 +82,17 @@ func (s *Store) query(metric string, labels []tstorage.Label, counter bool, from
 	if start == end {
 		end++
 	}
-	avg, err := s.selectPoints(metric+".avg", labels, start, end)
-	if err != nil {
-		return nil, 0, err
+	var avg, mx []*tstorage.DataPoint
+	var err error
+	if single {
+		avg, err = s.selectPoints(metric, labels, start, end)
+		mx = avg
+	} else {
+		avg, err = s.selectPoints(metric+".avg", labels, start, end)
+		if err == nil {
+			mx, err = s.selectPoints(metric+".max", labels, start, end)
+		}
 	}
-	mx, err := s.selectPoints(metric+".max", labels, start, end)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -132,11 +153,16 @@ type Summary struct {
 	Samples int
 }
 
-// Summarize returns the summary of a usage metric of a task group between
-// from and to, from the stored points.
+// Summarize returns the summary of a metric of a task group between from and
+// to, from the stored points. Samples is the number of intervals with a
+// point. For a state (the allocation counts) Avg is the mean of the values of
+// the intervals; for a counter (the OOM kills) it is the mean of the sums per
+// interval, so Avg times Samples is the total of the range.
 func (s *Store) Summarize(key GroupKey, metric string, from, to time.Time) (*Summary, error) {
-	if idx := metricIndex(metric); idx < 0 || groupMetricDefs[idx].kind != kindUsage {
-		return nil, errUnknownMetric(metric)
+	if !isValueMetric(metric) {
+		if metricIndex(metric) < 0 {
+			return nil, errUnknownMetric(metric)
+		}
 	}
 	labels := key.labels()
 	avg, err := s.selectPoints(metric+".avg", labels, from.Unix(), to.Unix())

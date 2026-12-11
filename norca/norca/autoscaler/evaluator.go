@@ -38,6 +38,7 @@ type checker interface {
 	runCheckAndCapCount(ctx context.Context, pop population, cache *queryMetricsCache) (sdk.ScalingAction, checkReading, error)
 	group() string
 	name() string
+	noDataReason() string
 }
 
 // compiledPolicy is an immutable, ready to evaluate form of a builtin
@@ -317,9 +318,36 @@ func (r *runner) evaluate(ctx context.Context, c *compiledPolicy) error {
 	}
 	// A policy whose target is gone has no status: it goes away with it.
 	if eval.Outcome != outcomeTargetGone {
-		r.status.record(c.policy.ID, c.key, eval)
+		target := scalingTarget{key: c.key}
+		if c.object != nil {
+			target.objectKind = structs.ObjectKindRef(c.object.group, c.object.kind)
+			target.objectName = c.object.name
+		}
+		r.status.recordTarget(c.policy.ID, target, eval)
 	}
 	return err
+}
+
+// observedInstances is the average number of running instances over the
+// longest window the checks of a policy read, nil when it cannot be told (an
+// instant query, a window beyond what the allocations tell, an object
+// target): the evaluation then keeps the running count as observed.
+func observedInstances(c *compiledPolicy, pop population, now time.Time) *float64 {
+	if pop.average == nil {
+		return nil
+	}
+	var window, offset time.Duration
+	for _, check := range c.policy.Checks {
+		if !check.QueryInstant && check.QueryWindow > window {
+			window, offset = check.QueryWindow, check.QueryWindowOffset
+		}
+	}
+	to := now.Add(-offset)
+	avg, ok := pop.average(to.Add(-window), to)
+	if !ok {
+		return nil
+	}
+	return &avg
 }
 
 // outcomeTargetGone is the outcome of an evaluation that found no target; it
@@ -371,6 +399,11 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 	eval.Desired, eval.Running = t.desired, t.status.Count
+	eval.TargetRead = true
+	// Where no average of the window applies, the running count is what was
+	// observed (see observedInstances).
+	running := float64(t.status.Count)
+	eval.Observed = &running
 
 	if !t.status.Ready {
 		logger.Debug("skipping evaluation, target not ready")
@@ -426,6 +459,9 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// two differ, and a result taken against the running count would ask
 	// again for what is already on its way, or take it back.
 	pop := population{desired: t.desired, running: t.status.Count, average: t.runningAverage}
+	if avg := observedInstances(c, pop, now); avg != nil {
+		eval.Observed = avg
+	}
 	action, check, err := r.calculateNewCount(ctx, c, pop, eval)
 	if err != nil {
 		return fmt.Errorf("unable to execute policy: %w", err)
@@ -547,9 +583,22 @@ func (r *runner) calculateNewCount(ctx context.Context, c *compiledPolicy, pop p
 			continue
 		case errors.Is(err, errCheckSkipped):
 			// Its source gave no value and the check is set to be left out.
-			eval.Checks = append(eval.Checks, CheckEvaluation{Name: ch.name(), Direction: checkNoData})
+			// Only a lack of data is told as no data: a failed query or a
+			// source that is still warming up is not.
+			entry := CheckEvaluation{Name: ch.name(), Direction: checkNoData}
+			if isNoData(err) {
+				entry.NoDataReason = ch.noDataReason()
+			}
+			eval.Checks = append(eval.Checks, entry)
 			continue
 		case err != nil:
+			// A check that fails the evaluation after a lack of data is
+			// still recorded as without data.
+			if isNoData(err) {
+				eval.Checks = append(eval.Checks, CheckEvaluation{
+					Name: ch.name(), Direction: checkNoData, NoDataReason: ch.noDataReason(),
+				})
+			}
 			return sdk.ScalingAction{}, "", fmt.Errorf("failed to run check and cap count: %w", err)
 		}
 		eval.Checks = append(eval.Checks, CheckEvaluation{
@@ -642,8 +691,9 @@ func (c checkResult) preempt(other checkResult) checkResult {
 	return other
 }
 
-// loadCheckRunners creates the check runners of a policy.
-func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) {
+// loadCheckRunners creates the check runners of a policy, which scales the
+// custom object (nil: its task group).
+func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget) ([]checker, error) {
 	runners := []checker{}
 
 	for i, check := range policy.Checks {
@@ -677,7 +727,7 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) 
 			scope = valueScopeUnknown
 		case r.usage != nil && r.proc.isNomadAPMQuery(check.Source):
 			// Nomad's own metrics come from the usage pushed by clients.
-			usage := r.usageLooker(policy)
+			usage := r.usageLooker(policy, object)
 			mg, scope = usage, usage.scopeOf(check.Query)
 		case check.Source == plugins.InternalAPMNorca:
 			// The capacity of the cluster comes from the gauges of the
@@ -693,8 +743,10 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) 
 				return nil, fmt.Errorf("failed to get APM for strategy %s: %w", strategyName, err)
 			}
 		}
-		// A value handed on as the count is not a value per instance.
-		if driver == plugins.InternalStrategyPassThrough {
+		// A value handed on as the count is not a value per instance, and a
+		// backlog is one number for the whole group: neither is laid on the
+		// count.
+		if driver == plugins.InternalStrategyPassThrough || driver == plugins.InternalStrategyBacklog {
 			scope = valueScopeUnknown
 		}
 

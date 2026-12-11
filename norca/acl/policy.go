@@ -57,6 +57,11 @@ const (
 	NamespaceCapabilityScaleJob             = "scale-job"
 	NamespaceCapabilitySubmitRecommendation = "submit-recommendation" // no effect
 
+	// NamespaceCapabilitySubmitMetrics allows reporting metric values for the
+	// jobs of the namespace (Norca). The namespace "write" policy includes
+	// it; "read" and "scale" do not.
+	NamespaceCapabilitySubmitMetrics = "submit-metrics"
+
 	// NamespaceCapabilityRegisterExternalService allows registering,
 	// renewing and deregistering external services (Norca). It is not part
 	// of any policy shorthand and must be granted explicitly.
@@ -250,7 +255,8 @@ func isNamespaceCapabilityValid(cap string) bool {
 		NamespaceCapabilityReadNetworkPolicy, NamespaceCapabilityWriteNetworkPolicy,
 		NamespaceCapabilityListSecrets, NamespaceCapabilityReadSecret,
 		NamespaceCapabilityWriteSecret, NamespaceCapabilityDestroySecret,
-		NamespaceCapabilityReadSecretEngine, NamespaceCapabilityWriteSecretEngine:
+		NamespaceCapabilityReadSecretEngine, NamespaceCapabilityWriteSecretEngine,
+		NamespaceCapabilitySubmitMetrics:
 		return true
 	// Capabilities without effect, accepted for compatibility with existing
 	// policies
@@ -301,6 +307,7 @@ func expandNamespacePolicy(policy string) []string {
 		NamespaceCapabilityAllocLifecycle,
 		NamespaceCapabilityCSIMountVolume,
 		NamespaceCapabilityCSIWriteVolume,
+		NamespaceCapabilitySubmitMetrics,
 	}...)
 
 	switch policy {

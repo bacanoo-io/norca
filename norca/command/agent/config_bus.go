@@ -419,18 +419,50 @@ func (b *BusConfig) toServerConfig(ports *Ports, federation bool) (*bus.Config, 
 // store of the servers) when the servers ask for it.
 //
 //	usage {
-//	  enabled = true
+//	  enabled            = true
+//	  app_metrics        = true
+//	  app_scrape_timeout = "2s"
 //	}
+//
+// app_metrics turns the reads of the metrics endpoints of the allocations on
+// or off; app_scrape_timeout bounds one read.
 type ClientUsageConfig struct {
-	Enabled *bool `hcl:"enabled"`
+	Enabled          *bool  `hcl:"enabled"`
+	AppMetrics       *bool  `hcl:"app_metrics"`
+	AppScrapeTimeout string `hcl:"app_scrape_timeout"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
 
+// defaultAppScrapeTimeout is the read timeout when none is configured.
+const defaultAppScrapeTimeout = 2 * time.Second
+
 // IsEnabled reports whether the client reports usage; true by default.
 func (c *ClientUsageConfig) IsEnabled() bool {
 	return c == nil || c.Enabled == nil || *c.Enabled
+}
+
+// AppMetricsEnabled reports whether the client reads the metrics endpoints of
+// its allocations; true by default.
+func (c *ClientUsageConfig) AppMetricsEnabled() bool {
+	return c == nil || c.AppMetrics == nil || *c.AppMetrics
+}
+
+// AppScrapeTimeoutDuration returns the timeout of one read: two seconds when
+// none is set, an error when it does not parse or is not positive.
+func (c *ClientUsageConfig) AppScrapeTimeoutDuration() (time.Duration, error) {
+	if c == nil || c.AppScrapeTimeout == "" {
+		return defaultAppScrapeTimeout, nil
+	}
+	d, err := time.ParseDuration(c.AppScrapeTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("client.usage.app_scrape_timeout can't parse duration %q: %w", c.AppScrapeTimeout, err)
+	}
+	if d <= 0 {
+		return 0, fmt.Errorf("client.usage.app_scrape_timeout must be positive, got %q", c.AppScrapeTimeout)
+	}
+	return d, nil
 }
 
 func (c *ClientUsageConfig) Copy() *ClientUsageConfig {
@@ -439,6 +471,7 @@ func (c *ClientUsageConfig) Copy() *ClientUsageConfig {
 	}
 	nc := *c
 	nc.Enabled = pointer.Copy(c.Enabled)
+	nc.AppMetrics = pointer.Copy(c.AppMetrics)
 	nc.ExtraKeysHCL = slices.Clone(c.ExtraKeysHCL)
 	return &nc
 }
@@ -451,6 +484,12 @@ func (a *ClientUsageConfig) Merge(b *ClientUsageConfig) *ClientUsageConfig {
 	result := a.Copy()
 	if b != nil && b.Enabled != nil {
 		result.Enabled = pointer.Copy(b.Enabled)
+	}
+	if b != nil && b.AppMetrics != nil {
+		result.AppMetrics = pointer.Copy(b.AppMetrics)
+	}
+	if b != nil && b.AppScrapeTimeout != "" {
+		result.AppScrapeTimeout = b.AppScrapeTimeout
 	}
 	return result
 }

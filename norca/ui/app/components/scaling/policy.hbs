@@ -49,10 +49,21 @@
       </div>
 
       {{#if this.target.Group}}
+        <Metrics::ScalingOverview
+          @namespace={{or this.target.Namespace "default"}}
+          @job={{this.target.Job}}
+          @group={{this.target.Group}}
+          @policy={{@policyId}}
+          @checkMetrics={{this.checkMetrics}}
+          @object={{this.object}}
+          class="mt-3"
+        />
         <Metrics::ScalingHistory
           @namespace={{or this.target.Namespace "default"}}
           @job={{this.target.Job}}
           @group={{this.target.Group}}
+          @checkMetrics={{this.checkMetrics}}
+          @object={{this.object}}
           class="mt-3"
         />
       {{/if}}

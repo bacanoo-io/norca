@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/backlog"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/fixedvalue"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/passthrough"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins/strategy/targetvalue"
@@ -68,6 +69,7 @@ var strategyValidators = map[string]func(map[string]string) error{
 	plugins.InternalStrategyThreshold:   threshold.ValidateConfig,
 	plugins.InternalStrategyFixedValue:  fixedvalue.ValidateConfig,
 	plugins.InternalStrategyPassThrough: passthrough.ValidateConfig,
+	plugins.InternalStrategyBacklog:     backlog.ValidateConfig,
 }
 
 // TypedPolicy returns the policy with its typed fields filled from the
@@ -239,14 +241,14 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 	case c.Metric != "":
 		// Built-in metrics are computed by the leader from the usage pushed
 		// by clients and served by the nomad-apm source.
-		if !IsBuiltinMetric(c.Metric) {
+		if !IsCheckMetric(c.Metric) {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s.metric must be one of %s, found %q",
-				path, strings.Join(BuiltinMetrics(), ", "), c.Metric))
+				path, strings.Join(CheckMetricForms(), ", "), c.Metric))
 		}
 		if c.Query != "" {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: only one of metric and query can be set", path))
 		}
-		if c.Source != "" && !slices.Contains(cfg.nomadAPMNames(), c.Source) {
+		if c.Source != "" && !slices.Contains(cfg.NomadAPMNames(), c.Source) {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s.metric requires the %s source", path, plugins.InternalAPMNomad))
 		}
 	case needsMetrics && c.Query == "":

@@ -39,6 +39,34 @@ export function isBoundsOnly(policy) {
   return !('check' in doc) && !('target' in doc);
 }
 
+// A block of the policy document: the servers return a block as a list of
+// one map, a document written by hand may hold the map.
+function block(raw) {
+  if (Array.isArray(raw)) return raw.length === 1 ? raw[0] : null;
+  return raw && typeof raw === 'object' ? raw : null;
+}
+
+// The custom object a policy scales, from the custom-object block of the
+// target of its document: { group, kind, name, namespace }, the namespace
+// of the policy when the block names none; null for a policy that scales
+// its task group or whose block is not valid.
+export function objectTargetOf(policy) {
+  const target = block(policy?.Policy?.target);
+  const object = block(target?.['custom-object']);
+  if (!object) return null;
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const ref = str(object.kind);
+  const name = str(object.name);
+  const slash = ref.lastIndexOf('/');
+  if (!name || slash <= 0 || slash === ref.length - 1) return null;
+  return {
+    group: ref.slice(0, slash),
+    kind: ref.slice(slash + 1),
+    name,
+    namespace: str(object.namespace) || policy.Target?.Namespace || 'default',
+  };
+}
+
 // The engine of a policy as the UI shows it: 'bounds' for a policy that
 // only bounds the count, otherwise the engine the servers list it under.
 export function engineOf(policy, isBuiltin) {

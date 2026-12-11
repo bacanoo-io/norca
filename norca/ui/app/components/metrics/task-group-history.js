@@ -43,7 +43,8 @@ const ALLOC_STATES = [
  * where the driver measures it, OOM kills) per allocation, the allocations
  * by state with the task restarts, and the right-sizing view (the 95th
  * percentile of the CPU peaks and the memory peak of the range against the
- * allocation).
+ * allocation). A chart per application value the allocations report (average
+ * and peak per allocation) and per value an operator reported for the group.
  *
  *   <Metrics::TaskGroupHistory @namespace="default" @job="api" @group="web"
  *     @reservedCPU={{500}} @reservedMemory={{256}} />
@@ -52,6 +53,8 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   @tracked range = '1h';
   @tracked history = {};
   @tracked summary = null;
+  @tracked apps = [];
+  @tracked reported = [];
   @tracked state = 'loading'; // loading, ready, disabled, forbidden, error
   @tracked error = null;
 
@@ -72,14 +75,18 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
     };
     try {
       const names = Object.keys(METRICS);
-      const results = yield Promise.all(
-        names.map((name) =>
-          this.fetch('history', {
-            ...base,
-            metric: METRICS[name],
-          })
-        )
-      );
+      // The application values are read while the usage is.
+      const [results, apps] = yield Promise.all([
+        Promise.all(
+          names.map((name) =>
+            this.fetch('history', {
+              ...base,
+              metric: METRICS[name],
+            })
+          )
+        ),
+        this.loadApps(base),
+      ]);
       if (!results[0].Enabled) {
         this.state = 'disabled';
         return;
@@ -87,6 +94,8 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       const history = {};
       names.forEach((name, i) => (history[name] = results[i]));
       this.history = history;
+      this.apps = apps.apps;
+      this.reported = apps.reported;
       this.summary = yield this.fetch('summary', {
         namespace: this.args.namespace,
         job: this.args.job,
@@ -98,6 +107,94 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
       this.state = e instanceof MetricsForbidden ? 'forbidden' : 'error';
       this.error = e.message;
     }
+  }
+
+  // The history of every application value of the group and of every value an
+  // operator reported for it, read together.
+  async loadApps(base) {
+    const entry = await this.seriesEntry();
+    // A value whose history cannot be read is left out on its own: the usage
+    // charts and the other values stay.
+    const read = async (kind, names) => {
+      const settled = await Promise.allSettled(
+        names.map((name) =>
+          this.fetch('history', {
+            ...base,
+            metric: `norca.group.${kind}.${name}`,
+          })
+        )
+      );
+      return names
+        .map((name, i) => ({
+          name,
+          history: settled[i].status === 'fulfilled' ? settled[i].value : null,
+        }))
+        .filter((value) => value.history);
+    };
+    const [apps, reported] = await Promise.all([
+      read('app', [...(entry?.App || [])].sort()),
+      read('reported', [...(entry?.Reported || [])].sort()),
+    ]);
+    return { apps, reported };
+  }
+
+  // The entry of the group in the series list, which names the values its
+  // allocations and operators report. A list the token may not read, or that
+  // fails, leaves the values out: the rest of the card does not depend on it.
+  async seriesEntry() {
+    try {
+      const series = await this.fetch('series');
+      const { namespace, job, group } = this.args;
+      return (series.Groups || []).find(
+        (g) => g.Namespace === namespace && g.JobID === job && g.Group === group
+      );
+    } catch (e) {
+      return undefined;
+    }
+  }
+
+  get appCharts() {
+    return this.valueCharts(this.apps);
+  }
+
+  get reportedCharts() {
+    return this.valueCharts(this.reported);
+  }
+
+  valueCharts(values) {
+    return values
+      .filter((a) => (a.history?.Points || []).length)
+      .map(({ name, history }) => {
+        const avg = points(history);
+        const peak = points(history, 'Max');
+        const last = avg.length ? avg[avg.length - 1][1] : 0;
+        return {
+          name,
+          summary: `Latest average of ${name}: ${last}. Peak in the range: ${Math.max(
+            ...peak.map((p) => p[1])
+          )}.`,
+          option: this.axisOption(
+            [
+              {
+                name: 'Average',
+                type: 'line',
+                showSymbol: false,
+                lineStyle: { width: 1.5 },
+                data: avg,
+              },
+              {
+                name: 'Peak',
+                type: 'line',
+                showSymbol: false,
+                lineStyle: { width: 0 },
+                areaStyle: { opacity: 0.2 },
+                data: peak,
+              },
+            ],
+            { type: 'value' }
+          ),
+        };
+      });
   }
 
   // The servers sample the allocations also of task groups whose clients
@@ -113,7 +210,12 @@ export default class MetricsTaskGroupHistory extends MetricsComponent {
   }
 
   get isEmpty() {
-    return !this.hasUsage && !this.hasAllocations;
+    return (
+      !this.hasUsage &&
+      !this.hasAllocations &&
+      !this.appCharts.length &&
+      !this.reportedCharts.length
+    );
   }
 
   // Swap only from the drivers that measure it: no points, no line.

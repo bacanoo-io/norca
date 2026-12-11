@@ -107,11 +107,17 @@ type MetricsSeriesResponse struct {
 	QueryMeta
 }
 
-// MetricsGroup is a task group with series.
+// MetricsGroup is a task group with series. App names its application
+// values (history metric norca.group.app.<name>), Reported the values an
+// operator reported for it (norca.group.reported.<name>), Scaled says a scaling
+// policy targets the group.
 type MetricsGroup struct {
 	Namespace string
 	JobID     string
 	Group     string
+	App       []string `json:",omitempty"`
+	Reported  []string `json:",omitempty"`
+	Scaled    bool
 }
 
 // MetricsGaugeSeries is a series of a gauge metric.
@@ -198,6 +204,13 @@ type MetricsStoreStatus struct {
 	// DuplicateReports counts the reports the bus delivered again.
 	DuplicateReports uint64
 	DroppedGroups    uint64
+
+	// DroppedNames counts the application and reported values left out
+	// because their task group or object has the most names already, and
+	// DroppedScaledSeries the series of scaled task groups and of the scaling
+	// gauges left out at the series limit.
+	DroppedNames        uint64
+	DroppedScaledSeries uint64
 
 	// ForgottenSeries counts the series the store forgot for having no point
 	// within the retention, as they counted toward MaxSeries.

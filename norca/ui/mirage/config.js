@@ -533,6 +533,15 @@ function routes() {
   const metricsWithoutPoints = () =>
     server.metricsWithoutPoints ?? ['norca.group.memory_swap_mb'];
   const metricsValue = (metric, i, queryParams = {}) => {
+    if (metric === 'norca.scaling.desired') return i < 10 ? 2 : 3;
+    if (metric === 'norca.scaling.running') return i < 12 ? 2 : 3;
+    if (metric === 'norca.scaling.observed') return 2.5;
+    if (metric === 'norca.scaling.held') {
+      return queryParams.reason === 'cooldown' && (i === 5 || i === 6) ? 1 : 0;
+    }
+    if (metric.startsWith('norca.group.app.')) return 10 + (i % 3);
+    if (metric.startsWith('norca.group.reported.')) return 20 + (i % 4);
+    if (metric.startsWith('norca.object.reported.')) return 8 + (i % 3);
     if (metric.endsWith('oom_kills')) return i === 3 ? 1 : 0;
     if (metric.endsWith('allocs_running')) return i < 10 ? 2 : 3;
     if (metric.endsWith('allocs_queued')) return 0;
@@ -574,6 +583,9 @@ function routes() {
     const metric = queryParams.metric || 'norca.group.cpu';
     if (server.metricsStoreEnabled === false) {
       return { Enabled: false, Metric: metric, Step: 0, Points: [] };
+    }
+    if ((server.metricsFailing ?? []).includes(metric)) {
+      return new Response(500, {}, 'the history could not be read');
     }
     if (metricsWithoutPoints().includes(metric)) {
       return {
@@ -624,8 +636,11 @@ function routes() {
       Enabled: true,
       Retention: metricsRetention(),
       HostRetention: metricsHostRetention(),
-      Groups: [],
+      // Fixtures list the task groups (metricsGroups: { Namespace, JobID,
+      // Group, App, Scaled }) and extra gauge series (metricsGauges).
+      Groups: server.metricsGroups ?? [],
       Gauges: [
+        ...(server.metricsGauges ?? []),
         ...['dc1', 'dc2'].map((dc) => ({
           Metric: 'norca.cluster.cpu_used',
           Labels: { dc, pool: 'default' },

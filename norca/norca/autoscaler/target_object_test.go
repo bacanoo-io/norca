@@ -5,12 +5,14 @@ package autoscaler
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -110,7 +112,12 @@ func objectTargetDoc(name string) map[string]interface{} {
 }
 
 func newObjectHarness(t *testing.T) (*harness, *fakeObjectScaler) {
-	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, objectTargetDoc("billing"), nil)
+	return newObjectHarnessDoc(t, objectTargetDoc("billing"))
+}
+
+// newObjectHarnessDoc is newObjectHarness with the policy document doc.
+func newObjectHarnessDoc(t *testing.T, doc map[string]interface{}) (*harness, *fakeObjectScaler) {
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
 	objects := &fakeObjectScaler{t: t, store: h.store, clock: h.clock, index: 5000}
 	h.deps.ObjectScaler = objects
 
@@ -242,4 +249,243 @@ func TestAutoscaler_ObjectTargetValidation(t *testing.T) {
 
 	p.Policy = objectTargetDoc("")
 	must.ErrorContains(t, ValidatePolicy(p, nil), "missing name")
+}
+
+const reportedObjectTarget = "db.example.com/PostgresCluster/billing"
+
+// reportedObjectUsageHarness returns the harness of reportedObjectHarness with
+// its usage collector, and no report.
+func reportedObjectUsageHarness(t *testing.T, name string) (*harness, *fakeObjectScaler, *usageCollector) {
+	t.Helper()
+
+	doc := usagePolicy(name, 5)
+	doc["target"] = objectTargetDoc("billing")["target"]
+	h, objects := newObjectHarnessDoc(t, doc)
+	h.updatePolicy(func(p *structs.ScalingPolicy) { p.Min, p.Max = 1, 7 })
+	return h, objects, h.withUsage(time.Minute)
+}
+
+// reportedObjectHarness returns a harness whose policy scales the object
+// billing from the reported value replication_lag_seconds against a target of
+// 5, with a collector that takes reports, and a function that hands the
+// collector a report of the value for the object and one for the group.
+func reportedObjectHarness(t *testing.T, name string) (*harness, *fakeObjectScaler, func(object, group float64)) {
+	t.Helper()
+
+	h, objects, c := reportedObjectUsageHarness(t, name)
+	return h, objects, func(object, group float64) {
+		now := h.clock.Now()
+		values := func(v float64) map[string]float64 { return map[string]float64{"replication_lag_seconds": v} }
+		c.recordReported(now, &structs.ReportedMetrics{
+			Namespace: h.job.Namespace, Target: structs.MetricsTarget{Object: reportedObjectTarget},
+			Values: values(object), At: now, Server: "srv",
+		})
+		c.recordReported(now, &structs.ReportedMetrics{
+			Namespace: h.job.Namespace,
+			Target:    structs.MetricsTarget{Job: h.job.ID, Group: h.job.TaskGroups[0].Name},
+			Values:    values(group), At: now, Server: "srv",
+		})
+	}
+}
+
+// A policy that scales an object reads the value reported for the object: 15
+// against a target of 5 asks for three times the 2 replicas, 6, and nothing
+// is written to the task group.
+func TestAutoscaler_ObjectReportedScales(t *testing.T) {
+	ci.Parallel(t)
+
+	h, objects, report := reportedObjectHarness(t, "reported.replication_lag_seconds")
+	// The value of the group says 1: it must not be the one that is read.
+	report(15, 1)
+	must.NoError(t, h.evaluate())
+
+	reqs := objects.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, int64(6), reqs[0].Replicas)
+	must.Eq(t, "billing", reqs[0].Name)
+	must.Len(t, 0, h.scaler.requests())
+}
+
+// The group.reported name of the same policy reads the value of the group.
+func TestAutoscaler_ObjectGroupReportedScales(t *testing.T) {
+	ci.Parallel(t)
+
+	h, objects, report := reportedObjectHarness(t, "group.reported.replication_lag_seconds")
+	report(1, 10)
+	must.NoError(t, h.evaluate())
+
+	reqs := objects.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, int64(4), reqs[0].Replicas)
+}
+
+func TestUsageAPM_ObjectPolicyReported(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, clock.Now())
+	group := webKey("api")
+	object := &objectTarget{group: "db.example.com", kind: "PostgresCluster", namespace: "default", name: "billing"}
+	msg := func(m structs.MetricsTarget, v float64) *structs.ReportedMetrics {
+		return &structs.ReportedMetrics{Namespace: "default", Target: m, Values: map[string]float64{"lag": v},
+			At: clock.Now(), Server: "srv"}
+	}
+	c.recordReported(clock.Now(), msg(structs.MetricsTarget{Object: reportedObjectTarget}, 15))
+	c.recordReported(clock.Now(), msg(structs.MetricsTarget{Job: "api", Group: "web"}, 3))
+	c.recordReported(clock.Now(), msg(structs.MetricsTarget{Job: "other", Group: "web"}, 9))
+
+	read := func(apm *usageAPM, q string) (float64, error) { return queryReportedValue(apm, clock, q) }
+	apm := reportedAPM(c, clock, 10*time.Second)
+	apm.target = group
+	apm.object = object
+
+	v, err := read(apm, "reported.lag")
+	must.NoError(t, err)
+	must.Eq(t, 15.0, v)
+	v, err = read(apm, "group.reported.lag")
+	must.NoError(t, err)
+	must.Eq(t, 3.0, v)
+
+	// The canonical form of the query names the group of the policy; a
+	// suffix that names another group reads that group.
+	v, err = read(apm, "reported.lag/web/api@default")
+	must.NoError(t, err)
+	must.Eq(t, 15.0, v)
+	v, err = read(apm, "reported.lag/web/other@default")
+	must.NoError(t, err)
+	must.Eq(t, 9.0, v)
+
+	// A policy without an object reads the group for both names.
+	plain := reportedAPM(c, clock, 10*time.Second)
+	plain.target = group
+	v, err = read(plain, "reported.lag")
+	must.NoError(t, err)
+	must.Eq(t, 3.0, v)
+
+	// An object that has no value is no data.
+	apm.object = &objectTarget{group: "db.example.com", kind: "PostgresCluster", namespace: "default", name: "orders"}
+	_, err = read(apm, "reported.lag")
+	must.ErrorIs(t, err, errNoReportedValue)
+}
+
+func TestScaledObjectKeys(t *testing.T) {
+	ci.Parallel(t)
+
+	h, _ := newObjectHarness(t)
+	policy := func(mutate func(p *structs.ScalingPolicy)) *structs.ScalingPolicy {
+		p := &structs.ScalingPolicy{
+			Type:    structs.ScalingPolicyTypeHorizontal,
+			Target:  map[string]string{structs.ScalingTargetNamespace: h.job.Namespace, structs.ScalingTargetJob: "j", structs.ScalingTargetGroup: "g"},
+			Policy:  objectTargetDoc("billing"),
+			Enabled: true,
+			Max:     5,
+		}
+		mutate(p)
+		return p
+	}
+
+	got := ScaledObjectKeys(nil, h.store, policy(func(*structs.ScalingPolicy) {}))
+	must.Eq(t, []metricsstore.ObjectKey{{Namespace: h.job.Namespace, Kind: "db.example.com/PostgresCluster", Name: "billing"}}, got)
+
+	must.SliceEmpty(t, ScaledObjectKeys(nil, h.store, policy(func(p *structs.ScalingPolicy) { p.Enabled = false })))
+	must.SliceEmpty(t, ScaledObjectKeys(nil, h.store, policy(func(p *structs.ScalingPolicy) { p.Policy = targetValuePolicy(nil) })))
+	must.SliceEmpty(t, ScaledObjectKeys(nil, h.store, nil))
+
+	// The objects of a cluster-scoped kind have no namespace.
+	must.NoError(t, h.store.UpsertObjectKind(structs.MsgTypeTestSetup, 4500, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "Region", Namespaced: false, Schema: `{"type":"object"}`,
+		Scale: &structs.ObjectKindScale{SpecPath: "spec.replicas"},
+	}))
+	got = ScaledObjectKeys(nil, h.store, policy(func(p *structs.ScalingPolicy) {
+		p.Policy = map[string]interface{}{"target": []interface{}{map[string]interface{}{
+			TargetCustomObject: []interface{}{map[string]interface{}{"kind": "db.example.com/Region", "name": "eu"}},
+		}}}
+	}))
+	must.Eq(t, []metricsstore.ObjectKey{{Kind: "db.example.com/Region", Name: "eu"}}, got)
+}
+
+func objectSeed(start time.Time, key metricsstore.ObjectKey, values map[string]structs.TaskGroupUsageValue) UsageSeed {
+	return UsageSeed{
+		At:      start.Add(-40 * time.Second),
+		End:     start.Add(-10 * time.Second),
+		Objects: map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue{key: values},
+	}
+}
+
+// The values the store has for an object are seeded like those of a group: a
+// seed alone (no group usage) creates the target, the value is current from
+// the end of its interval for the default time to live, and a value that is
+// not usable is left out.
+func TestUsageCollector_SeedObjectReported(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+	apm.target = webKey("api")
+	apm.object = &objectTarget{group: "db.example.com", kind: "PostgresCluster", namespace: "default", name: "billing"}
+
+	key := metricsstore.ObjectKey{Namespace: "default", Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	seed := objectSeed(start, key, map[string]structs.TaskGroupUsageValue{"lag": {Avg: 7, Max: 9}})
+	must.Eq(t, 1, c.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 1, c.numGroups())
+
+	v, err := queryReportedValue(apm, clock, "reported.lag")
+	must.NoError(t, err)
+	must.Eq(t, 7.0, v)
+	// The group of the policy has no value of that name.
+	_, err = queryReportedValue(apm, clock, "group.reported.lag")
+	must.ErrorIs(t, err, errNoReportedValue)
+
+	clock.Advance(19 * time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.lag")
+	must.NoError(t, err)
+	clock.Advance(time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.lag")
+	must.ErrorIs(t, err, errNoReportedValue)
+
+	bad := newUsageCollector()
+	bad.setActive(true, 5*time.Minute, start)
+	seed = objectSeed(start, key, map[string]structs.TaskGroupUsageValue{"lag": {Avg: math.NaN()}, "Bad": {Avg: 1}})
+	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
+	// A seed that takes nothing leaves no empty entry behind.
+	must.Eq(t, 0, bad.numGroups())
+}
+
+// After a leader change the policy of an object scales from the seeded value:
+// without it the check has no data and nothing is scaled or told.
+func TestAutoscaler_ObjectReportedSeededNoNoData(t *testing.T) {
+	ci.Parallel(t)
+
+	rec := &eventRecorder{}
+	h, objects, _ := reportedObjectUsageHarness(t, "reported.replication_lag_seconds")
+	h.deps.PublishEvent = rec.publish
+	h.withUsage(time.Minute)
+
+	// Nothing seeded: no data.
+	_ = h.evaluate()
+	must.Len(t, 0, objects.requests())
+	must.Len(t, 1, noDataEvents(rec))
+
+	// The values of the previous leader are seeded: 15 asks for 6 replicas.
+	rec2 := &eventRecorder{}
+	h.deps.PublishEvent = rec2.publish
+	c := h.withUsage(5 * time.Minute)
+	now := h.clock.Now()
+	key := metricsstore.ObjectKey{Namespace: h.job.Namespace, Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	h.clock.Advance(time.Minute)
+	must.Eq(t, 1, c.seed(h.clock.Now(), []UsageSeed{{
+		At: now.Add(-20 * time.Second), End: h.clock.Now().Add(-5 * time.Second),
+		Objects: map[metricsstore.ObjectKey]map[string]structs.TaskGroupUsageValue{
+			key: {"replication_lag_seconds": {Avg: 15, Max: 15}},
+		},
+	}}))
+	must.NoError(t, h.evaluate())
+	must.Len(t, 0, noDataEvents(rec2))
+	reqs := objects.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, int64(6), reqs[0].Replicas)
 }

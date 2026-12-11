@@ -66,6 +66,9 @@ type AutoscalerConfig struct {
 	// usage on the clients and the interval of their reports.
 	ClientMetricsInterval string `hcl:"client_metrics_interval"`
 
+	// ReportedTTLMax is the longest TTL a report of values may ask for.
+	ReportedTTLMax string `hcl:"reported_ttl_max"`
+
 	// APMs configures named APM instances, such as a Prometheus server.
 	APMs []*AutoscalerPluginConfig `hcl:"apm"`
 
@@ -232,6 +235,9 @@ func (a *AutoscalerConfig) Merge(b *AutoscalerConfig) *AutoscalerConfig {
 	if b.ClientMetricsInterval != "" {
 		result.ClientMetricsInterval = b.ClientMetricsInterval
 	}
+	if b.ReportedTTLMax != "" {
+		result.ReportedTTLMax = b.ReportedTTLMax
+	}
 	if b.NodeScaling != nil {
 		// The block of b replaces the one of a, pool blocks of the same
 		// name included.
@@ -295,6 +301,7 @@ func (a *AutoscalerConfig) toServerConfig() (*autoscaler.Config, error) {
 		{"hold_warn", a.HoldWarn, &cfg.HoldWarn},
 		{"metrics_window", a.MetricsWindow, &cfg.MetricsWindow},
 		{"client_metrics_interval", a.ClientMetricsInterval, &cfg.ClientMetricsInterval},
+		{"reported_ttl_max", a.ReportedTTLMax, &cfg.ReportedTTLMax},
 	}
 	for _, d := range durations {
 		if d.value == "" {

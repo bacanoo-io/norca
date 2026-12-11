@@ -366,6 +366,35 @@ func TestAllowNamespace(t *testing.T) {
 	}
 }
 
+func TestACL_AllowNsOp_SubmitMetrics(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name   string
+		policy string
+		allow  bool
+	}{
+		{"scale policy alone", `namespace "foo" { policy = "scale" }`, false},
+		{"scale-job capability alone", `namespace "foo" { capabilities = ["scale-job"] }`, false},
+		{"read policy", `namespace "foo" { policy = "read" }`, false},
+		{"write policy", `namespace "foo" { policy = "write" }`, true},
+		{"explicit capability", `namespace "foo" { capabilities = ["submit-metrics"] }`, true},
+		{"deny wins", `namespace "foo" { policy = "write" capabilities = ["deny"] }`, false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			policy, err := Parse(tc.policy)
+			require.NoError(t, err)
+
+			acl, err := NewACL(false, []*Policy{policy})
+			require.NoError(t, err)
+
+			require.Equal(t, tc.allow, acl.AllowNsOp("foo", NamespaceCapabilitySubmitMetrics))
+		})
+	}
+}
+
 func TestWildcardNamespaceMatching(t *testing.T) {
 	ci.Parallel(t)
 

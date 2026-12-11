@@ -45,6 +45,12 @@ const (
 
 	// InternalStrategyFixedValue is the Fixed Value Strategy internal plugin name.
 	InternalStrategyFixedValue = "fixed-value"
+
+	// InternalStrategyBacklog is the Backlog strategy internal plugin name: a
+	// shared backlog divided by what one instance carries. The name is
+	// reserved: the built-in strategy shadows a strategy plugin of the
+	// plugin_dir that has the same name.
+	InternalStrategyBacklog = "backlog"
 )
 
 // PluginInfo is the information used by plugins to identify themselves and

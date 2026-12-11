@@ -47,6 +47,9 @@ type Backend struct {
 	forbidden  bool
 	failNext   map[string]error
 	callCounts map[string]int
+
+	// reports are the metrics reports, oldest first.
+	reports []*api.MetricsReport
 }
 
 type stream struct {
@@ -528,6 +531,34 @@ func (b *Backend) Jobs(namespace string) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// ReportMetrics records the report; the fake applies no limit and checks
+// no job. FailNext("ReportMetrics", err) makes the next report fail and
+// records nothing.
+func (b *Backend) ReportMetrics(_ context.Context, r *api.MetricsReport) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := b.callLocked("ReportMetrics"); err != nil {
+		return err
+	}
+	rec := *r
+	rec.Values = maps.Clone(r.Values)
+	b.reports = append(b.reports, &rec)
+	return nil
+}
+
+// Reports returns the recorded metrics reports, oldest first.
+func (b *Backend) Reports() []*api.MetricsReport {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]*api.MetricsReport, len(b.reports))
+	for i, r := range b.reports {
+		rec := *r
+		rec.Values = maps.Clone(r.Values)
+		out[i] = &rec
+	}
 	return out
 }
 

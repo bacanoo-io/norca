@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package autoscaler
+
+import (
+	"testing"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
+)
+
+func scaledTestPolicy(enabled bool, group string, checks ...*structs.ScalingCheck) *structs.ScalingPolicy {
+	p := &structs.ScalingPolicy{
+		Type:    structs.ScalingPolicyTypeHorizontal,
+		Enabled: enabled,
+		Checks:  checks,
+	}
+	if group != "" {
+		p.Target = map[string]string{
+			structs.ScalingTargetNamespace: "default",
+			structs.ScalingTargetJob:       "web",
+			structs.ScalingTargetGroup:     group,
+		}
+	}
+	return p
+}
+
+func TestScaledGroupKeys(t *testing.T) {
+	ci.Parallel(t)
+
+	key := func(ns, job, group string) metricsstore.GroupKey {
+		return metricsstore.GroupKey{Namespace: ns, Job: job, Group: group}
+	}
+
+	external := scaledTestPolicy(true, "api")
+	external.Engine = structs.ScalingPolicyEngineExternal
+	external.Policy = map[string]any{"engine": "external"}
+
+	customObject := scaledTestPolicy(true, "ctl")
+	customObject.Target[structs.ScalingTargetJob] = "db"
+
+	cluster := scaledTestPolicy(true, "")
+	cluster.Type = "cluster"
+
+	nodeGroup := scaledTestPolicy(true, "")
+	nodeGroup.Target = map[string]string{structs.ScalingTargetNodeGroup: "workers"}
+
+	taskPolicy := scaledTestPolicy(true, "api")
+	taskPolicy.Target[structs.ScalingTargetTask] = "main"
+
+	tests := []struct {
+		name     string
+		policy   *structs.ScalingPolicy
+		expected []metricsstore.GroupKey
+	}{
+		{
+			name:     "enabled horizontal policy",
+			policy:   scaledTestPolicy(true, "api"),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name:   "disabled policy",
+			policy: scaledTestPolicy(false, "api"),
+		},
+		{
+			name:     "external engine",
+			policy:   external,
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name:     "custom object policy of a group",
+			policy:   customObject,
+			expected: []metricsstore.GroupKey{key("default", "db", "ctl")},
+		},
+		{
+			name: "query naming another group",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "other", Query: "taskgroup_avg_cpu/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api"), key("default", "web", "other")},
+		},
+		{
+			name: "query naming the own group repeats nothing",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "own", Source: "nomad-apm", Query: "taskgroup_avg_cpu/api/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name: "metric naming a group of another namespace",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "app", Metric: "app.x/g2/j@prod",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api"), key("prod", "j", "g2")},
+		},
+		{
+			name: "the metric wins over the query",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "both", Metric: "norca.cpu", Query: "taskgroup_avg_cpu/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name: "alias of the nomad-apm",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "alias", Source: "usage", Query: "taskgroup_avg_cpu/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api"), key("default", "web", "other")},
+		},
+		{
+			name: "query of an APM that is not a nomad-apm",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "prom", Source: "prom", Query: "sum(rate(x[1m]))/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name: "query of another source is not read",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "prom", Source: "prometheus", Query: "sum(rate(x[1m]))/other/web@default",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name: "query that cannot be read",
+			policy: scaledTestPolicy(true, "api", &structs.ScalingCheck{
+				Name: "bad", Query: "taskgroup_avg_cpu/web",
+			}),
+			expected: []metricsstore.GroupKey{key("default", "web", "api")},
+		},
+		{
+			name: "disabled policy with a check naming a group",
+			policy: scaledTestPolicy(false, "api", &structs.ScalingCheck{
+				Name: "other", Query: "taskgroup_avg_cpu/other/web@default",
+			}),
+		},
+		{name: "cluster policy", policy: cluster},
+		{name: "node group policy", policy: nodeGroup},
+		{name: "task policy", policy: taskPolicy},
+		{name: "nil policy", policy: nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.APMs = []*PluginConfig{
+				{Name: "usage", Driver: plugins.InternalAPMNomad},
+				{Name: "prom", Driver: plugins.InternalAPMPrometheus},
+			}
+			got := ScaledGroupKeys(tt.policy, cfg.NomadAPMNames())
+			if tt.expected == nil {
+				must.SliceEmpty(t, got)
+				return
+			}
+			must.Eq(t, tt.expected, got)
+		})
+	}
+}
+
+func TestSplitGroupSuffix(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name     string
+		query    string
+		expr     string
+		key      metricsstore.GroupKey
+		suffixed bool
+		err      string
+	}{
+		{name: "no suffix", query: "norca.cpu", expr: "norca.cpu"},
+		{
+			name: "suffix", query: "taskgroup_avg_cpu/g/j@ns", expr: "taskgroup_avg_cpu",
+			key: metricsstore.GroupKey{Namespace: "ns", Job: "j", Group: "g"}, suffixed: true,
+		},
+		{
+			name: "job with an at sign", query: "m/g/a@b@ns", expr: "m",
+			key: metricsstore.GroupKey{Namespace: "ns", Job: "a@b", Group: "g"}, suffixed: true,
+		},
+		{name: "one slash", query: "norca.cpu/web", err: "expected <query>"},
+		{name: "no namespace", query: "m/g/j", err: "expected <query>"},
+		{name: "empty namespace", query: "m/g/j@", err: "expected <query>"},
+		{name: "empty job", query: "m/g/@ns", err: "expected <query>"},
+		{name: "empty group", query: "m//j@ns", err: "expected <query>"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, key, suffixed, err := SplitGroupSuffix(tt.query)
+			if tt.err != "" {
+				must.ErrorContains(t, err, tt.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tt.expr, expr)
+			must.Eq(t, tt.key, key)
+			must.Eq(t, tt.suffixed, suffixed)
+		})
+	}
+}

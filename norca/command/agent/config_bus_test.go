@@ -261,6 +261,71 @@ func TestConfig_ClientBus(t *testing.T) {
 	must.ErrorContains(t, err, "url")
 }
 
+func TestConfig_ClientUsageAppMetrics(t *testing.T) {
+	ci.Parallel(t)
+
+	// Application metrics are read by default, with a 2s timeout.
+	var none *ClientUsageConfig
+	must.True(t, none.AppMetricsEnabled())
+	d, err := none.AppScrapeTimeoutDuration()
+	must.NoError(t, err)
+	must.Eq(t, 2*time.Second, d)
+
+	path := filepath.Join(t.TempDir(), "client.hcl")
+	must.NoError(t, os.WriteFile(path, []byte(`client {
+  enabled = true
+  usage {
+    app_metrics        = false
+    app_scrape_timeout = "1s"
+  }
+}`), 0o600))
+	parsed, err := ParseConfigFile(path)
+	must.NoError(t, err)
+	c := DefaultConfig().Merge(parsed)
+	must.False(t, c.Client.Usage.AppMetricsEnabled())
+	d, err = c.Client.Usage.AppScrapeTimeoutDuration()
+	must.NoError(t, err)
+	must.Eq(t, time.Second, d)
+	must.True(t, c.Client.Usage.IsEnabled())
+
+	// Merge keeps b's values and a's where b sets none.
+	merged := c.Client.Usage.Merge(&ClientUsageConfig{AppMetrics: pointer.Of(true), AppScrapeTimeout: "3s"})
+	must.True(t, merged.AppMetricsEnabled())
+	d, err = merged.AppScrapeTimeoutDuration()
+	must.NoError(t, err)
+	must.Eq(t, 3*time.Second, d)
+	kept := c.Client.Usage.Merge(&ClientUsageConfig{Enabled: pointer.Of(false)})
+	must.False(t, kept.AppMetricsEnabled())
+	must.Eq(t, "1s", kept.AppScrapeTimeout)
+
+	// The copy does not share the pointer.
+	cp := c.Client.Usage.Copy()
+	*cp.AppMetrics = true
+	must.False(t, c.Client.Usage.AppMetricsEnabled())
+
+	// A timeout that does not parse, or is not positive, is an error.
+	for _, bad := range []string{"soon", "0s", "-1s"} {
+		_, err = (&ClientUsageConfig{AppScrapeTimeout: bad}).AppScrapeTimeoutDuration()
+		must.Error(t, err)
+	}
+
+	// The agent turns the block into the client config.
+	conf := DefaultConfig()
+	conf.Client.Enabled = true
+	conf.Client.Usage = &ClientUsageConfig{AppMetrics: pointer.Of(false), AppScrapeTimeout: "1s"}
+	cc, err := (&Agent{config: conf}).clientConfig()
+	must.NoError(t, err)
+	must.True(t, cc.AppMetricsDisabled)
+	must.Eq(t, time.Second, cc.AppScrapeTimeout)
+
+	conf = DefaultConfig()
+	conf.Client.Enabled = true
+	cc, err = (&Agent{config: conf}).clientConfig()
+	must.NoError(t, err)
+	must.False(t, cc.AppMetricsDisabled)
+	must.Eq(t, 2*time.Second, cc.AppScrapeTimeout)
+}
+
 func TestConfig_ClientUsage(t *testing.T) {
 	ci.Parallel(t)
 

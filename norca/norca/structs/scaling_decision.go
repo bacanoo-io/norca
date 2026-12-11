@@ -24,6 +24,14 @@ const (
 	// for if they were run, and Reason starts with the reason of the hold.
 	TypeScalingHeld = "ScalingHeld"
 
+	// TypeScalingCheckNoData is published once when a check of a policy
+	// goes into "no data": its source has no valid value for it (a reported
+	// value that expired, a group no client reports usage for). It is not
+	// repeated while the check stays without data, and published again after
+	// the check had a value. Check is the name of the check and Reason names
+	// the metric. A source that is still warming up is not no data.
+	TypeScalingCheckNoData = "ScalingCheckNoData"
+
 	// TypeScalingNodeAllocationTooLarge is published by the blocked work
 	// trigger when an allocation does not fit an empty node of a node group.
 	// JobID and Group name the task group, Reason the size and the group.

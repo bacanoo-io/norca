@@ -56,7 +56,10 @@ func (h jobScalingHook) Validate(job *structs.Job) ([]error, error) {
 				"task group %q: scaling policy uses the builtin engine, but the built-in autoscaler is not enabled on the servers",
 				tg.Name))
 		}
-		if err := autoscaler.ValidatePolicy(p, cfg); err != nil {
+		for _, err := range []error{autoscaler.ValidatePolicy(p, cfg), autoscaler.ValidateAppMetricNames(tg)} {
+			if err == nil {
+				continue
+			}
 			if me, ok := err.(*multierror.Error); ok {
 				for _, e := range me.Errors {
 					mErr = multierror.Append(mErr, fmt.Errorf("task group %q: scaling policy invalid: %w", tg.Name, e))

@@ -1,0 +1,29 @@
+{{!
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+~}}
+{{#if this.isShown}}
+  <Ui::Card @title="Scaling" @subtitle="Desired and running count against the load, from the metrics store of the servers" class="mb-3" data-test-scaling-overview ...attributes>
+    <:actions>
+      <Ui::Tabs @label="Range" @tabs={{this.tabs}} @selected={{this.rangeId}} @onSelect={{this.selectRange}} />
+    </:actions>
+    <:default>
+      {{#if (eq this.state "error")}}
+        <Ui::Alert @tone="danger" @title="The scaling history could not be loaded" data-test-scaling-overview-error>{{this.error}}</Ui::Alert>
+      {{else if this.isEmpty}}
+        <Ui::EmptyState @compact={{true}} @icon="chart-line" @title="No scaling in this range" @message="The leader records the counts of a scaled group while its policy is enabled." data-test-scaling-overview-empty />
+      {{else}}
+        <Ui::Chart @label="Desired and running count of {{@group}} against the load over time" @option={{this.option}} @height={{240}} data-test-scaling-overview-chart>
+          {{this.summaryText}}
+        </Ui::Chart>
+        {{#if this.bandItems.length}}
+          <ul class="list-unstyled text-secondary small mt-2 mb-0">
+            {{#each this.bandItems as |band|}}
+              <li data-test-held-band={{band.reason}}>{{band.text}}</li>
+            {{/each}}
+          </ul>
+        {{/if}}
+      {{/if}}
+    </:default>
+  </Ui::Card>
+{{/if}}

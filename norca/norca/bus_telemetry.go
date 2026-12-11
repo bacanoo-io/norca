@@ -75,7 +75,7 @@ func (s *Server) keepTelemetryStream(ctx context.Context, js jetstream.JetStream
 func (s *Server) ensureTelemetryStream(ctx context.Context, js jetstream.JetStream) error {
 	return bus.EnsureStream(ctx, js, bus.TelemetryStreamName(s.config.Region),
 		"Norca task group usage of region "+s.config.Region,
-		[]string{"norca.telemetry." + structs.BusSubjectToken(s.config.Region) + ".*"},
+		bus.TelemetrySubjects(s.config.Region),
 		bus.StreamSettings{
 			Replicas:    s.busReplicas(),
 			MaxAge:      telemetryStreamMaxAge,
@@ -203,13 +203,30 @@ func (s *Server) seedAutoscalerUsage() {
 		s.logger.Warn("metrics store: reading the usage for the autoscaler failed", "error", err)
 		return
 	}
-	seeds := make([]autoscaler.UsageSeed, len(windows))
-	for i, w := range windows {
-		seeds[i] = autoscaler.UsageSeed{At: w.Start, Usage: w.Usage}
+	// The values reported for objects are gauge series of their own.
+	objects, err := s.metricsStore.ObjectReportedSince(time.Now().Add(-s.autoscaler.MetricsWindow()))
+	if err != nil {
+		s.logger.Warn("metrics store: reading the values reported for objects for the autoscaler failed", "error", err)
 	}
+	seeds := usageSeeds(windows, objects, s.metricsStore.Status().SampleInterval)
 	if n := s.autoscaler.SeedUsage(seeds); n > 0 {
 		s.logger.Info("autoscaler: usage window filled from the metrics store", "intervals", n)
 	}
+}
+
+// usageSeeds turns the windows of the metrics store, each interval long, into
+// the seeds of the autoscaler's usage window.
+func usageSeeds(windows []metricsstore.UsageWindow, objects []metricsstore.ObjectWindow, interval time.Duration) []autoscaler.UsageSeed {
+	seeds := make([]autoscaler.UsageSeed, 0, len(windows)+len(objects))
+	for _, w := range windows {
+		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Usage: w.Usage,
+			Reported: w.Reported, ReportedLast: w.ReportedLast})
+	}
+	for _, w := range objects {
+		seeds = append(seeds, autoscaler.UsageSeed{At: w.Start, End: w.Start.Add(interval), Objects: w.Values,
+			ObjectsLast: w.Last})
+	}
+	return seeds
 }
 
 // allocCounts returns the allocations of every task group by status, from
@@ -318,8 +335,13 @@ func (s *Server) keepOwnTaskGroups(report *structs.TaskGroupUsageReport) {
 // handleTelemetry stores a usage report of the bus in the metrics store and
 // hands it to the autoscaler, which keeps it only on the leader. The node of
 // the report must be the node of the subject, the only subject the node may
-// publish on.
+// publish on. A message on the subject of the servers for reported values
+// (structs.BusReportedSubject) is handled by handleReported instead.
 func (s *Server) handleTelemetry(m jetstream.Msg) {
+	if s.isReportedSubject(m.Subject()) {
+		s.handleReported(m)
+		return
+	}
 	var report structs.TaskGroupUsageReport
 	if err := json.Unmarshal(m.Data(), &report); err != nil {
 		s.logger.Debug("system bus: invalid task group usage report", "subject", m.Subject(), "error", err)
@@ -335,6 +357,7 @@ func (s *Server) handleTelemetry(m jetstream.Msg) {
 	// The report is handled by the time it is acknowledged.
 	defer func() { _ = m.Ack() }()
 	s.keepOwnTaskGroups(&report)
+	s.keepScaledAppMetrics(&report)
 
 	published := time.Now()
 	var sequence uint64

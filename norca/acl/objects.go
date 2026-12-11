@@ -151,6 +151,25 @@ func (a *ACL) objectRuleNamespaceDenied(name string) bool {
 	return ok && caps.Check(NamespaceCapabilityDeny)
 }
 
+// AllowClusterNamespaceOperation checks if a namespace operation, such as
+// submit-metrics for the values of a cluster-scoped object, is allowed by the
+// rules of the namespace "*" block (ObjectClusterNamespace). Unlike
+// AllowNamespaceOperation with "*", which allows an operation that any one
+// namespace allows, only the rules that apply to every namespace count.
+func (a *ACL) AllowClusterNamespaceOperation(op string) bool {
+	switch {
+	case a == nil:
+		return true
+	case a.management:
+		return true
+	}
+	caps, ok := a.matchingNamespaceCapabilitySet(ObjectClusterNamespace)
+	if !ok || caps.Check(NamespaceCapabilityDeny) {
+		return false
+	}
+	return caps.Check(op)
+}
+
 // AllowObjectOperation checks if the operation is allowed on objects of the
 // kind ("group/Kind") in the namespace. Use ObjectClusterNamespace for
 // cluster-scoped objects. The reference may itself be a glob pattern, for

@@ -4,6 +4,7 @@
 package client
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/stats"
 	hstats "github.com/bacanoo-io/norca/norca/helper/stats"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	metrics "github.com/hashicorp/go-metrics"
 )
 
 // taskGroupUsageReporter aggregates the resource usage of the client's task
@@ -198,6 +200,10 @@ func (c *Client) collectTaskGroupUsage() {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 
+	// The reads of the application values end with the client.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
 	for {
 		select {
 		case <-c.shutdownCh:
@@ -219,10 +225,18 @@ func (c *Client) collectTaskGroupUsage() {
 			sampleInterval = interval
 		}
 
+		var running map[string]struct{}
+		if c.appScrapes != nil {
+			running = make(map[string]struct{})
+		}
 		for _, ar := range c.getAllocRunners() {
 			st := ar.AllocState()
 			if st == nil || st.ClientStatus != structs.AllocClientStatusRunning {
 				continue
+			}
+			if c.appScrapes != nil {
+				running[ar.Alloc().ID] = struct{}{}
+				c.appScrapes.observe(ctx, ar.Alloc(), st, interval)
 			}
 			c.taskGroupUsage.agg.ObserveTaskStates(ar.Alloc(), st.TaskStates)
 			usage, err := ar.StatsReporter().LatestAllocStats("")
@@ -230,6 +244,9 @@ func (c *Client) collectTaskGroupUsage() {
 				continue
 			}
 			c.taskGroupUsage.agg.Observe(ar.Alloc(), usage)
+		}
+		if c.appScrapes != nil {
+			c.appScrapes.forget(running)
 		}
 		if c.hostStatsCollector != nil {
 			c.taskGroupUsage.observeHost(c.hostStatsCollector.Stats(), float64(hstats.CpuTotalTicks()))
@@ -259,9 +276,13 @@ func (c *Client) publishTaskGroupUsage(report *structs.TaskGroupUsageReport) err
 		return err
 	}
 	subject := structs.BusTelemetrySubject(c.Region(), c.NodeID())
-	msgs, err := splitTaskGroupUsage(report, structs.BusTelemetryMaxMsgSize)
+	msgs, dropped, err := splitTaskGroupUsage(report, structs.BusTelemetryMaxMsgSize)
 	if err != nil {
 		return err
+	}
+	if dropped > 0 {
+		metrics.IncrCounter([]string{"client", "taskgroup_usage", "dropped_groups"}, float32(dropped))
+		c.logger.Warn("task groups left out of the usage report: a value cannot be encoded", "groups", dropped)
 	}
 	for _, msg := range msgs {
 		if err := nc.Publish(subject, msg); err != nil {
@@ -273,9 +294,10 @@ func (c *Client) publishTaskGroupUsage(report *structs.TaskGroupUsageReport) err
 
 // splitTaskGroupUsage encodes a report as JSON messages of at most limit
 // bytes, each with a part of the groups; the first one has the usage of the
-// node.
-func splitTaskGroupUsage(report *structs.TaskGroupUsageReport, limit int) ([][]byte, error) {
-	var msgs [][]byte
+// node. A group that cannot be encoded (a value that is not finite) is left
+// out and counted in dropped, so that it does not take the rest of the report
+// with it.
+func splitTaskGroupUsage(report *structs.TaskGroupUsageReport, limit int) (msgs [][]byte, dropped int, err error) {
 	part := &structs.TaskGroupUsageReport{NodeID: report.NodeID, Window: report.Window, Host: report.Host, Volumes: report.Volumes, VolumesReported: report.VolumesReported}
 	flush := func() error {
 		if len(part.Groups) == 0 && part.Host == nil && !part.VolumesReported {
@@ -293,17 +315,18 @@ func splitTaskGroupUsage(report *structs.TaskGroupUsageReport, limit int) ([][]b
 	// first part has), and a margin for the separators.
 	base, err := json.Marshal(part)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	size := len(base)
 	for _, g := range report.Groups {
 		b, err := json.Marshal(g)
 		if err != nil {
-			return nil, err
+			dropped++
+			continue
 		}
 		if len(part.Groups) > 0 && size+len(b)+1 > limit {
 			if err := flush(); err != nil {
-				return nil, err
+				return nil, dropped, err
 			}
 			size = len(base)
 		}
@@ -311,7 +334,7 @@ func splitTaskGroupUsage(report *structs.TaskGroupUsageReport, limit int) ([][]b
 		size += len(b) + 1
 	}
 	if err := flush(); err != nil {
-		return nil, err
+		return nil, dropped, err
 	}
-	return msgs, nil
+	return msgs, dropped, nil
 }

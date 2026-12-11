@@ -306,6 +306,10 @@ type Server struct {
 	// nil when it or the bus is disabled.
 	metricsStore *metricsstore.Store
 
+	// scaledGroups is what the scaling policies scale (scaledGroupsLoop);
+	// it is kept with or without the metrics store.
+	scaledGroups atomic.Pointer[scaledSet]
+
 	// metricsCounters count the security events and the RPC requests of
 	// this server and
 	// metricsCounterLast keeps their values at the last sample: the metrics
@@ -318,6 +322,11 @@ type Server struct {
 	metricsRestartsLast restartSampler
 	metricsTelemetry    telemetryReader
 	secretsGauges       secretsGaugeValues
+
+	// scalingHeld are the hold reasons of each policy at the last sample of
+	// the scaling series; only the sample loop of the leader uses it, and it
+	// is empty again once the server is not the leader.
+	scalingHeld map[string][]string
 
 	// csiVolumeUsage is the latest usage and condition of the CSI volumes
 	// on the nodes, from the usage reports of the clients.
@@ -334,6 +343,11 @@ type Server struct {
 	// consulKV is the connection of the ConsulKV endpoint to the bucket of
 	// the Consul KV on the bus.
 	consulKV consulKVConn
+
+	// reportLimits are the limits of the reports of metric values this
+	// server takes, and reportBus the connection it publishes them on.
+	reportLimits reportLimits
+	reportBus    reportBusConn
 
 	// secretStore is the Raft storage and HA lock backend of the built-in
 	// secret store (see setupSecretStore).
@@ -705,6 +719,10 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 	if s.metricsStore != nil {
 		go s.metricsStoreSampleLoop(s.metricsStore.Status().SampleInterval)
 	}
+
+	// Keep the set of the scaled task groups, on every server whether or not
+	// there is a metrics store.
+	go s.scaledGroupsLoop(s.shutdownCtx)
 
 	// Monitor leadership changes
 	go s.monitorLeadership()
@@ -1571,6 +1589,7 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewConsulKVEndpoint(s, ctx))
 	_ = server.Register(NewCDCEndpoint(s, ctx))
 	_ = server.Register(NewMetricsStoreEndpoint(s, ctx))
+	_ = server.Register(NewMetricsEndpoint(s, ctx))
 	_ = server.Register(NewPeriodicEndpoint(s, ctx))
 	_ = server.Register(NewPlanEndpoint(s, ctx))
 	_ = server.Register(NewQuotaEndpoint(s, ctx))

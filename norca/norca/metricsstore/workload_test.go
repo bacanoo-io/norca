@@ -135,7 +135,7 @@ func TestStore_WorkloadState(t *testing.T) {
 func TestStore_Forget(t *testing.T) {
 	ci.Parallel(t)
 	cfg := testConfig(t.TempDir()) // retention 24h
-	cfg.MaxSeries = 2*2 + seriesPerGroup
+	cfg.MaxSeries = withReserve(2*2 + seriesPerGroup)
 	s := openTest(t, cfg)
 
 	now := time.Now()

@@ -6851,6 +6851,10 @@ type TaskGroup struct {
 	// Scaling is the list of autoscaling policies for the TaskGroup
 	Scaling *ScalingPolicy
 
+	// Metrics declares the application values the client reads from the
+	// group's tasks.
+	Metrics *TaskGroupMetrics
+
 	// RestartPolicy of a TaskGroup
 	RestartPolicy *RestartPolicy
 
@@ -6933,6 +6937,7 @@ func (tg *TaskGroup) Copy() *TaskGroup {
 	ntg.Separate = CopySliceAllocAffinities(ntg.Separate)
 	ntg.Volumes = CopyMapVolumeRequest(ntg.Volumes)
 	ntg.Scaling = ntg.Scaling.Copy()
+	ntg.Metrics = ntg.Metrics.Copy()
 	ntg.Consul = ntg.Consul.Copy()
 
 	// Copy the network objects
@@ -7013,6 +7018,8 @@ func (tg *TaskGroup) Canonicalize(job *Job) {
 	if job.Type == JobTypeSystem && tg.Count == 0 {
 		tg.Count = 1
 	}
+
+	tg.Metrics.Canonicalize()
 
 	if tg.Scaling != nil {
 		tg.Scaling.Canonicalize()
@@ -7246,6 +7253,12 @@ func (tg *TaskGroup) Validate(j *Job) error {
 	if err := tg.validateScalingPolicy(j); err != nil {
 		outer := fmt.Errorf("Task group scaling policy validation failed: %v", err)
 		mErr.Errors = append(mErr.Errors, outer)
+	}
+
+	if tg.Metrics != nil {
+		if err := tg.Metrics.Validate(tg); err != nil {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf("Task group metrics validation failed: %v", err))
+		}
 	}
 
 	// Validate the tasks

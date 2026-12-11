@@ -14,18 +14,23 @@ import (
 )
 
 // TestOperatorMetricsStoreStatus_Format checks the output of the status: the
-// retention in days when it is whole days, and the hosts store.
+// retention in days when it is whole days, the counters of what was left out,
+// and the hosts store.
 func TestOperatorMetricsStoreStatus_Format(t *testing.T) {
 	ci.Parallel(t)
 
 	out := formatMetricsStoreStatus(&api.MetricsStoreStatus{
 		Server: "s1", Enabled: true, Retention: 7 * 24 * time.Hour, SampleInterval: 30 * time.Second,
 		DiskBytes: 1 << 20, MaxDiskSize: 2 << 30, Series: 10, MaxSeries: 50000,
+		DroppedGroups: 2, DroppedNames: 3, DroppedScaledSeries: 4,
 		Hosts: &api.MetricsStoreDatabaseStatus{Retention: 36 * time.Hour, DiskBytes: 2 << 20, MaxDiskSize: 1 << 30,
 			Series: 4, Partitions: 3, DiskPartitions: 1},
 	})
-	must.StrContains(t, out, "Retention         = 7d")
-	must.StrContains(t, out, "Disk              = 1.0 MiB of 2.0 GiB")
+	must.StrContains(t, out, "Retention             = 7d")
+	must.StrContains(t, out, "Disk                  = 1.0 MiB of 2.0 GiB")
+	must.StrContains(t, out, "Dropped Groups        = 2")
+	must.StrContains(t, out, "Dropped Names         = 3")
+	must.StrContains(t, out, "Dropped Scaled Series = 4")
 	_, hosts, ok := strings.Cut(out, "Hosts Store")
 	must.True(t, ok)
 	must.StrContains(t, hosts, "Retention    = 36h0m0s")

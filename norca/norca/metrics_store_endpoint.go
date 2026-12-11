@@ -80,7 +80,10 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 // backup read for the backups, read on the objects of the kind for the
 // node groups, the load balancers and the certificates (in the namespace of
 // label ns), csi-read-volume in the namespace (label ns) for the CSI volumes, and
-// plugin read for the capacity of the CSI plugins.
+// plugin read for the capacity of the CSI plugins, and read-job in the
+// namespace (label ns) for the counts of the scaled targets. The values
+// reported for an object need read on its kind (label kind) in the namespace
+// of label ns, or in the namespace "*" for a cluster-scoped kind (empty ns).
 func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 	if aclObj == nil {
 		return true
@@ -105,6 +108,14 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 		return aclObj.AllowOperatorRead()
 	case strings.HasPrefix(metric, "norca.jobs."):
 		return labels["ns"] != "" && aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityListJobs)
+	case strings.HasPrefix(metric, metricsstore.ObjectReportedPrefix):
+		// The objects of a cluster-scoped kind have no namespace and are read in
+		// the namespace "*", like the node groups.
+		ns := labels["ns"]
+		if ns == "" {
+			ns = acl.ObjectClusterNamespace
+		}
+		return labels["kind"] != "" && aclObj.AllowObjectOperation(ns, labels["kind"], acl.ObjectCapabilityRead)
 	case strings.HasPrefix(metric, "norca.backup."):
 		return aclObj.AllowBackupRead()
 	case strings.HasPrefix(metric, "norca.nodegroup."):
@@ -118,6 +129,11 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 		return labels["ns"] != "" && aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityCSIReadVolume)
 	case strings.HasPrefix(metric, "norca.csi."):
 		return aclObj.AllowPluginRead()
+	case strings.HasPrefix(metric, "norca.scaling."):
+		if labels["ns"] == "" {
+			return aclObj.IsManagement()
+		}
+		return aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityReadJob)
 	}
 	return false
 }
@@ -201,9 +217,12 @@ func (m *MetricsStore) Series(args *structs.MetricsSeriesRequest, reply *structs
 	reply.Enabled = true
 	reply.Retention = store.Retention()
 	reply.HostRetention = store.HostRetention()
-	for _, g := range store.Groups() {
-		if aclObj == nil || aclObj.AllowNsOp(g.Namespace, acl.NamespaceCapabilityReadJob) {
-			reply.Groups = append(reply.Groups, &structs.MetricsGroup{Namespace: g.Namespace, JobID: g.Job, Group: g.Group})
+	for _, g := range store.GroupSeries() {
+		if aclObj == nil || aclObj.AllowNsOp(g.Key.Namespace, acl.NamespaceCapabilityReadJob) {
+			reply.Groups = append(reply.Groups, &structs.MetricsGroup{
+				Namespace: g.Key.Namespace, JobID: g.Key.Job, Group: g.Key.Group,
+				App: g.App, Reported: g.Reported, Scaled: store.Scaled(g.Key),
+			})
 		}
 	}
 	for _, g := range store.Gauges() {
@@ -325,6 +344,8 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	status.DroppedReports = st.DroppedReports
 	status.DuplicateReports = st.DuplicateReports
 	status.DroppedGroups = st.DroppedGroups
+	status.DroppedNames = st.DroppedNames
+	status.DroppedScaledSeries = st.DroppedScaledSeries
 	status.ForgottenSeries = st.ForgottenSeries
 	status.Retention = st.Retention
 	status.SampleInterval = st.SampleInterval

@@ -88,6 +88,49 @@ module('Acceptance | task group detail', function (hooks) {
     await a11yAudit(assert, STRICT);
   });
 
+  test('a scaled group shows the scaling overview above its usage history', async function (assert) {
+    server.metricsGroups = [
+      {
+        Namespace: 'default',
+        JobID: job.id,
+        Group: taskGroup.name,
+        Scaled: true,
+      },
+    ];
+    server.metricsGauges = [
+      {
+        Metric: 'norca.scaling.desired',
+        Labels: {
+          ns: 'default',
+          job: job.id,
+          group: taskGroup.name,
+          policy: 'p1',
+          kind: '',
+          name: '',
+        },
+      },
+    ];
+    await TaskGroup.visit({ id: job.id, name: taskGroup.name });
+
+    assert.dom('[data-test-scaling-overview]').exists();
+    assert.dom('[data-test-usage-history]').exists();
+  });
+
+  test('a group that is not scaled has no scaling overview', async function (assert) {
+    server.metricsGroups = [
+      {
+        Namespace: 'default',
+        JobID: job.id,
+        Group: taskGroup.name,
+        Scaled: false,
+      },
+    ];
+    await TaskGroup.visit({ id: job.id, name: taskGroup.name });
+
+    assert.dom('[data-test-usage-history]').exists();
+    assert.dom('[data-test-scaling-overview]').doesNotExist();
+  });
+
   test('/jobs/:id/:task-group should list high-level metrics for the allocation', async function (assert) {
     const totalCPU = tasks.mapBy('resources.CPU').reduce(sum, 0);
     const totalMemory = tasks.mapBy('resources.MemoryMB').reduce(sum, 0);

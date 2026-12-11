@@ -106,6 +106,11 @@ func TestStore_Summarize(t *testing.T) {
 	sum, err = s.Summarize(GroupKey{Namespace: "default", Job: "none", Group: "web"}, MetricCPU, base, base.Add(time.Hour))
 	must.NoError(t, err)
 	must.Eq(t, 0, sum.Samples)
-	_, err = s.Summarize(web, MetricOOMKills, base, base.Add(time.Hour))
+	// A counter is summarized too: an interval without a kill counts as 0.
+	sum, err = s.Summarize(web, MetricOOMKills, base, base.Add(time.Hour))
+	must.NoError(t, err)
+	must.Eq(t, 100, sum.Samples)
+	must.Eq(t, 0.0, sum.Avg)
+	_, err = s.Summarize(web, "norca.group.unknown", base, base.Add(time.Hour))
 	must.ErrorContains(t, err, "unknown metric")
 }

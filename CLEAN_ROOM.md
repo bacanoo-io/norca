@@ -942,3 +942,279 @@ the event broker; no value in them), `ConsulKV.List` with its rules, the
 topic policy, and the HTTP endpoint. With `-race` they pass with the tests
 of `norca/` named Release, ConsulKV, Event, Variable, Bus or Backup and the
 packages `norca/stream/...` and `norca/state/...`.
+
+## Application values in the usage report
+
+A task group can declare the values its tasks report about the application
+(the `metrics` block, 2026-12-11, `Source-Rule: independent-development`):
+the client reads them from an endpoint of the group's tasks, the usage
+report carries them to the servers, the servers keep them for the groups a
+scaling policy scales, and a check reads them as `app.<name>`. The leaders
+also sample the count that was asked for, the count that runs and the holds
+of every scaled target. Before, a group could be scaled on the usage the
+client measures (CPU, memory) or on a plugin-based query, but never on a
+value the application itself reports, and the report had no place for one.
+
+```text
+a job with a metrics block in a task group: refused by the job parser;
+no application value in the usage report or in the metrics store;
+no count that was asked for, nor hold, of a scaled target in the store
+```
+
+The changes in the files that come from v1.6.5:
+
+- `api/tasks.go`: the `metrics` field of the task group, two lines.
+- `command/agent/job_endpoint.go`: the conversion of the block from the API
+  type to the structs type (16 lines).
+- `norca/structs/structs.go` and `norca/structs/diff.go`: the task group
+  copies, canonicalizes, validates and diffs the block (the names of
+  `Include` as a set); 13 and 37 lines.
+- `norca/structs/structs.generated.go` is generated again for the new type
+  (additions, and the shifted field count of the task group).
+- `client/client.go`, `client/config/config.go` and `command/agent/agent.go`:
+  the client starts the reader of the application values and takes
+  `client { usage { app_metrics app_scrape_timeout } }` from the agent
+  configuration; `app_metrics = false`, or a usage report turned off, builds
+  no reader.
+- `norca/server.go`: the server starts the loop that keeps the set of scaled
+  groups current and passes the set to the metrics store; the sampler of the
+  scaled targets is wired in the same place.
+- `ui/app/templates/jobs/job/task-group.hbs`, `ui/mirage/config.js` and `ui/tests/acceptance/task-group-detail-test.js`: the
+  charts of the application values and of the scaling of a group, and the
+  fixtures of the test server that serve them.
+- `norca/autoscaler/evaluator.go`: the evaluation records whether the target
+  was read, and the observed count (the average count that ran over the
+  window of the checks, the running count where no window applies). The file
+  comes from Nomad Autoscaler v0.6.0 (MPL 2.0), like the other files under
+  `norca/autoscaler` with an IBM copyright line below.
+
+The rest is in Norca files: the block and its validation
+(`norca/structs/app_metrics.go`, `api/task_group_metrics.go`), the reader
+(`client/appmetrics/`, `client/taskgroup_usage_app.go`, with the changes of
+`client/taskgroup_usage.go` and `command/agent/config_bus.go`), the
+telemetry handler that drops the values of a group no policy scales
+(`norca/bus_telemetry.go`), the set of scaled groups
+(`norca/scaled_groups.go`, `norca/autoscaler/scaled_groups.go`, and the
+suffix split of `norca/autoscaler/usage_apm.go`), the store of the values
+and the series list (`norca/metricsstore/app.go`, `store.go`, `query.go`),
+the scaling series (`norca/metricsstore/scaling.go`, `gauges.go`,
+`norca/metrics_store_sample.go`, `norca/autoscaler/samples.go`,
+and `status.go`) and the pages of the user interface
+(`ui/app/components/metrics/`, `ui/app/components/scaling/`,
+`ui/app/utils/check-series.js`). A value is read on the address of the
+allocation for a group in a bridge or CNI network and on the host address
+otherwise, with a time and a size limit, and a failed read gives no value.
+The scaling series are single-value series, stored under their plain name
+and counted once toward `max_series`; 5 percent of `max_series` is kept
+for the series of scaled groups. It was written from the Norca tree alone;
+whether a later Nomad release changed these functions was not looked up,
+and no HashiCorp source or documentation of a BSL release was opened or
+used. The changes are in lines of files that come from v1.6.5, which are in
+the `bugfix` set of the audit.
+
+Unit tests cover the validation and the diff of the block, the formats
+(Prometheus text and flat JSON) with their limits, the schedule of the
+reads (one in flight per allocation, the interval, the semaphore, a
+forgotten allocation), the opt-out, the sets of scaled groups for every
+policy form, the telemetry handler, the admission of series and the
+reserve, the single-value series, the series list and the pages of the user
+interface. The lab case `appscaling-app` runs the whole path on a cluster:
+a host-mode and a bridge-mode group, a check on `app.<name>` that scales a
+group to its maximum and back, the `norca.scaling.*` series of the leader,
+and a group without a policy that keeps no application values.
+
+## Values reported by an operator
+
+An operator, a script or a workload can report the values it measured for a
+task group (`PUT /v1/metrics/report`, 2026-12-11, `Source-Rule:
+independent-development`): a token or a workload identity with the new
+namespace capability `submit-metrics` sends the values with a time to live,
+the servers publish them on the system bus, every server keeps them for the
+groups a scaling policy scales, the leader gives them to the autoscaler, and
+a check reads them as `reported.<name>`. A check that loses its value
+publishes one event, `ScalingCheckNoData`. Before, a group could be scaled
+on the usage the client measures, on the values its own tasks serve, or on a
+plugin-based query, but a process outside the group had no way to hand the
+cluster a number to scale on.
+
+```text
+PUT /v1/metrics/report: 404, no such endpoint;
+the capability submit-metrics in a policy: refused by the policy parser;
+a check on reported.<name>: no such source;
+a check that loses its data: no event, only the check status says no data
+```
+
+The changes in the files that come from v1.6.5:
+
+- `acl/policy.go`: the capability `submit-metrics` (a constant, its place in
+  the valid set of a namespace rule and in the expansion of `write`; `read`
+  and `scale` do not include it); 8 lines added, 1 changed.
+- `acl/acl_test.go` and `acl/policy_test.go`: the tests of the capability in
+  the parser and in the checks of a policy; 29 and 20 lines added.
+- `command/agent/http.go`: one line, the route of the endpoint.
+- `norca/server.go`: the server holds the limits of the endpoint and the
+  connection it publishes on, registers the endpoint, and keeps the held
+  reasons of a policy as a list, not one; 8 lines added, 2 changed.
+- `norca/structs/structs.generated.go` is generated again for the new request
+  fields (additions only).
+- `ui/mirage/config.js`: 4 lines added, the fixtures of the test server that
+  serve the reported series and a failing history.
+- `norca/autoscaler/check.go` and `norca/autoscaler/evaluator.go` come from
+  Nomad Autoscaler v0.6.0 (MPL 2.0), like the other files under
+  `norca/autoscaler` with an IBM copyright line below: a check without a
+  value is told apart from one that warms up and is recorded as no data
+  (8 and 16 lines).
+
+The rest is in Norca files: the endpoint with its order of checks and its
+limits (`norca/metrics_report_endpoint.go`: the ACL, then one budget of 50
+reports a second with a burst of 100 per token, per job of a workload
+identity or per address, then the shape of the request and the job and
+group, then one report a second per target, each limit kept on every server
+on its own), its HTTP handler (`command/agent/metrics_report_endpoint.go`,
+which reads the address of the connection and never a header, and caps the
+body), the request and the bus message (`norca/structs/metrics_report.go`,
+`norca/structs/bus.go`), the client of the API
+(`api/metrics_report.go`) and the controller side
+(`controller/metrics_report.go`, `controller/backend.go`,
+`controller/fake/fake.go`), `autoscaler { reported_ttl_max }`
+(`command/agent/config_autoscaler.go`, `norca/autoscaler/config.go`), the
+subject on the bus and the handler of every server (`norca/bus/events.go`,
+`norca/bus_reported.go`, `norca/bus_server.go`, `norca/bus_telemetry.go`,
+`norca/cdc.go`), the values in the store as `norca.group.reported.<name>`
+(`norca/metricsstore/app.go`, `store.go`, `query.go`, `metrics.go`), the
+rings the leader reads (`norca/autoscaler/metrics.go`,
+`norca/autoscaler/metrics_reported.go`), the event and the latch of the held
+reasons (`norca/structs/scaling_decision.go`, `norca/autoscaler/status.go`,
+`norca/autoscaler/samples.go`, `norca/metrics_store_sample.go`) and the
+charts of the reported values (`ui/app/components/metrics/task-group-history.hbs`
+and `.js`, `ui/app/utils/check-series.js`). A value that is older than its
+time to live is not read; a report that is not published takes no slot of
+its target; an object target is refused until objects are supported. It was
+written from the Norca tree alone; whether a later Nomad release changed
+these functions was not looked up, and no HashiCorp source or documentation
+of a BSL release was opened or used. The changes are in lines of files that
+come from v1.6.5, which are in the `bugfix` set of the audit.
+
+Unit tests cover the capability in the parser and in the checks of a policy,
+every refusal of the endpoint (403, 400, 404, 429, 503) and the order of the
+checks, the limits with a fixed clock (the full map of buckets, the slot of a
+report that was not published), the handler (405, `Retry-After`, the size of
+the body, the address of the connection), the API client, the controller and
+its fake, the handler of every server and the store, the time to live of the
+rings, the event of a check that loses its data (once, again after a value,
+not for a check that warms up), the latch of the held reasons, and the pages
+of the user interface. The lab step `appscaling-report` runs the whole path
+on a cluster: a job whose task reports a number over the task API socket
+with its workload identity, a group at count 0 that scales to its maximum and
+back on it, a token with only `scale-job` that gets 403, and a reporter that
+stops, which leaves the check without data, the event published and the
+count unchanged.
+
+## The backlog strategy and the values of objects
+
+Two changes of 2026-12-11 (`Source-Rule: independent-development`) add to
+the values an operator reports. The strategy `backlog` reads one backlog for
+a whole group and asks for as many instances as it needs to carry it: the
+backlog divided by what one instance carries, rounded up, so a queue of 1240
+with a target of 100 gives 13. It scales up when that is above the count,
+and down when it is below the count and the load of the count that is there
+is under one minus a threshold (default 0.1); from a count of 0 it never
+scales down; `max_scale_up` and `max_scale_down` cap the step; a negative or
+not finite backlog is an error and no scaling happens. A report may also
+target a custom object (`<group>/<Kind>/<name>`, no job): the endpoint
+needs `submit-metrics` and read on the kind, the servers keep the values of
+the objects an enabled policy targets, the store keeps them as
+`norca.object.reported.<name>`, and the policy of the object reads them as
+`reported.<name>`. Before, a check on a shared backlog could only divide it
+by the count (the strategy `target-value` multiplies a value per instance
+by the count and overshoots), and only a task group could be reported for.
+
+```text
+strategy "backlog" in a check: no such strategy;
+a report for "<group>/<Kind>/<name>": refused, objects are not supported;
+a check of an object policy on reported.<name>: no value
+```
+
+The changes in the files that come from v1.6.5: none. Every file the two
+commits touch was classified by the first four lines of the file.
+
+The files that come from Nomad Autoscaler v0.6.0 (MPL 2.0, an IBM copyright
+line above the Norca one), under `norca/autoscaler`:
+
+- `evaluator.go`: the check runners take the object a policy scales, and a
+  backlog is not laid on the count as a value per instance, as
+  `pass-through` is not; 4 lines added, 2 changed in the first commit and 4
+  added, 3 changed in the second.
+- `plugins/plugins.go`: the constant of the name `backlog`; 6 lines added.
+- `policies.go`: one line, the object handed to the check runners.
+
+The rest is in Norca files: the strategy and the check of its options
+(`norca/autoscaler/plugins/strategy/backlog/plugin.go`, `validate.go`), its
+admission at job submit and its reserved name (`norca/autoscaler/admission.go`,
+`config.go`, `plugins.go`), the object side of the report
+(`api/metrics_report.go`, `controller/metrics_report.go`,
+`norca/structs/metrics_report.go`, `norca/metrics_report_endpoint.go`,
+`norca/bus_reported.go`), the objects the servers keep
+(`norca/scaled_groups.go`, `norca/autoscaler/scaled_groups.go`, `target.go`,
+`usage_apm.go`, `metrics_reported.go`), the series and their read check
+(`norca/metricsstore/app.go`, `gauges.go`, `scaling.go`, `store.go`,
+`norca/metrics_store_endpoint.go`), and their tests. It was written from the
+Norca tree alone; whether a later Nomad release changed these functions was
+not looked up, and no HashiCorp source or documentation of a BSL release was
+opened or used. The three files from Nomad Autoscaler v0.6.0 carry the
+changes above as lines of those files, which stay under MPL 2.0.
+
+Unit tests cover the formula and the band of the strategy (the rows of scale
+up, hold and scale down, the cap of the step, the count of 0, the bad values
+and options), its admission, the reserved name against a plugin of the same
+name and the plugins of the other strategies, which are unchanged, every
+refusal of the object report (the ACL cases without read on the kind, a
+cluster-scoped kind, another namespace, a missing kind or object), the set
+of scaled objects, the series of an object and its read check, and the
+policy of an object that reads its own value and, by suffix, the value of a
+group. The lab step `appscaling-backlog` runs the strategy on a cluster: a
+second reporter job with its own queue file and policy reports a queue of
+1240 for a group at count 0 with a maximum of 20, the group reaches exactly
+13 running instances, an empty queue takes it back to 0 after the cooldown,
+and the `ScalingDecision` events of its policy are one scale up, 0 to 13,
+and then scale downs that end at 0.
+
+## The policy page of a custom object
+
+One change of 2026-12-11 (`Source-Rule: independent-development`): the
+policy page of a policy that scales a custom object draws the values
+reported for the object. In such a policy a check on `reported.<name>` reads
+`norca.object.reported.<name>` (labels `ns`, `kind` and `name`), and
+`group.reported.<name>` reads that of the task group. Before, the page
+mapped both to `norca.group.reported.<name>` and asked for the history with
+the namespace, job and group of the group, so it drew a series the decision
+does not read.
+
+```text
+the policy page of an object policy: a check on reported.<name> draws
+norca.group.reported.<name>, asked for with a namespace, job and group
+```
+
+The changes in the files that come from v1.6.5: `ui/mirage/config.js`, one
+line added, the fixture of the test server that answers points for
+`norca.object.reported.*`. Every file the commit touches was classified by
+the first four lines of the file: only `ui/mirage/config.js` has a HashiCorp
+header; the other nine files are Norca files.
+
+The rest is in Norca files: `ui/app/utils/check-series.js` and
+`ui/app/utils/scaling.js` (the object a policy scales, the series of a
+check and the parameters of a history request), the components
+`ui/app/components/metrics/scaling-history.js`,
+`ui/app/components/metrics/scaling-overview.js` and
+`ui/app/components/scaling/policy.js` and `.hbs`, and their tests. It was
+written from the Norca tree alone; whether a later Nomad release changed
+these functions was not looked up, and no HashiCorp source or documentation
+of a BSL release was opened or used.
+
+Unit tests cover the series of a check on an object policy and the
+parameters of a history request, and the custom object a policy document
+names (a list of one map, or a map; the namespace of the policy when the
+block names none). Two acceptance tests cover the page: a namespaced object,
+whose series is read with its namespace, kind and name and never as
+`norca.group.reported.<name>`, and an object of a kind that is not
+namespaced, which is read without a namespace.

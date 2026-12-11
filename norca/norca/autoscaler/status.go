@@ -4,11 +4,13 @@
 package autoscaler
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	metrics "github.com/hashicorp/go-metrics"
 )
 
 // The outcomes of an evaluation.
@@ -69,6 +71,18 @@ type CheckEvaluation struct {
 	// Count is the count it asks for when it votes for a change.
 	Direction string
 	Count     int64
+
+	// NoDataReason is set for a check whose source has no valid value (as
+	// opposed to one that failed or is warming up): "<metric>: no valid
+	// value". It is what the status book tells a transition into no data
+	// with.
+	NoDataReason string
+}
+
+// isNoData reports whether an error of a check says its source has no valid
+// value. A source that is still warming up (ErrInsufficientData) is not one.
+func isNoData(err error) bool {
+	return errors.Is(err, errNoUsage) || errors.Is(err, errNoMetrics) || errors.Is(err, errNoReportedValue)
 }
 
 // Evaluation is the last evaluation of a policy. It is kept in the memory of
@@ -82,6 +96,16 @@ type Evaluation struct {
 	// are zero when the evaluation was held before the target was read.
 	Desired int64
 	Running int64
+
+	// TargetRead is set once the target was read: Desired, Running and
+	// Observed are known only then, and a zero before it is not 0 instances.
+	TargetRead bool
+
+	// Observed is the average number of running instances over the window
+	// the checks looked at; where no such average applies (an instant query,
+	// a window beyond what the allocations tell, an object target) it is
+	// Running. Nil while the target was not read.
+	Observed *float64
 
 	Checks []CheckEvaluation
 
@@ -124,6 +148,25 @@ type statusBook struct {
 	l     sync.Mutex
 	last  map[string]*Evaluation
 	holds map[string]*policyHold
+	// targets are what the policies in last scale, for the scaling series.
+	targets map[string]scalingTarget
+	// noData holds, per policy, the checks that are in no data. It lives in
+	// the memory of the leader only: after a leader change it starts empty, so
+	// a check that is still without data is told once more by the new leader.
+	// That repeat is accepted. It goes with the policy when it is forgotten.
+	noData map[string]map[string]bool
+	// latched holds, per policy, the hold reasons seen since the last sample
+	// of the scaling series, so that a hold shorter than the sample interval
+	// is not missed.
+	latched map[string]map[string]struct{}
+}
+
+// scalingTarget is what a policy scales: its task group key, and for a custom
+// object the kind ("group/Kind") and the name of the object.
+type scalingTarget struct {
+	key        targetKey
+	objectKind string
+	objectName string
 }
 
 func newStatusBook(holdWarn time.Duration, publish EventPublisher) *statusBook {
@@ -135,12 +178,21 @@ func newStatusBook(holdWarn time.Duration, publish EventPublisher) *statusBook {
 		publish:  publish,
 		last:     map[string]*Evaluation{},
 		holds:    map[string]*policyHold{},
+		targets:  map[string]scalingTarget{},
+		noData:   map[string]map[string]bool{},
+		latched:  map[string]map[string]struct{}{},
 	}
 }
 
-// record stores the evaluation of a policy and publishes the events of its
-// hold.
+// record stores the evaluation of a policy that scales a task group and
+// publishes the events of its hold.
 func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
+	b.recordTarget(policyID, scalingTarget{key: key}, eval)
+}
+
+// recordTarget is record for a policy with the given target.
+func (b *statusBook) recordTarget(policyID string, target scalingTarget, eval *Evaluation) {
+	key := target.key
 	if eval.Direction == "" {
 		eval.Direction = "none"
 	}
@@ -162,9 +214,35 @@ func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
 		if !hold.isWarned && eval.Time.Sub(hold.since) >= b.holdWarn {
 			hold.isWarned, isWarning = true, true
 		}
+		if b.latched[policyID] == nil {
+			b.latched[policyID] = map[string]struct{}{}
+		}
+		b.latched[policyID][eval.HoldReason] = struct{}{}
+	}
+	// A check that was not run keeps its state; one that ran is in no data
+	// or not, and only the way into no data is told.
+	var lostData []CheckEvaluation
+	for _, check := range eval.Checks {
+		if check.NoDataReason == "" {
+			delete(b.noData[policyID], check.Name)
+			continue
+		}
+		if b.noData[policyID] == nil {
+			b.noData[policyID] = map[string]bool{}
+		}
+		if !b.noData[policyID][check.Name] {
+			b.noData[policyID][check.Name] = true
+			lostData = append(lostData, check)
+		}
 	}
 	b.last[policyID] = eval
+	b.targets[policyID] = target
 	b.l.Unlock()
+
+	if eval.Outcome == OutcomeHeld {
+		metrics.IncrCounterWithLabels([]string{"autoscaler", "evaluate", "held"}, 1,
+			[]metrics.Label{{Name: "reason", Value: eval.HoldReason}})
+	}
 
 	if b.publish == nil {
 		return
@@ -182,6 +260,12 @@ func (b *statusBook) record(policyID string, key targetKey, eval *Evaluation) {
 			Reason:        reason,
 			Time:          eval.Time.UnixNano(),
 		}
+	}
+	for _, check := range lostData {
+		ev := event(check.NoDataReason)
+		ev.Check = check.Name
+		ev.Direction = ""
+		b.publish(structs.TypeScalingCheckNoData, ev)
 	}
 	if ended != nil && ended.isWarned {
 		b.publish(structs.TypeScalingHeld, event(fmt.Sprintf("%s: the hold since %s ended",
@@ -206,7 +290,16 @@ func (b *statusBook) get(policyID string) *Evaluation {
 	}
 	out := *eval
 	out.Checks = append([]CheckEvaluation(nil), eval.Checks...)
+	out.Observed = copyFloat(eval.Observed)
 	return &out
+}
+
+func copyFloat(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	c := *v
+	return &c
 }
 
 // forget drops a policy that is gone.
@@ -215,4 +308,7 @@ func (b *statusBook) forget(policyID string) {
 	defer b.l.Unlock()
 	delete(b.last, policyID)
 	delete(b.holds, policyID)
+	delete(b.targets, policyID)
+	delete(b.noData, policyID)
+	delete(b.latched, policyID)
 }

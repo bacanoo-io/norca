@@ -11,6 +11,8 @@ import { allowsNamespace } from 'nomad-ui/utils/norca-acl';
 import { modifier } from 'ember-modifier';
 import { waitForPromise } from '@ember/test-waiters';
 import { errorMessage } from 'nomad-ui/utils/norca-api';
+import { checkSeries, objectSeries } from 'nomad-ui/utils/check-series';
+import { getKind } from 'nomad-ui/utils/objects';
 import {
   getPolicy,
   jobScale,
@@ -19,6 +21,7 @@ import {
   decisionItem,
   formatNs,
   engineOf,
+  objectTargetOf,
 } from 'nomad-ui/utils/scaling';
 
 /**
@@ -32,6 +35,9 @@ export default class ScalingPolicy extends Component {
 
   @tracked policy = null;
   @tracked group = null;
+  // The labels of the series of the custom object the policy scales, null
+  // for a policy that scales its task group (see objectSeries).
+  @tracked object = null;
   @tracked engine = '';
   @tracked live = [];
   @tracked isLoading = true;
@@ -151,6 +157,17 @@ export default class ScalingPolicy extends Component {
     }));
   }
 
+  // The series of the metrics store the checks read: the application values
+  // and the usage of the group, and the values reported for the custom
+  // object the policy scales. The queries of the plugin-based scaling name
+  // none.
+  get checkMetrics() {
+    const metrics = (this.policy?.Checks || [])
+      .map((c) => checkSeries(c.Query || c.Metric, this.object))
+      .filter(Boolean);
+    return [...new Set(metrics)];
+  }
+
   get events() {
     const ctx = {
       job: this.target.Job,
@@ -225,7 +242,8 @@ export default class ScalingPolicy extends Component {
       );
       this.policy = body;
       const t = body.Target || {};
-      const [scale, builtin] = await Promise.all([
+      const object = objectTargetOf(body);
+      const [scale, builtin, kind] = await Promise.all([
         jobScale(this.token, this.region, t.Job, t.Namespace || 'default')
           .then((r) => r.body)
           .catch(() => null),
@@ -236,7 +254,15 @@ export default class ScalingPolicy extends Component {
         })
           .then((r) => r.body || [])
           .catch(() => []),
+        // Whether the objects of the kind have a namespace; a token that may
+        // not read the kind keeps the namespace of the target.
+        object
+          ? getKind(this.token, this.region, object.group, object.kind)
+              .then((r) => r.body)
+              .catch(() => null)
+          : null,
       ]);
+      this.object = objectSeries(object, kind);
       this.group = scale?.TaskGroups?.[t.Group] || null;
       this.engine = engineOf(
         body,
