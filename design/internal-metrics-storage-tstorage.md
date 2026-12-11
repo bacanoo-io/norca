@@ -20,7 +20,7 @@ To achieve this, Norca adopts a **strict separation between the Control Plane an
 
 1. **Strict Isolation from Raft & `MemDB`**: Time-series telemetry is never written to Raft (`raft.db`), never stored in `MemDB`, and never included in `state.snap.age` cluster backups. It resides in an isolated directory (`<data_dir>/tsdb/`) managed asynchronously.
 2. **Telemetry Decoupling via the Embedded NATS Bus (No RPC Contention)**: Worker nodes publish high-frequency (10s) resource usage to the system bus embedded in the servers (`norca.telemetry.<region>.<node_id>`, bus port 4649), bypassing the control-plane RPC port (4647). Node heartbeats and scheduling updates are insulated from metric traffic.
-3. **Non-Blocking Drop-on-Full Ingestion & Fallback Mode**: If NATS is temporarily unavailable or in minimal single-node dev environments, clients can fall back to non-blocking RPC enqueue (`select { case ch <- report: default: }`). In all cases, metrics never block client execution or control-plane RPC goroutines.
+3. **Non-Blocking Drop-on-Full Ingestion, Bus Only**: The usage report travels on the system bus only; without a bus the clients collect and send nothing (there is no RPC path). Metrics never block client execution or control-plane RPC goroutines.
 4. **Bounded Cardinality (Task-Group & Node Scope Only)**: To prevent time-series cardinality explosion from short-lived batch jobs or churned `alloc_id` UUIDs, the store indexes metrics strictly at **Task Group** (`namespace`, `job`, `group`), **NodePool/Datacenter**, and **Namespace Quota** granularity, enforced by a hard `max_series` ceiling (default `50,000`).
 5. **Cross-Platform `mmap` (Linux, macOS, Windows)**: Upstream `nakabonne/tstorage` maps files on Unix and Windows; Norca's vendored package (`norca/internal/tstorage`) unmaps a partition before removing it, which Windows requires (see 1.1), preserving the Windows build and CI (`windows.bat`, `test.yml`).
 6. **Dual-Bound Storage Lifecycle (30-Day Time Retention + Hard Disk Cap)**: Partitions are pruned automatically both by age (`retention = "720h"`, max 30 days) and by total disk footprint (`max_disk_size = "2GiB"`), guaranteeing that historical metrics can never exhaust server disk space.
@@ -96,9 +96,8 @@ metric set is that of point 4.
 1. **Transport: the embedded NATS system bus** (`embedded-nats-system-bus.md`), not an
    external NATS. The servers embed nats-server; clients publish their usage
    report to `norca.telemetry.<region>.<node_id>` on the bus, authenticated with
-   their node secret and allowed to publish on their own subject only. The
-   piggyback on `Node.UpdateAlloc` stays as the fallback while the bus is
-   disabled or unreachable.
+   their node secret and allowed to publish on their own subject only. There
+   is no RPC fallback: without a bus the clients send no usage.
 2. **Every server stores everything.** The reports go to the JetStream stream
    `NORCA_TELEMETRY_<region>` (`max_age = 1h`); every server reads it with its
    own durable consumer `norca-usage-<server_id>` into its local tstorage. No
@@ -110,8 +109,9 @@ metric set is that of point 4.
 4. **First metric set:** Family 1 (task group) with the client additions
    throttling, page cache and OOM kills; `allocs.running` / `allocs.queued`
    computed by the servers from the state; Families 3 and 4 sampled by the
-   servers from the state. Family 2 (custom metrics) waits for a source
-   (`dynamic-application-autoscaling.md`).
+   servers from the state. Family 2 (application metrics) is specified in
+   `dynamic-application-autoscaling.md` §4.3, §5.1, §6.3: `norca.group.app.<name>`
+   and `norca.group.reported.<name>`, kept for scaled groups only (see 3.2).
 5. **Corrections to the text below:**
    - Upstream tstorage v0.3.6 already maps files on Windows
      (`internal/syscall/mmap_windows.go`); what Norca must change is the
@@ -125,8 +125,8 @@ metric set is that of point 4.
      estimate of 3.4).
    - tstorage's `internal/cgroup` (worker limit) is dropped in the vendored copy.
    - Configuration: the agent already has a top-level `telemetry {}` block; the
-     client block is `client { usage { ... } }` and the transport is chosen
-     automatically (bus when available, else RPC). See 7.1.
+     client block is `client { usage { ... } }` and the transport is the bus
+     (no RPC fallback). See 7.1.
    - `/ui/dashboard` does not exist; the cluster overview charts go to the
      Servers/Clients overview (to be decided with the UI work).
 
@@ -264,8 +264,8 @@ The payload is binary-packed (or compact JSON) matching `structs.TaskGroupUsageR
   "MemoryCacheMB": 64.0,
   "MemoryMBMax": 312.0,
   "OOMKills": 0,
-  "Custom": {
-    "requests_per_sec": 142.5
+  "App": {
+    "requests_per_sec": { "Avg": 142.5, "Max": 160.0, "Samples": 3 }
   }
 }
 ```
@@ -293,12 +293,19 @@ In `tstorage`, a unique time series is identified by combining `Metric` and sort
 | **`norca.group.allocs.running`** | `ns`, `job`, `group` | `Count` | Active running replica count. | Replica Timeline Overlay |
 | **`norca.group.allocs.queued`** | `ns`, `job`, `group` | `Count` | Blocked or queued allocations waiting for cluster capacity. | Cluster Scale-Up Trigger |
 
-#### Family 2: Custom Application & Ingress Metrics (APM / Scale Triggers)
+#### Family 2: Application Metrics and Scaling Series (scaled groups only)
+
+Specified in `dynamic-application-autoscaling.md` §4.3, §5.1 and §6.3. These series exist only for
+*scaled* groups (an enabled policy targets the group or names it with the `/<group>/<job>@<namespace>`
+suffix); 5 % of `max_series` is reserved for the series of scaled groups.
 
 | Metric Name (`tstorage.Row.Metric`) | Labels (`[]tstorage.Label`) | Unit | Description |
 | :--- | :--- | :--- | :--- |
-| **`norca.group.custom.<name>.avg`** | `ns`, `job`, `group` | Float | Generic user-defined app metrics (e.g. `qps`, `active_conns`, `nats_lag`, `p99_latency`) up to 16 per group. |
-| **`norca.group.custom.<name>.max`** | `ns`, `job`, `group` | Float | Peak user metric in window. |
+| **`norca.group.app.<name>.avg`** / **`.max`** | `ns`, `job`, `group` | Float | Values the client reads from the group's `metrics` endpoint (e.g. `http_requests_in_flight`), up to 16 per group. |
+| **`norca.group.reported.<name>.avg`** / **`.max`** | `ns`, `job`, `group` | Float | Values an operator reports with `Metrics.Report`, up to 16 per target. |
+| **`norca.object.reported.<name>.avg`** / **`.max`** | `ns`, `kind`, `name` | Float | Values an operator reports for its custom object. |
+| **`norca.scaling.desired`**, **`.running`**, **`.observed`** | `ns`, `job`, `group`, `policy` (+ `kind`, `name`) | Count | The counts of the decision model per policy target, sampled by the leader. |
+| **`norca.scaling.held`** | the same + `reason` | 0/1 | Held for that reason in the interval. |
 
 #### Family 3: Cluster & Node Pool Capacity (Headroom & Overcommit)
 
@@ -394,9 +401,7 @@ In standard clusters with 1,000+ nodes, having every worker node send 10-second 
 
 1. **Client Publisher**: Worker nodes initialize a lightweight NATS client (`client.telemetry.transport = "nats"`). Every 10s, the local cgroup collector formats the `TaskGroupUsageReport` and fires an asynchronous, non-blocking `nc.Publish("norca.telemetry." + key, payload)`.
 2. **One durable consumer per server**: The reports are kept in the JetStream stream `NORCA_TELEMETRY_<region>` (`max_age = 1h`). Every server reads it with its own durable consumer `norca-usage-<server_id>`, so every server stores every report (no queue group: a queue group would leave no server with the full history).
-3. **Dual Ingestion Mode (Fallback for Standalone/Dev)**:
-   - **Primary**: NATS Telemetry stream.
-   - **Fallback**: If `client.telemetry.transport = "rpc"`, nodes fall back to the legacy `Node.UpdateAlloc` channel enqueue (`autoscalerRecordUsage`). This ensures single-binary zero-dependency development clusters run out-of-the-box without requiring a separate NATS broker.
+3. **One ingestion path**: the telemetry stream of the system bus. There is no RPC fallback; the dev agent runs the embedded bus too. Operator-reported values (`Metrics.Report`) are published by the receiving server on the same stream, on its own subject `norca.telemetry.<region>.reported.<server_id>`.
 
 ### 4.3 30-Second Window Coalescing Before `InsertRows`
 
@@ -482,7 +487,7 @@ Using the canonical metric schema, Norca's built-in Web UI renders clear, intuit
 
 #### 2. Horizontal Autoscaler View (`/ui/scaling`)
 - **Dual-Axis Correlation Chart**:
-  - Left Y-Axis: Target Metric utilization (`cpu.avg`, `memory.utilization`, or custom `qps`) with target threshold line (e.g., Target: 80%).
+  - Left Y-Axis: Target Metric utilization (`cpu.avg`, `memory.utilization`, or an app value such as `norca.group.app.qps`) with target threshold line (e.g., Target: 80%).
   - Right Y-Axis (Stepped green line): Active Replica Count (`norca.group.allocs.running`: $1 \to 3 \to 5$).
   - Proves at a glance whether scale-out events successfully relieved workload pressure.
 
@@ -552,7 +557,7 @@ client {
   enabled = true
 
   # Usage reports (autoscaler and metrics store). Sent over the embedded bus
-  # when the servers offer it, else piggybacked on Node.UpdateAlloc.
+  # only; without a bus no usage is sent.
   usage {
     enabled = true                    # Set false to send no usage at all
   }
