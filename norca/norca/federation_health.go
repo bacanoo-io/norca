@@ -761,7 +761,7 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 	if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("deleting the federation mirror %s to rebuild it: %w", spec.Name, err)
 	}
-	return s.createFederationMirror(ctx, js, spec, replicas, mirror.Config.Metadata[bus.MetaFederationSourceGeneration], now)
+	return s.createFederationMirror(ctx, js, spec, replicas, mirror.Config.Metadata[bus.MetaFederationSourceGeneration], now, pass)
 }
 
 // federationSourceSubjects reads the source of spec over the links for the

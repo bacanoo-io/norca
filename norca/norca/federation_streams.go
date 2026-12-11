@@ -645,7 +645,10 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // its back-off after a failed setup (up to 2 minutes); made after, NATS keeps
 // it following, also across a link that drops and comes back. NATS can't
 // point a mirror at another source, so a mirror that follows another domain
-// or stream is deleted and made again, under the same gate.
+// or stream is deleted and made again, under the same gate, and only once the
+// durable of the new pair can be reset (pass.resetDurable). Until then the
+// stale mirror stays as the region's copy: after an origin moves, the new
+// origin has the durable only once it has promoted its own copy.
 //
 // A source of the packages or the config found here is that of an old origin,
 // which discards its sources and mirrors the new one once the new origin has
@@ -706,6 +709,18 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		if stale.Consumer != nil {
 			durable = stale.Consumer.Name
 		}
+		// The stale mirror is the region's only copy until the new one is
+		// made, so it stays until the durable of the new pair can be reset:
+		// a new origin has it only once it has promoted its own copy.
+		if err := pass.resetDurable(ctx, js, spec, s.config.Region, 1); err != nil {
+			if federationDurableNotReady(err) {
+				s.logger.Debug("federation: the durable of the new source can't be reset yet, the mirror that follows another source stays",
+					"stream", spec.Name, "mirrors", stale.Name, "api_prefix", prefix, "durable", durable,
+					"source_region", spec.SourceRegion, "error", err)
+				return nil
+			}
+			return err
+		}
 		s.logger.Info("federation: replacing a mirror that follows another source or durable",
 			"stream", spec.Name, "mirrors", stale.Name, "api_prefix", prefix, "durable", durable,
 			"source_region", spec.SourceRegion)
@@ -718,7 +733,7 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		generation = pass.sourceGeneration(ctx, spec)
 	}
 	healed := s.federation.health.healedWithin(spec.Name, time.Now())
-	return s.createFederationMirror(ctx, js, spec, replicas, generation, healed)
+	return s.createFederationMirror(ctx, js, spec, replicas, generation, healed, pass)
 }
 
 // keepFederationMirror keeps a mirror that follows the source of spec: it
@@ -769,7 +784,7 @@ func (s *Server) keepFederationMirror(ctx context.Context, js jetstream.JetStrea
 		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 			return fmt.Errorf("deleting the federation mirror %s: %w", spec.Name, err)
 		}
-		return s.createFederationMirror(ctx, js, spec, replicas, generation, time.Time{})
+		return s.createFederationMirror(ctx, js, spec, replicas, generation, time.Time{}, pass)
 	}
 	s.resetFederationMirrorOnError(ctx, js, spec, info, pass)
 	s.federation.health.mirror(s.logger.With("source_region", spec.SourceRegion), info,
@@ -856,7 +871,7 @@ func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.
 // is not zero as the time of the rebuild for a lost message
 // (MetaFederationHealed), which every later leader reads.
 //
-// The durable is reset to sequence 1 first (resetFederationDurable): it keeps
+// The durable is reset to sequence 1 first (pass.resetDurable): it keeps
 // its position across mirrors, and a new mirror starts empty, so it must be
 // delivered every message again. Without the reset a mirror made again would
 // get only what the source stores from now on. When the durable can't be
@@ -864,9 +879,9 @@ func (s *Server) resetFederationMirrorOnError(ctx context.Context, js jetstream.
 // JetStream is not up, or no answer comes over the links), no mirror is
 // made: the error is logged at debug level and the next pass tries again.
 // Any other error of the reset is returned.
-func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, generation string, healed time.Time) error {
+func (s *Server) createFederationMirror(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, generation string, healed time.Time, pass *federationPass) error {
 	own := s.config.Region
-	if err := resetFederationDurable(ctx, js, spec, own, 1); err != nil {
+	if err := pass.resetDurable(ctx, js, spec, own, 1); err != nil {
 		if federationDurableNotReady(err) {
 			s.logger.Debug("federation: the durable of the mirror can't be reset yet, the mirror waits",
 				"stream", spec.Name, "source_region", spec.SourceRegion, "error", err)

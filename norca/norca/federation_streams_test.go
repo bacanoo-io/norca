@@ -822,3 +822,74 @@ func TestFederationKeepMirror_LogsReplicas(t *testing.T) {
 	must.StrContains(t, lines[0], "was=3")
 	must.StrContains(t, lines[0], "source_region=zz")
 }
+
+// TestFederation_StaleMirrorKeptUntilNewDurable checks the replacement of a
+// mirror that follows another source, as a spoke's copy of the config after
+// the origin moved from us to ap: while the durable of eu on ap can't be
+// reset (ap has no such durable yet), the stale mirror is kept, so eu is
+// never without a copy; once it can be, the mirror is replaced by one of ap.
+// The resets go through the pass (resetDurable); nobody serves us or ap.
+func TestFederation_StaleMirrorKeptUntilNewDurable(t *testing.T) {
+	ci.Parallel(t)
+
+	regions := []string{"eu", "us", "ap"}
+	fed := &config.FederationConfig{Origin: "ap", Regions: regions}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	old := federationSpecNamed(t, "us", regions, bus.FederationConfigStream)
+	spec := federationSpecNamed(t, "ap", regions, bus.FederationConfigStream)
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(ctx, old.MirrorConfig("eu", 1))
+		return err == nil, err
+	})
+	stream, err := js.Stream(ctx, spec.Name)
+	must.NoError(t, err)
+	stale := stream.CachedInfo()
+	must.True(t, federationMirrorOK(stale, old, "eu"))
+	must.False(t, federationMirrorOK(stale, spec, "eu"))
+
+	type reset struct {
+		Stream, Source, Own string
+		Seq                 uint64
+	}
+	var resets []reset
+	pass := func(resetErr error) *federationPass {
+		p := s.newFederationPass(js)
+		p.ready["ap"] = true
+		p.resetDurable = func(_ context.Context, _ jetstream.JetStream, of bus.FederationStreamSpec, own string, seq uint64) error {
+			resets = append(resets, reset{of.Name, of.SourceRegion, own, seq})
+			return resetErr
+		}
+		return p
+	}
+
+	// ap has no durable of eu yet: the stale mirror stays.
+	notFound := fmt.Errorf("resetting the durable FEDM_ap_eu of the region ap to 1: %w", jetstream.ErrConsumerNotFound)
+	must.NoError(t, s.ensureFederationMirror(ctx, js, spec, 1, pass(notFound)))
+	stream, err = js.Stream(ctx, spec.Name)
+	must.NoError(t, err, must.Sprint("the stale mirror was deleted before the new durable could be reset"))
+	must.Eq(t, stale.Created, stream.CachedInfo().Created)
+	must.True(t, federationMirrorOK(stream.CachedInfo(), old, "eu"))
+	must.Eq(t, []reset{{spec.Name, "ap", "eu", 1}}, resets)
+
+	// ap made it: the mirror follows ap, from its first sequence.
+	resets = nil
+	must.NoError(t, s.ensureFederationMirror(ctx, js, spec, 1, pass(nil)))
+	stream, err = js.Stream(ctx, spec.Name)
+	must.NoError(t, err, must.Sprint("the stale mirror was not replaced"))
+	must.True(t, federationMirrorOK(stream.CachedInfo(), spec, "eu"))
+	must.True(t, stream.CachedInfo().Created.After(stale.Created))
+	must.SliceNotEmpty(t, resets)
+	for _, r := range resets {
+		must.Eq(t, reset{spec.Name, "ap", "eu", 1}, r)
+	}
+}
