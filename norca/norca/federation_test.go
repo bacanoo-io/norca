@@ -325,8 +325,19 @@ func (l federationLogs) capture(c *Config) {
 // lines returns the lines of the region's log that contain every one of the
 // parts.
 func (l federationLogs) lines(region string, parts ...string) []string {
+	return l.linesSince(region, 0, parts...)
+}
+
+// mark is the length of the region's log so far, for linesSince.
+func (l federationLogs) mark(region string) int {
+	return len(l[region].String())
+}
+
+// linesSince returns the lines of the region's log written after mark that
+// contain every one of the parts.
+func (l federationLogs) linesSince(region string, mark int, parts ...string) []string {
 	var out []string
-	for line := range strings.SplitSeq(l[region].String(), "\n") {
+	for line := range strings.SplitSeq(l[region].String()[mark:], "\n") {
 		if !slices.ContainsFunc(parts, func(p string) bool { return !strings.Contains(line, p) }) {
 			out = append(out, line)
 		}

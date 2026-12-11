@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1469,6 +1470,7 @@ func TestFederation_RegionAdded(t *testing.T) {
 
 	// eu lists ap: ap links and mirrors eu, and eu's sources gain the
 	// durables of ap.
+	apMark := logs.mark("ap")
 	reloadFederationBlock(t, eu, "eu", full)
 	waitFederationTree(t, servers, "eu")
 	waitMirrorEqualsSource(t, js["eu"], js["ap"], euStreams...)
@@ -1493,8 +1495,10 @@ func TestFederation_RegionAdded(t *testing.T) {
 	for _, name := range usStreams {
 		_, err := js["ap"].Stream(ctx, name)
 		must.ErrorIs(t, err, jetstream.ErrStreamNotFound, must.Sprintf("ap mirrors %s before us lists ap", name))
-		must.SliceNotEmpty(t, logs.lines("ap", "the mirror waits", "stream="+name),
-			must.Sprintf("ap logged no wait of its mirror of %s on the reset", name))
+		// Only once ap is linked does its probe of us pass and the reset
+		// of the durable get no answer.
+		must.SliceNotEmpty(t, logs.linesSince("ap", apMark, "the mirror waits", "stream="+name),
+			must.Sprintf("ap logged no wait of its mirror of %s on the reset after eu listed it", name))
 		durables, err := federationDurables(ctx, js["us"], name)
 		must.NoError(t, err)
 		must.MapNotContainsKey(t, durables, usToAP)
@@ -1932,6 +1936,8 @@ func TestFederation_ClusteredDurableStepdown(t *testing.T) {
 	object := structs.FederationObjectName(1, 1, pruneDigest("a"))
 	writes := make(chan error, 2)
 	started, resume := make(chan struct{}), make(chan struct{})
+	resumeWriter := sync.OnceFunc(func() { close(resume) })
+	defer resumeWriter()
 	go writeFederationHistory(ctx, usJS, historyEntry(t), 1, 50, 10, started, resume, writes)
 	go func() {
 		info, err := obs.PutBytes(ctx, object, payload)
@@ -1944,7 +1950,7 @@ func TestFederation_ClusteredDurableStepdown(t *testing.T) {
 	federationStepDown(t, usJS, kvStream, durable)
 	federationStepDown(t, usJS, objStream, durable)
 	moveFederationLeader(t, us)
-	close(resume)
+	resumeWriter()
 	for range 2 {
 		must.NoError(t, <-writes)
 	}
@@ -2035,11 +2041,13 @@ func TestFederation_ClusteredMirrorStepdown(t *testing.T) {
 	// the other 40 keys come in under the new ones.
 	writes := make(chan error, 1)
 	started, resume := make(chan struct{}), make(chan struct{})
+	resumeWriter := sync.OnceFunc(func() { close(resume) })
+	defer resumeWriter()
 	go writeFederationHistory(ctx, euJS, historyEntry(t), 1, 50, 10, started, resume, writes)
 	<-started
 	federationStepDown(t, usJS, stream, "")
 	moveFederationLeader(t, us)
-	close(resume)
+	resumeWriter()
 	must.NoError(t, <-writes)
 	waitFederation(t, func() error {
 		got, err := federationStreamLeader(ctx, usJS, stream)
