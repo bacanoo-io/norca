@@ -285,3 +285,24 @@ func TestConsulKVEndpoint_NoticeOnlyForDeletedKeys(t *testing.T) {
 	must.True(t, ok)
 	none("recursive delete of nothing")
 }
+
+// Two versions of a job published at one Raft index with the same type are
+// two messages of the event stream of the bus: the deduplication ID of a
+// Job event holds the job version.
+func TestJobVersionEvent_BusDeduplication(t *testing.T) {
+	ci.Parallel(t)
+	id := func(version uint64) string {
+		job := mock.Job()
+		job.ID, job.Version = "web", version
+		ev := structs.Event{
+			Topic: structs.TopicJob, Type: structs.TypeJobVersionUpdated, Key: job.ID,
+			Namespace: job.Namespace, Index: 100, Payload: &structs.JobEvent{Job: job},
+		}
+		return bus.EventMsgID("global", &bus.Event{
+			Index: ev.Index, Topic: string(ev.Topic), Type: ev.Type, Namespace: ev.Namespace, Key: ev.Key,
+			Unique: busEventUnique(&ev),
+		})
+	}
+	must.NotEq(t, id(0), id(1))
+	must.Eq(t, id(1), id(1))
+}

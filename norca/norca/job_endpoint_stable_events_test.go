@@ -19,9 +19,10 @@ import (
 )
 
 // TestJobEndpoint_Stable_PublishesJobEvent checks that Job.Stable publishes
-// one event on the Job topic, of type JobStabilityUpdated, whose payload is
-// the version that was marked: for an older version, which changes only in
-// the version history, and for the current version, which is the job.
+// one event on the Job topic whose payload is the version that was marked:
+// of type JobVersionUpdated for an older version, which changes only in the
+// version history, and JobStabilityUpdated for the current version, which
+// is the job.
 func TestJobEndpoint_Stable_PublishesJobEvent(t *testing.T) {
 	ci.Parallel(t)
 
@@ -73,12 +74,12 @@ func TestJobEndpoint_Stable_PublishesJobEvent(t *testing.T) {
 			}
 		}
 	}
-	mustMarked := func(events []structs.Event, version uint64) {
+	mustMarked := func(events []structs.Event, version uint64, eventType string) {
 		t.Helper()
 		must.Len(t, 1, events)
 		e := events[0]
 		must.Eq(t, structs.TopicJob, e.Topic)
-		must.Eq(t, structs.TypeJobStabilityUpdated, e.Type)
+		must.Eq(t, eventType, e.Type)
 		must.Eq(t, job.ID, e.Key)
 		must.Eq(t, job.Namespace, e.Namespace)
 		payload, ok := e.Payload.(*structs.JobEvent)
@@ -88,12 +89,12 @@ func TestJobEndpoint_Stable_PublishesJobEvent(t *testing.T) {
 	}
 
 	// The older version: only its history entry changes.
-	mustMarked(stable(0), 0)
+	mustMarked(stable(0), 0, structs.TypeJobVersionUpdated)
 	stored, err := s1.State().JobByID(nil, job.Namespace, job.ID)
 	must.NoError(t, err)
 	must.Eq(t, uint64(1), stored.Version)
 	must.False(t, stored.Stable)
 
 	// The current version: the job itself.
-	mustMarked(stable(1), 1)
+	mustMarked(stable(1), 1, structs.TypeJobStabilityUpdated)
 }

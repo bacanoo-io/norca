@@ -36,11 +36,18 @@ const (
 	// TypeNamespaceDeleted: a namespace is deleted.
 	TypeNamespaceDeleted = "NamespaceDeleted"
 
-	// TypeJobStabilityUpdated: Job.Stable marks a job version stable or
-	// unstable. The event is on the Job topic and its payload is the version
-	// that was marked: the job itself when that is the current version, an
-	// entry of the version history otherwise.
+	// TypeJobStabilityUpdated: Job.Stable marks the current version of a job
+	// stable or unstable. The event is on the Job topic and its payload is
+	// the job.
 	TypeJobStabilityUpdated = "JobStabilityUpdated"
+
+	// TypeJobVersionUpdated: an entry of the version history of a job that is
+	// not the current version changes, while the job does not: Job.Stable of
+	// an older version, or the success of a deployment of one. The event is
+	// on the Job topic and its payload is that version, never the job; a
+	// consumer that keeps the job from the Job events skips it, or reads the
+	// version from Job.Version.
+	TypeJobVersionUpdated = "JobVersionUpdated"
 
 	// OperatorConfigEventKey is the key of the events of the scheduler and
 	// of the autopilot configuration: each exists once in a region, and a

@@ -129,9 +129,9 @@ func eventsFromChanges(tx ReadTxn, changes Changes) *structs.Events {
 			}
 		}
 	}
-	// Norca: a job version written without the job (events_norca.go).
+	// Norca: a job version written without the job (events_norca.go) has a
+	// type of its own.
 	for _, event := range versionOnlyJobEvents(changes) {
-		event.Type = eventType
 		event.Index = changes.Index
 		events = append(events, event)
 	}

@@ -42,8 +42,8 @@ func init() {
 	MsgTypeEvents[structs.NodeBatchDeregisterRequestType] = structs.TypeNodeDeregistration
 
 	// Job.Stable writes the marked version: the "jobs" case of
-	// eventFromChange builds the event of the current version,
-	// versionOnlyJobEvents that of an older one.
+	// eventFromChange builds the event of the current version (this type),
+	// versionOnlyJobEvents that of an older one (JobVersionUpdated).
 	MsgTypeEvents[structs.JobStabilityRequestType] = structs.TypeJobStabilityUpdated
 
 	tableEventFuncs[tableCSIVolumes] = csiVolumeEventFromChange
@@ -63,13 +63,16 @@ func tableEventFromChange(change memdb.Change) (structs.Event, bool) {
 	return fn(change)
 }
 
-// versionOnlyJobEvents returns a Job topic event, without type and index,
+// versionOnlyJobEvents returns a JobVersionUpdated event, without index,
 // for each job version that the transaction wrote without writing the job
 // at that version: the stability mark of a version other than the current
 // one, by Job.Stable or by the success of a deployment of that version. The
-// payload is the version. A version written together with the job (a
-// registration, the mark of the current version) has the job's event, and
-// a deleted version (the history limit, a purge) has none.
+// payload is the version. The type is never the one of the transaction,
+// which the event of the job carries: a consumer that keeps the job from
+// the Job events must not take an older version for it. A version written
+// together with the job (a registration, the mark of the current version)
+// has the job's event, and a deleted version (the history limit, a purge)
+// has none.
 func versionOnlyJobEvents(changes Changes) []structs.Event {
 	type versionKey struct {
 		namespace, id string
@@ -96,6 +99,7 @@ func versionOnlyJobEvents(changes Changes) []structs.Event {
 		}
 		events = append(events, structs.Event{
 			Topic:     structs.TopicJob,
+			Type:      structs.TypeJobVersionUpdated,
 			Key:       version.ID,
 			Namespace: version.Namespace,
 			Payload:   &structs.JobEvent{Job: version},

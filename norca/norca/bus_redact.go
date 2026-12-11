@@ -41,9 +41,17 @@ func busEventJob(ev *structs.Event) string {
 // store its time, operation and result (the same record published again
 // keeps it, so the stream still drops a duplicate); for a change of the
 // Consul KV of the bus, which is no change of Raft either, its Variables
-// path and revision. Empty for the other events, which are changes of Raft
-// and unique by their index.
+// path and revision; for a JobVersionUpdated event its job version, since
+// one Raft index may change several versions of a job. Empty for the other
+// events, which are changes of Raft and unique by their index (the job
+// itself changes once per index).
 func busEventUnique(ev *structs.Event) string {
+	if ev.Topic == structs.TopicJob && ev.Type == structs.TypeJobVersionUpdated {
+		if j, ok := ev.Payload.(*structs.JobEvent); ok && j.Job != nil {
+			return strconv.FormatUint(j.Job.Version, 10)
+		}
+		return ""
+	}
 	if ev.Topic == structs.TopicConsulKV {
 		if c, ok := ev.Payload.(*structs.ConsulKVEvent); ok && c.ConsulKV != nil {
 			return c.ConsulKV.Path + "-" + strconv.FormatUint(c.ConsulKV.Revision, 10)

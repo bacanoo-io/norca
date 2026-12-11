@@ -9,14 +9,16 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
 )
 
 // TestEventsFromChanges_JobVersionOnly checks that a transaction that writes
-// a job version without the job publishes a Job event of that version with
-// the transaction's type: a deployment of an older version that succeeds
-// marks that version stable in the history alone. A registration, which
-// writes the job and its version, publishes one Job event.
+// a job version without the job publishes a JobVersionUpdated event of that
+// version, never the transaction's type, which a job event carries: a
+// deployment of an older version that succeeds marks that version stable in
+// the history alone. A registration, which writes the job and its version,
+// publishes one Job event.
 func TestEventsFromChanges_JobVersionOnly(t *testing.T) {
 	ci.Parallel(t)
 	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
@@ -47,7 +49,7 @@ func TestEventsFromChanges_JobVersionOnly(t *testing.T) {
 	}
 	must.Len(t, 1, jobEvents)
 	e := jobEvents[0]
-	must.Eq(t, structs.TypeDeploymentUpdate, e.Type)
+	must.Eq(t, structs.TypeJobVersionUpdated, e.Type)
 	must.Eq(t, job.ID, e.Key)
 	payload, ok := e.Payload.(*structs.JobEvent)
 	must.True(t, ok)
@@ -57,4 +59,41 @@ func TestEventsFromChanges_JobVersionOnly(t *testing.T) {
 	stored, err := s.JobByID(nil, job.Namespace, job.ID)
 	must.NoError(t, err)
 	must.Eq(t, uint64(1), stored.Version)
+}
+
+// TestEventsFromChanges_JobVersionsOfOneTransaction checks that two versions
+// of a job written without the job in one transaction are two
+// JobVersionUpdated events, beside the event of the job.
+func TestEventsFromChanges_JobVersionsOfOneTransaction(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+
+	version := func(v uint64) *structs.Job {
+		j := mock.Job()
+		j.ID, j.Version = "web", v
+		return j
+	}
+	out := eventsFromChanges(s.db.ReadTxn(), Changes{
+		Index:   100,
+		MsgType: structs.DeploymentStatusUpdateRequestType,
+		Changes: memdb.Changes{
+			{Table: "jobs", Before: version(2), After: version(2)},
+			{Table: "job_version", Before: version(2), After: version(2)},
+			{Table: "job_version", Before: version(0), After: version(0)},
+			{Table: "job_version", Before: version(1), After: version(1)},
+		},
+	})
+	must.Len(t, 3, out.Events)
+	types := map[uint64]string{}
+	for _, e := range out.Events {
+		must.Eq(t, structs.TopicJob, e.Topic)
+		must.Eq(t, uint64(100), e.Index)
+		types[e.Payload.(*structs.JobEvent).Job.Version] = e.Type
+	}
+	must.Eq(t, map[uint64]string{
+		2: structs.TypeDeploymentUpdate,
+		0: structs.TypeJobVersionUpdated,
+		1: structs.TypeJobVersionUpdated,
+	}, types)
 }
