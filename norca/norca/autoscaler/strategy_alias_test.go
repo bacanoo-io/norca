@@ -148,3 +148,39 @@ func TestStrategyAlias_PassThrough(t *testing.T) {
 	must.Eq(t, builtin, alias)
 	must.Len(t, 0, alias)
 }
+
+// A strategy block of the agent configuration may be named after the built-in
+// strategy it configures, as the plugin blocks of the external autoscaler are
+// (strategy "target-value" { driver = "target-value" }): the configuration is
+// valid, the name stands for the block's driver, and a check on the name works
+// as the built-in. Only backlog, which no block configures, is refused.
+func TestStrategyAlias_BlockNamedAfterBuiltin(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, driver := range []string{
+		plugins.InternalStrategyTargetValue,
+		plugins.InternalStrategyThreshold,
+		plugins.InternalStrategyFixedValue,
+		plugins.InternalStrategyPassThrough,
+	} {
+		cfg := DefaultConfig()
+		cfg.Strategies = []*PluginConfig{{Name: driver, Driver: driver}}
+		must.NoError(t, cfg.Validate(), must.Sprintf("strategy %q", driver))
+		must.Eq(t, driver, cfg.StrategyDriver(driver))
+	}
+
+	backlog := DefaultConfig()
+	backlog.Strategies = []*PluginConfig{{Name: plugins.InternalStrategyBacklog, Driver: plugins.InternalStrategyBacklog}}
+	must.ErrorContains(t, backlog.Validate(), "backlog is a built-in strategy name")
+
+	cfgFn := func(c *Config) {
+		c.Strategies = []*PluginConfig{{Name: plugins.InternalStrategyFixedValue, Driver: plugins.InternalStrategyFixedValue}}
+	}
+	doc := aliasDoc(map[string]map[string]interface{}{
+		"f": aliasCheck("", "", plugins.InternalStrategyFixedValue, map[string]interface{}{"value": 5}),
+	})
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, cfgFn)
+	aliasRunner(h, nil)
+	must.NoError(t, h.evaluate())
+	must.Eq(t, []any{int64(5)}, aliasCounts(h))
+}
