@@ -257,9 +257,15 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 // UsageSeed is the usage of a task group in a past interval, read back from
 // the metrics store to fill the window of a new leader.
 type UsageSeed struct {
-	// At is the start of the interval.
+	// At is the start of the interval, End its end (At when not set).
 	At    time.Time
+	End   time.Time
 	Usage *structs.TaskGroupUsage
+
+	// Reported are the values reported for the group in the interval, by name.
+	// The store keeps no time to live for them: a seeded value is current for
+	// the default time to live from End.
+	Reported map[string]structs.TaskGroupUsageValue
 }
 
 // seed fills the window with usage of before the collector started, and
@@ -279,8 +285,8 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	used := 0
 	for _, s := range seeds {
 		g := s.Usage
-		if g == nil || (g.Samples <= 0 && len(g.App) == 0) || g.JobID == "" || g.TaskGroup == "" ||
-			!s.At.Before(c.started) || now.Sub(s.At) > c.window {
+		if g == nil || (g.Samples <= 0 && len(g.App) == 0 && len(s.Reported) == 0) ||
+			g.JobID == "" || g.TaskGroup == "" || !s.At.Before(c.started) || now.Sub(s.At) > c.window {
 			continue
 		}
 		ns := g.Namespace
@@ -307,6 +313,18 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 			taken = true
 		}
 		if gu.addApp(slot, start, now.UnixNano()-int64(c.window), g.App) {
+			taken = true
+		}
+		// A reported value is current from the end of its interval, never
+		// from a time that has not come yet.
+		end := s.End
+		if end.IsZero() {
+			end = s.At
+		}
+		if end.After(now) {
+			end = now
+		}
+		if gu.seedReported(width, now.UnixNano()-int64(c.window), end, s.Reported) {
 			taken = true
 		}
 		if !taken {
@@ -527,11 +545,20 @@ func (c *usageCollector) queryApp(now time.Time, key targetKey, name string, fro
 	}
 
 	fromNano, toNano := c.rangeLocked(now, from, to)
-	width := int64(c.bucketWidth)
+	agg, ok := ring.aggregate(fromNano, toNano, int64(c.bucketWidth))
+	if !ok {
+		return usageAggregate{}, errNoUsage
+	}
+	return agg, nil
+}
 
+// aggregate returns the weighted average and the largest maximum of the
+// buckets that overlap [fromNano, toNano] (Unix nanoseconds), each width
+// nanoseconds long; ok is false when none holds a value.
+func (r *valueRing) aggregate(fromNano, toNano, width int64) (agg usageAggregate, ok bool) {
 	var weight, sum, maxValue float64
-	for i := range ring.buckets {
-		b := &ring.buckets[i]
+	for i := range r.buckets {
+		b := &r.buckets[i]
 		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
 			continue
 		}
@@ -542,9 +569,9 @@ func (c *usageCollector) queryApp(now time.Time, key targetKey, name string, fro
 		}
 	}
 	if weight == 0 {
-		return usageAggregate{}, errNoUsage
+		return usageAggregate{}, false
 	}
-	return usageAggregate{avg: sum / weight, max: maxValue}, nil
+	return usageAggregate{avg: sum / weight, max: maxValue}, true
 }
 
 // numGroups returns the number of task groups kept.

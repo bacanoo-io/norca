@@ -264,6 +264,31 @@ func TestMetricsStore_SeedAutoscaler(t *testing.T) {
 	must.Eq(t, 1, s.autoscalerUsageGroupsForTest())
 }
 
+// TestMetricsStore_SeedAutoscalerReported checks that a new leader also takes
+// the values operators reported from its metrics store.
+func TestMetricsStore_SeedAutoscalerReported(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		enableMetricsStore(t)(c)
+		c.Autoscaler = autoscaler.DefaultConfig()
+		c.Autoscaler.Enabled = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	at := time.Now().Add(-time.Minute)
+	key := metricsstore.GroupKey{Namespace: "default", Job: "api", Group: "web"}
+	must.True(t, s.metricsStore.IngestReported(&structs.ReportedMetrics{
+		Namespace: "default", Target: structs.MetricsTarget{Job: "api", Group: "web"},
+		Values: map[string]float64{"queue_depth": 7}, At: at, Server: "srv",
+	}, at, 1))
+
+	must.False(t, s.autoscaler.HasReported(key, "queue_depth"))
+	s.seedAutoscalerUsage()
+	must.True(t, s.autoscaler.HasReported(key, "queue_depth"))
+}
+
 // TestMetricsStore_SampleGauges checks the cluster and quota gauges a server
 // samples from its state and the live usage of the nodes.
 func TestMetricsStore_SampleGauges(t *testing.T) {

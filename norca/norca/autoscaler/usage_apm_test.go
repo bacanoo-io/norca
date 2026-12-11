@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -50,6 +51,68 @@ func TestUsageAPM_ScopeOfApp(t *testing.T) {
 	must.Eq(t, valueScopeWindow, apm.scopeOf("taskgroup_app.avg_latency/web/shop@default"))
 	must.Eq(t, valueScopeUnknown, apm.scopeOf("group.app.inflight/g2/shop@default"))
 	must.Eq(t, valueScopeUnknown, apm.scopeOf("app.Bad"))
+}
+
+// A reported value is a total the operator measured, not a value per
+// instance of the group: its scope is unknown, whatever group it names.
+func TestUsageAPM_ScopeOfReported(t *testing.T) {
+	ci.Parallel(t)
+
+	apm := &usageAPM{target: targetKey{namespace: "default", job: "shop", group: "web"}}
+
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("reported.queue_depth"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("group.reported.queue_depth"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("reported.queue_depth/web/shop@default"))
+	must.Eq(t, valueScopeUnknown, apm.scopeOf("reported.Bad"))
+}
+
+// A reported value does not wait for the window of the leader: it is served
+// from the first moment after it arrived.
+func TestUsageAPM_ReportedNoInsufficientData(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, clock.Now())
+	clock.Advance(time.Second)
+	apm := reportedAPM(c, clock, 10*time.Second)
+	apm.target = webKey("api")
+
+	_, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+	must.False(t, errors.Is(err, ErrInsufficientData))
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 0, map[string]float64{"queue_depth": 1240}))
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 1240.0, v)
+
+	// An instant query reads the value too, and another group's value is read
+	// through the suffix.
+	ms, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now(), To: clock.Now()})
+	must.NoError(t, err)
+	must.Eq(t, 1240.0, ms[0].Value)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth/other/api@default")
+	must.ErrorIs(t, err, errNoReportedValue)
+}
+
+// The ttl a report asks for is read, capped at the configured maximum.
+func TestUsageAPM_ReportedAskedTTL(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, clock.Now())
+	apm := reportedAPM(c, clock, 10*time.Second)
+	apm.reportedTTLMax = 2 * time.Minute
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), time.Hour, map[string]float64{"queue_depth": 5}))
+	clock.Advance(100 * time.Second)
+	_, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now().Add(-5 * time.Minute), To: clock.Now()})
+	must.NoError(t, err)
+	clock.Advance(21 * time.Second)
+	_, err = apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now().Add(-5 * time.Minute), To: clock.Now()})
+	must.ErrorIs(t, err, errNoReportedValue)
 }
 
 // appAPM returns a usage APM with a full window of reports: the group g of

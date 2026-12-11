@@ -679,6 +679,97 @@ func TestAutoscaler_ParsePolicy(t *testing.T) {
 	must.Eq(t, DefaultQueryWindow, p.Checks[0].QueryWindow)
 }
 
+// reportedHarness returns a harness whose policy reads the reported value
+// queue_depth of its group against a target of 100, with a collector that
+// takes reports, and a function that hands the collector a report of the
+// value at the harness clock.
+func reportedHarness(t *testing.T, extra map[string]interface{}, bounds func(p *structs.ScalingPolicy)) (*harness, func(v float64)) {
+	t.Helper()
+
+	doc := usagePolicy("reported.queue_depth", 100)
+	for k, v := range extra {
+		doc[k] = v
+	}
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, doc, nil)
+	h.updatePolicy(bounds)
+	c := h.withUsage(time.Minute)
+	group := h.job.TaskGroups[0].Name
+
+	p := h.runner.handles[h.policyID()].compiled.policy
+	must.Eq(t, "nomad-apm", p.Checks[0].Source)
+	// A query with an underscore is given the form of its group.
+	must.StrContains(t, p.Checks[0].Query, "reported.queue_depth")
+
+	return h, func(v float64) {
+		c.recordReported(h.clock.Now(), &structs.ReportedMetrics{
+			Namespace: h.job.Namespace,
+			Target:    structs.MetricsTarget{Job: h.job.ID, Group: group},
+			Values:    map[string]float64{"queue_depth": v},
+			At:        h.clock.Now(),
+			Server:    "srv",
+		})
+	}
+}
+
+// A group at count 0 scales from the reported value alone: a backlog of 1240
+// against a target of 100 per instance needs 13 instances, and nothing else
+// has to run for it.
+func TestAutoscaler_ReportedScaleFromZero(t *testing.T) {
+	ci.Parallel(t)
+
+	h, report := reportedHarness(t, nil, func(p *structs.ScalingPolicy) { p.Min, p.Max = 0, 50 })
+	h.setCount(0)
+	allocs, err := h.store.AllocsByJob(nil, h.job.Namespace, h.job.ID, false)
+	must.NoError(t, err)
+	for _, a := range allocs {
+		h.setClientStatus(a.ID, structs.AllocClientStatusComplete)
+	}
+
+	// Without a report there is nothing to decide on.
+	must.NoError(t, h.evaluate())
+	must.Len(t, 0, h.scaler.requests())
+
+	report(1240)
+	must.NoError(t, h.evaluate())
+	reqs := h.scaler.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, int64(13), *reqs[0].Count)
+}
+
+// When the reports stop, the value expires after its ttl and the policy
+// holds the count: the check fails, and a failing check with on_check_error
+// "fail" does not scale.
+func TestAutoscaler_ReportedExpiryHoldsCount(t *testing.T) {
+	ci.Parallel(t)
+
+	h, report := reportedHarness(t, map[string]interface{}{"on_check_error": "fail"},
+		func(p *structs.ScalingPolicy) { p.Min, p.Max = 0, 50 })
+	h.setCount(13)
+	// Two allocations run from the setup.
+	for range 11 {
+		h.addAlloc(structs.AllocClientStatusRunning)
+	}
+
+	// A backlog that 13 instances serve: no change while the reports come.
+	report(100)
+	must.NoError(t, h.evaluate())
+	must.Len(t, 0, h.scaler.requests())
+
+	// The default ttl is three evaluation intervals of 10 seconds.
+	h.clock.Advance(31 * time.Second)
+	err := h.evaluate()
+	must.ErrorIs(t, err, errNoReportedValue)
+	must.Len(t, 0, h.scaler.requests())
+
+	status := h.runner.status.get(h.policyID())
+	must.NotNil(t, status)
+	must.Eq(t, OutcomeError, status.Outcome)
+
+	job, err := h.store.JobByID(nil, h.job.Namespace, h.job.ID)
+	must.NoError(t, err)
+	must.Eq(t, 13, job.TaskGroups[0].Count)
+}
+
 func TestAutoscaler_NomadAPMQueryCanonicalized(t *testing.T) {
 	ci.Parallel(t)
 	doc := targetValuePolicy(nil)

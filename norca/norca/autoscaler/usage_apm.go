@@ -48,6 +48,13 @@ type usageAPM struct {
 
 	// history reads the metrics store (Deps.UsageHistory); nil without one.
 	history func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
+
+	// evalInterval is the evaluation interval of the policy, and
+	// reportedTTLMax the longest time a reported value may stay current: they
+	// give the time to live of a reported value that asked for none. Zero
+	// takes their defaults.
+	evalInterval   time.Duration
+	reportedTTLMax time.Duration
 }
 
 // historyMetrics are the names of the collected values in the metrics
@@ -142,6 +149,11 @@ func (u *usageAPM) Query(q string, r sdk.TimeRange) (sdk.TimestampedMetrics, err
 // collector, which limits the range to its window.
 func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate, error) {
 	now := u.now()
+	if query.kind == metricReported {
+		// A reported value lives for its time to live, in the collector only:
+		// the metrics store keeps no time to live for it.
+		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, u.reportedTTLMax, r.From, r.To)
+	}
 	if u.history != nil && r.From.Before(now.Add(-u.collector.windowSize())) {
 		if agg, err := u.fromHistory(query, r); !errors.Is(err, errNoUsage) {
 			return agg, err
@@ -213,7 +225,7 @@ func (u *usageAPM) stateValue(query *usageQuery, r sdk.TimeRange) (float64, erro
 func (u *usageAPM) scopeOf(q string) valueScope {
 	query, err := u.parseQuery(q)
 	if err != nil || query.op == usageOpSum || query.key != u.target ||
-		query.kind == metricState || query.kind == metricCounter {
+		query.kind == metricState || query.kind == metricCounter || query.kind == metricReported {
 		return valueScopeUnknown
 	}
 	return valueScopeWindow
@@ -352,5 +364,13 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy) *usageAPM {
 	if key.namespace == "" {
 		key.namespace = structs.DefaultNamespace
 	}
-	return &usageAPM{collector: r.usage, state: r.deps.State, target: key, now: r.now, history: r.deps.UsageHistory}
+	return &usageAPM{
+		collector:      r.usage,
+		state:          r.deps.State,
+		target:         key,
+		now:            r.now,
+		history:        r.deps.UsageHistory,
+		evalInterval:   policy.EvaluationInterval,
+		reportedTTLMax: r.cfg.ReportedTTLMax,
+	}
 }

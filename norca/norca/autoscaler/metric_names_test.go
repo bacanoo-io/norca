@@ -32,6 +32,11 @@ func TestParseMetricName(t *testing.T) {
 		{in: "group.memory_mb", ok: true, kind: metricResource, use: usageMemoryMB},
 		{in: "app.inflight", ok: true, kind: metricApp, name: "inflight"},
 		{in: "group.app.avg_latency", ok: true, kind: metricApp, name: "avg_latency"},
+		{in: "reported.queue_depth", ok: true, kind: metricReported, name: "queue_depth"},
+		{in: "group.reported.queue_depth", ok: true, kind: metricReported, name: "queue_depth"},
+		{in: "reported.Bad"},
+		{in: "reported."},
+		{in: "group.reported."},
 		{in: "app.Bad"},
 		{in: "app."},
 		{in: "group.app."},
@@ -61,10 +66,11 @@ func TestIsCheckMetric(t *testing.T) {
 	for _, name := range []string{
 		"norca.cpu", "group.memory_mb", "app.inflight", "group.app.inflight",
 		"app.inflight/g2/j@default", "norca.cpu/g2/j@default",
+		"reported.queue_depth", "group.reported.queue_depth", "reported.queue_depth/g2/j@default",
 	} {
 		must.True(t, IsCheckMetric(name), must.Sprint(name))
 	}
-	for _, name := range []string{"nomad.gpu", "app.", "app.Bad/g/j@default", "app.inflight/g", ""} {
+	for _, name := range []string{"nomad.gpu", "app.", "app.Bad/g/j@default", "app.inflight/g", "reported.", ""} {
 		must.False(t, IsCheckMetric(name), must.Sprint(name))
 	}
 
@@ -113,6 +119,10 @@ func TestValidateAppMetricNames(t *testing.T) {
 	must.NoError(t, ValidateAppMetricNames(groupWithMetrics("app.inflight", "inflight")))
 	must.NoError(t, ValidateAppMetricNames(groupWithMetrics("group.cpu", "inflight")))
 	must.NoError(t, ValidateAppMetricNames(groupWithMetrics("group.app.queue/other/j@default", "inflight")))
+
+	// An operator reports a reported value; the metrics block does not list it.
+	must.NoError(t, ValidateAppMetricNames(groupWithMetrics("reported.queue_depth", "inflight")))
+	must.NoError(t, ValidateAppMetricNames(groupWithMetrics("group.reported.queue_depth")))
 
 	// No policy, or a policy without checks, has nothing to check.
 	must.NoError(t, ValidateAppMetricNames(&structs.TaskGroup{Name: "g"}))

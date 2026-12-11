@@ -29,6 +29,10 @@ const (
 
 	// metricCounter is a count that adds up over the window (the OOM kills).
 	metricCounter
+
+	// metricReported is a value an operator reported for the task group, valid
+	// for the time to live of its report.
+	metricReported
 )
 
 // Prefixes of the check metric names.
@@ -40,7 +44,22 @@ const (
 
 	appMetricPrefix      = "app."
 	groupAppMetricPrefix = groupMetricPrefix + "app."
+
+	reportedMetricPrefix      = "reported."
+	groupReportedMetricPrefix = groupMetricPrefix + "reported."
 )
+
+// namedMetricPrefixes are the prefixes of the names that carry the name of a
+// value after them.
+var namedMetricPrefixes = []struct {
+	prefix string
+	kind   metricKind
+}{
+	{appMetricPrefix, metricApp},
+	{groupAppMetricPrefix, metricApp},
+	{reportedMetricPrefix, metricReported},
+	{groupReportedMetricPrefix, metricReported},
+}
 
 // metricRef is a check metric name, parsed.
 type metricRef struct {
@@ -81,6 +100,7 @@ var groupCountMetrics = map[string]metricRef{
 //	group.cpu_throttled | group.memory_cache_mb
 //	group.oom_kills | group.allocs_running | group.allocs_queued
 //	app.<name> | group.app.<name>
+//	reported.<name> | group.reported.<name>
 //
 // The norca.* names are the built-in metrics and keep their meaning.
 func parseMetricName(expr string) (metricRef, bool) {
@@ -93,12 +113,12 @@ func parseMetricName(expr string) (metricRef, bool) {
 	if ref, ok := groupCountMetrics[expr]; ok {
 		return ref, true
 	}
-	for _, prefix := range []string{appMetricPrefix, groupAppMetricPrefix} {
-		if name, ok := strings.CutPrefix(expr, prefix); ok {
+	for _, p := range namedMetricPrefixes {
+		if name, ok := strings.CutPrefix(expr, p.prefix); ok {
 			if !structs.ValidAppMetricName(name) {
 				return metricRef{}, false
 			}
-			return metricRef{kind: metricApp, name: name}, true
+			return metricRef{kind: p.kind, name: name}, true
 		}
 	}
 	return metricRef{}, false
@@ -126,7 +146,8 @@ func CheckMetricForms() []string {
 		groupMetricPrefix+"cpu_throttled", groupMetricPrefix+"memory_cache_mb",
 		groupMetricPrefix+"oom_kills", groupMetricPrefix+"allocs_running",
 		groupMetricPrefix+"allocs_queued",
-		appMetricPrefix+"<name>", groupAppMetricPrefix+"<name>")
+		appMetricPrefix+"<name>", groupAppMetricPrefix+"<name>",
+		reportedMetricPrefix+"<name>", groupReportedMetricPrefix+"<name>")
 	return forms
 }
 

@@ -6,10 +6,12 @@ package autoscaler
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
@@ -39,13 +41,13 @@ func TestUsageCollector_RecordReported(t *testing.T) {
 	must.Eq(t, 0, c.numGroups())
 
 	c.setActive(true, 5*time.Minute, clock.Now())
-	at := clock.Now().Add(-time.Second)
-	c.recordReported(clock.Now(), reportedMsg("api", at, time.Minute, map[string]float64{"queue_depth": 1240}))
+	at := clock.Now().Add(-time.Minute)
+	c.recordReported(clock.Now(), reportedMsg("api", at, 2*time.Minute, map[string]float64{"queue_depth": 1240}))
 
 	ring := c.groups[key].reported["queue_depth"]
 	must.NotNil(t, ring)
 	must.Eq(t, at, ring.lastAt)
-	must.Eq(t, time.Minute, ring.lastTTL)
+	must.Eq(t, 2*time.Minute, ring.lastTTL)
 
 	// A later message moves the last time and the ttl; an older one does not.
 	later := clock.Now()
@@ -135,4 +137,232 @@ func TestAutoscaler_RecordReportedLeaderOnly(t *testing.T) {
 
 	a.SetLeader(false)
 	must.False(t, a.HasReported(key, "queue_depth"), must.Sprint("losing leadership drops the data"))
+}
+
+func TestEffectiveTTL(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name                           string
+		sent, interval, ttlMax, window time.Duration
+		want                           time.Duration
+	}{
+		{"none sent: three evaluation intervals", 0, 10 * time.Second, 5 * time.Minute, 5 * time.Minute, 30 * time.Second},
+		{"sent is kept", 2 * time.Minute, 10 * time.Second, 5 * time.Minute, 5 * time.Minute, 2 * time.Minute},
+		{"default capped by the maximum", 0, 3 * time.Minute, 5 * time.Minute, 5 * time.Minute, 5 * time.Minute},
+		{"capped by the window", 4 * time.Minute, 10 * time.Second, 5 * time.Minute, 2 * time.Minute, 2 * time.Minute},
+		{"sent capped by the maximum", time.Hour, 10 * time.Second, time.Minute, 5 * time.Minute, time.Minute},
+		{"unset interval and maximum take the defaults", 0, 0, 0, 0, 3 * DefaultEvaluationInterval},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			must.Eq(t, tt.want, effectiveTTL(tt.sent, tt.interval, tt.ttlMax, tt.window))
+		})
+	}
+}
+
+// reportedAPM returns a usage APM over the collector, as a policy with the
+// evaluation interval would get it.
+func reportedAPM(c *usageCollector, clock *fakeClock, interval time.Duration) *usageAPM {
+	return &usageAPM{
+		collector:    c,
+		target:       webKey("api"),
+		now:          clock.Now,
+		evalInterval: interval,
+	}
+}
+
+// queryReportedValue queries a reported value over the last minute.
+func queryReportedValue(apm *usageAPM, clock *fakeClock, q string) (float64, error) {
+	ms, err := apm.Query(q, sdk.TimeRange{From: clock.Now().Add(-time.Minute), To: clock.Now()})
+	if err != nil {
+		return 0, err
+	}
+	return ms[0].Value, nil
+}
+
+// A reported value is valid for three evaluation intervals when its report
+// asked for no time to live, and is read as long as reports keep coming, over
+// more than one window.
+func TestUsageCollector_ReportedTTL(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	apm := reportedAPM(c, clock, 10*time.Second)
+	msg := func() *structs.ReportedMetrics {
+		return reportedMsg("api", clock.Now(), 0, map[string]float64{"queue_depth": 1240})
+	}
+
+	c.recordReported(clock.Now(), msg())
+	clock.Advance(20 * time.Second)
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 1240.0, v)
+	v, err = queryReportedValue(apm, clock, "group.reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 1240.0, v)
+
+	clock.Advance(11 * time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+
+	// Reports every 10 seconds for longer than the window keep the value, and
+	// keep the group, which has no other report, from being swept.
+	for range 9 {
+		clock.Advance(10 * time.Second)
+		c.recordReported(clock.Now(), msg())
+	}
+	v, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 1240.0, v)
+	must.Eq(t, 1, c.numGroups())
+}
+
+// A report counts toward the groups the collector keeps, like a usage report.
+func TestUsageCollector_ReportedFillsGroupLimit(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	for i := range maxUsageGroups {
+		c.groups[targetKey{namespace: "default", job: fmt.Sprintf("j%d", i), group: "web"}] = &groupUsage{}
+	}
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 0, map[string]float64{"queue_depth": 1}))
+	must.Eq(t, maxUsageGroups, c.numGroups())
+	must.MapNotContainsKey(t, c.groups, webKey("api"))
+}
+
+// A group keeps 16 reported names: the 17th is dropped, and a later message
+// does not get it in either while the 16 are current.
+func TestUsageCollector_ReportedNameCap(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+
+	values := map[string]float64{}
+	for i := range structs.MaxAppMetricsPerGroup + 1 {
+		values[fmt.Sprintf("n%02d", i)] = 1
+	}
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 0, values))
+	reported := c.groups[webKey("api")].reported
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(reported))
+	must.MapNotContainsKey(t, reported, "n16")
+
+	clock.Advance(time.Second)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 0, map[string]float64{"n16": 1}))
+	must.MapNotContainsKey(t, c.groups[webKey("api")].reported, "n16")
+}
+
+// The clock of the server that took a report may differ from this one: a
+// report taken a few seconds ago, or ahead of this server, counts as taken
+// now; an older one keeps its time.
+func TestUsageCollector_ReportedClockSkew(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, clock.Now())
+	now := clock.Now()
+
+	tests := []struct {
+		name string
+		at   time.Time
+		want time.Time
+	}{
+		{"within the skew behind", now.Add(-reportedClockSkew + time.Second), now},
+		{"ahead within the skew", now.Add(reportedClockSkew), now},
+		{"far ahead", now.Add(time.Hour), now},
+		{"older than the skew", now.Add(-reportedClockSkew - time.Second), now.Add(-reportedClockSkew - time.Second)},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "v" + strconv.Itoa(i)
+			c.recordReported(now, reportedMsg("api", tt.at, time.Minute, map[string]float64{name: 1}))
+			must.Eq(t, tt.want, c.groups[webKey("api")].reported[name].lastAt)
+		})
+	}
+}
+
+// The autoscaler keeps only values that are still current, and caps the time
+// to live a message asks for at autoscaler.reported_ttl_max, whoever sent it.
+func TestAutoscaler_RecordReportedFreshness(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	a := New(hclog.NewNullLogger(), &Config{
+		Enabled: true, MetricsWindow: 10 * time.Minute, ReportedTTLMax: 5 * time.Minute,
+	}, &Deps{Now: clock.Now, ServersReady: func() bool { return false }})
+	a.SetLeader(true)
+	t.Cleanup(a.Stop)
+	key := metricsstore.GroupKey{Namespace: structs.DefaultNamespace, Job: "api", Group: "web"}
+	now := clock.Now()
+
+	tests := []struct {
+		name string
+		at   time.Time
+		ttl  time.Duration
+		kept bool
+	}{
+		{"current", now.Add(-30 * time.Second), time.Minute, true},
+		{"past its ttl", now.Add(-2 * time.Minute), time.Minute, false},
+		{"a ttl beyond the maximum is capped", now.Add(-6 * time.Minute), time.Hour, false},
+		{"a ttl at the maximum", now.Add(-4 * time.Minute), time.Hour, true},
+		{"no ttl: capped by the maximum", now.Add(-4 * time.Minute), 0, true},
+		{"no time", time.Time{}, time.Minute, false},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			name := "v" + strconv.Itoa(i)
+			a.RecordReported(reportedMsg("api", tt.at, tt.ttl, map[string]float64{name: 1}))
+			must.Eq(t, tt.kept, a.HasReported(key, name))
+		})
+	}
+}
+
+// The values of a new leader come from the metrics store, which keeps no time
+// to live: a seeded value is current until the default time to live after the
+// end of its interval has passed.
+func TestUsageCollector_SeedReported(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	seed := UsageSeed{
+		At:  start.Add(-40 * time.Second),
+		End: start.Add(-10 * time.Second),
+		Usage: &structs.TaskGroupUsage{
+			Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web",
+		},
+		Reported: map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 7, Max: 9}},
+	}
+	must.Eq(t, 1, c.seed(start, []UsageSeed{seed}))
+	must.Eq(t, 1, c.numGroups())
+
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 7.0, v)
+
+	clock.Advance(19 * time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+
+	clock.Advance(time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+
+	// A seed with a value that is not a number is left out.
+	bad := newUsageCollector()
+	bad.setActive(true, 5*time.Minute, start)
+	seed.Reported = map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: math.NaN()}, "Bad": {Avg: 1}}
+	must.Eq(t, 0, bad.seed(start, []UsageSeed{seed}))
 }

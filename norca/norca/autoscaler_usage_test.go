@@ -460,34 +460,6 @@ func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
 	}
 }
 
-func TestReportedTTL(t *testing.T) {
-	ci.Parallel(t)
-
-	def := 3 * autoscaler.DefaultEvaluationInterval
-	for _, tc := range []struct {
-		name string
-		cfg  *autoscaler.Config
-		ttl  time.Duration
-		want time.Duration
-	}{
-		{"the ttl of the message", autoscaler.DefaultConfig(), 2 * time.Minute, 2 * time.Minute},
-		{"default", autoscaler.DefaultConfig(), 0, def},
-		{"default capped by the maximum", &autoscaler.Config{ReportedTTLMax: 10 * time.Second}, 0, 10 * time.Second},
-		{"no config", nil, 0, def},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			msg := &structs.ReportedMetrics{TTL: tc.ttl}
-			must.Eq(t, tc.want, reportedTTL(msg, tc.cfg))
-		})
-	}
-
-	now := time.Now()
-	cfg := autoscaler.DefaultConfig()
-	must.True(t, reportedCurrent(&structs.ReportedMetrics{At: now.Add(-30 * time.Second), TTL: time.Minute}, now, cfg))
-	must.False(t, reportedCurrent(&structs.ReportedMetrics{At: now.Add(-2 * time.Minute), TTL: time.Minute}, now, cfg))
-	must.False(t, reportedCurrent(&structs.ReportedMetrics{TTL: time.Minute}, now, cfg), must.Sprint("no time"))
-}
-
 // autoscalerUsageGroupsForTest returns the number of task groups in the
 // leader's usage collector.
 func (s *Server) autoscalerUsageGroupsForTest() int {

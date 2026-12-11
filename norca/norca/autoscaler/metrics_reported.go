@@ -4,6 +4,7 @@
 package autoscaler
 
 import (
+	"errors"
 	"maps"
 	"math"
 	"slices"
@@ -14,14 +15,60 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 )
 
+const (
+	// reportedDefaultEvalIntervals is how many evaluation intervals the values
+	// of a report that asks for no time to live stay current.
+	reportedDefaultEvalIntervals = 3
+
+	// reportedClockSkew is how far the clock of the server that took a report
+	// may differ from the clock of the leader. A report taken within it, or
+	// ahead of the leader, counts as taken now.
+	reportedClockSkew = 5 * time.Second
+)
+
+// errNoReportedValue is returned when no value was reported under the name
+// within its time to live.
+var errNoReportedValue = errors.New("no valid reported value")
+
+// effectiveTTL is how long a reported value stays current: the time to live
+// its report asked for (sent), or three evaluation intervals when it asked
+// for none, at most the smaller of the configured maximum and the metrics
+// window. A value that is not set takes its default.
+func effectiveTTL(sent, evalInterval, ttlMax, window time.Duration) time.Duration {
+	if evalInterval <= 0 {
+		evalInterval = DefaultEvaluationInterval
+	}
+	if ttlMax <= 0 {
+		ttlMax = DefaultReportedTTLMax
+	}
+	if window > 0 {
+		ttlMax = min(ttlMax, window)
+	}
+	if sent <= 0 {
+		sent = reportedDefaultEvalIntervals * evalInterval
+	}
+	return min(sent, ttlMax)
+}
+
+// reportTakenAt is when a report counts as taken, on the clock of the leader,
+// at now. The servers' clocks are not the same: a report taken a few seconds
+// ago, or ahead of the leader, would look expired or from the future, so it
+// counts as taken now. An older report keeps its time.
+func reportTakenAt(at, now time.Time) time.Time {
+	if at.After(now.Add(-reportedClockSkew)) {
+		return now
+	}
+	return at
+}
+
 // reportedRing is the window of one value an operator reported for a task
 // group: the buckets of its reports, and when the newest report was taken and
 // how long it asked its values to stay current.
 type reportedRing struct {
 	valueRing
 
-	// lastAt is when the newest message was taken by its server, lastTTL the
-	// time to live it asked for (0 when it asked for none).
+	// lastAt is when the newest report was taken, on the leader's clock;
+	// lastTTL the time to live it asked for (0 when it asked for none).
 	lastAt  time.Time
 	lastTTL time.Duration
 }
@@ -62,7 +109,17 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 	width := int64(c.bucketWidth)
 	start := nowNano - nowNano%width
 	slot := (nowNano / width) % usageBuckets
-	if !gu.addReported(slot, start, nowNano-int64(c.window), msg) {
+	takenAt := reportTakenAt(msg.At, now)
+	cutoff := nowNano - int64(c.window)
+
+	added := false
+	for _, name := range slices.Sorted(maps.Keys(msg.Values)) {
+		v := msg.Values[name]
+		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v, Max: v, Samples: 1}, takenAt, msg.TTL) {
+			added = true
+		}
+	}
+	if !added {
 		return
 	}
 	if !existed {
@@ -75,37 +132,54 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 	}
 }
 
-// addReported adds the values of a message to their rings, and reports
-// whether a value was added.
-func (gu *groupUsage) addReported(slot, start, cutoff int64, msg *structs.ReportedMetrics) bool {
-	added := false
-	for _, name := range slices.Sorted(maps.Keys(msg.Values)) {
-		v := msg.Values[name]
-		if !structs.ValidAppMetricName(name) || math.IsNaN(v) || math.IsInf(v, 0) {
-			continue
-		}
-		ring, ok := gu.reported[name]
-		if !ok {
+// putReported adds one reported value to its ring, taken at takenAt with the
+// time to live it asked for, and reports whether it was added. A name that is
+// not valid, a value that is not a number and a name beyond the limit per
+// group are left out; at the limit the rings of names without a bucket since
+// cutoff (Unix nanoseconds) are freed first.
+func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v structs.AppUsageValue, takenAt time.Time, ttl time.Duration) bool {
+	if !structs.ValidAppMetricName(name) ||
+		math.IsNaN(v.Avg) || math.IsInf(v.Avg, 0) || math.IsNaN(v.Max) || math.IsInf(v.Max, 0) {
+		return false
+	}
+	ring, ok := gu.reported[name]
+	if !ok {
+		if len(gu.reported) >= structs.MaxAppMetricsPerGroup {
+			gu.dropStaleReported(cutoff)
 			if len(gu.reported) >= structs.MaxAppMetricsPerGroup {
-				gu.dropStaleReported(cutoff)
-				if len(gu.reported) >= structs.MaxAppMetricsPerGroup {
-					continue
-				}
+				return false
 			}
-			ring = &reportedRing{}
-			if gu.reported == nil {
-				gu.reported = map[string]*reportedRing{}
-			}
-			gu.reported[name] = ring
 		}
-		if ring.buckets[slot].start > start {
-			continue
+		ring = &reportedRing{}
+		if gu.reported == nil {
+			gu.reported = map[string]*reportedRing{}
 		}
-		ring.add(slot, start, structs.AppUsageValue{Avg: v, Max: v, Samples: 1})
-		if msg.At.After(ring.lastAt) {
-			ring.lastAt, ring.lastTTL = msg.At, msg.TTL
+		gu.reported[name] = ring
+	}
+	if ring.buckets[slot].start > start {
+		return false
+	}
+	ring.add(slot, start, v)
+	if takenAt.After(ring.lastAt) {
+		ring.lastAt, ring.lastTTL = takenAt, ttl
+	}
+	return true
+}
+
+// seedReported adds the values the metrics store has for an interval that ended
+// at end (not after now) to their rings. The store keeps no time to live: a
+// seeded value gets the default one, and is current for it from the end of its
+// interval. It reports whether a value was added.
+func (gu *groupUsage) seedReported(width, cutoff int64, end time.Time, values map[string]structs.TaskGroupUsageValue) bool {
+	endNano := end.UnixNano()
+	start := endNano - endNano%width
+	slot := (endNano / width) % usageBuckets
+	added := false
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		v := values[name]
+		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v.Avg, Max: v.Max, Samples: 1}, end, 0) {
+			added = true
 		}
-		added = true
 	}
 	return added
 }
@@ -124,11 +198,64 @@ func (gu *groupUsage) dropStaleReported(cutoff int64) {
 	}
 }
 
+// queryReported aggregates one reported value of a task group over [from, to],
+// limited to the time to live of its newest report: a value older than that
+// is not there. The time to live is that of the report, or three evaluation
+// intervals of the policy that asks, at most ttlMax and the window. It does
+// not wait for a full window: a reported value is valid from its first report.
+func (c *usageCollector) queryReported(now time.Time, key targetKey, name string, evalInterval, ttlMax time.Duration, from, to time.Time) (usageAggregate, error) {
+	c.l.Lock()
+	defer c.l.Unlock()
+
+	if !c.active {
+		return usageAggregate{}, errNoReportedValue
+	}
+	gu, ok := c.groups[key]
+	if !ok {
+		return usageAggregate{}, errNoReportedValue
+	}
+	ring, ok := gu.reported[name]
+	if !ok {
+		return usageAggregate{}, errNoReportedValue
+	}
+
+	ttl := effectiveTTL(ring.lastTTL, evalInterval, ttlMax, c.window)
+	if !now.Before(ring.lastAt.Add(ttl)) {
+		return usageAggregate{}, errNoReportedValue
+	}
+	if oldest := now.Add(-ttl); from.Before(oldest) || !from.Before(to) {
+		from = oldest
+	}
+
+	fromNano, toNano := c.rangeLocked(now, from, to)
+	agg, ok := ring.aggregate(fromNano, toNano, int64(c.bucketWidth))
+	if !ok {
+		return usageAggregate{}, errNoReportedValue
+	}
+	return agg, nil
+}
+
 // RecordReported hands the values an operator reported for a task group to
 // the collector. Messages are ignored while the autoscaler does not run on
-// this server, so only the leader keeps them.
+// this server, so only the leader keeps them. Values that are not current any
+// more are left out; the time to live a message asks for counts at most as
+// long as autoscaler.reported_ttl_max, whichever server took it.
 func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
-	a.usage.recordReported(a.now(), msg)
+	if msg == nil || msg.At.IsZero() {
+		return
+	}
+	a.l.Lock()
+	ttlMax := a.config.ReportedTTLMax
+	a.l.Unlock()
+
+	now := a.now()
+	// Without a policy to say the evaluation interval, the longest time to live
+	// the message can have is the one that is kept.
+	ttl := effectiveTTL(msg.TTL, ttlMax, ttlMax, a.MetricsWindow())
+	if !now.Before(reportTakenAt(msg.At, now).Add(ttl)) {
+		return
+	}
+	a.usage.recordReported(now, msg)
 }
 
 // HasReported reports whether the leader keeps values reported under name for

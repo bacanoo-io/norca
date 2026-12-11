@@ -8,16 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/norca/autoscaler"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-metrics"
 	"github.com/nats-io/nats.go/jetstream"
 )
-
-// reportedDefaultEvalIntervals is how many evaluation intervals the values of
-// a message that asks for no time to live stay current.
-const reportedDefaultEvalIntervals = 3
 
 // isReportedSubject reports whether a subject of the telemetry stream carries
 // the values an operator reported, not the usage report of a node.
@@ -64,37 +59,9 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	if s.metricsStore != nil && !s.metricsStore.IngestReported(&msg, published, sequence) {
 		return // delivered again: the autoscaler has it too
 	}
-	if s.autoscaler == nil || !reportedCurrent(&msg, time.Now(), s.autoscaler.Config()) {
-		return
+	// The metrics store keeps the values of any age; the autoscaler keeps the
+	// current ones, for the time to live their message asks for.
+	if s.autoscaler != nil {
+		s.autoscaler.RecordReported(&msg)
 	}
-	s.autoscaler.RecordReported(&msg)
-}
-
-// reportedCurrent reports whether the values of a message are still current
-// at now: its time has not passed beyond its time to live. The metrics store
-// keeps the values of any age; the autoscaler gets only the current ones.
-func reportedCurrent(msg *structs.ReportedMetrics, now time.Time, cfg *autoscaler.Config) bool {
-	if msg.At.IsZero() {
-		return false
-	}
-	return now.Before(msg.At.Add(reportedTTL(msg, cfg)))
-}
-
-// reportedTTL is how long the values of a message stay current: the time to
-// live the message asks for, else three evaluation intervals, at most
-// autoscaler.reported_ttl_max.
-func reportedTTL(msg *structs.ReportedMetrics, cfg *autoscaler.Config) time.Duration {
-	if msg.TTL > 0 {
-		return msg.TTL
-	}
-	interval, ttlMax := autoscaler.DefaultEvaluationInterval, autoscaler.DefaultReportedTTLMax
-	if cfg != nil {
-		if cfg.DefaultEvaluationInterval > 0 {
-			interval = cfg.DefaultEvaluationInterval
-		}
-		if cfg.ReportedTTLMax > 0 {
-			ttlMax = cfg.ReportedTTLMax
-		}
-	}
-	return min(reportedDefaultEvalIntervals*interval, ttlMax)
 }
