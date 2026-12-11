@@ -71,8 +71,21 @@ type usageQuery struct {
 	op     string
 	metric usageMetric
 
+	// kind says what the query reads; name is the application value of a
+	// metricApp.
+	kind metricKind
+	name string
+
 	// scale converts the collected value into the unit of the query.
 	scale float64
+}
+
+// historyName is the name of the queried value in the metrics store.
+func (q *usageQuery) historyName() string {
+	if q.kind == metricApp {
+		return metricsstore.AppMetric(q.name)
+	}
+	return historyMetrics[q.metric]
 }
 
 // Query returns one data point: the aggregate of the usage reported within
@@ -117,13 +130,21 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 			return agg, err
 		}
 	}
-	agg, err := u.collector.query(now, query.key, query.metric, r.From, r.To)
+	agg, err := u.collectorQuery(query, now, r)
 	if errors.Is(err, ErrInsufficientData) && u.history != nil {
 		if hist, herr := u.fromHistory(query, r); herr == nil {
 			return hist, nil
 		}
 	}
 	return agg, err
+}
+
+// collectorQuery reads the value of the query from the collector's rings.
+func (u *usageAPM) collectorQuery(query *usageQuery, now time.Time, r sdk.TimeRange) (usageAggregate, error) {
+	if query.kind == metricApp {
+		return u.collector.queryApp(now, query.key, query.name, r.From, r.To)
+	}
+	return u.collector.query(now, query.key, query.metric, r.From, r.To)
 }
 
 // fromHistory reads the usage from the metrics store.
@@ -133,7 +154,7 @@ func (u *usageAPM) fromHistory(query *usageQuery, r sdk.TimeRange) (usageAggrega
 		from = r.To.Add(-historyInstantRange)
 	}
 	avg, mx, samples, err := u.history(query.key.namespace, query.key.job, query.key.group,
-		historyMetrics[query.metric], from, r.To)
+		query.historyName(), from, r.To)
 	if err != nil {
 		return usageAggregate{}, err
 	}
@@ -201,15 +222,17 @@ func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	}
 	expr = strings.TrimPrefix(expr, usageQueryPrefix)
 
-	if m, ok := builtinMetrics[expr]; ok {
-		query.metric = m
+	// The names of the built-in, group and application metrics are read
+	// before the legacy <op>_<metric> split: a name may hold an underscore.
+	if ref, ok := parseMetricName(expr); ok {
+		query.kind, query.metric, query.name = ref.kind, ref.usage, ref.name
 		return query, nil
 	}
 
 	op, metric, ok := strings.Cut(expr, "_")
 	if !ok {
-		return nil, fmt.Errorf("unsupported metric %q, allowed are %s, %s, %s, %s or taskgroup_<op>_<metric>",
-			expr, MetricCPU, MetricMemory, MetricCPUMHz, MetricMemoryMB)
+		return nil, fmt.Errorf("unsupported metric %q, allowed are %s or taskgroup_<op>_<metric>",
+			expr, strings.Join(CheckMetricForms(), ", "))
 	}
 
 	switch op {

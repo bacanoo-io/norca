@@ -415,6 +415,158 @@ func TestAutoscaler_BuiltinMetricValidation(t *testing.T) {
 		"must be a string")
 }
 
+// appReport returns a report of one task group with application values. A
+// groupSamples of 0 makes it an application-only window, as the metrics store
+// returns for a leader seed.
+func appReport(job, group string, groupSamples int, cpuPercent float64, app map[string]structs.AppUsageValue) *structs.TaskGroupUsageReport {
+	r := usageReport(job, group, groupSamples, cpuPercent, 100)
+	r.Groups[0].App = app
+	return r
+}
+
+func TestUsageCollector_AppWeightedBySamplesPerName(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	clock.Advance(time.Minute)
+	key := webKey("api")
+
+	// The group has 10 samples, but the name is weighted by its own samples:
+	// allocations without a read do not pull it towards 0.
+	c.record(clock.Now(), appReport("api", "web", 10, 50,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 10, Max: 12, Samples: 1}}))
+	c.record(clock.Now(), appReport("api", "web", 10, 50,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 40, Max: 45, Samples: 3}, "queue": {Avg: 7, Max: 7, Samples: 2}}))
+
+	from, to := clock.Now().Add(-time.Minute), clock.Now()
+	agg, err := c.queryApp(clock.Now(), key, "inflight", from, to)
+	must.NoError(t, err)
+	must.Eq(t, 32.5, agg.avg)
+	must.Eq(t, 45.0, agg.max)
+
+	agg, err = c.queryApp(clock.Now(), key, "queue", from, to)
+	must.NoError(t, err)
+	must.Eq(t, 7.0, agg.avg)
+
+	// A name nobody reported, and a group nobody reported.
+	_, err = c.queryApp(clock.Now(), key, "other", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+	_, err = c.queryApp(clock.Now(), webKey("none"), "inflight", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// The resource values are those of the group samples.
+	cpu, err := c.query(clock.Now(), key, usageCPUPercent, from, to)
+	must.NoError(t, err)
+	must.Eq(t, 50.0, cpu.avg)
+
+	// A report without a sample and a name that is not valid add nothing.
+	c.record(clock.Now(), appReport("api", "web", 10, 50, map[string]structs.AppUsageValue{
+		"Bad": {Avg: 99, Max: 99, Samples: 1}, "empty": {Avg: 99, Max: 99, Samples: 0},
+	}))
+	_, err = c.queryApp(clock.Now(), key, "Bad", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+	_, err = c.queryApp(clock.Now(), key, "empty", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// A group keeps at most MaxAppMetricsPerGroup names.
+	many := map[string]structs.AppUsageValue{}
+	for i := 0; i < structs.MaxAppMetricsPerGroup+4; i++ {
+		many[fmt.Sprintf("n%02d", i)] = structs.AppUsageValue{Avg: 1, Max: 1, Samples: 1}
+	}
+	c.record(clock.Now(), appReport("api", "more", 1, 1, many))
+	moreKey := targetKey{namespace: structs.DefaultNamespace, job: "api", group: "more"}
+	must.Eq(t, structs.MaxAppMetricsPerGroup, len(c.groups[moreKey].app))
+}
+
+// TestUsageCollector_SeedApp checks that application values of the metrics
+// store fill the ring of a new leader: a full window of seeds answers at
+// once, and a window that has app values only (the group has no samples) is
+// taken without adding a CPU sample.
+func TestUsageCollector_SeedApp(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	key := webKey("api")
+	_, err := c.queryApp(start, key, "inflight", start.Add(-time.Minute), start)
+	must.ErrorIs(t, err, ErrInsufficientData)
+
+	seed := func(ago time.Duration, groupSamples int, v float64) UsageSeed {
+		g := appReport("api", "web", groupSamples, 33, map[string]structs.AppUsageValue{
+			"inflight": {Avg: v, Max: v + 5, Samples: 1},
+		}).Groups[0]
+		return UsageSeed{At: start.Add(-ago), Usage: g}
+	}
+	var seeds []UsageSeed
+	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
+		seeds = append(seeds, seed(ago, 0, 60))
+	}
+	must.Eq(t, 10, c.seed(start, seeds))
+
+	agg, err := c.queryApp(start, key, "inflight", start.Add(-5*time.Minute), start)
+	must.NoError(t, err)
+	must.Eq(t, 60.0, agg.avg)
+	must.Eq(t, 65.0, agg.max)
+
+	// The resource rings got nothing: no 0% sample from the seeds.
+	_, err = c.query(start, key, usageCPUPercent, start.Add(-5*time.Minute), start)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// Seeds that carry group samples fill both rings.
+	both := newUsageCollector()
+	both.setActive(true, 5*time.Minute, start)
+	var withSamples []UsageSeed
+	for ago := 30 * time.Second; ago <= 5*time.Minute; ago += 30 * time.Second {
+		withSamples = append(withSamples, seed(ago, 1, 20))
+	}
+	must.Eq(t, 10, both.seed(start, withSamples))
+	agg, err = both.query(start, key, usageCPUPercent, start.Add(-5*time.Minute), start)
+	must.NoError(t, err)
+	must.Eq(t, 33.0, agg.avg)
+
+	// A seed without samples of either kind is left out.
+	empty := newUsageCollector()
+	empty.setActive(true, 5*time.Minute, start)
+	must.Eq(t, 0, empty.seed(start, []UsageSeed{{At: start.Add(-time.Minute),
+		Usage: &structs.TaskGroupUsage{JobID: "api", TaskGroup: "web"}}}))
+}
+
+// TestAutoscaler_AppMetricScaleUp runs a policy on an application value end
+// to end: the average of the group's inflight values over a full window is
+// 75 against a target of 50, so 4 running instances become 6.
+func TestAutoscaler_AppMetricScaleUp(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newHarness(t, structs.ScalingPolicyEngineBuiltin, usagePolicy("app.inflight", 50), nil)
+	h.setCount(4)
+	h.addAlloc(structs.AllocClientStatusRunning)
+	h.addAlloc(structs.AllocClientStatusRunning)
+	c := h.withUsage(time.Minute)
+	group := h.job.TaskGroups[0].Name
+
+	p := h.runner.handles[h.policyID()].compiled.policy
+	must.Eq(t, "nomad-apm", p.Checks[0].Source)
+	must.Eq(t, "app.inflight", p.Checks[0].Query)
+
+	// The window is not complete yet: the policy does not act.
+	h.clock.Advance(30 * time.Second)
+	c.record(h.clock.Now(), appReport(h.job.ID, group, 10, 10,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 75, Max: 90, Samples: 4}}))
+	must.NoError(t, h.evaluate())
+	must.Len(t, 0, h.scaler.requests())
+
+	h.clock.Advance(30 * time.Second)
+	c.record(h.clock.Now(), appReport(h.job.ID, group, 10, 10,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 75, Max: 90, Samples: 4}}))
+	must.NoError(t, h.evaluate())
+	reqs := h.scaler.requests()
+	must.Len(t, 1, reqs)
+	must.Eq(t, int64(6), *reqs[0].Count)
+}
+
 // BenchmarkUsageCollector_Memory measures the heap used by the collector
 // for 1,000 task groups with a full window of reports. The memory of a task
 // group does not depend on the number of nodes that report it.

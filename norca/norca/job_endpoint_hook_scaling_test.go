@@ -97,6 +97,48 @@ func TestJobEndpoint_Plan_InvalidBuiltinScalingPolicy(t *testing.T) {
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Plan", req, &resp))
 }
 
+// TestJobEndpoint_Plan_AppMetricNotDeclared checks that a check reading an
+// application value the group does not declare in its metrics block is
+// refused, and accepted once the name is included.
+func TestJobEndpoint_Plan_AppMetricNotDeclared(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, testAutoscalerConfig)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	plan := func(job *structs.Job) error {
+		req := &structs.JobPlanRequest{
+			Job:          job,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
+		}
+		var resp structs.JobPlanResponse
+		return msgpackrpc.CallWithCodec(codec, "Job.Plan", req, &resp)
+	}
+	newJob := func(metric string, include ...string) *structs.Job {
+		job := scalingJob(structs.ScalingPolicyEngineBuiltin, typedPolicyDocument(map[string]interface{}{
+			"metric": metric, "strategy": "target-value", "target": 50,
+		}))
+		if include != nil {
+			net := job.TaskGroups[0].Networks[0]
+			net.DynamicPorts = append(net.DynamicPorts, structs.Port{Label: "metrics"})
+			job.TaskGroups[0].Metrics = &structs.TaskGroupMetrics{Port: "metrics", Include: include}
+		}
+		return job
+	}
+
+	err := plan(newJob("app.queue", "inflight"))
+	must.ErrorContains(t, err, `task group "web"`)
+	must.ErrorContains(t, err, `check "cpu": the metrics block of group "web" does not include "queue"`)
+
+	must.ErrorContains(t, plan(newJob("app.inflight")), `does not include "inflight"`)
+
+	must.NoError(t, plan(newJob("app.inflight", "inflight")))
+	must.NoError(t, plan(newJob("group.app.queue/other/j@default", "inflight")))
+	must.NoError(t, plan(newJob("group.cpu")))
+}
+
 func TestJobEndpoint_Register_TypedScalingPolicy(t *testing.T) {
 	ci.Parallel(t)
 

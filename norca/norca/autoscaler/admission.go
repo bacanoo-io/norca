@@ -239,9 +239,9 @@ func validateTypedCheck(c *structs.ScalingCheck, cfg *Config, admission bool) er
 	case c.Metric != "":
 		// Built-in metrics are computed by the leader from the usage pushed
 		// by clients and served by the nomad-apm source.
-		if !IsBuiltinMetric(c.Metric) {
+		if !IsCheckMetric(c.Metric) {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s.metric must be one of %s, found %q",
-				path, strings.Join(BuiltinMetrics(), ", "), c.Metric))
+				path, strings.Join(CheckMetricForms(), ", "), c.Metric))
 		}
 		if c.Query != "" {
 			mErr = multierror.Append(mErr, fmt.Errorf("%s: only one of metric and query can be set", path))

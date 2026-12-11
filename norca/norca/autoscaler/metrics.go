@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -90,9 +91,44 @@ type usageBucket struct {
 	max [numUsageMetrics]float64
 }
 
-// groupUsage is the usage window of one task group, a ring of buckets.
+// valueBucket aggregates the reads of one named application value received
+// in one time bucket. Its weight is the number of reads of that name, not the
+// samples of the group: allocations without a read do not count.
+type valueBucket struct {
+	// start is the start of the bucket in Unix nanoseconds; 0 if unused.
+	start int64
+
+	weight, sum, max float64
+}
+
+// valueRing is the window of one application value of a task group.
+type valueRing struct {
+	buckets [usageBuckets]valueBucket
+}
+
+// add adds the reads of one report to the bucket at slot, which starts at
+// start. A bucket that already holds newer data is left alone.
+func (r *valueRing) add(slot, start int64, v structs.AppUsageValue) {
+	b := &r.buckets[slot]
+	if b.start > start {
+		return
+	}
+	if b.start != start {
+		*b = valueBucket{start: start}
+	}
+	w := float64(v.Samples)
+	b.weight += w
+	b.sum += v.Avg * w
+	if v.Max > b.max {
+		b.max = v.Max
+	}
+}
+
+// groupUsage is the usage window of one task group, a ring of buckets, and
+// one ring per application value name.
 type groupUsage struct {
 	buckets [usageBuckets]usageBucket
+	app     map[string]*valueRing
 
 	// last is when the latest report of the group was received.
 	last time.Time
@@ -168,7 +204,7 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 	slot := (nowNano / width) % usageBuckets
 
 	for _, g := range report.Groups {
-		if g == nil || g.Samples <= 0 || g.JobID == "" || g.TaskGroup == "" {
+		if g == nil || (g.Samples <= 0 && len(g.App) == 0) || g.JobID == "" || g.TaskGroup == "" {
 			continue
 		}
 		ns := g.Namespace
@@ -188,25 +224,12 @@ func (c *usageCollector) record(now time.Time, report *structs.TaskGroupUsageRep
 		}
 		gu.last = now
 
-		b := &gu.buckets[slot]
-		if b.start != start {
-			*b = usageBucket{start: start}
+		// A window with application values only (no group samples) adds no
+		// resource sample: a zero would pull the averages down.
+		if g.Samples > 0 {
+			gu.addResources(slot, start, g)
 		}
-
-		w := float64(g.Samples)
-		values := [numUsageMetrics]structs.TaskGroupUsageValue{
-			usageCPUPercent:    g.CPUPercent,
-			usageMemoryPercent: g.MemoryPercent,
-			usageCPUMHz:        g.CPUMHz,
-			usageMemoryMB:      g.MemoryMB,
-		}
-		b.weight += w
-		for i, v := range values {
-			b.sum[i] += v.Avg * w
-			if v.Max > b.max[i] {
-				b.max[i] = v.Max
-			}
-		}
+		gu.addApp(slot, start, g.App)
 	}
 
 	if now.Sub(c.lastSweep) >= c.window {
@@ -239,7 +262,7 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 	used := 0
 	for _, s := range seeds {
 		g := s.Usage
-		if g == nil || g.Samples <= 0 || g.JobID == "" || g.TaskGroup == "" ||
+		if g == nil || (g.Samples <= 0 && len(g.App) == 0) || g.JobID == "" || g.TaskGroup == "" ||
 			!s.At.Before(c.started) || now.Sub(s.At) > c.window {
 			continue
 		}
@@ -258,29 +281,22 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 		}
 		atNano := s.At.UnixNano()
 		start := atNano - atNano%width
-		b := &gu.buckets[(atNano/width)%usageBuckets]
-		if b.start > start {
-			continue
+		slot := (atNano / width) % usageBuckets
+		taken := false
+		// A window with application values only has no group samples: it
+		// adds no resource sample.
+		if g.Samples > 0 && gu.buckets[slot].start <= start {
+			gu.addResources(slot, start, g)
+			taken = true
 		}
-		if b.start != start {
-			*b = usageBucket{start: start}
+		if gu.addApp(slot, start, g.App) {
+			taken = true
+		}
+		if !taken {
+			continue
 		}
 		if s.At.After(gu.last) {
 			gu.last = s.At
-		}
-		w := float64(g.Samples)
-		values := [numUsageMetrics]structs.TaskGroupUsageValue{
-			usageCPUPercent:    g.CPUPercent,
-			usageMemoryPercent: g.MemoryPercent,
-			usageCPUMHz:        g.CPUMHz,
-			usageMemoryMB:      g.MemoryMB,
-		}
-		b.weight += w
-		for i, v := range values {
-			b.sum[i] += v.Avg * w
-			if v.Max > b.max[i] {
-				b.max[i] = v.Max
-			}
 		}
 		if s.At.Before(oldest) {
 			oldest = s.At
@@ -325,14 +341,7 @@ func (c *usageCollector) query(now time.Time, key targetKey, metric usageMetric,
 		return usageAggregate{}, errNoUsage
 	}
 
-	// An instant query uses the latest bucket.
-	if !from.Before(to) {
-		from = to.Add(-c.bucketWidth)
-	}
-	if oldest := now.Add(-c.window); from.Before(oldest) {
-		from = oldest
-	}
-	fromNano, toNano := from.UnixNano(), to.UnixNano()
+	fromNano, toNano := c.rangeLocked(now, from, to)
 	width := int64(c.bucketWidth)
 
 	var weight, sum, maxValue float64
@@ -345,6 +354,113 @@ func (c *usageCollector) query(now time.Time, key targetKey, metric usageMetric,
 		sum += b.sum[metric]
 		if b.max[metric] > maxValue {
 			maxValue = b.max[metric]
+		}
+	}
+	if weight == 0 {
+		return usageAggregate{}, errNoUsage
+	}
+	return usageAggregate{avg: sum / weight, max: maxValue}, nil
+}
+
+// rangeLocked returns the range of a query in Unix nanoseconds: an instant
+// query uses the latest bucket, and the range is limited to the window.
+func (c *usageCollector) rangeLocked(now, from, to time.Time) (int64, int64) {
+	if !from.Before(to) {
+		from = to.Add(-c.bucketWidth)
+	}
+	if oldest := now.Add(-c.window); from.Before(oldest) {
+		from = oldest
+	}
+	return from.UnixNano(), to.UnixNano()
+}
+
+// addResources adds the resource values of a report with group samples to the
+// bucket at slot, which starts at start.
+func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage) {
+	b := &gu.buckets[slot]
+	if b.start != start {
+		*b = usageBucket{start: start}
+	}
+
+	w := float64(g.Samples)
+	values := [numUsageMetrics]structs.TaskGroupUsageValue{
+		usageCPUPercent:    g.CPUPercent,
+		usageMemoryPercent: g.MemoryPercent,
+		usageCPUMHz:        g.CPUMHz,
+		usageMemoryMB:      g.MemoryMB,
+	}
+	b.weight += w
+	for i, v := range values {
+		b.sum[i] += v.Avg * w
+		if v.Max > b.max[i] {
+			b.max[i] = v.Max
+		}
+	}
+}
+
+// addApp adds the application values of a report to their rings, each
+// weighted by its own samples. A name that is not valid, a value without a
+// read or that is not a number, and a name beyond the limit per group are
+// left out. It reports whether a value was added.
+func (gu *groupUsage) addApp(slot, start int64, app map[string]structs.AppUsageValue) bool {
+	added := false
+	for name, v := range app {
+		if !structs.ValidAppMetricName(name) || v.Samples <= 0 ||
+			math.IsNaN(v.Avg) || math.IsInf(v.Avg, 0) || math.IsNaN(v.Max) || math.IsInf(v.Max, 0) {
+			continue
+		}
+		ring, ok := gu.app[name]
+		if !ok {
+			if len(gu.app) >= structs.MaxAppMetricsPerGroup {
+				continue
+			}
+			if gu.app == nil {
+				gu.app = map[string]*valueRing{}
+			}
+			ring = &valueRing{}
+			gu.app[name] = ring
+		}
+		before := ring.buckets[slot].start
+		ring.add(slot, start, v)
+		if before <= start {
+			added = true
+		}
+	}
+	return added
+}
+
+// queryApp aggregates one application value of a task group received in
+// [from, to], limited to the collector's window, like query.
+func (c *usageCollector) queryApp(now time.Time, key targetKey, name string, from, to time.Time) (usageAggregate, error) {
+	c.l.Lock()
+	defer c.l.Unlock()
+
+	if !c.active || now.Sub(c.started) < c.window {
+		return usageAggregate{}, ErrInsufficientData
+	}
+
+	gu, ok := c.groups[key]
+	if !ok {
+		return usageAggregate{}, errNoUsage
+	}
+	ring, ok := gu.app[name]
+	if !ok {
+		return usageAggregate{}, errNoUsage
+	}
+
+	fromNano, toNano := c.rangeLocked(now, from, to)
+	width := int64(c.bucketWidth)
+
+	var weight, sum, maxValue float64
+	for i := range ring.buckets {
+		b := &ring.buckets[i]
+		if b.start == 0 || b.weight == 0 || b.start+width <= fromNano || b.start > toNano {
+			continue
+		}
+		weight += b.weight
+		sum += b.sum
+		if b.max > maxValue {
+			maxValue = b.max
 		}
 	}
 	if weight == 0 {
