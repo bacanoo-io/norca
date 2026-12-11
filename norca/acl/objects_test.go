@@ -46,6 +46,41 @@ namespace "*" {
 	}
 }
 
+// A namespace operation at cluster scope needs the rules of the namespace "*"
+// block: a grant in one namespace is not enough, nor is a "*" block that holds
+// object rules only.
+func TestObjectACL_AllowClusterNamespaceOperation(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name   string
+		policy string
+		want   bool
+	}{
+		{"star submit", `namespace "*" { capabilities = ["submit-metrics"] }`, true},
+		{"star write", `namespace "*" { policy = "write" }`, true},
+		{"own namespace write", `namespace "default" { policy = "write" }
+namespace "*" { object "db.example.com/Region" { capabilities = ["read"] } }`, false},
+		{"glob of some namespaces", `namespace "team-*" { capabilities = ["submit-metrics"] }`, false},
+		{"star denied", `namespace "*" { capabilities = ["submit-metrics", "deny"] }`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, err := Parse(tc.policy)
+			must.NoError(t, err)
+			a, err := NewACL(false, []*Policy{p})
+			must.NoError(t, err)
+			must.Eq(t, tc.want, a.AllowClusterNamespaceOperation(NamespaceCapabilitySubmitMetrics))
+		})
+	}
+
+	var disabled *ACL
+	must.True(t, disabled.AllowClusterNamespaceOperation(NamespaceCapabilitySubmitMetrics))
+	mgmt, err := NewACL(true, nil)
+	must.NoError(t, err)
+	must.True(t, mgmt.AllowClusterNamespaceOperation(NamespaceCapabilitySubmitMetrics))
+}
+
 func TestObjectACL_Allow(t *testing.T) {
 	ci.Parallel(t)
 

@@ -218,7 +218,8 @@ func (m *Metrics) checkTarget(namespace string, target structs.MetricsTarget) er
 }
 
 // checkObject checks the object of a report, whose shape Validate checked: the
-// caller may read the objects of its kind (403), and the object exists (404).
+// caller may read the objects of its kind (403), for a cluster-scoped kind may
+// also submit metrics in the namespace "*" (403), and the object exists (404).
 // It returns the namespace the object lives in, empty for a cluster-scoped
 // kind, or the reason of the refusal and the error. A caller that may not read
 // the kind learns nothing about the kind or the object, whether they exist or
@@ -249,6 +250,13 @@ func (m *Metrics) checkObject(aclObj *acl.ACL, namespace, object string) (string
 		aclNamespace = objectACLNamespace(kind, namespace)
 	}
 	if aclObj != nil && !aclObj.AllowObjectOperation(aclNamespace, kindRef, acl.ObjectCapabilityRead) {
+		return "", reportRefusedACL, structs.ErrPermissionDenied
+	}
+	// The values of a cluster-scoped object steer an object of the whole
+	// cluster: submit-metrics is needed at cluster scope too, not only in the
+	// namespace the caller picked for the request.
+	if aclObj != nil && kind != nil && !kind.Namespaced &&
+		!aclObj.AllowClusterNamespaceOperation(acl.NamespaceCapabilitySubmitMetrics) {
 		return "", reportRefusedACL, structs.ErrPermissionDenied
 	}
 	if kind == nil {

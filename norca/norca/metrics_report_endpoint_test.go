@@ -698,7 +698,9 @@ func TestReportTargetKey(t *testing.T) {
 }
 
 // The objects of a cluster-scoped kind are authorized in the namespace "*",
-// and a report of one is published without a namespace.
+// both the read of the kind and submit-metrics, and a report of one is
+// published without a namespace. A write grant on the caller's own namespace
+// with a read grant on the kind in "*" does not steer a cluster-scoped object.
 func TestMetricsReport_ClusterScopedObjectACL(t *testing.T) {
 	ci.Parallel(t)
 
@@ -712,12 +714,17 @@ func TestMetricsReport_ClusterScopedObjectACL(t *testing.T) {
 	inDefault := mock.CreatePolicyAndToken(t, st, 10, "in-default",
 		`namespace "default" { capabilities = ["submit-metrics"]
 object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).SecretID
-	cluster := mock.CreatePolicyAndToken(t, st, 12, "cluster",
-		`namespace "default" { capabilities = ["submit-metrics"] }
+	writeOwn := mock.CreatePolicyAndToken(t, st, 11, "write-own",
+		`namespace "default" { policy = "write" }
 namespace "*" { object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).SecretID
+	cluster := mock.CreatePolicyAndToken(t, st, 12, "cluster",
+		`namespace "*" { capabilities = ["submit-metrics"]
+object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).SecretID
 
 	var resp structs.MetricsReportResponse
 	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(inDefault), &resp)
+	must.ErrorContains(t, err, "Permission denied")
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(writeOwn), &resp)
 	must.ErrorContains(t, err, "Permission denied")
 
 	nc, err := s.bus.Connect()
