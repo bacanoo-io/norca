@@ -112,9 +112,16 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 	if err := args.Validate(); err != nil {
 		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error()))
 	}
+	// The namespace the values are published under: that of the request, and
+	// for an object that of the object, which is empty for a cluster-scoped
+	// kind.
+	published := namespace
 	if args.Target.Object != "" {
-		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest,
-			"object targets are not supported yet"))
+		objectNamespace, refusal, err := m.checkObject(aclObj, namespace, args.Target.Object)
+		if err != nil {
+			return m.refuse(refusal, err)
+		}
+		published = objectNamespace
 	}
 	ttlMax := autoscaler.DefaultReportedTTLMax
 	if cfg := m.srv.config.Autoscaler; cfg != nil {
@@ -125,13 +132,15 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 			"ttl %s is longer than the %s a report may ask for", args.TTL, ttlMax))
 	}
 
-	// A group that no enabled policy scales is accepted: the servers drop its
-	// values on the bus.
-	if err := m.checkTarget(namespace, args.Target); err != nil {
-		return m.refuse(reportRefusedTarget, err)
+	// A group or an object that no enabled policy scales is accepted: the
+	// servers drop its values on the bus.
+	if args.Target.Object == "" {
+		if err := m.checkTarget(namespace, args.Target); err != nil {
+			return m.refuse(reportRefusedTarget, err)
+		}
 	}
 
-	targetKey := reportTargetKey(namespace, args.Target)
+	targetKey := reportTargetKey(published, args.Target)
 	if !m.srv.reportLimits.targets.allow(targetKey, now) {
 		return m.refuse(reportRefusedRate, structs.NewErrRPCCodedf(http.StatusTooManyRequests,
 			"target %s was reported a moment ago, retry after %d second",
@@ -145,7 +154,7 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 			"reported metrics need the system bus"))
 	}
 	err = m.srv.publishReported(&structs.ReportedMetrics{
-		Namespace: namespace,
+		Namespace: published,
 		Target:    args.Target,
 		Values:    args.Values,
 		TTL:       args.TTL,
@@ -193,8 +202,7 @@ func (m *Metrics) identityOf(args *structs.MetricsReportRequest) *structs.Authen
 }
 
 // checkTarget fails with a coded 404 unless the job exists in the namespace
-// and has the group (of an object: the group of the object) in its current
-// version.
+// and has the task group of the target in its current version.
 func (m *Metrics) checkTarget(namespace string, target structs.MetricsTarget) error {
 	job, err := m.srv.State().JobByID(nil, namespace, target.Job)
 	if err != nil {
@@ -203,14 +211,51 @@ func (m *Metrics) checkTarget(namespace string, target structs.MetricsTarget) er
 	if job == nil {
 		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q not found", target.Job)
 	}
-	group := target.Group
-	if group == "" {
-		group, _, _ = strings.Cut(target.Object, "/")
-	}
-	if group == "" || job.LookupTaskGroup(group) == nil {
-		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q has no task group %q", target.Job, group)
+	if job.LookupTaskGroup(target.Group) == nil {
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "job %q has no task group %q", target.Job, target.Group)
 	}
 	return nil
+}
+
+// checkObject checks the object of a report, whose shape Validate checked: the
+// caller may read the objects of its kind (403), and the object exists (404).
+// It returns the namespace the object lives in, empty for a cluster-scoped
+// kind, or the reason of the refusal and the error. A caller that may not read
+// the kind learns nothing about the kind or the object, whether they exist or
+// not.
+func (m *Metrics) checkObject(aclObj *acl.ACL, namespace, object string) (string, string, error) {
+	kindRef, name, err := structs.ParseObjectTarget(object)
+	if err != nil {
+		return "", reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+	}
+	group, kindName, err := structs.ParseObjectKindRef(kindRef)
+	if err != nil {
+		return "", reportRefusedInvalid, structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+	}
+	state := m.srv.State()
+	kind, err := state.ObjectKindByName(nil, group, kindName)
+	if err != nil {
+		return "", reportRefusedTarget, err
+	}
+	aclNamespace := namespace
+	if kind != nil {
+		aclNamespace = objectACLNamespace(kind, namespace)
+	}
+	if aclObj != nil && !aclObj.AllowObjectOperation(aclNamespace, kindRef, acl.ObjectCapabilityRead) {
+		return "", reportRefusedACL, structs.ErrPermissionDenied
+	}
+	if kind == nil {
+		return "", reportRefusedTarget, structs.NewErrRPCCodedf(http.StatusNotFound, "object kind %q not found", kindRef)
+	}
+	objectNs := objectNamespace(kind, namespace)
+	obj, err := state.CustomObjectByName(nil, group, kindName, objectNs, name)
+	if err != nil {
+		return "", reportRefusedTarget, err
+	}
+	if obj == nil || obj.Deleting() {
+		return "", reportRefusedTarget, structs.NewErrRPCCodedf(http.StatusNotFound, "object %q not found", object)
+	}
+	return objectNs, "", nil
 }
 
 // reportIdentityKey names the budget of the identity of a report: an ACL
@@ -230,13 +275,14 @@ func reportIdentityKey(id *structs.AuthenticatedIdentity) string {
 	return "ip:unknown"
 }
 
-// reportTargetKey names a target of a namespace.
+// reportTargetKey names a target of a namespace. The key of an object starts
+// with "object:", which no namespace name can: it is never the key of a task
+// group.
 func reportTargetKey(namespace string, target structs.MetricsTarget) string {
-	name := target.Group
-	if name == "" {
-		name = target.Object
+	if target.Object != "" {
+		return "object:" + namespace + "/" + target.Object
 	}
-	return namespace + "/" + target.Job + "/" + name
+	return namespace + "/" + target.Job + "/" + target.Group
 }
 
 // reportLimits are the limits of the reports a server takes. They belong to

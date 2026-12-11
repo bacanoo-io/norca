@@ -8,7 +8,9 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/plugins"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-memdb"
 )
 
 // ScaledGroupKeys returns the task groups a scaling policy scales: its
@@ -60,4 +62,25 @@ func containsKey(keys []metricsstore.GroupKey, key metricsstore.GroupKey) bool {
 		}
 	}
 	return false
+}
+
+// ScaledObjectKeys returns the custom object an enabled scaling policy of a
+// task group scales through its target block, with the namespace the values
+// reported for it are kept under (empty for an object of a cluster-scoped
+// kind, which is read from store and added to ws). It returns nil for a policy
+// that is disabled, that scales no custom object (its task group, a node group
+// or a cluster) or whose target block is invalid.
+func ScaledObjectKeys(ws memdb.WatchSet, store *state.StateStore, p *structs.ScalingPolicy) []metricsstore.ObjectKey {
+	if p == nil || !p.Enabled || p.Target[structs.ScalingTargetNodeGroup] != "" {
+		return nil
+	}
+	if _, ok := targetKeyFromPolicy(p); !ok {
+		return nil
+	}
+	o, err := objectTargetFromPolicy(p)
+	if err != nil || o == nil {
+		return nil
+	}
+	key := objectReportKey(ws, store, o)
+	return []metricsstore.ObjectKey{{Namespace: key.namespace, Kind: key.job, Name: key.group}}
 }

@@ -81,7 +81,9 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 // node groups, the load balancers and the certificates (in the namespace of
 // label ns), csi-read-volume in the namespace (label ns) for the CSI volumes, and
 // plugin read for the capacity of the CSI plugins, and read-job in the
-// namespace (label ns) for the counts of the scaled targets.
+// namespace (label ns) for the counts of the scaled targets. The values
+// reported for an object need read on its kind (label kind) in the namespace
+// of label ns; a series without a namespace is for management tokens.
 func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 	if aclObj == nil {
 		return true
@@ -106,6 +108,11 @@ func allowGauge(aclObj *acl.ACL, metric string, labels map[string]string) bool {
 		return aclObj.AllowOperatorRead()
 	case strings.HasPrefix(metric, "norca.jobs."):
 		return labels["ns"] != "" && aclObj.AllowNsOp(labels["ns"], acl.NamespaceCapabilityListJobs)
+	case strings.HasPrefix(metric, metricsstore.ObjectReportedPrefix):
+		if labels["ns"] == "" {
+			return aclObj.IsManagement()
+		}
+		return labels["kind"] != "" && aclObj.AllowObjectOperation(labels["ns"], labels["kind"], acl.ObjectCapabilityRead)
 	case strings.HasPrefix(metric, "norca.backup."):
 		return aclObj.AllowBackupRead()
 	case strings.HasPrefix(metric, "norca.nodegroup."):

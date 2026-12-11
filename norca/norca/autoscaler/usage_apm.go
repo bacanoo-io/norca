@@ -14,6 +14,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-memdb"
 )
 
 // Operations and metrics of the nomad-apm query form
@@ -45,6 +46,10 @@ type usageAPM struct {
 	state     func() *state.StateStore
 	target    targetKey
 	now       func() time.Time
+
+	// object is the custom object the policy scales; nil for a policy that
+	// scales its task group.
+	object *objectTarget
 
 	// history reads the metrics store (Deps.UsageHistory); nil without one.
 	history func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
@@ -280,6 +285,14 @@ func (u *usageAPM) parseQuery(q string) (*usageQuery, error) {
 	// before the legacy <op>_<metric> split: a name may hold an underscore.
 	if ref, ok := parseMetricName(expr); ok {
 		query.kind, query.metric, query.name = ref.kind, ref.usage, ref.name
+		// In the policy of a custom object reported.<name> is the value of the
+		// object, group.reported.<name> that of the task group. The canonical
+		// form names the policy's own group in a suffix, which does not take
+		// the value away from the object; another group's suffix does.
+		if ref.kind == metricReported && u.object != nil &&
+			strings.HasPrefix(expr, reportedMetricPrefix) && query.key == u.target {
+			query.key = u.objectKey()
+		}
 		return query, nil
 	}
 
@@ -349,10 +362,11 @@ func (u *usageAPM) queuedAllocs(key targetKey) (float64, error) {
 	return float64(summary.Summary[key.group].Queued), nil
 }
 
-// usageLooker returns the usage APM bound to the policy's task group. It is
-// used instead of the plugin host's nomad-apm for checks whose source is a
+// usageLooker returns the usage APM bound to the policy's task group, and to
+// the custom object it scales (nil when it scales its group). It is used
+// instead of the plugin host's nomad-apm for checks whose source is a
 // nomad-apm, so evaluations read the client pushed usage.
-func (r *runner) usageLooker(policy *sdk.ScalingPolicy) *usageAPM {
+func (r *runner) usageLooker(policy *sdk.ScalingPolicy, object *objectTarget) *usageAPM {
 	key := targetKey{}
 	if policy.Target != nil {
 		key = targetKey{
@@ -368,9 +382,39 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy) *usageAPM {
 		collector:      r.usage,
 		state:          r.deps.State,
 		target:         key,
+		object:         object,
 		now:            r.now,
 		history:        r.deps.UsageHistory,
 		evalInterval:   policy.EvaluationInterval,
 		reportedTTLMax: r.cfg.ReportedTTLMax,
 	}
+}
+
+// objectKey returns the key the values reported for the custom object of the
+// policy are kept under; the zero key for a policy that scales its group.
+func (u *usageAPM) objectKey() targetKey {
+	if u.object == nil {
+		return targetKey{}
+	}
+	var store *state.StateStore
+	if u.state != nil {
+		store = u.state()
+	}
+	return objectReportKey(nil, store, u.object)
+}
+
+// objectReportKey returns the key the values reported for a custom object are
+// kept under: the kind reference in job, the name in group, and the namespace
+// of the object, which is empty for an object of a cluster-scoped kind. The
+// kind is read from store (nil: not known, the namespace of the target
+// stays), and added to ws.
+func objectReportKey(ws memdb.WatchSet, store *state.StateStore, o *objectTarget) targetKey {
+	key := targetKey{kind: targetKindObject, namespace: o.namespace, job: structs.ObjectKindRef(o.group, o.kind), group: o.name}
+	if store == nil {
+		return key
+	}
+	if kind, err := store.ObjectKindByName(ws, o.group, o.kind); err == nil && kind != nil && !kind.Namespaced {
+		key.namespace = ""
+	}
+	return key
 }

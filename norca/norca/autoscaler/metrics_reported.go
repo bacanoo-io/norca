@@ -73,13 +73,39 @@ type reportedRing struct {
 	lastTTL time.Duration
 }
 
-// recordReported adds the values of a message to the rings of its task group,
-// at now. Only a task group is a target; a name that is not valid, a value
-// that is not a number and a name beyond the limit per group are left out.
-// When the limit is reached, the rings of names that did not report since the
-// start of the window are freed first, as for the application values.
+// reportedKey returns the key a message of reported values is kept under: its
+// task group, or its custom object (a namespace of "" is that of a
+// cluster-scoped kind); false for a message of another shape.
+func reportedKey(msg *structs.ReportedMetrics) (targetKey, bool) {
+	t := msg.Target
+	if t.Object != "" {
+		kindRef, name, err := structs.ParseObjectTarget(t.Object)
+		if err != nil || t.Job != "" || t.Group != "" {
+			return targetKey{}, false
+		}
+		return targetKey{kind: targetKindObject, namespace: msg.Namespace, job: kindRef, group: name}, true
+	}
+	if t.Job == "" || t.Group == "" {
+		return targetKey{}, false
+	}
+	ns := msg.Namespace
+	if ns == "" {
+		ns = structs.DefaultNamespace
+	}
+	return targetKey{namespace: ns, job: t.Job, group: t.Group}, true
+}
+
+// recordReported adds the values of a message to the rings of its task group
+// or custom object, at now. A name that is not valid, a value that is not a
+// number and a name beyond the limit per target are left out. When the limit
+// is reached, the rings of names that did not report since the start of the
+// window are freed first, as for the application values.
 func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetrics) {
-	if msg == nil || msg.Target.Object != "" || msg.Target.Job == "" || msg.Target.Group == "" {
+	if msg == nil {
+		return
+	}
+	key, ok := reportedKey(msg)
+	if !ok {
 		return
 	}
 
@@ -89,12 +115,6 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 	if !c.active {
 		return
 	}
-
-	ns := msg.Namespace
-	if ns == "" {
-		ns = structs.DefaultNamespace
-	}
-	key := targetKey{namespace: ns, job: msg.Target.Job, group: msg.Target.Group}
 
 	gu, existed := c.groups[key]
 	if !existed {
@@ -241,11 +261,12 @@ func (c *usageCollector) queryReported(now time.Time, key targetKey, name string
 	return agg, nil
 }
 
-// RecordReported hands the values an operator reported for a task group to
-// the collector. Messages are ignored while the autoscaler does not run on
-// this server, so only the leader keeps them. Values that are not current any
-// more are left out; the time to live a message asks for counts at most as
-// long as autoscaler.reported_ttl_max, whichever server took it.
+// RecordReported hands the values an operator reported for a task group or a
+// custom object to the collector. Messages are ignored while the autoscaler
+// does not run on this server, so only the leader keeps them. Values that are
+// not current any more are left out; the time to live a message asks for
+// counts at most as long as autoscaler.reported_ttl_max, whichever server took
+// it.
 func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
 	if msg == nil || msg.At.IsZero() {
 		return
@@ -271,6 +292,19 @@ func (a *Autoscaler) HasReported(key metricsstore.GroupKey, name string) bool {
 	c.l.Lock()
 	defer c.l.Unlock()
 	gu, ok := c.groups[targetKey{namespace: key.Namespace, job: key.Job, group: key.Group}]
+	if !ok {
+		return false
+	}
+	_, ok = gu.reported[name]
+	return ok
+}
+
+// HasReportedObject is HasReported for a custom object. It is meant for tests.
+func (a *Autoscaler) HasReportedObject(key metricsstore.ObjectKey, name string) bool {
+	c := a.usage
+	c.l.Lock()
+	defer c.l.Unlock()
+	gu, ok := c.groups[targetKey{kind: targetKindObject, namespace: key.Namespace, job: key.Kind, group: key.Name}]
 	if !ok {
 		return false
 	}

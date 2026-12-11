@@ -426,26 +426,6 @@ func TestMetricsReport_PublishFailureFreesTargetSlot(t *testing.T) {
 	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)))
 }
 
-// Until objects are supported a report of an object is refused.
-func TestMetricsReport_ObjectTargetRefused(t *testing.T) {
-	// Not parallel: the test replaces the global metrics sink.
-	sink := installRefusalSink(t)
-	s, cleanup := TestServer(t, enableBus(t))
-	defer cleanup()
-	testutil.WaitForLeader(t, s.RPC)
-	job := upsertReportJobs(t, s, 1, 100)[0]
-	ep := NewMetricsEndpoint(s, nil)
-
-	req := reportRequest(job, "")
-	req.Target.Object = job.TaskGroups[0].Name + "/Queue/main"
-	req.Target.Group = ""
-	var resp structs.MetricsReportResponse
-	err := ep.report(req, &resp, time.Now())
-	must.Eq(t, 400, reportCode(t, err))
-	must.ErrorContains(t, err, "object targets are not supported yet")
-	must.Eq(t, float32(1), sink.refused("invalid"))
-}
-
 func TestReportIdentityKey(t *testing.T) {
 	ci.Parallel(t)
 
@@ -600,4 +580,163 @@ func TestMetricsReport_ForwardsToRegion(t *testing.T) {
 	var resp structs.MetricsReportResponse
 	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
 	must.ErrorContains(t, err, structs.ErrNoRegionPath.Error())
+}
+
+const reportedObjectKind = "db.example.com/PostgresCluster"
+
+// upsertReportObject stores the kind db.example.com/PostgresCluster and the
+// objects billing and orders of it in the default namespace (the kind has no namespace
+// when namespaced is false).
+func upsertReportObject(t *testing.T, s *Server, namespaced bool) {
+	t.Helper()
+	st := s.fsm.State()
+	must.NoError(t, st.UpsertObjectKind(structs.MsgTypeTestSetup, 50, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "PostgresCluster", Namespaced: namespaced, Schema: `{"type":"object"}`,
+	}))
+	namespace := structs.DefaultNamespace
+	if !namespaced {
+		namespace = ""
+	}
+	for i, name := range []string{"billing", "orders"} {
+		must.NoError(t, st.UpsertCustomObject(structs.MsgTypeTestSetup, uint64(51+i), &structs.CustomObject{
+			ID: name, Group: "db.example.com", Kind: "PostgresCluster", Namespace: namespace, Name: name,
+		}, 0))
+	}
+}
+
+func reportObjectRequest(token string) *structs.MetricsReportRequest {
+	return &structs.MetricsReportRequest{
+		Target: structs.MetricsTarget{Object: reportedObjectKind + "/billing"},
+		Values: map[string]float64{"replication_lag_seconds": 15},
+		WriteRequest: structs.WriteRequest{
+			Region: "global", Namespace: structs.DefaultNamespace, AuthToken: token,
+		},
+	}
+}
+
+// A report for an object needs the capability submit-metrics and read on the
+// kind of the object; the object must exist, and what is not an object is
+// refused.
+func TestMetricsReport_ObjectACL(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := installRefusalSink(t)
+	s, root, cleanup := TestACLServer(t, enableBus(t))
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+	st := s.fsm.State()
+	upsertReportObject(t, s, true)
+
+	const readKind = `object "` + reportedObjectKind + `" { capabilities = ["read"] }`
+	tokens := map[string]string{
+		"submit-metrics only": mock.CreatePolicyAndToken(t, st, 10, "submit-only",
+			submitMetricsPolicy(structs.DefaultNamespace)).SecretID,
+		"object read only": mock.CreatePolicyAndToken(t, st, 12, "read-kind",
+			`namespace "default" { `+readKind+` }`).SecretID,
+		"both": mock.CreatePolicyAndToken(t, st, 14, "both",
+			`namespace "default" { capabilities = ["submit-metrics"]
+`+readKind+` }`).SecretID,
+		"read of another kind": mock.CreatePolicyAndToken(t, st, 16, "other-kind",
+			`namespace "default" { capabilities = ["submit-metrics"]
+object "db.example.com/Other" { capabilities = ["read"] } }`).SecretID,
+	}
+
+	report := func(token string) error {
+		var resp structs.MetricsReportResponse
+		return msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(token), &resp)
+	}
+	must.ErrorContains(t, report(tokens["submit-metrics only"]), "Permission denied")
+	must.ErrorContains(t, report(tokens["object read only"]), "Permission denied")
+	must.ErrorContains(t, report(tokens["read of another kind"]), "Permission denied")
+	must.ErrorContains(t, report(""), "Permission denied")
+	must.Eq(t, float32(4), sink.refused("acl"))
+	must.NoError(t, report(tokens["both"]))
+	// Another object: a target is reported once per second.
+	req := reportObjectRequest(root.SecretID)
+	req.Target.Object = reportedObjectKind + "/orders"
+	var resp structs.MetricsReportResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp))
+
+	// A missing object is a 404, for a token that may read the kind.
+	req = reportObjectRequest(tokens["both"])
+	req.Target.Object = reportedObjectKind + "/missing"
+	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.Eq(t, 404, reportCode(t, err))
+	// An object of another namespace, which the token may not read, is refused:
+	// it learns nothing about it.
+	req = reportObjectRequest(tokens["both"])
+	req.Namespace = "elsewhere"
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.ErrorContains(t, err, "Permission denied")
+
+	// A kind that does not exist is a 404, too, for a token that reads it.
+	req = reportObjectRequest(tokens["both"])
+	req.Target.Object = "db.example.com/Missing/billing"
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.ErrorContains(t, err, "Permission denied")
+	req = reportObjectRequest(root.SecretID)
+	req.Target.Object = "db.example.com/Missing/billing"
+	err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+	must.Eq(t, 404, reportCode(t, err))
+
+	// A target that is not an object, or is too long, is a 400.
+	for _, object := range []string{"PostgresCluster/billing", reportedObjectKind + "/" + strings.Repeat("a", 300)} {
+		req = reportObjectRequest(root.SecretID)
+		req.Target.Object = object
+		err = msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
+		must.Eq(t, 400, reportCode(t, err), must.Sprint(object))
+	}
+}
+
+func TestReportTargetKey(t *testing.T) {
+	ci.Parallel(t)
+
+	group := reportTargetKey("default", structs.MetricsTarget{Job: "db.example.com", Group: "PostgresCluster/billing"})
+	object := reportTargetKey("default", structs.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"})
+	must.NotEq(t, group, object)
+	must.NotEq(t, object, reportTargetKey("prod", structs.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"}))
+}
+
+// The objects of a cluster-scoped kind are authorized in the namespace "*",
+// and a report of one is published without a namespace.
+func TestMetricsReport_ClusterScopedObjectACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, enableBus(t))
+	defer cleanup()
+	codec := rpcClient(t, s)
+	testutil.WaitForLeader(t, s.RPC)
+	st := s.fsm.State()
+	upsertReportObject(t, s, false)
+
+	inDefault := mock.CreatePolicyAndToken(t, st, 10, "in-default",
+		`namespace "default" { capabilities = ["submit-metrics"]
+object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).SecretID
+	cluster := mock.CreatePolicyAndToken(t, st, 12, "cluster",
+		`namespace "default" { capabilities = ["submit-metrics"] }
+namespace "*" { object "`+reportedObjectKind+`" { capabilities = ["read"] } }`).SecretID
+
+	var resp structs.MetricsReportResponse
+	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(inDefault), &resp)
+	must.ErrorContains(t, err, "Permission denied")
+
+	nc, err := s.bus.Connect()
+	must.NoError(t, err)
+	defer nc.Close()
+	msgs := make(chan *nats.Msg, 4)
+	sub, err := nc.ChanSubscribe(bus.TelemetrySubjects("global")[1], msgs)
+	must.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	must.NoError(t, nc.Flush())
+
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, reportObjectRequest(cluster), &resp))
+	select {
+	case m := <-msgs:
+		var msg structs.ReportedMetrics
+		must.NoError(t, json.Unmarshal(m.Data, &msg))
+		must.Eq(t, structs.MetricsTarget{Object: reportedObjectKind + "/billing"}, msg.Target)
+		must.Eq(t, "", msg.Namespace)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reported values were not published")
+	}
 }

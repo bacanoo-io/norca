@@ -183,12 +183,12 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 	return stored
 }
 
-// IngestReported adds the values an operator reported for a task group, from
-// the stream of the system bus in order, with the publish time and the stream
-// sequence of the message, and tells whether the message was new. It shares
-// the position of IngestStream: one stream gives one order, and a message
-// delivered again counts once. A message for a target that is not a task
-// group is ignored.
+// IngestReported adds the values an operator reported for a task group or a
+// custom object, from the stream of the system bus in order, with the publish
+// time and the stream sequence of the message, and tells whether the message
+// was new. It shares the position of IngestStream: one stream gives one order,
+// and a message delivered again counts once. The values of an object are
+// gauge series (ObjectReportedMetric). A message of another shape is ignored.
 func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq uint64) bool {
 	if msg == nil {
 		return false
@@ -199,7 +199,13 @@ func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq u
 		return false
 	}
 	s.seriesDirty = true
-	if msg.Target.Object != "" || msg.Target.Job == "" || msg.Target.Group == "" || len(msg.Values) == 0 {
+	if msg.Target.Object != "" {
+		if msg.Target.Job == "" && msg.Target.Group == "" {
+			s.objectReportedLocked(msg, at)
+		}
+		return true
+	}
+	if msg.Target.Job == "" || msg.Target.Group == "" || len(msg.Values) == 0 {
 		return true
 	}
 	ns := msg.Namespace

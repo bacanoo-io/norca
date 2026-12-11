@@ -20,11 +20,11 @@ func (s *Server) isReportedSubject(subject string) bool {
 	return strings.HasPrefix(subject, structs.BusReportedSubjectPrefix(s.config.Region))
 }
 
-// handleReported stores the values an operator reported for a task group, as
-// the servers published them on the telemetry stream, in the metrics store
-// and hands them to the autoscaler, which keeps them only on the leader. Every
-// server takes every message. The values of a group no scaling policy scales,
-// and a message that does not name a task group, are dropped and counted.
+// handleReported stores the values an operator reported for a task group or a
+// custom object, as the servers published them on the telemetry stream, in the
+// metrics store and hands them to the autoscaler, which keeps them only on the
+// leader. Every server takes every message. The values of a target no scaling
+// policy scales, and a message that names no target, are dropped and counted.
 func (s *Server) handleReported(m jetstream.Msg) {
 	var msg structs.ReportedMetrics
 	if err := json.Unmarshal(m.Data(), &msg); err != nil {
@@ -35,18 +35,7 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	// The message is handled by the time it is acknowledged.
 	defer func() { _ = m.Ack() }()
 
-	if msg.Target.Object != "" || msg.Target.Job == "" || msg.Target.Group == "" {
-		// The servers publish task groups only; a message of another shape is
-		// old or forged.
-		metrics.IncrCounter([]string{"server", "bus", "telemetry", "dropped_reported_objects"}, 1)
-		return
-	}
-	key := metricsstore.GroupKey{Namespace: msg.Namespace, Job: msg.Target.Job, Group: msg.Target.Group}
-	if key.Namespace == "" {
-		key.Namespace = structs.DefaultNamespace
-	}
-	if !s.isScaledGroup(key) {
-		metrics.IncrCounter([]string{"server", "bus", "telemetry", "unscaled_values"}, float32(len(msg.Values)))
+	if !s.isScaledReportTarget(&msg) {
 		return
 	}
 
@@ -64,4 +53,38 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	if s.autoscaler != nil {
 		s.autoscaler.RecordReported(&msg)
 	}
+}
+
+// isScaledReportTarget reports whether a scaling policy scales the target of a
+// message of reported values. The values of a target no policy scales are
+// dropped and counted (norca.server.bus.telemetry.unscaled_values); a message
+// that names neither a task group nor a custom object, or both, is old or
+// forged and counted as dropped_reported_objects.
+func (s *Server) isScaledReportTarget(msg *structs.ReportedMetrics) bool {
+	t := msg.Target
+	switch {
+	case t.Object != "":
+		kindRef, name, err := structs.ParseObjectTarget(t.Object)
+		if err != nil || t.Job != "" || t.Group != "" {
+			metrics.IncrCounter([]string{"server", "bus", "telemetry", "dropped_reported_objects"}, 1)
+			return false
+		}
+		if !s.isScaledObject(metricsstore.ObjectKey{Namespace: msg.Namespace, Kind: kindRef, Name: name}) {
+			metrics.IncrCounter([]string{"server", "bus", "telemetry", "unscaled_values"}, float32(len(msg.Values)))
+			return false
+		}
+		return true
+	case t.Job == "" || t.Group == "":
+		metrics.IncrCounter([]string{"server", "bus", "telemetry", "dropped_reported_objects"}, 1)
+		return false
+	}
+	key := metricsstore.GroupKey{Namespace: msg.Namespace, Job: t.Job, Group: t.Group}
+	if key.Namespace == "" {
+		key.Namespace = structs.DefaultNamespace
+	}
+	if !s.isScaledGroup(key) {
+		metrics.IncrCounter([]string{"server", "bus", "telemetry", "unscaled_values"}, float32(len(msg.Values)))
+		return false
+	}
+	return true
 }

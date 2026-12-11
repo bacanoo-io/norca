@@ -1014,7 +1014,7 @@ func (s *Store) loadSeries() error {
 		loadNames(&gs.reported, &s.reportedNames, saved.Reported[groupLastID(k)])
 	}
 	for _, g := range saved.Gauges {
-		if _, ok := gaugeLabels[g.Metric]; ok {
+		if _, ok := gaugeLabelNames(g.Metric); ok {
 			key := gaugeKey(g.Metric, g.Labels)
 			if _, dup := s.gauges[key]; !dup && SingleValueGauge(g.Metric) {
 				s.singleGauges++
@@ -1229,4 +1229,12 @@ func (s *Store) Status() *Status {
 		SampleInterval:      s.cfg.SampleInterval,
 		Hosts:               s.hosts.status(hostSeries),
 	}
+}
+
+// ObjectKey identifies a custom object: its namespace ("" for an object of a
+// cluster-scoped kind), its kind ("group/Kind") and its name.
+type ObjectKey struct {
+	Namespace string
+	Kind      string
+	Name      string
 }

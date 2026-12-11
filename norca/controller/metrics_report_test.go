@@ -169,3 +169,22 @@ func TestEnvtest_ReportMetrics(t *testing.T) {
 	must.True(t, errors.As(err, &respErr), must.Sprintf("got: %v", err))
 	must.Eq(t, http.StatusNotFound, respErr.StatusCode())
 }
+
+func TestController_ReportMetrics_ObjectTarget(t *testing.T) {
+	b := fake.New()
+	c := newReportController(t, b)
+
+	object := &controller.ObjectRef{Kind: controller.Kind{Group: "db.example.com", Kind: "PostgresCluster"}, Name: "billing"}
+	must.Eq(t, "db.example.com/PostgresCluster/billing", object.String())
+	must.NoError(t, c.ReportMetrics(context.Background(),
+		controller.MetricsTarget{Namespace: "prod", Object: object},
+		map[string]float64{"replication_lag_seconds": 15}))
+
+	reports := b.Reports()
+	must.Len(t, 1, reports)
+	must.Eq(t, &api.MetricsReport{
+		Namespace: "prod",
+		Target:    api.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"},
+		Values:    map[string]float64{"replication_lag_seconds": 15},
+	}, reports[0])
+}

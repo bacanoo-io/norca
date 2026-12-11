@@ -37,9 +37,11 @@ func SingleValueGauge(metric string) bool {
 	return false
 }
 
-// scalingGauge reports whether a gauge metric belongs to a scaled target.
+// scalingGauge reports whether a gauge metric belongs to a scaled target: the
+// scaling metrics, and the values reported for an object (the servers keep
+// those of the objects a policy scales only).
 func scalingGauge(metric string) bool {
-	return strings.HasPrefix(metric, scalingPrefix)
+	return strings.HasPrefix(metric, scalingPrefix) || strings.HasPrefix(metric, ObjectReportedPrefix)
 }
 
 // gaugeSeriesCount is the number of series of a gauge metric.

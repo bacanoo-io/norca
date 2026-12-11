@@ -691,8 +691,9 @@ func (c checkResult) preempt(other checkResult) checkResult {
 	return other
 }
 
-// loadCheckRunners creates the check runners of a policy.
-func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) {
+// loadCheckRunners creates the check runners of a policy, which scales the
+// custom object (nil: its task group).
+func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy, object *objectTarget) ([]checker, error) {
 	runners := []checker{}
 
 	for i, check := range policy.Checks {
@@ -726,7 +727,7 @@ func (r *runner) loadCheckRunners(policy *sdk.ScalingPolicy) ([]checker, error) 
 			scope = valueScopeUnknown
 		case r.usage != nil && r.proc.isNomadAPMQuery(check.Source):
 			// Nomad's own metrics come from the usage pushed by clients.
-			usage := r.usageLooker(policy)
+			usage := r.usageLooker(policy, object)
 			mg, scope = usage, usage.scopeOf(check.Query)
 		case check.Source == plugins.InternalAPMNorca:
 			// The capacity of the cluster comes from the gauges of the

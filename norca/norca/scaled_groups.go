@@ -19,12 +19,15 @@ import (
 // scaledGroupsRetry is the wait after a failed read of the scaling policies.
 const scaledGroupsRetry = 5 * time.Second
 
-// scaledSet is what the scaling policies scale, as the servers keep it. It
-// is a struct so that the targets that are not task groups can join the
-// task groups later.
+// scaledSet is what the scaling policies scale, as the servers keep it: the
+// task groups and the custom objects.
 type scaledSet struct {
 	// groups are the task groups a policy scales (autoscaler.ScaledGroupKeys).
 	groups map[metricsstore.GroupKey]struct{}
+
+	// objects are the custom objects an enabled policy scales through its
+	// target block (autoscaler.ScaledObjectKeys).
+	objects map[metricsstore.ObjectKey]struct{}
 }
 
 // isScaledGroup reports whether a scaling policy scales the task group. It
@@ -50,7 +53,7 @@ func (s *Server) scaledGroupsLoop(ctx context.Context) {
 		ws := memdb.NewWatchSet()
 		ws.Add(store.AbandonCh())
 
-		groups, err := scaledGroupsOf(ws, store, s.nomadAPMNames())
+		groups, objects, err := scaledTargetsOf(ws, store, s.nomadAPMNames())
 		if err != nil {
 			s.logger.Error("failed to read the scaling policies for the scaled groups", "error", err)
 			select {
@@ -60,7 +63,7 @@ func (s *Server) scaledGroupsLoop(ctx context.Context) {
 				continue
 			}
 		}
-		s.scaledGroups.Store(&scaledSet{groups: groups})
+		s.scaledGroups.Store(&scaledSet{groups: groups, objects: objects})
 		if s.metricsStore != nil {
 			s.metricsStore.SetScaledGroups(groups)
 		}
@@ -83,20 +86,25 @@ func (s *Server) nomadAPMNames() []string {
 	return []string{plugins.InternalAPMNomad}
 }
 
-// scaledGroupsOf reads the scaled task groups of the scaling policies of
-// store, adding what it read to ws.
-func scaledGroupsOf(ws memdb.WatchSet, store *state.StateStore, nomadAPMs []string) (map[metricsstore.GroupKey]struct{}, error) {
+// scaledTargetsOf reads the task groups and the custom objects the scaling
+// policies of store scale, adding what it read to ws.
+func scaledTargetsOf(ws memdb.WatchSet, store *state.StateStore, nomadAPMs []string) (map[metricsstore.GroupKey]struct{}, map[metricsstore.ObjectKey]struct{}, error) {
 	iter, err := store.ScalingPolicies(ws)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	groups := map[metricsstore.GroupKey]struct{}{}
+	objects := map[metricsstore.ObjectKey]struct{}{}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
-		for _, k := range autoscaler.ScaledGroupKeys(raw.(*structs.ScalingPolicy), nomadAPMs) {
+		p := raw.(*structs.ScalingPolicy)
+		for _, k := range autoscaler.ScaledGroupKeys(p, nomadAPMs) {
 			groups[k] = struct{}{}
 		}
+		for _, k := range autoscaler.ScaledObjectKeys(ws, store, p) {
+			objects[k] = struct{}{}
+		}
 	}
-	return groups, nil
+	return groups, objects, nil
 }
 
 // keepScaledAppMetrics leaves the application values of a usage report only
@@ -161,4 +169,15 @@ func (s *Server) currentJob(g *structs.TaskGroupUsage) *structs.Job {
 		return nil
 	}
 	return job
+}
+
+// isScaledObject reports whether an enabled scaling policy scales the custom
+// object.
+func (s *Server) isScaledObject(k metricsstore.ObjectKey) bool {
+	set := s.scaledGroups.Load()
+	if set == nil {
+		return false
+	}
+	_, ok := set.objects[k]
+	return ok
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/go-multierror"
@@ -29,12 +30,14 @@ const (
 )
 
 // MetricsTarget names what reported values belong to: a task group of a job,
-// or an object of a job.
+// or a custom object.
 type MetricsTarget struct {
 	Job   string
 	Group string
 
-	// Object is "<group>/<Kind>/<name>"; it is empty for a task group.
+	// Object is "<group>/<Kind>/<name>", the API group and kind of the
+	// object and its name; it is empty for a task group, and a target with
+	// an object names no job.
 	Object string
 }
 
@@ -73,12 +76,19 @@ func (r *MetricsReportRequest) Validate() error {
 	}
 
 	switch {
-	case r.Target.Job == "":
-		add("target needs a job")
 	case r.Target.Group != "" && r.Target.Object != "":
 		add("target names either a task group or an object, not both")
-	case r.Target.Group == "" && r.Target.Object == "":
-		add("target needs a group, or an object of the job")
+	case r.Target.Object != "":
+		if r.Target.Job != "" {
+			add("an object target names no job")
+		}
+		if err := validateObjectTarget(r.Target.Object); err != nil {
+			add("%v", err)
+		}
+	case r.Target.Job == "":
+		add("target needs a job")
+	case r.Target.Group == "":
+		add("target needs a group, or an object")
 	}
 
 	if len(r.Values) == 0 {
@@ -119,4 +129,57 @@ type ReportedMetrics struct {
 	// At is when the server took the report; Server is its ID.
 	At     time.Time
 	Server string
+}
+
+const (
+	// maxObjectKindLength is the longest kind name; validObjectKindName
+	// allows a letter and 62 more characters.
+	maxObjectKindLength = 63
+
+	// maxObjectNameLength is the longest object name; validCustomObjectName
+	// allows 128 characters.
+	maxObjectNameLength = 128
+
+	// MaxObjectTargetLen is the longest object target: a group
+	// (maxObjectGroupLength), a kind, a name and the two slashes between them.
+	MaxObjectTargetLen = maxObjectGroupLength + 1 + maxObjectKindLength + 1 + maxObjectNameLength
+)
+
+// ParseObjectTarget splits an object target "<group>/<Kind>/<name>" into the
+// kind reference "<group>/<Kind>" and the object name. It checks the shape,
+// not the characters of the parts.
+func ParseObjectTarget(s string) (kindRef, name string, err error) {
+	i := strings.LastIndex(s, "/")
+	if i < 0 {
+		return "", "", fmt.Errorf("invalid object %q, must be <group>/<Kind>/<name>", s)
+	}
+	kindRef, name = s[:i], s[i+1:]
+	if _, _, err := ParseObjectKindRef(kindRef); err != nil {
+		return "", "", fmt.Errorf("invalid object %q: %w", s, err)
+	}
+	if name == "" {
+		return "", "", fmt.Errorf("invalid object %q, the name is empty", s)
+	}
+	return kindRef, name, nil
+}
+
+// validateObjectTarget checks an object target of a report: its length, its
+// shape and the characters of the kind and the name, so that a string that no
+// object can have never reaches a state lookup.
+func validateObjectTarget(s string) error {
+	if len(s) > MaxObjectTargetLen {
+		return fmt.Errorf("object may be at most %d characters, got %d", MaxObjectTargetLen, len(s))
+	}
+	kindRef, name, err := ParseObjectTarget(s)
+	if err != nil {
+		return err
+	}
+	group, kind, _ := ParseObjectKindRef(kindRef)
+	if err := ValidateObjectKindName(group, kind); err != nil {
+		return fmt.Errorf("invalid object kind %q: %w", kindRef, err)
+	}
+	if !validCustomObjectName.MatchString(name) {
+		return fmt.Errorf("invalid object name %q, must match regex %s", name, validCustomObjectName)
+	}
+	return nil
 }

@@ -755,3 +755,86 @@ func TestMetricsStore_HistoryScalingSeriesACL(t *testing.T) {
 	must.Eq(t, []string{"prod"}, series(toks["prod"]))
 	must.SliceEmpty(t, series(toks["default"]))
 }
+
+// The series of the values reported for an object are read with read on the
+// kind of the object in its namespace; a series without a namespace is for
+// management tokens, and a token that may report values but not read the kind
+// reads nothing.
+func TestMetricsStore_HistoryObjectReportedACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root, cleanup := TestACLServer(t, enableMetricsStore(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	codec := rpcClient(t, s)
+	st := s.fsm.State()
+
+	const kind = "db.example.com/PostgresCluster"
+	reader := mock.CreatePolicyAndToken(t, st, 10, "reads-kind",
+		`namespace "prod" { object "`+kind+`" { capabilities = ["read"] } }`).SecretID
+	submitter := mock.CreatePolicyAndToken(t, st, 12, "submits",
+		`namespace "prod" { capabilities = ["submit-metrics"] }`).SecretID
+	otherKind := mock.CreatePolicyAndToken(t, st, 14, "reads-other-kind",
+		`namespace "prod" { object "db.example.com/Other" { capabilities = ["read"] } }`).SecretID
+
+	metric := metricsstore.ObjectReportedMetric("replication_lag_seconds")
+	series := func(ns string) map[string]string {
+		return map[string]string{"ns": ns, "kind": kind, "name": "billing"}
+	}
+	at := time.Now().Add(-time.Minute)
+	s.metricsStore.IngestReported(&structs.ReportedMetrics{
+		Namespace: "prod", Target: structs.MetricsTarget{Object: kind + "/billing"},
+		Values: map[string]float64{"replication_lag_seconds": 15},
+	}, at, 1)
+	s.metricsStore.IngestReported(&structs.ReportedMetrics{
+		Target: structs.MetricsTarget{Object: kind + "/billing"},
+		Values: map[string]float64{"replication_lag_seconds": 7},
+	}, at, 2)
+
+	history := func(tok string, labels map[string]string) (*structs.MetricsHistoryResponse, error) {
+		var resp structs.MetricsHistoryResponse
+		err := msgpackrpc.CallWithCodec(codec, structs.MetricsStoreHistoryRPCMethod, &structs.MetricsHistoryRequest{
+			Metric: metric, Labels: labels, From: at.Add(-time.Minute),
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "prod", AuthToken: tok},
+		}, &resp)
+		return &resp, err
+	}
+	var resp *structs.MetricsHistoryResponse
+	waitBus(t, func() (bool, error) {
+		var err error
+		resp, err = history(reader, series("prod"))
+		return err == nil && len(resp.Points) == 1, err
+	})
+	must.Eq(t, 15.0, resp.Points[0].Avg)
+
+	for name, tok := range map[string]string{"submit-metrics only": submitter, "another kind": otherKind, "no token": ""} {
+		_, err := history(tok, series("prod"))
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error(), must.Sprint(name))
+	}
+	// The series of another namespace, and the one without namespace.
+	_, err := history(reader, series("other"))
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+	_, err = history(reader, series(""))
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+	resp, err = history(root.SecretID, series(""))
+	must.NoError(t, err)
+	must.Len(t, 1, resp.Points)
+	must.Eq(t, 7.0, resp.Points[0].Avg)
+
+	// The series list shows the series to the token that reads the kind only.
+	listed := func(tok string) []string {
+		var r structs.MetricsSeriesResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsStoreSeriesRPCMethod, &structs.MetricsSeriesRequest{
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: "prod", AuthToken: tok},
+		}, &r))
+		var out []string
+		for _, g := range r.Gauges {
+			if g.Metric == metric {
+				out = append(out, g.Labels["ns"])
+			}
+		}
+		return out
+	}
+	must.Eq(t, []string{"prod"}, listed(reader))
+	must.SliceEmpty(t, listed(submitter))
+}

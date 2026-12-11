@@ -263,7 +263,7 @@ func (r *runner) compile(p *structs.ScalingPolicy) (*compiledPolicy, error) {
 		return nil, err
 	}
 
-	runners, err := r.loadCheckRunners(&sp)
+	runners, err := r.loadCheckRunners(&sp, object)
 	if err != nil {
 		return nil, err
 	}

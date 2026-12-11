@@ -465,3 +465,80 @@ func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
 func (s *Server) autoscalerUsageGroupsForTest() int {
 	return s.autoscaler.UsageGroups()
 }
+
+// TestBusTelemetry_ReportedObject checks that the values reported for an
+// object a policy scales are stored as gauge series of the object and handed
+// to the leader's autoscaler, and that those of any other object are accepted
+// by the report, dropped by every server and counted with the other values of
+// unscaled targets.
+func TestBusTelemetry_ReportedObject(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := &counterSink{}
+	conf := metrics.DefaultConfig("")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(metrics.Shutdown)
+
+	s, _, cleanup := reportedServer(t, false)
+	defer cleanup()
+	st := s.fsm.State()
+
+	must.NoError(t, st.UpsertObjectKind(structs.MsgTypeTestSetup, 1100, &structs.ObjectKind{
+		Group: "db.example.com", Kind: "PostgresCluster", Namespaced: true, Schema: `{"type":"object"}`,
+		Scale: &structs.ObjectKindScale{SpecPath: "spec.replicas"},
+	}))
+	for i, name := range []string{"billing", "orders"} {
+		must.NoError(t, st.UpsertCustomObject(structs.MsgTypeTestSetup, uint64(1101+i), &structs.CustomObject{
+			ID: name, Group: "db.example.com", Kind: "PostgresCluster", Namespace: structs.DefaultNamespace, Name: name,
+		}, 0))
+	}
+	job := scaledTestJob(true)
+	job.TaskGroups[0].Scaling.Policy = map[string]any{
+		"target": []any{map[string]any{
+			autoscaler.TargetCustomObject: []any{map[string]any{"kind": "db.example.com/PostgresCluster", "name": "billing"}},
+		}},
+	}
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1200, nil, job))
+
+	billing := metricsstore.ObjectKey{Namespace: structs.DefaultNamespace, Kind: "db.example.com/PostgresCluster", Name: "billing"}
+	orders := billing
+	orders.Name = "orders"
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return s.isScaledObject(billing) }),
+		wait.Timeout(5*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+	must.False(t, s.isScaledObject(orders))
+
+	for _, key := range []metricsstore.ObjectKey{orders, billing} {
+		publishReported(t, s, &structs.ReportedMetrics{
+			Namespace: key.Namespace, Target: structs.MetricsTarget{Object: key.Kind + "/" + key.Name},
+			Values: map[string]float64{"replication_lag_seconds": 15, "pool_waiters": 2},
+			TTL:    time.Minute, At: time.Now(), Server: s.config.NodeID,
+		})
+	}
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return s.autoscaler.HasReportedObject(billing, "replication_lag_seconds") }),
+		wait.Timeout(30*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	must.False(t, s.autoscaler.HasReportedObject(orders, "replication_lag_seconds"))
+	must.Eq(t, float32(2), sink.count("bus.telemetry.unscaled_values"))
+	must.Eq(t, float32(0), sink.count("bus.telemetry.dropped_reported_objects"))
+
+	wantSeries := func(name string) metricsstore.GaugeSeries {
+		return metricsstore.GaugeSeries{
+			Metric: metricsstore.ObjectReportedMetric(name),
+			Labels: map[string]string{"ns": billing.Namespace, "kind": billing.Kind, "name": billing.Name},
+		}
+	}
+	var got []metricsstore.GaugeSeries
+	for _, g := range s.metricsStore.Gauges() {
+		if strings.HasPrefix(g.Metric, metricsstore.ObjectReportedPrefix) {
+			got = append(got, g)
+		}
+	}
+	must.Eq(t, []metricsstore.GaugeSeries{wantSeries("pool_waiters"), wantSeries("replication_lag_seconds")}, got)
+}

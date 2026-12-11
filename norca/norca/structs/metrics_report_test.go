@@ -6,6 +6,7 @@ package structs
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,8 +38,33 @@ func TestMetricsReportRequest_Validate(t *testing.T) {
 		},
 		{
 			name: "object target",
-			req: MetricsReportRequest{Target: MetricsTarget{Job: "orders", Object: "worker/Queue/main"},
-				Values: map[string]float64{"queue_depth": 1}},
+			req: MetricsReportRequest{Target: MetricsTarget{Object: "db.example.com/PostgresCluster/billing"},
+				Values: map[string]float64{"replication_lag_seconds": 1}},
+		},
+		{
+			name: "object target with a job",
+			req: MetricsReportRequest{Target: MetricsTarget{Job: "orders", Object: "db.example.com/PostgresCluster/billing"},
+				Values: values(1)},
+			want: "names no job",
+		},
+		{
+			name: "object without a group",
+			req: MetricsReportRequest{Target: MetricsTarget{Object: "PostgresCluster/billing"},
+				Values: values(1)},
+			want: "invalid object kind",
+		},
+		{
+			name: "object with an invalid name",
+			req: MetricsReportRequest{Target: MetricsTarget{Object: "db.example.com/PostgresCluster/bad name"},
+				Values: values(1)},
+			want: "invalid object name",
+		},
+		{
+			name: "object string beyond the longest kind and name",
+			req: MetricsReportRequest{Target: MetricsTarget{
+				Object: "db.example.com/PostgresCluster/" + strings.Repeat("a", MaxObjectTargetLen)},
+				Values: values(1)},
+			want: "at most",
 		},
 		{
 			name: "job without group",
@@ -52,7 +78,7 @@ func TestMetricsReportRequest_Validate(t *testing.T) {
 		},
 		{
 			name: "group and object",
-			req: MetricsReportRequest{Target: MetricsTarget{Job: "orders", Group: "worker", Object: "worker/Queue/main"},
+			req: MetricsReportRequest{Target: MetricsTarget{Job: "orders", Group: "worker", Object: "db.example.com/PostgresCluster/billing"},
 				Values: values(1)},
 			want: "either a task group or an object",
 		},
@@ -104,6 +130,23 @@ func TestMetricsReportRequest_Validate(t *testing.T) {
 			}
 			must.ErrorContains(t, err, tt.want)
 		})
+	}
+}
+
+func TestParseObjectTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	kindRef, name, err := ParseObjectTarget("db.example.com/PostgresCluster/billing")
+	must.NoError(t, err)
+	must.Eq(t, "db.example.com/PostgresCluster", kindRef)
+	must.Eq(t, "billing", name)
+
+	for _, bad := range []string{
+		"", "billing", "PostgresCluster/billing", "db.example.com/PostgresCluster/",
+		"/PostgresCluster/billing", "db.example.com//billing", "a/b/c/d",
+	} {
+		_, _, err := ParseObjectTarget(bad)
+		must.Error(t, err, must.Sprintf("%q", bad))
 	}
 }
 

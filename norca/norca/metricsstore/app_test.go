@@ -516,3 +516,54 @@ func TestStore_UsageSinceReported(t *testing.T) {
 	must.NoError(t, s.flush(base.Add(time.Minute)))
 	check("stored")
 }
+
+// The values reported for a custom object are gauge series of the object,
+// named after the value, and survive a restart; a name that is not valid and
+// a value that is not a number are not stored.
+func TestStore_ObjectReportedSeries(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	object := func(values map[string]float64) *structs.ReportedMetrics {
+		return &structs.ReportedMetrics{
+			Namespace: "prod",
+			Target:    structs.MetricsTarget{Object: "db.example.com/PostgresCluster/billing"},
+			Values:    values,
+			Server:    "srv",
+		}
+	}
+	must.True(t, s.IngestReported(object(map[string]float64{
+		"replication_lag_seconds": 15, "Bad-Name": 1, "nan": math.NaN(),
+	}), base.Add(time.Second), 1))
+	must.True(t, s.IngestReported(object(map[string]float64{"replication_lag_seconds": 25}),
+		base.Add(10*time.Second), 2))
+
+	labels := map[string]string{"ns": "prod", "kind": "db.example.com/PostgresCluster", "name": "billing"}
+	metric := "norca.object.reported.replication_lag_seconds"
+	must.Eq(t, []GaugeSeries{{Metric: metric, Labels: labels}}, s.Gauges())
+	must.SliceEmpty(t, s.GroupSeries())
+
+	must.NoError(t, s.flush(base.Add(time.Minute)))
+	pts, _, err := s.QueryGauge(metric, labels, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 20.0, pts[0].Avg)
+	must.Eq(t, 25.0, pts[0].Max)
+
+	// Another object has a series of its own.
+	other := map[string]string{"ns": "prod", "kind": "db.example.com/PostgresCluster", "name": "orders"}
+	_, _, err = s.QueryGauge(metric, other, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	_, _, err = s.QueryGauge("norca.object.reported.Bad", labels, base, base.Add(time.Minute), 0)
+	must.ErrorContains(t, err, "unknown metric")
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	must.Eq(t, []GaugeSeries{{Metric: metric, Labels: labels}}, s.Gauges())
+	got, ok := GaugeLabels(metric)
+	must.True(t, ok)
+	must.Eq(t, []string{"ns", "kind", "name"}, got)
+}

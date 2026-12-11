@@ -40,6 +40,10 @@ func ReservedMetaKey[V any](meta map[string]V) string {
 	return ""
 }
 
+// targetKindObject marks the targetKey of a custom object: its kind reference
+// is in job and its name in group.
+const targetKindObject = "object"
+
 // targetKey identifies a scaled task group.
 type targetKey struct {
 	namespace string

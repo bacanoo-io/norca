@@ -21,11 +21,25 @@ type MetricsAPI interface {
 	ReportMetrics(ctx context.Context, r *api.MetricsReport) error
 }
 
-// MetricsTarget names the task group the reported values belong to.
+// ObjectRef names a custom object: its kind and its name.
+type ObjectRef struct {
+	Kind Kind
+	Name string
+}
+
+// String returns the reference as "<group>/<Kind>/<name>", the form of the
+// object of an api.MetricsTarget.
+func (o ObjectRef) String() string { return o.Kind.String() + "/" + o.Name }
+
+// MetricsTarget names what the reported values belong to: the task group of a
+// job (Job and Group), or a custom object (Object, with no Job and Group). The
+// namespace of an object target is that of the object, and is ignored for an
+// object of a cluster-scoped kind.
 type MetricsTarget struct {
 	Namespace string
 	Job       string
 	Group     string
+	Object    *ObjectRef
 }
 
 // ReportOption changes how a report is sent.
@@ -37,16 +51,17 @@ func WithTTL(ttl time.Duration) ReportOption {
 	return func(r *api.MetricsReport) { r.TTL = ttl }
 }
 
-// ReportMetrics reports values measured for a task group, for its scaling
-// policies to read. The controller needs a token with the "submit-metrics"
-// capability in the namespace of the target (or "write"). It returns an
-// error wrapping ErrThrottled when the servers throttle it: a target may be
-// reported once per second, so a controller that reports on every reconcile
-// should expect it and report again on its next pass.
+// ReportMetrics reports values measured for a task group or a custom object,
+// for its scaling policies to read. The controller needs a token with the
+// "submit-metrics" capability in the namespace of the target (or "write"), and
+// for an object read on its kind too. It returns an error wrapping
+// ErrThrottled when the servers throttle it: a target may be reported once per
+// second, so a controller that reports on every reconcile should expect it and
+// report again on its next pass.
 func (c *Controller) ReportMetrics(ctx context.Context, target MetricsTarget, values map[string]float64, opts ...ReportOption) error {
 	r := &api.MetricsReport{
 		Namespace: target.Namespace,
-		Target:    api.MetricsTarget{Job: target.Job, Group: target.Group},
+		Target:    target.api(),
 		Values:    values,
 	}
 	for _, opt := range opts {
@@ -59,7 +74,15 @@ func (b *apiBackend) ReportMetrics(ctx context.Context, r *api.MetricsReport) er
 	w := (&api.WriteOptions{Namespace: r.Namespace}).WithContext(ctx)
 	_, err := b.client.Metrics().Report(r, w)
 	if IsThrottled(err) {
-		return fmt.Errorf("metrics %s/%s/%s: %w: %w", r.Namespace, r.Target.Job, r.Target.Group, ErrThrottled, err)
+		return fmt.Errorf("metrics %s/%s/%s%s: %w: %w", r.Namespace, r.Target.Job, r.Target.Group, r.Target.Object, ErrThrottled, err)
 	}
 	return err
+}
+
+// api returns the target as the API has it.
+func (t MetricsTarget) api() api.MetricsTarget {
+	if t.Object != nil {
+		return api.MetricsTarget{Object: t.Object.String()}
+	}
+	return api.MetricsTarget{Job: t.Job, Group: t.Group}
 }

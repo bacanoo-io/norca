@@ -6,15 +6,19 @@ package api
 import "time"
 
 // MetricsTarget names what reported values belong to: a task group of a job,
-// or an object of a job. Exactly one of Group and Object is set.
+// or a custom object. A group target sets Job and Group, an object target sets
+// Object only.
 type MetricsTarget struct {
-	Job string
+	Job string `json:",omitempty"`
 
 	// Group is the name of a task group of the job.
 	Group string `json:",omitempty"`
 
-	// Object is "<group>/<Kind>/<name>". The servers do not take object
-	// targets yet.
+	// Object is "<group>/<Kind>/<name>": the API group and the kind of the
+	// object and its name, such as "db.example.com/PostgresCluster/billing".
+	// The report needs the capability submit-metrics and read on the kind of
+	// the object, and only the values of the objects a scaling policy scales
+	// are kept.
 	Object string `json:",omitempty"`
 }
 
@@ -24,7 +28,7 @@ type MetricsReport struct {
 	Namespace string
 	Target    MetricsTarget
 
-	// Values maps a value name (1 to 63 characters of a-z, 0-9 and _) to its
+	// Values maps a value name (1 to 64 characters of a-z, 0-9 and _) to its
 	// value.
 	Values map[string]float64
 
