@@ -1083,6 +1083,41 @@ func TestJobEndpoint_Scale_SteerTheRevert_BoundPolicies(t *testing.T) {
 	must.NoError(t, scale(1, scaleToken.SecretID))
 }
 
+// TestJobEndpoint_Scale_SteerTheRevert_TargetIsCurrent checks that a scale
+// that starts an armed deployment is not refused when the revert target is
+// the job's current version itself: a failure of that deployment reverts
+// nothing, so the policy of the current version, which reads another
+// namespace and was checked when it was registered, does not stop a
+// scale-job token.
+func TestJobEndpoint_Scale_SteerTheRevert_TargetIsCurrent(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, _, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+	scaleToken := mock.CreatePolicyAndToken(t, st, 1010, "scale",
+		mock.NamespacePolicy(structs.DefaultNamespace, "", []string{acl.NamespaceCapabilityScaleJob}))
+
+	// The only version reads the other namespace, has auto_revert, is
+	// stable and is at count 0.
+	job := scalingACLJob(metricCheck("app.orders/web/billing@other"), nil)
+	job.TaskGroups[0].Scaling.Min = 0
+	job.TaskGroups[0].Count = 0
+	job.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	job.TaskGroups[0].Update.AutoRevert = true
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1020, nil, job.Copy()))
+	must.NoError(t, st.UpdateJobStability(1021, job.Namespace, job.ID, 0, true))
+
+	count := int64(1)
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Job.Scale", &structs.JobScaleRequest{
+		JobID:  job.ID,
+		Target: map[string]string{structs.ScalingTargetGroup: "web"},
+		Count:  &count,
+		WriteRequest: structs.WriteRequest{
+			Region: "global", Namespace: job.Namespace, AuthToken: scaleToken.SecretID,
+		},
+	}, &structs.JobRegisterResponse{}))
+}
+
 // TestCodedScalingNamespaceError checks that only a refusal of the token is
 // answered with 403; any other error, such as one of the state, stays as it
 // is.

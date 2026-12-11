@@ -262,7 +262,8 @@ type stabilityMark struct {
 // latest stable one that does not wait for approval, after mark is applied
 // when it is not nil; the bound-policy rule of the deployment watcher, which
 // may refuse that version, is not taken into account, so the check is not
-// weaker than the revert.
+// weaker than the revert. job is the job the revert would replace: the
+// stored job, or the version a registration is about to store.
 func (s *Server) steerRevertScalingNamespaces(snap *state.StateSnapshot, aclObj *acl.ACL, job *structs.Job, mark *stabilityMark) error {
 	if aclObj == nil || aclObj.IsManagement() || job == nil {
 		return nil
@@ -282,7 +283,10 @@ func (s *Server) steerRevertScalingNamespaces(snap *state.StateSnapshot, aclObj 
 			break
 		}
 	}
-	if target == nil {
+	// The deployment watcher reverts only to a version whose spec differs
+	// from the job's: a target with the job's own spec, such as the current
+	// version itself, registers nothing again.
+	if target == nil || !job.SpecChanged(target) {
 		return nil
 	}
 	err = checkScalingNamespaces(aclObj, &snap.StateStore, target)
