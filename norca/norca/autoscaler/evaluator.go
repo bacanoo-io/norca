@@ -328,7 +328,9 @@ func (r *runner) evaluate(ctx context.Context, c *compiledPolicy) error {
 }
 
 // observedInstances is the average number of running instances over the
-// longest window the checks of a policy read, nil when it cannot be told.
+// longest window the checks of a policy read, nil when it cannot be told (an
+// instant query, a window beyond what the allocations tell, an object
+// target): the evaluation then keeps the running count as observed.
 func observedInstances(c *compiledPolicy, pop population, now time.Time) *float64 {
 	if pop.average == nil {
 		return nil
@@ -396,6 +398,11 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 		return nil
 	}
 	eval.Desired, eval.Running = t.desired, t.status.Count
+	eval.TargetRead = true
+	// Where no average of the window applies, the running count is what was
+	// observed (see observedInstances).
+	running := float64(t.status.Count)
+	eval.Observed = &running
 
 	if !t.status.Ready {
 		logger.Debug("skipping evaluation, target not ready")
@@ -451,7 +458,9 @@ func (r *runner) evaluatePolicy(ctx context.Context, c *compiledPolicy, eval *Ev
 	// two differ, and a result taken against the running count would ask
 	// again for what is already on its way, or take it back.
 	pop := population{desired: t.desired, running: t.status.Count, average: t.runningAverage}
-	eval.Observed = observedInstances(c, pop, now)
+	if avg := observedInstances(c, pop, now); avg != nil {
+		eval.Observed = avg
+	}
 	action, check, err := r.calculateNewCount(ctx, c, pop, eval)
 	if err != nil {
 		return fmt.Errorf("unable to execute policy: %w", err)

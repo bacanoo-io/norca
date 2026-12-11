@@ -83,10 +83,14 @@ type Evaluation struct {
 	Desired int64
 	Running int64
 
+	// TargetRead is set once the target was read: Desired, Running and
+	// Observed are known only then, and a zero before it is not 0 instances.
+	TargetRead bool
+
 	// Observed is the average number of running instances over the window
-	// the checks looked at; nil when that cannot be told (an object target,
-	// a window beyond what the allocations tell) or the evaluation was held
-	// before the checks.
+	// the checks looked at; where no such average applies (an instant query,
+	// a window beyond what the allocations tell, an object target) it is
+	// Running. Nil while the target was not read.
 	Observed *float64
 
 	Checks []CheckEvaluation

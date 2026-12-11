@@ -7,8 +7,9 @@ import "strings"
 
 // The scaled targets (task groups and custom objects a scaling policy
 // scales), sampled by the leader: the count that was asked for, the count that
-// runs, the average count that ran over the window the checks looked at (no
-// point while that is not known), and 1 while the policy is held for a reason
+// runs, the average count that ran over the window the checks looked at (the
+// running count where no window average applies; no counts at all while the
+// target was not read), and 1 while the policy is held for a reason
 // (label reason), 0 in the sample after the hold ended. The labels ns, job and
 // group name the task group of the policy, policy its ID; kind and name are
 // those of a custom object target and empty for a task group.

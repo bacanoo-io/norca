@@ -18,8 +18,11 @@ type ScalingSample struct {
 	Kind string
 	Name string
 
-	Desired int64
-	Running int64
+	// TargetRead is false for an evaluation that ended before the target was
+	// read: Desired, Running and Observed are unknown then.
+	TargetRead bool
+	Desired    int64
+	Running    int64
 
 	// Observed is nil while it is not known.
 	Observed *float64
@@ -46,15 +49,16 @@ func (b *statusBook) samples() []ScalingSample {
 	for id, eval := range b.last {
 		target := b.targets[id]
 		s := ScalingSample{
-			PolicyID:  id,
-			Namespace: target.key.namespace,
-			Job:       target.key.job,
-			Group:     target.key.group,
-			Kind:      target.objectKind,
-			Name:      target.objectName,
-			Desired:   eval.Desired,
-			Running:   eval.Running,
-			Observed:  copyFloat(eval.Observed),
+			PolicyID:   id,
+			Namespace:  target.key.namespace,
+			Job:        target.key.job,
+			Group:      target.key.group,
+			Kind:       target.objectKind,
+			Name:       target.objectName,
+			TargetRead: eval.TargetRead,
+			Desired:    eval.Desired,
+			Running:    eval.Running,
+			Observed:   copyFloat(eval.Observed),
 		}
 		if eval.Outcome == OutcomeHeld {
 			s.HoldReason = eval.HoldReason

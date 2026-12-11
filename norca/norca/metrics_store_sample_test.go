@@ -37,8 +37,15 @@ func TestScalingGauges(t *testing.T) {
 
 	held := autoscaler.ScalingSample{
 		PolicyID: "p1", Namespace: "default", Job: "shop", Group: "web",
-		Desired: 4, Running: 3, Observed: pointer.Of(3.5), HoldReason: autoscaler.HoldCooldown,
+		TargetRead: true, Desired: 4, Running: 3, Observed: pointer.Of(3.5), HoldReason: autoscaler.HoldCooldown,
 	}
+
+	// Held before the target was read: the hold only, the counts are unknown.
+	early := autoscaler.ScalingSample{PolicyID: "p2", Namespace: "default", Job: "shop", Group: "web", HoldReason: autoscaler.HoldSchedule}
+	earlyGauges, _ := scalingGauges([]autoscaler.ScalingSample{early}, nil)
+	must.Len(t, 1, earlyGauges)
+	must.Eq(t, metricsstore.MetricScalingHeld, earlyGauges[0].Metric)
+	must.Eq(t, 1.0, earlyGauges[0].Value)
 
 	// A held target: the counts, and the hold.
 	gauges, prev := scalingGauges([]autoscaler.ScalingSample{held}, nil)

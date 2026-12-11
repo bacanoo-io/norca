@@ -347,7 +347,8 @@ func emptyGroupGauges(snap *state.StateSnapshot, cluster map[[3]string]*capacity
 // the hold of the policy. A hold is 1 for the reason it lasts; in the sample
 // after it ended it is 0 once, and then it has no gauge. prevHeld is the hold
 // reason by policy ID of the previous sample, and the second result is what
-// to pass in the next sample.
+// to pass in the next sample. A held=1 series stops without a closing 0 when
+// the server stops being the leader or the policy is forgotten.
 func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string]string) ([]metricsstore.Gauge, map[string]string) {
 	held := make(map[string]string, len(samples))
 	gauges := make([]metricsstore.Gauge, 0, 4*len(samples))
@@ -362,11 +363,15 @@ func scalingGauges(samples []autoscaler.ScalingSample, prevHeld map[string]strin
 			}
 			return l
 		}
-		gauges = append(gauges,
-			metricsstore.Gauge{Metric: metricsstore.MetricScalingDesired, Labels: labels(), Value: float64(sample.Desired)},
-			metricsstore.Gauge{Metric: metricsstore.MetricScalingRunning, Labels: labels(), Value: float64(sample.Running)})
-		if sample.Observed != nil {
-			gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingObserved, Labels: labels(), Value: *sample.Observed})
+		// The counts are known once the target was read; before that no
+		// point is better than a 0 that reads as no instances.
+		if sample.TargetRead {
+			gauges = append(gauges,
+				metricsstore.Gauge{Metric: metricsstore.MetricScalingDesired, Labels: labels(), Value: float64(sample.Desired)},
+				metricsstore.Gauge{Metric: metricsstore.MetricScalingRunning, Labels: labels(), Value: float64(sample.Running)})
+			if sample.Observed != nil {
+				gauges = append(gauges, metricsstore.Gauge{Metric: metricsstore.MetricScalingObserved, Labels: labels(), Value: *sample.Observed})
+			}
 		}
 		// The hold that ended, or changed its reason, is set to 0 once.
 		if reason, was := prevHeld[sample.PolicyID]; was && reason != sample.HoldReason {
