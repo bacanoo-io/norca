@@ -1082,9 +1082,16 @@ func TestRestoreReconcile_LeaderChangeTouchOnly(t *testing.T) {
 		return old.raft.LeadershipTransfer().Error()
 	}), wait.Timeout(20*time.Second), wait.Gap(200*time.Millisecond)))
 
+	// The reconcile removes the mark before it writes the state, so a
+	// server without the mark may not have the reconcile in its state yet.
 	for _, s := range servers {
-		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool { return s.fsm.pendingRestoreMark() == nil }),
-			wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
+		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+			if s.fsm.pendingRestoreMark() != nil {
+				return false
+			}
+			index, err := s.State().Index(state.IndexRestoreReconcile)
+			return err == nil && index > 0
+		}), wait.Timeout(10*time.Second), wait.Gap(20*time.Millisecond)))
 	}
 	store := old.State()
 	index, err := store.Index(state.IndexRestoreReconcile)
