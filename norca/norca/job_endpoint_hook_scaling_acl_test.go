@@ -318,3 +318,71 @@ func TestJobEndpoint_Revert_ScalingCheckNamespace_ACL(t *testing.T) {
 	must.Eq(t, uint64(2), cur.Version)
 	must.Eq(t, "app.orders/web/billing@other", cur.TaskGroups[0].Scaling.Checks[0].Metric)
 }
+
+// TestJobEndpoint_Register_ScalingPolicyTarget checks that the server gives
+// the policy of a group's scaling block the group itself as its target,
+// whatever target the request sent, as the HTTP API does: a target naming
+// the group of another namespace, a node group or a task would otherwise be
+// stored and scaled, or would take the place of the policy of another job.
+func TestJobEndpoint_Register_ScalingPolicyTarget(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, codec := scalingACLSetup(t)
+	st := s1.fsm.State()
+
+	// The job "billing2" of the other namespace has a policy of its own.
+	billing, _ := mock.JobWithScalingPolicy()
+	billing.ID, billing.Namespace = "billing2", "other"
+	billing.TaskGroups[0].Scaling.TargetTaskGroup(billing, billing.TaskGroups[0])
+	must.NoError(t, st.UpsertJob(structs.MsgTypeTestSetup, 1005, nil, billing))
+	billingTarget := billing.TaskGroups[0].Scaling.Target
+	billingPolicy, err := st.ScalingPolicyByTargetAndType(nil, billingTarget, structs.ScalingPolicyTypeHorizontal)
+	must.NoError(t, err)
+	must.NotNil(t, billingPolicy)
+
+	cases := []struct {
+		name   string
+		target map[string]string
+	}{
+		{name: "group of another namespace", target: map[string]string{
+			structs.ScalingTargetNamespace: "other", structs.ScalingTargetJob: "billing2",
+			structs.ScalingTargetGroup: billing.TaskGroups[0].Name}},
+		{name: "node group", target: map[string]string{structs.ScalingTargetNodeGroup: "workers"}},
+		{name: "task", target: map[string]string{
+			structs.ScalingTargetNamespace: structs.DefaultNamespace, structs.ScalingTargetJob: "x",
+			structs.ScalingTargetGroup: "web", structs.ScalingTargetTask: "web"}},
+		{name: "none"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			job := scalingACLJob(metricCheck("norca.cpu"), nil)
+			job.TaskGroups[0].Scaling.Target = tc.target
+			own := map[string]string{
+				structs.ScalingTargetNamespace: job.Namespace,
+				structs.ScalingTargetJob:       job.ID,
+				structs.ScalingTargetGroup:     "web",
+			}
+
+			register, plan, validate := scalingACLCalls(t, codec, job, root.SecretID)
+			must.NoError(t, register)
+			must.NoError(t, plan)
+			must.Eq(t, "", validate)
+
+			out, err := st.JobByID(nil, job.Namespace, job.ID)
+			must.NoError(t, err)
+			must.NotNil(t, out)
+			must.Eq(t, own, out.TaskGroups[0].Scaling.Target)
+			policy, err := st.ScalingPolicyByTargetAndType(nil, own, structs.ScalingPolicyTypeHorizontal)
+			must.NoError(t, err)
+			must.NotNil(t, policy)
+			must.Eq(t, own, policy.Target)
+
+			// The policy of the other namespace's job is untouched.
+			after, err := st.ScalingPolicyByTargetAndType(nil, billingTarget, structs.ScalingPolicyTypeHorizontal)
+			must.NoError(t, err)
+			must.NotNil(t, after)
+			must.Eq(t, billingPolicy.ID, after.ID)
+			must.Eq(t, billingPolicy.ModifyIndex, after.ModifyIndex)
+		})
+	}
+}

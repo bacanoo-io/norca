@@ -29,11 +29,20 @@ func (jobScalingHook) Name() string {
 	return "scaling"
 }
 
-// Mutate fills the typed scaling policies. Errors in the policy documents
-// are reported by Validate.
+// Mutate gives the policy of every task group's scaling block the group as
+// its target and fills the typed scaling policies. Errors in the policy
+// documents are reported by Validate.
+//
+// The policy of a group's scaling block scales the count of that group and
+// nothing else (a custom object it scales instead is named in its policy
+// document, a node group's policy is derived by the servers and belongs to
+// no job). The HTTP API sets the target this way; a target sent over RPC
+// would otherwise be stored as sent and could name the group of another
+// namespace or job, whose policy it would replace, or a node group.
 func (jobScalingHook) Mutate(job *structs.Job) (*structs.Job, []error, error) {
 	for _, tg := range job.TaskGroups {
 		if tg.Scaling != nil {
+			tg.Scaling.TargetTaskGroup(job, tg)
 			_ = tg.Scaling.FillTypedPolicy()
 		}
 	}
