@@ -979,9 +979,14 @@ The changes in the files that come from v1.6.5:
 - `norca/server.go`: the server starts the loop that keeps the set of scaled
   groups current and passes the set to the metrics store; the sampler of the
   scaled targets is wired in the same place.
-- `ui/app/templates/jobs/job/task-group.hbs` and `ui/mirage/config.js`: the
+- `ui/app/templates/jobs/job/task-group.hbs`, `ui/mirage/config.js` and `ui/tests/acceptance/task-group-detail-test.js`: the
   charts of the application values and of the scaling of a group, and the
   fixtures of the test server that serve them.
+- `norca/autoscaler/evaluator.go`: the evaluation records whether the target
+  was read, and the observed count (the average count that ran over the
+  window of the checks, the running count where no window applies). The file
+  comes from Nomad Autoscaler v0.6.0 (MPL 2.0), like the other files under
+  `norca/autoscaler` with an IBM copyright line below.
 
 The rest is in Norca files: the block and its validation
 (`norca/structs/app_metrics.go`, `api/task_group_metrics.go`), the reader
@@ -994,7 +999,7 @@ suffix split of `norca/autoscaler/usage_apm.go`), the store of the values
 and the series list (`norca/metricsstore/app.go`, `store.go`, `query.go`),
 the scaling series (`norca/metricsstore/scaling.go`, `gauges.go`,
 `norca/metrics_store_sample.go`, `norca/autoscaler/samples.go`,
-`evaluator.go` and `status.go`) and the pages of the user interface
+and `status.go`) and the pages of the user interface
 (`ui/app/components/metrics/`, `ui/app/components/scaling/`,
 `ui/app/utils/check-series.js`). A value is read on the address of the
 allocation for a group in a bridge or CNI network and on the host address
