@@ -144,6 +144,7 @@ func TestParse(t *testing.T) {
 							NamespaceCapabilityAllocLifecycle,
 							NamespaceCapabilityCSIMountVolume,
 							NamespaceCapabilityCSIWriteVolume,
+							NamespaceCapabilitySubmitMetrics,
 						},
 					},
 					{
@@ -365,6 +366,7 @@ func TestParse(t *testing.T) {
 							NamespaceCapabilityAllocLifecycle,
 							NamespaceCapabilityCSIMountVolume,
 							NamespaceCapabilityCSIWriteVolume,
+							NamespaceCapabilitySubmitMetrics,
 						},
 					},
 					{
@@ -905,6 +907,24 @@ func TestParse(t *testing.T) {
 			assert.EqualValues(t, tc.Expect, p)
 		})
 	}
+}
+
+func TestParse_SubmitMetricsCapability(t *testing.T) {
+	ci.Parallel(t)
+
+	p, err := Parse(`namespace "default" { capabilities = ["submit-metrics"] }`)
+	assert.NoError(t, err)
+	if assert.Len(t, p.Namespaces, 1) {
+		assert.Equal(t, []string{NamespaceCapabilitySubmitMetrics}, p.Namespaces[0].Capabilities)
+	}
+}
+
+func TestExpandNamespacePolicy_SubmitMetrics(t *testing.T) {
+	ci.Parallel(t)
+
+	assert.Contains(t, expandNamespacePolicy(PolicyWrite), NamespaceCapabilitySubmitMetrics)
+	assert.NotContains(t, expandNamespacePolicy(PolicyRead), NamespaceCapabilitySubmitMetrics)
+	assert.NotContains(t, expandNamespacePolicy(PolicyScale), NamespaceCapabilitySubmitMetrics)
 }
 
 func TestParse_BadInput(t *testing.T) {
