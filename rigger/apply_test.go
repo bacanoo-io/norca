@@ -444,19 +444,24 @@ const dbUpgraded = "db:upgrade app:unchanged"
 // is held (PruneGuarded); it shows the removal of the ACL policy p of a
 // release removed whole, which is not held. An apply of a federation run
 // without PruneGuarded that removes team keeps it held in the status of the
-// release (holds); any other apply removes it.
+// release (holds, with the reason the servers give: reason); any other
+// apply removes it.
 type holdingCluster struct {
 	*fakeCluster
-	keeps, holds map[host.ReleaseRef]bool
+	keeps  map[host.ReleaseRef]bool
+	holds  map[host.ReleaseRef]string
+	reason string
 }
 
 func newHoldingCluster() *holdingCluster {
-	return &holdingCluster{fakeCluster: newFakeCluster(), keeps: map[host.ReleaseRef]bool{}, holds: map[host.ReleaseRef]bool{}}
+	return &holdingCluster{
+		fakeCluster: newFakeCluster(), keeps: map[host.ReleaseRef]bool{}, holds: map[host.ReleaseRef]string{}, reason: namespaceHeld,
+	}
 }
 
 func (c *holdingCluster) withHeld(rev host.Revision) host.Revision {
-	if c.holds[rev.Release] {
-		rev.Held = []string{heldTeam}
+	if reason := c.holds[rev.Release]; reason != "" {
+		rev.Held = []string{"namespace/team: " + reason}
 	}
 
 	return rev
@@ -484,13 +489,13 @@ func (c *holdingCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.
 	}
 
 	plan := host.Plan{Release: ref}
-	if len(req.Resources) == 0 || c.holds[ref] {
+	if len(req.Resources) == 0 || c.holds[ref] != "" {
 		plan.Changes = append(plan.Changes, host.Change{
-			Kind: resource.KindNamespace, Name: "team", Action: host.ActionDelete, Held: !req.PruneGuarded, HeldReason: namespaceHeld,
+			Kind: resource.KindNamespace, Name: "team", Action: host.ActionDelete, Held: !req.PruneGuarded, HeldReason: c.reason,
 		})
 	}
 
-	if len(req.Resources) == 0 && !c.holds[ref] {
+	if len(req.Resources) == 0 && c.holds[ref] == "" {
 		plan.Changes = append(plan.Changes, host.Change{Kind: resource.KindACLPolicy, Name: "p", Action: host.ActionDelete})
 	}
 
@@ -505,9 +510,9 @@ func (c *holdingCluster) Apply(ctx context.Context, req host.ApplyRequest) (host
 
 	switch {
 	case req.PruneGuarded || !req.Federation:
-		c.keeps[req.Release], c.holds[req.Release] = false, false
-	case len(req.Resources) == 0:
-		c.holds[req.Release] = true
+		c.keeps[req.Release], c.holds[req.Release] = false, ""
+	case len(req.Resources) == 0 || c.holds[req.Release] != "":
+		c.holds[req.Release] = c.reason
 	}
 
 	return c.withHeld(rev), nil
@@ -576,8 +581,9 @@ func checkHeld(t *testing.T, c *holdingCluster, out []rigger.ReleaseOutcome, nam
 // A federation run with prune does not uninstall a release it removes that
 // holds a resource whose removal stops work: it applies the release without
 // resources, which keeps only what it holds, and then leaves it as it is
-// while it holds only that. A release that holds nothing is uninstalled as
-// before, and PruneGuarded uninstalls the one that holds.
+// while it holds only that, for the same reasons. A release that holds
+// nothing is uninstalled as before, and PruneGuarded uninstalls the one
+// that holds.
 func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
 	t.Parallel()
 
@@ -627,6 +633,14 @@ func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
 		t.Errorf("old has %d revisions, want 2: a release that holds only what it held is not applied again", n)
 	}
 
+	// Held for another reason now, it is applied again, which records it.
+	c.reason = "namespace, with its quota"
+	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, true, "plain")
+
+	if n := len(c.releases[old]); n != 3 || c.holds[old] != c.reason {
+		t.Errorf("old has %d revisions and holds for %q, want 3 and %q", n, c.holds[old], c.reason)
+	}
+
 	// PruneGuarded uninstalls it.
 	federation.PruneGuarded = true
 	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, false, "plain", oldRelease)
@@ -635,8 +649,8 @@ func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
 // A release of the stack whose current revision holds a resource is planned
 // as an upgrade, which shows the held change, not as unchanged: a federation
 // run without PruneGuarded does not apply it again while it would change
-// nothing but what it holds, a run with PruneGuarded applies it, and then it
-// is unchanged.
+// nothing but what it holds, for the reasons it holds it, a run with
+// PruneGuarded applies it, and then it is unchanged.
 func TestApplyStack_FederationHoldingRelease(t *testing.T) {
 	t.Parallel()
 
@@ -646,7 +660,7 @@ func TestApplyStack_FederationHoldingRelease(t *testing.T) {
 	applyHolding(t, e, rigger.ApplyOptions{})
 
 	db := host.ReleaseRef{Namespace: testNamespace, Name: "db"}
-	c.keeps[db], c.holds[db] = true, true
+	c.keeps[db], c.holds[db] = true, namespaceHeld
 
 	plan := planOf(t, e, stackFiles(twoReleases), nil)
 	if got := actions(plan); got != dbUpgraded {
@@ -663,10 +677,18 @@ func TestApplyStack_FederationHoldingRelease(t *testing.T) {
 		t.Errorf("db has %d revisions, want 1: an apply that would change only what it holds is not made", n)
 	}
 
+	// Held for another reason now, it is applied again, which records it.
+	c.reason = "namespace, with its quota"
+	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), "db", true)
+
+	if n := len(c.releases[db]); n != 2 || c.holds[db] != c.reason {
+		t.Errorf("db has %d revisions and holds for %q, want 2 and %q", n, c.holds[db], c.reason)
+	}
+
 	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true, PruneGuarded: true}), "db", false)
 
-	if revs := c.releases[db]; len(revs) != 2 || !revs[1].PruneGuarded || !revs[1].Federation {
-		t.Errorf("db has the revisions %+v, want a second one applied with Federation and PruneGuarded", revs)
+	if revs := c.releases[db]; len(revs) != 3 || !revs[2].PruneGuarded || !revs[2].Federation {
+		t.Errorf("db has the revisions %+v, want a third one applied with Federation and PruneGuarded", revs)
 	}
 
 	if got := actions(planOf(t, e, stackFiles(twoReleases), nil)); got != bothUnchanged {

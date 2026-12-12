@@ -401,6 +401,14 @@ func moduleRef(p *api.ReleasePack) host.ModuleRef {
 		ref.Signers = []string{p.TrustedSigner}
 	}
 
+	// The stored signatures go with the module: a request made from a
+	// revision that was read carries them as the one that applied it did.
+	for _, s := range p.Signatures {
+		if s != nil {
+			ref.Signatures = append(ref.Signatures, host.Signature{Payload: s.Payload, Signature: s.Signature})
+		}
+	}
+
 	return ref
 }
 

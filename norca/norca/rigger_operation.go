@@ -30,6 +30,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // Stacks on the server (design/rig-integration.md 4.6b). A plan and the
@@ -251,6 +252,10 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 		}
 
 		warnings = append(warnings, more...)
+
+		if err := planHeldRemovals(ctx, eng, plan, args); err != nil {
+			return err
+		}
 	}
 
 	reply.Plan, reply.Warnings = plan, warnings
@@ -549,6 +554,18 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	return eng, st, values, nil
 }
 
+// planHeldRemovals shows in the plan of a federation run without
+// PruneGuarded what its apply holds of the releases it removes
+// (rigger.Engine.PlanHeldRemovals): such a release is kept with only what it
+// holds, not uninstalled.
+func planHeldRemovals(ctx context.Context, eng *rigger.Engine, plan *rigger.StackPlan, args *RiggerStackRequest) error {
+	if args.PruneGuarded {
+		return nil
+	}
+
+	return eng.PlanHeldRemovals(ctx, plan)
+}
+
 // checkFederationRequest checks what a stack request says of a federation
 // run before its stack is loaded or fetched. A package object is named only
 // by a federation run (RiggerStackRequest.Federation), and is a name of one.
@@ -703,6 +720,10 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			if _, err := s.checkFederationPlan(plan); err != nil {
 				return nil, err
 			}
+
+			if err := planHeldRemovals(planCtx, eng, plan, args); err != nil {
+				return nil, err
+			}
 		}
 
 		// A plan the servers would refuse a change of is not started: its
@@ -720,6 +741,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		for _, rp := range plan.Releases {
 			steps = append(steps, RiggerOperationRelease{
 				Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action), Warnings: rp.Warnings,
+				Held: !args.PruneGuarded && (len(rp.Held) > 0 || slices.ContainsFunc(rp.Changes, func(c host.Change) bool { return c.Held })),
 			})
 		}
 	default:

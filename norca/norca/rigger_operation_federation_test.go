@@ -89,12 +89,15 @@ func (s fedRunStack) archive(t *testing.T) []byte {
 }
 
 // fedRunConvert converts the release requests of the federation run tests
-// with their name, owner, input digest and the flags of an apply, and no
+// with their name, pack, owner, input digest and the flags of an apply, and no
 // resources: the conversion of the agent is not of this package, and what a
 // federation run checks is the rendered stack, not the request the servers
 // apply.
 func fedRunConvert(name string, r *api.ReleaseApplyRequest, _ string) (*structs.ReleaseApplyRequest, error) {
 	req := &structs.ReleaseApplyRequest{Name: name, InputDigest: r.InputDigest, TakeOwnership: r.TakeOwnership, Adopt: r.Adopt}
+	if r.Pack != nil {
+		req.Pack = &structs.ReleasePack{Name: r.Pack.Name, Version: r.Pack.Version, Manager: r.Pack.Manager}
+	}
 
 	if r.Owner != nil {
 		req.Owner = &structs.ReleaseOwner{
@@ -208,10 +211,10 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 	}{
 		{name: "the stack federation", srv: fed, stack: federation, federation: true},
 		{name: "prune guarded", srv: fed, stack: federation, federation: true, prune: true},
-		{name: "prune guarded without federation", srv: fed, stack: federation, prune: true, err: "prune_guarded is only for a federation run"},
+		{name: "prune guarded without federation", srv: fed, stack: federation, prune: true, err: "PruneGuarded is only for a federation run"},
 		{
 			name: "prune guarded without federation before the load", srv: fed, files: unloadable, namespace: federationStackNamespace,
-			prune: true, err: "prune_guarded is only for a federation run",
+			prune: true, err: "PruneGuarded is only for a federation run",
 		},
 		{name: "a package object", srv: fed, stack: federation, federation: true, object: "1.2-sha256:" + strings.Repeat("ab", 32)},
 		{name: "a region named", srv: fed, stack: named, federation: true, err: "a federation stack names no region"},
@@ -328,6 +331,59 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 	}
 
 	must.Eq(t, []string{federationStackNamespace + "/ns"}, releases)
+}
+
+// The plan of a federation run shows what its apply holds of a release the
+// stack no longer has, before the release holds anything: the remove carries
+// the servers' plan of the release without resources, its deletion of the
+// node pool held. With PruneGuarded it is a plain remove.
+func TestRiggerStack_FederationPlanHoldsRemoved(t *testing.T) {
+	ci.Parallel(t)
+
+	s := startFedRunServer(t)
+
+	var applied structs.ReleaseApplyResponse
+	must.NoError(t, s.RPC("Release.Apply", &structs.ReleaseApplyRequest{
+		Name: "old", Pack: &structs.ReleasePack{Name: "old", Manager: structs.ReleaseManagerRigger},
+		Owner:        &structs.ReleaseOwner{Kind: structs.ReleaseOwnerKindStack, Namespace: federationStackNamespace, Name: federationStackName},
+		Resources:    []*structs.ReleaseResource{{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-old"}}},
+		Federation:   true,
+		WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: federationStackNamespace},
+	}, &applied))
+
+	plan := func(pruneGuarded bool) *rigger.ReleasePlan {
+		req := fedRunRequest(t, s, fedRunStack{name: federationStackName, namespace: federationStackNamespace}, federationStackNamespace)
+		req.Federation, req.PruneGuarded = true, pruneGuarded
+
+		var resp RiggerStackPlanResponse
+		must.NoError(t, s.RPC("Rigger.StackPlan", &req, &resp))
+
+		for i, rp := range resp.Plan.Releases {
+			if rp.Release.Name == "old" {
+				return &resp.Plan.Releases[i]
+			}
+		}
+
+		t.Fatalf("no plan of old in %+v", resp.Plan.Releases)
+
+		return nil
+	}
+
+	held := plan(false)
+	must.Eq(t, rigger.ActionRemove, held.Action)
+	must.Len(t, 1, held.Changes)
+	must.True(t, held.Changes[0].Held)
+	must.Eq(t, releaseHeldNodePool, held.Changes[0].HeldReason)
+	must.Eq(t, "pool-old", held.Changes[0].Name)
+
+	plain := plan(true)
+	must.Eq(t, rigger.ActionRemove, plain.Action)
+	must.SliceEmpty(t, plain.Changes)
+
+	// The plan wrote nothing.
+	pool, err := s.State().NodePoolByName(nil, "pool-old")
+	must.NoError(t, err)
+	must.NotNil(t, pool)
 }
 
 // The engine of a federation run marks every release request as one of a

@@ -5,7 +5,13 @@ package norca
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,15 +197,17 @@ namespace "a" {
 // guardedResources are the resources of a release whose removal stops work,
 // the namespace ns-<suffix>, the node pool pool-<suffix> and the NodeGroup
 // group-<suffix> with the bounds max, and one whose removal does not, the
-// ACL policy policy-<suffix>.
+// ACL policy policy-<suffix>; and the quota quota-<suffix> the namespace
+// names, which is held with it.
 func guardedResources(suffix string, max int) []*structs.ReleaseResource {
 	return []*structs.ReleaseResource{
-		{Type: structs.ReleaseResourceNamespace, Namespace: &structs.Namespace{Name: "ns-" + suffix}},
+		{Type: structs.ReleaseResourceNamespace, Namespace: &structs.Namespace{Name: "ns-" + suffix, Quota: "quota-" + suffix}},
 		{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-" + suffix}},
 		{Type: structs.ReleaseResourceObject, Object: guardedNodeGroup(suffix, max)},
 		{Type: structs.ReleaseResourceACLPolicy, ACLPolicy: &structs.ACLPolicy{
 			Name: "policy-" + suffix, Rules: `namespace "default" { policy = "read" }`,
 		}},
+		releaseQuota("quota-" + suffix),
 	}
 }
 
@@ -211,15 +219,20 @@ func guardedNodeGroup(suffix string, max int) *structs.CustomObject {
 	})
 }
 
-// guardedKeys are the names of the resources of guardedResources, as
-// "<type>/<name>": the namespace, the node pool, the NodeGroup, the policy.
-func guardedKeys(suffix string) (namespace, pool, group, policy string) {
-	keys := make([]string, 0, 4)
+// guardedNames are the names of the resources of guardedResources, as
+// "<type>/<name>".
+type guardedNames struct {
+	ns, pool, group, policy, quota string
+}
+
+// guardedKeys are the names of the resources of guardedResources of suffix.
+func guardedKeys(suffix string) guardedNames {
+	keys := make([]string, 0, 5)
 	for _, res := range guardedResources(suffix, 1) {
 		ref := res.Ref()
 		keys = append(keys, ref.Type+"/"+ref.Name)
 	}
-	return keys[0], keys[1], keys[2], keys[3]
+	return guardedNames{ns: keys[0], pool: keys[1], group: keys[2], policy: keys[3], quota: keys[4]}
 }
 
 // heldResources are the resources the status of a release marks held, with
@@ -269,22 +282,25 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 		must.NoError(t, err)
 		return obj
 	}
-	// live says which of the namespace, the node pool, the NodeGroup and
-	// the policy of suffix exist, as "<type>/<name>".
+	// live says which of the namespace, the node pool, the NodeGroup, the
+	// policy and the quota of suffix exist, as "<type>/<name>".
 	live := func(suffix string) []string {
-		ns, pool, grp, policy := guardedKeys(suffix)
+		k := guardedKeys(suffix)
 		var out []string
 		if n, err := store.NamespaceByName(nil, "ns-"+suffix); err == nil && n != nil {
-			out = append(out, ns)
+			out = append(out, k.ns)
 		}
 		if c.nodePool("pool-"+suffix) != nil {
-			out = append(out, pool)
+			out = append(out, k.pool)
 		}
 		if obj := group(suffix); obj != nil {
-			out = append(out, grp)
+			out = append(out, k.group)
 		}
 		if p, err := store.ACLPolicyByName(nil, "policy-"+suffix); err == nil && p != nil {
-			out = append(out, policy)
+			out = append(out, k.policy)
+		}
+		if q, err := store.QuotaSpecByName(nil, "quota-"+suffix); err == nil && q != nil {
+			out = append(out, k.quota)
 		}
 		return out
 	}
@@ -310,7 +326,7 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 		})
 	}
 
-	// The second revision drops all four resources.
+	// The second revision drops all five resources.
 	tests := []struct {
 		name                     string
 		federation, pruneGuarded bool
@@ -323,12 +339,13 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	for i, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			suffix := fmt.Sprint(i)
-			ns, pool, grp, _ := guardedKeys(suffix)
+			k := guardedKeys(suffix)
 			install(suffix, tt.federation)
 			want := map[string]string{
-				ns:   "namespace",
-				pool: "node pool",
-				grp:  "deleting it stops work",
+				k.ns:    "namespace",
+				k.pool:  "node pool",
+				k.group: "deleting it stops work",
+				k.quota: "namespace",
 			}
 			if !tt.held {
 				want = map[string]string{}
@@ -350,7 +367,7 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 			must.Eq(t, want, heldResources(rel))
 			must.Len(t, len(want), rel.Status.Resources)
 			if tt.held {
-				must.Eq(t, []string{ns, pool, grp}, live(suffix))
+				must.Eq(t, []string{k.ns, k.pool, k.group, k.quota}, live(suffix))
 			} else {
 				must.SliceEmpty(t, live(suffix))
 			}
@@ -360,7 +377,7 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	// The release that holds them: its events, a change of the bounds of its
 	// NodeGroup, and PruneGuarded.
 	const suffix = "0"
-	ns, pool, grp, _ := guardedKeys(suffix)
+	k := guardedKeys(suffix)
 	broker, err := store.EventBroker()
 	must.NoError(t, err)
 	sub, err := broker.Subscribe(&stream.SubscribeRequest{
@@ -386,7 +403,7 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 			}
 			rel, err := structs.ReleaseFromObject(payload.Object)
 			must.NoError(t, err)
-			seen = seen || rel.Status.Phase == structs.ReleasePhaseDeployed && len(heldResources(rel)) == 3
+			seen = seen || rel.Status.Phase == structs.ReleasePhaseDeployed && len(heldResources(rel)) == 4
 		}
 	}
 
@@ -397,13 +414,15 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	plan, err := run(suffix, true, false, true, lowered)
 	must.NoError(t, err)
 	must.Eq(t, map[string]string{
-		ns:   structs.ReleaseChangeDelete + ": namespace",
-		pool: structs.ReleaseChangeDelete + ": node pool",
-		grp:  structs.ReleaseChangeUpdate + ": " + bounds,
+		k.ns:    structs.ReleaseChangeDelete + ": namespace",
+		k.pool:  structs.ReleaseChangeDelete + ": node pool",
+		k.group: structs.ReleaseChangeUpdate + ": " + bounds,
+		k.quota: structs.ReleaseChangeDelete + ": namespace",
 	}, heldChanges(plan.Changes))
 	_, err = run(suffix, true, false, false, lowered)
 	must.NoError(t, err)
-	must.Eq(t, map[string]string{ns: "namespace", pool: "node pool", grp: bounds}, heldResources(c.get("default", "rel-"+suffix)))
+	must.Eq(t, map[string]string{k.ns: "namespace", k.pool: "node pool", k.group: bounds, k.quota: "namespace"},
+		heldResources(c.get("default", "rel-"+suffix)))
 	maxOf := func() float64 {
 		n, ok := objectNumber(group(suffix).Spec["max"])
 		must.True(t, ok)
@@ -415,12 +434,12 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	_, err = run(suffix, true, false, false, &structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: guardedNodeGroup(suffix, 3)})
 	must.NoError(t, err)
 	must.Eq(t, 3, maxOf())
-	must.Eq(t, map[string]string{ns: "namespace", pool: "node pool"}, heldResources(c.get("default", "rel-"+suffix)))
+	must.Eq(t, map[string]string{k.ns: "namespace", k.pool: "node pool", k.quota: "namespace"}, heldResources(c.get("default", "rel-"+suffix)))
 
 	// PruneGuarded goes only with Federation.
 	_, err = run(suffix, false, true, false)
 	must.Eq(t, 400, errCode(t, err))
-	must.ErrorContains(t, err, "prune_guarded is only for a federation run")
+	must.ErrorContains(t, err, "PruneGuarded is only for a federation run")
 	_, err = run(suffix, false, true, true)
 	must.Eq(t, 400, errCode(t, err))
 
@@ -430,4 +449,75 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	must.SliceEmpty(t, live(suffix))
 	rel := c.get("default", "rel-"+suffix)
 	must.SliceEmpty(t, rel.Status.Resources)
+}
+
+// A federation request without resources, which the rigger engine sends to
+// keep a release it removes with only what it holds, writes nothing new:
+// admission does not see it, as it does not see an uninstall, so a
+// namespace whose policy wants signed modules does not refuse it, now or in
+// a later run. Any other request is admitted as before.
+func TestReleaseApply_FederationHoldWithoutAdmission(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	var out structs.GenericResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "Namespace.UpsertNamespaces", &structs.NamespaceUpsertRequest{
+		Namespaces:   []*structs.Namespace{{Name: "signed"}},
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+	}, &out))
+
+	pack := &structs.ReleasePack{Name: "held", Digest: "sha256:" + strings.Repeat("ab", 32)}
+	apply := func(dryRun bool, resources ...*structs.ReleaseResource) (*structs.ReleaseApplyResponse, error) {
+		return c.apply("signed", "held", &structs.ReleaseApplyRequest{Pack: pack, Resources: resources, Federation: true, DryRun: dryRun})
+	}
+	resources := []*structs.ReleaseResource{
+		{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-signed"}},
+		{Type: structs.ReleaseResourceACLPolicy, ACLPolicy: &structs.ACLPolicy{
+			Name: "policy-signed", Rules: `namespace "default" { policy = "read" }`,
+		}},
+	}
+	_, err := apply(false, resources...)
+	must.NoError(t, err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must.NoError(t, err)
+	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	must.NoError(t, err)
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "AdmissionPolicy.UpsertAdmissionPolicies", &structs.AdmissionPolicyUpsertRequest{
+		AdmissionPolicies: []*structs.AdmissionPolicy{{
+			Name:        "signed-modules",
+			Match:       &structs.AdmissionPolicyMatch{Namespaces: []string{"signed"}, Resources: []string{structs.AdmissionResourceRelease}},
+			TrustedKeys: []string{string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))},
+		}},
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+	}, &out))
+
+	// The request with resources is refused: its module is not signed.
+	_, err = apply(true, resources...)
+	must.ErrorContains(t, err, "is not signed")
+
+	// The one without resources holds the node pool and deletes the policy,
+	// its plan says so, and the next run is not refused either.
+	held := map[string]string{
+		structs.ReleaseResourceNodePool + "/pool-signed": structs.ReleaseChangeDelete + ": " + releaseHeldNodePool,
+	}
+	plan, err := apply(true)
+	must.NoError(t, err)
+	must.Eq(t, held, heldChanges(plan.Changes))
+	for range 2 {
+		resp, err := apply(false)
+		must.NoError(t, err)
+		must.Eq(t, held, heldChanges(resp.Changes))
+	}
+	must.Eq(t, map[string]string{structs.ReleaseResourceNodePool + "/pool-signed": releaseHeldNodePool}, heldResources(c.get("signed", "held")))
+	must.NotNil(t, c.nodePool("pool-signed"))
+	policy, err := c.srv.State().ACLPolicyByName(nil, "policy-signed")
+	must.NoError(t, err)
+	must.Nil(t, policy)
+
+	// A request without resources that is no federation run is admitted as
+	// before.
+	_, err = c.apply("signed", "held", &structs.ReleaseApplyRequest{Pack: pack, DryRun: true})
+	must.ErrorContains(t, err, "is not signed")
 }

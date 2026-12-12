@@ -1458,3 +1458,62 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 
 	checkTakenOver(t, f, db, 2, true, true)
 }
+
+// The plan of a federation run without PruneGuarded shows what its apply
+// holds of a release it removes before the release holds anything: the
+// servers' plan of the release without resources, its held changes marked,
+// as the apply decides. A removed release whose plan holds nothing stays a
+// plain remove, and the plan writes nothing.
+func TestPlanHeldRemovals(t *testing.T) {
+	t.Parallel()
+
+	c := newHoldingCluster()
+	e := holdingEngine(t, c)
+	owner := host.StackOwner(testNamespace, "shop")
+
+	applyHolding(t, e, rigger.ApplyOptions{})
+
+	old := host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}
+	plain := host.ReleaseRef{Namespace: testNamespace, Name: "plain"}
+
+	for _, ref := range []host.ReleaseRef{old, plain} {
+		if _, err := c.Apply(t.Context(), host.ApplyRequest{Release: ref, Owner: owner, Digest: "d1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c.keeps[old] = true
+
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+	if err := e.PlanHeldRemovals(t.Context(), plan); err != nil {
+		t.Fatal(err)
+	}
+
+	changes := map[string]string{}
+	for _, rp := range plan.Releases {
+		changes[rp.Release.Name] = fmt.Sprint(rp.Changes)
+	}
+
+	want := map[string]string{
+		"db": "[]", "app": "[]", "plain": "[]",
+		oldRelease: fmt.Sprint([]host.Change{
+			{Kind: resource.KindNamespace, Name: "team", Action: host.ActionDelete, Held: true, HeldReason: namespaceHeld},
+			{Kind: resource.KindACLPolicy, Name: "p", Action: host.ActionDelete},
+		}),
+	}
+	if !maps.Equal(changes, want) {
+		t.Errorf("changes = %v, want %v", changes, want)
+	}
+
+	if n := len(c.releases[old]); n != 1 || len(c.removed) != 0 {
+		t.Errorf("the plan wrote: old has %d revisions, removed %v", n, c.removed)
+	}
+
+	// The apply of the plan does what it showed.
+	out, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Prune: true, Federation: true})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	checkHeld(t, c, out, oldRelease, true, "plain")
+}

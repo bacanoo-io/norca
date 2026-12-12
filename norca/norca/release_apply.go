@@ -539,7 +539,7 @@ func unownedName(ref *structs.ReleaseResourceRef) string {
 // pruneGuardedOnlyFederation refuses PruneGuarded without Federation, of a
 // release request and of a stack request: it means nothing outside a
 // federation run.
-const pruneGuardedOnlyFederation = "prune_guarded is only for a federation run"
+const pruneGuardedOnlyFederation = "PruneGuarded is only for a federation run"
 
 // The reasons a federation run holds a deletion or a change of a resource
 // (releaseRefGuarded).
@@ -619,6 +619,29 @@ func (op *releaseOp) hold(ref *structs.ReleaseResourceRef, action, reason string
 	op.changes = append(op.changes, &structs.ReleaseResourceChange{
 		Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: action, Held: true, HeldReason: reason,
 	})
+}
+
+// quotaOfHeldNamespace reports whether the deletion of a quota is held with
+// a namespace: one of the namespaces whose deletion the changes hold names
+// it, and a quota in use can't be deleted (releaseHeldNamespace is the
+// reason). Any other quota is deleted as before.
+func quotaOfHeldNamespace(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, changes []*structs.ReleaseResourceChange) (bool, error) {
+	if ref.Type != structs.ReleaseResourceQuota {
+		return false, nil
+	}
+	for _, c := range changes {
+		if !c.Held || c.Type != structs.ReleaseResourceNamespace || c.Action != structs.ReleaseChangeDelete {
+			continue
+		}
+		ns, err := snap.NamespaceByName(nil, c.Name)
+		if err != nil {
+			return false, err
+		}
+		if ns != nil && ns.Quota == ref.Name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // releaseActionDone is an action of a change as what was done ("deleted").
@@ -766,11 +789,18 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		}
 	}
 
-	warnings, err := m.admitRelease(snap, op, in)
-	if err != nil {
-		return err
+	// A federation request without resources writes nothing new: it only
+	// deletes what the release had and holds what stops work, as an
+	// uninstall deletes, which admission does not see either. The rigger
+	// engine sends one to keep a release it removes with only what it
+	// holds. The ACL checks above still apply.
+	if !in.federation || len(in.resources) > 0 {
+		warnings, err := m.admitRelease(snap, op, in)
+		if err != nil {
+			return err
+		}
+		op.warnings = append(op.warnings, warnings...)
 	}
-	op.warnings = append(op.warnings, warnings...)
 
 	// Ownership: resources of other releases can only be taken over
 	// explicitly, resources of tenants never, and resources another
@@ -1875,18 +1905,40 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			continue
 		}
 		// Whether a deletion is held tells whether the resource exists: it
-		// is said to a caller who may read it only.
+		// is said to a caller who may read it only. A resource the plan
+		// can't read is shown as deleted; the apply decides.
 		live, err := op.m.readLive(snap, ref)
-		if err != nil {
+		if err != nil || !live.exists() || !allowReleaseResourceRead(aclObj, live.res) {
+			continue
+		}
+		if err := op.planHeld(snap, change, ref, live, nil); err != nil {
 			return nil, err
 		}
-		if live.exists() && allowReleaseResourceRead(aclObj, live.res) {
-			if err := op.planHeld(snap, change, ref, live, nil); err != nil {
+	}
+	// The quota a held namespace names is held with it, as the apply holds
+	// it (deleteResources).
+	if op.holdGuarded {
+		for _, change := range changes[len(changes)-len(removed):] {
+			ref := &structs.ReleaseResourceRef{Type: change.Type, Namespace: change.Namespace, Name: change.Name}
+			if change.Held || change.Action != structs.ReleaseChangeDelete || !allowQuotaRead(aclObj) {
+				continue
+			}
+			withNamespace, err := quotaOfHeldNamespace(snap, ref, changes)
+			if err != nil {
 				return nil, err
+			}
+			if withNamespace {
+				change.Held, change.HeldReason = true, releaseHeldNamespace
 			}
 		}
 	}
 	return changes, nil
+}
+
+// allowQuotaRead reports whether the ACL object may read quotas (nil: ACLs
+// are disabled).
+func allowQuotaRead(aclObj *acl.ACL) bool {
+	return aclObj == nil || aclObj.AllowQuotaRead()
 }
 
 // planHeld marks a change of a plan held when the operation holds it
@@ -2157,11 +2209,19 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 			continue
 		}
 		// A deletion that stops work is held: the release keeps the
-		// resource.
+		// resource, and the quota a held namespace names (the namespaces
+		// come before the quotas).
 		if op.holdGuarded {
 			reason, err := releaseRefGuarded(snap, ref, before, nil)
 			if err != nil {
 				return err
+			}
+			withNamespace, err := quotaOfHeldNamespace(snap, ref, op.changes)
+			if err != nil {
+				return err
+			}
+			if withNamespace {
+				reason = releaseHeldNamespace
 			}
 			if reason != "" {
 				op.hold(ref, structs.ReleaseChangeDelete, reason)

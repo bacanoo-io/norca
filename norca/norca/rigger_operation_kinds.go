@@ -63,7 +63,7 @@ const riggerOperationKindSchema = `{
         "prune": {"type": "boolean"},
         "adopt": {"type": "boolean"},
         "federation": {"type": "boolean"},
-        "prune_guarded": {"type": "boolean"},
+        "pruneGuarded": {"type": "boolean"},
         "requestedBy": {"type": "string"}
       },
       "additionalProperties": false
@@ -136,7 +136,7 @@ type RiggerOperationSpec struct {
 	Federation bool `json:"federation,omitempty"`
 	// PruneGuarded is set for a federation run that makes the deletions and
 	// changes that stop work (RiggerStackRequest.PruneGuarded).
-	PruneGuarded bool `json:"prune_guarded,omitempty"`
+	PruneGuarded bool `json:"pruneGuarded,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
 }
@@ -178,8 +178,9 @@ type RiggerOperationRelease struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: its apply ended at their approval gate.
 	Gate string `json:"gate,omitempty"`
-	// Held is set for a release a federation run kept because it holds
-	// resources whose deletion or change stops work (ReleaseOutcome.Held).
+	// Held is set for a release a federation run keeps, or in the plan will
+	// keep, because it holds resources whose deletion or change stops work
+	// (ReleaseOutcome.Held, ReleasePlan.Held).
 	Held bool `json:"held,omitempty"`
 }
 

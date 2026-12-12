@@ -260,8 +260,9 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 	switch rp.Action {
 	case ActionInstall, ActionUpgrade:
 		// An upgrade planned only because the release holds resources is
-		// not made while it would change nothing but them.
-		if rp.holding && opts.Federation && !opts.PruneGuarded && onlyHeld(rp.Changes) {
+		// not made while it would change nothing but them, for the reasons
+		// it holds them.
+		if rp.holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
 			outcome.Held = true
 
 			return outcome, nil
@@ -333,34 +334,18 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 // only them is not applied again. It reports false for a release whose
 // plan holds nothing, which is uninstalled as before.
 func (e *Engine) holdRemoved(ctx context.Context, rp ReleasePlan, outcome *ReleaseOutcome) (bool, error) {
-	req := rp.request
-	req.Federation = true
-
-	plan, err := e.releases.Plan(ctx, req)
-	if errors.Is(err, host.ErrNotFound) {
-		return false, nil
-	}
-
-	if err != nil {
+	plan, err := e.removalPlan(ctx, rp)
+	if err != nil || !slices.ContainsFunc(plan.Changes, func(c host.Change) bool { return c.Held }) {
 		return false, err
 	}
 
-	held := 0
-
-	for _, c := range plan.Changes {
-		if c.Held {
-			held++
-		}
-	}
-
-	if held == 0 {
-		return false, nil
-	}
-
 	outcome.Held = true
-	if onlyHeld(plan.Changes) && held == len(rp.Held) {
+	if onlyHeldAs(plan.Changes, rp.Held) {
 		return true, nil
 	}
+
+	req := rp.request
+	req.Federation = true
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.hold", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
 	writeCtx, cancel := writeContext(ctx, 0)
@@ -378,10 +363,80 @@ func (e *Engine) holdRemoved(ctx context.Context, rp ReleasePlan, outcome *Relea
 	return true, nil
 }
 
-// onlyHeld reports whether changes are some, and all of them held
-// (host.Change.Held).
-func onlyHeld(changes []host.Change) bool {
-	return len(changes) > 0 && !slices.ContainsFunc(changes, func(c host.Change) bool { return !c.Held })
+// removalPlan is the servers' plan of a release a federation run removes:
+// the release without resources, as holdRemoved applies it. Its held
+// changes are what the run keeps; a release gone meanwhile has none.
+func (e *Engine) removalPlan(ctx context.Context, rp ReleasePlan) (host.Plan, error) {
+	req := rp.request
+	req.Federation = true
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.plan_hold", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	plan, err := e.releases.Plan(ctx, req)
+
+	span.End(ctx, err)
+
+	if errors.Is(err, host.ErrNotFound) {
+		return host.Plan{Release: rp.Release}, nil
+	}
+
+	return plan, err
+}
+
+// PlanHeldRemovals adds to a plan of a federation run without
+// PruneGuarded what its apply holds of the releases it removes: the servers'
+// plan of each without resources, as the apply decides (holdRemoved). A
+// release whose plan holds something gets its changes, the held ones
+// marked, and is kept by the apply; one whose plan holds nothing stays a
+// plain remove. A plan of any other run needs none of it.
+func (e *Engine) PlanHeldRemovals(ctx context.Context, plan *StackPlan) error {
+	for i := range plan.Releases {
+		rp := &plan.Releases[i]
+		if rp.Action != ActionRemove {
+			continue
+		}
+
+		p, err := e.removalPlan(ctx, *rp)
+		if err != nil {
+			return fmt.Errorf("release %s: %w", rp.Release.Name, err)
+		}
+
+		if slices.ContainsFunc(p.Changes, func(c host.Change) bool { return c.Held }) {
+			rp.Changes, rp.Warnings = p.Changes, p.Warnings
+		}
+	}
+
+	return nil
+}
+
+// onlyHeldAs reports whether changes are some, all of them held
+// (host.Change.Held), and as held holds them: the same resources for the
+// same reasons ("<kind>/<namespace>/<name>: <reason>", host.Revision.Held).
+func onlyHeldAs(changes []host.Change, held []string) bool {
+	if len(changes) == 0 || len(changes) != len(held) {
+		return false
+	}
+
+	got := make([]string, 0, len(changes))
+
+	for _, c := range changes {
+		if !c.Held {
+			return false
+		}
+
+		name := string(c.Kind) + "/" + c.Name
+		if c.Namespace != "" {
+			name = string(c.Kind) + "/" + c.Namespace + "/" + c.Name
+		}
+
+		got = append(got, name+": "+c.HeldReason)
+	}
+
+	want := slices.Clone(held)
+
+	slices.Sort(got)
+	slices.Sort(want)
+
+	return slices.Equal(got, want)
 }
 
 // applyGenerated writes the values the plan generated, and those it carries
