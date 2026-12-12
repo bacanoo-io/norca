@@ -810,7 +810,7 @@ func (c *Command) Run(args []string) int {
 
 	// Compile agent information for output later
 	info := make(map[string]string)
-	info["version"] = fmt.Sprintf("%s (Nomad API %s compatible)", version.NorcaVersion, config.Version.VersionNumber())
+	info["version"] = version.NorcaVersion
 	info["client"] = strconv.FormatBool(config.Client.Enabled)
 	info["log level"] = config.LogLevel
 	info["server"] = strconv.FormatBool(config.Server.Enabled)

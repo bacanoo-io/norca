@@ -42,7 +42,7 @@ export default Factory.extend({
     },
   },
 
-  // The Norca product version and the Nomad API version (agent self).
+  // The Norca product version and the Nomad base version (agent self).
   norca_version: '0.1.0',
   nomad_version: '1.1.0-dev+ent',
 

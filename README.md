@@ -17,11 +17,11 @@
 An independent, open source workload scheduler and orchestrator built on the HashiCorp Nomad v1.6.5 source code (MPL 2.0), with its own extensions: a built-in autoscaler, namespace quotas, admission policies, backup and restore, service discovery without Consul, package management and a new web UI.
 
 > [!IMPORTANT]
-> **Norca is not a drop-in replacement for Nomad.** It started from the Nomad v1.6.5 source and keeps the Nomad 1.6.5 HTTP API, so API clients and tools built against that API can talk to it. Everything else is Norca's own: the binary and CLI are `norca`, the environment variables are `NORCA_*` (also the ones injected into workloads), job files use the `.norca.hcl` suffix, the built-in DNS and the TLS and mTLS names use the `.norca` domain, and the many additions change behaviour and configuration. An existing Nomad cluster, its job files, certificates and configuration cannot be switched to Norca without changes, and Norca makes no promise of compatibility with future Nomad releases.
+> **Norca is not a drop-in replacement for Nomad.** It started from the Nomad v1.6.5 source. Its HTTP API grew out of the Nomad 1.6.5 API and many endpoints keep that shape, but it is Norca's own API, extended and changed; clients and tools written for the Nomad API are not tested with Norca. The rest is Norca's own too: the binary and CLI are `norca`, the environment variables are `NORCA_*` (also the ones injected into workloads), job files use the `.norca.hcl` suffix, the built-in DNS and the TLS and mTLS names use the `.norca` domain, and the many additions change behaviour and configuration. An existing Nomad cluster, its job files, certificates and configuration cannot be switched to Norca without changes, and Norca makes no promise of compatibility with future Nomad releases.
 
-**This project is not a product of HashiCorp or IBM and is not affiliated with, endorsed by or sponsored by them.** "Nomad", "Consul", "Vault" and "HashiCorp" are trademarks of their respective owners; they appear here only to describe the origin of the code and the interfaces Norca is compatible with. All other product names mentioned here (for example Kubernetes, Envoy, NATS, Traefik and Prometheus) are trademarks of their respective owners.
+**This project is not a product of HashiCorp or IBM and is not affiliated with, endorsed by or sponsored by them.** "Nomad", "Consul", "Vault" and "HashiCorp" are trademarks of their respective owners; they appear here only to describe the origin of the code and the software Norca works with. All other product names mentioned here (for example Kubernetes, Envoy, NATS, Traefik and Prometheus) are trademarks of their respective owners.
 
-**Note on internal identifiers:** for compatibility with the Nomad 1.6.5 HTTP API, and to allow gradual refactoring, technical identifiers in the code and its interfaces may still contain `nomad`: type and function names, CLI flags, HCL and JSON configuration parameters, HTTP API endpoints and metric names. They are kept only for functional interoperability and do not imply any association with HashiCorp, Inc. or IBM.
+**Note on internal identifiers:** because the code grew out of Nomad 1.6.5, and to allow gradual refactoring, technical identifiers in the code and its interfaces may still contain `nomad`: type and function names, CLI flags, HCL and JSON configuration parameters, HTTP API endpoints and metric names. They are technical names inherited from that code base and do not imply any association with HashiCorp, Inc. or IBM.
 
 ## Documentation
 
@@ -62,10 +62,8 @@ make dev                  # writes bin/norca and copies it to $GOBIN
 norca agent -dev          # start a development agent
 norca job init            # write an example job file
 norca job run example.norca.hcl
-norca version             # Norca v0.3.0 (Nomad API 1.6.5 compatible)
+norca version             # Norca v0.3.0
 ```
-
-The version line shows the Norca version and the Nomad version whose HTTP API Norca is compatible with. API clients and tools built against that API keep working against it.
 
 Step-by-step deployment examples (development agent, single node, three nodes, multi region): [example/](example/README.md).
 
@@ -95,9 +93,9 @@ See [rigger/README.md](rigger/README.md), the language by example in [rigger/exa
 
 The `consul` module installs the official Consul release, which this project does not distribute. Consul is licensed under BSL 1.1, which you accept at install. If you offer Norca with Consul to third parties as a service, check the BSL Additional Use Grant yourself.
 
-### Running scripts written for the Nomad CLI
+### The `nomad` alias
 
-A copy of the binary, or a symlink to it, named `nomad` (`nomad.exe` on Windows) behaves exactly like `norca`, so scripts written for the Nomad 1.6.5 CLI keep working. No such alias is shipped or installed; create it yourself if you need it, for example `ln -s "$(command -v norca)" /usr/local/bin/nomad`. Help and usage texts always say `norca`.
+A copy of the binary, or a symlink to it, named `nomad` (`nomad.exe` on Windows) behaves exactly like `norca`: the CLI does not look at the name it was started under. Norca's commands and flags are its own, so scripts written for the Nomad CLI may need changes. No such alias is shipped or installed; create it yourself if you need it, for example `ln -s "$(command -v norca)" /usr/local/bin/nomad`. Help and usage texts always say `norca`.
 
 ### Environment variables
 

@@ -29,7 +29,7 @@
   <@r.Cell @key="datacenter" data-test-client-datacenter>{{@node.datacenter}}</@r.Cell>
   <@r.Cell
     @key="version"
-    title={{if @node.norcaVersion (concat "Nomad API " @node.version " compatible") "Nomad version (the client predates Norca)"}}
+    title={{if @node.norcaVersion "Norca version" "Nomad version (the client predates Norca)"}}
     data-test-client-version
   >
     {{#if @node.norcaVersion}}{{@node.norcaVersion}}{{else}}Nomad {{@node.version}}{{/if}}

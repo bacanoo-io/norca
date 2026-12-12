@@ -21,7 +21,7 @@ export default class NodeSerializer extends ApplicationSerializer {
 
   normalize(typeHash, hash) {
     // The Norca product version (the list stubs carry this one attribute);
-    // Version is the Nomad API version the client is compatible with.
+    // Version is the version of the Nomad code base Norca derives from.
     hash.NorcaVersion = hash.Attributes?.['norca.version'] || '';
     return super.normalize(typeHash, hash);
   }

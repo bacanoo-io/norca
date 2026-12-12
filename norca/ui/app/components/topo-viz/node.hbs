@@ -21,7 +21,7 @@
       </span>
       <span class="ms-2 text-secondary" title="Node status">{{@node.node.status}}</span>
       {{#if @node.node.norcaVersion}}
-        <span class="ms-2 text-secondary" title="Norca version, Nomad API {{@node.node.version}} compatible">Norca {{@node.node.norcaVersion}}</span>
+        <span class="ms-2 text-secondary" title="Norca version">Norca {{@node.node.norcaVersion}}</span>
       {{else}}
         <span class="ms-2 text-secondary" title="Nomad version (the client predates Norca)">Nomad {{@node.node.version}}</span>
       {{/if}}

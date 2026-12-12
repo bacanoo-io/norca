@@ -65,9 +65,9 @@
         {{#if this.system.agent.norcaVersion}}
           <span
             class="norca-version text-secondary small"
-            title="Nomad API {{this.system.agent.nomadVersion}} compatible"
+            title="Norca version of the agent"
             data-test-agent-version
-          >Norca {{this.system.agent.norcaVersion}}<span class="visually-hidden"> (Nomad API {{this.system.agent.nomadVersion}} compatible)</span></span>
+          >Norca {{this.system.agent.norcaVersion}}</span>
         {{else if this.system.agent.nomadVersion}}
           {{! an agent that predates Norca reports only the Nomad version }}
           <span class="norca-version text-secondary small" title="Nomad version of the agent" data-test-agent-version>Nomad {{this.system.agent.nomadVersion}}</span>

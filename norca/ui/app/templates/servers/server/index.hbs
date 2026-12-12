@@ -17,7 +17,7 @@
           <g.Item @title="Datacenter"><span data-test-datacenter>{{this.model.datacenter}}</span></g.Item>
           <g.Item @title="Region"><span data-test-region>{{or this.model.region "–"}}</span></g.Item>
           <g.Item @title="Version">
-            <span data-test-version title={{if this.model.norcaVersion (concat "Nomad API " this.model.version " compatible")}}>
+            <span data-test-version>
               {{#if this.model.norcaVersion}}Norca {{this.model.norcaVersion}}{{else}}Nomad {{this.model.version}}{{/if}}
             </span>
           </g.Item>

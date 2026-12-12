@@ -581,9 +581,10 @@ type agentSelf struct {
 	Member Member                       `json:"member,omitempty"`
 	Stats  map[string]map[string]string `json:"stats"`
 
-	// NorcaVersion is the Norca product version of the agent and
-	// NomadVersion the Nomad API version it is compatible with. Both are
-	// set on client-only agents too, which have no member.
+	// NorcaVersion is the Norca product version of the agent. NomadVersion
+	// is the version of the Nomad code base Norca derives from, which
+	// internal feature gates compare against; it is not a compatibility
+	// promise. Both are set on client-only agents too, which have no member.
 	NorcaVersion string `json:"norca_version"`
 	NomadVersion string `json:"nomad_version"`
 }

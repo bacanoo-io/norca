@@ -19,24 +19,25 @@ func TestFullVersionNumber(t *testing.T) {
 		{
 			name: "release",
 			info: VersionInfo{Version: "1.6.5"},
-			exp:  "Norca v" + NorcaVersion + " (Nomad API 1.6.5 compatible)",
+			exp:  "Norca v" + NorcaVersion,
 		},
 		{
-			name: "prerelease and metadata",
+			// The Nomad base version is internal and never printed.
+			name: "prerelease and metadata not printed",
 			info: VersionInfo{Version: "1.6.5", VersionPrerelease: "dev", VersionMetadata: "ent"},
-			exp:  "Norca v" + NorcaVersion + " (Nomad API 1.6.5-dev+ent compatible)",
+			exp:  "Norca v" + NorcaVersion,
 		},
 		{
 			name: "build date and revision",
 			info: VersionInfo{Version: "1.6.5", BuildDate: built, Revision: "abc123"},
 			rev:  true,
-			exp: "Norca v" + NorcaVersion + " (Nomad API 1.6.5 compatible)\n" +
+			exp: "Norca v" + NorcaVersion + "\n" +
 				"BuildDate 2026-10-24T12:00:00Z\nRevision abc123",
 		},
 		{
 			name: "revision omitted",
 			info: VersionInfo{Version: "1.6.5", Revision: "abc123"},
-			exp:  "Norca v" + NorcaVersion + " (Nomad API 1.6.5 compatible)",
+			exp:  "Norca v" + NorcaVersion,
 		},
 	}
 	for _, tc := range cases {

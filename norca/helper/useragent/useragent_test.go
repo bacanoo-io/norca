@@ -11,11 +11,10 @@ import (
 func TestUserAgent(t *testing.T) {
 	norcaVersionFunc = func() string { return "0.9.1" }
 	rt = "go5.0"
-	versionFunc = func() string { return "1.2.3" }
 
 	act := String()
 
-	exp := "Norca/0.9.1 (Nomad API 1.2.3; go5.0)"
+	exp := "Norca/0.9.1 (go5.0)"
 	if exp != act {
 		t.Errorf("expected %q to be %q", act, exp)
 	}

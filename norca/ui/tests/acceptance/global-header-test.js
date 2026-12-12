@@ -46,17 +46,15 @@ module('Acceptance | global header', function (hooks) {
     assert.equal(Layout.navbar.end.vaultLink.link, 'http://localhost:8200/ui');
   });
 
-  test('the menu shows the Norca version with the Nomad API version', async function (assert) {
+  test('the menu shows only the Norca version', async function (assert) {
     server.create('agent');
 
     await visit('/');
 
+    assert.dom('[data-test-agent-version]').hasText('Norca 0.1.0');
     assert
       .dom('[data-test-agent-version]')
-      .hasText('Norca 0.1.0 (Nomad API 1.1.0-dev+ent compatible)');
-    assert
-      .dom('[data-test-agent-version]')
-      .hasAttribute('title', 'Nomad API 1.1.0-dev+ent compatible');
+      .hasAttribute('title', 'Norca version of the agent');
   });
 
   test('an agent that predates Norca shows its Nomad version', async function (assert) {

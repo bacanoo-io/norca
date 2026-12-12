@@ -39,7 +39,7 @@
   </@r.Cell>
   <@r.Cell
     @key="version"
-    title={{if @agent.norcaVersion (concat "Nomad API " @agent.version " compatible") "Nomad version (the server predates Norca)"}}
+    title={{if @agent.norcaVersion "Norca version" "Nomad version (the server predates Norca)"}}
     data-test-server-version
   >
     {{#if @agent.norcaVersion}}{{@agent.norcaVersion}}{{else}}Nomad {{@agent.version}}{{/if}}

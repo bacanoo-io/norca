@@ -11,8 +11,8 @@ import (
 )
 
 // norcaVersionTag is the Serf tag carrying a server's Norca product version.
-// The "build" tag keeps the Nomad compatibility version, which Nomad's own
-// feature gates compare against.
+// The "build" tag keeps the version of the Nomad code base Norca derives
+// from, which the inherited feature gates compare against.
 const norcaVersionTag = "norca_vsn"
 
 // minNorcaFeaturesVersion is the minimum Norca version required before any

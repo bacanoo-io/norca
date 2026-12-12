@@ -31,9 +31,9 @@ var (
 	VersionMetadata = ""
 
 	// NorcaVersion is the Norca product version. Version above remains the
-	// Nomad version this build is API and protocol compatible with, because
-	// Nomad's own feature gates and external API clients compare against it.
-	// Norca-specific features gate on NorcaVersion instead.
+	// version of the Nomad code base Norca derives from, because the
+	// internal feature gates inherited from it compare against it; it is not
+	// a compatibility promise. Norca-specific features gate on NorcaVersion.
 	NorcaVersion = "0.3.0"
 )
 
@@ -93,12 +93,12 @@ func (c *VersionInfo) VersionNumber() string {
 }
 
 // FullVersionNumber returns the human readable version of the product, e.g.
-// "Norca v0.1.0 (Nomad API 1.6.5 compatible)", followed by the build date and,
-// if rev is true, the revision on separate lines.
+// "Norca v0.1.0", followed by the build date and, if rev is true, the
+// revision on separate lines.
 func (c *VersionInfo) FullVersionNumber(rev bool) string {
 	var versionString bytes.Buffer
 
-	fmt.Fprintf(&versionString, "Norca v%s (Nomad API %s compatible)", NorcaVersion, c.VersionNumber())
+	fmt.Fprintf(&versionString, "Norca v%s", NorcaVersion)
 
 	if !c.BuildDate.IsZero() {
 		fmt.Fprintf(&versionString, "\nBuildDate %s", c.BuildDate.Format(time.RFC3339))
