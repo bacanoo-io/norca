@@ -893,7 +893,7 @@ func writeFederationVersion(t *testing.T, js jetstream.JetStream) structs.Federa
 // below its own.
 func behindLog(origin string, version, own uint64) string {
 	return fmt.Sprintf("federation: the new origin %s is at version %d, below this region's %d: "+
-		"publish on %s until it reaches %d, or move the origin back", origin, version, own, origin, own)
+		"publish on %s until it reaches %d", origin, version, own, origin, own)
 }
 
 // The origin moves from eu to us while the copy of us lags: us takes over
@@ -1102,6 +1102,9 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	must.False(t, gate())
 	must.False(t, gate())
 	must.Eq(t, 1, errorLines(behindLog("eu", 2, 3)))
+	// Moving the origin back is no way out: the old origin of the other
+	// region would wait for it forever, so the log does not advise it.
+	must.Eq(t, 0, errorLines("origin back"))
 	// No version: the new origin is at version 0.
 	setMeta("2", "")
 	must.False(t, gate())

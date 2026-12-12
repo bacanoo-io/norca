@@ -1136,12 +1136,13 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // origin is a procedure of a later phase (origin check). The version keeps the
 // sources while the new origin promoted a copy that lagged behind this
 // region's: they hold versions the new origin lacks, until it publishes up to
-// this region's version, or the block moves the origin back.
+// this region's version.
 //
 // Otherwise the sources are kept, and why is logged once per change of what
 // the new origin answers (noteOldOriginState): at error level when it answers
 // without an epoch or with one that is not above, with a version that does
-// not parse, or with one below this region's (naming both ways out), at debug
+// not parse, or with one below this region's (naming the version to publish
+// up to on the new origin), at debug
 // level when it is not reachable. An error or no answer never discards. A
 // region whose KV_fed-config is a mirror already, or missing, is no old
 // origin: the gate of the mirrors decides (federationPass.sourceReady). The
@@ -1224,7 +1225,7 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if version < ownVersion {
 		if s.noteOldOriginState(fmt.Sprintf("behind/%s/%d/%d", newOrigin, version, ownVersion)) {
 			s.logger.Error(fmt.Sprintf("federation: the new origin %s is at version %d, below this region's %d: "+
-				"publish on %s until it reaches %d, or move the origin back", newOrigin, version, ownVersion, newOrigin, ownVersion),
+				"publish on %s until it reaches %d", newOrigin, version, ownVersion, newOrigin, ownVersion),
 				"origin", newOrigin, "origin_epoch", epoch, "origin_version", version, "epoch", own, "version", ownVersion)
 		}
 		return false, nil
