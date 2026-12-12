@@ -97,7 +97,7 @@ type RiggerStackRequest struct {
 	PruneGuarded bool
 	// FederationObject names the package object a federation run applies,
 	// <epoch>.<version>-<digest> (structs.FederationObjectName); only with
-	// Federation.
+	// Federation. The operation records it (RiggerOperationSpec).
 	FederationObject string
 	structs.WriteRequest
 }
@@ -774,7 +774,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
 			Prune: args.Prune, Adopt: args.Adopt, Federation: args.Federation, PruneGuarded: args.PruneGuarded,
-			RequestedBy: s.tokenAccessor(args),
+			FederationObject: args.FederationObject, RequestedBy: s.tokenAccessor(args),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,

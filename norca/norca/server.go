@@ -557,8 +557,8 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		aclCache:                aclCache,
 		workersEventCh:          make(chan interface{}, 1),
 		federation:              newFederationState(config.Federation),
-		federationPins:          noFederationPins{},
 	}
+	s.federationPins = riggerFederationPins{srv: s}
 	s.federationPromotionHook = federationEventHook{s: s}
 	if config.federationPromotionHook != nil {
 		s.federationPromotionHook = config.federationPromotionHook

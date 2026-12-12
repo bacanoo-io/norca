@@ -64,6 +64,7 @@ const riggerOperationKindSchema = `{
         "adopt": {"type": "boolean"},
         "federation": {"type": "boolean"},
         "pruneGuarded": {"type": "boolean"},
+        "federationObject": {"type": "string"},
         "requestedBy": {"type": "string"}
       },
       "additionalProperties": false
@@ -137,6 +138,10 @@ type RiggerOperationSpec struct {
 	// PruneGuarded is set for a federation run that makes the deletions and
 	// changes that stop work (RiggerStackRequest.PruneGuarded).
 	PruneGuarded bool `json:"pruneGuarded,omitempty"`
+	// FederationObject is the package object a federation run applies
+	// (RiggerStackRequest.FederationObject). That of the newest successful
+	// apply is the one the pruning keeps (riggerFederationPins).
+	FederationObject string `json:"federationObject,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
 }

@@ -154,6 +154,9 @@ type RiggerOperationSpec struct {
 	// PruneGuarded is set for a federation run that makes the deletions and
 	// changes that stop work.
 	PruneGuarded bool `json:"pruneGuarded,omitempty"`
+	// FederationObject is the package object a federation run applies,
+	// <epoch>.<version>-<digest>.
+	FederationObject string `json:"federationObject,omitempty"`
 }
 
 // RiggerOperationStatus is how an operation went: Phase is Running,

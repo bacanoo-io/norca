@@ -29,18 +29,11 @@ const federationKeepVersions = 10
 const federationPruneDefault = time.Minute
 
 // FederationPins names the package objects the pruning must keep besides the
-// newest ten, for example the pair a region has applied and may heal from.
+// newest ten, for example the pair a region has applied and may heal from
+// (riggerFederationPins). An error stops the pass before anything is removed.
 type FederationPins interface {
 	// PinnedFederationObjects returns the names of the pinned objects.
 	PinnedFederationObjects(ctx context.Context) ([]string, error)
-}
-
-// noFederationPins pins nothing.
-type noFederationPins struct{}
-
-// PinnedFederationObjects returns no object.
-func (noFederationPins) PinnedFederationObjects(context.Context) ([]string, error) {
-	return nil, nil
 }
 
 // pruneFederationLoop prunes the packages and the history every
