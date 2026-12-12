@@ -2,7 +2,7 @@ module github.com/bacanoo-io/norca/norca/api
 
 go 1.27
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 require (
 	github.com/docker/go-units v0.5.0

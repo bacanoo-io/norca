@@ -2,7 +2,7 @@ module github.com/bacanoo-io/norca/norca/controller
 
 go 1.27
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 // The SDK uses only the API module of the fork; never the main Nomad module.
 replace github.com/bacanoo-io/norca/norca/api => ../api

@@ -2,7 +2,7 @@ module github.com/bacanoo-io/norca/norca/helper/resourcespec
 
 go 1.27
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 // The api and externalspec modules are in this repository.
 replace (

@@ -326,14 +326,14 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [go.opentelemetry.io/otel/trace](#go-go-opentelemetry-io-otel-trace-v1-44-0) | v1.44.0 | Apache-2.0 AND BSD-3-Clause | norca |
 | [go.opentelemetry.io/proto/otlp](#go-go-opentelemetry-io-proto-otlp-v1-10-0) | v1.10.0 | Apache-2.0 | norca |
 | [go.yaml.in/yaml/v3](#go-go-yaml-in-yaml-v3-v3-0-5) | v3.0.5 | Apache-2.0 AND MIT | norca |
-| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-58-0) | v0.58.0 | BSD-3-Clause | norca |
+| [golang.org/x/crypto](#go-golang-org-x-crypto-v0-60-0) | v0.60.0 | BSD-3-Clause | norca |
 | [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20240823005443-9b4947da3948) | v0.0.0-20240823005443-9b4947da3948 | BSD-3-Clause | norca |
-| [golang.org/x/net](#go-golang-org-x-net-v0-60-0) | v0.60.0 | BSD-3-Clause | norca |
+| [golang.org/x/net](#go-golang-org-x-net-v0-64-0) | v0.64.0 | BSD-3-Clause | norca |
 | [golang.org/x/oauth2](#go-golang-org-x-oauth2-v0-36-0) | v0.36.0 | BSD-3-Clause | norca |
-| [golang.org/x/sync](#go-golang-org-x-sync-v0-24-0) | v0.24.0 | BSD-3-Clause | norca |
+| [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause | norca |
 | [golang.org/x/sys](#go-golang-org-x-sys-v0-50-0) | v0.50.0 | BSD-3-Clause | norca |
-| [golang.org/x/term](#go-golang-org-x-term-v0-47-0) | v0.47.0 | BSD-3-Clause | norca |
-| [golang.org/x/text](#go-golang-org-x-text-v0-43-0) | v0.43.0 | BSD-3-Clause | norca |
+| [golang.org/x/term](#go-golang-org-x-term-v0-48-0) | v0.48.0 | BSD-3-Clause | norca |
+| [golang.org/x/text](#go-golang-org-x-text-v0-44-0) | v0.44.0 | BSD-3-Clause | norca |
 | [golang.org/x/time](#go-golang-org-x-time-v0-16-0) | v0.16.0 | BSD-3-Clause | norca |
 | [google.golang.org/api](#go-google-golang-org-api-v0-278-0) | v0.278.0 | BSD-3-Clause | norca |
 | [google.golang.org/genproto](#go-google-golang-org-genproto-v0-0-0-20260319201613-d00831a3d3e7) | v0.0.0-20260319201613-d00831a3d3e7 | Apache-2.0 | norca |
@@ -4140,9 +4140,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-<a id="go-golang-org-x-crypto-v0-58-0"></a>
+<a id="go-golang-org-x-crypto-v0-60-0"></a>
 
-### golang.org/x/crypto v0.58.0
+### golang.org/x/crypto v0.60.0
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -4156,9 +4156,9 @@ limitations under the License.
 - Used in: norca
 - `LICENSE`: [license text 1](#license-text-1)
 
-<a id="go-golang-org-x-net-v0-60-0"></a>
+<a id="go-golang-org-x-net-v0-64-0"></a>
 
-### golang.org/x/net v0.60.0
+### golang.org/x/net v0.64.0
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -4172,9 +4172,9 @@ limitations under the License.
 - Used in: norca
 - `LICENSE`: [license text 1](#license-text-1)
 
-<a id="go-golang-org-x-sync-v0-24-0"></a>
+<a id="go-golang-org-x-sync-v0-25-0"></a>
 
-### golang.org/x/sync v0.24.0
+### golang.org/x/sync v0.25.0
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -4188,17 +4188,17 @@ limitations under the License.
 - Used in: norca
 - `LICENSE`: [license text 1](#license-text-1)
 
-<a id="go-golang-org-x-term-v0-47-0"></a>
+<a id="go-golang-org-x-term-v0-48-0"></a>
 
-### golang.org/x/term v0.47.0
+### golang.org/x/term v0.48.0
 
 - License: BSD-3-Clause
 - Used in: norca
 - `LICENSE`: [license text 1](#license-text-1)
 
-<a id="go-golang-org-x-text-v0-43-0"></a>
+<a id="go-golang-org-x-text-v0-44-0"></a>
 
-### golang.org/x/text v0.43.0
+### golang.org/x/text v0.44.0
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -11929,7 +11929,7 @@ The Apache Software Foundation (https://www.apache.org/).
 
 ### License text 1
 
-Used by: Go standard library , filippo.io/hpke v0.4.0, golang.org/x/crypto v0.58.0, golang.org/x/exp v0.0.0-20240823005443-9b4947da3948, golang.org/x/net v0.60.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.24.0, golang.org/x/sys v0.50.0, golang.org/x/term v0.47.0, golang.org/x/text v0.43.0, golang.org/x/time v0.16.0
+Used by: Go standard library , filippo.io/hpke v0.4.0, golang.org/x/crypto v0.60.0, golang.org/x/exp v0.0.0-20240823005443-9b4947da3948, golang.org/x/net v0.64.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.25.0, golang.org/x/sys v0.50.0, golang.org/x/term v0.48.0, golang.org/x/text v0.44.0, golang.org/x/time v0.16.0
 
 ```text
 Copyright 2009 The Go Authors.

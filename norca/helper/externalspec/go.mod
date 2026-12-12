@@ -2,7 +2,7 @@ module github.com/bacanoo-io/norca/norca/helper/externalspec
 
 go 1.27
 
-toolchain go1.27.3
+toolchain go1.27.5
 
 // The api module is in this repository.
 replace github.com/bacanoo-io/norca/norca/api => ../../api
