@@ -66,8 +66,9 @@ func (h *recordingPromotionHook) Calls() []promotionCall {
 
 // startPromotionServer starts a server of the region us with the federation
 // block, its loops off and a recording promotion hook, and returns it with a
-// JetStream connection into the account FEDERATION and the hook.
-func startPromotionServer(t *testing.T, fed *config.FederationConfig) (*Server, jetstream.JetStream, *recordingPromotionHook) {
+// JetStream connection into the account FEDERATION and the hook. The options
+// change the configuration after that.
+func startPromotionServer(t *testing.T, fed *config.FederationConfig, opts ...func(*Config)) (*Server, jetstream.JetStream, *recordingPromotionHook) {
 	t.Helper()
 	hook := &recordingPromotionHook{}
 	enable := enableFederation(t, fed)
@@ -76,6 +77,9 @@ func startPromotionServer(t *testing.T, fed *config.FederationConfig) (*Server, 
 		c.Region = "us"
 		c.federationLoopsOff = true
 		c.federationPromotionHook = hook
+		for _, opt := range opts {
+			opt(c)
+		}
 	})
 	t.Cleanup(cleanup)
 	testutil.WaitForLeader(t, s.RPC)
@@ -94,7 +98,7 @@ func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]st
 		return err == nil, err
 	})
 	lineage := uuid.Generate()
-	must.NoError(t, writeFederationLineage(t.Context(), js, lineage))
+	must.NoError(t, writeFederationLineage(t.Context(), js, lineage, hclog.NewNullLogger()))
 	return lineage
 }
 
@@ -630,6 +634,75 @@ func TestFederation_CapacityMeta(t *testing.T) {
 		must.False(t, ok, must.Sprintf("%s on the capacity of an empty mirror: %v", key, meta))
 	}
 	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
+}
+
+// The origin writes the lineage its KV_fed-config records over a key lineage
+// that holds another value, one that is no lineage or another lineage, and
+// logs it. A config that holds messages and records no lineage gets a new
+// one, which is logged; a config made fresh gets its lineage silently.
+func TestFederation_LineageKeyRepaired(t *testing.T) {
+	ci.Parallel(t)
+
+	const (
+		repairedMsg = "federation: the lineage key of the config held another value, wrote the recorded lineage over it"
+		madeMsg     = "federation: making a new lineage for a config that holds messages"
+	)
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+	s, js, _ := startPromotionServer(t, fed, func(c *Config) {
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	ctx := t.Context()
+	reconcile := func() {
+		t.Helper()
+		waitBus(t, func() (bool, error) {
+			err := s.reconcileFederation(ctx, js, fed)
+			return err == nil, err
+		})
+	}
+	lineage := func() string {
+		t.Helper()
+		configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+		must.NoError(t, err)
+		l, err := federationLineage(ctx, configStream)
+		must.NoError(t, err)
+		return l
+	}
+	logged := func(msg string) int { return strings.Count(logs.String(), msg) }
+
+	reconcile()
+	recorded := lineage()
+	must.True(t, helper.IsUUID(recorded), must.Sprintf("the lineage %q", recorded))
+	must.Eq(t, 0, logged(madeMsg))
+
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	for i, value := range []string{jetStreamAPIAnswer, uuid.Generate()} {
+		_, err = kv.Put(ctx, structs.FederationLineageKey, []byte(value))
+		must.NoError(t, err)
+		reconcile()
+		must.Eq(t, recorded, lineage(), must.Sprintf("after %q", value))
+		must.Eq(t, i+1, logged(repairedMsg))
+	}
+	// A pass that finds the recorded lineage writes nothing.
+	reconcile()
+	must.Eq(t, 2, logged(repairedMsg))
+
+	// A config with a pointer that records no lineage and holds none.
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{
+		Epoch: 1, Version: 7, Digest: d, Object: structs.FederationObjectName(1, 7, d),
+	})
+	must.NoError(t, updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationLineage)
+	}))
+	must.NoError(t, kv.Purge(ctx, structs.FederationLineageKey))
+	reconcile()
+	fresh := lineage()
+	must.True(t, helper.IsUUID(fresh), must.Sprintf("the lineage %q", fresh))
+	must.NotEq(t, recorded, fresh)
+	must.Eq(t, 1, logged(madeMsg))
+	must.Eq(t, 2, logged(repairedMsg))
 }
 
 // mirrorOf returns the API prefix and the creation time of a stream of the

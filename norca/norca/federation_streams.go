@@ -117,8 +117,8 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // above every epoch the listed regions report when the region takes the
 // origin back (raiseFederationEpochIfBack); once both are sources, every pass
 // finishes a promotion that a crash interrupted, or a raise
-// (finishFederationPromotion). A capacity or
-// registry stream of the region that is a mirror is left alone and logged.
+// (finishFederationPromotion). A capacity or registry stream of the region
+// that is a mirror is left alone and logged.
 //
 // Every other stream of the list is a mirror of the stream of its source's
 // region (ensureFederationMirror): in a spoke the packages and the config of
@@ -133,11 +133,10 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 // The capacity source of the region carries the epoch recorded on its
 // KV_fed-config and the version of its pointer while that stream is a source,
-// and the lineage of that copy of fed-config always
-// (syncFederationCapacityMeta): an old origin reads them to tell that the new
-// origin holds a copy of its config, has promoted it and caught up with its
-// own version, and an origin taking the role back to tell which epochs to
-// raise above.
+// and always the lineage of that copy (syncFederationCapacityMeta): an old
+// origin reads them to tell that the new origin holds a copy of its config,
+// has promoted it and caught up with its own version, and an origin taking
+// the role back to tell which epochs to raise above.
 //
 // Every stream the region is the source of, whatever the block names as the
 // origin, holds one durable per other listed region, which that region's
@@ -199,7 +198,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 				originErr = s.ensureFederationOriginStream(ctx, js, cfg, spec, replicas, pass)
 			}
 		default:
-			_, err := ensureFederationSource(ctx, js, spec, replicas)
+			_, err := ensureFederationSource(ctx, js, spec, replicas, s.logger)
 			switch {
 			case errors.Is(err, errFederationMirror):
 				s.logger.Warn("federation: the stream of the region is a mirror, leaving it", "stream", spec.Name)
@@ -601,7 +600,10 @@ func isFederationOriginStream(name string) bool {
 // (structs.FederationLineageKey), which the mirrors carry and a promotion
 // keeps, so a region tells the copies of this config from those of another
 // (raiseFederationEpochIfBack, oldOriginMayDiscard). An existing
-// KV_fed-config without one gets one too (keepFederationLineage).
+// KV_fed-config without one gets one too, and a key that holds another value
+// than the lineage recorded gets that lineage back (keepFederationLineage).
+// The repair, and a lineage made for a config that holds messages, are logged
+// to logger.
 //
 // A capacity or registry source carries a generation in its metadata
 // (MetaFederationGeneration): a new UUID when it is made, so a
@@ -609,7 +611,7 @@ func isFederationOriginStream(name string) bool {
 // source its mirrors follow. An existing source without one (made before
 // generations, or carried over from such a store) gets one; one that has it
 // keeps it.
-func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int) (jetstream.Stream, error) {
+func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int, logger log.Logger) (jetstream.Stream, error) {
 	generated := !isFederationOriginStream(spec.Name)
 	stream, err := js.Stream(ctx, spec.Name)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
@@ -631,7 +633,7 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 			return nil, fmt.Errorf("creating the federation stream %s: %w", spec.Name, err)
 		}
 		if lineage != "" {
-			if err := writeFederationLineage(ctx, js, lineage); err != nil {
+			if err := writeFederationLineage(ctx, js, lineage, logger); err != nil {
 				return nil, err
 			}
 		}
@@ -646,7 +648,7 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 		return stream, fmt.Errorf("federation stream %s: %w", spec.Name, errFederationMirror)
 	}
 	if spec.Name == bus.FederationConfigStream {
-		if err := keepFederationLineage(ctx, js, stream); err != nil {
+		if err := keepFederationLineage(ctx, js, stream, logger); err != nil {
 			return nil, err
 		}
 	}
@@ -1558,15 +1560,27 @@ func federationLineage(ctx context.Context, configStream jetstream.Stream) (stri
 // config gets, so every copy that holds any key holds it. Such a config is
 // fresh and gets a new lineage, recorded in the metadata first (the
 // configuration is read again right before the update, and one that records
-// a lineage by then keeps it), so every leader writes the same one.
-func keepFederationLineage(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream) error {
+// a lineage by then keeps it), so every leader writes the same one. A config
+// that holds messages should hold a lineage already: making one for it is
+// logged.
+//
+// A key that holds another value than the lineage the metadata records, one
+// that is no lineage (e.g. a JetStream API answer that reached the key) or
+// another lineage, is written over with the recorded one
+// (writeFederationLineage). A key that holds a lineage while the metadata
+// records none is the lineage of a promoted mirror and is kept.
+func keepFederationLineage(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream, logger log.Logger) error {
 	lineage, err := federationLineage(ctx, configStream)
-	if err != nil || lineage != "" {
+	if err != nil {
 		return err
 	}
-	if !helper.IsUUID(configStream.CachedInfo().Config.Metadata[bus.MetaFederationLineage]) {
+	recorded := configStream.CachedInfo().Config.Metadata[bus.MetaFederationLineage]
+	if lineage != "" && (lineage == recorded || !helper.IsUUID(recorded)) {
+		return nil
+	}
+	if !helper.IsUUID(recorded) {
 		fresh := uuid.Generate()
-		if _, err := updateFederationStreamIf(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) bool {
+		stored, err := updateFederationStreamIf(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) bool {
 			if c.Mirror != nil || helper.IsUUID(c.Metadata[bus.MetaFederationLineage]) {
 				return false
 			}
@@ -1575,8 +1589,13 @@ func keepFederationLineage(ctx context.Context, js jetstream.JetStream, configSt
 			}
 			c.Metadata[bus.MetaFederationLineage] = fresh
 			return true
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("recording a federation lineage: %w", err)
+		}
+		if msgs := configStream.CachedInfo().State.Msgs; stored && msgs > 0 {
+			logger.Warn("federation: making a new lineage for a config that holds messages",
+				"stream", bus.FederationConfigStream, "messages", msgs, "lineage", fresh)
 		}
 		configStream, err = js.Stream(ctx, bus.FederationConfigStream)
 		if err != nil {
@@ -1587,19 +1606,44 @@ func keepFederationLineage(ctx context.Context, js jetstream.JetStream, configSt
 	if configStream.CachedInfo().Config.Mirror != nil || !helper.IsUUID(made) {
 		return nil
 	}
-	return writeFederationLineage(ctx, js, made)
+	return writeFederationLineage(ctx, js, made, logger)
 }
 
-// writeFederationLineage writes the key lineage of the source of fed-config
-// once: a key that holds a value already is left as it is.
-func writeFederationLineage(ctx context.Context, js jetstream.JetStream, lineage string) error {
+// writeFederationLineage writes lineage, the lineage the origin's
+// KV_fed-config records, on the key lineage of the source of fed-config: a
+// key that holds it already is left as it is, and a key that holds another
+// value is written over at its revision, which is logged.
+func writeFederationLineage(ctx context.Context, js jetstream.JetStream, lineage string, logger log.Logger) error {
 	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
 	if err != nil {
 		return fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err)
 	}
-	if _, err := kv.Create(ctx, structs.FederationLineageKey, []byte(lineage)); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	_, err = kv.Create(ctx, structs.FederationLineageKey, []byte(lineage))
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, jetstream.ErrKeyExists) {
 		return fmt.Errorf("writing the federation lineage: %w", err)
 	}
+	entry, err := kv.Get(ctx, structs.FederationLineageKey)
+	if err != nil {
+		return fmt.Errorf("reading the federation lineage: %w", err)
+	}
+	found := string(entry.Value())
+	if found == lineage {
+		return nil
+	}
+	if _, err := kv.Update(ctx, structs.FederationLineageKey, []byte(lineage), entry.Revision()); err != nil {
+		return fmt.Errorf("writing the federation lineage over another value: %w", err)
+	}
+	args := []any{"lineage", lineage, "revision", entry.Revision()}
+	// Another lineage is said; a value that is none may be long.
+	if helper.IsUUID(found) {
+		args = append(args, "found", found)
+	} else {
+		args = append(args, "found_bytes", len(found))
+	}
+	logger.Warn("federation: the lineage key of the config held another value, wrote the recorded lineage over it", args...)
 	return nil
 }
 
@@ -1696,7 +1740,7 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 // before it becomes the origin is a procedure of a later phase (origin
 // check).
 func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, spec bus.FederationStreamSpec, replicas int, pass *federationPass) error {
-	stream, err := ensureFederationSource(ctx, js, spec, replicas)
+	stream, err := ensureFederationSource(ctx, js, spec, replicas, s.logger)
 	if err == nil && spec.Name == bus.FederationConfigStream {
 		_, err = s.raiseFederationEpochIfBack(ctx, js, cfg, stream, pass)
 		return err

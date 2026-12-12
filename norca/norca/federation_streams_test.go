@@ -196,7 +196,7 @@ func TestFederation_UpdateKeepsMetadata(t *testing.T) {
 
 	specs := bus.FederationStreamSpecs("eu", []string{"eu"})
 	waitBus(t, func() (bool, error) {
-		_, err := ensureFederationSource(t.Context(), js, specs[1], 1)
+		_, err := ensureFederationSource(t.Context(), js, specs[1], 1, s.logger)
 		return err == nil, err
 	})
 
@@ -211,7 +211,7 @@ func TestFederation_UpdateKeepsMetadata(t *testing.T) {
 	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
 
 	// A second pass changes nothing, and a mirror is reported, not touched.
-	_, err = ensureFederationSource(t.Context(), js, specs[1], 1)
+	_, err = ensureFederationSource(t.Context(), js, specs[1], 1, s.logger)
 	must.NoError(t, err)
 	mirror := bus.FederationStreamSpec{
 		Name:         "FED_CAPACITY_us",
@@ -220,7 +220,7 @@ func TestFederation_UpdateKeepsMetadata(t *testing.T) {
 	}
 	_, err = js.CreateStream(t.Context(), mirror.MirrorConfig("eu", 1))
 	must.NoError(t, err)
-	_, err = ensureFederationSource(t.Context(), js, mirror, 1)
+	_, err = ensureFederationSource(t.Context(), js, mirror, 1, s.logger)
 	must.ErrorIs(t, err, errFederationMirror)
 }
 
@@ -534,7 +534,7 @@ func TestFederation_DurableConfigOwnedBySource(t *testing.T) {
 			continue
 		}
 		waitBus(t, func() (bool, error) {
-			_, err := ensureFederationSource(ctx, js, spec, 1)
+			_, err := ensureFederationSource(ctx, js, spec, 1, s.logger)
 			return err == nil, err
 		})
 	}
