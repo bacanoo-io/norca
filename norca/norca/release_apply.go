@@ -477,9 +477,11 @@ func claimConflicts(aclObj *acl.ACL, resources []*structs.ReleaseResource, other
 // names in the order of resources (unownedName). Such a run takes them only
 // with takeOwnership: a federation that joins a region with configuration
 // of its own does not take that configuration silently. Hooks are never
-// owned. Only resources the caller may read or write are checked, so that
-// the answer tells nothing about the others; the apply refuses those
-// anyway.
+// owned. An apply checks only resources the caller may read or write, so
+// that the answer tells nothing about the others; it refuses those anyway.
+// A dry run checks only resources the caller may read, as its plan compares
+// only those (PK-3): it does not tell whether a Variables entry the caller
+// may only write exists. The apply checks that one.
 func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl.ACL, in *applyInput,
 	resources []*structs.ReleaseResource, owners, tenants map[string]string) (map[string]bool, []string, error) {
 
@@ -489,7 +491,8 @@ func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl
 	unowned := map[string]bool{}
 	var names []string
 	for _, res := range resources {
-		if res.IsHook() || !allowReleaseResourceRead(aclObj, res) && !allowReleaseResourceApply(aclObj, res) {
+		visible := allowReleaseResourceRead(aclObj, res) || !in.dryRun && allowReleaseResourceApply(aclObj, res)
+		if res.IsHook() || !visible {
 			continue
 		}
 		ref := res.Ref()

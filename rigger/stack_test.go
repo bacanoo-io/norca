@@ -1428,4 +1428,33 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 			t.Errorf("%s was applied without Federation", rp.Release.Name)
 		}
 	}
+
+	// A release of another stack names both: the release first.
+	f = newFakeCluster()
+	db := host.ReleaseRef{Namespace: testNamespace, Name: "db"}
+
+	if _, err := f.Apply(t.Context(), host.ApplyRequest{Release: db, Owner: "apps/other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	e, err = rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan = planOf(t, e, stackFiles(twoReleases), nil)
+
+	if got, both := plan.Releases[0].TakesOver, "the stack apps/other; "+want; got != both {
+		t.Errorf("plan of db takes over %q, want %q", got, both)
+	}
+
+	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), "apps/other") {
+		t.Errorf("CheckAdopt(false) = %v, want %v naming apps/other", err, rigger.ErrAdoptNeeded)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	checkTakenOver(t, f, db, 2, true, true)
 }

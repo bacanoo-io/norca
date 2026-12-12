@@ -149,8 +149,13 @@ func TestPlanOf_NotChecked(t *testing.T) {
 	}
 }
 
+// unchanged is the action of a change the servers would not make.
+const unchanged = "unchanged"
+
 // The answer of a dry run keeps what the servers say of the release: their
-// warnings, and the namespace and the owning release of a change.
+// warnings, and the namespace and the owning release of a change. An
+// unchanged resource of another release is kept, as the apply takes it over;
+// another unchanged one is left out.
 func TestPlanOf_WarningsAndOwners(t *testing.T) {
 	t.Parallel()
 
@@ -161,6 +166,8 @@ func TestPlanOf_WarningsAndOwners(t *testing.T) {
 		Changes: []*api.ReleaseResourceChange{
 			{Type: string(resource.KindJob), Namespace: dataNamespace, Name: "db", Action: string(host.ActionUpdate), Owner: owner},
 			{Type: string(resource.KindACLPolicy), Name: "db-read", Action: string(host.ActionCreate)},
+			{Type: string(resource.KindJob), Namespace: dataNamespace, Name: cacheName, Action: unchanged, Owner: owner},
+			{Type: string(resource.KindACLPolicy), Name: "db-write", Action: unchanged},
 		},
 	}
 
@@ -173,6 +180,7 @@ func TestPlanOf_WarningsAndOwners(t *testing.T) {
 	want := []host.Change{
 		{Kind: resource.KindJob, Namespace: dataNamespace, Name: "db", Action: host.ActionUpdate, Owner: owner},
 		{Kind: resource.KindACLPolicy, Name: "db-read", Action: host.ActionCreate},
+		{Kind: resource.KindJob, Namespace: dataNamespace, Name: cacheName, Action: unchanged, Owner: owner},
 	}
 
 	if len(plan.Changes) != len(want) {
@@ -270,8 +278,6 @@ func TestFederation_MappedBothWays(t *testing.T) {
 			t.Errorf("Federation %v, PruneGuarded %v; want %v, %v", out.Federation, out.PruneGuarded, in.Federation, in.PruneGuarded)
 		}
 	}
-
-	const unchanged = "unchanged"
 
 	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
 		{Type: string(resource.KindNamespace), Name: "team", Action: unchanged, Unowned: true},

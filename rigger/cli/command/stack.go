@@ -691,7 +691,7 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 		}
 
 		if r.TakesOver != "" {
-			action += " (takes it over from " + r.TakesOver + ", with --adopt)"
+			action += " (takes over: " + r.TakesOver + "; with --adopt)"
 		}
 
 		// A disabled release the stack installed before stays as it is.

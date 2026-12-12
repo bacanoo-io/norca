@@ -36,7 +36,11 @@ type ApplyOptions struct {
 	// applied without it.
 	Adopt bool
 	// Federation applies the releases as the configuration package of a
-	// federation (host.ApplyRequest.Federation).
+	// federation (host.ApplyRequest.Federation). It is set on the requests
+	// of the apply only: the plan, whose dry runs take no options, shows
+	// the resources owned by no release (host.Change.Unowned) only when
+	// the host marks its dry runs as of a federation run itself, as the
+	// Norca servers do for a federation stack run.
 	Federation bool
 	// PruneGuarded lets a federation run remove the resources whose
 	// removal stops work (host.ApplyRequest.PruneGuarded).

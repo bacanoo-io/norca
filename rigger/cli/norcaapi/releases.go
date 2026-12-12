@@ -197,12 +197,13 @@ func (r *Releases) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, 
 // and the lines of a job's diff, whether no release owns it (of a
 // federation run), and the warnings of the server. An unchanged resource is
 // left out, unless the server would refuse it (an apply by this token would
-// fail) or no release owns it (an apply takes it over).
+// fail), or another release or none owns it (an apply takes it over, which
+// needs adopt).
 func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 	plan := host.Plan{Release: ref, Warnings: slices.Clone(resp.Warnings)}
 
 	for _, ch := range resp.Changes {
-		if ch == nil || ch.Action == "" || ch.Action == "unchanged" && ch.Error == "" && !ch.Unowned {
+		if ch == nil || ch.Action == "" || ch.Action == "unchanged" && ch.Error == "" && ch.Owner == "" && !ch.Unowned {
 			continue
 		}
 
