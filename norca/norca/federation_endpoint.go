@@ -516,6 +516,10 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack of the package is in the directory %s, not at the root of its files", dir)
 	}
+	if region := st.NamedRegion(); region != "" {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack of the package names the region %q: a federation stack names no region, as each region runs it in its own", region)
+	}
 	digest, err := st.Digest()
 	if err != nil {
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the digest of the stack of the package: %v", err)

@@ -373,6 +373,10 @@ func TestFederationPublish_Refusals(t *testing.T) {
 	// evaluates it.
 	byRegion := fedPackageFiles("refused", "\nmodule \"worker\" {\n  source  = \"./modules/web\"\n  enabled = rigger.region == \"us\"\n}\n")
 
+	// A package is of every region: its stack names none.
+	namedRegion := fedPackageFiles("refused", "")
+	namedRegion["stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(fedStackHCL(""), "}\n\nmodule", "  region    = \"us\"\n}\n\nmodule", 1))}
+
 	notAtRoot := fstest.MapFS{}
 	for name, f := range plain {
 		notAtRoot["s/"+name] = f
@@ -399,6 +403,11 @@ func TestFederationPublish_Refusals(t *testing.T) {
 			name: "a job in the region us by rigger.region",
 			req:  func() *structs.FederationPublishRequest { return signed(byRegion) },
 			want: "region us: ",
+		},
+		{
+			name: "a region named",
+			req:  func() *structs.FederationPublishRequest { return signed(namedRegion) },
+			want: "a federation stack names no region",
 		},
 		{
 			name: "a remote source",
