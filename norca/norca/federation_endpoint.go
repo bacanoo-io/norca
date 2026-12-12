@@ -1,0 +1,729 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"math"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
+	"github.com/bacanoo-io/norca/rigger/fedpackage"
+	"github.com/bacanoo-io/norca/rigger/sign"
+)
+
+// The rules of a configuration package and of its publish.
+const (
+	// federationSignedModule is the module a signature of a package names;
+	// its version is "<epoch>.<version>" of the pair it is published as.
+	federationSignedModule = "federation"
+
+	// federationRegionsDir holds the values of each region of a package,
+	// regions/<region>.vars.hcl at the root of its stack.
+	federationRegionsDir = "regions/"
+
+	// federationMessageMax bounds the message of a publish, which the
+	// history entry of the version carries.
+	federationMessageMax = 4 << 10
+
+	// federationPublishTimeout bounds a publish: the evaluations of the
+	// stack, one per region, and the writes.
+	federationPublishTimeout = 10 * time.Minute
+
+	// federationBusTimeout bounds the reads and writes of the account
+	// FEDERATION of one call.
+	federationBusTimeout = 30 * time.Second
+)
+
+// errFederationNotConfigured is the answer of every method on a server
+// without the federation block.
+var errFederationNotConfigured = structs.NewErrRPCCoded(http.StatusBadRequest, "federation is not configured")
+
+// Federation endpoint publishes the configuration package of the federation
+// of regions in its origin, and reads the pointer, the history and the
+// packages of the region's own copy (a source in the origin, a mirror
+// elsewhere) in every region.
+//
+// A publish runs on the leader of the origin. The reads and the origin check
+// are answered by the server the request reaches in its region: every server
+// reads the region's streams through its bus.
+type Federation struct {
+	srv    *Server
+	ctx    *RPCContext
+	logger hclog.Logger
+}
+
+// NewFederationEndpoint returns the Federation endpoint of a connection.
+func NewFederationEndpoint(srv *Server, ctx *RPCContext) *Federation {
+	return &Federation{srv: srv, ctx: ctx, logger: srv.logger.Named("federation")}
+}
+
+// forwardOtherRegion hands a request of another region to that region. A
+// request of this region is not forwarded, and is answered by this server.
+func (f *Federation) forwardOtherRegion(method string, info structs.RPCInfo, args, reply any) (bool, error) {
+	region := info.RequestRegion()
+	if region == "" {
+		return true, errors.New("missing region for target RPC")
+	}
+	if region == f.srv.Region() {
+		return false, nil
+	}
+	info.SetForwarded()
+	return true, f.srv.forwardRegion(region, method, args, reply)
+}
+
+// Publish publishes a configuration package as the next version of the
+// federation. It runs on the leader of the origin, with federation publish;
+// publishFederation says what it checks and writes.
+func (f *Federation) Publish(args *structs.FederationPublishRequest, reply *structs.FederationPublishResponse) (retErr error) {
+	authErr := f.srv.Authenticate(f.ctx, args)
+	if done, err := f.srv.forward("Federation.Publish", args, args, reply); done {
+		return err
+	}
+	defer f.srv.auditCall("Federation.Publish", args).done(&retErr)
+	f.srv.MeasureRPCRate("federation", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "federation", "publish"}, time.Now())
+
+	aclObj, err := f.srv.ResolveACL(args)
+	if err != nil {
+		return err
+	}
+	if !aclObj.AllowFederationPublish() {
+		return structs.ErrPermissionDenied
+	}
+	cfg := f.srv.federationConfig()
+	if cfg == nil {
+		return errFederationNotConfigured
+	}
+	if region := f.srv.Region(); region != cfg.Origin {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "region %s is not the origin %s", region, cfg.Origin)
+	}
+
+	ctx, cancel := context.WithTimeout(f.srv.shutdownCtx, federationPublishTimeout)
+	defer cancel()
+	pointer, revision, warnings, err := f.srv.publishFederation(ctx, cfg, args)
+	if err != nil {
+		return err
+	}
+	f.logger.Info("published a configuration package", "epoch", pointer.Epoch, "version", pointer.Version,
+		"digest", pointer.Digest, "warnings", len(warnings))
+	reply.Pointer = *pointer
+	reply.Warnings = warnings
+	reply.Index = revision
+	return nil
+}
+
+// Current returns the pointer of the region's copy of fed-config, the pair
+// the next publish takes, and whether the copy is a mirror. A value on the
+// key current that is no valid pointer is returned as no pointer and a
+// warning.
+func (f *Federation) Current(args *structs.FederationCurrentRequest, reply *structs.FederationCurrentResponse) error {
+	authErr := f.srv.Authenticate(f.ctx, args)
+	if done, err := f.forwardOtherRegion("Federation.Current", args, args, reply); done {
+		return err
+	}
+	f.srv.MeasureRPCRate("federation", structs.RateMetricRead, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "federation", "current"}, time.Now())
+
+	cfg, js, err := f.readAccess(args, false)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(f.srv.shutdownCtx, federationBusTimeout)
+	defer cancel()
+
+	reply.Region = f.srv.Region()
+	reply.Origin = cfg.Origin
+	reply.Regions = slices.Clone(cfg.Regions)
+	view, err := readFederationConfig(ctx, js)
+	switch {
+	case errors.Is(err, jetstream.ErrStreamNotFound):
+		reply.Next = structs.FederationPair{Epoch: 1, Version: 1}
+		reply.Warnings = []string{fmt.Sprintf("the stream %s does not exist yet", bus.FederationConfigStream)}
+	case err != nil:
+		return federationBusError(err)
+	default:
+		reply.Pointer = view.pointer
+		reply.Next = view.next
+		reply.Mirror = view.mirror
+		if view.invalid != nil {
+			reply.Warnings = []string{fmt.Sprintf("the key %s holds no valid pointer: %v", structs.FederationCurrentKey, view.invalid)}
+		}
+		reply.Index = view.revision
+	}
+	reply.Index = max(reply.Index, 1)
+	f.srv.setQueryMeta(&reply.QueryMeta)
+	return nil
+}
+
+// History returns the history entries of the region's copy of fed-config,
+// newest first. A key whose name or value is no history entry is left out.
+func (f *Federation) History(args *structs.FederationHistoryRequest, reply *structs.FederationHistoryResponse) error {
+	authErr := f.srv.Authenticate(f.ctx, args)
+	if done, err := f.forwardOtherRegion("Federation.History", args, args, reply); done {
+		return err
+	}
+	f.srv.MeasureRPCRate("federation", structs.RateMetricList, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "federation", "history"}, time.Now())
+
+	_, js, err := f.readAccess(args, false)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(f.srv.shutdownCtx, federationBusTimeout)
+	defer cancel()
+
+	reply.Items = []structs.FederationHistoryItem{}
+	reply.Index = 1
+	f.srv.setQueryMeta(&reply.QueryMeta)
+	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		return federationBusError(err)
+	}
+	keys, _, err := federationHistory(ctx, stream)
+	if err != nil {
+		return federationBusError(err)
+	}
+	slices.SortFunc(keys, func(a, b fedHistoryKey) int { return b.pointer.Compare(a.pointer) })
+	for _, k := range keys {
+		reply.Items = append(reply.Items, structs.FederationHistoryItem{
+			Pair:                   structs.FederationPair{Epoch: k.pointer.Epoch, Version: k.pointer.Version},
+			FederationHistoryEntry: k.entry,
+		})
+	}
+	return nil
+}
+
+// Package returns the envelope of a package of the region's copy of
+// fed-packages by its object name, "<epoch>.<version>-<digest>".
+func (f *Federation) Package(args *structs.FederationPackageRequest, reply *structs.FederationPackageResponse) error {
+	authErr := f.srv.Authenticate(f.ctx, args)
+	if done, err := f.forwardOtherRegion("Federation.Package", args, args, reply); done {
+		return err
+	}
+	f.srv.MeasureRPCRate("federation", structs.RateMetricRead, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "federation", "package"}, time.Now())
+
+	_, js, err := f.readAccess(args, false)
+	if err != nil {
+		return err
+	}
+	epoch, version, digest, err := structs.ParseFederationObjectName(args.Name)
+	if err == nil {
+		err = structs.FederationPointer{Epoch: epoch, Version: version, Digest: digest, Object: args.Name}.Validate()
+	}
+	if err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid federation object name: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(f.srv.shutdownCtx, federationBusTimeout)
+	defer cancel()
+
+	notFound := structs.NewErrRPCCodedf(http.StatusNotFound, "federation package %s not found", args.Name)
+	store, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	if errors.Is(err, jetstream.ErrBucketNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		return notFound
+	}
+	if err != nil {
+		return federationBusError(err)
+	}
+	data, err := store.GetBytes(ctx, args.Name)
+	if errors.Is(err, jetstream.ErrObjectNotFound) {
+		return notFound
+	}
+	if err != nil {
+		return federationBusError(err)
+	}
+	reply.Package = data
+	reply.Index = 1
+	f.srv.setQueryMeta(&reply.QueryMeta)
+	return nil
+}
+
+// OriginCheck tells whether this region may become the origin: its pointer
+// (none when the key current holds no valid one) and whether its copy of
+// fed-config is a mirror. It needs federation publish.
+func (f *Federation) OriginCheck(args *structs.FederationOriginCheckRequest, reply *structs.FederationOriginCheckResponse) error {
+	authErr := f.srv.Authenticate(f.ctx, args)
+	if done, err := f.forwardOtherRegion("Federation.OriginCheck", args, args, reply); done {
+		return err
+	}
+	f.srv.MeasureRPCRate("federation", structs.RateMetricRead, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "federation", "origin_check"}, time.Now())
+
+	_, js, err := f.readAccess(args, true)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(f.srv.shutdownCtx, federationBusTimeout)
+	defer cancel()
+
+	reply.Region = f.srv.Region()
+	reply.Index = 1
+	view, err := readFederationConfig(ctx, js)
+	switch {
+	case errors.Is(err, jetstream.ErrStreamNotFound):
+	case err != nil:
+		return federationBusError(err)
+	default:
+		reply.Pointer = view.pointer
+		reply.Mirror = view.mirror
+		reply.Index = max(view.revision, 1)
+	}
+	f.srv.setQueryMeta(&reply.QueryMeta)
+	return nil
+}
+
+// readAccess checks the access of a read (federation read, or publish when
+// publish is set) and returns the federation block and the connection into
+// the account FEDERATION.
+func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) (*config.FederationConfig, jetstream.JetStream, error) {
+	aclObj, err := f.srv.ResolveACL(args)
+	if err != nil {
+		return nil, nil, err
+	}
+	allowed := aclObj.AllowFederationRead()
+	if publish {
+		allowed = aclObj.AllowFederationPublish()
+	}
+	if !allowed {
+		return nil, nil, structs.ErrPermissionDenied
+	}
+	cfg := f.srv.federationConfig()
+	if cfg == nil {
+		return nil, nil, errFederationNotConfigured
+	}
+	js, err := f.srv.federationJetStream()
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, js, nil
+}
+
+// publishFederation publishes the package of args as the next version, in
+// this order, serialized by the publish mutex of the server:
+//
+//  1. The envelope is at most fedpackage.MaxBytes, and fedpackage.Read
+//     accepts it.
+//  2. Its stack loads, at the root of its files, and has the digest of the
+//     request.
+//  3. At least one signature by the keys of the request signs that digest
+//     for module federation and version "<epoch>.<version>".
+//  4. The stack is a configuration package in every region of the
+//     federation, with the values of its region file (checkFederationRegions).
+//  5. The pair of the request is the next pair of fed-config
+//     (readFederationConfig), read right before the writes.
+//  6. The object is written, then the pointer with the revision read in
+//     step 5, then the history key of the pair (writeFederationVersion).
+//
+// It returns the pointer written, its revision and the warnings.
+func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest) (*structs.FederationPointer, uint64, []string, error) {
+	pointer := structs.FederationPointer{
+		Epoch:   args.Epoch,
+		Version: args.Version,
+		Digest:  args.Digest,
+		Object:  structs.FederationObjectName(args.Epoch, args.Version, args.Digest),
+	}
+	if err := pointer.Validate(); err != nil {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid publish: %v", err)
+	}
+	if len(args.Message) > federationMessageMax {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the message is %d bytes, more than %d", len(args.Message), federationMessageMax)
+	}
+	keys, err := parseFederationKeys(args.PublicKeys)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
+	s.federationPublish.Lock()
+	defer s.federationPublish.Unlock()
+
+	signers, warnings, err := s.checkFederationPackage(ctx, cfg, args, keys)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
+	js, err := s.federationJetStream()
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	busCtx, cancel := context.WithTimeout(ctx, federationBusTimeout)
+	defer cancel()
+	view, err := readFederationConfig(busCtx, js)
+	if err != nil {
+		return nil, 0, nil, federationBusError(err)
+	}
+	if view.mirror {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"the stream %s of the origin is still a mirror: the origin has not taken it over yet", bus.FederationConfigStream)
+	}
+	if view.invalid != nil {
+		warnings = append(warnings, fmt.Sprintf("the key %s held no valid pointer, replaced: %v", structs.FederationCurrentKey, view.invalid))
+	}
+	pair := structs.FederationPair{Epoch: args.Epoch, Version: args.Version}
+	if pair != view.next {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the pair %d.%d is not the next pair %d.%d", pair.Epoch, pair.Version, view.next.Epoch, view.next.Version)
+	}
+
+	entry := structs.FederationHistoryEntry{Signer: strings.Join(signers, ","), Message: args.Message, Time: time.Now().UTC()}
+	revision, written, err := writeFederationVersion(busCtx, js, view.revision, pointer, args.Package, entry)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	if written != nil {
+		s.logger.Named("federation").Warn("the pointer was written but not its history key", "error", written)
+		warnings = append(warnings, written.Error())
+	}
+	return &pointer, revision, warnings, nil
+}
+
+// parseFederationKeys reads the PEM of the public keys of a publish, at most
+// sign.MaxSignatures of them.
+func parseFederationKeys(pems []string) ([]sign.PublicKey, error) {
+	if len(pems) > sign.MaxSignatures {
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%d public keys, at most %d", len(pems), sign.MaxSignatures)
+	}
+	keys := make([]sign.PublicKey, 0, len(pems))
+	for i, text := range pems {
+		key, err := sign.ParsePublicKey([]byte(text))
+		if err != nil {
+			return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "public key %d: %v", i, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+// checkFederationPackage makes the steps 1 to 4 of publishFederation, and
+// returns the IDs of the keys whose signature verifies, sorted, and the
+// warnings of the checks, each with its region.
+func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest,
+	keys []sign.PublicKey) ([]string, []string, error) {
+
+	if len(args.Package) > fedpackage.MaxBytes {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the package is %d bytes, more than %d", len(args.Package), fedpackage.MaxBytes)
+	}
+	archive, sigs, err := fedpackage.Read(args.Package)
+	if err != nil {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+	}
+
+	eng, err := s.federationCheckEngine(args.AuthToken)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer closeRiggerEngine(eng)
+
+	st, diags := eng.LoadStackFiles(ctx, archive)
+	if diags.HasErrors() {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the stack of the package: %s", diagsText(diags))
+	}
+	if dir := st.Dir(); dir != "." {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack of the package is in the directory %s, not at the root of its files", dir)
+	}
+	digest, err := st.Digest()
+	if err != nil {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the digest of the stack of the package: %v", err)
+	}
+	if digest != args.Digest {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack of the package has the digest %s, not %s", digest, args.Digest)
+	}
+
+	version := fmt.Sprintf("%d.%d", args.Epoch, args.Version)
+	signers := sign.VerifyStatement(digest, federationSignedModule, version, sigs, keys)
+	if len(signers) == 0 {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"no signature of the package by the public keys given signs its digest %s for the version %s", digest, version)
+	}
+
+	warnings, err := checkFederationRegions(ctx, eng, st, cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	return signers, warnings, nil
+}
+
+// checkFederationRegions checks that the stack is a configuration package in
+// every region of the federation (rigger.Engine.CheckFederationStack), with
+// the values of the region's file regions/<region>.vars.hcl, or none when
+// the stack has no file of the region. The errors of every region are
+// returned together, each with its region, and so are the warnings.
+func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.Stack, cfg *config.FederationConfig) ([]string, error) {
+	check := rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: slices.Clone(cfg.AllowedKinds)}}
+	var refused, warnings []string
+	for _, region := range cfg.Regions {
+		values, err := federationRegionValues(st, region)
+		if err != nil {
+			refused = append(refused, fmt.Sprintf("region %s: %v", region, err))
+			continue
+		}
+		diags := eng.CheckFederationStack(ctx, st, values, check)
+		if diags.HasErrors() {
+			refused = append(refused, fmt.Sprintf("region %s: %s", region, diagsText(diags)))
+			continue
+		}
+		for _, d := range diags {
+			if d.Severity == hcl.DiagWarning {
+				warnings = append(warnings, fmt.Sprintf("region %s: %s", region, diagText(d)))
+			}
+		}
+	}
+	if len(refused) > 0 {
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the package is refused: %s", strings.Join(refused, "; "))
+	}
+	return warnings, nil
+}
+
+// federationRegionValues reads the values of the region file of a package's
+// stack; nil when the stack has none for the region.
+func federationRegionValues(st *rigger.Stack, region string) (rigger.Values, error) {
+	name := federationRegionsDir + region + ".vars.hcl"
+	data, err := st.ReadValueFile(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("reading %s: %w", name, err)
+	}
+	values, diags := rigger.ParseValues(name, data)
+	if diags.HasErrors() {
+		return nil, errors.New(diagsText(diags))
+	}
+	return values, nil
+}
+
+// federationCheckEngine returns the engine the checks of a package run in:
+// the limits, the decoders and the cluster of the engines of the server,
+// evaluating in a process of its own (riggerChildEvaluation), so that the
+// stack of a publisher never runs in the server's process. It has no
+// releases, secrets, store or fetcher: a check reads nothing of them, and a
+// package fetches nothing.
+func (s *Server) federationCheckEngine(token string) (*rigger.Engine, error) {
+	h := &riggerHosts{srv: s, token: token}
+	opts := append([]rigger.Option{
+		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
+		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
+	}, riggerEvaluationOptions()...)
+	return rigger.New(append(opts,
+		rigger.WithCluster(riggerCluster{h}),
+		rigger.WithServiceInspector(riggerServiceInspector(h)),
+		s.riggerChildEvaluation(),
+	)...)
+}
+
+// federationConfigView is what a server reads of its region's copy of
+// fed-config: the pointer on the key current with its revision, or why the
+// value there is no pointer, the epoch the promotion of the origin recorded
+// (0 for none), whether the copy is a mirror, and the pair the next publish
+// takes.
+type federationConfigView struct {
+	pointer  *structs.FederationPointer
+	revision uint64
+	invalid  error
+	recorded uint64
+	mirror   bool
+	next     structs.FederationPair
+}
+
+// readFederationConfig reads the view of the copy of fed-config js sees. A
+// missing stream is jetstream.ErrStreamNotFound.
+func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federationConfigView, error) {
+	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	if err != nil {
+		return nil, fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err)
+	}
+	cfg := stream.CachedInfo().Config
+	view := &federationConfigView{mirror: cfg.Mirror != nil}
+	view.recorded, _, err = federationMetaEpoch(bus.FederationConfigStream, cfg.Metadata, bus.MetaFederationEpoch)
+	if err != nil {
+		return nil, err
+	}
+	view.pointer, view.revision, err = federationCurrent(ctx, stream)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		view.invalid = err
+	case err != nil:
+		return nil, err
+	}
+	view.next, err = federationNextPair(view.pointer, view.recorded)
+	if err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+// federationNextPair is the pair the next publish takes: the version after
+// the pointer's, in the epoch of the pointer or the recorded epoch of the
+// promotion when that is higher (a promotion whose raise of the pointer is
+// still to come); without a pointer the first version of the recorded epoch,
+// or of the epoch 1 when none is recorded.
+func federationNextPair(pointer *structs.FederationPointer, recorded uint64) (structs.FederationPair, error) {
+	if pointer == nil {
+		return structs.FederationPair{Epoch: max(recorded, 1), Version: 1}, nil
+	}
+	if pointer.Version == math.MaxUint64 {
+		return structs.FederationPair{}, fmt.Errorf("the version %d of the pointer can't be raised", pointer.Version)
+	}
+	return structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}, nil
+}
+
+// writeFederationVersion writes a published version: the envelope as the
+// object the pointer names, then the pointer on the key current with the
+// revision read before (created when there was none), then the history
+// entry on the key of its pair. The history key is written only after the
+// pointer: no history key may exist for a pair that lost a race for the
+// pointer. A failed history write after the pointer is returned as
+// historyErr; the version is published. An object written for a pointer that
+// is then refused stays, and the pruning removes it.
+func writeFederationVersion(ctx context.Context, js jetstream.JetStream, revision uint64, pointer structs.FederationPointer,
+	envelope []byte, entry structs.FederationHistoryEntry) (written uint64, historyErr, err error) {
+
+	store, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	if err != nil {
+		return 0, nil, federationBusError(fmt.Errorf("opening the object store %s: %w", bus.FederationPackagesBucket, err))
+	}
+	if _, err := store.PutBytes(ctx, pointer.Object, envelope); err != nil {
+		return 0, nil, federationBusError(fmt.Errorf("writing the object %s: %w", pointer.Object, err))
+	}
+
+	value, err := json.Marshal(pointer)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encoding the federation pointer: %w", err)
+	}
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	if err != nil {
+		return 0, nil, federationBusError(fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err))
+	}
+	if revision == 0 {
+		written, err = kv.Create(ctx, structs.FederationCurrentKey, value)
+	} else {
+		written, err = kv.Update(ctx, structs.FederationCurrentKey, value, revision)
+	}
+	switch {
+	case errors.Is(err, jetstream.ErrKeyExists), errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+		return 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the pointer changed while the pair %d.%d was published; read the next pair again", pointer.Epoch, pointer.Version)
+	case err != nil:
+		return 0, nil, federationBusError(fmt.Errorf("writing the federation pointer: %w", err))
+	}
+
+	key := structs.FederationHistoryKey(pointer.Epoch, pointer.Version)
+	data, err := json.Marshal(entry)
+	if err == nil {
+		_, err = kv.Put(ctx, key, data)
+	}
+	if err != nil {
+		return written, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", pointer.Epoch, pointer.Version, key, err), nil
+	}
+	return written, nil, nil
+}
+
+// federationBusError maps the errors of the bus that a retry may resolve to
+// 503, with the error; others are returned as they are.
+func federationBusError(err error) error {
+	switch {
+	case errors.Is(err, nats.ErrNoResponders), errors.Is(err, nats.ErrTimeout),
+		errors.Is(err, nats.ErrConnectionClosed), errors.Is(err, nats.ErrConnectionReconnecting),
+		errors.Is(err, context.DeadlineExceeded), errors.Is(err, jetstream.ErrNoStreamResponse),
+		errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, jetstream.ErrBucketNotFound),
+		errors.Is(err, jetstream.ErrJetStreamNotEnabled):
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the federation streams can't be used now: %v", err)
+	}
+	return err
+}
+
+// federationConn is the long-lived in-process connection of the Federation
+// endpoint into the account FEDERATION. It reconnects by itself when the
+// embedded NATS server restarts; it is closed with the bus.
+type federationConn struct {
+	l      sync.Mutex
+	nc     *nats.Conn
+	js     jetstream.JetStream
+	closed bool
+}
+
+// close closes the connection, on the shutdown of the bus; it is not made
+// again.
+func (c *federationConn) close() {
+	c.l.Lock()
+	defer c.l.Unlock()
+	if c.nc != nil {
+		c.nc.Close()
+	}
+	c.nc, c.js, c.closed = nil, nil, true
+}
+
+// federationJetStream returns the JetStream context of the connection of the
+// Federation endpoint into the account FEDERATION, made once per server at
+// its first use; a coded 503 error when the server runs no bus or JetStream
+// can't be used yet.
+func (s *Server) federationJetStream() (jetstream.JetStream, error) {
+	if s.bus == nil {
+		return nil, structs.NewErrRPCCoded(http.StatusServiceUnavailable, "the servers run no system bus")
+	}
+	if !s.bus.JetStreamReady() {
+		return nil, structs.NewErrRPCCoded(http.StatusServiceUnavailable, "the system bus has no JetStream meta leader")
+	}
+	c := &s.federationConn
+	c.l.Lock()
+	defer c.l.Unlock()
+	if c.closed {
+		return nil, structs.NewErrRPCCoded(http.StatusServiceUnavailable, "the system bus is shut down")
+	}
+	if c.js != nil {
+		return c.js, nil
+	}
+	nc, err := s.bus.ConnectFederation(nats.Name("norca-server-federation-endpoint"))
+	if err != nil {
+		return nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "connecting to the account FEDERATION: %v", err)
+	}
+	js, err := jetstream.New(nc)
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("the JetStream context of the account FEDERATION: %w", err)
+	}
+	c.nc, c.js = nc, js
+	return js, nil
+}

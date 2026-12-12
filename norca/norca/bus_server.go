@@ -171,6 +171,7 @@ func (s *Server) shutdownBus() {
 	if s.bus != nil {
 		s.consulKV.close()
 		s.reportBus.close()
+		s.federationConn.close()
 		s.bus.Shutdown()
 	}
 	if s.metricsStore != nil {

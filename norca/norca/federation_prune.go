@@ -260,25 +260,35 @@ const federationKeyPrefix = "$KV." + bus.FederationConfigBucket + "."
 // validFederationHistoryEntry checks that a value is a history entry: JSON of
 // structs.FederationHistoryEntry that validates.
 func validFederationHistoryEntry(value []byte) error {
-	var entry structs.FederationHistoryEntry
-	if err := json.Unmarshal(value, &entry); err != nil {
-		return fmt.Errorf("the value is no history entry: %w", err)
-	}
-	if err := entry.Validate(); err != nil {
-		return fmt.Errorf("the value is no history entry: %w", err)
-	}
-	return nil
+	_, err := parseFederationHistoryEntry(value)
+	return err
 }
 
-// fedHistoryKey is a history key of fed-config with the pair of its name.
+// parseFederationHistoryEntry decodes a history entry and checks it, as
+// validFederationHistoryEntry does.
+func parseFederationHistoryEntry(value []byte) (structs.FederationHistoryEntry, error) {
+	var entry structs.FederationHistoryEntry
+	if err := json.Unmarshal(value, &entry); err != nil {
+		return structs.FederationHistoryEntry{}, fmt.Errorf("the value is no history entry: %w", err)
+	}
+	if err := entry.Validate(); err != nil {
+		return structs.FederationHistoryEntry{}, fmt.Errorf("the value is no history entry: %w", err)
+	}
+	return entry, nil
+}
+
+// fedHistoryKey is a history key of fed-config with the pair of its name and
+// the entry it holds.
 type fedHistoryKey struct {
 	key     string
 	pointer structs.FederationPointer
+	entry   structs.FederationHistoryEntry
 }
 
 // federationHistory reads the history keys of the copy of fed-config. keys
 // are those whose name parses and whose value is a history entry
-// (validFederationHistoryEntry), with the pair of the name; skipped holds the
+// (validFederationHistoryEntry), with the pair of the name and the entry, in
+// no order; skipped holds the
 // others, deleted ones included, with why.
 func federationHistory(ctx context.Context, configStream jetstream.Stream) (keys []fedHistoryKey, skipped map[string]error, err error) {
 	prefix := "$KV." + bus.FederationConfigBucket + "."
@@ -303,11 +313,12 @@ func federationHistory(ctx context.Context, configStream jetstream.Stream) (keys
 		if err != nil {
 			return nil, nil, fmt.Errorf("reading the history key %s: %w", key, err)
 		}
-		if err := validFederationHistoryEntry(msg.Data); err != nil {
+		entry, err := parseFederationHistoryEntry(msg.Data)
+		if err != nil {
 			skipped[key] = err
 			continue
 		}
-		keys = append(keys, fedHistoryKey{key: key, pointer: structs.FederationPointer{Epoch: epoch, Version: version}})
+		keys = append(keys, fedHistoryKey{key: key, pointer: structs.FederationPointer{Epoch: epoch, Version: version}, entry: entry})
 	}
 	return keys, skipped, nil
 }

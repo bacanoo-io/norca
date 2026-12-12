@@ -79,6 +79,7 @@ var auditEndpoints = map[string]any{
 	"MTLS":        &MTLS{},
 	"Node":        &Node{},
 	"System":      &System{},
+	"Federation":  &Federation{},
 }
 
 // auditRequest returns a new request of the type the endpoint of an

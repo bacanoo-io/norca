@@ -1,0 +1,635 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"bytes"
+	"crypto/ecdsa"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"testing/fstest"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/fedpackage"
+	"github.com/bacanoo-io/norca/rigger/sign"
+)
+
+// fedEndpointRegion is the region of the servers of the endpoint tests, the
+// origin of their federation.
+const fedEndpointRegion = "global"
+
+// fedStackHCL is the stack.hcl of a configuration package: the stack fed with
+// the release ns of the local module that makes the namespace team, and the
+// module blocks of extra.
+func fedStackHCL(extra string) string {
+	return "rigger {\n  name      = \"fed\"\n  namespace = \"default\"\n}\n\n" +
+		"module \"ns\" {\n  source = \"./modules/ns\"\n}\n" + extra
+}
+
+// fedPackageFiles is the stack of a configuration package at the root: the
+// release ns, whose namespace has the description desc, and the module web
+// of one job, which only the module blocks of extra use.
+func fedPackageFiles(desc, extra string) fstest.MapFS {
+	return fstest.MapFS{
+		"stack.hcl":                     {Data: []byte(fedStackHCL(extra))},
+		"modules/ns/metadata.hcl":       {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/ns/team.namespace.hcl": {Data: fmt.Appendf(nil, "namespace \"team\" {\n  description = %q\n}\n", desc)},
+		"modules/web/metadata.hcl":      {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+  datacenters = ["dc1"]
+
+  group "web" {
+    task "web" {
+      driver = "mock_driver"
+    }
+  }
+}
+`)},
+	}
+}
+
+// fedTestKey is a signing key of the tests with the PEM of its public key and
+// its ID.
+type fedTestKey struct {
+	key *ecdsa.PrivateKey
+	pem string
+	id  string
+}
+
+func newFedTestKey(t *testing.T) fedTestKey {
+	t.Helper()
+	key, err := sign.GenerateKey()
+	must.NoError(t, err)
+	pub, err := sign.MarshalPublicKey(&key.PublicKey)
+	must.NoError(t, err)
+	id, err := sign.KeyID(&key.PublicKey)
+	must.NoError(t, err)
+	return fedTestKey{key: key, pem: string(pub), id: id}
+}
+
+// fedTestPackage packs the stack in the directory dir of files into an
+// envelope, signed with keys for the pair signed (module federation, version
+// "<epoch>.<version>"), and returns it with the digest of the stack.
+func fedTestPackage(t *testing.T, files fstest.MapFS, dir string, signed structs.FederationPair, keys ...fedTestKey) ([]byte, string) {
+	t.Helper()
+	eng, err := rigger.New(riggerEvaluationOptions()...)
+	must.NoError(t, err)
+	// Read without fetching: a package with a remote module is packed too.
+	st, diags := eng.ReadStack(t.Context(), files, dir)
+	must.False(t, diags.HasErrors(), must.Sprint(diags))
+	archive, err := st.Archive()
+	must.NoError(t, err)
+	digest, err := st.Digest()
+	must.NoError(t, err)
+	sigs := make([]sign.Signature, 0, len(keys))
+	for _, k := range keys {
+		sig, err := sign.Sign(k.key, digest, "federation", fmt.Sprintf("%d.%d", signed.Epoch, signed.Version))
+		must.NoError(t, err)
+		sigs = append(sigs, sig)
+	}
+	envelope, err := fedpackage.Write(archive, sigs)
+	must.NoError(t, err)
+	return envelope, digest
+}
+
+// fedPublishRequest is the publish of the envelope for pair with the digest,
+// the public keys of keys and the token, in region.
+func fedPublishRequest(region, token string, envelope []byte, digest string, pair structs.FederationPair, keys ...fedTestKey) *structs.FederationPublishRequest {
+	req := &structs.FederationPublishRequest{
+		Package: envelope,
+		Epoch:   pair.Epoch,
+		Version: pair.Version,
+		Digest:  digest,
+		Message: fmt.Sprintf("publish %d.%d", pair.Epoch, pair.Version),
+		WriteRequest: structs.WriteRequest{
+			Region:    region,
+			AuthToken: token,
+		},
+	}
+	for _, k := range keys {
+		req.PublicKeys = append(req.PublicKeys, k.pem)
+	}
+	return req
+}
+
+// fedPublish calls Federation.Publish.
+func fedPublish(s *Server, req *structs.FederationPublishRequest) (*structs.FederationPublishResponse, error) {
+	var resp structs.FederationPublishResponse
+	err := s.RPC("Federation.Publish", req, &resp)
+	return &resp, err
+}
+
+// fedQuery is the query options of a read in region with the token.
+func fedQuery(region, token string) structs.QueryOptions {
+	return structs.QueryOptions{Region: region, AuthToken: token}
+}
+
+// fedCurrent calls Federation.Current.
+func fedCurrent(s *Server, region, token string) (*structs.FederationCurrentResponse, error) {
+	var resp structs.FederationCurrentResponse
+	err := s.RPC("Federation.Current", &structs.FederationCurrentRequest{QueryOptions: fedQuery(region, token)}, &resp)
+	return &resp, err
+}
+
+// fedHistory calls Federation.History.
+func fedHistory(s *Server, region, token string) (*structs.FederationHistoryResponse, error) {
+	var resp structs.FederationHistoryResponse
+	err := s.RPC("Federation.History", &structs.FederationHistoryRequest{QueryOptions: fedQuery(region, token)}, &resp)
+	return &resp, err
+}
+
+// fedPackage calls Federation.Package.
+func fedPackage(s *Server, region, token, name string) (*structs.FederationPackageResponse, error) {
+	var resp structs.FederationPackageResponse
+	err := s.RPC("Federation.Package", &structs.FederationPackageRequest{Name: name, QueryOptions: fedQuery(region, token)}, &resp)
+	return &resp, err
+}
+
+// fedOriginCheck calls Federation.OriginCheck.
+func fedOriginCheck(s *Server, region, token string) (*structs.FederationOriginCheckResponse, error) {
+	var resp structs.FederationOriginCheckResponse
+	err := s.RPC("Federation.OriginCheck", &structs.FederationOriginCheckRequest{QueryOptions: fedQuery(region, token)}, &resp)
+	return &resp, err
+}
+
+// startFederationEndpointServer starts an ACL server of the region
+// fedEndpointRegion, the origin of a federation of regions, and waits until
+// its leader made the sources of the packages and the config. It returns the
+// server and its management token.
+func startFederationEndpointServer(t *testing.T, regions []string, opts ...func(*Config)) (*Server, *structs.ACLToken) {
+	t.Helper()
+	enable := enableFederation(t, &config.FederationConfig{Origin: fedEndpointRegion, Regions: regions})
+	s, root, cleanup := TestACLServer(t, func(c *Config) {
+		enable(c)
+		c.Region = fedEndpointRegion
+		c.AuthoritativeRegion = fedEndpointRegion
+		for _, opt := range opts {
+			opt(c)
+		}
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	waitFederationSources(t, federationJS(t, s))
+	return s, root
+}
+
+// waitFederationSources waits until the packages and the config are sources
+// in the account FEDERATION that js sees.
+func waitFederationSources(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	waitFederation(t, func() error {
+		for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+			stream, err := js.Stream(t.Context(), name)
+			if err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			if stream.CachedInfo().Config.Mirror != nil {
+				return fmt.Errorf("%s is a mirror", name)
+			}
+		}
+		return nil
+	})
+}
+
+// createPackagesSource makes OBJ_fed-packages by hand as a source of the
+// origin us.
+func createPackagesSource(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	cfg := federationSpecNamed(t, "us", []string{"us"}, bus.FederationPackagesStream).SourceConfig(1)
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(t.Context(), cfg)
+		return err == nil, err
+	})
+}
+
+// mustNoFederationWrite fails unless the packages hold no object and the
+// config no key.
+func mustNoFederationWrite(t *testing.T, js jetstream.JetStream) {
+	t.Helper()
+	store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	_, err = store.List(t.Context())
+	must.ErrorIs(t, err, jetstream.ErrNoObjectsFound)
+	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+	_, err = kv.Keys(t.Context())
+	must.ErrorIs(t, err, jetstream.ErrNoKeysFound)
+}
+
+// The first publish takes the pair (1, 1): Current shows its pointer, History
+// one item signed by the key of the publish, and Package the envelope as it
+// was sent. The next publish takes (1, 2); a pair that skips a version is
+// refused.
+func TestFederationPublish_FirstAndNext(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	key := newFedTestKey(t)
+
+	first := structs.FederationPair{Epoch: 1, Version: 1}
+	envelope, digest := fedTestPackage(t, fedPackageFiles("v1", ""), ".", first, key)
+	resp, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, first, key))
+	must.NoError(t, err)
+	object := structs.FederationObjectName(1, 1, digest)
+	want := structs.FederationPointer{Epoch: 1, Version: 1, Digest: digest, Object: object}
+	must.Eq(t, want, resp.Pointer)
+	must.SliceEmpty(t, resp.Warnings)
+
+	current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.NotNil(t, current.Pointer)
+	must.Eq(t, want, *current.Pointer)
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 2}, current.Next)
+	must.Eq(t, fedEndpointRegion, current.Region)
+	must.Eq(t, fedEndpointRegion, current.Origin)
+	must.Eq(t, []string{fedEndpointRegion}, current.Regions)
+	must.False(t, current.Mirror)
+	must.SliceEmpty(t, current.Warnings)
+
+	history, err := fedHistory(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Len(t, 1, history.Items)
+	must.Eq(t, first, history.Items[0].Pair)
+	must.Eq(t, key.id, history.Items[0].Signer)
+	must.Eq(t, "publish 1.1", history.Items[0].Message)
+	must.False(t, history.Items[0].Time.IsZero())
+
+	pkg, err := fedPackage(s, fedEndpointRegion, root.SecretID, object)
+	must.NoError(t, err)
+	must.True(t, bytes.Equal(envelope, pkg.Package))
+
+	second := structs.FederationPair{Epoch: 1, Version: 2}
+	envelope2, digest2 := fedTestPackage(t, fedPackageFiles("v2", ""), ".", second, key)
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
+	must.NoError(t, err)
+
+	skipped := structs.FederationPair{Epoch: 1, Version: 4}
+	envelope4, digest4 := fedTestPackage(t, fedPackageFiles("v4", ""), ".", skipped, key)
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope4, digest4, skipped, key))
+	must.ErrorContains(t, err, "next pair")
+
+	history, err = fedHistory(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Len(t, 2, history.Items)
+	must.Eq(t, second, history.Items[0].Pair)
+	must.Eq(t, first, history.Items[1].Pair)
+
+	current, err = fedCurrent(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Eq(t, second.Version, current.Pointer.Version)
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 3}, current.Next)
+}
+
+// Two publishers of the pair (1, 1), with different keys: exactly one wins.
+// The object holds the envelope of the winner and the history its signer
+// only; the loser is told that its pair is not the next one.
+func TestFederationPublish_Race(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+	files := fedPackageFiles("raced", "")
+
+	keys := []fedTestKey{newFedTestKey(t), newFedTestKey(t)}
+	envelopes := make([][]byte, len(keys))
+	var digest string
+	for i, k := range keys {
+		envelopes[i], digest = fedTestPackage(t, files, ".", pair, k)
+	}
+
+	errs := make([]error, len(keys))
+	var wg sync.WaitGroup
+	for i, k := range keys {
+		wg.Go(func() {
+			_, errs[i] = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelopes[i], digest, pair, k))
+		})
+	}
+	wg.Wait()
+
+	winner := -1
+	for i, err := range errs {
+		if err == nil {
+			must.Eq(t, -1, winner, must.Sprint("both publishes succeeded"))
+			winner = i
+			continue
+		}
+		must.ErrorContains(t, err, "next pair")
+	}
+	must.NotEq(t, -1, winner, must.Sprintf("no publish succeeded: %v", errs))
+
+	pkg, err := fedPackage(s, fedEndpointRegion, root.SecretID, structs.FederationObjectName(1, 1, digest))
+	must.NoError(t, err)
+	must.True(t, bytes.Equal(envelopes[winner], pkg.Package), must.Sprint("the object is not the winner's envelope"))
+
+	history, err := fedHistory(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Len(t, 1, history.Items)
+	must.Eq(t, keys[winner].id, history.Items[0].Signer)
+}
+
+// Every publish that breaks a rule is refused and writes nothing.
+func TestFederationPublish_Refusals(t *testing.T) {
+	ci.Parallel(t)
+
+	// The region us is in the list but never runs: a publish evaluates
+	// its region file locally.
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion, "us"})
+	js := federationJS(t, s)
+	key, other := newFedTestKey(t), newFedTestKey(t)
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+	reader := mock.CreatePolicyAndToken(t, s.State(), 1001, "fed-read", `federation { policy = "read" }`)
+
+	// signed returns the publish of the stack of files at the root, signed
+	// for pair by key.
+	signed := func(files fstest.MapFS) *structs.FederationPublishRequest {
+		envelope, digest := fedTestPackage(t, files, ".", pair, key)
+		return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+	}
+	plain := fedPackageFiles("refused", "")
+
+	withRegionFile := fedPackageFiles("refused", "\nmodule \"worker\" {\n  source  = \"./modules/web\"\n  enabled = var.enable_worker\n}\n")
+	withRegionFile["variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"enable_worker\" {\n  default = false\n}\n")}
+	withRegionFile["regions/us.vars.hcl"] = &fstest.MapFile{Data: []byte("enable_worker = true\n")}
+
+	notAtRoot := fstest.MapFS{}
+	for name, f := range plain {
+		notAtRoot["s/"+name] = f
+	}
+
+	cases := []struct {
+		name string
+		req  func() *structs.FederationPublishRequest
+		want string
+	}{
+		{
+			name: "a job",
+			req: func() *structs.FederationPublishRequest {
+				return signed(fedPackageFiles("refused", "\nmodule \"web\" {\n  source = \"./modules/web\"\n}\n"))
+			},
+			want: "Kind not allowed in a configuration package",
+		},
+		{
+			name: "a job in one region",
+			req:  func() *structs.FederationPublishRequest { return signed(withRegionFile) },
+			want: "region us",
+		},
+		{
+			name: "a remote source",
+			req: func() *structs.FederationPublishRequest {
+				return signed(fedPackageFiles("refused", "\nmodule \"pg\" {\n  source  = \"example/postgres\"\n  version = \"1.0.0\"\n}\n"))
+			},
+			want: "example/postgres",
+		},
+		{
+			name: "a stack not at the root",
+			req: func() *structs.FederationPublishRequest {
+				envelope, digest := fedTestPackage(t, notAtRoot, "s", pair, key)
+				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+			},
+			want: "root",
+		},
+		{
+			name: "a signature of another pair",
+			req: func() *structs.FederationPublishRequest {
+				envelope, digest := fedTestPackage(t, plain, ".", structs.FederationPair{Epoch: 1, Version: 2}, key)
+				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+			},
+			want: "no signature",
+		},
+		{
+			name: "no signature",
+			req: func() *structs.FederationPublishRequest {
+				envelope, digest := fedTestPackage(t, plain, ".", pair)
+				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+			},
+			want: "no signature",
+		},
+		{
+			name: "a signature of a key not named",
+			req: func() *structs.FederationPublishRequest {
+				envelope, digest := fedTestPackage(t, plain, ".", pair, other)
+				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+			},
+			want: "no signature",
+		},
+		{
+			name: "a digest mismatch",
+			req: func() *structs.FederationPublishRequest {
+				req := signed(plain)
+				req.Digest = "sha256:" + strings.Repeat("0", 64)
+				return req
+			},
+			want: "digest",
+		},
+		{
+			name: "8 MiB and one byte",
+			req: func() *structs.FederationPublishRequest {
+				req := signed(plain)
+				req.Package = make([]byte, fedpackage.MaxBytes+1)
+				return req
+			},
+			want: "bytes",
+		},
+		{
+			name: "a token that may only read",
+			req: func() *structs.FederationPublishRequest {
+				req := signed(plain)
+				req.AuthToken = reader.SecretID
+				return req
+			},
+			want: structs.ErrPermissionDenied.Error(),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := fedPublish(s, tc.req())
+			must.ErrorContains(t, err, tc.want)
+			mustNoFederationWrite(t, js)
+		})
+	}
+
+	// The region file refuses the package in us only: the own region,
+	// without a file, passes.
+	_, err := fedPublish(s, signed(withRegionFile))
+	must.Error(t, err)
+	must.StrNotContains(t, err.Error(), "region "+fedEndpointRegion+":")
+
+	// A region that is not the origin refuses a publish before it reads
+	// anything.
+	t.Run("a region that is not the origin", func(t *testing.T) {
+		enable := enableFederation(t, &config.FederationConfig{Origin: "us", Regions: []string{fedEndpointRegion, "us"}})
+		spoke, spokeRoot, cleanup := TestACLServer(t, func(c *Config) {
+			enable(c)
+			c.Region = fedEndpointRegion
+			c.AuthoritativeRegion = fedEndpointRegion
+			c.federationLoopsOff = true
+		})
+		t.Cleanup(cleanup)
+		testutil.WaitForLeader(t, spoke.RPC)
+
+		req := signed(plain)
+		req.AuthToken = spokeRoot.SecretID
+		_, err := fedPublish(spoke, req)
+		must.ErrorContains(t, err, "region global is not the origin us")
+		must.SliceEmpty(t, streamNames(t, federationJS(t, spoke)))
+	})
+}
+
+// A region whose promotion recorded the epoch 3 and that holds no pointer
+// publishes (3, 1) first.
+func TestFederationPublish_AfterPromotion(t *testing.T) {
+	ci.Parallel(t)
+
+	s, js, _ := startPromotionServer(t, &config.FederationConfig{Origin: "us", Regions: []string{"us"}})
+	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "3"})
+	createPackagesSource(t, js)
+
+	current, err := fedCurrent(s, "us", "")
+	must.NoError(t, err)
+	must.Nil(t, current.Pointer)
+	must.SliceEmpty(t, current.Warnings)
+	must.Eq(t, structs.FederationPair{Epoch: 3, Version: 1}, current.Next)
+
+	key := newFedTestKey(t)
+	files := fedPackageFiles("promoted", "")
+	for _, pair := range []structs.FederationPair{{Epoch: 1, Version: 1}, {Epoch: 3, Version: 2}, {Epoch: 4, Version: 1}} {
+		envelope, digest := fedTestPackage(t, files, ".", pair, key)
+		_, err := fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
+		must.ErrorContains(t, err, "next pair", must.Sprintf("pair %v", pair))
+	}
+	mustNoFederationWrite(t, js)
+
+	pair := structs.FederationPair{Epoch: 3, Version: 1}
+	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+	resp, err := fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
+	must.NoError(t, err)
+	must.Eq(t, structs.FederationPointer{Epoch: 3, Version: 1, Digest: digest, Object: structs.FederationObjectName(3, 1, digest)}, resp.Pointer)
+}
+
+// A value on current that is no pointer: Current returns no pointer and one
+// warning, and the next pair comes from the recorded epoch; a publish of that
+// pair replaces the value.
+func TestFederationCurrent_InvalidPointer(t *testing.T) {
+	ci.Parallel(t)
+
+	s, js, _ := startPromotionServer(t, &config.FederationConfig{Origin: "us", Regions: []string{"us"}})
+	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "2"})
+	createPackagesSource(t, js)
+	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+	_, err = kv.Put(t.Context(), structs.FederationCurrentKey, []byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response"}`))
+	must.NoError(t, err)
+
+	current, err := fedCurrent(s, "us", "")
+	must.NoError(t, err)
+	must.Nil(t, current.Pointer)
+	must.Len(t, 1, current.Warnings)
+	must.StrContains(t, current.Warnings[0], "pointer")
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 1}, current.Next)
+
+	check, err := fedOriginCheck(s, "us", "")
+	must.NoError(t, err)
+	must.Nil(t, check.Pointer)
+
+	pair := structs.FederationPair{Epoch: 2, Version: 1}
+	key := newFedTestKey(t)
+	envelope, digest := fedTestPackage(t, fedPackageFiles("repaired", ""), ".", pair, key)
+	_, err = fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
+	must.NoError(t, err)
+
+	current, err = fedCurrent(s, "us", "")
+	must.NoError(t, err)
+	must.NotNil(t, current.Pointer)
+	must.Eq(t, uint64(2), current.Pointer.Epoch)
+	must.SliceEmpty(t, current.Warnings)
+}
+
+// Reading needs federation read, the origin check federation publish.
+func TestFederationEndpoint_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+	key := newFedTestKey(t)
+	envelope, digest := fedTestPackage(t, fedPackageFiles("acl", ""), ".", pair, key)
+	_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
+	must.NoError(t, err)
+	object := structs.FederationObjectName(1, 1, digest)
+
+	reader := mock.CreatePolicyAndToken(t, s.State(), 1001, "fed-read", `federation { policy = "read" }`)
+	publisher := mock.CreatePolicyAndToken(t, s.State(), 1003, "fed-publish", `federation { policy = "publish" }`)
+	denied := mock.CreatePolicyAndToken(t, s.State(), 1005, "fed-deny", `federation { policy = "deny" }`)
+
+	for _, token := range []string{"", denied.SecretID} {
+		_, err = fedCurrent(s, fedEndpointRegion, token)
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+		_, err = fedHistory(s, fedEndpointRegion, token)
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+		_, err = fedPackage(s, fedEndpointRegion, token, object)
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+		_, err = fedOriginCheck(s, fedEndpointRegion, token)
+		must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+	}
+
+	for _, token := range []string{reader.SecretID, publisher.SecretID} {
+		current, err := fedCurrent(s, fedEndpointRegion, token)
+		must.NoError(t, err)
+		must.NotNil(t, current.Pointer)
+		history, err := fedHistory(s, fedEndpointRegion, token)
+		must.NoError(t, err)
+		must.Len(t, 1, history.Items)
+		pkg, err := fedPackage(s, fedEndpointRegion, token, object)
+		must.NoError(t, err)
+		must.True(t, bytes.Equal(envelope, pkg.Package))
+	}
+
+	_, err = fedOriginCheck(s, fedEndpointRegion, reader.SecretID)
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+
+	check, err := fedOriginCheck(s, fedEndpointRegion, publisher.SecretID)
+	must.NoError(t, err)
+	must.Eq(t, fedEndpointRegion, check.Region)
+	must.NotNil(t, check.Pointer)
+	must.Eq(t, pair.Version, check.Pointer.Version)
+	must.False(t, check.Mirror)
+
+	// A name that is no object name, and one of no object.
+	_, err = fedPackage(s, fedEndpointRegion, reader.SecretID, "../etc")
+	must.ErrorContains(t, err, "object name")
+	_, err = fedPackage(s, fedEndpointRegion, reader.SecretID, structs.FederationObjectName(9, 9, digest))
+	must.ErrorContains(t, err, "not found")
+}
+
+// Without the federation block every method says so.
+func TestFederationEndpoint_NotConfigured(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	region := s.Region()
+
+	const want = "federation is not configured"
+	_, err := fedPublish(s, &structs.FederationPublishRequest{WriteRequest: structs.WriteRequest{Region: region}})
+	must.ErrorContains(t, err, want)
+	_, err = fedCurrent(s, region, "")
+	must.ErrorContains(t, err, want)
+	_, err = fedHistory(s, region, "")
+	must.ErrorContains(t, err, want)
+	_, err = fedPackage(s, region, "", "1.1-sha256:"+strings.Repeat("0", 64))
+	must.ErrorContains(t, err, want)
+	_, err = fedOriginCheck(s, region, "")
+	must.ErrorContains(t, err, want)
+}

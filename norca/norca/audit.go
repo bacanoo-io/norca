@@ -194,6 +194,11 @@ var auditOperations = map[string]auditOperation{
 	"Operator.ConsulKVMigrate": {params: auditParams(func(a *structs.ConsulKVMigrateRequest) []any {
 		return []any{"path", a.Path, "dry_run", a.DryRun}
 	})},
+
+	// The configuration packages of the federation of regions.
+	"Federation.Publish": {params: auditParams(func(a *structs.FederationPublishRequest) []any {
+		return []any{"epoch", a.Epoch, "version", a.Version, "digest", a.Digest}
+	})},
 }
 
 // auditRecord is the audit record of one call, logged when the call

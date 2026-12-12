@@ -292,6 +292,15 @@ type Server struct {
 	// promotion of its mirrors (federation_streams.go).
 	federationPromotionHook FederationPromotionHook
 
+	// federationConn is the connection of the Federation endpoint into the
+	// account FEDERATION, made at its first use and closed with the bus
+	// (federation_endpoint.go).
+	federationConn federationConn
+
+	// federationPublish serializes the publishes of configuration packages
+	// on this server (Federation.Publish).
+	federationPublish sync.Mutex
+
 	// cdcLeafConsumers remembers the consumers made for the leaf nodes
 	// (cdc_leaf.go).
 	cdcLeafConsumers cdcLeafConsumers
@@ -1582,6 +1591,7 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewReleaseEndpoint(s, ctx))
 	_ = server.Register(NewRiggerEndpoint(s, ctx))
 	_ = server.Register(NewBackupEndpoint(s, ctx))
+	_ = server.Register(NewFederationEndpoint(s, ctx))
 	_ = server.Register(NewNetworkPolicyEndpoint(s, ctx))
 	_ = server.Register(NewSecretEndpoint(s, ctx))
 	_ = server.Register(NewSecretEngineEndpoint(s, ctx))
