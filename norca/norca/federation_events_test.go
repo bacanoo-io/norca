@@ -98,12 +98,22 @@ func TestFederationEvents_PointerChanged(t *testing.T) {
 	must.Eq(t, resp.Pointer, *payload.Pointer)
 
 	// No event for a value that is no pointer: the next event is the one of
-	// the pair written last.
+	// the pair written last. The watch logs the value's revision before the
+	// stream is deleted, so it did see the value. In this origin only the
+	// watch logs such a value (logInvalidFederationPointer): the other callers
+	// serve an old origin, the promotion of a mirror and a recorded
+	// promotion, none of which this origin has.
 	js := federationJS(t, s)
 	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
 	must.NoError(t, err)
-	_, err = kv.Put(t.Context(), structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+	invalid, err := kv.Put(t.Context(), structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
 	must.NoError(t, err)
+	waitFederation(t, func() error {
+		if got := s.federation.warnedPointer.Load(); got != invalid {
+			return fmt.Errorf("the revision %d logged as no pointer, want %d", got, invalid)
+		}
+		return nil
+	})
 
 	// The stream made again: the watch starts again on the new one.
 	before := s.federation.pointerWatches.Load()
@@ -221,6 +231,26 @@ func TestFederationEvents_Promoted(t *testing.T) {
 			t.Fatalf("unexpected event %s %s: %+v", ev.Type, ev.Key, payload)
 		}
 	}
+
+	// No late repeat of either event: three reconcile passes and checks of
+	// the watch (one per second in these servers) emit nothing more.
+	mustNoFederationEvent(t, sub, 3*time.Second)
+}
+
+// mustNoFederationEvent fails when the subscription delivers an event within
+// d.
+func mustNoFederationEvent(t *testing.T, sub *stream.Subscription, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	events, err := sub.Next(ctx)
+	if err == nil {
+		for _, ev := range events.Events {
+			t.Errorf("unexpected event %s %s: %+v", ev.Type, ev.Key, ev.Payload)
+		}
+		t.FailNow()
+	}
+	must.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
 // Two events of the topic at one Raft index are two messages of the event

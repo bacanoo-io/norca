@@ -88,8 +88,19 @@ var errFederationWatchRestart = errors.New("the stream of the federation config 
 // It lives as long as the leadership: a restart of the watch within it (an
 // error, or the stream made again, as when an old origin's copy becomes a
 // mirror) keeps the last pair, so the same pair is not emitted twice. A new
-// leader starts without one and emits the pointer it finds once. A consumer
-// orders the events by pair and ignores a repeat.
+// leader starts without one and emits the pointer it finds once.
+//
+// It may emit a pair lower than the last one. When the stream is made again,
+// the watch notices it only at the next check of the stream (every
+// FederationReconcileInterval, or when its updates end); until then its
+// ordered consumer may reset onto the new stream and deliver an older value
+// of the key, as an old origin's new mirror that has not caught up yet. The
+// watch does not refuse such a pair, because a lower pair can also be a real
+// change of the key: a publish after a value that is no pointer takes the
+// first version of the recorded epoch, or of the epoch 1 without one
+// (federationNextPair), which may be below the last event, and refusing it
+// would hide that change for the rest of the leadership. A consumer orders
+// the events by (epoch, version) and ignores a repeat and a lower pair.
 //
 // Only the goroutine of the retry loop that runs run uses it.
 type federationPointerWatch struct {

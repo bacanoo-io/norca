@@ -6,6 +6,7 @@ package agent
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -222,8 +223,12 @@ func TestFederationHTTP_APIRoundTrip(t *testing.T) {
 		must.Eq(t, uint64(1), check.Pointer.Version)
 		must.False(t, check.Mirror)
 
-		// The same pair again is not the next one.
+		// The same pair again is not the next one: the conflict of the server
+		// reaches the client as 409.
 		_, _, err = f.Publish(req, nil)
 		must.ErrorContains(t, err, "next pair")
+		var respErr api.UnexpectedResponseError
+		must.True(t, errors.As(err, &respErr), must.Sprintf("error %T: %v", err, err))
+		must.Eq(t, http.StatusConflict, respErr.StatusCode())
 	})
 }

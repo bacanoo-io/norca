@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -633,6 +634,68 @@ func TestFederationEndpoint_ACL(t *testing.T) {
 	must.ErrorContains(t, err, "object name")
 	_, err = fedPackage(s, fedEndpointRegion, reader.SecretID, structs.FederationObjectName(9, 9, digest))
 	must.ErrorContains(t, err, "not found")
+}
+
+// A mirror region answers Current, History and Package from its own copy of
+// fed-config and fed-packages: after a publish in the origin, a server of the
+// mirror region reads the same pointer, marked as a mirror, the same history
+// entry and the same envelope.
+func TestFederationEndpoint_ReadsInMirror(t *testing.T) {
+	regions := []string{"eu", "us"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	waitFederationStreams(t, servers, js, "eu", regions)
+
+	publisher := mock.CreatePolicyAndToken(t, servers["eu"].State(), 1001, "fed-publish", `federation { policy = "publish" }`)
+	mirror := servers["us"]
+	reader := mock.CreatePolicyAndToken(t, mirror.State(), 1001, "fed-read", `federation { policy = "read" }`)
+
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+	key := newFedTestKey(t)
+	envelope, digest := fedTestPackage(t, fedPackageFiles("mirror", ""), ".", pair, key)
+	published, err := fedPublish(servers["eu"], fedPublishRequest("eu", publisher.SecretID, envelope, digest, pair, key))
+	must.NoError(t, err)
+	origin, err := fedHistory(servers["eu"], "eu", publisher.SecretID)
+	must.NoError(t, err)
+	must.Len(t, 1, origin.Items)
+
+	// The pointer, its history key and the object reach the mirrors in their
+	// own time: the reads wait for all three.
+	var current *structs.FederationCurrentResponse
+	var history *structs.FederationHistoryResponse
+	var pkg *structs.FederationPackageResponse
+	waitFederation(t, func() error {
+		var err error
+		current, err = fedCurrent(mirror, "us", reader.SecretID)
+		if err != nil {
+			return fmt.Errorf("current: %w", err)
+		}
+		if current.Pointer == nil || *current.Pointer != published.Pointer {
+			return fmt.Errorf("current: the pointer %+v, want %+v", current.Pointer, published.Pointer)
+		}
+		history, err = fedHistory(mirror, "us", reader.SecretID)
+		if err != nil {
+			return fmt.Errorf("history: %w", err)
+		}
+		if len(history.Items) == 0 {
+			return errors.New("history: no item yet")
+		}
+		pkg, err = fedPackage(mirror, "us", reader.SecretID, published.Pointer.Object)
+		if err != nil {
+			return fmt.Errorf("package: %w", err)
+		}
+		return nil
+	})
+
+	must.Eq(t, "us", current.Region)
+	must.Eq(t, "eu", current.Origin)
+	must.True(t, current.Mirror)
+	must.SliceEmpty(t, current.Warnings)
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 2}, current.Next)
+	must.Eq(t, origin.Items, history.Items)
+	must.Eq(t, pair, history.Items[0].Pair)
+	must.Eq(t, key.id, history.Items[0].Signer)
+	must.True(t, bytes.Equal(envelope, pkg.Package))
 }
 
 // Without the federation block every method says so.
