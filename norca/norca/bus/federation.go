@@ -46,6 +46,11 @@ const (
 	MetaFederationPromotionNotified = "norca.federation.promotion_notified"
 	MetaFederationGeneration        = "norca.federation.generation"
 	MetaFederationSourceGeneration  = "norca.federation.source_generation"
+	// MetaFederationVersion is the version of the valid pointer of a
+	// region's KV_fed-config, carried by its capacity source next to the
+	// epoch (MetaFederationEpoch) while that stream is a source; absent when
+	// it holds no valid pointer.
+	MetaFederationVersion = "norca.federation.version"
 	// MetaFederationHealed is the time (RFC 3339) at which a mirror was last
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
 	// every leader of the region keeps the interval between two rebuilds.

@@ -128,8 +128,9 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // made again, is made again (keepFederationMirror).
 //
 // The capacity source of the region carries the epoch recorded on its
-// KV_fed-config while that stream is a source (syncFederationCapacityEpoch):
-// an old origin reads it to tell that the new origin has promoted.
+// KV_fed-config and the version of its pointer while that stream is a source
+// (syncFederationCapacityMeta): an old origin reads them to tell that the new
+// origin has promoted and caught up with its own version.
 //
 // Every stream the region is the source of, whatever the block names as the
 // origin, holds one durable per other listed region, which that region's
@@ -209,7 +210,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		}
 		errs = append(errs, originErr)
 	}
-	if err := syncFederationCapacityEpoch(ctx, js, region); err != nil {
+	if err := syncFederationCapacityMeta(ctx, js, region); err != nil {
 		errs = append(errs, err)
 	}
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
@@ -1112,14 +1113,18 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // oldOriginMayDiscard is the gate of the sources of the packages and the
 // config of an old origin: a region whose KV_fed-config is a source while its
 // block names another origin, newOrigin. It reports whether they may be
-// discarded for mirrors of the new origin, which is so only when both hold:
+// discarded for mirrors of the new origin, which is so only when all hold:
 //
 //   - the capacity stream of the new origin answers over the links
 //     (federationStreamInfo, a read the link grant allows);
 //   - its metadata records an epoch (MetaFederationEpoch, which
-//     syncFederationCapacityEpoch writes once the new origin's KV_fed-config
+//     syncFederationCapacityMeta writes once the new origin's KV_fed-config
 //     is a source) above the epoch of this region's own pointer, or above 0
-//     when this region holds no valid pointer.
+//     when this region holds no valid pointer;
+//   - its metadata records a version (MetaFederationVersion, the version of
+//     the new origin's valid pointer, kept in step on every pass of the new
+//     origin; no key is version 0) at least the version of this region's own
+//     pointer, or 0 when this region holds no valid pointer.
 //
 // The epoch is above only once the new origin has promoted a copy of this
 // region's config (federationPromotionEpoch raises the epoch it finds), so
@@ -1128,15 +1133,20 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // with no mirror. A new origin with no mirror at all still makes fresh
 // sources at epoch 1 (ensureFederationSource), which an old origin with a
 // pointer never takes as promoted; checking a region before it becomes the
-// origin is a procedure of a later phase (origin check).
+// origin is a procedure of a later phase (origin check). The version keeps the
+// sources while the new origin promoted a copy that lagged behind this
+// region's: they hold versions the new origin lacks, until it publishes up to
+// this region's version, or the block moves the origin back.
 //
 // Otherwise the sources are kept, and why is logged once per change of what
 // the new origin answers (noteOldOriginState): at error level when it answers
-// without an epoch or with one that is not above, at debug level when it is
-// not reachable. An error or no answer never discards. A region whose
-// KV_fed-config is a mirror already, or missing, is no old origin: the gate
-// of the mirrors decides (federationPass.sourceReady). The answer holds for
-// the rest of the pass, so the packages and the config go together.
+// without an epoch or with one that is not above, with a version that does
+// not parse, or with one below this region's (naming both ways out), at debug
+// level when it is not reachable. An error or no answer never discards. A
+// region whose KV_fed-config is a mirror already, or missing, is no old
+// origin: the gate of the mirrors decides (federationPass.sourceReady). The
+// answer holds for the rest of the pass, so the packages and the config go
+// together.
 func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream, newOrigin string, pass *federationPass) (bool, error) {
 	if pass.discardOld != nil {
 		return *pass.discardOld, nil
@@ -1160,7 +1170,7 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	case configStream.CachedInfo().Config.Mirror != nil:
 		return pass.sourceReady(ctx, newOrigin), nil
 	}
-	var own uint64
+	var own, ownVersion uint64
 	pointer, _, err := federationCurrent(ctx, configStream)
 	switch {
 	case errors.Is(err, errFederationPointerInvalid):
@@ -1168,7 +1178,7 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	case err != nil:
 		return false, err
 	case pointer != nil:
-		own = pointer.Epoch
+		own, ownVersion = pointer.Epoch, pointer.Version
 	}
 
 	name := bus.FederationCapacityStream(newOrigin)
@@ -1186,21 +1196,41 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 		return false, nil
 	}
 	pass.ready[newOrigin] = true
-	recorded := info.Config.Metadata[bus.MetaFederationEpoch]
-	epoch, ok, err := federationMetaEpoch(name, info.Config.Metadata, bus.MetaFederationEpoch)
-	if err == nil && ok && epoch > own {
-		s.noteOldOriginState("")
-		return true, nil
-	}
-	if s.noteOldOriginState(fmt.Sprintf("epoch/%s/%q/%d", newOrigin, recorded, own)) {
-		args := []any{"origin", newOrigin, "origin_epoch", recorded, "epoch", own}
-		if err != nil {
-			args = append(args, "error", err)
+	meta := info.Config.Metadata
+	recorded := meta[bus.MetaFederationEpoch]
+	epoch, ok, err := federationMetaEpoch(name, meta, bus.MetaFederationEpoch)
+	if err != nil || !ok || epoch <= own {
+		if s.noteOldOriginState(fmt.Sprintf("epoch/%s/%q/%d", newOrigin, recorded, own)) {
+			args := []any{"origin", newOrigin, "origin_epoch", recorded, "epoch", own}
+			if err != nil {
+				args = append(args, "error", err)
+			}
+			s.logger.Error("federation: the new origin has not promoted the config above the epoch of this region, "+
+				"keeping the sources of the old origin", args...)
 		}
-		s.logger.Error("federation: the new origin has not promoted the config above the epoch of this region, "+
-			"keeping the sources of the old origin", args...)
+		return false, nil
 	}
-	return false, nil
+
+	// No version is a new origin without a valid pointer: version 0.
+	recordedVersion := meta[bus.MetaFederationVersion]
+	version, _, err := federationMetaEpoch(name, meta, bus.MetaFederationVersion)
+	if err != nil {
+		if s.noteOldOriginState(fmt.Sprintf("version/%s/%q", newOrigin, recordedVersion)) {
+			s.logger.Error("federation: the version the new origin reports does not parse, keeping the sources of the old origin",
+				"origin", newOrigin, "origin_version", recordedVersion, "version", ownVersion, "error", err)
+		}
+		return false, nil
+	}
+	if version < ownVersion {
+		if s.noteOldOriginState(fmt.Sprintf("behind/%s/%d/%d", newOrigin, version, ownVersion)) {
+			s.logger.Error(fmt.Sprintf("federation: the new origin %s is at version %d, below this region's %d: "+
+				"publish on %s until it reaches %d, or move the origin back", newOrigin, version, ownVersion, newOrigin, ownVersion),
+				"origin", newOrigin, "origin_epoch", epoch, "origin_version", version, "epoch", own, "version", ownVersion)
+		}
+		return false, nil
+	}
+	s.noteOldOriginState("")
+	return true, nil
 }
 
 // noteOldOriginState records what the new origin answered an old origin that
@@ -1214,22 +1244,68 @@ func (s *Server) noteOldOriginState(state string) bool {
 	return *prev != state
 }
 
-// syncFederationCapacityEpoch keeps the epoch recorded on the region's
-// KV_fed-config (MetaFederationEpoch) in the metadata of its capacity source
-// while that stream is a source: the origin that promoted, or an old origin
-// that still keeps its sources. A region whose KV_fed-config is a mirror, or
-// missing, has the key removed. The other metadata, the generation among
-// them, is kept (updateFederationStream). A capacity stream that is a mirror
-// or missing is left to the reconcile.
-func syncFederationCapacityEpoch(ctx context.Context, js jetstream.JetStream, region string) error {
-	var want string
+// federationCapacityMeta is what the capacity source of a region reports of
+// its KV_fed-config: the recorded epoch and the version of the valid pointer,
+// each "" for no key.
+type federationCapacityMeta struct {
+	epoch, version string
+}
+
+// inStep reports whether the metadata of a capacity stream holds exactly
+// the keys of m: a value for each non-empty one, no key for an empty one.
+func (m federationCapacityMeta) inStep(meta map[string]string) bool {
+	for _, kv := range m.keys() {
+		v, ok := meta[kv[0]]
+		if ok != (kv[1] != "") || v != kv[1] {
+			return false
+		}
+	}
+	return true
+}
+
+// apply writes the keys of m into meta, removing those m has none of.
+func (m federationCapacityMeta) apply(meta map[string]string) {
+	for _, kv := range m.keys() {
+		if kv[1] == "" {
+			delete(meta, kv[0])
+		} else {
+			meta[kv[0]] = kv[1]
+		}
+	}
+}
+
+// keys pairs each metadata key with its value in m.
+func (m federationCapacityMeta) keys() [2][2]string {
+	return [2][2]string{{bus.MetaFederationEpoch, m.epoch}, {bus.MetaFederationVersion, m.version}}
+}
+
+// syncFederationCapacityMeta keeps the metadata of the region's capacity
+// source in step with its KV_fed-config while that stream is a source (the
+// origin that promoted, or an old origin that still keeps its sources): the
+// epoch the config records (MetaFederationEpoch) and the version of its valid
+// pointer (MetaFederationVersion), no version without a valid pointer. It
+// runs on every pass, so the version follows the publishes. A region whose
+// KV_fed-config is a mirror, or missing, has both keys removed. The other
+// metadata, the generation among them, is kept (updateFederationStream). A
+// capacity stream that is a mirror or missing is left to the reconcile.
+func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, region string) error {
+	var want federationCapacityMeta
 	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound):
 	case err != nil:
 		return fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
 	case configStream.CachedInfo().Config.Mirror == nil:
-		want = configStream.CachedInfo().Config.Metadata[bus.MetaFederationEpoch]
+		want.epoch = configStream.CachedInfo().Config.Metadata[bus.MetaFederationEpoch]
+		pointer, _, err := federationCurrent(ctx, configStream)
+		switch {
+		case errors.Is(err, errFederationPointerInvalid):
+			// No version: the readers of the pointer log the value.
+		case err != nil:
+			return err
+		case pointer != nil:
+			want.version = strconv.FormatUint(pointer.Version, 10)
+		}
 	}
 
 	name := bus.FederationCapacityStream(region)
@@ -1241,21 +1317,17 @@ func syncFederationCapacityEpoch(ctx context.Context, js jetstream.JetStream, re
 		return fmt.Errorf("reading the federation stream %s: %w", name, err)
 	}
 	cfg := capacity.CachedInfo().Config
-	if cfg.Mirror != nil || cfg.Metadata[bus.MetaFederationEpoch] == want {
+	if cfg.Mirror != nil || want.inStep(cfg.Metadata) {
 		return nil
 	}
 	_, err = updateFederationStreamIf(ctx, js, name, func(c *jetstream.StreamConfig) bool {
-		if c.Mirror != nil || c.Metadata[bus.MetaFederationEpoch] == want {
+		if c.Mirror != nil || want.inStep(c.Metadata) {
 			return false
-		}
-		if want == "" {
-			delete(c.Metadata, bus.MetaFederationEpoch)
-			return true
 		}
 		if c.Metadata == nil {
 			c.Metadata = map[string]string{}
 		}
-		c.Metadata[bus.MetaFederationEpoch] = want
+		want.apply(c.Metadata)
 		return true
 	})
 	return err
@@ -1434,8 +1506,8 @@ func federationHistoryEpoch(ctx context.Context, configStream jetstream.Stream) 
 	return highest, nil
 }
 
-// federationMetaEpoch parses an epoch of the metadata of the stream name: ok
-// is false when the key is absent.
+// federationMetaEpoch parses an epoch, or a version, of the metadata of the
+// stream name: ok is false when the key is absent.
 func federationMetaEpoch(name string, meta map[string]string, key string) (epoch uint64, ok bool, err error) {
 	v, ok := meta[key]
 	if !ok {
