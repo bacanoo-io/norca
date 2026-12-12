@@ -86,6 +86,9 @@ func TestClient_ACL_resolvePolicies(t *testing.T) {
 	c1, cleanup := TestClient(t, func(c *config.Config) {
 		c.RPCHandler = s1
 		c.ACLEnabled = true
+		// The test config has no TTL, which expires every cached policy at
+		// once.
+		c.ACLPolicyTTL = time.Minute
 	})
 	defer cleanup()
 

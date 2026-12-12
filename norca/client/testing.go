@@ -5,9 +5,11 @@
 package client
 
 import (
+	"bytes"
 	"fmt"
 	"net"
 	"net/rpc"
+	"reflect"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/config"
@@ -19,6 +21,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/singleton"
 	"github.com/bacanoo-io/norca/norca/helper/pool"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-msgpack/codec"
 	testing "github.com/mitchellh/go-testing-interface"
 )
 
@@ -47,6 +51,9 @@ func TestClientWithRPCs(t testing.T, cb func(c *config.Config), rpcs map[string]
 
 	if cb != nil {
 		cb(conf)
+	}
+	if conf.RPCHandler != nil {
+		conf.RPCHandler = wireRPC{handler: conf.RPCHandler}
 	}
 
 	// Set the plugin loaders
@@ -86,6 +93,59 @@ func TestClientWithRPCs(t testing.T, cb func(c *config.Config), rpcs map[string]
 			return fmt.Errorf("timed out while shutting down client")
 		}
 	}
+}
+
+// wireRPC hands the calls of a test client to an in-process handler the way
+// the network does: the arguments and the reply are msgpack-encoded and
+// decoded, so the server gets its own copy of the request and the client its
+// own copy of the reply. A direct call shares every pointer of both (the
+// allocations of the server's state store among them) between the client and
+// the server, which the race detector reports as races a real agent cannot
+// have. An error of the handler is returned as it is.
+type wireRPC struct {
+	handler config.RPCHandler
+}
+
+func (w wireRPC) RPC(method string, args any, reply any) error {
+	serverArgs, err := wireCopy(args)
+	if err != nil {
+		return fmt.Errorf("encoding the arguments of %s: %w", method, err)
+	}
+	serverReply := reflect.New(reflect.TypeOf(reply).Elem()).Interface()
+	if err := w.handler.RPC(method, serverArgs, serverReply); err != nil {
+		return err
+	}
+	if err := wireTransfer(serverReply, reply); err != nil {
+		return fmt.Errorf("encoding the reply of %s: %w", method, err)
+	}
+	return nil
+}
+
+// wireCopy returns a copy of v made by a msgpack round trip, of the same type
+// as v.
+func wireCopy(v any) (any, error) {
+	typ := reflect.TypeOf(v)
+	isPtr := typ.Kind() == reflect.Pointer
+	if isPtr {
+		typ = typ.Elem()
+	}
+	out := reflect.New(typ)
+	if err := wireTransfer(v, out.Interface()); err != nil {
+		return nil, err
+	}
+	if isPtr {
+		return out.Interface(), nil
+	}
+	return out.Elem().Interface(), nil
+}
+
+// wireTransfer encodes from and decodes it into to, as the RPC codec does.
+func wireTransfer(from, to any) error {
+	var buf bytes.Buffer
+	if err := codec.NewEncoder(&buf, structs.MsgpackHandle).Encode(from); err != nil {
+		return err
+	}
+	return codec.NewDecoder(&buf, structs.MsgpackHandle).Decode(to)
 }
 
 // TestRPCOnlyClient is a client that only pings to establish a connection
