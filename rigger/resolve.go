@@ -518,7 +518,7 @@ func (e *Engine) syncStack(ctx context.Context, root fs.FS, dir string, upgrade 
 
 	s.Lock = lock
 
-	return &Stack{s: s}, lock.Bytes(), diags
+	return e.loadedStack(s), lock.Bytes(), diags
 }
 
 // syncReleases resolves the modules of the releases of a stack from

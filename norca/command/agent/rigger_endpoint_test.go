@@ -4,10 +4,12 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -174,5 +176,92 @@ func TestHTTP_RiggerInfo(t *testing.T) {
 		must.Eq(t, 5000, info.Evaluation.MaxSteps)
 		must.Eq(t, int64(1<<30), info.Fetch.TreeMaxBytes)
 		must.NotEq(t, "", info.Version)
+	})
+}
+
+// federationRunStack is the archive of a region-less stack named name in the
+// namespace norca-system: the release ns of a module that makes a namespace,
+// and with job the release web of a job.
+func federationRunStack(t *testing.T, name string, job bool) []byte {
+	t.Helper()
+
+	stack := fmt.Sprintf("rigger {\n  name      = %q\n  namespace = \"norca-system\"\n}\n\nmodule \"ns\" {\n  source = \"./modules/ns\"\n}\n", name)
+	if job {
+		stack += "\nmodule \"web\" {\n  source = \"./modules/web\"\n}\n"
+	}
+
+	return stackArchive(t, fstest.MapFS{
+		"s/stack.hcl":                       {Data: []byte(stack)},
+		"s/modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
+		"s/modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+  datacenters = ["dc1"]
+
+  group "web" {
+    task "web" {
+      driver = "mock_driver"
+    }
+  }
+}
+`)},
+	})
+}
+
+// A federation run over the HTTP API: the fields of the request reach the
+// servers, which plan the stack federation of norca-system in the region of
+// the agent, and refuse another stack, a package object name that is none
+// and a stack that renders a job, at the plan and at the apply. Without
+// Federation another stack plans as before.
+func TestHTTP_RiggerStackFederationRun(t *testing.T) {
+	ci.Parallel(t)
+
+	federation := federationRunStack(t, "federation", false)
+	other := federationRunStack(t, "other", false)
+	withJob := federationRunStack(t, "federation", true)
+
+	httpACLTest(t, withFederation, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+		client.SetSecretID(s.RootToken.SecretID)
+
+		_, err := client.Namespaces().Register(&api.Namespace{Name: "norca-system"}, nil)
+		must.NoError(t, err)
+
+		w := &api.WriteOptions{Namespace: "norca-system"}
+
+		// The servers plan once the kinds of their operators are registered.
+		var plan *api.RiggerStackPlanResponse
+
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			plan, _, err = client.Rigger().StackPlan(&api.RiggerStackRequest{Files: federation, Federation: true}, w)
+
+			return err
+		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
+		must.Eq(t, s.Config.Region, plan.Plan.Region)
+
+		_, _, err = client.Rigger().StackPlan(&api.RiggerStackRequest{Files: other}, w)
+		must.NoError(t, err)
+
+		refused := []struct {
+			name string
+			req  api.RiggerStackRequest
+			want string
+		}{
+			{name: "another stack", req: api.RiggerStackRequest{Files: other, Federation: true}, want: `stack "federation"`},
+			{name: "no package object", req: api.RiggerStackRequest{Files: federation, Federation: true, FederationObject: "x"}, want: `"x"`},
+			{name: "a job", req: api.RiggerStackRequest{Files: withJob, Federation: true}, want: "Kind not allowed in a configuration package"},
+		}
+
+		for _, tt := range refused {
+			_, _, err := client.Rigger().StackPlan(&tt.req, w)
+			must.ErrorContains(t, err, "400", must.Sprint("plan: ", tt.name))
+			must.ErrorContains(t, err, tt.want, must.Sprint("plan: ", tt.name))
+
+			_, _, err = client.Rigger().StackApply(&tt.req, w)
+			must.ErrorContains(t, err, "400", must.Sprint("apply: ", tt.name))
+			must.ErrorContains(t, err, tt.want, must.Sprint("apply: ", tt.name))
+		}
 	})
 }

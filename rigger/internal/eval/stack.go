@@ -239,9 +239,10 @@ func stackFacts(s *lang.Stack) cty.Value {
 	})
 }
 
-// StackRegion is the region of a stack: global when it names none.
+// StackRegion is the region of a stack: the one it names, else the region of
+// the engine that loaded it, else global.
 func StackRegion(s *lang.Stack) string {
-	return or(s.Rigger.Region, "global")
+	return or(s.Rigger.Region, or(s.HostRegion, "global"))
 }
 
 // StackNamespace is the namespace of a release that names none, and of the

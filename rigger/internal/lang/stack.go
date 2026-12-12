@@ -55,6 +55,10 @@ type Stack struct {
 	Dir     string
 	// Root is what the stack was loaded from; FS is Dir of it.
 	Root fs.FS
+	// HostRegion is the region of the engine that loaded the stack, not of
+	// its files: the region of the stack when Rigger.Region is empty.
+	// Empty, such a stack is of global.
+	HostRegion string
 
 	// isPart is set for a stack loaded as a local part of another.
 	isPart bool

@@ -80,7 +80,10 @@ func (e *Engine) fetchStack(ctx context.Context, address, constraint string) (*S
 		diags = append(diags, &hcl.Diagnostic{Severity: hcl.DiagWarning, Summary: summary, Detail: detail + "."})
 	}
 
-	return &Stack{s: fs.stack, origin: fs.origin}, diags
+	st := e.loadedStack(fs.stack)
+	st.origin = fs.origin
+
+	return st, diags
 }
 
 // stackRequest is the request of the published stack of an address: of the

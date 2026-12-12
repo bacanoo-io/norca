@@ -154,6 +154,7 @@ func TestNew_Options(t *testing.T) {
 		{name: "clock", opt: WithClock(clock), isSet: func(e *Engine) bool { return e.clock == clock }},
 		{name: "logger", opt: WithLogger(logger), isSet: func(e *Engine) bool { return logsTo(e, logger.Handler()) }},
 		{name: "limits", opt: WithLimits(limits), isSet: func(e *Engine) bool { return e.limits == limits }},
+		{name: "region", opt: WithRegion("eu"), isSet: func(e *Engine) bool { return e.region == "eu" }},
 	}
 
 	for _, tt := range tests {
@@ -194,6 +195,7 @@ func TestNew_InvalidOptions(t *testing.T) {
 		{name: "no kinds", opt: WithKinds(), expected: "rigger: invalid option: no kinds"},
 		{name: "empty kind", opt: WithKinds(""), expected: `rigger: invalid option: kind ""`},
 		{name: "repeated kind", opt: WithKinds("job", "job"), expected: `rigger: invalid option: kind "job"`},
+		{name: "empty region", opt: WithRegion(""), expected: "rigger: invalid option: an empty region"},
 		{name: "zero limits", opt: WithLimits(Limits{}), expected: "rigger: invalid option: module bytes 0 is not positive\n" +
 			"file bytes 0 is not positive\nresources 0 is not positive\ndepth 0 is not positive\nmodules 0 is not positive\nduration 0s is not positive\nsteps 0 is not positive"},
 	}

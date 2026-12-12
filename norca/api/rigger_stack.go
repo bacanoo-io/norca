@@ -31,6 +31,17 @@ type RiggerStackRequest struct {
 	Adopt      bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin `json:",omitempty"`
+	// Federation runs the configuration package of the federation in the
+	// region of the servers: the stack federation of the namespace
+	// norca-system, which names no region; its plan and its apply must
+	// render a configuration package.
+	Federation bool
+	// PruneGuarded lets a federation run with Prune remove the resources an
+	// apply holds back because removing them stops work.
+	PruneGuarded bool
+	// FederationObject names the package object a federation run applies,
+	// <epoch>.<version>-<digest>; only with Federation.
+	FederationObject string
 }
 
 // RiggerStackOrigin is where a stack sent as files came from: the

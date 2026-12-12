@@ -269,7 +269,7 @@ func (e *Engine) evaluateStackInChild(ctx context.Context, s *Stack, values Valu
 
 	resp, err := e.child.call(ctx, e.callTime(), &evalwire.Request{
 		Limits: e.wireLimits(),
-		Stack:  &evalwire.StackRequest{Tree: tree, Values: in, Existing: existing},
+		Stack:  &evalwire.StackRequest{Tree: tree, Values: in, Existing: existing, HostRegion: s.s.HostRegion},
 	})
 	if err != nil {
 		return nil, errorDiags("Evaluation failed", err)
@@ -425,6 +425,10 @@ func (e *Engine) serveStack(ctx context.Context, req *evalwire.StackRequest) (*e
 	if diags.HasErrors() {
 		return nil, diags
 	}
+
+	// The region of the host's engine, not the child's, is that of a stack
+	// that names none.
+	s.HostRegion = req.HostRegion
 
 	in, err := evalwire.DecodeInputs(req.Values)
 	if err != nil {

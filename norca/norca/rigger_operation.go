@@ -30,6 +30,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 )
 
 // Stacks on the server (design/rig-integration.md 4.6b). A plan and the
@@ -84,8 +85,27 @@ type RiggerStackRequest struct {
 	Adopt bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin
+	// Federation runs the configuration package of the federation in the
+	// region of these servers: the stack federation of the namespace
+	// norca-system, which names no region and is of the region of the
+	// servers that run it; its plan and its apply render a configuration
+	// package (checkFederationRun).
+	Federation bool
+	// PruneGuarded lets a federation run with Prune remove the resources an
+	// apply holds back because removing them stops work.
+	PruneGuarded bool
+	// FederationObject names the package object a federation run applies,
+	// <epoch>.<version>-<digest> (structs.FederationObjectName); only with
+	// Federation.
+	FederationObject string
 	structs.WriteRequest
 }
+
+// The stack of a federation run and its namespace.
+const (
+	federationStackName      = "federation"
+	federationStackNamespace = "norca-system"
+)
 
 // RiggerStackPlanResponse is the plan of a stack.
 type RiggerStackPlanResponse struct {
@@ -222,7 +242,18 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 		return riggerDiagsError(diags)
 	}
 
-	reply.Plan, reply.Warnings = plan, diagWarnings(diags)
+	warnings := diagWarnings(diags)
+
+	if args.Federation {
+		more, err := r.srv.checkFederationPlan(plan)
+		if err != nil {
+			return err
+		}
+
+		warnings = append(warnings, more...)
+	}
+
+	reply.Plan, reply.Warnings = plan, warnings
 	reply.Index = max(1, r.srv.raft.AppliedIndex())
 
 	return nil
@@ -437,12 +468,23 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		return nil, nil, nil, err
 	}
 
+	if args.FederationObject != "" && !args.Federation {
+		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a federation object %q goes only with a federation run", args.FederationObject)
+	}
+
 	namespace := args.RequestNamespace()
 	local := len(args.Files) > 0
 
 	src, err := s.newRiggerSources(args)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+
+	if args.Federation {
+		// A federation stack names no region: it is of the region of these
+		// servers (checkFederationRun).
+		opts = append(slices.Clip(opts), rigger.WithRegion(s.Region()))
 	}
 
 	eng, err := s.riggerServerEngine(args.AuthToken, namespace, "", !local, rpcCtx, src, opts...)
@@ -483,8 +525,12 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 			"the stack %s is of the namespace %q: send the request in that namespace", st.Name(), st.Namespace())
 	}
 
-	// A stack without a region is of global, as the CLI sends it.
-	if region := s.Region(); st.Region() != region {
+	if args.Federation {
+		if err := s.checkFederationRun(args, st); err != nil {
+			return nil, nil, nil, err
+		}
+	} else if region := s.Region(); st.Region() != region {
+		// A stack without a region is of global, as the CLI sends it.
 		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack %s is of the region %q, these servers of %q: send the request to that region", st.Name(), st.Region(), region)
 	}
@@ -495,6 +541,62 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	}
 
 	return eng, st, values, nil
+}
+
+// checkFederationRun checks a federation run (RiggerStackRequest.Federation)
+// in place of the region of its stack: these servers are of a federation,
+// and the stack is the stack federation of the namespace norca-system and
+// names no region, as it is of the region of the servers that run it. The
+// package object it names, if any, is a name of one.
+func (s *Server) checkFederationRun(args *RiggerStackRequest, st *rigger.Stack) error {
+	if s.federationConfig() == nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"this region is in no federation: a federation run needs the federation block in the configuration of the servers")
+	}
+
+	if st.Name() != federationStackName {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a federation run is of the stack %q, not %q", federationStackName, st.Name())
+	}
+
+	if st.Namespace() != federationStackNamespace {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a federation run is in the namespace %q, not %q", federationStackNamespace, st.Namespace())
+	}
+
+	if region := st.NamedRegion(); region != "" {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack %s names the region %q: a federation stack names no region, as it is of the region of the servers that run it",
+			st.Name(), region)
+	}
+
+	if args.FederationObject != "" {
+		if _, _, _, err := structs.ParseFederationObjectName(args.FederationObject); err != nil {
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+		}
+	}
+
+	return nil
+}
+
+// checkFederationPlan checks that the plan of a federation run renders a
+// configuration package, with the object kinds the federation allows
+// besides the configuration ones. A refusal is a 400 with the text of its
+// diagnostics; the warnings of the check are returned.
+func (s *Server) checkFederationPlan(plan *rigger.StackPlan) ([]string, error) {
+	cfg := s.federationConfig()
+	if cfg == nil {
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "this region is in no federation")
+	}
+
+	check := rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: slices.Clone(cfg.AllowedKinds)}}
+
+	diags := plan.CheckFederation(check)
+	if diags.HasErrors() {
+		return nil, riggerDiagsError(diags)
+	}
+
+	return diagWarnings(diags), nil
 }
 
 // noGlobalDir is an empty index: that of a global registry never synced.
@@ -575,6 +677,14 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 
 		if plan, diags = eng.PlanStack(planCtx, st, values); diags.HasErrors() {
 			return nil, riggerDiagsError(diags)
+		}
+
+		// The render at the apply is checked again: the plan applied is
+		// this one, not the one a caller saw before.
+		if args.Federation {
+			if _, err := s.checkFederationPlan(plan); err != nil {
+				return nil, err
+			}
 		}
 
 		// A plan the servers would refuse a change of is not started: its

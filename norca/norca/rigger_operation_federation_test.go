@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+
+	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	rigger "github.com/bacanoo-io/norca/rigger"
+)
+
+// fedRunRegion is the region of the server of the federation run tests, the
+// origin of its federation.
+const fedRunRegion = "eu"
+
+// fedRunStack is a stack sent as files to a federation run.
+type fedRunStack struct {
+	name, namespace string
+	region          string // rigger.region; empty for none
+	job             bool   // a release whose module renders a job
+}
+
+// archive is the archive of the stack: the release ns of a module that makes
+// a namespace, the release web of a job when s.job, and the outputs region
+// (rigger.region of the stack) and release_region (that of the release ns).
+func (s fedRunStack) archive(t *testing.T) []byte {
+	t.Helper()
+
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "rigger {\n  name      = %q\n  namespace = %q\n", s.name, s.namespace)
+
+	if s.region != "" {
+		fmt.Fprintf(&b, "  region    = %q\n", s.region)
+	}
+
+	b.WriteString("}\n\nmodule \"ns\" {\n  source = \"./modules/ns\"\n}\n")
+
+	if s.job {
+		b.WriteString("\nmodule \"web\" {\n  source = \"./modules/web\"\n}\n")
+	}
+
+	files := fstest.MapFS{
+		"s/stack.hcl": {Data: []byte(b.String())},
+		"s/outputs.hcl": {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n\n" +
+			"output \"release_region\" {\n  value = module.ns.region\n}\n")},
+		"s/modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
+		"s/modules/ns/outputs.hcl":          {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n")},
+		"s/modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+  datacenters = ["dc1"]
+
+  group "web" {
+    task "web" {
+      driver = "mock_driver"
+    }
+  }
+}
+`)},
+	}
+
+	eng, err := rigger.New(riggerEvaluationOptions()...)
+	must.NoError(t, err)
+
+	st, diags := eng.LoadStack(t.Context(), files, "s")
+	must.False(t, diags.HasErrors(), must.Sprint(diags))
+
+	archive, err := st.Archive()
+	must.NoError(t, err)
+
+	return archive
+}
+
+// fedRunConvert converts the release requests of the federation run tests
+// with their name, owner, input digest and the flags of an apply, and no
+// resources: the conversion of the agent is not of this package, and what a
+// federation run checks is the rendered stack, not the request the servers
+// apply.
+func fedRunConvert(name string, r *api.ReleaseApplyRequest, _ string) (*structs.ReleaseApplyRequest, error) {
+	req := &structs.ReleaseApplyRequest{Name: name, InputDigest: r.InputDigest, TakeOwnership: r.TakeOwnership, Adopt: r.Adopt}
+
+	if r.Owner != nil {
+		req.Owner = &structs.ReleaseOwner{
+			Kind: r.Owner.Kind, Namespace: r.Owner.Namespace, Name: r.Owner.Name,
+			Version: r.Owner.Version, Source: r.Owner.Source, Part: r.Owner.Part,
+		}
+	}
+
+	return req, nil
+}
+
+// startFedRunServer starts a server of the region fedRunRegion, the origin of
+// a federation of eu and us, with the namespace norca-system, and waits until
+// the kinds of its operators are registered.
+func startFedRunServer(t *testing.T) *Server {
+	t.Helper()
+
+	enable := enableFederation(t, &config.FederationConfig{Origin: fedRunRegion, Regions: []string{fedRunRegion, "us"}})
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = fedRunRegion
+		c.AuthoritativeRegion = fedRunRegion
+		c.federationLoopsOff = true
+		c.ReleaseFromRendered = fedRunConvert
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	waitOperatorKinds(t, s)
+
+	ns := mock.Namespace()
+	ns.Name = federationStackNamespace
+	ns.SetHash()
+	must.NoError(t, s.State().UpsertNamespaces(1000, []*structs.Namespace{ns}))
+
+	return s
+}
+
+// fedRunRequest is the request of a stack in the namespace of the request
+// namespace of a server of the region.
+func fedRunRequest(t *testing.T, s *Server, st fedRunStack, namespace string) RiggerStackRequest {
+	t.Helper()
+
+	return RiggerStackRequest{
+		Files:        st.archive(t),
+		WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: namespace},
+	}
+}
+
+// mustBadRequest fails unless err is a 400 whose text holds want.
+func mustBadRequest(t *testing.T, err error, want string) {
+	t.Helper()
+
+	must.Error(t, err)
+
+	code, msg, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok, must.Sprintf("not a coded error: %v", err))
+	must.Eq(t, http.StatusBadRequest, code, must.Sprint(err))
+	must.StrContains(t, msg, want)
+}
+
+// A stack run with Federation is the federation's run of its configuration
+// package in this region: the stack federation of the namespace norca-system,
+// which names no region and is evaluated in the region of the servers, on
+// servers of a federation, and its plan renders a configuration package. The
+// name of the package object, when given, is one. Without Federation the
+// region check of every stack stays.
+func TestRiggerStack_FederationRun(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := startFedRunServer(t)
+
+	plain, cleanup := TestServer(t, func(c *Config) {
+		c.Region = fedRunRegion
+		c.AuthoritativeRegion = fedRunRegion
+		c.ReleaseFromRendered = fedRunConvert
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, plain.RPC)
+
+	federation := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
+
+	named := federation
+	named.region = "us"
+
+	other := federation
+	other.name = "other"
+
+	inDefault := federation
+	inDefault.namespace = structs.DefaultNamespace
+
+	withJob := federation
+	withJob.job = true
+
+	tests := []struct {
+		name       string
+		srv        *Server
+		stack      fedRunStack
+		federation bool
+		object     string
+		err        string // empty: the plan is made
+	}{
+		{name: "the stack federation", srv: fed, stack: federation, federation: true},
+		{name: "a package object", srv: fed, stack: federation, federation: true, object: "1.2-sha256:" + strings.Repeat("ab", 32)},
+		{name: "a region named", srv: fed, stack: named, federation: true, err: "a federation stack names no region"},
+		{name: "another stack", srv: fed, stack: other, federation: true, err: `stack "federation"`},
+		{name: "another namespace", srv: fed, stack: inDefault, federation: true, err: `namespace "norca-system"`},
+		{name: "no federation", srv: plain, stack: federation, federation: true, err: "this region is in no federation"},
+		{name: "a job", srv: fed, stack: withJob, federation: true, err: "Kind not allowed in a configuration package"},
+		{name: "not a package object", srv: fed, stack: federation, federation: true, object: "x", err: `"x"`},
+		{name: "a package object without federation", srv: fed, stack: federation, object: "1.2-sha256:ab", err: "only with a federation run"},
+		{name: "without federation", srv: fed, stack: federation, err: `is of the region "global"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := fedRunRequest(t, tt.srv, tt.stack, tt.stack.namespace)
+			req.Federation, req.FederationObject = tt.federation, tt.object
+
+			var resp RiggerStackPlanResponse
+
+			err := tt.srv.RPC("Rigger.StackPlan", &req, &resp)
+			if tt.err != "" {
+				mustBadRequest(t, err, tt.err)
+
+				return
+			}
+
+			must.NoError(t, err)
+			must.Eq(t, fedRunRegion, resp.Plan.Region)
+
+			outputs := map[string]string{}
+			for _, o := range resp.Plan.Outputs {
+				outputs[o.Name] = string(o.Value)
+			}
+
+			want := fmt.Sprintf("%q", fedRunRegion)
+			must.Eq(t, map[string]string{"region": want, "release_region": want}, outputs)
+		})
+	}
+}
+
+// The status of a stack takes the region of a federation run as its plan
+// does, and its apply renders the configuration package again: a stack that
+// is none is refused before an operation starts, and one that is runs.
+func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
+	ci.Parallel(t)
+
+	s := startFedRunServer(t)
+
+	federation := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
+
+	status := fedRunRequest(t, s, federation, federationStackNamespace)
+
+	var statusResp RiggerStackStatusResponse
+
+	mustBadRequest(t, s.RPC("Rigger.StackStatus", &status, &statusResp), `is of the region "global"`)
+
+	status.Federation = true
+	must.NoError(t, s.RPC("Rigger.StackStatus", &status, &statusResp))
+	must.Eq(t, federationStackName, statusResp.Stack)
+
+	withJob := federation
+	withJob.job = true
+
+	refused := fedRunRequest(t, s, withJob, federationStackNamespace)
+	refused.Federation = true
+
+	var opResp RiggerOperationResponse
+
+	mustBadRequest(t, s.RPC("Rigger.StackApply", &refused, &opResp), "Kind not allowed in a configuration package")
+	must.Nil(t, opResp.Operation)
+
+	apply := fedRunRequest(t, s, federation, federationStackNamespace)
+	apply.Federation = true
+
+	must.NoError(t, s.RPC("Rigger.StackApply", &apply, &opResp))
+	must.NotNil(t, opResp.Operation)
+
+	name := opResp.Operation.Name
+
+	var op *RiggerOperation
+
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		var err error
+
+		op, _, err = s.riggerOperation(federationStackNamespace, name)
+
+		return err == nil && op.Status.Phase != riggerOpRunning
+	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+	must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
+}

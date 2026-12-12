@@ -1245,3 +1245,128 @@ func TestStack_RegionFiles(t *testing.T) {
 		t.Errorf("RegionFiles() = %q, %v, want %q", got, err, want)
 	}
 }
+
+// regionStack is a stack with the release one, whose module outputs
+// rigger.region as it evaluates it, and the outputs region (rigger.region of
+// the stack) and release_region (that of the release). Its rigger block names
+// the region named, none when it is empty.
+func regionStack(named string) fstest.MapFS {
+	region := ""
+	if named != "" {
+		region = fmt.Sprintf("  region    = %q\n", named)
+	}
+
+	return fstest.MapFS{
+		stackPath: {Data: []byte("rigger {\n  name      = \"where\"\n" + region +
+			"  namespace = \"apps\"\n}\n\nmodule \"one\" {\n  source = \"./modules/one\"\n}\n")},
+		"s/outputs.hcl": {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n\n" +
+			"output \"release_region\" {\n  value = module.one.region\n}\n")},
+		"s/modules/one/metadata.hcl": {Data: []byte("module {\n  name    = \"one\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/one/one.var.hcl":  {Data: []byte("variable \"one\" {\n  path = \"where/one\"\n\n  items {\n    region = rigger.region\n  }\n}\n")},
+		"s/modules/one/outputs.hcl":  {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n")},
+	}
+}
+
+// regionEngine is an engine over a fake cluster, of the given region
+// (WithRegion; none when it is empty), that evaluates in a child when child
+// is set, in this process otherwise.
+func regionEngine(t *testing.T, region string, child bool) *rigger.Engine {
+	t.Helper()
+
+	var opts []rigger.Option
+	if region != "" {
+		opts = append(opts, rigger.WithRegion(region))
+	}
+
+	f := newFakeCluster()
+	if child {
+		return childEngine(t, f, nil, opts...)
+	}
+
+	e, err := rigger.New(append([]rigger.Option{
+		rigger.WithReleases(f), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+	}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// regionStackFiles loads regionStack(named) with e from its archive, as a
+// client sends the files of a stack to a server.
+func regionStackFiles(t *testing.T, e *rigger.Engine, named string) *rigger.Stack {
+	t.Helper()
+
+	loaded, diags := e.LoadStack(t.Context(), regionStack(named), "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	archive, err := loaded.Archive()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, diags := e.LoadStackFiles(t.Context(), archive)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return s
+}
+
+// A stack whose rigger block names no region is of the region of the engine
+// (WithRegion), global without one: its Region, the region of its plan and
+// rigger.region of the stack and of its releases, in this process and in a
+// child of the evaluations alike. A region the stack names stays its own;
+// NamedRegion tells it from the engine's.
+func TestStack_RegionOfTheEngine(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		engine string // the region of WithRegion; empty for none
+		named  string // the region of the rigger block; empty for none
+		want   string
+	}{
+		{name: "none named takes the engine's", engine: "eu", want: "eu"},
+		{name: "a named one stays", engine: "eu", named: "us", want: "us"},
+		{name: "none anywhere is global", want: "global"},
+	}
+
+	for _, tt := range tests {
+		for _, child := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/child=%t", tt.name, child), func(t *testing.T) {
+				t.Parallel()
+
+				e := regionEngine(t, tt.engine, child)
+				s := regionStackFiles(t, e, tt.named)
+
+				if s.Region() != tt.want || s.NamedRegion() != tt.named {
+					t.Errorf("Region() = %q, NamedRegion() = %q, want %q and %q", s.Region(), s.NamedRegion(), tt.want, tt.named)
+				}
+
+				plan, diags := e.PlanStack(t.Context(), s, nil)
+				if diags.HasErrors() {
+					t.Fatal(diags)
+				}
+
+				if plan.Region != tt.want {
+					t.Errorf("plan.Region = %q, want %q", plan.Region, tt.want)
+				}
+
+				want := fmt.Sprintf("[region=%q release_region=%q]", tt.want, tt.want)
+
+				got := make([]string, 0, len(plan.Outputs))
+				for _, o := range plan.Outputs {
+					got = append(got, o.Name+"="+string(o.Value))
+				}
+
+				if g := "[" + strings.Join(got, " ") + "]"; g != want {
+					t.Errorf("outputs = %s, want %s", g, want)
+				}
+			})
+		}
+	}
+}

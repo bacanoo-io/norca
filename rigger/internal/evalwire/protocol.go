@@ -61,11 +61,14 @@ type Request struct {
 
 // StackRequest evaluates a stack with the values of its variables; Existing
 // are the generated values the stack has already, by the namespace they
-// live in (eval.StackNamespaces) and their name.
+// live in (eval.StackNamespaces) and their name. HostRegion is the region of
+// the stack when it names none (lang.Stack.HostRegion), which its files do
+// not carry.
 type StackRequest struct {
-	Tree     *StackTree                   `json:"tree"`
-	Values   map[string]Input             `json:"values"`
-	Existing map[string]map[string]string `json:"existing,omitempty"`
+	Tree       *StackTree                   `json:"tree"`
+	Values     map[string]Input             `json:"values"`
+	Existing   map[string]map[string]string `json:"existing,omitempty"`
+	HostRegion string                       `json:"host_region,omitempty"`
 }
 
 // ModuleRequest evaluates a module for an install.

@@ -60,8 +60,13 @@ func (s *Stack) sourceCommit() string {
 // Name is the name of the stack, the owner of its releases.
 func (s *Stack) Name() string { return s.s.Rigger.Name }
 
-// Region is the region of the stack.
+// Region is the region of the stack: the one its rigger block names, else
+// the region of the engine that loaded it (WithRegion), else global.
 func (s *Stack) Region() string { return eval.StackRegion(s.s) }
+
+// NamedRegion is the region the rigger block of the stack names; empty when
+// it names none.
+func (s *Stack) NamedRegion() string { return s.s.Rigger.Region }
 
 // Dir is the directory of the stack in the files it was loaded from: "."
 // for a stack at their root, whose digest covers every file loaded.
@@ -201,7 +206,7 @@ func (e *Engine) LoadStack(ctx context.Context, root fs.FS, dir string) (_ *Stac
 
 	span.End(ctx, diagsErr(diags))
 
-	return loadedStack(s), diags
+	return e.loadedStack(s), diags
 }
 
 // ReadStack loads the stack in the directory dir of root without fetching
@@ -212,15 +217,18 @@ func (e *Engine) ReadStack(ctx context.Context, root fs.FS, dir string) (_ *Stac
 
 	s, diags := lang.LoadStack(ctx, root, dir, e.langLimits())
 
-	return loadedStack(s), diags
+	return e.loadedStack(s), diags
 }
 
-// loadedStack is the stack of what was loaded; nil when nothing was (dir is
-// no directory of the root), because no method of a stack without it works.
-func loadedStack(s *lang.Stack) *Stack {
+// loadedStack is the stack of what was loaded, of the region of the engine
+// when it names none; nil when nothing was (dir is no directory of the
+// root), because no method of a stack without it works.
+func (e *Engine) loadedStack(s *lang.Stack) *Stack {
 	if s == nil {
 		return nil
 	}
+
+	s.HostRegion = e.region
 
 	return &Stack{s: s}
 }

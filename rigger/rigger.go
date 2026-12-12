@@ -56,6 +56,9 @@ type Engine struct {
 	// inspector reports the services of jobs and the owners of service names
 	// (WithServiceInspector); nil skips the checks that need it.
 	inspector host.ServiceInspector
+	// region is the region of a stack whose rigger block names none
+	// (WithRegion); empty for global.
+	region string
 }
 
 // Option configures an [Engine]. An option returns an error when its
@@ -268,6 +271,23 @@ func WithLogger(l *slog.Logger) Option {
 		}
 
 		e.logger = slog.New(oplog.NewHandler(l.Handler()))
+
+		return nil
+	}
+}
+
+// WithRegion names the region the host runs the stacks in: a stack whose
+// rigger block names no region is of this one instead of global. It is the
+// region of the stack ([Stack.Region]), of its plan, of rigger.region in the
+// stack and its releases and of the digests of its releases; a stack that
+// names a region keeps it ([Stack.NamedRegion]). An empty region is invalid.
+func WithRegion(region string) Option {
+	return func(e *Engine) error {
+		if region == "" {
+			return fmt.Errorf("%w: an empty region", ErrInvalidOption)
+		}
+
+		e.region = region
 
 		return nil
 	}
