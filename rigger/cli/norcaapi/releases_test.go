@@ -251,3 +251,43 @@ func TestApplyRequest_AdoptAndTakeOwnership(t *testing.T) {
 		})
 	}
 }
+
+// A federation run reaches the release API with its request, and the dry
+// run's mark of a resource no release owns reaches the plan, also of an
+// unchanged resource: an apply takes it over.
+func TestFederation_MappedBothWays(t *testing.T) {
+	t.Parallel()
+
+	for _, in := range []host.ApplyRequest{{}, {Federation: true}, {Federation: true, PruneGuarded: true}} {
+		in.Release = host.ReleaseRef{Namespace: stackNamespace, Name: shop}
+
+		out, err := applyRequest(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if out.Federation != in.Federation || out.PruneGuarded != in.PruneGuarded {
+			t.Errorf("Federation %v, PruneGuarded %v; want %v, %v", out.Federation, out.PruneGuarded, in.Federation, in.PruneGuarded)
+		}
+	}
+
+	const unchanged = "unchanged"
+
+	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
+		{Type: string(resource.KindNamespace), Name: "team", Action: unchanged, Unowned: true},
+		{Type: string(resource.KindNamespace), Name: "kept", Action: unchanged},
+		{Type: string(resource.KindACLPolicy), Name: "team-read", Action: string(host.ActionUpdate), Unowned: true},
+	}}
+
+	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
+
+	want := []host.Change{
+		{Kind: resource.KindNamespace, Name: "team", Action: unchanged, Unowned: true},
+		{Kind: resource.KindACLPolicy, Name: "team-read", Action: host.ActionUpdate, Unowned: true},
+	}
+	if !slices.EqualFunc(plan.Changes, want, func(a, b host.Change) bool {
+		return a.Kind == b.Kind && a.Name == b.Name && a.Action == b.Action && a.Unowned == b.Unowned
+	}) {
+		t.Errorf("changes = %+v, want %+v", plan.Changes, want)
+	}
+}

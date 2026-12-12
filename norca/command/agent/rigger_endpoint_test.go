@@ -265,3 +265,73 @@ func TestHTTP_RiggerStackFederationRun(t *testing.T) {
 		}
 	})
 }
+
+// The plan of a federation run shows a namespace made by hand that the
+// stack writes as taken over from no release; its apply is refused without
+// adopt and takes the namespace with it. Without Federation the plan shows
+// no take-over.
+func TestHTTP_RiggerStackFederationTakesOver(t *testing.T) {
+	ci.Parallel(t)
+
+	federation := federationRunStack(t, "federation", false)
+	other := federationRunStack(t, "other", false)
+
+	httpACLTest(t, withFederation, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+		client.SetSecretID(s.RootToken.SecretID)
+
+		for _, name := range []string{"norca-system", "fedrun"} {
+			_, err := client.Namespaces().Register(&api.Namespace{Name: name, Description: "by hand"}, nil)
+			must.NoError(t, err)
+		}
+
+		w := &api.WriteOptions{Namespace: "norca-system"}
+		req := &api.RiggerStackRequest{Files: federation, Federation: true}
+
+		// The servers plan once the kinds of their operators are registered.
+		var (
+			plan *api.RiggerStackPlanResponse
+			err  error
+		)
+
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			plan, _, err = client.Rigger().StackPlan(req, w)
+
+			return err
+		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
+		must.Len(t, 1, plan.Plan.Releases)
+		must.Eq(t, "resources no release owns: namespace/fedrun", plan.Plan.Releases[0].TakesOver)
+
+		plain, _, err := client.Rigger().StackPlan(&api.RiggerStackRequest{Files: other}, w)
+		must.NoError(t, err)
+		must.Len(t, 1, plain.Plan.Releases)
+		must.Eq(t, "", plain.Plan.Releases[0].TakesOver)
+
+		_, _, err = client.Rigger().StackApply(req, w)
+		must.ErrorContains(t, err, "409")
+		must.ErrorContains(t, err, "namespace/fedrun")
+
+		ns, _, err := client.Namespaces().Info("fedrun", nil)
+		must.NoError(t, err)
+		must.Eq(t, "by hand", ns.Description)
+
+		adopt := *req
+		adopt.Adopt = true
+		_, _, err = client.Rigger().StackApply(&adopt, w)
+		must.NoError(t, err)
+
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			ns, _, err := client.Namespaces().Info("fedrun", nil)
+			if err != nil {
+				return err
+			}
+			if ns.Description != "made by the federation" {
+				return fmt.Errorf("description %q", ns.Description)
+			}
+
+			return nil
+		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
+	})
+}

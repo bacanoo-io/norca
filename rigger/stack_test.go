@@ -1370,3 +1370,62 @@ func TestStack_RegionOfTheEngine(t *testing.T) {
 		}
 	}
 }
+
+// unownedCluster is a cluster whose servers find the namespace team, which
+// db writes, live and owned by no release, as the dry run of a federation
+// run says.
+type unownedCluster struct{ *fakeCluster }
+
+func (c unownedCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
+	plan, err := c.fakeCluster.Plan(ctx, req)
+	if req.Release.Name == "db" {
+		plan.Changes = append(plan.Changes, host.Change{Kind: "namespace", Name: "team", Action: host.ActionUpdate, Unowned: true})
+	}
+
+	return plan, err
+}
+
+// A resource the servers find live and owned by no release is planned as
+// taken over: an apply takes it only with Adopt, as TakeOwnership of its
+// release, which adopts no release for it.
+func TestStackPlan_TakesOverUnowned(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+
+	e, err := rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+
+	const want = "resources no release owns: namespace/team"
+	if db := plan.Releases[0]; db.Release.Name != "db" || db.TakesOver != want {
+		t.Fatalf("plan of %s takes over %q, want db taking over %q", db.Release.Name, db.TakesOver, want)
+	}
+
+	if app := plan.Releases[1]; app.TakesOver != "" {
+		t.Errorf("plan of app takes over %q, want nothing", app.TakesOver)
+	}
+
+	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), "namespace/team") {
+		t.Errorf("CheckAdopt(false) = %v, want %v naming namespace/team", err, rigger.ErrAdoptNeeded)
+	}
+
+	if err := plan.CheckAdopt(true); err != nil {
+		t.Errorf("CheckAdopt(true) = %v", err)
+	}
+
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true, Federation: true}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	for _, rp := range plan.Releases {
+		checkTakenOver(t, f, rp.Release, 1, false, rp.Release.Name == "db")
+
+		if req := f.releases[rp.Release][0]; !req.Federation {
+			t.Errorf("%s was applied without Federation", rp.Release.Name)
+		}
+	}
+}

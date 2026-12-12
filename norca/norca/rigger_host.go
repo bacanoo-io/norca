@@ -48,6 +48,11 @@ type riggerHosts struct {
 	// came from, recorded as the registry of the pack fields; none for a
 	// stack, whose sources are its own.
 	registry string
+	// federation marks every release request of the engine, its dry runs
+	// included, as one of a federation run (ReleaseApplyRequest.Federation):
+	// the plan of such a run shows the resources it would take over from
+	// no release.
+	federation bool
 
 	// apply applies a release request (a dry run too); Release.Apply in
 	// the process unless set.
@@ -243,6 +248,7 @@ func (r riggerReleases) request(req host.ApplyRequest, dryRun bool) (*structs.Re
 	}
 
 	sreq.DryRun = dryRun
+	sreq.Federation = sreq.Federation || r.h.federation
 	sreq.WriteRequest = r.h.write(req.Release.Namespace)
 
 	return sreq, nil

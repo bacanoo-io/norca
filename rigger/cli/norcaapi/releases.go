@@ -194,20 +194,21 @@ func (r *Releases) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, 
 // PlanOf is the plan of a release from the answer of a dry run: the
 // resources it would change, each with its namespace, the release that
 // owns it now when that is another, the reason the server would refuse it
-// and the lines of a job's diff, and the warnings of the server. An
-// unchanged resource is left out, unless the server would refuse it (an
-// apply by this token would fail).
+// and the lines of a job's diff, whether no release owns it (of a
+// federation run), and the warnings of the server. An unchanged resource is
+// left out, unless the server would refuse it (an apply by this token would
+// fail) or no release owns it (an apply takes it over).
 func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 	plan := host.Plan{Release: ref, Warnings: slices.Clone(resp.Warnings)}
 
 	for _, ch := range resp.Changes {
-		if ch == nil || ch.Action == "" || ch.Action == "unchanged" && ch.Error == "" {
+		if ch == nil || ch.Action == "" || ch.Action == "unchanged" && ch.Error == "" && !ch.Unowned {
 			continue
 		}
 
 		c := host.Change{
 			Kind: resource.Kind(ch.Type), Namespace: ch.Namespace, Name: ch.Name, Action: host.Action(ch.Action),
-			Owner: ch.Owner, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
+			Owner: ch.Owner, Unowned: ch.Unowned, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
 		}
 
 		// Only the right of the token is missing: no refusal (design 6.7).
@@ -385,7 +386,8 @@ func ApplyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 // applyRequest maps a request of the engine onto the release API: the
 // module in the pack fields with the manager rigger, the digest of the
 // release in InputDigest, the stack in Owner (step 4.4 of norca's
-// design/rig-integration.md), Adopt and TakeOwnership as they are.
+// design/rig-integration.md), Adopt, TakeOwnership, Federation and
+// PruneGuarded as they are.
 func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 	out := &api.ReleaseApplyRequest{
 		Pack: &api.ReleasePack{
@@ -406,6 +408,8 @@ func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 		// fix/rigger-review-2026-12-01, item B7).
 		Adopt:         req.Adopt,
 		TakeOwnership: req.TakeOwnership,
+		Federation:    req.Federation,
+		PruneGuarded:  req.PruneGuarded,
 	}
 
 	if req.Owner != "" {

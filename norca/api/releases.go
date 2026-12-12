@@ -403,6 +403,15 @@ type ReleaseApplyRequest struct {
 	// Adopt lets the request take over a release another manager applied
 	// or another stack owns.
 	Adopt bool `json:",omitempty"`
+
+	// Federation applies the release as part of the configuration package
+	// of a federation: a live resource that no release and no tenant owns
+	// is taken over only with TakeOwnership.
+	Federation bool `json:",omitempty"`
+
+	// PruneGuarded lets a federation run remove the resources whose
+	// removal stops work.
+	PruneGuarded bool `json:",omitempty"`
 }
 
 // ReleaseApplyResponse is the result of an apply, plan or rollback.
@@ -427,6 +436,10 @@ type ReleaseResourceChange struct {
 	// NotChecked is set, with Error, when the dry run did not check the
 	// change only because the token may not write (or read) the resource.
 	NotChecked string `json:",omitempty"`
+	// Unowned is set by the dry run of a federation run for a resource
+	// that exists and that no release and no tenant owns: the apply takes
+	// it only with TakeOwnership.
+	Unowned bool `json:",omitempty"`
 }
 
 // ReleaseRollbackRequest rolls back to a revision (0: the previous one).

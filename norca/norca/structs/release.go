@@ -1486,6 +1486,15 @@ type ReleaseApplyRequest struct {
 	// release whose newest revision another manager applied.
 	Adopt bool
 
+	// Federation applies the release as part of the configuration package
+	// of a federation: a live resource that no release and no tenant owns
+	// is taken over only with TakeOwnership.
+	Federation bool
+
+	// PruneGuarded lets a federation run remove the resources whose
+	// removal stops work.
+	PruneGuarded bool
+
 	WriteRequest
 }
 
@@ -1523,6 +1532,11 @@ type ReleaseResourceChange struct {
 	// Owner is the release that owns the resource now ("namespace/name"),
 	// if another one.
 	Owner string
+
+	// Unowned is set by the dry run of a federation run (Federation of the
+	// request) for a resource that exists and that no release and no
+	// tenant owns: the apply takes it only with TakeOwnership.
+	Unowned bool
 
 	// JobDiff is the diff of a job, for dry runs.
 	JobDiff *JobDiff

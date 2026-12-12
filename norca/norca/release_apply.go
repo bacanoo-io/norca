@@ -155,6 +155,11 @@ type applyInput struct {
 	inputDigest string
 	adopt       bool
 
+	// federation applies the release as part of the configuration package
+	// of a federation: a live resource that no release and no tenant owns
+	// is taken only with takeOwnership (unownedResources).
+	federation bool
+
 	// serverRendered reports whether the server rendered the pack templates
 	// from its verified pack catalog, binding pack.Digest to resources (PK-6).
 	serverRendered bool
@@ -467,6 +472,56 @@ func claimConflicts(aclObj *acl.ACL, resources []*structs.ReleaseResource, other
 		strings.Join(conflicts, "; "))
 }
 
+// unownedResources are the resources of a federation run (in.federation)
+// that exist and that no release and no tenant owns, by key, and their
+// names in the order of resources (unownedName). Such a run takes them only
+// with takeOwnership: a federation that joins a region with configuration
+// of its own does not take that configuration silently. Hooks are never
+// owned. Only resources the caller may read or write are checked, so that
+// the answer tells nothing about the others; the apply refuses those
+// anyway.
+func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl.ACL, in *applyInput,
+	resources []*structs.ReleaseResource, owners, tenants map[string]string) (map[string]bool, []string, error) {
+
+	if !in.federation {
+		return nil, nil, nil
+	}
+	unowned := map[string]bool{}
+	var names []string
+	for _, res := range resources {
+		if res.IsHook() || !allowReleaseResourceRead(aclObj, res) && !allowReleaseResourceApply(aclObj, res) {
+			continue
+		}
+		ref := res.Ref()
+		key := ref.Key()
+		if _, ok := owners[key]; ok {
+			continue
+		}
+		if _, ok := tenants[key]; ok {
+			continue
+		}
+		live, err := m.readLive(snap, ref)
+		if err != nil {
+			return nil, nil, err
+		}
+		if live.exists() {
+			unowned[key] = true
+			names = append(names, unownedName(ref))
+		}
+	}
+	return unowned, names, nil
+}
+
+// unownedName names a resource no release owns as a plan of Rigger does:
+// "<type>/<namespace>/<name>", "<type>/<name>" for a resource of the whole
+// cluster.
+func unownedName(ref *structs.ReleaseResourceRef) string {
+	if ref.Namespace == "" {
+		return ref.Type + "/" + ref.Name
+	}
+	return ref.Type + "/" + ref.Namespace + "/" + ref.Name
+}
+
 // runApply installs, upgrades or rolls back a release, or plans it.
 func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.ReleaseApplyResponse) error {
 	if !in.dryRun {
@@ -654,6 +709,14 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		return structs.NewReleaseConflictError("resources of the release belong to other releases (TakeOwnership of the request takes them over): %s",
 			strings.Join(conflicts, "; "))
 	}
+	unowned, unownedNames, err := m.unownedResources(ownerSnap, aclObj, in, resources, owners, tenants)
+	if err != nil {
+		return err
+	}
+	if len(unowned) > 0 && !in.takeOwnership {
+		return structs.NewReleaseConflictError("resources of the release exist and no release owns them; a federation run takes them over only with TakeOwnership (adopt): %s",
+			strings.Join(unownedNames, ", "))
+	}
 	if err := m.authorizeAdoption(op, in, resources, taken); err != nil {
 		return err
 	}
@@ -680,7 +743,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.writeOnly)
+		changes, err := op.plan(snap, resources, removed, taken, unowned, ownedKeys, in.writeOnly)
 		if err != nil {
 			return err
 		}
@@ -1467,9 +1530,10 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 
 // plan computes the changes an apply would make, without writing. An auth
 // method and a volume are compared with the secrets of the request
-// (writeOnly).
+// (writeOnly). A change of a resource of taken names the release it is
+// taken from; one of unowned is marked Unowned (unownedResources).
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
-	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
+	removed []*structs.ReleaseResourceRef, taken map[string]string, unowned, owned map[string]bool,
 	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {
 
 	var aclObj *acl.ACL
@@ -1488,6 +1552,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		ref := res.Ref()
 		change := &structs.ReleaseResourceChange{
 			Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Hook: ref.Hook, Owner: taken[ref.Key()],
+			Unowned: unowned[ref.Key()],
 		}
 		changes = append(changes, change)
 		if res.IsHook() {

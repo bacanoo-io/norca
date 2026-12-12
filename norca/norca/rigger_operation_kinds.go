@@ -62,6 +62,7 @@ const riggerOperationKindSchema = `{
         },
         "prune": {"type": "boolean"},
         "adopt": {"type": "boolean"},
+        "federation": {"type": "boolean"},
         "requestedBy": {"type": "string"}
       },
       "additionalProperties": false
@@ -130,6 +131,8 @@ type RiggerOperationSpec struct {
 	Origin *RiggerStackOrigin `json:"origin,omitempty"`
 	Prune  bool               `json:"prune,omitempty"`
 	Adopt  bool               `json:"adopt,omitempty"`
+	// Federation is set for a federation run (RiggerStackRequest.Federation).
+	Federation bool `json:"federation,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
 }

@@ -75,8 +75,10 @@ type RiggerReleasePlan struct {
 	Revision  uint64           `json:"revision,omitempty"`
 	Changes   []RiggerChange   `json:"changes,omitempty"`
 	DependsOn []string         `json:"depends_on,omitempty"`
-	// TakesOver says whose the release is when an apply takes it over,
-	// which needs Adopt.
+	// TakesOver says what an apply takes over, which needs Adopt: whose
+	// the release is, when it is another's, and of a federation run the
+	// resources that exist and no release owns ("resources no release
+	// owns: <kind>/<namespace>/<name>, ...").
 	TakesOver string `json:"takes_over,omitempty"`
 }
 
@@ -147,6 +149,8 @@ type RiggerOperationSpec struct {
 	Prune       bool               `json:"prune,omitempty"`
 	Adopt       bool               `json:"adopt,omitempty"`
 	RequestedBy string             `json:"requestedBy,omitempty"`
+	// Federation is set for a federation run.
+	Federation bool `json:"federation,omitempty"`
 }
 
 // RiggerOperationStatus is how an operation went: Phase is Running,

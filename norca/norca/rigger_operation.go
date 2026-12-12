@@ -486,7 +486,11 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		opts = append(slices.Clip(opts), rigger.WithRegion(s.Region()))
 	}
 
-	eng, err := s.riggerServerEngine(args.AuthToken, namespace, "", !local, rpcCtx, src, opts...)
+	// The dry runs of a federation run show the resources it would take
+	// over from no release (riggerHosts.federation).
+	h := &riggerHosts{srv: s, token: args.AuthToken, namespace: namespace, federation: args.Federation}
+
+	eng, err := s.riggerServerEngine(h, !local, rpcCtx, src, opts...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -728,7 +732,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Name:      riggerOperationName(st.Name()),
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
-			Prune: args.Prune, Adopt: args.Adopt, RequestedBy: s.tokenAccessor(args),
+			Prune: args.Prune, Adopt: args.Adopt, Federation: args.Federation, RequestedBy: s.tokenAccessor(args),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,
@@ -849,7 +853,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	)
 
 	if op.Spec.Action == riggerOperationApply {
-		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt})
+		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt, Federation: op.Spec.Federation})
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,

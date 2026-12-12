@@ -286,7 +286,7 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 	// client's.
 	// A module of a registry records the registry of the cluster it came
 	// from: what an upgrade in the UI takes it from again.
-	eng, err := s.riggerServerEngine(args.AuthToken, namespace, args.Registry, !local, rpcCtx, src)
+	eng, err := s.riggerServerEngine(&riggerHosts{srv: s, token: args.AuthToken, namespace: namespace, registry: args.Registry}, !local, rpcCtx, src)
 	if err != nil {
 		return err
 	}
@@ -382,14 +382,14 @@ func (s *Server) authorizeRiggerInstall(args *RiggerInstallRequest, namespace st
 	return nil
 }
 
-// riggerServerEngine returns an engine with the hosts of this server and the
-// sources of the request, for one operation: a plan or an apply of a stack,
-// an install. The releases are applied as rendered by the server when
+// riggerServerEngine returns an engine with the hosts h of this server and
+// the sources of the request, for one operation: a plan or an apply of a
+// stack, an install. The releases are applied as rendered by the server when
 // serverRendered is set and an index the servers synced vouches for all that
 // was fetched for them. The engine plans in a process of its own
 // (rigger_child.go), which it starts at its first plan; the caller closes
 // the engine at the end of the operation, which ends that process.
-func (s *Server) riggerServerEngine(token, namespace, registry string, serverRendered bool, rpcCtx *RPCContext,
+func (s *Server) riggerServerEngine(h *riggerHosts, serverRendered bool, rpcCtx *RPCContext,
 	src *riggerSources, opts ...rigger.Option,
 ) (*rigger.Engine, error) {
 	// The bundles imported into the cluster are sources: unpacked into the
@@ -404,7 +404,6 @@ func (s *Server) riggerServerEngine(token, namespace, registry string, serverRen
 
 	src.bundled = bundled
 
-	h := &riggerHosts{srv: s, token: token, namespace: namespace, registry: registry}
 	h.apply = func(req *structs.ReleaseApplyRequest, resp *structs.ReleaseApplyResponse) error {
 		return NewReleaseEndpoint(s, rpcCtx).applyInternal(req, resp, serverRendered && src.indexed(), "")
 	}

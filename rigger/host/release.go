@@ -140,6 +140,13 @@ type ApplyRequest struct {
 	// release owns (Change.Owner); without it the server refuses the apply.
 	// As Adopt, a choice of one run that a plan asks with.
 	TakeOwnership bool `json:"-"`
+	// Federation applies the release as part of the configuration package
+	// of a federation: the server takes no live resource that no release
+	// owns (Change.Unowned) without TakeOwnership. A choice of one run.
+	Federation bool `json:"-"`
+	// PruneGuarded lets a federation run remove the resources whose
+	// removal stops work. A choice of one run.
+	PruneGuarded bool `json:"-"`
 }
 
 // SecretsKey is the key of the secrets of a resource in
@@ -171,6 +178,11 @@ type Change struct {
 	// now, when that is another one: an apply takes the resource over from
 	// it, which it does only when asked to (ApplyRequest.Adopt).
 	Owner string `json:"owner,omitempty"`
+	// Unowned says that the resource exists in the cluster and that no
+	// release and no tenant owns it, of a federation run's request
+	// (ApplyRequest.Federation): an apply takes it over only when asked to
+	// (ApplyRequest.TakeOwnership).
+	Unowned bool `json:"unowned,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a job with policies the token does not hold, a resource it
 	// rejects. Empty when the change would be made, and when it is not

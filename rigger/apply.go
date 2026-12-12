@@ -31,9 +31,16 @@ type ApplyOptions struct {
 	// (ReleasePlan.TakesOver): those another package manager applied or
 	// another stack owns, and the resources of a release that the plan shows
 	// as another release's (host.Change.Owner), as after a release renamed
-	// in a stack (host.ApplyRequest.Adopt). A release whose plan shows
-	// neither is applied without it.
+	// in a stack (host.ApplyRequest.Adopt), or as owned by no release
+	// (host.Change.Unowned). A release whose plan shows none of them is
+	// applied without it.
 	Adopt bool
+	// Federation applies the releases as the configuration package of a
+	// federation (host.ApplyRequest.Federation).
+	Federation bool
+	// PruneGuarded lets a federation run remove the resources whose
+	// removal stops work (host.ApplyRequest.PruneGuarded).
+	PruneGuarded bool
 }
 
 // ReleaseOutcome is what an apply did to a release.
@@ -96,12 +103,17 @@ func (rp *ReleasePlan) checkAdopt(adopt bool) error {
 	switch {
 	case adopt:
 		return nil
-	case rp.TakesOver != "":
-		return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, ErrAdoptNeeded)
+	case rp.takenFrom != "":
+		return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.takenFrom, ErrAdoptNeeded)
 	}
 
 	if taken := rp.takenResources(); len(taken) > 0 {
 		return fmt.Errorf("release %s/%s takes over %s: %w", rp.Release.Namespace, rp.Release.Name, strings.Join(taken, ", "), ErrAdoptNeeded)
+	}
+
+	if unowned := rp.unownedResources(); len(unowned) > 0 {
+		return fmt.Errorf("release %s/%s takes over resources no release owns: %s: %w",
+			rp.Release.Namespace, rp.Release.Name, strings.Join(unowned, ", "), ErrAdoptNeeded)
 	}
 
 	return nil
@@ -242,12 +254,14 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 		// Adopt is for a release the plan showed as taken over, and
 		// TakeOwnership for the resources it showed as taken from other
-		// releases (review of fix/rigger-review-2026-12-01, item B7). One
-		// that became another's since the plan is refused by the server, as
-		// without adopt: it is not taken over unseen.
+		// releases or as owned by none (review of
+		// fix/rigger-review-2026-12-01, item B7). One that became another's
+		// since the plan is refused by the server, as without adopt: it is
+		// not taken over unseen.
 		req := rp.request
-		req.Adopt = opts.Adopt && rp.TakesOver != ""
-		req.TakeOwnership = opts.Adopt && len(rp.takenResources()) > 0
+		req.Adopt = opts.Adopt && rp.takenFrom != ""
+		req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)
+		req.Federation = opts.Federation
 
 		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
 		rev, err := e.releases.Apply(writeCtx, req)

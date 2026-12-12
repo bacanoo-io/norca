@@ -267,8 +267,11 @@ type ReleasePlan struct {
 	// revision; Revision the number of the current one, 0 for none.
 	Digest   string `json:"digest,omitempty"`
 	Revision uint64 `json:"revision,omitempty"`
-	// TakesOver says whose the release is when an apply of the plan takes
-	// it over, which needs ApplyOptions.Adopt; empty for none.
+	// TakesOver says what an apply of the plan takes over, which needs
+	// ApplyOptions.Adopt: whose the release is, when it is another's, and
+	// the resources the servers find live and owned by no release
+	// (host.Change.Unowned), as "resources no release owns:
+	// <kind>/<namespace>/<name>, ..."; empty for none.
 	TakesOver string `json:"takes_over,omitempty"`
 	// Drift are the resources of the current revision that differ in the
 	// cluster, as the server's drift check says: a release whose digest is
@@ -283,6 +286,10 @@ type ReleasePlan struct {
 	DependsOn []string `json:"depends_on,omitempty"`
 
 	request host.ApplyRequest
+	// takenFrom is whose the release is when the apply takes the release
+	// itself over (host.ApplyRequest.Adopt): the part of TakesOver that is
+	// not of resources.
+	takenFrom string
 	// nextSteps is the text of the output next_steps of an install.
 	nextSteps string
 }
@@ -745,10 +752,12 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 
 	switch {
 	case current.ForeignManager != "":
-		rp.TakesOver = "the package manager " + current.ForeignManager
+		rp.takenFrom = "the package manager " + current.ForeignManager
 	case current.Owner != "" && current.Owner != owner:
-		rp.TakesOver = "the stack " + current.Owner
+		rp.takenFrom = "the stack " + current.Owner
 	}
+
+	rp.TakesOver = rp.takenFrom
 
 	// A release of the same content that no stack owns becomes the stack's;
 	// one that did not succeed is applied again.
@@ -795,7 +804,9 @@ func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePla
 // serverPlan adds the servers' plan of the request of rp to it. A plan
 // writes nothing: it asks as a take-over would, of the release (Adopt) and
 // of the resources other releases own (TakeOwnership), to show what that
-// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt).
+// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt). The
+// resources the servers find live and owned by no release are taken over
+// too, and TakesOver names them.
 func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
 	preview := rp.request
 	preview.Adopt, preview.TakeOwnership = true, true
@@ -807,7 +818,37 @@ func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, e
 
 	rp.Changes, rp.Warnings = server.Changes, server.Warnings
 
+	if unowned := rp.unownedResources(); len(unowned) > 0 {
+		rp.TakesOver = "resources no release owns: " + strings.Join(unowned, ", ")
+		if rp.takenFrom != "" {
+			rp.TakesOver = rp.takenFrom + "; " + rp.TakesOver
+		}
+	}
+
 	return rp, nil
+}
+
+// unownedResources are the resources of the plan the servers find live and
+// owned by no release (host.Change.Unowned), as
+// "<kind>/<namespace>/<name>", or "<kind>/<name>" for a kind of the whole
+// cluster: an apply takes them over (Adopt).
+func (rp *ReleasePlan) unownedResources() []string {
+	var out []string
+
+	for _, c := range rp.Changes {
+		if !c.Unowned {
+			continue
+		}
+
+		name := string(c.Kind) + "/" + c.Name
+		if c.Namespace != "" {
+			name = string(c.Kind) + "/" + c.Namespace + "/" + c.Name
+		}
+
+		out = append(out, name)
+	}
+
+	return out
 }
 
 // applyRequest builds the request of a release: the module and its digest,

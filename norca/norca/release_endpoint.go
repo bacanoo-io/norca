@@ -173,6 +173,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		owner:       args.Owner.Copy(),
 		inputDigest: args.InputDigest,
 		adopt:       args.Adopt,
+		federation:  args.Federation,
 	}
 	if in.pack != nil {
 		p := *in.pack
