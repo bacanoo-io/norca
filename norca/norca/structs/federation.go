@@ -15,6 +15,13 @@ import (
 // FederationPointer of the version the federation runs.
 const FederationCurrentKey = "current"
 
+// FederationLineageKey is the key of the bucket fed-config that holds the
+// lineage of the federation's config: a random id written once, when a
+// region makes the config fresh. The mirrors carry it and a promotion keeps
+// it, so every copy that descends from one config holds the same lineage.
+// It is no pointer and no history key: the readers of those ignore it.
+const FederationLineageKey = "lineage"
+
 const (
 	federationDigestPrefix = "sha256:"
 	federationDigestHexLen = 64

@@ -55,13 +55,14 @@ const (
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
 	// every leader of the region keeps the interval between two rebuilds.
 	MetaFederationHealed = "norca.federation.healed"
-	// MetaFederationFresh marks a KV_fed-config that its region made fresh,
-	// at the epoch it holds, when it became the origin without a copy of the
-	// config. Such a config is not that of an old origin taking the role
-	// back, so its epoch is never raised above another region's. The mark is
-	// removed once the region names another origin while it keeps the config
-	// as a source: a later move back to it raises the epoch.
-	MetaFederationFresh = "norca.federation.fresh"
+	// MetaFederationLineage is the lineage of a region's copy of fed-config
+	// (its key lineage, structs.FederationLineageKey), carried by the
+	// region's capacity source next to the epoch, whether the copy is a
+	// source or a mirror; absent when the copy holds none. The origin's
+	// KV_fed-config records under the same metadata key the lineage it was
+	// given when it was made, or later when it held none, so that a key
+	// write that failed is done again with the same lineage.
+	MetaFederationLineage = "norca.federation.lineage"
 )
 
 const federationKeyValueDuplicates = 2 * time.Minute

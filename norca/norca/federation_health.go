@@ -629,7 +629,7 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 		view.invalid = map[string]bool{}
 		for subject := range mirrored {
 			key, ok := strings.CutPrefix(subject, federationKeyPrefix)
-			if !ok || key == structs.FederationCurrentKey {
+			if !ok || key == structs.FederationCurrentKey || key == structs.FederationLineageKey {
 				continue
 			}
 			msg, err := stream.GetLastMsgForSubject(ctx, subject)

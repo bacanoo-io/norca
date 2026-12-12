@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -81,8 +83,9 @@ func startPromotionServer(t *testing.T, fed *config.FederationConfig) (*Server, 
 }
 
 // createConfigSource makes KV_fed-config by hand as a source of the origin us
-// with the metadata given.
-func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]string) {
+// with the metadata given, and writes a new lineage into it, as
+// ensureFederationSource does; it returns the lineage.
+func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]string) string {
 	t.Helper()
 	cfg := federationConfigSpec(t, "us", []string{"us"}).SourceConfig(1)
 	cfg.Metadata = meta
@@ -90,6 +93,9 @@ func createConfigSource(t *testing.T, js jetstream.JetStream, meta map[string]st
 		_, err := js.CreateStream(t.Context(), cfg)
 		return err == nil, err
 	})
+	lineage := uuid.Generate()
+	must.NoError(t, writeFederationLineage(t.Context(), js, lineage))
+	return lineage
 }
 
 // federationConfigSpec is the spec of KV_fed-config in a federation of the
@@ -388,11 +394,12 @@ func oldOriginLogLines(logs *syncBuffer, level string) int {
 }
 
 // The gate of an old origin's sources opens only when the new origin's
-// capacity stream answers with an epoch above the epoch of the region's own
-// pointer, or above 0 without one, and a version at least the own one. While
-// it stays shut, what the new origin answered is logged once per change: at
-// error level for an epoch that is missing or not above, at debug level when
-// the new origin does not answer.
+// capacity stream answers with the lineage of the region's own config, an
+// epoch above the epoch of the region's own pointer, or above 0 without one,
+// and a version at least the own one. While it stays shut, what the new
+// origin answered is logged once per change: at error level for another
+// lineage or none, or an epoch that is missing or not above, at debug level
+// when the new origin does not answer.
 // One pass decides once. The server's own domain stands in for the new
 // origin: its JetStream answers it like a region over the links.
 func TestFederation_OldOriginGate(t *testing.T) {
@@ -412,27 +419,35 @@ func TestFederation_OldOriginGate(t *testing.T) {
 	js := federationJS(t, s)
 	ctx := t.Context()
 
-	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "1"})
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "1"})
 	d := pruneDigest("d")
 	putFederationPointer(t, js, structs.FederationPointer{
 		Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d),
 	})
-	// The new origin reports the version of the own pointer throughout: only
-	// the epoch decides here (TestFederationOrigin_GateEqualVersion checks
-	// the version).
+	// The new origin reports the lineage and the version of the own config
+	// until the end: the epoch decides first (the lineage is checked at the
+	// end, TestFederationOrigin_GateEqualVersion checks the version).
 	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
 	capacityCfg := capacity.SourceConfig(1)
-	capacityCfg.Metadata = map[string]string{bus.MetaFederationVersion: "3"}
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationVersion: "3", bus.MetaFederationLineage: lineage}
 	_, err := js.CreateStream(ctx, capacityCfg)
 	must.NoError(t, err)
-	setEpoch := func(epoch string) {
+	setMeta := func(key, value string) {
 		t.Helper()
 		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
 			if c.Metadata == nil {
 				c.Metadata = map[string]string{}
 			}
-			c.Metadata[bus.MetaFederationEpoch] = epoch
+			if value == "" {
+				delete(c.Metadata, key)
+			} else {
+				c.Metadata[key] = value
+			}
 		}))
+	}
+	setEpoch := func(epoch string) {
+		t.Helper()
+		setMeta(bus.MetaFederationEpoch, epoch)
 	}
 	gate := func(origin string) bool {
 		t.Helper()
@@ -478,6 +493,28 @@ func TestFederation_OldOriginGate(t *testing.T) {
 	must.True(t, gate("eu"))
 	setEpoch("0")
 	must.False(t, gate("eu"))
+
+	// Another lineage, or none, on either side keeps it shut whatever the
+	// epoch, logged once per change and naming both lineages.
+	setEpoch("2")
+	must.True(t, gate("eu"))
+	logged := oldOriginLogLines(logs, "[ERROR]")
+	other := uuid.Generate()
+	setMeta(bus.MetaFederationLineage, other)
+	must.False(t, gate("eu"))
+	must.False(t, gate("eu"))
+	must.Eq(t, logged+1, oldOriginLogLines(logs, "[ERROR]"))
+	must.StrContains(t, logs.String(), "the new origin holds another federation lineage")
+	must.StrContains(t, logs.String(), "origin_lineage="+other)
+	must.StrContains(t, logs.String(), "lineage="+lineage)
+	setMeta(bus.MetaFederationLineage, "")
+	must.False(t, gate("eu"))
+	must.Eq(t, logged+2, oldOriginLogLines(logs, "[ERROR]"))
+	setMeta(bus.MetaFederationLineage, lineage)
+	must.True(t, gate("eu"))
+	must.NoError(t, kv.Purge(ctx, structs.FederationLineageKey))
+	must.False(t, gate("eu"), must.Sprint("a config without a lineage opened the gate"))
+	must.Eq(t, logged+3, oldOriginLogLines(logs, "[ERROR]"))
 }
 
 // The state an old origin logged is forgotten by a pass that does not ask the
@@ -502,8 +539,10 @@ func TestFederation_OldOriginStateResets(t *testing.T) {
 
 // The capacity source carries the epoch the region's KV_fed-config records
 // and the version of its valid pointer while that is a source, no version
-// without a valid pointer, and neither once the config is a mirror; its
-// generation stays.
+// without a valid pointer, and neither once the config is a mirror; it
+// carries the lineage of the config while there is one (a mirror that holds
+// one carries it too, TestFederationOrigin_MoveBackUnseen); its generation
+// stays.
 func TestFederation_CapacityMeta(t *testing.T) {
 	ci.Parallel(t)
 
@@ -531,6 +570,27 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	must.False(t, ok, must.Sprintf("a version without a pointer: %v", meta))
 	generation := meta[bus.MetaFederationGeneration]
 	must.NotEq(t, "", generation)
+	// The lineage of the fresh config: on its key and on the capacity.
+	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+	must.NoError(t, err)
+	lineage, err := federationLineage(ctx, configStream)
+	must.NoError(t, err)
+	must.True(t, helper.IsUUID(lineage), must.Sprintf("the lineage %q", lineage))
+	must.Eq(t, lineage, configStream.CachedInfo().Config.Metadata[bus.MetaFederationLineage])
+	must.Eq(t, lineage, meta[bus.MetaFederationLineage])
+
+	// The key lost after the config was made is written again, with the
+	// lineage the config was made with.
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	must.NoError(t, kv.Purge(ctx, structs.FederationLineageKey))
+	_, hasLineage := capacityMeta()[bus.MetaFederationLineage]
+	must.False(t, hasLineage, must.Sprint("a lineage on the capacity of a config without one"))
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	must.Eq(t, lineage, capacityMeta()[bus.MetaFederationLineage])
 
 	// A pointer, then the epoch raised: both follow.
 	d := pruneDigest("d")
@@ -549,8 +609,6 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
 
 	// A value on current that is no pointer: no version.
-	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
-	must.NoError(t, err)
 	_, err = kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
 	must.NoError(t, err)
 	meta = capacityMeta()
@@ -567,9 +625,9 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	_, err = js.CreateStream(ctx, federationConfigSpec(t, "eu", []string{"eu", "us"}).MirrorConfig("us", 1))
 	must.NoError(t, err)
 	meta = capacityMeta()
-	for _, key := range []string{bus.MetaFederationEpoch, bus.MetaFederationVersion} {
+	for _, key := range []string{bus.MetaFederationEpoch, bus.MetaFederationVersion, bus.MetaFederationLineage} {
 		_, ok = meta[key]
-		must.False(t, ok, must.Sprintf("%s on the capacity of a mirror: %v", key, meta))
+		must.False(t, ok, must.Sprintf("%s on the capacity of an empty mirror: %v", key, meta))
 	}
 	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
 }
@@ -1421,9 +1479,8 @@ func startFreshOrigin(t *testing.T, euEpoch uint64) *freshOriginFederation {
 }
 
 // A new origin on fresh sources at epoch 1 does not raise its epoch above an
-// old origin at 1.3, whose epoch is not above its own: the old origin keeps
-// its sources, and the new origin's epoch stays 1, which the old origin never
-// takes as a promotion of its config.
+// old origin at 1.3, of another lineage and whose epoch is not above its own:
+// the old origin keeps its sources, and the new origin's epoch stays 1.
 func TestFederationOrigin_FreshOriginKeepsEpoch(t *testing.T) {
 	f := startFreshOrigin(t, 1)
 	waitFederationPasses(t, f.servers["us"], 3)
@@ -1440,9 +1497,9 @@ func TestFederationOrigin_FreshOriginKeepsEpoch(t *testing.T) {
 }
 
 // The origin moves back to eu from us, which took the role on fresh sources
-// at the same epoch and published 1.1: no region reports an epoch above eu's
-// 1, so eu does not raise it, and us, an old origin now, keeps its sources
-// and logs why, as before the move back.
+// at the same epoch and published 1.1: no region of eu's lineage reports an
+// epoch above eu's 1, so eu does not raise it, and us, an old origin now,
+// keeps its sources for eu's other lineage and logs why.
 func TestFederationOrigin_MoveBackEqualEpoch(t *testing.T) {
 	f := startFreshOrigin(t, 1)
 	own := writeFederationVersion(t, f.js["us"])
@@ -1476,30 +1533,44 @@ func TestFederationOrigin_MoveBackEqualEpoch(t *testing.T) {
 	}
 }
 
-// mustFreshMark checks whether the config of region carries the mark of a
-// config made fresh.
-func (f *freshOriginFederation) mustFreshMark(t *testing.T, region string, want bool) {
+// otherLineageLogMessage is the constant message of an old origin that keeps
+// its sources because the new origin holds another federation lineage.
+const otherLineageLogMessage = "the new origin holds another federation lineage, keeping the sources of the old origin"
+
+// federationLineageOf returns the lineage of the copy of fed-config js sees,
+// which must hold one.
+func federationLineageOf(t *testing.T, js jetstream.JetStream) string {
 	t.Helper()
-	meta, err := federationStreamMeta(t.Context(), f.js[region], bus.FederationConfigStream)
+	stream, err := js.Stream(t.Context(), bus.FederationConfigStream)
 	must.NoError(t, err)
-	_, fresh := meta[bus.MetaFederationFresh]
-	must.Eq(t, want, fresh, must.Sprintf("the mark of a fresh config on %s: %v", region, meta))
+	lineage, err := federationLineage(t.Context(), stream)
+	must.NoError(t, err)
+	must.True(t, helper.IsUUID(lineage), must.Sprintf("the lineage %q", lineage))
+	return lineage
 }
 
-// A new origin on fresh sources at epoch 1 next to an old origin at 3.3 does
-// not raise its epoch above the old origin's: its config is marked fresh, so
-// it is no old origin taking the role back. The old origin keeps its sources,
-// at epoch 3.
-func TestFederationOrigin_FreshOriginAboveOldEpoch(t *testing.T) {
+// A new origin on fresh sources at epoch 1, with a lineage of its own, next to
+// an old origin at 3.3: us does not raise its epoch above eu's, whose config
+// is no copy of its own, and eu keeps its sources whatever the epochs, logging
+// that us holds another lineage, naming both, once per change.
+func TestFederationOrigin_FreshOriginOtherLineage(t *testing.T) {
 	f := startFreshOrigin(t, 3)
 	waitFederationPasses(t, f.servers["us"], 3)
 	waitFederationPasses(t, f.servers["eu"], 3)
 
 	f.mustKeepSources(t, "us", "1")
-	f.mustFreshMark(t, "us", true)
 	f.mustKeepSources(t, "eu", "3")
-	f.mustFreshMark(t, "eu", false)
-	must.SliceEmpty(t, f.logs.lines("eu", behindLogMessage), must.Sprint("eu passed the epoch gate"))
+	eu, us := federationLineageOf(t, f.js["eu"]), federationLineageOf(t, f.js["us"])
+	must.NotEq(t, eu, us)
+	lines := f.logs.lines("eu", "[ERROR]", otherLineageLogMessage)
+	must.SliceNotEmpty(t, lines)
+	for _, field := range []string{"origin=us", "origin_lineage=" + us, " lineage=" + eu} {
+		must.StrContains(t, lines[len(lines)-1], field)
+	}
+	waitFederationPasses(t, f.servers["eu"], 3)
+	must.SliceLen(t, len(lines), f.logs.lines("eu", "[ERROR]", otherLineageLogMessage),
+		must.Sprint("eu logged the same lineage again"))
+	must.SliceEmpty(t, f.logs.lines("eu", behindLogMessage), must.Sprint("eu passed the lineage gate"))
 	raw, err := json.Marshal(f.last)
 	must.NoError(t, err)
 	got, err := readFederationPointer(t.Context(), f.js["eu"])
@@ -1507,71 +1578,88 @@ func TestFederationOrigin_FreshOriginAboveOldEpoch(t *testing.T) {
 	must.Eq(t, raw, got)
 }
 
-// The fresh origin us publishes 1.1 to 1.5, then the role moves to eu, at
-// 3.3: us keeps its sources as an old origin, behind eu's version 3 only in
-// its own sequence, and loses the mark of a fresh config. When the role moves
-// back to us, us raises its epoch above eu's 3, to 4, and writes 4.5; eu then
-// discards its sources and mirrors us.
-func TestFederationOrigin_FreshOriginMovesBack(t *testing.T) {
-	f := startFreshOrigin(t, 3)
-	var own structs.FederationPointer
-	for _, want := range []uint64{1, 2, 3, 4, 5} {
-		own = writeFederationVersion(t, f.js["us"])
-		must.Eq(t, structs.FederationPair{Epoch: 1, Version: want}, structs.FederationPair{Epoch: own.Epoch, Version: own.Version})
+// The origin moves from eu to us while eu never sees it: eu, at 1.3, still
+// names itself, and nobody dials it once us and ap name us. us promotes its
+// copy, of eu's lineage, to 2.3, and ap mirrors us. When the role moves back,
+// us and ap naming eu again, eu raises its epoch above us's 2, to 3, since us
+// holds a copy of its config; us, an old origin now, discards its sources for
+// eu's 3.3 and mirrors eu, as ap does, and the next publish on eu is 3.4.
+func TestFederationOrigin_MoveBackUnseen(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions, "ap": regions}
+	p := newFederationPKI(t)
+	servers := startFederationRegionListsOpts(t, p, "eu", lists, logs.capture)
+	f := &moveBackFederation{p: p, regions: regions, servers: servers, js: federationJSByRegion(t, servers), logs: logs}
+	waitFederationStreams(t, servers, f.js, "eu", regions)
+	for _, want := range []uint64{1, 2, 3} {
+		f.last = writeFederationVersion(t, f.js["eu"])
+		must.Eq(t, structs.FederationPair{Epoch: 1, Version: want}, structs.FederationPair{Epoch: f.last.Epoch, Version: f.last.Version})
 	}
+	f.waitPointer(t, f.last, "us", "ap")
+	lineage := federationLineageOf(t, f.js["eu"])
 
-	// The role moves to eu: us keeps its sources, since eu is behind its
-	// version, and its config is an old origin's.
-	mark := f.logs.mark("us")
-	f.moveOrigin(t, "us", "eu")
-	f.moveOrigin(t, "eu", "eu")
-	waitFederation(t, func() error {
-		if len(f.logs.linesSince("us", mark, "[ERROR]", behindLogMessage)) > 0 {
-			return nil
-		}
-		return errors.New("us logged no error for the version of eu")
-	})
-	waitFederationPasses(t, f.servers["us"], 3)
-	f.mustFreshMark(t, "us", false)
-	f.mustKeepSources(t, "us", "1")
-	f.mustKeepSources(t, "eu", "3")
-
-	// The role moves back to us: it raises its epoch above eu's.
-	f.moveOrigin(t, "eu", "us")
+	// us and ap take the role over; eu is not told.
 	f.moveOrigin(t, "us", "us")
-	raised := own
-	raised.Epoch = 4
-	raw, err := json.Marshal(raised)
-	must.NoError(t, err)
+	f.moveOrigin(t, "ap", "us")
+	promoted := f.last
+	promoted.Epoch = 2
+	f.waitPointer(t, promoted, "us", "ap")
+	f.waitMirrorsOf(t, "us", "ap")
 	waitFederation(t, func() error {
-		meta, err := federationStreamMeta(t.Context(), f.js["us"], bus.FederationConfigStream)
+		meta, err := federationStreamMeta(t.Context(), f.js["us"], bus.FederationCapacityStream("us"))
 		if err != nil {
 			return fmt.Errorf("us: %w", err)
 		}
-		if meta[bus.MetaFederationEpoch] != "4" {
-			return fmt.Errorf("us: config metadata %v", meta)
+		if meta[bus.MetaFederationEpoch] != "2" || meta[bus.MetaFederationVersion] != "3" || meta[bus.MetaFederationLineage] != lineage {
+			return fmt.Errorf("us: capacity metadata %v", meta)
 		}
-		for _, region := range f.regions {
-			got, err := readFederationPointer(t.Context(), f.js[region])
-			if err != nil {
-				return fmt.Errorf("%s: %w", region, err)
-			}
-			if !bytes.Equal(raw, got) {
-				return fmt.Errorf("%s: pointer %s, want %s", region, got, raw)
-			}
+		// The mirror of ap reports the lineage it holds, and no epoch.
+		meta, err = federationStreamMeta(t.Context(), f.js["ap"], bus.FederationCapacityStream("ap"))
+		if err != nil {
+			return fmt.Errorf("ap: %w", err)
 		}
-		for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
-			prefix, _, err := mirrorOf(t.Context(), f.js["eu"], name)
-			if err != nil {
-				return fmt.Errorf("eu: %w", err)
-			}
-			if prefix != "$JS."+bus.FederationDomain("us")+".API" {
-				return fmt.Errorf("eu: %s mirrors %s", name, prefix)
-			}
+		if _, ok := meta[bus.MetaFederationEpoch]; ok || meta[bus.MetaFederationLineage] != lineage {
+			return fmt.Errorf("ap: capacity metadata %v", meta)
 		}
 		return nil
 	})
-	must.SliceLen(t, 1, f.logs.lines("us", raisedLogMessage))
+	must.Eq(t, lineage, federationLineageOf(t, f.js["us"]), must.Sprint("the promotion of us kept the lineage"))
+	meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
+
+	// The role moves back to eu.
+	sub := subscribePromotions(t, f.servers["eu"])
+	f.moveOrigin(t, "us", "eu")
+	f.moveOrigin(t, "ap", "eu")
+	raised := f.last
+	raised.Epoch = 3
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "3" {
+			return fmt.Errorf("eu: config metadata %v", meta)
+		}
+		return nil
+	})
+	ev, payload := waitFederationEvent(t, sub, structs.TypeFederationOriginPromoted, func(*structs.FederationEvent) bool { return true })
+	must.Eq(t, "eu", ev.Key)
+	must.Eq(t, uint64(3), payload.Epoch)
+	must.NotNil(t, payload.Pointer)
+	must.Eq(t, raised, *payload.Pointer)
+
+	f.waitMirrorsOf(t, "eu", "us", "ap")
+	f.waitPointer(t, raised, "eu", "us", "ap")
+	must.Eq(t, lineage, federationLineageOf(t, f.js["us"]))
+	must.SliceEmpty(t, logs.lines("us", otherLineageLogMessage), must.Sprint("us took eu for another lineage"))
+	must.SliceLen(t, 1, logs.lines("eu", raisedLogMessage))
+
+	next := writeFederationVersion(t, f.js["eu"])
+	must.Eq(t, structs.FederationPair{Epoch: 3, Version: 4}, structs.FederationPair{Epoch: next.Epoch, Version: next.Version})
+	f.waitPointer(t, next, "us", "ap")
 }
 
 // A new origin that promoted a copy at the version of the old origin's
@@ -1598,13 +1686,16 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	js := federationJS(t, s)
 	ctx := t.Context()
 
-	createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "1"})
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "1"})
 	d := pruneDigest("d")
 	putFederationPointer(t, js, structs.FederationPointer{
 		Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d),
 	})
+	// The new origin holds a copy of the own config: the same lineage.
 	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
-	_, err := js.CreateStream(ctx, capacity.SourceConfig(1))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+	_, err := js.CreateStream(ctx, capacityCfg)
 	must.NoError(t, err)
 	// setMeta writes the epoch and the version in one update, as the sync of
 	// the capacity metadata does; "" removes the key.

@@ -221,7 +221,7 @@ func createPackagesSource(t *testing.T, js jetstream.JetStream) {
 }
 
 // mustNoFederationWrite fails unless the packages hold no object and the
-// config no key.
+// config no key but its lineage, which a config gets when it is made.
 func mustNoFederationWrite(t *testing.T, js jetstream.JetStream) {
 	t.Helper()
 	store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
@@ -230,8 +230,11 @@ func mustNoFederationWrite(t *testing.T, js jetstream.JetStream) {
 	must.ErrorIs(t, err, jetstream.ErrNoObjectsFound)
 	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
 	must.NoError(t, err)
-	_, err = kv.Keys(t.Context())
-	must.ErrorIs(t, err, jetstream.ErrNoKeysFound)
+	keys, err := kv.Keys(t.Context())
+	if !errors.Is(err, jetstream.ErrNoKeysFound) {
+		must.NoError(t, err)
+		must.Eq(t, []string{structs.FederationLineageKey}, keys)
+	}
 }
 
 // The first publish takes the pair (1, 1): Current shows its pointer, History

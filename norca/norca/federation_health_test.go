@@ -633,8 +633,9 @@ func TestFederationLossKept(t *testing.T) {
 
 // TestFederation_DurableNoProgressWarnsOnce checks that a durable whose
 // mirror takes nothing, here the durable of us on the capacity of eu while us
-// does not exist, is logged once at Warn after federationStallPasses passes
-// without progress, and never deleted.
+// does not exist (and on KV_fed-config, whose lineage key is pending), is
+// logged once per stream at Warn after federationStallPasses passes without
+// progress, and never deleted.
 func TestFederation_DurableNoProgressWarnsOnce(t *testing.T) {
 	ci.Parallel(t)
 
@@ -664,9 +665,12 @@ func TestFederation_DurableNoProgressWarnsOnce(t *testing.T) {
 	for range 6 {
 		must.NoError(t, s.reconcileFederation(ctx, js, fed))
 	}
-	must.Eq(t, 1, federationLogLines(logs, "[WARN]", durable),
+	// The durable of us on KV_fed-config warns too: the lineage key the
+	// config was made with is pending there.
+	must.Eq(t, 2, federationLogLines(logs, "[WARN]", durable),
 		must.Sprintf("Warns naming %s:\n%s", durable, logs.String()))
 	must.Eq(t, 1, federationLogLines(logs, "[WARN]", durable, "stream="+capacity))
+	must.Eq(t, 1, federationLogLines(logs, "[WARN]", durable, "stream="+bus.FederationConfigStream))
 	info, err := federationDurableInfo(ctx, js, capacity, durable)
 	must.NoError(t, err)
 	must.Eq(t, uint64(1), info.NumPending)
@@ -674,7 +678,7 @@ func TestFederation_DurableNoProgressWarnsOnce(t *testing.T) {
 	for range 3 {
 		must.NoError(t, s.reconcileFederation(ctx, js, fed))
 	}
-	must.Eq(t, 1, federationLogLines(logs, "[WARN]", durable),
+	must.Eq(t, 2, federationLogLines(logs, "[WARN]", durable),
 		must.Sprintf("Warns naming %s:\n%s", durable, logs.String()))
 	_, err = federationDurableInfo(ctx, js, capacity, durable)
 	must.NoError(t, err)

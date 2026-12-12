@@ -753,8 +753,8 @@ func TestFederation_MirrorRemadeHoldsAll(t *testing.T) {
 // A durable that the source deletes and makes again while the mirror of us
 // holds five keys costs the mirror no message and repeats none: the mirror's
 // own last sequence is its position, so it stores only what comes after it.
-// The mirror stays the same stream, with exactly the five keys and the three
-// put after the durable came back.
+// The mirror stays the same stream, with exactly the lineage key, the five
+// keys and the three put after the durable came back.
 func TestFederation_DurableRecreatedKeepsMirror(t *testing.T) {
 	regions := []string{"eu", "us", "ap"}
 	servers := startFederationRegions(t, "eu", regions...)
@@ -789,7 +789,8 @@ func TestFederation_DurableRecreatedKeepsMirror(t *testing.T) {
 	waitMirrorEqualsSource(t, js["eu"], js["us"], stream)
 	state, after, err := federationStreamState(ctx, js["us"], stream)
 	must.NoError(t, err)
-	must.Eq(t, uint64(n+3), state.Msgs, must.Sprintf("messages of the mirror %s in us", stream))
+	// The keys and the lineage key of the config.
+	must.Eq(t, uint64(n+3+1), state.Msgs, must.Sprintf("messages of the mirror %s in us", stream))
 	must.Eq(t, created, after, must.Sprintf("the mirror %s in us was made again", stream))
 }
 
@@ -1488,7 +1489,10 @@ func TestFederation_DurableResetAheadHealed(t *testing.T) {
 		Epoch: 1, Version: 7, Digest: d, Object: structs.FederationObjectName(1, 7, d),
 	})
 
-	want := []string{"$KV." + bus.FederationConfigBucket + "." + structs.FederationCurrentKey}
+	want := []string{
+		"$KV." + bus.FederationConfigBucket + "." + structs.FederationCurrentKey,
+		"$KV." + bus.FederationConfigBucket + "." + structs.FederationLineageKey,
+	}
 	for v := uint64(1); v <= 7; v++ {
 		want = append(want, "$KV."+bus.FederationConfigBucket+"."+structs.FederationHistoryKey(1, v))
 	}
