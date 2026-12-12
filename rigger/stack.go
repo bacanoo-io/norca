@@ -284,8 +284,21 @@ type ReleasePlan struct {
 	// Warnings are what the server's dry run said of the release.
 	Warnings  []string `json:"warnings,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
+	// Held are the resources the current revision keeps held
+	// (host.Revision.Held): a federation run held their removal or their
+	// change, which stops work, and only a run with
+	// ApplyOptions.PruneGuarded makes it.
+	Held []string `json:"held,omitempty"`
 
+	// request is the request of an install or an upgrade; of a remove, the
+	// release, its module and its owner, which a federation run applies
+	// without resources to keep only what it holds (holdRemoved).
 	request host.ApplyRequest
+	// holding is set for an upgrade of the content of the current revision
+	// that is planned only because that revision holds resources: an apply
+	// of a federation run without PruneGuarded skips it when the plan
+	// changes nothing but them.
+	holding bool
 	// takenFrom is whose the release is when the apply takes the release
 	// itself over (host.ApplyRequest.Adopt): the part of TakesOver that is
 	// not of resources.
@@ -627,7 +640,8 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 
 		if !inStack[rev.Release] {
 			plan.Releases = append(plan.Releases, ReleasePlan{
-				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number,
+				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number, Held: rev.Held,
+				request: host.ApplyRequest{Release: rev.Release, Module: rev.Module, Owner: owner},
 			})
 		}
 	}
@@ -748,7 +762,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 		return ReleasePlan{}, err
 	}
 
-	rp.Revision = current.Number
+	rp.Revision, rp.Held = current.Number, current.Held
 
 	switch {
 	case current.ForeignManager != "":
@@ -769,13 +783,20 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 			return ReleasePlan{}, fmt.Errorf("drift: %w", err)
 		}
 
-		if len(drift.Entries) == 0 {
-			rp.Action = ActionUnchanged
-
-			return rp, nil
-		}
-
 		rp.Drift = drift.Entries
+
+		// A release that holds resources is planned as an upgrade, which
+		// shows what it holds and which a run with PruneGuarded makes
+		// (ReleasePlan.holding).
+		if len(drift.Entries) == 0 {
+			if len(current.Held) == 0 {
+				rp.Action = ActionUnchanged
+
+				return rp, nil
+			}
+
+			rp.holding = true
+		}
 	}
 
 	rp.Action = ActionUpgrade

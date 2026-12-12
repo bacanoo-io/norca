@@ -166,6 +166,41 @@ func objectDeletionDestroys(obj *structs.CustomObject) bool {
 	return objectDeletionGuard(obj) != nil
 }
 
+// objectDeletionStopsWork reports whether the deletion of the object stops
+// work beyond the object: the deletion destroys (objectDeletionDestroys), it
+// takes a dependent with it whose deletion does, it stops running jobs that
+// depend on it (dependentJobs), or the object is a node provider that a node
+// group names (spec.provider), which then gets no nodes from it.
+func objectDeletionStopsWork(snap *state.StateSnapshot, obj *structs.CustomObject) (bool, error) {
+	if objectDeletionDestroys(obj) {
+		return true, nil
+	}
+	deps, err := objectDependents(snap, obj)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(deps, objectDeletionDestroys) {
+		return true, nil
+	}
+	jobs, err := dependentJobs(snap, obj, deps)
+	if err != nil || len(jobs) > 0 {
+		return len(jobs) > 0, err
+	}
+	if obj.Group != structs.NodeScalingGroup || obj.Kind != structs.NodeProviderKind {
+		return false, nil
+	}
+	iter, err := snap.CustomObjects(nil, structs.NodeScalingGroup, structs.NodeGroupKind, structs.AllNamespacesSentinel, state.SortDefault)
+	if err != nil {
+		return false, err
+	}
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		if group := raw.(*structs.CustomObject); group.Spec["provider"] == obj.Name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // objectRefKey is the key of an object or of a reference to it.
 func objectRefKey(kindRef, namespace, name string) string {
 	return kindRef + "\x00" + namespace + "\x00" + name

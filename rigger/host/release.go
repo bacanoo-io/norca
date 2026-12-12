@@ -85,6 +85,11 @@ type Revision struct {
 	// Empty when no gate held the operation, and once its deployments
 	// succeeded.
 	Gate string `json:"gate,omitempty"`
+	// Held are the resources the release keeps held, as the status of a
+	// current revision says (Change.Held): "<kind>/<namespace>/<name>:
+	// <reason>", "<kind>/<name>: <reason>" for a kind of the whole cluster.
+	// None for a revision that was not read as the current one.
+	Held []string `json:"held,omitempty"`
 }
 
 // StatusDeployed is the status of a revision that was applied
@@ -144,8 +149,8 @@ type ApplyRequest struct {
 	// of a federation: the server takes no live resource that no release
 	// owns (Change.Unowned) without TakeOwnership. A choice of one run.
 	Federation bool `json:"-"`
-	// PruneGuarded lets a federation run remove the resources whose
-	// removal stops work. A choice of one run.
+	// PruneGuarded lets a federation run make the deletions and changes it
+	// holds back otherwise (Change.Held). A choice of one run.
 	PruneGuarded bool `json:"-"`
 }
 
@@ -183,6 +188,14 @@ type Change struct {
 	// (ApplyRequest.Federation): an apply takes it over only when asked to
 	// (ApplyRequest.TakeOwnership).
 	Unowned bool `json:"unowned,omitempty"`
+	// Held says that a federation run (ApplyRequest.Federation) holds the
+	// change back, HeldReason why: the deletion or the change stops work (a
+	// node pool, a namespace, an object whose deletion takes more than the
+	// object with it, a NodeGroup whose bounds would fall below its size).
+	// The resource stays as it is, marked held in the status of the
+	// release, until a run with PruneGuarded makes the change.
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"held_reason,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a job with policies the token does not hold, a resource it
 	// rejects. Empty when the change would be made, and when it is not

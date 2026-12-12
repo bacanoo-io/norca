@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
 )
 
 // webName is the name of the web module and release of the tests.
@@ -423,5 +425,251 @@ func TestApplyStack_UninstallOfAReleaseGone(t *testing.T) {
 
 	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 2 {
 		t.Errorf("destroy of releases gone meanwhile = %v, %v; want both done", removed, err)
+	}
+}
+
+// heldTeam is the namespace team of holdingCluster as the status of a
+// release that holds it says it.
+const heldTeam = "namespace/team: " + namespaceHeld
+
+// namespaceHeld is the reason the servers hold the removal of a namespace.
+const namespaceHeld = "namespace"
+
+// dbUpgraded is a plan of the stack of the tests that upgrades db only.
+const dbUpgraded = "db:upgrade app:unchanged"
+
+// holdingCluster is a cluster whose servers hold, as those of a federation
+// run do, the removal of the namespace team of the releases that have it
+// (keeps). A dry run shows the removal as held unless the request makes what
+// is held (PruneGuarded); it shows the removal of the ACL policy p of a
+// release removed whole, which is not held. An apply of a federation run
+// without PruneGuarded that removes team keeps it held in the status of the
+// release (holds); any other apply removes it.
+type holdingCluster struct {
+	*fakeCluster
+	keeps, holds map[host.ReleaseRef]bool
+}
+
+func newHoldingCluster() *holdingCluster {
+	return &holdingCluster{fakeCluster: newFakeCluster(), keeps: map[host.ReleaseRef]bool{}, holds: map[host.ReleaseRef]bool{}}
+}
+
+func (c *holdingCluster) withHeld(rev host.Revision) host.Revision {
+	if c.holds[rev.Release] {
+		rev.Held = []string{heldTeam}
+	}
+
+	return rev
+}
+
+func (c *holdingCluster) Current(ctx context.Context, ref host.ReleaseRef) (host.Revision, error) {
+	rev, err := c.fakeCluster.Current(ctx, ref)
+
+	return c.withHeld(rev), err
+}
+
+func (c *holdingCluster) Owned(ctx context.Context, owner string) ([]host.Revision, error) {
+	revs, err := c.fakeCluster.Owned(ctx, owner)
+	for i := range revs {
+		revs[i] = c.withHeld(revs[i])
+	}
+
+	return revs, err
+}
+
+func (c *holdingCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
+	ref := req.Release
+	if !c.keeps[ref] {
+		return c.fakeCluster.Plan(ctx, req)
+	}
+
+	plan := host.Plan{Release: ref}
+	if len(req.Resources) == 0 || c.holds[ref] {
+		plan.Changes = append(plan.Changes, host.Change{
+			Kind: resource.KindNamespace, Name: "team", Action: host.ActionDelete, Held: !req.PruneGuarded, HeldReason: namespaceHeld,
+		})
+	}
+
+	if len(req.Resources) == 0 && !c.holds[ref] {
+		plan.Changes = append(plan.Changes, host.Change{Kind: resource.KindACLPolicy, Name: "p", Action: host.ActionDelete})
+	}
+
+	return plan, nil
+}
+
+func (c *holdingCluster) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
+	rev, err := c.fakeCluster.Apply(ctx, req)
+	if err != nil || !c.keeps[req.Release] {
+		return rev, err
+	}
+
+	switch {
+	case req.PruneGuarded || !req.Federation:
+		c.keeps[req.Release], c.holds[req.Release] = false, false
+	case len(req.Resources) == 0:
+		c.holds[req.Release] = true
+	}
+
+	return c.withHeld(rev), nil
+}
+
+func (c *holdingCluster) Uninstall(ctx context.Context, ref host.ReleaseRef) error {
+	delete(c.keeps, ref)
+	delete(c.holds, ref)
+
+	return c.fakeCluster.Uninstall(ctx, ref)
+}
+
+// holdingEngine is an engine over a holding cluster.
+func holdingEngine(t *testing.T, c *holdingCluster) *rigger.Engine {
+	t.Helper()
+
+	e, err := rigger.New(rigger.WithReleases(c), rigger.WithSecrets(c), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// outcomeOf is the outcome of the release name among out.
+func outcomeOf(t *testing.T, out []rigger.ReleaseOutcome, name string) rigger.ReleaseOutcome {
+	t.Helper()
+
+	for _, o := range out {
+		if o.Release.Name == name {
+			return o
+		}
+	}
+
+	t.Fatalf("no outcome of %s in %+v", name, out)
+
+	return rigger.ReleaseOutcome{}
+}
+
+// applyHolding plans the stack of the tests and applies the plan with opts.
+func applyHolding(t *testing.T, e *rigger.Engine, opts rigger.ApplyOptions) []rigger.ReleaseOutcome {
+	t.Helper()
+
+	out, diags := e.ApplyStack(t.Context(), planOf(t, e, stackFiles(twoReleases), nil), opts)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return out
+}
+
+// checkHeld checks that the outcome of the release name is held or not,
+// and that the releases uninstalled are removed.
+func checkHeld(t *testing.T, c *holdingCluster, out []rigger.ReleaseOutcome, name string, held bool, removed ...string) {
+	t.Helper()
+
+	if o := outcomeOf(t, out, name); o.Held != held || o.Skipped || o.Failed {
+		t.Errorf("outcome of %s = %+v, want held %v", name, o, held)
+	}
+
+	if !slices.Equal(c.removed, removed) {
+		t.Errorf("uninstalled %v, want %v", c.removed, removed)
+	}
+}
+
+// A federation run with prune does not uninstall a release it removes that
+// holds a resource whose removal stops work: it applies the release without
+// resources, which keeps only what it holds, and then leaves it as it is
+// while it holds only that. A release that holds nothing is uninstalled as
+// before, and PruneGuarded uninstalls the one that holds.
+func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
+	t.Parallel()
+
+	c := newHoldingCluster()
+	e := holdingEngine(t, c)
+	owner := host.StackOwner(testNamespace, "shop")
+
+	applyHolding(t, e, rigger.ApplyOptions{})
+
+	old := host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}
+	plain := host.ReleaseRef{Namespace: testNamespace, Name: "plain"}
+	module := host.ModuleRef{Name: "old", Version: "1.0.0", Digest: "sha256:old"}
+
+	for _, ref := range []host.ReleaseRef{old, plain} {
+		if _, err := c.Apply(t.Context(), host.ApplyRequest{Release: ref, Owner: owner, Module: module, Digest: "d1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c.keeps[old] = true
+	federation := rigger.ApplyOptions{Prune: true, Federation: true}
+
+	// The first run keeps old with only what it holds, and uninstalls plain.
+	out := applyHolding(t, e, federation)
+	checkHeld(t, c, out, oldRelease, true, "plain")
+	checkHeld(t, c, out, "plain", false, "plain")
+
+	revs := c.releases[old]
+	if len(revs) != 2 {
+		t.Fatalf("old has %d revisions, want 2", len(revs))
+	}
+
+	if hold := revs[1]; len(hold.Resources) != 0 || !hold.Federation || hold.PruneGuarded || hold.Owner != owner ||
+		hold.Module.Digest != module.Digest || hold.Digest != "" {
+		t.Errorf("old was applied with %+v, want a federation apply of no resources by %s, of its module, without its digest", hold, owner)
+	}
+
+	// The plan shows what it holds; a second run changes nothing.
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+	if rp := plan.Releases[len(plan.Releases)-1]; rp.Release != old || !slices.Equal(rp.Held, []string{heldTeam}) {
+		t.Errorf("plan of %s holds %v, want old holding %s", rp.Release.Name, rp.Held, heldTeam)
+	}
+
+	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, true, "plain")
+
+	if n := len(c.releases[old]); n != 2 {
+		t.Errorf("old has %d revisions, want 2: a release that holds only what it held is not applied again", n)
+	}
+
+	// PruneGuarded uninstalls it.
+	federation.PruneGuarded = true
+	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, false, "plain", oldRelease)
+}
+
+// A release of the stack whose current revision holds a resource is planned
+// as an upgrade, which shows the held change, not as unchanged: a federation
+// run without PruneGuarded does not apply it again while it would change
+// nothing but what it holds, a run with PruneGuarded applies it, and then it
+// is unchanged.
+func TestApplyStack_FederationHoldingRelease(t *testing.T) {
+	t.Parallel()
+
+	c := newHoldingCluster()
+	e := holdingEngine(t, c)
+
+	applyHolding(t, e, rigger.ApplyOptions{})
+
+	db := host.ReleaseRef{Namespace: testNamespace, Name: "db"}
+	c.keeps[db], c.holds[db] = true, true
+
+	plan := planOf(t, e, stackFiles(twoReleases), nil)
+	if got := actions(plan); got != dbUpgraded {
+		t.Fatalf("plan = %s, want db upgraded", got)
+	}
+
+	if rp := plan.Releases[0]; !slices.Equal(rp.Held, []string{heldTeam}) || len(rp.Changes) != 1 || !rp.Changes[0].Held {
+		t.Errorf("plan of db = %+v, want it holding %s", rp, heldTeam)
+	}
+
+	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), "db", true)
+
+	if n := len(c.releases[db]); n != 1 {
+		t.Errorf("db has %d revisions, want 1: an apply that would change only what it holds is not made", n)
+	}
+
+	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true, PruneGuarded: true}), "db", false)
+
+	if revs := c.releases[db]; len(revs) != 2 || !revs[1].PruneGuarded || !revs[1].Federation {
+		t.Errorf("db has the revisions %+v, want a second one applied with Federation and PruneGuarded", revs)
+	}
+
+	if got := actions(planOf(t, e, stackFiles(twoReleases), nil)); got != bothUnchanged {
+		t.Errorf("plan after the prune = %s, want %s", got, bothUnchanged)
 	}
 }

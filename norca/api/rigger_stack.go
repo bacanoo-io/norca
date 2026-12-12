@@ -151,6 +151,9 @@ type RiggerOperationSpec struct {
 	RequestedBy string             `json:"requestedBy,omitempty"`
 	// Federation is set for a federation run.
 	Federation bool `json:"federation,omitempty"`
+	// PruneGuarded is set for a federation run that makes the deletions and
+	// changes that stop work.
+	PruneGuarded bool `json:"prune_guarded,omitempty"`
 }
 
 // RiggerOperationStatus is how an operation went: Phase is Running,
@@ -183,6 +186,9 @@ type RiggerOperationRelease struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: its apply ended at their approval gate.
 	Gate string `json:"gate,omitempty"`
+	// Held is set for a release a federation run kept because it holds
+	// resources whose deletion or change stops work.
+	Held bool `json:"held,omitempty"`
 }
 
 // RiggerLogLine is a record of the log of an operation (time, level, msg

@@ -487,8 +487,11 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	}
 
 	// The dry runs of a federation run show the resources it would take
-	// over from no release (riggerHosts.federation).
-	h := &riggerHosts{srv: s, token: args.AuthToken, namespace: namespace, federation: args.Federation}
+	// over from no release (riggerHosts.federation), and with PruneGuarded
+	// make what such a run holds otherwise (riggerHosts.pruneGuarded).
+	h := &riggerHosts{
+		srv: s, token: args.AuthToken, namespace: namespace, federation: args.Federation, pruneGuarded: args.PruneGuarded,
+	}
 
 	eng, err := s.riggerServerEngine(h, !local, rpcCtx, src, opts...)
 	if err != nil {
@@ -556,6 +559,9 @@ func (s *Server) checkFederationRequest(args *RiggerStackRequest) error {
 		if args.FederationObject != "" {
 			return structs.NewErrRPCCodedf(http.StatusBadRequest,
 				"a federation object %q goes only with a federation run", args.FederationObject)
+		}
+		if args.PruneGuarded {
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", pruneGuardedOnlyFederation)
 		}
 
 		return nil
@@ -732,7 +738,8 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Name:      riggerOperationName(st.Name()),
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
-			Prune: args.Prune, Adopt: args.Adopt, Federation: args.Federation, RequestedBy: s.tokenAccessor(args),
+			Prune: args.Prune, Adopt: args.Adopt, Federation: args.Federation, PruneGuarded: args.PruneGuarded,
+			RequestedBy: s.tokenAccessor(args),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,
@@ -853,11 +860,13 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	)
 
 	if op.Spec.Action == riggerOperationApply {
-		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt, Federation: op.Spec.Federation})
+		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{
+			Prune: op.Spec.Prune, Adopt: op.Spec.Adopt, Federation: op.Spec.Federation, PruneGuarded: op.Spec.PruneGuarded,
+		})
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,
-				Warnings: o.Warnings, Gate: o.Gate,
+				Warnings: o.Warnings, Gate: o.Gate, Held: o.Held,
 			})
 		}
 

@@ -63,6 +63,12 @@ type ReleaseOutcome struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: the apply ended at their approval gate (host.Revision.Gate).
 	Gate string `json:"gate,omitempty"`
+	// Held is set for a release a federation run keeps because it holds
+	// resources whose removal or change stops work (host.Change.Held): a
+	// release to remove that is not uninstalled but kept with only those,
+	// and a release whose apply would change nothing but them, which is
+	// not applied again.
+	Held bool `json:"held,omitempty"`
 }
 
 // ErrGeneratedMeanwhile is the error of an apply whose generated values
@@ -253,6 +259,14 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 	switch rp.Action {
 	case ActionInstall, ActionUpgrade:
+		// An upgrade planned only because the release holds resources is
+		// not made while it would change nothing but them.
+		if rp.holding && opts.Federation && !opts.PruneGuarded && onlyHeld(rp.Changes) {
+			outcome.Held = true
+
+			return outcome, nil
+		}
+
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
 			"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
 
@@ -266,6 +280,7 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		req.Adopt = opts.Adopt && rp.takenFrom != ""
 		req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)
 		req.Federation = opts.Federation
+		req.PruneGuarded = opts.Federation && opts.PruneGuarded
 
 		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
 		rev, err := e.releases.Apply(writeCtx, req)
@@ -279,11 +294,19 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 		outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
 		outcome.Gate = rev.Gate
+		outcome.Held = len(rev.Held) > 0
 	case ActionRemove:
 		if !opts.Prune {
 			outcome.Skipped = true
 
 			return outcome, nil
+		}
+
+		if opts.Federation && !opts.PruneGuarded {
+			held, err := e.holdRemoved(ctx, rp, &outcome)
+			if err != nil || held {
+				return outcome, err
+			}
 		}
 
 		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
@@ -300,6 +323,65 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 	}
 
 	return outcome, nil
+}
+
+// holdRemoved keeps a release that a federation run without PruneGuarded
+// removes while it holds resources whose removal stops work: the servers
+// plan the release without resources, and when they hold the removal of
+// some, the release is not uninstalled but applied so, which removes the
+// rest and keeps only those, marked held. A release that already holds
+// only them is not applied again. It reports false for a release whose
+// plan holds nothing, which is uninstalled as before.
+func (e *Engine) holdRemoved(ctx context.Context, rp ReleasePlan, outcome *ReleaseOutcome) (bool, error) {
+	req := rp.request
+	req.Federation = true
+
+	plan, err := e.releases.Plan(ctx, req)
+	if errors.Is(err, host.ErrNotFound) {
+		return false, nil
+	}
+
+	if err != nil {
+		return false, err
+	}
+
+	held := 0
+
+	for _, c := range plan.Changes {
+		if c.Held {
+			held++
+		}
+	}
+
+	if held == 0 {
+		return false, nil
+	}
+
+	outcome.Held = true
+	if onlyHeld(plan.Changes) && held == len(rp.Held) {
+		return true, nil
+	}
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.hold", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	writeCtx, cancel := writeContext(ctx, 0)
+	rev, err := e.releases.Apply(writeCtx, req)
+
+	cancel()
+	span.End(ctx, err)
+
+	if err != nil {
+		return true, err
+	}
+
+	outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
+
+	return true, nil
+}
+
+// onlyHeld reports whether changes are some, and all of them held
+// (host.Change.Held).
+func onlyHeld(changes []host.Change) bool {
+	return len(changes) > 0 && !slices.ContainsFunc(changes, func(c host.Change) bool { return !c.Held })
 }
 
 // applyGenerated writes the values the plan generated, and those it carries

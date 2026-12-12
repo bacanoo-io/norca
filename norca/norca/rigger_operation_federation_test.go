@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // fedRunRegion is the region of the server of the federation run tests, the
@@ -202,9 +203,16 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 		namespace  string // of the request; that of stack when empty
 		federation bool
 		object     string
+		prune      bool   // PruneGuarded
 		err        string // empty: the plan is made
 	}{
 		{name: "the stack federation", srv: fed, stack: federation, federation: true},
+		{name: "prune guarded", srv: fed, stack: federation, federation: true, prune: true},
+		{name: "prune guarded without federation", srv: fed, stack: federation, prune: true, err: "prune_guarded is only for a federation run"},
+		{
+			name: "prune guarded without federation before the load", srv: fed, files: unloadable, namespace: federationStackNamespace,
+			prune: true, err: "prune_guarded is only for a federation run",
+		},
 		{name: "a package object", srv: fed, stack: federation, federation: true, object: "1.2-sha256:" + strings.Repeat("ab", 32)},
 		{name: "a region named", srv: fed, stack: named, federation: true, err: "a federation stack names no region"},
 		{name: "the own region named", srv: fed, stack: namedOwn, federation: true, err: "a federation stack names no region"},
@@ -230,7 +238,7 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 			namespace := cmp.Or(tt.namespace, tt.stack.namespace)
 
 			req := RiggerStackRequest{
-				Files: tt.files, Federation: tt.federation, FederationObject: tt.object,
+				Files: tt.files, Federation: tt.federation, FederationObject: tt.object, PruneGuarded: tt.prune,
 				WriteRequest: structs.WriteRequest{Region: tt.srv.Region(), Namespace: namespace},
 			}
 			if req.Files == nil {
@@ -292,7 +300,7 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 	must.Nil(t, opResp.Operation)
 
 	apply := fedRunRequest(t, s, federation, federationStackNamespace)
-	apply.Federation = true
+	apply.Federation, apply.PruneGuarded = true, true
 
 	must.NoError(t, s.RPC("Rigger.StackApply", &apply, &opResp))
 	must.NotNil(t, opResp.Operation)
@@ -311,6 +319,8 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 
 	must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
 	must.Eq(t, federationStackName, op.Spec.Stack)
+	must.True(t, op.Spec.Federation)
+	must.True(t, op.Spec.PruneGuarded)
 
 	releases := make([]string, 0, len(op.Status.Plan))
 	for _, r := range op.Status.Plan {
@@ -318,4 +328,36 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 	}
 
 	must.Eq(t, []string{federationStackNamespace + "/ns"}, releases)
+}
+
+// The engine of a federation run marks every release request as one of a
+// federation run, its dry runs included, and with PruneGuarded as one that
+// makes what such a run holds otherwise: the plan, whose dry runs take no
+// options, shows what the apply does.
+func TestRiggerHosts_MarkFederationRequests(t *testing.T) {
+	ci.Parallel(t)
+
+	s := startFedRunServer(t)
+	ref := host.ReleaseRef{Namespace: federationStackNamespace, Name: "ns"}
+
+	tests := []struct {
+		name                     string
+		federation, pruneGuarded bool
+	}{
+		{name: "no federation run"},
+		{name: "a federation run", federation: true},
+		{name: "a federation run with prune guarded", federation: true, pruneGuarded: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &riggerHosts{srv: s, namespace: federationStackNamespace, federation: tt.federation, pruneGuarded: tt.pruneGuarded}
+
+			for _, dryRun := range []bool{true, false} {
+				req, err := riggerReleases{h}.request(host.ApplyRequest{Release: ref}, dryRun)
+				must.NoError(t, err)
+				must.Eq(t, tt.federation, req.Federation, must.Sprintf("dry run %v", dryRun))
+				must.Eq(t, tt.pruneGuarded, req.PruneGuarded, must.Sprintf("dry run %v", dryRun))
+			}
+		})
+	}
 }

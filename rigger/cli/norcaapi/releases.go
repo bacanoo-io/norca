@@ -89,6 +89,7 @@ func (r *Releases) Current(ctx context.Context, ref host.ReleaseRef) (host.Revis
 	if rel.Status != nil {
 		out.Status = CurrentStatus(rel.Status.Phase, out.Status)
 		out.Gate = GateState(rel.Status)
+		out.Held = HeldOf(rel.Status)
 	}
 
 	return out, nil
@@ -171,9 +172,32 @@ func CurrentOf(rel *api.Release) host.Revision {
 
 	if rel.Status != nil {
 		rev.Status = rel.Status.Phase
+		rev.Held = HeldOf(rel.Status)
 	}
 
 	return rev
+}
+
+// HeldOf are the resources the status of a release marks held, as
+// host.Revision.Held says them: "<kind>/<namespace>/<name>: <reason>", or
+// "<kind>/<name>: <reason>" for one of no namespace.
+func HeldOf(status *api.ReleaseStatus) []string {
+	var out []string
+
+	for _, ref := range status.Resources {
+		if ref == nil || !ref.Held {
+			continue
+		}
+
+		name := ref.Type + "/" + ref.Name
+		if ref.Namespace != "" {
+			name = ref.Type + "/" + ref.Namespace + "/" + ref.Name
+		}
+
+		out = append(out, name+": "+ref.HeldReason)
+	}
+
+	return out
 }
 
 // Plan returns what the server would change for the request.
@@ -195,10 +219,10 @@ func (r *Releases) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, 
 // resources it would change, each with its namespace, the release that
 // owns it now when that is another, the reason the server would refuse it
 // and the lines of a job's diff, whether no release owns it (of a
-// federation run), and the warnings of the server. An unchanged resource is
-// left out, unless the server would refuse it (an apply by this token would
-// fail), or another release or none owns it (an apply takes it over, which
-// needs adopt).
+// federation run), whether a federation run holds it and why, and the
+// warnings of the server. An unchanged resource is left out, unless the
+// server would refuse it (an apply by this token would fail), or another
+// release or none owns it (an apply takes it over, which needs adopt).
 func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 	plan := host.Plan{Release: ref, Warnings: slices.Clone(resp.Warnings)}
 
@@ -210,6 +234,7 @@ func PlanOf(ref host.ReleaseRef, resp *api.ReleaseApplyResponse) host.Plan {
 		c := host.Change{
 			Kind: resource.Kind(ch.Type), Namespace: ch.Namespace, Name: ch.Name, Action: host.Action(ch.Action),
 			Owner: ch.Owner, Unowned: ch.Unowned, Error: ch.Error, Diff: jobDiffLines(ch.JobDiff),
+			Held: ch.Held, HeldReason: ch.HeldReason,
 		}
 
 		// Only the right of the token is missing: no refusal (design 6.7).
@@ -263,6 +288,7 @@ func (r *Releases) Apply(ctx context.Context, req host.ApplyRequest) (host.Revis
 	if resp.Release != nil && resp.Release.Status != nil {
 		rev.Status = resp.Release.Status.Phase
 		rev.Gate = GateState(resp.Release.Status)
+		rev.Held = HeldOf(resp.Release.Status)
 	}
 
 	return rev, nil

@@ -549,6 +549,13 @@ type ReleaseResourceRef struct {
 	// KVEntry is the Variables path, the backend and the create-only mark
 	// of a key of the Consul KV (kv-entry).
 	KVEntry *ReleaseKVEntryRef `json:"kvEntry,omitempty"`
+
+	// Held marks a resource of the status that a federation run kept as it
+	// is: its revision deletes it, or changes it in a way that stops work
+	// (the bounds of a NodeGroup), and only a run with PruneGuarded, or one
+	// that is no federation run, does that. HeldReason says why it is held.
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"heldReason,omitempty"`
 }
 
 // Key returns the identity of the resource: "type/namespace/name".
@@ -1491,8 +1498,9 @@ type ReleaseApplyRequest struct {
 	// is taken over only with TakeOwnership.
 	Federation bool
 
-	// PruneGuarded lets a federation run remove the resources whose
-	// removal stops work.
+	// PruneGuarded lets a federation run make the deletions and changes
+	// that stop work, which it holds otherwise (ReleaseResourceRef.Held).
+	// Only with Federation.
 	PruneGuarded bool
 
 	WriteRequest
@@ -1537,6 +1545,12 @@ type ReleaseResourceChange struct {
 	// request) for a resource that exists and that no release and no
 	// tenant owns: the apply takes it only with TakeOwnership.
 	Unowned bool
+
+	// Held is set, with HeldReason, for a deletion or a change that a
+	// federation run holds back because it stops work: the resource stays
+	// as it is, and only a run with PruneGuarded makes the change.
+	Held       bool
+	HeldReason string
 
 	// JobDiff is the diff of a job, for dry runs.
 	JobDiff *JobDiff

@@ -4,13 +4,18 @@
 package norca
 
 import (
+	"context"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // namespaceResources are the resources of a release that writes the
@@ -181,4 +186,248 @@ namespace "a" {
 	_, err = apply(false)
 	must.Eq(t, 409, errCode(t, err))
 	must.ErrorContains(t, err, "variable/a/config/app")
+}
+
+// guardedResources are the resources of a release whose removal stops work,
+// the namespace ns-<suffix>, the node pool pool-<suffix> and the NodeGroup
+// group-<suffix> with the bounds max, and one whose removal does not, the
+// ACL policy policy-<suffix>.
+func guardedResources(suffix string, max int) []*structs.ReleaseResource {
+	return []*structs.ReleaseResource{
+		{Type: structs.ReleaseResourceNamespace, Namespace: &structs.Namespace{Name: "ns-" + suffix}},
+		{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-" + suffix}},
+		{Type: structs.ReleaseResourceObject, Object: guardedNodeGroup(suffix, max)},
+		{Type: structs.ReleaseResourceACLPolicy, ACLPolicy: &structs.ACLPolicy{
+			Name: "policy-" + suffix, Rules: `namespace "default" { policy = "read" }`,
+		}},
+	}
+}
+
+// guardedNodeGroup is the NodeGroup group-<suffix> of guardedResources, of an
+// external autoscaler, which nothing in the servers scales.
+func guardedNodeGroup(suffix string, max int) *structs.CustomObject {
+	return nodeGroupObject("group-"+suffix, map[string]any{
+		"pool": "pool-" + suffix, "datacenter": "dc1", "max": max, "engine": "external",
+	})
+}
+
+// guardedKeys are the names of the resources of guardedResources, as
+// "<type>/<name>": the namespace, the node pool, the NodeGroup, the policy.
+func guardedKeys(suffix string) (namespace, pool, group, policy string) {
+	keys := make([]string, 0, 4)
+	for _, res := range guardedResources(suffix, 1) {
+		ref := res.Ref()
+		keys = append(keys, ref.Type+"/"+ref.Name)
+	}
+	return keys[0], keys[1], keys[2], keys[3]
+}
+
+// heldResources are the resources the status of a release marks held, with
+// their reasons, by "<type>/<name>".
+func heldResources(rel *structs.Release) map[string]string {
+	out := map[string]string{}
+	for _, ref := range rel.Status.Resources {
+		if ref.Held {
+			out[ref.Type+"/"+ref.Name] = ref.HeldReason
+		}
+	}
+	return out
+}
+
+// heldChanges are the changes marked held, as "<action>: <reason>" by
+// "<type>/<name>".
+func heldChanges(changes []*structs.ReleaseResourceChange) map[string]string {
+	out := map[string]string{}
+	for _, c := range changes {
+		if c.Held {
+			out[c.Type+"/"+c.Name] = c.Action + ": " + c.HeldReason
+		}
+	}
+	return out
+}
+
+// A federation run holds the deletions that stop work: of a namespace, of a
+// node pool, of an object whose deletion takes more than the object with it
+// (a NodeGroup drains its nodes), and a change that lowers the bounds of a
+// NodeGroup below its size. The resource stays live and the release keeps it
+// marked held, with the reason; its plan shows it as held. A run with
+// PruneGuarded makes the change, and a run that is no federation run makes
+// it as before. The rest of the revision is applied, and the release is
+// written with its events as always.
+func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		kind, err := store.ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+		return err == nil && kind != nil
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+
+	group := func(suffix string) *structs.CustomObject {
+		obj, err := store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "group-"+suffix)
+		must.NoError(t, err)
+		return obj
+	}
+	// live says which of the namespace, the node pool, the NodeGroup and
+	// the policy of suffix exist, as "<type>/<name>".
+	live := func(suffix string) []string {
+		ns, pool, grp, policy := guardedKeys(suffix)
+		var out []string
+		if n, err := store.NamespaceByName(nil, "ns-"+suffix); err == nil && n != nil {
+			out = append(out, ns)
+		}
+		if c.nodePool("pool-"+suffix) != nil {
+			out = append(out, pool)
+		}
+		if obj := group(suffix); obj != nil {
+			out = append(out, grp)
+		}
+		if p, err := store.ACLPolicyByName(nil, "policy-"+suffix); err == nil && p != nil {
+			out = append(out, policy)
+		}
+		return out
+	}
+	// install applies the guarded resources of suffix as the release
+	// rel-<suffix>, and gives its NodeGroup the size 3, as its operator
+	// would.
+	install := func(suffix string, federation bool) {
+		_, err := c.apply("default", "rel-"+suffix, &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "guarded"}, Resources: guardedResources(suffix, 5), Federation: federation,
+		})
+		must.NoError(t, err)
+		var resp structs.CustomObjectWriteResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", &structs.CustomObjectStatusRequest{
+			Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: "group-" + suffix,
+			Status:       map[string]any{"replicas": 3},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+		}, &resp))
+	}
+	run := func(suffix string, federation, pruneGuarded, dryRun bool, resources ...*structs.ReleaseResource) (*structs.ReleaseApplyResponse, error) {
+		return c.apply("default", "rel-"+suffix, &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "guarded"}, Resources: resources,
+			Federation: federation, PruneGuarded: pruneGuarded, DryRun: dryRun,
+		})
+	}
+
+	// The second revision drops all four resources.
+	tests := []struct {
+		name                     string
+		federation, pruneGuarded bool
+		held                     bool
+	}{
+		{name: "a federation run holds them", federation: true, held: true},
+		{name: "a federation run with prune guarded deletes them", federation: true, pruneGuarded: true},
+		{name: "a run that is no federation run deletes them"},
+	}
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			suffix := fmt.Sprint(i)
+			ns, pool, grp, _ := guardedKeys(suffix)
+			install(suffix, tt.federation)
+			want := map[string]string{
+				ns:   "namespace",
+				pool: "node pool",
+				grp:  "deleting it stops work",
+			}
+			if !tt.held {
+				want = map[string]string{}
+			}
+
+			plan, err := run(suffix, tt.federation, tt.pruneGuarded, true)
+			must.NoError(t, err)
+			planned := map[string]string{}
+			for key, reason := range want {
+				planned[key] = structs.ReleaseChangeDelete + ": " + reason
+			}
+			must.Eq(t, planned, heldChanges(plan.Changes))
+			must.Eq(t, structs.ReleaseChangeDelete, changeActions(plan)[structs.ReleaseResourceACLPolicy+" policy-"+suffix])
+
+			resp, err := run(suffix, tt.federation, tt.pruneGuarded, false)
+			must.NoError(t, err)
+			must.Eq(t, planned, heldChanges(resp.Changes))
+			rel := c.get("default", "rel-"+suffix)
+			must.Eq(t, want, heldResources(rel))
+			must.Len(t, len(want), rel.Status.Resources)
+			if tt.held {
+				must.Eq(t, []string{ns, pool, grp}, live(suffix))
+			} else {
+				must.SliceEmpty(t, live(suffix))
+			}
+		})
+	}
+
+	// The release that holds them: its events, a change of the bounds of its
+	// NodeGroup, and PruneGuarded.
+	const suffix = "0"
+	ns, pool, grp, _ := guardedKeys(suffix)
+	broker, err := store.EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicCustomObject: {structs.ReleaseKindRef + "/rel-" + suffix}},
+		Namespace: "default",
+	})
+	must.NoError(t, err)
+	t.Cleanup(sub.Unsubscribe)
+
+	// The same revision again holds them again, and the release is written
+	// with the event of every write of it.
+	_, err = run(suffix, true, false, false)
+	must.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for seen := false; !seen; {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		for _, ev := range events.Events {
+			payload, ok := ev.Payload.(*structs.CustomObjectEvent)
+			if !ok || ev.Key != structs.ReleaseKindRef+"/rel-"+suffix {
+				continue
+			}
+			rel, err := structs.ReleaseFromObject(payload.Object)
+			must.NoError(t, err)
+			seen = seen || rel.Status.Phase == structs.ReleasePhaseDeployed && len(heldResources(rel)) == 3
+		}
+	}
+
+	// A revision that lowers the max of the NodeGroup below its size holds
+	// that change: the NodeGroup keeps its max.
+	bounds := "lowers the bounds of the NodeGroup below its size"
+	lowered := &structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: guardedNodeGroup(suffix, 2)}
+	plan, err := run(suffix, true, false, true, lowered)
+	must.NoError(t, err)
+	must.Eq(t, map[string]string{
+		ns:   structs.ReleaseChangeDelete + ": namespace",
+		pool: structs.ReleaseChangeDelete + ": node pool",
+		grp:  structs.ReleaseChangeUpdate + ": " + bounds,
+	}, heldChanges(plan.Changes))
+	_, err = run(suffix, true, false, false, lowered)
+	must.NoError(t, err)
+	must.Eq(t, map[string]string{ns: "namespace", pool: "node pool", grp: bounds}, heldResources(c.get("default", "rel-"+suffix)))
+	maxOf := func() float64 {
+		n, ok := objectNumber(group(suffix).Spec["max"])
+		must.True(t, ok)
+		return n
+	}
+	must.Eq(t, 5, maxOf())
+
+	// A max that stays at or above the size is applied.
+	_, err = run(suffix, true, false, false, &structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: guardedNodeGroup(suffix, 3)})
+	must.NoError(t, err)
+	must.Eq(t, 3, maxOf())
+	must.Eq(t, map[string]string{ns: "namespace", pool: "node pool"}, heldResources(c.get("default", "rel-"+suffix)))
+
+	// PruneGuarded goes only with Federation.
+	_, err = run(suffix, false, true, false)
+	must.Eq(t, 400, errCode(t, err))
+	must.ErrorContains(t, err, "prune_guarded is only for a federation run")
+	_, err = run(suffix, false, true, true)
+	must.Eq(t, 400, errCode(t, err))
+
+	// A run with PruneGuarded deletes what is held.
+	_, err = run(suffix, true, true, false)
+	must.NoError(t, err)
+	must.SliceEmpty(t, live(suffix))
+	rel := c.get("default", "rel-"+suffix)
+	must.SliceEmpty(t, rel.Status.Resources)
 }

@@ -297,3 +297,37 @@ func TestFederation_MappedBothWays(t *testing.T) {
 		t.Errorf("changes = %+v, want %+v", plan.Changes, want)
 	}
 }
+
+// namespaceHeld is the reason the servers hold the removal of a namespace.
+const namespaceHeld = "namespace"
+
+// What a federation run holds reaches the engine: a held change of a plan
+// with its reason, and the held resources of the status of a release as
+// those of its current revision.
+func TestHeld_Mapped(t *testing.T) {
+	t.Parallel()
+
+	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
+		{Type: string(resource.KindNamespace), Name: "team", Action: string(host.ActionDelete), Held: true, HeldReason: namespaceHeld},
+		{Type: string(resource.KindACLPolicy), Name: "team-read", Action: string(host.ActionDelete)},
+	}}
+
+	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
+	if len(plan.Changes) != 2 || !plan.Changes[0].Held || plan.Changes[0].HeldReason != namespaceHeld || plan.Changes[1].Held {
+		t.Errorf("changes = %+v, want the namespace held for its reason and the policy not", plan.Changes)
+	}
+
+	rel := &api.Release{
+		Namespace: dataNamespace, Name: "db", Spec: &api.ReleaseSpec{Revision: 2},
+		Status: &api.ReleaseStatus{Phase: host.StatusDeployed, Resources: []*api.ReleaseResourceRef{
+			{Type: string(resource.KindNamespace), Name: "team", Held: true, HeldReason: namespaceHeld},
+			{Type: "object", Namespace: "apps", Name: "web", Held: true, HeldReason: "deleting it stops work"},
+			{Type: "acl-policy", Name: "team-read"},
+		}},
+	}
+
+	want := []string{"namespace/team: " + namespaceHeld, "object/apps/web: deleting it stops work"}
+	if got := CurrentOf(rel).Held; !slices.Equal(got, want) {
+		t.Errorf("held = %v, want %v", got, want)
+	}
+}
