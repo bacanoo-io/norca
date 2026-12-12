@@ -17,6 +17,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 
@@ -640,6 +641,63 @@ func TestFederationCurrent_NextAfterHistory(t *testing.T) {
 	}
 }
 
+// A history entry at the highest version, and then a pointer there, leave no
+// next pair: Current and OriginCheck still answer, with the pointer, no next
+// pair and a warning that names the overflow, and a publish is refused with
+// a conflict that names it.
+func TestFederationEndpoint_NextPairOverflow(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	kv, err := federationJS(t, s).KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+	key := newFedTestKey(t)
+	d := pruneDigest("a")
+	top := structs.FederationPointer{Epoch: 1, Version: math.MaxUint64, Digest: d, Object: structs.FederationObjectName(1, math.MaxUint64, d)}
+
+	for _, tc := range []struct {
+		name    string
+		write   func(t *testing.T)
+		pointer *structs.FederationPointer
+	}{
+		{name: "a history entry at the highest version", write: func(t *testing.T) {
+			entry, err := json.Marshal(structs.FederationHistoryEntry{Signer: key.id, Time: time.Now().UTC()})
+			must.NoError(t, err)
+			_, err = kv.Put(t.Context(), structs.FederationHistoryKey(1, math.MaxUint64), entry)
+			must.NoError(t, err)
+		}},
+		{name: "a pointer at the highest version", pointer: &top, write: func(t *testing.T) {
+			value, err := json.Marshal(top)
+			must.NoError(t, err)
+			_, err = kv.Put(t.Context(), structs.FederationCurrentKey, value)
+			must.NoError(t, err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.write(t)
+
+			current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.Eq(t, tc.pointer, current.Pointer)
+			must.Eq(t, structs.FederationPair{}, current.Next)
+			must.Len(t, 1, current.Warnings)
+			must.StrContains(t, current.Warnings[0], "the next pair would overflow")
+
+			check, err := fedOriginCheck(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.Eq(t, tc.pointer, check.Pointer)
+			must.Len(t, 1, check.Warnings)
+			must.StrContains(t, check.Warnings[0], "the next pair would overflow")
+
+			pair := structs.FederationPair{Epoch: 1, Version: 1}
+			envelope, digest := fedTestPackage(t, fedPackageFiles("overflow", ""), ".", pair, key)
+			_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
+			must.ErrorContains(t, err, "409,")
+			must.ErrorContains(t, err, "the next pair would overflow")
+		})
+	}
+}
+
 // federationNextPair takes the version after the pointer's, in the recorded
 // epoch when that is higher, and never a pair at or below the highest pair of
 // the history.
@@ -675,7 +733,9 @@ func TestFederationNextPair(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := federationNextPair(tc.pointer, tc.recorded, tc.history)
 			if tc.err != "" {
+				must.ErrorIs(t, err, errFederationNextPairOverflow)
 				must.ErrorContains(t, err, tc.err)
+				must.Eq(t, structs.FederationPair{}, got)
 				return
 			}
 			must.NoError(t, err)
@@ -707,7 +767,7 @@ func TestFederationWrite_HistoryCreateOnly(t *testing.T) {
 	}
 	existing, err := json.Marshal(entry("the existing entry"))
 	must.NoError(t, err)
-	_, err = kv.Put(ctx, historyKey, existing)
+	existingRevision, err := kv.Put(ctx, historyKey, existing)
 	must.NoError(t, err)
 
 	w := federationWrite{js: js, pointer: pointer, envelope: []byte("package"), entry: entry("the new entry")}
@@ -716,8 +776,10 @@ func TestFederationWrite_HistoryCreateOnly(t *testing.T) {
 	must.Positive(t, written)
 	must.ErrorIs(t, historyErr, jetstream.ErrKeyExists)
 	must.ErrorContains(t, historyErr, historyKey)
+	must.ErrorContains(t, historyErr, "exists already and was kept")
 	got, err := kv.Get(ctx, historyKey)
 	must.NoError(t, err)
+	must.Eq(t, existingRevision, got.Revision())
 	must.True(t, bytes.Equal(existing, got.Value()), must.Sprintf("history entry %s", got.Value()))
 
 	// The pruning purges by subject: a key so purged is written again.
@@ -733,6 +795,44 @@ func TestFederationWrite_HistoryCreateOnly(t *testing.T) {
 	var stored structs.FederationHistoryEntry
 	must.NoError(t, json.Unmarshal(got.Value(), &stored))
 	must.Eq(t, "the new entry", stored.Message)
+}
+
+// A value on the history key of the pair that is no history entry, which the
+// next pair does not count, is replaced by the entry of the write, at the
+// revision read, and a warning is logged; the version is published with its
+// history entry and no history error.
+func TestFederationWrite_HistoryKeyNoEntry(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _ := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	js := federationJS(t, s)
+	ctx := t.Context()
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+
+	d := pruneDigest("a")
+	pointer := structs.FederationPointer{Epoch: 1, Version: 1, Digest: d, Object: structs.FederationObjectName(1, 1, d)}
+	historyKey := structs.FederationHistoryKey(1, 1)
+	junk, err := kv.Put(ctx, historyKey, []byte(jetStreamAPIAnswer))
+	must.NoError(t, err)
+
+	var logs bytes.Buffer
+	logger := hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn})
+	entry := structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: "the new entry", Time: time.Now().UTC()}
+	w := federationWrite{js: js, pointer: pointer, envelope: []byte("package"), entry: entry, logger: logger}
+	written, historyErr, err := w.write(ctx)
+	must.NoError(t, err)
+	must.Positive(t, written)
+	must.NoError(t, historyErr)
+
+	got, err := kv.Get(ctx, historyKey)
+	must.NoError(t, err)
+	must.True(t, got.Revision() > junk, must.Sprintf("the revision %d of the history key, the junk's %d", got.Revision(), junk))
+	var stored structs.FederationHistoryEntry
+	must.NoError(t, json.Unmarshal(got.Value(), &stored))
+	must.Eq(t, "the new entry", stored.Message)
+	must.StrContains(t, logs.String(), "replaced a value on a history key that was no history entry")
+	must.StrContains(t, logs.String(), "history_key="+historyKey)
 }
 
 // Reading needs federation read, the origin check federation publish.

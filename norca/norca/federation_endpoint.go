@@ -140,7 +140,7 @@ func (f *Federation) Publish(args *structs.FederationPublishRequest, reply *stru
 // Current returns the pointer of the region's copy of fed-config, the pair
 // the next publish takes, and whether the copy is a mirror. A value on the
 // key current that is no valid pointer is returned as no pointer and a
-// warning.
+// warning; a next pair that would overflow as the zero pair and a warning.
 func (f *Federation) Current(args *structs.FederationCurrentRequest, reply *structs.FederationCurrentResponse) error {
 	authErr := f.srv.Authenticate(f.ctx, args)
 	if done, err := f.forwardOtherRegion("Federation.Current", args, args, reply); done {
@@ -173,9 +173,7 @@ func (f *Federation) Current(args *structs.FederationCurrentRequest, reply *stru
 		reply.Pointer = view.pointer
 		reply.Next = view.next
 		reply.Mirror = view.mirror
-		if view.invalid != nil {
-			reply.Warnings = []string{fmt.Sprintf("the key %s holds no valid pointer: %v", structs.FederationCurrentKey, view.invalid)}
-		}
+		reply.Warnings = view.warnings()
 		reply.Index = view.revision
 	}
 	reply.Index = max(reply.Index, 1)
@@ -276,8 +274,10 @@ func (f *Federation) Package(args *structs.FederationPackageRequest, reply *stru
 }
 
 // OriginCheck tells whether this region may become the origin: its pointer
-// (none when the key current holds no valid one) and whether its copy of
-// fed-config is a mirror. It needs federation publish.
+// (none when the key current holds no valid one), whether its copy of
+// fed-config is a mirror, and the warnings of Current (a value on the key
+// current that is no pointer, a next pair that would overflow). It needs
+// federation publish.
 func (f *Federation) OriginCheck(args *structs.FederationOriginCheckRequest, reply *structs.FederationOriginCheckResponse) error {
 	authErr := f.srv.Authenticate(f.ctx, args)
 	if done, err := f.forwardOtherRegion("Federation.OriginCheck", args, args, reply); done {
@@ -306,6 +306,7 @@ func (f *Federation) OriginCheck(args *structs.FederationOriginCheckRequest, rep
 	default:
 		reply.Pointer = view.pointer
 		reply.Mirror = view.mirror
+		reply.Warnings = view.warnings()
 		reply.Index = max(view.revision, 1)
 	}
 	f.srv.setQueryMeta(&reply.QueryMeta)
@@ -350,7 +351,8 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 //  4. The stack is a configuration package in every region of the
 //     federation, with the values of its region file (checkFederationRegions).
 //  5. The pair of the request is the next pair of fed-config
-//     (readFederationConfig), read right before the writes.
+//     (readFederationConfig), read right before the writes; when the next
+//     pair would overflow, every publish is refused with a conflict.
 //  6. The object is written, then the pointer with the revision read in
 //     step 5, then the history key of the pair (federationWrite.write).
 //
@@ -418,6 +420,9 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
 			"the stream %s of the origin is still a mirror: the origin has not taken it over yet", bus.FederationConfigStream)
 	}
+	if view.overflow != nil {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusConflict, "no version can be published: %v", view.overflow)
+	}
 	if view.invalid != nil {
 		warnings = append(warnings, fmt.Sprintf("the key %s held no valid pointer, replaced: %v", structs.FederationCurrentKey, view.invalid))
 	}
@@ -439,7 +444,8 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 	entry := structs.FederationHistoryEntry{Signer: strings.Join(signers, ","), Message: args.Message, Time: time.Now().UTC()}
 	w := federationWrite{js: js, revision: view.revision, pointer: pointer, envelope: args.Package, entry: entry,
 		blockUnchanged: func() error { return s.federationBlockUnchanged(cfg) },
-		step:           s.config.federationPublishStep}
+		step:           s.config.federationPublishStep,
+		logger:         s.logger.Named("federation")}
 	revision, written, err := w.write(busCtx)
 	if errors.Is(err, errFederationObjectReplaced) {
 		s.logger.Named("federation").Error("a refused publish replaced the object of the published pointer",
@@ -629,7 +635,8 @@ func (s *Server) federationCheckEngine(token string) (*rigger.Engine, error) {
 // fed-config: the pointer on the key current with its revision, or why the
 // value there is no pointer, the epoch the promotion of the origin recorded
 // (0 for none), the highest pair of its history keys (nil for none), whether
-// the copy is a mirror, and the pair the next publish takes.
+// the copy is a mirror, and the pair the next publish takes, or why there is
+// none (overflow, errFederationNextPairOverflow; next is the zero pair then).
 type federationConfigView struct {
 	pointer  *structs.FederationPointer
 	revision uint64
@@ -638,11 +645,27 @@ type federationConfigView struct {
 	history  *structs.FederationPair
 	mirror   bool
 	next     structs.FederationPair
+	overflow error
+}
+
+// warnings are the warnings of the reads of the view: a value on the key
+// current that is no pointer, and a next pair that would overflow.
+func (v *federationConfigView) warnings() []string {
+	var warnings []string
+	if v.invalid != nil {
+		warnings = append(warnings, fmt.Sprintf("the key %s holds no valid pointer: %v", structs.FederationCurrentKey, v.invalid))
+	}
+	if v.overflow != nil {
+		warnings = append(warnings, fmt.Sprintf("no version can be published: %v", v.overflow))
+	}
+	return warnings
 }
 
 // readFederationConfig reads the view of the copy of fed-config js sees. A
 // missing stream is jetstream.ErrStreamNotFound. The highest pair of the
 // history counts only the keys that hold a history entry (federationHistory).
+// A next pair that would overflow is no error: the view says so (overflow),
+// so that the reads still answer.
 func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federationConfigView, error) {
 	stream, err := js.Stream(ctx, bus.FederationConfigStream)
 	if err != nil {
@@ -667,7 +690,10 @@ func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federat
 	}
 	view.history = federationHighestPair(keys)
 	view.next, err = federationNextPair(view.pointer, view.recorded, view.history)
-	if err != nil {
+	switch {
+	case errors.Is(err, errFederationNextPairOverflow):
+		view.overflow = err
+	case err != nil:
 		return nil, err
 	}
 	return view, nil
@@ -697,11 +723,15 @@ func federationHighestPair(keys []fedHistoryKey) *structs.FederationPair {
 // version after it: a pointer that is gone (a value that is no pointer, a
 // deleted or purged key) or lower than the history must not lead a publish
 // below the versions published, onto a pair whose history key exists.
+//
+// A version to raise that is already the highest one is
+// errFederationNextPairOverflow, with the zero pair.
 func federationNextPair(pointer *structs.FederationPointer, recorded uint64, history *structs.FederationPair) (structs.FederationPair, error) {
 	next := structs.FederationPair{Epoch: max(recorded, 1), Version: 1}
 	if pointer != nil {
 		if pointer.Version == math.MaxUint64 {
-			return structs.FederationPair{}, fmt.Errorf("the version %d of the pointer can't be raised", pointer.Version)
+			return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the pointer can't be raised",
+				errFederationNextPairOverflow, pointer.Version)
 		}
 		next = structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}
 	}
@@ -709,10 +739,16 @@ func federationNextPair(pointer *structs.FederationPointer, recorded uint64, his
 		return next, nil
 	}
 	if history.Version == math.MaxUint64 {
-		return structs.FederationPair{}, fmt.Errorf("the version %d of the history can't be raised", history.Version)
+		return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the history can't be raised",
+			errFederationNextPairOverflow, history.Version)
 	}
 	return structs.FederationPair{Epoch: history.Epoch, Version: history.Version + 1}, nil
 }
+
+// errFederationNextPairOverflow is why there is no next pair: the version it
+// would raise is the highest one. The reads answer without a next pair and
+// warn; a publish is refused with a conflict.
+var errFederationNextPairOverflow = errors.New("the next pair would overflow")
 
 // federationPairCompare orders two pairs as FederationPointer.Compare does:
 // by epoch, then by version.
@@ -771,6 +807,7 @@ func (s *Server) federationPublishLeads() bool {
 // right before the pointer, and an error from it refuses the pointer
 // (Server.federationBlockUnchanged). step, when set, is called right before
 // the object and right before the pointer, before blockUnchanged (tests).
+// logger, when set, logs a replaced history value (none without it).
 type federationWrite struct {
 	js             jetstream.JetStream
 	revision       uint64
@@ -779,17 +816,19 @@ type federationWrite struct {
 	entry          structs.FederationHistoryEntry
 	blockUnchanged func() error
 	step           func(string)
+	logger         hclog.Logger
 }
 
 // write writes a published version: the envelope as the object the pointer
 // names, then the pointer on the key current with the revision read before
 // (created when there was none), then the history entry on the key of its
 // pair. The history key is written only after the pointer: no history key
-// may exist for a pair that lost a race for the pointer. It is only created,
-// never overwritten: a history key of the pair that exists already (a value
-// there that is no history entry, which the next pair does not count) is kept
-// and reported. A failed history write after the pointer is returned as
-// historyErr; the version is published.
+// may exist for a pair that lost a race for the pointer. It is created, and
+// a history entry already there is never overwritten: it is kept and
+// reported. A value there that is no history entry, which the next pair does
+// not count (federationHistory), is replaced at the revision read, and the
+// replace is logged (writeHistory). A failed history write after the pointer
+// is returned as historyErr; the version is published.
 //
 // An object written for a pointer that is then refused stays. It carries the
 // pair the publish took, the next one, so the pruning keeps it among the
@@ -862,19 +901,46 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 		return 0, nil, federationBusError(fmt.Errorf("writing the federation pointer: %w", err))
 	}
 
+	return written, w.writeHistory(ctx, kv), nil
+}
+
+// writeHistory writes the history entry on the key of the pair, after the
+// pointer, and returns why it is not there. The key is created; when it
+// exists, a history entry there (federationHistory counts it) is kept and
+// reported, and a value that is no history entry is replaced with an update
+// at the revision read, so a value written since is not overwritten.
+func (w federationWrite) writeHistory(ctx context.Context, kv jetstream.KeyValue) error {
 	key := structs.FederationHistoryKey(w.pointer.Epoch, w.pointer.Version)
 	data, err := json.Marshal(w.entry)
+	if err != nil {
+		return fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
+	}
+	_, err = kv.Create(ctx, key, data)
 	if err == nil {
-		_, err = kv.Create(ctx, key, data)
+		return nil
 	}
-	switch {
-	case errors.Is(err, jetstream.ErrKeyExists):
-		return written, fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and was kept: %w",
-			w.pointer.Epoch, w.pointer.Version, key, err), nil
-	case err != nil:
-		return written, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err), nil
+	if !errors.Is(err, jetstream.ErrKeyExists) {
+		return fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
 	}
-	return written, nil, nil
+	existing, getErr := kv.Get(ctx, key)
+	if getErr != nil {
+		return fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and can't be read: %w",
+			w.pointer.Epoch, w.pointer.Version, key, errors.Join(err, getErr))
+	}
+	invalid := validFederationHistoryEntry(existing.Value())
+	if invalid == nil {
+		return fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and was kept: %w",
+			w.pointer.Epoch, w.pointer.Version, key, err)
+	}
+	if _, err := kv.Update(ctx, key, data, existing.Revision()); err != nil {
+		return fmt.Errorf("the pointer %d.%d was written, but the history key %s holds no history entry (%v) and was not replaced: %w",
+			w.pointer.Epoch, w.pointer.Version, key, invalid, err)
+	}
+	if w.logger != nil {
+		w.logger.Warn("replaced a value on a history key that was no history entry",
+			"history_key", key, "replaced_revision", existing.Revision(), "error", invalid)
+	}
+	return nil
 }
 
 // atStep calls the step hook, when set.

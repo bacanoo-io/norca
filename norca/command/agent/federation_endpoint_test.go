@@ -222,6 +222,8 @@ func TestFederationHTTP_APIRoundTrip(t *testing.T) {
 		must.NotNil(t, check.Pointer)
 		must.Eq(t, uint64(1), check.Pointer.Version)
 		must.False(t, check.Mirror)
+		must.NotNil(t, check.Warnings)
+		must.SliceEmpty(t, check.Warnings)
 
 		// The same pair again is not the next one: the conflict of the server
 		// reaches the client as 409.

@@ -81,7 +81,7 @@ func TestFederation_Reads(t *testing.T) {
 				when.Format(time.RFC3339)+`"}]`)
 		case "/v1/federation/origin/check":
 			must.Eq(t, http.MethodPost, r.Method)
-			_, _ = io.WriteString(w, `{"Region":"us","Pointer":null,"Mirror":true}`)
+			_, _ = io.WriteString(w, `{"Region":"us","Pointer":null,"Mirror":true,"Warnings":["w"]}`)
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}
@@ -109,6 +109,7 @@ func TestFederation_Reads(t *testing.T) {
 	must.Eq(t, "us", check.Region)
 	must.Nil(t, check.Pointer)
 	must.True(t, check.Mirror)
+	must.Eq(t, []string{"w"}, check.Warnings)
 }
 
 func TestFederation_Package(t *testing.T) {

@@ -175,9 +175,13 @@ func (s *HTTPServer) FederationOriginCheckRequest(resp http.ResponseWriter, req 
 		return nil, err
 	}
 	setMeta(resp, &out.QueryMeta)
+	if out.Warnings == nil {
+		out.Warnings = []string{}
+	}
 	return &struct {
-		Region  string
-		Pointer *structs.FederationPointer
-		Mirror  bool
-	}{out.Region, out.Pointer, out.Mirror}, nil
+		Region   string
+		Pointer  *structs.FederationPointer
+		Mirror   bool
+		Warnings []string
+	}{out.Region, out.Pointer, out.Mirror, out.Warnings}, nil
 }

@@ -84,8 +84,9 @@ type FederationPublishResponse struct {
 
 // FederationCurrent is the state of the federation in a region: the region
 // and the origin, the regions of the federation, the pointer (nil when there
-// is none or it does not validate), the pair the next publish takes, whether
-// the region is a mirror, and the warnings.
+// is none or it does not validate), the pair the next publish takes (the zero
+// pair when it would overflow, with a warning: no version can be published),
+// whether the region is a mirror, and the warnings.
 type FederationCurrent struct {
 	Region   string
 	Origin   string
@@ -97,11 +98,13 @@ type FederationCurrent struct {
 }
 
 // FederationOriginCheck answers an origin check: the region, its pointer (nil
-// when none) and whether it is a mirror.
+// when none), whether it is a mirror, and the warnings (a value on the key
+// current that is no pointer, a next pair that would overflow).
 type FederationOriginCheck struct {
-	Region  string
-	Pointer *FederationPointer
-	Mirror  bool
+	Region   string
+	Pointer  *FederationPointer
+	Mirror   bool
+	Warnings []string
 }
 
 // Publish publishes a package as the next version of the federation. It
