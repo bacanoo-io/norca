@@ -313,6 +313,10 @@ type StackPlan struct {
 	// commit is the commit of the files of the stack (Stack.sourceCommit).
 	commit  string
 	secrets []eval.StackSecret
+	// stack is the stack planned; uses are the names of every generated
+	// value it uses, those generated before included (CheckFederation).
+	stack *lang.Stack
+	uses  []string
 }
 
 // HasChanges reports whether an apply would change something. A release to
@@ -408,7 +412,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 
 	plan := &StackPlan{
 		Stack: s.Name(), Region: s.Region(), namespace: eval.StackNamespace(s.s), generated: map[string]string{},
-		commit: s.sourceCommit(),
+		commit: s.sourceCommit(), stack: s.s,
 	}
 
 	existing, err := e.readAllGenerated(ctx, plan.namespace, plan.Stack, eval.StackNamespaces(s.s))
@@ -424,7 +428,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	}
 
 	plan.Generate, plan.generatedIn = res.Missing, res.Namespaces
-	plan.secrets = res.Secrets
+	plan.secrets, plan.uses = res.Secrets, res.Generated
 
 	for _, o := range res.Outputs {
 		plan.Outputs = append(plan.Outputs, Output(o))
