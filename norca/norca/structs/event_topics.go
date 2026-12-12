@@ -21,6 +21,18 @@ const (
 	// of a namespace is in that namespace.
 	TopicNamespace Topic = "Namespace"
 
+	// TopicFederation is the event stream topic of the federation of regions.
+	// The event is not in a namespace; its payload is a FederationEvent.
+	TopicFederation Topic = "Federation"
+
+	// TypeFederationPointerChanged: the pointer of the federation is written
+	// (a publish, or a promotion).
+	TypeFederationPointerChanged = "FederationPointerChanged"
+
+	// TypeFederationOriginPromoted: the origin of the federation moves to the
+	// region of the event.
+	TypeFederationOriginPromoted = "FederationOriginPromoted"
+
 	// TypeSchedulerConfigUpdated: the scheduler configuration is written
 	// (Operator.SchedulerSetConfiguration, also with a check-and-set that
 	// passes, and the default configuration of a new cluster).
@@ -54,6 +66,14 @@ const (
 	// release names it so as well.
 	OperatorConfigEventKey = ReleaseOperatorConfigName
 )
+
+// FederationEvent is the payload of the events of the Federation topic: the
+// region that wrote, the epoch, and the pointer as it is written.
+type FederationEvent struct {
+	Region  string
+	Epoch   uint64
+	Pointer *FederationPointer
+}
 
 // SchedulerConfigEvent is the payload of a SchedulerConfigUpdated event: the
 // configuration as it is written.

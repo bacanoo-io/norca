@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // FederationCurrentKey is the key of the bucket fed-config that holds the
@@ -77,6 +78,131 @@ func (p FederationPointer) Validate() error {
 		return fmt.Errorf("federation pointer: object %q has an epoch above the pointer's %d", p.Object, p.Epoch)
 	}
 	return nil
+}
+
+// FederationPair is a (Epoch, Version) pair: the position of a package
+// version in the order of the pointers.
+type FederationPair struct {
+	Epoch   uint64 `json:"epoch"`
+	Version uint64 `json:"version"`
+}
+
+// FederationHistoryEntry is the value of a history key of fed-config: who
+// signed the version, the message of the publish (may be empty) and its time.
+// Signer is the key IDs of the signers, sorted, distinct and joined by commas.
+type FederationHistoryEntry struct {
+	Signer  string    `json:"signer"`
+	Message string    `json:"message"`
+	Time    time.Time `json:"time"`
+}
+
+// Validate checks the entry: a time, and a signer of comma-joined, sorted,
+// distinct key IDs, each "sha256:" and 64 lowercase hex digits. A JetStream
+// API answer that reached a history key (a known limit of the links) has
+// neither.
+func (e FederationHistoryEntry) Validate() error {
+	if e.Time.IsZero() {
+		return errors.New("federation history entry: no time")
+	}
+	if e.Signer == "" {
+		return errors.New("federation history entry: no signer")
+	}
+	ids := strings.Split(e.Signer, ",")
+	for _, id := range ids {
+		if !validFederationDigest(id) {
+			return fmt.Errorf("federation history entry: signer %q is not a key ID (sha256: and 64 lowercase hex digits)", id)
+		}
+	}
+	for i := 1; i < len(ids); i++ {
+		if ids[i-1] >= ids[i] {
+			return errors.New("federation history entry: the signers are not sorted and distinct")
+		}
+	}
+	return nil
+}
+
+// FederationHistoryItem is a history entry with the pair of its key.
+type FederationHistoryItem struct {
+	Pair FederationPair
+	FederationHistoryEntry
+}
+
+// FederationPublishRequest publishes a package: the envelope, the pair it is
+// signed for, its digest, the public keys of the signers and the message of
+// the history entry.
+type FederationPublishRequest struct {
+	Package    []byte
+	Epoch      uint64
+	Version    uint64
+	Digest     string
+	PublicKeys []string
+	Message    string
+	WriteRequest
+}
+
+// FederationPublishResponse answers a publish: the pointer it wrote and the
+// warnings (a failed history write, for one).
+type FederationPublishResponse struct {
+	Pointer  FederationPointer
+	Warnings []string
+	WriteMeta
+}
+
+// FederationCurrentRequest reads the pointer of the federation.
+type FederationCurrentRequest struct {
+	QueryOptions
+}
+
+// FederationCurrentResponse answers a current read: the region and the origin,
+// the regions of the federation, the pointer (nil when there is none or it does
+// not validate), the pair the next publish takes, whether the region is a
+// mirror, and the warnings.
+type FederationCurrentResponse struct {
+	Region   string
+	Origin   string
+	Regions  []string
+	Pointer  *FederationPointer
+	Next     FederationPair
+	Mirror   bool
+	Warnings []string
+	QueryMeta
+}
+
+// FederationHistoryRequest reads the history of the federation.
+type FederationHistoryRequest struct {
+	QueryOptions
+}
+
+// FederationHistoryResponse answers a history read, newest first.
+type FederationHistoryResponse struct {
+	Items []FederationHistoryItem
+	QueryMeta
+}
+
+// FederationPackageRequest reads the package object of the given name.
+type FederationPackageRequest struct {
+	Name string
+	QueryOptions
+}
+
+// FederationPackageResponse answers a package read.
+type FederationPackageResponse struct {
+	Package []byte
+	QueryMeta
+}
+
+// FederationOriginCheckRequest asks a region whether it is the origin.
+type FederationOriginCheckRequest struct {
+	QueryOptions
+}
+
+// FederationOriginCheckResponse answers an origin check: the region, its
+// pointer (nil when none) and whether it is a mirror.
+type FederationOriginCheckResponse struct {
+	Region  string
+	Pointer *FederationPointer
+	Mirror  bool
+	QueryMeta
 }
 
 // validFederationDigest reports whether d is "sha256:" and 64 lowercase hex

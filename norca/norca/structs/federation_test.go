@@ -6,6 +6,7 @@ package structs
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/shoenig/test/must"
@@ -138,6 +139,40 @@ func TestFederationHistoryKey_RoundTrip(t *testing.T) {
 	for _, bad := range []string{"", "current", "history.2", "history.x.1", "history.2.x", "history.2.17.3", "hist.2.17"} {
 		_, _, err := ParseFederationHistoryKey(bad)
 		must.Error(t, err, must.Sprintf("key %q", bad))
+	}
+}
+
+func TestFederationHistoryEntry_Validate(t *testing.T) {
+	ci.Parallel(t)
+
+	keyA := "sha256:" + strings.Repeat("a", 64)
+	keyB := "sha256:" + strings.Repeat("b", 64)
+	now := time.Now().UTC()
+
+	tests := []struct {
+		name  string
+		entry FederationHistoryEntry
+		ok    bool
+	}{
+		{"one key", FederationHistoryEntry{Signer: keyA, Time: now}, true},
+		{"two sorted keys", FederationHistoryEntry{Signer: keyA + "," + keyB, Message: "m", Time: now}, true},
+		{"unsorted keys", FederationHistoryEntry{Signer: keyB + "," + keyA, Time: now}, false},
+		{"repeated key", FederationHistoryEntry{Signer: keyA + "," + keyA, Time: now}, false},
+		{"uppercase hex", FederationHistoryEntry{Signer: "sha256:" + strings.Repeat("A", 64), Time: now}, false},
+		{"free text signer", FederationHistoryEntry{Signer: "x", Time: now}, false},
+		{"empty signer", FederationHistoryEntry{Time: now}, false},
+		{"empty key in list", FederationHistoryEntry{Signer: keyA + ",", Time: now}, false},
+		{"zero time", FederationHistoryEntry{Signer: keyA}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.entry.Validate()
+			if tc.ok {
+				must.NoError(t, err)
+			} else {
+				must.Error(t, err)
+			}
+		})
 	}
 }
 

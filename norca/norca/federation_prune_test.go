@@ -35,7 +35,7 @@ const jetStreamAPIAnswer = `{"type":"io.nats.jetstream.api.v1.stream_info_respon
 // historyEntry is the value of a history key.
 func historyEntry(t *testing.T) []byte {
 	t.Helper()
-	raw, err := json.Marshal(federationHistoryEntry{Signer: "test key", Message: "a version", Time: time.Now().UTC()})
+	raw, err := json.Marshal(structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: "a version", Time: time.Now().UTC()})
 	must.NoError(t, err)
 	return raw
 }
@@ -185,6 +185,12 @@ func TestFederation_PruneKeepsNewest(t *testing.T) {
 	forged := structs.FederationHistoryKey(math.MaxUint64, 1)
 	_, err = kv.Put(ctx, forged, []byte(jetStreamAPIAnswer))
 	must.NoError(t, err)
+	// A well-formed entry whose signer is no key ID is skipped the same way.
+	forgedSigner := structs.FederationHistoryKey(math.MaxUint64, 2)
+	badSigner, err := json.Marshal(structs.FederationHistoryEntry{Signer: "x", Time: time.Now().UTC()})
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, forgedSigner, badSigner)
+	must.NoError(t, err)
 	// A second object of the pair (1,5) ties for the tenth place.
 	tieA := names[pair{1, 5}]
 	tieB := structs.FederationObjectName(1, 5, pruneDigest("b"))
@@ -244,7 +250,7 @@ func TestFederation_PruneKeepsNewest(t *testing.T) {
 	}
 
 	// The history of the newest ten pairs, the pointer and the odd keys stay.
-	for _, key := range []string{structs.FederationCurrentKey, "history.junk", forged} {
+	for _, key := range []string{structs.FederationCurrentKey, "history.junk", forged, forgedSigner} {
 		_, err := kv.Get(ctx, key)
 		must.NoError(t, err, must.Sprintf("key %s", key))
 	}

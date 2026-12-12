@@ -34,6 +34,10 @@ const (
 	// TopicCSIVolume: VolumeAbnormal and VolumeRecovered, the changes of the
 	// condition node plugins report for a volume (Norca).
 	TopicCSIVolume Topic = "CSIVolume"
+
+	// TopicFederation: FederationPointerChanged and FederationOriginPromoted,
+	// the changes of the pointer of the federation of regions (Norca).
+	TopicFederation Topic = "Federation"
 )
 
 // ErrEventIndexGone is returned by StreamExact when the server can no longer

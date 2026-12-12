@@ -257,25 +257,15 @@ func pruneFederationHistory(ctx context.Context, configStream jetstream.Stream, 
 // federationKeyPrefix is the prefix of the subjects of the keys of fed-config.
 const federationKeyPrefix = "$KV." + bus.FederationConfigBucket + "."
 
-// federationHistoryEntry is the value of a history key of fed-config: who
-// signed the version, the message of the publish (may be empty) and
-// its time. F2a's publish writes it.
-type federationHistoryEntry struct {
-	Signer  string    `json:"signer"`
-	Message string    `json:"message"`
-	Time    time.Time `json:"time"`
-}
-
 // validFederationHistoryEntry checks that a value is a history entry: JSON of
-// federationHistoryEntry with a signer and a time. A JetStream API answer that
-// reached a history key (a known limit of the links) has neither.
+// structs.FederationHistoryEntry that validates.
 func validFederationHistoryEntry(value []byte) error {
-	var entry federationHistoryEntry
+	var entry structs.FederationHistoryEntry
 	if err := json.Unmarshal(value, &entry); err != nil {
 		return fmt.Errorf("the value is no history entry: %w", err)
 	}
-	if entry.Signer == "" || entry.Time.IsZero() {
-		return errors.New("the value is no history entry: it has no signer or no time")
+	if err := entry.Validate(); err != nil {
+		return fmt.Errorf("the value is no history entry: %w", err)
 	}
 	return nil
 }
