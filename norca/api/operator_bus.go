@@ -21,8 +21,9 @@ type BusStatus struct {
 
 	ClientURL   string
 	ClusterPort int
-	// LeafNodePort is the port of the leaf nodes of change data capture,
-	// 0 when the listener is off.
+	// LeafNodePort is the port of the leaf node listener, 0 when it is off.
+	// It serves the leaf readers of change data capture and the links of
+	// the federation.
 	LeafNodePort int
 	TLS          bool
 
@@ -39,11 +40,11 @@ type BusStatus struct {
 	JetStream   *BusJetStream
 	Connections *BusConnections
 
-	// FederationLinks are the leaf node links of the account FEDERATION.
+	// FederationLinks are the leaf node links of the account FEDLINK.
 	FederationLinks []*BusFederationLink
 }
 
-// BusFederationLink is a leaf node link of the account FEDERATION: the
+// BusFederationLink is a leaf node link of the account FEDLINK: the
 // region at the other end, and the server, address and direction of the link.
 type BusFederationLink struct {
 	Region   string
