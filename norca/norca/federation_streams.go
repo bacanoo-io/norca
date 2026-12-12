@@ -589,9 +589,11 @@ func isFederationOriginStream(name string) bool {
 
 // ensureFederationSource creates the source stream of spec when it is
 // missing, and sets its replicas when they differ. A new KV_fed-config gets
-// the epoch 1 in its metadata, and the mark that its promotion needs no
-// notice: the epoch of a publish always comes from the metadata. A stream that
-// is a mirror is returned with errFederationMirror.
+// the epoch 1 in its metadata, the mark that its promotion needs no notice
+// (the epoch of a publish always comes from the metadata), and the mark that
+// it is fresh (MetaFederationFresh), so that its epoch is never raised above
+// another region's (raiseFederationEpochIfBack). A stream that is a mirror is
+// returned with errFederationMirror.
 //
 // A capacity or registry source carries a generation in its metadata
 // (MetaFederationGeneration): a new UUID when it is made, so a
@@ -609,6 +611,7 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 			cfg.Metadata = map[string]string{
 				bus.MetaFederationEpoch:             "1",
 				bus.MetaFederationPromotionNotified: "1",
+				bus.MetaFederationFresh:             "1",
 			}
 		case generated:
 			cfg.Metadata = map[string]string{bus.MetaFederationGeneration: uuid.Generate()}
@@ -1131,17 +1134,22 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 //
 // The epoch is above only once the new origin has promoted a copy of this
 // region's config (federationPromotionEpoch raises the epoch it finds), or
-// has raised its epoch above the epoch this region reports, which a new
-// origin does only above a strictly higher one (raiseFederationEpochIfBack):
-// an old origin taking the role back. So the sources, which may be the only
-// authoritative copy, are kept while the block names a region by mistake, or
-// one with a mirror behind its source, or with no mirror. A new origin with
-// no mirror at all still makes fresh sources at epoch 1
-// (ensureFederationSource), which an old origin with a pointer at epoch 1
-// never takes as promoted; an old origin at a higher epoch makes such a new
-// origin raise its epoch above it, and then only the version keeps its
-// sources. Checking a region before it becomes the origin is a procedure of a
-// later phase (origin check). The version keeps the
+// has raised its epoch above a strictly higher one this region reports
+// (raiseFederationEpochIfBack), which only an old origin taking the role back
+// does: a config made fresh is never raised. So the sources, which may be the
+// only authoritative copy, are kept while the block names a region by
+// mistake, or one with a mirror behind its source, or with no mirror. A new
+// origin with no mirror at all still makes fresh sources at epoch 1
+// (ensureFederationSource), which an old origin with a pointer never takes as
+// promoted, whatever its own epoch. Checking a region before it becomes the
+// origin is a procedure of a later phase (origin check).
+//
+// A config this region made fresh loses that mark (MetaFederationFresh) here,
+// in the first pass that finds it an old origin's: it is the region's own
+// config from its tenure as the origin, so a later move back to it raises its
+// epoch.
+//
+// The version keeps the
 // sources while the new origin promoted a copy that lagged behind this
 // region's: they hold versions the new origin lacks, until it publishes up to
 // this region's version.
@@ -1178,6 +1186,9 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 		return false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
 	case configStream.CachedInfo().Config.Mirror != nil:
 		return pass.sourceReady(ctx, newOrigin), nil
+	}
+	if err := s.keepFederationConfigAsOld(ctx, js, configStream); err != nil {
+		return false, err
 	}
 	var own, ownVersion uint64
 	pointer, _, err := federationCurrent(ctx, configStream)
@@ -1251,6 +1262,32 @@ func (s *Server) noteOldOriginState(state string) bool {
 		return state != ""
 	}
 	return *prev != state
+}
+
+// keepFederationConfigAsOld removes the mark of a config made fresh
+// (MetaFederationFresh) from the config of an old origin, which configStream
+// is: a source while the region names another origin. The configuration is
+// read again right before the update, and one that is a mirror by then, or
+// has no mark, is left as it is.
+func (s *Server) keepFederationConfigAsOld(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream) error {
+	if _, fresh := configStream.CachedInfo().Config.Metadata[bus.MetaFederationFresh]; !fresh {
+		return nil
+	}
+	cleared, err := updateFederationStreamIf(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) bool {
+		if _, fresh := c.Metadata[bus.MetaFederationFresh]; c.Mirror != nil || !fresh {
+			return false
+		}
+		delete(c.Metadata, bus.MetaFederationFresh)
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("removing the mark of a fresh config: %w", err)
+	}
+	if cleared {
+		s.logger.Info("federation: the config is an old origin's now, a move of the origin back to this region raises its epoch",
+			"stream", bus.FederationConfigStream)
+	}
+	return nil
 }
 
 // federationCapacityMeta is what the capacity source of a region reports of
@@ -1566,15 +1603,14 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 //
 // A config that is a source already is checked in every pass
 // (raiseFederationEpochIfBack): its epoch is raised only when a listed region
-// reports a higher one, which is an old origin taking the role back from a
-// region that promoted above it.
+// reports a higher one and the config is not marked fresh, which is an old
+// origin taking the role back from a region that promoted above it.
 //
 // A new origin with no mirror at all makes fresh sources, the config at epoch
-// 1; an old origin at epoch 1 keeps its own sources then, as long as it holds
-// a pointer (oldOriginMayDiscard), since no region reports an epoch above the
-// new origin's. An old origin at a higher epoch makes the new origin raise
-// its epoch above it, and then only the version gate keeps its sources.
-// Checking a region before it becomes the origin is a procedure of a later
+// 1 and marked fresh (MetaFederationFresh), whose epoch is never raised; the
+// old origin keeps its own sources then, whatever its epoch, as long as it
+// holds a pointer (oldOriginMayDiscard). Checking a region before it becomes
+// the origin is a procedure of a later
 // phase (origin check).
 func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, spec bus.FederationStreamSpec, replicas int, pass *federationPass) error {
 	stream, err := ensureFederationSource(ctx, js, spec, replicas)
@@ -1645,14 +1681,20 @@ func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jets
 // region reports an epoch above its own (oldOriginMayDiscard). The new epoch
 // is one above the highest one reported.
 //
-// An epoch equal to the recorded one raises nothing: a region that took the
+// A config marked fresh (MetaFederationFresh), made by this region when it
+// became the origin without a copy, is never raised and nothing is read: the
+// other regions' sources are not copies of it, and a raise would open their
+// gate. The mark goes once the region is an old origin that keeps the config
+// (keepFederationConfigAsOld), so a later move back to it raises. An epoch
+// equal to the recorded one raises nothing either: a region that took the
 // role on fresh sources at the same epoch, with versions of its own, keeps
 // waiting, as an old origin keeps its sources for a new origin that does not
 // report an epoch above its own.
 //
 // The epoch is written as a promotion writes it: the configuration is read
-// again right before the update, and one that is a mirror or records another
-// epoch by then is left as it is (another reconcile raised it meanwhile). The
+// again right before the update, and one that is a mirror, is marked fresh,
+// or records another epoch by then is left as it is (another reconcile
+// changed it meanwhile). The
 // same update removes the mark of the promotion's notice, which is below the
 // new epoch, so finishFederationPromotion writes current with the new epoch
 // and calls the promotion hook (FederationOriginPromoted), as for any
@@ -1663,6 +1705,9 @@ func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jets
 // raises nothing logs nothing. It reports whether it raised.
 func (s *Server) raiseFederationEpochIfBack(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, configStream jetstream.Stream, pass *federationPass) (raised bool, err error) {
 	meta := configStream.CachedInfo().Config.Metadata
+	if _, fresh := meta[bus.MetaFederationFresh]; fresh {
+		return false, nil
+	}
 	recorded, hasRecorded := meta[bus.MetaFederationEpoch]
 	own, _, err := federationMetaEpoch(bus.FederationConfigStream, meta, bus.MetaFederationEpoch)
 	if err != nil {
@@ -1677,7 +1722,7 @@ func (s *Server) raiseFederationEpochIfBack(ctx context.Context, js jetstream.Je
 	}
 	epoch := highest + 1
 	raised, err = updateFederationStreamIf(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) bool {
-		if c.Mirror != nil {
+		if _, fresh := c.Metadata[bus.MetaFederationFresh]; c.Mirror != nil || fresh {
 			return false
 		}
 		if v, ok := c.Metadata[bus.MetaFederationEpoch]; ok != hasRecorded || v != recorded {

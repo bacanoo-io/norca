@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1372,10 +1373,10 @@ func (f *freshOriginFederation) mustKeepSources(t *testing.T, region, epoch stri
 
 // startFreshOrigin starts eu, the origin, and us, which names itself the
 // origin from the start: it never mirrors eu and makes fresh sources, the
-// config at epoch 1. eu publishes 1.1 to 1.3, then names us too, and the
-// links join the two. It returns once eu has read the epoch us reports and
-// logged that it keeps its sources.
-func startFreshOrigin(t *testing.T) *freshOriginFederation {
+// config at epoch 1. eu records the epoch given (set by hand above 1) and
+// publishes 1 to 3 in it, then names us too, and the links join the two. It
+// returns once eu has read us and logged that it keeps its sources.
+func startFreshOrigin(t *testing.T, euEpoch uint64) *freshOriginFederation {
 	t.Helper()
 	regions := []string{"eu", "us"}
 	logs := newFederationLogs(regions...)
@@ -1391,9 +1392,16 @@ func startFreshOrigin(t *testing.T) *freshOriginFederation {
 	for _, region := range regions {
 		waitFederationSources(t, f.js[region])
 	}
+	if euEpoch > 1 {
+		epoch := strconv.FormatUint(euEpoch, 10)
+		must.NoError(t, updateFederationStream(t.Context(), f.js["eu"], bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+			c.Metadata[bus.MetaFederationEpoch] = epoch
+			c.Metadata[bus.MetaFederationPromotionNotified] = epoch
+		}))
+	}
 	for _, want := range []uint64{1, 2, 3} {
 		f.last = writeFederationVersion(t, f.js["eu"])
-		must.Eq(t, structs.FederationPair{Epoch: 1, Version: want}, structs.FederationPair{Epoch: f.last.Epoch, Version: f.last.Version})
+		must.Eq(t, structs.FederationPair{Epoch: euEpoch, Version: want}, structs.FederationPair{Epoch: f.last.Epoch, Version: f.last.Version})
 	}
 	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
 		_, at, err := federationStreamState(t.Context(), f.js["eu"], name)
@@ -1417,7 +1425,7 @@ func startFreshOrigin(t *testing.T) *freshOriginFederation {
 // its sources, and the new origin's epoch stays 1, which the old origin never
 // takes as a promotion of its config.
 func TestFederationOrigin_FreshOriginKeepsEpoch(t *testing.T) {
-	f := startFreshOrigin(t)
+	f := startFreshOrigin(t, 1)
 	waitFederationPasses(t, f.servers["us"], 3)
 	waitFederationPasses(t, f.servers["eu"], 3)
 
@@ -1436,7 +1444,7 @@ func TestFederationOrigin_FreshOriginKeepsEpoch(t *testing.T) {
 // 1, so eu does not raise it, and us, an old origin now, keeps its sources
 // and logs why, as before the move back.
 func TestFederationOrigin_MoveBackEqualEpoch(t *testing.T) {
-	f := startFreshOrigin(t)
+	f := startFreshOrigin(t, 1)
 	own := writeFederationVersion(t, f.js["us"])
 	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 1}, structs.FederationPair{Epoch: own.Epoch, Version: own.Version})
 	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
@@ -1466,6 +1474,104 @@ func TestFederationOrigin_MoveBackEqualEpoch(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, raw, got, must.Sprintf("the pointer of %s", region))
 	}
+}
+
+// mustFreshMark checks whether the config of region carries the mark of a
+// config made fresh.
+func (f *freshOriginFederation) mustFreshMark(t *testing.T, region string, want bool) {
+	t.Helper()
+	meta, err := federationStreamMeta(t.Context(), f.js[region], bus.FederationConfigStream)
+	must.NoError(t, err)
+	_, fresh := meta[bus.MetaFederationFresh]
+	must.Eq(t, want, fresh, must.Sprintf("the mark of a fresh config on %s: %v", region, meta))
+}
+
+// A new origin on fresh sources at epoch 1 next to an old origin at 3.3 does
+// not raise its epoch above the old origin's: its config is marked fresh, so
+// it is no old origin taking the role back. The old origin keeps its sources,
+// at epoch 3.
+func TestFederationOrigin_FreshOriginAboveOldEpoch(t *testing.T) {
+	f := startFreshOrigin(t, 3)
+	waitFederationPasses(t, f.servers["us"], 3)
+	waitFederationPasses(t, f.servers["eu"], 3)
+
+	f.mustKeepSources(t, "us", "1")
+	f.mustFreshMark(t, "us", true)
+	f.mustKeepSources(t, "eu", "3")
+	f.mustFreshMark(t, "eu", false)
+	must.SliceEmpty(t, f.logs.lines("eu", behindLogMessage), must.Sprint("eu passed the epoch gate"))
+	raw, err := json.Marshal(f.last)
+	must.NoError(t, err)
+	got, err := readFederationPointer(t.Context(), f.js["eu"])
+	must.NoError(t, err)
+	must.Eq(t, raw, got)
+}
+
+// The fresh origin us publishes 1.1 to 1.5, then the role moves to eu, at
+// 3.3: us keeps its sources as an old origin, behind eu's version 3 only in
+// its own sequence, and loses the mark of a fresh config. When the role moves
+// back to us, us raises its epoch above eu's 3, to 4, and writes 4.5; eu then
+// discards its sources and mirrors us.
+func TestFederationOrigin_FreshOriginMovesBack(t *testing.T) {
+	f := startFreshOrigin(t, 3)
+	var own structs.FederationPointer
+	for _, want := range []uint64{1, 2, 3, 4, 5} {
+		own = writeFederationVersion(t, f.js["us"])
+		must.Eq(t, structs.FederationPair{Epoch: 1, Version: want}, structs.FederationPair{Epoch: own.Epoch, Version: own.Version})
+	}
+
+	// The role moves to eu: us keeps its sources, since eu is behind its
+	// version, and its config is an old origin's.
+	mark := f.logs.mark("us")
+	f.moveOrigin(t, "us", "eu")
+	f.moveOrigin(t, "eu", "eu")
+	waitFederation(t, func() error {
+		if len(f.logs.linesSince("us", mark, "[ERROR]", behindLogMessage)) > 0 {
+			return nil
+		}
+		return errors.New("us logged no error for the version of eu")
+	})
+	waitFederationPasses(t, f.servers["us"], 3)
+	f.mustFreshMark(t, "us", false)
+	f.mustKeepSources(t, "us", "1")
+	f.mustKeepSources(t, "eu", "3")
+
+	// The role moves back to us: it raises its epoch above eu's.
+	f.moveOrigin(t, "eu", "us")
+	f.moveOrigin(t, "us", "us")
+	raised := own
+	raised.Epoch = 4
+	raw, err := json.Marshal(raised)
+	must.NoError(t, err)
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(t.Context(), f.js["us"], bus.FederationConfigStream)
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "4" {
+			return fmt.Errorf("us: config metadata %v", meta)
+		}
+		for _, region := range f.regions {
+			got, err := readFederationPointer(t.Context(), f.js[region])
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			if !bytes.Equal(raw, got) {
+				return fmt.Errorf("%s: pointer %s, want %s", region, got, raw)
+			}
+		}
+		for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+			prefix, _, err := mirrorOf(t.Context(), f.js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu: %w", err)
+			}
+			if prefix != "$JS."+bus.FederationDomain("us")+".API" {
+				return fmt.Errorf("eu: %s mirrors %s", name, prefix)
+			}
+		}
+		return nil
+	})
+	must.SliceLen(t, 1, f.logs.lines("us", raisedLogMessage))
 }
 
 // A new origin that promoted a copy at the version of the old origin's

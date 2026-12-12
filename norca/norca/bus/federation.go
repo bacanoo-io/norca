@@ -55,6 +55,13 @@ const (
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
 	// every leader of the region keeps the interval between two rebuilds.
 	MetaFederationHealed = "norca.federation.healed"
+	// MetaFederationFresh marks a KV_fed-config that its region made fresh,
+	// at the epoch it holds, when it became the origin without a copy of the
+	// config. Such a config is not that of an old origin taking the role
+	// back, so its epoch is never raised above another region's. The mark is
+	// removed once the region names another origin while it keeps the config
+	// as a source: a later move back to it raises the epoch.
+	MetaFederationFresh = "norca.federation.fresh"
 )
 
 const federationKeyValueDuplicates = 2 * time.Minute
