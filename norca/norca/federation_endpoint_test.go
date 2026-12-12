@@ -6,11 +6,14 @@ package norca
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
@@ -632,4 +635,142 @@ func TestFederationEndpoint_NotConfigured(t *testing.T) {
 	must.ErrorContains(t, err, want)
 	_, err = fedOriginCheck(s, region, "")
 	must.ErrorContains(t, err, want)
+}
+
+// A publish checks again that its server leads the region after it took the
+// mutex and right before the writes: a server that lost the leadership in
+// between refuses with a retryable error and writes nothing.
+func TestFederationPublish_LeadershipLost(t *testing.T) {
+	ci.Parallel(t)
+
+	// The first leads checks of a publish answer true, the later ones false.
+	var calls, leads atomic.Int32
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion}, func(c *Config) {
+		c.federationPublishIsLeader = func() bool { return calls.Add(1) <= leads.Load() }
+	})
+	js := federationJS(t, s)
+	key := newFedTestKey(t)
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+	envelope, digest := fedTestPackage(t, fedPackageFiles("leader", ""), ".", pair, key)
+	req := fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
+
+	for _, tc := range []struct {
+		name  string
+		leads int32
+	}{
+		{name: "after the mutex", leads: 0},
+		{name: "right before the writes", leads: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls.Store(0)
+			leads.Store(tc.leads)
+			_, err := fedPublish(s, req)
+			must.ErrorContains(t, err, "503,this server no longer leads the region")
+			must.Eq(t, tc.leads+1, calls.Load())
+			mustNoFederationWrite(t, js)
+		})
+	}
+
+	// Leading throughout, the same publish passes.
+	calls.Store(0)
+	leads.Store(2)
+	_, err := fedPublish(s, req)
+	must.NoError(t, err)
+	must.Eq(t, 2, calls.Load())
+}
+
+// Another server publishes the same pair with the same digest (other
+// signatures) between the last leadership check of a publish and its
+// pointer. The revision check lets one pointer and one history key through.
+// When the refused publish wrote the object last, it holds the refused
+// envelope: the refused publish says so. When the other server wrote it
+// last, the refused publish is a plain pointer race.
+func TestFederationPublish_SameObjectInTheWindow(t *testing.T) {
+	ci.Parallel(t)
+
+	var step atomic.Pointer[func(string)]
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion}, func(c *Config) {
+		c.federationPublishStep = func(name string) {
+			if f := step.Load(); f != nil {
+				(*f)(name)
+			}
+		}
+	})
+	js := federationJS(t, s)
+	store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+
+	files := fedPackageFiles("window", "")
+	other, refused := newFedTestKey(t), newFedTestKey(t)
+
+	// The writes of the other server: its object, or its pointer and
+	// history key.
+	otherObject := func(name string, envelope []byte) {
+		_, err := store.PutBytes(t.Context(), name, envelope)
+		must.NoError(t, err)
+	}
+	otherPointer := func(pointer structs.FederationPointer) {
+		value, err := json.Marshal(pointer)
+		must.NoError(t, err)
+		_, err = kv.Put(t.Context(), structs.FederationCurrentKey, value)
+		must.NoError(t, err)
+		entry, err := json.Marshal(structs.FederationHistoryEntry{Signer: other.id, Time: time.Now().UTC()})
+		must.NoError(t, err)
+		_, err = kv.Put(t.Context(), structs.FederationHistoryKey(pointer.Epoch, pointer.Version), entry)
+		must.NoError(t, err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		pair structs.FederationPair
+		// otherLast: the other server writes its object after the refused
+		// publish wrote its own.
+		otherLast bool
+		want      string
+	}{
+		{name: "the refused envelope is written last", pair: structs.FederationPair{Epoch: 1, Version: 1},
+			want: "and it does: another publish of the pair 1.1 won the pointer"},
+		{name: "the other envelope is written last", pair: structs.FederationPair{Epoch: 1, Version: 2}, otherLast: true,
+			want: "the pointer changed while the pair 1.2 was published"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			otherEnvelope, digest := fedTestPackage(t, files, ".", tc.pair, other)
+			refusedEnvelope, _ := fedTestPackage(t, files, ".", tc.pair, refused)
+			pointer := structs.FederationPointer{Epoch: tc.pair.Epoch, Version: tc.pair.Version, Digest: digest,
+				Object: structs.FederationObjectName(tc.pair.Epoch, tc.pair.Version, digest)}
+
+			hook := func(name string) {
+				switch {
+				case name == "object" && !tc.otherLast:
+					otherObject(pointer.Object, otherEnvelope)
+				case name == "pointer":
+					if tc.otherLast {
+						otherObject(pointer.Object, otherEnvelope)
+					}
+					otherPointer(pointer)
+				}
+			}
+			step.Store(&hook)
+			defer step.Store(nil)
+
+			_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, refusedEnvelope, digest, tc.pair, refused))
+			must.ErrorContains(t, err, "409,")
+			must.ErrorContains(t, err, tc.want)
+
+			stored, err := store.GetBytes(t.Context(), pointer.Object)
+			must.NoError(t, err)
+			wantStored := refusedEnvelope
+			if tc.otherLast {
+				wantStored = otherEnvelope
+			}
+			must.True(t, bytes.Equal(wantStored, stored))
+
+			history, err := fedHistory(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.Eq(t, tc.pair, history.Items[0].Pair)
+			must.Eq(t, other.id, history.Items[0].Signer)
+		})
+	}
 }

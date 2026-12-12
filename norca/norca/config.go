@@ -546,6 +546,15 @@ type Config struct {
 	// (Server.federationPromotionHook) when set. Only tests set it.
 	federationPromotionHook FederationPromotionHook
 
+	// federationPublishIsLeader replaces the leadership check of a publish
+	// (Server.federationPublishLeads) when set. Only tests set it.
+	federationPublishIsLeader func() bool
+
+	// federationPublishStep is called by a publish right before it writes
+	// the object ("object") and right before the pointer ("pointer"), when
+	// set. Only tests set it, to act as another publisher in between.
+	federationPublishStep func(step string)
+
 	// MetricsStore configures the history of the task group usage the
 	// clients publish on the bus, kept in <DataDir>/tsdb. nil (the default
 	// here) disables it; the agent enables it on servers.

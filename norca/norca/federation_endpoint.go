@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -351,7 +352,14 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 //  5. The pair of the request is the next pair of fed-config
 //     (readFederationConfig), read right before the writes.
 //  6. The object is written, then the pointer with the revision read in
-//     step 5, then the history key of the pair (writeFederationVersion).
+//     step 5, then the history key of the pair (federationWrite.write).
+//
+// The mutex serializes the publishes of this server only. Publish is
+// forwarded to the leader once, and the checks may take minutes, so the
+// server checks again that it leads the region after it took the mutex
+// and right before the writes (federationPublishLeads), and refuses with a
+// retryable error when it does not. What remains between that last check
+// and the pointer is written in the doc comment of federationWrite.write.
 //
 // It returns the pointer written, its revision and the warnings.
 func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest) (*structs.FederationPointer, uint64, []string, error) {
@@ -375,6 +383,9 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 
 	s.federationPublish.Lock()
 	defer s.federationPublish.Unlock()
+	if !s.federationPublishLeads() {
+		return nil, 0, nil, errFederationNotLeading
+	}
 
 	signers, warnings, err := s.checkFederationPackage(ctx, cfg, args, keys)
 	if err != nil {
@@ -404,8 +415,18 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 			"the pair %d.%d is not the next pair %d.%d", pair.Epoch, pair.Version, view.next.Epoch, view.next.Version)
 	}
 
+	if !s.federationPublishLeads() {
+		return nil, 0, nil, errFederationNotLeading
+	}
 	entry := structs.FederationHistoryEntry{Signer: strings.Join(signers, ","), Message: args.Message, Time: time.Now().UTC()}
-	revision, written, err := writeFederationVersion(busCtx, js, view.revision, pointer, args.Package, entry)
+	w := federationWrite{js: js, revision: view.revision, pointer: pointer, envelope: args.Package, entry: entry,
+		step: s.config.federationPublishStep}
+	revision, written, err := w.write(busCtx)
+	if errors.Is(err, errFederationObjectReplaced) {
+		s.logger.Named("federation").Error("a refused publish replaced the object of the published pointer",
+			"object", pointer.Object, "error", err)
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+	}
 	if err != nil {
 		return nil, 0, nil, err
 	}
@@ -609,55 +630,141 @@ func federationNextPair(pointer *structs.FederationPointer, recorded uint64) (st
 	return structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}, nil
 }
 
-// writeFederationVersion writes a published version: the envelope as the
-// object the pointer names, then the pointer on the key current with the
-// revision read before (created when there was none), then the history
-// entry on the key of its pair. The history key is written only after the
-// pointer: no history key may exist for a pair that lost a race for the
-// pointer. A failed history write after the pointer is returned as
-// historyErr; the version is published. An object written for a pointer that
-// is then refused stays, and the pruning removes it.
-func writeFederationVersion(ctx context.Context, js jetstream.JetStream, revision uint64, pointer structs.FederationPointer,
-	envelope []byte, entry structs.FederationHistoryEntry) (written uint64, historyErr, err error) {
+// errFederationNotLeading refuses a publish on a server that no longer leads
+// its region; the client may send it again, to the new leader.
+var errFederationNotLeading = structs.NewErrRPCCoded(http.StatusServiceUnavailable,
+	"this server no longer leads the region: nothing was written, publish again")
 
-	store, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+// errFederationObjectReplaced is the error of a publish that lost the race
+// for the pointer to a publish of the same object name, after its own
+// envelope replaced, or may have replaced, the winner's object
+// (federationWrite.write).
+var errFederationObjectReplaced = errors.New("the object of the published pointer may hold the envelope of this refused publish")
+
+// federationPublishLeads reports whether this server still leads its region,
+// for a publish.
+func (s *Server) federationPublishLeads() bool {
+	if leads := s.config.federationPublishIsLeader; leads != nil {
+		return leads()
+	}
+	return s.IsLeader()
+}
+
+// federationWrite is the step 6 of a publish: the pointer to write, the
+// revision of the key current it was checked against, the envelope and the
+// history entry. step, when set, is called right before the object and
+// right before the pointer are written (tests).
+type federationWrite struct {
+	js       jetstream.JetStream
+	revision uint64
+	pointer  structs.FederationPointer
+	envelope []byte
+	entry    structs.FederationHistoryEntry
+	step     func(string)
+}
+
+// write writes a published version: the envelope as the object the pointer
+// names, then the pointer on the key current with the revision read before
+// (created when there was none), then the history entry on the key of its
+// pair. The history key is written only after the pointer: no history key
+// may exist for a pair that lost a race for the pointer. A failed history
+// write after the pointer is returned as historyErr; the version is
+// published. An object written for a pointer that is then refused stays,
+// and the pruning removes it.
+//
+// What the revision check of the pointer does not cover: the object is
+// written before it, under a name that the pair and the digest make. The
+// caller checks that it leads its region right before, but a server that
+// loses the leadership after that check, and a new leader that publishes the
+// same pair with the same digest meanwhile (the same stack, other
+// signatures), both write the object; it holds the envelope written last,
+// while only one pointer and one history key pass. The stack in it is the
+// same either way; its signatures may not be those of the history entry. A
+// publish whose pointer is refused therefore reads the pointer again: when
+// it names the same object and the object holds this publish's envelope, it
+// returns errFederationObjectReplaced, so the caller logs and reports it,
+// and the next version supersedes it. Not detected: a publisher that stops
+// between its object and its pointer write.
+func (w federationWrite) write(ctx context.Context) (written uint64, historyErr, err error) {
+	store, err := w.js.ObjectStore(ctx, bus.FederationPackagesBucket)
 	if err != nil {
 		return 0, nil, federationBusError(fmt.Errorf("opening the object store %s: %w", bus.FederationPackagesBucket, err))
 	}
-	if _, err := store.PutBytes(ctx, pointer.Object, envelope); err != nil {
-		return 0, nil, federationBusError(fmt.Errorf("writing the object %s: %w", pointer.Object, err))
-	}
-
-	value, err := json.Marshal(pointer)
-	if err != nil {
-		return 0, nil, fmt.Errorf("encoding the federation pointer: %w", err)
-	}
-	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	kv, err := w.js.KeyValue(ctx, bus.FederationConfigBucket)
 	if err != nil {
 		return 0, nil, federationBusError(fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err))
 	}
-	if revision == 0 {
+	value, err := json.Marshal(w.pointer)
+	if err != nil {
+		return 0, nil, fmt.Errorf("encoding the federation pointer: %w", err)
+	}
+
+	w.atStep("object")
+	if _, err := store.PutBytes(ctx, w.pointer.Object, w.envelope); err != nil {
+		return 0, nil, federationBusError(fmt.Errorf("writing the object %s: %w", w.pointer.Object, err))
+	}
+
+	w.atStep("pointer")
+	if w.revision == 0 {
 		written, err = kv.Create(ctx, structs.FederationCurrentKey, value)
 	} else {
-		written, err = kv.Update(ctx, structs.FederationCurrentKey, value, revision)
+		written, err = kv.Update(ctx, structs.FederationCurrentKey, value, w.revision)
 	}
 	switch {
 	case errors.Is(err, jetstream.ErrKeyExists), errors.Is(err, jetstream.ErrKeyRevisionMismatch):
+		if replaced := w.replacedObject(ctx, store, kv); replaced != nil {
+			return 0, nil, replaced
+		}
 		return 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
-			"the pointer changed while the pair %d.%d was published; read the next pair again", pointer.Epoch, pointer.Version)
+			"the pointer changed while the pair %d.%d was published; read the next pair again", w.pointer.Epoch, w.pointer.Version)
 	case err != nil:
 		return 0, nil, federationBusError(fmt.Errorf("writing the federation pointer: %w", err))
 	}
 
-	key := structs.FederationHistoryKey(pointer.Epoch, pointer.Version)
-	data, err := json.Marshal(entry)
+	key := structs.FederationHistoryKey(w.pointer.Epoch, w.pointer.Version)
+	data, err := json.Marshal(w.entry)
 	if err == nil {
 		_, err = kv.Put(ctx, key, data)
 	}
 	if err != nil {
-		return written, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", pointer.Epoch, pointer.Version, key, err), nil
+		return written, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err), nil
 	}
 	return written, nil, nil
+}
+
+// atStep calls the step hook, when set.
+func (w federationWrite) atStep(step string) {
+	if w.step != nil {
+		w.step(step)
+	}
+}
+
+// replacedObject tells, after the pointer of this write was refused, whether
+// the pointer another publish wrote names the object this write wrote, and
+// the object holds this write's envelope: errFederationObjectReplaced then,
+// and an error that says so when that can't be read; nil otherwise.
+func (w federationWrite) replacedObject(ctx context.Context, store jetstream.ObjectStore, kv jetstream.KeyValue) error {
+	entry, err := kv.Get(ctx, structs.FederationCurrentKey)
+	if errors.Is(err, jetstream.ErrKeyNotFound) || errors.Is(err, jetstream.ErrKeyDeleted) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the pointer can't be read again to tell: %w", errFederationObjectReplaced, err)
+	}
+	var current structs.FederationPointer
+	if json.Unmarshal(entry.Value(), &current) != nil || current.Object != w.pointer.Object {
+		return nil
+	}
+	stored, err := store.GetBytes(ctx, w.pointer.Object)
+	if err != nil {
+		return fmt.Errorf("%w: the object %s can't be read again to tell: %w", errFederationObjectReplaced, w.pointer.Object, err)
+	}
+	if !bytes.Equal(stored, w.envelope) {
+		return nil
+	}
+	return fmt.Errorf("%w, and it does: another publish of the pair %d.%d won the pointer, and the object %s holds the same stack "+
+		"with the signatures of this publish, not those of its history entry; publish the next version to supersede it",
+		errFederationObjectReplaced, w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
 }
 
 // federationBusError maps the errors of the bus that a retry may resolve to
