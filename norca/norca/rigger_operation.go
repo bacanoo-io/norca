@@ -554,16 +554,29 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	return eng, st, values, nil
 }
 
-// planHeldRemovals shows in the plan of a federation run without
-// PruneGuarded what its apply holds of the releases it removes
+// planHeldRemovals shows in the plan of a federation run with Prune and
+// without PruneGuarded what its apply holds of the releases it removes
 // (rigger.Engine.PlanHeldRemovals): such a release is kept with only what it
-// holds, not uninstalled.
+// holds, not uninstalled. Without Prune the removes are skipped.
 func planHeldRemovals(ctx context.Context, eng *rigger.Engine, plan *rigger.StackPlan, args *RiggerStackRequest) error {
-	if args.PruneGuarded {
+	if !args.Federation || !args.Prune || args.PruneGuarded {
 		return nil
 	}
 
 	return eng.PlanHeldRemovals(ctx, plan)
+}
+
+// riggerStepHeld reports whether the apply of a run holds resources of a
+// release of its plan: only a federation run without PruneGuarded holds,
+// a remove only with Prune, and only what the servers' plan of the release
+// holds (host.Change.Held): a resource the release takes back or that is
+// gone is not held.
+func riggerStepHeld(rp rigger.ReleasePlan, args *RiggerStackRequest) bool {
+	if !args.Federation || args.PruneGuarded || rp.Action == rigger.ActionRemove && !args.Prune {
+		return false
+	}
+
+	return slices.ContainsFunc(rp.Changes, func(c host.Change) bool { return c.Held })
 }
 
 // checkFederationRequest checks what a stack request says of a federation
@@ -741,7 +754,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		for _, rp := range plan.Releases {
 			steps = append(steps, RiggerOperationRelease{
 				Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action), Warnings: rp.Warnings,
-				Held: !args.PruneGuarded && (len(rp.Held) > 0 || slices.ContainsFunc(rp.Changes, func(c host.Change) bool { return c.Held })),
+				Held: riggerStepHeld(rp, args),
 			})
 		}
 	default:

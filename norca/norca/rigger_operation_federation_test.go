@@ -336,7 +336,7 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 // The plan of a federation run shows what its apply holds of a release the
 // stack no longer has, before the release holds anything: the remove carries
 // the servers' plan of the release without resources, its deletion of the
-// node pool held. With PruneGuarded it is a plain remove.
+// node pool held. With PruneGuarded, and without Prune, it is a plain remove.
 func TestRiggerStack_FederationPlanHoldsRemoved(t *testing.T) {
 	ci.Parallel(t)
 
@@ -351,15 +351,17 @@ func TestRiggerStack_FederationPlanHoldsRemoved(t *testing.T) {
 		WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: federationStackNamespace},
 	}, &applied))
 
-	plan := func(pruneGuarded bool) *rigger.ReleasePlan {
+	plan := func(prune, pruneGuarded bool) *rigger.ReleasePlan {
 		req := fedRunRequest(t, s, fedRunStack{name: federationStackName, namespace: federationStackNamespace}, federationStackNamespace)
-		req.Federation, req.PruneGuarded = true, pruneGuarded
+		req.Federation, req.Prune, req.PruneGuarded = true, prune, pruneGuarded
 
 		var resp RiggerStackPlanResponse
 		must.NoError(t, s.RPC("Rigger.StackPlan", &req, &resp))
 
 		for i, rp := range resp.Plan.Releases {
 			if rp.Release.Name == "old" {
+				must.Eq(t, rigger.ActionRemove, rp.Action)
+
 				return &resp.Plan.Releases[i]
 			}
 		}
@@ -369,21 +371,68 @@ func TestRiggerStack_FederationPlanHoldsRemoved(t *testing.T) {
 		return nil
 	}
 
-	held := plan(false)
-	must.Eq(t, rigger.ActionRemove, held.Action)
+	held := plan(true, false)
 	must.Len(t, 1, held.Changes)
 	must.True(t, held.Changes[0].Held)
 	must.Eq(t, releaseHeldNodePool, held.Changes[0].HeldReason)
 	must.Eq(t, "pool-old", held.Changes[0].Name)
 
-	plain := plan(true)
-	must.Eq(t, rigger.ActionRemove, plain.Action)
-	must.SliceEmpty(t, plain.Changes)
+	// With PruneGuarded it is uninstalled, and without Prune skipped.
+	must.SliceEmpty(t, plan(true, true).Changes)
+	must.SliceEmpty(t, plan(false, false).Changes)
 
 	// The plan wrote nothing.
 	pool, err := s.State().NodePoolByName(nil, "pool-old")
 	must.NoError(t, err)
 	must.NotNil(t, pool)
+}
+
+// The plan of an operation marks a release held only when its apply holds
+// resources of it: a federation run without PruneGuarded, a remove only with
+// Prune, and only what the servers' plan of the release holds. A run that is
+// no federation run, of the stack federation included, holds nothing, and
+// plans no hold of the releases it removes.
+func TestRiggerStepHeld(t *testing.T) {
+	ci.Parallel(t)
+
+	heldChange := []host.Change{{Kind: "node-pool", Name: "p", Action: host.ActionDelete, Held: true, HeldReason: releaseHeldNodePool}}
+	readded := []host.Change{{Kind: "node-pool", Name: "p", Action: host.ActionUpdate}}
+
+	tests := []struct {
+		name                            string
+		action                          rigger.ReleaseAction
+		changes                         []host.Change
+		held                            []string // of the current revision
+		federation, prune, pruneGuarded bool
+		want                            bool
+	}{
+		{name: "a remove of a federation run with prune", action: rigger.ActionRemove, changes: heldChange, federation: true, prune: true, want: true},
+		{name: "a remove of a federation run without prune", action: rigger.ActionRemove, changes: heldChange, federation: true},
+		{name: "a remove with prune guarded", action: rigger.ActionRemove, changes: heldChange, federation: true, prune: true, pruneGuarded: true},
+		{name: "a remove of no federation run", action: rigger.ActionRemove, changes: heldChange, prune: true},
+		{name: "an upgrade of a federation run", action: rigger.ActionUpgrade, changes: heldChange, federation: true, want: true},
+		{name: "an upgrade of no federation run", action: rigger.ActionUpgrade, changes: heldChange},
+		{
+			name: "an upgrade that takes the resource back", action: rigger.ActionUpgrade, changes: readded,
+			held: []string{"node-pool/p: " + releaseHeldNodePool}, federation: true,
+		},
+		{
+			name: "an upgrade whose held resource is gone", action: rigger.ActionUpgrade,
+			held: []string{"node-pool/p: " + releaseHeldNodePool}, federation: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rp := rigger.ReleasePlan{Action: tt.action, Changes: tt.changes, Held: tt.held}
+			args := &RiggerStackRequest{Federation: tt.federation, Prune: tt.prune, PruneGuarded: tt.pruneGuarded}
+			must.Eq(t, tt.want, riggerStepHeld(rp, args))
+
+			// Without a hold to plan, the engine is not asked.
+			if !tt.want && tt.action == rigger.ActionRemove {
+				must.NoError(t, planHeldRemovals(t.Context(), nil, &rigger.StackPlan{}, args))
+			}
+		})
+	}
 }
 
 // The engine of a federation run marks every release request as one of a

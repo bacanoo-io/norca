@@ -1916,10 +1916,10 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		}
 	}
 	// The quota a held namespace names is held with it, as the apply holds
-	// it (deleteResources).
+	// it (deleteResources): a quota that is live.
 	if op.holdGuarded {
-		for _, change := range changes[len(changes)-len(removed):] {
-			ref := &structs.ReleaseResourceRef{Type: change.Type, Namespace: change.Namespace, Name: change.Name}
+		for i, change := range changes[len(changes)-len(removed):] {
+			ref := removed[i]
 			if change.Held || change.Action != structs.ReleaseChangeDelete || !allowQuotaRead(aclObj) {
 				continue
 			}
@@ -1927,7 +1927,10 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			if err != nil {
 				return nil, err
 			}
-			if withNamespace {
+			if !withNamespace {
+				continue
+			}
+			if live, err := op.m.readLive(snap, ref); err == nil && live.exists() {
 				change.Held, change.HeldReason = true, releaseHeldNamespace
 			}
 		}
