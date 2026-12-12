@@ -358,11 +358,14 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 // forwarded to the leader once, and the checks may take minutes, so the
 // server checks again that it leads the region after it took the mutex
 // and right before the writes (federationPublishLeads), and refuses with a
-// retryable error when it does not. Right before the writes it also reads the
-// federation block again: a reload that moved the origin away, or changed
-// the regions or the allowed kinds the package was checked for, refuses the
-// publish with a conflict (federationBlockUnchanged). What remains between
-// those last checks and the pointer is written in the doc comment of
+// retryable error when it does not. A reload does not take the mutex, since a
+// publish may hold it for minutes, so the server reads the federation block
+// again right before the writes and once more right before the pointer,
+// after the object (federationWrite.write): a reload that moved the origin
+// away, or changed the regions or the allowed kinds the package was checked
+// for, refuses the publish with a conflict (federationBlockUnchanged), with
+// no pointer and no history entry written. What remains between those last
+// checks and the pointer is written in the doc comment of
 // federationWrite.write.
 //
 // It returns the pointer written, its revision and the warnings.
@@ -435,7 +438,8 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 	}
 	entry := structs.FederationHistoryEntry{Signer: strings.Join(signers, ","), Message: args.Message, Time: time.Now().UTC()}
 	w := federationWrite{js: js, revision: view.revision, pointer: pointer, envelope: args.Package, entry: entry,
-		step: s.config.federationPublishStep}
+		blockUnchanged: func() error { return s.federationBlockUnchanged(cfg) },
+		step:           s.config.federationPublishStep}
 	revision, written, err := w.write(busCtx)
 	if errors.Is(err, errFederationObjectReplaced) {
 		s.logger.Named("federation").Error("a refused publish replaced the object of the published pointer",
@@ -692,19 +696,22 @@ var errFederationObjectReplaced = errors.New("the object of the published pointe
 // federation block a reload changed while the package was checked against
 // cfg: the origin moved away, and the writes would land in the config of an
 // old origin, or the regions or the allowed kinds changed, so the package
-// was not checked for the block that holds now.
+// was not checked for the block that holds now. It is called before the
+// writes and again right before the pointer, so the refusal says that no
+// version was published: an object may have been written, which the pruning
+// removes.
 func (s *Server) federationBlockUnchanged(cfg *config.FederationConfig) error {
 	now := s.federationConfig()
 	switch {
 	case now == nil:
 		return structs.NewErrRPCCoded(http.StatusConflict,
-			"the federation block was removed while the package was checked: nothing was written")
+			"the federation block was removed while the package was checked: no version was published")
 	case now.Origin != s.Region():
 		return structs.NewErrRPCCodedf(http.StatusConflict,
-			"the origin moved to %s while the package was checked: nothing was written; publish on %s", now.Origin, now.Origin)
+			"the origin moved to %s while the package was checked: no version was published; publish on %s", now.Origin, now.Origin)
 	case !slices.Equal(now.Regions, cfg.Regions) || !slices.Equal(now.AllowedKinds, cfg.AllowedKinds):
 		return structs.NewErrRPCCoded(http.StatusConflict,
-			"the regions or the allowed kinds of the federation changed while the package was checked: nothing was written; publish again")
+			"the regions or the allowed kinds of the federation changed while the package was checked: no version was published; publish again")
 	}
 	return nil
 }
@@ -720,15 +727,18 @@ func (s *Server) federationPublishLeads() bool {
 
 // federationWrite is the step 6 of a publish: the pointer to write, the
 // revision of the key current it was checked against, the envelope and the
-// history entry. step, when set, is called right before the object and
-// right before the pointer are written (tests).
+// history entry. blockUnchanged, when set, is called after the object and
+// right before the pointer, and an error from it refuses the pointer
+// (Server.federationBlockUnchanged). step, when set, is called right before
+// the object and right before the pointer, before blockUnchanged (tests).
 type federationWrite struct {
-	js       jetstream.JetStream
-	revision uint64
-	pointer  structs.FederationPointer
-	envelope []byte
-	entry    structs.FederationHistoryEntry
-	step     func(string)
+	js             jetstream.JetStream
+	revision       uint64
+	pointer        structs.FederationPointer
+	envelope       []byte
+	entry          structs.FederationHistoryEntry
+	blockUnchanged func() error
+	step           func(string)
 }
 
 // write writes a published version: the envelope as the object the pointer
@@ -753,6 +763,17 @@ type federationWrite struct {
 // returns errFederationObjectReplaced, so the caller logs and reports it,
 // and the next version supersedes it. Not detected: a publisher that stops
 // between its object and its pointer write.
+//
+// What the block check right before the pointer does not cover: a reload
+// that changes the federation block after that check, while the write of the
+// pointer is under way, still lets the pointer and the history key through.
+// A reload does not wait for the publish mutex, since a publish may hold it
+// for minutes, so this window is not closed. It is as wide as one write
+// request to the bus of the region, with no evaluation and no hop to another
+// region in it, and a version that passes it is the same as one whose publish
+// finished right before the reload: checked against the block of a moment
+// before, and after an origin move a version of the old epoch, which the new
+// origin carries over only when its mirror had it before the promotion.
 func (w federationWrite) write(ctx context.Context) (written uint64, historyErr, err error) {
 	store, err := w.js.ObjectStore(ctx, bus.FederationPackagesBucket)
 	if err != nil {
@@ -773,6 +794,11 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 	}
 
 	w.atStep("pointer")
+	if w.blockUnchanged != nil {
+		if err := w.blockUnchanged(); err != nil {
+			return 0, nil, err
+		}
+	}
 	if w.revision == 0 {
 		written, err = kv.Create(ctx, structs.FederationCurrentKey, value)
 	} else {

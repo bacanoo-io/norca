@@ -799,7 +799,9 @@ func TestFederationPublish_SameObjectInTheWindow(t *testing.T) {
 // origin moves away, or the regions or the allowed kinds the package was
 // checked for change. Right before its writes the publish reads the block
 // again and refuses with a conflict, writing nothing: no object, the pointer
-// and the history as they were.
+// and the history as they were. A reload between the object and the pointer
+// is caught by the check right before the pointer: the object stays (the
+// pruning removes it), the pointer and the history are as they were.
 func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 	ci.Parallel(t)
 
@@ -826,20 +828,28 @@ func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 	second := structs.FederationPair{Epoch: 1, Version: 2}
 	envelope2, digest2 := fedTestPackage(t, fedPackageFiles("v2", ""), ".", second, key)
 
+	moved := &config.FederationConfig{Origin: "us", Regions: regions}
+	kinds := &config.FederationConfig{Origin: fedEndpointRegion, Regions: regions, AllowedKinds: []string{"DNSRecord"}}
+	const wantMoved = "409,the origin moved to us"
+	const wantKinds = "409,the regions or the allowed kinds of the federation changed"
+	object2 := structs.FederationObjectName(second.Epoch, second.Version, digest2)
 	for _, tc := range []struct {
 		name string
+		// step is the step of the publish the reload runs at: "check" before
+		// the writes, "pointer" between the object and the pointer.
+		step string
 		cfg  *config.FederationConfig
 		want string
 	}{
-		{name: "the origin moves away", cfg: &config.FederationConfig{Origin: "us", Regions: regions},
-			want: "409,the origin moved to us"},
-		{name: "the allowed kinds change", cfg: &config.FederationConfig{Origin: fedEndpointRegion, Regions: regions,
-			AllowedKinds: []string{"DNSRecord"}}, want: "409,the regions or the allowed kinds of the federation changed"},
+		{name: "the origin moves away before the writes", step: "check", cfg: moved, want: wantMoved},
+		{name: "the allowed kinds change before the writes", step: "check", cfg: kinds, want: wantKinds},
+		{name: "the origin moves away before the pointer", step: "pointer", cfg: moved, want: wantMoved},
+		{name: "the allowed kinds change before the pointer", step: "pointer", cfg: kinds, want: wantKinds},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(func() { must.NoError(t, s.reloadFederation(original)) })
 			hook := func(name string) {
-				if name != "check" {
+				if name != tc.step {
 					return
 				}
 				// The RPC runs in its own goroutine: no FailNow here.
@@ -853,8 +863,15 @@ func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 			_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
 			must.ErrorContains(t, err, tc.want)
 
-			_, err = store.GetBytes(t.Context(), structs.FederationObjectName(second.Epoch, second.Version, digest2))
-			must.ErrorIs(t, err, jetstream.ErrObjectNotFound)
+			_, err = store.GetBytes(t.Context(), object2)
+			if tc.step == "pointer" {
+				// The object of the refused pointer stays until the pruning;
+				// removed here, so the next case starts without it.
+				must.NoError(t, err)
+				must.NoError(t, store.Delete(t.Context(), object2))
+			} else {
+				must.ErrorIs(t, err, jetstream.ErrObjectNotFound)
+			}
 			current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
 			must.NoError(t, err)
 			must.NotNil(t, current.Pointer)
