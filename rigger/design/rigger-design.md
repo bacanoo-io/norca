@@ -1755,11 +1755,11 @@ What the spike of phase 0 showed (2026-11-17; its test is now
   gives a runtime reference back as its text. This is the mechanism of
   Norca's own decoder (`jobspec2`, `types.config.go`), so `dynamic` blocks
   and runtime references behave as in a job file today.
-- `UndefinedVariable` is a field of the hcl commit Norca pins
-  (`v2.20.2-0.20240517235513-55d9c02d147d`, the Nomad branch); upstream hcl
-  (v2.24.0) has no such field. **The core must stay on the hcl version of
-  Norca**: if it required a newer upstream hcl, the server that embeds it
-  would get that version and its decoder would not compile.
+- `UndefinedVariable` is a field of the hcl fork Norca uses
+  (`github.com/bacanoo-io/hcl/v2` `v2.25.1-norca.1`: v2.25.0 with the patches of
+  the Nomad branch); upstream hcl (v2.25.0) has no such field. **The core must
+  stay on the hcl version of Norca**: if it required an upstream hcl, the server
+  that embeds it would get that version and its decoder would not compile.
 - Norca's decoder passes every unknown root through, so a misspelled
   install-time reference (`rigger.relase`, `vars.x`) would end up in the job
   as text. The callback of Rigger must refuse the roots of Rigger's namespaces

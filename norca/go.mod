@@ -114,7 +114,7 @@ require (
 	github.com/hashicorp/go-version v1.9.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/hashicorp/hcl v1.0.1-vault-3
-	github.com/hashicorp/hcl/v2 v2.20.2-0.20240517235513-55d9c02d147d
+	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/hashicorp/hil v0.0.0-20210521165536-27a72121fd40
 	github.com/hashicorp/logutils v1.0.0
 	github.com/hashicorp/memberlist v0.7.0
@@ -168,7 +168,7 @@ require (
 	github.com/syndtr/gocapability v0.0.0-20200815063812-42c35b437635
 	github.com/vishvananda/netlink v1.3.1
 	github.com/vishvananda/netns v0.0.5
-	github.com/zclconf/go-cty v1.13.0
+	github.com/zclconf/go-cty v1.20.0
 	go.etcd.io/bbolt v1.3.10
 	go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.67.0
 	go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp v0.69.0
@@ -235,8 +235,8 @@ require (
 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
 	github.com/aperturerobotics/protobuf-go-lite v0.14.0 // indirect
 	github.com/apparentlymart/go-cidr v1.0.1 // indirect
-	github.com/apparentlymart/go-textseg/v13 v13.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
+	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/armon/go-metrics v0.4.1 // indirect
 	github.com/armon/go-radix v1.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -410,3 +410,13 @@ require (
 )
 
 replace github.com/hashicorp/raft => github.com/bacanoo-io/raft v1.8.0-norca.1
+
+// hcl and go-cty come from the forks of the organization. The hcl fork is
+// v2.25.0 with the patches the job decoder needs: EvalContext.UndefinedVariable
+// (runtime references such as ${node.class} are kept as text), the custom
+// decoders of gohcl, labeled blocks decoded into maps, and dynamic blocks
+// that interpolate into maps. Every module that builds the decoder names both
+// forks, as a replace applies only in the main module.
+replace github.com/hashicorp/hcl/v2 => github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1
+
+replace github.com/zclconf/go-cty => github.com/bacanoo-io/go-cty v1.20.0

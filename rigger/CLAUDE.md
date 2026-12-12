@@ -39,10 +39,13 @@ of truth, so this file points to it instead of repeating it.
   its headers. `make check-licenses` fails on a dependency or a file under
   the Business Source License; a new dependency is checked by hand too.
 - Go path and license: `github.com/bacanoo-io/norca/rigger`, MPL-2.0.
-- hcl/v2 stays at the commit Norca pins (`go.mod`): Rigger's evaluation needs
-  `hcl.EvalContext.UndefinedVariable`, which upstream hcl does not have, and
-  a newer hcl in Rigger would break Norca's decoder when the server embeds Rigger
-  (design 12.2).
+- hcl/v2 and go-cty come from the forks of the organization
+  (`github.com/bacanoo-io/hcl/v2`, `github.com/bacanoo-io/go-cty`), named by a
+  `replace` in every module that builds a decoder, Norca's included, at the
+  same versions: Rigger's evaluation needs `hcl.EvalContext.UndefinedVariable`,
+  which upstream hcl does not have (the fork carries it on v2.25.0, branch
+  `norca`), and another hcl in Rigger would break Norca's decoder when the
+  server embeds Rigger (design 12.2).
 - Build in Claude's Linux VM: `source ../.tools/go-env.sh` first (Go 1.27.3
   built from source, modules from the Windows module cache, `GOSUMDB=off`),
   then the targets of the Makefile. golangci-lint v2.15.0 is installed into

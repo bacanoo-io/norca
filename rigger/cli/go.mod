@@ -9,10 +9,10 @@ require (
 	github.com/bacanoo-io/norca/rigger v0.0.0
 	github.com/go-git/go-billy/v5 v5.8.0
 	github.com/go-git/go-git/v5 v5.17.0
-	github.com/hashicorp/hcl/v2 v2.20.2-0.20240517235513-55d9c02d147d
+	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
-	github.com/zclconf/go-cty v1.13.0
+	github.com/zclconf/go-cty v1.20.0
 	golang.org/x/mod v0.41.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.47.0
@@ -24,8 +24,8 @@ require (
 	github.com/ProtonMail/go-crypto v1.1.6 // indirect
 	github.com/agext/levenshtein v1.2.1 // indirect
 	github.com/apparentlymart/go-cidr v1.0.1 // indirect
-	github.com/apparentlymart/go-textseg/v13 v13.0.0 // indirect
 	github.com/apparentlymart/go-textseg/v15 v15.0.0 // indirect
+	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/bacanoo-io/norca/norca/helper/externalspec v0.0.0 // indirect
 	github.com/bmatcuk/doublestar v1.1.5 // indirect
 	github.com/cloudflare/circl v1.6.1 // indirect
@@ -77,3 +77,13 @@ replace (
 	github.com/bacanoo-io/norca/norca/helper/resourcespec => ../../norca/helper/resourcespec
 	github.com/bacanoo-io/norca/norca/jobspec2 => ../../norca/jobspec2
 )
+
+// hcl and go-cty come from the forks of the organization. The hcl fork is
+// v2.25.0 with the patches the job decoder needs: EvalContext.UndefinedVariable
+// (runtime references such as ${node.class} are kept as text), the custom
+// decoders of gohcl, labeled blocks decoded into maps, and dynamic blocks
+// that interpolate into maps. Every module that builds the decoder names both
+// forks, as a replace applies only in the main module.
+replace github.com/hashicorp/hcl/v2 => github.com/bacanoo-io/hcl/v2 v2.25.1-norca.1
+
+replace github.com/zclconf/go-cty => github.com/bacanoo-io/go-cty v1.20.0
