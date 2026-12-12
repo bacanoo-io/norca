@@ -161,11 +161,16 @@ const (
 	// vendorDir holds the modules of sources a vendored stack carries, in
 	// vendor/modules/.
 	vendorDir = "vendor"
+	// regionsDir holds the values of each region of a configuration
+	// package, regions/<region>.vars.hcl. The loader does not read them:
+	// the host evaluates the stack with the file of each region.
+	regionsDir = "regions"
 )
 
 // stackDirs are the directories a stack may have.
 var stackDirs = map[string]bool{
 	"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true, partsDir: true, vendorDir: true,
+	regionsDir: true,
 }
 
 var (
@@ -390,7 +395,7 @@ func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
 
 	return false, &hcl.Diagnostic{
 		Severity: hcl.DiagError, Summary: "Unknown directory",
-		Detail: p + " is not a directory a stack may have: modules/, parts/, vendor/, values/, keys/, examples/, files/.",
+		Detail: p + " is not a directory a stack may have: modules/, parts/, vendor/, values/, keys/, examples/, files/, regions/.",
 	}
 }
 
@@ -408,7 +413,7 @@ func unknownStackFile(p string) hcl.Diagnostics {
 		Severity: hcl.DiagError, Summary: "Unknown file",
 		Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, " +
 			"metadata.hcl, " + LockFile + ", values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
-			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, vendor/, keys/, examples/ and files/.",
+			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, vendor/, keys/, examples/, files/ and regions/.",
 	}}
 }
 

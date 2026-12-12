@@ -306,9 +306,15 @@ func TestLoadStackFiles_Invalid(t *testing.T) {
 		}
 	}
 
-	// The archive the cases above differ from.
-	if _, diags := e.LoadStackFiles(t.Context(), tarGz(t, manifest, stack)); diags.HasErrors() {
-		t.Errorf("a manifest and a stack: %v", diags)
+	// The archive the cases above differ from; the stack has the directory
+	// of the manifest.
+	s, diags := e.LoadStackFiles(t.Context(), tarGz(t, manifest, stack))
+	if diags.HasErrors() {
+		t.Fatalf("a manifest and a stack: %v", diags)
+	}
+
+	if s.Dir() != "s" {
+		t.Errorf("Dir() = %q, want s", s.Dir())
 	}
 }
 

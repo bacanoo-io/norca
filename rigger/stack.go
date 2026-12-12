@@ -61,6 +61,10 @@ func (s *Stack) Name() string { return s.s.Rigger.Name }
 // Region is the region of the stack.
 func (s *Stack) Region() string { return eval.StackRegion(s.s) }
 
+// Dir is the directory of the stack in the files it was loaded from: "."
+// for a stack at their root, whose digest covers every file loaded.
+func (s *Stack) Dir() string { return s.s.Dir }
+
 // ValueFiles are the paths of the value files the stack is validated with,
 // by rigger stack validate, stack publish and a registry alike:
 // values/*.vars.hcl of a stack of one's own and examples/*.vars.hcl of a

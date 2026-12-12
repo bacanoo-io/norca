@@ -276,6 +276,8 @@ func TestLoadStack_UnknownFiles(t *testing.T) {
 		{name: "a value file", file: "values/dev.vars.hcl"},
 		{name: "the readme of the values", file: "values/README.md"},
 		{name: "a file of its own", file: "files/notes.txt"},
+		{name: "the values of a region", file: "regions/us.vars.hcl"},
+		{name: "an unknown directory", file: "extra/notes.txt", expected: "extra is not a directory a stack may have"},
 		{name: "a note", file: "notes.txt", expected: "notes.txt is not a file a stack may have"},
 		{name: "a note among the values", file: "values/notes.txt", expected: "values/notes.txt is not a file a stack may have"},
 	}
