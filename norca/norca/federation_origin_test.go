@@ -1321,6 +1321,153 @@ func TestFederationOrigin_MoveBackRegionDown(t *testing.T) {
 	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
 }
 
+// raisedLogMessage is the constant message of an origin that raised its
+// epoch above the epochs of the listed regions.
+const raisedLogMessage = "raised the epoch of the origin above the epochs of the listed regions"
+
+// oldOriginKeepsLogMessage is the part of the messages of an old origin that
+// keeps its sources because the new origin reports no epoch above its own.
+const oldOriginKeepsLogMessage = "keeping the sources of the old origin"
+
+// freshOriginFederation is a federation of eu and us whose origin moved from
+// eu, at 1.3, to us, which never mirrored eu (startFreshOrigin).
+type freshOriginFederation struct {
+	regions []string
+	servers map[string]*Server
+	js      map[string]jetstream.JetStream
+	logs    federationLogs
+	// last is the pointer eu published last, at 1.3.
+	last structs.FederationPointer
+	// created is when eu made its packages and config.
+	created map[string]time.Time
+}
+
+// moveOrigin reloads the server of region with the block naming origin.
+func (f *freshOriginFederation) moveOrigin(t *testing.T, region, origin string) {
+	t.Helper()
+	cfg := f.servers[region].GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: origin, Regions: f.regions}
+	must.NoError(t, f.servers[region].Reload(cfg))
+}
+
+// mustKeepSources checks that the packages and the config of region are
+// sources, the config at the epoch given, and that the region never raised
+// its epoch.
+func (f *freshOriginFederation) mustKeepSources(t *testing.T, region, epoch string) {
+	t.Helper()
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+		stream, err := f.js[region].Stream(t.Context(), name)
+		must.NoError(t, err)
+		info := stream.CachedInfo()
+		must.Nil(t, info.Config.Mirror, must.Sprintf("%s discarded %s", region, name))
+		if at, ok := f.created[region+"/"+name]; ok {
+			must.Eq(t, at, info.Created, must.Sprintf("%s made %s again", region, name))
+		}
+		if name == bus.FederationConfigStream {
+			must.Eq(t, epoch, info.Config.Metadata[bus.MetaFederationEpoch], must.Sprintf("the epoch of %s", region))
+		}
+	}
+	must.SliceEmpty(t, f.logs.lines(region, raisedLogMessage), must.Sprintf("%s raised its epoch", region))
+}
+
+// startFreshOrigin starts eu, the origin, and us, which names itself the
+// origin from the start: it never mirrors eu and makes fresh sources, the
+// config at epoch 1. eu publishes 1.1 to 1.3, then names us too, and the
+// links join the two. It returns once eu has read the epoch us reports and
+// logged that it keeps its sources.
+func startFreshOrigin(t *testing.T) *freshOriginFederation {
+	t.Helper()
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	p := newFederationPKI(t)
+	eu := startFederationServer(t, p, "eu", &config.FederationConfig{Origin: "eu", Regions: regions}, logs.capture)
+	us := startFederationServer(t, p, "us", &config.FederationConfig{Origin: "us", Regions: regions}, logs.capture)
+	TestJoin(t, eu, us)
+	servers := map[string]*Server{"eu": eu, "us": us}
+	f := &freshOriginFederation{
+		regions: regions, servers: servers, js: federationJSByRegion(t, servers), logs: logs,
+		created: map[string]time.Time{},
+	}
+	for _, region := range regions {
+		waitFederationSources(t, f.js[region])
+	}
+	for _, want := range []uint64{1, 2, 3} {
+		f.last = writeFederationVersion(t, f.js["eu"])
+		must.Eq(t, structs.FederationPair{Epoch: 1, Version: want}, structs.FederationPair{Epoch: f.last.Epoch, Version: f.last.Version})
+	}
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+		_, at, err := federationStreamState(t.Context(), f.js["eu"], name)
+		must.NoError(t, err)
+		f.created["eu/"+name] = at
+	}
+
+	// Any error of eu about us, why it keeps its sources, says it read us.
+	f.moveOrigin(t, "eu", "us")
+	waitFederation(t, func() error {
+		if len(logs.lines("eu", "[ERROR]", "origin=us")) > 0 {
+			return nil
+		}
+		return errors.New("eu logged no error for us")
+	})
+	return f
+}
+
+// A new origin on fresh sources at epoch 1 does not raise its epoch above an
+// old origin at 1.3, whose epoch is not above its own: the old origin keeps
+// its sources, and the new origin's epoch stays 1, which the old origin never
+// takes as a promotion of its config.
+func TestFederationOrigin_FreshOriginKeepsEpoch(t *testing.T) {
+	f := startFreshOrigin(t)
+	waitFederationPasses(t, f.servers["us"], 3)
+	waitFederationPasses(t, f.servers["eu"], 3)
+
+	f.mustKeepSources(t, "us", "1")
+	f.mustKeepSources(t, "eu", "1")
+	must.SliceEmpty(t, f.logs.lines("eu", behindLogMessage), must.Sprint("eu passed the epoch gate"))
+	raw, err := json.Marshal(f.last)
+	must.NoError(t, err)
+	got, err := readFederationPointer(t.Context(), f.js["eu"])
+	must.NoError(t, err)
+	must.Eq(t, raw, got)
+}
+
+// The origin moves back to eu from us, which took the role on fresh sources
+// at the same epoch and published 1.1: no region reports an epoch above eu's
+// 1, so eu does not raise it, and us, an old origin now, keeps its sources
+// and logs why, as before the move back.
+func TestFederationOrigin_MoveBackEqualEpoch(t *testing.T) {
+	f := startFreshOrigin(t)
+	own := writeFederationVersion(t, f.js["us"])
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 1}, structs.FederationPair{Epoch: own.Epoch, Version: own.Version})
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+		_, at, err := federationStreamState(t.Context(), f.js["us"], name)
+		must.NoError(t, err)
+		f.created["us/"+name] = at
+	}
+
+	mark := f.logs.mark("us")
+	f.moveOrigin(t, "us", "eu")
+	f.moveOrigin(t, "eu", "eu")
+	waitFederation(t, func() error {
+		if len(f.logs.linesSince("us", mark, "[ERROR]", oldOriginKeepsLogMessage, "origin=eu")) > 0 {
+			return nil
+		}
+		return errors.New("us logged no error for the epoch of eu")
+	})
+	waitFederationPasses(t, f.servers["eu"], 3)
+	waitFederationPasses(t, f.servers["us"], 3)
+
+	f.mustKeepSources(t, "eu", "1")
+	f.mustKeepSources(t, "us", "1")
+	for region, want := range map[string]structs.FederationPointer{"eu": f.last, "us": own} {
+		raw, err := json.Marshal(want)
+		must.NoError(t, err)
+		got, err := readFederationPointer(t.Context(), f.js[region])
+		must.NoError(t, err)
+		must.Eq(t, raw, got, must.Sprintf("the pointer of %s", region))
+	}
+}
+
 // A new origin that promoted a copy at the version of the old origin's
 // pointer opens the gate in the first pass that sees its epoch above, and so
 // does one at a version above. A version below, none (a new origin without a
@@ -1410,6 +1557,10 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	must.False(t, gate())
 	must.Eq(t, 1, errorLines(behindLogMessage))
 	behindFields(t, lastErrorLine(behindLogMessage), "eu", 2, 3)
+	// The log does not advise moving the origin back: that helps only when
+	// the new origin promoted above the epoch of the old one, which then
+	// raises its own above it (raiseFederationEpochIfBack).
+	must.Eq(t, 0, errorLines("origin back"))
 	// No version: the new origin is at version 0.
 	setMeta("2", "")
 	must.False(t, gate())
