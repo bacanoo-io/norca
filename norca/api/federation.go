@@ -6,6 +6,7 @@ package api
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"time"
 )
@@ -143,11 +144,19 @@ func (f *Federation) Package(name string, q *QueryOptions) ([]byte, *QueryMeta, 
 		return nil, nil, err
 	}
 	r.setQueryOptions(q)
-	rtt, resp, err := requireOK(f.client.doRequest(r))
+	// The status is checked here, as requireOK checks it, so that the body
+	// is closed where the linter sees it; it may be closed twice.
+	rtt, resp, err := f.client.doRequest(r)
 	if err != nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
 		return nil, nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, nil, newUnexpectedResponseError(fromHTTPResponse(resp), withExpectedStatuses([]int{http.StatusOK}))
+	}
 
 	qm := &QueryMeta{}
 	parseQueryMeta(resp, qm)

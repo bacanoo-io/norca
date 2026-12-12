@@ -6,6 +6,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -134,6 +135,11 @@ func TestFederation_Package(t *testing.T) {
 
 	_, _, err = f.Package(name, &QueryOptions{Region: "bad"})
 	must.ErrorContains(t, err, "invalid federation object name")
+	// A status other than 200 is the error requireOK gives.
+	var unexpected UnexpectedResponseError
+	must.True(t, errors.As(err, &unexpected))
+	must.Eq(t, http.StatusBadRequest, unexpected.StatusCode())
+	must.Eq(t, []int{http.StatusOK}, unexpected.ExpectedStatuses())
 }
 
 func TestFederation_PackageTooLarge(t *testing.T) {
