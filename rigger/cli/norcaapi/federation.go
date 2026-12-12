@@ -15,16 +15,18 @@ import (
 
 // configurationObjectKinds are the built-in kinds of object a configuration
 // package may carry: what every region of a federation has alike.
-var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry", "VolumeSnapshotSchedule", "CSIVolumeRequest"}
+var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}
 
-// recordObjectKinds are the built-in kinds of object that record what
-// happened in one cluster: a package may not carry them.
-var recordObjectKinds = []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder"}
+// refusedObjectKinds are the built-in kinds of object a package may not
+// carry: the record kinds, which hold what happened in one cluster, and the
+// kinds of volumes, which act on the volumes of one region.
+var refusedObjectKinds = []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder", "VolumeSnapshotSchedule", "CSIVolumeRequest"}
 
 // FederationObjectKinds returns the built-in object kinds a package may
-// carry and the record kinds it may not, as copies.
+// carry and the kinds it may not (the record kinds and the per-region volume
+// kinds), as copies.
 func FederationObjectKinds() (configuration, records []string) {
-	return slices.Clone(configurationObjectKinds), slices.Clone(recordObjectKinds)
+	return slices.Clone(configurationObjectKinds), slices.Clone(refusedObjectKinds)
 }
 
 // FederationFields checks the fields of the resources of a configuration
@@ -32,7 +34,7 @@ func FederationObjectKinds() (configuration, records []string) {
 type FederationFields struct {
 	// AllowedKinds are the kinds of object, besides the configuration
 	// ones, a package may carry (a kind the federation defines itself, as
-	// DNSRecord). A record kind is refused even when listed.
+	// DNSRecord). A refused kind is refused even when listed.
 	AllowedKinds []string
 }
 
@@ -125,8 +127,8 @@ func (f FederationFields) checkFederationObject(r resource.Resource) error {
 	}
 
 	switch {
-	case slices.Contains(recordObjectKinds, kind):
-		return fmt.Errorf("%s %s: kind %s is a record of one cluster; a package may not carry it", r.Kind, r.Name, kind)
+	case slices.Contains(refusedObjectKinds, kind):
+		return fmt.Errorf("%s %s: kind %s is a record or a volume of one region; a package may not carry it", r.Kind, r.Name, kind)
 	case slices.Contains(configurationObjectKinds, kind), slices.Contains(f.AllowedKinds, kind):
 		return nil
 	default:

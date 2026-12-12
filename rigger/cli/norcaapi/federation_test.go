@@ -122,11 +122,11 @@ func TestFederationObjectKinds(t *testing.T) {
 
 	configuration, records := FederationObjectKinds()
 
-	if want := []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry", "VolumeSnapshotSchedule", "CSIVolumeRequest"}; !slices.Equal(configuration, want) {
+	if want := []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}; !slices.Equal(configuration, want) {
 		t.Errorf("configuration = %v, want %v", configuration, want)
 	}
 
-	if want := []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder"}; !slices.Equal(records, want) {
+	if want := []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder", "VolumeSnapshotSchedule", "CSIVolumeRequest"}; !slices.Equal(records, want) {
 		t.Errorf("records = %v, want %v", records, want)
 	}
 
