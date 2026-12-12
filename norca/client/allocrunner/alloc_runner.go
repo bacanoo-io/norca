@@ -929,12 +929,16 @@ func (ar *allocRunner) NetworkStatus() *structs.AllocNetworkStatus {
 
 // setIndexes is a helper for forcing alloc state on the alloc runner. This is
 // used during reconnect when the task has been marked unknown by the server.
+// Alloc hands out the runner's allocation without a copy, so the indexes go
+// into a new copy rather than into the one its callers may still read.
 func (ar *allocRunner) setIndexes(update *structs.Allocation) {
 	ar.allocLock.Lock()
 	defer ar.allocLock.Unlock()
-	ar.alloc.AllocModifyIndex = update.AllocModifyIndex
-	ar.alloc.ModifyIndex = update.ModifyIndex
-	ar.alloc.ModifyTime = update.ModifyTime
+	alloc := ar.alloc.CopySkipJob()
+	alloc.AllocModifyIndex = update.AllocModifyIndex
+	alloc.ModifyIndex = update.ModifyIndex
+	alloc.ModifyTime = update.ModifyTime
+	ar.alloc = alloc
 }
 
 // AllocState returns a copy of allocation state including a snapshot of task
