@@ -59,14 +59,16 @@ func (h *identityHook) Prestart(ctx context.Context, req *interfaces.TaskPrestar
 // setToken adds the Nomad token to the task's environment and writes it to a
 // file if requested by the jobsepc.
 func (h *identityHook) setToken() error {
-	token := h.tr.alloc.SignedIdentities[h.taskName]
+	// The alloc and the task change with an update of the allocation: they
+	// are read under the task runner's locks.
+	token := h.tr.Alloc().SignedIdentities[h.taskName]
 	if token == "" {
 		return nil
 	}
 
 	h.tr.setNomadToken(token)
 
-	if id := h.tr.task.Identity; id != nil && id.File {
+	if id := h.tr.Task().Identity; id != nil && id.File {
 		if err := h.writeToken(token); err != nil {
 			return err
 		}
