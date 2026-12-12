@@ -92,6 +92,9 @@ type ACL struct {
 	// backup is the policy for the backups of the region (Norca).
 	backup string
 
+	// federation is the policy for the federation of regions (Norca).
+	federation string
+
 	// busPublish and busSubscribe are the union of the bus rules of the
 	// policies (Norca).
 	busPublish   []string
@@ -346,6 +349,9 @@ func NewACL(management bool, policies []*Policy) (*ACL, error) {
 		}
 		if policy.Backup != nil {
 			acl.backup = maxPrivilege(acl.backup, policy.Backup.Policy)
+		}
+		if policy.Federation != nil {
+			acl.federation = maxFederationPrivilege(acl.federation, policy.Federation.Policy)
 		}
 		if policy.Bus != nil {
 			acl.mergeBusPolicy(policy.Bus)
