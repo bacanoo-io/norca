@@ -633,6 +633,13 @@ func (s *HTTPServer) registerHandlers(enableDebug bool) {
 	s.mux.HandleFunc("/v1/operator/backups", s.wrap(s.BackupsRequest))
 	s.mux.HandleFunc("/v1/operator/backup/", s.wrap(s.BackupSpecificRequest))
 
+	// Norca: the configuration package of the federation of regions.
+	s.mux.HandleFunc("/v1/federation/package", s.wrap(s.FederationPublishRequest))
+	s.mux.HandleFunc(federationPackagePath, s.wrapNonJSON(s.FederationPackageRequest))
+	s.mux.HandleFunc("/v1/federation/current", s.wrap(s.FederationCurrentRequest))
+	s.mux.HandleFunc("/v1/federation/history", s.wrap(s.FederationHistoryRequest))
+	s.mux.HandleFunc("/v1/federation/origin/check", s.wrap(s.FederationOriginCheckRequest))
+
 	s.mux.HandleFunc("/v1/system/gc", s.wrap(s.GarbageCollectRequest))
 	s.mux.HandleFunc("/v1/system/reconcile/summaries", s.wrap(s.ReconcileJobSummaries))
 
