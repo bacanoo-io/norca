@@ -4,6 +4,7 @@
 package rigger
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"fmt"
@@ -77,7 +78,11 @@ const (
 // The lock file of the stack and of each vendored part, and every file or
 // directory whose name starts with a dot, are left out. A local module or
 // part outside the stack directory is refused: the files of the directory
-// could not carry it. With errors in the diagnostics the stack is empty.
+// could not carry it. So is a stack with a metadata.hcl, a published stack:
+// its own modules lie in its modules/, where a vendored module does not. A
+// file vendoring would write over another content, as of a stale vendor/
+// of the stack or of two sources of the same slug, is refused. With errors
+// in the diagnostics the stack is empty.
 func (e *Engine) VendorStack(ctx context.Context, root fs.FS, dir string) (_ VendoredStack, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.vendor", &retDiags)
 
@@ -91,6 +96,14 @@ func (e *Engine) VendorStack(ctx context.Context, root fs.FS, dir string) (_ Ven
 
 func (e *Engine) vendorStack(ctx context.Context, root fs.FS, dir string) (VendoredStack, hcl.Diagnostics) {
 	s, diags := lang.LoadStack(ctx, root, dir, e.langLimits())
+	if s != nil && s.Metadata != nil {
+		return VendoredStack{}, append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError, Summary: "Published stack",
+			Detail: s.Dir + " has a metadata.hcl: it is a published stack, which a registry carries, not a configuration package to " +
+				"vendor. Vendor a stack that takes it as a part.",
+		})
+	}
+
 	if !diags.HasErrors() {
 		diags = append(diags, e.resolveLocked(ctx, s)...)
 	}
@@ -309,20 +322,28 @@ func (v *vendoring) modules(s *lang.Stack, dir, base, prefix string) (map[blockR
 
 // copy writes the regular files under dirs of root into the files: a path
 // relative to from (empty for the root itself) lands under to. Files and
-// directories whose name starts with a dot are left out (stackFiles).
+// directories whose name starts with a dot are left out (stackFiles). A file
+// already written with another content is refused: one source would replace
+// the files of another, or of the stack.
 func (v *vendoring) copy(root fs.FS, dirs []string, from, to string) error {
 	files, err := stackFiles(root, dirs)
 	if err != nil {
 		return err
 	}
 
-	for p, data := range files {
+	for _, p := range slices.Sorted(maps.Keys(files)) {
 		rel := p
 		if from != "" && from != "." {
 			rel = strings.TrimPrefix(p, from+"/")
 		}
 
-		v.files[path.Join(to, rel)] = data
+		name := path.Join(to, rel)
+		if old, ok := v.files[name]; ok && !bytes.Equal(old, files[p]) {
+			return fmt.Errorf("%s would be written over with another content: a file of the stack or of another source "+
+				"lies there (a stale vendor/, or two sources of the same directory name); remove it", name)
+		}
+
+		v.files[name] = files[p]
 	}
 
 	return nil

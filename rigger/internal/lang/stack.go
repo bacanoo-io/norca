@@ -161,16 +161,16 @@ const (
 	// vendorDir holds the modules of sources a vendored stack carries, in
 	// vendor/modules/.
 	vendorDir = "vendor"
-	// regionsDir holds the values of each region of a configuration
+	// RegionsDir holds the values of each region of a configuration
 	// package, regions/<region>.vars.hcl. The loader does not read them:
 	// the host evaluates the stack with the file of each region.
-	regionsDir = "regions"
+	RegionsDir = "regions"
 )
 
 // stackDirs are the directories a stack may have.
 var stackDirs = map[string]bool{
 	"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true, partsDir: true, vendorDir: true,
-	regionsDir: true,
+	RegionsDir: true,
 }
 
 var (
@@ -188,9 +188,10 @@ var releaseAttrs = map[string]bool{
 	"depends_on": true, "atomic": true, "timeout": true, "max_history": true, "wait": true,
 }
 
-// LoadStack reads the stack in the directory dir of root, and the modules
-// of its local sources (./modules/x, relative to the stack, inside root).
-// A source of a registry is refused until phase 3.
+// LoadStack reads the stack in the directory dir of root, the modules of its
+// local sources (./modules/x, relative to the stack, inside root) and its
+// local parts. A module or a part of a source (a registry, git) is only
+// parsed here: the engine resolves and fetches it after.
 func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Stack, hcl.Diagnostics) {
 	return loadStack(ctx, root, dir, limits, false)
 }

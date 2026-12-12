@@ -15,7 +15,9 @@ import (
 	"log/slog"
 	"maps"
 	"math/big"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -74,6 +76,32 @@ func (s *Stack) ValueFiles() []string { return slices.Clone(s.s.ValueFiles) }
 
 // ReadValueFile reads a value file of the stack, such as values/dev.vars.hcl.
 func (s *Stack) ReadValueFile(p string) ([]byte, error) { return fs.ReadFile(s.s.FS, p) }
+
+// RegionFiles are the paths of the entries of regions/ of the stack
+// directory, sorted: regions/<region>.vars.hcl holds the values of a region
+// of a configuration package, and the host reads it with ReadValueFile. A
+// name that starts with a dot, which the digest leaves out, is not listed;
+// a stack without regions/ has none.
+func (s *Stack) RegionFiles() ([]string, error) {
+	entries, err := fs.ReadDir(s.s.FS, lang.RegionsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	var out []string
+
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), ".") {
+			out = append(out, path.Join(lang.RegionsDir, e.Name()))
+		}
+	}
+
+	return out, nil
+}
 
 // Metadata is the stack block of a published stack (design 7.5); nil for a
 // stack without metadata.hcl.

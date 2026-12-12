@@ -486,6 +486,17 @@ func TestCheckFederation_PlanGeneratedBefore(t *testing.T) {
 	_ = onlyError(t, plan.CheckFederation(rigger.FederationCheck{}), generatedValue, stackFile)
 }
 
+// A plan made without a stack can't show its sources are local: its check
+// fails rather than passes.
+func TestCheckFederation_PlanWithoutStack(t *testing.T) {
+	t.Parallel()
+
+	diags := (&rigger.StackPlan{}).CheckFederation(rigger.FederationCheck{})
+	if got := errorSummaries(diags); !slices.Equal(got, []string{"Plan without a stack"}) {
+		t.Errorf("errors = %q, want one Plan without a stack", got)
+	}
+}
+
 // An engine with a child evaluates the stack it checks there, never in its
 // own process: a stack of someone else can't hurt the host.
 func TestCheckFederation_ChildEvaluation(t *testing.T) {

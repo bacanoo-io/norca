@@ -11,6 +11,9 @@ import (
 	rigger "github.com/bacanoo-io/norca/rigger"
 )
 
+// partHasNoParts is in the error of a part that takes a part of its own.
+const partHasNoParts = "no parts of its own"
+
 // localPartStack is a stack of one part with a local source.
 const localPartStack = `rigger {
   name = "site"
@@ -108,7 +111,7 @@ func TestLocalPart_Refused(t *testing.T) {
 		{
 			name:     "PartOfAPartRefused",
 			stack:    localPartStack,
-			expected: "no parts of its own",
+			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
 					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"./modules/db\"\n}\n")}
@@ -117,7 +120,7 @@ func TestLocalPart_Refused(t *testing.T) {
 		{
 			name:     "RegistryPartOfAPartRefused",
 			stack:    localPartStack,
-			expected: "no parts of its own",
+			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
 					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"example/stack\"\n}\n")}
@@ -126,7 +129,7 @@ func TestLocalPart_Refused(t *testing.T) {
 		{
 			name:     "GitPartOfAPartRefused",
 			stack:    localPartStack,
-			expected: "no parts of its own",
+			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
 					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"github.com/acme/stack\"\n}\n")}
@@ -150,7 +153,7 @@ func TestLocalPart_Refused(t *testing.T) {
 		{
 			name:     "ItselfRefused",
 			stack:    strings.Replace(localPartStack, "./parts/db", "./", 1),
-			expected: "no parts of its own",
+			expected: partHasNoParts,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -207,6 +210,7 @@ func TestLocalPart_Archive(t *testing.T) {
 	}
 
 	names := archiveNames(t, archive)
+
 	for _, want := range []string{"s/parts/db/stack.hcl", "s/parts/db/modules/db/metadata.hcl"} {
 		found := false
 

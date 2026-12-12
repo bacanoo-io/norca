@@ -299,6 +299,59 @@ func TestVendorStack_NotSynced(t *testing.T) {
 	}
 }
 
+// A file of the stack directory where vendoring would write another content,
+// as a stale vendor/ of an earlier version, is refused, not overwritten.
+func TestVendorStack_FileClash(t *testing.T) {
+	t.Parallel()
+
+	e := newSyncEngine(t, webTree())
+	files := syncedFiles(t, e, stackFiles(webStack))
+
+	stale := "s/vendor/modules/" + webSlug + "/modules/web/" + metadataFile
+	files[stale] = &fstest.MapFile{Data: []byte("module {\n  name    = \"web\"\n  version = \"0.9.0\"\n}\n")}
+
+	v, diags := e.VendorStack(t.Context(), files, "s")
+	if !strings.Contains(diags.Error(), "vendor/modules/"+webSlug+"/modules/web/"+metadataFile) {
+		t.Errorf("diagnostics = %q, want the clash on %s", diags.Error(), stale)
+	}
+
+	if v.Files != nil {
+		t.Errorf("files of a stack that was not vendored: %v", slices.Sorted(maps.Keys(v.Files)))
+	}
+}
+
+// A file the stack directory has with the same content as vendoring writes,
+// as a vendor/ of the same version, is no clash.
+func TestVendorStack_SameFile(t *testing.T) {
+	t.Parallel()
+
+	e := newSyncEngine(t, webTree())
+	files := syncedFiles(t, e, stackFiles(webStack))
+	files["s/vendor/modules/"+webSlug+"/modules/web/"+metadataFile] = webTree()["modules/web/"+metadataFile]
+
+	vendored(t, e, files)
+}
+
+// A stack with a metadata.hcl is a published stack, not a configuration
+// package: vendoring it is refused, as its modules of sources could not
+// lie in its modules/.
+func TestVendorStack_PublishedStackRefused(t *testing.T) {
+	t.Parallel()
+
+	e := newSyncEngine(t, webTree())
+	files := syncedFiles(t, e, stackFiles(webStack))
+	files["s/"+metadataFile] = &fstest.MapFile{Data: []byte("stack {\n  name    = \"site\"\n  version = \"1.0.0\"\n}\n")}
+
+	v, diags := e.VendorStack(t.Context(), files, "s")
+	if !strings.Contains(diags.Error(), "Published stack") {
+		t.Errorf("diagnostics = %q, want Published stack", diags.Error())
+	}
+
+	if v.Files != nil {
+		t.Errorf("files of a stack that was not vendored: %v", slices.Sorted(maps.Keys(v.Files)))
+	}
+}
+
 // A module or a part of the stack outside its directory can't be carried by
 // the files of the directory.
 func TestVendorStack_OutsideTheStack(t *testing.T) {

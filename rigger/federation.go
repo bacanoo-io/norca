@@ -59,12 +59,13 @@ type FederationCheck struct {
 
 // The summaries of the errors of the check of a configuration package.
 const (
-	summaryFederationKind   = "Kind not allowed in a configuration package"
-	summaryFederationHook   = "Hook in a configuration package"
-	summaryFederationSecret = "Secret in a configuration package" //nolint:gosec // G101: a summary of a diagnostic, not a credential
-	summaryFederationGen    = "Generated value in a configuration package"
-	summaryFederationRemote = "Remote source in a configuration package"
-	summaryFederationField  = "Field not allowed in a configuration package"
+	summaryFederationKind    = "Kind not allowed in a configuration package"
+	summaryFederationHook    = "Hook in a configuration package"
+	summaryFederationSecret  = "Secret in a configuration package" //nolint:gosec // G101: a summary of a diagnostic, not a credential
+	summaryFederationGen     = "Generated value in a configuration package"
+	summaryFederationRemote  = "Remote source in a configuration package"
+	summaryFederationField   = "Field not allowed in a configuration package"
+	summaryFederationNoStack = "Plan without a stack"
 )
 
 // CheckFederationStack checks that a stack, evaluated with values, may be a
@@ -176,10 +177,13 @@ type namedRequest struct {
 // stack st, the names of the generated values it uses, the paths of its
 // secrets and the requests of its releases. A diagnostic of a release has
 // the block of the release as its subject; one of a secret its block, and
-// one of the generated values the rigger block. st may be nil (a plan made
-// without a stack): its sources are then not checked, and the diagnostics
-// have no subject.
+// one of the generated values the rigger block. Without st (a plan made
+// without a stack) its sources can't be checked, and the check fails.
 func checkFederation(st *lang.Stack, generated, secrets []string, reqs []namedRequest, c FederationCheck) hcl.Diagnostics {
+	if st == nil {
+		return planWithoutStack()
+	}
+
 	diags := remoteSources(st)
 	blocks := releaseBlocks(st)
 
@@ -202,21 +206,26 @@ func checkFederation(st *lang.Stack, generated, secrets []string, reqs []namedRe
 			quoted = append(quoted, strconv.Quote(name))
 		}
 
-		var subject *hcl.Range
-		if st != nil {
-			subject = st.Rigger.Range.Ptr()
-		}
-
 		diags = append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError, Summary: summaryFederationGen,
 			Detail: fmt.Sprintf("The stack uses the generated values %s: each region would generate its own, and a "+
 				"configuration package is installed alike in every region. Give the value from a secret of the region instead.",
 				strings.Join(quoted, ", ")),
-			Subject: subject,
+			Subject: st.Rigger.Range.Ptr(),
 		})
 	}
 
 	return diags
+}
+
+// planWithoutStack is the error of the check of a plan made without a
+// stack: nothing shows that its modules and parts are local.
+func planWithoutStack() hcl.Diagnostics {
+	return hcl.Diagnostics{{
+		Severity: hcl.DiagError, Summary: summaryFederationNoStack,
+		Detail: "The plan was not made from a stack, so its modules and parts can't be checked to be local: a configuration " +
+			"package is checked on a plan of PlanStack.",
+	}}
 }
 
 // checkFederationRequest checks the resources of the request of a release
@@ -286,9 +295,10 @@ func kindList() string {
 // remoteSources refuses the releases and parts of st whose module or stack
 // is of a source, and the releases of a source of its local parts: a region
 // would fetch them, perhaps of another content than the publisher saw.
+// Without st nothing shows the sources are local: that is an error too.
 func remoteSources(st *lang.Stack) hcl.Diagnostics {
 	if st == nil {
-		return nil
+		return planWithoutStack()
 	}
 
 	var diags hcl.Diagnostics

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1174,5 +1175,73 @@ func TestStack_ServerWarnings(t *testing.T) {
 		if want := "apply of " + o.Release.Name; len(o.Warnings) != 1 || o.Warnings[0] != want {
 			t.Errorf("warnings of the apply of %s = %q, want %q", o.Release.Name, o.Warnings, want)
 		}
+	}
+}
+
+// The values of a region, regions/<region>.vars.hcl, are files of the stack:
+// its digest covers them, so a package of a federation signs them.
+func TestStack_DigestCoversRegionValues(t *testing.T) {
+	t.Parallel()
+
+	const regionFile = "s/regions/us.vars.hcl"
+
+	e := engine(t)
+
+	digest := func(files fstest.MapFS) string {
+		t.Helper()
+
+		s, diags := e.LoadStack(t.Context(), files, "s")
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		d, err := s.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return d
+	}
+
+	files := stackFiles(twoReleases)
+	files[regionFile] = &fstest.MapFile{Data: []byte("size = 2\n")}
+	before := digest(files)
+
+	files[regionFile] = &fstest.MapFile{Data: []byte("size = 3\n")}
+	if after := digest(files); after == before {
+		t.Errorf("the digest %s did not change with %s", before, regionFile)
+	}
+}
+
+// RegionFiles lists regions/ of the stack but its hidden names; a stack
+// without regions/ has none.
+func TestStack_RegionFiles(t *testing.T) {
+	t.Parallel()
+
+	e := engine(t)
+
+	files := stackFiles(twoReleases)
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if got, err := s.RegionFiles(); err != nil || got != nil {
+		t.Errorf("RegionFiles() = %q, %v, want none", got, err)
+	}
+
+	for _, name := range []string{"s/regions/us.vars.hcl", "s/regions/eu.vars.hcl", "s/regions/.keep"} {
+		files[name] = &fstest.MapFile{Data: []byte("size = 2\n")}
+	}
+
+	s, diags = e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	got, err := s.RegionFiles()
+	if want := []string{"regions/eu.vars.hcl", "regions/us.vars.hcl"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("RegionFiles() = %q, %v, want %q", got, err, want)
 	}
 }
