@@ -1010,7 +1010,9 @@ func TestFederation_LaggingMirrorAfterPrune(t *testing.T) {
 	}
 }
 
-// federationDurables maps the consumers of a stream to their creation times.
+// federationDurables maps the durable consumers of a stream to their creation
+// times. The ephemeral ones, such as the consumer of the leader's watch of the
+// key current (federationPointerWatch), are left out.
 func federationDurables(ctx context.Context, js jetstream.JetStream, stream string) (map[string]time.Time, error) {
 	st, err := js.Stream(ctx, stream)
 	if err != nil {
@@ -1019,6 +1021,9 @@ func federationDurables(ctx context.Context, js jetstream.JetStream, stream stri
 	out := map[string]time.Time{}
 	lister := st.ListConsumers(ctx)
 	for info := range lister.Info() {
+		if info.Config.Durable == "" {
+			continue
+		}
 		out[info.Name] = info.Created
 	}
 	if err := lister.Err(); err != nil {

@@ -51,6 +51,11 @@ func federationInterval(configured, def time.Duration) time.Duration {
 // stale, and the counts of passes in a row start with this leadership. The
 // reconcile loop itself is restarted after an error, within the leadership,
 // and keeps the counts.
+//
+// Beside the reconcile and the pruning, the leader watches the key current of
+// the region's copy of fed-config and emits FederationPointerChanged when its
+// pair changes (federationPointerWatch). The watch keeps the last pair for
+// the leadership only.
 func (s *Server) federationLeader(stopCh chan struct{}) {
 	s.federation.health.reset()
 	if s.bus == nil || s.federationConfig() == nil || s.config.federationLoopsOff {
@@ -70,6 +75,10 @@ func (s *Server) federationLeader(stopCh chan struct{}) {
 	defer loops.Wait()
 	loops.Go(func() {
 		s.busRetryLoopConn(ctx, "pruning the federation packages", s.bus.ConnectFederation, s.pruneFederationLoop)
+	})
+	watch := &federationPointerWatch{s: s}
+	loops.Go(func() {
+		s.busRetryLoopConn(ctx, "watching the federation pointer", s.bus.ConnectFederation, watch.run)
 	})
 	s.busRetryLoopConn(ctx, "keeping the federation streams", s.bus.ConnectFederation, s.reconcileFederationLoop)
 }
@@ -1321,7 +1330,8 @@ func updateFederationStreamIf(ctx context.Context, js jetstream.JetStream, name 
 }
 
 // FederationPromotionHook is told that the origin finished the promotion of
-// its mirrors; F2a emits FederationOriginPromoted from it.
+// its mirrors. The hook of the server publishes FederationOriginPromoted
+// (federationEventHook); a test may replace it.
 // The leader calls it from its reconcile loop, so it must not block for long.
 //
 // It is called at least once per promotion: the mark that it was called is
@@ -1334,13 +1344,6 @@ type FederationPromotionHook interface {
 	// wrote, nil when the region had none (or the key current holds no
 	// valid pointer).
 	FederationOriginPromoted(ctx context.Context, region string, epoch uint64, pointer *structs.FederationPointer)
-}
-
-// noFederationPromotionHook does nothing.
-type noFederationPromotionHook struct{}
-
-// FederationOriginPromoted does nothing.
-func (noFederationPromotionHook) FederationOriginPromoted(context.Context, string, uint64, *structs.FederationPointer) {
 }
 
 // errFederationPointerInvalid reports a value on the key current that is not
@@ -1392,15 +1395,26 @@ func federationCurrent(ctx context.Context, configStream jetstream.Stream) (*str
 	if len(msg.Data) == 0 {
 		return nil, 0, nil
 	}
+	pointer, err := parseFederationPointer(msg.Data, msg.Sequence)
+	if err != nil {
+		return nil, msg.Sequence, err
+	}
+	return pointer, msg.Sequence, nil
+}
+
+// parseFederationPointer decodes and validates the value of the key current
+// at revision. A value that does not decode or does not validate is a
+// *federationPointerError, which is errFederationPointerInvalid.
+func parseFederationPointer(data []byte, revision uint64) (*structs.FederationPointer, error) {
 	var pointer structs.FederationPointer
-	if err := json.Unmarshal(msg.Data, &pointer); err != nil {
-		return nil, msg.Sequence, &federationPointerError{revision: msg.Sequence, err: err}
+	if err := json.Unmarshal(data, &pointer); err != nil {
+		return nil, &federationPointerError{revision: revision, err: err}
 	}
 	// JSON that is no pointer decodes into a zero value; Validate refuses it.
 	if err := pointer.Validate(); err != nil {
-		return nil, msg.Sequence, &federationPointerError{revision: msg.Sequence, err: err}
+		return nil, &federationPointerError{revision: revision, err: err}
 	}
-	return &pointer, msg.Sequence, nil
+	return &pointer, nil
 }
 
 // federationHistoryEpoch returns the highest epoch of the history keys of the

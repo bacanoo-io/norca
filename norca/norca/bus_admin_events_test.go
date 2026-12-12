@@ -43,6 +43,7 @@ func TestBusAdminEvent(t *testing.T) {
 		{name: "namespace", event: structs.Event{Topic: structs.TopicNamespace, Namespace: "prod"}},
 		{name: "csi volume", event: structs.Event{Topic: structs.TopicCSIVolume, Namespace: "prod"}},
 		{name: "backup", event: structs.Event{Topic: structs.TopicBackup}, expected: true},
+		{name: "federation", event: structs.Event{Topic: structs.TopicFederation}, expected: true},
 		{
 			name:     "admin network policy",
 			event:    structs.Event{Topic: structs.TopicNetworkPolicy, Payload: &structs.AdminNetworkPolicyEvent{}},

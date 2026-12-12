@@ -65,9 +65,10 @@ func (s *Server) publishConsulKVNATSEvent(typ, natsKey string, revision uint64) 
 
 // leaderEventTopics are the topics whose events only the leader publishes,
 // because they are not written to Raft: the audit records of the secret
-// store and the changes of the Consul KV of the bus. A subscription that
+// store, the changes of the Consul KV of the bus, and the changes of the
+// pointer of the federation and the moves of its origin. A subscription that
 // asks for one of them is served by the leader.
-var leaderEventTopics = []structs.Topic{structs.TopicSecretAccess, structs.TopicConsulKV}
+var leaderEventTopics = []structs.Topic{structs.TopicSecretAccess, structs.TopicConsulKV, structs.TopicFederation}
 
 // wantsLeaderEventTopic reports whether a subscription asks for a topic
 // that only the leader publishes (leaderEventTopics).

@@ -42,10 +42,23 @@ func busEventJob(ev *structs.Event) string {
 // keeps it, so the stream still drops a duplicate); for a change of the
 // Consul KV of the bus, which is no change of Raft either, its Variables
 // path and revision; for a JobVersionUpdated event its job version, since
-// one Raft index may change several versions of a job. Empty for the other
-// events, which are changes of Raft and unique by their index (the job
-// itself changes once per index).
+// one Raft index may change several versions of a job; for an event of the
+// federation, no change of Raft either, the epoch of the event and the pair
+// of its pointer (a promotion keeps the object, which is the key). Empty for
+// the other events, which are changes of Raft and unique by their index (the
+// job itself changes once per index).
 func busEventUnique(ev *structs.Event) string {
+	if ev.Topic == structs.TopicFederation {
+		f, ok := ev.Payload.(*structs.FederationEvent)
+		if !ok || f == nil {
+			return ""
+		}
+		unique := strconv.FormatUint(f.Epoch, 10)
+		if f.Pointer != nil {
+			unique += "-" + strconv.FormatUint(f.Pointer.Epoch, 10) + "." + strconv.FormatUint(f.Pointer.Version, 10)
+		}
+		return unique
+	}
 	if ev.Topic == structs.TopicJob && ev.Type == structs.TypeJobVersionUpdated {
 		if j, ok := ev.Payload.(*structs.JobEvent); ok && j.Job != nil {
 			return strconv.FormatUint(j.Job.Version, 10)

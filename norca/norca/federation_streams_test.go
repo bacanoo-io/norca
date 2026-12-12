@@ -306,7 +306,9 @@ func federationSourceStreams(region string) []string {
 	}
 }
 
-// federationConsumers lists the consumers of a stream by name.
+// federationConsumers lists the durable consumers of a stream by name. The
+// ephemeral ones, such as the consumer of the leader's watch of the key
+// current (federationPointerWatch), are left out.
 func federationConsumers(t *testing.T, js jetstream.JetStream, stream string) map[string]*jetstream.ConsumerInfo {
 	t.Helper()
 	st, err := js.Stream(t.Context(), stream)
@@ -314,6 +316,9 @@ func federationConsumers(t *testing.T, js jetstream.JetStream, stream string) ma
 	out := map[string]*jetstream.ConsumerInfo{}
 	lister := st.ListConsumers(t.Context())
 	for info := range lister.Info() {
+		if info.Config.Durable == "" {
+			continue
+		}
 		out[info.Name] = info
 	}
 	must.NoError(t, lister.Err())

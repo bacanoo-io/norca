@@ -45,6 +45,10 @@ type federationState struct {
 	// passes counts the passes of the reconcile loop, failed ones included.
 	passes atomic.Uint64
 
+	// pointerWatches counts the watches of the key current the leader
+	// started (federationPointerWatch), restarts included.
+	pointerWatches atomic.Uint64
+
 	// health is what the reconcile learned of the health of the mirrors and
 	// durables in the passes before (federationHealth).
 	health *federationHealth

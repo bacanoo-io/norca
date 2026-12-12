@@ -558,8 +558,8 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		workersEventCh:          make(chan interface{}, 1),
 		federation:              newFederationState(config.Federation),
 		federationPins:          noFederationPins{},
-		federationPromotionHook: noFederationPromotionHook{},
 	}
+	s.federationPromotionHook = federationEventHook{s: s}
 	if config.federationPromotionHook != nil {
 		s.federationPromotionHook = config.federationPromotionHook
 	}
