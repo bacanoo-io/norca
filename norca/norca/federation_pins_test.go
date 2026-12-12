@@ -5,9 +5,11 @@ package norca
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-memdb"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -15,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -58,6 +61,7 @@ func TestFederationPins_LastApplied(t *testing.T) {
 
 	// Two successful federation applies record their objects; the newest pins.
 	stack := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
+	applied := map[uint64]string{}
 	for _, v := range []uint64{1, 2} {
 		req := fedRunRequest(t, s, stack, federationStackNamespace)
 		req.Federation, req.FederationObject = true, object(v)
@@ -69,6 +73,7 @@ func TestFederationPins_LastApplied(t *testing.T) {
 		op := waitRiggerOperationEnd(t, s, resp.Operation.Name)
 		must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
 		must.Eq(t, object(v), op.Spec.FederationObject)
+		applied[v] = op.Name
 	}
 	must.Eq(t, []string{object(2)}, pinned())
 
@@ -76,28 +81,48 @@ func TestFederationPins_LastApplied(t *testing.T) {
 	// successful destroy, all newer, change nothing. A federation apply does
 	// not fail at run time on a test server, so these are recorded as the
 	// servers record such ends.
+	ended := 0
+	recordEnd := func(action, phase string) {
+		t.Helper()
+		ended++
+		op := &RiggerOperation{
+			Namespace: federationStackNamespace,
+			Name:      fmt.Sprintf("%s-ended-%d", federationStackName, ended),
+			Spec: RiggerOperationSpec{
+				Stack: federationStackName, Action: action, Federation: true, FederationObject: object(3),
+			},
+			Status: RiggerOperationStatus{Phase: phase},
+		}
+		_, err := s.writeRiggerOperation(nil, op)
+		must.NoError(t, err)
+	}
 	for _, end := range []struct{ action, phase string }{
 		{riggerOperationApply, riggerOpFailed},
 		{riggerOperationApply, riggerOpCancelled},
 		{riggerOperationApply, riggerOpInterrupted},
 		{riggerOperationDestroy, riggerOpSucceeded},
 	} {
-		op := &RiggerOperation{
-			Namespace: federationStackNamespace,
-			Name:      riggerOperationName(federationStackName),
-			Spec: RiggerOperationSpec{
-				Stack: federationStackName, Action: end.action, Federation: true, FederationObject: object(3),
-			},
-			Status: RiggerOperationStatus{Phase: end.phase},
-		}
-		_, err := s.writeRiggerOperation(nil, op)
-		must.NoError(t, err)
+		recordEnd(end.action, end.phase)
 		must.Eq(t, []string{object(2)}, pinned(), must.Sprintf("after a %s %s", end.phase, end.action))
 	}
 
-	// The pruning with eleven versions newer than 1.2 keeps it and the
-	// object of the pointer, outside the newest ten; the object of the failed
-	// apply goes.
+	// Eleven more failed applies: the retention of operations keeps the
+	// newest ten and the successful apply of 1.2, so the pin stays. The older
+	// successful apply of 1.1 goes as any other operation.
+	for range 11 {
+		recordEnd(riggerOperationApply, riggerOpFailed)
+	}
+	_, err := newRiggerOperationOperator(s, s.logger).reconcile(memdb.NewWatchSet())
+	must.NoError(t, err)
+	kept := federationOperationNames(t, s)
+	must.Eq(t, riggerOperationsKept+1, len(kept), must.Sprint(kept))
+	must.SliceContains(t, kept, applied[2])
+	must.SliceNotContains(t, kept, applied[1])
+	must.Eq(t, []string{object(2)}, pinned())
+
+	// The pruning with eleven versions newer than 1.2 keeps it, pinned by the
+	// operation the retention kept, and the object of the pointer, outside the
+	// newest ten; the object of the failed applies goes.
 	js := federationJS(t, s)
 	waitBus(t, func() (bool, error) {
 		err := s.reconcileFederation(ctx, js, fed)
@@ -144,4 +169,20 @@ func waitRiggerOperationEnd(t *testing.T, s *Server, name string) *RiggerOperati
 	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
 
 	return op
+}
+
+// federationOperationNames lists the operations in norca-system.
+func federationOperationNames(t *testing.T, s *Server) []string {
+	t.Helper()
+
+	iter, err := s.State().CustomObjects(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind,
+		federationStackNamespace, state.SortDefault)
+	must.NoError(t, err)
+
+	var names []string
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		names = append(names, raw.(*structs.CustomObject).Name)
+	}
+
+	return names
 }

@@ -1251,6 +1251,8 @@ func (o *riggerOperationOperator) reconcile(ws memdb.WatchSet) (time.Time, error
 
 // keepLast deletes the finished operations of a stack beyond the newest
 // riggerOperationsKept; the pass that follows the delete purges their logs.
+// The newest successful apply of the federation stack is kept at any age:
+// the pruning keeps the package object it names (riggerFederationPins).
 func (o *riggerOperationOperator) keepLast(objs []*structs.CustomObject) {
 	if len(objs) <= riggerOperationsKept {
 		return
@@ -1258,9 +1260,21 @@ func (o *riggerOperationOperator) keepLast(objs []*structs.CustomObject) {
 
 	slices.SortFunc(objs, func(a, b *structs.CustomObject) int { return cmp.Compare(b.CreateIndex, a.CreateIndex) })
 
-	for _, obj := range objs[riggerOperationsKept:] {
+	pinKept := false
+
+	for i, obj := range objs {
 		op, err := riggerOperationFromObject(obj)
-		if err != nil || !isFinishedRiggerOperation(op.Status.Phase) {
+		if err != nil {
+			continue
+		}
+
+		if !pinKept && isSucceededFederationApply(op) {
+			pinKept = true
+
+			continue
+		}
+
+		if i < riggerOperationsKept || !isFinishedRiggerOperation(op.Status.Phase) {
 			continue
 		}
 
