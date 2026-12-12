@@ -72,12 +72,20 @@ const (
 // FederationKinds, with no hooks and no secret items, the fields the host
 // checks (c.Fields) are allowed, the stack has no secrets and uses no
 // generated value, and every module and part is of the files of the stack
-// (a vendored stack). The stack is evaluated as ValidateStack evaluates it,
-// without a cluster; a stack that does not evaluate returns the diagnostics
-// of the evaluation, and one that does only those of the check, as
-// ValidateStack reports the warnings of the evaluation. The releases
-// written with enabled = false render nothing and are not checked; a module
-// of a source is refused in every release.
+// (a vendored stack).
+//
+// The stack is evaluated as PlanStack evaluates it: in the child process
+// when the engine has one (WithChildEvaluation), so that a stack of someone
+// else does not run in the process of the host; in this process without
+// one. Every generated value stands as a fresh random value, and nothing of
+// the cluster is read but its version: an engine with a cluster checks the
+// required_version of the stack and its parts first, as a plan does; one
+// without a cluster can't know the version of the regions and leaves it to
+// their plans. A stack that does not evaluate returns the diagnostics of the
+// evaluation, and one that does only those of the check, as ValidateStack
+// reports the warnings of the evaluation. The releases written with
+// enabled = false render nothing and are not checked; a module of a source
+// is refused in every release.
 func (e *Engine) CheckFederationStack(ctx context.Context, s *Stack, values Values, c FederationCheck) (retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.federation", &retDiags)
 
@@ -90,16 +98,18 @@ func (e *Engine) CheckFederationStack(ctx context.Context, s *Stack, values Valu
 }
 
 func (e *Engine) checkFederationStack(ctx context.Context, s *Stack, values Values, c FederationCheck) hcl.Diagnostics {
-	vars, diags := e.stackVariables(ctx, s, values)
-	if diags.HasErrors() {
-		return diags
+	if e.cluster != nil {
+		if diags := e.checkRequiredVersion(ctx, s.s); diags.HasErrors() {
+			return diags
+		}
 	}
 
-	evalCtx, cancel := e.evaluationContext(ctx)
-	defer cancel()
+	// The scratch plan takes the values the evaluation generates; none
+	// exists before, so every one is fresh.
+	scratch := &StackPlan{Stack: s.Name(), Region: s.Region(), namespace: eval.StackNamespace(s.s), generated: map[string]string{}}
 
-	res, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(string, string) (string, bool) { return generate(), false }, e.evalConfig())
-	if diags = append(diags, moreDiags...); diags.HasErrors() {
+	res, diags := e.evaluateStack(ctx, s, values, scratch, nil)
+	if diags.HasErrors() {
 		return diags
 	}
 

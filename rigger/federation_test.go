@@ -4,11 +4,14 @@
 package rigger_test
 
 import (
+	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"path"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 
@@ -55,15 +58,40 @@ func fedFiles(values string, module map[string]string) fstest.MapFS {
 	return files
 }
 
+// fedJobs is the job decoder of the federation tests.
+var fedJobs = specJobs{spec: `{"ID":"web"}`}
+
 // fedEngine is an engine over a cluster in memory that decodes every job.
 func fedEngine(t *testing.T, f *fakeCluster) *rigger.Engine {
 	t.Helper()
 
 	e, err := rigger.New(rigger.WithReleases(f), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)),
-		rigger.WithJobDecoder(specJobs{spec: `{"ID":"web"}`}))
+		rigger.WithJobDecoder(fedJobs))
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	return e
+}
+
+// fedChildEngine is fedEngine evaluating in a child, which decodes every
+// job too; started counts the children started.
+func fedChildEngine(t *testing.T, f *fakeCluster, started *atomic.Int32, opts ...rigger.Option) *rigger.Engine {
+	t.Helper()
+
+	serve := func(ctx context.Context, r io.Reader, w io.Writer) error {
+		return rigger.ServeEvaluations(ctx, r, w, rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithJobDecoder(fedJobs))
+	}
+
+	e, err := rigger.New(append([]rigger.Option{
+		rigger.WithReleases(f), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)),
+		rigger.WithJobDecoder(fedJobs), rigger.WithChildEvaluation(childStarter(started, serve)),
+	}, opts...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = e.Close() })
 
 	return e
 }
@@ -392,7 +420,8 @@ func TestCheckFederation_Fields(t *testing.T) {
 	}
 }
 
-// The check of a plan is the check of its stack.
+// The check of a plan is the check of its stack, and an engine evaluating
+// in a child checks as one evaluating in its own process.
 func TestCheckFederation_PlanSameAsStack(t *testing.T) {
 	t.Parallel()
 
@@ -413,15 +442,24 @@ func TestCheckFederation_PlanSameAsStack(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			e := fedEngine(t, newFakeCluster())
 			files := fedFiles(tt.values, tt.module)
 			c := rigger.FederationCheck{Fields: refuseObjectX{}}
 
-			want := checkFederation(t, e, files, c)
+			here := fedEngine(t, newFakeCluster())
+			want := checkFederation(t, here, files, c)
 
-			got := planOf(t, e, files, nil).CheckFederation(c)
-			if diagLines(got) != diagLines(want) {
+			if got := planOf(t, here, files, nil).CheckFederation(c); diagLines(got) != diagLines(want) {
 				t.Errorf("check of the plan:\n%s\nof the stack:\n%s", diagLines(got), diagLines(want))
+			}
+
+			child := fedChildEngine(t, newFakeCluster(), &atomic.Int32{})
+
+			if got := checkFederation(t, child, files, c); diagLines(got) != diagLines(want) {
+				t.Errorf("check of the stack in a child:\n%s\nin this process:\n%s", diagLines(got), diagLines(want))
+			}
+
+			if got := planOf(t, child, files, nil).CheckFederation(c); diagLines(got) != diagLines(want) {
+				t.Errorf("check of the plan in a child:\n%s\nof the stack in this process:\n%s", diagLines(got), diagLines(want))
 			}
 		})
 	}
@@ -446,4 +484,44 @@ func TestCheckFederation_PlanGeneratedBefore(t *testing.T) {
 	}
 
 	_ = onlyError(t, plan.CheckFederation(rigger.FederationCheck{}), generatedValue, stackFile)
+}
+
+// An engine with a child evaluates the stack it checks there, never in its
+// own process: a stack of someone else can't hurt the host.
+func TestCheckFederation_ChildEvaluation(t *testing.T) {
+	t.Parallel()
+
+	started := &atomic.Int32{}
+	e := fedChildEngine(t, newFakeCluster(), started)
+
+	_ = onlyError(t, checkFederation(t, e, fedFiles("", jobModule), rigger.FederationCheck{}), kindNotAllowed, stackFile)
+
+	if n := started.Load(); n != 1 {
+		t.Errorf("children started = %d, want 1", n)
+	}
+
+	// An evaluation that fails in the child returns its diagnostics.
+	files := fedFiles(`{ token = 1 }`, namespaceModule)
+
+	if diags := checkFederation(t, e, files, rigger.FederationCheck{}); !strings.Contains(diags.Error(), "token") {
+		t.Errorf("diagnostics = %q, want those of the evaluation", diags.Error())
+	}
+}
+
+// An engine with a cluster checks the required_version of the stack, as a
+// plan does; one without a cluster can't, and leaves it to the regions.
+func TestCheckFederation_RequiredVersion(t *testing.T) {
+	t.Parallel()
+
+	files := fedFiles("", namespaceModule)
+	files[stackPath].Data = []byte(strings.Replace(string(files[stackPath].Data), "rigger {\n", "rigger {\n  required_version = \">= 999.0.0\"\n", 1))
+
+	withCluster := fedChildEngine(t, newFakeCluster(), &atomic.Int32{}, rigger.WithCluster(norcaCluster{}))
+	if diags := checkFederation(t, withCluster, files, rigger.FederationCheck{}); !strings.Contains(diags.Error(), norcaVersion) {
+		t.Errorf("diagnostics = %q, want the required_version not met by %s", diags.Error(), norcaVersion)
+	}
+
+	if diags := checkFederation(t, fedEngine(t, newFakeCluster()), files, rigger.FederationCheck{}); diags.HasErrors() {
+		t.Errorf("errors without a cluster:\n%s", diagLines(diags))
+	}
 }
