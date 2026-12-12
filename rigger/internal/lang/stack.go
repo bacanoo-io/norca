@@ -263,6 +263,15 @@ func (s *Stack) checkPublished() hcl.Diagnostics {
 			fmt.Sprintf("metadata.hcl names the stack %q, the rigger block %q.", s.Metadata.Name, s.Rigger.Name)))
 	}
 
+	return append(diags, s.checkOwnModules()...)
+}
+
+// checkOwnModules checks that the local modules of the stack and their
+// children lie in its modules/, so that its digest covers them: a published
+// stack and a local part carry their own modules.
+func (s *Stack) checkOwnModules() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
 	for _, r := range s.Releases {
 		if r.Module == nil || r.Address != nil {
 			continue
@@ -271,7 +280,7 @@ func (s *Stack) checkPublished() hcl.Diagnostics {
 		for _, dir := range treeDirs(r.Module) {
 			if !s.inModules(dir) {
 				diags = append(diags, errorAt(r.Block.DefRange, "Module outside the stack",
-					dir+" is not in modules/ of the stack: a published stack carries its own modules."))
+					dir+" is not in modules/ of the stack: a published stack or a local part carries its own modules."))
 
 				break
 			}
@@ -799,11 +808,6 @@ func (s *Stack) localDir(root fs.FS, rng hcl.Range, src, version string) (string
 func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, limits Limits) hcl.Diagnostics {
 	rng := p.Block.DefRange
 
-	if s.isPart {
-		return hcl.Diagnostics{errorAt(rng, "Part of a part",
-			"A part has no parts of its own: parts are one level, a local stack over other stacks.")}
-	}
-
 	dir, diags := s.localDir(root, rng, p.Source, p.Version)
 	if diags.HasErrors() {
 		return diags
@@ -815,6 +819,8 @@ func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, lim
 	if diags.HasErrors() || limits.loaded.over {
 		return diags
 	}
+
+	diags = append(diags, ps.checkOwnModules()...)
 
 	for _, r := range ps.Releases {
 		if r.Address != nil {
@@ -830,6 +836,11 @@ func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, lim
 // parsePart parses the source of a part: a local directory, loaded with the
 // stack, or a published stack of the global registry or of a git repository.
 func (s *Stack) parsePart(ctx context.Context, root fs.FS, p *StackPart, limits Limits) hcl.Diagnostics {
+	if s.isPart {
+		return hcl.Diagnostics{errorAt(p.Block.DefRange, "Part of a part",
+			"A part has no parts of its own, whatever its source: parts are one level, a local stack over other stacks.")}
+	}
+
 	if isLocalSource(p.Source) {
 		return s.loadLocalPart(ctx, root, p, limits)
 	}

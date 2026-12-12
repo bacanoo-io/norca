@@ -115,6 +115,39 @@ func TestLocalPart_Refused(t *testing.T) {
 			},
 		},
 		{
+			name:     "RegistryPartOfAPartRefused",
+			stack:    localPartStack,
+			expected: "no parts of its own",
+			edit: func(files fstest.MapFS) {
+				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
+					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"example/stack\"\n}\n")}
+			},
+		},
+		{
+			name:     "GitPartOfAPartRefused",
+			stack:    localPartStack,
+			expected: "no parts of its own",
+			edit: func(files fstest.MapFS) {
+				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
+					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"github.com/acme/stack\"\n}\n")}
+			},
+		},
+		{
+			name:     "ModuleOutsideThePartRefused",
+			stack:    localPartStack,
+			expected: "is not in modules/ of the stack",
+			edit: func(files fstest.MapFS) {
+				for name, f := range files {
+					if rest, ok := strings.CutPrefix(name, "s/parts/db/modules/db/"); ok {
+						files["s/modules/db/"+rest] = f
+					}
+				}
+
+				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
+					"rigger {\n  name = \"data\"\n}\n\nmodule \"db\" {\n  source = \"../../modules/db\"\n}\n")}
+			},
+		},
+		{
 			name:     "ItselfRefused",
 			stack:    strings.Replace(localPartStack, "./parts/db", "./", 1),
 			expected: "no parts of its own",
