@@ -156,11 +156,32 @@ func Sign(key *ecdsa.PrivateKey, digest, module, version string) (Signature, err
 // Verify returns the IDs of the keys of which a signature signs the
 // digest, sorted, without repetition.
 func Verify(digest string, sigs []Signature, keys []PublicKey) []string {
+	return verify(digest, sigs, keys, nil)
+}
+
+// VerifyStatement is Verify that also requires the payload to name module and
+// version (Statement): a signature over the digest for another version is
+// not counted.
+func VerifyStatement(digest, module, version string, sigs []Signature, keys []PublicKey) []string {
+	return verify(digest, sigs, keys, func(st *statement) bool {
+		return st.Critical.Identity.DockerReference == "rigger/"+module &&
+			st.Optional["rigger.module"] == module &&
+			st.Optional["rigger.version"] == version
+	})
+}
+
+// verify is the loop of Verify and VerifyStatement: a signature counts when
+// its payload names digest and, when accept is set, accept says yes.
+func verify(digest string, sigs []Signature, keys []PublicKey, accept func(*statement) bool) []string {
 	var signers []string
 
 	for _, s := range sigs {
 		var st statement
 		if err := json.Unmarshal([]byte(s.Payload), &st); err != nil || st.Critical.Image.DockerManifestDigest != digest {
+			continue
+		}
+
+		if accept != nil && !accept(&st) {
 			continue
 		}
 

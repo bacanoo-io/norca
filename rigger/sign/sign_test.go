@@ -158,3 +158,42 @@ func TestPrivateKey(t *testing.T) {
 		t.Errorf("a wrong password: %v", err)
 	}
 }
+
+func TestVerifyStatement(t *testing.T) {
+	t.Parallel()
+
+	key, err := sign.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	text, _ := sign.MarshalPublicKey(&key.PublicKey)
+
+	pub, err := sign.ParsePublicKey(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := sign.Sign(key, digest, "federation", "3.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sigs := []sign.Signature{s}
+	keys := []sign.PublicKey{pub}
+
+	if got := sign.VerifyStatement(digest, "federation", "3.7", sigs, keys); len(got) != 1 || got[0] != pub.ID {
+		t.Errorf("VerifyStatement = %v, want %s", got, pub.ID)
+	}
+
+	for _, c := range []struct{ name, digest, module, version string }{
+		{"another minor", digest, "federation", "3.8"},
+		{"another epoch", digest, "federation", "4.7"},
+		{"another module", digest, "web", "3.7"},
+		{"another digest", "sha256:00", "federation", "3.7"},
+	} {
+		if got := sign.VerifyStatement(c.digest, c.module, c.version, sigs, keys); len(got) != 0 {
+			t.Errorf("%s: counted %v", c.name, got)
+		}
+	}
+}
