@@ -21,6 +21,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 
+	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
 )
 
@@ -61,17 +62,30 @@ func (s *Stack) Archive() ([]byte, error) {
 		return nil, errors.New("a published stack is fetched by its source, not sent as files")
 	}
 
-	dirs := []string{s.s.Dir}
+	return packFiles(s.s.Root, localDirs(s.s), s.s.Dir)
+}
 
-	// The modules of a source (git, the global registry, built in) are not
-	// files of the stack: the server fetches them as the lock file pins them.
-	for _, r := range s.s.Releases {
+// localDirs are the directories of a stack that are files of it: its own,
+// those of its local modules and child modules, and those of its local parts
+// with their modules. The modules and parts of a source (git, the global
+// registry, built in) are not files of the stack: the server fetches them as
+// the lock file pins them.
+func localDirs(s *lang.Stack) []string {
+	dirs := []string{s.Dir}
+
+	for _, r := range s.Releases {
 		if r.Module != nil && r.Address == nil {
 			dirs = append(dirs, moduleDirs(r.Module)...)
 		}
 	}
 
-	return packFiles(s.s.Root, dirs, s.s.Dir)
+	for _, p := range s.Parts {
+		if p.Stack != nil && p.Address == nil {
+			dirs = append(dirs, localDirs(p.Stack)...)
+		}
+	}
+
+	return dirs
 }
 
 // Archive packs the files of a module loaded from files, as Stack.Archive

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path"
 	"strings"
 	"testing/fstest"
@@ -114,6 +115,14 @@ func CollectStack(s *lang.Stack) (*StackTree, error) {
 			return nil, fmt.Errorf("the part %s: %w", p.Name, err)
 		}
 
+		if p.Address == nil {
+			// A local part is loaded with the stack, from its root: its files
+			// are those of the stack.
+			maps.Copy(t.Files, pt.Files)
+
+			continue
+		}
+
 		if t.Parts == nil {
 			t.Parts = map[string]*StackTree{}
 		}
@@ -206,6 +215,10 @@ func (t *StackTree) Load(ctx context.Context, limits lang.Limits) (*lang.Stack, 
 	}
 
 	for _, p := range s.Parts {
+		if p.Address == nil {
+			continue // loaded with the stack
+		}
+
 		pt, ok := t.Parts[p.Name]
 		if !ok {
 			return s, append(diags, &hcl.Diagnostic{

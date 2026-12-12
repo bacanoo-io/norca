@@ -24,6 +24,14 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 	for _, p := range s.Parts {
 		rng := p.Block.DefRange
 
+		if p.Address == nil {
+			if !e.countLocalPart(p, total) {
+				return append(diags, e.tooManyModules(rng))
+			}
+
+			continue
+		}
+
 		entry := s.Lock.Stack(p.Source)
 		if entry == nil {
 			diags = append(diags, diagAt(rng, "Not in the lock file",
@@ -108,6 +116,14 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 	for _, p := range s.Parts {
 		rng := p.Block.DefRange
 
+		if p.Address == nil {
+			if !e.countLocalPart(p, total) {
+				return append(diags, e.tooManyModules(rng))
+			}
+
+			continue
+		}
+
 		if first := resolved[p.Source]; first != nil {
 			if err := meets(p.Version, first.Locked.Version); err != nil {
 				diags = append(diags, diagAt(rng, "Constraints differ", fmt.Sprintf(
@@ -151,6 +167,18 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 	}
 
 	return diags
+}
+
+// countLocalPart adds the modules of a part with a local source to total, and
+// reports whether total is still within Limits.Modules. A local part has no
+// lock entry and nothing to fetch: it was loaded with the stack, whose files
+// hold only local modules.
+func (e *Engine) countLocalPart(p *lang.StackPart, total *int) bool {
+	if p.Stack != nil {
+		*total += stackModules(p.Stack)
+	}
+
+	return *total <= e.limits.Modules
 }
 
 // stackModules is the number of the modules of the releases of a loaded

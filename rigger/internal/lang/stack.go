@@ -55,6 +55,9 @@ type Stack struct {
 	Dir     string
 	// Root is what the stack was loaded from; FS is Dir of it.
 	Root fs.FS
+
+	// isPart is set for a stack loaded as a local part of another.
+	isPart bool
 }
 
 // RiggerBlock is the rigger block of stack.hcl.
@@ -107,10 +110,12 @@ type StackRelease struct {
 	Signers    []string
 }
 
-// StackPart is a stack block of a stack: a published stack of a registry
-// taken as a part (design 7.5). Its releases are named <part>-<release>;
-// the modules of the stack read its outputs as stack.<part>.<output>. A
-// part has no parts of its own.
+// StackPart is a stack block of a stack: a published stack of a registry,
+// or a stack of a local directory (./...), taken as a part. Its releases
+// are named <part>-<release>; the modules of the stack read its outputs as
+// stack.<part>.<output>. A part has no parts of its own. A local part is
+// loaded with the stack from the same root: Address and Locked are nil, and
+// it takes only local modules.
 type StackPart struct {
 	// Name is the label.
 	Name    string
@@ -151,10 +156,12 @@ var releaseName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 const (
 	valuesDir   = "values"
 	examplesDir = "examples"
+	// partsDir holds the local parts of a stack, a directory for each.
+	partsDir = "parts"
 )
 
 // stackDirs are the directories a stack may have.
-var stackDirs = map[string]bool{"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true}
+var stackDirs = map[string]bool{"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true, partsDir: true}
 
 var (
 	stackSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
@@ -175,6 +182,12 @@ var releaseAttrs = map[string]bool{
 // of its local sources (./modules/x, relative to the stack, inside root).
 // A source of a registry is refused until phase 3.
 func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Stack, hcl.Diagnostics) {
+	return loadStack(ctx, root, dir, limits, false)
+}
+
+// loadStack is LoadStack. A stack that is a local part (part) takes the
+// counts of the limits of the load that reads it, and has no parts.
+func loadStack(ctx context.Context, root fs.FS, dir string, limits Limits, part bool) (*Stack, hcl.Diagnostics) {
 	dir = path.Clean(dir)
 
 	fsys, err := fs.Sub(root, dir)
@@ -182,7 +195,7 @@ func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Sta
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Stack not read", Detail: err.Error() + "."}}
 	}
 
-	s := &Stack{Sources: map[string][]byte{}, FS: fsys, Dir: dir, Root: root, Vars: &Module{Sources: map[string][]byte{}}}
+	s := &Stack{Sources: map[string][]byte{}, FS: fsys, Dir: dir, Root: root, Vars: &Module{Sources: map[string][]byte{}}, isPart: part}
 
 	diags := s.readFiles(ctx, fsys, limits)
 	diags = append(diags, duplicateBlocks(s.Outputs, "output")...)
@@ -207,7 +220,9 @@ func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Sta
 		return s, append(diags, tooManyModules(limits.Modules))
 	}
 
-	limits = limits.start()
+	if !part {
+		limits = limits.start()
+	}
 
 	for _, r := range s.Releases {
 		diags = append(diags, s.loadRelease(ctx, root, r, limits)...)
@@ -218,7 +233,11 @@ func LoadStack(ctx context.Context, root fs.FS, dir string, limits Limits) (*Sta
 	}
 
 	for _, p := range s.Parts {
-		diags = append(diags, s.parsePart(p)...)
+		diags = append(diags, s.parsePart(ctx, root, p, limits)...)
+
+		if limits.loaded.over {
+			return s, diags
+		}
 	}
 
 	if s.Metadata != nil && !diags.HasErrors() {
@@ -357,7 +376,7 @@ func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
 
 	return false, &hcl.Diagnostic{
 		Severity: hcl.DiagError, Summary: "Unknown directory",
-		Detail: p + " is not a directory a stack may have: modules/, values/, keys/, examples/, files/.",
+		Detail: p + " is not a directory a stack may have: modules/, parts/, values/, keys/, examples/, files/.",
 	}
 }
 
@@ -375,7 +394,7 @@ func unknownStackFile(p string) hcl.Diagnostics {
 		Severity: hcl.DiagError, Summary: "Unknown file",
 		Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, " +
 			"metadata.hcl, " + LockFile + ", values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
-			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, keys/, examples/ and files/.",
+			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, keys/, examples/ and files/.",
 	}}
 }
 
@@ -745,9 +764,76 @@ func decodePart(b *hcl.Block) (*StackPart, hcl.Diagnostics) {
 	return p, diags
 }
 
-// parsePart parses the source of a part: a published stack of the global
-// registry or of a git repository.
-func (s *Stack) parsePart(p *StackPart) hcl.Diagnostics {
+// isLocalSource reports a source that is a directory of the files the stack
+// was loaded from.
+func isLocalSource(src string) bool {
+	return strings.HasPrefix(src, "./") || strings.HasPrefix(src, "../")
+}
+
+// localDir checks a local source of a block of rng (of a module or of a
+// part): it has no version, lies inside the root, and passes CheckPath. It
+// returns its directory in the root.
+func (s *Stack) localDir(root fs.FS, rng hcl.Range, src, version string) (string, hcl.Diagnostics) {
+	if version != "" {
+		return "", hcl.Diagnostics{errorAt(rng, "Version of a local source",
+			"A local module or part is part of the stack and versioned with it; it has no version.")}
+	}
+
+	dir := path.Join(s.Dir, src)
+	if dir == ".." || strings.HasPrefix(dir, "../") {
+		return "", hcl.Diagnostics{errorAt(rng, "Source outside the root",
+			src+" is outside the files the stack was loaded from.")}
+	}
+
+	if err := CheckPath(root, s.Dir, src); err != nil {
+		return "", hcl.Diagnostics{errorAt(rng, "Invalid source", err.Error()+".")}
+	}
+
+	return dir, nil
+}
+
+// loadLocalPart loads the stack of a part with a local source from the same
+// root, with the limits of the load of the stack. A local part follows the
+// rules of a published one but for its source: it has no parts, and it takes
+// only local modules.
+func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, limits Limits) hcl.Diagnostics {
+	rng := p.Block.DefRange
+
+	if s.isPart {
+		return hcl.Diagnostics{errorAt(rng, "Part of a part",
+			"A part has no parts of its own: parts are one level, a local stack over other stacks.")}
+	}
+
+	dir, diags := s.localDir(root, rng, p.Source, p.Version)
+	if diags.HasErrors() {
+		return diags
+	}
+
+	ps, diags := loadStack(ctx, root, dir, limits, true)
+	p.Stack = ps
+
+	if diags.HasErrors() || limits.loaded.over {
+		return diags
+	}
+
+	for _, r := range ps.Releases {
+		if r.Address != nil {
+			diags = append(diags, errorAt(rng, "Remote module in a local part", fmt.Sprintf(
+				"The module %q of the part names the source %s: a local part takes only local modules; "+
+					"vendor it with norca-federation publish or copy the module into the part.", r.Name, r.Source)))
+		}
+	}
+
+	return diags
+}
+
+// parsePart parses the source of a part: a local directory, loaded with the
+// stack, or a published stack of the global registry or of a git repository.
+func (s *Stack) parsePart(ctx context.Context, root fs.FS, p *StackPart, limits Limits) hcl.Diagnostics {
+	if isLocalSource(p.Source) {
+		return s.loadLocalPart(ctx, root, p, limits)
+	}
+
 	registries, diags := s.Registries()
 	if diags.HasErrors() {
 		return diags
@@ -806,7 +892,7 @@ func (s *Stack) Registries() (map[string]string, hcl.Diagnostics) {
 func (s *Stack) loadRelease(ctx context.Context, root fs.FS, r *StackRelease, limits Limits) hcl.Diagnostics {
 	rng := r.Block.DefRange
 
-	if !strings.HasPrefix(r.Source, "./") && !strings.HasPrefix(r.Source, "../") {
+	if !isLocalSource(r.Source) {
 		registries, diags := s.Registries()
 		if diags.HasErrors() {
 			return diags
@@ -822,19 +908,9 @@ func (s *Stack) loadRelease(ctx context.Context, root fs.FS, r *StackRelease, li
 		return nil
 	}
 
-	if r.Version != "" {
-		return hcl.Diagnostics{errorAt(rng, "Version of a local source",
-			"A local module is part of the stack and versioned with it; it has no version.")}
-	}
-
-	dir := path.Join(s.Dir, r.Source)
-	if dir == ".." || strings.HasPrefix(dir, "../") {
-		return hcl.Diagnostics{errorAt(rng, "Source outside the root",
-			r.Source+" is outside the files the stack was loaded from.")}
-	}
-
-	if err := CheckPath(root, s.Dir, r.Source); err != nil {
-		return hcl.Diagnostics{errorAt(rng, "Invalid source", err.Error()+".")}
+	dir, diags := s.localDir(root, rng, r.Source, r.Version)
+	if diags.HasErrors() {
+		return diags
 	}
 
 	m, diags := loadTree(ctx, root, dir, r.Source, limits, nil)
