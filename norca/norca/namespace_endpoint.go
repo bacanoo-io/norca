@@ -85,7 +85,11 @@ func (n *Namespace) UpsertNamespaces(args *structs.NamespaceUpsertRequest,
 func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply *structs.GenericResponse) error {
 
 	authErr := n.srv.Authenticate(n.ctx, args)
-	args.Region = n.srv.config.AuthoritativeRegion
+	// Norca: in the regional mode every region is its own authoritative
+	// region, so the delete is served by the region it is addressed to.
+	if n.srv.federationConfig() == nil {
+		args.Region = n.srv.config.AuthoritativeRegion
+	}
 	if done, err := n.srv.forward("Namespace.DeleteNamespaces", args, args, reply); done {
 		return err
 	}
@@ -129,8 +133,8 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 		}
 	}
 
-	// Check that the deleting namespaces do not have non-terminal jobs in both
-	// this region and all federated regions
+	// Check that the deleting namespaces do not have non-terminal jobs in this
+	// region and, outside the regional mode, in the other regions.
 	var mErr multierror.Error
 	for _, ns := range args.Namespaces {
 		nonTerminal, err := n.nonTerminalNamespaces(args.AuthToken, ns)
@@ -156,9 +160,11 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 	return nil
 }
 
-// nonTerminalNamespaces returns whether the set of regions in which the
-// namespaces contains non-terminal jobs, checking all federated regions
-// including this one.
+// nonTerminalNamespaces returns the regions in which the namespace contains
+// non-terminal jobs, checking this region and every other region it knows.
+//
+// Norca: in the regional mode each region is its own cluster and decides
+// from its own jobs only: no other region is asked.
 func (n *Namespace) nonTerminalNamespaces(authToken, namespace string) ([]string, error) {
 	regions := n.srv.Regions()
 	thisRegion := n.srv.Region()
@@ -171,6 +177,9 @@ func (n *Namespace) nonTerminalNamespaces(authToken, namespace string) ([]string
 	}
 	if !localTerminal {
 		terminal = append(terminal, thisRegion)
+	}
+	if n.srv.federationConfig() != nil {
+		return terminal, nil
 	}
 
 	for _, region := range regions {

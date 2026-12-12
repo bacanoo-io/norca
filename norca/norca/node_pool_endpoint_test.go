@@ -1233,6 +1233,49 @@ func TestNodePoolEndpoint_DeleteNodePools_NonLocal(t *testing.T) {
 	})
 }
 
+// A failed ListNodes in another region returns the error with the lists found
+// so far in the documented order: the regions with jobs that are not dead
+// first, the regions with nodes second.
+func TestNodePoolRegionsInUse_ErrorReturns(t *testing.T) {
+	ci.Parallel(t)
+
+	// Two regions, each its own authoritative region: the root token of
+	// region1 is unknown in region2.
+	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
+		c.Region = "region1"
+		c.AuthoritativeRegion = "region1"
+	})
+	defer cleanupS1()
+	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
+		c.Region = "region2"
+		c.AuthoritativeRegion = "region2"
+	})
+	defer cleanupS2()
+	TestJoin(t, s1, s2)
+	testutil.WaitForLeader(t, s1.RPC)
+	testutil.WaitForLeader(t, s2.RPC)
+	testutil.WaitForResult(func() (bool, error) {
+		return len(s1.Regions()) == 2, fmt.Errorf("regions %v", s1.Regions())
+	}, func(err error) {
+		t.Fatalf("region1 does not know region2: %v", err)
+	})
+
+	// The pool has a node in region1 and no job.
+	pool := mock.NodePool()
+	index, err := s1.State().LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, s1.State().UpsertNodePools(structs.MsgTypeTestSetup, index+1, []*structs.NodePool{pool}))
+	node := mock.Node()
+	node.NodePool = pool.Name
+	must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, index+2, node))
+
+	endpoint := &NodePool{srv: s1}
+	nonTerminal, nodes, err := endpoint.nodePoolRegionsInUse(root.SecretID, pool.Name)
+	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
+	must.SliceEmpty(t, nonTerminal)
+	must.Eq(t, []string{"region1"}, nodes)
+}
+
 func TestNodePoolEndpoint_ListJobs_ACLs(t *testing.T) {
 	ci.Parallel(t)
 
