@@ -94,13 +94,11 @@ var errFederationWatchRestart = errors.New("the stream of the federation config 
 // the watch notices it only at the next check of the stream (every
 // FederationReconcileInterval, or when its updates end); until then its
 // ordered consumer may reset onto the new stream and deliver an older value
-// of the key, as an old origin's new mirror that has not caught up yet. The
-// watch does not refuse such a pair, because a lower pair can also be a real
-// change of the key: a publish after a value that is no pointer takes the
-// first version of the recorded epoch, or of the epoch 1 without one
-// (federationNextPair), which may be below the last event, and refusing it
-// would hide that change for the rest of the leadership. A consumer orders
-// the events by (epoch, version) and ignores a repeat and a lower pair.
+// of the key, as an old origin's new mirror that has not caught up yet. A
+// publish does not make a lower pair: it never takes a pair at or below the
+// pointer or the history (federationNextPair). The watch emits the pair the
+// key holds and does not refuse a lower one; a consumer orders the events by
+// (epoch, version) and ignores a repeat and a lower pair.
 //
 // Only the goroutine of the retry loop that runs run uses it.
 type federationPointerWatch struct {

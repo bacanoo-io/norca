@@ -628,19 +628,21 @@ func (s *Server) federationCheckEngine(token string) (*rigger.Engine, error) {
 // federationConfigView is what a server reads of its region's copy of
 // fed-config: the pointer on the key current with its revision, or why the
 // value there is no pointer, the epoch the promotion of the origin recorded
-// (0 for none), whether the copy is a mirror, and the pair the next publish
-// takes.
+// (0 for none), the highest pair of its history keys (nil for none), whether
+// the copy is a mirror, and the pair the next publish takes.
 type federationConfigView struct {
 	pointer  *structs.FederationPointer
 	revision uint64
 	invalid  error
 	recorded uint64
+	history  *structs.FederationPair
 	mirror   bool
 	next     structs.FederationPair
 }
 
 // readFederationConfig reads the view of the copy of fed-config js sees. A
-// missing stream is jetstream.ErrStreamNotFound.
+// missing stream is jetstream.ErrStreamNotFound. The highest pair of the
+// history counts only the keys that hold a history entry (federationHistory).
 func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federationConfigView, error) {
 	stream, err := js.Stream(ctx, bus.FederationConfigStream)
 	if err != nil {
@@ -659,26 +661,64 @@ func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federat
 	case err != nil:
 		return nil, err
 	}
-	view.next, err = federationNextPair(view.pointer, view.recorded)
+	keys, _, err := federationHistory(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
+	view.history = federationHighestPair(keys)
+	view.next, err = federationNextPair(view.pointer, view.recorded, view.history)
 	if err != nil {
 		return nil, err
 	}
 	return view, nil
 }
 
+// federationHighestPair returns the highest pair of the history keys, nil
+// without one.
+func federationHighestPair(keys []fedHistoryKey) *structs.FederationPair {
+	var highest *structs.FederationPointer
+	for _, k := range keys {
+		if highest == nil || k.pointer.Compare(*highest) > 0 {
+			highest = &k.pointer
+		}
+	}
+	if highest == nil {
+		return nil
+	}
+	return &structs.FederationPair{Epoch: highest.Epoch, Version: highest.Version}
+}
+
 // federationNextPair is the pair the next publish takes: the version after
 // the pointer's, in the epoch of the pointer or the recorded epoch of the
 // promotion when that is higher (a promotion whose raise of the pointer is
 // still to come); without a pointer the first version of the recorded epoch,
-// or of the epoch 1 when none is recorded.
-func federationNextPair(pointer *structs.FederationPointer, recorded uint64) (structs.FederationPair, error) {
-	if pointer == nil {
-		return structs.FederationPair{Epoch: max(recorded, 1), Version: 1}, nil
+// or of the epoch 1 when none is recorded. It is never at or below history,
+// the highest pair of the history keys (nil for none), and is then the
+// version after it: a pointer that is gone (a value that is no pointer, a
+// deleted or purged key) or lower than the history must not lead a publish
+// below the versions published, onto a pair whose history key exists.
+func federationNextPair(pointer *structs.FederationPointer, recorded uint64, history *structs.FederationPair) (structs.FederationPair, error) {
+	next := structs.FederationPair{Epoch: max(recorded, 1), Version: 1}
+	if pointer != nil {
+		if pointer.Version == math.MaxUint64 {
+			return structs.FederationPair{}, fmt.Errorf("the version %d of the pointer can't be raised", pointer.Version)
+		}
+		next = structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}
 	}
-	if pointer.Version == math.MaxUint64 {
-		return structs.FederationPair{}, fmt.Errorf("the version %d of the pointer can't be raised", pointer.Version)
+	if history == nil || federationPairCompare(next, *history) > 0 {
+		return next, nil
 	}
-	return structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}, nil
+	if history.Version == math.MaxUint64 {
+		return structs.FederationPair{}, fmt.Errorf("the version %d of the history can't be raised", history.Version)
+	}
+	return structs.FederationPair{Epoch: history.Epoch, Version: history.Version + 1}, nil
+}
+
+// federationPairCompare orders two pairs as FederationPointer.Compare does:
+// by epoch, then by version.
+func federationPairCompare(a, b structs.FederationPair) int {
+	return structs.FederationPointer{Epoch: a.Epoch, Version: a.Version}.Compare(
+		structs.FederationPointer{Epoch: b.Epoch, Version: b.Version})
 }
 
 // errFederationNotLeading refuses a publish on a server that no longer leads
@@ -698,8 +738,8 @@ var errFederationObjectReplaced = errors.New("the object of the published pointe
 // old origin, or the regions or the allowed kinds changed, so the package
 // was not checked for the block that holds now. It is called before the
 // writes and again right before the pointer, so the refusal says that no
-// version was published: an object may have been written, which the pruning
-// removes.
+// version was published: an object may have been written (federationWrite.write
+// says how long it stays).
 func (s *Server) federationBlockUnchanged(cfg *config.FederationConfig) error {
 	now := s.federationConfig()
 	switch {
@@ -745,10 +785,17 @@ type federationWrite struct {
 // names, then the pointer on the key current with the revision read before
 // (created when there was none), then the history entry on the key of its
 // pair. The history key is written only after the pointer: no history key
-// may exist for a pair that lost a race for the pointer. A failed history
-// write after the pointer is returned as historyErr; the version is
-// published. An object written for a pointer that is then refused stays,
-// and the pruning removes it.
+// may exist for a pair that lost a race for the pointer. It is only created,
+// never overwritten: a history key of the pair that exists already (a value
+// there that is no history entry, which the next pair does not count) is kept
+// and reported. A failed history write after the pointer is returned as
+// historyErr; the version is published.
+//
+// An object written for a pointer that is then refused stays. It carries the
+// pair the publish took, the next one, so the pruning keeps it among the
+// newest ten versions until ten newer ones exist; a publish again of the same
+// pair and digest overwrites it, and one with another digest leaves it beside
+// its own object until then.
 //
 // What the revision check of the pointer does not cover: the object is
 // written before it, under a name that the pair and the digest make. The
@@ -818,9 +865,13 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 	key := structs.FederationHistoryKey(w.pointer.Epoch, w.pointer.Version)
 	data, err := json.Marshal(w.entry)
 	if err == nil {
-		_, err = kv.Put(ctx, key, data)
+		_, err = kv.Create(ctx, key, data)
 	}
-	if err != nil {
+	switch {
+	case errors.Is(err, jetstream.ErrKeyExists):
+		return written, fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and was kept: %w",
+			w.pointer.Epoch, w.pointer.Version, key, err), nil
+	case err != nil:
 		return written, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err), nil
 	}
 	return written, nil, nil

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -580,6 +581,160 @@ func TestFederationCurrent_InvalidPointer(t *testing.T) {
 	must.SliceEmpty(t, current.Warnings)
 }
 
+// The next pair is never at or below the history: after 1.1 and 1.2, a value
+// on current that is no pointer, and later a deleted key, leave the next pair
+// after the highest history key, 1.3 and then 1.4, not 1.1; the publishes of
+// those pairs pass, and the history keys written before stay as they were.
+func TestFederationCurrent_NextAfterHistory(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	js := federationJS(t, s)
+	kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+	must.NoError(t, err)
+	key := newFedTestKey(t)
+	publish := func(t *testing.T, pair structs.FederationPair) {
+		t.Helper()
+		envelope, digest := fedTestPackage(t, fedPackageFiles(fmt.Sprintf("v%d.%d", pair.Epoch, pair.Version), ""), ".", pair, key)
+		_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
+		must.NoError(t, err, must.Sprintf("publishing %v", pair))
+	}
+	publish(t, structs.FederationPair{Epoch: 1, Version: 1})
+	publish(t, structs.FederationPair{Epoch: 1, Version: 2})
+	before, err := kv.Get(t.Context(), structs.FederationHistoryKey(1, 1))
+	must.NoError(t, err)
+
+	for _, tc := range []struct {
+		name  string
+		clear func(t *testing.T)
+		next  structs.FederationPair
+	}{
+		{name: "a value that is no pointer", next: structs.FederationPair{Epoch: 1, Version: 3}, clear: func(t *testing.T) {
+			_, err := kv.Put(t.Context(), structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+			must.NoError(t, err)
+		}},
+		{name: "a deleted key", next: structs.FederationPair{Epoch: 1, Version: 4}, clear: func(t *testing.T) {
+			must.NoError(t, kv.Delete(t.Context(), structs.FederationCurrentKey))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.clear(t)
+			current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.Nil(t, current.Pointer)
+			must.Eq(t, tc.next, current.Next)
+
+			publish(t, tc.next)
+			after, err := kv.Get(t.Context(), structs.FederationHistoryKey(1, 1))
+			must.NoError(t, err)
+			must.Eq(t, before.Revision(), after.Revision())
+			must.True(t, bytes.Equal(before.Value(), after.Value()))
+		})
+	}
+
+	history, err := fedHistory(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Len(t, 4, history.Items)
+	for i, item := range history.Items {
+		must.Eq(t, structs.FederationPair{Epoch: 1, Version: uint64(4 - i)}, item.Pair)
+	}
+}
+
+// federationNextPair takes the version after the pointer's, in the recorded
+// epoch when that is higher, and never a pair at or below the highest pair of
+// the history.
+func TestFederationNextPair(t *testing.T) {
+	ci.Parallel(t)
+
+	pointer := func(epoch, version uint64) *structs.FederationPointer {
+		return &structs.FederationPointer{Epoch: epoch, Version: version}
+	}
+	pair := func(epoch, version uint64) *structs.FederationPair {
+		return &structs.FederationPair{Epoch: epoch, Version: version}
+	}
+	for _, tc := range []struct {
+		name     string
+		pointer  *structs.FederationPointer
+		recorded uint64
+		history  *structs.FederationPair
+		want     structs.FederationPair
+		err      string
+	}{
+		{name: "nothing", want: structs.FederationPair{Epoch: 1, Version: 1}},
+		{name: "a recorded epoch", recorded: 2, want: structs.FederationPair{Epoch: 2, Version: 1}},
+		{name: "a pointer", pointer: pointer(1, 3), history: pair(1, 3), want: structs.FederationPair{Epoch: 1, Version: 4}},
+		{name: "a promotion still to raise the pointer", pointer: pointer(1, 3), recorded: 2, history: pair(1, 3),
+			want: structs.FederationPair{Epoch: 2, Version: 4}},
+		{name: "no pointer after versions", history: pair(1, 5), want: structs.FederationPair{Epoch: 1, Version: 6}},
+		{name: "no pointer in a promoted epoch", recorded: 3, history: pair(3, 2), want: structs.FederationPair{Epoch: 3, Version: 3}},
+		{name: "a recorded epoch above the history", recorded: 3, history: pair(2, 7), want: structs.FederationPair{Epoch: 3, Version: 1}},
+		{name: "a pointer below the history", pointer: pointer(1, 2), history: pair(1, 5), want: structs.FederationPair{Epoch: 1, Version: 6}},
+		{name: "the pointer's version can't be raised", pointer: pointer(1, math.MaxUint64), err: "can't be raised"},
+		{name: "the history's version can't be raised", history: pair(1, math.MaxUint64), err: "can't be raised"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := federationNextPair(tc.pointer, tc.recorded, tc.history)
+			if tc.err != "" {
+				must.ErrorContains(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tc.want, got)
+		})
+	}
+}
+
+// The history key of a pair is written only when it does not exist: a write
+// whose history key exists keeps the entry there and returns the history
+// error, the version being published. After the pruning purged the key, the
+// next write of it passes.
+func TestFederationWrite_HistoryCreateOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _ := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	js := federationJS(t, s)
+	ctx := t.Context()
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
+	must.NoError(t, err)
+
+	d := pruneDigest("h")
+	pointer := structs.FederationPointer{Epoch: 1, Version: 1, Digest: d, Object: structs.FederationObjectName(1, 1, d)}
+	historyKey := structs.FederationHistoryKey(1, 1)
+	entry := func(message string) structs.FederationHistoryEntry {
+		return structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: message, Time: time.Now().UTC()}
+	}
+	existing, err := json.Marshal(entry("the existing entry"))
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, historyKey, existing)
+	must.NoError(t, err)
+
+	w := federationWrite{js: js, pointer: pointer, envelope: []byte("package"), entry: entry("the new entry")}
+	written, historyErr, err := w.write(ctx)
+	must.NoError(t, err)
+	must.Positive(t, written)
+	must.ErrorIs(t, historyErr, jetstream.ErrKeyExists)
+	must.ErrorContains(t, historyErr, historyKey)
+	got, err := kv.Get(ctx, historyKey)
+	must.NoError(t, err)
+	must.True(t, bytes.Equal(existing, got.Value()), must.Sprintf("history entry %s", got.Value()))
+
+	// The pruning purges by subject: a key so purged is written again.
+	for _, k := range []string{structs.FederationCurrentKey, historyKey} {
+		must.NoError(t, configStream.Purge(ctx, jetstream.WithPurgeSubject(federationKeyPrefix+k)))
+	}
+	written, historyErr, err = w.write(ctx)
+	must.NoError(t, err)
+	must.Positive(t, written)
+	must.NoError(t, historyErr)
+	got, err = kv.Get(ctx, historyKey)
+	must.NoError(t, err)
+	var stored structs.FederationHistoryEntry
+	must.NoError(t, json.Unmarshal(got.Value(), &stored))
+	must.Eq(t, "the new entry", stored.Message)
+}
+
 // Reading needs federation read, the origin check federation publish.
 func TestFederationEndpoint_ACL(t *testing.T) {
 	ci.Parallel(t)
@@ -863,8 +1018,8 @@ func TestFederationPublish_SameObjectInTheWindow(t *testing.T) {
 // checked for change. Right before its writes the publish reads the block
 // again and refuses with a conflict, writing nothing: no object, the pointer
 // and the history as they were. A reload between the object and the pointer
-// is caught by the check right before the pointer: the object stays (the
-// pruning removes it), the pointer and the history are as they were.
+// is caught by the check right before the pointer: the object stays, the
+// pointer and the history are as they were.
 func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 	ci.Parallel(t)
 
@@ -928,8 +1083,9 @@ func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 
 			_, err = store.GetBytes(t.Context(), object2)
 			if tc.step == "pointer" {
-				// The object of the refused pointer stays until the pruning;
-				// removed here, so the next case starts without it.
+				// The object of the refused pointer stays (federationWrite.write
+				// says how long); removed here, so the next case starts
+				// without it.
 				must.NoError(t, err)
 				must.NoError(t, store.Delete(t.Context(), object2))
 			} else {
