@@ -532,21 +532,36 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 			"no signature of the package by the public keys given signs its digest %s for the version %s", digest, version)
 	}
 
-	warnings, err := checkFederationRegions(ctx, eng, st, cfg)
+	warnings, err := s.checkFederationRegions(ctx, args.AuthToken, archive, st, cfg)
 	if err != nil {
 		return nil, nil, err
 	}
 	return signers, warnings, nil
 }
 
+// federationCheck is the check of a configuration package in the
+// federation of cfg: the fields of Norca's API types, with the object kinds
+// the federation allows besides the configuration ones. Without a
+// federation block (one removed by a reload) no other kind is allowed.
+func federationCheck(cfg *config.FederationConfig) rigger.FederationCheck {
+	var allowed []string
+	if cfg != nil {
+		allowed = slices.Clone(cfg.AllowedKinds)
+	}
+	return rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: allowed}}
+}
+
 // checkFederationRegions checks that the stack is a configuration package in
 // every region of the federation (rigger.Engine.CheckFederationStack), with
 // the values of the region's file regions/<region>.vars.hcl, or none when
-// the stack has no file of the region. The errors of every region are
-// returned together, each with its region, and so are the warnings; a file
-// of regions/ that no region reads is a warning too.
-func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.Stack, cfg *config.FederationConfig) ([]string, error) {
-	check := rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: slices.Clone(cfg.AllowedKinds)}}
+// the stack has no file of the region, and evaluated in that region
+// (rigger.region), as the region's federation run evaluates it. The errors
+// of every region are returned together, each with its region, and so are
+// the warnings; a file of regions/ that no region reads is a warning too.
+func (s *Server) checkFederationRegions(ctx context.Context, token string, archive []byte, st *rigger.Stack,
+	cfg *config.FederationConfig) ([]string, error) {
+
+	check := federationCheck(cfg)
 	var refused, warnings []string
 	for _, region := range cfg.Regions {
 		values, err := federationRegionValues(st, region)
@@ -554,7 +569,10 @@ func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.
 			refused = append(refused, fmt.Sprintf("region %s: %v", region, err))
 			continue
 		}
-		diags := eng.CheckFederationStack(ctx, st, values, check)
+		diags, err := s.checkFederationRegion(ctx, token, archive, region, values, check)
+		if err != nil {
+			return nil, err
+		}
 		if diags.HasErrors() {
 			refused = append(refused, fmt.Sprintf("region %s: %s", region, diagsText(diags)))
 			continue
@@ -573,6 +591,27 @@ func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.
 		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the package is refused: listing %s: %v", federationRegionsDir, err)
 	}
 	return append(warnings, unread...), nil
+}
+
+// checkFederationRegion checks the stack of the archive as a configuration
+// package in one region: loaded by an engine of that region
+// (rigger.WithRegion), so that rigger.region is the region's, and evaluated
+// with the values of its region file. The error is one of the engine; the
+// stack's own refusals are the diagnostics.
+func (s *Server) checkFederationRegion(ctx context.Context, token string, archive []byte, region string, values rigger.Values,
+	check rigger.FederationCheck) (hcl.Diagnostics, error) {
+
+	eng, err := s.federationCheckEngine(token, rigger.WithRegion(region))
+	if err != nil {
+		return nil, err
+	}
+	defer closeRiggerEngine(eng)
+
+	st, diags := eng.LoadStackFiles(ctx, archive)
+	if diags.HasErrors() {
+		return diags, nil
+	}
+	return eng.CheckFederationStack(ctx, st, values, check), nil
 }
 
 // federationUnreadRegionFiles warns of each entry of regions/ of the stack
@@ -617,18 +656,19 @@ func federationRegionValues(st *rigger.Stack, region string) (rigger.Values, err
 // evaluating in a process of its own (riggerChildEvaluation), so that the
 // stack of a publisher never runs in the server's process. It has no
 // releases, secrets, store or fetcher: a check reads nothing of them, and a
-// package fetches nothing.
-func (s *Server) federationCheckEngine(token string) (*rigger.Engine, error) {
+// package fetches nothing. The options more are added last.
+func (s *Server) federationCheckEngine(token string, more ...rigger.Option) (*rigger.Engine, error) {
 	h := &riggerHosts{srv: s, token: token}
 	opts := append([]rigger.Option{
 		rigger.WithLimits(riggerLimits(s.config.RiggerEvaluationSteps)),
 		rigger.WithLogger(slog.New(&hclogHandler{logger: s.logger.Named("rigger")})),
 	}, riggerEvaluationOptions()...)
-	return rigger.New(append(opts,
+	opts = append(opts,
 		rigger.WithCluster(riggerCluster{h}),
 		rigger.WithServiceInspector(riggerServiceInspector(h)),
 		s.riggerChildEvaluation(),
-	)...)
+	)
+	return rigger.New(append(opts, more...)...)
 }
 
 // federationConfigView is what a server reads of its region's copy of

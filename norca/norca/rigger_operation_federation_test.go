@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"cmp"
 	"fmt"
 	"net/http"
 	"strings"
@@ -177,6 +178,9 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 	named := federation
 	named.region = "us"
 
+	namedOwn := federation
+	namedOwn.region = fedRunRegion
+
 	other := federation
 	other.name = "other"
 
@@ -186,10 +190,16 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 	withJob := federation
 	withJob.job = true
 
+	// Files no stack loads from: what is refused with them is refused
+	// before the stack is loaded.
+	unloadable := []byte("not an archive")
+
 	tests := []struct {
 		name       string
 		srv        *Server
 		stack      fedRunStack
+		files      []byte // instead of the archive of stack
+		namespace  string // of the request; that of stack when empty
 		federation bool
 		object     string
 		err        string // empty: the plan is made
@@ -197,9 +207,18 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 		{name: "the stack federation", srv: fed, stack: federation, federation: true},
 		{name: "a package object", srv: fed, stack: federation, federation: true, object: "1.2-sha256:" + strings.Repeat("ab", 32)},
 		{name: "a region named", srv: fed, stack: named, federation: true, err: "a federation stack names no region"},
+		{name: "the own region named", srv: fed, stack: namedOwn, federation: true, err: "a federation stack names no region"},
 		{name: "another stack", srv: fed, stack: other, federation: true, err: `stack "federation"`},
 		{name: "another namespace", srv: fed, stack: inDefault, federation: true, err: `namespace "norca-system"`},
+		{
+			name: "another namespace before the load", srv: fed, files: unloadable, namespace: structs.DefaultNamespace,
+			federation: true, err: `namespace "norca-system"`,
+		},
 		{name: "no federation", srv: plain, stack: federation, federation: true, err: "this region is in no federation"},
+		{
+			name: "no federation before the load", srv: plain, files: unloadable, namespace: federationStackNamespace,
+			federation: true, err: "this region is in no federation",
+		},
 		{name: "a job", srv: fed, stack: withJob, federation: true, err: "Kind not allowed in a configuration package"},
 		{name: "not a package object", srv: fed, stack: federation, federation: true, object: "x", err: `"x"`},
 		{name: "a package object without federation", srv: fed, stack: federation, object: "1.2-sha256:ab", err: "only with a federation run"},
@@ -208,8 +227,15 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := fedRunRequest(t, tt.srv, tt.stack, tt.stack.namespace)
-			req.Federation, req.FederationObject = tt.federation, tt.object
+			namespace := cmp.Or(tt.namespace, tt.stack.namespace)
+
+			req := RiggerStackRequest{
+				Files: tt.files, Federation: tt.federation, FederationObject: tt.object,
+				WriteRequest: structs.WriteRequest{Region: tt.srv.Region(), Namespace: namespace},
+			}
+			if req.Files == nil {
+				req.Files = tt.stack.archive(t)
+			}
 
 			var resp RiggerStackPlanResponse
 
@@ -284,4 +310,12 @@ func TestRiggerStack_FederationRunStatusAndApply(t *testing.T) {
 	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
 
 	must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
+	must.Eq(t, federationStackName, op.Spec.Stack)
+
+	releases := make([]string, 0, len(op.Status.Plan))
+	for _, r := range op.Status.Plan {
+		releases = append(releases, r.Namespace+"/"+r.Release)
+	}
+
+	must.Eq(t, []string{federationStackNamespace + "/ns"}, releases)
 }

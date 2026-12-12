@@ -369,6 +369,10 @@ func TestFederationPublish_Refusals(t *testing.T) {
 	withRegionFile["variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"enable_worker\" {\n  default = false\n}\n")}
 	withRegionFile["regions/us.vars.hcl"] = &fstest.MapFile{Data: []byte("enable_worker = true\n")}
 
+	// Each region is checked with its own rigger.region, as its run
+	// evaluates it.
+	byRegion := fedPackageFiles("refused", "\nmodule \"worker\" {\n  source  = \"./modules/web\"\n  enabled = rigger.region == \"us\"\n}\n")
+
 	notAtRoot := fstest.MapFS{}
 	for name, f := range plain {
 		notAtRoot["s/"+name] = f
@@ -390,6 +394,11 @@ func TestFederationPublish_Refusals(t *testing.T) {
 			name: "a job in one region",
 			req:  func() *structs.FederationPublishRequest { return signed(withRegionFile) },
 			want: "region us",
+		},
+		{
+			name: "a job in the region us by rigger.region",
+			req:  func() *structs.FederationPublishRequest { return signed(byRegion) },
+			want: "region us: ",
 		},
 		{
 			name: "a remote source",
@@ -1204,6 +1213,25 @@ func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 
 	// With the block as it was, the same publish passes.
 	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
+	must.NoError(t, err)
+}
+
+// A package that branches on rigger.region without leaving a configuration
+// package in any region passes: each region is checked with its own region.
+func TestFederationPublish_BranchOnRegion(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion, "us"})
+	key := newFedTestKey(t)
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+
+	files := fedPackageFiles("branch", "")
+	files["modules/ns/team.namespace.hcl"] = &fstest.MapFile{
+		Data: []byte("namespace \"team\" {\n  description = rigger.region == \"us\" ? \"the team in us\" : \"the team\"\n}\n"),
+	}
+	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+
+	_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)
 }
 
