@@ -19,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -1036,6 +1037,290 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 	})
 }
 
+// unknownEpochLogMessage is the constant message of an origin that raises its
+// epoch while a listed region does not answer; the regions are a field.
+const unknownEpochLogMessage = "the epoch of a listed region is unknown, raising above the epochs that answered"
+
+// moveBackFederation is a federation of eu, us and ap whose origin moved from
+// eu to us while the copy of us was held at 1.3 (startMoveBack).
+type moveBackFederation struct {
+	p       *federationPKI
+	regions []string
+	servers map[string]*Server
+	js      map[string]jetstream.JetStream
+	logs    federationLogs
+	// last is the pointer eu published last, at 1.5.
+	last structs.FederationPointer
+}
+
+// moveOrigin reloads the server of region with the block naming origin.
+func (f *moveBackFederation) moveOrigin(t *testing.T, region, origin string) {
+	t.Helper()
+	cfg := f.servers[region].GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: origin, Regions: f.regions}
+	must.NoError(t, f.servers[region].Reload(cfg))
+}
+
+// waitPointer waits until the copy of fed-config of each region holds want.
+func (f *moveBackFederation) waitPointer(t *testing.T, want structs.FederationPointer, regions ...string) {
+	t.Helper()
+	raw, err := json.Marshal(want)
+	must.NoError(t, err)
+	waitFederation(t, func() error {
+		for _, region := range regions {
+			got, err := readFederationPointer(t.Context(), f.js[region])
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			if !bytes.Equal(raw, got) {
+				return fmt.Errorf("%s: pointer %s, want %s", region, got, raw)
+			}
+		}
+		return nil
+	})
+}
+
+// waitMirrorsOf waits until the packages and the config of each region are
+// mirrors of the origin's.
+func (f *moveBackFederation) waitMirrorsOf(t *testing.T, origin string, regions ...string) {
+	t.Helper()
+	want := "$JS." + bus.FederationDomain(origin) + ".API"
+	waitFederation(t, func() error {
+		for _, region := range regions {
+			for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+				prefix, _, err := mirrorOf(t.Context(), f.js[region], name)
+				if err != nil {
+					return fmt.Errorf("%s: %w", region, err)
+				}
+				if prefix != want {
+					return fmt.Errorf("%s: %s mirrors %s, want %s", region, name, prefix, want)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// waitRaised waits until eu, the origin again, records the epoch 3 on its
+// config and its capacity source, the version 5 on its capacity source, and
+// holds the pointer 1.5 raised to 3.5. It returns that pointer.
+func (f *moveBackFederation) waitRaised(t *testing.T) structs.FederationPointer {
+	t.Helper()
+	raised := f.last
+	raised.Epoch = 3
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "3" {
+			return fmt.Errorf("eu: config metadata %v", meta)
+		}
+		meta, err = federationStreamMeta(t.Context(), f.js["eu"], bus.FederationCapacityStream("eu"))
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "3" || meta[bus.MetaFederationVersion] != "5" {
+			return fmt.Errorf("eu: capacity metadata %v", meta)
+		}
+		return nil
+	})
+	f.waitPointer(t, raised, "eu")
+	return raised
+}
+
+// startMoveBack starts eu, us and ap with the origin eu and moves the origin
+// to us while the copy of us is held at 1.3, as in
+// TestFederationOrigin_GateWaitsForVersion: eu publishes 1.1 to 1.3, us takes
+// over and promotes its copy to 2.3, eu publishes 1.4 and 1.5, then eu and
+// ap name us too. eu keeps its sources and logs that us is behind; ap mirrors
+// us.
+func startMoveBack(t *testing.T) *moveBackFederation {
+	t.Helper()
+	regions := []string{"eu", "us", "ap"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions, "ap": regions}
+	p := newFederationPKI(t)
+	servers := startFederationRegionListsOpts(t, p, "eu", lists, logs.capture)
+	f := &moveBackFederation{p: p, regions: regions, servers: servers, js: federationJSByRegion(t, servers), logs: logs}
+	waitFederationStreams(t, servers, f.js, "eu", regions)
+
+	publish := func(region string, epoch uint64, versions ...uint64) {
+		t.Helper()
+		for _, want := range versions {
+			f.last = writeFederationVersion(t, f.js[region])
+			must.Eq(t, structs.FederationPair{Epoch: epoch, Version: want},
+				structs.FederationPair{Epoch: f.last.Epoch, Version: f.last.Version})
+		}
+	}
+	publish("eu", 1, 1, 2, 3)
+	f.waitPointer(t, f.last, "us", "ap")
+
+	// us takes over at 1.3 and promotes its copy to 2.3.
+	f.moveOrigin(t, "us", "us")
+	promoted := f.last
+	promoted.Epoch = 2
+	f.waitPointer(t, promoted, "us")
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(t.Context(), f.js["us"], bus.FederationCapacityStream("us"))
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "2" || meta[bus.MetaFederationVersion] != "3" {
+			return fmt.Errorf("us: capacity metadata %v", meta)
+		}
+		return nil
+	})
+
+	// eu, still its own origin, publishes 1.4 and 1.5, then names us: us is
+	// behind, so eu keeps its sources and says why.
+	publish("eu", 1, 4, 5)
+	f.moveOrigin(t, "eu", "us")
+	f.moveOrigin(t, "ap", "us")
+	waitFederation(t, func() error {
+		if len(logs.lines("eu", "[ERROR]", behindLogMessage)) > 0 {
+			return nil
+		}
+		if _, _, err := mirrorOf(t.Context(), f.js["eu"], bus.FederationConfigStream); err == nil {
+			return errors.New("eu discarded its config at version 5 for us at version 3")
+		}
+		return errors.New("eu logged no error for the version of us")
+	})
+	f.waitMirrorsOf(t, "us", "ap")
+	f.waitPointer(t, promoted, "ap")
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+		stream, err := f.js["eu"].Stream(t.Context(), name)
+		must.NoError(t, err)
+		must.Nil(t, stream.CachedInfo().Config.Mirror, must.Sprintf("eu discarded %s", name))
+	}
+	return f
+}
+
+// subscribePromotions subscribes to the Federation topic of the server.
+func subscribePromotions(t *testing.T, s *Server) *stream.Subscription {
+	t.Helper()
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics: map[structs.Topic][]string{structs.TopicFederation: {"*"}},
+	})
+	must.NoError(t, err)
+	t.Cleanup(sub.Unsubscribe)
+	return sub
+}
+
+// mustNoPromotionEvent fails when the subscription delivers a
+// FederationOriginPromoted within d; the other events of the topic are
+// skipped.
+func mustNoPromotionEvent(t *testing.T, sub *stream.Subscription, d time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), d)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		if err != nil {
+			must.ErrorIs(t, err, context.DeadlineExceeded)
+			return
+		}
+		for _, ev := range events.Events {
+			if ev.Type == structs.TypeFederationOriginPromoted {
+				t.Fatalf("a second promotion event: %s %+v", ev.Key, ev.Payload)
+			}
+		}
+	}
+}
+
+// The origin moves back to an old origin that kept its sources: eu, at 1.5,
+// takes the role back from us, at 2.3. eu raises its epoch above every epoch
+// it knows, to 3: it records it, rewrites current to 3.5, reports it on its
+// capacity source and emits one FederationOriginPromoted. us, now an old
+// origin, discards its sources once 3.5 is at least its 2.3, ap mirrors eu
+// again, and the next publish on eu is 3.6.
+func TestFederationOrigin_MoveBack(t *testing.T) {
+	f := startMoveBack(t)
+	sub := subscribePromotions(t, f.servers["eu"])
+
+	// us and ap name eu before eu does, so eu reaches both once it leads.
+	f.moveOrigin(t, "us", "eu")
+	f.moveOrigin(t, "ap", "eu")
+	f.moveOrigin(t, "eu", "eu")
+	raised := f.waitRaised(t)
+
+	ev, payload := waitFederationEvent(t, sub, structs.TypeFederationOriginPromoted, func(*structs.FederationEvent) bool { return true })
+	must.Eq(t, "eu", ev.Key)
+	must.Eq(t, "eu", payload.Region)
+	must.Eq(t, uint64(3), payload.Epoch)
+	must.NotNil(t, payload.Pointer)
+	must.Eq(t, raised, *payload.Pointer)
+
+	f.waitMirrorsOf(t, "eu", "us", "ap")
+	f.waitPointer(t, raised, "us", "ap")
+
+	next := writeFederationVersion(t, f.js["eu"])
+	must.Eq(t, structs.FederationPair{Epoch: 3, Version: 6}, structs.FederationPair{Epoch: next.Epoch, Version: next.Version})
+	f.waitPointer(t, next, "us", "ap")
+
+	// Nothing raises the epoch again.
+	for _, s := range f.servers {
+		s.signalFederationReconcile()
+	}
+	mustNoPromotionEvent(t, sub, 3*time.Second)
+	meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
+	must.Eq(t, "3", meta[bus.MetaFederationPromotionNotified])
+}
+
+// The move back while ap is down: eu raises its epoch above the epochs that
+// answered, us's 2, and logs once, as a warning naming ap, that the epoch of
+// a listed region is unknown. Once ap is back on its store, it mirrors eu,
+// every version published reaches it, and nothing raises the epoch again.
+func TestFederationOrigin_MoveBackRegionDown(t *testing.T) {
+	f := startMoveBack(t)
+	ap := f.servers["ap"]
+	store := ap.config.Bus.StoreDir
+	must.NoError(t, ap.Shutdown())
+
+	mark := f.logs.mark("eu")
+	f.moveOrigin(t, "us", "eu")
+	f.moveOrigin(t, "eu", "eu")
+	raised := f.waitRaised(t)
+	warnings := f.logs.linesSince("eu", mark, "[WARN]", unknownEpochLogMessage)
+	must.SliceLen(t, 1, warnings)
+	must.StrContains(t, warnings[0], `regions=["ap"]`)
+	f.waitMirrorsOf(t, "eu", "us")
+	f.waitPointer(t, raised, "us")
+
+	// ap comes back on its store, naming eu.
+	back := startFederationServer(t, f.p, "ap", &config.FederationConfig{Origin: "eu", Regions: f.regions},
+		f.logs.capture, func(c *Config) { c.Bus.StoreDir = store })
+	TestJoin(t, f.servers["eu"], back)
+	f.servers["ap"] = back
+	f.js["ap"] = federationJS(t, back)
+	f.waitMirrorsOf(t, "eu", "ap")
+	f.waitPointer(t, raised, "ap")
+
+	next := writeFederationVersion(t, f.js["eu"])
+	must.Eq(t, structs.FederationPair{Epoch: 3, Version: 6}, structs.FederationPair{Epoch: next.Epoch, Version: next.Version})
+	f.waitPointer(t, next, "us", "ap")
+	waitFederation(t, func() error {
+		for version := uint64(1); version <= 5; version++ {
+			name := structs.FederationObjectName(1, version, f.last.Digest)
+			if _, err := readFederationObject(t.Context(), f.js["ap"], name); err != nil {
+				return fmt.Errorf("ap: object %s: %w", name, err)
+			}
+		}
+		_, err := readFederationObject(t.Context(), f.js["ap"], next.Object)
+		return err
+	})
+
+	waitFederationPasses(t, f.servers["eu"], 3)
+	must.SliceLen(t, 1, f.logs.linesSince("eu", mark, "[WARN]", unknownEpochLogMessage))
+	meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
+}
+
 // A new origin that promoted a copy at the version of the old origin's
 // pointer opens the gate in the first pass that sees its epoch above, and so
 // does one at a version above. A version below, none (a new origin without a
@@ -1125,9 +1410,6 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	must.False(t, gate())
 	must.Eq(t, 1, errorLines(behindLogMessage))
 	behindFields(t, lastErrorLine(behindLogMessage), "eu", 2, 3)
-	// Moving the origin back is no way out: the old origin of the other
-	// region would wait for it forever, so the log does not advise it.
-	must.Eq(t, 0, errorLines("origin back"))
 	// No version: the new origin is at version 0.
 	setMeta("2", "")
 	must.False(t, gate())

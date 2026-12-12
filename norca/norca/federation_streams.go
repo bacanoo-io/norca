@@ -112,8 +112,11 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 // packages and the bucket of the config when the region is the origin, the
 // capacity and registry stream of the region always. In the origin, a mirror
 // of the packages or the config is promoted (ensureFederationOriginStream),
-// the packages first; once both are sources, every pass finishes a promotion
-// that a crash interrupted (finishFederationPromotion). A capacity or
+// the packages first, and a config that is a source already gets an epoch
+// above every epoch the listed regions report when the region takes the
+// origin back (raiseFederationEpochIfBack); once both are sources, every pass
+// finishes a promotion that a crash interrupted, or a raise
+// (finishFederationPromotion). A capacity or
 // registry stream of the region that is a mirror is left alone and logged.
 //
 // Every other stream of the list is a mirror of the stream of its source's
@@ -189,7 +192,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 			}
 		case isFederationOriginStream(spec.Name):
 			if originErr == nil {
-				originErr = s.ensureFederationOriginStream(ctx, js, spec, replicas)
+				originErr = s.ensureFederationOriginStream(ctx, js, cfg, spec, replicas)
 			}
 		default:
 			_, err := ensureFederationSource(ctx, js, spec, replicas)
@@ -1127,7 +1130,9 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 //     pointer, or 0 when this region holds no valid pointer.
 //
 // The epoch is above only once the new origin has promoted a copy of this
-// region's config (federationPromotionEpoch raises the epoch it finds), so
+// region's config (federationPromotionEpoch raises the epoch it finds), or,
+// an old origin taking the role back, raised its epoch above this region's
+// (raiseFederationEpochIfBack), so
 // the sources, which may be the only authoritative copy, are kept while the
 // block names a region by mistake, or one with a mirror behind its source, or
 // with no mirror. A new origin with no mirror at all still makes fresh
@@ -1556,12 +1561,20 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 // first pointer, federationPromotionEpoch, in its metadata in the same update,
 // so it is recorded before anything else is written.
 //
+// A config that is a source already may be that of an old origin taking the
+// role back: raiseFederationEpochIfBack raises its epoch above every epoch the
+// listed regions report, in every pass.
+//
 // A new origin with no mirror at all makes fresh sources, the config at epoch
 // 1; the old origin keeps its own sources then, as long as it holds a pointer
 // (oldOriginMayDiscard). Checking a region before it becomes the origin is a
 // procedure of a later phase (origin check).
-func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, spec bus.FederationStreamSpec, replicas int) error {
+func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, spec bus.FederationStreamSpec, replicas int) error {
 	stream, err := ensureFederationSource(ctx, js, spec, replicas)
+	if err == nil && spec.Name == bus.FederationConfigStream {
+		_, err = s.raiseFederationEpochIfBack(ctx, js, cfg, stream)
+		return err
+	}
 	if !errors.Is(err, errFederationMirror) {
 		return err
 	}
@@ -1616,10 +1629,114 @@ func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jets
 	return epoch + 1, nil
 }
 
+// raiseFederationEpochIfBack raises the epoch of the origin's config, which
+// configStream is and which is a source already, when another listed region
+// reports an epoch at or above the one it records (federationKnownEpoch).
+// That is an old origin taking the role back: its config is still a source,
+// with the epoch it had, while the region that took the role over promoted
+// above it, and that region, now an old origin itself, keeps its sources
+// until this region reports an epoch above its own (oldOriginMayDiscard).
+// The new epoch is one above the highest one reported.
+//
+// The epoch is written as a promotion writes it: the configuration is read
+// again right before the update, and one that is a mirror or records another
+// epoch by then is left as it is (another reconcile raised it meanwhile). The
+// same update removes the mark of the promotion's notice, which is below the
+// new epoch, so finishFederationPromotion writes current with the new epoch
+// and calls the promotion hook (FederationOriginPromoted), as for any
+// promotion.
+//
+// A region that does not answer is left out: the epoch is raised above the
+// epochs that answered, and a warning names the regions left out. A pass that
+// raises nothing logs nothing. It reports whether it raised.
+func (s *Server) raiseFederationEpochIfBack(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, configStream jetstream.Stream) (raised bool, err error) {
+	meta := configStream.CachedInfo().Config.Metadata
+	recorded, hasRecorded := meta[bus.MetaFederationEpoch]
+	own, _, err := federationMetaEpoch(bus.FederationConfigStream, meta, bus.MetaFederationEpoch)
+	if err != nil {
+		return false, err
+	}
+	highest, unknown := federationKnownEpoch(ctx, js, cfg, own)
+	if highest == 0 {
+		return false, nil
+	}
+	if highest == math.MaxUint64 {
+		return false, fmt.Errorf("raising the epoch of %s: the epoch %d can't be raised", bus.FederationConfigStream, highest)
+	}
+	epoch := highest + 1
+	raised, err = updateFederationStreamIf(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) bool {
+		if c.Mirror != nil {
+			return false
+		}
+		if v, ok := c.Metadata[bus.MetaFederationEpoch]; ok != hasRecorded || v != recorded {
+			return false
+		}
+		if c.Metadata == nil {
+			c.Metadata = map[string]string{}
+		}
+		c.Metadata[bus.MetaFederationEpoch] = strconv.FormatUint(epoch, 10)
+		delete(c.Metadata, bus.MetaFederationPromotionNotified)
+		return true
+	})
+	if err != nil {
+		return false, fmt.Errorf("raising the epoch of %s: %w", bus.FederationConfigStream, err)
+	}
+	if !raised {
+		s.logger.Info("federation: the config changed meanwhile, leaving its epoch", "stream", bus.FederationConfigStream)
+		return false, nil
+	}
+	if len(unknown) > 0 {
+		s.logger.Warn("federation: the epoch of a listed region is unknown, raising above the epochs that answered",
+			"regions", unknown, "epoch", epoch)
+	}
+	s.logger.Info("federation: raised the epoch of the origin above the epochs of the listed regions",
+		"epoch", epoch, "previous_epoch", own, "highest_reported_epoch", highest)
+	return true, nil
+}
+
+// federationKnownEpoch reads the epoch that every listed region but the
+// origin, the caller, reports on its own capacity source
+// (MetaFederationEpoch, kept while the region's config is a source,
+// syncFederationCapacityMeta). Each is read from the region itself over the
+// links (federationStreamInfo): a local mirror does not carry the metadata of
+// its source.
+//
+// It returns the highest epoch reported at or above own, the epoch the
+// origin records, and 0 when no region reports one; unknown lists, in the
+// order of the list, the regions whose capacity source did not answer or
+// answered with an epoch that does not parse. A region without a capacity
+// source, or whose source reports no epoch, has none to count.
+func federationKnownEpoch(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, own uint64) (highest uint64, unknown []string) {
+	for _, region := range cfg.Regions {
+		if region == cfg.Origin {
+			continue
+		}
+		name := bus.FederationCapacityStream(region)
+		info, err := federationStreamInfo(ctx, js, region, name)
+		if errors.Is(err, jetstream.ErrStreamNotFound) {
+			continue
+		}
+		if err != nil {
+			unknown = append(unknown, region)
+			continue
+		}
+		epoch, ok, err := federationMetaEpoch(name, info.Config.Metadata, bus.MetaFederationEpoch)
+		switch {
+		case err != nil:
+			unknown = append(unknown, region)
+		case ok && epoch >= own:
+			highest = max(highest, epoch)
+		}
+	}
+	return highest, unknown
+}
+
 // finishFederationPromotion runs in every reconcile of the origin once the
 // packages and the config are sources: repairFederationEpoch, then
-// notifyFederationPromotion. A promotion that a crash or an error
-// interrupted is so finished by the next pass, on this leader or the next.
+// notifyFederationPromotion. A promotion, or a raise of the epoch of an old
+// origin taking the role back (raiseFederationEpochIfBack), that a crash or
+// an error interrupted is so finished by the next pass, on this leader or the
+// next.
 func (s *Server) finishFederationPromotion(ctx context.Context, js jetstream.JetStream, region string) error {
 	written, err := repairFederationEpoch(ctx, js)
 	switch {
