@@ -262,7 +262,7 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		// An upgrade planned only because the release holds resources is
 		// not made while it would change nothing but them, for the reasons
 		// it holds them.
-		if rp.holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
+		if rp.Holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
 			outcome.Held = true
 
 			return outcome, nil

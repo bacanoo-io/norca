@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -669,6 +670,32 @@ func TestApplyStack_FederationHoldingRelease(t *testing.T) {
 
 	if rp := plan.Releases[0]; !slices.Equal(rp.Held, []string{heldTeam}) || len(rp.Changes) != 1 || !rp.Changes[0].Held {
 		t.Errorf("plan of db = %+v, want it holding %s", rp, heldTeam)
+	}
+
+	// The plan JSON says it, which a client reads to tell a plan that only
+	// holds from a real change of the release; an install omits it.
+	holdingJSON, err := json.Marshal(plan.Releases[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(holdingJSON), `"holding":true`) {
+		t.Errorf("plan JSON of the holding db = %s, want holding true", holdingJSON)
+	}
+
+	if !plan.Releases[0].Holding {
+		t.Error("plan of db is not holding")
+	}
+
+	upgrade := rigger.ReleasePlan{Release: db, Action: rigger.ActionUpgrade, Held: []string{heldTeam}}
+
+	upgradeJSON, err := json.Marshal(upgrade)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(upgradeJSON), "holding") {
+		t.Errorf("plan JSON of an upgrade that is not holding = %s, want no holding", upgradeJSON)
 	}
 
 	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), "db", true)

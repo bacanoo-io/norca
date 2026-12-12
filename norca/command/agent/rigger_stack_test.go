@@ -309,3 +309,22 @@ func TestHTTP_RiggerStackPlanServiceChecks(t *testing.T) {
 		must.ErrorContains(t, planErr, `service_ref("web") names no native service of this module's jobs in namespace "default"`)
 	})
 }
+
+// The plan of a release that only holds carries holding to a client of the
+// API, which reads it to tell that plan from a real change of the release;
+// an upgrade that does not hold omits it.
+func TestRiggerReleasePlan_Holding(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, holding := range []bool{true, false} {
+		data, err := json.Marshal(rigger.ReleasePlan{Action: rigger.ActionUpgrade, Holding: holding})
+		must.NoError(t, err)
+		must.Eq(t, holding, strings.Contains(string(data), `"holding":true`))
+		must.Eq(t, holding, strings.Contains(string(data), "holding"))
+
+		var got api.RiggerReleasePlan
+
+		must.NoError(t, json.Unmarshal(data, &got))
+		must.Eq(t, holding, got.Holding)
+	}
+}

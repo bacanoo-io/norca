@@ -80,6 +80,11 @@ type RiggerReleasePlan struct {
 	// resources that exist and no release owns ("resources no release
 	// owns: <kind>/<namespace>/<name>, ...").
 	TakesOver string `json:"takes_over,omitempty"`
+	// Holding is set for an upgrade of the content of the current revision
+	// that is planned only because that revision holds resources: an apply
+	// of a federation run without PruneGuarded skips it when the plan
+	// changes nothing but them.
+	Holding bool `json:"holding,omitempty"`
 }
 
 // RiggerStackPlan is the plan of a stack.

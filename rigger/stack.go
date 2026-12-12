@@ -290,15 +290,18 @@ type ReleasePlan struct {
 	// ApplyOptions.PruneGuarded makes it.
 	Held []string `json:"held,omitempty"`
 
+	// Holding is set for an upgrade of the content of the current revision
+	// (deployed, the same digests of the release and of its module, the same
+	// owner, no drift) that is planned only because that revision holds
+	// resources: an apply of a federation run without PruneGuarded skips it
+	// when the plan changes nothing but them. A client tells such a plan
+	// from a real change of a release that holds by it.
+	Holding bool `json:"holding,omitempty"`
+
 	// request is the request of an install or an upgrade; of a remove, the
 	// release, its module and its owner, which a federation run applies
 	// without resources to keep only what it holds (holdRemoved).
 	request host.ApplyRequest
-	// holding is set for an upgrade of the content of the current revision
-	// that is planned only because that revision holds resources: an apply
-	// of a federation run without PruneGuarded skips it when the plan
-	// changes nothing but them.
-	holding bool
 	// takenFrom is whose the release is when the apply takes the release
 	// itself over (host.ApplyRequest.Adopt): the part of TakesOver that is
 	// not of resources.
@@ -787,7 +790,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 
 		// A release that holds resources is planned as an upgrade, which
 		// shows what it holds and which a run with PruneGuarded makes
-		// (ReleasePlan.holding).
+		// (ReleasePlan.Holding).
 		if len(drift.Entries) == 0 {
 			if len(current.Held) == 0 {
 				rp.Action = ActionUnchanged
@@ -795,7 +798,7 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 				return rp, nil
 			}
 
-			rp.holding = true
+			rp.Holding = true
 		}
 	}
 
