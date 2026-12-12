@@ -61,10 +61,10 @@ func TestFederationPins_LastApplied(t *testing.T) {
 
 	// Two successful federation applies record their objects; the newest pins.
 	stack := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
-	applied := map[uint64]string{}
-	for _, v := range []uint64{1, 2} {
+	apply := func(name string) *RiggerOperation {
+		t.Helper()
 		req := fedRunRequest(t, s, stack, federationStackNamespace)
-		req.Federation, req.FederationObject = true, object(v)
+		req.Federation, req.FederationObject = true, name
 
 		var resp RiggerOperationResponse
 		must.NoError(t, s.RPC("Rigger.StackApply", &req, &resp))
@@ -72,10 +72,19 @@ func TestFederationPins_LastApplied(t *testing.T) {
 
 		op := waitRiggerOperationEnd(t, s, resp.Operation.Name)
 		must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
-		must.Eq(t, object(v), op.Spec.FederationObject)
-		applied[v] = op.Name
+		must.Eq(t, name, op.Spec.FederationObject)
+		return op
+	}
+	applied := map[uint64]string{}
+	for _, v := range []uint64{1, 2} {
+		applied[v] = apply(object(v)).Name
 	}
 	must.Eq(t, []string{object(2)}, pinned())
+
+	// A newer successful federation run that names no object (a run by hand)
+	// leaves the pin on 1.2.
+	unnamed := apply("").Name
+	must.Eq(t, []string{object(2)}, pinned(), must.Sprint("after an apply that names no object"))
 
 	// An apply of 1.3 that failed, was cancelled or interrupted, and a
 	// successful destroy, all newer, change nothing. A federation apply does
@@ -108,7 +117,8 @@ func TestFederationPins_LastApplied(t *testing.T) {
 
 	// Eleven more failed applies: the retention of operations keeps the
 	// newest ten and the successful apply of 1.2, so the pin stays. The older
-	// successful apply of 1.1 goes as any other operation.
+	// successful apply of 1.1 and the newer one that names no object go as
+	// any other operation.
 	for range 11 {
 		recordEnd(riggerOperationApply, riggerOpFailed)
 	}
@@ -118,6 +128,7 @@ func TestFederationPins_LastApplied(t *testing.T) {
 	must.Eq(t, riggerOperationsKept+1, len(kept), must.Sprint(kept))
 	must.SliceContains(t, kept, applied[2])
 	must.SliceNotContains(t, kept, applied[1])
+	must.SliceNotContains(t, kept, unnamed)
 	must.Eq(t, []string{object(2)}, pinned())
 
 	// The pruning with eleven versions newer than 1.2 keeps it, pinned by the
