@@ -15,7 +15,7 @@ import (
 
 // configurationObjectKinds are the built-in kinds of object a configuration
 // package may carry: what every region of a federation has alike.
-var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}
+var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry", "VolumeSnapshotSchedule", "CSIVolumeRequest"}
 
 // recordObjectKinds are the built-in kinds of object that record what
 // happened in one cluster: a package may not carry them.
