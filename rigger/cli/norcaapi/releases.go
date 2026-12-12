@@ -420,9 +420,8 @@ func ApplyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 
 // applyRequest maps a request of the engine onto the release API: the
 // module in the pack fields with the manager rigger, the digest of the
-// release in InputDigest, the stack in Owner (step 4.4 of norca's
-// design/rig-integration.md), Adopt, TakeOwnership, Federation and
-// PruneGuarded as they are.
+// release in InputDigest, the stack in Owner, Adopt, TakeOwnership,
+// Federation and PruneGuarded as they are.
 func applyRequest(req host.ApplyRequest) (*api.ReleaseApplyRequest, error) {
 	out := &api.ReleaseApplyRequest{
 		Pack: &api.ReleasePack{

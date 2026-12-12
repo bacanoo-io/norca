@@ -1701,6 +1701,12 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 // (writeOnly). A change of a resource of taken names the release it is
 // taken from; one of unowned is marked Unowned (unownedResources); one a
 // federation run holds is marked Held (releaseRefGuarded).
+//
+// A deletion is marked Held only when the token may read the resource (the
+// quota of a held namespace: when it may read quotas), as the mark says that
+// the resource exists. The apply holds the deletion whatever the token may
+// read, so a token that may write a resource but not read it sees a plain
+// delete in the plan where the apply holds the deletion.
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
 	removed []*structs.ReleaseResourceRef, taken map[string]string, unowned, owned map[string]bool,
 	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {

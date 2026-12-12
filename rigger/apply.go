@@ -273,10 +273,9 @@ func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 
 		// Adopt is for a release the plan showed as taken over, and
 		// TakeOwnership for the resources it showed as taken from other
-		// releases or as owned by none (review of
-		// fix/rigger-review-2026-12-01, item B7). One that became another's
-		// since the plan is refused by the server, as without adopt: it is
-		// not taken over unseen.
+		// releases or as owned by none. One that became another's since the
+		// plan is refused by the server, as without adopt: it is not taken
+		// over unseen.
 		req := rp.request
 		req.Adopt = opts.Adopt && rp.takenFrom != ""
 		req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)

@@ -335,3 +335,117 @@ func TestHTTP_RiggerStackFederationTakesOver(t *testing.T) {
 		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
 	})
 }
+
+// federationNamespacesStack is the archive of the stack federation of
+// norca-system whose release ns makes the namespaces names.
+func federationNamespacesStack(t *testing.T, names ...string) []byte {
+	t.Helper()
+
+	files := fstest.MapFS{
+		"s/stack.hcl":               {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\nmodule \"ns\" {\n  source = \"./modules/ns\"\n}\n")},
+		"s/modules/ns/metadata.hcl": {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+	}
+	for _, name := range names {
+		files["s/modules/ns/"+name+".namespace.hcl"] = &fstest.MapFile{
+			Data: fmt.Appendf(nil, "namespace %q {\n  description = \"made by the federation\"\n}\n", name),
+		}
+	}
+
+	return stackArchive(t, files)
+}
+
+// A federation run whose package no longer has a namespace holds its
+// deletion: the release keeps the namespace, held, in a new revision. The
+// same package applied again only holds, and makes no new revision.
+func TestHTTP_RiggerStackFederationHeldRerun(t *testing.T) {
+	ci.Parallel(t)
+
+	both := federationNamespacesStack(t, "fedrun", "fedgone")
+	one := federationNamespacesStack(t, "fedrun")
+
+	httpACLTest(t, withFederation, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+		client.SetSecretID(s.RootToken.SecretID)
+
+		_, err := client.Namespaces().Register(&api.Namespace{Name: "norca-system"}, nil)
+		must.NoError(t, err)
+
+		w := &api.WriteOptions{Namespace: "norca-system"}
+		q := &api.QueryOptions{Namespace: "norca-system"}
+
+		// The servers plan once the kinds of their operators are registered.
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			_, _, err := client.Rigger().StackPlan(&api.RiggerStackRequest{Files: both, Federation: true}, w)
+
+			return err
+		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
+
+		apply := func(files []byte) {
+			t.Helper()
+
+			op, _, err := client.Rigger().StackApply(&api.RiggerStackRequest{Files: files, Federation: true, Prune: true}, w)
+			must.NoError(t, err)
+
+			// The operation is of norca-system: waitOperation reads default.
+			name := op.Name
+			must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+				got, _, err := client.Rigger().Operation(name, q)
+				if err != nil {
+					return err
+				}
+				if got.Status.Phase == "Running" {
+					return fmt.Errorf("%s is running", name)
+				}
+				op = got
+
+				return nil
+			}), wait.Timeout(60*time.Second), wait.Gap(100*time.Millisecond)))
+			must.Eq(t, "Succeeded", op.Status.Phase, must.Sprint(op.Status.Error))
+		}
+		revisions := func() (uint64, int) {
+			t.Helper()
+
+			rel, _, err := client.Releases().Info("ns", q)
+			must.NoError(t, err)
+
+			history, _, err := client.Releases().History("ns", q)
+			must.NoError(t, err)
+
+			return rel.Spec.Revision, len(history)
+		}
+
+		apply(both)
+
+		current, count := revisions()
+		must.Eq(t, 1, current)
+		must.Eq(t, 1, count)
+
+		// The deletion of fedgone is held: a new revision keeps it.
+		apply(one)
+
+		current, count = revisions()
+		must.Eq(t, 2, current)
+		must.Eq(t, 2, count)
+
+		_, _, err = client.Namespaces().Info("fedgone", nil)
+		must.NoError(t, err)
+
+		plan, _, err := client.Rigger().StackPlan(&api.RiggerStackRequest{Files: one, Federation: true, Prune: true}, w)
+		must.NoError(t, err)
+		must.Len(t, 1, plan.Plan.Releases)
+		must.True(t, plan.Plan.Releases[0].Holding, must.Sprintf("the plan %+v", plan.Plan.Releases[0]))
+		must.Eq(t, []string{"namespace/fedgone: namespace"}, plan.Plan.Releases[0].Held)
+
+		// The same package again only holds.
+		apply(one)
+
+		current, count = revisions()
+		must.Eq(t, 2, current)
+		must.Eq(t, 2, count)
+
+		_, _, err = client.Namespaces().Info("fedgone", nil)
+		must.NoError(t, err)
+	})
+}
