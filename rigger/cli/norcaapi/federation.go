@@ -6,6 +6,7 @@ package norcaapi
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
@@ -14,19 +15,33 @@ import (
 )
 
 // configurationObjectKinds are the built-in kinds of object a configuration
-// package may carry: what every region of a federation has alike.
-var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}
+// package may carry, as "group/Kind": what every region of a federation has
+// alike. A kind of another group with one of these names is an operator's
+// own kind and is allowed only through AllowedKinds.
+var configurationObjectKinds = []string{
+	"norca.io/Tenant", "norca.io/CertificateIssuer", "norca.io/Certificate",
+	"norca.io/NodeProvider", "norca.io/NodeGroup", "rigger.norca.io/Registry",
+}
 
 // refusedObjectKinds are the built-in kinds of object a package may not
-// carry: the record kinds, which hold what happened in one cluster, and the
-// kinds of volumes, which act on the volumes of one region.
-var refusedObjectKinds = []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder", "VolumeSnapshotSchedule", "CSIVolumeRequest"}
+// carry, as "group/Kind": the record kinds, which hold what happened in one
+// cluster, and the kinds of volumes, which act on the volumes of one region.
+// They are refused by name in any group.
+var refusedObjectKinds = []string{
+	"rigger.norca.io/Release", "rigger.norca.io/ReleaseRevision", "rigger.norca.io/Operation",
+	"norca.io/CertificateOrder", "norca.io/VolumeSnapshotSchedule", "norca.io/CSIVolumeRequest",
+}
 
 // FederationObjectKinds returns the built-in object kinds a package may
 // carry and the kinds it may not (the record kinds and the per-region volume
-// kinds), as copies.
+// kinds), each as "group/Kind", as copies.
 func FederationObjectKinds() (configuration, records []string) {
 	return slices.Clone(configurationObjectKinds), slices.Clone(refusedObjectKinds)
+}
+
+// kindName returns the Kind of a "group/Kind" reference.
+func kindName(ref string) string {
+	return ref[strings.LastIndex(ref, "/")+1:]
 }
 
 // FederationFields checks the fields of the resources of a configuration
@@ -34,7 +49,8 @@ func FederationObjectKinds() (configuration, records []string) {
 type FederationFields struct {
 	// AllowedKinds are the kinds of object, besides the configuration
 	// ones, a package may carry (a kind the federation defines itself, as
-	// DNSRecord). A refused kind is refused even when listed.
+	// DNSRecord), by name in any group. A refused kind is refused even when
+	// listed.
 	AllowedKinds []string
 }
 
@@ -114,24 +130,28 @@ func checkFederationAuthMethod(r resource.Resource) error {
 	return nil
 }
 
-// checkFederationObject allows the configuration kinds and AllowedKinds.
+// checkFederationObject allows the configuration kinds, matched by group and
+// name, and AllowedKinds, matched by name. A refused name is refused in any
+// group.
 func (f FederationFields) checkFederationObject(r resource.Resource) error {
 	out, err := decodeFederation(r)
 	if err != nil {
 		return err
 	}
 
-	kind := ""
+	group, kind := "", ""
 	if out.Object != nil {
-		kind = out.Object.Kind
+		group, kind = out.Object.Group, out.Object.Kind
 	}
 
+	refused := func(ref string) bool { return kindName(ref) == kind }
+
 	switch {
-	case slices.Contains(refusedObjectKinds, kind):
+	case slices.ContainsFunc(refusedObjectKinds, refused):
 		return fmt.Errorf("%s %s: kind %s is a record or a volume of one region; a package may not carry it", r.Kind, r.Name, kind)
-	case slices.Contains(configurationObjectKinds, kind), slices.Contains(f.AllowedKinds, kind):
+	case slices.Contains(configurationObjectKinds, group+"/"+kind), slices.Contains(f.AllowedKinds, kind):
 		return nil
 	default:
-		return fmt.Errorf("%s %s: kind %q is not a configuration kind and not in allowed_kinds; a package may not carry it", r.Kind, r.Name, kind)
+		return fmt.Errorf("%s %s: kind %q is not a configuration kind and not in allowed_kinds; a package may not carry it", r.Kind, r.Name, group+"/"+kind)
 	}
 }

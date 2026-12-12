@@ -16,8 +16,15 @@ func federationResource(kind resource.Kind, spec string) resource.Resource {
 	return resource.Resource{Kind: kind, Name: "x", Spec: json.RawMessage(spec)}
 }
 
+// objectSpec returns the spec of an object of kind, as "group/Kind" or as a
+// bare name in the group example.io.
 func objectSpec(kind string) string {
-	return `{"group":"example.io","kind":"` + kind + `","name":"x"}`
+	group := "example.io"
+	if i := strings.LastIndex(kind, "/"); i >= 0 {
+		group, kind = kind[:i], kind[i+1:]
+	}
+
+	return `{"group":"` + group + `","kind":"` + kind + `","name":"x"}`
 }
 
 func TestFederationFields_CheckFederationFields(t *testing.T) {
@@ -77,6 +84,26 @@ func TestFederationFields_CheckFederationFields(t *testing.T) {
 			federationResource(resource.KindObject, objectSpec("DNSRecord")), "DNSRecord",
 		},
 		{
+			"a built-in name in another group is refused without allowed kinds",
+			FederationFields{},
+			federationResource(resource.KindObject, objectSpec("example.io/Tenant")), "example.io/Tenant",
+		},
+		{
+			"a built-in name in another group is allowed by allowed kinds",
+			FederationFields{AllowedKinds: []string{"Tenant"}},
+			federationResource(resource.KindObject, objectSpec("example.io/Tenant")), "",
+		},
+		{
+			"the Registry name of another group is refused without allowed kinds",
+			FederationFields{},
+			federationResource(resource.KindObject, objectSpec("harbor.example.com/Registry")), "harbor.example.com/Registry",
+		},
+		{
+			"a record name is refused in another group even when allowed",
+			FederationFields{AllowedKinds: []string{"Operation"}},
+			federationResource(resource.KindObject, objectSpec("example.io/Operation")), "Operation",
+		},
+		{
 			"a job is not checked here",
 			FederationFields{},
 			federationResource(resource.KindJob, `{"ID":"web"}`), "",
@@ -94,7 +121,8 @@ func TestFederationFields_CheckFederationFields(t *testing.T) {
 	}
 
 	for _, k := range records {
-		tests = append(tests, federationCase{"record object " + k, FederationFields{AllowedKinds: []string{k}}, federationResource(resource.KindObject, objectSpec(k)), k})
+		name := k[strings.LastIndex(k, "/")+1:]
+		tests = append(tests, federationCase{"record object " + k, FederationFields{AllowedKinds: []string{name}}, federationResource(resource.KindObject, objectSpec(k)), name})
 	}
 
 	for _, tt := range tests {
@@ -122,11 +150,17 @@ func TestFederationObjectKinds(t *testing.T) {
 
 	configuration, records := FederationObjectKinds()
 
-	if want := []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}; !slices.Equal(configuration, want) {
+	if want := []string{
+		"norca.io/Tenant", "norca.io/CertificateIssuer", "norca.io/Certificate",
+		"norca.io/NodeProvider", "norca.io/NodeGroup", "rigger.norca.io/Registry",
+	}; !slices.Equal(configuration, want) {
 		t.Errorf("configuration = %v, want %v", configuration, want)
 	}
 
-	if want := []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder", "VolumeSnapshotSchedule", "CSIVolumeRequest"}; !slices.Equal(records, want) {
+	if want := []string{
+		"rigger.norca.io/Release", "rigger.norca.io/ReleaseRevision", "rigger.norca.io/Operation",
+		"norca.io/CertificateOrder", "norca.io/VolumeSnapshotSchedule", "norca.io/CSIVolumeRequest",
+	}; !slices.Equal(records, want) {
 		t.Errorf("records = %v, want %v", records, want)
 	}
 

@@ -15,8 +15,9 @@ import (
 
 // TestFederationObjectKinds_Classified checks that the two lists of the
 // federation, the configuration kinds and the record kinds, name every
-// built-in object kind of the servers exactly once and nothing else. A new
-// built-in kind fails this test until it is put on one of the lists.
+// built-in object kind of the servers, by group and name, exactly once and
+// nothing else. A new built-in kind fails this test until it is put on one
+// of the lists.
 func TestFederationObjectKinds_Classified(t *testing.T) {
 	t.Parallel()
 
@@ -33,7 +34,7 @@ func TestFederationObjectKinds_Classified(t *testing.T) {
 		builtinRiggerOperationKinds(),
 	} {
 		for _, k := range kinds {
-			builtin = append(builtin, k.Kind)
+			builtin = append(builtin, k.KindRef())
 		}
 	}
 
