@@ -158,10 +158,15 @@ const (
 	examplesDir = "examples"
 	// partsDir holds the local parts of a stack, a directory for each.
 	partsDir = "parts"
+	// vendorDir holds the modules of sources a vendored stack carries, in
+	// vendor/modules/.
+	vendorDir = "vendor"
 )
 
 // stackDirs are the directories a stack may have.
-var stackDirs = map[string]bool{"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true, partsDir: true}
+var stackDirs = map[string]bool{
+	"modules": true, valuesDir: true, "keys": true, examplesDir: true, "files": true, partsDir: true, vendorDir: true,
+}
 
 var (
 	stackSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
@@ -385,7 +390,7 @@ func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
 
 	return false, &hcl.Diagnostic{
 		Severity: hcl.DiagError, Summary: "Unknown directory",
-		Detail: p + " is not a directory a stack may have: modules/, parts/, values/, keys/, examples/, files/.",
+		Detail: p + " is not a directory a stack may have: modules/, parts/, vendor/, values/, keys/, examples/, files/.",
 	}
 }
 
@@ -403,7 +408,7 @@ func unknownStackFile(p string) hcl.Diagnostics {
 		Severity: hcl.DiagError, Summary: "Unknown file",
 		Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, " +
 			"metadata.hcl, " + LockFile + ", values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
-			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, keys/, examples/ and files/.",
+			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, vendor/, keys/, examples/ and files/.",
 	}}
 }
 
