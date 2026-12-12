@@ -80,11 +80,29 @@ type RiggerReleasePlan struct {
 	// resources that exist and no release owns ("resources no release
 	// owns: <kind>/<namespace>/<name>, ...").
 	TakesOver string `json:"takes_over,omitempty"`
+	// Drift are the resources of the current revision that differ in the
+	// cluster: a release whose digest is unchanged and that drifted is
+	// planned as an upgrade, which applies it again.
+	Drift []RiggerDriftEntry `json:"drift,omitempty"`
+	// Held are the resources the current revision keeps held
+	// ("<kind>/<namespace>/<name>: <reason>", "<kind>/<name>: <reason>" for
+	// a kind of the whole cluster): a federation run held their removal or
+	// their change, which stops work, and only a run with PruneGuarded makes
+	// it.
+	Held []string `json:"held,omitempty"`
 	// Holding is set for an upgrade of the content of the current revision
 	// that is planned only because that revision holds resources: an apply
 	// of a federation run without PruneGuarded skips it when the plan
 	// changes nothing but them.
 	Holding bool `json:"holding,omitempty"`
+}
+
+// RiggerDriftEntry is a resource of a release that differs in the cluster.
+type RiggerDriftEntry struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+	// Detail says what differs, in the words of the server.
+	Detail string `json:"detail"`
 }
 
 // RiggerStackPlan is the plan of a stack.

@@ -301,9 +301,20 @@ type RiggerModuleRef struct {
 
 // RiggerChange is what an apply would change of a resource.
 type RiggerChange struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Action string `json:"action"`
+	Kind string `json:"kind"`
+	// Namespace is the namespace of the resource; empty for a kind of the
+	// whole cluster.
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
+	Action    string `json:"action"`
+	// Unowned says that the resource exists and that no release owns it,
+	// of a federation run: an apply takes it over only with Adopt.
+	Unowned bool `json:"unowned,omitempty"`
+	// Held says that a federation run holds the change back, HeldReason
+	// why: the deletion or the change stops work. The resource stays as it
+	// is until a run with PruneGuarded makes the change.
+	Held       bool   `json:"held,omitempty"`
+	HeldReason string `json:"held_reason,omitempty"`
 }
 
 // RiggerModuleOrigin is where a module of a registry came from and what

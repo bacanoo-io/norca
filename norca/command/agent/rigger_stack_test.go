@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // stackOpFiles is a local stack of two releases of Variables: db, whose
@@ -327,4 +328,39 @@ func TestRiggerReleasePlan_Holding(t *testing.T) {
 		must.NoError(t, json.Unmarshal(data, &got))
 		must.Eq(t, holding, got.Holding)
 	}
+}
+
+// What a plan holds reaches a client of the API: the held resources of the
+// current revision, its drift, and of a change its namespace, whether it is
+// held and why, and whether no release owns it.
+func TestRiggerReleasePlan_Held(t *testing.T) {
+	ci.Parallel(t)
+
+	data, err := json.Marshal(rigger.ReleasePlan{
+		Release: host.ReleaseRef{Namespace: "norca-system", Name: "ns"},
+		Action:  rigger.ActionUpgrade,
+		Drift:   []host.DriftEntry{{Kind: "namespace", Name: "fedrun", Detail: "description differs"}},
+		Changes: []host.Change{
+			{Kind: "namespace", Name: "gone", Action: host.ActionDelete, Held: true, HeldReason: "namespace"},
+			{Kind: "variable", Namespace: "fedrun", Name: "v", Action: host.ActionCreate, Unowned: true},
+		},
+		Held:    []string{"namespace/gone: namespace"},
+		Holding: true,
+	})
+	must.NoError(t, err)
+
+	var got api.RiggerReleasePlan
+
+	must.NoError(t, json.Unmarshal(data, &got))
+	must.Eq(t, api.RiggerReleasePlan{
+		Release: api.RiggerReleaseRef{Namespace: "norca-system", Name: "ns"},
+		Action:  string(rigger.ActionUpgrade),
+		Drift:   []api.RiggerDriftEntry{{Kind: "namespace", Name: "fedrun", Detail: "description differs"}},
+		Changes: []api.RiggerChange{
+			{Kind: "namespace", Name: "gone", Action: string(host.ActionDelete), Held: true, HeldReason: "namespace"},
+			{Kind: "variable", Namespace: "fedrun", Name: "v", Action: string(host.ActionCreate), Unowned: true},
+		},
+		Held:    []string{"namespace/gone: namespace"},
+		Holding: true,
+	}, got)
 }
