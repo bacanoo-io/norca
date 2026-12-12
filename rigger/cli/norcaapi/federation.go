@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norcaapi
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/bacanoo-io/norca/norca/api"
+
+	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/resource"
+)
+
+// configurationObjectKinds are the built-in kinds of object a configuration
+// package may carry: what every region of a federation has alike.
+var configurationObjectKinds = []string{"Tenant", "CertificateIssuer", "Certificate", "NodeProvider", "NodeGroup", "Registry"}
+
+// recordObjectKinds are the built-in kinds of object that record what
+// happened in one cluster: a package may not carry them.
+var recordObjectKinds = []string{"Release", "ReleaseRevision", "Operation", "CertificateOrder"}
+
+// FederationObjectKinds returns the built-in object kinds a package may
+// carry and the record kinds it may not, as copies.
+func FederationObjectKinds() (configuration, records []string) {
+	return slices.Clone(configurationObjectKinds), slices.Clone(recordObjectKinds)
+}
+
+// FederationFields checks the fields of the resources of a configuration
+// package as Norca's API types hold them (host.FederationFieldChecker).
+type FederationFields struct {
+	// AllowedKinds are the kinds of object, besides the configuration
+	// ones, a package may carry (a kind the federation defines itself, as
+	// DNSRecord). A record kind is refused even when listed.
+	AllowedKinds []string
+}
+
+var _ host.FederationFieldChecker = FederationFields{}
+
+// CheckFederationFields returns why r may not be in a configuration
+// package, nil when it may. A scheduler configuration may neither reject
+// job registration nor pause the evaluation broker: either would stop one
+// region, not all. An auth method may not carry its OIDC client secret. An
+// object must be of a configuration kind or of one of AllowedKinds; a kind
+// of neither list is not classified and is refused. Every other kind is
+// not checked here.
+func (f FederationFields) CheckFederationFields(r resource.Resource) error {
+	if r.Kind == resource.KindSchedulerConfig {
+		return checkFederationScheduler(r)
+	}
+
+	if r.Kind == resource.KindACLAuthMethod {
+		return checkFederationAuthMethod(r)
+	}
+
+	if r.Kind == resource.KindObject {
+		return f.checkFederationObject(r)
+	}
+
+	return nil
+}
+
+// decodeFederation decodes the spec of r as the release API takes it.
+func decodeFederation(r resource.Resource) (*api.ReleaseResource, error) {
+	out := &api.ReleaseResource{Type: string(r.Kind)}
+	target := payloads[r.Kind](out)
+
+	if err := decodeSpec(r, target); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+	}
+
+	return out, nil
+}
+
+// checkFederationScheduler refuses the two switches that stop scheduling.
+func checkFederationScheduler(r resource.Resource) error {
+	out := &api.ReleaseResource{Type: string(r.Kind)}
+	payloads[r.Kind](out)
+
+	if err := operatorConfig(r, out); err != nil {
+		return fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
+	}
+
+	cfg := out.SchedulerConfig.Config
+	if cfg == nil {
+		return nil
+	}
+
+	if cfg.RejectJobRegistration {
+		return fmt.Errorf("%s %s: reject_job_registration is true; a package may not stop job registration in the regions", r.Kind, r.Name)
+	}
+
+	if cfg.PauseEvalBroker {
+		return fmt.Errorf("%s %s: pause_eval_broker is true; a package may not pause the evaluation broker of the regions", r.Kind, r.Name)
+	}
+
+	return nil
+}
+
+// checkFederationAuthMethod refuses an OIDC client secret in the spec.
+func checkFederationAuthMethod(r resource.Resource) error {
+	out, err := decodeFederation(r)
+	if err != nil {
+		return err
+	}
+
+	if m := out.ACLAuthMethod; m != nil && m.Config != nil && m.Config.OIDCClientSecret != "" {
+		return fmt.Errorf("%s %s: oidc_client_secret is set; a package may not carry a secret", r.Kind, r.Name)
+	}
+
+	return nil
+}
+
+// checkFederationObject allows the configuration kinds and AllowedKinds.
+func (f FederationFields) checkFederationObject(r resource.Resource) error {
+	out, err := decodeFederation(r)
+	if err != nil {
+		return err
+	}
+
+	kind := ""
+	if out.Object != nil {
+		kind = out.Object.Kind
+	}
+
+	switch {
+	case slices.Contains(recordObjectKinds, kind):
+		return fmt.Errorf("%s %s: kind %s is a record of one cluster; a package may not carry it", r.Kind, r.Name, kind)
+	case slices.Contains(configurationObjectKinds, kind), slices.Contains(f.AllowedKinds, kind):
+		return nil
+	default:
+		return fmt.Errorf("%s %s: kind %q is not a configuration kind and not in allowed_kinds; a package may not carry it", r.Kind, r.Name, kind)
+	}
+}
