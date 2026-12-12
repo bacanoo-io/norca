@@ -1224,8 +1224,8 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	}
 	if version < ownVersion {
 		if s.noteOldOriginState(fmt.Sprintf("behind/%s/%d/%d", newOrigin, version, ownVersion)) {
-			s.logger.Error(fmt.Sprintf("federation: the new origin %s is at version %d, below this region's %d: "+
-				"publish on %s until it reaches %d", newOrigin, version, ownVersion, newOrigin, ownVersion),
+			s.logger.Error("federation: the new origin is at a version below this region's: "+
+				"publish on the new origin until it reaches this region's version",
 				"origin", newOrigin, "origin_epoch", epoch, "origin_version", version, "epoch", own, "version", ownVersion)
 		}
 		return false, nil

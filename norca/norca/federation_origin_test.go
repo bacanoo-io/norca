@@ -889,11 +889,22 @@ func writeFederationVersion(t *testing.T, js jetstream.JetStream) structs.Federa
 	return pointer
 }
 
-// behindLog is the error an old origin logs while the new origin's version is
-// below its own.
-func behindLog(origin string, version, own uint64) string {
-	return fmt.Sprintf("federation: the new origin %s is at version %d, below this region's %d: "+
-		"publish on %s until it reaches %d", origin, version, own, origin, own)
+// behindLogMessage is the constant message an old origin logs while the new
+// origin's version is below its own; the origin and both versions are fields.
+const behindLogMessage = "federation: the new origin is at a version below this region's: " +
+	"publish on the new origin until it reaches this region's version"
+
+// behindFields checks that a behind line names the new origin, its version
+// and the old origin's own version as fields.
+func behindFields(t *testing.T, line, origin string, version, own uint64) {
+	t.Helper()
+	for _, want := range []string{
+		fmt.Sprintf(" origin=%s ", origin),
+		fmt.Sprintf(" origin_version=%d ", version),
+		fmt.Sprintf(" version=%d", own),
+	} {
+		must.StrContains(t, line, want)
+	}
 }
 
 // The origin moves from eu to us while the copy of us lags: us takes over
@@ -973,7 +984,7 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 	// eu names us: the epoch of us is above, its version below, so eu keeps
 	// its sources and says why, once.
 	moveOrigin("eu")
-	behind := behindLog("us", 3, 5)
+	behind := behindLogMessage
 	waitFederation(t, func() error {
 		if len(logs.lines("eu", "[ERROR]", behind)) > 0 {
 			return nil
@@ -984,7 +995,9 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 		return errors.New("eu logged no error for the version of us")
 	})
 	waitFederationPasses(t, servers["eu"], 3)
-	must.SliceLen(t, 1, logs.lines("eu", "[ERROR]", behind))
+	behindLines := logs.lines("eu", "[ERROR]", behind)
+	must.SliceLen(t, 1, behindLines)
+	behindFields(t, behindLines[0], "us", 3, 5)
 	for _, name := range moved {
 		stream, err := js["eu"].Stream(ctx, name)
 		must.NoError(t, err)
@@ -1087,6 +1100,15 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 		}
 		return n
 	}
+	lastErrorLine := func(text string) string {
+		last := ""
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if strings.Contains(line, "[ERROR]") && strings.Contains(line, text) {
+				last = line
+			}
+		}
+		return last
+	}
 
 	// Before the promotion the new origin reports neither.
 	must.False(t, gate())
@@ -1101,14 +1123,16 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	setMeta("2", "2")
 	must.False(t, gate())
 	must.False(t, gate())
-	must.Eq(t, 1, errorLines(behindLog("eu", 2, 3)))
+	must.Eq(t, 1, errorLines(behindLogMessage))
+	behindFields(t, lastErrorLine(behindLogMessage), "eu", 2, 3)
 	// Moving the origin back is no way out: the old origin of the other
 	// region would wait for it forever, so the log does not advise it.
 	must.Eq(t, 0, errorLines("origin back"))
 	// No version: the new origin is at version 0.
 	setMeta("2", "")
 	must.False(t, gate())
-	must.Eq(t, 1, errorLines(behindLog("eu", 0, 3)))
+	must.Eq(t, 2, errorLines(behindLogMessage))
+	behindFields(t, lastErrorLine(behindLogMessage), "eu", 0, 3)
 	// A version that does not parse.
 	setMeta("2", "x")
 	must.False(t, gate())

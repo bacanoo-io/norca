@@ -439,7 +439,7 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 	revision, written, err := w.write(busCtx)
 	if errors.Is(err, errFederationObjectReplaced) {
 		s.logger.Named("federation").Error("a refused publish replaced the object of the published pointer",
-			"object", pointer.Object, "error", err)
+			"object_name", pointer.Object, "error", err)
 		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
 	}
 	if err != nil {
