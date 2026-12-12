@@ -149,9 +149,13 @@ adds.
   move to a region without a mirror never destroys the only copy. A new origin that holds no mirror
   at all still creates empty sources at epoch 1; `origin check` (later phase) warns before such a
   move. The gate does not cover a new origin whose mirror lags within the same epoch: it promotes
-  to a higher epoch, and the tail it never received is dropped, as in a failover. F2a decides
-  whether the capacity metadata also carries the promoted pointer's version, so that the old origin
-  can require a version at least as high as its own.
+  to a higher epoch, and the tail it never received is dropped, as in a failover. Since F2a the
+  capacity metadata also carries the version of the new origin's current pointer
+  (`norca.federation.version`), and the old origin waits until that version is at least its own as
+  well. Until then it logs one error naming both versions: publish on the new origin until it reaches
+  the old origin's version. Moving the origin back is not a way out yet: an origin whose
+  `KV_fed-config` is already a source keeps its epoch, so the other old origin would wait forever
+  (open, for the origin-move work).
 - **Known limits, hardened in phase F1d** (recorded 2026-12-10; the F1 review reproduced them).
   - **Writes through a reply subject.** NATS checks the subject of a message that comes over a leaf
     link, never its reply subject. A region can send an allowed request, for example
@@ -374,10 +378,10 @@ No token connects to the account `FEDERATION`. The servers expose it:
 
 | Endpoint | RPC | Who | What |
 | --- | --- | --- | --- |
-| `PUT /v1/federation/package` | `Federation.Publish` | `federation { policy = "publish" }`, origin only | checks the size, the names, the vendoring and the kinds; requires the new `(epoch, version)` to be the current pair plus one version; writes the object, then the pointer with the KV revision check, in one server-side step serialized by the leader |
+| `PUT /v1/federation/package` | `Federation.Publish` | `federation { policy = "publish" }`, origin only | checks the size, the names, the vendoring and the kinds; requires the new `(epoch, version)` to be the current pair plus one version, and never below the highest history entry plus one version (so a missing or invalid pointer cannot lower it); writes a history key only if it does not exist yet; writes the object, then the pointer with the KV revision check, in one server-side step serialized by the leader |
 | `GET /v1/federation/current`, `/history` | `Federation.Current`, `.History` | `read` | the pointer and the history from the region's own bucket |
 | `GET /v1/federation/package/<name>` | `Federation.Package` | `read` | the archive from the region's own store |
-| `GET /v1/federation/capacity` | `Federation.Capacity` | `read` | the summaries of every region from the region's own streams |
+| `GET /v1/federation/capacity` | `Federation.Capacity` | `read` | the summaries of every region from the region's own streams; comes with the summaries in F4, not served before |
 | `POST /v1/federation/origin/check` | `Federation.OriginCheck` | `publish` | the pointer of this region, for `origin check` |
 
 - **A new policy block** `federation { policy = "read" | "publish" }`; a management token has `publish`.
@@ -585,7 +589,8 @@ extended:
 - the trust domain: the existing `security.pki.spiffe.trust_domain` must be set and equal in every plan
   of the directory (checked in `validate`); it also becomes the workload `mtls.trust_domain` (7.5). No new
   key.
-- the CIDR list of the federation opens only Serf WAN, RPC and the leaf port to the other regions;
+- the CIDR list of the federation, the key `federation.cidrs`, opens only Serf WAN (4648 tcp and udp),
+  RPC (4647) and the bus leaf port (`ports.bus_leafnode`) on the servers to the other regions;
   `cluster_cidrs` stays as it is;
 - `tls.rpc` is required;
 - installs `norca-gitops` with the binding `federation` and its token secret in every region;
@@ -719,6 +724,18 @@ Decided by the maintainer on 2026-12-10:
 - `place -write <region>` (6.2, F4): the variant of a job for one region, written to a file for a person
   to submit; one region per call, nothing submitted, read back or ordered.
 
+Decided by the maintainer on 2026-12-12 (F2 planning,
+[final-regional-deployment-f2-plan.md](final-regional-deployment-f2-plan.md)):
+
+- `norca-federation` is a program of the norca-deployer repository (`cmd/norca-federation`). The
+  deployer takes Rigger through `replace` lines; hcl and go-cty come from the organization's forks
+  in every module (`bacanoo-io/hcl` v2.25.1-norca.1, `bacanoo-io/go-cty` v1.20.0).
+- A Rigger `part` may have a local source; vendoring rewrites parts as well as modules, and a local
+  part takes only local modules.
+- The capacity metadata also carries the version of the origin's current pointer. The old origin
+  discards its sources only when the new origin reports an epoch above its own and a version at least
+  its own (3.2).
+
 Calls made while writing and in the rework of 2026-12-10 (open to correction):
 
 - A leaf tree with the origin as hub instead of gateways or a mesh; remotes on every server of a spoke.
@@ -736,8 +753,27 @@ Calls made while writing and in the rework of 2026-12-10 (open to correction):
 - One trust domain from the existing `security.pki.spiffe.trust_domain`.
 - Phases split into F1a-F1c and F2a-F2b; a new lab case `federation`.
 
+Calls made while building F2 (2026-12-12/13, open to correction):
+
+- `VolumeSnapshotSchedule` and `CSIVolumeRequest` are refused in a package, as volumes of one region.
+- An object kind is configuration only by group and name together; a built-in name in another group is
+  an operator's kind and passes only when `allowed_kinds` lists it.
+- `publish` also checks the stack once without values, so a variable without a default is refused even
+  when every region has a region file (the program does not know the federation's region list).
+- `publish` authenticates to a private repository only through the ssh agent; the HTTPS credentials of
+  the `rigger` program are not reused yet.
+- The binding's token is a management token: the release API writes namespaces and the `acl-*` kinds
+  only with one. The policy `federation-binding` is still created, for a later narrowing. Read access
+  to the secrets of `norca-system` is therefore management access.
+- In this mode each region's management token has its own default file in the plan directory, and two
+  plans may not share one.
+- A publish re-reads the federation block before its writes and refuses with 409 when the origin, the
+  regions or the allowed kinds changed during its checks.
+- Until F3 makes the checks local, deleting a namespace or a node pool fails in this mode: the checks
+  ask every region with the caller's token, which only its own region accepts.
+
 Open, for the maintainer:
 
-1. **Where `norca-federation` lives:** a binary of the deployer repository beside `norca-gitops`
-   (recommended: it shares the plan types and the operator), a command of norca-platform, or a repository
-   of its own.
+1. ~~Where `norca-federation` lives~~: decided 2026-12-12, the deployer repository.
+2. Moving the origin back to an old origin whose sources are still held (3.2): raise its epoch above
+   the highest epoch another listed region reports, or keep it unsupported.
