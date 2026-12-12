@@ -74,10 +74,11 @@ func (ar *emptyAllocRunner) Alloc() *structs.Allocation {
 }
 
 func (ar *emptyAllocRunner) Run() {
-	ar.allocLock.RLock()
-	defer ar.allocLock.RUnlock()
+	ar.allocLock.Lock()
 	ar.alloc.ClientStatus = "running"
-	ar.c.AllocStateUpdated(ar.alloc)
+	update := ar.alloc.Copy()
+	ar.allocLock.Unlock()
+	ar.c.AllocStateUpdated(update)
 }
 
 func (ar *emptyAllocRunner) Restore() error { return nil }

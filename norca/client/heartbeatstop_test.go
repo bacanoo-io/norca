@@ -52,19 +52,28 @@ func TestHeartbeatStop_allocHook(t *testing.T) {
 	err := client.addAlloc(alloc, "")
 	require.NoError(t, err)
 	testutil.WaitForResult(func() (bool, error) {
-		_, ok := client.heartbeatStop.allocInterval[alloc.ID]
-		return ok, nil
+		return client.heartbeatStop.watching(alloc.ID), nil
 	}, func(err error) {
 		require.NoError(t, err)
 	})
 
 	// the tiny lease causes the watch loop to destroy it
 	testutil.WaitForResult(func() (bool, error) {
-		_, ok := client.heartbeatStop.allocInterval[alloc.ID]
-		return !ok, nil
+		return !client.heartbeatStop.watching(alloc.ID), nil
 	}, func(err error) {
 		require.NoError(t, err)
 	})
 
+	client.allocLock.RLock()
+	defer client.allocLock.RUnlock()
 	require.Empty(t, client.allocs[alloc.ID])
+}
+
+// watching reports whether the watch loop has the allocation, read under the
+// lock it writes the map with.
+func (h *heartbeatStop) watching(allocID string) bool {
+	h.lock.RLock()
+	defer h.lock.RUnlock()
+	_, ok := h.allocInterval[allocID]
+	return ok
 }

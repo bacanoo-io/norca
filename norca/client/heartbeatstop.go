@@ -15,8 +15,10 @@ import (
 )
 
 type heartbeatStop struct {
-	lastOk        time.Time
-	startupGrace  time.Time
+	lastOk       time.Time
+	startupGrace time.Time
+	// allocInterval belongs to watch, which reads it without the lock and
+	// writes it under it, so it can be read elsewhere under the lock.
 	allocInterval map[string]time.Duration
 	allocHookCh   chan *structs.Allocation
 	getRunner     func(string) (interfaces.AllocRunner, error)
@@ -100,12 +102,16 @@ func (h *heartbeatStop) watch() {
 				h.logger.Warn("error stopping on heartbeat timeout", "alloc_id", allocID, "error", err)
 				continue
 			}
+			h.lock.Lock()
 			delete(h.allocInterval, allocID)
+			h.lock.Unlock()
 
 		case alloc := <-h.allocHookCh:
 			tg := allocTaskGroup(alloc)
 			if tg.StopAfterClientDisconnect != nil {
+				h.lock.Lock()
 				h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
+				h.lock.Unlock()
 			}
 
 		case <-timeout:

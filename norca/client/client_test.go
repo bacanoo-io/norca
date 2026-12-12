@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/go-hclog"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test"
 	"github.com/shoenig/test/must"
@@ -1000,8 +1001,10 @@ func TestClient_AddAllocError(t *testing.T) {
 	testutil.WaitForResult(func() (bool, error) {
 		c1.allocLock.RLock()
 		ar := c1.allocs[alloc1.ID]
-		_, isInvalid := c1.invalidAllocs[alloc1.ID]
 		c1.allocLock.RUnlock()
+		c1.invalidAllocsLock.Lock()
+		_, isInvalid := c1.invalidAllocs[alloc1.ID]
+		c1.invalidAllocsLock.Unlock()
 		if ar != nil {
 			return false, fmt.Errorf("expected nil alloc runner")
 		}
@@ -1904,10 +1907,14 @@ func TestClient_updateNodeFromDriverUpdatesAll(t *testing.T) {
 func TestClient_hasLocalState(t *testing.T) {
 	ci.Parallel(t)
 
-	c, cleanup := TestClient(t, nil)
+	// A test client has a NoopDB; the MemDB comes from the factory, as the
+	// client's goroutines read the state DB from the start.
+	c, cleanup := TestClient(t, func(conf *config.Config) {
+		conf.StateDBFactory = func(logger hclog.Logger, _ string) (cstate.StateDB, error) {
+			return cstate.NewMemDB(logger), nil
+		}
+	})
 	defer cleanup()
-
-	c.stateDB = cstate.NewMemDB(c.logger)
 
 	t.Run("plain alloc", func(t *testing.T) {
 		alloc := mock.BatchAlloc()
@@ -2056,9 +2063,12 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 
 	// Create the unknown version of the alloc from the running one, update state
 	// to simulate what reconciler would have done, and then send to the client.
-	unknownAlloc, err := state.AllocByID(nil, runningAlloc.ID)
-	require.Equal(t, structs.AllocClientStatusRunning, unknownAlloc.ClientStatus)
+	// The objects of the state store are read by the server's blocking
+	// queries: the test changes and hands over copies.
+	stored, err := state.AllocByID(nil, runningAlloc.ID)
 	require.NoError(t, err)
+	require.Equal(t, structs.AllocClientStatusRunning, stored.ClientStatus)
+	unknownAlloc := stored.Copy()
 	unknownAlloc.ClientStatus = structs.AllocClientStatusUnknown
 	unknownAlloc.AppendState(structs.AllocStateFieldClientStatus, structs.AllocClientStatusUnknown)
 	err = state.UpsertAllocs(structs.MsgTypeTestSetup, runningAlloc.AllocModifyIndex+1, []*structs.Allocation{unknownAlloc})
@@ -2066,7 +2076,7 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 
 	updates := &allocUpdates{
 		pulled: map[string]*structs.Allocation{
-			unknownAlloc.ID: unknownAlloc,
+			unknownAlloc.ID: unknownAlloc.Copy(),
 		},
 	}
 
@@ -2080,8 +2090,10 @@ func TestClient_ReconnectAllocs(t *testing.T) {
 	testutil.WaitForResult(func() (result bool, stateErr error) {
 		c1.allocLock.RLock()
 		runner = c1.allocs[unknownAlloc.ID]
-		_, invalid = c1.invalidAllocs[unknownAlloc.ID]
 		c1.allocLock.RUnlock()
+		c1.invalidAllocsLock.Lock()
+		_, invalid = c1.invalidAllocs[unknownAlloc.ID]
+		c1.invalidAllocsLock.Unlock()
 
 		finalAlloc, stateErr = state.AllocByID(nil, unknownAlloc.ID)
 		result = structs.AllocClientStatusRunning == finalAlloc.ClientStatus
