@@ -550,9 +550,11 @@ type Config struct {
 	// (Server.federationPublishLeads) when set. Only tests set it.
 	federationPublishIsLeader func() bool
 
-	// federationPublishStep is called by a publish right before it writes
-	// the object ("object") and right before the pointer ("pointer"), when
-	// set. Only tests set it, to act as another publisher in between.
+	// federationPublishStep is called by a publish right before it checks
+	// again that it leads the region and is the origin ("check"), right
+	// before it writes the object ("object") and right before the pointer
+	// ("pointer"), when set. Only tests set it, to act as another publisher
+	// or a reload in between.
 	federationPublishStep func(step string)
 
 	// MetricsStore configures the history of the task group usage the

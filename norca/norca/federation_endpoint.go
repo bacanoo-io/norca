@@ -358,8 +358,12 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 // forwarded to the leader once, and the checks may take minutes, so the
 // server checks again that it leads the region after it took the mutex
 // and right before the writes (federationPublishLeads), and refuses with a
-// retryable error when it does not. What remains between that last check
-// and the pointer is written in the doc comment of federationWrite.write.
+// retryable error when it does not. Right before the writes it also reads the
+// federation block again: a reload that moved the origin away, or changed
+// the regions or the allowed kinds the package was checked for, refuses the
+// publish with a conflict (federationBlockUnchanged). What remains between
+// those last checks and the pointer is written in the doc comment of
+// federationWrite.write.
 //
 // It returns the pointer written, its revision and the warnings.
 func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest) (*structs.FederationPointer, uint64, []string, error) {
@@ -375,6 +379,11 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 	if len(args.Message) > federationMessageMax {
 		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the message is %d bytes, more than %d", len(args.Message), federationMessageMax)
+	}
+	// Refused before the mutex, so that it waits for no other publish;
+	// checkFederationPackage checks it again.
+	if err := checkFederationPackageSize(args.Package); err != nil {
+		return nil, 0, nil, err
 	}
 	keys, err := parseFederationKeys(args.PublicKeys)
 	if err != nil {
@@ -415,8 +424,14 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 			"the pair %d.%d is not the next pair %d.%d", pair.Epoch, pair.Version, view.next.Epoch, view.next.Version)
 	}
 
+	if step := s.config.federationPublishStep; step != nil {
+		step("check")
+	}
 	if !s.federationPublishLeads() {
 		return nil, 0, nil, errFederationNotLeading
+	}
+	if err := s.federationBlockUnchanged(cfg); err != nil {
+		return nil, 0, nil, err
 	}
 	entry := structs.FederationHistoryEntry{Signer: strings.Join(signers, ","), Message: args.Message, Time: time.Now().UTC()}
 	w := federationWrite{js: js, revision: view.revision, pointer: pointer, envelope: args.Package, entry: entry,
@@ -454,15 +469,23 @@ func parseFederationKeys(pems []string) ([]sign.PublicKey, error) {
 	return keys, nil
 }
 
+// checkFederationPackageSize refuses an envelope over fedpackage.MaxBytes.
+func checkFederationPackageSize(envelope []byte) error {
+	if len(envelope) > fedpackage.MaxBytes {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the package is %d bytes, more than %d", len(envelope), fedpackage.MaxBytes)
+	}
+	return nil
+}
+
 // checkFederationPackage makes the steps 1 to 4 of publishFederation, and
 // returns the IDs of the keys whose signature verifies, sorted, and the
 // warnings of the checks, each with its region.
 func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest,
 	keys []sign.PublicKey) ([]string, []string, error) {
 
-	if len(args.Package) > fedpackage.MaxBytes {
-		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"the package is %d bytes, more than %d", len(args.Package), fedpackage.MaxBytes)
+	if err := checkFederationPackageSize(args.Package); err != nil {
+		return nil, nil, err
 	}
 	archive, sigs, err := fedpackage.Read(args.Package)
 	if err != nil {
@@ -510,7 +533,8 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 // every region of the federation (rigger.Engine.CheckFederationStack), with
 // the values of the region's file regions/<region>.vars.hcl, or none when
 // the stack has no file of the region. The errors of every region are
-// returned together, each with its region, and so are the warnings.
+// returned together, each with its region, and so are the warnings; a file
+// of regions/ that no region reads is a warning too.
 func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.Stack, cfg *config.FederationConfig) ([]string, error) {
 	check := rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: slices.Clone(cfg.AllowedKinds)}}
 	var refused, warnings []string
@@ -533,6 +557,29 @@ func checkFederationRegions(ctx context.Context, eng *rigger.Engine, st *rigger.
 	}
 	if len(refused) > 0 {
 		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the package is refused: %s", strings.Join(refused, "; "))
+	}
+	unread, err := federationUnreadRegionFiles(st, cfg.Regions)
+	if err != nil {
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the package is refused: listing %s: %v", federationRegionsDir, err)
+	}
+	return append(warnings, unread...), nil
+}
+
+// federationUnreadRegionFiles warns of each entry of regions/ of the stack
+// that is the file of no region of the federation, regions/<region>.vars.hcl
+// of one of regions: no region reads it, as a misspelled region name.
+func federationUnreadRegionFiles(st *rigger.Stack, regions []string) ([]string, error) {
+	files, err := st.RegionFiles()
+	if err != nil {
+		return nil, err
+	}
+	var warnings []string
+	for _, name := range files {
+		region, ok := strings.CutSuffix(strings.TrimPrefix(name, federationRegionsDir), ".vars.hcl")
+		if !ok || !slices.Contains(regions, region) {
+			warnings = append(warnings, fmt.Sprintf("%s is the file of no region of the federation (%s): no region reads it",
+				name, strings.Join(regions, ", ")))
+		}
 	}
 	return warnings, nil
 }
@@ -640,6 +687,27 @@ var errFederationNotLeading = structs.NewErrRPCCoded(http.StatusServiceUnavailab
 // envelope replaced, or may have replaced, the winner's object
 // (federationWrite.write).
 var errFederationObjectReplaced = errors.New("the object of the published pointer may hold the envelope of this refused publish")
+
+// federationBlockUnchanged refuses, with a conflict, a publish whose
+// federation block a reload changed while the package was checked against
+// cfg: the origin moved away, and the writes would land in the config of an
+// old origin, or the regions or the allowed kinds changed, so the package
+// was not checked for the block that holds now.
+func (s *Server) federationBlockUnchanged(cfg *config.FederationConfig) error {
+	now := s.federationConfig()
+	switch {
+	case now == nil:
+		return structs.NewErrRPCCoded(http.StatusConflict,
+			"the federation block was removed while the package was checked: nothing was written")
+	case now.Origin != s.Region():
+		return structs.NewErrRPCCodedf(http.StatusConflict,
+			"the origin moved to %s while the package was checked: nothing was written; publish on %s", now.Origin, now.Origin)
+	case !slices.Equal(now.Regions, cfg.Regions) || !slices.Equal(now.AllowedKinds, cfg.AllowedKinds):
+		return structs.NewErrRPCCoded(http.StatusConflict,
+			"the regions or the allowed kinds of the federation changed while the package was checked: nothing was written; publish again")
+	}
+	return nil
+}
 
 // federationPublishLeads reports whether this server still leads its region,
 // for a publish.

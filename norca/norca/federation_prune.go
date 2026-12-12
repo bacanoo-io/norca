@@ -288,8 +288,7 @@ type fedHistoryKey struct {
 // federationHistory reads the history keys of the copy of fed-config. keys
 // are those whose name parses and whose value is a history entry
 // (validFederationHistoryEntry), with the pair of the name and the entry, in
-// no order; skipped holds the
-// others, deleted ones included, with why.
+// no order; skipped holds the others, deleted ones included, with why.
 func federationHistory(ctx context.Context, configStream jetstream.Stream) (keys []fedHistoryKey, skipped map[string]error, err error) {
 	prefix := "$KV." + bus.FederationConfigBucket + "."
 	info, err := configStream.Info(ctx, jetstream.WithSubjectFilter(prefix+"history.>"))

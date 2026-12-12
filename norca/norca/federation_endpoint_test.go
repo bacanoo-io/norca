@@ -463,6 +463,26 @@ func TestFederationPublish_Refusals(t *testing.T) {
 		})
 	}
 
+	// A package over the size is refused before the publish mutex: it does
+	// not wait for another publish.
+	t.Run("over the size while another publish runs", func(t *testing.T) {
+		s.federationPublish.Lock()
+		defer s.federationPublish.Unlock()
+		req := signed(plain)
+		req.Package = make([]byte, fedpackage.MaxBytes+1)
+		done := make(chan error, 1)
+		go func() {
+			_, err := fedPublish(s, req)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			must.ErrorContains(t, err, "more than")
+		case <-time.After(10 * time.Second):
+			t.Fatal("the publish waited for the publish mutex")
+		}
+	})
+
 	// The region file refuses the package in us only: the own region,
 	// without a file, passes.
 	_, err := fedPublish(s, signed(withRegionFile))
@@ -773,4 +793,101 @@ func TestFederationPublish_SameObjectInTheWindow(t *testing.T) {
 			must.Eq(t, other.id, history.Items[0].Signer)
 		})
 	}
+}
+
+// A reload changes the federation block while a publish is checked: the
+// origin moves away, or the regions or the allowed kinds the package was
+// checked for change. Right before its writes the publish reads the block
+// again and refuses with a conflict, writing nothing: no object, the pointer
+// and the history as they were.
+func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
+	ci.Parallel(t)
+
+	regions := []string{fedEndpointRegion, "us"}
+	var step atomic.Pointer[func(string)]
+	s, root := startFederationEndpointServer(t, regions, func(c *Config) {
+		c.federationPublishStep = func(name string) {
+			if f := step.Load(); f != nil {
+				(*f)(name)
+			}
+		}
+	})
+	js := federationJS(t, s)
+	store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	key := newFedTestKey(t)
+
+	first := structs.FederationPair{Epoch: 1, Version: 1}
+	envelope, digest := fedTestPackage(t, fedPackageFiles("v1", ""), ".", first, key)
+	published, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, first, key))
+	must.NoError(t, err)
+	original := s.federationConfig()
+
+	second := structs.FederationPair{Epoch: 1, Version: 2}
+	envelope2, digest2 := fedTestPackage(t, fedPackageFiles("v2", ""), ".", second, key)
+
+	for _, tc := range []struct {
+		name string
+		cfg  *config.FederationConfig
+		want string
+	}{
+		{name: "the origin moves away", cfg: &config.FederationConfig{Origin: "us", Regions: regions},
+			want: "409,the origin moved to us"},
+		{name: "the allowed kinds change", cfg: &config.FederationConfig{Origin: fedEndpointRegion, Regions: regions,
+			AllowedKinds: []string{"DNSRecord"}}, want: "409,the regions or the allowed kinds of the federation changed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(func() { must.NoError(t, s.reloadFederation(original)) })
+			hook := func(name string) {
+				if name != "check" {
+					return
+				}
+				// The RPC runs in its own goroutine: no FailNow here.
+				if err := s.reloadFederation(tc.cfg); err != nil {
+					t.Errorf("reloading the federation block: %v", err)
+				}
+			}
+			step.Store(&hook)
+			defer step.Store(nil)
+
+			_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
+			must.ErrorContains(t, err, tc.want)
+
+			_, err = store.GetBytes(t.Context(), structs.FederationObjectName(second.Epoch, second.Version, digest2))
+			must.ErrorIs(t, err, jetstream.ErrObjectNotFound)
+			current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.NotNil(t, current.Pointer)
+			must.Eq(t, published.Pointer, *current.Pointer)
+			history, err := fedHistory(s, fedEndpointRegion, root.SecretID)
+			must.NoError(t, err)
+			must.Len(t, 1, history.Items)
+			must.Eq(t, first, history.Items[0].Pair)
+		})
+	}
+
+	// With the block as it was, the same publish passes.
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
+	must.NoError(t, err)
+}
+
+// A region file of a region the federation does not list is read by no
+// region: the publish passes and warns, naming the file.
+func TestFederationPublish_RegionFileOfNoRegion(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion, "us"})
+	key := newFedTestKey(t)
+	pair := structs.FederationPair{Epoch: 1, Version: 1}
+
+	files := fedPackageFiles("regions", "")
+	files["regions/us.vars.hcl"] = &fstest.MapFile{Data: []byte("# no values\n")}
+	files["regions/usa.vars.hcl"] = &fstest.MapFile{Data: []byte("# no values\n")}
+	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+
+	resp, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
+	must.NoError(t, err)
+	must.Len(t, 1, resp.Warnings)
+	must.StrContains(t, resp.Warnings[0], "regions/usa.vars.hcl")
+	must.StrNotContains(t, resp.Warnings[0], "regions/us.vars.hcl")
 }
