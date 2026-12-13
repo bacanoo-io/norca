@@ -69,6 +69,18 @@ type ReleaseOutcome struct {
 	// and a release whose apply would change nothing but them, which is
 	// not applied again.
 	Held bool `json:"held,omitempty"`
+	// Holds are the resources the release holds after the apply, set with
+	// Held: "<kind>/<namespace>/<name>: <reason>" as its current revision
+	// records them (host.Revision.Held). It is what the apply decided, which
+	// the plan before it need not have shown: the servers decide a removal
+	// when they delete.
+	Holds []string `json:"holds,omitempty"`
+}
+
+// hold records what the release holds after the apply: held, as its current
+// revision records it. Nothing held clears the mark.
+func (o *ReleaseOutcome) hold(held []string) {
+	o.Held, o.Holds = len(held) > 0, slices.Clone(held)
 }
 
 // ErrGeneratedMeanwhile is the error of an apply whose generated values
@@ -277,7 +289,7 @@ func (e *Engine) installRelease(ctx context.Context, rp ReleasePlan, opts ApplyO
 	// made while it would change nothing but them, for the reasons it holds
 	// them.
 	if rp.Holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
-		outcome.Held = true
+		outcome.hold(rp.Held)
 
 		return nil
 	}
@@ -308,7 +320,7 @@ func (e *Engine) installRelease(ctx context.Context, rp ReleasePlan, opts ApplyO
 
 	outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
 	outcome.Gate = rev.Gate
-	outcome.Held = len(rev.Held) > 0
+	outcome.hold(rev.Held)
 
 	return nil
 }
@@ -390,7 +402,7 @@ func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *Release
 		}
 
 		if onlyHeldAs(plan.Changes, rm.held) {
-			outcome.Held = true
+			outcome.hold(rm.held)
 
 			return nil
 		}
@@ -419,7 +431,8 @@ func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *Release
 	outcome.Warnings = rev.Warnings
 
 	if len(rev.Held) > 0 {
-		outcome.Held, outcome.Revision = true, rev.Number
+		outcome.hold(rev.Held)
+		outcome.Revision = rev.Number
 
 		return nil
 	}

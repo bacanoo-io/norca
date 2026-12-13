@@ -187,6 +187,11 @@ type RiggerOperationRelease struct {
 	// keep, because it holds resources whose deletion or change stops work
 	// (ReleaseOutcome.Held, ReleasePlan.Held).
 	Held bool `json:"held,omitempty"`
+	// Holds are, in the outcomes, the resources the release holds after the
+	// operation: "<kind>/<namespace>/<name>: <reason>" as its current
+	// revision records them (ReleaseOutcome.Holds). The apply decides them,
+	// so they can differ from what the plan showed as held.
+	Holds []string `json:"holds,omitempty"`
 }
 
 // riggerOperationFromObject reads the typed view of an object.

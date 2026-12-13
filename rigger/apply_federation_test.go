@@ -66,8 +66,19 @@ func addOld(t *testing.T, c *holdingCluster) host.ReleaseRef {
 func checkRemoval(t *testing.T, out []rigger.ReleaseOutcome, name string, held bool) {
 	t.Helper()
 
-	if o := outcomeOf(t, out, name); o.Held != held || o.Action != rigger.ActionRemove || o.Failed || o.Skipped {
+	o := outcomeOf(t, out, name)
+	if o.Held != held || o.Action != rigger.ActionRemove || o.Failed || o.Skipped {
 		t.Errorf("outcome of %s = %+v, want a remove held %v", name, o, held)
+	}
+
+	// The outcome names what the release holds.
+	var holds []string
+	if held {
+		holds = []string{heldTeam}
+	}
+
+	if !slices.Equal(o.Holds, holds) {
+		t.Errorf("outcome of %s holds %q, want %q", name, o.Holds, holds)
 	}
 }
 

@@ -525,6 +525,10 @@ func TestRiggerStack_FederationDestroyHolds(t *testing.T) {
 
 	must.True(t, fedRunOutcome(t, op, "old").Held)
 	must.False(t, fedRunOutcome(t, op, "plain").Held)
+	// The outcome names what is held, as the release records it.
+	oldHolds := []string{structs.ReleaseResourceNodePool + "/pool-old: " + releaseHeldNodePool}
+	must.Eq(t, oldHolds, fedRunOutcome(t, op, "old").Holds)
+	must.SliceEmpty(t, fedRunOutcome(t, op, "plain").Holds)
 	must.True(t, livePool(), must.Sprint("the node pool of old is held"))
 	must.False(t, liveQuota("quota-old"))
 	must.False(t, liveQuota("quota-plain"))
@@ -538,12 +542,14 @@ func TestRiggerStack_FederationDestroyHolds(t *testing.T) {
 	revision := old.Status.Revision
 	op = fedRunOperation(t, s, "Rigger.StackDestroy", func(*RiggerStackRequest) {})
 	must.True(t, fedRunOutcome(t, op, "old").Held)
+	must.Eq(t, oldHolds, fedRunOutcome(t, op, "old").Holds)
 	must.Eq(t, revision, release("old").Status.Revision)
 	must.True(t, livePool())
 
 	// A federation run with Prune keeps it the same way.
 	op = fedRunOperation(t, s, "Rigger.StackApply", func(r *RiggerStackRequest) { r.Prune = true })
 	must.True(t, fedRunOutcome(t, op, "old").Held)
+	must.Eq(t, oldHolds, fedRunOutcome(t, op, "old").Holds)
 	must.Eq(t, revision, release("old").Status.Revision)
 	must.True(t, livePool())
 

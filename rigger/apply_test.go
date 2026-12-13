@@ -577,8 +577,20 @@ func applyHolding(t *testing.T, e *rigger.Engine, opts rigger.ApplyOptions) []ri
 func checkHeld(t *testing.T, c *holdingCluster, out []rigger.ReleaseOutcome, name string, held bool, removed ...string) {
 	t.Helper()
 
-	if o := outcomeOf(t, out, name); o.Held != held || o.Skipped || o.Failed {
+	o := outcomeOf(t, out, name)
+	if o.Held != held || o.Skipped || o.Failed {
 		t.Errorf("outcome of %s = %+v, want held %v", name, o, held)
+	}
+
+	// The outcome names what the release holds, with the reason the
+	// servers give now.
+	var holds []string
+	if held {
+		holds = []string{"namespace/team: " + c.reason}
+	}
+
+	if !slices.Equal(o.Holds, holds) {
+		t.Errorf("outcome of %s holds %q, want %q", name, o.Holds, holds)
 	}
 
 	if !slices.Equal(c.removed, removed) {
