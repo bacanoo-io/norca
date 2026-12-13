@@ -1239,10 +1239,15 @@ func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream
 
 // federationOwnPair returns the pair the gate of an old origin compares with
 // what the new origin reports (federationCopyPair), and logs a value on
-// current that is no pointer.
+// current that is no pointer: as that of the config of an old origin, or of
+// the copy of a spoke when configStream is a mirror.
 func (s *Server) federationOwnPair(ctx context.Context, configStream jetstream.Stream) (structs.FederationPair, error) {
 	_, pair, invalid, err := federationCopyPair(ctx, configStream)
-	if invalid != nil {
+	switch {
+	case invalid == nil:
+	case configStream.CachedInfo().Config.Mirror != nil:
+		s.logInvalidFederationPointer("federation: this region's copy of the config holds no valid pointer, taking the highest pair of its history", invalid)
+	default:
 		s.logInvalidFederationPointer("federation: the config of the old origin holds no valid pointer, taking the highest pair of its history", invalid)
 	}
 	return pair, err
@@ -1495,11 +1500,12 @@ func (s *Server) noteOldOriginState(state string) bool {
 }
 
 // noteFederationObjectLacking records the object the pointer of the region's
-// source of the config names and the region does not hold (lacking of
-// syncFederationCapacityMeta), "" when it holds it or is no source, and logs
-// a change: at error level a new object the region lacks, at info level once
-// it lacks none any more (it holds the object, its pointer names another, or
-// its config is no source). While it lacks one the region reports no version,
+// source of the config names and the region's source of the packages does
+// not hold (lacking of syncFederationCapacityMeta), "" when it holds it or
+// either is no source, and logs a change: at error level a new object the
+// region lacks, at info level once it lacks none any more (it holds the
+// object, its pointer names another, or its config or its packages are no
+// source). While it lacks one the region reports no version,
 // so an old origin, which may hold the only copy of that object, keeps its
 // sources.
 func (s *Server) noteFederationObjectLacking(lacking string) {
@@ -1581,7 +1587,8 @@ func (m federationCapacityMeta) keys() [5][2]string {
 // only the old origin has. It reports no version then, as without a valid
 // pointer, and lacking names the object, "" otherwise; the caller logs it. A
 // region whose OBJ_fed-packages is a mirror while its config is a source is
-// discarding its sources, and reports no version either. A source without a
+// discarding its sources: it reports no version either, and lacks nothing it
+// should publish for. A source without a
 // valid pointer reports the highest version of its history whose object it
 // holds (federationHeldHistoryVersion).
 //
@@ -1630,13 +1637,14 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 			want.epoch = strconv.FormatUint(epoch, 10)
 		}
 		if pointer != nil {
-			held, err := federationSourceHoldsObject(ctx, js, pointer.Object)
+			source, held, err := federationSourceHoldsObject(ctx, js, pointer.Object)
 			if err != nil {
 				return "", err
 			}
-			if held {
+			switch {
+			case held:
 				want.version = strconv.FormatUint(pointer.Version, 10)
-			} else {
+			case source:
 				lacking = pointer.Object
 			}
 		} else {
@@ -1767,20 +1775,22 @@ func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, c
 }
 
 // federationSourceHoldsObject reports whether the region's OBJ_fed-packages
-// is a source that holds the object name whole (federationObjectComplete). A
-// stream that is missing or a mirror holds nothing the region can vouch for.
-func federationSourceHoldsObject(ctx context.Context, js jetstream.JetStream, name string) (bool, error) {
+// is a source, and whether it then holds the object name whole
+// (federationObjectComplete). A stream that is missing or a mirror holds
+// nothing the region can vouch for.
+func federationSourceHoldsObject(ctx context.Context, js jetstream.JetStream, name string) (source, held bool, err error) {
 	packages, err := js.Stream(ctx, bus.FederationPackagesStream)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
+		return false, false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
 	}
 	if packages.CachedInfo().Config.Mirror != nil {
-		return false, nil
+		return false, false, nil
 	}
-	return federationObjectComplete(ctx, packages, name)
+	held, err = federationObjectComplete(ctx, packages, name)
+	return true, held, err
 }
 
 // federationObjectComplete reports whether the copy of fed-packages that

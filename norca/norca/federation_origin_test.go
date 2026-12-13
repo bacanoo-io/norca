@@ -712,8 +712,9 @@ func TestFederation_CapacityMetaNeedsObject(t *testing.T) {
 	spec := federationSpecNamed(t, "eu", []string{"eu", "us"}, bus.FederationPackagesStream)
 	_, err = js.CreateStream(ctx, spec.MirrorConfig("us", 1))
 	must.NoError(t, err)
-	version, reported, _ = sync()
+	version, reported, lacking = sync()
 	must.False(t, reported, must.Sprintf("the version %s while fed-packages is a mirror", version))
+	must.Eq(t, "", lacking, must.Sprint("a region that is discarding its sources is told to publish for an object it gave up"))
 }
 
 // The origin writes the lineage its KV_fed-config records over a key lineage
@@ -2257,6 +2258,43 @@ func TestFederation_CapacityMetaVersionWithoutPointer(t *testing.T) {
 	putFederationObject(t, js, first)
 	putFederationPointer(t, js, first)
 	must.Eq(t, "1", version())
+}
+
+// A spoke whose copy of the config holds a value on current that is no
+// pointer says so of its copy: it is no old origin. The copy is a mirror of
+// a local stream.
+func TestFederationOrigin_SpokeInvalidPointerWording(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	s, js, _ := startPromotionServer(t, fed, func(c *Config) {
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	ctx := t.Context()
+
+	const old = "OLD_fed-config"
+	prefix := "$KV." + bus.FederationConfigBucket + "."
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: old, Subjects: []string{prefix + ">"}, Storage: jetstream.FileStorage})
+		return err == nil, err
+	})
+	_, err := js.Publish(ctx, prefix+structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+	must.NoError(t, err)
+	mirror := federationConfigSpec(t, "eu", fed.Regions).MirrorConfig("us", 1)
+	mirror.Mirror = &jetstream.StreamSource{Name: old}
+	_, err = js.CreateStream(ctx, mirror)
+	must.NoError(t, err)
+	waitBus(t, func() (bool, error) {
+		raw, err := readFederationPointer(ctx, js)
+		return err == nil && len(raw) > 0, err
+	})
+
+	discard, err := s.oldOriginMayDiscard(ctx, js, "eu", s.newFederationPass(js))
+	must.NoError(t, err)
+	must.False(t, discard)
+	must.StrContains(t, logs.String(), "federation: this region's copy of the config holds no valid pointer, taking the highest pair of its history")
+	must.StrNotContains(t, logs.String(), "the config of the old origin holds no valid pointer")
 }
 
 // A source reports, gates on and raises from one epoch: the higher of the
