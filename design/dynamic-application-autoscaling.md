@@ -167,12 +167,29 @@ Rules:
 - **Allowlist only.** At most 16 names per group; a name is `[a-z0-9_]{1,64}`. Lines of other
   names are skipped without being parsed further.
 - **Types.** Gauges are taken as they are; a counter becomes its increase per second between two
-  reads (a decrease is a restart: no value for that read). Histograms and summaries are ignored.
+  reads (a decrease is a restart: no value for that read). Histograms and summaries are ignored;
+  without a `# TYPE` line their parts (`_bucket`, `_sum`, `_count`, `_created`) are told by a series
+  of the base name with an `le` or `quantile` label in the same body.
   Several series of one name (different labels) are summed.
+  - **A name with a sample that cannot be read has no value for that read.** A value that is NaN or
+    infinite, a line that does not parse, a line over 8 KiB or a sum that overflows makes the whole
+    name unreadable for the read: a part of the series is never summed, because a partial sum reads
+    as a counter restart and the next full read as a burst. The counter keeps its earlier reading,
+    so the next good read gives the rate over the longer interval. The same holds for a JSON member
+    that is null or not a finite number. The client logs it and counts
+    `client.app_metrics.unreadable`.
+  - **An earlier counter reading older than 3 read intervals (at least 10 s) gives no rate:** the
+    counter starts over with that read, so a long gap is not reported as one average.
+  - OpenMetrics exemplars and timestamps with a fraction are read; a blank between the name and the
+    label set is accepted.
 - **Where the client connects.** The allocation's own address and the port's `to` value in bridge
   mode, the host address and the port in host mode; never another allocation's address.
-- **Limits.** Timeout 2s, body at most 64 KiB, one read per allocation per interval, no redirects.
-  A failed read gives no value for that allocation (not zero).
+- **Limits.** Timeout 2s, body at most 64 KiB, response headers at most 16 KiB, one read per
+  allocation per interval, no redirects. A failed read gives no value for that allocation (not zero).
+  At most 8 reads run at once on a client; a free slot goes to the waiting read whose job runs the
+  fewest reads, then to the one waiting longest, so the hanging endpoints of one job delay another
+  job by one read timeout at most. A read that gets no slot within its interval is skipped and
+  counted (`client.app_metrics.read_skipped`).
 - **Aggregation.** Like the resource usage: average and maximum over the allocation samples of the
   window, weighted by samples. Each name has its own sample count, because an application may
   report fewer samples than the cgroup (it starts later, a read fails).
@@ -263,15 +280,36 @@ subject). Every server thus keeps its own share of the stream's per-subject hist
 the values take the same way as the client reports: every server stores them, the leader puts them
 in the ring buffer. No forwarding to the leader is needed and a leader change loses nothing. The
 path needs the system bus: without one, `Metrics.Report` answers `503`. A report for a group that
-no enabled policy scales is accepted and not stored (6.3).
+no enabled policy scales is accepted and not stored (6.3). A value that is JSON `null` is refused
+with `400` (a failed measurement must not read as 0).
+
+A server also answers `503` while it does not read the telemetry stream itself (the stream or its
+consumer is gone): a report published then would be accepted and dropped. A gap in the consumer's
+heartbeats alone does not close this gate. The connection that publishes reports keeps no reconnect
+buffer, so a report refused during a reconnect is not delivered later; when the publish went out
+and only its confirmation failed, the answer is `503` saying the values may have been published,
+and the target keeps its one-per-second slot. A caller retries a `503`.
+
+**Known limit.** The telemetry stream does not acknowledge a publish. A report accepted while the
+stream is without a leader between two heartbeats of the consumer, or refused by the stream for
+its limits, is lost without a trace; the next report of the operator replaces it.
 
 **Meaning of a value.** A gauge: the state at the time of the report. In a bucket the values of the
 same name are averaged (avg) and their maximum kept (max), like the other values. A value is valid
 for its `ttl` (default 3 × the policy's evaluation interval; every `ttl` is capped at the smaller of
 `reported_ttl_max` and `metrics_window`, and a report with a `ttl` above `reported_ttl_max` is
-refused with `400`); a check whose
+refused with `400`; `reported_ttl_max` follows a reload of the configuration); a check whose
 metric has no valid value fails like any check without data, and `on_check_error` decides
 (`fail`: no scaling; `ignore`: the other checks decide).
+
+A check reads the value until its `ttl` ends, also when its `query_window` is shorter than the
+time since the newest report: the range then reaches back to the bucket of the newest report, and
+no further. `query_window = "instant"` reads the bucket of the newest report. A report is taken at
+the later of its own time and the time the stream stored it, and never later than the time the
+receiving server got it, so a server whose clock is behind does not expire a value and one whose
+clock is ahead does not extend it. A value that is already expired when it reaches the leader is
+counted (`autoscaler.usage.dropped_expired_reported`, `autoscaler.usage.reported_expired_on_arrival`)
+and the check's error says so.
 
 **Names.** `reported.<name>` in checks (4.1), store series
 `norca.group.reported.<name>` (or `norca.object.reported.<name>` for an object target), each with
@@ -1264,9 +1302,11 @@ defaults and limits; the rulings are in the ledger of the plan (`progress.md`, `
   the allocation, so a restart starts fresh.
 - **Client (4.3, A5, A4).** `usage { enabled = false }` stops the reads as well as
   `app_metrics = false`; `app_scrape_timeout` (default 2s) is also the dial and the header time; at
-  most 8 reads run at once on a client and one per allocation; the time of a counter rate is the start
-  of the read. The client connects to the host address and port in host mode and to the allocation's
-  address and the port's `to` value in bridge and CNI mode (not literally the loopback).
+  most 8 reads run at once on a client and one per allocation, shared by order (the job with the
+  fewest running reads first, then the longest wait; a read without a slot within its interval is
+  skipped); the time of a counter rate is the start of the read, taken when the read gets its slot.
+  The client connects to the host address and port in host mode and to the allocation's address and
+  the port's `to` value in bridge and CNI mode (not literally the loopback).
 - **Names of the store (A9, F10).** `group.cpu_throttled`, `group.memory_cache_mb`,
   `group.oom_kills` (the total of the window), `group.allocs_running` and `group.allocs_queued` (the
   mean of the window, the current value from the state when the store has none) are readable by a
@@ -1309,10 +1349,12 @@ and limits; the rulings are in the ledger of the plan (`progress.md`):
 - **The identity map fails closed only for `ip:` keys (B3 I2).** At `maxIdentityLimiters` (4096) a
   new `ip:` identity is refused after the idle sweep; `token:` and `job:` keys are inserted anyway,
   because they name an authenticated identity and a silent lockout would read as "no data".
-- **A failed publish frees the target slot (B3).** A report that was not published (no bus, or the
-  publish or flush failed) gives its one-per-second slot back (`release`, only if no later report
-  took it), so the retry is not throttled by a report that never arrived. Refusals are counted as
-  `norca.metrics.report.refused` with the reasons `acl`, `invalid`, `target`, `rate`, `bus`.
+- **A failed publish frees the target slot (B3).** A report that was not published (no bus, the
+  server does not read the telemetry stream, or the publish failed) gives its one-per-second slot
+  back (`release`, only if no later report took it), so the retry is not throttled by a report that
+  never arrived. A flush that fails after the publish keeps the slot: the values may have gone out.
+  Refusals are counted as `norca.metrics.report.refused` with the reasons `acl`, `invalid`,
+  `target`, `rate`, `bus`.
 - **`SourceAddr` is used only in-process (B7).** With ACLs off the identity is the caller's address.
   The HTTP layer sets `SourceAddr` from `req.RemoteAddr` (never from a header or the body); the
   endpoint reads it only when it has no connection (`m.ctx == nil`, the static RPC server the HTTP
@@ -1328,14 +1370,29 @@ and limits; the rulings are in the ledger of the plan (`progress.md`):
   metrics_window))`. A server refuses a `ttl` above `reported_ttl_max` with `400`; the leader caps again
   (`RecordReported` uses the maximum as the interval when no policy is known) so a message from a
   server with another configuration cannot live longer. `queryReported` limits the range to the time to
-  live of the newest report and returns "no valid value" when `to` is before `now - ttl`.
-- **A 5 s clock-skew normalisation (B4).** `At` comes from the server that took the report.
-  `reportTakenAt` counts a report taken within 5 s of the leader's clock, or ahead of it, as taken now;
-  an older report keeps its time. A message already expired on arrival is not recorded.
+  live of the newest report, reaches back to the bucket of the newest report when the range would
+  end before it, and returns "no valid value" when `to` is before `now - ttl`. The endpoint, the
+  checks and `RecordReported` read `reported_ttl_max` from the configuration in effect; a reload of
+  `settle_timeout` or `hold_warn` restarts the run.
+- **A 5 s clock-skew normalisation (B4).** The time of a report is the later of `At` (the clock of the
+  server that took it) and the time the stream stored it, never after the time the receiving server
+  got the message. `reportTakenAt` counts a report taken within 5 s of the leader's clock, or ahead
+  of it, as taken now; an older report keeps its time. A message already expired on arrival is not
+  recorded; it is counted and logged at most once a minute.
+- **The order of the store is the stream sequence (B4).** Within one incarnation of the telemetry
+  stream (its creation time) a message at or below the saved sequence is a redelivery; the saved
+  position is never past the last sequence of the stream when the stream is opened, so a stream that
+  lost its tail does not hide new messages. A position saved without a stream is adopted by the
+  first stream.
+- **Sums are guarded (D16).** One value counts with at most 2^20 samples in the collector and in the
+  store, and a value that is not finite, or that would make a sum not finite, is left out: of a
+  bucket of the collector, of a window of the store, of the current usage of a node.
 - **Seeding (B5).** A new leader seeds the reported rings from the metrics store
   (`UsageSeed.Reported`, `seedReported`); the store keeps no ttl, so a seeded value gets the default one
   counted from the end of its interval (never from the future). The store keeps the values of any age
-  for the history; only the collector applies the ttl.
+  for the history; only the collector applies the ttl. The interval in progress is left out only for
+  a name the collector took a report of live (a mark set by the live path alone); an earlier seed of
+  the same pass does not count as one.
 - **No warm-up, and no data (B5, B6).** A reported value is valid from its first report, without
   waiting for a full window. `reported.<name>` and `group.reported.<name>` (with the suffix too) are
   scoped "unknown": the value is used as it is, not laid on the count. An expired value gives

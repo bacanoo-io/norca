@@ -148,15 +148,47 @@ adds.
   old origin's own pointer. Until then it keeps them and logs an error, so a mistyped origin or a
   move to a region without a mirror never destroys the only copy. A new origin that holds no mirror
   at all still creates empty sources at epoch 1; `origin check` (later phase) warns before such a
-  move. The gate does not cover a new origin whose mirror lags within the same epoch: it promotes
-  to a higher epoch, and the tail it never received is dropped, as in a failover. Since F2a the
+  move. Since F2a the
   capacity metadata also carries the version of the new origin's current pointer
   (`norca.federation.version`), and the old origin waits until that version is at least its own as
   well. Until then it logs one error naming both versions: publish on the new origin until it reaches
-  the old origin's version. Moving the origin back is not a way out yet: an origin whose
-  `KV_fed-config` is already a source keeps its epoch, so the other old origin would wait forever.
-  Decided 2026-12-12 (open question 2): in F3 such a move raises the epoch above every epoch the
-  region knows.
+  the old origin's version.
+- **The gate as built** (F3 and the review of 2026-12-13; where an earlier sentence of this document
+  disagrees, this list holds). A region reports in the metadata of its own `FED_CAPACITY_<r>`:
+
+  | Key | Reported by | Value |
+  | --- | --- | --- |
+  | `norca.federation.lineage` | every region | the id of the federation's config (key `lineage` of `fed-config`), made once when a config is created fresh; a promoted copy keeps it |
+  | `norca.federation.epoch` | a region whose `KV_fed-config` is a source | the higher of the epoch recorded on the stream and the epoch of its pair |
+  | `norca.federation.version` | the same, and only while its own `OBJ_fed-packages` is a source that holds the object of that version whole | the version of its pointer; without a valid pointer the highest version that has a history key and a whole object |
+  | `norca.federation.version_epoch` | with the version | the epoch in the name of that version's object, i.e. the epoch it was published in |
+  | `norca.federation.copy_epoch`, `norca.federation.copy_version`, `norca.federation.copy_of` | a region whose config is a mirror that does not follow the origin it names | the pair of its copy and the domain the copy follows |
+
+  - **Who waits.** An old origin keeps its sources, and a spoke keeps its mirrors of the old origin,
+    until the new origin reports: the same lineage; an epoch above the region's own pair (its
+    pointer, or without a valid pointer its highest history pair); a version at least its own; and
+    a `version_epoch` that is not below the epoch its own version was published in. A missing or
+    unreadable key keeps the gate closed. Versions never restart (4.3), so a number is comparable
+    across epochs; the `version_epoch` check is a second guard.
+  - **Why the object counts.** The pointer and the packages are two streams with their own lag. A
+    new origin that has the pointer but not yet its object reports no version, so nobody discards
+    the only copy of that object. An old origin removes its own version from its metadata before it
+    discards.
+  - **Another lineage never opens the gate.** A region that was moved or mistyped to an origin with
+    a config made fresh keeps its copy and logs the remedy. A copy with no pointer and no history
+    is replaced as before.
+  - **A region ahead of the new origin** waits until the new origin's version reaches its own:
+    publish on the new origin (the log names both versions). The versions the new origin never
+    received are not applied anywhere new, and are kept where they are.
+  - **The origin raises its epoch** above a same-lineage epoch at or above its own that a listed
+    region reports: a source's `epoch`, or the `copy_epoch` of a spoke whose copy follows another
+    domain than the origin's own (a copy that follows the origin itself, or one without `copy_of`,
+    counts nothing, so an origin never raises above its own config). A promotion takes that epoch
+    in one step. Only the configured origin raises, and strictly above what is reported, so there
+    is no back and forth. This covers moving the origin back, two regions promoted from the same
+    base, and an interim origin that was lost after a spoke mirrored it.
+  - **A config made fresh is not raised.** It carries a mark until the region stops being the
+    origin; a fresh origin never raises above the epochs of another lineage.
 - **Known limits, hardened in phase F1d** (recorded 2026-12-10; the F1 review reproduced them).
   - **Writes through a reply subject.** NATS checks the subject of a message that comes over a leaf
     link, never its reply subject. A region can send an allowed request, for example
@@ -220,7 +252,7 @@ adds.
 | Name | What | In the origin | Elsewhere |
 | --- | --- | --- | --- |
 | object store `fed-packages` (stream `OBJ_fed-packages`) | the archives, one object per version, named `<epoch>.<version>-<digest>` | source, written by `Federation.Publish` | mirror |
-| KV bucket `fed-config` (stream `KV_fed-config`) | key `current`: the pointer `{epoch, version, digest, object}`; key `history.<epoch>.<version>`: signer, message, time | source | mirror |
+| KV bucket `fed-config` (stream `KV_fed-config`) | key `current`: the pointer `{epoch, version, digest, object}`; key `history.<epoch>.<version>`: signer, message, time; key `lineage`: the id of this federation's config, made when the config is created fresh | source | mirror |
 | stream `FED_CAPACITY_<region>` | `norca.federation.capacity.<region>`, one message per subject kept | source in its region | mirrored into every other region |
 | stream `FED_REGISTRY_<region>` | `norca.federation.registry.<region>` | as capacity | mirrored |
 
@@ -234,6 +266,17 @@ adds.
   can't parse (F1a). From F3 the servers record the last applied pair when a `federation = true` operation succeeds,
   and the loop never prunes that object (the heal of drift needs it). The capacity and registry streams
   keep one message per subject.
+  - **The pin is regional.** It protects the applied object in the region's own copy only; the origin
+    prunes by its own pin and the 10 newest, and does not know the pins of the regions (boundary 3).
+    A mirror that is made again (after an origin move, or for a region that returns without its
+    store) holds what its source holds. A region more than 10 versions behind can so lose the object
+    its drift heal needs, until it applies a newer version.
+  - **A heal that would drop a kept object waits.** The loss heal rebuilds a damaged packages mirror
+    whole (a mirror cannot fetch single subjects again). While the mirror holds a kept object (the
+    pin or the current one) that the source no longer holds, and the object of `current` is whole,
+    the rebuild is refused and logged with the remedy (publish a new version). When the damage is in
+    the object of `current`, the rebuild goes ahead, the log names the objects it drops, and the
+    next apply moves the pin.
 - **The pointer type** `{epoch, version, digest, object}` and its order are defined in F1a; every later
   phase uses it.
 - **The streams are created by the servers**, by the leader of each region, from the federation
@@ -262,20 +305,26 @@ deployer), with the list of the federation's regions.
   2. the operator changes `federation { origin }` in every region's plan and applies it; the leader of
      `us` promotes its mirrors (removes their mirror configuration and adds the subjects of a source:
      `$KV.fed-config.>`, `$O.fed-packages.C.>`, `$O.fed-packages.M.>`), every other spoke re-dials `us` and
-     recreates its mirrors (NATS can't re-point a mirror);
-  3. on promotion, the leader of `us` writes the pointer once more with the epoch raised by one:
-     `{epoch+1, version, digest, object}`. The promotion records the target epoch in the stream metadata
-     first; a leader that takes over after a crash compares the pointer's epoch with it and raises until
-     they match, so the step runs once whatever fails in between. A mirror that never received a pointer
-     is promoted without one; the epoch is still recorded, and the first publish there uses it.
+     recreates its mirrors (NATS can't re-point a mirror) once `us` passes the gate of 3.2: its
+     lineage, a higher epoch, at least the spoke's version;
+  3. on promotion, the leader of `us` writes the pointer once more with a higher epoch:
+     `{epoch+1, version, digest, object}`, or one above a same-lineage epoch at or above it that a
+     listed region reports (3.2). The version is never changed by a promotion. The promotion records
+     the target epoch in the stream metadata first; a leader that takes over after a crash compares
+     the pointer's epoch with it and raises until they match, so the step runs once whatever fails in
+     between. A mirror that never received a pointer is promoted without one; the epoch is still
+     recorded, and the first publish there uses it with the version after the highest one of its
+     history (4.3).
      `FederationOriginPromoted` is emitted on the `Federation` topic (4.3) once the step is done.
 
   Mirrors are created with `MirrorDirect` off (they have the names of their sources). The spokes also
   keep static deny lists for the link in their own leaf options (the hub's grant reaches them only in the
   INFO), which can't change in a reload, so they hold only the denies of 3.2.
 
-  The old origin, when it is back, finds the new configuration, discards its sources and mirrors `us`.
-  Its last pointer has the lower epoch and is never applied (section 5.1).
+  The old origin, when it is back, finds the new configuration, discards its sources once the gate of
+  3.2 opens, and mirrors `us`. Its last pointer has the lower epoch and is never applied (section 5.1).
+  The servers re-send the region list to the bus on every pass of the remote loop, so a reload whose
+  bus update failed is repaired without a second reload.
 - **The origin's store is lost** (a disk, a region rebuilt or restored from a backup): the sources are not
   in the backup. A source rebuilt with sequences that start at 1 would be ignored by every mirror (a mirror
   drops what is not above the last sequence it has) and would publish versions lower than the applied
@@ -348,7 +397,11 @@ Also refused under `federation = true`:
 - a non-empty secret field of an allowed kind, e.g. the OIDC client secret of an auth method. Each region
   sets those itself: an empty field keeps the live value.
 - `scheduler-config` fields that stop work in a region: rejecting job registration, pausing the eval
-  broker.
+  broker. A package may not name either switch at all, whatever the value: a release owns the fields
+  it names, and a switch written as `false` would be written back over the setting an operator of
+  the region made in an incident.
+- two sources that vendor into one directory (their names differ only in characters the directory
+  name replaces): `publish` refuses the second one, naming both.
 
 Norca can't tell whether the operator of a kind it does not know starts jobs from an object's content, so
 an operator's own kind is allowed only when the federation configuration lists it (`allowed_kinds`); a
@@ -365,10 +418,19 @@ servers' check is the authority.
 ### 4.2 Format and signature
 
 - The package is digested with `rigger.Stack.Digest` and signed with a Cosign-format ECDSA P-256 key
-  (`rigger/sign`), with `module = "federation"` and `version = "<epoch>.<version>"` in the signed payload.
-  The binding parses the payload and refuses a package whose signed epoch and version differ from the
-  pointer it acts on, so an old signed package can't be replayed as a new version. Several signatures are
+  (`rigger/sign`), with `module = "federation"`, `version = "<epoch>.<version>"` and the lineage of
+  the federation's config (`rigger.lineage`, 3.2) in the signed payload. Several signatures are
   allowed.
+- **What the signed pair is.** The pair of the statement is the pair the package was published as,
+  which is the pair in the name of its object. A promotion raises the epoch of the pointer and leaves
+  the object, so the binding verifies the signature for the object's pair, and orders packages by it
+  (5.1). The pointer is transport: whoever can write it can name any object, but can't make an old
+  signed package count as a newer one.
+- **What the lineage is for.** A config made fresh starts again at `1.1`. Without the lineage, a
+  holder of `publish` could replay the signed packages of the config before, in order. The servers
+  refuse a statement of another lineage than their config (`400`), and the binding keeps the lineage
+  of the package it applied (5.1). `publish` reads the lineage from the origin and signs it. A
+  statement without a lineage is refused.
 - The object is named by its content (`<epoch>.<version>-<digest>`) and the pointer names it, so two
   publishers can't overwrite each other's archive.
 - Size: at most 8 MiB. The object store splits it into chunks; the bus `max_payload` (1 MiB) is unchanged.
@@ -379,11 +441,11 @@ No token connects to the account `FEDERATION`. The servers expose it:
 
 | Endpoint | RPC | Who | What |
 | --- | --- | --- | --- |
-| `PUT /v1/federation/package` | `Federation.Publish` | `federation { policy = "publish" }`, origin only | checks the size, the names, the vendoring and the kinds; requires the new `(epoch, version)` to be the current pair plus one version, and never below the highest history entry plus one version (so a missing or invalid pointer cannot lower it); writes a history key only if it does not exist yet; writes the object, then the pointer with the KV revision check, in one server-side step serialized by the leader |
-| `GET /v1/federation/current`, `/history` | `Federation.Current`, `.History` | `read` | the pointer and the history from the region's own bucket |
+| `PUT /v1/federation/package` | `Federation.Publish` | `federation { policy = "publish" }`, origin only | checks the size, the names, the vendoring, the kinds and the lineage of the statement; requires the new `(epoch, version)` to be the current pair plus one version, and above the highest epoch and the highest version of every history key, each taken by itself (so a missing or invalid pointer cannot lower it, and a version number is never used twice, in any epoch); refuses a stack other than `federation` of `norca-system`; writes a history key only if it does not exist yet; writes the object, then the pointer with the KV revision check, in one server-side step serialized by the leader. A pointer write that got no answer is read back: when the pointer is this publish's, the history key is written and the publish succeeds, with a warning when the object's envelope was replaced meanwhile |
+| `GET /v1/federation/current`, `/history` | `Federation.Current`, `.History` | `read` | the pointer, the lineage and the history from the region's own bucket |
 | `GET /v1/federation/package/<name>` | `Federation.Package` | `read` | the archive from the region's own store |
 | `GET /v1/federation/capacity` | `Federation.Capacity` | `read` | the summaries of every region from the region's own streams; comes with the summaries in F4, not served before |
-| `POST /v1/federation/origin/check` | `Federation.OriginCheck` | `publish` | the pointer of this region, for `origin check` |
+| `POST /v1/federation/origin/check` | `Federation.OriginCheck` | `publish` | the pointer and the lineage of this region, for `origin check` |
 
 - **A new policy block** `federation { policy = "read" | "publish" }`; a management token has `publish`.
 - **A new event topic `Federation`**: the leader of each region holds one consumer on its `fed-config` and
@@ -404,6 +466,10 @@ norca-federation origin check -to <region>
 norca-federation place <job file> [-not-region <r>] [-label <k=v>] [-write <region> -out <file>]
 norca-federation propose -out <dir>
 ```
+
+`origin check` takes the list of regions from the pointer answer of the regions it asks, and warns
+(exit 1) for every region of the federation it was given no token for or that did not answer: a check
+that compared one region with itself is not a pass.
 
 `status -region r` reads the binding status from region `r` with a token of that region, when asked; it
 shows one region at a time and keeps nothing (boundary 3). Where the directory of `publish` comes from (a
@@ -436,11 +502,30 @@ binding "federation" {
 - **Order:** pointers are ordered by `(epoch, version)` as a pair. A pointer that is not greater than the
   last applied pair is refused. After an origin move the new origin may be behind a version some regions
   applied under the old epoch; the raised epoch makes its next versions greater anyway.
+  - **The signed pair decides what is applied by itself.** The status keeps the object of the applied
+    package (`lastAppliedObject`). A package whose signed pair (the pair of its object) is not above
+    the applied one is never applied automatically, whatever the pointer's epoch says: the run plans
+    it, the status names both pairs (`older`), and only a sync that a person asked after the status
+    showed it applies it. This covers a replay under a raised pointer and a promotion of a mirror
+    that is behind.
+  - **A promotion** is the applied object under a higher pointer epoch: it is recorded without a
+    fetch and without an apply.
+  - **Another lineage** than that of the applied package (`lastAppliedLineage`) is handled like an
+    older package: planned, shown, applied only by a sync asked after the status showed it, which
+    adopts the new lineage. A status without a lineage adopts that of the first verified package.
+  - **A run that applies and finds nothing to change** makes its package the applied one, so the
+    order baseline and `norca-federation status` follow a version that changes nothing in the region.
 - **A run:** fetch the archive (`Federation.Package`), verify the digest and a signature by a trusted key
-  with the signed epoch and version equal to the pointer, then send the stack as `Files` (like a Git
-  binding, not as a source and version) with the region file as `Values` and `federation = true`. The
+  for the pair of the object and the lineage the region's servers report, then send the stack as
+  `Files` at the root of the archive (like a Git binding, not as a source and version) with the region
+  file as `Values` and `federation = true`. The servers refuse a federation run that names a published
+  source, a stack that is not at the root of its files, or an object whose digest is not the digest of
+  the stack sent, so the pin of 3.3 always names what was applied. The
   revision of the binding is `e<epoch>.v<version>-<digest prefix>`. A cosign-verified run counts as signed
   for the operator's isolation check (which today looks for PGP keys).
+- **A package that comes after its pointer is awaited:** a fetch that finds no object, or fails in
+  transit, is retried with a backoff and never counts toward `max_failures`; the status shows how many
+  runs waited and since when. Another fetch failure (a refusal, a malformed answer) is a failure.
 - **The region of the stack:** a stack has a region today (unset means `global`, and the servers refuse a
   stack of another region). A run with `federation = true` has no region in its files; the servers take
   their own region (F3).
@@ -473,11 +558,28 @@ The releases belong to one stack named `federation` in the namespace `norca-syst
 region applies it with `norca-gitops sync -object federation`. It does not wait for, or start, any other
 region.
 
+**A request of a person counts for what that person saw** (review of 2026-12-13):
+
+- A sync or prune-guarded request stays pending in the binding's status until a run ended it: a
+  retry, a restart or a leader change carries it, and a failed run does not lose it.
+- A sync is bound to the revision the status showed when it was asked (with none seen yet, to the
+  pointer the first poll or run reads). A run of another revision goes on as the policy says and
+  ends the request without acting on it; the status says the package changed and to ask again.
+- A prune-guarded request counts only for the package whose plan the status shows
+  (`plannedObject`, written with `held`), and is bound to that package's object, so a promotion of
+  the same object keeps it. Asked before a run planned the pointer's package, or with a Binding that
+  is created together with its request, it ends at once with "ask again after the plan". Guarded
+  deletions are made only by a run of exactly the bound object.
+- A request removed from the spec, or set back to the served value, while it is pending is dropped.
+- A heal does not move what a request is bound to.
+
 ### 5.4 Deletions that stop work
 
 A version that drops a node pool, a namespace, or an object whose deletion destroys (`objectDeletionDestroys`:
 a `NodeGroup` drains its nodes, a `CertificateIssuer` stops issuing, a `NodeProvider` takes its groups), or
-that lowers the bounds of a `NodeGroup` below its current size, is applied without those changes;
+that shrinks a `NodeGroup` below its current size or switches it off (a lower `replicas`, a `max` below
+or a `min` above the size in the spec or in a schedule window, `enabled = false`), is applied without
+those changes;
 the binding reports them as "needs a person" and they are done by `norca-gitops sync -object federation
 -prune-guarded` in that region. The rest of the version is applied.
 
@@ -486,6 +588,28 @@ mark `held` instead of deleting or disowning it, and the plan shows it as held, 
 `-prune-guarded` is a flag of the stack run request that deletes the marked resources. A release that is
 uninstalled while it holds such a resource is uninstalled except those resources, which stay marked in a
 status the stack keeps until they are pruned.
+
+As built after the review of 2026-12-13:
+
+- **The servers decide at the deletion, not the plan.** A federation run removes a release by
+  applying it without resources, so the hold is decided when the resources are deleted (a dependent
+  job that appeared since the plan is seen; the token's read rights play no part). When nothing is
+  held the record of the release is then forgotten. A release whose record lost its current
+  revision (an interrupted removal) is removed the same way.
+- **A destroy of the federation stack holds too:** it takes the same path, and deletes guarded
+  resources only with `-prune-guarded`. For the binding this is `norca-deployer gitops destroy --object
+  norca-system/federation [--prune-guarded]`: it checks that it may write the status, asks for
+  confirmation with the list, pauses the Binding, waits until the operator shows the pause and no
+  run is under way, destroys, and writes what was held into the status. It stops without destroying
+  when the stacks changed since the confirmation.
+- **A resource that changed while the run deleted it** stays in the release, marked held with that
+  reason, so the release is not forgotten over it; the next run deletes it.
+- **A held resource is not drift.** Its ref keeps the hash it had when the hold began; a later hand
+  change of it neither shows as drift nor makes a new revision per run. A run that only holds writes
+  no revision. The plan shows a hold the release already has to every token that may write the
+  release.
+- **The held list a run reports comes from its apply** when it applied, so a hold the servers decided
+  only then is shown at once.
 
 The checks of a namespace or node pool delete today ask every region for jobs and fail when one can't be
 reached (`namespace_endpoint.go`, `node_pool_endpoint.go`). They become local (this region's jobs and
@@ -595,6 +719,16 @@ extended:
   `cluster_cidrs` stays as it is;
 - `tls.rpc` is required;
 - installs `norca-gitops` with the binding `federation` and its token secret in every region;
+- **a Binding without keys** (review of 2026-12-13): the stack of `norca-gitops` renders the Binding
+  `federation` only when `gitops.bindings` holds one with trusted keys, so an apply of a plan that
+  lost them would delete the Binding and stop the region's federation without a word. The key
+  `federation.binding_without_keys = "warn" | "refuse"` (default `warn`) says what `apply` does when
+  the region still has that Binding and the plan no longer renders it: warn and go on, or stop
+  before the stack run. Under `refuse` a failed read of the Binding stops the apply too. The check
+  is the deployer's (the first step after the ACL bootstrap); `validate` and `plan` keep their
+  standing warning for a federation plan without keys;
+- `import` never writes the scheduler switches a package may not name (4.1) into a federation
+  package, and warns when one of them is on in the region;
 - applies no package and holds no package key;
 - a worked three-region example in `examples/`.
 
@@ -682,7 +816,7 @@ repositories and the lab cases `federation` and `gate`.
 | F1d | The link hardening of 3.2 ("Known limits"): the link account `FEDLINK` without streams, with stream info and the reset of the region's own durable imported as services; durable sourcing with one durable per region pair (`FEDM_<src>_<dst>`) and per-pair delivery and flow-control subjects. | The F1 test that pins the reply-subject write now shows the write refused; a consumer create or delete for another region's stream is refused; a region receives no delivery meant for another region; every F1b link test still passes. |
 | F2a | Rigger: the kind and field check function (4.1), vendoring, the signed payload with epoch and version. `norca-federation publish / status / history / origin check`; the server endpoints and RPCs of 4.3; the `federation` ACL block; the event topic `Federation`. | Unit tests of vendoring (a remote source rewritten; one left is refused), the digest over region files, the signature binding, the kind and field refusals (a job, a hook, a module rendering a job, a secret block, an auth method secret, the scheduler emergency switches), the version race through `Federation.Publish`, the ACL grants. |
 | F2b | The deployer: the extended `federation` block and its checks (7.2), per-region ACL bootstrap, the binding's token secret, the trust domain. | Plan validation tests; a three-region example renders. |
-| F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local; moving the origin back raises the epoch (open question 2). The deployer: the binding's token secret moves to `gitops/federation/token` (open question 3). `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
+| F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local; moving the origin back raises the epoch (open question 2). The deployer: the binding's token secret moves to `gitops/federation/token` (open question 3). `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). **Built 2026-12-13**, with the lineage of a config (3.2, 3.3); reviewed and corrected the same day (the calls are listed under Decisions). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
 | F4 | Capacity summaries by each leader (with the datacenters of each node pool); `place` with `-write <region>`; `propose`. | Unit tests over recorded summaries (fit, labels, weights, headroom, stale); a test walks the summary type and finds no job, deployment or allocation field. `-write`: the variant sets `region`, `datacenters` and `node_pool` and changes nothing else (a golden file); a second region, a region left out and a job of a stack are refused or hinted; a fake HTTP server sees no request other than `Federation.Capacity`. |
 | F5 | Registry notices (7.3); norca-doc (the mode, the package, the boundaries in operator words, troubleshooting). | Lab: a registry change in one region synced in another; docs build. |
 | F6 | Removing the authoritative mode (section 8). | As listed in section 8. |
@@ -772,6 +906,29 @@ Calls made while building F2 (2026-12-12/13, open to correction):
   regions or the allowed kinds changed during its checks.
 - Until F3 makes the checks local, deleting a namespace or a node pool fails in this mode: the checks
   ask every region with the caller's token, which only its own region accepts.
+
+Calls made in the review of 2026-12-13 (federation F1-F3 and the application metrics; open to
+correction). The maintainer's ruling for the round: the behaviour that works is kept and this
+document follows it.
+
+- The gate of the old origin and of the spokes counts the lineage, the epoch, the version, the epoch
+  the version was published in, and whether the object is whole (3.2); a spoke reports the pair and
+  the domain of a copy it holds of another origin.
+- Version numbers never restart, in any epoch (4.3).
+- The signed pair is the pair of the object; an older package, or one of another lineage, is planned
+  and waits for a person (4.2, 5.1). The statement carries the lineage.
+- Requests of a person are pending in the status and bound to what the status showed (5.3). Decided
+  by the maintainer: a prune-guarded request counts only for the package whose plan the status shows.
+- A removal and a destroy under `federation = true` hold as an apply does (5.4).
+- `federation.binding_without_keys`, default `warn` (7.2); decided by the maintainer, as is that the
+  check stays in the deployer and that a failed read stops an apply under `refuse`.
+- The pin is regional, and the loss heal may drop a pinned object only when the object of `current`
+  is damaged (3.3). Known limit: a region more than 10 versions behind whose mirror is made again.
+- Known limits of the publish after an unanswered pointer write: an object left by an earlier refused
+  publish of the same pair refuses the write that was stored, so that pair stays without a history
+  key; two publishes of the same digest can both answer success for one version.
+- A server that does not report `norca.federation.version_epoch` keeps every gate that reads it
+  closed until it is upgraded (nothing is released yet, so no mixed federation exists).
 
 Open, for the maintainer:
 
