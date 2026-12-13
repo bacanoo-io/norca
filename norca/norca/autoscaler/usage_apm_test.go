@@ -104,7 +104,7 @@ func TestUsageAPM_ReportedAskedTTL(t *testing.T) {
 	c := newUsageCollector()
 	c.setActive(true, 5*time.Minute, clock.Now())
 	apm := reportedAPM(c, clock, 10*time.Second)
-	apm.reportedTTLMax = 2 * time.Minute
+	apm.reportedTTLMax = func() time.Duration { return 2 * time.Minute }
 
 	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), time.Hour, map[string]float64{"queue_depth": 5}))
 	clock.Advance(100 * time.Second)

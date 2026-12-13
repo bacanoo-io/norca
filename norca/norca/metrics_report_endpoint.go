@@ -128,11 +128,7 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		}
 		published = objectNamespace
 	}
-	ttlMax := autoscaler.DefaultReportedTTLMax
-	if cfg := m.srv.config.Autoscaler; cfg != nil {
-		ttlMax = cfg.ReportedTTLMax
-	}
-	if args.TTL > ttlMax {
+	if ttlMax := m.srv.reportedTTLMax(); args.TTL > ttlMax {
 		return m.refuse(reportRefusedInvalid, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"ttl %s is longer than the %s a report may ask for", args.TTL, ttlMax))
 	}
@@ -173,6 +169,16 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 			"reported metrics could not be published on the system bus"))
 	}
 	return nil
+}
+
+// reportedTTLMax returns the longest time to live a report may ask for: that
+// of the autoscaler configuration in effect, which a reload replaces. The
+// configuration the server started with is not read: it stays what it was.
+func (s *Server) reportedTTLMax() time.Duration {
+	if s.autoscaler == nil {
+		return autoscaler.DefaultReportedTTLMax
+	}
+	return s.autoscaler.ReportedTTLMax()
 }
 
 // identityOf returns the identity of the request. Without an ACL token or a

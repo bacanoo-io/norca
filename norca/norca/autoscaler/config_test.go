@@ -56,3 +56,31 @@ func TestBoundsOnly(t *testing.T) {
 		})
 	}
 }
+
+// A run copies its configuration when it starts: a setting the run reads from
+// that copy must make the configurations differ, so that a reload restarts
+// the run; a setting read from the configuration in effect must not.
+func TestConfigEqual(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name   string
+		change func(c *Config)
+		equal  bool
+	}{
+		{"nothing", func(*Config) {}, true},
+		{"settle_timeout", func(c *Config) { c.SettleTimeout++ }, false},
+		{"hold_warn", func(c *Config) { c.HoldWarn++ }, false},
+		{"eval_workers", func(c *Config) { c.EvalWorkers++ }, false},
+		{"reported_ttl_max is read live", func(c *Config) { c.ReportedTTLMax++ }, true},
+		{"metrics_window is handed to the collector", func(c *Config) { c.MetricsWindow++ }, true},
+		{"client_metrics_interval is read live", func(c *Config) { c.ClientMetricsInterval++ }, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			changed := DefaultConfig()
+			tt.change(changed)
+			must.Eq(t, tt.equal, configEqual(DefaultConfig(), changed))
+		})
+	}
+}

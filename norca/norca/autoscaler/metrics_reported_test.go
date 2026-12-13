@@ -13,9 +13,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 func reportedMsg(job string, at time.Time, ttl time.Duration, values map[string]float64) *structs.ReportedMetrics {
@@ -630,4 +632,53 @@ func TestUsageCollector_SeedReportedWindowInProgressAfterFreshSeed(t *testing.T)
 	ms, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now().Add(-2 * time.Second), To: clock.Now()})
 	must.NoError(t, err)
 	must.Eq(t, 5000.0, ms[0].Value)
+}
+
+// A reload of reported_ttl_max reaches the checks of the running autoscaler:
+// a value whose report asked for a longer time to live than the old maximum
+// is current again once the maximum is raised, without a restart of the run.
+func TestAutoscaler_ReportedTTLMaxReload(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	store := state.TestStateStore(t)
+	cfg := DefaultConfig()
+	cfg.MetricsWindow, cfg.ReportedTTLMax = 10*time.Minute, time.Minute
+	a := New(hclog.NewNullLogger(), cfg, &Deps{
+		State: func() *state.StateStore { return store },
+		Now:   clock.Now,
+	})
+	a.SetLeader(true)
+	t.Cleanup(a.Stop)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return a.runner.Load() != nil }),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond),
+	))
+	r := a.runner.Load()
+	must.Eq(t, time.Minute, a.ReportedTTLMax())
+
+	policy := &sdk.ScalingPolicy{
+		EvaluationInterval: 10 * time.Second,
+		Target: &sdk.ScalingPolicyTarget{Config: map[string]string{
+			sdk.TargetConfigKeyNamespace: structs.DefaultNamespace,
+			sdk.TargetConfigKeyJob:       "api",
+			sdk.TargetConfigKeyTaskGroup: "web",
+		}},
+	}
+	query := func() error {
+		_, err := r.usageLooker(policy, nil).Query("reported.queue_depth",
+			sdk.TimeRange{From: clock.Now().Add(-time.Minute), To: clock.Now()})
+		return err
+	}
+
+	a.RecordReported(reportedMsg("api", clock.Now(), 4*time.Minute, map[string]float64{"queue_depth": 7}))
+	clock.Advance(2 * time.Minute)
+	must.ErrorIs(t, query(), errNoReportedValue, must.Sprint("the maximum of a minute caps the 4 minutes asked for"))
+
+	raised := cfg.Copy()
+	raised.ReportedTTLMax = 5 * time.Minute
+	a.SetConfig(raised)
+	must.Eq(t, 5*time.Minute, a.ReportedTTLMax())
+	must.True(t, r == a.runner.Load(), must.Sprint("the run is not restarted for the maximum"))
+	must.NoError(t, query())
 }

@@ -55,11 +55,12 @@ type usageAPM struct {
 	history func(namespace, job, group, metric string, from, to time.Time) (avg, max float64, samples int, err error)
 
 	// evalInterval is the evaluation interval of the policy, and
-	// reportedTTLMax the longest time a reported value may stay current: they
-	// give the time to live of a reported value that asked for none. Zero
-	// takes their defaults.
+	// reportedTTLMax returns the longest time a reported value may stay
+	// current, at the time of the query (a reload changes it): they give the
+	// time to live of a reported value that asked for none. Zero, and no
+	// function, take their defaults.
 	evalInterval   time.Duration
-	reportedTTLMax time.Duration
+	reportedTTLMax func() time.Duration
 }
 
 // historyMetrics are the names of the collected values in the metrics
@@ -157,7 +158,11 @@ func (u *usageAPM) aggregate(query *usageQuery, r sdk.TimeRange) (usageAggregate
 	if query.kind == metricReported {
 		// A reported value lives for its time to live, in the collector only:
 		// it is never read from the history of the metrics store.
-		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, u.reportedTTLMax, r.From, r.To)
+		var ttlMax time.Duration
+		if u.reportedTTLMax != nil {
+			ttlMax = u.reportedTTLMax()
+		}
+		return u.collector.queryReported(now, query.key, query.name, u.evalInterval, ttlMax, r.From, r.To)
 	}
 	if u.history != nil && r.From.Before(now.Add(-u.collector.windowSize())) {
 		if agg, err := u.fromHistory(query, r); !errors.Is(err, errNoUsage) {
@@ -386,8 +391,18 @@ func (r *runner) usageLooker(policy *sdk.ScalingPolicy, object *objectTarget) *u
 		now:            r.now,
 		history:        r.deps.UsageHistory,
 		evalInterval:   policy.EvaluationInterval,
-		reportedTTLMax: r.cfg.ReportedTTLMax,
+		reportedTTLMax: r.liveReportedTTLMax,
 	}
+}
+
+// liveReportedTTLMax returns the longest time a reported value may stay
+// current: that of the configuration in effect when the autoscaler gave the
+// runner a way to read it, otherwise that of the configuration of the run.
+func (r *runner) liveReportedTTLMax() time.Duration {
+	if r.reportedTTLMax != nil {
+		return r.reportedTTLMax()
+	}
+	return r.cfg.ReportedTTLMax
 }
 
 // objectKey returns the key the values reported for the custom object of the

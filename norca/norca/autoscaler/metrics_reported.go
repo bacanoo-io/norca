@@ -335,9 +335,7 @@ func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
 	if msg == nil || msg.At.IsZero() {
 		return
 	}
-	a.l.Lock()
-	ttlMax := a.config.ReportedTTLMax
-	a.l.Unlock()
+	ttlMax := a.ReportedTTLMax()
 
 	now := a.now()
 	// Without a policy to say the evaluation interval, the longest time to live

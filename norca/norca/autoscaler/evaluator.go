@@ -103,6 +103,11 @@ type runner struct {
 	handles map[string]*policyHandle
 	queue   []string
 
+	// reportedTTLMax reads reported_ttl_max of the configuration in effect.
+	// A change of it does not restart the run, so the copy in cfg may be old;
+	// nil (a runner without an Autoscaler, in tests) reads cfg.
+	reportedTTLMax func() time.Duration
+
 	// queueLen and policyCount are the lengths of queue and handles, for
 	// Autoscaler.Stats.
 	queueLen    atomic.Int64

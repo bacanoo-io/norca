@@ -529,6 +529,44 @@ func TestMetricsReport_TTLAboveMax(t *testing.T) {
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, atMax, &resp))
 }
 
+// A reload of reported_ttl_max changes what the server takes: a ttl above the
+// old maximum is accepted once the maximum is raised, and refused again when
+// it is lowered.
+func TestMetricsReport_TTLMaxReload(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) {
+		enableBus(t)(c)
+		c.Autoscaler.ReportedTTLMax = 5 * time.Minute
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	jobs := upsertReportJobs(t, s, 3, 100)
+	ep := NewMetricsEndpoint(s, nil)
+	report := func(job *structs.Job) error {
+		req := reportRequest(job, "")
+		req.TTL = 10 * time.Minute
+		var resp structs.MetricsReportResponse
+		return ep.Report(req, &resp)
+	}
+	reload := func(ttlMax time.Duration) {
+		cfg := s.GetConfig().Copy()
+		cfg.Autoscaler = cfg.Autoscaler.Copy()
+		cfg.Autoscaler.ReportedTTLMax = ttlMax
+		must.NoError(t, s.Reload(cfg))
+	}
+
+	must.Eq(t, 400, reportCode(t, report(jobs[0])))
+
+	reload(15 * time.Minute)
+	must.NoError(t, report(jobs[1]))
+
+	reload(time.Minute)
+	err := report(jobs[2])
+	must.Eq(t, 400, reportCode(t, err))
+	must.ErrorContains(t, err, "longer than the 1m0s")
+}
+
 func TestMetricsReport_PublishesOnBus(t *testing.T) {
 	ci.Parallel(t)
 

@@ -184,6 +184,18 @@ func (a *Autoscaler) MetricsWindow() time.Duration {
 	return a.config.MetricsWindow
 }
 
+// ReportedTTLMax returns the longest time to live a report of values may ask
+// for, of the configuration in effect: a reload changes it at once, for the
+// servers that take reports and for the checks of the run.
+func (a *Autoscaler) ReportedTTLMax() time.Duration {
+	a.l.Lock()
+	defer a.l.Unlock()
+	if a.config.ReportedTTLMax <= 0 {
+		return DefaultReportedTTLMax
+	}
+	return a.config.ReportedTTLMax
+}
+
 // SetConfig applies a reloaded configuration. A running autoscaler is
 // restarted if the configuration changed, and stopped if it was disabled.
 func (a *Autoscaler) SetConfig(config *Config) {
@@ -297,12 +309,17 @@ func (a *Autoscaler) run(ctx context.Context, cfg *Config, doneCh chan struct{})
 		"eval_workers", cfg.EvalWorkers)
 	r := newRunner(a.logger, cfg, a.deps, a.now, host)
 	r.usage = a.usage
+	r.reportedTTLMax = a.ReportedTTLMax
 	a.runner.Store(r)
 	defer a.runner.CompareAndSwap(r, nil)
 	r.run(ctx)
 }
 
-// configEqual reports whether two configurations are the same.
+// configEqual reports whether two configurations are the same for a run: a
+// difference restarts it. The settings that are read from the configuration
+// in effect are left out, a change of them needs no restart: MetricsWindow
+// (reconcileLocked hands it to the collector), ClientMetricsInterval
+// (UsageInterval) and ReportedTTLMax (ReportedTTLMax).
 func configEqual(a, b *Config) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -320,6 +337,8 @@ func configEqual(a, b *Config) bool {
 		a.OscillationWindow != b.OscillationWindow ||
 		a.OscillationThreshold != b.OscillationThreshold ||
 		a.OscillationSuspend != b.OscillationSuspend ||
+		a.SettleTimeout != b.SettleTimeout ||
+		a.HoldWarn != b.HoldWarn ||
 		len(a.APMs) != len(b.APMs) ||
 		len(a.Strategies) != len(b.Strategies) ||
 		!reflect.DeepEqual(a.NodeScaling, b.NodeScaling) {
