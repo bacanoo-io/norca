@@ -2086,8 +2086,10 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 // ensureFederationOriginStream keeps a stream the origin is the source of (the
 // packages or the config) with ensureFederationSource, and promotes it when it
 // is a mirror. The promotion of the config records the epoch of the origin's
-// first pointer, federationPromotionEpoch, in its metadata in the same update,
-// so it is recorded before anything else is written.
+// first pointer, federationPromotionEpoch, or one above the epochs the listed
+// regions report when one is at or above it (federationEpochAboveKnown), in
+// its metadata in the same update, so it is recorded before anything else is
+// written.
 //
 // A config that is a source already is checked in every pass
 // (raiseFederationEpochIfBack): its epoch is raised only when a listed region
@@ -2117,6 +2119,10 @@ func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.
 		if err != nil {
 			return err
 		}
+		epoch, err = federationEpochAboveKnown(ctx, js, cfg, stream, epoch, pass)
+		if err != nil {
+			return err
+		}
 		metadata = map[string]string{bus.MetaFederationEpoch: strconv.FormatUint(epoch, 10)}
 		logArgs = append(logArgs, "epoch", epoch)
 	}
@@ -2130,6 +2136,32 @@ func (s *Server) ensureFederationOriginStream(ctx context.Context, js jetstream.
 	}
 	s.logger.Info("federation: promoted the mirror to the source of the origin", logArgs...)
 	return nil
+}
+
+// federationEpochAboveKnown returns the epoch a promotion of configStream,
+// the mirror of the config, records: epoch, that of the copy
+// (federationPromotionEpoch), or one above the highest epoch at or above it
+// that a listed region of the copy's lineage reports (federationKnownEpoch).
+// That is the epoch raiseFederationEpochIfBack would raise to on the next
+// pass, with a second promotion event; taken here, one promotion does it. It
+// happens when the copy holds no pointer, so that the promotion alone would
+// record the epoch the old origin already stands at, and the old origin can
+// be read while the region promotes. A region that can't be read then, or
+// that names this region only later, is still raised above on a later pass.
+// A copy without a lineage counts no region.
+func federationEpochAboveKnown(ctx context.Context, js jetstream.JetStream, cfg *config.FederationConfig, configStream jetstream.Stream, epoch uint64, pass *federationPass) (uint64, error) {
+	lineage, err := federationLineage(ctx, configStream)
+	if err != nil || lineage == "" {
+		return epoch, err
+	}
+	highest, _ := federationKnownEpoch(ctx, js, cfg, epoch, lineage, pass)
+	switch {
+	case highest == 0:
+		return epoch, nil
+	case highest == math.MaxUint64:
+		return 0, fmt.Errorf("promoting %s: the epoch %d can't be raised", bus.FederationConfigStream, highest)
+	}
+	return highest + 1, nil
 }
 
 // federationPromotionEpoch returns the epoch the promotion of the mirror of the

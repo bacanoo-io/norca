@@ -2131,6 +2131,74 @@ func TestFederationOrigin_MoveBackInterimOriginLost(t *testing.T) {
 	must.SliceLen(t, 1, logs.lines("eu", raisedLogMessage))
 }
 
+// A promotion takes its epoch above the epochs it can read in one step. The
+// copy holds a lineage and no pointer, so the promotion alone would record
+// the epoch 1; a listed region of the lineage reports a source at 1, which
+// the origin would raise above on its next pass, with a second promotion
+// event. The promotion records 2 at once. A region of another lineage, or
+// below the epoch, changes nothing. The copy is a mirror of a local stream,
+// and the server's own capacity source stands in for the listed region.
+func TestFederation_PromotionTakesKnownEpoch(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name     string
+		reported map[string]string
+		want     string
+	}{
+		{name: "a source of the lineage at the epoch", reported: map[string]string{bus.MetaFederationEpoch: "1"}, want: "2"},
+		{name: "a source of the lineage above the epoch", reported: map[string]string{bus.MetaFederationEpoch: "4"}, want: "5"},
+		{name: "a copy of the lineage at the epoch", reported: map[string]string{bus.MetaFederationCopyEpoch: "1"}, want: "2"},
+		{name: "no epoch", reported: map[string]string{}, want: "1"},
+		{name: "another lineage", reported: map[string]string{bus.MetaFederationEpoch: "4", bus.MetaFederationLineage: uuid.Generate()}, want: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fed := &config.FederationConfig{Origin: "zz", Regions: []string{"zz", "us"}}
+			s, js, _ := startPromotionServer(t, fed)
+			ctx := t.Context()
+
+			const old = "OLD_fed-config"
+			prefix := "$KV." + bus.FederationConfigBucket + "."
+			waitBus(t, func() (bool, error) {
+				_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: old, Subjects: []string{prefix + ">"}, Storage: jetstream.FileStorage})
+				return err == nil, err
+			})
+			lineage := uuid.Generate()
+			_, err := js.Publish(ctx, prefix+structs.FederationLineageKey, []byte(lineage))
+			must.NoError(t, err)
+			spec := federationConfigSpec(t, "zz", fed.Regions)
+			mirror := spec.MirrorConfig("us", 1)
+			mirror.Mirror = &jetstream.StreamSource{Name: old}
+			_, err = js.CreateStream(ctx, mirror)
+			must.NoError(t, err)
+			waitBus(t, func() (bool, error) {
+				stream, err := js.Stream(ctx, bus.FederationConfigStream)
+				if err != nil {
+					return false, err
+				}
+				got, err := federationLineage(ctx, stream)
+				return got == lineage, err
+			})
+			// The old stream holds the subjects the promotion adds.
+			must.NoError(t, js.DeleteStream(ctx, old))
+
+			capacity := federationSpecNamed(t, "us", fed.Regions, bus.FederationCapacityStream("us")).SourceConfig(1)
+			capacity.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+			maps.Copy(capacity.Metadata, tc.reported)
+			_, err = js.CreateStream(ctx, capacity)
+			must.NoError(t, err)
+
+			must.NoError(t, s.ensureFederationOriginStream(ctx, js, fed, spec, 1, s.newFederationPass(js)))
+			meta, err := federationStreamMeta(ctx, js, bus.FederationConfigStream)
+			must.NoError(t, err)
+			must.Eq(t, tc.want, meta[bus.MetaFederationEpoch])
+			stream, err := js.Stream(ctx, bus.FederationConfigStream)
+			must.NoError(t, err)
+			must.Nil(t, stream.CachedInfo().Config.Mirror)
+		})
+	}
+}
+
 // A source reports, gates on and raises from one epoch: the higher of the
 // epoch its config records and the epoch of its pair. Here a pointer made by
 // hand, 5.1, stands above the recorded epoch 2, and later the recorded epoch
