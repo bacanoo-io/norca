@@ -5,8 +5,11 @@ package agent
 
 import (
 	"errors"
+	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -20,8 +23,9 @@ const metricsReportMaxBody = 1 << 20
 // MetricsReportRequest handles PUT|POST /v1/metrics/report, which reports
 // values an operator measured for a task group or a custom object. The body
 // is an api.MetricsReport; the namespace and the region of the query override
-// those of the body. A report the limits of the servers refuse is answered
-// with 429 and a Retry-After header.
+// those of the body. A report with a null value is answered with 400. A report
+// the limits of the servers refuse is answered with 429 and a Retry-After
+// header.
 //
 // With ACLs off, each caller of a server agent has a budget of reports of its
 // own, told apart by the address of its connection. Behind a proxy, and on a
@@ -35,8 +39,8 @@ func (s *HTTPServer) MetricsReportRequest(resp http.ResponseWriter, req *http.Re
 	if req.Body != http.NoBody {
 		req.Body = http.MaxBytesReader(resp, req.Body, metricsReportMaxBody)
 	}
-	var body api.MetricsReport
-	if err := decodeBody(req, &body); err != nil {
+	body, err := decodeMetricsReport(req)
+	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			return nil, CodedError(http.StatusRequestEntityTooLarge, "the report is larger than 1MiB")
@@ -68,6 +72,33 @@ func (s *HTTPServer) MetricsReportRequest(resp http.ResponseWriter, req *http.Re
 	}
 	setIndex(resp, out.Index)
 	return &out, nil
+}
+
+// decodeMetricsReport reads the body of a report. A value that is null is an
+// error that names it: null is what a reporter's JSON encoder writes for a
+// measurement that failed (NaN), and decoded as a number it would be a zero,
+// a measured "nothing to do".
+func decodeMetricsReport(req *http.Request) (*api.MetricsReport, error) {
+	var body struct {
+		api.MetricsReport
+		// Values takes the place of the values of the report while the
+		// body is decoded: a pointer tells a null from a number.
+		Values map[string]*float64
+	}
+	if err := decodeBody(req, &body); err != nil {
+		return nil, err
+	}
+
+	report := body.MetricsReport
+	report.Values = make(map[string]float64, len(body.Values))
+	for _, name := range slices.Sorted(maps.Keys(body.Values)) {
+		v := body.Values[name]
+		if v == nil {
+			return nil, fmt.Errorf("value %q is null, not a number", name)
+		}
+		report.Values[name] = *v
+	}
+	return &report, nil
 }
 
 // reportSourceAddr returns the IP of the connection req arrived on, or "" if

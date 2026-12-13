@@ -7,10 +7,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -78,25 +80,76 @@ func TestHTTP_MetricsReport_Refusals(t *testing.T) {
 	withBus := func(c *Config) { c.Server.Bus = &BusConfig{Enabled: pointer.Of(true)} }
 	httpTest(t, withBus, func(s *TestAgent) {
 		tests := []struct {
-			name string
-			body string
-			want int
+			name     string
+			body     string
+			want     int
+			wantBody string
 		}{
-			{"not JSON", `{"Namespace":`, http.StatusBadRequest},
-			{"no values", `{"Target":{"Job":"orders","Group":"worker"}}`, http.StatusBadRequest},
+			{"not JSON", `{"Namespace":`, http.StatusBadRequest, ""},
+			{"no values", `{"Target":{"Job":"orders","Group":"worker"}}`, http.StatusBadRequest, ""},
 			{
 				"unknown job",
 				`{"Target":{"Job":"missing","Group":"worker"},"Values":{"queue_depth":1}}`,
 				http.StatusNotFound,
+				"",
+			},
+			{
+				// JSON.stringify(NaN) is null: a measurement that failed
+				// is not a zero.
+				"null value",
+				`{"Target":{"Job":"orders","Group":"worker"},"Values":{"lag":2,"queue_depth":null}}`,
+				http.StatusBadRequest,
+				`value "queue_depth" is null`,
 			},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				resp, body := putReport(t, s, http.MethodPut, tt.body)
 				must.Eq(t, tt.want, resp.StatusCode, must.Sprintf("body: %s", body))
+				must.StrContains(t, body, tt.wantBody)
 			})
 		}
 	})
+}
+
+func TestDecodeMetricsReport(t *testing.T) {
+	ci.Parallel(t)
+
+	decode := func(body string) (*api.MetricsReport, error) {
+		req := httptest.NewRequest(http.MethodPut, "/v1/metrics/report", strings.NewReader(body))
+		return decodeMetricsReport(req)
+	}
+
+	got, err := decode(`{"Namespace":"prod","Target":{"Job":"orders","Group":"worker"},` +
+		`"Values":{"queue_depth":0,"lag":14.2},"TTL":30000000000}`)
+	must.NoError(t, err)
+	must.Eq(t, &api.MetricsReport{
+		Namespace: "prod",
+		Target:    api.MetricsTarget{Job: "orders", Group: "worker"},
+		Values:    map[string]float64{"queue_depth": 0, "lag": 14.2},
+		TTL:       30 * time.Second,
+	}, got)
+
+	tests := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{name: "null value", body: `{"Values":{"a":1,"queue_depth":null}}`, wantErr: `value "queue_depth" is null`},
+		{name: "null values in lower case", body: `{"values":{"b":null,"a":null}}`, wantErr: `value "a" is null`},
+		{name: "text value", body: `{"Values":{"a":"1"}}`, wantErr: "cannot unmarshal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := decode(tt.body)
+			must.ErrorContains(t, err, tt.wantErr)
+		})
+	}
+
+	// No values at all is told by the validation of the servers.
+	got, err = decode(`{"Target":{"Job":"orders","Group":"worker"},"Values":null}`)
+	must.NoError(t, err)
+	must.MapEmpty(t, got.Values)
 }
 
 func TestHTTP_MetricsReport_BodyLimit(t *testing.T) {
