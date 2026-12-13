@@ -259,8 +259,10 @@ func (gu *groupUsage) dropStaleReported(cutoff int64) {
 // queryReported aggregates one reported value of a task group over [from, to],
 // limited to the time to live of its newest report: a value older than that
 // is not there. The time to live is that of the report, or three evaluation
-// intervals of the policy that asks, at most ttlMax and the window. It does
-// not wait for a full window: a reported value is valid from its first report.
+// intervals of the policy that asks, at most ttlMax and the window. A range
+// that ends after the newest report holds that report, also when it starts
+// later: the value is current until its time to live ends. It does not wait
+// for a full window: a reported value is valid from its first report.
 func (c *usageCollector) queryReported(now time.Time, key targetKey, name string, evalInterval, ttlMax time.Duration, from, to time.Time) (usageAggregate, error) {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -291,11 +293,29 @@ func (c *usageCollector) queryReported(now time.Time, key targetKey, name string
 	}
 
 	fromNano, toNano := c.rangeLocked(now, from, to)
+	// The newest report is current until its time to live ends, however short
+	// the window of the query is: a window that ends after that report reaches
+	// back to its bucket. Without this a value reported less often than the
+	// window is long would be missing between its reports.
+	if newest, ok := ring.newestStart(); ok && newest <= toNano && newest < fromNano {
+		fromNano = newest
+	}
 	agg, ok := ring.aggregate(fromNano, toNano, int64(c.bucketWidth))
 	if !ok {
 		return usageAggregate{}, errNoReportedValue
 	}
 	return agg, nil
+}
+
+// newestStart returns the start of the newest bucket that holds a value (Unix
+// nanoseconds); ok is false for a ring without one.
+func (r *valueRing) newestStart() (start int64, ok bool) {
+	for i := range r.buckets {
+		if b := &r.buckets[i]; b.weight > 0 && b.start > start {
+			start, ok = b.start, true
+		}
+	}
+	return start, ok
 }
 
 // RecordReported hands the values an operator reported for a task group or a

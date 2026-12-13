@@ -534,3 +534,64 @@ func TestUsageCollector_SeedReportedClockAhead(t *testing.T) {
 	must.Eq(t, now, ring.lastAt)
 	must.Eq(t, time.Minute, ring.lastTTL)
 }
+
+// A reported value is valid for the time to live of its newest report, also
+// when that report is older than the window of the query: the query reaches
+// back to it instead of finding no value.
+func TestUsageCollector_ReportedOlderThanQueryWindow(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 10*time.Minute, clock.Now())
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
+
+	clock.Advance(30 * time.Second)
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+
+	// Older than the minute the query asks for, within the time to live.
+	clock.Advance(time.Minute)
+	v, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+
+	clock.Advance(3*time.Minute + 29*time.Second)
+	v, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+
+	// At the end of the time to live the value is gone.
+	clock.Advance(time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+}
+
+// The query reaches back to the newest report only: an older report outside
+// the window of the query is not averaged in, and a window that ended before
+// the newest report is not answered from it.
+func TestUsageCollector_ReportedReachesBackToNewestOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 10*time.Minute, clock.Now())
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 900}))
+	clock.Advance(time.Minute)
+	newest := clock.Now()
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
+	clock.Advance(2 * time.Minute)
+
+	v, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+
+	// A window between the two reports holds neither.
+	_, err = apm.Query("reported.queue_depth", sdk.TimeRange{From: newest.Add(-40 * time.Second), To: newest.Add(-30 * time.Second)})
+	must.ErrorIs(t, err, errNoReportedValue)
+}
