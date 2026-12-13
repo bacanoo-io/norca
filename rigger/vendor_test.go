@@ -369,3 +369,38 @@ func TestVendorStack_OutsideTheStack(t *testing.T) {
 		t.Errorf("diagnostics = %q, want Outside the stack directory", diags.Error())
 	}
 }
+
+// Two sources whose directory names in a vendored stack are the same, as
+// every character a name does not take becomes the same one, are not merged
+// into one directory: the stack is refused, with both sources named.
+func TestVendorStack_SourcesOfOneDirectory(t *testing.T) {
+	t.Parallel()
+
+	const (
+		nested = "gitlab.com/acme/rig/ger//modules/web"
+		flat   = "gitlab.com/acme/rig_ger//modules/web"
+		dir    = "vendor/modules/gitlab.com_acme_rig_ger__modules_web_1.0.0"
+	)
+
+	module := func(name, source string) string {
+		return "\nmodule \"" + name + "\" {\n  source  = \"" + source + "\"\n  version = \"~> 1.0\"\n}\n"
+	}
+
+	e := newSyncEngine(t, webTree())
+	files := syncedFiles(t, e, stackFiles(acmeRegistry+module("nested", nested)+module("flat", flat)))
+
+	v, diags := e.VendorStack(t.Context(), files, "s")
+	if !diags.HasErrors() {
+		t.Fatalf("vendored two sources into %v, want the stack refused", slices.Sorted(maps.Keys(v.Files)))
+	}
+
+	for _, want := range []string{nested, flat, dir} {
+		if !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %q, want %s named", diags.Error(), want)
+		}
+	}
+
+	if v.Files != nil {
+		t.Errorf("files of a stack that was not vendored: %v", slices.Sorted(maps.Keys(v.Files)))
+	}
+}

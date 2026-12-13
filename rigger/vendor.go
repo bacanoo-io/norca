@@ -198,6 +198,8 @@ func lockedSource(l *lang.LockedModule) SourcedModule {
 
 // vendorSlug is the directory of a version of a source in a vendored stack:
 // <source>@<version> with every rune outside [A-Za-z0-9._-] replaced by _.
+// Two sources may have one slug (a/b and a_b): vendoring refuses the second
+// (vendoring.modules).
 func vendorSlug(src, version string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -285,6 +287,8 @@ func (v *vendoring) part(p *lang.StackPart, into string) hcl.Diagnostics {
 // modules copies the modules of sources of the stack s, whose directory is
 // dir of the files, into base/<slug>/ of it, and returns the new sources of
 // their blocks. prefix is put before the names of the releases in Vendored.
+// A directory holds one source: a second source of the same slug is an
+// error, not merged into the files of the first.
 func (v *vendoring) modules(s *lang.Stack, dir, base, prefix string) (map[blockRef]string, error) {
 	sources := map[blockRef]string{}
 
@@ -304,6 +308,16 @@ func (v *vendoring) modules(s *lang.Stack, dir, base, prefix string) (map[blockR
 		into := copiedTo(copies, m)
 		if into == "" {
 			into = path.Join(base, vendorSlug(r.Source, r.Locked.Version))
+
+			// The directory name is not unique to a source (vendorSlug):
+			// another source of the same name is not merged into it.
+			if i := slices.IndexFunc(copies, func(c vendoredCopy) bool { return c.dir == into }); i >= 0 {
+				other := copies[i].module
+
+				return nil, fmt.Errorf("%s %s and %s %s would both be vendored into %s: the names of their directories are the same, "+
+					"as every character outside [A-Za-z0-9._-] of a source becomes _, or one source has two contents; "+
+					"a vendored stack takes one of them", other.Source, other.Version, r.Source, r.Locked.Version, path.Join(dir, into))
+			}
 
 			if err := v.copy(r.Module.Root, moduleDirs(r.Module), "", path.Join(dir, into)); err != nil {
 				return nil, fmt.Errorf("%s %s: %w", r.Source, r.Locked.Version, err)
