@@ -135,6 +135,7 @@ func TestParseJSON(t *testing.T) {
 	must.Eq(t, map[string]Reading{
 		"checkout_queue":          {Value: 180},
 		"http_requests_in_flight": {Value: 42},
+		"s":                       {Unreadable: true}, // included and not a number
 	}, got)
 }
 
@@ -145,11 +146,28 @@ func TestParseJSON_NotAnObject(t *testing.T) {
 	must.Error(t, err)
 }
 
-func TestParseJSON_ValuesSkipped(t *testing.T) {
-	got, err := ParseJSON(strings.NewReader(`{"a":1e999,"b":true,"c":null,"d":[1],"e":2.5}`),
-		set("a", "b", "c", "d", "e"))
+// An included member that is not a finite number (null is what an encoder
+// writes for NaN) is told as unreadable, not left out like a name the
+// application does not have.
+func TestParseJSON_ValuesUnreadable(t *testing.T) {
+	got, err := ParseJSON(strings.NewReader(`{"a":1e999,"b":true,"c":null,"d":[1],"e":2.5,"x":null,"f":{"g":1}}`),
+		set("a", "b", "c", "d", "e", "f", "absent"))
 	must.NoError(t, err)
-	must.Eq(t, map[string]Reading{"e": {Value: 2.5}}, got)
+	must.Eq(t, map[string]Reading{
+		"a": {Unreadable: true},
+		"b": {Unreadable: true},
+		"c": {Unreadable: true},
+		"d": {Unreadable: true},
+		"e": {Value: 2.5},
+		"f": {Unreadable: true},
+	}, got)
+}
+
+// The last member of a repeated key decides, as for any JSON reader.
+func TestParseJSON_RepeatedKey(t *testing.T) {
+	got, err := ParseJSON(strings.NewReader(`{"a":1,"a":null,"b":null,"b":2}`), set("a", "b"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"a": {Unreadable: true}, "b": {Value: 2}}, got)
 }
 
 func TestParseJSON_TooLarge(t *testing.T) {

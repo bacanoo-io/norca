@@ -365,9 +365,11 @@ func labelsEnd(b []byte) (end int, distribution bool) {
 }
 
 // ParseJSON reads a flat JSON object and returns the members whose key is in
-// include and whose value is a finite number. Other members are ignored. Its
-// readings are gauges. A body that is not a JSON object, is not valid JSON
-// or is longer than maxBodyLen is an error.
+// include; other members are ignored. Its readings are gauges. An included
+// member whose value is not a finite number (null, which is what an encoder
+// writes for NaN, text, an object) is returned as Unreadable. A body that is
+// not a JSON object, is not valid JSON or is longer than maxBodyLen is an
+// error.
 func ParseJSON(r io.Reader, include map[string]struct{}) (map[string]Reading, error) {
 	body, err := io.ReadAll(io.LimitReader(r, maxBodyLen+1))
 	if err != nil {
@@ -405,7 +407,7 @@ func ParseJSON(r io.Reader, include map[string]struct{}) (map[string]Reading, er
 		}
 		var v float64
 		if bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &v) != nil || !finite(v) {
-			delete(out, key)
+			out[key] = Reading{Unreadable: true}
 			continue
 		}
 		out[key] = Reading{Value: v}
