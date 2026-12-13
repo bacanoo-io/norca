@@ -57,9 +57,10 @@ type FederationFields struct {
 var _ host.FederationFieldChecker = FederationFields{}
 
 // CheckFederationFields returns why r may not be in a configuration
-// package, nil when it may. A scheduler configuration may neither reject
-// job registration nor pause the evaluation broker: either would stop one
-// region, not all. An auth method may not carry its OIDC client secret. An
+// package, nil when it may. A scheduler configuration may set neither the
+// switch that rejects job registration nor the one that pauses the
+// evaluation broker, whatever the value: each region sets them itself. An
+// auth method may not carry its OIDC client secret. An
 // object must be of a configuration kind or of one of AllowedKinds; a kind
 // of neither list is not classified and is refused. Every other kind is
 // not checked here.
@@ -91,7 +92,18 @@ func decodeFederation(r resource.Resource) (*api.ReleaseResource, error) {
 	return out, nil
 }
 
-// checkFederationScheduler refuses the two switches that stop scheduling.
+// schedulerSwitches are the fields of the scheduler configuration that stop
+// scheduling in a region, by their names in the block, with what each
+// stops: an operator sets one during an incident in that region.
+var schedulerSwitches = map[string]string{
+	"reject_job_registration": "job registration",
+	"pause_eval_broker":       "the evaluation broker",
+}
+
+// checkFederationScheduler refuses a scheduler configuration that names one
+// of the two switches that stop scheduling, whatever the value: the release
+// owns every field its block sets (operatorConfig), so one set to false is
+// written back over what an operator of a region set during an incident.
 func checkFederationScheduler(r resource.Resource) error {
 	out := &api.ReleaseResource{Type: string(r.Kind)}
 	payloads[r.Kind](out)
@@ -100,17 +112,11 @@ func checkFederationScheduler(r resource.Resource) error {
 		return fmt.Errorf("%s %s: %w", r.Kind, r.Name, err)
 	}
 
-	cfg := out.SchedulerConfig.Config
-	if cfg == nil {
-		return nil
-	}
-
-	if cfg.RejectJobRegistration {
-		return fmt.Errorf("%s %s: reject_job_registration is true; a package may not stop job registration in the regions", r.Kind, r.Name)
-	}
-
-	if cfg.PauseEvalBroker {
-		return fmt.Errorf("%s %s: pause_eval_broker is true; a package may not pause the evaluation broker of the regions", r.Kind, r.Name)
+	for _, field := range out.SchedulerConfig.Fields {
+		if what, ok := schedulerSwitches[field]; ok {
+			return fmt.Errorf("%s %s: %s is set; a package may not set the switch of %s, which each region sets itself",
+				r.Kind, r.Name, field, what)
+		}
 	}
 
 	return nil

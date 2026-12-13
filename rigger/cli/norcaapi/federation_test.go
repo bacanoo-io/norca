@@ -27,17 +27,20 @@ func objectSpec(kind string) string {
 	return `{"group":"` + group + `","kind":"` + kind + `","name":"x"}`
 }
 
-func TestFederationFields_CheckFederationFields(t *testing.T) {
-	t.Parallel()
+// federationCase is a resource of a configuration package and the error of
+// its check, by a word of it; none when wantErr is empty.
+type federationCase struct {
+	name    string
+	fields  FederationFields
+	r       resource.Resource
+	wantErr string
+}
 
-	type federationCase struct {
-		name    string
-		fields  FederationFields
-		r       resource.Resource
-		wantErr string
-	}
-
-	tests := []federationCase{
+// schedulerCases are the cases of a scheduler configuration: one that names
+// an emergency switch is refused whatever the value, a null attribute names
+// none.
+func schedulerCases() []federationCase {
+	return []federationCase{
 		{
 			"scheduler rejects job registration",
 			FederationFields{},
@@ -49,15 +52,32 @@ func TestFederationFields_CheckFederationFields(t *testing.T) {
 			federationResource(resource.KindSchedulerConfig, `{"pause_eval_broker":true}`), "pause_eval_broker",
 		},
 		{
-			"scheduler with both switches off",
+			"scheduler names job registration as not rejected",
 			FederationFields{},
-			federationResource(resource.KindSchedulerConfig, `{"reject_job_registration":false,"pause_eval_broker":false}`), "",
+			federationResource(resource.KindSchedulerConfig, `{"reject_job_registration":false,"scheduler_algorithm":"spread"}`), "reject_job_registration",
+		},
+		{
+			"scheduler names the eval broker as not paused",
+			FederationFields{},
+			federationResource(resource.KindSchedulerConfig, `{"pause_eval_broker":false}`), "pause_eval_broker",
+		},
+		{
+			"scheduler with the switches null",
+			FederationFields{},
+			federationResource(resource.KindSchedulerConfig, `{"reject_job_registration":null,"pause_eval_broker":null,"scheduler_algorithm":"spread"}`), "",
 		},
 		{
 			"scheduler with another field",
 			FederationFields{},
 			federationResource(resource.KindSchedulerConfig, `{"scheduler_algorithm":"spread"}`), "",
 		},
+	}
+}
+
+func TestFederationFields_CheckFederationFields(t *testing.T) {
+	t.Parallel()
+
+	tests := append(schedulerCases(), []federationCase{
 		{
 			"auth method with a client secret",
 			FederationFields{},
@@ -113,7 +133,7 @@ func TestFederationFields_CheckFederationFields(t *testing.T) {
 			FederationFields{},
 			federationResource(resource.KindNamespace, `{"name":"prod"}`), "",
 		},
-	}
+	}...)
 
 	configuration, records := FederationObjectKinds()
 	for _, k := range configuration {
