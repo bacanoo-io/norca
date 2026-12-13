@@ -190,3 +190,55 @@ func TestApplyStack_FederationRemovalNeedsForget(t *testing.T) {
 		t.Errorf("destroy = %v, want %v", err, rigger.ErrNoForget)
 	}
 }
+
+// tornRecord is a cluster whose release old has its record and not its
+// current revision, as an uninstall or an apply interrupted between its two
+// writes leaves it: the stack owns it, and it has no current revision.
+type tornRecord struct{ *holdingCluster }
+
+func (c tornRecord) Current(ctx context.Context, ref host.ReleaseRef) (host.Revision, error) {
+	if ref.Name == oldRelease {
+		return host.Revision{}, host.ErrNotFound
+	}
+
+	return c.holdingCluster.Current(ctx, ref)
+}
+
+// A release whose record is there without its current revision is a release
+// still. A federation run that prunes applies it without resources and
+// forgets it, the status of the stack shows it, and a destroy removes it.
+func TestApplyStack_FederationRemovesRecordWithoutRevision(t *testing.T) {
+	t.Parallel()
+
+	c := newHoldingCluster()
+	old := addOld(t, c)
+	e := engineOver(t, tornRecord{c}, c)
+
+	s, diags := e.LoadStack(t.Context(), stackFiles(twoReleases), "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	status, err := e.StackStatus(t.Context(), s)
+	if err != nil {
+		t.Fatalf("status of a stack with a record without its revision: %v", err)
+	}
+
+	if !slices.ContainsFunc(status, func(rs rigger.ReleaseStatus) bool { return rs.Revision.Release == old }) {
+		t.Errorf("status = %+v, want the release %s in it", status, old.Name)
+	}
+
+	checkRemoval(t, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), oldRelease, false)
+	checkGone(t, c, []string{oldRelease}, []string{oldRelease})
+
+	// A destroy removes such a record too.
+	addOld(t, c)
+
+	if _, err := e.DestroyStack(t.Context(), s); err != nil {
+		t.Fatalf("destroy of a stack with a record without its revision: %v", err)
+	}
+
+	if _, ok := c.revision(old); ok {
+		t.Errorf("the release %s is there after the destroy", old.Name)
+	}
+}

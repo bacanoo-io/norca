@@ -393,8 +393,8 @@ func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *Release
 
 	// A release gone since it was read is done: applied, it would be made
 	// again, empty.
-	if _, err := e.releases.Current(ctx, ref); err != nil {
-		return uninstalled(err)
+	if gone, err := e.releaseGone(ctx, rm.request); gone || err != nil {
+		return err
 	}
 
 	req := rm.request
@@ -427,6 +427,20 @@ func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *Release
 	span.End(ctx, err)
 
 	return err
+}
+
+// releaseGone reports whether the release of a removal is gone: the stack
+// owns no record of it any more. The record says so, not the current
+// revision (host.ReleaseReader.Current): a record without its revision, as
+// an uninstall or an apply interrupted between its two writes leaves it, is
+// a release still, with what it lists, and is removed as one.
+func (e *Engine) releaseGone(ctx context.Context, req host.ApplyRequest) (bool, error) {
+	owned, err := e.releases.Owned(ctx, req.Owner)
+	if err != nil {
+		return false, err
+	}
+
+	return !slices.ContainsFunc(owned, func(rev host.Revision) bool { return rev.Release == req.Release }), nil
 }
 
 // removalPlan is the servers' plan of a release a federation run removes:
@@ -643,6 +657,17 @@ func (e *Engine) stackStatus(ctx context.Context, owner string) ([]ReleaseStatus
 
 	for _, rev := range owned {
 		current, err := e.releases.Current(ctx, rev.Release)
+
+		// A record without its current revision, as an uninstall or an
+		// apply interrupted between its two writes leaves it, is shown as
+		// the list has it, with no drift read: the status of the stack,
+		// and a destroy of it, which removes the record, do not fail on it.
+		if errors.Is(err, host.ErrNotFound) {
+			out = append(out, ReleaseStatus{Revision: rev})
+
+			continue
+		}
+
 		if err != nil {
 			return nil, err
 		}

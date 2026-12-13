@@ -554,6 +554,71 @@ func TestRiggerStack_FederationDestroyHolds(t *testing.T) {
 	must.Nil(t, release("old"))
 }
 
+// A release whose record is there without its current revision, as an
+// uninstall or an apply leaves it that was interrupted between the two
+// writes, is a release still: a federation run with Prune and a federation
+// destroy remove it and what it lists, and neither reports it removed while
+// its record and its resources stay.
+func TestRiggerStack_FederationRemovesRecordWithoutRevision(t *testing.T) {
+	ci.Parallel(t)
+
+	tests := []struct {
+		name   string
+		method string
+		with   func(*RiggerStackRequest)
+	}{
+		{name: "apply with prune", method: "Rigger.StackApply", with: func(r *RiggerStackRequest) { r.Prune = true }},
+		{name: "destroy", method: "Rigger.StackDestroy", with: func(*RiggerStackRequest) {}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ci.Parallel(t)
+
+			s := startFedRunServer(t)
+
+			var applied structs.ReleaseApplyResponse
+			must.NoError(t, s.RPC("Release.Apply", &structs.ReleaseApplyRequest{
+				Name: "torn", Pack: &structs.ReleasePack{Name: "torn", Manager: structs.ReleaseManagerRigger},
+				Owner:        &structs.ReleaseOwner{Kind: structs.ReleaseOwnerKindStack, Namespace: federationStackNamespace, Name: federationStackName},
+				Resources:    []*structs.ReleaseResource{releaseQuota("quota-torn")},
+				Federation:   true,
+				WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: federationStackNamespace},
+			}, &applied))
+
+			release := func() *structs.Release {
+				snap, err := s.State().Snapshot()
+				must.NoError(t, err)
+
+				_, rel, err := releaseObject(snap, federationStackNamespace, "torn")
+				must.NoError(t, err)
+
+				return rel
+			}
+
+			// The record stays, its revision goes.
+			rel := release()
+			must.NotNil(t, rel)
+
+			_, _, err := s.raftApply(structs.CustomObjectDeleteRequestType|structs.IgnoreUnknownTypeFlag, &structs.CustomObjectDeleteStateRequest{
+				Group: structs.ReleaseObjectGroup, Kind: structs.ReleaseRevisionKind, Namespace: federationStackNamespace,
+				Name:         structs.ReleaseRevisionObjectName("torn", rel.Spec.Revision),
+				WriteRequest: structs.WriteRequest{Region: s.Region()},
+			})
+			must.NoError(t, err)
+
+			op := fedRunOperation(t, s, tt.method, tt.with)
+
+			must.False(t, fedRunOutcome(t, op, "torn").Held)
+			must.Nil(t, release(), must.Sprint("the record of the release stays"))
+
+			q, err := s.State().QuotaSpecByName(nil, "quota-torn")
+			must.NoError(t, err)
+			must.Nil(t, q, must.Sprint("the quota of the release stays"))
+		})
+	}
+}
+
 // The plan of an operation marks a release held only when its apply holds
 // resources of it: a federation run without PruneGuarded, a remove only with
 // Prune, and only what the servers' plan of the release holds. A run that is
