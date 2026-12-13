@@ -38,8 +38,10 @@ type federationState struct {
 	// that was logged as no valid pointer (logInvalidFederationPointer).
 	warnedPointer atomic.Uint64
 
-	// oldOriginState is the last state of the new origin that an old origin
-	// logged while it kept its sources (noteOldOriginState), "" when none.
+	// oldOriginState is the last state of the new origin that this region
+	// logged while it kept the copy another origin left, the sources of an
+	// old origin or the mirrors of a spoke (noteOldOriginState), "" when
+	// none.
 	oldOriginState atomic.Pointer[string]
 
 	// lackingObject is the object the pointer of the region's source of the
@@ -64,10 +66,19 @@ type federationState struct {
 	// (carryOverFederation). Only busCarryOverLoop uses it.
 	carryFailed string
 
-	// setBusRegions applies a region list to the accounts of the bus in
-	// reloadFederation; nil is bus.Server.SetFederationRegions. Tests replace
-	// it, under l, to make the bus fail.
+	// setBusRegions applies a region list to the accounts of the bus
+	// (syncFederationBusRegions); nil is bus.Server.SetFederationRegions.
+	// Tests replace it, under l, to make the bus fail.
 	setBusRegions func(regions []string) error
+
+	// busRegions serialises syncFederationBusRegions: the block is read and
+	// its list given to the bus under it, so a call never gives the bus the
+	// list of a block that a later reload already replaced.
+	busRegions sync.Mutex
+
+	// busRegionsFailed is whether the bus refused the region list last
+	// (syncFederationBusRegions), for the log of the remote loop.
+	busRegionsFailed atomic.Bool
 }
 
 // newFederationState returns the state for the block of the configuration
@@ -130,8 +141,10 @@ func (s *Server) signalFederationRemote() {
 // The bus gets the list on every reload, not only when the set changed: the
 // same set changes nothing, and a set the bus failed to take before is taken
 // now. The authorizer grants by the new block at once, so the accounts must
-// not stay on the old list. The error of the bus is returned; the
-// connections are validated again all the same.
+// not stay on the old list: when the bus refuses the list, the remote loop
+// gives it again on every pass until the bus takes it
+// (syncFederationBusRegions), with no further reload. The error of the bus
+// is returned; the connections are validated again all the same.
 func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 	s.federation.l.Lock()
 	old := s.federation.cfg
@@ -145,7 +158,6 @@ func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 		return nil
 	}
 	s.federation.cfg = cfg.Copy()
-	setRegions := s.federation.setBusRegions
 	s.federation.l.Unlock()
 
 	s.signalFederationRemote()
@@ -153,17 +165,53 @@ func (s *Server) reloadFederation(cfg *config.FederationConfig) error {
 	if s.bus == nil {
 		return nil
 	}
-	if setRegions == nil {
-		setRegions = s.bus.SetFederationRegions
-	}
-	var err error
-	if setErr := setRegions(cfg.Regions); setErr != nil {
-		err = fmt.Errorf("setting the federation regions %v of the bus: %w", cfg.Regions, setErr)
-	}
+	err := s.syncFederationBusRegions()
 	if federationGrantChanged(old, cfg) {
 		s.bus.Revalidate()
 	}
 	return err
+}
+
+// syncFederationBusRegions gives the bus the region list of the federation
+// block in use (bus.Server.SetFederationRegions): the accounts FEDERATION and
+// FEDLINK get the exports and imports of its pairs. The same set changes
+// nothing in the bus and reloads nothing, so it is called on every reload of
+// the block and on every pass of the remote loop: a list the bus refused, on
+// a reload that failed, is given again until the bus takes it.
+//
+// The calls run one after the other (busRegions), each with the list of the
+// block as it is when its turn comes, so the bus always ends on the list of
+// the newest block. Nothing is done on a server without the bus or without
+// the block.
+func (s *Server) syncFederationBusRegions() error {
+	if s.bus == nil {
+		return nil
+	}
+	s.federation.busRegions.Lock()
+	defer s.federation.busRegions.Unlock()
+
+	s.federation.l.RLock()
+	cfg := s.federation.cfg
+	setRegions := s.federation.setBusRegions
+	var regions []string
+	if cfg != nil {
+		regions = slices.Clone(cfg.Regions)
+	}
+	s.federation.l.RUnlock()
+	if cfg == nil {
+		return nil
+	}
+	if setRegions == nil {
+		setRegions = s.bus.SetFederationRegions
+	}
+	if err := setRegions(regions); err != nil {
+		s.federation.busRegionsFailed.Store(true)
+		return fmt.Errorf("setting the federation regions %v of the bus: %w", regions, err)
+	}
+	if s.federation.busRegionsFailed.Swap(false) {
+		s.logger.Info("federation: the bus took the region list it had refused", "regions", regions)
+	}
+	return nil
 }
 
 // federationGrantChanged reports whether the grant of the links differs: it
@@ -363,7 +411,9 @@ func (s *Server) busFederationGrant(c bus.Credentials) (*bus.Grant, error) {
 // configuration: now, on the remote signal (a reload of the block or of the
 // TLS, a Serf member event) and every FederationRemoteInterval, until stopCh
 // closes. A pass that finds the remote unchanged reloads nothing
-// (FederationRemote.Equal).
+// (FederationRemote.Equal). Every pass also gives the bus the region list of
+// the block (syncFederationBusRegions), which changes nothing unless a reload
+// of the block failed to.
 func (s *Server) federationRemoteLoop(stopCh <-chan struct{}) {
 	ticker := time.NewTicker(federationInterval(s.config.FederationRemoteInterval, federationRemoteDefault))
 	defer ticker.Stop()
@@ -378,10 +428,18 @@ func (s *Server) federationRemoteLoop(stopCh <-chan struct{}) {
 	}
 }
 
-// updateFederationRemote sets the remote of the bus to the servers of the
-// origin, with the TLS configuration of the current trust, or removes it (the
-// origin itself, or no server of the origin known).
+// updateFederationRemote is one pass of the remote loop. It gives the bus the
+// region list of the block first (syncFederationBusRegions): the accounts
+// carry the subjects of the links, so they come before the remote. A list the
+// bus refuses is logged at error level and tried again on the next pass; the
+// remote is set all the same. It then sets the remote of the bus to the
+// servers of the origin, with the TLS configuration of the current trust, or
+// removes it (the origin itself, or no server of the origin known).
 func (s *Server) updateFederationRemote() {
+	if err := s.syncFederationBusRegions(); err != nil {
+		s.logger.Error("federation: the bus did not take the region list of the block, the next pass of the remote loop tries again",
+			"error", err)
+	}
 	cfg := s.federationConfig()
 	trust := s.busFedTrust.Load()
 	var remote *bus.FederationRemote

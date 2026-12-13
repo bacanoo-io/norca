@@ -402,10 +402,11 @@ func (s *Server) FederationRemote() *FederationRemote {
 //
 // Calls must not overlap: one that finds the set it asks for while another
 // call is still applying a different set returns at once, and the other
-// set is applied after it. The Norca server calls it only from its
-// configuration reload (Server.Reload, through reloadFederation), which the
-// agent runs on the one goroutine that waits for SIGHUP
-// (command/agent Command.handleReload), one reload after the other.
+// set is applied after it. The Norca server calls it from its configuration
+// reload (Server.Reload, through reloadFederation) and from its federation
+// remote loop, which gives the list again after a reload whose call failed;
+// both go through one mutex of the server (syncFederationBusRegions), one
+// call after the other.
 func (s *Server) SetFederationRegions(regions []string) error {
 	sorted := slices.Clone(regions)
 	slices.Sort(sorted)

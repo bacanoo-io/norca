@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/serf/serf"
+	"github.com/nats-io/nats.go"
 	"github.com/shoenig/test/must"
 )
 
@@ -158,6 +160,63 @@ func TestServer_ReloadFederation_RetriesBusRegions(t *testing.T) {
 	must.NoError(t, s.Reload(cfg.Copy()))
 	must.Eq(t, []string{"eu", "us"}, s.bus.FederationRegions())
 	must.Eq(t, [][]string{{"eu", "us"}, {"eu", "us"}}, calls)
+}
+
+// A region list the bus failed to take on a reload is taken by the next pass
+// of the remote loop, without another reload: until then the accounts of the
+// bus would stay on the old list while the links are granted by the new one.
+// A pass that finds the bus on the list of the block changes nothing.
+func TestServer_FederationRemoteLoopRetriesBusRegions(t *testing.T) {
+	ci.Parallel(t)
+
+	enable := enableFederation(t, &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}})
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		// The loops are off: the test runs the passes of the remote loop.
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	must.Eq(t, []string{"eu"}, s.bus.FederationRegions())
+
+	// The first call fails, the later ones reach the bus.
+	injected := errors.New("injected failure of the bus")
+	var calls [][]string
+	s.federation.l.Lock()
+	s.federation.setBusRegions = func(regions []string) error {
+		calls = append(calls, slices.Clone(regions))
+		if len(calls) == 1 {
+			return injected
+		}
+		return s.bus.SetFederationRegions(regions)
+	}
+	s.federation.l.Unlock()
+
+	cfg := s.GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	must.ErrorContains(t, s.Reload(cfg), injected.Error())
+	must.Eq(t, []string{"eu"}, s.bus.FederationRegions())
+
+	// One pass of the remote loop gives the bus the list of the block.
+	s.updateFederationRemote()
+	must.Eq(t, []string{"eu", "us"}, s.bus.FederationRegions(), must.Sprint("the remote loop did not retry the region list"))
+
+	// A client of the bus connected now stays connected over further passes:
+	// the same set reloads nothing.
+	var disconnects atomic.Int32
+	nc, err := s.bus.ConnectFederation(nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnects.Add(1) }))
+	must.NoError(t, err)
+	defer nc.Close()
+	for range 3 {
+		s.updateFederationRemote()
+	}
+	must.NoError(t, nc.Flush())
+	must.Eq(t, 0, disconnects.Load(), must.Sprint("a pass with the same region list reloaded the bus"))
+	must.Eq(t, []string{"eu", "us"}, s.bus.FederationRegions())
+	for _, call := range calls {
+		must.Eq(t, []string{"eu", "us"}, call)
+	}
 }
 
 // federationWait is how long a test waits for the links of a federation: a
