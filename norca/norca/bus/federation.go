@@ -64,6 +64,18 @@ const (
 	// given when it was made, or later when it held none, so that a key
 	// write that failed is done again with the same lineage.
 	MetaFederationLineage = "norca.federation.lineage"
+	// MetaFederationCopyEpoch and MetaFederationCopyVersion are the epoch
+	// and the version of the pair of a region's copy of fed-config (its
+	// pointer, or without one its highest history entry), carried by the
+	// region's capacity source while that copy is a mirror that does not
+	// follow the origin the region names: the copy another origin left,
+	// which the region keeps until the new origin holds it. They are not
+	// the keys of a source (MetaFederationEpoch, MetaFederationVersion): a
+	// region never discards its own copy for them. The origin raises its
+	// epoch above a copy epoch of its lineage, so that the region can
+	// follow it.
+	MetaFederationCopyEpoch   = "norca.federation.copy_epoch"
+	MetaFederationCopyVersion = "norca.federation.copy_version"
 )
 
 const federationKeyValueDuplicates = 2 * time.Minute

@@ -219,7 +219,7 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		}
 		errs = append(errs, originErr)
 	}
-	lacking, err := syncFederationCapacityMeta(ctx, js, region)
+	lacking, err := syncFederationCapacityMeta(ctx, js, region, cfg.Origin)
 	if err != nil {
 		errs = append(errs, err)
 	} else {
@@ -1442,6 +1442,9 @@ func (g federationCopyGate) epochNotAbove(recorded string, own uint64, err error
 		args = append(args, "error", err)
 	}
 	if g.spoke {
+		args = append(args, "remedy", "the origin raises its epoch once it reads the epoch this region reports of its copy: "+
+			"check that the origin lists this region and that the link to it is up, "+
+			"or name the origin this region's copy came from")
 		g.logger.Error("federation: the new origin has not promoted the config above the epoch of this region's copy, "+
 			"keeping the mirrors of the old origin", args...)
 		return
@@ -1518,10 +1521,12 @@ func (s *Server) noteFederationObjectLacking(lacking string) {
 }
 
 // federationCapacityMeta is what the capacity source of a region reports of
-// its KV_fed-config: the recorded epoch, the version of the valid pointer and
-// the lineage, each "" for no key.
+// its KV_fed-config: the epoch and the version of a source, the lineage, and
+// the epoch and the version of the copy another origin left, each "" for no
+// key.
 type federationCapacityMeta struct {
 	epoch, version, lineage string
+	copyEpoch, copyVersion  string
 }
 
 // inStep reports whether the metadata of a capacity stream holds exactly
@@ -1548,11 +1553,13 @@ func (m federationCapacityMeta) apply(meta map[string]string) {
 }
 
 // keys pairs each metadata key with its value in m.
-func (m federationCapacityMeta) keys() [3][2]string {
-	return [3][2]string{
+func (m federationCapacityMeta) keys() [5][2]string {
+	return [5][2]string{
 		{bus.MetaFederationEpoch, m.epoch},
 		{bus.MetaFederationVersion, m.version},
 		{bus.MetaFederationLineage, m.lineage},
+		{bus.MetaFederationCopyEpoch, m.copyEpoch},
+		{bus.MetaFederationCopyVersion, m.copyVersion},
 	}
 }
 
@@ -1575,12 +1582,23 @@ func (m federationCapacityMeta) keys() [3][2]string {
 // region whose OBJ_fed-packages is a mirror while its config is a source is
 // discarding its sources, and reports no version either.
 //
+// A region whose KV_fed-config is a mirror that does not follow origin, the
+// origin its block names, holds the copy another origin left, which it keeps
+// until the new origin holds it (oldOriginMayDiscard). It reports the pair of
+// that copy (federationCopyPair) under keys of their own
+// (MetaFederationCopyEpoch, MetaFederationCopyVersion), never under the keys
+// of a source: no region discards its copy for them, and the origin raises
+// its epoch above the copy's (raiseFederationEpochIfBack), which no source
+// may be left to report. A mirror that follows the origin, a copy without a
+// pair, and the origin itself before it promotes report none, so the keys go
+// once the region follows the origin.
+//
 // The lineage of the config (MetaFederationLineage, federationLineage) is
 // reported whether it is a source or a mirror, none when it holds none. It
 // runs on every pass, so the version follows the publishes. The other
 // metadata, the generation among them, is kept (updateFederationStream). A
 // capacity stream that is a mirror or missing is left to the reconcile.
-func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, region string) (lacking string, err error) {
+func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, region, origin string) (lacking string, err error) {
 	var want federationCapacityMeta
 	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
 	if err == nil {
@@ -1618,6 +1636,17 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 			} else {
 				lacking = pointer.Object
 			}
+		}
+	case region != origin && !federationMirrorFollows(configStream.CachedInfo().Config.Mirror, origin):
+		// The copy another origin left: a spoke keeps it until the origin
+		// it names holds it, and says where it stands.
+		_, pair, _, err := federationCopyPair(ctx, configStream)
+		if err != nil {
+			return "", err
+		}
+		if pair != (structs.FederationPair{}) {
+			want.copyEpoch = strconv.FormatUint(pair.Epoch, 10)
+			want.copyVersion = strconv.FormatUint(pair.Version, 10)
 		}
 	}
 
@@ -2147,6 +2176,16 @@ func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jets
 //   - two regions that each promoted a copy of the same base to the same
 //     epoch, while the blocks of the regions disagreed on the origin.
 //
+// A spoke counts too, with the epoch of the copy another origin left with it
+// (MetaFederationCopyEpoch): the copy of an interim origin that answers no
+// more, while this region took the role back at a lower epoch. No source
+// reports that epoch then, and the spoke replaces its copy only for an
+// origin above it (oldOriginMayDiscard), so without the raise it would wait
+// for good and take nothing this region publishes. A spoke reports a copy
+// only while its config does not follow the origin it names: once it mirrors
+// this region its copy is this region's own config, at this region's epoch,
+// and counting that would raise the epoch on every pass.
+//
 // The other region, an old origin once its block names this one, keeps its
 // sources until this region reports an epoch above its own
 // (oldOriginMayDiscard), and never raises its own: at an equal epoch the two
@@ -2234,10 +2273,11 @@ func (s *Server) raiseFederationEpochIfBack(ctx context.Context, js jetstream.Je
 	return true, nil
 }
 
-// federationKnownEpoch reads the epoch and the lineage that every listed
+// federationKnownEpoch reads the epochs and the lineage that every listed
 // region but the origin, the caller, reports on its own capacity source
-// (MetaFederationEpoch, kept while the region's config is a source, and
-// MetaFederationLineage, syncFederationCapacityMeta). Each is read from the
+// (MetaFederationEpoch, kept while the region's config is a source,
+// MetaFederationCopyEpoch, kept while it is the copy another origin left
+// with a spoke, and MetaFederationLineage, syncFederationCapacityMeta). Each is read from the
 // region itself over the links (federationStreamInfo): a local mirror does
 // not carry the metadata of its source. The regions are read at the same
 // time, so a region that does not answer costs one federationProbeTimeout per
@@ -2304,16 +2344,20 @@ func federationKnownEpoch(ctx context.Context, js jetstream.JetStream, cfg *conf
 		if a.info.Config.Metadata[bus.MetaFederationLineage] != lineage {
 			continue
 		}
+		// The epoch of a source, and that of the copy another origin left
+		// with a spoke.
 		name := bus.FederationCapacityStream(a.region)
-		epoch, ok, err := federationMetaEpoch(name, a.info.Config.Metadata, bus.MetaFederationEpoch)
-		switch {
-		case err != nil:
-			unknown = append(unknown, a.region)
-		case ok && epoch >= own:
-			highest = max(highest, epoch)
+		for _, key := range []string{bus.MetaFederationEpoch, bus.MetaFederationCopyEpoch} {
+			epoch, ok, err := federationMetaEpoch(name, a.info.Config.Metadata, key)
+			switch {
+			case err != nil:
+				unknown = append(unknown, a.region)
+			case ok && epoch >= own:
+				highest = max(highest, epoch)
+			}
 		}
 	}
-	return highest, unknown
+	return highest, slices.Compact(unknown)
 }
 
 // finishFederationPromotion runs in every reconcile of the origin once the

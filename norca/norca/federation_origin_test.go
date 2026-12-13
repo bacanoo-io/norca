@@ -561,7 +561,7 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	name := bus.FederationCapacityStream("us")
 	capacityMeta := func() map[string]string {
 		t.Helper()
-		_, err := syncFederationCapacityMeta(ctx, js, "us")
+		_, err := syncFederationCapacityMeta(ctx, js, "us", "us")
 		must.NoError(t, err)
 		meta, err := federationStreamMeta(ctx, js, name)
 		must.NoError(t, err)
@@ -669,7 +669,7 @@ func TestFederation_CapacityMetaNeedsObject(t *testing.T) {
 	})
 	sync := func() (version string, reported bool, lacking string) {
 		t.Helper()
-		lacking, err := syncFederationCapacityMeta(ctx, js, "us")
+		lacking, err := syncFederationCapacityMeta(ctx, js, "us", "us")
 		must.NoError(t, err)
 		meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("us"))
 		must.NoError(t, err)
@@ -817,7 +817,7 @@ func TestFederation_OldOriginRetractsVersion(t *testing.T) {
 	pointer := structs.FederationPointer{Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d)}
 	putFederationObject(t, js, pointer)
 	putFederationPointer(t, js, pointer)
-	_, err := syncFederationCapacityMeta(ctx, js, "eu")
+	_, err := syncFederationCapacityMeta(ctx, js, "eu", "eu")
 	must.NoError(t, err)
 	meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
 	must.NoError(t, err)
@@ -838,7 +838,7 @@ func TestFederation_OldOriginRetractsVersion(t *testing.T) {
 	must.Eq(t, "1", meta[bus.MetaFederationEpoch], must.Sprint("the epoch stays: the config is still a source"))
 
 	// The sources are still whole, so the next pass reports the version again.
-	_, err = syncFederationCapacityMeta(ctx, js, "eu")
+	_, err = syncFederationCapacityMeta(ctx, js, "eu", "eu")
 	must.NoError(t, err)
 	meta, err = federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
 	must.NoError(t, err)
@@ -1951,6 +1951,186 @@ func TestFederationOrigin_MoveBackRegionDown(t *testing.T) {
 	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
 }
 
+// A spoke whose copy of fed-config does not follow the origin it names
+// reports the pair of that copy under keys of their own (copy_epoch,
+// copy_version) beside the lineage: never under the keys of a source, which
+// the gate of an old origin reads. The copy here is a mirror of a local
+// stream, which follows no region.
+func TestFederation_CapacityMetaReportsCopyPair(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu", "us"}}
+	_, js, _ := startPromotionServer(t, fed)
+	ctx := t.Context()
+
+	// The stand-in for the config of an old origin, with a lineage and the
+	// pointer 2.3.
+	const old = "OLD_fed-config"
+	prefix := "$KV." + bus.FederationConfigBucket + "."
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: old, Subjects: []string{prefix + ">"}, Storage: jetstream.FileStorage})
+		return err == nil, err
+	})
+	lineage := uuid.Generate()
+	d := pruneDigest("d")
+	pointer, err := json.Marshal(structs.FederationPointer{Epoch: 2, Version: 3, Digest: d, Object: structs.FederationObjectName(2, 3, d)})
+	must.NoError(t, err)
+	_, err = js.Publish(ctx, prefix+structs.FederationLineageKey, []byte(lineage))
+	must.NoError(t, err)
+	_, err = js.Publish(ctx, prefix+structs.FederationCurrentKey, pointer)
+	must.NoError(t, err)
+	mirror := federationConfigSpec(t, "eu", fed.Regions).MirrorConfig("us", 1)
+	mirror.Mirror = &jetstream.StreamSource{Name: old}
+	_, err = js.CreateStream(ctx, mirror)
+	must.NoError(t, err)
+	waitBus(t, func() (bool, error) {
+		raw, err := readFederationPointer(ctx, js)
+		return err == nil && bytes.Equal(raw, pointer), err
+	})
+	capacity := federationSpecNamed(t, "us", fed.Regions, bus.FederationCapacityStream("us"))
+	_, err = js.CreateStream(ctx, capacity.SourceConfig(1))
+	must.NoError(t, err)
+
+	capacityMeta := func(origin string) map[string]string {
+		t.Helper()
+		_, err := syncFederationCapacityMeta(ctx, js, "us", origin)
+		must.NoError(t, err)
+		meta, err := federationStreamMeta(ctx, js, capacity.Name)
+		must.NoError(t, err)
+		return meta
+	}
+	meta := capacityMeta("eu")
+	must.Eq(t, "2", meta[bus.MetaFederationCopyEpoch])
+	must.Eq(t, "3", meta[bus.MetaFederationCopyVersion])
+	must.Eq(t, lineage, meta[bus.MetaFederationLineage])
+	for _, key := range []string{bus.MetaFederationEpoch, bus.MetaFederationVersion} {
+		_, ok := meta[key]
+		must.False(t, ok, must.Sprintf("%s on the capacity of a spoke: %v", key, meta))
+	}
+
+	// The region is the origin itself, about to promote this copy: no copy.
+	meta = capacityMeta("us")
+	for _, key := range []string{bus.MetaFederationCopyEpoch, bus.MetaFederationCopyVersion} {
+		_, ok := meta[key]
+		must.False(t, ok, must.Sprintf("%s on the capacity of the origin: %v", key, meta))
+	}
+}
+
+// A mirror follows a region when it reads from the domain of that region, as
+// the server keeps it: the API prefix of the domain. A spoke whose config
+// follows the origin it names reports no copy pair
+// (syncFederationCapacityMeta).
+func TestFederationMirrorFollows(t *testing.T) {
+	ci.Parallel(t)
+
+	mirror := &jetstream.StreamSource{
+		Name:     bus.FederationConfigStream,
+		External: &jetstream.ExternalStream{APIPrefix: "$JS." + bus.FederationDomain("eu") + ".API"},
+	}
+	must.True(t, federationMirrorFollows(mirror, "eu"))
+	must.False(t, federationMirrorFollows(mirror, "ap"))
+	must.False(t, federationMirrorFollows(&jetstream.StreamSource{Name: "OLD_fed-config"}, "eu"))
+	must.False(t, federationMirrorFollows(nil, "eu"))
+}
+
+// The scenario of a spoke ahead of the origin that takes the role back while
+// the interim origin is gone. eu publishes 1.1 to 1.3 and goes down; us
+// promotes its copy to 2.3, ap mirrors us, us publishes 2.4 and is lost. eu
+// comes back on its store as the origin, and ap names it. No source reports
+// an epoch above eu's 1, but ap reports its copy at epoch 2: eu raises its
+// epoch to 3 and rewrites its pointer to 3.3. ap then keeps its mirrors of
+// us only for the version, its 4 above eu's 3, which it logs with the
+// remedy; one publish on eu, 3.4, releases it. Nothing raises the epoch
+// again, and ap reports no copy any more.
+func TestFederationOrigin_MoveBackInterimOriginLost(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions, "ap": regions}
+	p := newFederationPKI(t)
+	servers := startFederationRegionListsOpts(t, p, "eu", lists, logs.capture)
+	f := &moveBackFederation{p: p, regions: regions, servers: servers, js: federationJSByRegion(t, servers), logs: logs}
+	ctx := t.Context()
+	waitFederationStreams(t, servers, f.js, "eu", regions)
+	for range 3 {
+		f.last = writeFederationVersion(t, f.js["eu"])
+	}
+	f.waitPointer(t, f.last, "us", "ap")
+	for _, region := range []string{"us", "ap"} {
+		waitFederation(t, func() error {
+			_, err := readFederationObject(ctx, f.js[region], f.last.Object)
+			return err
+		})
+	}
+
+	// eu goes down; us takes over, ap follows, us publishes 2.4 and is lost.
+	store := servers["eu"].config.Bus.StoreDir
+	must.NoError(t, servers["eu"].Shutdown())
+	f.moveOrigin(t, "us", "us")
+	f.moveOrigin(t, "ap", "us")
+	f.waitMirrorsOf(t, "us", "ap")
+	fourth := writeFederationVersion(t, f.js["us"])
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 4}, structs.FederationPair{Epoch: fourth.Epoch, Version: fourth.Version})
+	f.waitPointer(t, fourth, "ap")
+	waitFederation(t, func() error {
+		_, err := readFederationObject(ctx, f.js["ap"], fourth.Object)
+		return err
+	})
+	must.NoError(t, servers["us"].Shutdown())
+
+	// eu is back on its store, the origin again; ap names it.
+	eu := startFederationServer(t, p, "eu", &config.FederationConfig{Origin: "eu", Regions: regions},
+		logs.capture, func(c *Config) { c.Bus.StoreDir = store })
+	TestJoin(t, eu, servers["ap"])
+	f.servers["eu"] = eu
+	f.js["eu"] = federationJS(t, eu)
+	f.moveOrigin(t, "ap", "eu")
+
+	raised := f.last
+	raised.Epoch = 3
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, f.js["eu"], bus.FederationConfigStream)
+		if err != nil {
+			return fmt.Errorf("eu: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "3" {
+			ap, _ := federationStreamMeta(ctx, f.js["ap"], bus.FederationCapacityStream("ap"))
+			return fmt.Errorf("eu did not raise its epoch above the copy of ap: config metadata %v, capacity of ap %v", meta, ap)
+		}
+		return nil
+	})
+	f.waitPointer(t, raised, "eu")
+
+	// ap is at version 4, eu at 3: ap keeps its mirrors of us and says so.
+	waitFederation(t, func() error {
+		if len(logs.lines("ap", "[ERROR]", staleMirrorBehindLogMessage)) > 0 {
+			return nil
+		}
+		return errors.New("ap logged no error for the version of eu")
+	})
+	f.waitMirrorsOf(t, "us", "ap")
+	f.waitPointer(t, fourth, "ap")
+
+	next := writeFederationVersion(t, f.js["eu"])
+	must.Eq(t, structs.FederationPair{Epoch: 3, Version: 4}, structs.FederationPair{Epoch: next.Epoch, Version: next.Version})
+	f.waitMirrorsOf(t, "eu", "ap")
+	f.waitPointer(t, next, "ap")
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, f.js["ap"], bus.FederationCapacityStream("ap"))
+		if err != nil {
+			return fmt.Errorf("ap: %w", err)
+		}
+		if _, ok := meta[bus.MetaFederationCopyEpoch]; ok {
+			return fmt.Errorf("ap still reports a copy: %v", meta)
+		}
+		return nil
+	})
+	waitFederationPasses(t, eu, 3)
+	meta, err := federationStreamMeta(ctx, f.js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "3", meta[bus.MetaFederationEpoch], must.Sprint("eu raised its epoch again"))
+	must.SliceLen(t, 1, logs.lines("eu", raisedLogMessage))
+}
+
 // A source reports, gates on and raises from one epoch: the higher of the
 // epoch its config records and the epoch of its pair. Here a pointer made by
 // hand, 5.1, stands above the recorded epoch 2, and later the recorded epoch
@@ -2015,7 +2195,7 @@ func TestFederation_SourceEpochIsHigherOfRecordedAndPointer(t *testing.T) {
 	must.NoError(t, updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
 		c.Metadata[bus.MetaFederationEpoch] = "2"
 	}))
-	_, err = syncFederationCapacityMeta(ctx, js, "eu")
+	_, err = syncFederationCapacityMeta(ctx, js, "eu", "eu")
 	must.NoError(t, err)
 	meta, err := federationStreamMeta(ctx, js, capacity.Name)
 	must.NoError(t, err)
@@ -2039,8 +2219,8 @@ func TestFederation_SourceEpochIsHigherOfRecordedAndPointer(t *testing.T) {
 
 // An origin counts the epoch a listed region reports on its capacity source
 // when that region holds the origin's lineage and its epoch is at or above
-// the origin's own: a second source of one config, which the origin raises
-// above. A lower epoch, another lineage, or none counts for nothing. The
+// the origin's own: a second source of one config, or the copy another
+// origin left with a spoke, which the origin raises above. A lower epoch, another lineage, or none counts for nothing. The
 // server's own domain stands in for the listed region.
 func TestFederationKnownEpoch(t *testing.T) {
 	ci.Parallel(t)
@@ -2079,6 +2259,16 @@ func TestFederationKnownEpoch(t *testing.T) {
 	must.Eq(t, 0, known(4, lineage), must.Sprint("an epoch below the own one"))
 	must.Eq(t, 0, known(3, uuid.Generate()), must.Sprint("a region of another lineage"))
 	must.Eq(t, 0, known(3, ""), must.Sprint("no lineage matches none"))
+
+	// A spoke reports no epoch of a source: the epoch of the copy another
+	// origin left with it counts the same way.
+	must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationEpoch)
+		c.Metadata[bus.MetaFederationCopyEpoch] = "3"
+	}))
+	must.Eq(t, 3, known(3, lineage), must.Sprint("the epoch of the copy of a spoke"))
+	must.Eq(t, 0, known(4, lineage))
+	must.Eq(t, 0, known(3, uuid.Generate()), must.Sprint("the copy of another lineage"))
 }
 
 // The origin moves back to eu from us, which promoted a copy of eu's config
