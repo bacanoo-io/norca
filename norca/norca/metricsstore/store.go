@@ -142,10 +142,12 @@ type Store struct {
 	written int64
 	// newest is the time of the newest report.
 	newest int64
-	// streamAt and streamSeq are the publish time and the stream sequence
-	// of the newest report taken from a stream, saved with the series: a
-	// report at or before them is a redelivery.
-	streamAt  int64
+	// streamID and streamSeq are the position in the stream of the reports,
+	// saved with the series: the stream by the time it was created (Unix
+	// nanoseconds, 0 when not told, see StreamOpened) and the sequence of the
+	// newest message taken from it. A message of that stream at or before
+	// the sequence is a redelivery.
+	streamID  int64
 	streamSeq uint64
 
 	// gauges are the gauge series by gaugeKey, gaugePending their values
@@ -259,15 +261,16 @@ func (s *Store) Ingest(report *structs.TaskGroupUsageReport, at time.Time) {
 // stream sequence, and tells whether the report was new. The stream delivers
 // a report again when its acknowledgement was lost, also after a restart, and
 // a report must count once: the windows average the reports and the live
-// usage adds them up. The publish time orders the reports across a stream
-// that was created again, which starts its sequences over.
+// usage adds them up. The sequence orders the reports of one stream; a stream
+// that was created again starts its sequences over and is told apart by
+// StreamOpened.
 func (s *Store) IngestStream(report *structs.TaskGroupUsageReport, at time.Time, seq uint64) bool {
 	if report == nil {
 		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.takeStreamPositionLocked(at.UnixNano(), seq) {
+	if !s.takeStreamPositionLocked(seq) {
 		return false
 	}
 	s.seriesDirty = true
@@ -275,17 +278,41 @@ func (s *Store) IngestStream(report *structs.TaskGroupUsageReport, at time.Time,
 	return true
 }
 
+// StreamOpened tells the store which stream the messages of IngestStream and
+// IngestReported are read from, by the time the stream was created; the reader
+// calls it before it reads. A stream that was created again starts its
+// sequences over: when created is not the time of the stream the position is
+// in, the position starts over too, so the messages of the new stream are not
+// taken for redeliveries.
+func (s *Store) StreamOpened(created time.Time) {
+	id := created.UnixNano()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == s.streamID {
+		return
+	}
+	s.streamID, s.streamSeq = id, 0
+	s.seriesDirty = true
+}
+
 // takeStreamPositionLocked moves the position in the stream to the message
-// published at nanos with sequence seq, and returns true; for a message at or
-// before the position (delivered again) it counts the duplicate and returns
-// false. The usage reports and the reported values are one stream, so they
-// share the position; s.mu is held.
-func (s *Store) takeStreamPositionLocked(nanos int64, seq uint64) bool {
-	if nanos < s.streamAt || (nanos == s.streamAt && seq == s.streamSeq) {
+// with the sequence seq, and returns true; for a message at or before the
+// position (delivered again) it counts the duplicate and returns false. The
+// order is that of the sequences, never of the publish times: the server that
+// leads the stream stamps a message with its own clock, so after a change of
+// that server a later message can carry an earlier time, and it is no
+// redelivery. A message without a sequence (0, its metadata could not be
+// read) is taken and leaves the position. The usage reports and the reported
+// values are one stream, so they share the position; s.mu is held.
+func (s *Store) takeStreamPositionLocked(seq uint64) bool {
+	if seq == 0 {
+		return true
+	}
+	if seq <= s.streamSeq {
 		s.duplicateReports.Add(1)
 		return false
 	}
-	s.streamAt, s.streamSeq = nanos, seq
+	s.streamSeq = seq
 	return true
 }
 
@@ -1020,7 +1047,7 @@ func (s *Store) loadSeries() error {
 	if err := json.Unmarshal(b, &saved); err != nil {
 		return err
 	}
-	s.streamAt, s.streamSeq, s.written = saved.StreamAt, saved.StreamSeq, saved.Written
+	s.streamID, s.streamSeq, s.written = saved.StreamID, saved.StreamSeq, saved.Written
 	// A series without the time of its newest point (a file of an older
 	// version) gets a full retention from now.
 	now := time.Now().Unix()
@@ -1097,10 +1124,11 @@ type savedSeries struct {
 	Groups []GroupKey
 	Gauges []GaugeSeries
 
-	// StreamAt and StreamSeq are the position in the stream of the reports,
-	// Written the end of the windows written: a window is written once, also
-	// across a restart.
-	StreamAt  int64
+	// StreamID and StreamSeq are the position in the stream of the reports
+	// (the time the stream was created in Unix nanoseconds, and the sequence
+	// of the newest message taken), Written the end of the windows written: a
+	// window is written once, also across a restart.
+	StreamID  int64
 	StreamSeq uint64
 	Written   int64
 
@@ -1134,7 +1162,7 @@ func (s *Store) saveSeries() error {
 		return nil
 	}
 	s.seriesDirty = false
-	streamAt, streamSeq := s.streamAt, s.streamSeq
+	streamID, streamSeq := s.streamID, s.streamSeq
 	last := s.lastLocked()
 	app := map[string]map[string]int64{}
 	reported := map[string]map[string]int64{}
@@ -1153,7 +1181,7 @@ func (s *Store) saveSeries() error {
 	s.mu.Unlock()
 
 	b, err := json.Marshal(savedSeries{Groups: s.Groups(), Gauges: s.Gauges(),
-		StreamAt: streamAt, StreamSeq: streamSeq, Written: written, Last: last, App: app, Reported: reported})
+		StreamID: streamID, StreamSeq: streamSeq, Written: written, Last: last, App: app, Reported: reported})
 	if err != nil {
 		return err
 	}

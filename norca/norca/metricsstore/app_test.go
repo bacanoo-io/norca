@@ -500,7 +500,7 @@ func TestStore_ReportedSeries(t *testing.T) {
 	must.SliceEmpty(t, s.AppNames(web))
 }
 
-// A message delivered again (the same publish time and sequence) counts once,
+// A message delivered again (a sequence at or before the position) counts once,
 // and one stream gives one order: a node report and reported values share it.
 func TestStore_ReportedRedeliveryCountsOnce(t *testing.T) {
 	ci.Parallel(t)

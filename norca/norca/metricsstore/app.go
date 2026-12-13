@@ -325,7 +325,7 @@ func (s *Store) IngestReported(msg *structs.ReportedMetrics, at time.Time, seq u
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.takeStreamPositionLocked(at.UnixNano(), seq) {
+	if !s.takeStreamPositionLocked(seq) {
 		return false
 	}
 	s.seriesDirty = true

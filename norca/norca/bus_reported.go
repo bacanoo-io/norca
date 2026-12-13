@@ -47,7 +47,7 @@ func (s *Server) handleReported(m jetstream.Msg) {
 		msg.At = reportTakenTime(msg.At, published)
 	}
 	if s.metricsStore != nil && !s.metricsStore.IngestReported(&msg, published, sequence) {
-		return // delivered again: the autoscaler has it too
+		return // delivered again (a sequence at or before the position): the autoscaler has it too
 	}
 	// The metrics store keeps the values of any age; the autoscaler keeps the
 	// current ones, for the time to live their message asks for.

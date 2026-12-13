@@ -59,8 +59,51 @@ func TestStore_IngestStreamDuplicates(t *testing.T) {
 	s = openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
 	must.False(t, s.IngestStream(usage("api", 1, 30, 40), second, 8))
+	// A stream that was created again starts its sequences over.
+	s.StreamOpened(base)
 	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(3*time.Second), 1))
 	must.False(t, s.IngestStream(nil, base.Add(4*time.Second), 2))
+}
+
+// Within one stream the sequence orders the messages, not their publish time:
+// the server that leads the stream stamps it with its own clock, and after a
+// change of that server the times can go back. A message with a later
+// sequence is new whatever its time; a stream that was created again starts
+// its sequences over and is told apart by the time it was created.
+func TestStore_StreamOrderIsTheSequence(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	created := base.Add(-time.Hour)
+	s.StreamOpened(created)
+	must.True(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(10*time.Second), 5))
+	// The clock of the new stream leader is 6 seconds behind.
+	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(7)), base.Add(4*time.Second), 6),
+		must.Sprint("a later sequence with an earlier publish time is no redelivery"))
+	must.False(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(10*time.Second), 5), must.Sprint("redelivery"))
+	must.False(t, s.IngestReported(reportedMsg("api", queueDepth(7)), base.Add(4*time.Second), 6), must.Sprint("redelivery"))
+	must.Eq(t, 2, s.Status().DuplicateReports)
+
+	// The same stream opened again (the consumer started again) keeps the
+	// position.
+	s.StreamOpened(created)
+	must.False(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(10*time.Second), 5))
+
+	// The stream was created again: its first message is new, also with a
+	// publish time before the position in the old stream.
+	recreated := base.Add(-time.Minute)
+	s.StreamOpened(recreated)
+	must.True(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(8*time.Second), 1))
+	must.NoError(t, s.Close())
+
+	// The position and its stream survive a restart.
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	s.StreamOpened(recreated)
+	must.False(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(8*time.Second), 1))
+	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(9*time.Second), 2))
 }
 
 // TestStore_Coalesce checks the weighted averages and the maxima of the

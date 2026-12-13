@@ -98,11 +98,15 @@ func (s *Server) ensureTelemetryStream(ctx context.Context, js jetstream.JetStre
 // consumer norca-usage-<server id> of this server: every server gets every
 // report, also those sent while it restarted (up to the age of the stream).
 // A report is acknowledged once it is handled; a report whose acknowledgement
-// was lost comes again, and the metrics store takes it once.
+// was lost comes again, and the metrics store takes it once: it orders the
+// messages by their stream sequence, within the stream it is told here (a
+// stream that was created again starts its sequences over).
 func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) error {
 	name := bus.TelemetryStreamName(s.config.Region)
+	var stream jetstream.Stream
 	for {
-		_, err := js.Stream(ctx, name)
+		var err error
+		stream, err = js.Stream(ctx, name)
 		if err == nil {
 			break
 		}
@@ -115,6 +119,10 @@ func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) e
 			return nil
 		case <-time.After(telemetryStreamWait):
 		}
+	}
+
+	if s.metricsStore != nil {
+		s.metricsStore.StreamOpened(stream.CachedInfo().Created)
 	}
 
 	consumer, err := js.CreateOrUpdateConsumer(ctx, name, jetstream.ConsumerConfig{
