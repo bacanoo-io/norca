@@ -1385,6 +1385,29 @@ func (c unownedCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.P
 	return plan, err
 }
 
+// unownedEngine is an engine over f whose servers find the namespace team
+// of db live and owned by no release (unownedCluster).
+func unownedEngine(t *testing.T, f *fakeCluster) *rigger.Engine {
+	t.Helper()
+
+	e, err := rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return e
+}
+
+// checkAdoptNeeded checks that the apply of plan needs Adopt, and that the
+// error says what it takes over, named.
+func checkAdoptNeeded(t *testing.T, plan *rigger.StackPlan, named string) {
+	t.Helper()
+
+	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), named) {
+		t.Errorf("CheckAdopt(false) = %v, want %v naming %s", err, rigger.ErrAdoptNeeded, named)
+	}
+}
+
 // A resource the servers find live and owned by no release is planned as
 // taken over: an apply takes it only with Adopt, as TakeOwnership of its
 // release, which adopts no release for it.
@@ -1392,11 +1415,7 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 	t.Parallel()
 
 	f := newFakeCluster()
-
-	e, err := rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := unownedEngine(t, f)
 
 	plan := planOf(t, e, stackFiles(twoReleases), nil)
 
@@ -1409,9 +1428,7 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 		t.Errorf("plan of app takes over %q, want nothing", app.TakesOver)
 	}
 
-	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), "namespace/team") {
-		t.Errorf("CheckAdopt(false) = %v, want %v naming namespace/team", err, rigger.ErrAdoptNeeded)
-	}
+	checkAdoptNeeded(t, plan, "namespace/team")
 
 	if err := plan.CheckAdopt(true); err != nil {
 		t.Errorf("CheckAdopt(true) = %v", err)
@@ -1437,20 +1454,14 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e, err = rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	e = unownedEngine(t, f)
 	plan = planOf(t, e, stackFiles(twoReleases), nil)
 
 	if got, both := plan.Releases[0].TakesOver, "the stack apps/other; "+want; got != both {
 		t.Errorf("plan of db takes over %q, want %q", got, both)
 	}
 
-	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), "apps/other") {
-		t.Errorf("CheckAdopt(false) = %v, want %v naming apps/other", err, rigger.ErrAdoptNeeded)
-	}
+	checkAdoptNeeded(t, plan, "apps/other")
 
 	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true}); diags.HasErrors() {
 		t.Fatal(diags)

@@ -579,6 +579,72 @@ func checkHeld(t *testing.T, c *holdingCluster, out []rigger.ReleaseOutcome, nam
 	}
 }
 
+// checkRevisions checks that the release ref has n revisions; why is what
+// the count shows.
+func checkRevisions(t *testing.T, c *holdingCluster, ref host.ReleaseRef, n int, why string) {
+	t.Helper()
+
+	if got := len(c.releases[ref]); got != n {
+		t.Errorf("%s has %d revisions, want %d: %s", ref.Name, got, n, why)
+	}
+}
+
+// checkHeldAgain checks that the release ref has n revisions and holds for
+// the reason of c: one held for another reason is applied again, which
+// records the reason.
+func checkHeldAgain(t *testing.T, c *holdingCluster, ref host.ReleaseRef, n int) {
+	t.Helper()
+
+	if got := len(c.releases[ref]); got != n || c.holds[ref] != c.reason {
+		t.Errorf("%s has %d revisions and holds for %q, want %d and %q", ref.Name, got, c.holds[ref], n, c.reason)
+	}
+}
+
+// checkHoldApply checks that hold is the apply that keeps a removed release
+// with only what it holds: a federation apply of no resources by owner, of
+// the module of the release, without its digest.
+func checkHoldApply(t *testing.T, hold host.ApplyRequest, owner string, module host.ModuleRef) {
+	t.Helper()
+
+	if len(hold.Resources) != 0 || !hold.Federation || hold.PruneGuarded || hold.Owner != owner ||
+		hold.Module.Digest != module.Digest || hold.Digest != "" {
+		t.Errorf("%s was applied with %+v, want a federation apply of no resources by %s, of its module, without its digest",
+			hold.Release.Name, hold, owner)
+	}
+}
+
+// checkHoldingJSON checks that the plan JSON of holding, the plan of a
+// release that only holds, says it, and that the JSON of an upgrade of the
+// release that does not hold omits it: a client reads it to tell a plan
+// that only holds from a real change of the release.
+func checkHoldingJSON(t *testing.T, holding rigger.ReleasePlan) {
+	t.Helper()
+
+	holdingJSON, err := json.Marshal(holding)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(holdingJSON), `"holding":true`) {
+		t.Errorf("plan JSON of the holding %s = %s, want holding true", holding.Release.Name, holdingJSON)
+	}
+
+	if !holding.Holding {
+		t.Errorf("plan of %s is not holding", holding.Release.Name)
+	}
+
+	upgrade := rigger.ReleasePlan{Release: holding.Release, Action: rigger.ActionUpgrade, Held: []string{heldTeam}}
+
+	upgradeJSON, err := json.Marshal(upgrade)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(upgradeJSON), "holding") {
+		t.Errorf("plan JSON of an upgrade that is not holding = %s, want no holding", upgradeJSON)
+	}
+}
+
 // A federation run with prune does not uninstall a release it removes that
 // holds a resource whose removal stops work: it applies the release without
 // resources, which keeps only what it holds, and then leaves it as it is
@@ -617,10 +683,7 @@ func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
 		t.Fatalf("old has %d revisions, want 2", len(revs))
 	}
 
-	if hold := revs[1]; len(hold.Resources) != 0 || !hold.Federation || hold.PruneGuarded || hold.Owner != owner ||
-		hold.Module.Digest != module.Digest || hold.Digest != "" {
-		t.Errorf("old was applied with %+v, want a federation apply of no resources by %s, of its module, without its digest", hold, owner)
-	}
+	checkHoldApply(t, revs[1], owner, module)
 
 	// The plan shows what it holds; a second run changes nothing.
 	plan := planOf(t, e, stackFiles(twoReleases), nil)
@@ -629,18 +692,12 @@ func TestApplyStack_FederationKeepsHoldingRelease(t *testing.T) {
 	}
 
 	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, true, "plain")
-
-	if n := len(c.releases[old]); n != 2 {
-		t.Errorf("old has %d revisions, want 2: a release that holds only what it held is not applied again", n)
-	}
+	checkRevisions(t, c, old, 2, "a release that holds only what it held is not applied again")
 
 	// Held for another reason now, it is applied again, which records it.
 	c.reason = "namespace, with its quota"
 	checkHeld(t, c, applyHolding(t, e, federation), oldRelease, true, "plain")
-
-	if n := len(c.releases[old]); n != 3 || c.holds[old] != c.reason {
-		t.Errorf("old has %d revisions and holds for %q, want 3 and %q", n, c.holds[old], c.reason)
-	}
+	checkHeldAgain(t, c, old, 3)
 
 	// PruneGuarded uninstalls it.
 	federation.PruneGuarded = true
@@ -673,44 +730,17 @@ func TestApplyStack_FederationHoldingRelease(t *testing.T) {
 	}
 
 	// The plan JSON says it, which a client reads to tell a plan that only
-	// holds from a real change of the release; an install omits it.
-	holdingJSON, err := json.Marshal(plan.Releases[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if !strings.Contains(string(holdingJSON), `"holding":true`) {
-		t.Errorf("plan JSON of the holding db = %s, want holding true", holdingJSON)
-	}
-
-	if !plan.Releases[0].Holding {
-		t.Error("plan of db is not holding")
-	}
-
-	upgrade := rigger.ReleasePlan{Release: db, Action: rigger.ActionUpgrade, Held: []string{heldTeam}}
-
-	upgradeJSON, err := json.Marshal(upgrade)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if strings.Contains(string(upgradeJSON), "holding") {
-		t.Errorf("plan JSON of an upgrade that is not holding = %s, want no holding", upgradeJSON)
-	}
+	// holds from a real change of the release; an upgrade that does not
+	// hold omits it.
+	checkHoldingJSON(t, plan.Releases[0])
 
 	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), "db", true)
-
-	if n := len(c.releases[db]); n != 1 {
-		t.Errorf("db has %d revisions, want 1: an apply that would change only what it holds is not made", n)
-	}
+	checkRevisions(t, c, db, 1, "an apply that would change only what it holds is not made")
 
 	// Held for another reason now, it is applied again, which records it.
 	c.reason = "namespace, with its quota"
 	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true}), "db", true)
-
-	if n := len(c.releases[db]); n != 2 || c.holds[db] != c.reason {
-		t.Errorf("db has %d revisions and holds for %q, want 2 and %q", n, c.holds[db], c.reason)
-	}
+	checkHeldAgain(t, c, db, 2)
 
 	checkHeld(t, c, applyHolding(t, e, rigger.ApplyOptions{Prune: true, Federation: true, PruneGuarded: true}), "db", false)
 

@@ -676,6 +676,31 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 	}
 }
 
+// planAction is the action of the plan of a release for a person, with
+// what the apply needs for it (--prune, --adopt) and what it keeps.
+func planAction(r rigger.ReleasePlan, prune bool) string {
+	action := string(r.Action)
+	if r.Action == rigger.ActionRemove && !prune {
+		action += " (with --prune)"
+	}
+
+	if r.TakesOver != "" {
+		action += " (takes over: " + r.TakesOver + "; with --adopt)"
+	}
+
+	// A disabled release the stack installed before stays as it is.
+	if r.Action == rigger.ActionDisabled && r.Revision > 0 {
+		action += fmt.Sprintf(" (stays installed, revision %d)", r.Revision)
+	}
+
+	// An upgrade of the same content repairs what drifted.
+	if len(r.Drift) > 0 {
+		action += " (drifted)"
+	}
+
+	return action
+}
+
 // writePlan writes a plan for a person, or as JSON.
 func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 	if asJSON {
@@ -689,26 +714,8 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 	_, _ = fmt.Fprintf(tw, "stack %s, region %s\n", plan.Stack, plan.Region)
 
 	for _, r := range plan.Releases {
-		action := string(r.Action)
-		if r.Action == rigger.ActionRemove && !prune {
-			action += " (with --prune)"
-		}
-
-		if r.TakesOver != "" {
-			action += " (takes over: " + r.TakesOver + "; with --adopt)"
-		}
-
-		// A disabled release the stack installed before stays as it is.
-		if r.Action == rigger.ActionDisabled && r.Revision > 0 {
-			action += fmt.Sprintf(" (stays installed, revision %d)", r.Revision)
-		}
-
-		// An upgrade of the same content repairs what drifted.
-		if len(r.Drift) > 0 {
-			action += " (drifted)"
-		}
-
-		_, _ = fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s %s\n", planSigns[r.Action], r.Release.Name, r.Release.Namespace, action, r.Module.Name, r.Module.Version)
+		_, _ = fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s %s\n", planSigns[r.Action], r.Release.Name, r.Release.Namespace, planAction(r, prune),
+			r.Module.Name, r.Module.Version)
 
 		for _, d := range r.Drift {
 			_, _ = fmt.Fprintf(tw, "      drifted %s %s: %s\t\t\t\n", d.Kind, d.Name, d.Detail)

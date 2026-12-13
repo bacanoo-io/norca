@@ -152,6 +152,14 @@ func TestPlanOf_NotChecked(t *testing.T) {
 // unchanged is the action of a change the servers would not make.
 const unchanged = "unchanged"
 
+// The namespace and the ACL policy that the federation tests find owned by
+// no release or held, and the object they find held.
+const (
+	teamNamespace = "team"
+	teamPolicy    = "team-read"
+	heldObject    = "web"
+)
+
 // The answer of a dry run keeps what the servers say of the release: their
 // warnings, and the namespace and the owning release of a change. An
 // unchanged resource of another release is kept, as the apply takes it over;
@@ -280,16 +288,16 @@ func TestFederation_MappedBothWays(t *testing.T) {
 	}
 
 	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
-		{Type: string(resource.KindNamespace), Name: "team", Action: unchanged, Unowned: true},
+		{Type: string(resource.KindNamespace), Name: teamNamespace, Action: unchanged, Unowned: true},
 		{Type: string(resource.KindNamespace), Name: "kept", Action: unchanged},
-		{Type: string(resource.KindACLPolicy), Name: "team-read", Action: string(host.ActionUpdate), Unowned: true},
+		{Type: string(resource.KindACLPolicy), Name: teamPolicy, Action: string(host.ActionUpdate), Unowned: true},
 	}}
 
 	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
 
 	want := []host.Change{
-		{Kind: resource.KindNamespace, Name: "team", Action: unchanged, Unowned: true},
-		{Kind: resource.KindACLPolicy, Name: "team-read", Action: host.ActionUpdate, Unowned: true},
+		{Kind: resource.KindNamespace, Name: teamNamespace, Action: unchanged, Unowned: true},
+		{Kind: resource.KindACLPolicy, Name: teamPolicy, Action: host.ActionUpdate, Unowned: true},
 	}
 	if !slices.EqualFunc(plan.Changes, want, func(a, b host.Change) bool {
 		return a.Kind == b.Kind && a.Name == b.Name && a.Action == b.Action && a.Unowned == b.Unowned
@@ -308,8 +316,8 @@ func TestHeld_Mapped(t *testing.T) {
 	t.Parallel()
 
 	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
-		{Type: string(resource.KindNamespace), Name: "team", Action: string(host.ActionDelete), Held: true, HeldReason: namespaceHeld},
-		{Type: string(resource.KindACLPolicy), Name: "team-read", Action: string(host.ActionDelete)},
+		{Type: string(resource.KindNamespace), Name: teamNamespace, Action: string(host.ActionDelete), Held: true, HeldReason: namespaceHeld},
+		{Type: string(resource.KindACLPolicy), Name: teamPolicy, Action: string(host.ActionDelete)},
 	}}
 
 	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
@@ -320,9 +328,9 @@ func TestHeld_Mapped(t *testing.T) {
 	rel := &api.Release{
 		Namespace: dataNamespace, Name: "db", Spec: &api.ReleaseSpec{Revision: 2},
 		Status: &api.ReleaseStatus{Phase: host.StatusDeployed, Resources: []*api.ReleaseResourceRef{
-			{Type: string(resource.KindNamespace), Name: "team", Held: true, HeldReason: namespaceHeld},
-			{Type: "object", Namespace: "apps", Name: "web", Held: true, HeldReason: "deleting it stops work"},
-			{Type: "acl-policy", Name: "team-read"},
+			{Type: string(resource.KindNamespace), Name: teamNamespace, Held: true, HeldReason: namespaceHeld},
+			{Type: "object", Namespace: "apps", Name: heldObject, Held: true, HeldReason: "deleting it stops work"},
+			{Type: "acl-policy", Name: teamPolicy},
 		}},
 	}
 

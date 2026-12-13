@@ -257,72 +257,87 @@ func uninstalled(err error) error {
 func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions) (ReleaseOutcome, error) {
 	outcome := ReleaseOutcome{Release: rp.Release, Action: rp.Action, Revision: rp.Revision}
 
+	var err error
+
 	switch rp.Action {
 	case ActionInstall, ActionUpgrade:
-		// An upgrade planned only because the release holds resources is
-		// not made while it would change nothing but them, for the reasons
-		// it holds them.
-		if rp.Holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
-			outcome.Held = true
-
-			return outcome, nil
-		}
-
-		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
-			"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
-
-		// Adopt is for a release the plan showed as taken over, and
-		// TakeOwnership for the resources it showed as taken from other
-		// releases or as owned by none. One that became another's since the
-		// plan is refused by the server, as without adopt: it is not taken
-		// over unseen.
-		req := rp.request
-		req.Adopt = opts.Adopt && rp.takenFrom != ""
-		req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)
-		req.Federation = opts.Federation
-		req.PruneGuarded = opts.Federation && opts.PruneGuarded
-
-		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
-		rev, err := e.releases.Apply(writeCtx, req)
-
-		cancel()
-		span.End(ctx, err)
-
-		if err != nil {
-			return outcome, err
-		}
-
-		outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
-		outcome.Gate = rev.Gate
-		outcome.Held = len(rev.Held) > 0
+		err = e.installRelease(ctx, rp, opts, &outcome)
 	case ActionRemove:
-		if !opts.Prune {
-			outcome.Skipped = true
-
-			return outcome, nil
-		}
-
-		if opts.Federation && !opts.PruneGuarded {
-			held, err := e.holdRemoved(ctx, rp, &outcome)
-			if err != nil || held {
-				return outcome, err
-			}
-		}
-
-		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
-		writeCtx, cancel := writeContext(ctx, 0)
-		err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
-
-		cancel()
-		span.End(ctx, err)
-
-		if err != nil {
-			return outcome, err
-		}
+		err = e.pruneRelease(ctx, rp, opts, &outcome)
 	case ActionUnchanged, ActionDisabled:
 	}
 
-	return outcome, nil
+	return outcome, err
+}
+
+// installRelease applies the plan of a release to install or upgrade and
+// records the revision in outcome.
+func (e *Engine) installRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions, outcome *ReleaseOutcome) error {
+	// An upgrade planned only because the release holds resources is not
+	// made while it would change nothing but them, for the reasons it holds
+	// them.
+	if rp.Holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
+		outcome.Held = true
+
+		return nil
+	}
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
+		"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
+
+	// Adopt is for a release the plan showed as taken over, and
+	// TakeOwnership for the resources it showed as taken from other
+	// releases or as owned by none. One that became another's since the
+	// plan is refused by the server, as without adopt: it is not taken over
+	// unseen.
+	req := rp.request
+	req.Adopt = opts.Adopt && rp.takenFrom != ""
+	req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)
+	req.Federation = opts.Federation
+	req.PruneGuarded = opts.Federation && opts.PruneGuarded
+
+	writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
+	rev, err := e.releases.Apply(writeCtx, req)
+
+	cancel()
+	span.End(ctx, err)
+
+	if err != nil {
+		return err
+	}
+
+	outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
+	outcome.Gate = rev.Gate
+	outcome.Held = len(rev.Held) > 0
+
+	return nil
+}
+
+// pruneRelease uninstalls a release the plan removes, when the run prunes;
+// a federation run without PruneGuarded may keep it, holding what it holds
+// (holdRemoved). outcome records what was done.
+func (e *Engine) pruneRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions, outcome *ReleaseOutcome) error {
+	if !opts.Prune {
+		outcome.Skipped = true
+
+		return nil
+	}
+
+	if opts.Federation && !opts.PruneGuarded {
+		held, err := e.holdRemoved(ctx, rp, outcome)
+		if err != nil || held {
+			return err
+		}
+	}
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	writeCtx, cancel := writeContext(ctx, 0)
+	err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
+
+	cancel()
+	span.End(ctx, err)
+
+	return err
 }
 
 // holdRemoved keeps a release that a federation run without PruneGuarded
