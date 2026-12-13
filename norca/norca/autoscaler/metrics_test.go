@@ -950,3 +950,39 @@ func TestUsageCollector_AppSamplesCap(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, 50.0, agg.avg)
 }
+
+// The resource values of a group are what a client says, as its application
+// values are: a report that would make a sum of its bucket not finite is left
+// out, and one report counts with at most metricsstore.MaxAppSamples samples.
+func TestUsageCollector_ResourceSumOverflowAndSamplesCap(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	clock.Advance(time.Minute)
+	from, to := clock.Now().Add(-time.Minute), clock.Now()
+
+	// usageReport sets the CPU in MHz to ten times the percent.
+	huge := math.MaxFloat64 / 15
+	c.record(clock.Now(), usageReport("big", "web", 1, huge, 100))
+	c.record(clock.Now(), usageReport("big", "web", 1, huge, 300))
+	agg, err := c.query(clock.Now(), webKey("big"), usageCPUMHz, from, to)
+	must.NoError(t, err)
+	must.Eq(t, huge*10, agg.avg)
+	// The report is left out whole: its other values do not count either.
+	agg, err = c.query(clock.Now(), webKey("big"), usageMemoryMB, from, to)
+	must.NoError(t, err)
+	must.Eq(t, 100.0, agg.avg)
+
+	// A value that is not a number makes no bucket.
+	c.record(clock.Now(), usageReport("nan", "web", 1, math.Inf(1), 100))
+	_, err = c.query(clock.Now(), webKey("nan"), usageMemoryMB, from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	c.record(clock.Now(), usageReport("api", "web", math.MaxInt, 0, 100))
+	c.record(clock.Now(), usageReport("api", "web", metricsstore.MaxAppSamples, 100, 100))
+	agg, err = c.query(clock.Now(), webKey("api"), usageCPUPercent, from, to)
+	must.NoError(t, err)
+	must.Eq(t, 50.0, agg.avg)
+}

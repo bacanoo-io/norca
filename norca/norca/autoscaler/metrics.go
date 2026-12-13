@@ -410,8 +410,8 @@ func (c *usageCollector) seed(now time.Time, seeds []UsageSeed) int {
 				// application values only has no group samples: it adds no
 				// resource sample.
 				skip := inProgress && !gu.lastUsage.Before(c.started)
-				if !skip && g.Samples > 0 && gu.buckets[slot].start <= start {
-					gu.addResources(slot, start, g)
+				if !skip && g.Samples > 0 && gu.buckets[slot].start <= start &&
+					gu.addResources(slot, start, g) {
 					groupTaken = true
 				}
 				if !skip && gu.addApp(slot, start, cutoff, g.App) {
@@ -544,14 +544,14 @@ func (c *usageCollector) rangeLocked(now, from, to time.Time) (int64, int64) {
 }
 
 // addResources adds the resource values of a report with group samples to the
-// bucket at slot, which starts at start.
-func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage) {
+// bucket at slot, which starts at start, and reports whether it did. The
+// numbers are what a client says: the report counts with at most
+// metricsstore.MaxAppSamples samples, and a report with a value that is not a
+// number, or that would make a sum of the bucket not finite, is left out
+// whole (the values of a bucket share its weight).
+func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage) bool {
 	b := &gu.buckets[slot]
-	if b.start != start {
-		*b = usageBucket{start: start}
-	}
-
-	w := float64(g.Samples)
+	w := float64(min(g.Samples, metricsstore.MaxAppSamples))
 	values := [numUsageMetrics]structs.TaskGroupUsageValue{
 		usageCPUPercent:    g.CPUPercent,
 		usageMemoryPercent: g.MemoryPercent,
@@ -560,14 +560,28 @@ func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage)
 		usageCPUThrottled:  g.CPUThrottledPercent,
 		usageMemoryCacheMB: g.MemoryCacheMB,
 	}
+	var sums [numUsageMetrics]float64
+	for i, v := range values {
+		sums[i] = v.Avg * w
+		if b.start == start {
+			sums[i] += b.sum[i]
+		}
+		if math.IsInf(sums[i], 0) || math.IsNaN(sums[i]) || math.IsInf(v.Max, 0) || math.IsNaN(v.Max) {
+			return false
+		}
+	}
+	if b.start != start {
+		*b = usageBucket{start: start}
+	}
 	b.weight += w
 	b.oomKills += float64(max(g.OOMKills, 0))
+	b.sum = sums
 	for i, v := range values {
-		b.sum[i] += v.Avg * w
 		if v.Max > b.max[i] {
 			b.max[i] = v.Max
 		}
 	}
+	return true
 }
 
 // addApp adds the application values of a report to their rings, each
