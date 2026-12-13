@@ -40,9 +40,6 @@ type releaseApplyBody struct {
 	Owner       *structs.ReleaseOwner
 	InputDigest string
 	Adopt       bool
-
-	Federation   bool
-	PruneGuarded bool
 }
 
 type releaseResourceBody struct {
@@ -238,9 +235,6 @@ func releaseRequestFromBody(name string, body *releaseApplyBody, namespace strin
 		Owner:       body.Owner,
 		InputDigest: body.InputDigest,
 		Adopt:       body.Adopt,
-
-		Federation:   body.Federation,
-		PruneGuarded: body.PruneGuarded,
 	}
 	if namespace == "" {
 		namespace = structs.DefaultNamespace

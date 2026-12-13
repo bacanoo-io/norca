@@ -311,41 +311,19 @@ func TestHTTP_RiggerStackPlanServiceChecks(t *testing.T) {
 	})
 }
 
-// The plan of a release that only holds carries holding to a client of the
-// API, which reads it to tell that plan from a real change of the release;
-// an upgrade that does not hold omits it.
-func TestRiggerReleasePlan_Holding(t *testing.T) {
-	ci.Parallel(t)
-
-	for _, holding := range []bool{true, false} {
-		data, err := json.Marshal(rigger.ReleasePlan{Action: rigger.ActionUpgrade, Holding: holding})
-		must.NoError(t, err)
-		must.Eq(t, holding, strings.Contains(string(data), `"holding":true`))
-		must.Eq(t, holding, strings.Contains(string(data), "holding"))
-
-		var got api.RiggerReleasePlan
-
-		must.NoError(t, json.Unmarshal(data, &got))
-		must.Eq(t, holding, got.Holding)
-	}
-}
-
-// What a plan holds reaches a client of the API: the held resources of the
-// current revision, its drift, and of a change its namespace, whether it is
-// held and why, and whether no release owns it.
-func TestRiggerReleasePlan_Held(t *testing.T) {
+// The plan of a release reaches a client of the API with its drift and the
+// namespace of each change.
+func TestRiggerReleasePlan_DriftAndNamespace(t *testing.T) {
 	ci.Parallel(t)
 
 	data, err := json.Marshal(rigger.ReleasePlan{
-		Release: host.ReleaseRef{Namespace: "norca-system", Name: "ns"},
+		Release: host.ReleaseRef{Namespace: "apps", Name: "web"},
 		Action:  rigger.ActionUpgrade,
-		Drift:   []host.DriftEntry{{Kind: "namespace", Name: "fedrun", Detail: "description differs"}},
+		Drift:   []host.DriftEntry{{Kind: "namespace", Name: "team", Detail: "description differs"}},
 		Changes: []host.Change{
-			{Kind: "namespace", Name: "gone", Action: host.ActionDelete, Held: true, HeldReason: "namespace"},
-			{Kind: "variable", Namespace: "fedrun", Name: "v", Action: host.ActionCreate, Unowned: true},
+			{Kind: "namespace", Name: "team", Action: host.ActionUpdate},
+			{Kind: "variable", Namespace: "team", Name: "v", Action: host.ActionCreate},
 		},
-		Held:    []string{"namespace/gone: namespace"},
-		Holding: true,
 	})
 	must.NoError(t, err)
 
@@ -353,14 +331,12 @@ func TestRiggerReleasePlan_Held(t *testing.T) {
 
 	must.NoError(t, json.Unmarshal(data, &got))
 	must.Eq(t, api.RiggerReleasePlan{
-		Release: api.RiggerReleaseRef{Namespace: "norca-system", Name: "ns"},
+		Release: api.RiggerReleaseRef{Namespace: "apps", Name: "web"},
 		Action:  string(rigger.ActionUpgrade),
-		Drift:   []api.RiggerDriftEntry{{Kind: "namespace", Name: "fedrun", Detail: "description differs"}},
+		Drift:   []api.RiggerDriftEntry{{Kind: "namespace", Name: "team", Detail: "description differs"}},
 		Changes: []api.RiggerChange{
-			{Kind: "namespace", Name: "gone", Action: string(host.ActionDelete), Held: true, HeldReason: "namespace"},
-			{Kind: "variable", Namespace: "fedrun", Name: "v", Action: string(host.ActionCreate), Unowned: true},
+			{Kind: "namespace", Name: "team", Action: string(host.ActionUpdate)},
+			{Kind: "variable", Namespace: "team", Name: "v", Action: string(host.ActionCreate)},
 		},
-		Held:    []string{"namespace/gone: namespace"},
-		Holding: true,
 	}, got)
 }

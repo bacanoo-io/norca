@@ -213,12 +213,6 @@ type ReleaseResourceRef struct {
 	// KVEntry is the Variables path, the backend and the create-only mark
 	// of a key of the Consul KV; Name is "<path>/<key>".
 	KVEntry *ReleaseKVEntryRef `json:"kvEntry,omitempty"`
-
-	// Held marks a resource a federation run kept as it is: its deletion,
-	// or the change its revision makes, stops work, and only a run with
-	// PruneGuarded makes it. HeldReason says why.
-	Held       bool   `json:"held,omitempty"`
-	HeldReason string `json:"heldReason,omitempty"`
 }
 
 // ReleaseCondition is a condition of a release.
@@ -409,16 +403,6 @@ type ReleaseApplyRequest struct {
 	// Adopt lets the request take over a release another manager applied
 	// or another stack owns.
 	Adopt bool `json:",omitempty"`
-
-	// Federation applies the release as part of the configuration package
-	// of a federation: a live resource that no release and no tenant owns
-	// is taken over only with TakeOwnership.
-	Federation bool `json:",omitempty"`
-
-	// PruneGuarded lets a federation run make the deletions and changes
-	// that stop work, which it holds otherwise (ReleaseResourceRef.Held).
-	// Only with Federation.
-	PruneGuarded bool `json:",omitempty"`
 }
 
 // ReleaseApplyResponse is the result of an apply, plan or rollback.
@@ -443,15 +427,6 @@ type ReleaseResourceChange struct {
 	// NotChecked is set, with Error, when the dry run did not check the
 	// change only because the token may not write (or read) the resource.
 	NotChecked string `json:",omitempty"`
-	// Unowned is set by the dry run of a federation run for a resource
-	// that exists and that no release and no tenant owns: the apply takes
-	// it only with TakeOwnership.
-	Unowned bool `json:",omitempty"`
-	// Held is set, with HeldReason, for a deletion or a change a federation
-	// run holds back because it stops work: only a run with PruneGuarded
-	// makes it.
-	Held       bool   `json:",omitempty"`
-	HeldReason string `json:",omitempty"`
 }
 
 // ReleaseRollbackRequest rolls back to a revision (0: the previous one).

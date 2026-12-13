@@ -113,7 +113,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 	t.Parallel()
 
 	plan := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{{
-		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall, TakesOver: "the stack apps/shop; resources no release owns: namespace/team",
+		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall, TakesOver: "the stack apps/shop",
 		Module:   host.ModuleRef{Name: "db", Version: bundledVersion},
 		Warnings: []string{`the namespace "data" does not exist yet: its resources are not checked`},
 		Changes: []host.Change{
@@ -130,7 +130,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 
 	for _, want := range []string{
 		`warning: the namespace "data" does not exist yet`,
-		"install (takes over: the stack apps/shop; resources no release owns: namespace/team; with --adopt)",
+		"install (takes it over from the stack apps/shop, with --adopt)",
 		"job db in data: update (taken over from release data/old-db, with --adopt)",
 		"job web: create",
 		"refused: Permission denied",

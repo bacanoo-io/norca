@@ -99,8 +99,8 @@ func (e *Engine) vendorStack(ctx context.Context, root fs.FS, dir string) (Vendo
 	if s != nil && s.Metadata != nil {
 		return VendoredStack{}, append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError, Summary: "Published stack",
-			Detail: s.Dir + " has a metadata.hcl: it is a published stack, which a registry carries, not a configuration package to " +
-				"vendor. Vendor a stack that takes it as a part.",
+			Detail: s.Dir + " has a metadata.hcl: it is a published stack, which a registry carries with its own modules. " +
+				"Vendor a stack that takes it as a part.",
 		})
 	}
 

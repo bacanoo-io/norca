@@ -97,13 +97,6 @@ type releaseOp struct {
 	disowned map[string]bool
 	restored map[string]bool
 
-	// holdGuarded is set for a federation run without PruneGuarded: it
-	// makes no deletion and no change that stops work (releaseRefGuarded).
-	// held are the resources it held so, by key, with the reason: the
-	// release keeps them, marked held (ReleaseResourceRef.Held).
-	holdGuarded bool
-	held        map[string]string
-
 	// fence is the state the operation put its release in: it writes only
 	// while the release is still so (release_leader.go, ATM-12). nil
 	// before the operation wrote its release.
@@ -162,14 +155,6 @@ type applyInput struct {
 	inputDigest string
 	adopt       bool
 
-	// federation applies the release as part of the configuration package
-	// of a federation: a live resource that no release and no tenant owns
-	// is taken only with takeOwnership (unownedResources), and a deletion or
-	// a change that stops work is held (releaseRefGuarded) unless
-	// pruneGuarded is set.
-	federation   bool
-	pruneGuarded bool
-
 	// serverRendered reports whether the server rendered the pack templates
 	// from its verified pack catalog, binding pack.Digest to resources (PK-6).
 	serverRendered bool
@@ -205,7 +190,6 @@ func (m *releaseManager) newOp(args structs.RequestWithIdentity, token, namespac
 		ctx:       ctx,
 		disowned:  map[string]bool{},
 		restored:  map[string]bool{},
-		held:      map[string]string{},
 	}, cancel, nil
 }
 
@@ -483,231 +467,6 @@ func claimConflicts(aclObj *acl.ACL, resources []*structs.ReleaseResource, other
 		strings.Join(conflicts, "; "))
 }
 
-// unownedResources are the resources of a federation run (in.federation)
-// that exist and that no release and no tenant owns, by key, and their
-// names in the order of resources (unownedName). Such a run takes them only
-// with takeOwnership: a federation that joins a region with configuration
-// of its own does not take that configuration silently. Hooks are never
-// owned. An apply checks only resources the caller may read or write, so
-// that the answer tells nothing about the others; it refuses those anyway.
-// A dry run checks only resources the caller may read, as its plan compares
-// only those (PK-3): it does not tell whether a Variables entry the caller
-// may only write exists. The apply checks that one.
-func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl.ACL, in *applyInput,
-	resources []*structs.ReleaseResource, owners, tenants map[string]string) (map[string]bool, []string, error) {
-
-	if !in.federation {
-		return nil, nil, nil
-	}
-	unowned := map[string]bool{}
-	var names []string
-	for _, res := range resources {
-		visible := allowReleaseResourceRead(aclObj, res) || !in.dryRun && allowReleaseResourceApply(aclObj, res)
-		if res.IsHook() || !visible {
-			continue
-		}
-		ref := res.Ref()
-		key := ref.Key()
-		if _, ok := owners[key]; ok {
-			continue
-		}
-		if _, ok := tenants[key]; ok {
-			continue
-		}
-		live, err := m.readLive(snap, ref)
-		if err != nil {
-			return nil, nil, err
-		}
-		if live.exists() {
-			unowned[key] = true
-			names = append(names, unownedName(ref))
-		}
-	}
-	return unowned, names, nil
-}
-
-// unownedName names a resource no release owns as a plan of Rigger does:
-// "<type>/<namespace>/<name>", "<type>/<name>" for a resource of the whole
-// cluster.
-func unownedName(ref *structs.ReleaseResourceRef) string {
-	if ref.Namespace == "" {
-		return ref.Type + "/" + ref.Name
-	}
-	return ref.Type + "/" + ref.Namespace + "/" + ref.Name
-}
-
-// pruneGuardedOnlyFederation refuses PruneGuarded without Federation, of a
-// release request and of a stack request: it means nothing outside a
-// federation run.
-const pruneGuardedOnlyFederation = "PruneGuarded is only for a federation run"
-
-// The reasons a federation run holds a deletion or a change of a resource
-// (releaseRefGuarded).
-const (
-	releaseHeldNodePool          = "node pool"
-	releaseHeldNamespace         = "namespace"
-	releaseHeldStopsWork         = "deleting it stops work"
-	releaseHeldNodeGroupBounds   = "lowers the bounds of the NodeGroup below its size"
-	releaseHeldNodeGroupReplicas = "lowers the replicas of the NodeGroup below its size"
-	releaseHeldNodeGroupOff      = "switches the NodeGroup off"
-	// releaseHeldChanged is the reason of a deletion a federation run did
-	// not make because the resource changed while the run deleted it. It
-	// is no hold of work: the next run deletes the resource, as it is then.
-	releaseHeldChanged = "changed while the run deleted it"
-)
-
-// releaseRefGuarded says why a federation run without PruneGuarded holds a
-// deletion or a change of a live resource of a release, "" when it does not.
-// desired is the spec of the object a change writes (an empty map for an
-// object without one), nil for a deletion. A deletion is held for a node
-// pool, a namespace (whose jobs and nodes the endpoints of the deletion check
-// when it is made), and an object whose deletion stops work
-// (objectDeletionStopsWork); a change is held for a NodeGroup that it shrinks
-// below its size or switches off (nodeGroupChangeHeld). Any other deletion or
-// change is made.
-func releaseRefGuarded(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, live *liveResource,
-	desired map[string]any) (string, error) {
-
-	if !live.exists() {
-		return "", nil
-	}
-	if desired != nil {
-		if ref.Type == structs.ReleaseResourceObject {
-			return nodeGroupChangeHeld(live.res.Object, desired), nil
-		}
-		return "", nil
-	}
-	switch ref.Type {
-	case structs.ReleaseResourceNodePool:
-		return releaseHeldNodePool, nil
-	case structs.ReleaseResourceNamespace:
-		return releaseHeldNamespace, nil
-	case structs.ReleaseResourceObject:
-		stops, err := objectDeletionStopsWork(snap, live.res.Object)
-		if err != nil || !stops {
-			return "", err
-		}
-		return releaseHeldStopsWork, nil
-	}
-	return "", nil
-}
-
-// nodeGroupChangeHeld says why a change of the spec of the live object to
-// desired is held, "" when it is not: the object is a NodeGroup and the
-// change switches it off (enabled, true unless set, becomes false), or the
-// group has a size (status.replicas) and the change shrinks it below that
-// size: it sets replicas, which the scale path writes too, or max to below
-// the size, or min to above it, in the spec or in a window of its schedule,
-// whose bounds are those of the group while the window is open. A field the
-// change leaves as it is holds nothing: the group is that way already.
-func nodeGroupChangeHeld(live *structs.CustomObject, desired map[string]any) string {
-	if live.Group != structs.NodeScalingGroup || live.Kind != structs.NodeGroupKind {
-		return ""
-	}
-	if on, set := desired["enabled"].(bool); set && !on {
-		if was, set := live.Spec["enabled"].(bool); !set || was {
-			return releaseHeldNodeGroupOff
-		}
-	}
-	size, ok := objectNumber(live.Status["replicas"])
-	if !ok {
-		return ""
-	}
-	below := func(v float64) bool { return v < size }
-	above := func(v float64) bool { return v > size }
-	if numberChangedTo(live.Spec, desired, "replicas", below) {
-		return releaseHeldNodeGroupReplicas
-	}
-	if numberChangedTo(live.Spec, desired, "max", below) || numberChangedTo(live.Spec, desired, "min", above) {
-		return releaseHeldNodeGroupBounds
-	}
-	liveWindows, _ := live.Spec["schedule"].(map[string]any)
-	windows, _ := desired["schedule"].(map[string]any)
-	for name, raw := range windows {
-		window, _ := raw.(map[string]any)
-		liveWindow, _ := liveWindows[name].(map[string]any)
-		if numberChangedTo(liveWindow, window, "max", below) || numberChangedTo(liveWindow, window, "min", above) {
-			return releaseHeldNodeGroupBounds
-		}
-	}
-	return ""
-}
-
-// numberChangedTo reports whether desired sets field to a number that is
-// beyond (as the caller defines it) and that live does not have there.
-func numberChangedTo(live, desired map[string]any, field string, beyond func(float64) bool) bool {
-	v, ok := objectNumber(desired[field])
-	if !ok || !beyond(v) {
-		return false
-	}
-	old, ok := objectNumber(live[field])
-	return !ok || old != v
-}
-
-// hold records that the operation holds the deletion or the change (action)
-// of a resource of the release, for reason (releaseRefGuarded): it leaves the
-// resource as it is and the release keeps it, marked held, until a run with
-// PruneGuarded makes it.
-func (op *releaseOp) hold(ref *structs.ReleaseResourceRef, action, reason string) {
-	op.held[ref.Key()] = reason
-	op.warn("%s was not %s: %s; a federation run with PruneGuarded makes the change", ref, releaseActionDone(action), reason)
-	op.changes = append(op.changes, &structs.ReleaseResourceChange{
-		Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: action, Held: true, HeldReason: reason,
-	})
-}
-
-// quotaOfHeldNamespace reports whether the deletion of a quota is held with
-// a namespace: one of the namespaces whose deletion the changes hold names
-// it, and a quota in use can't be deleted (releaseHeldNamespace is the
-// reason). Any other quota is deleted as before.
-func quotaOfHeldNamespace(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, changes []*structs.ReleaseResourceChange) (bool, error) {
-	if ref.Type != structs.ReleaseResourceQuota {
-		return false, nil
-	}
-	for _, c := range changes {
-		if !c.Held || c.Type != structs.ReleaseResourceNamespace || c.Action != structs.ReleaseChangeDelete {
-			continue
-		}
-		ns, err := snap.NamespaceByName(nil, c.Name)
-		if err != nil {
-			return false, err
-		}
-		if ns != nil && ns.Quota == ref.Name {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// releaseActionDone is an action of a change as what was done ("deleted").
-func releaseActionDone(action string) string {
-	if action == structs.ReleaseChangeDelete {
-		return "deleted"
-	}
-	return "updated"
-}
-
-// withHeld returns refs with the resources the operation held marked held,
-// with their reasons, as copies.
-func (op *releaseOp) withHeld(refs []*structs.ReleaseResourceRef) []*structs.ReleaseResourceRef {
-	if len(op.held) == 0 {
-		return refs
-	}
-	out := make([]*structs.ReleaseResourceRef, 0, len(refs))
-	for _, ref := range refs {
-		if ref == nil {
-			continue
-		}
-		if reason, ok := op.held[ref.Key()]; ok {
-			marked := *ref
-			marked.Held, marked.HeldReason = true, reason
-			ref = &marked
-		}
-		out = append(out, ref)
-	}
-	return out
-}
-
 // runApply installs, upgrades or rolls back a release, or plans it.
 func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.ReleaseApplyResponse) error {
 	if !in.dryRun {
@@ -763,7 +522,6 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	}
 	op.atomic = op.atomic && !in.recordOnly
 	op.wait = in.wait && !in.recordOnly
-	op.holdGuarded = in.federation && !in.pruneGuarded
 	if in.pack == nil {
 		in.pack = &structs.ReleasePack{}
 	}
@@ -824,19 +582,11 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		}
 	}
 
-	// A federation request without resources writes nothing new: it only
-	// deletes what the release had and holds what stops work, as an
-	// uninstall deletes, which admission does not see either. The rigger
-	// engine sends one for every release a federation run removes: what
-	// the operation holds stays, and a release that holds nothing after
-	// it is forgotten. The ACL checks above still apply.
-	if !in.federation || len(in.resources) > 0 {
-		warnings, err := m.admitRelease(snap, op, in)
-		if err != nil {
-			return err
-		}
-		op.warnings = append(op.warnings, warnings...)
+	warnings, err := m.admitRelease(snap, op, in)
+	if err != nil {
+		return err
 	}
+	op.warnings = append(op.warnings, warnings...)
 
 	// Ownership: resources of other releases can only be taken over
 	// explicitly, resources of tenants never, and resources another
@@ -904,14 +654,6 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		return structs.NewReleaseConflictError("resources of the release belong to other releases (TakeOwnership of the request takes them over): %s",
 			strings.Join(conflicts, "; "))
 	}
-	unowned, unownedNames, err := m.unownedResources(ownerSnap, aclObj, in, resources, owners, tenants)
-	if err != nil {
-		return err
-	}
-	if len(unowned) > 0 && !in.takeOwnership {
-		return structs.NewReleaseConflictError("resources of the release exist and no release owns them; a federation run takes them over only with TakeOwnership (adopt): %s",
-			strings.Join(unownedNames, ", "))
-	}
 	if err := m.authorizeAdoption(op, in, resources, taken); err != nil {
 		return err
 	}
@@ -938,7 +680,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, taken, unowned, ownedKeys, in.writeOnly)
+		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.writeOnly)
 		if err != nil {
 			return err
 		}
@@ -1102,15 +844,6 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 		ref.ModifyIndex, ref.Version, ref.Hash = live.modifyIndex, live.version, live.refHash
 		owned = append(owned, ref)
 	}
-	// What the operation held stays the release's, marked held: a change
-	// it held is recorded as the resource is (above), a deletion it held as
-	// the release recorded the resource before.
-	for _, ref := range removed {
-		if _, ok := op.held[ref.Key()]; ok {
-			owned = append(owned, ref)
-		}
-	}
-	owned = op.withHeld(owned)
 
 	now := time.Now()
 	rel.Status.Phase = structs.ReleasePhaseDeployed
@@ -1302,7 +1035,7 @@ func (m *releaseManager) ownedAfterFailure(op *releaseOp, previous []*structs.Re
 			out = append(out, ref)
 		}
 	}
-	return op.withHeld(op.withoutDisowned(out))
+	return op.withoutDisowned(out)
 }
 
 // afterRestore returns the resources a release owns after a failed atomic
@@ -1734,17 +1467,9 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 
 // plan computes the changes an apply would make, without writing. An auth
 // method and a volume are compared with the secrets of the request
-// (writeOnly). A change of a resource of taken names the release it is
-// taken from; one of unowned is marked Unowned (unownedResources); one a
-// federation run holds is marked Held (releaseRefGuarded).
-//
-// A deletion is marked Held only when the token may read the resource (the
-// quota of a held namespace: when it may read quotas), as the mark says that
-// the resource exists. The apply holds the deletion whatever the token may
-// read, so a token that may write a resource but not read it sees a plain
-// delete in the plan where the apply holds the deletion.
+// (writeOnly).
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
-	removed []*structs.ReleaseResourceRef, taken map[string]string, unowned, owned map[string]bool,
+	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
 	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {
 
 	var aclObj *acl.ACL
@@ -1763,7 +1488,6 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		ref := res.Ref()
 		change := &structs.ReleaseResourceChange{
 			Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Hook: ref.Hook, Owner: taken[ref.Key()],
-			Unowned: unowned[ref.Key()],
 		}
 		changes = append(changes, change)
 		if res.IsHook() {
@@ -1907,9 +1631,6 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 				change.Action = structs.ReleaseChangeUnchanged
 			default:
 				change.Action = structs.ReleaseChangeUpdate
-				if err := op.planHeld(snap, change, ref, live, objectSpec(res.Object)); err != nil {
-					return nil, err
-				}
 			}
 		default:
 			compared := writeOnly.with(res, live)
@@ -1935,84 +1656,14 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 		}
 	}
 	for _, ref := range removed {
-		change := &structs.ReleaseResourceChange{
+		changes = append(changes, &structs.ReleaseResourceChange{
 			Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeDelete,
-		}
-		changes = append(changes, change)
+		})
 		if isReleaseOperatorConfig(ref.Type) {
 			op.operatorConfigLeaves(ref)
-			continue
-		}
-		if !op.holdGuarded {
-			continue
-		}
-		// Whether a deletion is held tells whether the resource exists: it
-		// is said to a caller who may read it. A resource the plan can't
-		// read is shown as deleted; the apply decides. One the release
-		// holds already (ref.Held) is the exception: its status says so to
-		// who reads the release, and that the hold stays is what the apply
-		// this caller may make records there. So the plan of a run that
-		// only holds shows only holds, whatever the token may read.
-		live, err := op.m.readLive(snap, ref)
-		if err != nil || !live.exists() || !(ref.Held || allowReleaseResourceRead(aclObj, live.res)) {
-			continue
-		}
-		if err := op.planHeld(snap, change, ref, live, nil); err != nil {
-			return nil, err
-		}
-	}
-	// The quota a held namespace names is held with it, as the apply holds
-	// it (deleteResources): a quota that is live.
-	if op.holdGuarded {
-		for i, change := range changes[len(changes)-len(removed):] {
-			ref := removed[i]
-			if change.Held || change.Action != structs.ReleaseChangeDelete || !(ref.Held || allowQuotaRead(aclObj)) {
-				continue
-			}
-			withNamespace, err := quotaOfHeldNamespace(snap, ref, changes)
-			if err != nil {
-				return nil, err
-			}
-			if !withNamespace {
-				continue
-			}
-			if live, err := op.m.readLive(snap, ref); err == nil && live.exists() {
-				change.Held, change.HeldReason = true, releaseHeldNamespace
-			}
 		}
 	}
 	return changes, nil
-}
-
-// allowQuotaRead reports whether the ACL object may read quotas (nil: ACLs
-// are disabled).
-func allowQuotaRead(aclObj *acl.ACL) bool {
-	return aclObj == nil || aclObj.AllowQuotaRead()
-}
-
-// planHeld marks a change of a plan held when the operation holds it
-// (releaseRefGuarded with desired; nil for a deletion).
-func (op *releaseOp) planHeld(snap *state.StateSnapshot, change *structs.ReleaseResourceChange, ref *structs.ReleaseResourceRef,
-	live *liveResource, desired map[string]any) error {
-
-	if !op.holdGuarded {
-		return nil
-	}
-	reason, err := releaseRefGuarded(snap, ref, live, desired)
-	if err != nil {
-		return err
-	}
-	change.Held, change.HeldReason = reason != "", reason
-	return nil
-}
-
-// objectSpec is the spec of an object a change writes, as releaseRefGuarded
-// takes it: never nil.
-func objectSpec(obj *structs.CustomObject) map[string]any {
-	if obj.Spec == nil {
-		return map[string]any{}
-	}
-	return obj.Spec
 }
 
 // notWritable is the NotChecked of a change the token may not write: a
@@ -2023,9 +1674,7 @@ func notWritable(ref *structs.ReleaseResourceRef) string {
 }
 
 // execute runs an install or upgrade: pre hooks, the resources in order, the
-// deletions in reverse order, waiting for the deployments, post hooks. A
-// federation run without PruneGuarded holds the changes and the deletions
-// that stop work (releaseRefGuarded).
+// deletions in reverse order, waiting for the deployments, post hooks.
 //
 // aclObj is the ACL of the caller (nil: ACLs are disabled). Every resource is
 // applied through the endpoint of its type, which checks the caller; what is
@@ -2092,17 +1741,6 @@ func (op *releaseOp) execute(in *applyInput, aclObj *acl.ACL, owned map[string]b
 					Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeUnchanged,
 				})
 				continue
-			}
-			// A change that stops work is held: the resource stays as it is.
-			if op.holdGuarded && res.Type == structs.ReleaseResourceObject {
-				reason, err := releaseRefGuarded(snap, ref, before, objectSpec(res.Object))
-				if err != nil {
-					return err
-				}
-				if reason != "" {
-					op.hold(ref, action, reason)
-					continue
-				}
 			}
 		}
 
@@ -2238,15 +1876,14 @@ func (op *releaseOp) beforeTakeOver(owner string) {
 // its quota, the release keeps the quota, and the operation fails as with any
 // refused deletion, and says which of its namespaces still names the quota
 // (review finding ATM-15b). With record, the deletions are recorded for an
-// atomic restore. A federation run without PruneGuarded holds a deletion
-// that stops work (releaseRefGuarded): the release keeps the resource.
+// atomic restore.
 func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record bool) error {
 	var errs []error
 	for _, ref := range refs {
 		if op.disowned[ref.Key()] {
 			continue
 		}
-		snap, before, why, err := op.stillReleases(ref)
+		_, before, why, err := op.stillReleases(ref)
 		if err != nil {
 			return err
 		}
@@ -2256,26 +1893,6 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 		if why != "" {
 			op.disown(ref, why)
 			continue
-		}
-		// A deletion that stops work is held: the release keeps the
-		// resource, and the quota a held namespace names (the namespaces
-		// come before the quotas).
-		if op.holdGuarded {
-			reason, err := releaseRefGuarded(snap, ref, before, nil)
-			if err != nil {
-				return err
-			}
-			withNamespace, err := quotaOfHeldNamespace(snap, ref, op.changes)
-			if err != nil {
-				return err
-			}
-			if withNamespace {
-				reason = releaseHeldNamespace
-			}
-			if reason != "" {
-				op.hold(ref, structs.ReleaseChangeDelete, reason)
-				continue
-			}
 		}
 		change := &structs.ReleaseResourceChange{Type: ref.Type, Namespace: ref.Namespace, Name: ref.Name, Action: structs.ReleaseChangeDelete}
 		op.changes = append(op.changes, change)
@@ -2299,15 +1916,6 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 			// Changed since the read: left as it is.
 			change.Error = "not deleted: " + err.Error()
 			op.warn("%s was not deleted: it changed while the release deleted it", ref)
-			// A federation run keeps it in the release, marked held: the
-			// run that removes a release forgets only one that holds
-			// nothing, and a resource that left the release here would
-			// stay with no owner. No later plan holds it for this reason
-			// (releaseRefGuarded), so the next run deletes it.
-			if op.holdGuarded {
-				op.held[ref.Key()] = releaseHeldChanged
-				change.Held, change.HeldReason = true, releaseHeldChanged
-			}
 			continue
 		}
 		if record {

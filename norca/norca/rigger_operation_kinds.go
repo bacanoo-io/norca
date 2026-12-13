@@ -62,9 +62,6 @@ const riggerOperationKindSchema = `{
         },
         "prune": {"type": "boolean"},
         "adopt": {"type": "boolean"},
-        "federation": {"type": "boolean"},
-        "pruneGuarded": {"type": "boolean"},
-        "federationObject": {"type": "string"},
         "requestedBy": {"type": "string"}
       },
       "additionalProperties": false
@@ -133,14 +130,6 @@ type RiggerOperationSpec struct {
 	Origin *RiggerStackOrigin `json:"origin,omitempty"`
 	Prune  bool               `json:"prune,omitempty"`
 	Adopt  bool               `json:"adopt,omitempty"`
-	// Federation is set for a federation run (RiggerStackRequest.Federation).
-	Federation bool `json:"federation,omitempty"`
-	// PruneGuarded is set for a federation run that makes the deletions and
-	// changes that stop work (RiggerStackRequest.PruneGuarded).
-	PruneGuarded bool `json:"pruneGuarded,omitempty"`
-	// FederationObject is the package object a federation run applies
-	// (RiggerStackRequest.FederationObject).
-	FederationObject string `json:"federationObject,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
 }
@@ -182,15 +171,6 @@ type RiggerOperationRelease struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: its apply ended at their approval gate.
 	Gate string `json:"gate,omitempty"`
-	// Held is set for a release a federation run keeps, or in the plan will
-	// keep, because it holds resources whose deletion or change stops work
-	// (ReleaseOutcome.Held, ReleasePlan.Held).
-	Held bool `json:"held,omitempty"`
-	// Holds are, in the outcomes, the resources the release holds after the
-	// operation: "<kind>/<namespace>/<name>: <reason>" as its current
-	// revision records them (ReleaseOutcome.Holds). The apply decides them,
-	// so they can differ from what the plan showed as held.
-	Holds []string `json:"holds,omitempty"`
 }
 
 // riggerOperationFromObject reads the typed view of an object.

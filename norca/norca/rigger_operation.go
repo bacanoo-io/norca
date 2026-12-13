@@ -30,7 +30,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // Stacks on the server (design/rig-integration.md 4.6b). A plan and the
@@ -85,15 +84,6 @@ type RiggerStackRequest struct {
 	Adopt bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin
-	// Federation asks for a federation run, which these servers refuse:
-	// they are in no federation (checkFederationRequest).
-	Federation bool
-	// PruneGuarded lets a federation run with Prune remove the resources an
-	// apply holds back because removing them stops work.
-	PruneGuarded bool
-	// FederationObject names the package object a federation run applies;
-	// only with Federation. The operation records it (RiggerOperationSpec).
-	FederationObject string
 	structs.WriteRequest
 }
 
@@ -232,15 +222,7 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 		return riggerDiagsError(diags)
 	}
 
-	warnings := diagWarnings(diags)
-
-	if args.Federation {
-		if err := planHeldRemovals(ctx, eng, plan, args); err != nil {
-			return err
-		}
-	}
-
-	reply.Plan, reply.Warnings = plan, warnings
+	reply.Plan, reply.Warnings = plan, diagWarnings(diags)
 	reply.Index = max(1, r.srv.raft.AppliedIndex())
 
 	return nil
@@ -447,15 +429,12 @@ func (s *Server) authorizeRiggerStack(args *RiggerStackRequest, capability strin
 // see authorizeRiggerStack) and loads the stack and its values with an
 // engine of the caller's token: a published stack from its source, a local
 // one from its files, both with the sources a server fetches from
-// (rigger_sources.go). The stack is in the namespace of the request.
+// (rigger_sources.go). The stack is in the namespace of the request and of the
+// region of these servers: one that names no region is of it.
 func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capability string, rpcCtx *RPCContext,
 	opts ...rigger.Option) (*rigger.Engine, *rigger.Stack, rigger.Values, error) {
 
 	if err := s.authorizeRiggerStack(args, capability); err != nil {
-		return nil, nil, nil, err
-	}
-
-	if err := checkFederationRequest(args); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -467,18 +446,9 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		return nil, nil, nil, err
 	}
 
-	if args.Federation {
-		// A federation stack names no region: it is of the region of these
-		// servers.
-		opts = append(slices.Clip(opts), rigger.WithRegion(s.Region()))
-	}
-
-	// The dry runs of a federation run show the resources it would take
-	// over from no release (riggerHosts.federation), and with PruneGuarded
-	// make what such a run holds otherwise (riggerHosts.pruneGuarded).
-	h := &riggerHosts{
-		srv: s, token: args.AuthToken, namespace: namespace, federation: args.Federation, pruneGuarded: args.PruneGuarded,
-	}
+	// A stack that names no region is of the region of these servers.
+	h := &riggerHosts{srv: s, token: args.AuthToken, namespace: namespace}
+	opts = append([]rigger.Option{rigger.WithRegion(s.Region())}, opts...)
 
 	eng, err := s.riggerServerEngine(h, !local, rpcCtx, src, opts...)
 	if err != nil {
@@ -518,8 +488,9 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 			"the stack %s is of the namespace %q: send the request in that namespace", st.Name(), st.Namespace())
 	}
 
+	// A stack that names another region is refused: rigger.region would not
+	// be true here.
 	if region := s.Region(); st.Region() != region {
-		// A stack without a region is of global, as the CLI sends it.
 		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack %s is of the region %q, these servers of %q: send the request to that region", st.Name(), st.Region(), region)
 	}
@@ -530,52 +501,6 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	}
 
 	return eng, st, values, nil
-}
-
-// planHeldRemovals shows in the plan of a federation run with Prune and
-// without PruneGuarded what its apply holds of the releases it removes
-// (rigger.Engine.PlanHeldRemovals): such a release is kept with only what it
-// holds, not uninstalled. Without Prune the removes are skipped.
-func planHeldRemovals(ctx context.Context, eng *rigger.Engine, plan *rigger.StackPlan, args *RiggerStackRequest) error {
-	if !args.Federation || !args.Prune || args.PruneGuarded {
-		return nil
-	}
-
-	return eng.PlanHeldRemovals(ctx, plan)
-}
-
-// riggerStepHeld reports whether the apply of a run holds resources of a
-// release of its plan: only a federation run without PruneGuarded holds,
-// a remove only with Prune, and only what the servers' plan of the release
-// holds (host.Change.Held): a resource the release takes back or that is
-// gone is not held.
-func riggerStepHeld(rp rigger.ReleasePlan, args *RiggerStackRequest) bool {
-	if !args.Federation || args.PruneGuarded || rp.Action == rigger.ActionRemove && !args.Prune {
-		return false
-	}
-
-	return slices.ContainsFunc(rp.Changes, func(c host.Change) bool { return c.Held })
-}
-
-// checkFederationRequest checks what a stack request says of a federation
-// run before its stack is loaded or fetched: these servers are in no
-// federation, so a federation run is refused, and so are the fields that go
-// only with one.
-func checkFederationRequest(args *RiggerStackRequest) error {
-	if args.Federation {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "this region is in no federation: a federation run is refused")
-	}
-
-	if args.FederationObject != "" {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"a federation object %q goes only with a federation run", args.FederationObject)
-	}
-
-	if args.PruneGuarded {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", pruneGuardedOnlyFederation)
-	}
-
-	return nil
 }
 
 // noGlobalDir is an empty index: that of a global registry never synced.
@@ -658,12 +583,6 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			return nil, riggerDiagsError(diags)
 		}
 
-		if args.Federation {
-			if err := planHeldRemovals(planCtx, eng, plan, args); err != nil {
-				return nil, err
-			}
-		}
-
 		// A plan the servers would refuse a change of is not started: its
 		// apply would stop there after the releases before it (review of
 		// fix/rigger-review-2026-12-01, item B4). Engine.ApplyStack refuses
@@ -679,7 +598,6 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		for _, rp := range plan.Releases {
 			steps = append(steps, RiggerOperationRelease{
 				Namespace: rp.Release.Namespace, Release: rp.Release.Name, Action: string(rp.Action), Warnings: rp.Warnings,
-				Held: riggerStepHeld(rp, args),
 			})
 		}
 	default:
@@ -698,8 +616,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Name:      riggerOperationName(st.Name()),
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
-			Prune: args.Prune, Adopt: args.Adopt, Federation: args.Federation, PruneGuarded: args.PruneGuarded,
-			FederationObject: args.FederationObject, RequestedBy: s.tokenAccessor(args),
+			Prune: args.Prune, Adopt: args.Adopt, RequestedBy: s.tokenAccessor(args),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,
@@ -820,13 +737,11 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	)
 
 	if op.Spec.Action == riggerOperationApply {
-		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{
-			Prune: op.Spec.Prune, Adopt: op.Spec.Adopt, Federation: op.Spec.Federation, PruneGuarded: op.Spec.PruneGuarded,
-		})
+		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt})
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,
-				Warnings: o.Warnings, Gate: o.Gate, Held: o.Held, Holds: o.Holds,
+				Warnings: o.Warnings, Gate: o.Gate,
 			})
 		}
 
@@ -834,14 +749,9 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 			runErr = errors.New(diagsText(diags))
 		}
 	} else {
-		// A federation destroy holds what a federation run holds of a
-		// release it removes, unless PruneGuarded.
-		out, err := eng.DestroyStackWith(ctx, st, rigger.DestroyOptions{Federation: op.Spec.Federation, PruneGuarded: op.Spec.PruneGuarded})
-		for _, o := range out {
-			outcomes = append(outcomes, RiggerOperationRelease{
-				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision,
-				Warnings: o.Warnings, Held: o.Held, Holds: o.Holds,
-			})
+		removed, err := eng.DestroyStack(ctx, st)
+		for _, ref := range removed {
+			outcomes = append(outcomes, RiggerOperationRelease{Namespace: ref.Namespace, Release: ref.Name, Action: "remove"})
 		}
 
 		runErr = err

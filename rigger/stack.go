@@ -83,10 +83,10 @@ func (s *Stack) ValueFiles() []string { return slices.Clone(s.s.ValueFiles) }
 func (s *Stack) ReadValueFile(p string) ([]byte, error) { return fs.ReadFile(s.s.FS, p) }
 
 // RegionFiles are the paths of the entries of regions/ of the stack
-// directory, sorted: regions/<region>.vars.hcl holds the values of a region
-// of a configuration package, and the host reads it with ReadValueFile. A
-// name that starts with a dot, which the digest leaves out, is not listed;
-// a stack without regions/ has none.
+// directory, sorted: regions/<region>.vars.hcl holds the values of the stack
+// in one region, which ReadValueFile reads. A name that starts with a dot,
+// which the digest leaves out, is not listed; a stack without regions/ has
+// none.
 func (s *Stack) RegionFiles() ([]string, error) {
 	entries, err := fs.ReadDir(s.s.FS, lang.RegionsDir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -267,11 +267,8 @@ type ReleasePlan struct {
 	// revision; Revision the number of the current one, 0 for none.
 	Digest   string `json:"digest,omitempty"`
 	Revision uint64 `json:"revision,omitempty"`
-	// TakesOver says what an apply of the plan takes over, which needs
-	// ApplyOptions.Adopt: whose the release is, when it is another's, and
-	// the resources the servers find live and owned by no release
-	// (host.Change.Unowned), as "resources no release owns:
-	// <kind>/<namespace>/<name>, ..."; empty for none.
+	// TakesOver says whose the release is when an apply of the plan takes
+	// it over, which needs ApplyOptions.Adopt; empty for none.
 	TakesOver string `json:"takes_over,omitempty"`
 	// Drift are the resources of the current revision that differ in the
 	// cluster, as the server's drift check says: a release whose digest is
@@ -284,28 +281,8 @@ type ReleasePlan struct {
 	// Warnings are what the server's dry run said of the release.
 	Warnings  []string `json:"warnings,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
-	// Held are the resources the current revision keeps held
-	// (host.Revision.Held): a federation run held their removal or their
-	// change, which stops work, and only a run with
-	// ApplyOptions.PruneGuarded makes it.
-	Held []string `json:"held,omitempty"`
 
-	// Holding is set for an upgrade of the content of the current revision
-	// (deployed, the same digests of the release and of its module, the same
-	// owner, no drift) that is planned only because that revision holds
-	// resources: an apply of a federation run without PruneGuarded skips it
-	// when the plan changes nothing but them. A client tells such a plan
-	// from a real change of a release that holds by it.
-	Holding bool `json:"holding,omitempty"`
-
-	// request is the request of an install or an upgrade; of a remove, the
-	// release, its module and its owner, which a federation run applies
-	// without resources to keep only what it holds (removeGuarded).
 	request host.ApplyRequest
-	// takenFrom is whose the release is when the apply takes the release
-	// itself over (host.ApplyRequest.Adopt): the part of TakesOver that is
-	// not of resources.
-	takenFrom string
 	// nextSteps is the text of the output next_steps of an install.
 	nextSteps string
 }
@@ -376,10 +353,6 @@ type StackPlan struct {
 	// commit is the commit of the files of the stack (Stack.sourceCommit).
 	commit  string
 	secrets []eval.StackSecret
-	// stack is the stack planned; uses are the names of every generated
-	// value it uses, those generated before included (CheckFederation).
-	stack *lang.Stack
-	uses  []string
 }
 
 // HasChanges reports whether an apply would change something. A release to
@@ -475,7 +448,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 
 	plan := &StackPlan{
 		Stack: s.Name(), Region: s.Region(), namespace: eval.StackNamespace(s.s), generated: map[string]string{},
-		commit: s.sourceCommit(), stack: s.s,
+		commit: s.sourceCommit(),
 	}
 
 	existing, err := e.readAllGenerated(ctx, plan.namespace, plan.Stack, eval.StackNamespaces(s.s))
@@ -491,7 +464,7 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 	}
 
 	plan.Generate, plan.generatedIn = res.Missing, res.Namespaces
-	plan.secrets, plan.uses = res.Secrets, res.Generated
+	plan.secrets = res.Secrets
 
 	for _, o := range res.Outputs {
 		plan.Outputs = append(plan.Outputs, Output(o))
@@ -643,8 +616,7 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 
 		if !inStack[rev.Release] {
 			plan.Releases = append(plan.Releases, ReleasePlan{
-				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number, Held: rev.Held,
-				request: host.ApplyRequest{Release: rev.Release, Module: rev.Module, Owner: owner},
+				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number,
 			})
 		}
 	}
@@ -765,16 +737,14 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 		return ReleasePlan{}, err
 	}
 
-	rp.Revision, rp.Held = current.Number, current.Held
+	rp.Revision = current.Number
 
 	switch {
 	case current.ForeignManager != "":
-		rp.takenFrom = "the package manager " + current.ForeignManager
+		rp.TakesOver = "the package manager " + current.ForeignManager
 	case current.Owner != "" && current.Owner != owner:
-		rp.takenFrom = "the stack " + current.Owner
+		rp.TakesOver = "the stack " + current.Owner
 	}
-
-	rp.TakesOver = rp.takenFrom
 
 	// A release of the same content that no stack owns becomes the stack's;
 	// one that did not succeed is applied again.
@@ -786,20 +756,13 @@ func (e *Engine) planRelease(ctx context.Context, ref host.ReleaseRef, owner, re
 			return ReleasePlan{}, fmt.Errorf("drift: %w", err)
 		}
 
-		rp.Drift = drift.Entries
-
-		// A release that holds resources is planned as an upgrade, which
-		// shows what it holds and which a run with PruneGuarded makes
-		// (ReleasePlan.Holding).
 		if len(drift.Entries) == 0 {
-			if len(current.Held) == 0 {
-				rp.Action = ActionUnchanged
+			rp.Action = ActionUnchanged
 
-				return rp, nil
-			}
-
-			rp.Holding = true
+			return rp, nil
 		}
+
+		rp.Drift = drift.Entries
 	}
 
 	rp.Action = ActionUpgrade
@@ -828,9 +791,7 @@ func (e *Engine) planNewRelease(ctx context.Context, rp ReleasePlan) (ReleasePla
 // serverPlan adds the servers' plan of the request of rp to it. A plan
 // writes nothing: it asks as a take-over would, of the release (Adopt) and
 // of the resources other releases own (TakeOwnership), to show what that
-// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt). The
-// resources the servers find live and owned by no release are taken over
-// too, and TakesOver names them.
+// would change; the apply of it needs ApplyOptions.Adopt (CheckAdopt).
 func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, error) {
 	preview := rp.request
 	preview.Adopt, preview.TakeOwnership = true, true
@@ -842,37 +803,7 @@ func (e *Engine) serverPlan(ctx context.Context, rp ReleasePlan) (ReleasePlan, e
 
 	rp.Changes, rp.Warnings = server.Changes, server.Warnings
 
-	if unowned := rp.unownedResources(); len(unowned) > 0 {
-		rp.TakesOver = "resources no release owns: " + strings.Join(unowned, ", ")
-		if rp.takenFrom != "" {
-			rp.TakesOver = rp.takenFrom + "; " + rp.TakesOver
-		}
-	}
-
 	return rp, nil
-}
-
-// unownedResources are the resources of the plan the servers find live and
-// owned by no release (host.Change.Unowned), as
-// "<kind>/<namespace>/<name>", or "<kind>/<name>" for a kind of the whole
-// cluster: an apply takes them over (Adopt).
-func (rp *ReleasePlan) unownedResources() []string {
-	var out []string
-
-	for _, c := range rp.Changes {
-		if !c.Unowned {
-			continue
-		}
-
-		name := string(c.Kind) + "/" + c.Name
-		if c.Namespace != "" {
-			name = string(c.Kind) + "/" + c.Namespace + "/" + c.Name
-		}
-
-		out = append(out, name)
-	}
-
-	return out
 }
 
 // applyRequest builds the request of a release: the module and its digest,

@@ -31,17 +31,6 @@ type RiggerStackRequest struct {
 	Adopt      bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin `json:",omitempty"`
-	// Federation runs the configuration package of the federation in the
-	// region of the servers: the stack federation of the namespace
-	// norca-system, which names no region; its plan and its apply must
-	// render a configuration package.
-	Federation bool
-	// PruneGuarded lets a federation run with Prune remove the resources an
-	// apply holds back because removing them stops work.
-	PruneGuarded bool
-	// FederationObject names the package object a federation run applies,
-	// <epoch>.<version>-<digest>; only with Federation.
-	FederationObject string
 }
 
 // RiggerStackOrigin is where a stack sent as files came from: the
@@ -75,26 +64,13 @@ type RiggerReleasePlan struct {
 	Revision  uint64           `json:"revision,omitempty"`
 	Changes   []RiggerChange   `json:"changes,omitempty"`
 	DependsOn []string         `json:"depends_on,omitempty"`
-	// TakesOver says what an apply takes over, which needs Adopt: whose
-	// the release is, when it is another's, and of a federation run the
-	// resources that exist and no release owns ("resources no release
-	// owns: <kind>/<namespace>/<name>, ...").
+	// TakesOver says whose the release is when an apply takes it over,
+	// which needs Adopt.
 	TakesOver string `json:"takes_over,omitempty"`
 	// Drift are the resources of the current revision that differ in the
 	// cluster: a release whose digest is unchanged and that drifted is
 	// planned as an upgrade, which applies it again.
 	Drift []RiggerDriftEntry `json:"drift,omitempty"`
-	// Held are the resources the current revision keeps held
-	// ("<kind>/<namespace>/<name>: <reason>", "<kind>/<name>: <reason>" for
-	// a kind of the whole cluster): a federation run held their removal or
-	// their change, which stops work, and only a run with PruneGuarded makes
-	// it.
-	Held []string `json:"held,omitempty"`
-	// Holding is set for an upgrade of the content of the current revision
-	// that is planned only because that revision holds resources: an apply
-	// of a federation run without PruneGuarded skips it when the plan
-	// changes nothing but them.
-	Holding bool `json:"holding,omitempty"`
 }
 
 // RiggerDriftEntry is a resource of a release that differs in the cluster.
@@ -172,14 +148,6 @@ type RiggerOperationSpec struct {
 	Prune       bool               `json:"prune,omitempty"`
 	Adopt       bool               `json:"adopt,omitempty"`
 	RequestedBy string             `json:"requestedBy,omitempty"`
-	// Federation is set for a federation run.
-	Federation bool `json:"federation,omitempty"`
-	// PruneGuarded is set for a federation run that makes the deletions and
-	// changes that stop work.
-	PruneGuarded bool `json:"pruneGuarded,omitempty"`
-	// FederationObject is the package object a federation run applies,
-	// <epoch>.<version>-<digest>.
-	FederationObject string `json:"federationObject,omitempty"`
 }
 
 // RiggerOperationStatus is how an operation went: Phase is Running,
@@ -212,14 +180,6 @@ type RiggerOperationRelease struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: its apply ended at their approval gate.
 	Gate string `json:"gate,omitempty"`
-	// Held is set for a release a federation run keeps, or in the plan will
-	// keep, because it holds resources whose deletion or change stops work.
-	Held bool `json:"held,omitempty"`
-	// Holds are, in the outcomes, the resources the release holds after the
-	// operation: "<kind>/<namespace>/<name>: <reason>" as its current
-	// revision records them. The apply decides them, so they can differ
-	// from what the plan showed as held.
-	Holds []string `json:"holds,omitempty"`
 }
 
 // RiggerLogLine is a record of the log of an operation (time, level, msg

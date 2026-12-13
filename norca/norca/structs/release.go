@@ -549,15 +549,6 @@ type ReleaseResourceRef struct {
 	// KVEntry is the Variables path, the backend and the create-only mark
 	// of a key of the Consul KV (kv-entry).
 	KVEntry *ReleaseKVEntryRef `json:"kvEntry,omitempty"`
-
-	// Held marks a resource of the status that a federation run kept as it
-	// is: its revision deletes it, or changes it in a way that stops work
-	// (a NodeGroup that would shrink below its size or be switched off),
-	// and only a run with PruneGuarded, or one that is no federation run,
-	// does that. A resource that changed while the run deleted it is kept
-	// so too; the next run deletes it. HeldReason says why it is held.
-	Held       bool   `json:"held,omitempty"`
-	HeldReason string `json:"heldReason,omitempty"`
 }
 
 // Key returns the identity of the resource: "type/namespace/name".
@@ -1495,16 +1486,6 @@ type ReleaseApplyRequest struct {
 	// release whose newest revision another manager applied.
 	Adopt bool
 
-	// Federation applies the release as part of the configuration package
-	// of a federation: a live resource that no release and no tenant owns
-	// is taken over only with TakeOwnership.
-	Federation bool
-
-	// PruneGuarded lets a federation run make the deletions and changes
-	// that stop work, which it holds otherwise (ReleaseResourceRef.Held).
-	// Only with Federation.
-	PruneGuarded bool
-
 	WriteRequest
 }
 
@@ -1542,17 +1523,6 @@ type ReleaseResourceChange struct {
 	// Owner is the release that owns the resource now ("namespace/name"),
 	// if another one.
 	Owner string
-
-	// Unowned is set by the dry run of a federation run (Federation of the
-	// request) for a resource that exists and that no release and no
-	// tenant owns: the apply takes it only with TakeOwnership.
-	Unowned bool
-
-	// Held is set, with HeldReason, for a deletion or a change that a
-	// federation run holds back because it stops work: the resource stays
-	// as it is, and only a run with PruneGuarded makes the change.
-	Held       bool
-	HeldReason string
 
 	// JobDiff is the diff of a job, for dry runs.
 	JobDiff *JobDiff

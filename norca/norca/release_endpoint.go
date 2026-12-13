@@ -124,9 +124,6 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 	if args.DryRun && args.RecordOnly {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "dry_run and record_only are exclusive")
 	}
-	if args.PruneGuarded && !args.Federation {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", pruneGuardedOnlyFederation)
-	}
 	if err := args.Owner.Validate(); err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 	}
@@ -173,11 +170,9 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 
 		variablesSchemas: args.VariablesSchemas,
 
-		owner:        args.Owner.Copy(),
-		inputDigest:  args.InputDigest,
-		adopt:        args.Adopt,
-		federation:   args.Federation,
-		pruneGuarded: args.PruneGuarded,
+		owner:       args.Owner.Copy(),
+		inputDigest: args.InputDigest,
+		adopt:       args.Adopt,
 	}
 	if in.pack != nil {
 		p := *in.pack

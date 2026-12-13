@@ -152,14 +152,6 @@ func TestPlanOf_NotChecked(t *testing.T) {
 // unchanged is the action of a change the servers would not make.
 const unchanged = "unchanged"
 
-// The namespace and the ACL policy that the federation tests find owned by
-// no release or held, and the object they find held.
-const (
-	teamNamespace = "team"
-	teamPolicy    = "team-read"
-	heldObject    = "web"
-)
-
 // The answer of a dry run keeps what the servers say of the release: their
 // warnings, and the namespace and the owning release of a change. An
 // unchanged resource of another release is kept, as the apply takes it over;
@@ -265,77 +257,5 @@ func TestApplyRequest_AdoptAndTakeOwnership(t *testing.T) {
 				t.Errorf("Adopt %v, TakeOwnership %v; want %v, %v", out.Adopt, out.TakeOwnership, tt.adopt, tt.takeOwnship)
 			}
 		})
-	}
-}
-
-// A federation run reaches the release API with its request, and the dry
-// run's mark of a resource no release owns reaches the plan, also of an
-// unchanged resource: an apply takes it over.
-func TestFederation_MappedBothWays(t *testing.T) {
-	t.Parallel()
-
-	for _, in := range []host.ApplyRequest{{}, {Federation: true}, {Federation: true, PruneGuarded: true}} {
-		in.Release = host.ReleaseRef{Namespace: stackNamespace, Name: shop}
-
-		out, err := applyRequest(in)
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if out.Federation != in.Federation || out.PruneGuarded != in.PruneGuarded {
-			t.Errorf("Federation %v, PruneGuarded %v; want %v, %v", out.Federation, out.PruneGuarded, in.Federation, in.PruneGuarded)
-		}
-	}
-
-	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
-		{Type: string(resource.KindNamespace), Name: teamNamespace, Action: unchanged, Unowned: true},
-		{Type: string(resource.KindNamespace), Name: "kept", Action: unchanged},
-		{Type: string(resource.KindACLPolicy), Name: teamPolicy, Action: string(host.ActionUpdate), Unowned: true},
-	}}
-
-	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
-
-	want := []host.Change{
-		{Kind: resource.KindNamespace, Name: teamNamespace, Action: unchanged, Unowned: true},
-		{Kind: resource.KindACLPolicy, Name: teamPolicy, Action: host.ActionUpdate, Unowned: true},
-	}
-	if !slices.EqualFunc(plan.Changes, want, func(a, b host.Change) bool {
-		return a.Kind == b.Kind && a.Name == b.Name && a.Action == b.Action && a.Unowned == b.Unowned
-	}) {
-		t.Errorf("changes = %+v, want %+v", plan.Changes, want)
-	}
-}
-
-// namespaceHeld is the reason the servers hold the removal of a namespace.
-const namespaceHeld = "namespace"
-
-// What a federation run holds reaches the engine: a held change of a plan
-// with its reason, and the held resources of the status of a release as
-// those of its current revision.
-func TestHeld_Mapped(t *testing.T) {
-	t.Parallel()
-
-	resp := &api.ReleaseApplyResponse{Changes: []*api.ReleaseResourceChange{
-		{Type: string(resource.KindNamespace), Name: teamNamespace, Action: string(host.ActionDelete), Held: true, HeldReason: namespaceHeld},
-		{Type: string(resource.KindACLPolicy), Name: teamPolicy, Action: string(host.ActionDelete)},
-	}}
-
-	plan := PlanOf(host.ReleaseRef{Namespace: dataNamespace, Name: "db"}, resp)
-	if len(plan.Changes) != 2 || !plan.Changes[0].Held || plan.Changes[0].HeldReason != namespaceHeld || plan.Changes[1].Held {
-		t.Errorf("changes = %+v, want the namespace held for its reason and the policy not", plan.Changes)
-	}
-
-	rel := &api.Release{
-		Namespace: dataNamespace, Name: "db", Spec: &api.ReleaseSpec{Revision: 2},
-		Status: &api.ReleaseStatus{Phase: host.StatusDeployed, Resources: []*api.ReleaseResourceRef{
-			{Type: string(resource.KindNamespace), Name: teamNamespace, Held: true, HeldReason: namespaceHeld},
-			{Type: "object", Namespace: "apps", Name: heldObject, Held: true, HeldReason: "deleting it stops work"},
-			{Type: "acl-policy", Name: teamPolicy},
-		}},
-	}
-
-	want := []string{"namespace/team: " + namespaceHeld, "object/apps/web: deleting it stops work"}
-	if got := CurrentOf(rel).Held; !slices.Equal(got, want) {
-		t.Errorf("held = %v, want %v", got, want)
 	}
 }

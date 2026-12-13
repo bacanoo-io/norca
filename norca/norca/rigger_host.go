@@ -48,16 +48,6 @@ type riggerHosts struct {
 	// came from, recorded as the registry of the pack fields; none for a
 	// stack, whose sources are its own.
 	registry string
-	// federation marks every release request of the engine, its dry runs
-	// included, as one of a federation run (ReleaseApplyRequest.Federation):
-	// the plan of such a run shows the resources it would take over from
-	// no release.
-	federation bool
-	// pruneGuarded marks them, with federation, as of a run with
-	// PruneGuarded (ReleaseApplyRequest.PruneGuarded): the plan of such a
-	// run shows the deletions and changes that stop work as made, not as
-	// held, as its apply makes them.
-	pruneGuarded bool
 
 	// apply applies a release request (a dry run too); Release.Apply in
 	// the process unless set.
@@ -236,11 +226,6 @@ func (c riggerCluster) Namespaces(context.Context) ([]string, error) {
 // riggerReleases is host.Releases over the release endpoints.
 type riggerReleases struct{ h *riggerHosts }
 
-var (
-	_ host.Releases         = riggerReleases{}
-	_ host.ReleaseForgetter = riggerReleases{}
-)
-
 // request converts a request of the engine into one of the servers.
 func (r riggerReleases) request(req host.ApplyRequest, dryRun bool) (*structs.ReleaseApplyRequest, error) {
 	areq, err := norcaapi.ApplyRequest(req)
@@ -258,8 +243,6 @@ func (r riggerReleases) request(req host.ApplyRequest, dryRun bool) (*structs.Re
 	}
 
 	sreq.DryRun = dryRun
-	sreq.Federation = sreq.Federation || r.h.federation
-	sreq.PruneGuarded = sreq.PruneGuarded || r.h.pruneGuarded
 	sreq.WriteRequest = r.h.write(req.Release.Namespace)
 
 	return sreq, nil
@@ -291,22 +274,21 @@ func (r riggerReleases) Current(ctx context.Context, ref host.ReleaseRef) (host.
 	rev, err := r.revision(ref, rel.Release.Spec.Revision)
 	if err == nil && rel.Release.Status != nil {
 		rev.Status = norcaapi.CurrentStatus(rel.Release.Status.Phase, rev.Status)
-		rev.Gate, rev.Held, err = releaseGateAndHeld(rel.Release.Status)
+		rev.Gate, err = releaseGateState(rel.Release.Status)
 	}
 
 	return rev, err
 }
 
-// releaseGateAndHeld is the state of the approval gates a release operation
-// ended at (host.Revision.Gate), from the Ready condition of the release,
-// and the resources the release holds (host.Revision.Held).
-func releaseGateAndHeld(status *structs.ReleaseStatus) (string, []string, error) {
+// releaseGateState is the state of the approval gates a release operation
+// ended at (host.Revision.Gate), from the Ready condition of the release.
+func releaseGateState(status *structs.ReleaseStatus) (string, error) {
 	s, err := asAPI[api.ReleaseStatus](status)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 
-	return norcaapi.GateState(s), norcaapi.HeldOf(s), nil
+	return norcaapi.GateState(s), nil
 }
 
 func (r riggerReleases) revision(ref host.ReleaseRef, n uint64) (host.Revision, error) {
@@ -441,7 +423,7 @@ func (r riggerReleases) Apply(ctx context.Context, req host.ApplyRequest) (host.
 	}
 	if resp.Release != nil && resp.Release.Status != nil {
 		rev.Status = resp.Release.Status.Phase
-		if rev.Gate, rev.Held, err = releaseGateAndHeld(resp.Release.Status); err != nil {
+		if rev.Gate, err = releaseGateState(resp.Release.Status); err != nil {
 			return host.Revision{}, err
 		}
 	}
@@ -467,18 +449,6 @@ func (r riggerReleases) Uninstall(ctx context.Context, ref host.ReleaseRef) erro
 
 	return notFoundErr(r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
 		Name: ref.Name, Propagation: structs.ReleasePropagationBackground, WriteRequest: r.h.write(ref.Namespace),
-	}, &resp))
-}
-
-// Forget removes the record of a release and deletes none of its resources
-// (host.ReleaseForgetter): an uninstall that orphans, which runs no hooks. A
-// federation run forgets a release after the servers deleted its resources
-// and held none, so that nothing is deleted that they did not decide on.
-func (r riggerReleases) Forget(ctx context.Context, ref host.ReleaseRef) error {
-	var resp structs.ReleaseDeleteResponse
-
-	return notFoundErr(r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
-		Name: ref.Name, Propagation: structs.ReleasePropagationOrphan, WriteRequest: r.h.write(ref.Namespace),
 	}, &resp))
 }
 

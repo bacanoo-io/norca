@@ -165,9 +165,9 @@ const (
 	// vendorDir holds the modules of sources a vendored stack carries, in
 	// vendor/modules/.
 	vendorDir = "vendor"
-	// RegionsDir holds the values of each region of a configuration
-	// package, regions/<region>.vars.hcl. The loader does not read them:
-	// the host evaluates the stack with the file of each region.
+	// RegionsDir holds the values of the stack in each region,
+	// regions/<region>.vars.hcl. The loader does not read them; they are
+	// files of the stack, which its digest covers.
 	RegionsDir = "regions"
 )
 
@@ -841,7 +841,7 @@ func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, lim
 		if r.Address != nil {
 			diags = append(diags, errorAt(rng, "Remote module in a local part", fmt.Sprintf(
 				"The module %q of the part names the source %s: a local part takes only local modules; "+
-					"vendor it with norca-federation publish or copy the module into the part.", r.Name, r.Source)))
+					"vendor the stack or copy the module into the part.", r.Name, r.Source)))
 		}
 	}
 

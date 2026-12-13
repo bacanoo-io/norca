@@ -33,10 +33,8 @@ type fakeCluster struct {
 	secrets  map[string]map[string]host.Sensitive
 	// owners are the owners of the secrets, by secretKey.
 	owners map[string]string
-	// removed are the releases uninstalled or forgotten, in order, and
-	// forgotten those of them that were forgotten (host.ReleaseForgetter).
-	removed   []string
-	forgotten []string
+	// removed are the releases uninstalled, in order.
+	removed []string
 }
 
 func newFakeCluster() *fakeCluster {
@@ -143,19 +141,6 @@ func (f *fakeCluster) Uninstall(_ context.Context, ref host.ReleaseRef) error {
 
 	delete(f.releases, ref)
 	f.removed = append(f.removed, ref.Name)
-
-	return nil
-}
-
-// Forget removes the record of a release, as the servers do for a
-// federation run.
-func (f *fakeCluster) Forget(_ context.Context, ref host.ReleaseRef) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	delete(f.releases, ref)
-	f.removed = append(f.removed, ref.Name)
-	f.forgotten = append(f.forgotten, ref.Name)
 
 	return nil
 }
@@ -1194,7 +1179,7 @@ func TestStack_ServerWarnings(t *testing.T) {
 }
 
 // The values of a region, regions/<region>.vars.hcl, are files of the stack:
-// its digest covers them, so a package of a federation signs them.
+// its digest covers them, as it covers every file of the stack.
 func TestStack_DigestCoversRegionValues(t *testing.T) {
 	t.Parallel()
 
@@ -1384,162 +1369,4 @@ func TestStack_RegionOfTheEngine(t *testing.T) {
 			})
 		}
 	}
-}
-
-// unownedCluster is a cluster whose servers find the namespace team, which
-// db writes, live and owned by no release, as the dry run of a federation
-// run says.
-type unownedCluster struct{ *fakeCluster }
-
-func (c unownedCluster) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
-	plan, err := c.fakeCluster.Plan(ctx, req)
-	if req.Release.Name == "db" {
-		plan.Changes = append(plan.Changes, host.Change{Kind: "namespace", Name: "team", Action: host.ActionUpdate, Unowned: true})
-	}
-
-	return plan, err
-}
-
-// unownedEngine is an engine over f whose servers find the namespace team
-// of db live and owned by no release (unownedCluster).
-func unownedEngine(t *testing.T, f *fakeCluster) *rigger.Engine {
-	t.Helper()
-
-	e, err := rigger.New(rigger.WithReleases(unownedCluster{f}), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return e
-}
-
-// checkAdoptNeeded checks that the apply of plan needs Adopt, and that the
-// error says what it takes over, named.
-func checkAdoptNeeded(t *testing.T, plan *rigger.StackPlan, named string) {
-	t.Helper()
-
-	if err := plan.CheckAdopt(false); !errors.Is(err, rigger.ErrAdoptNeeded) || !strings.Contains(err.Error(), named) {
-		t.Errorf("CheckAdopt(false) = %v, want %v naming %s", err, rigger.ErrAdoptNeeded, named)
-	}
-}
-
-// A resource the servers find live and owned by no release is planned as
-// taken over: an apply takes it only with Adopt, as TakeOwnership of its
-// release, which adopts no release for it.
-func TestStackPlan_TakesOverUnowned(t *testing.T) {
-	t.Parallel()
-
-	f := newFakeCluster()
-	e := unownedEngine(t, f)
-
-	plan := planOf(t, e, stackFiles(twoReleases), nil)
-
-	const want = "resources no release owns: namespace/team"
-	if db := plan.Releases[0]; db.Release.Name != "db" || db.TakesOver != want {
-		t.Fatalf("plan of %s takes over %q, want db taking over %q", db.Release.Name, db.TakesOver, want)
-	}
-
-	if app := plan.Releases[1]; app.TakesOver != "" {
-		t.Errorf("plan of app takes over %q, want nothing", app.TakesOver)
-	}
-
-	checkAdoptNeeded(t, plan, "namespace/team")
-
-	if err := plan.CheckAdopt(true); err != nil {
-		t.Errorf("CheckAdopt(true) = %v", err)
-	}
-
-	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true, Federation: true}); diags.HasErrors() {
-		t.Fatal(diags)
-	}
-
-	for _, rp := range plan.Releases {
-		checkTakenOver(t, f, rp.Release, 1, false, rp.Release.Name == "db")
-
-		if req := f.releases[rp.Release][0]; !req.Federation {
-			t.Errorf("%s was applied without Federation", rp.Release.Name)
-		}
-	}
-
-	// A release of another stack names both: the release first.
-	f = newFakeCluster()
-	db := host.ReleaseRef{Namespace: testNamespace, Name: "db"}
-
-	if _, err := f.Apply(t.Context(), host.ApplyRequest{Release: db, Owner: "apps/other"}); err != nil {
-		t.Fatal(err)
-	}
-
-	e = unownedEngine(t, f)
-	plan = planOf(t, e, stackFiles(twoReleases), nil)
-
-	if got, both := plan.Releases[0].TakesOver, "the stack apps/other; "+want; got != both {
-		t.Errorf("plan of db takes over %q, want %q", got, both)
-	}
-
-	checkAdoptNeeded(t, plan, "apps/other")
-
-	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Adopt: true}); diags.HasErrors() {
-		t.Fatal(diags)
-	}
-
-	checkTakenOver(t, f, db, 2, true, true)
-}
-
-// The plan of a federation run without PruneGuarded shows what its apply
-// holds of a release it removes before the release holds anything: the
-// servers' plan of the release without resources, its held changes marked.
-// A removed release whose plan holds nothing stays a
-// plain remove, and the plan writes nothing.
-func TestPlanHeldRemovals(t *testing.T) {
-	t.Parallel()
-
-	c := newHoldingCluster()
-	e := holdingEngine(t, c)
-	owner := host.StackOwner(testNamespace, "shop")
-
-	applyHolding(t, e, rigger.ApplyOptions{})
-
-	old := host.ReleaseRef{Namespace: testNamespace, Name: oldRelease}
-	plain := host.ReleaseRef{Namespace: testNamespace, Name: "plain"}
-
-	for _, ref := range []host.ReleaseRef{old, plain} {
-		if _, err := c.Apply(t.Context(), host.ApplyRequest{Release: ref, Owner: owner, Digest: "d1"}); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	c.keeps[old] = true
-
-	plan := planOf(t, e, stackFiles(twoReleases), nil)
-	if err := e.PlanHeldRemovals(t.Context(), plan); err != nil {
-		t.Fatal(err)
-	}
-
-	changes := map[string]string{}
-	for _, rp := range plan.Releases {
-		changes[rp.Release.Name] = fmt.Sprint(rp.Changes)
-	}
-
-	want := map[string]string{
-		"db": "[]", "app": "[]", "plain": "[]",
-		oldRelease: fmt.Sprint([]host.Change{
-			{Kind: resource.KindNamespace, Name: "team", Action: host.ActionDelete, Held: true, HeldReason: namespaceHeld},
-			{Kind: resource.KindACLPolicy, Name: "p", Action: host.ActionDelete},
-		}),
-	}
-	if !maps.Equal(changes, want) {
-		t.Errorf("changes = %v, want %v", changes, want)
-	}
-
-	if n := len(c.releases[old]); n != 1 || len(c.removed) != 0 {
-		t.Errorf("the plan wrote: old has %d revisions, removed %v", n, c.removed)
-	}
-
-	// The apply of the plan does what it showed.
-	out, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Prune: true, Federation: true})
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-
-	checkHeld(t, c, out, oldRelease, true, "plain")
 }

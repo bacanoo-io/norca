@@ -31,20 +31,9 @@ type ApplyOptions struct {
 	// (ReleasePlan.TakesOver): those another package manager applied or
 	// another stack owns, and the resources of a release that the plan shows
 	// as another release's (host.Change.Owner), as after a release renamed
-	// in a stack (host.ApplyRequest.Adopt), or as owned by no release
-	// (host.Change.Unowned). A release whose plan shows none of them is
-	// applied without it.
+	// in a stack (host.ApplyRequest.Adopt). A release whose plan shows
+	// neither is applied without it.
 	Adopt bool
-	// Federation applies the releases as the configuration package of a
-	// federation (host.ApplyRequest.Federation). It is set on the requests
-	// of the apply only: the plan, whose dry runs take no options, shows
-	// the resources owned by no release (host.Change.Unowned) only when
-	// the host marks its dry runs as of a federation run itself, as the
-	// Norca servers do for a federation stack run.
-	Federation bool
-	// PruneGuarded lets a federation run remove the resources whose
-	// removal stops work (host.ApplyRequest.PruneGuarded).
-	PruneGuarded bool
 }
 
 // ReleaseOutcome is what an apply did to a release.
@@ -63,24 +52,6 @@ type ReleaseOutcome struct {
 	// Gate says which deployments of the release wait for an operator's
 	// approval: the apply ended at their approval gate (host.Revision.Gate).
 	Gate string `json:"gate,omitempty"`
-	// Held is set for a release a federation run keeps because it holds
-	// resources whose removal or change stops work (host.Change.Held): a
-	// release to remove that is not uninstalled but kept with only those,
-	// and a release whose apply would change nothing but them, which is
-	// not applied again.
-	Held bool `json:"held,omitempty"`
-	// Holds are the resources the release holds after the apply, set with
-	// Held: "<kind>/<namespace>/<name>: <reason>" as its current revision
-	// records them (host.Revision.Held). It is what the apply decided, which
-	// the plan before it need not have shown: the servers decide a removal
-	// when they delete.
-	Holds []string `json:"holds,omitempty"`
-}
-
-// hold records what the release holds after the apply: held, as its current
-// revision records it. Nothing held clears the mark.
-func (o *ReleaseOutcome) hold(held []string) {
-	o.Held, o.Holds = len(held) > 0, slices.Clone(held)
 }
 
 // ErrGeneratedMeanwhile is the error of an apply whose generated values
@@ -125,17 +96,12 @@ func (rp *ReleasePlan) checkAdopt(adopt bool) error {
 	switch {
 	case adopt:
 		return nil
-	case rp.takenFrom != "":
-		return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.takenFrom, ErrAdoptNeeded)
+	case rp.TakesOver != "":
+		return fmt.Errorf("release %s/%s belongs to %s: %w", rp.Release.Namespace, rp.Release.Name, rp.TakesOver, ErrAdoptNeeded)
 	}
 
 	if taken := rp.takenResources(); len(taken) > 0 {
 		return fmt.Errorf("release %s/%s takes over %s: %w", rp.Release.Namespace, rp.Release.Name, strings.Join(taken, ", "), ErrAdoptNeeded)
-	}
-
-	if unowned := rp.unownedResources(); len(unowned) > 0 {
-		return fmt.Errorf("release %s/%s takes over resources no release owns: %s: %w",
-			rp.Release.Namespace, rp.Release.Name, strings.Join(unowned, ", "), ErrAdoptNeeded)
 	}
 
 	return nil
@@ -269,273 +235,52 @@ func uninstalled(err error) error {
 func (e *Engine) applyRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions) (ReleaseOutcome, error) {
 	outcome := ReleaseOutcome{Release: rp.Release, Action: rp.Action, Revision: rp.Revision}
 
-	var err error
-
 	switch rp.Action {
 	case ActionInstall, ActionUpgrade:
-		err = e.installRelease(ctx, rp, opts, &outcome)
+		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
+			"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
+
+		// Adopt is for a release the plan showed as taken over, and
+		// TakeOwnership for the resources it showed as taken from other
+		// releases. One that became another's since the plan is refused by
+		// the server, as without adopt: it is not taken over unseen.
+		req := rp.request
+		req.Adopt = opts.Adopt && rp.TakesOver != ""
+		req.TakeOwnership = opts.Adopt && len(rp.takenResources()) > 0
+
+		writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
+		rev, err := e.releases.Apply(writeCtx, req)
+
+		cancel()
+		span.End(ctx, err)
+
+		if err != nil {
+			return outcome, err
+		}
+
+		outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
+		outcome.Gate = rev.Gate
 	case ActionRemove:
-		err = e.pruneRelease(ctx, rp, opts, &outcome)
+		if !opts.Prune {
+			outcome.Skipped = true
+
+			return outcome, nil
+		}
+
+		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+		writeCtx, cancel := writeContext(ctx, 0)
+		err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
+
+		cancel()
+		span.End(ctx, err)
+
+		if err != nil {
+			return outcome, err
+		}
 	case ActionUnchanged, ActionDisabled:
 	}
 
-	return outcome, err
-}
-
-// installRelease applies the plan of a release to install or upgrade and
-// records the revision in outcome.
-func (e *Engine) installRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions, outcome *ReleaseOutcome) error {
-	// An upgrade planned only because the release holds resources is not
-	// made while it would change nothing but them, for the reasons it holds
-	// them.
-	if rp.Holding && opts.Federation && !opts.PruneGuarded && onlyHeldAs(rp.Changes, rp.Held) {
-		outcome.hold(rp.Held)
-
-		return nil
-	}
-
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.apply",
-		"release", rp.Release.Name, "namespace", rp.Release.Namespace, "action", string(rp.Action))
-
-	// Adopt is for a release the plan showed as taken over, and
-	// TakeOwnership for the resources it showed as taken from other
-	// releases or as owned by none. One that became another's since the
-	// plan is refused by the server, as without adopt: it is not taken over
-	// unseen.
-	req := rp.request
-	req.Adopt = opts.Adopt && rp.takenFrom != ""
-	req.TakeOwnership = opts.Adopt && (len(rp.takenResources()) > 0 || len(rp.unownedResources()) > 0)
-	req.Federation = opts.Federation
-	req.PruneGuarded = opts.Federation && opts.PruneGuarded
-
-	writeCtx, cancel := writeContext(ctx, req.Settings.Timeout)
-	rev, err := e.releases.Apply(writeCtx, req)
-
-	cancel()
-	span.End(ctx, err)
-
-	if err != nil {
-		return err
-	}
-
-	outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
-	outcome.Gate = rev.Gate
-	outcome.hold(rev.Held)
-
-	return nil
-}
-
-// removal is a release an apply or a destroy removes: the request that
-// applies it without resources (the release, its module and its owner) and
-// what its current revision holds (host.Revision.Held).
-type removal struct {
-	request host.ApplyRequest
-	held    []string
-}
-
-// ErrNoForget is the error of a federation run that removes a release on a
-// host that can't forget one (host.ReleaseForgetter): such a run uninstalls
-// nothing, as an uninstall holds nothing.
-var ErrNoForget = errors.New("the host can't forget a release: a federation run removes none on it")
-
-// pruneRelease removes a release the plan removes, when the run prunes; a
-// federation run without PruneGuarded may keep it, holding what it holds
-// (removeGuarded). outcome records what was done.
-func (e *Engine) pruneRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions, outcome *ReleaseOutcome) error {
-	if !opts.Prune {
-		outcome.Skipped = true
-
-		return nil
-	}
-
-	rm := removal{request: rp.request, held: rp.Held}
-	if opts.Federation && !opts.PruneGuarded {
-		return e.removeGuarded(ctx, rm, outcome)
-	}
-
-	return e.uninstall(ctx, "release.prune", rp.Release)
-}
-
-// uninstall uninstalls a release, its resources with it; one gone already
-// is done (uninstalled). span names the step in the log.
-func (e *Engine) uninstall(ctx context.Context, span string, ref host.ReleaseRef) error {
-	ctx, sp := oplog.Start(ctx, e.logger, slog.LevelInfo, span, "release", ref.Name, "namespace", ref.Namespace)
-	writeCtx, cancel := writeContext(ctx, 0)
-	err := uninstalled(e.releases.Uninstall(writeCtx, ref))
-
-	cancel()
-	sp.End(ctx, err)
-
-	return err
-}
-
-// removeGuarded removes a release as a federation run without PruneGuarded
-// does. The servers decide what of it stays, when they make each deletion:
-// the release is applied without resources, which deletes what it has and
-// holds what stops work (host.Change.Held), whatever a plan before showed
-// and whatever the token may read. A release that holds something after it
-// is kept with only that, marked held (outcome.Held); one that holds nothing
-// has no resources left and is forgotten (host.ReleaseForgetter), which
-// deletes none: this run uninstalls nothing, so nothing that came to the
-// release since is deleted unheld. The servers also hold a resource they did
-// not delete because it changed meanwhile, so no resource of a forgotten
-// release stays without an owner; the next run deletes it.
-//
-// A release that holds already is not applied again while the servers' plan
-// of its removal holds only that, for the same reasons: no revision is
-// written by a run that only holds. The plan shows a hold the release has
-// already whatever the token may read; a hold that begins is seen by the
-// apply only, which then writes the one revision that records it. That plan
-// decides nothing else.
-func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *ReleaseOutcome) error {
-	ref := rm.request.Release
-
-	forgetter, ok := e.releases.(host.ReleaseForgetter)
-	if !ok {
-		return ErrNoForget
-	}
-
-	if len(rm.held) > 0 {
-		plan, err := e.removalPlan(ctx, rm.request)
-		if err != nil {
-			return err
-		}
-
-		if onlyHeldAs(plan.Changes, rm.held) {
-			outcome.hold(rm.held)
-
-			return nil
-		}
-	}
-
-	// A release gone since it was read is done: applied, it would be made
-	// again, empty.
-	if gone, err := e.releaseGone(ctx, rm.request); gone || err != nil {
-		return err
-	}
-
-	req := rm.request
-	req.Federation, req.PruneGuarded = true, false
-
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.hold", "release", ref.Name, "namespace", ref.Namespace)
-	writeCtx, cancel := writeContext(ctx, 0)
-	rev, err := e.releases.Apply(writeCtx, req)
-
-	cancel()
-	span.End(ctx, err)
-
-	if err != nil {
-		return err
-	}
-
-	outcome.Warnings = rev.Warnings
-
-	if len(rev.Held) > 0 {
-		outcome.hold(rev.Held)
-		outcome.Revision = rev.Number
-
-		return nil
-	}
-
-	ctx, span = oplog.Start(ctx, e.logger, slog.LevelInfo, "release.forget", "release", ref.Name, "namespace", ref.Namespace)
-	writeCtx, cancel = writeContext(ctx, 0)
-	err = uninstalled(forgetter.Forget(writeCtx, ref))
-
-	cancel()
-	span.End(ctx, err)
-
-	return err
-}
-
-// releaseGone reports whether the release of a removal is gone: the stack
-// owns no record of it any more. The record says so, not the current
-// revision (host.ReleaseReader.Current): a record without its revision, as
-// an uninstall or an apply interrupted between its two writes leaves it, is
-// a release still, with what it lists, and is removed as one.
-func (e *Engine) releaseGone(ctx context.Context, req host.ApplyRequest) (bool, error) {
-	owned, err := e.releases.Owned(ctx, req.Owner)
-	if err != nil {
-		return false, err
-	}
-
-	return !slices.ContainsFunc(owned, func(rev host.Revision) bool { return rev.Release == req.Release }), nil
-}
-
-// removalPlan is the servers' plan of a release a federation run removes:
-// the release without resources, as removeGuarded applies it. Its held
-// changes are what the run keeps.
-func (e *Engine) removalPlan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
-	req.Federation, req.PruneGuarded = true, false
-
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.plan_hold", "release", req.Release.Name, "namespace", req.Release.Namespace)
-	plan, err := e.releases.Plan(ctx, req)
-
-	span.End(ctx, err)
-
-	if errors.Is(err, host.ErrNotFound) {
-		return host.Plan{Release: req.Release}, nil
-	}
-
-	return plan, err
-}
-
-// PlanHeldRemovals adds to a plan of a federation run without
-// PruneGuarded what its apply is expected to hold of the releases it
-// removes: the servers' plan of each without resources. A release whose plan
-// holds something gets its changes, the held ones marked; one whose plan
-// holds nothing stays a plain remove. It is what the plan shows only: the
-// apply asks nothing of it, the servers decide then (removeGuarded), so it
-// may hold what the plan could not see (a resource the token may not read,
-// work that came since). A plan of any other run needs none of it.
-func (e *Engine) PlanHeldRemovals(ctx context.Context, plan *StackPlan) error {
-	for i := range plan.Releases {
-		rp := &plan.Releases[i]
-		if rp.Action != ActionRemove {
-			continue
-		}
-
-		p, err := e.removalPlan(ctx, rp.request)
-		if err != nil {
-			return fmt.Errorf("release %s: %w", rp.Release.Name, err)
-		}
-
-		if slices.ContainsFunc(p.Changes, func(c host.Change) bool { return c.Held }) {
-			rp.Changes, rp.Warnings = p.Changes, p.Warnings
-		}
-	}
-
-	return nil
-}
-
-// onlyHeldAs reports whether changes are some, all of them held
-// (host.Change.Held), and as held holds them: the same resources for the
-// same reasons ("<kind>/<namespace>/<name>: <reason>", host.Revision.Held).
-func onlyHeldAs(changes []host.Change, held []string) bool {
-	if len(changes) == 0 || len(changes) != len(held) {
-		return false
-	}
-
-	got := make([]string, 0, len(changes))
-
-	for _, c := range changes {
-		if !c.Held {
-			return false
-		}
-
-		name := string(c.Kind) + "/" + c.Name
-		if c.Namespace != "" {
-			name = string(c.Kind) + "/" + c.Namespace + "/" + c.Name
-		}
-
-		got = append(got, name+": "+c.HeldReason)
-	}
-
-	want := slices.Clone(held)
-
-	slices.Sort(got)
-	slices.Sort(want)
-
-	return slices.Equal(got, want)
+	return outcome, nil
 }
 
 // applyGenerated writes the values the plan generated, and those it carries
@@ -701,59 +446,26 @@ func (e *Engine) stackStatus(ctx context.Context, owner string) ([]ReleaseStatus
 	return out, nil
 }
 
-// DestroyOptions are the options of a destroy.
-type DestroyOptions struct {
-	// Federation destroys the stack as the configuration package of a
-	// federation: a release is not uninstalled but removed as a federation
-	// run removes one (ApplyOptions.Federation), which holds the resources
-	// whose removal stops work and keeps the release with only those.
-	Federation bool
-	// PruneGuarded lets a federation destroy remove those too
-	// (ApplyOptions.PruneGuarded).
-	PruneGuarded bool
-}
-
 // DestroyStack uninstalls the releases a stack owns, the releases that
 // others depend on last. It keeps the secrets and the generated values: a
 // later apply finds them again.
-func (e *Engine) DestroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef, error) {
-	out, err := e.DestroyStackWith(ctx, s, DestroyOptions{})
-
-	removed := make([]host.ReleaseRef, 0, len(out))
-	for _, o := range out {
-		removed = append(removed, o.Release)
-	}
-
-	if len(removed) == 0 {
-		removed = nil
-	}
-
-	return removed, err
-}
-
-// DestroyStackWith is DestroyStack with options. It returns what it did to
-// each release until it stopped, all of them removes: a release a
-// federation destroy keeps for what it holds is marked so
-// (ReleaseOutcome.Held), any other is gone.
-func (e *Engine) DestroyStackWith(ctx context.Context, s *Stack, opts DestroyOptions) (_ []ReleaseOutcome, retErr error) {
+func (e *Engine) DestroyStack(ctx context.Context, s *Stack) (_ []host.ReleaseRef, retErr error) {
 	defer e.recoverErr(ctx, "stack.destroy", &retErr)
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.destroy", "stack", s.Name())
 
-	out, err := e.destroyStack(ctx, s, opts)
+	out, err := e.destroyStack(ctx, s)
 	span.End(ctx, err)
 
 	return out, err
 }
 
-func (e *Engine) destroyStack(ctx context.Context, s *Stack, opts DestroyOptions) ([]ReleaseOutcome, error) {
+func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef, error) {
 	if e.releases == nil {
 		return nil, ErrNoCluster
 	}
 
-	owner := host.StackOwner(s.Namespace(), s.Name())
-
-	owned, err := e.releases.Owned(ctx, owner)
+	owned, err := e.releases.Owned(ctx, host.StackOwner(s.Namespace(), s.Name()))
 	if err != nil {
 		return nil, err
 	}
@@ -776,35 +488,29 @@ func (e *Engine) destroyStack(ctx context.Context, s *Stack, opts DestroyOptions
 		return cmp.Or(rank[b.Release.Name], gone) - cmp.Or(rank[a.Release.Name], gone)
 	})
 
-	var done []ReleaseOutcome
+	var removed []host.ReleaseRef
 
 	for _, rev := range owned {
 		// A cancel stops between two releases, as for an apply.
 		if err := ctx.Err(); err != nil {
-			return done, fmt.Errorf("stopped before release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
+			return removed, fmt.Errorf("stopped before release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
 		}
 
-		outcome := ReleaseOutcome{Release: rev.Release, Action: ActionRemove}
+		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.uninstall", "release", rev.Release.Name, "namespace", rev.Release.Namespace)
+		writeCtx, cancel := writeContext(ctx, 0)
+		err := uninstalled(e.releases.Uninstall(writeCtx, rev.Release))
 
-		var err error
-
-		// A release of a federation destroy is removed as a federation run
-		// removes one: an uninstall holds nothing.
-		if opts.Federation && !opts.PruneGuarded {
-			rm := removal{request: host.ApplyRequest{Release: rev.Release, Module: rev.Module, Owner: owner}, held: rev.Held}
-			err = e.removeGuarded(ctx, rm, &outcome)
-		} else {
-			err = e.uninstall(ctx, "release.uninstall", rev.Release)
-		}
+		cancel()
+		span.End(ctx, err)
 
 		if err != nil {
-			return done, fmt.Errorf("release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
+			return removed, fmt.Errorf("release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
 		}
 
-		done = append(done, outcome)
+		removed = append(removed, rev.Release)
 	}
 
-	return done, nil
+	return removed, nil
 }
 
 // PlanInstall plans one release of a module on its own (rigger install): a

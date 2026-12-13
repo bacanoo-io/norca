@@ -656,10 +656,6 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 			action += " (taken over from release " + c.Owner + ", with --adopt)"
 		}
 
-		if c.Held {
-			action += " (held: " + c.HeldReason + ")"
-		}
-
 		_, _ = fmt.Fprintf(w, "      %s %s: %s\t\t\t\n", c.Kind, name, action)
 
 		if c.Error != "" {
@@ -685,7 +681,7 @@ func planAction(r rigger.ReleasePlan, prune bool) string {
 	}
 
 	if r.TakesOver != "" {
-		action += " (takes over: " + r.TakesOver + "; with --adopt)"
+		action += " (takes it over from " + r.TakesOver + ", with --adopt)"
 	}
 
 	// A disabled release the stack installed before stays as it is.
@@ -721,10 +717,6 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 			_, _ = fmt.Fprintf(tw, "      drifted %s %s: %s\t\t\t\n", d.Kind, d.Name, d.Detail)
 		}
 
-		for _, h := range r.Held {
-			_, _ = fmt.Fprintf(tw, "      holds %s\t\t\t\n", h)
-		}
-
 		writeChanges(tw, r)
 	}
 
@@ -751,10 +743,6 @@ func writeOutcomes(w io.Writer, outcomes []rigger.ReleaseOutcome) error {
 		}
 
 		line := outcomeLine(string(o.Action), o.Release.Namespace, o.Release.Name, o.Revision, o.Skipped, o.Failed)
-		if o.Held {
-			line += " (held: keeps resources whose removal or change stops work)"
-		}
-
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}

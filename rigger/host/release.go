@@ -85,11 +85,6 @@ type Revision struct {
 	// Empty when no gate held the operation, and once its deployments
 	// succeeded.
 	Gate string `json:"gate,omitempty"`
-	// Held are the resources the release keeps held, as the status of a
-	// current revision says (Change.Held): "<kind>/<namespace>/<name>:
-	// <reason>", "<kind>/<name>: <reason>" for a kind of the whole cluster.
-	// None for a revision that was not read as the current one.
-	Held []string `json:"held,omitempty"`
 }
 
 // StatusDeployed is the status of a revision that was applied
@@ -145,13 +140,6 @@ type ApplyRequest struct {
 	// release owns (Change.Owner); without it the server refuses the apply.
 	// As Adopt, a choice of one run that a plan asks with.
 	TakeOwnership bool `json:"-"`
-	// Federation applies the release as part of the configuration package
-	// of a federation: the server takes no live resource that no release
-	// owns (Change.Unowned) without TakeOwnership. A choice of one run.
-	Federation bool `json:"-"`
-	// PruneGuarded lets a federation run make the deletions and changes it
-	// holds back otherwise (Change.Held). A choice of one run.
-	PruneGuarded bool `json:"-"`
 }
 
 // SecretsKey is the key of the secrets of a resource in
@@ -183,20 +171,6 @@ type Change struct {
 	// now, when that is another one: an apply takes the resource over from
 	// it, which it does only when asked to (ApplyRequest.Adopt).
 	Owner string `json:"owner,omitempty"`
-	// Unowned says that the resource exists in the cluster and that no
-	// release and no tenant owns it, of a federation run's request
-	// (ApplyRequest.Federation): an apply takes it over only when asked to
-	// (ApplyRequest.TakeOwnership).
-	Unowned bool `json:"unowned,omitempty"`
-	// Held says that a federation run (ApplyRequest.Federation) holds the
-	// change back, HeldReason why: the deletion or the change stops work (a
-	// node pool, a namespace, an object whose deletion takes more than the
-	// object with it, a NodeGroup that would shrink below its size or be
-	// switched off).
-	// The resource stays as it is, marked held in the status of the
-	// release, until a run with PruneGuarded makes the change.
-	Held       bool   `json:"held,omitempty"`
-	HeldReason string `json:"held_reason,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a job with policies the token does not hold, a resource it
 	// rejects. Empty when the change would be made, and when it is not
@@ -273,17 +247,6 @@ type ReleaseWriter interface {
 	Rollback(ctx context.Context, ref ReleaseRef, number uint64) (Revision, error)
 	// Uninstall removes a release and its resources.
 	Uninstall(ctx context.Context, ref ReleaseRef) error
-}
-
-// ReleaseForgetter is a release API that can forget a release. The engine
-// asks it of the host of a federation run, which removes a release by
-// applying it without resources, so that the servers hold what stops work
-// (Change.Held), and then forgets the one that holds nothing.
-type ReleaseForgetter interface {
-	// Forget removes the record of a release, its revisions with it, and
-	// deletes none of its resources: those the release still has are left
-	// without a release.
-	Forget(ctx context.Context, ref ReleaseRef) error
 }
 
 // Releases is the release API of the cluster: the releases of today's
