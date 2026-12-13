@@ -449,6 +449,11 @@ type reportBusConn struct {
 	// streamRead tells that the consumer of this server reads the telemetry
 	// stream (consumeTelemetry): the stream is there to keep a report.
 	streamRead atomic.Bool
+
+	// flush waits until the bus has taken what was published on nc; nil
+	// for nc.FlushTimeout(reportFlushTimeout). A test replaces it before
+	// the first report.
+	flush func(nc *nats.Conn) error
 }
 
 // get returns the open connection, opening it with connect when there is
@@ -514,7 +519,11 @@ func (s *Server) publishReported(msg *structs.ReportedMetrics) (handed bool, err
 	if err := nc.Publish(structs.BusReportedSubject(s.config.Region, s.config.NodeID), data); err != nil {
 		return false, fmt.Errorf("publishing the reported values: %w", err)
 	}
-	if err := nc.FlushTimeout(reportFlushTimeout); err != nil {
+	flush := s.reportBus.flush
+	if flush == nil {
+		flush = func(nc *nats.Conn) error { return nc.FlushTimeout(reportFlushTimeout) }
+	}
+	if err := flush(nc); err != nil {
 		return true, fmt.Errorf("waiting for the bus to take the reported values: %w", err)
 	}
 	return true, nil

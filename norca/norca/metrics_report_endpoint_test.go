@@ -630,6 +630,46 @@ func TestMetricsReport_NotPublishedAfterRefusal(t *testing.T) {
 	}
 }
 
+// A report the connection took, whose flush then failed, may be on the bus:
+// it is answered with 503 that says so, and its target keeps its slot, so a
+// retry within the interval is refused for the rate and not averaged with it.
+func TestMetricsReport_FlushFailedKeepsSlot(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	ep := NewMetricsEndpoint(s, nil)
+
+	nc, err := s.bus.Connect()
+	must.NoError(t, err)
+	defer nc.Close()
+	msgs := make(chan *nats.Msg, 4)
+	sub, err := nc.ChanSubscribe(structs.BusReportedSubject(s.Region(), s.config.NodeID), msgs)
+	must.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	must.NoError(t, nc.Flush())
+
+	// The bus takes the message and the confirmation does not come.
+	s.reportBus.flush = func(*nats.Conn) error { return nats.ErrTimeout }
+
+	now := time.Now()
+	var resp structs.MetricsReportResponse
+	err = ep.report(reportRequest(job, ""), &resp, now)
+	must.Eq(t, 503, reportCode(t, err))
+	must.ErrorContains(t, err, "may have been published")
+	must.Eq(t, 429, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)),
+		must.Sprint("the target of a report that may have been published keeps its slot"))
+
+	select {
+	case <-msgs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report was not published")
+	}
+}
+
 func TestReportIdentityKey(t *testing.T) {
 	ci.Parallel(t)
 
