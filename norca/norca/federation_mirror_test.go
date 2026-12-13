@@ -1234,13 +1234,18 @@ func (p staticFederationPins) PinnedFederationObjects(context.Context) ([]string
 	return p, nil
 }
 
-// A rebuild for a lost message does not cost a region the object it applied.
-// eu holds the objects of 1.1 and 1.2 and us mirrors both; eu then prunes
-// 1.1, by its own pins, while us still pins it, and us's mirror loses a
-// chunk of 1.2. A rebuild would give us only what eu holds, so the mirror is
-// kept, with 1.1 in it, and that is logged once. Once us pins 1.2, which eu
-// holds, the loss is healed: the mirror is made again and equals its source.
-// The test runs us's passes itself, with us's loop quiet.
+// A rebuild for a lost message does not cost a region the object it applied,
+// unless only the rebuild lets it apply the current version. eu holds the
+// objects of 1.1, 1.2 and 1.3, its pointer names 1.3, and us mirrors all;
+// eu then prunes 1.1, by its own pins, while us still pins it.
+//
+// us's mirror loses a chunk of 1.2: a rebuild would give us only what eu
+// holds, and us can apply 1.3 as it is, so the mirror is kept, with 1.1 in
+// it, and that is logged once with the way out. Then the mirror loses a chunk
+// of 1.3 too: us can't apply the current version, so its pin would stay on
+// 1.1 and the mirror damaged for good. The mirror is rebuilt, the loss of 1.1
+// is logged, and the mirror equals its source. The test runs us's passes
+// itself, with us's loop quiet.
 func TestFederation_HealKeepsPinnedObject(t *testing.T) {
 	regions := []string{"eu", "us"}
 	logs := newFederationLogs(regions...)
@@ -1262,18 +1267,34 @@ func TestFederation_HealKeepsPinnedObject(t *testing.T) {
 
 	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
 	must.NoError(t, err)
-	applied := structs.FederationObjectName(1, 1, pruneDigest("a"))
-	next := structs.FederationObjectName(1, 2, pruneDigest("b"))
-	appliedInfo, err := obs.PutBytes(ctx, applied, bytes.Repeat([]byte("a"), 300<<10))
-	must.NoError(t, err)
-	nextInfo, err := obs.PutBytes(ctx, next, bytes.Repeat([]byte("b"), 300<<10))
-	must.NoError(t, err)
+	put := func(version uint64, digest string) (structs.FederationPointer, *jetstream.ObjectInfo) {
+		t.Helper()
+		d := pruneDigest(digest)
+		p := structs.FederationPointer{Epoch: 1, Version: version, Digest: d, Object: structs.FederationObjectName(1, version, d)}
+		info, err := obs.PutBytes(ctx, p.Object, bytes.Repeat([]byte(digest), 300<<10))
+		must.NoError(t, err)
+		return p, info
+	}
+	applied, appliedInfo := put(1, "a")
+	_, otherInfo := put(2, "b")
+	current, currentInfo := put(3, "c")
+	pointer := putFederationPointer(t, js["eu"], current)
 	waitFederation(t, func() error {
 		us.signalFederationReconcile()
-		return mirrorEqualsSource(ctx, js["eu"], js["us"], packages)
+		if err := mirrorEqualsSource(ctx, js["eu"], js["us"], packages); err != nil {
+			return err
+		}
+		got, err := readFederationPointer(ctx, js["us"])
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(pointer, got) {
+			return fmt.Errorf("us: pointer %s", got)
+		}
+		return nil
 	})
 	quietFederationLoop(t, us)
-	us.federationPins = staticFederationPins{applied}
+	us.federationPins = staticFederationPins{applied.Object}
 	created := federationCreatedOf(t, js["us"], packages)
 
 	// eu removes 1.1 as its prune does, the chunks first; us loses a chunk
@@ -1281,10 +1302,14 @@ func TestFederation_HealKeepsPinnedObject(t *testing.T) {
 	source, err := js["eu"].Stream(ctx, packages)
 	must.NoError(t, err)
 	must.NoError(t, source.Purge(ctx, jetstream.WithPurgeSubject(federationChunkSubject(appliedInfo.NUID))))
-	must.NoError(t, source.Purge(ctx, jetstream.WithPurgeSubject(federationMetaSubject(applied))))
+	must.NoError(t, source.Purge(ctx, jetstream.WithPurgeSubject(federationMetaSubject(applied.Object))))
 	mirror, err := js["us"].Stream(ctx, packages)
 	must.NoError(t, err)
-	must.NoError(t, mirror.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], packages, federationChunkSubject(nextInfo.NUID))))
+	lose := func(info *jetstream.ObjectInfo) {
+		t.Helper()
+		must.NoError(t, mirror.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], packages, federationChunkSubject(info.NUID))))
+	}
+	lose(otherInfo)
 
 	pass := func() {
 		t.Helper()
@@ -1293,29 +1318,36 @@ func TestFederation_HealKeepsPinnedObject(t *testing.T) {
 	held := func() []string {
 		return logs.lines("us", "[WARN]", "it is kept as it is, since a rebuild would drop a package object", "stream="+packages+" ")
 	}
+	dropped := func() []string {
+		return logs.lines("us", "[WARN]", "the rebuild drops a package object this region keeps", "stream="+packages+" ")
+	}
 	for range federationLossPasses + 2 {
 		pass()
 	}
 	must.Eq(t, created, federationCreatedOf(t, js["us"], packages), must.Sprint("us rebuilt the mirror and dropped the object it pins"))
-	_, err = readFederationObject(ctx, js["us"], applied)
+	_, err = readFederationObject(ctx, js["us"], applied.Object)
 	must.NoError(t, err)
 	must.SliceLen(t, 1, held())
-	must.StrContains(t, held()[0], applied)
+	must.StrContains(t, held()[0], applied.Object)
+	must.StrContains(t, held()[0], "publish a new version")
 	_, heals := federationLossWarns(logs, "us", packages)
 	must.Zero(t, heals)
 
-	// us applied 1.2: nothing it keeps is only here, and the loss heals.
-	us.federationPins = staticFederationPins{next}
+	// The current version is damaged too: only a rebuild lets us apply it.
+	lose(currentInfo)
 	for range federationLossPasses {
 		pass()
 	}
 	_, heals = federationLossWarns(logs, "us", packages)
-	must.Eq(t, 1, heals)
+	must.Eq(t, 1, heals, must.Sprint("us keeps a mirror on which it can't apply the current version"))
+	must.SliceLen(t, 1, dropped())
+	must.StrContains(t, dropped()[0], applied.Object)
+	must.StrContains(t, dropped()[0], "publish a new version")
 	waitFederation(t, func() error {
 		return mirrorEqualsSource(ctx, js["eu"], js["us"], packages)
 	})
 	must.NotEq(t, created, federationCreatedOf(t, js["us"], packages))
-	_, err = readFederationObject(ctx, js["us"], next)
+	_, err = readFederationObject(ctx, js["us"], current.Object)
 	must.NoError(t, err)
 	must.SliceLen(t, 1, held())
 }

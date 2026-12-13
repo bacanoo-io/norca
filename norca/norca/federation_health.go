@@ -337,9 +337,11 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 // lossHeld records that the mirror of stream, which lacks missing messages
 // its source holds, is not rebuilt, because it holds the objects only, which
 // the region's prune keeps and its source holds no more
-// (federationObjectsOnlyHere): a rebuild would drop them. It is logged at
-// Warn once per change of those objects, with what ends it (logger carries
-// the source region). The next call of loss, for a pass that finds no loss or
+// (federationObjectsOnlyHere): a rebuild would drop them, and the object of
+// current is whole on the mirror, so the region can apply the current version
+// without one (federationCurrentDamaged). It is logged at Warn once per
+// change of those objects, with what ends it (logger carries the source
+// region). The next call of loss, for a pass that finds no loss or
 // a loss that no such object stands against, clears it, so it is logged
 // again when it comes back.
 func (h *federationHealth) lossHeld(logger log.Logger, stream string, only []string, missing int) {
@@ -358,8 +360,8 @@ func (h *federationHealth) lossHeld(logger log.Logger, stream string, only []str
 	logger.Warn("federation: the mirror lacks messages its source holds; it is kept as it is, "+
 		"since a rebuild would drop a package object this region keeps and its source holds no more",
 		"stream", stream, "missing", missing, "objects", only,
-		"remedy", "the mirror is rebuilt once this region has applied a version whose object its source holds; "+
-			"until then a version this mirror holds in part can't be applied here")
+		"remedy", "apply the current version in this region: its pin then moves to an object the source holds, "+
+			"and the mirror is rebuilt; publish a new version if the current one can't be applied here")
 }
 
 // rebuilt records that the mirror of stream was deleted at now to be rebuilt
@@ -532,6 +534,9 @@ type federationKeepView struct {
 	// keep names the objects of fed-packages the prune of the region always
 	// keeps: the one its key current names and its pins.
 	keep []string
+	// current names the object the key current of the region's copy of
+	// fed-config names, "" for none.
+	current string
 	// nuids maps the name of each object of fed-packages whose meta the
 	// mirror holds to the NUID that names the subject of its chunks.
 	nuids map[string]string
@@ -566,6 +571,25 @@ func federationObjectsOnlyHere(src, mirrored map[string]uint64, view federationK
 	}
 	slices.Sort(only)
 	return slices.Compact(only)
+}
+
+// federationCurrentDamaged reports whether one of missing, the subjects a
+// mirror of fed-packages lacks, belongs to the object the region's key
+// current names (view.current): its meta, or a chunk under the NUID the meta
+// on the mirror records. The region can't apply the current version from
+// such a mirror, so its pin can't move by itself.
+func federationCurrentDamaged(missing []string, view federationKeepView) bool {
+	if view.current == "" {
+		return false
+	}
+	meta := federationMetaSubject(view.current)
+	var chunks string
+	if nuid, ok := view.nuids[view.current]; ok {
+		chunks = federationChunkSubject(nuid)
+	}
+	return slices.ContainsFunc(missing, func(subject string) bool {
+		return subject == meta || chunks != "" && subject == chunks
+	})
 }
 
 // federationLossKept returns the subjects of missing that the mirror of
@@ -721,6 +745,7 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 				return view, err
 			}
 			view.keep = append(view.keep, current)
+			view.current = current
 		}
 		view.nuids = map[string]string{}
 		for subject := range mirrored {
@@ -772,7 +797,12 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 // object of current) while its source holds it no more is not rebuilt, since
 // the rebuild would drop that object (federationObjectsOnlyHere): the loss is
 // logged once (federationHealth.lossHeld) and stays until the region has
-// applied a version whose object the source holds.
+// applied a version whose object the source holds. That holds only while the
+// region can apply the current version from the mirror as it is. When the
+// mirror lacks a message of the object of current
+// (federationCurrentDamaged), the region's pin can't move by itself, so the
+// mirror is rebuilt all the same and the objects the rebuild drops are logged
+// at Warn.
 //
 // A mirror with a lost message is rebuilt (deleted, then made again from the
 // first sequence by createFederationMirror, with the replicas it is given and
@@ -848,9 +878,16 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 		return nil
 	}
 	// A rebuild gives the mirror only what its source holds: it must not
-	// cost the region the object it applied and may heal from.
+	// cost the region the object it applied and may heal from, as long as
+	// the region can apply the current version from the mirror as it is.
+	// When the object of current is what the mirror lacks, the region can't:
+	// its pin would stay where it is and the mirror damaged until a later
+	// version arrives whole, so the rebuild goes ahead and says what it
+	// drops.
+	var only []string
 	if spec.Name == bus.FederationPackagesStream {
-		if only := federationObjectsOnlyHere(src.State.Subjects, mirror.State.Subjects, view); len(only) > 0 {
+		only = federationObjectsOnlyHere(src.State.Subjects, mirror.State.Subjects, view)
+		if len(only) > 0 && !federationCurrentDamaged(missing, view) {
 			s.federation.health.lossHeld(logger, spec.Name, only, len(missing))
 			return nil
 		}
@@ -859,6 +896,13 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 	s.federation.health.noteHeal(spec.Name, federationHealedAt(logger, mirror), now)
 	if !s.federation.health.loss(logger, spec.Name, missing, now) {
 		return nil
+	}
+	if len(only) > 0 {
+		logger.Warn("federation: the rebuild drops a package object this region keeps and its source holds no more: "+
+			"the mirror lacks messages of the current version, which this region can apply only from a rebuilt mirror",
+			"stream", spec.Name, "objects", only,
+			"remedy", "the heal of drift can't apply a dropped object again: apply the current version in this region, "+
+				"which moves its pin; publish a new version if the current one can't be applied here")
 	}
 	if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
 		return fmt.Errorf("deleting the federation mirror %s to rebuild it, the next pass tries again: %w", spec.Name, err)

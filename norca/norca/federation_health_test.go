@@ -300,6 +300,30 @@ func TestFederationHealth_LossHeld(t *testing.T) {
 	must.True(t, h.loss(logger, stream, missing, t0.Add(3*time.Second)))
 }
 
+// The mirror is damaged in the current version when it lacks the meta of the
+// object current names, or a chunk under the NUID its meta records.
+func TestFederationCurrentDamaged(t *testing.T) {
+	ci.Parallel(t)
+
+	view := federationKeepView{current: "current", nuids: map[string]string{"current": "nc", "other": "no"}}
+	for _, tc := range []struct {
+		name    string
+		view    federationKeepView
+		missing []string
+		want    bool
+	}{
+		{name: "a chunk of current", view: view, missing: []string{federationChunkSubject("no"), federationChunkSubject("nc")}, want: true},
+		{name: "the meta of current", view: view, missing: []string{federationMetaSubject("current")}, want: true},
+		{name: "another object", view: view, missing: []string{federationChunkSubject("no"), federationMetaSubject("other")}},
+		{name: "no current", view: federationKeepView{nuids: view.nuids}, missing: []string{federationChunkSubject("nc"), federationMetaSubject("")}},
+		{name: "nothing missing", view: view},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, federationCurrentDamaged(tc.missing, tc.view))
+		})
+	}
+}
+
 // The objects only the mirror holds are those the region keeps whose meta,
 // or some chunk, the source holds no more.
 func TestFederationObjectsOnlyHere(t *testing.T) {
