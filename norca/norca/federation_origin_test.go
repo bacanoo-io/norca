@@ -1619,9 +1619,9 @@ func (f *moveBackFederation) waitRaised(t *testing.T) structs.FederationPointer 
 // startMoveBack starts eu, us and ap with the origin eu and moves the origin
 // to us while the copy of us is held at 1.3, as in
 // TestFederationOrigin_GateWaitsForVersion: eu publishes 1.1 to 1.3, us takes
-// over and promotes its copy to 2.3, eu publishes 1.4 and 1.5, then eu and
-// ap name us too. eu keeps its sources and logs that us is behind; ap mirrors
-// us.
+// over and promotes its copy to 2.3, eu publishes 1.4 and 1.5, which reach
+// ap, then eu and ap name us too. eu keeps its sources and ap its mirrors of
+// eu, at 1.5, and both log that us is behind.
 func startMoveBack(t *testing.T) *moveBackFederation {
 	t.Helper()
 	regions := []string{"eu", "us", "ap"}
@@ -1662,6 +1662,11 @@ func startMoveBack(t *testing.T) *moveBackFederation {
 	// eu, still its own origin, publishes 1.4 and 1.5, then names us: us is
 	// behind, so eu keeps its sources and says why.
 	publish("eu", 1, 4, 5)
+	f.waitPointer(t, f.last, "ap")
+	waitFederation(t, func() error {
+		_, err := readFederationObject(t.Context(), f.js["ap"], f.last.Object)
+		return err
+	})
 	f.moveOrigin(t, "eu", "us")
 	f.moveOrigin(t, "ap", "us")
 	waitFederation(t, func() error {
@@ -1673,8 +1678,19 @@ func startMoveBack(t *testing.T) *moveBackFederation {
 		}
 		return errors.New("eu logged no error for the version of us")
 	})
-	f.waitMirrorsOf(t, "us", "ap")
-	f.waitPointer(t, promoted, "ap")
+	// ap holds 1.5 too, which us lacks: it keeps its mirrors of eu.
+	waitFederation(t, func() error {
+		if len(logs.lines("ap", "[ERROR]", staleMirrorBehindLogMessage)) > 0 {
+			return nil
+		}
+		if prefix, _, err := mirrorOf(t.Context(), f.js["ap"], bus.FederationConfigStream); err == nil && prefix != "$JS.fed-eu.API" {
+			return errors.New("ap replaced its copy at version 5 with that of us at version 3")
+		}
+		return errors.New("ap logged no error for the version of us")
+	})
+	waitFederationPasses(t, f.servers["ap"], 2)
+	f.waitMirrorsOf(t, "eu", "ap")
+	f.waitPointer(t, f.last, "ap")
 	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
 		stream, err := f.js["eu"].Stream(t.Context(), name)
 		must.NoError(t, err)
@@ -1715,6 +1731,130 @@ func mustNoPromotionEvent(t *testing.T, sub *stream.Subscription, d time.Duratio
 			}
 		}
 	}
+}
+
+// staleMirrorLineageLogMessage is the constant message of a spoke that keeps
+// its mirrors of the old origin because the new origin holds another
+// federation lineage.
+const staleMirrorLineageLogMessage = "the new origin holds another federation lineage, keeping the mirrors of the old origin"
+
+// staleMirrorBehindLogMessage is the constant message a spoke logs while the
+// new origin's version is below the version of its own copy.
+const staleMirrorBehindLogMessage = "federation: the new origin is at a version below this region's copy: " +
+	"publish on the new origin until it reaches this region's version, or move the origin to the region whose copy is the newest"
+
+// A spoke whose block names an origin that made a config of its own keeps
+// its mirrors of the old origin: us never mirrored eu and holds fresh, empty
+// sources with a lineage of its own, and its durables for ap exist. ap, at
+// 1.3 with the objects, names us by mistake (or after a move to a region that
+// lost its store): it keeps its copy, the pointer and the objects, and logs
+// once, at error level, that us holds another lineage, naming both.
+func TestFederationOrigin_SpokeKeepsMirrorOfOtherLineage(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	logs := newFederationLogs(regions...)
+	p := newFederationPKI(t)
+	eu := startFederationServer(t, p, "eu", &config.FederationConfig{Origin: "eu", Regions: regions}, logs.capture)
+	ap := startFederationServer(t, p, "ap", &config.FederationConfig{Origin: "eu", Regions: regions}, logs.capture)
+	us := startFederationServer(t, p, "us", &config.FederationConfig{Origin: "us", Regions: regions}, logs.capture)
+	TestJoin(t, eu, ap, us)
+	servers := map[string]*Server{"eu": eu, "us": us, "ap": ap}
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationSources(t, js["eu"])
+	waitFederationSources(t, js["us"])
+
+	var last structs.FederationPointer
+	for range 3 {
+		last = writeFederationVersion(t, js["eu"])
+	}
+	lastRaw, err := json.Marshal(last)
+	must.NoError(t, err)
+	moved := []string{bus.FederationPackagesStream, bus.FederationConfigStream}
+	created := map[string]time.Time{}
+	waitFederation(t, func() error {
+		for _, name := range moved {
+			prefix, at, err := mirrorOf(ctx, js["ap"], name)
+			if err != nil {
+				return fmt.Errorf("ap: %w", err)
+			}
+			if prefix != "$JS.fed-eu.API" {
+				return fmt.Errorf("ap: %s mirrors %s", name, prefix)
+			}
+			created[name] = at
+		}
+		got, err := readFederationPointer(ctx, js["ap"])
+		if err != nil {
+			return fmt.Errorf("ap: %w", err)
+		}
+		if !bytes.Equal(lastRaw, got) {
+			return fmt.Errorf("ap: pointer %s, want %s", got, lastRaw)
+		}
+		_, err = readFederationObject(ctx, js["ap"], last.Object)
+		return err
+	})
+	euLineage, usLineage := federationLineageOf(t, js["eu"]), federationLineageOf(t, js["us"])
+	must.NotEq(t, euLineage, usLineage)
+
+	// ap names us. Either it logs why it keeps its mirrors, or it made them
+	// again as mirrors of us.
+	cfg := ap.GetConfig().Copy()
+	cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
+	must.NoError(t, ap.Reload(cfg))
+	waitFederation(t, func() error {
+		if len(logs.lines("ap", "[ERROR]", staleMirrorLineageLogMessage)) > 0 {
+			return nil
+		}
+		if prefix, _, err := mirrorOf(ctx, js["ap"], bus.FederationConfigStream); err == nil && prefix == "$JS.fed-us.API" {
+			return nil
+		}
+		return errors.New("ap neither kept its mirrors with a reason nor replaced them")
+	})
+	waitFederationPasses(t, ap, 3)
+
+	for _, name := range moved {
+		prefix, at, err := mirrorOf(ctx, js["ap"], name)
+		must.NoError(t, err)
+		must.Eq(t, "$JS.fed-eu.API", prefix, must.Sprintf("ap replaced its copy of %s with the empty one of us", name))
+		must.Eq(t, created[name], at, must.Sprintf("ap made %s again", name))
+	}
+	got, err := readFederationPointer(ctx, js["ap"])
+	must.NoError(t, err)
+	must.Eq(t, lastRaw, got)
+	_, err = readFederationObject(ctx, js["ap"], last.Object)
+	must.NoError(t, err)
+	lines := logs.lines("ap", "[ERROR]", staleMirrorLineageLogMessage)
+	must.SliceLen(t, 1, lines, must.Sprint("ap logs the other lineage once"))
+	for _, field := range []string{"origin=us", "origin_lineage=" + usLineage, " lineage=" + euLineage} {
+		must.StrContains(t, lines[0], field)
+	}
+}
+
+// A spoke keeps its mirrors of the old origin while the new origin is behind
+// its copy, as the old origin keeps its sources: ap holds 1.5 with its
+// object, us promoted 1.3 to 2.3. ap logs once that us is at version 3 below
+// its 5. Two publishes on us take it to 2.5: eu discards its sources, ap
+// replaces its mirrors, and both hold the pointer of us and its object.
+func TestFederationOrigin_SpokeWaitsForVersion(t *testing.T) {
+	f := startMoveBack(t)
+	ctx := t.Context()
+	behindLines := f.logs.lines("ap", "[ERROR]", staleMirrorBehindLogMessage)
+	must.SliceLen(t, 1, behindLines)
+	behindFields(t, behindLines[0], "us", 3, 5)
+	_, err := readFederationObject(ctx, f.js["ap"], f.last.Object)
+	must.NoError(t, err)
+
+	var last structs.FederationPointer
+	for _, want := range []uint64{4, 5} {
+		last = writeFederationVersion(t, f.js["us"])
+		must.Eq(t, structs.FederationPair{Epoch: 2, Version: want}, structs.FederationPair{Epoch: last.Epoch, Version: last.Version})
+	}
+	f.waitMirrorsOf(t, "us", "eu", "ap")
+	f.waitPointer(t, last, "eu", "ap")
+	waitFederation(t, func() error {
+		_, err := readFederationObject(ctx, f.js["ap"], last.Object)
+		return err
+	})
+	must.SliceLen(t, 1, f.logs.lines("ap", "[ERROR]", staleMirrorBehindLogMessage))
 }
 
 // The origin moves back to an old origin that kept its sources: eu, at 1.5,

@@ -694,6 +694,15 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // stale mirror stays as the region's copy: after an origin moves, the new
 // origin has the durable only once it has promoted its own copy.
 //
+// A mirror of the packages or the config that follows another domain is the
+// copy a spoke has of the old origin. It may be the only copy of the
+// versions it holds, so it is replaced under the gate of the sources of an
+// old origin (oldOriginMayDiscard), not as soon as the durable can be reset:
+// the new origin must report the lineage of the copy, an epoch above its
+// pair and a version at least its version. A new origin that made a config
+// of its own, or promoted a copy that was behind this one, leaves the mirror
+// in place, with the reason logged once.
+//
 // A source of the packages or the config found here is that of an old origin,
 // which discards its sources and mirrors the new one once the new origin has
 // promoted its own copy, and not before (oldOriginMayDiscard): its sources may
@@ -730,7 +739,12 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 		oldSource = stale == nil
 	}
 
-	if oldSource {
+	// The copy of the packages or the config that another origin left here,
+	// its source or a mirror of it, goes only for a new origin that holds
+	// what the copy holds.
+	otherOrigin := oldSource ||
+		stale != nil && isFederationOriginStream(spec.Name) && !federationMirrorFollows(stale, spec.SourceRegion)
+	if otherOrigin {
 		discard, err := s.oldOriginMayDiscard(ctx, js, spec.SourceRegion, pass)
 		if err != nil || !discard {
 			return err
@@ -1150,8 +1164,9 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 	return federationProbeOutcome(err)
 }
 
-// oldOriginMayDiscard is the gate of the sources of the packages and the
-// config of an old origin: a region whose KV_fed-config is a source while its
+// oldOriginMayDiscard is the gate of the copy of the packages and the config
+// that another origin left in this region. First of all that is the sources
+// of an old origin: a region whose KV_fed-config is a source while its
 // block names another origin, newOrigin. It reports whether they may be
 // discarded for mirrors of the new origin, which is so only when all hold:
 //
@@ -1195,10 +1210,17 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // with another lineage (naming both), without an epoch or with one that is
 // not above, with a version that does not parse, or with one below this
 // region's (naming the version to publish up to on the new origin), at debug
-// level when it is not reachable. An error or no answer never discards. A
-// region whose KV_fed-config is a mirror already, or missing, is no old
-// origin: the gate of the mirrors decides (federationPass.sourceReady). The
-// answer holds for the rest of the pass, so the packages and the config go
+// level when it is not reachable. An error or no answer never discards.
+//
+// A spoke whose block names a new origin asks the same gate for the mirrors
+// it has of the old origin (ensureFederationMirror): its KV_fed-config is a
+// mirror that follows another domain than the new origin's, and its own pair
+// and lineage are those of that copy. The messages then name the mirrors of
+// the old origin. A copy without a pair, no pointer and no history entry,
+// holds no version the new origin could lack, and a config that is missing
+// or follows the new origin already is no copy of another origin: for those
+// the gate of the mirrors decides (federationPass.sourceReady). The answer
+// holds for the rest of the pass, so the packages and the config go
 // together.
 func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream, newOrigin string, pass *federationPass) (bool, error) {
 	if pass.discardOld != nil {
@@ -1248,7 +1270,11 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 		return pass.sourceReady(ctx, newOrigin), nil
 	case err != nil:
 		return false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
-	case configStream.CachedInfo().Config.Mirror != nil:
+	}
+	// A config that is a mirror is the copy of a spoke.
+	mirror := configStream.CachedInfo().Config.Mirror
+	if federationMirrorFollows(mirror, newOrigin) {
+		s.noteOldOriginState("")
 		return pass.sourceReady(ctx, newOrigin), nil
 	}
 	lineage, err := federationLineage(ctx, configStream)
@@ -1259,7 +1285,14 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if err != nil {
 		return false, err
 	}
+	if mirror != nil && ownPair == (structs.FederationPair{}) {
+		// The copy of a spoke without a version: nothing the new origin
+		// could lack.
+		s.noteOldOriginState("")
+		return pass.sourceReady(ctx, newOrigin), nil
+	}
 	own, ownVersion := ownPair.Epoch, ownPair.Version
+	gate := federationCopyGate{logger: s.logger, spoke: mirror != nil, origin: newOrigin}
 
 	name := bus.FederationCapacityStream(newOrigin)
 	info, err := federationStreamInfo(ctx, js, newOrigin, name)
@@ -1269,50 +1302,41 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 		if federationNoAnswer(err) || errors.Is(err, jetstream.ErrStreamNotFound) {
 			pass.ready[newOrigin] = false
 		}
-		if s.noteOldOriginState("unreachable/" + newOrigin) {
-			s.logger.Debug("federation: the new origin is not reachable, keeping the sources of the old origin",
-				"origin", newOrigin, "error", err)
+		if s.noteOldOriginState(gate.state("unreachable")) {
+			gate.unreachable(err)
 		}
 		return false, nil
 	}
 	pass.ready[newOrigin] = true
 	meta := info.Config.Metadata
 	if theirs := meta[bus.MetaFederationLineage]; lineage == "" || theirs != lineage {
-		if s.noteOldOriginState(fmt.Sprintf("lineage/%s/%q/%q", newOrigin, theirs, lineage)) {
-			s.logger.Error("federation: the new origin holds another federation lineage, keeping the sources of the old origin",
-				"origin", newOrigin, "origin_lineage", theirs, "lineage", lineage)
+		if s.noteOldOriginState(gate.state(fmt.Sprintf("lineage/%q/%q", theirs, lineage))) {
+			gate.otherLineage(theirs, lineage)
 		}
 		return false, nil
 	}
 	recorded := meta[bus.MetaFederationEpoch]
 	epoch, ok, err := federationMetaEpoch(name, meta, bus.MetaFederationEpoch)
 	if err != nil || !ok || epoch <= own {
-		if s.noteOldOriginState(fmt.Sprintf("epoch/%s/%q/%d", newOrigin, recorded, own)) {
-			args := []any{"origin", newOrigin, "origin_epoch", recorded, "epoch", own}
-			if err != nil {
-				args = append(args, "error", err)
-			}
-			s.logger.Error("federation: the new origin has not promoted the config above the epoch of this region, "+
-				"keeping the sources of the old origin", args...)
+		if s.noteOldOriginState(gate.state(fmt.Sprintf("epoch/%q/%d", recorded, own))) {
+			gate.epochNotAbove(recorded, own, err)
 		}
 		return false, nil
 	}
 
-	// No version is a new origin without a valid pointer: version 0.
+	// No version is a new origin without a valid pointer, or without the
+	// object of its pointer: version 0.
 	recordedVersion := meta[bus.MetaFederationVersion]
 	version, _, err := federationMetaEpoch(name, meta, bus.MetaFederationVersion)
 	if err != nil {
-		if s.noteOldOriginState(fmt.Sprintf("version/%s/%q", newOrigin, recordedVersion)) {
-			s.logger.Error("federation: the version the new origin reports does not parse, keeping the sources of the old origin",
-				"origin", newOrigin, "origin_version", recordedVersion, "version", ownVersion, "error", err)
+		if s.noteOldOriginState(gate.state(fmt.Sprintf("version/%q", recordedVersion))) {
+			gate.versionInvalid(recordedVersion, ownVersion, err)
 		}
 		return false, nil
 	}
 	if version < ownVersion {
-		if s.noteOldOriginState(fmt.Sprintf("behind/%s/%d/%d", newOrigin, version, ownVersion)) {
-			s.logger.Error("federation: the new origin is at a version below this region's: "+
-				"publish on the new origin until it reaches this region's version",
-				"origin", newOrigin, "origin_epoch", epoch, "origin_version", version, "epoch", own, "version", ownVersion)
+		if s.noteOldOriginState(gate.state(fmt.Sprintf("behind/%d/%d", version, ownVersion))) {
+			gate.behind(structs.FederationPair{Epoch: epoch, Version: version}, ownPair)
 		}
 		return false, nil
 	}
@@ -1320,9 +1344,107 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	return true, nil
 }
 
-// noteOldOriginState records what the new origin answered an old origin that
-// keeps its sources, "" once it discards them, and reports whether that
-// changed: only a change is logged.
+// federationMirrorFollows reports whether mirror, the mirror of a stream of
+// this region, follows a stream in the domain of region. A nil mirror, that
+// of a source, follows none.
+func federationMirrorFollows(mirror *jetstream.StreamSource, region string) bool {
+	return mirror != nil && mirror.External != nil &&
+		mirror.External.APIPrefix == "$JS."+bus.FederationDomain(region)+".API"
+}
+
+// federationCopyGate logs why a region keeps its copy of the packages and
+// the config when its block names the new origin (oldOriginMayDiscard): the
+// sources of an old origin, or the mirrors a spoke has of the old origin
+// (spoke). Each message is a constant, one per reason and kind of copy.
+type federationCopyGate struct {
+	logger log.Logger
+	spoke  bool
+	origin string
+}
+
+// state is the key of a reason for noteOldOriginState: it names the kind of
+// the copy and the new origin beside what the new origin answered.
+func (g federationCopyGate) state(reason string) string {
+	kind := "sources"
+	if g.spoke {
+		kind = "mirrors"
+	}
+	return kind + "/" + g.origin + "/" + reason
+}
+
+// unreachable logs, at debug level, that the new origin did not answer.
+func (g federationCopyGate) unreachable(err error) {
+	if g.spoke {
+		g.logger.Debug("federation: the new origin is not reachable, keeping the mirrors of the old origin",
+			"origin", g.origin, "error", err)
+		return
+	}
+	g.logger.Debug("federation: the new origin is not reachable, keeping the sources of the old origin",
+		"origin", g.origin, "error", err)
+}
+
+// otherLineage logs that the new origin reports the lineage theirs, not the
+// lineage of this region's copy.
+func (g federationCopyGate) otherLineage(theirs, lineage string) {
+	if g.spoke {
+		g.logger.Error("federation: the new origin holds another federation lineage, keeping the mirrors of the old origin",
+			"origin", g.origin, "origin_lineage", theirs, "lineage", lineage,
+			"remedy", "name the origin whose config this region mirrors; to take the config of the new origin instead, "+
+				"delete the streams "+bus.FederationConfigStream+" and "+bus.FederationPackagesStream+" of this region")
+		return
+	}
+	g.logger.Error("federation: the new origin holds another federation lineage, keeping the sources of the old origin",
+		"origin", g.origin, "origin_lineage", theirs, "lineage", lineage)
+}
+
+// epochNotAbove logs that the new origin records no epoch, one that does not
+// parse (err) or one not above own, the epoch of this region's copy.
+func (g federationCopyGate) epochNotAbove(recorded string, own uint64, err error) {
+	args := []any{"origin", g.origin, "origin_epoch", recorded, "epoch", own}
+	if err != nil {
+		args = append(args, "error", err)
+	}
+	if g.spoke {
+		g.logger.Error("federation: the new origin has not promoted the config above the epoch of this region's copy, "+
+			"keeping the mirrors of the old origin", args...)
+		return
+	}
+	g.logger.Error("federation: the new origin has not promoted the config above the epoch of this region, "+
+		"keeping the sources of the old origin", args...)
+}
+
+// versionInvalid logs that the version the new origin reports does not
+// parse.
+func (g federationCopyGate) versionInvalid(recorded string, own uint64, err error) {
+	if g.spoke {
+		g.logger.Error("federation: the version the new origin reports does not parse, keeping the mirrors of the old origin",
+			"origin", g.origin, "origin_version", recorded, "version", own, "error", err)
+		return
+	}
+	g.logger.Error("federation: the version the new origin reports does not parse, keeping the sources of the old origin",
+		"origin", g.origin, "origin_version", recorded, "version", own, "error", err)
+}
+
+// behind logs that the new origin, at theirs, is at a version below that of
+// own, the pair of this region's copy, with what to do about it.
+func (g federationCopyGate) behind(theirs, own structs.FederationPair) {
+	if g.spoke {
+		g.logger.Error("federation: the new origin is at a version below this region's copy: "+
+			"publish on the new origin until it reaches this region's version, or move the origin to the region whose copy is the newest",
+			"origin", g.origin, "origin_epoch", theirs.Epoch, "origin_version", theirs.Version,
+			"epoch", own.Epoch, "version", own.Version)
+		return
+	}
+	g.logger.Error("federation: the new origin is at a version below this region's: "+
+		"publish on the new origin until it reaches this region's version",
+		"origin", g.origin, "origin_epoch", theirs.Epoch, "origin_version", theirs.Version,
+		"epoch", own.Epoch, "version", own.Version)
+}
+
+// noteOldOriginState records what the new origin answered a region that
+// keeps the copy another origin left (the sources of an old origin, the
+// mirrors of a spoke; federationCopyGate.state), "" once it discards them,
+// and reports whether that changed: only a change is logged.
 func (s *Server) noteOldOriginState(state string) bool {
 	prev := s.federation.oldOriginState.Swap(&state)
 	if prev == nil {
