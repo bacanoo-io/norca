@@ -5,12 +5,14 @@ package autoscaler
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/autoscaler/sdk"
+	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test/must"
@@ -889,4 +891,62 @@ func TestUsageAPM_History(t *testing.T) {
 	c.setActive(true, 5*time.Minute, now)
 	_, err = apm.Query(MetricCPU, sdk.TimeRange{From: now.Add(-time.Hour), To: now})
 	must.ErrorIs(t, err, ErrInsufficientData)
+}
+
+// A value that would make the sum of its bucket not finite is left out, as
+// the metrics store leaves it out of its window: the average of the bucket
+// stays a number. One value with more than one sample can do it alone.
+func TestUsageCollector_AppSumOverflow(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	clock.Advance(time.Minute)
+	key := webKey("api")
+	huge := math.MaxFloat64 / 1.5
+	record := func(name string, avg float64, samples int) {
+		c.record(clock.Now(), appReport("api", "web", 1, 50,
+			map[string]structs.AppUsageValue{name: {Avg: avg, Max: avg, Samples: samples}}))
+	}
+
+	record("inflight", huge, 1)
+	record("inflight", huge, 1)
+	// Alone in its ring: nothing is kept of it.
+	record("alone", huge, 2)
+
+	from, to := clock.Now().Add(-time.Minute), clock.Now()
+	agg, err := c.queryApp(clock.Now(), key, "inflight", from, to)
+	must.NoError(t, err)
+	must.Eq(t, huge, agg.avg)
+	_, err = c.queryApp(clock.Now(), key, "alone", from, to)
+	must.ErrorIs(t, err, errNoUsage)
+
+	// A reported value is one sample: two of them overflow the same way.
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), time.Minute, map[string]float64{"queue_depth": huge}))
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), time.Minute, map[string]float64{"queue_depth": huge}))
+	rep, err := c.queryReported(clock.Now(), key, "queue_depth", 10*time.Second, 0, from, to)
+	must.NoError(t, err)
+	must.Eq(t, huge, rep.avg)
+}
+
+// The samples of an application value are what a client says: one value
+// counts with at most metricsstore.MaxAppSamples, so a node cannot outweigh
+// every other node of the group with a number.
+func TestUsageCollector_AppSamplesCap(t *testing.T) {
+	ci.Parallel(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, time.Minute, clock.Now())
+	clock.Advance(time.Minute)
+
+	c.record(clock.Now(), appReport("api", "web", 1, 50,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 0, Max: 0, Samples: math.MaxInt}}))
+	c.record(clock.Now(), appReport("api", "web", 1, 50,
+		map[string]structs.AppUsageValue{"inflight": {Avg: 100, Max: 100, Samples: metricsstore.MaxAppSamples}}))
+
+	agg, err := c.queryApp(clock.Now(), webKey("api"), "inflight", clock.Now().Add(-time.Minute), clock.Now())
+	must.NoError(t, err)
+	must.Eq(t, 50.0, agg.avg)
 }

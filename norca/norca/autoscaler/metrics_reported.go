@@ -171,8 +171,8 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 
 // putReported adds one reported value to its ring, taken at takenAt with the
 // time to live it asked for, and reports whether it was added. A name that is
-// not valid, a value that is not a number and a name beyond the limit per
-// group are left out; at the limit the rings of names without a bucket since
+// not valid, a value that is not a number or would make the sum of its bucket
+// not finite, and a name beyond the limit per group are left out; at the limit the rings of names without a bucket since
 // cutoff (Unix nanoseconds) are freed first.
 func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v structs.AppUsageValue, takenAt time.Time, ttl time.Duration) bool {
 	if !structs.ValidAppMetricName(name) ||
@@ -189,15 +189,18 @@ func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v stru
 			}
 		}
 		ring = &reportedRing{}
+	}
+	// A bucket that holds newer data, or whose sum would not be finite with
+	// the value, does not take it; a new ring that took nothing is not kept.
+	if !ring.add(slot, start, v) {
+		return false
+	}
+	if !ok {
 		if gu.reported == nil {
 			gu.reported = map[string]*reportedRing{}
 		}
 		gu.reported[name] = ring
 	}
-	if ring.buckets[slot].start > start {
-		return false
-	}
-	ring.add(slot, start, v)
 	if takenAt.After(ring.lastAt) {
 		ring.lastAt, ring.lastTTL = takenAt, ttl
 	}

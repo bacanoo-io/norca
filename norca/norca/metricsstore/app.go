@@ -84,6 +84,13 @@ func (s *Store) reportedIndex(gs *groupSeries, w *window) nameIndex {
 	return nameIndex{names: &gs.reported, count: &s.reportedNames, values: &w.reported}
 }
 
+// MaxAppSamples is the most samples one application value of a report counts
+// with, in a window of the store and in a bucket of the autoscaler. The
+// number comes from a client: far more than the allocations of a node can
+// read in a report interval, it keeps one report from outweighing those of
+// every other node of the group.
+const MaxAppSamples = 1 << 20
+
 // appWindow combines the values of an application value in one sample
 // interval: the average weighted by the samples, the largest maximum.
 type appWindow struct {
@@ -214,7 +221,7 @@ func usableApp(v structs.AppUsageValue) bool {
 // name that stopped reporting (evictStaleNameLocked), or else is dropped
 // (DroppedNames); a name that does not fit under max_series is dropped
 // (DroppedScaledSeries). A value that would make the sum of its window not
-// finite is left out.
+// finite is left out, and a value counts with at most MaxAppSamples samples.
 func (s *Store) ingestAppLocked(gs *groupSeries, w *window, start int64, values map[string]structs.AppUsageValue, base int) bool {
 	return s.ingestNamesLocked(s.appIndex(gs, w), start, values, base)
 }
@@ -239,6 +246,7 @@ func (s *Store) ingestNamesLocked(idx nameIndex, start int64, values map[string]
 	stored := false
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		v := values[name]
+		v.Samples = min(v.Samples, MaxAppSamples)
 		if !structs.ValidAppMetricName(name) || !usableApp(v) || !(*idx.values)[name].fits(v) {
 			continue
 		}

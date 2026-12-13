@@ -72,6 +72,24 @@ func TestStore_AppSeries(t *testing.T) {
 	must.Eq(t, 10.0, cpu[0].Avg)
 }
 
+// The samples of an application value are what a client says: one value
+// counts with at most MaxAppSamples in its window.
+func TestStore_AppSamplesCap(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(appReport("api", 1, appVals(0, 0, math.MaxInt)), base.Add(time.Second))
+	s.Ingest(appReport("api", 1, appVals(100, 100, MaxAppSamples)), base.Add(11*time.Second))
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+
+	pts, _, err := s.Query(web, AppMetric("inflight"), base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, pts)
+	must.Eq(t, 50.0, pts[0].Avg)
+}
+
 // A value whose window sum would not be finite is left out of the window:
 // two reports near the largest number, or one with more than one sample, keep
 // the point finite. The same holds for reported values and for the values of

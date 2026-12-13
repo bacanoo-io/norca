@@ -121,21 +121,33 @@ type valueRing struct {
 }
 
 // add adds the reads of one report to the bucket at slot, which starts at
-// start. A bucket that already holds newer data is left alone.
-func (r *valueRing) add(slot, start int64, v structs.AppUsageValue) {
+// start, and reports whether it did. A bucket that already holds newer data
+// is left alone. The samples are what a client says: a value counts with at
+// most metricsstore.MaxAppSamples of them, and a value that would make the
+// sum of the bucket not finite is left out, as the metrics store leaves it
+// out of its window (the average would be infinite, or not a number).
+func (r *valueRing) add(slot, start int64, v structs.AppUsageValue) bool {
 	b := &r.buckets[slot]
 	if b.start > start {
-		return
+		return false
+	}
+	w := float64(min(v.Samples, metricsstore.MaxAppSamples))
+	sum := v.Avg * w
+	if b.start == start {
+		sum += b.sum
+	}
+	if math.IsInf(sum, 0) || math.IsNaN(sum) {
+		return false
 	}
 	if b.start != start {
 		*b = valueBucket{start: start}
 	}
-	w := float64(v.Samples)
 	b.weight += w
-	b.sum += v.Avg * w
+	b.sum = sum
 	if v.Max > b.max {
 		b.max = v.Max
 	}
+	return true
 }
 
 // groupUsage is the usage window of one task group, a ring of buckets, and
@@ -559,9 +571,10 @@ func (gu *groupUsage) addResources(slot, start int64, g *structs.TaskGroupUsage)
 }
 
 // addApp adds the application values of a report to their rings, each
-// weighted by its own samples. A name that is not valid, a value without a
-// read or that is not a number, and a name beyond the limit per group are
-// left out. When the limit is reached, the rings of names that did not report
+// weighted by its own samples (valueRing.add bounds them). A name that is not
+// valid, a value without a read or that is not a number, a value that would
+// make the sum of its bucket not finite, and a name beyond the limit per group
+// are left out. When the limit is reached, the rings of names that did not report
 // since cutoff (Unix nanoseconds) are freed first, so the names of a new job
 // version are not refused while old names hold the slots. It reports whether a
 // value was added.
@@ -580,9 +593,12 @@ func (gu *groupUsage) addApp(slot, start, cutoff int64, app map[string]structs.A
 					continue
 				}
 			}
-			// A new ring is empty: its bucket takes the value.
+			// A new ring is empty: its bucket takes the value, unless the
+			// value alone is too large for a sum.
 			ring = &valueRing{}
-			ring.add(slot, start, v)
+			if !ring.add(slot, start, v) {
+				continue
+			}
 			if gu.app == nil {
 				gu.app = map[string]*valueRing{}
 			}
@@ -590,8 +606,7 @@ func (gu *groupUsage) addApp(slot, start, cutoff int64, app map[string]structs.A
 			added = true
 			continue
 		}
-		if ring.buckets[slot].start <= start {
-			ring.add(slot, start, v)
+		if ring.add(slot, start, v) {
 			added = true
 		}
 	}
