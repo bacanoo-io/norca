@@ -311,3 +311,11 @@ func TestParsePrometheus_TypedNameNextToDistribution(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, map[string]Reading{"work_count": {Value: 4}}, got)
 }
+
+func TestParsePrometheus_BlankBeforeLabels(t *testing.T) {
+	body := "# TYPE q counter\nq {a=\"1\"} 5\nq\t{a=\"2\"}\t7 1700000000000\nq  {} 1\n" +
+		"lat_bucket {le=\"1\"} 3\nlat_sum 2\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("q", "lat_sum"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"q": {Value: 13, Counter: true}}, got)
+}

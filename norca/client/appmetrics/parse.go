@@ -226,13 +226,14 @@ func (p *promBody) sampleType(name string) (typ string, ignored bool) {
 }
 
 // splitSampleName splits a sample line into the metric name and what follows
-// it (the label set, the value).
+// it (the label set, the value), without the blanks between the two: the text
+// format allows them before the label set as well.
 func splitSampleName(line []byte) (name string, rest []byte) {
 	end := bytes.IndexAny(line, "{ \t")
 	if end < 0 {
 		end = len(line)
 	}
-	return string(line[:end]), line[end:]
+	return string(line[:end]), bytes.TrimLeft(line[end:], " \t")
 }
 
 // sampleValue reads what follows the name and the label set of a sample:
