@@ -300,7 +300,7 @@ type ReleasePlan struct {
 
 	// request is the request of an install or an upgrade; of a remove, the
 	// release, its module and its owner, which a federation run applies
-	// without resources to keep only what it holds (holdRemoved).
+	// without resources to keep only what it holds (removeGuarded).
 	request host.ApplyRequest
 	// takenFrom is whose the release is when the apply takes the release
 	// itself over (host.ApplyRequest.Adopt): the part of TakesOver that is

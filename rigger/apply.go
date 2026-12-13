@@ -313,9 +313,22 @@ func (e *Engine) installRelease(ctx context.Context, rp ReleasePlan, opts ApplyO
 	return nil
 }
 
-// pruneRelease uninstalls a release the plan removes, when the run prunes;
-// a federation run without PruneGuarded may keep it, holding what it holds
-// (holdRemoved). outcome records what was done.
+// removal is a release an apply or a destroy removes: the request that
+// applies it without resources (the release, its module and its owner) and
+// what its current revision holds (host.Revision.Held).
+type removal struct {
+	request host.ApplyRequest
+	held    []string
+}
+
+// ErrNoForget is the error of a federation run that removes a release on a
+// host that can't forget one (host.ReleaseForgetter): such a run uninstalls
+// nothing, as an uninstall holds nothing.
+var ErrNoForget = errors.New("the host can't forget a release: a federation run removes none on it")
+
+// pruneRelease removes a release the plan removes, when the run prunes; a
+// federation run without PruneGuarded may keep it, holding what it holds
+// (removeGuarded). outcome records what was done.
 func (e *Engine) pruneRelease(ctx context.Context, rp ReleasePlan, opts ApplyOptions, outcome *ReleaseOutcome) error {
 	if !opts.Prune {
 		outcome.Skipped = true
@@ -323,45 +336,71 @@ func (e *Engine) pruneRelease(ctx context.Context, rp ReleasePlan, opts ApplyOpt
 		return nil
 	}
 
+	rm := removal{request: rp.request, held: rp.Held}
 	if opts.Federation && !opts.PruneGuarded {
-		held, err := e.holdRemoved(ctx, rp, outcome)
-		if err != nil || held {
-			return err
-		}
+		return e.removeGuarded(ctx, rm, outcome)
 	}
 
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.prune", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	return e.uninstall(ctx, "release.prune", rp.Release)
+}
+
+// uninstall uninstalls a release, its resources with it; one gone already
+// is done (uninstalled). span names the step in the log.
+func (e *Engine) uninstall(ctx context.Context, span string, ref host.ReleaseRef) error {
+	ctx, sp := oplog.Start(ctx, e.logger, slog.LevelInfo, span, "release", ref.Name, "namespace", ref.Namespace)
 	writeCtx, cancel := writeContext(ctx, 0)
-	err := uninstalled(e.releases.Uninstall(writeCtx, rp.Release))
+	err := uninstalled(e.releases.Uninstall(writeCtx, ref))
 
 	cancel()
-	span.End(ctx, err)
+	sp.End(ctx, err)
 
 	return err
 }
 
-// holdRemoved keeps a release that a federation run without PruneGuarded
-// removes while it holds resources whose removal stops work: the servers
-// plan the release without resources, and when they hold the removal of
-// some, the release is not uninstalled but applied so, which removes the
-// rest and keeps only those, marked held. A release that already holds
-// only them is not applied again. It reports false for a release whose
-// plan holds nothing, which is uninstalled as before.
-func (e *Engine) holdRemoved(ctx context.Context, rp ReleasePlan, outcome *ReleaseOutcome) (bool, error) {
-	plan, err := e.removalPlan(ctx, rp)
-	if err != nil || !slices.ContainsFunc(plan.Changes, func(c host.Change) bool { return c.Held }) {
-		return false, err
+// removeGuarded removes a release as a federation run without PruneGuarded
+// does. The servers decide what of it stays, when they make each deletion:
+// the release is applied without resources, which deletes what it has and
+// holds what stops work (host.Change.Held), whatever a plan before showed
+// and whatever the token may read. A release that holds something after it
+// is kept with only that, marked held (outcome.Held); one that holds nothing
+// has no resources left and is forgotten (host.ReleaseForgetter), which
+// deletes none: this run uninstalls nothing, so nothing that came to the
+// release since is deleted unheld.
+//
+// A release that holds already is not applied again while the servers' plan
+// of its removal holds only that, for the same reasons: no revision is
+// written by a run that only holds. That plan decides nothing else.
+func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *ReleaseOutcome) error {
+	ref := rm.request.Release
+
+	forgetter, ok := e.releases.(host.ReleaseForgetter)
+	if !ok {
+		return ErrNoForget
 	}
 
-	outcome.Held = true
-	if onlyHeldAs(plan.Changes, rp.Held) {
-		return true, nil
+	if len(rm.held) > 0 {
+		plan, err := e.removalPlan(ctx, rm.request)
+		if err != nil {
+			return err
+		}
+
+		if onlyHeldAs(plan.Changes, rm.held) {
+			outcome.Held = true
+
+			return nil
+		}
 	}
 
-	req := rp.request
-	req.Federation = true
+	// A release gone since it was read is done: applied, it would be made
+	// again, empty.
+	if _, err := e.releases.Current(ctx, ref); err != nil {
+		return uninstalled(err)
+	}
 
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.hold", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	req := rm.request
+	req.Federation, req.PruneGuarded = true, false
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.hold", "release", ref.Name, "namespace", ref.Namespace)
 	writeCtx, cancel := writeContext(ctx, 0)
 	rev, err := e.releases.Apply(writeCtx, req)
 
@@ -369,39 +408,53 @@ func (e *Engine) holdRemoved(ctx context.Context, rp ReleasePlan, outcome *Relea
 	span.End(ctx, err)
 
 	if err != nil {
-		return true, err
+		return err
 	}
 
-	outcome.Revision, outcome.Warnings = rev.Number, rev.Warnings
+	outcome.Warnings = rev.Warnings
 
-	return true, nil
+	if len(rev.Held) > 0 {
+		outcome.Held, outcome.Revision = true, rev.Number
+
+		return nil
+	}
+
+	ctx, span = oplog.Start(ctx, e.logger, slog.LevelInfo, "release.forget", "release", ref.Name, "namespace", ref.Namespace)
+	writeCtx, cancel = writeContext(ctx, 0)
+	err = uninstalled(forgetter.Forget(writeCtx, ref))
+
+	cancel()
+	span.End(ctx, err)
+
+	return err
 }
 
 // removalPlan is the servers' plan of a release a federation run removes:
-// the release without resources, as holdRemoved applies it. Its held
-// changes are what the run keeps; a release gone meanwhile has none.
-func (e *Engine) removalPlan(ctx context.Context, rp ReleasePlan) (host.Plan, error) {
-	req := rp.request
-	req.Federation = true
+// the release without resources, as removeGuarded applies it. Its held
+// changes are what the run keeps.
+func (e *Engine) removalPlan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
+	req.Federation, req.PruneGuarded = true, false
 
-	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.plan_hold", "release", rp.Release.Name, "namespace", rp.Release.Namespace)
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.plan_hold", "release", req.Release.Name, "namespace", req.Release.Namespace)
 	plan, err := e.releases.Plan(ctx, req)
 
 	span.End(ctx, err)
 
 	if errors.Is(err, host.ErrNotFound) {
-		return host.Plan{Release: rp.Release}, nil
+		return host.Plan{Release: req.Release}, nil
 	}
 
 	return plan, err
 }
 
 // PlanHeldRemovals adds to a plan of a federation run without
-// PruneGuarded what its apply holds of the releases it removes: the servers'
-// plan of each without resources, as the apply decides (holdRemoved). A
-// release whose plan holds something gets its changes, the held ones
-// marked, and is kept by the apply; one whose plan holds nothing stays a
-// plain remove. A plan of any other run needs none of it.
+// PruneGuarded what its apply is expected to hold of the releases it
+// removes: the servers' plan of each without resources. A release whose plan
+// holds something gets its changes, the held ones marked; one whose plan
+// holds nothing stays a plain remove. It is what the plan shows only: the
+// apply asks nothing of it, the servers decide then (removeGuarded), so it
+// may hold what the plan could not see (a resource the token may not read,
+// work that came since). A plan of any other run needs none of it.
 func (e *Engine) PlanHeldRemovals(ctx context.Context, plan *StackPlan) error {
 	for i := range plan.Releases {
 		rp := &plan.Releases[i]
@@ -409,7 +462,7 @@ func (e *Engine) PlanHeldRemovals(ctx context.Context, plan *StackPlan) error {
 			continue
 		}
 
-		p, err := e.removalPlan(ctx, *rp)
+		p, err := e.removalPlan(ctx, rp.request)
 		if err != nil {
 			return fmt.Errorf("release %s: %w", rp.Release.Name, err)
 		}
@@ -605,26 +658,59 @@ func (e *Engine) stackStatus(ctx context.Context, owner string) ([]ReleaseStatus
 	return out, nil
 }
 
+// DestroyOptions are the options of a destroy.
+type DestroyOptions struct {
+	// Federation destroys the stack as the configuration package of a
+	// federation: a release is not uninstalled but removed as a federation
+	// run removes one (ApplyOptions.Federation), which holds the resources
+	// whose removal stops work and keeps the release with only those.
+	Federation bool
+	// PruneGuarded lets a federation destroy remove those too
+	// (ApplyOptions.PruneGuarded).
+	PruneGuarded bool
+}
+
 // DestroyStack uninstalls the releases a stack owns, the releases that
 // others depend on last. It keeps the secrets and the generated values: a
 // later apply finds them again.
-func (e *Engine) DestroyStack(ctx context.Context, s *Stack) (_ []host.ReleaseRef, retErr error) {
+func (e *Engine) DestroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef, error) {
+	out, err := e.DestroyStackWith(ctx, s, DestroyOptions{})
+
+	removed := make([]host.ReleaseRef, 0, len(out))
+	for _, o := range out {
+		removed = append(removed, o.Release)
+	}
+
+	if len(removed) == 0 {
+		removed = nil
+	}
+
+	return removed, err
+}
+
+// DestroyStackWith is DestroyStack with options. It returns what it did to
+// each release until it stopped, all of them removes: a release a
+// federation destroy keeps for what it holds is marked so
+// (ReleaseOutcome.Held), any other is gone.
+func (e *Engine) DestroyStackWith(ctx context.Context, s *Stack, opts DestroyOptions) (_ []ReleaseOutcome, retErr error) {
 	defer e.recoverErr(ctx, "stack.destroy", &retErr)
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.destroy", "stack", s.Name())
 
-	out, err := e.destroyStack(ctx, s)
+	out, err := e.destroyStack(ctx, s, opts)
 	span.End(ctx, err)
 
 	return out, err
 }
 
-func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef, error) {
+func (e *Engine) destroyStack(ctx context.Context, s *Stack, opts DestroyOptions) ([]ReleaseOutcome, error) {
 	if e.releases == nil {
 		return nil, ErrNoCluster
 	}
 
-	owned, err := e.releases.Owned(ctx, host.StackOwner(s.Namespace(), s.Name()))
+	owner := host.StackOwner(s.Namespace(), s.Name())
+
+	owned, err := e.releases.Owned(ctx, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -647,29 +733,35 @@ func (e *Engine) destroyStack(ctx context.Context, s *Stack) ([]host.ReleaseRef,
 		return cmp.Or(rank[b.Release.Name], gone) - cmp.Or(rank[a.Release.Name], gone)
 	})
 
-	var removed []host.ReleaseRef
+	var done []ReleaseOutcome
 
 	for _, rev := range owned {
 		// A cancel stops between two releases, as for an apply.
 		if err := ctx.Err(); err != nil {
-			return removed, fmt.Errorf("stopped before release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
+			return done, fmt.Errorf("stopped before release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
 		}
 
-		ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "release.uninstall", "release", rev.Release.Name, "namespace", rev.Release.Namespace)
-		writeCtx, cancel := writeContext(ctx, 0)
-		err := uninstalled(e.releases.Uninstall(writeCtx, rev.Release))
+		outcome := ReleaseOutcome{Release: rev.Release, Action: ActionRemove}
 
-		cancel()
-		span.End(ctx, err)
+		var err error
+
+		// A release of a federation destroy is removed as a federation run
+		// removes one: an uninstall holds nothing.
+		if opts.Federation && !opts.PruneGuarded {
+			rm := removal{request: host.ApplyRequest{Release: rev.Release, Module: rev.Module, Owner: owner}, held: rev.Held}
+			err = e.removeGuarded(ctx, rm, &outcome)
+		} else {
+			err = e.uninstall(ctx, "release.uninstall", rev.Release)
+		}
 
 		if err != nil {
-			return removed, fmt.Errorf("release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
+			return done, fmt.Errorf("release %s/%s: %w", rev.Release.Namespace, rev.Release.Name, err)
 		}
 
-		removed = append(removed, rev.Release)
+		done = append(done, outcome)
 	}
 
-	return removed, nil
+	return done, nil
 }
 
 // PlanInstall plans one release of a module on its own (rigger install): a

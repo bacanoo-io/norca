@@ -33,8 +33,10 @@ type fakeCluster struct {
 	secrets  map[string]map[string]host.Sensitive
 	// owners are the owners of the secrets, by secretKey.
 	owners map[string]string
-	// removed are the releases uninstalled, in order.
-	removed []string
+	// removed are the releases uninstalled or forgotten, in order, and
+	// forgotten those of them that were forgotten (host.ReleaseForgetter).
+	removed   []string
+	forgotten []string
 }
 
 func newFakeCluster() *fakeCluster {
@@ -141,6 +143,19 @@ func (f *fakeCluster) Uninstall(_ context.Context, ref host.ReleaseRef) error {
 
 	delete(f.releases, ref)
 	f.removed = append(f.removed, ref.Name)
+
+	return nil
+}
+
+// Forget removes the record of a release, as the servers do for a
+// federation run.
+func (f *fakeCluster) Forget(_ context.Context, ref host.ReleaseRef) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	delete(f.releases, ref)
+	f.removed = append(f.removed, ref.Name)
+	f.forgotten = append(f.forgotten, ref.Name)
 
 	return nil
 }
@@ -1472,8 +1487,8 @@ func TestStackPlan_TakesOverUnowned(t *testing.T) {
 
 // The plan of a federation run without PruneGuarded shows what its apply
 // holds of a release it removes before the release holds anything: the
-// servers' plan of the release without resources, its held changes marked,
-// as the apply decides. A removed release whose plan holds nothing stays a
+// servers' plan of the release without resources, its held changes marked.
+// A removed release whose plan holds nothing stays a
 // plain remove, and the plan writes nothing.
 func TestPlanHeldRemovals(t *testing.T) {
 	t.Parallel()

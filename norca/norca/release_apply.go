@@ -792,8 +792,9 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	// A federation request without resources writes nothing new: it only
 	// deletes what the release had and holds what stops work, as an
 	// uninstall deletes, which admission does not see either. The rigger
-	// engine sends one to keep a release it removes with only what it
-	// holds. The ACL checks above still apply.
+	// engine sends one for every release a federation run removes: what
+	// the operation holds stays, and a release that holds nothing after
+	// it is forgotten. The ACL checks above still apply.
 	if !in.federation || len(in.resources) > 0 {
 		warnings, err := m.admitRelease(snap, op, in)
 		if err != nil {

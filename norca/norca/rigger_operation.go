@@ -909,9 +909,14 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 			runErr = errors.New(diagsText(diags))
 		}
 	} else {
-		removed, err := eng.DestroyStack(ctx, st)
-		for _, ref := range removed {
-			outcomes = append(outcomes, RiggerOperationRelease{Namespace: ref.Namespace, Release: ref.Name, Action: "remove"})
+		// A federation destroy holds what a federation run holds of a
+		// release it removes, unless PruneGuarded.
+		out, err := eng.DestroyStackWith(ctx, st, rigger.DestroyOptions{Federation: op.Spec.Federation, PruneGuarded: op.Spec.PruneGuarded})
+		for _, o := range out {
+			outcomes = append(outcomes, RiggerOperationRelease{
+				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision,
+				Warnings: o.Warnings, Held: o.Held,
+			})
 		}
 
 		runErr = err

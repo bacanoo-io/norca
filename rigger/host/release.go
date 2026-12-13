@@ -274,6 +274,17 @@ type ReleaseWriter interface {
 	Uninstall(ctx context.Context, ref ReleaseRef) error
 }
 
+// ReleaseForgetter is a release API that can forget a release. The engine
+// asks it of the host of a federation run, which removes a release by
+// applying it without resources, so that the servers hold what stops work
+// (Change.Held), and then forgets the one that holds nothing.
+type ReleaseForgetter interface {
+	// Forget removes the record of a release, its revisions with it, and
+	// deletes none of its resources: those the release still has are left
+	// without a release.
+	Forget(ctx context.Context, ref ReleaseRef) error
+}
+
 // Releases is the release API of the cluster: the releases of today's
 // server, used as they are (design 2.1, 9.1).
 type Releases interface {

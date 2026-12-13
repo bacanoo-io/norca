@@ -526,6 +526,13 @@ func (c *holdingCluster) Uninstall(ctx context.Context, ref host.ReleaseRef) err
 	return c.fakeCluster.Uninstall(ctx, ref)
 }
 
+// Forget forgets a release: its resources stay, so what it keeps does too.
+func (c *holdingCluster) Forget(ctx context.Context, ref host.ReleaseRef) error {
+	delete(c.holds, ref)
+
+	return c.fakeCluster.Forget(ctx, ref)
+}
+
 // holdingEngine is an engine over a holding cluster.
 func holdingEngine(t *testing.T, c *holdingCluster) *rigger.Engine {
 	t.Helper()

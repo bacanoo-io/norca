@@ -236,6 +236,11 @@ func (c riggerCluster) Namespaces(context.Context) ([]string, error) {
 // riggerReleases is host.Releases over the release endpoints.
 type riggerReleases struct{ h *riggerHosts }
 
+var (
+	_ host.Releases         = riggerReleases{}
+	_ host.ReleaseForgetter = riggerReleases{}
+)
+
 // request converts a request of the engine into one of the servers.
 func (r riggerReleases) request(req host.ApplyRequest, dryRun bool) (*structs.ReleaseApplyRequest, error) {
 	areq, err := norcaapi.ApplyRequest(req)
@@ -462,6 +467,18 @@ func (r riggerReleases) Uninstall(ctx context.Context, ref host.ReleaseRef) erro
 
 	return notFoundErr(r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
 		Name: ref.Name, Propagation: structs.ReleasePropagationBackground, WriteRequest: r.h.write(ref.Namespace),
+	}, &resp))
+}
+
+// Forget removes the record of a release and deletes none of its resources
+// (host.ReleaseForgetter): an uninstall that orphans, which runs no hooks. A
+// federation run forgets a release after the servers deleted its resources
+// and held none, so that nothing is deleted that they did not decide on.
+func (r riggerReleases) Forget(ctx context.Context, ref host.ReleaseRef) error {
+	var resp structs.ReleaseDeleteResponse
+
+	return notFoundErr(r.h.srv.RPC("Release.Delete", &structs.ReleaseDeleteRequest{
+		Name: ref.Name, Propagation: structs.ReleasePropagationOrphan, WriteRequest: r.h.write(ref.Namespace),
 	}, &resp))
 }
 

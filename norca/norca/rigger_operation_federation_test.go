@@ -387,6 +387,128 @@ func TestRiggerStack_FederationPlanHoldsRemoved(t *testing.T) {
 	must.NotNil(t, pool)
 }
 
+// fedRunOperation starts an operation of the federation stack (method, with
+// the flags set by with) and waits until it ended.
+func fedRunOperation(t *testing.T, s *Server, method string, with func(*RiggerStackRequest)) *RiggerOperation {
+	t.Helper()
+
+	req := fedRunRequest(t, s, fedRunStack{name: federationStackName, namespace: federationStackNamespace}, federationStackNamespace)
+	req.Federation = true
+	with(&req)
+
+	var resp RiggerOperationResponse
+	must.NoError(t, s.RPC(method, &req, &resp))
+	must.NotNil(t, resp.Operation)
+
+	var op *RiggerOperation
+
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		var err error
+
+		op, _, err = s.riggerOperation(federationStackNamespace, resp.Operation.Name)
+
+		return err == nil && op.Status.Phase != riggerOpRunning
+	}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+	must.Eq(t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
+
+	return op
+}
+
+// fedRunOutcome is the outcome of the release name of an operation.
+func fedRunOutcome(t *testing.T, op *RiggerOperation, name string) RiggerOperationRelease {
+	t.Helper()
+
+	for _, o := range op.Status.Outcomes {
+		if o.Release == name {
+			return o
+		}
+	}
+
+	t.Fatalf("no outcome of %s in %+v", name, op.Status.Outcomes)
+
+	return RiggerOperationRelease{}
+}
+
+// A federation destroy holds what a federation run holds: a release with a
+// node pool, whose deletion stops work, is kept with only the pool, marked
+// held, and its outcome says so; what else it had is deleted. A release
+// that holds nothing is gone with its resources. A second destroy writes no
+// revision of the release that only holds, and PruneGuarded removes it with
+// its pool.
+func TestRiggerStack_FederationDestroyHolds(t *testing.T) {
+	ci.Parallel(t)
+
+	s := startFedRunServer(t)
+
+	install := func(name string, resources ...*structs.ReleaseResource) {
+		var applied structs.ReleaseApplyResponse
+		must.NoError(t, s.RPC("Release.Apply", &structs.ReleaseApplyRequest{
+			Name: name, Pack: &structs.ReleasePack{Name: name, Manager: structs.ReleaseManagerRigger},
+			Owner:        &structs.ReleaseOwner{Kind: structs.ReleaseOwnerKindStack, Namespace: federationStackNamespace, Name: federationStackName},
+			Resources:    resources,
+			Federation:   true,
+			WriteRequest: structs.WriteRequest{Region: s.Region(), Namespace: federationStackNamespace},
+		}, &applied))
+	}
+	release := func(name string) *structs.Release {
+		snap, err := s.State().Snapshot()
+		must.NoError(t, err)
+
+		_, rel, err := releaseObject(snap, federationStackNamespace, name)
+		must.NoError(t, err)
+
+		return rel
+	}
+	livePool := func() bool {
+		pool, err := s.State().NodePoolByName(nil, "pool-old")
+		must.NoError(t, err)
+
+		return pool != nil
+	}
+	liveQuota := func(name string) bool {
+		q, err := s.State().QuotaSpecByName(nil, name)
+		must.NoError(t, err)
+
+		return q != nil
+	}
+
+	install("old", &structs.ReleaseResource{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-old"}}, releaseQuota("quota-old"))
+	install("plain", releaseQuota("quota-plain"))
+
+	op := fedRunOperation(t, s, "Rigger.StackDestroy", func(*RiggerStackRequest) {})
+
+	must.True(t, fedRunOutcome(t, op, "old").Held)
+	must.False(t, fedRunOutcome(t, op, "plain").Held)
+	must.True(t, livePool(), must.Sprint("the node pool of old is held"))
+	must.False(t, liveQuota("quota-old"))
+	must.False(t, liveQuota("quota-plain"))
+	must.Nil(t, release("plain"))
+
+	old := release("old")
+	must.NotNil(t, old)
+	must.Eq(t, map[string]string{structs.ReleaseResourceNodePool + "/pool-old": releaseHeldNodePool}, heldResources(old))
+
+	// It only holds now: a second destroy writes no revision.
+	revision := old.Status.Revision
+	op = fedRunOperation(t, s, "Rigger.StackDestroy", func(*RiggerStackRequest) {})
+	must.True(t, fedRunOutcome(t, op, "old").Held)
+	must.Eq(t, revision, release("old").Status.Revision)
+	must.True(t, livePool())
+
+	// A federation run with Prune keeps it the same way.
+	op = fedRunOperation(t, s, "Rigger.StackApply", func(r *RiggerStackRequest) { r.Prune = true })
+	must.True(t, fedRunOutcome(t, op, "old").Held)
+	must.Eq(t, revision, release("old").Status.Revision)
+	must.True(t, livePool())
+
+	// PruneGuarded removes it with its pool.
+	op = fedRunOperation(t, s, "Rigger.StackDestroy", func(r *RiggerStackRequest) { r.PruneGuarded = true })
+	must.False(t, fedRunOutcome(t, op, "old").Held)
+	must.False(t, livePool())
+	must.Nil(t, release("old"))
+}
+
 // The plan of an operation marks a release held only when its apply holds
 // resources of it: a federation run without PruneGuarded, a remove only with
 // Prune, and only what the servers' plan of the release holds. A run that is
