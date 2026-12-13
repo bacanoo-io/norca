@@ -1653,7 +1653,7 @@ func TestValidateStack_RegionFiles(t *testing.T) {
 		{name: "no variable", files: map[string]string{euFile: threeReplicas, usFile: "colour = \"red\"\n"}, expected: []string{usFile, `"colour"`}},
 		{name: "wrong type", files: map[string]string{usFile: manyReplicas}, expected: []string{usFile, "var.replicas"}},
 		{name: "wrong type under a value given", files: map[string]string{usFile: manyReplicas}, values: given, expected: []string{usFile, "var.replicas"}},
-		{name: "no variable, with values", files: map[string]string{usFile: "colour = \"red\"\n"}, values: given, expected: []string{usFile, `"colour"`}},
+		{name: "no variable, with values", files: map[string]string{usFile: "shade = \"dark\"\n"}, values: given, expected: []string{usFile, `"shade"`}},
 		{
 			name: "every region file", files: map[string]string{euFile: manyReplicas, usFile: manyReplicas}, values: given,
 			expected: []string{euFile, usFile},
