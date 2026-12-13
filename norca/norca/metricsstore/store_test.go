@@ -4,6 +4,7 @@
 package metricsstore
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -605,4 +606,46 @@ func TestStore_ScaledGroups(t *testing.T) {
 
 	s.SetScaledGroups(nil)
 	must.False(t, s.Scaled(key))
+}
+
+// The usage of a group is what a client says: a report counts with at most
+// MaxAppSamples samples in its window, and a value that is not a number, or
+// that would make the sum of its window not finite, is left out.
+func TestStore_UsageSamplesCapAndSumOverflow(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	s.Ingest(usage("api", math.MaxInt, 0, 0), base.Add(time.Second))
+	s.Ingest(usage("api", MaxAppSamples, 100, 100), base.Add(2*time.Second))
+	// usage sets the CPU in MHz to ten times the percent: the second report
+	// would make its sum infinite, the other sums stay finite.
+	huge := math.MaxFloat64 / 15
+	big := GroupKey{Namespace: "default", Job: "big", Group: "web"}
+	s.Ingest(usage("big", 1, huge, huge), base.Add(time.Second))
+	s.Ingest(usage("big", 1, huge, huge), base.Add(2*time.Second))
+	inf := GroupKey{Namespace: "default", Job: "inf", Group: "web"}
+	s.Ingest(usage("inf", 1, 10, math.Inf(1)), base.Add(time.Second))
+	s.Ingest(usage("inf", 1, 30, 40), base.Add(2*time.Second))
+	must.NoError(t, s.flush(base.Add(30*time.Second)))
+
+	points, _, err := s.Query(web, MetricCPU, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, points)
+	must.Eq(t, 50.0, points[0].Avg)
+
+	points, _, err = s.Query(big, MetricCPUMHz, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, points)
+	must.Eq(t, huge*10, points[0].Avg)
+	points, _, err = s.Query(big, MetricCPU, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Eq(t, huge, points[0].Avg)
+
+	points, _, err = s.Query(inf, MetricCPU, base, base.Add(time.Minute), 0)
+	must.NoError(t, err)
+	must.Len(t, 1, points)
+	must.Eq(t, 30.0, points[0].Avg)
+	must.Eq(t, 40.0, points[0].Max)
 }

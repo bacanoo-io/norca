@@ -4,6 +4,8 @@
 package metricsstore
 
 import (
+	"math"
+
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -136,25 +138,39 @@ func init() {
 	}
 }
 
-// addUsage adds a report of the group.
+// addUsage adds a report of the group. The numbers are what a client says: a
+// value counts with at most MaxAppSamples samples, and a value that is not a
+// number, or that would make the sum of its metric in the window not finite,
+// is left out (each metric has a weight of its own).
 func (w *window) addUsage(g *structs.TaskGroupUsage) {
 	for i, d := range groupMetricDefs {
 		if d.usage == nil {
 			continue
 		}
-		s := float64(g.Samples)
+		samples := g.Samples
 		if d.samples != nil {
-			if s = float64(d.samples(g)); s <= 0 {
+			if samples = d.samples(g); samples <= 0 {
 				continue // not measured
 			}
 		}
+		s := float64(min(samples, MaxAppSamples))
 		v := d.usage(g)
+		sum := w.sum[i]
 		switch d.kind {
 		case kindUsage:
-			w.sum[i] += v.Avg * s
+			sum += v.Avg * s
+		case kindCounter:
+			sum += v.Avg
+		}
+		if math.IsInf(sum, 0) || math.IsNaN(sum) || math.IsInf(v.Max, 0) || math.IsNaN(v.Max) {
+			continue
+		}
+		switch d.kind {
+		case kindUsage:
+			w.sum[i] = sum
 			w.weight[i] += s
 		case kindCounter:
-			w.sum[i] += v.Avg
+			w.sum[i] = sum
 			w.weight[i] = 1
 		}
 		if !w.has[i] || v.Max > w.max[i] {
