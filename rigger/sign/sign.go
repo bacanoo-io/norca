@@ -158,10 +158,15 @@ func Sign(key *ecdsa.PrivateKey, digest, module, version string) (Signature, err
 // the series of versions the version belongs to, as the lineage of the
 // config of a federation. Version numbers start again in a new series, so a
 // statement without the lineage would count there for another content of
-// the same number. The lineage must not be empty.
+// the same number. The lineage must be an id as the servers make them
+// (ValidLineage): an empty one or another value is refused.
 func ForLineage(key *ecdsa.PrivateKey, digest, module, version, lineage string) (Signature, error) {
 	if lineage == "" {
 		return Signature{}, errors.New("a lineage statement needs a lineage")
+	}
+
+	if !ValidLineage(lineage) {
+		return Signature{}, fmt.Errorf("a lineage statement needs a lineage that is an id (8-4-4-4-12 hex digits), not %.40q", lineage)
 	}
 
 	return signStatement(key, digest, module, version, lineage)
@@ -195,9 +200,9 @@ func Verify(digest string, sigs []Signature, keys []PublicKey) []string {
 // version and lineage (ForLineage): a signature over the digest for another
 // version, or for the same version of another lineage, is not counted. A
 // payload that names no lineage (Sign) counts for none, and nothing counts
-// for an empty lineage.
+// for an empty lineage or for one that is no id (ValidLineage).
 func VerifyStatement(digest, module, version, lineage string, sigs []Signature, keys []PublicKey) []string {
-	if lineage == "" {
+	if !ValidLineage(lineage) {
 		return nil
 	}
 
@@ -209,26 +214,61 @@ func VerifyStatement(digest, module, version, lineage string, sigs []Signature, 
 	})
 }
 
-// Lineages returns the lineages the payloads of sigs name for the digest,
-// sorted, without repetition. Nothing is verified: it only says, in the
-// message of a refusal, what a package was signed for.
-func Lineages(digest string, sigs []Signature) []string {
-	var lineages []string
+// ValidLineage tells whether lineage is an id as the servers make them for
+// the config of a federation: 36 characters, five groups of 8, 4, 4, 4 and
+// 12 hex digits with a dash between them. Only such a lineage is signed for
+// (ForLineage) and counted (VerifyStatement).
+func ValidLineage(lineage string) bool {
+	const length = 36
+	if len(lineage) != length {
+		return false
+	}
 
+	for i := range length {
+		c := lineage[i]
+
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+// Lineages returns the lineages the payloads of sigs name for the digest,
+// sorted, without repetition, and the number of payloads that name a value
+// that is no lineage (ValidLineage). Such a value is counted and not given
+// back: its signer chose its length and its characters, and the caller
+// quotes what it gets in the message of a refusal. Nothing is verified: the
+// lineages only say what a package was signed for.
+func Lineages(digest string, sigs []Signature) (lineages []string, other int) {
 	for _, s := range sigs {
 		var st statement
 		if err := json.Unmarshal([]byte(s.Payload), &st); err != nil || st.Critical.Image.DockerManifestDigest != digest {
 			continue
 		}
 
-		if l := st.Optional[lineageKey]; l != "" && !slices.Contains(lineages, l) {
+		l := st.Optional[lineageKey]
+
+		switch {
+		case l == "":
+		case !ValidLineage(l):
+			other++
+		case !slices.Contains(lineages, l):
 			lineages = append(lineages, l)
 		}
 	}
 
 	slices.Sort(lineages)
 
-	return lineages
+	return lineages, other
 }
 
 // verify is the loop of Verify and VerifyStatement: a signature counts when

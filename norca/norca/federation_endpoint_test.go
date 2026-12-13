@@ -1020,6 +1020,50 @@ func TestFederationWrite_HistoryKeyNoEntry(t *testing.T) {
 	must.StrContains(t, logs.String(), "history_key="+historyKey)
 }
 
+// The refusal of a package says what its statements name, and nothing a
+// signer chose the form of: a lineage is quoted only when it is an id as the
+// servers make them, any other value is counted, and so are the lineages
+// above the few a message holds.
+func TestFederationStatementLineages(t *testing.T) {
+	ci.Parallel(t)
+
+	const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	statement := func(digest, lineage string) sign.Signature {
+		optional := map[string]string{}
+		if lineage != "" {
+			optional["rigger.lineage"] = lineage
+		}
+		raw, err := json.Marshal(map[string]any{
+			"critical": map[string]any{"image": map[string]string{"docker-manifest-digest": digest}},
+			"optional": optional,
+		})
+		must.NoError(t, err)
+		return sign.Signature{Payload: string(raw)}
+	}
+	a, b := "11111111-2222-3333-4444-555555555555", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	long := strings.Repeat("x", 4096)
+
+	must.Eq(t, "none of them names a lineage", federationStatementLineages(digest, nil))
+	must.Eq(t, "none of them names a lineage", federationStatementLineages(digest, []sign.Signature{statement(digest, "")}))
+	must.Eq(t, "they name the lineage "+a, federationStatementLineages(digest, []sign.Signature{statement(digest, a)}))
+	must.Eq(t, "they name the lineage "+a+", "+b,
+		federationStatementLineages(digest, []sign.Signature{statement(digest, b), statement(digest, a), statement(digest, a)}))
+	must.Eq(t, "they name 2 values that are no lineage of a config (not quoted)",
+		federationStatementLineages(digest, []sign.Signature{statement(digest, long), statement(digest, "a lineage\nof mine")}))
+	got := federationStatementLineages(digest, []sign.Signature{statement(digest, long), statement(digest, a)})
+	must.Eq(t, "they name the lineage "+a+" and 1 value that is no lineage of a config (not quoted)", got)
+	must.Eq(t, "none of them names a lineage",
+		federationStatementLineages(digest, []sign.Signature{statement("sha256:"+strings.Repeat("2", 64), a)}))
+
+	// More lineages than a message holds are counted.
+	var many []sign.Signature
+	for i := range 40 {
+		many = append(many, statement(digest, fmt.Sprintf("%08d-2222-3333-4444-555555555555", i)))
+	}
+	must.Eq(t, "they name the lineage 00000000-2222-3333-4444-555555555555, 00000001-2222-3333-4444-555555555555, "+
+		"00000002-2222-3333-4444-555555555555 and 37 more", federationStatementLineages(digest, many))
+}
+
 // unansweredPointerJS is a JetStream whose bucket of the pointer gives no
 // answer to the write of the key current: the write waits for the end of its
 // time and fails with it. With stored the pointer is written before, as when

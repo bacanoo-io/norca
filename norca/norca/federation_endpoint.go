@@ -537,6 +537,42 @@ func federationPublishLineage(ctx context.Context, js jetstream.JetStream) (stri
 	return lineage, nil
 }
 
+// federationQuotedLineages is the number of lineages the refusal of a
+// package quotes: its statements are the publisher's, as many as the package
+// holds.
+const federationQuotedLineages = 3
+
+// federationStatementLineages says, for the refusal of a package, which
+// lineages the statements of sigs name for digest. Nothing of it is
+// verified, so nothing a signer chose the form of is quoted: only the
+// lineages that are an id as the servers make them (sign.Lineages), the
+// first few of them, and the count of the rest and of the other values.
+func federationStatementLineages(digest string, sigs []sign.Signature) string {
+	lineages, other := sign.Lineages(digest, sigs)
+	if len(lineages) == 0 && other == 0 {
+		return "none of them names a lineage"
+	}
+	var named strings.Builder
+	named.WriteString("they name ")
+	if len(lineages) > 0 {
+		named.WriteString("the lineage ")
+		named.WriteString(strings.Join(lineages[:min(len(lineages), federationQuotedLineages)], ", "))
+		if more := len(lineages) - federationQuotedLineages; more > 0 {
+			fmt.Fprintf(&named, " and %d more", more)
+		}
+		if other > 0 {
+			named.WriteString(" and ")
+		}
+	}
+	switch {
+	case other == 1:
+		named.WriteString("1 value that is no lineage of a config (not quoted)")
+	case other > 1:
+		fmt.Fprintf(&named, "%d values that are no lineage of a config (not quoted)", other)
+	}
+	return named.String()
+}
+
 // checkFederationPackage makes the steps 1 to 4 of publishFederation, for
 // the lineage of the config, and returns the IDs of the keys whose signature
 // verifies, sorted, and the warnings of the checks, each with its region.
@@ -591,13 +627,9 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 	if len(signers) == 0 {
 		// What the statements name is said, not trusted: it tells a package
 		// signed for another config from one that is not signed at all.
-		named := "none of them names a lineage"
-		if others := sign.Lineages(digest, sigs); len(others) > 0 {
-			named = "they name the lineage " + strings.Join(others, ", ")
-		}
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"no signature of the package by the public keys given signs its digest %s for the version %s of the lineage %s of this federation's config (%d signatures for the digest: %s)",
-			digest, version, lineage, len(sigs), named)
+			digest, version, lineage, len(sigs), federationStatementLineages(digest, sigs))
 	}
 
 	warnings, err := s.checkFederationRegions(ctx, args.AuthToken, archive, st, cfg)

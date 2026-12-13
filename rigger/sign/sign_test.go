@@ -5,9 +5,13 @@ package sign_test
 
 import (
 	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -221,8 +225,8 @@ func TestVerifyStatement(t *testing.T) {
 		}
 	}
 
-	if got := sign.Lineages(digest, sigs); len(got) != 1 || got[0] != fedLineage {
-		t.Errorf("Lineages = %v, want %s", got, fedLineage)
+	if got, other := sign.Lineages(digest, sigs); len(got) != 1 || got[0] != fedLineage || other != 0 {
+		t.Errorf("Lineages = %v and %d others, want %s", got, other, fedLineage)
 	}
 
 	if _, err := sign.ForLineage(key, digest, fedModule, fedVersion, ""); err == nil {
@@ -250,12 +254,81 @@ func TestVerifyStatement_PlainStatement(t *testing.T) {
 		}
 	}
 
-	if got := sign.Lineages(digest, sigs); len(got) != 0 {
-		t.Errorf("Lineages of a statement without one = %v", got)
+	if got, other := sign.Lineages(digest, sigs); len(got) != 0 || other != 0 {
+		t.Errorf("Lineages of a statement without one = %v and %d others", got, other)
 	}
 
 	// The statement of a module does not change with the lineage statement.
 	if got := sign.Verify(digest, sigs, keys); len(got) != 1 {
 		t.Errorf("Verify of a plain statement = %v", got)
+	}
+}
+
+// A lineage is an id as the servers make them: nothing else is signed for,
+// counted, or given back to be quoted.
+func TestLineage_OnlyAnID(t *testing.T) {
+	t.Parallel()
+
+	key, keys := lineageKey(t)
+
+	payload := func(lineage string) sign.Signature {
+		raw, err := json.Marshal(map[string]any{
+			"critical": map[string]any{
+				"identity": map[string]string{"docker-reference": "rigger/" + fedModule},
+				"image":    map[string]string{"docker-manifest-digest": digest},
+				"type":     "cosign container image signature",
+			},
+			"optional": map[string]string{"rigger.module": fedModule, "rigger.version": fedVersion, "rigger.lineage": lineage},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sum := sha256.Sum256(raw)
+
+		sig, err := ecdsa.SignASN1(rand.Reader, key, sum[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return sign.Signature{Payload: string(raw), Signature: base64.StdEncoding.EncodeToString(sig)}
+	}
+
+	long := strings.Repeat("x", 4096)
+
+	for _, bad := range []string{
+		"main", long, fedLineage + "\n", " " + fedLineage, "5a3f1c0e8b2d4e6f9a1b0c2d3e4f5a6b",
+		"5a3f1c0e-8b2d-4e6f-9a1b-0c2d3e4f5a6g", "5a3f1c0e-8b2d-4e6f-9a1b_0c2d3e4f5a6b",
+	} {
+		if sign.ValidLineage(bad) {
+			t.Errorf("ValidLineage(%.40q) = true", bad)
+		}
+
+		if _, err := sign.ForLineage(key, digest, fedModule, fedVersion, bad); err == nil {
+			t.Errorf("ForLineage signed a statement of the lineage %.40q", bad)
+		}
+
+		// The statement verifies by its key: it is the lineage that
+		// counts for nothing.
+		sigs := []sign.Signature{payload(bad)}
+
+		if got := sign.Verify(digest, sigs, keys); len(got) != 1 {
+			t.Fatalf("the statement of the lineage %.40q does not verify: %v", bad, got)
+		}
+
+		if got := sign.VerifyStatement(digest, fedModule, fedVersion, bad, sigs, keys); len(got) != 0 {
+			t.Errorf("VerifyStatement counted %v for the lineage %.40q", got, bad)
+		}
+	}
+
+	if !sign.ValidLineage(fedLineage) || !sign.ValidLineage(strings.ToUpper(fedLineage)) {
+		t.Error("ValidLineage refuses an id")
+	}
+
+	sigs := []sign.Signature{payload(long), payload(otherLineage), payload("main"), payload(fedLineage), payload(otherLineage)}
+
+	got, other := sign.Lineages(digest, sigs)
+	if !slices.Equal(got, []string{otherLineage, fedLineage}) || other != 2 {
+		t.Errorf("Lineages = %.200q and %d others, want the two ids and 2 others", got, other)
 	}
 }
