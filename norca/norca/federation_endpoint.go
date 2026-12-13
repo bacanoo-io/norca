@@ -468,7 +468,8 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 	w := federationWrite{js: js, revision: view.revision, pointer: pointer, envelope: args.Package, entry: entry,
 		blockUnchanged: func() error { return s.federationBlockUnchanged(cfg) },
 		step:           s.config.federationPublishStep,
-		logger:         s.logger.Named("federation")}
+		logger:         s.logger.Named("federation"),
+		warn:           func(msg string) { warnings = append(warnings, msg) }}
 	// Not busCtx: each write has its own time (federationWrite.write), so
 	// the read above and a slow write leave the next one its time.
 	revision, written, err := w.write(ctx)
@@ -955,8 +956,10 @@ func (s *Server) federationPublishLeads() bool {
 // (Server.federationBlockUnchanged). step, when set, is called right before
 // the object and right before the pointer, before blockUnchanged (tests).
 // logger, when set, logs a replaced history value and a pointer found
-// written after its write failed (none without it). timeout bounds each
-// write by itself, federationBusTimeout when zero.
+// written after its write failed (none without it). warn, when set, takes
+// what the client must be told of a version that is published all the same
+// (unanswered). timeout bounds each write by itself, federationBusTimeout
+// when zero.
 type federationWrite struct {
 	js             jetstream.JetStream
 	revision       uint64
@@ -966,6 +969,7 @@ type federationWrite struct {
 	blockUnchanged func() error
 	step           func(string)
 	logger         hclog.Logger
+	warn           func(string)
 	timeout        time.Duration
 }
 
@@ -994,8 +998,10 @@ func (w federationWrite) bounded(ctx context.Context) (context.Context, context.
 // (unanswered, which also says how a pointer of another publish of the same
 // pair is told from it). Without that the caller would be told to retry a
 // pair that is no longer the next one, and the version would stay without
-// its history entry. When the pointer can't be read again either, the error
-// of the write is returned and that stays possible.
+// its history entry: a pointer that is stored ends with its history key,
+// written by this write or by the other publish of the pair. When the
+// pointer can't be read again either, the error of the write is returned and
+// that stays possible.
 //
 // An object written for a pointer that is then refused stays. It carries the
 // pair the publish took, the next one, so the pruning keeps it among the
@@ -1072,58 +1078,171 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 // reads the pointer again (pointerWritten). A pointer that is not found
 // written, or can't be read, is the error of the write, for a retry.
 //
-// A pointer found written is not yet this write's: another publish of the
-// same pair and digest, through a server that took the leadership meanwhile,
-// writes the same value. What tells them apart is what each wrote besides.
-// The object must hold the envelope of this write: when it holds another
-// one, the other publish wrote the object last, and the version is
-// published with its package, not with this one (409, nothing more is
-// written). And the history key of the pair must not exist: only the
-// publish whose pointer passed writes it, so a key that is there is the
-// other publish's, while the object holds the signatures of this one
-// (errFederationObjectReplaced, as when the pointer is refused). Otherwise
-// the version is this write's: its history key is written and it is
-// published, with a warning in the log.
+// A stored pointer of this pair must end with its history key, so from here
+// on the history key is written whatever else can be read: only a history
+// key that is there already says that the version is another publish's.
+// That other publish is one of the same pair and digest, through a server
+// that took the leadership meanwhile: it writes the same pointer value and
+// the same object name, and only the publish whose pointer passed writes
+// the history key.
+//
+//   - The history key is created: the version is this write's, and it is
+//     published, with a warning in the log. The object is read again
+//     (readObject) to say what it holds. When it holds another envelope,
+//     the other publish wrote the object last and was then refused at the
+//     pointer, without a history key of its own: the version is published
+//     with the history entry of this write, the object carries the
+//     signatures of the other one, and the caller is told (warn). When the
+//     object can't be read within its time, the same holds unchecked, and
+//     the caller is told that.
+//   - The history key exists: the other publish won the pointer. When the
+//     object holds another envelope too, the version is published with its
+//     package and its entry, not with those of this write (409). When the
+//     object holds the envelope of this write, or can't be read to tell, it
+//     is errFederationObjectReplaced, as when the pointer is refused.
+//
+// A pointer of the next version (superseded) says that a pointer of this
+// pair was stored before it, not whose: another publish of the pair with
+// another digest writes another object. So when the packages hold another
+// object of this pair (otherObjectOfPair), or can't be listed, this write
+// does not claim the pair: nothing more is written and it is refused. An
+// object left by an earlier refused publish of the pair refuses it the same
+// way, and the pair then stays without a history key, below a pointer that
+// has moved on.
 //
 // Not told apart: another publish of the same pair and digest whose pointer
-// passed and that stopped before its history key, with an object this write
-// wrote last. The version is then published with the package and the history
-// entry of this write, which is what a publish is.
+// passed and that has not written its history key yet, or never does. The
+// version is then published with the history entry of this write, and with
+// the package written last, which is what a publish is; the other publish
+// finds the history key kept and says so.
 func (w federationWrite) unanswered(ctx context.Context, store jetstream.ObjectStore, kv jetstream.KeyValue,
 	value []byte, writeErr error) (written uint64, historyErr, err error) {
 
 	failed := federationBusError(fmt.Errorf("writing the federation pointer: %w", writeErr))
 	readCtx, cancel := w.bounded(ctx)
 	defer cancel()
-	written, ok := w.pointerWritten(readCtx, kv, value)
+	written, ok, superseded := w.pointerWritten(readCtx, kv, value)
 	if !ok {
 		return 0, nil, failed
 	}
-	stored, err := store.GetBytes(readCtx, w.pointer.Object)
-	if err != nil {
-		return 0, nil, failed
+	if superseded {
+		other, err := w.otherObjectOfPair(ctx, store)
+		if err != nil {
+			return 0, nil, failed
+		}
+		if other != "" {
+			return 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
+				"the pointer moved on to the next version after the write of the pair %d.%d got no answer, "+
+					"and the packages hold another object of that pair, %s: which of the two was published can't be told, "+
+					"and no history key is written for this publish; read the pointer and the next pair again",
+				w.pointer.Epoch, w.pointer.Version, other)
+		}
 	}
-	if !bytes.Equal(stored, w.envelope) {
+
+	stored, readErr := w.readObject(ctx, store)
+	ours := readErr == nil && bytes.Equal(stored, w.envelope)
+
+	historyCtx, cancel := w.bounded(ctx)
+	defer cancel()
+	historyErr = w.writeHistory(historyCtx, kv)
+	if errors.Is(historyErr, jetstream.ErrKeyExists) {
+		switch {
+		case readErr != nil:
+			return 0, nil, fmt.Errorf("%w: another publish of the pair %d.%d won the pointer and wrote its history key, "+
+				"and the object %s can't be read again to tell: %w",
+				errFederationObjectReplaced, w.pointer.Epoch, w.pointer.Version, w.pointer.Object, readErr)
+		case ours:
+			return 0, nil, fmt.Errorf("%w, and it does: another publish of the pair %d.%d won the pointer and wrote its history key, "+
+				"and the object %s holds the same stack with the signatures of this publish, not those of its history entry; "+
+				"publish the next version to supersede it",
+				errFederationObjectReplaced, w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
+		}
 		return 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
 			"the pair %d.%d is published, but by another publish of the same stack, which wrote the object %s after this one: "+
 				"the version has its signatures, not those of this publish; read the next pair again",
 			w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
 	}
 
-	historyCtx, cancel := w.bounded(ctx)
-	defer cancel()
-	historyErr = w.writeHistory(historyCtx, kv)
-	if errors.Is(historyErr, jetstream.ErrKeyExists) {
-		return 0, nil, fmt.Errorf("%w, and it does: another publish of the pair %d.%d won the pointer and wrote its history key, "+
-			"and the object %s holds the same stack with the signatures of this publish, not those of its history entry; "+
-			"publish the next version to supersede it",
-			errFederationObjectReplaced, w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
+	switch {
+	case readErr != nil:
+		w.warnf("the pair %d.%d is published with the history entry of this publish, but the object %s could not be read again "+
+			"to check that it holds the package of this publish: %v", w.pointer.Epoch, w.pointer.Version, w.pointer.Object, readErr)
+	case !ours:
+		w.warnf("the pair %d.%d is published with the history entry of this publish, but another publish of the same stack "+
+			"wrote the object %s after this one: the object holds its signatures, not those of this publish",
+			w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
 	}
 	if w.logger != nil {
 		w.logger.Warn("the write of the pointer failed, but the pointer is written: the version is published",
 			"object_name", w.pointer.Object, "revision", written, "error", writeErr)
 	}
 	return written, historyErr, nil
+}
+
+// warnf tells the caller, and the log, what the client must know of a
+// version that is published all the same.
+func (w federationWrite) warnf(format string, args ...any) {
+	msg := fmt.Sprintf(format, args...)
+	if w.warn != nil {
+		w.warn(msg)
+	}
+	if w.logger != nil {
+		w.logger.Warn(msg, "object_name", w.pointer.Object)
+	}
+}
+
+// federationObjectRetryWait is the pause between two reads of an object that
+// did not answer (federationWrite.readObject).
+const federationObjectRetryWait = 250 * time.Millisecond
+
+// readObject reads the object of this write again, for unanswered. A read
+// that fails is done again until one answers or the time of one write is
+// over: the pointer is stored by then, and what follows must not hang on one
+// lost answer. An object that is not there is an answer, and is not read
+// again.
+func (w federationWrite) readObject(ctx context.Context, store jetstream.ObjectStore) ([]byte, error) {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	wait := time.NewTimer(federationObjectRetryWait)
+	defer wait.Stop()
+	for {
+		stored, err := store.GetBytes(ctx, w.pointer.Object)
+		if err == nil || errors.Is(err, jetstream.ErrObjectNotFound) {
+			return stored, err
+		}
+		wait.Reset(federationObjectRetryWait)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-wait.C:
+		}
+	}
+}
+
+// otherObjectOfPair returns the name of an object of the packages that
+// carries the pair of this write and is not the object of this write: the
+// package of another publish of the pair, with another digest. "" when
+// there is none.
+func (w federationWrite) otherObjectOfPair(ctx context.Context, store jetstream.ObjectStore) (string, error) {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	objects, err := store.List(ctx)
+	if errors.Is(err, jetstream.ErrNoObjectsFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, obj := range objects {
+		if obj.Name == w.pointer.Object {
+			continue
+		}
+		epoch, version, _, err := structs.ParseFederationObjectName(obj.Name)
+		if err == nil && epoch == w.pointer.Epoch && version == w.pointer.Version {
+			return obj.Name, nil
+		}
+	}
+	return "", nil
 }
 
 // buckets opens the object store of the packages and the bucket of the
@@ -1165,28 +1284,29 @@ func (w federationWrite) writePointer(ctx context.Context, kv jetstream.KeyValue
 // on its revision, whether a pointer of the pair of this write is written
 // all the same, and at which revision. It is when the key current, at a
 // revision after the one read before, holds the value of this write. It is
-// too when the key holds the pointer of the next version of the same epoch:
-// a publish takes the pair after the pointer or after the highest history
-// key (federationNextPair), so a pointer of this pair was stored before it,
-// or a history key of this pair exists, which unanswered then finds. The
-// revision is 0 then: the stream keeps one value of a key, and the one this
-// write stored is gone. A later pointer than that says nothing of this pair
-// (an origin move takes a new epoch), and counts as not written, as a
-// pointer that can't be read does.
-func (w federationWrite) pointerWritten(ctx context.Context, kv jetstream.KeyValue, value []byte) (uint64, bool) {
+// too when the key holds the pointer of the next version of the same epoch
+// (superseded): a publish takes the pair after the pointer or after the
+// highest history key (federationNextPair), so a pointer of this pair was
+// stored before it, or a history key of this pair exists, which unanswered
+// then finds. The revision is 0 then: the stream keeps one value of a key,
+// and the one that was stored is gone, so whether it was the value of this
+// write can't be read any more (unanswered). A later pointer than that says
+// nothing of this pair (an origin move takes a new epoch), and counts as not
+// written, as a pointer that can't be read does.
+func (w federationWrite) pointerWritten(ctx context.Context, kv jetstream.KeyValue, value []byte) (revision uint64, written, superseded bool) {
 	entry, err := kv.Get(ctx, structs.FederationCurrentKey)
 	if err != nil || entry.Revision() <= w.revision {
-		return 0, false
+		return 0, false, false
 	}
 	if bytes.Equal(entry.Value(), value) {
-		return entry.Revision(), true
+		return entry.Revision(), true, false
 	}
 	var current structs.FederationPointer
 	if json.Unmarshal(entry.Value(), &current) != nil {
-		return 0, false
+		return 0, false, false
 	}
 	next := current.Epoch == w.pointer.Epoch && current.Version > 0 && current.Version-1 == w.pointer.Version
-	return 0, next
+	return 0, next, next
 }
 
 // writeHistory writes the history entry on the key of the pair, after the

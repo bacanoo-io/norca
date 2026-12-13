@@ -1032,6 +1032,38 @@ type unansweredPointerJS struct {
 	// then, when set, runs after the pointer is stored and before the
 	// write fails: what another publish does meanwhile.
 	then func()
+	// failGets, when set, is how many reads of an object fail before one
+	// answers; below zero, every read fails.
+	failGets *atomic.Int64
+}
+
+// ObjectStore is the object store of the packages, whose reads fail as
+// failGets says.
+func (j unansweredPointerJS) ObjectStore(ctx context.Context, bucket string) (jetstream.ObjectStore, error) {
+	store, err := j.JetStream.ObjectStore(ctx, bucket)
+	if err != nil || j.failGets == nil {
+		return store, err
+	}
+	return unreadableObjectStore{ObjectStore: store, left: j.failGets}, nil
+}
+
+// errUnreadableObject is the error of a read unreadableObjectStore fails.
+var errUnreadableObject = errors.New("the object gave no answer")
+
+type unreadableObjectStore struct {
+	jetstream.ObjectStore
+	left *atomic.Int64
+}
+
+func (o unreadableObjectStore) GetBytes(ctx context.Context, name string, opts ...jetstream.GetObjectOpt) ([]byte, error) {
+	switch left := o.left.Load(); {
+	case left < 0:
+		return nil, errUnreadableObject
+	case left > 0:
+		o.left.Add(-1)
+		return nil, errUnreadableObject
+	}
+	return o.ObjectStore.GetBytes(ctx, name, opts...)
 }
 
 func (j unansweredPointerJS) KeyValue(ctx context.Context, bucket string) (jetstream.KeyValue, error) {
@@ -1091,10 +1123,19 @@ func (k unansweredPointerKV) unanswered(ctx context.Context, store func(context.
 // published and gets its history key, each within its own time, as the time
 // of the pointer write is used up. When it is not written, or is another
 // pointer, the write fails as one to retry and no history key is written.
-// A pointer of the same value that another publish of the pair wrote is not
-// taken for this write's: an object that holds another envelope is a
-// conflict, and a history key that is there already is the replaced object
-// a refused pointer reports.
+//
+// A pointer that is stored ends with its history key. Another publish of
+// the same pair and digest writes the same pointer value, and only the one
+// whose pointer passed writes the history key: so this write creates it, and
+// the version is its own, whatever the object holds or even when the object
+// can't be read again, which the caller is warned of. A history key that is
+// there already is the other publish's: a conflict when the object holds
+// its envelope, the replaced object a refused pointer reports when it holds
+// this write's, or can't be read.
+//
+// A pointer of the next version does not say whose pointer of this pair was
+// stored: with another object of the pair in the packages, the package of a
+// publish with another digest, this write claims nothing.
 func TestFederationWrite_PointerUnanswered(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1138,11 +1179,34 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 		must.NoError(t, err)
 	}
 
+	// otherPackage is the object of another publish of the pair, with
+	// another digest.
+	otherPackage := func(digest string) meanwhile {
+		return func(t *testing.T, js jetstream.JetStream) {
+			store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+			must.NoError(t, err)
+			_, err = store.PutBytes(t.Context(), structs.FederationObjectName(1, 1, digest), []byte("another package"))
+			must.NoError(t, err)
+		}
+	}
+	all := func(steps ...meanwhile) meanwhile {
+		return func(t *testing.T, js jetstream.JetStream) {
+			for _, step := range steps {
+				step(t, js)
+			}
+		}
+	}
+
 	const (
-		published = iota
-		retry     // 503, no history key
-		conflict  // 409, no history key
-		replaced  // errFederationObjectReplaced, the history key of the other publish
+		published      = iota
+		retry          // 503, no history key
+		conflict       // 409, no history key
+		replaced       // errFederationObjectReplaced, the history key of the other publish
+		otherPublished // 409, the history key of the other publish
+	)
+	const (
+		warnsReplaced = "wrote the object"
+		warnsUnread   = "could not be read again"
 	)
 	tests := []struct {
 		name       string
@@ -1150,8 +1214,10 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 		stored     bool
 		other      []byte
 		then       meanwhile
+		failGets   int64 // reads of the object that fail first; below zero, all
 		want       int
-		superseded bool // the pointer is that of the next version at the end
+		warning    string // what the caller is warned of, "" for nothing
+		superseded bool   // the pointer is that of the next version at the end
 	}{
 		{name: "the first pointer is stored", first: true, stored: true},
 		{name: "a later pointer is stored", stored: true},
@@ -1160,8 +1226,16 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 		{name: "the first pointer is not stored", first: true, want: retry},
 		{name: "another pointer is stored", other: pointerOf(1, pruneDigest("f")), want: retry},
 		{name: "a pointer two versions later", stored: true, then: supersede(3), want: retry},
-		{name: "the object of another publish", stored: true, then: otherObject, want: conflict},
+		{name: "the object of another publish", stored: true, then: otherObject, warning: warnsReplaced},
+		{name: "the object and the history key of another publish", stored: true, then: all(otherObject, otherHistory), want: otherPublished},
 		{name: "the history key of another publish", stored: true, then: otherHistory, want: replaced},
+		{name: "the object is read at the third try", stored: true, failGets: 2},
+		{name: "the object can't be read", stored: true, failGets: -1, warning: warnsUnread},
+		{name: "the object can't be read and the history key of another publish", stored: true, failGets: -1, then: otherHistory, want: replaced},
+		{name: "the next version after the pointer of another package of the pair", other: pointerOf(1, pruneDigest("f")),
+			then: all(otherPackage(pruneDigest("f")), supersede(2)), want: conflict},
+		{name: "the next version after the pointer, and a package left of the pair", stored: true,
+			then: all(otherPackage(pruneDigest("f")), supersede(2)), want: conflict},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1184,30 +1258,42 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 			if tc.then != nil {
 				fake.then = func() { tc.then(t, js) }
 			}
-			var logs bytes.Buffer
+			if tc.failGets != 0 {
+				fake.failGets = &atomic.Int64{}
+				fake.failGets.Store(tc.failGets)
+			}
+			var (
+				logs     bytes.Buffer
+				warnings []string
+			)
 			w := federationWrite{
 				js:       fake,
 				revision: revision, pointer: pointer, envelope: []byte("package"),
 				entry:   structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: "unanswered", Time: time.Now().UTC()},
 				logger:  hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn}),
+				warn:    func(msg string) { warnings = append(warnings, msg) },
 				timeout: 2 * time.Second,
 			}
 			written, historyErr, err := w.write(ctx)
 
 			if tc.want != published {
 				must.Error(t, err)
+				must.SliceEmpty(t, warnings)
 				history, getErr := kv.Get(ctx, historyKey)
-				if tc.want == replaced {
-					must.ErrorIs(t, err, errFederationObjectReplaced)
+				if tc.want == replaced || tc.want == otherPublished {
 					must.NoError(t, getErr)
 					must.StrContains(t, string(history.Value()), "another publish")
+				} else {
+					must.ErrorIs(t, getErr, jetstream.ErrKeyNotFound, must.Sprintf("the history key holds %v", history))
+				}
+				if tc.want == replaced {
+					must.ErrorIs(t, err, errFederationObjectReplaced)
 					return
 				}
-				must.ErrorIs(t, getErr, jetstream.ErrKeyNotFound)
 				code, _, ok := structs.CodeFromRPCCodedErr(err)
 				must.True(t, ok, must.Sprintf("not a coded error: %v", err))
 				wantCode := http.StatusServiceUnavailable
-				if tc.want == conflict {
+				if tc.want == conflict || tc.want == otherPublished {
 					wantCode = http.StatusConflict
 				}
 				must.Eq(t, wantCode, code, must.Sprint(err))
@@ -1216,6 +1302,12 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 
 			must.NoError(t, err)
 			must.NoError(t, historyErr)
+			if tc.warning == "" {
+				must.SliceEmpty(t, warnings)
+			} else {
+				must.SliceLen(t, 1, warnings)
+				must.StrContains(t, warnings[0], tc.warning)
+			}
 			current, err := kv.Get(ctx, structs.FederationCurrentKey)
 			must.NoError(t, err)
 			var got structs.FederationPointer
