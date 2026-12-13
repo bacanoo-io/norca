@@ -5,6 +5,7 @@ package autoscaler
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -24,6 +25,10 @@ const (
 	// may differ from the clock of the leader. A report taken within it, or
 	// ahead of the leader, counts as taken now.
 	reportedClockSkew = 5 * time.Second
+
+	// reportedExpiredLogInterval is how often the leader logs that messages
+	// of reported values were older than their time to live when they came.
+	reportedExpiredLogInterval = time.Minute
 )
 
 // errNoReportedValue is returned when no value was reported under the name
@@ -71,6 +76,12 @@ type reportedRing struct {
 	// lastTTL the time to live it asked for (0 when it asked for none).
 	lastAt  time.Time
 	lastTTL time.Duration
+
+	// lastLag is how old the newest report was, by the leader's clock, when
+	// the collector took it live; 0 for a report that came from a seed. A lag
+	// of the time to live or more means the value never was current: its
+	// message was held up, or the clock of the server that took it is behind.
+	lastLag time.Duration
 
 	// lastLive is when the latest report of the value was received live
 	// (recordReported). A seed does not set it, although it may set lastAt
@@ -152,7 +163,11 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 			continue
 		}
 		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v, Max: v, Samples: 1}, takenAt, msg.TTL) {
-			gu.reported[name].lastLive = now
+			ring := gu.reported[name]
+			ring.lastLive = now
+			if ring.lastAt.Equal(takenAt) {
+				ring.lastLag = now.Sub(takenAt)
+			}
 			added = true
 		}
 	}
@@ -202,7 +217,8 @@ func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v stru
 		gu.reported[name] = ring
 	}
 	if takenAt.After(ring.lastAt) {
-		ring.lastAt, ring.lastTTL = takenAt, ttl
+		// The lag is that of a live report, which recordReported notes.
+		ring.lastAt, ring.lastTTL, ring.lastLag = takenAt, ttl, 0
 	}
 	return true
 }
@@ -241,7 +257,7 @@ func (gu *groupUsage) seedReported(width, cutoff int64, started, end, now time.T
 			// end of the window is no report time, and its default time to
 			// live would replace the one the live report asked for.
 			if noted && takenAt.After(ring.lastAt) {
-				ring.lastAt, ring.lastTTL = takenAt, ttl
+				ring.lastAt, ring.lastTTL, ring.lastLag = takenAt, ttl, 0
 			}
 			continue
 		}
@@ -293,6 +309,14 @@ func (c *usageCollector) queryReported(now time.Time, key targetKey, name string
 
 	ttl := effectiveTTL(ring.lastTTL, evalInterval, ttlMax, c.window)
 	if !now.Before(ring.lastAt.Add(ttl)) {
+		if ring.lastLag >= ttl {
+			// The report was past its time to live when it came: no report
+			// stopped, the value never was current for this policy.
+			metrics.IncrCounter([]string{"autoscaler", "usage", "reported_expired_on_arrival"}, 1)
+			return usageAggregate{}, fmt.Errorf("%w: the newest report was %s old when it reached the leader, its time to live is %s "+
+				"(its message was held up, or the clocks of the servers differ)",
+				errNoReportedValue, ring.lastLag.Round(time.Second), ttl)
+		}
 		return usageAggregate{}, errNoReportedValue
 	}
 	oldest := now.Add(-ttl)
@@ -352,11 +376,13 @@ func (r *valueRing) newestStart(until int64) (start int64, ok bool) {
 // RecordReported hands the values an operator reported for a task group or a
 // custom object to the collector. Messages are ignored while the autoscaler
 // does not run on this server, so only the leader keeps them. Values that are
-// not current any more are left out; the time to live a message asks for
-// counts at most as long as autoscaler.reported_ttl_max, whichever server took
-// it.
+// not current any more are left out, counted
+// (autoscaler.usage.dropped_expired_reported) and logged once in a while: when
+// the clock of a server runs behind, every report it takes looks old. The
+// time to live a message asks for counts at most as long as
+// autoscaler.reported_ttl_max, whichever server took it.
 func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
-	if msg == nil || msg.At.IsZero() {
+	if msg == nil || msg.At.IsZero() || !a.usage.isActive() {
 		return
 	}
 	ttlMax := a.ReportedTTLMax()
@@ -366,7 +392,32 @@ func (a *Autoscaler) RecordReported(msg *structs.ReportedMetrics) {
 	// the message can have is the one that is kept.
 	ttl := effectiveTTL(msg.TTL, ttlMax, ttlMax, a.MetricsWindow())
 	if !now.Before(reportTakenAt(msg.At, now).Add(ttl)) {
+		a.noteExpiredReport(now, msg, ttl)
 		return
 	}
 	a.usage.recordReported(now, msg)
+}
+
+// noteExpiredReport counts a message of reported values that was older than
+// its time to live (ttl) when it came at now, and logs it at most once per
+// reportedExpiredLogInterval.
+func (a *Autoscaler) noteExpiredReport(now time.Time, msg *structs.ReportedMetrics, ttl time.Duration) {
+	metrics.IncrCounter([]string{"autoscaler", "usage", "dropped_expired_reported"}, 1)
+	total := a.expiredReports.Add(1)
+	nano := now.UnixNano()
+	last := a.expiredReportLogged.Load()
+	if (last != 0 && nano-last < int64(reportedExpiredLogInterval)) || !a.expiredReportLogged.CompareAndSwap(last, nano) {
+		return
+	}
+	a.logger.Warn("a message of reported values was older than its time to live when it came and is left out; "+
+		"if this goes on, compare the clocks of the servers",
+		"server", msg.Server, "age", now.Sub(msg.At).Round(time.Second), "ttl", ttl, "total", total)
+}
+
+// isActive reports whether the collector collects: the autoscaler runs on
+// this server.
+func (c *usageCollector) isActive() bool {
+	c.l.Lock()
+	defer c.l.Unlock()
+	return c.active
 }

@@ -103,6 +103,12 @@ type Autoscaler struct {
 	// runner is the runner of the current run, nil while not running; Stats
 	// reads it.
 	runner atomic.Pointer[runner]
+
+	// expiredReports counts the messages of reported values that were older
+	// than their time to live when they came, and expiredReportLogged is when
+	// that was last logged (Unix nanoseconds).
+	expiredReports      atomic.Uint64
+	expiredReportLogged atomic.Int64
 }
 
 // Stats are the activity of the autoscaler: the policies waiting for an

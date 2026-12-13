@@ -4,9 +4,11 @@
 package autoscaler
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -728,4 +730,70 @@ func TestUsageCollector_ReportedInstantIsNewestReport(t *testing.T) {
 	clock.Advance(time.Second)
 	_, err = instant(clock.Now())
 	must.ErrorIs(t, err, errNoReportedValue)
+}
+
+// A message that is older than its time to live when it reaches the leader is
+// left out, counted and logged, not dropped in silence: a server whose clock
+// runs behind makes every one of its reports look old. A server that is not
+// the leader keeps nothing and counts nothing.
+func TestAutoscaler_RecordReportedExpiredIsCounted(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	count := inmemCounters(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	var logs bytes.Buffer
+	logger := hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn})
+	a := New(logger, &Config{
+		Enabled: true, MetricsWindow: 10 * time.Minute, ReportedTTLMax: time.Minute,
+	}, &Deps{Now: clock.Now, ServersReady: func() bool { return false }})
+	old := func() *structs.ReportedMetrics {
+		return reportedMsg("api", clock.Now().Add(-2*time.Minute), 0, map[string]float64{"queue_depth": 1})
+	}
+
+	a.RecordReported(old())
+	must.Eq(t, 0, count("test.autoscaler.usage.dropped_expired_reported"))
+
+	a.SetLeader(true)
+	t.Cleanup(a.Stop)
+	a.RecordReported(old())
+	a.RecordReported(old())
+	must.Eq(t, 2, count("test.autoscaler.usage.dropped_expired_reported"))
+	// Logged once in a while, with the server that took the report.
+	must.Eq(t, 1, strings.Count(logs.String(), "older than its time to live"))
+	must.StrContains(t, logs.String(), "server=srv")
+
+	clock.Advance(reportedExpiredLogInterval)
+	a.RecordReported(old())
+	must.Eq(t, 2, strings.Count(logs.String(), "older than its time to live"))
+}
+
+// A report that was already past the time to live of the policy that reads it
+// when it reached the leader never was a current value. The check says so, and
+// it is counted: reports that stopped are a different matter.
+func TestUsageCollector_ReportedExpiredOnArrival(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	count := inmemCounters(t)
+
+	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, clock.Now())
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	// Taken 40 seconds ago by the clock of its server; the policy reads a
+	// value for 30 seconds.
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now().Add(-40*time.Second), 0, map[string]float64{"queue_depth": 5}))
+	_, err := queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+	must.ErrorContains(t, err, "40s old when it reached the leader")
+	must.Eq(t, 1, count("test.autoscaler.usage.reported_expired_on_arrival"))
+
+	// A report that arrives in time and then stops is plain no data.
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 0, map[string]float64{"queue_depth": 5}))
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.NoError(t, err)
+	clock.Advance(31 * time.Second)
+	_, err = queryReportedValue(apm, clock, "reported.queue_depth")
+	must.ErrorIs(t, err, errNoReportedValue)
+	must.StrNotContains(t, err.Error(), "when it reached the leader")
+	must.Eq(t, 1, count("test.autoscaler.usage.reported_expired_on_arrival"))
 }

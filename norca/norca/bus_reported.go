@@ -44,6 +44,7 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	if meta, err := m.Metadata(); err == nil {
 		published = meta.Timestamp
 		sequence = meta.Sequence.Stream
+		msg.At = reportTakenTime(msg.At, published)
 	}
 	if s.metricsStore != nil && !s.metricsStore.IngestReported(&msg, published, sequence) {
 		return // delivered again: the autoscaler has it too
@@ -53,6 +54,20 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	if s.autoscaler != nil {
 		s.autoscaler.RecordReported(&msg)
 	}
+}
+
+// reportTakenTime returns when a report counts as taken: the later of the time
+// its server noted (at) and the time the stream stored its message (stored).
+// A server publishes a report at once (publishReported), so the two are the same moment on two clocks, that of the server that took
+// the report and that of the server that leads the stream. A report can not be
+// older than either says, and the leader counts a time ahead of its own clock
+// as now: one clock that runs behind does not make the reports look expired.
+// A message without a time of its server keeps none.
+func reportTakenTime(at, stored time.Time) time.Time {
+	if at.IsZero() || !stored.After(at) {
+		return at
+	}
+	return stored.UTC()
 }
 
 // isScaledReportTarget reports whether a scaling policy scales the target of a

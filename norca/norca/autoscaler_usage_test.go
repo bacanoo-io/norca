@@ -414,10 +414,12 @@ func TestBusTelemetry_ReportedUnscaledNotStored(t *testing.T) {
 	must.False(t, autoscaler.TestHasReported(s.autoscaler, key, "queue_depth"))
 }
 
-// TestBusTelemetry_ReportedStaleAndObject checks the hand-off to the
-// autoscaler: values past their time to live are stored but not handed over,
-// and a message with an object target is dropped and counted.
-func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
+// TestBusTelemetry_ReportedBehindClockAndObject checks the hand-off to the
+// autoscaler: a report whose server noted a time far behind the time the
+// stream stored it (the clock of that server is behind) is taken at the time
+// of the stream, so it is current and not dropped as expired; and a message
+// with an object target is dropped and counted.
+func TestBusTelemetry_ReportedBehindClockAndObject(t *testing.T) {
 	// Not parallel: the test replaces the global metrics sink.
 	sink := &counterSink{}
 	conf := metrics.DefaultConfig("")
@@ -451,7 +453,7 @@ func TestBusTelemetry_ReportedStaleAndObject(t *testing.T) {
 		wait.Timeout(30*time.Second),
 		wait.Gap(50*time.Millisecond),
 	))
-	must.False(t, autoscaler.TestHasReported(s.autoscaler, key, "old"))
+	must.True(t, autoscaler.TestHasReported(s.autoscaler, key, "old"))
 	pt := reportedPoint(t, s, key, metricsstore.ReportedMetric("old"))
 	must.Eq(t, 7.0, pt.Avg)
 	must.Eq(t, float32(1), sink.count("bus.telemetry.dropped_reported_objects"))
