@@ -4,11 +4,13 @@
 package rigger
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,6 +78,72 @@ func TestChildEvaluator_TimeLimit(t *testing.T) { //nolint:paralleltest // it sh
 
 	if c.proc != nil {
 		t.Fatal("the ended child is still the engine's")
+	}
+}
+
+// answerProcess answers each request with an empty answer at once; once
+// closed, it reads and writes no more.
+type answerProcess struct {
+	in, out bytes.Buffer
+	closed  atomic.Bool
+}
+
+func (p *answerProcess) Write(b []byte) (int, error) {
+	if p.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+
+	return p.in.Write(b)
+}
+
+func (p *answerProcess) Read(b []byte) (int, error) {
+	if p.closed.Load() {
+		return 0, io.ErrClosedPipe
+	}
+
+	if p.out.Len() == 0 {
+		var req evalwire.Request
+		if err := evalwire.ReadFrame(&p.in, &req); err != nil {
+			return 0, err
+		}
+
+		if err := evalwire.WriteFrame(&p.out, &evalwire.Response{}); err != nil {
+			return 0, err
+		}
+	}
+
+	return p.out.Read(b)
+}
+
+func (p *answerProcess) Close() error {
+	p.closed.Store(true)
+
+	return nil
+}
+
+func (p *answerProcess) Wait() error { return nil }
+
+// A call that has its answer leaves the child to the calls after it: the
+// end of the call's own context, as the call returns, does not end it.
+func TestChildEvaluator_KeepsChildAfterAnswer(t *testing.T) {
+	t.Parallel()
+
+	var started atomic.Int32
+
+	c := &childEvaluator{start: func(context.Context) (EvaluationProcess, error) {
+		started.Add(1)
+
+		return &answerProcess{}, nil
+	}}
+
+	for i := range 500 {
+		if _, err := c.call(t.Context(), time.Minute, &evalwire.Request{}); err != nil {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+
+	if n := started.Load(); n != 1 {
+		t.Errorf("started %d children, want 1", n)
 	}
 }
 

@@ -130,17 +130,10 @@ func (c *childEvaluator) call(ctx context.Context, limit time.Duration, req *eva
 	ctx, cancel := context.WithTimeout(ctx, limit+transferTime)
 	defer cancel()
 
-	// The child is ended when the context ends: the read below returns.
-	done := make(chan struct{})
-	defer close(done)
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = proc.Close()
-		case <-done:
-		}
-	}()
+	// The child is ended when the context ends during the call: the read
+	// below returns. stop runs before the deferred cancel, so the end of the
+	// call does not end the child the calls after it use.
+	stop := context.AfterFunc(ctx, func() { _ = proc.Close() })
 
 	var resp evalwire.Response
 
@@ -148,6 +141,8 @@ func (c *childEvaluator) call(ctx context.Context, limit time.Duration, req *eva
 	if err == nil {
 		err = evalwire.ReadFrame(proc, &resp)
 	}
+
+	ended := !stop()
 
 	if err != nil {
 		c.proc = nil
@@ -163,6 +158,13 @@ func (c *childEvaluator) call(ctx context.Context, limit time.Duration, req *eva
 		}
 
 		return nil, fmt.Errorf("%w: %w", ErrEvaluationProcess, why)
+	}
+
+	if ended {
+		// The context ended as the answer came: the answer stands, and the
+		// child, which is being ended, is not used again.
+		c.proc = nil
+		_ = proc.Wait()
 	}
 
 	return &resp, nil
