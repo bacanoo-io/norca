@@ -4,6 +4,7 @@
 package metricsstore
 
 import (
+	"math"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -52,13 +53,27 @@ func (s *Store) recordLiveLocked(report *structs.TaskGroupUsageReport, at time.T
 		}
 		allocs := float64(g.Allocs)
 		u := Usage{CPUMHz: g.CPUMHz.Avg * allocs, MemoryMB: g.MemoryMB.Avg * allocs}
-		cur := n.namespaces[ns]
-		cur.CPUMHz += u.CPUMHz
-		cur.MemoryMB += u.MemoryMB
+		cur, total := n.namespaces[ns].plus(u), n.total.plus(u)
+		if !cur.finite() || !total.finite() {
+			// A usage that is not a number, or one that makes a sum of
+			// the node not finite, would stay in the sums until the next
+			// report of the node: the group is left out.
+			continue
+		}
 		n.namespaces[ns] = cur
-		n.total.CPUMHz += u.CPUMHz
-		n.total.MemoryMB += u.MemoryMB
+		n.total = total
 	}
+}
+
+// plus is the sum of two usages.
+func (u Usage) plus(o Usage) Usage {
+	return Usage{CPUMHz: u.CPUMHz + o.CPUMHz, MemoryMB: u.MemoryMB + o.MemoryMB}
+}
+
+// finite reports whether both amounts are finite numbers.
+func (u Usage) finite() bool {
+	return !math.IsNaN(u.CPUMHz) && !math.IsInf(u.CPUMHz, 0) &&
+		!math.IsNaN(u.MemoryMB) && !math.IsInf(u.MemoryMB, 0)
 }
 
 // LiveUsage is the current usage of the nodes whose latest report is not

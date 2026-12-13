@@ -4,6 +4,7 @@
 package metricsstore
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -81,6 +82,36 @@ func TestStore_Live(t *testing.T) {
 	must.Eq(t, map[string]Usage{"n1": {CPUMHz: 1009, MemoryMB: 1019}}, live.Nodes)
 	must.Eq(t, Usage{CPUMHz: 999, MemoryMB: 999}, live.Namespaces["default"])
 	must.Eq(t, Usage{CPUMHz: 10, MemoryMB: 20}, live.Namespaces["team"])
+}
+
+// TestStore_LiveLeavesOutNotFinite checks that a group whose usage is not a
+// number, or would make a sum of its node not finite, is left out of the
+// current usage and the other groups of the report still count.
+func TestStore_LiveLeavesOutNotFinite(t *testing.T) {
+	ci.Parallel(t)
+	s := openTest(t, testConfig(t.TempDir()))
+	defer func() { must.NoError(t, s.Close()) }()
+
+	now := time.Now()
+	group := func(ns string, cpu, mem float64) *structs.TaskGroupUsage {
+		return &structs.TaskGroupUsage{
+			Namespace: ns, JobID: "j", TaskGroup: "g", Allocs: 1, Samples: 1,
+			CPUMHz: structs.TaskGroupUsageValue{Avg: cpu}, MemoryMB: structs.TaskGroupUsageValue{Avg: mem},
+		}
+	}
+	s.Ingest(&structs.TaskGroupUsageReport{NodeID: "n1", Window: 10 * time.Second, Groups: []*structs.TaskGroupUsage{
+		group("default", 100, 50),
+		group("default", math.NaN(), 1),
+		group("team", math.Inf(1), 1),
+		group("team", 1, math.MaxFloat64),
+		group("team", 2, math.MaxFloat64),
+		group("team", 10, 20),
+	}}, now.Add(-time.Second))
+
+	live := s.Live(now, time.Minute)
+	must.Eq(t, Usage{CPUMHz: 100, MemoryMB: 50}, live.Namespaces["default"])
+	must.Eq(t, Usage{CPUMHz: 11, MemoryMB: math.MaxFloat64 + 20}, live.Namespaces["team"])
+	must.Eq(t, Usage{CPUMHz: 111, MemoryMB: math.MaxFloat64 + 70}, live.Nodes["n1"])
 }
 
 // TestStore_Summarize checks the mean, the 95th percentile and the maximum
