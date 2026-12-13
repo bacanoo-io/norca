@@ -1084,20 +1084,43 @@ func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (re
 }
 
 // checkRegionFiles checks the file of each region of regions/ of the stack
-// alone: each variable it names is one the stack declares, and each of its
-// values is one the variable takes. The given values of a validation go
-// over a file, so its evaluation would not see a wrong value the given
-// values replace, which a plan in that region without them would take.
+// and of each of its parts alone: each variable it names is one the stack
+// (or the part) declares, and each of its values is one the variable
+// takes. The given values of a validation go over a file of the stack, and
+// the values the stack gives a part over a file of the part, so an
+// evaluation would not see a wrong value they replace, which a plan in that
+// region without them would take. An error of a part names the part.
 func (s *Stack) checkRegionFiles() hcl.Diagnostics {
+	diags := checkRegionFiles(s.s, "")
+
+	for _, p := range s.s.Parts {
+		if p.Stack == nil {
+			continue // not loaded: the evaluation says so
+		}
+
+		for _, d := range checkRegionFiles(p.Stack, p.Source) {
+			named := *d
+			named.Detail = fmt.Sprintf("In the part %q: %s", p.Name, d.Detail)
+			diags = append(diags, &named)
+		}
+	}
+
+	return diags
+}
+
+// checkRegionFiles checks each file of regions/ of the stack st alone
+// against its variables; prefix is put before the path of a file in a
+// diagnostic.
+func checkRegionFiles(st *lang.Stack, prefix string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
-	for _, region := range slices.Sorted(slices.Values(s.s.Regions)) {
-		_, inputs, moreDiags := eval.RegionValues(s.s.FS, s.s.Regions, region, "")
+	for _, region := range slices.Sorted(slices.Values(st.Regions)) {
+		_, inputs, moreDiags := eval.RegionValues(st.FS, st.Regions, region, prefix)
 		if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 			continue
 		}
 
-		diags = append(diags, eval.CheckGiven(s.s.Vars, inputs)...)
+		diags = append(diags, eval.CheckGiven(st.Vars, inputs)...)
 	}
 
 	return diags

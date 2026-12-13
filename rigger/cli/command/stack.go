@@ -118,8 +118,8 @@ examples/*.vars.hcl of a published stack (or with none, when it has none).
 Each time the stack is evaluated in its region (global, when its rigger block
 names none) with the values of regions/<region>.vars.hcl under them, and with
 the file of each other region of regions/ in that region. Each file of
-regions/ is first checked alone against the variables of the stack, so a
-value given here does not hide a wrong value of a region. A registry
+regions/ of the stack and of its parts is first checked alone against their
+variables, so a value given here does not hide a wrong value of a region. A registry
 validates a published stack the same way.`,
 		example: `  rigger stack validate
   rigger stack validate stacks/platform --values values/dev.vars.hcl

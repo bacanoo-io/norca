@@ -319,3 +319,34 @@ func TestLocalPart_NoLockNoFetch(t *testing.T) {
 		t.Errorf("Unbundled() = %v, want none", got)
 	}
 }
+
+// The file of a region of a part is checked alone, as one of the stack: the
+// values the stack gives the part do not hide a value of the wrong type,
+// and the error names the part and the file.
+func TestLocalPart_RegionFileChecked(t *testing.T) {
+	t.Parallel()
+
+	files := localPartFiles(localPartStack)
+	files["s/parts/db/variables.hcl"] = &fstest.MapFile{Data: []byte("variable \"size\" {\n  type    = number\n  default = 1\n}\n")}
+	files["s/parts/db/regions/eu.vars.hcl"] = &fstest.MapFile{Data: []byte("size = \"big\"\n")}
+
+	e := engine(t)
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	diags = e.ValidateStack(t.Context(), s, nil)
+
+	all := make([]string, 0, len(diags))
+	for _, d := range diags {
+		all = append(all, d.Error())
+	}
+
+	for _, want := range []string{"parts/db/regions/eu.vars.hcl", `part "db"`, "var.size"} {
+		if !strings.Contains(strings.Join(all, "\n"), want) {
+			t.Errorf("ValidateStack = %q, want an error that names %s", all, want)
+		}
+	}
+}
