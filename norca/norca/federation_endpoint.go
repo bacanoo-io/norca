@@ -140,7 +140,9 @@ func (f *Federation) Publish(args *structs.FederationPublishRequest, reply *stru
 }
 
 // Current returns the pointer of the region's copy of fed-config, the pair
-// the next publish takes, and whether the copy is a mirror. A value on the
+// the next publish takes, whether the copy is a mirror, and its lineage: the
+// id of the config, which a statement of a package names beside the pair
+// (publishFederation), "" while the copy holds none. A value on the
 // key current that is no valid pointer is returned as no pointer and a
 // warning; a next pair that would overflow as the zero pair and a warning.
 func (f *Federation) Current(args *structs.FederationCurrentRequest, reply *structs.FederationCurrentResponse) error {
@@ -175,6 +177,7 @@ func (f *Federation) Current(args *structs.FederationCurrentRequest, reply *stru
 		reply.Pointer = view.pointer
 		reply.Next = view.next
 		reply.Mirror = view.mirror
+		reply.Lineage = view.lineage
 		reply.Warnings = view.warnings()
 		reply.Index = view.revision
 	}
@@ -277,7 +280,7 @@ func (f *Federation) Package(args *structs.FederationPackageRequest, reply *stru
 
 // OriginCheck tells whether this region may become the origin: its pointer
 // (none when the key current holds no valid one), whether its copy of
-// fed-config is a mirror, and the warnings of Current (a value on the key
+// fed-config is a mirror, the lineage of that copy, and the warnings of Current (a value on the key
 // current that is no pointer, a next pair that would overflow). It needs
 // federation publish.
 func (f *Federation) OriginCheck(args *structs.FederationOriginCheckRequest, reply *structs.FederationOriginCheckResponse) error {
@@ -308,6 +311,7 @@ func (f *Federation) OriginCheck(args *structs.FederationOriginCheckRequest, rep
 	default:
 		reply.Pointer = view.pointer
 		reply.Mirror = view.mirror
+		reply.Lineage = view.lineage
 		reply.Warnings = view.warnings()
 		reply.Index = max(view.revision, 1)
 	}
@@ -350,12 +354,18 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 //     the namespace norca-system, the one a federation run applies, names no
 //     region, and has the digest of the request.
 //  3. At least one signature by the keys of the request signs that digest
-//     for module federation and version "<epoch>.<version>".
+//     for module federation, version "<epoch>.<version>" and the lineage of
+//     this region's config (federationLineage), read before the checks. The
+//     pairs start again in a config made fresh, so a statement without the
+//     lineage, or of another one, is a package of another series of
+//     versions: one signed for an old config, sent again, is refused.
 //  4. The stack is a configuration package in every region of the
 //     federation, with the values of its region file (checkFederationRegions).
 //  5. The pair of the request is the next pair of fed-config
 //     (readFederationConfig), read right before the writes; when the next
-//     pair would overflow, every publish is refused with a conflict.
+//     pair would overflow, every publish is refused with a conflict. The
+//     config still has the lineage of step 3: one made again while the
+//     package was checked refuses the publish with a conflict.
 //  6. The object is written, then the pointer with the revision read in
 //     step 5, then the history key of the pair (federationWrite.write).
 //
@@ -404,20 +414,30 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 		return nil, 0, nil, errFederationNotLeading
 	}
 
-	signers, warnings, err := s.checkFederationPackage(ctx, cfg, args, keys)
-	if err != nil {
-		return nil, 0, nil, err
-	}
-
 	js, err := s.federationJetStream()
 	if err != nil {
 		return nil, 0, nil, err
 	}
+	lineage, err := federationPublishLineage(ctx, js)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
+	signers, warnings, err := s.checkFederationPackage(ctx, cfg, args, keys, lineage)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
 	busCtx, cancel := context.WithTimeout(ctx, federationBusTimeout)
 	defer cancel()
 	view, err := readFederationConfig(busCtx, js)
 	if err != nil {
 		return nil, 0, nil, federationBusError(err)
+	}
+	if view.lineage != lineage {
+		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the config of the federation was made again while the package was checked (its lineage was %s and is %q): "+
+				"no version was published; sign the package for the new lineage and publish again", lineage, view.lineage)
 	}
 	if view.mirror {
 		return nil, 0, nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
@@ -493,11 +513,34 @@ func checkFederationPackageSize(envelope []byte) error {
 	return nil
 }
 
-// checkFederationPackage makes the steps 1 to 4 of publishFederation, and
-// returns the IDs of the keys whose signature verifies, sorted, and the
-// warnings of the checks, each with its region.
+// federationPublishLineage reads the lineage of the config a publish writes
+// to, for the statement its package must be signed with. A config without
+// one (its key not written yet, or holding another value, which the next
+// pass of the origin repairs) refuses the publish for now.
+func federationPublishLineage(ctx context.Context, js jetstream.JetStream) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, federationBusTimeout)
+	defer cancel()
+	stream, err := js.Stream(ctx, bus.FederationConfigStream)
+	if err != nil {
+		return "", federationBusError(fmt.Errorf("reading the stream %s: %w", bus.FederationConfigStream, err))
+	}
+	lineage, err := federationLineage(ctx, stream)
+	if err != nil {
+		return "", federationBusError(err)
+	}
+	if lineage == "" {
+		return "", structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"the config of the federation holds no lineage yet (the key %s): nothing was written, publish again",
+			structs.FederationLineageKey)
+	}
+	return lineage, nil
+}
+
+// checkFederationPackage makes the steps 1 to 4 of publishFederation, for
+// the lineage of the config, and returns the IDs of the keys whose signature
+// verifies, sorted, and the warnings of the checks, each with its region.
 func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.FederationConfig, args *structs.FederationPublishRequest,
-	keys []sign.PublicKey) ([]string, []string, error) {
+	keys []sign.PublicKey, lineage string) ([]string, []string, error) {
 
 	if err := checkFederationPackageSize(args.Package); err != nil {
 		return nil, nil, err
@@ -543,10 +586,17 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 	}
 
 	version := fmt.Sprintf("%d.%d", args.Epoch, args.Version)
-	signers := sign.VerifyStatement(digest, federationSignedModule, version, sigs, keys)
+	signers := sign.VerifyStatement(digest, federationSignedModule, version, lineage, sigs, keys)
 	if len(signers) == 0 {
+		// What the statements name is said, not trusted: it tells a package
+		// signed for another config from one that is not signed at all.
+		named := "none of them names a lineage"
+		if others := sign.Lineages(digest, sigs); len(others) > 0 {
+			named = "they name the lineage " + strings.Join(others, ", ")
+		}
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"no signature of the package by the public keys given signs its digest %s for the version %s", digest, version)
+			"no signature of the package by the public keys given signs its digest %s for the version %s of the lineage %s of this federation's config (%d signatures for the digest: %s)",
+			digest, version, lineage, len(sigs), named)
 	}
 
 	warnings, err := s.checkFederationRegions(ctx, args.AuthToken, archive, st, cfg)
@@ -692,8 +742,9 @@ func (s *Server) federationCheckEngine(token string, more ...rigger.Option) (*ri
 // fed-config: the pointer on the key current with its revision, or why the
 // value there is no pointer, the epoch the promotion of the origin recorded
 // (0 for none), the highest pair of its history keys (nil for none), whether
-// the copy is a mirror, and the pair the next publish takes, or why there is
-// none (overflow, errFederationNextPairOverflow; next is the zero pair then).
+// the copy is a mirror, the lineage of the copy ("" for none, federationLineage),
+// and the pair the next publish takes, or why there is none (overflow,
+// errFederationNextPairOverflow; next is the zero pair then).
 type federationConfigView struct {
 	pointer  *structs.FederationPointer
 	revision uint64
@@ -701,6 +752,7 @@ type federationConfigView struct {
 	recorded uint64
 	history  *structs.FederationPair
 	mirror   bool
+	lineage  string
 	next     structs.FederationPair
 	overflow error
 }
@@ -746,6 +798,10 @@ func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federat
 		return nil, err
 	}
 	view.history = federationHighestPair(keys)
+	view.lineage, err = federationLineage(ctx, stream)
+	if err != nil {
+		return nil, err
+	}
 	view.next, err = federationNextPair(view.pointer, view.recorded, view.history)
 	switch {
 	case errors.Is(err, errFederationNextPairOverflow):

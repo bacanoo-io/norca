@@ -88,10 +88,19 @@ func newFedTestKey(t *testing.T) fedTestKey {
 	return fedTestKey{key: key, pem: string(pub), id: id}
 }
 
+// fedServerLineage is the lineage of the config of the federation in the
+// region of s, which must hold one: the lineage a package published there is
+// signed for.
+func fedServerLineage(t *testing.T, s *Server) string {
+	t.Helper()
+	return federationLineageOf(t, federationJS(t, s))
+}
+
 // fedTestPackage packs the stack in the directory dir of files into an
-// envelope, signed with keys for the pair signed (module federation, version
-// "<epoch>.<version>"), and returns it with the digest of the stack.
-func fedTestPackage(t *testing.T, files fstest.MapFS, dir string, signed structs.FederationPair, keys ...fedTestKey) ([]byte, string) {
+// envelope, signed with keys for the pair signed and the lineage (module
+// federation, version "<epoch>.<version>"), and returns it with the digest
+// of the stack. An empty lineage signs a statement that names none.
+func fedTestPackage(t *testing.T, lineage string, files fstest.MapFS, dir string, signed structs.FederationPair, keys ...fedTestKey) ([]byte, string) {
 	t.Helper()
 	eng, err := rigger.New(riggerEvaluationOptions()...)
 	must.NoError(t, err)
@@ -104,7 +113,11 @@ func fedTestPackage(t *testing.T, files fstest.MapFS, dir string, signed structs
 	must.NoError(t, err)
 	sigs := make([]sign.Signature, 0, len(keys))
 	for _, k := range keys {
-		sig, err := sign.Sign(k.key, digest, "federation", fmt.Sprintf("%d.%d", signed.Epoch, signed.Version))
+		version := fmt.Sprintf("%d.%d", signed.Epoch, signed.Version)
+		sig, err := sign.Sign(k.key, digest, "federation", version)
+		if lineage != "" {
+			sig, err = sign.ForLineage(k.key, digest, "federation", version, lineage)
+		}
 		must.NoError(t, err)
 		sigs = append(sigs, sig)
 	}
@@ -251,7 +264,7 @@ func TestFederationPublish_FirstAndNext(t *testing.T) {
 	key := newFedTestKey(t)
 
 	first := structs.FederationPair{Epoch: 1, Version: 1}
-	envelope, digest := fedTestPackage(t, fedPackageFiles("v1", ""), ".", first, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("v1", ""), ".", first, key)
 	resp, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, first, key))
 	must.NoError(t, err)
 	object := structs.FederationObjectName(1, 1, digest)
@@ -283,12 +296,12 @@ func TestFederationPublish_FirstAndNext(t *testing.T) {
 	must.True(t, bytes.Equal(envelope, pkg.Package))
 
 	second := structs.FederationPair{Epoch: 1, Version: 2}
-	envelope2, digest2 := fedTestPackage(t, fedPackageFiles("v2", ""), ".", second, key)
+	envelope2, digest2 := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("v2", ""), ".", second, key)
 	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope2, digest2, second, key))
 	must.NoError(t, err)
 
 	skipped := structs.FederationPair{Epoch: 1, Version: 4}
-	envelope4, digest4 := fedTestPackage(t, fedPackageFiles("v4", ""), ".", skipped, key)
+	envelope4, digest4 := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("v4", ""), ".", skipped, key)
 	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope4, digest4, skipped, key))
 	must.ErrorContains(t, err, "next pair")
 
@@ -318,7 +331,7 @@ func TestFederationPublish_Race(t *testing.T) {
 	envelopes := make([][]byte, len(keys))
 	var digest string
 	for i, k := range keys {
-		envelopes[i], digest = fedTestPackage(t, files, ".", pair, k)
+		envelopes[i], digest = fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, k)
 	}
 
 	errs := make([]error, len(keys))
@@ -366,7 +379,7 @@ func TestFederationPublish_Refusals(t *testing.T) {
 	// signed returns the publish of the stack of files at the root, signed
 	// for pair by key.
 	signed := func(files fstest.MapFS) *structs.FederationPublishRequest {
-		envelope, digest := fedTestPackage(t, files, ".", pair, key)
+		envelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, key)
 		return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 	}
 	plain := fedPackageFiles("refused", "")
@@ -452,7 +465,7 @@ func TestFederationPublish_Refusals(t *testing.T) {
 		{
 			name: "a stack not at the root",
 			req: func() *structs.FederationPublishRequest {
-				envelope, digest := fedTestPackage(t, notAtRoot, "s", pair, key)
+				envelope, digest := fedTestPackage(t, fedServerLineage(t, s), notAtRoot, "s", pair, key)
 				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 			},
 			want: "root",
@@ -460,7 +473,7 @@ func TestFederationPublish_Refusals(t *testing.T) {
 		{
 			name: "a signature of another pair",
 			req: func() *structs.FederationPublishRequest {
-				envelope, digest := fedTestPackage(t, plain, ".", structs.FederationPair{Epoch: 1, Version: 2}, key)
+				envelope, digest := fedTestPackage(t, fedServerLineage(t, s), plain, ".", structs.FederationPair{Epoch: 1, Version: 2}, key)
 				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 			},
 			want: "no signature",
@@ -468,7 +481,7 @@ func TestFederationPublish_Refusals(t *testing.T) {
 		{
 			name: "no signature",
 			req: func() *structs.FederationPublishRequest {
-				envelope, digest := fedTestPackage(t, plain, ".", pair)
+				envelope, digest := fedTestPackage(t, fedServerLineage(t, s), plain, ".", pair)
 				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 			},
 			want: "no signature",
@@ -476,7 +489,7 @@ func TestFederationPublish_Refusals(t *testing.T) {
 		{
 			name: "a signature of a key not named",
 			req: func() *structs.FederationPublishRequest {
-				envelope, digest := fedTestPackage(t, plain, ".", pair, other)
+				envelope, digest := fedTestPackage(t, fedServerLineage(t, s), plain, ".", pair, other)
 				return fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 			},
 			want: "no signature",
@@ -564,6 +577,81 @@ func TestFederationPublish_Refusals(t *testing.T) {
 	})
 }
 
+// A package signed for the config of another lineage is refused, whatever
+// its pair: after 1.1 and 1.2 the config of the origin is made fresh, with a
+// lineage of its own, and its next pair is 1.1 again. The envelopes signed
+// for the old config, sent again in their order by a holder of publish who
+// has no signing key, are refused, and so is a statement that names no
+// lineage; nothing is written. The same stack signed for the new lineage is
+// published, and Current and OriginCheck name that lineage.
+func TestFederationPublish_OtherLineage(t *testing.T) {
+	ci.Parallel(t)
+
+	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	js := federationJS(t, s)
+	ctx := t.Context()
+	key := newFedTestKey(t)
+	old := fedServerLineage(t, s)
+
+	type sent struct {
+		pair     structs.FederationPair
+		envelope []byte
+		digest   string
+	}
+	var replay []sent
+	for v := uint64(1); v <= 2; v++ {
+		pair := structs.FederationPair{Epoch: 1, Version: v}
+		envelope, digest := fedTestPackage(t, old, fedPackageFiles(fmt.Sprintf("v%d", v), ""), ".", pair, key)
+		_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
+		must.NoError(t, err)
+		replay = append(replay, sent{pair: pair, envelope: envelope, digest: digest})
+	}
+
+	// The config and the packages are made fresh: the loop of the origin
+	// makes its sources again, and the config gets a lineage of its own.
+	for _, name := range []string{bus.FederationConfigStream, bus.FederationPackagesStream} {
+		must.NoError(t, js.DeleteStream(ctx, name))
+	}
+	waitFederationSources(t, js)
+	var fresh string
+	waitFederation(t, func() error {
+		stream, err := js.Stream(ctx, bus.FederationConfigStream)
+		if err != nil {
+			return err
+		}
+		if fresh, err = federationLineage(ctx, stream); err != nil || fresh == "" {
+			return fmt.Errorf("the fresh config holds no lineage yet: %v", err)
+		}
+		return nil
+	})
+	must.NotEq(t, old, fresh)
+	current, err := fedCurrent(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 1}, current.Next)
+	must.Eq(t, fresh, current.Lineage)
+	check, err := fedOriginCheck(s, fedEndpointRegion, root.SecretID)
+	must.NoError(t, err)
+	must.Eq(t, fresh, check.Lineage)
+
+	first := replay[0]
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, first.envelope, first.digest, first.pair, key))
+	must.ErrorContains(t, err, "400,", must.Sprint("the envelope signed as 1.1 of the old config was published in the fresh one"))
+	must.ErrorContains(t, err, "of the lineage "+fresh)
+	must.ErrorContains(t, err, "they name the lineage "+old)
+
+	files := fedPackageFiles("v1", "")
+	plain, digest := fedTestPackage(t, "", files, ".", first.pair, key)
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, plain, digest, first.pair, key))
+	must.ErrorContains(t, err, "400,")
+	must.ErrorContains(t, err, "none of them names a lineage")
+	mustNoFederationWrite(t, js)
+
+	envelope, digest := fedTestPackage(t, fresh, files, ".", first.pair, key)
+	must.Eq(t, first.digest, digest)
+	_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, first.pair, key))
+	must.NoError(t, err)
+}
+
 // A region whose promotion recorded the epoch 3 and that holds no pointer
 // publishes (3, 1) first.
 func TestFederationPublish_AfterPromotion(t *testing.T) {
@@ -582,14 +670,14 @@ func TestFederationPublish_AfterPromotion(t *testing.T) {
 	key := newFedTestKey(t)
 	files := fedPackageFiles("promoted", "")
 	for _, pair := range []structs.FederationPair{{Epoch: 1, Version: 1}, {Epoch: 3, Version: 2}, {Epoch: 4, Version: 1}} {
-		envelope, digest := fedTestPackage(t, files, ".", pair, key)
+		envelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, key)
 		_, err := fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
 		must.ErrorContains(t, err, "next pair", must.Sprintf("pair %v", pair))
 	}
 	mustNoFederationWrite(t, js)
 
 	pair := structs.FederationPair{Epoch: 3, Version: 1}
-	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, key)
 	resp, err := fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
 	must.NoError(t, err)
 	must.Eq(t, structs.FederationPointer{Epoch: 3, Version: 1, Digest: digest, Object: structs.FederationObjectName(3, 1, digest)}, resp.Pointer)
@@ -622,7 +710,7 @@ func TestFederationCurrent_InvalidPointer(t *testing.T) {
 
 	pair := structs.FederationPair{Epoch: 2, Version: 1}
 	key := newFedTestKey(t)
-	envelope, digest := fedTestPackage(t, fedPackageFiles("repaired", ""), ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("repaired", ""), ".", pair, key)
 	_, err = fedPublish(s, fedPublishRequest("us", "", envelope, digest, pair, key))
 	must.NoError(t, err)
 
@@ -647,7 +735,7 @@ func TestFederationCurrent_NextAfterHistory(t *testing.T) {
 	key := newFedTestKey(t)
 	publish := func(t *testing.T, pair structs.FederationPair) {
 		t.Helper()
-		envelope, digest := fedTestPackage(t, fedPackageFiles(fmt.Sprintf("v%d.%d", pair.Epoch, pair.Version), ""), ".", pair, key)
+		envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles(fmt.Sprintf("v%d.%d", pair.Epoch, pair.Version), ""), ".", pair, key)
 		_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 		must.NoError(t, err, must.Sprintf("publishing %v", pair))
 	}
@@ -741,7 +829,7 @@ func TestFederationEndpoint_NextPairOverflow(t *testing.T) {
 			must.StrContains(t, check.Warnings[0], "the next pair would overflow")
 
 			pair := structs.FederationPair{Epoch: 1, Version: 1}
-			envelope, digest := fedTestPackage(t, fedPackageFiles("overflow", ""), ".", pair, key)
+			envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("overflow", ""), ".", pair, key)
 			_, err = fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 			must.ErrorContains(t, err, "409,")
 			must.ErrorContains(t, err, "the next pair would overflow")
@@ -1123,7 +1211,7 @@ func TestFederationEndpoint_ACL(t *testing.T) {
 	s, root := startFederationEndpointServer(t, []string{fedEndpointRegion})
 	pair := structs.FederationPair{Epoch: 1, Version: 1}
 	key := newFedTestKey(t)
-	envelope, digest := fedTestPackage(t, fedPackageFiles("acl", ""), ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("acl", ""), ".", pair, key)
 	_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)
 	object := structs.FederationObjectName(1, 1, digest)
@@ -1188,7 +1276,7 @@ func TestFederationEndpoint_ReadsInMirror(t *testing.T) {
 
 	pair := structs.FederationPair{Epoch: 1, Version: 1}
 	key := newFedTestKey(t)
-	envelope, digest := fedTestPackage(t, fedPackageFiles("mirror", ""), ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, servers["eu"]), fedPackageFiles("mirror", ""), ".", pair, key)
 	published, err := fedPublish(servers["eu"], fedPublishRequest("eu", publisher.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)
 	origin, err := fedHistory(servers["eu"], "eu", publisher.SecretID)
@@ -1270,7 +1358,7 @@ func TestFederationPublish_LeadershipLost(t *testing.T) {
 	js := federationJS(t, s)
 	key := newFedTestKey(t)
 	pair := structs.FederationPair{Epoch: 1, Version: 1}
-	envelope, digest := fedTestPackage(t, fedPackageFiles("leader", ""), ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("leader", ""), ".", pair, key)
 	req := fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key)
 
 	for _, tc := range []struct {
@@ -1355,8 +1443,8 @@ func TestFederationPublish_SameObjectInTheWindow(t *testing.T) {
 			want: "the pointer changed while the pair 1.2 was published"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			otherEnvelope, digest := fedTestPackage(t, files, ".", tc.pair, other)
-			refusedEnvelope, _ := fedTestPackage(t, files, ".", tc.pair, refused)
+			otherEnvelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", tc.pair, other)
+			refusedEnvelope, _ := fedTestPackage(t, fedServerLineage(t, s), files, ".", tc.pair, refused)
 			pointer := structs.FederationPointer{Epoch: tc.pair.Epoch, Version: tc.pair.Version, Digest: digest,
 				Object: structs.FederationObjectName(tc.pair.Epoch, tc.pair.Version, digest)}
 
@@ -1419,13 +1507,13 @@ func TestFederationPublish_BlockChangedWhileChecked(t *testing.T) {
 	key := newFedTestKey(t)
 
 	first := structs.FederationPair{Epoch: 1, Version: 1}
-	envelope, digest := fedTestPackage(t, fedPackageFiles("v1", ""), ".", first, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("v1", ""), ".", first, key)
 	published, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, first, key))
 	must.NoError(t, err)
 	original := s.federationConfig()
 
 	second := structs.FederationPair{Epoch: 1, Version: 2}
-	envelope2, digest2 := fedTestPackage(t, fedPackageFiles("v2", ""), ".", second, key)
+	envelope2, digest2 := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("v2", ""), ".", second, key)
 
 	moved := &config.FederationConfig{Origin: "us", Regions: regions}
 	kinds := &config.FederationConfig{Origin: fedEndpointRegion, Regions: regions, AllowedKinds: []string{"DNSRecord"}}
@@ -1501,7 +1589,7 @@ func TestFederationPublish_BranchOnRegion(t *testing.T) {
 	files["modules/ns/team.namespace.hcl"] = &fstest.MapFile{
 		Data: []byte("namespace \"team\" {\n  description = rigger.region == \"us\" ? \"the team in us\" : \"the team\"\n}\n"),
 	}
-	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, key)
 
 	_, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)
@@ -1519,7 +1607,7 @@ func TestFederationPublish_RegionFileOfNoRegion(t *testing.T) {
 	files := fedPackageFiles("regions", "")
 	files["regions/us.vars.hcl"] = &fstest.MapFile{Data: []byte("# no values\n")}
 	files["regions/usa.vars.hcl"] = &fstest.MapFile{Data: []byte("# no values\n")}
-	envelope, digest := fedTestPackage(t, files, ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), files, ".", pair, key)
 
 	resp, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)

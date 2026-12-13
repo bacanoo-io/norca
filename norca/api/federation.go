@@ -86,7 +86,10 @@ type FederationPublishResponse struct {
 // and the origin, the regions of the federation, the pointer (nil when there
 // is none or it does not validate), the pair the next publish takes (the zero
 // pair when it would overflow, with a warning: no version can be published),
-// whether the region is a mirror, and the warnings.
+// whether the region is a mirror, the lineage of its copy of the config (""
+// while it holds none), and the warnings. The lineage is the id of the
+// config: a package is signed for its pair and that lineage, as the pairs
+// start again in a config made fresh.
 type FederationCurrent struct {
 	Region   string
 	Origin   string
@@ -94,16 +97,19 @@ type FederationCurrent struct {
 	Pointer  *FederationPointer
 	Next     FederationPair
 	Mirror   bool
+	Lineage  string
 	Warnings []string
 }
 
 // FederationOriginCheck answers an origin check: the region, its pointer (nil
-// when none), whether it is a mirror, and the warnings (a value on the key
-// current that is no pointer, a next pair that would overflow).
+// when none), whether it is a mirror, the lineage of its copy of the config
+// ("" while it holds none), and the warnings (a value on the key current
+// that is no pointer, a next pair that would overflow).
 type FederationOriginCheck struct {
 	Region   string
 	Pointer  *FederationPointer
 	Mirror   bool
+	Lineage  string
 	Warnings []string
 }
 

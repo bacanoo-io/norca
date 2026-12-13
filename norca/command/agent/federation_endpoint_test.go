@@ -124,8 +124,9 @@ func TestFederationHTTP_Routes(t *testing.T) {
 	})
 }
 
-// fedHTTPPackage packs a one-module configuration package signed for the pair.
-func fedHTTPPackage(t *testing.T, desc string, pair structs.FederationPair, key *ecdsa.PrivateKey) ([]byte, string) {
+// fedHTTPPackage packs a one-module configuration package signed for the pair
+// and the lineage.
+func fedHTTPPackage(t *testing.T, desc string, pair structs.FederationPair, lineage string, key *ecdsa.PrivateKey) ([]byte, string) {
 	t.Helper()
 	files := fstest.MapFS{
 		"stack.hcl": {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\n" +
@@ -146,7 +147,7 @@ func fedHTTPPackage(t *testing.T, desc string, pair structs.FederationPair, key 
 	must.NoError(t, err)
 	digest, err := st.Digest()
 	must.NoError(t, err)
-	sig, err := sign.Sign(key, digest, "federation", fmt.Sprintf("%d.%d", pair.Epoch, pair.Version))
+	sig, err := sign.ForLineage(key, digest, "federation", fmt.Sprintf("%d.%d", pair.Epoch, pair.Version), lineage)
 	must.NoError(t, err)
 	envelope, err := fedpackage.Write(archive, []sign.Signature{sig})
 	must.NoError(t, err)
@@ -171,13 +172,26 @@ func TestFederationHTTP_APIRoundTrip(t *testing.T) {
 		keyID, err := sign.KeyID(&key.PublicKey)
 		must.NoError(t, err)
 
+		// The leader makes the streams of the federation after its election,
+		// and the config gets its lineage then: a package is signed for it.
+		var lineage string
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			current, _, err := f.Current(nil)
+			if err != nil {
+				return err
+			}
+			if lineage = current.Lineage; lineage == "" {
+				return errors.New("the config holds no lineage yet")
+			}
+			return nil
+		}), wait.Timeout(60*time.Second), wait.Gap(500*time.Millisecond)))
+
 		pair := structs.FederationPair{Epoch: 1, Version: 1}
-		envelope, digest := fedHTTPPackage(t, "v1", pair, key)
+		envelope, digest := fedHTTPPackage(t, "v1", pair, lineage, key)
 		req := &api.FederationPublishRequest{
 			Package: envelope, Epoch: 1, Version: 1, Digest: digest, PublicKeys: []string{string(pub)}, Message: "first",
 		}
 
-		// The leader makes the streams of the federation after its election.
 		var published *api.FederationPublishResponse
 		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
 			var err error
@@ -198,6 +212,7 @@ func TestFederationHTTP_APIRoundTrip(t *testing.T) {
 		must.Eq(t, published.Pointer, *current.Pointer)
 		must.Eq(t, api.FederationPair{Epoch: 1, Version: 2}, current.Next)
 		must.False(t, current.Mirror)
+		must.Eq(t, lineage, current.Lineage)
 
 		history, _, err := f.History(nil)
 		must.NoError(t, err)
@@ -222,6 +237,7 @@ func TestFederationHTTP_APIRoundTrip(t *testing.T) {
 		must.NotNil(t, check.Pointer)
 		must.Eq(t, uint64(1), check.Pointer.Version)
 		must.False(t, check.Mirror)
+		must.Eq(t, lineage, check.Lineage)
 		must.NotNil(t, check.Warnings)
 		must.SliceEmpty(t, check.Warnings)
 

@@ -164,7 +164,10 @@ type FederationCurrentRequest struct {
 // the regions of the federation, the pointer (nil when there is none or it does
 // not validate), the pair the next publish takes (the zero pair when it would
 // overflow, with a warning: no version can be published), whether the region
-// is a mirror, and the warnings.
+// is a mirror, the lineage of its copy of fed-config ("" while it holds
+// none), and the warnings. The lineage is the id of the config: the
+// statement of a package names it beside the pair, as the pairs start again
+// in a config made fresh.
 type FederationCurrentResponse struct {
 	Region   string
 	Origin   string
@@ -172,6 +175,7 @@ type FederationCurrentResponse struct {
 	Pointer  *FederationPointer
 	Next     FederationPair
 	Mirror   bool
+	Lineage  string
 	Warnings []string
 	QueryMeta
 }
@@ -205,12 +209,14 @@ type FederationOriginCheckRequest struct {
 }
 
 // FederationOriginCheckResponse answers an origin check: the region, its
-// pointer (nil when none), whether it is a mirror, and the warnings (a value
-// on the key current that is no pointer, a next pair that would overflow).
+// pointer (nil when none), whether it is a mirror, the lineage of its copy of
+// fed-config ("" while it holds none), and the warnings (a value on the key
+// current that is no pointer, a next pair that would overflow).
 type FederationOriginCheckResponse struct {
 	Region   string
 	Pointer  *FederationPointer
 	Mirror   bool
+	Lineage  string
 	Warnings []string
 	QueryMeta
 }

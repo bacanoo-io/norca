@@ -4,6 +4,7 @@
 package sign_test
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -159,41 +160,102 @@ func TestPrivateKey(t *testing.T) {
 	}
 }
 
-func TestVerifyStatement(t *testing.T) {
-	t.Parallel()
+// The module, the version and the lineages of the lineage statement tests.
+const (
+	fedModule    = "federation"
+	fedVersion   = "3.7"
+	fedLineage   = "5a3f1c0e-8b2d-4e6f-9a1b-0c2d3e4f5a6b"
+	otherLineage = "0b1c2d3e-4f5a-4b6c-8d7e-9f0a1b2c3d4e"
+)
+
+// lineageKey is a new key and the list of its public key.
+func lineageKey(t *testing.T) (*ecdsa.PrivateKey, []sign.PublicKey) {
+	t.Helper()
 
 	key, err := sign.GenerateKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	text, _ := sign.MarshalPublicKey(&key.PublicKey)
+	text, err := sign.MarshalPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	pub, err := sign.ParsePublicKey(text)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	s, err := sign.Sign(key, digest, "federation", "3.7")
+	return key, []sign.PublicKey{pub}
+}
+
+// A statement of a lineage counts for its digest, module, version and
+// lineage only: another lineage and no lineage asked are not counted.
+func TestVerifyStatement(t *testing.T) {
+	t.Parallel()
+
+	key, keys := lineageKey(t)
+
+	s, err := sign.ForLineage(key, digest, fedModule, fedVersion, fedLineage)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	sigs := []sign.Signature{s}
-	keys := []sign.PublicKey{pub}
 
-	if got := sign.VerifyStatement(digest, "federation", "3.7", sigs, keys); len(got) != 1 || got[0] != pub.ID {
-		t.Errorf("VerifyStatement = %v, want %s", got, pub.ID)
+	if got := sign.VerifyStatement(digest, fedModule, fedVersion, fedLineage, sigs, keys); len(got) != 1 || got[0] != keys[0].ID {
+		t.Errorf("VerifyStatement = %v, want %s", got, keys[0].ID)
 	}
 
-	for _, c := range []struct{ name, digest, module, version string }{
-		{"another minor", digest, "federation", "3.8"},
-		{"another epoch", digest, "federation", "4.7"},
-		{"another module", digest, "web", "3.7"},
-		{"another digest", "sha256:00", "federation", "3.7"},
+	for _, c := range []struct{ name, digest, module, version, lineage string }{
+		{"another minor", digest, fedModule, "3.8", fedLineage},
+		{"another epoch", digest, fedModule, "4.7", fedLineage},
+		{"another module", digest, "web", fedVersion, fedLineage},
+		{"another digest", "sha256:00", fedModule, fedVersion, fedLineage},
+		{"another lineage", digest, fedModule, fedVersion, otherLineage},
+		{"no lineage asked", digest, fedModule, fedVersion, ""},
 	} {
-		if got := sign.VerifyStatement(c.digest, c.module, c.version, sigs, keys); len(got) != 0 {
+		if got := sign.VerifyStatement(c.digest, c.module, c.version, c.lineage, sigs, keys); len(got) != 0 {
 			t.Errorf("%s: counted %v", c.name, got)
 		}
+	}
+
+	if got := sign.Lineages(digest, sigs); len(got) != 1 || got[0] != fedLineage {
+		t.Errorf("Lineages = %v, want %s", got, fedLineage)
+	}
+
+	if _, err := sign.ForLineage(key, digest, fedModule, fedVersion, ""); err == nil {
+		t.Error("ForLineage signed a statement of no lineage")
+	}
+}
+
+// A statement without a lineage is one of a module of a registry: it
+// counts for no lineage, and not as a statement of the empty one.
+func TestVerifyStatement_PlainStatement(t *testing.T) {
+	t.Parallel()
+
+	key, keys := lineageKey(t)
+
+	plain, err := sign.Sign(key, digest, fedModule, fedVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sigs := []sign.Signature{plain}
+
+	for _, asked := range []string{fedLineage, ""} {
+		if got := sign.VerifyStatement(digest, fedModule, fedVersion, asked, sigs, keys); len(got) != 0 {
+			t.Errorf("a statement without a lineage counted for the lineage %q: %v", asked, got)
+		}
+	}
+
+	if got := sign.Lineages(digest, sigs); len(got) != 0 {
+		t.Errorf("Lineages of a statement without one = %v", got)
+	}
+
+	// The statement of a module does not change with the lineage statement.
+	if got := sign.Verify(digest, sigs, keys); len(got) != 1 {
+		t.Errorf("Verify of a plain statement = %v", got)
 	}
 }

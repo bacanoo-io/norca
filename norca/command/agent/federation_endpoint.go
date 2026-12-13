@@ -109,8 +109,9 @@ func (s *HTTPServer) FederationCurrentRequest(resp http.ResponseWriter, req *htt
 		Pointer  *structs.FederationPointer
 		Next     structs.FederationPair
 		Mirror   bool
+		Lineage  string
 		Warnings []string
-	}{out.Region, out.Origin, out.Regions, out.Pointer, out.Next, out.Mirror, out.Warnings}, nil
+	}{out.Region, out.Origin, out.Regions, out.Pointer, out.Next, out.Mirror, out.Lineage, out.Warnings}, nil
 }
 
 // FederationHistoryRequest handles GET /v1/federation/history.
@@ -182,6 +183,7 @@ func (s *HTTPServer) FederationOriginCheckRequest(resp http.ResponseWriter, req 
 		Region   string
 		Pointer  *structs.FederationPointer
 		Mirror   bool
+		Lineage  string
 		Warnings []string
-	}{out.Region, out.Pointer, out.Mirror, out.Warnings}, nil
+	}{out.Region, out.Pointer, out.Mirror, out.Lineage, out.Warnings}, nil
 }

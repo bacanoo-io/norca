@@ -84,7 +84,7 @@ func TestFederationEvents_PointerChanged(t *testing.T) {
 
 	pair := structs.FederationPair{Epoch: 1, Version: 1}
 	key := newFedTestKey(t)
-	envelope, digest := fedTestPackage(t, fedPackageFiles("events", ""), ".", pair, key)
+	envelope, digest := fedTestPackage(t, fedServerLineage(t, s), fedPackageFiles("events", ""), ".", pair, key)
 	resp, err := fedPublish(s, fedPublishRequest(fedEndpointRegion, root.SecretID, envelope, digest, pair, key))
 	must.NoError(t, err)
 

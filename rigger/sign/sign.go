@@ -116,16 +116,30 @@ type statement struct {
 	Optional map[string]string `json:"optional,omitempty"`
 }
 
+// lineageKey is the optional key of a statement that names the lineage the
+// statement is made for (ForLineage).
+const lineageKey = "rigger.lineage"
+
 // Statement is the payload Sign signs for the tree digest of the version
 // of a module. A registry that keeps only the signature (the global
 // registry, design 7.3) builds the payload again with it.
 func Statement(digest, module, version string) (string, error) {
+	return lineageStatement(digest, module, version, "")
+}
+
+// lineageStatement is Statement that also names lineage, when it is not
+// empty.
+func lineageStatement(digest, module, version, lineage string) (string, error) {
 	var st statement
 
 	st.Critical.Identity.DockerReference = "rigger/" + module
 	st.Critical.Image.DockerManifestDigest = digest
 	st.Critical.Type = "cosign container image signature"
 	st.Optional = map[string]string{"rigger.module": module, "rigger.version": version}
+
+	if lineage != "" {
+		st.Optional[lineageKey] = lineage
+	}
 
 	payload, err := json.Marshal(st)
 	if err != nil {
@@ -137,7 +151,25 @@ func Statement(digest, module, version string) (string, error) {
 
 // Sign signs the tree digest of the version of a module.
 func Sign(key *ecdsa.PrivateKey, digest, module, version string) (Signature, error) {
-	text, err := Statement(digest, module, version)
+	return signStatement(key, digest, module, version, "")
+}
+
+// ForLineage is Sign for a statement that also names a lineage: the id of
+// the series of versions the version belongs to, as the lineage of the
+// config of a federation. Version numbers start again in a new series, so a
+// statement without the lineage would count there for another content of
+// the same number. The lineage must not be empty.
+func ForLineage(key *ecdsa.PrivateKey, digest, module, version, lineage string) (Signature, error) {
+	if lineage == "" {
+		return Signature{}, errors.New("a lineage statement needs a lineage")
+	}
+
+	return signStatement(key, digest, module, version, lineage)
+}
+
+// signStatement signs the statement of lineageStatement.
+func signStatement(key *ecdsa.PrivateKey, digest, module, version, lineage string) (Signature, error) {
+	text, err := lineageStatement(digest, module, version, lineage)
 	if err != nil {
 		return Signature{}, err
 	}
@@ -159,15 +191,44 @@ func Verify(digest string, sigs []Signature, keys []PublicKey) []string {
 	return verify(digest, sigs, keys, nil)
 }
 
-// VerifyStatement is Verify that also requires the payload to name module and
-// version (Statement): a signature over the digest for another version is
-// not counted.
-func VerifyStatement(digest, module, version string, sigs []Signature, keys []PublicKey) []string {
+// VerifyStatement is Verify that also requires the payload to name module,
+// version and lineage (ForLineage): a signature over the digest for another
+// version, or for the same version of another lineage, is not counted. A
+// payload that names no lineage (Sign) counts for none, and nothing counts
+// for an empty lineage.
+func VerifyStatement(digest, module, version, lineage string, sigs []Signature, keys []PublicKey) []string {
+	if lineage == "" {
+		return nil
+	}
+
 	return verify(digest, sigs, keys, func(st *statement) bool {
 		return st.Critical.Identity.DockerReference == "rigger/"+module &&
 			st.Optional["rigger.module"] == module &&
-			st.Optional["rigger.version"] == version
+			st.Optional["rigger.version"] == version &&
+			st.Optional[lineageKey] == lineage
 	})
+}
+
+// Lineages returns the lineages the payloads of sigs name for the digest,
+// sorted, without repetition. Nothing is verified: it only says, in the
+// message of a refusal, what a package was signed for.
+func Lineages(digest string, sigs []Signature) []string {
+	var lineages []string
+
+	for _, s := range sigs {
+		var st statement
+		if err := json.Unmarshal([]byte(s.Payload), &st); err != nil || st.Critical.Image.DockerManifestDigest != digest {
+			continue
+		}
+
+		if l := st.Optional[lineageKey]; l != "" && !slices.Contains(lineages, l) {
+			lineages = append(lineages, l)
+		}
+	}
+
+	slices.Sort(lineages)
+
+	return lineages
 }
 
 // verify is the loop of Verify and VerifyStatement: a signature counts when
