@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1580,7 +1581,9 @@ func (m federationCapacityMeta) keys() [5][2]string {
 // only the old origin has. It reports no version then, as without a valid
 // pointer, and lacking names the object, "" otherwise; the caller logs it. A
 // region whose OBJ_fed-packages is a mirror while its config is a source is
-// discarding its sources, and reports no version either.
+// discarding its sources, and reports no version either. A source without a
+// valid pointer reports the highest version of its history whose object it
+// holds (federationHeldHistoryVersion).
 //
 // A region whose KV_fed-config is a mirror that does not follow origin, the
 // origin its block names, holds the copy another origin left, which it keeps
@@ -1635,6 +1638,11 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 				want.version = strconv.FormatUint(pointer.Version, 10)
 			} else {
 				lacking = pointer.Object
+			}
+		} else {
+			want.version, err = federationHeldHistoryVersion(ctx, js, configStream)
+			if err != nil {
+				return "", err
 			}
 		}
 	case region != origin && !federationMirrorFollows(configStream.CachedInfo().Config.Mirror, origin):
@@ -1704,6 +1712,58 @@ func retractFederationVersion(ctx context.Context, js jetstream.JetStream, regio
 		return true
 	})
 	return err
+}
+
+// federationHeldHistoryVersion returns what a source of fed-config without a
+// valid pointer reports as its version: the version of the highest pair that
+// has a history entry in configStream and an object, whole, in the region's
+// OBJ_fed-packages, which must be a source; "" when there is none. A region
+// that promoted a copy whose pointer was lost holds those versions, and the
+// other regions compare the version with the same history
+// (federationCopyPair): without it they would wait until the new origin had
+// published as many versions again, which adds nothing they lack. An object
+// without a history entry was never published, and a history entry without
+// its object is a version the region can't vouch for.
+func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream) (string, error) {
+	packages, err := js.Stream(ctx, bus.FederationPackagesStream)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
+	}
+	if packages.CachedInfo().Config.Mirror != nil {
+		return "", nil
+	}
+	keys, _, err := federationHistory(ctx, configStream)
+	if err != nil || len(keys) == 0 {
+		return "", err
+	}
+	published := make(map[structs.FederationPair]bool, len(keys))
+	for _, k := range keys {
+		published[structs.FederationPair{Epoch: k.pointer.Epoch, Version: k.pointer.Version}] = true
+	}
+	info, err := packages.Info(ctx, jetstream.WithSubjectFilter(federationMetaPrefix+">"))
+	if err != nil {
+		return "", fmt.Errorf("listing the federation packages: %w", err)
+	}
+	objects := federationObjectVersions(info.State.Subjects)
+	slices.SortFunc(objects, func(a, b federationVersion) int {
+		return cmp.Or(b.pointer.Compare(a.pointer), strings.Compare(a.name, b.name))
+	})
+	for _, obj := range objects {
+		if !published[structs.FederationPair{Epoch: obj.pointer.Epoch, Version: obj.pointer.Version}] {
+			continue
+		}
+		whole, err := federationObjectComplete(ctx, packages, obj.name)
+		if err != nil {
+			return "", err
+		}
+		if whole {
+			return strconv.FormatUint(obj.pointer.Version, 10), nil
+		}
+	}
+	return "", nil
 }
 
 // federationSourceHoldsObject reports whether the region's OBJ_fed-packages

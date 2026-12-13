@@ -2199,6 +2199,66 @@ func TestFederation_PromotionTakesKnownEpoch(t *testing.T) {
 	}
 }
 
+// A source without a valid pointer reports the version of the highest
+// history entry whose object it holds whole: an origin promoted from a copy
+// that lost its pointer holds those versions, and the regions that compare
+// against the same history must not wait for publishes that add nothing. A
+// version whose object is gone does not count, and a valid pointer decides
+// alone.
+func TestFederation_CapacityMetaVersionWithoutPointer(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+	s, js, _ := startPromotionServer(t, fed)
+	ctx := t.Context()
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	version := func() string {
+		t.Helper()
+		lacking, err := syncFederationCapacityMeta(ctx, js, "us", "us")
+		must.NoError(t, err)
+		must.Eq(t, "", lacking)
+		meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("us"))
+		must.NoError(t, err)
+		return meta[bus.MetaFederationVersion]
+	}
+	d := pruneDigest("d")
+	pointer := func(epoch, v uint64) structs.FederationPointer {
+		return structs.FederationPointer{Epoch: epoch, Version: v, Digest: d, Object: structs.FederationObjectName(epoch, v, d)}
+	}
+
+	// History without objects: nothing to vouch for.
+	putFederationHistory(t, js, 3, 5)
+	must.Eq(t, "", version())
+	// The objects of 1.4 and 1.5: the highest one counts.
+	putFederationObject(t, js, pointer(1, 4))
+	must.Eq(t, "4", version())
+	putFederationObject(t, js, pointer(1, 5))
+	must.Eq(t, "5", version())
+	// An object without a history entry was never published.
+	putFederationObject(t, js, pointer(1, 6))
+	must.Eq(t, "5", version())
+	// The object of 1.5 is gone: 1.4 is the highest version held.
+	obs, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	must.NoError(t, obs.Delete(ctx, pointer(1, 5).Object))
+	must.Eq(t, "4", version())
+
+	// A value that is no pointer is no pointer either.
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+	must.NoError(t, err)
+	must.Eq(t, "4", version())
+	// A valid pointer decides alone.
+	first := pointer(2, 1)
+	putFederationObject(t, js, first)
+	putFederationPointer(t, js, first)
+	must.Eq(t, "1", version())
+}
+
 // A source reports, gates on and raises from one epoch: the higher of the
 // epoch its config records and the epoch of its pair. Here a pointer made by
 // hand, 5.1, stands above the recorded epoch 2, and later the recorded epoch

@@ -50,7 +50,9 @@ const (
 	// region's KV_fed-config, carried by its capacity source next to the
 	// epoch (MetaFederationEpoch) while that stream is a source and the
 	// region's OBJ_fed-packages, a source too, holds the object the pointer
-	// names; absent when it holds no valid pointer, or not that object.
+	// names; absent when it does not hold that object. Without a valid
+	// pointer it is the highest version with a history entry whose object
+	// the region holds, absent when there is none.
 	MetaFederationVersion = "norca.federation.version"
 	// MetaFederationHealed is the time (RFC 3339) at which a mirror was last
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
