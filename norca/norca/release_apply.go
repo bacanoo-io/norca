@@ -544,10 +544,12 @@ const pruneGuardedOnlyFederation = "PruneGuarded is only for a federation run"
 // The reasons a federation run holds a deletion or a change of a resource
 // (releaseRefGuarded).
 const (
-	releaseHeldNodePool        = "node pool"
-	releaseHeldNamespace       = "namespace"
-	releaseHeldStopsWork       = "deleting it stops work"
-	releaseHeldNodeGroupBounds = "lowers the bounds of the NodeGroup below its size"
+	releaseHeldNodePool          = "node pool"
+	releaseHeldNamespace         = "namespace"
+	releaseHeldStopsWork         = "deleting it stops work"
+	releaseHeldNodeGroupBounds   = "lowers the bounds of the NodeGroup below its size"
+	releaseHeldNodeGroupReplicas = "lowers the replicas of the NodeGroup below its size"
+	releaseHeldNodeGroupOff      = "switches the NodeGroup off"
 )
 
 // releaseRefGuarded says why a federation run without PruneGuarded holds a
@@ -556,9 +558,9 @@ const (
 // object without one), nil for a deletion. A deletion is held for a node
 // pool, a namespace (whose jobs and nodes the endpoints of the deletion check
 // when it is made), and an object whose deletion stops work
-// (objectDeletionStopsWork); a change is held for a NodeGroup whose new max
-// is below its size (status.replicas) or whose new min is above it. Any other
-// deletion or change is made.
+// (objectDeletionStopsWork); a change is held for a NodeGroup that it shrinks
+// below its size or switches off (nodeGroupChangeHeld). Any other deletion or
+// change is made.
 func releaseRefGuarded(snap *state.StateSnapshot, ref *structs.ReleaseResourceRef, live *liveResource,
 	desired map[string]any) (string, error) {
 
@@ -566,8 +568,8 @@ func releaseRefGuarded(snap *state.StateSnapshot, ref *structs.ReleaseResourceRe
 		return "", nil
 	}
 	if desired != nil {
-		if ref.Type == structs.ReleaseResourceObject && nodeGroupBoundsLowered(live.res.Object, desired) {
-			return releaseHeldNodeGroupBounds, nil
+		if ref.Type == structs.ReleaseResourceObject {
+			return nodeGroupChangeHeld(live.res.Object, desired), nil
 		}
 		return "", nil
 	}
@@ -586,27 +588,56 @@ func releaseRefGuarded(snap *state.StateSnapshot, ref *structs.ReleaseResourceRe
 	return "", nil
 }
 
-// nodeGroupBoundsLowered reports whether desired, the new spec of the live
-// object, is of a NodeGroup that has a size (status.replicas) and changes its
-// max to below that size or its min to above it.
-func nodeGroupBoundsLowered(live *structs.CustomObject, desired map[string]any) bool {
+// nodeGroupChangeHeld says why a change of the spec of the live object to
+// desired is held, "" when it is not: the object is a NodeGroup and the
+// change switches it off (enabled, true unless set, becomes false), or the
+// group has a size (status.replicas) and the change shrinks it below that
+// size: it sets replicas, which the scale path writes too, or max to below
+// the size, or min to above it, in the spec or in a window of its schedule,
+// whose bounds are those of the group while the window is open. A field the
+// change leaves as it is holds nothing: the group is that way already.
+func nodeGroupChangeHeld(live *structs.CustomObject, desired map[string]any) string {
 	if live.Group != structs.NodeScalingGroup || live.Kind != structs.NodeGroupKind {
-		return false
+		return ""
+	}
+	if on, set := desired["enabled"].(bool); set && !on {
+		if was, set := live.Spec["enabled"].(bool); !set || was {
+			return releaseHeldNodeGroupOff
+		}
 	}
 	size, ok := objectNumber(live.Status["replicas"])
 	if !ok {
+		return ""
+	}
+	below := func(v float64) bool { return v < size }
+	above := func(v float64) bool { return v > size }
+	if numberChangedTo(live.Spec, desired, "replicas", below) {
+		return releaseHeldNodeGroupReplicas
+	}
+	if numberChangedTo(live.Spec, desired, "max", below) || numberChangedTo(live.Spec, desired, "min", above) {
+		return releaseHeldNodeGroupBounds
+	}
+	liveWindows, _ := live.Spec["schedule"].(map[string]any)
+	windows, _ := desired["schedule"].(map[string]any)
+	for name, raw := range windows {
+		window, _ := raw.(map[string]any)
+		liveWindow, _ := liveWindows[name].(map[string]any)
+		if numberChangedTo(liveWindow, window, "max", below) || numberChangedTo(liveWindow, window, "min", above) {
+			return releaseHeldNodeGroupBounds
+		}
+	}
+	return ""
+}
+
+// numberChangedTo reports whether desired sets field to a number that is
+// beyond (as the caller defines it) and that live does not have there.
+func numberChangedTo(live, desired map[string]any, field string, beyond func(float64) bool) bool {
+	v, ok := objectNumber(desired[field])
+	if !ok || !beyond(v) {
 		return false
 	}
-	changed := func(field string, beyond func(v float64) bool) bool {
-		v, ok := objectNumber(desired[field])
-		if !ok || !beyond(v) {
-			return false
-		}
-		old, ok := objectNumber(live.Spec[field])
-		return !ok || old != v
-	}
-	return changed("max", func(v float64) bool { return v < size }) ||
-		changed("min", func(v float64) bool { return v > size })
+	old, ok := objectNumber(live[field])
+	return !ok || old != v
 }
 
 // hold records that the operation holds the deletion or the change (action)

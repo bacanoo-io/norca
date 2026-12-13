@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -449,6 +450,100 @@ func TestReleaseApply_FederationHoldsGuarded(t *testing.T) {
 	must.SliceEmpty(t, live(suffix))
 	rel := c.get("default", "rel-"+suffix)
 	must.SliceEmpty(t, rel.Status.Resources)
+}
+
+// A federation run holds every change of a NodeGroup that shrinks it below
+// its size or switches it off: replicas (the scale path) or max lowered below
+// the size, in the spec or in a window of its schedule, min raised above it,
+// and enabled turned false. The NodeGroup stays as it is and the release
+// marks it held with the reason; a change that does none of it is written,
+// and PruneGuarded writes them all.
+func TestReleaseApply_FederationHoldsNodeGroupShrink(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		kind, err := store.ObjectKindByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind)
+		return err == nil && kind != nil
+	}), wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+
+	ref := (&structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: nodeGroupObject("group-shrink", nil)}).Ref()
+	key := ref.Type + "/" + ref.Name
+	spec := func(with map[string]any) map[string]any {
+		out := map[string]any{"pool": "pool-shrink", "datacenter": "dc1", "max": 8, "replicas": 5, "engine": "external"}
+		maps.Copy(out, with)
+		// A nil value takes the field out of the spec.
+		maps.DeleteFunc(out, func(_ string, v any) bool { return v == nil })
+		return out
+	}
+	run := func(pruneGuarded, dryRun bool, with map[string]any) *structs.ReleaseApplyResponse {
+		resp, err := c.apply("default", "rel-shrink", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "shrink"}, Federation: true, PruneGuarded: pruneGuarded, DryRun: dryRun,
+			Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceObject, Object: nodeGroupObject("group-shrink", spec(with))}},
+		})
+		must.NoError(t, err)
+		return resp
+	}
+	live := func() map[string]any {
+		obj, err := store.CustomObjectByName(nil, structs.NodeScalingGroup, structs.NodeGroupKind, "", "group-shrink")
+		must.NoError(t, err)
+		must.NotNil(t, obj)
+		return obj.Spec
+	}
+
+	// The group of 5 nodes, as its operator reports it.
+	run(false, false, nil)
+	var resp structs.CustomObjectWriteResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(c.codec, "CustomObject.UpdateStatus", &structs.CustomObjectStatusRequest{
+		Group: structs.NodeScalingGroup, Kind: structs.NodeGroupKind, Name: "group-shrink",
+		Status:       map[string]any{"replicas": 5},
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+	}, &resp))
+
+	window := func(bounds map[string]any) map[string]any {
+		w := map[string]any{"start": "0 22 * * *", "duration": "8h"}
+		maps.Copy(w, bounds)
+		return map[string]any{"schedule": map[string]any{"night": w}}
+	}
+	held := []struct {
+		name   string
+		with   map[string]any
+		reason string
+	}{
+		{name: "replicas set to none", with: map[string]any{"replicas": 0}, reason: releaseHeldNodeGroupReplicas},
+		{name: "replicas below the size", with: map[string]any{"replicas": 4}, reason: releaseHeldNodeGroupReplicas},
+		{name: "max below the size", with: map[string]any{"max": 4, "replicas": nil}, reason: releaseHeldNodeGroupBounds},
+		{name: "enabled turned false", with: map[string]any{"enabled": false}, reason: releaseHeldNodeGroupOff},
+		{name: "the max of a window below the size", with: window(map[string]any{"max": 2}), reason: releaseHeldNodeGroupBounds},
+		{name: "the min of a window above the size", with: window(map[string]any{"min": 7}), reason: releaseHeldNodeGroupBounds},
+		{name: "min above the size", with: map[string]any{"min": 6, "replicas": 6}, reason: releaseHeldNodeGroupBounds},
+	}
+	for _, tt := range held {
+		t.Run(tt.name, func(t *testing.T) {
+			before := live()
+			must.Eq(t, map[string]string{key: structs.ReleaseChangeUpdate + ": " + tt.reason}, heldChanges(run(false, true, tt.with).Changes))
+			must.Eq(t, map[string]string{key: structs.ReleaseChangeUpdate + ": " + tt.reason}, heldChanges(run(false, false, tt.with).Changes))
+			must.Eq(t, map[string]string{key: tt.reason}, heldResources(c.get("default", "rel-shrink")))
+			must.Eq(t, before, live())
+		})
+	}
+
+	// A change that keeps the size is written: more replicas, a lower max
+	// at the size, a window that allows it.
+	kept := map[string]any{"replicas": 6, "max": 7, "schedule": window(map[string]any{"min": 2, "max": 5})["schedule"]}
+	must.MapEmpty(t, heldChanges(run(false, false, kept).Changes))
+	must.MapEmpty(t, heldResources(c.get("default", "rel-shrink")))
+	replicas, ok := objectNumber(live()["replicas"])
+	must.True(t, ok)
+	must.Eq(t, 6, replicas)
+
+	// PruneGuarded makes what is held.
+	must.MapEmpty(t, heldChanges(run(true, false, map[string]any{"replicas": 0, "enabled": false}).Changes))
+	replicas, ok = objectNumber(live()["replicas"])
+	must.True(t, ok)
+	must.Eq(t, 0, replicas)
+	must.Eq(t, false, live()["enabled"])
 }
 
 // A federation request without resources, which the rigger engine sends to

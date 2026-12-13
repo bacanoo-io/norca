@@ -191,7 +191,8 @@ type Change struct {
 	// Held says that a federation run (ApplyRequest.Federation) holds the
 	// change back, HeldReason why: the deletion or the change stops work (a
 	// node pool, a namespace, an object whose deletion takes more than the
-	// object with it, a NodeGroup whose bounds would fall below its size).
+	// object with it, a NodeGroup that would shrink below its size or be
+	// switched off).
 	// The resource stays as it is, marked held in the status of the
 	// release, until a run with PruneGuarded makes the change.
 	Held       bool   `json:"held,omitempty"`
