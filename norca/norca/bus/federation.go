@@ -78,6 +78,13 @@ const (
 	// follow it.
 	MetaFederationCopyEpoch   = "norca.federation.copy_epoch"
 	MetaFederationCopyVersion = "norca.federation.copy_version"
+	// MetaFederationCopyOf is the JetStream domain (FederationDomain) of
+	// the region that copy follows, carried beside the two keys above;
+	// absent when the copy follows no region. A copy that follows a region
+	// holds that region's own config, at that region's own epoch, so the
+	// region itself never raises its epoch above it, and a copy that does
+	// not say whose it is raises none.
+	MetaFederationCopyOf = "norca.federation.copy_of"
 )
 
 const federationKeyValueDuplicates = 2 * time.Minute

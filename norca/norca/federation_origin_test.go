@@ -2004,6 +2004,8 @@ func TestFederation_CapacityMetaReportsCopyPair(t *testing.T) {
 	must.Eq(t, "2", meta[bus.MetaFederationCopyEpoch])
 	must.Eq(t, "3", meta[bus.MetaFederationCopyVersion])
 	must.Eq(t, lineage, meta[bus.MetaFederationLineage])
+	_, ok := meta[bus.MetaFederationCopyOf]
+	must.False(t, ok, must.Sprintf("a mirror of a local stream follows no region: %v", meta))
 	for _, key := range []string{bus.MetaFederationEpoch, bus.MetaFederationVersion} {
 		_, ok := meta[key]
 		must.False(t, ok, must.Sprintf("%s on the capacity of a spoke: %v", key, meta))
@@ -2132,6 +2134,151 @@ func TestFederationOrigin_MoveBackInterimOriginLost(t *testing.T) {
 	must.SliceLen(t, 1, logs.lines("eu", raisedLogMessage))
 }
 
+// A spoke that names another origin while its copy still follows eu reports
+// the pair of that copy with the domain of eu (copy_of): ap names us here
+// while us still follows eu, so ap keeps its mirrors of eu. The pair is that
+// of eu's own config, and eu must be able to tell
+// (TestFederation_NoRaiseAboveACopyOfTheOwnConfig).
+func TestFederationOrigin_SpokeReportsWhoseCopy(t *testing.T) {
+	regions := []string{"eu", "us", "ap"}
+	servers := startFederationRegions(t, "eu", regions...)
+	js := federationJSByRegion(t, servers)
+	f := &moveBackFederation{regions: regions, servers: servers, js: js}
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	for range 3 {
+		f.last = writeFederationVersion(t, js["eu"])
+	}
+	f.waitPointer(t, f.last, "us", "ap")
+
+	f.moveOrigin(t, "ap", "us")
+	want := map[string]string{
+		bus.MetaFederationCopyEpoch: "1", bus.MetaFederationCopyVersion: "3",
+		bus.MetaFederationCopyOf: bus.FederationDomain("eu"),
+	}
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, js["ap"], bus.FederationCapacityStream("ap"))
+		if err != nil {
+			return fmt.Errorf("ap: %w", err)
+		}
+		for key, value := range want {
+			if meta[key] != value {
+				return fmt.Errorf("ap reports %v, want %v", meta, want)
+			}
+		}
+		return nil
+	})
+
+	// Back on eu, the copy is the config of the origin ap names: no key.
+	f.moveOrigin(t, "ap", "eu")
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, js["ap"], bus.FederationCapacityStream("ap"))
+		if err != nil {
+			return fmt.Errorf("ap: %w", err)
+		}
+		for key := range want {
+			if _, ok := meta[key]; ok {
+				return fmt.Errorf("ap still reports a copy: %v", meta)
+			}
+		}
+		return nil
+	})
+}
+
+// The domain a mirror reads from is in the API prefix the server keeps of
+// it; a mirror of a local stream, or with another prefix, follows no region.
+func TestFederationMirrorDomain(t *testing.T) {
+	ci.Parallel(t)
+
+	external := func(prefix string) *jetstream.StreamSource {
+		return &jetstream.StreamSource{Name: bus.FederationConfigStream, External: &jetstream.ExternalStream{APIPrefix: prefix}}
+	}
+	must.Eq(t, bus.FederationDomain("eu"), federationMirrorDomain(external("$JS."+bus.FederationDomain("eu")+".API")))
+	must.Eq(t, "", federationMirrorDomain(external("$JS.API")))
+	must.Eq(t, "", federationMirrorDomain(external("other."+bus.FederationDomain("eu")+".API")))
+	must.Eq(t, "", federationMirrorDomain(&jetstream.StreamSource{Name: "OLD_fed-config"}))
+	must.Eq(t, "", federationMirrorDomain(nil))
+}
+
+// An origin raises its epoch above the copy another origin left with a
+// spoke, and never above a copy of its own config. A planned move away from
+// an origin that is alive and still names itself: a spoke already names the
+// new origin while its mirror still follows the old one, so it reports the
+// pair of that mirror, which is the old origin's own config at its own
+// epoch. A raise above it reaches the mirror, the spoke reports the new
+// epoch, and the origin would raise again on every pass, with a rewritten
+// pointer and a promotion event each time. The spoke says whose copy it
+// holds (copy_of), and one that does not say it raises nothing. Here zz is
+// the origin that asks; the server's own capacity source stands in for the
+// spoke, and the test writes on it what the spoke's mirror would receive.
+func TestFederation_NoRaiseAboveACopyOfTheOwnConfig(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "2"})
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{Epoch: 2, Version: 3, Digest: d, Object: structs.FederationObjectName(2, 3, d)})
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+	_, err := js.CreateStream(ctx, capacityCfg)
+	must.NoError(t, err)
+
+	asking := &config.FederationConfig{Origin: "zz", Regions: []string{"zz", "eu"}}
+	recorded := func() string {
+		t.Helper()
+		meta, err := federationStreamMeta(ctx, js, bus.FederationConfigStream)
+		must.NoError(t, err)
+		return meta[bus.MetaFederationEpoch]
+	}
+	// pass is one pass of the origin while the spoke's copy follows of ("" for
+	// a spoke that does not say): the spoke reports the epoch its copy
+	// stands at, and the origin reads it.
+	pass := func(copyEpoch, of string) bool {
+		t.Helper()
+		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+			c.Metadata[bus.MetaFederationCopyEpoch] = copyEpoch
+			c.Metadata[bus.MetaFederationCopyVersion] = "3"
+			delete(c.Metadata, bus.MetaFederationCopyOf)
+			if of != "" {
+				c.Metadata[bus.MetaFederationCopyOf] = of
+			}
+		}))
+		stream, err := js.Stream(ctx, bus.FederationConfigStream)
+		must.NoError(t, err)
+		raised, err := s.raiseFederationEpochIfBack(ctx, js, asking, stream, s.newFederationPass(js))
+		must.NoError(t, err)
+		return raised
+	}
+
+	// The copy follows the origin itself: whatever epoch the origin stands
+	// at reaches the copy, and no pass raises.
+	for range 3 {
+		must.False(t, pass(recorded(), bus.FederationDomain("zz")), must.Sprint("the origin raised its epoch above a copy of its own config"))
+	}
+	must.Eq(t, "2", recorded())
+	must.False(t, pass("2", ""), must.Sprint("the origin raised its epoch above a copy that does not say whose it is"))
+	must.False(t, pass("5", bus.FederationDomain("zz")))
+	must.Eq(t, "2", recorded())
+
+	// The copy of another origin is what the raise is for, once.
+	must.True(t, pass("2", bus.FederationDomain("us")))
+	must.Eq(t, "3", recorded())
+	must.False(t, pass("2", bus.FederationDomain("us")))
+	must.Eq(t, "3", recorded())
+}
+
 // A promotion takes its epoch above the epochs it can read in one step. The
 // copy holds a lineage and no pointer, so the promotion alone would record
 // the epoch 1; a listed region of the lineage reports a source at 1, which
@@ -2149,7 +2296,13 @@ func TestFederation_PromotionTakesKnownEpoch(t *testing.T) {
 	}{
 		{name: "a source of the lineage at the epoch", reported: map[string]string{bus.MetaFederationEpoch: "1"}, want: "2"},
 		{name: "a source of the lineage above the epoch", reported: map[string]string{bus.MetaFederationEpoch: "4"}, want: "5"},
-		{name: "a copy of the lineage at the epoch", reported: map[string]string{bus.MetaFederationCopyEpoch: "1"}, want: "2"},
+		{name: "a copy of the lineage at the epoch", reported: map[string]string{
+			bus.MetaFederationCopyEpoch: "1", bus.MetaFederationCopyOf: bus.FederationDomain("eu"),
+		}, want: "2"},
+		{name: "a copy of the promoting region's own config", reported: map[string]string{
+			bus.MetaFederationCopyEpoch: "1", bus.MetaFederationCopyOf: bus.FederationDomain("zz"),
+		}, want: "1"},
+		{name: "a copy that does not say whose it is", reported: map[string]string{bus.MetaFederationCopyEpoch: "1"}, want: "1"},
 		{name: "no epoch", reported: map[string]string{}, want: "1"},
 		{name: "another lineage", reported: map[string]string{bus.MetaFederationEpoch: "4", bus.MetaFederationLineage: uuid.Generate()}, want: "1"},
 	} {
@@ -2431,10 +2584,22 @@ func TestFederationKnownEpoch(t *testing.T) {
 	must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
 		delete(c.Metadata, bus.MetaFederationEpoch)
 		c.Metadata[bus.MetaFederationCopyEpoch] = "3"
+		c.Metadata[bus.MetaFederationCopyOf] = bus.FederationDomain("us")
 	}))
 	must.Eq(t, 3, known(3, lineage), must.Sprint("the epoch of the copy of a spoke"))
 	must.Eq(t, 0, known(4, lineage))
 	must.Eq(t, 0, known(3, uuid.Generate()), must.Sprint("the copy of another lineage"))
+
+	// The copy of the origin that asks is its own config, and a copy that
+	// does not say whose it is counts for nothing either.
+	must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+		c.Metadata[bus.MetaFederationCopyOf] = bus.FederationDomain("zz")
+	}))
+	must.Eq(t, 0, known(3, lineage), must.Sprint("a copy of the config of the origin that asks"))
+	must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+		delete(c.Metadata, bus.MetaFederationCopyOf)
+	}))
+	must.Eq(t, 0, known(3, lineage), must.Sprint("a copy that does not say whose it is"))
 }
 
 // The origin moves back to eu from us, which promoted a copy of eu's config
