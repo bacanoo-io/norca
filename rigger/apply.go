@@ -365,11 +365,16 @@ func (e *Engine) uninstall(ctx context.Context, span string, ref host.ReleaseRef
 // is kept with only that, marked held (outcome.Held); one that holds nothing
 // has no resources left and is forgotten (host.ReleaseForgetter), which
 // deletes none: this run uninstalls nothing, so nothing that came to the
-// release since is deleted unheld.
+// release since is deleted unheld. The servers also hold a resource they did
+// not delete because it changed meanwhile, so no resource of a forgotten
+// release stays without an owner; the next run deletes it.
 //
 // A release that holds already is not applied again while the servers' plan
 // of its removal holds only that, for the same reasons: no revision is
-// written by a run that only holds. That plan decides nothing else.
+// written by a run that only holds. The plan shows a hold the release has
+// already whatever the token may read; a hold that begins is seen by the
+// apply only, which then writes the one revision that records it. That plan
+// decides nothing else.
 func (e *Engine) removeGuarded(ctx context.Context, rm removal, outcome *ReleaseOutcome) error {
 	ref := rm.request.Release
 

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,6 +236,71 @@ node_pool "pool-wo" { capabilities = ["write", "delete"] }`)
 
 	// Now the plan shows the hold.
 	must.Eq(t, map[string]string{key: structs.ReleaseChangeDelete + ": " + releaseHeldNodePool}, heldChanges(remove(true).Changes))
+}
+
+// A resource that changed while a federation run deleted it is left as it
+// is, and the release keeps it, marked held with that reason: the release is
+// not empty, so the run that removes the release keeps its record, and the
+// next run deletes the resource as it is then. Without the mark the resource
+// would stay with no release that owns it.
+func TestReleaseApply_FederationKeepsResourceChangedAtDelete(t *testing.T) {
+	ci.Parallel(t)
+	var (
+		c       *releaseTestClient
+		changes atomic.Bool
+	)
+	// Written on the server itself, not over the connection of c: the
+	// apply that runs the hook has a call under way on it.
+	setVariable := func(value string) {
+		var reply structs.VariablesApplyResponse
+		if err := c.srv.RPC("Variables.Apply", &structs.VariablesApplyRequest{
+			Op: structs.VarOpSet,
+			Var: &structs.VariableDecrypted{
+				VariableMetadata: structs.VariableMetadata{Namespace: "default", Path: "config/cv"},
+				Items:            map[string]string{"k": value},
+			},
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+		}, &reply); err != nil {
+			t.Errorf("writing the Variable by hand: %v", err)
+		}
+	}
+	c, cleanup := newReleaseTestClientConfig(t, func(cfg *Config) {
+		cfg.releaseBeforeDelete = func(rel string, ref *structs.ReleaseResourceRef) {
+			if rel == "default/cv" && ref.Type == structs.ReleaseResourceVariable && changes.Load() {
+				setVariable("by hand")
+			}
+		}
+	})
+	defer cleanup()
+	liveVariable := func() bool {
+		v, err := c.srv.State().GetVariable(nil, "default", "config/cv")
+		must.NoError(t, err)
+		return v != nil
+	}
+	run := func(resources ...*structs.ReleaseResource) {
+		_, err := c.apply("default", "cv", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "cv"}, Resources: resources, Federation: true,
+		})
+		must.NoError(t, err)
+	}
+
+	run(&structs.ReleaseResource{Type: structs.ReleaseResourceVariable, Variable: &structs.VariableDecrypted{
+		VariableMetadata: structs.VariableMetadata{Path: "config/cv"},
+		Items:            map[string]string{"k": "of the release"},
+	}})
+	must.True(t, liveVariable())
+
+	// It changes while the run deletes it: kept, and held by the release.
+	changes.Store(true)
+	run()
+	must.True(t, liveVariable())
+	must.Eq(t, map[string]string{structs.ReleaseResourceVariable + "/config/cv": releaseHeldChanged}, heldResources(c.get("default", "cv")))
+
+	// The next run deletes it, and the release holds nothing.
+	changes.Store(false)
+	run()
+	must.False(t, liveVariable())
+	must.MapEmpty(t, heldResources(c.get("default", "cv")))
 }
 
 // guardedResources are the resources of a release whose removal stops work,

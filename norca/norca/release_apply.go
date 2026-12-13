@@ -550,6 +550,10 @@ const (
 	releaseHeldNodeGroupBounds   = "lowers the bounds of the NodeGroup below its size"
 	releaseHeldNodeGroupReplicas = "lowers the replicas of the NodeGroup below its size"
 	releaseHeldNodeGroupOff      = "switches the NodeGroup off"
+	// releaseHeldChanged is the reason of a deletion a federation run did
+	// not make because the resource changed while the run deleted it. It
+	// is no hold of work: the next run deletes the resource, as it is then.
+	releaseHeldChanged = "changed while the run deleted it"
 )
 
 // releaseRefGuarded says why a federation run without PruneGuarded holds a
@@ -2295,6 +2299,15 @@ func (op *releaseOp) deleteResources(refs []*structs.ReleaseResourceRef, record 
 			// Changed since the read: left as it is.
 			change.Error = "not deleted: " + err.Error()
 			op.warn("%s was not deleted: it changed while the release deleted it", ref)
+			// A federation run keeps it in the release, marked held: the
+			// run that removes a release forgets only one that holds
+			// nothing, and a resource that left the release here would
+			// stay with no owner. No later plan holds it for this reason
+			// (releaseRefGuarded), so the next run deletes it.
+			if op.holdGuarded {
+				op.held[ref.Key()] = releaseHeldChanged
+				change.Held, change.HeldReason = true, releaseHeldChanged
+			}
 			continue
 		}
 		if record {
