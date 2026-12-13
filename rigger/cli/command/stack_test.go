@@ -46,6 +46,24 @@ func TestRun_StackValidate_VarByType(t *testing.T) {
 	riggerRunErr(t, "var.tag", "stack", "validate", dir, flagVar, "tag=1.2", flagVar, "replicas=1e3")
 }
 
+// stack validate checks the file of each region of regions/ on its own: a
+// value file of the stack or a -var that sets the same variable does not
+// hide a value of the wrong type, and the error names the file.
+func TestRun_StackValidate_RegionFiles(t *testing.T) {
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+
+	files := regionalFiles("")
+	files["regions/us.vars.hcl"] = "replicas = \"many\"\n"
+	dir := writeTree(t, files)
+
+	riggerRunErr(t, "regions/us.vars.hcl", "stack", "validate", dir, flagVar, "replicas=5")
+
+	files["values/dev.vars.hcl"] = "replicas = 5\n"
+	dir = writeTree(t, files)
+
+	riggerRunErr(t, "regions/us.vars.hcl", "stack", "validate", dir)
+}
+
 // The plan of a disabled release the stack installed before says that it
 // stays installed, and at which revision; one never installed is only
 // disabled.

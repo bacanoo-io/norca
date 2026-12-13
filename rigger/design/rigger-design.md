@@ -2690,7 +2690,9 @@ Phase 6 as built (2026-11-18), the global registry:
   is no region is a load error that names it; files whose name starts with
   a dot are left out, as everywhere. A plan reads no file of another
   region, but `rigger stack validate` (and so `publish` and a registry)
-  evaluates the stack in each region of `regions/` with its file. The
+  checks each file of `regions/` alone against the variables of the stack,
+  so that the values of the run do not hide a wrong value of a region, and
+  then evaluates the stack in each region of `regions/` with its file. The
   digest of the stack covers `regions/`; the digest of a release covers
   the values it was rendered with, the revision records the values given
   to it. The plan names the file it took (`StackPlan.RegionFile`, the line

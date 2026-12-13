@@ -1047,11 +1047,22 @@ func (s *Stack) Namespace() string { return eval.StackNamespace(s.s) }
 // of its file of the region under values, as a plan takes them, and then
 // with the file of each other region of regions/, each as its own value
 // set under values, in that region; the first evaluation that fails ends
-// the validation.
+// the validation. Before that, the file of every region is checked on its
+// own (checkRegionFiles), since values would hide what it holds.
 func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.validate", &retDiags)
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.validate", "stack", s.Name())
+
+	diags := s.checkRegionFiles()
+	if diags.HasErrors() {
+		span.End(ctx, diagsErr(diags))
+
+		return diags
+	}
+
+	// The evaluations read the files again, with their warnings.
+	diags = nil
 
 	regions := []string{s.Region()}
 	for _, region := range slices.Sorted(slices.Values(s.s.Regions)) {
@@ -1059,8 +1070,6 @@ func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (re
 			regions = append(regions, region)
 		}
 	}
-
-	var diags hcl.Diagnostics
 
 	for _, region := range regions {
 		diags = append(diags, e.validateStackIn(ctx, s, region, values)...)
@@ -1070,6 +1079,26 @@ func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (re
 	}
 
 	span.End(ctx, diagsErr(diags))
+
+	return diags
+}
+
+// checkRegionFiles checks the file of each region of regions/ of the stack
+// alone: each variable it names is one the stack declares, and each of its
+// values is one the variable takes. The given values of a validation go
+// over a file, so its evaluation would not see a wrong value the given
+// values replace, which a plan in that region without them would take.
+func (s *Stack) checkRegionFiles() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	for _, region := range slices.Sorted(slices.Values(s.s.Regions)) {
+		_, inputs, moreDiags := eval.RegionValues(s.s.FS, s.s.Regions, region, "")
+		if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+			continue
+		}
+
+		diags = append(diags, eval.CheckGiven(s.s.Vars, inputs)...)
+	}
 
 	return diags
 }

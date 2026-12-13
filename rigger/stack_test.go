@@ -1636,15 +1636,30 @@ func TestStack_RegionGlobal(t *testing.T) {
 func TestValidateStack_RegionFiles(t *testing.T) {
 	t.Parallel()
 
+	const manyReplicas = "replicas = \"many\"\n"
+
+	// Values given to the validation, as of a value file or a -var: they go
+	// over the file of each region, which is still checked on its own.
+	given := rigger.Values{"replicas": {Value: cty.NumberIntVal(5)}}
+
 	tests := []struct {
 		name     string
 		files    map[string]string
+		values   rigger.Values
 		expected []string // empty for a stack that validates
 	}{
 		{name: "files that fit", files: map[string]string{euFile: threeReplicas, usFile: "tier = \"gold\"\n"}},
+		{name: "files that fit, with values", files: map[string]string{euFile: threeReplicas, usFile: "tier = \"gold\"\n"}, values: given},
 		{name: "no variable", files: map[string]string{euFile: threeReplicas, usFile: "colour = \"red\"\n"}, expected: []string{usFile, `"colour"`}},
-		{name: "wrong type", files: map[string]string{usFile: "replicas = \"many\"\n"}, expected: []string{usFile, "var.replicas"}},
-		{name: "of the region of the stack", files: map[string]string{globalFile: "replicas = \"many\"\n"}, expected: []string{globalFile}},
+		{name: "wrong type", files: map[string]string{usFile: manyReplicas}, expected: []string{usFile, "var.replicas"}},
+		{name: "wrong type under a value given", files: map[string]string{usFile: manyReplicas}, values: given, expected: []string{usFile, "var.replicas"}},
+		{name: "no variable, with values", files: map[string]string{usFile: "colour = \"red\"\n"}, values: given, expected: []string{usFile, `"colour"`}},
+		{
+			name: "every region file", files: map[string]string{euFile: manyReplicas, usFile: manyReplicas}, values: given,
+			expected: []string{euFile, usFile},
+		},
+		{name: "of the region of the stack", files: map[string]string{globalFile: manyReplicas}, expected: []string{globalFile}},
+		{name: "of the region of the stack, under a value given", files: map[string]string{globalFile: manyReplicas}, values: given, expected: []string{globalFile}},
 	}
 
 	for _, tt := range tests {
@@ -1653,7 +1668,7 @@ func TestValidateStack_RegionFiles(t *testing.T) {
 
 			e := engine(t)
 
-			diags := e.ValidateStack(t.Context(), mustLoad(t, e, regionalStack("", tt.files)), nil)
+			diags := e.ValidateStack(t.Context(), mustLoad(t, e, regionalStack("", tt.files)), tt.values)
 			if len(tt.expected) == 0 {
 				if diags.HasErrors() {
 					t.Errorf("ValidateStack = %v, want it valid", diags)
@@ -1662,9 +1677,14 @@ func TestValidateStack_RegionFiles(t *testing.T) {
 				return
 			}
 
+			all := make([]string, 0, len(diags))
+			for _, d := range diags {
+				all = append(all, d.Error())
+			}
+
 			for _, want := range tt.expected {
-				if !strings.Contains(diags.Error(), want) {
-					t.Errorf("ValidateStack = %q, want an error that names %s", diags.Error(), want)
+				if !strings.Contains(strings.Join(all, "\n"), want) {
+					t.Errorf("ValidateStack = %q, want an error that names %s", all, want)
 				}
 			}
 		})
