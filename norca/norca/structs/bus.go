@@ -46,9 +46,9 @@ func BusSubjectToken(s string) string {
 	}, s)
 }
 
-// BusAssetToken maps a name to one that stream, bucket and domain names
-// accept: letters, digits, dashes and underscores are kept, every other
-// character becomes an underscore.
+// BusAssetToken maps a name to one that stream and bucket names accept:
+// letters, digits, dashes and underscores are kept, every other character
+// becomes an underscore.
 func BusAssetToken(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {

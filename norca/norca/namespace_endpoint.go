@@ -156,9 +156,8 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 	return nil
 }
 
-// nonTerminalNamespaces returns whether the set of regions in which the
-// namespaces contains non-terminal jobs, checking all federated regions
-// including this one.
+// nonTerminalNamespaces returns the regions in which the namespace contains
+// non-terminal jobs, checking this region and every other region it knows.
 func (n *Namespace) nonTerminalNamespaces(authToken, namespace string) ([]string, error) {
 	regions := n.srv.Regions()
 	thisRegion := n.srv.Region()
