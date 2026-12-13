@@ -249,10 +249,10 @@ func TestParsePrometheus_UnreadableSeriesGivesNoRateSpike(t *testing.T) {
 		return got
 	}
 	var r Rates
-	must.MapEmpty(t, r.Values(t0, read("q{a=\"1\"} 1000\nq{a=\"2\"} 10\n")))
-	must.Eq(t, 0.2, r.Values(t0.Add(10*time.Second), read("q{a=\"1\"} 1001\nq{a=\"2\"} 11\n"))["q"])
-	must.MapEmpty(t, r.Values(t0.Add(20*time.Second), read("q{a=\"1\"} 1002 # {t=\"x\"} bad\nq{a=\"2\"} 12\n")))
-	must.Eq(t, 0.2, r.Values(t0.Add(30*time.Second), read("q{a=\"1\"} 1003\nq{a=\"2\"} 13\n"))["q"])
+	must.MapEmpty(t, r.Values(t0, 0, read("q{a=\"1\"} 1000\nq{a=\"2\"} 10\n")))
+	must.Eq(t, 0.2, r.Values(t0.Add(10*time.Second), 0, read("q{a=\"1\"} 1001\nq{a=\"2\"} 11\n"))["q"])
+	must.MapEmpty(t, r.Values(t0.Add(20*time.Second), 0, read("q{a=\"1\"} 1002 # {t=\"x\"} bad\nq{a=\"2\"} 12\n")))
+	must.Eq(t, 0.2, r.Values(t0.Add(30*time.Second), 0, read("q{a=\"1\"} 1003\nq{a=\"2\"} 13\n"))["q"])
 }
 
 // Without a TYPE line only the le and quantile labels tell a histogram or a

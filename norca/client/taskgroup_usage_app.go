@@ -279,7 +279,9 @@ func (a *appScrapes) run(ctx context.Context, s *appScrape, alloc *structs.Alloc
 		return
 	}
 
-	values := s.rates.Values(start, readings)
+	// A counter whose last value is some intervals old starts over: after
+	// reads that failed for long, the mean over the gap is not its rate.
+	values := s.rates.Values(start, appmetrics.MaxBaselineAge(interval), readings)
 	unreadable := unreadableNames(readings)
 
 	a.mu.Lock()

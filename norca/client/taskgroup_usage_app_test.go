@@ -757,3 +757,56 @@ func TestAppScrapes_LogsChangedErrorAtWarn(t *testing.T) {
 	must.Eq(t, 1, lines("WARN", "status 500"))
 	must.Eq(t, 1, lines("DEBUG", "status 500"))
 }
+
+// A counter whose reads failed for long has no rate on the first read that
+// works again: the mean over the gap is not the rate now.
+func TestAppScrapes_CounterAfterLongGapStartsOver(t *testing.T) {
+	ci.Parallel(t)
+
+	var n atomic.Int32
+	var failing atomic.Bool
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		if failing.Load() {
+			return nil, errors.New("connection refused")
+		}
+		return map[string]appmetrics.Reading{"queue": {Value: float64(100 * n.Add(1)), Counter: true}}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+
+	alloc := appAlloc(10 * time.Second)
+	step := func() {
+		a.observe(context.Background(), alloc, appState(alloc), time.Minute)
+		a.wg.Wait()
+		clock.advance(10 * time.Second)
+	}
+	step()
+	step()
+	g := appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 10, g.App["queue"].Avg)
+
+	// Two failed reads: the baseline is 30s old, the limit of a 10s interval.
+	failing.Store(true)
+	step()
+	step()
+	failing.Store(false)
+	step()
+	g = appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 100.0/30, g.App["queue"].Avg)
+
+	// Three failed reads: it is 40s old and gives no rate.
+	failing.Store(true)
+	step()
+	step()
+	step()
+	failing.Store(false)
+	step()
+	must.Nil(t, appGroup(t, agg))
+	step()
+	g = appGroup(t, agg)
+	must.NotNil(t, g)
+	must.Eq(t, 10, g.App["queue"].Avg)
+}

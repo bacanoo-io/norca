@@ -8,6 +8,22 @@ import (
 	"time"
 )
 
+const (
+	// baselineIntervals is how many read intervals a counter's previous
+	// reading may be old and still give a rate.
+	baselineIntervals = 3
+	// minBaselineAge is the least age limit: with a short interval, a read
+	// or two that timed out do not cost the baseline.
+	minBaselineAge = 10 * time.Second
+)
+
+// MaxBaselineAge returns the age limit of a counter's previous reading for
+// an application read every interval: baselineIntervals intervals, at least
+// minBaselineAge.
+func MaxBaselineAge(interval time.Duration) time.Duration {
+	return max(baselineIntervals*interval, minBaselineAge)
+}
+
 type counterSample struct {
 	value float64
 	at    time.Time
@@ -28,15 +44,24 @@ type Rates struct {
 // missing from readings is forgotten, so its next reading starts over. An
 // unreadable reading has no value and changes nothing: the next reading of the
 // counter gives the rate since the last one that was read.
-func (r *Rates) Values(at time.Time, readings map[string]Reading) map[string]float64 {
+//
+// A previous reading older than maxAge gives no rate either, and the counter
+// starts over: the mean increase over a long time without a reading is not the
+// rate now, and a restart in that time shows only if the counter is still
+// below its old value. A maxAge that is not positive sets no limit.
+func (r *Rates) Values(at time.Time, maxAge time.Duration, readings map[string]Reading) map[string]float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+
+	tooOld := func(prev counterSample) bool {
+		return maxAge > 0 && at.Sub(prev.at) > maxAge
+	}
 
 	next := make(map[string]counterSample, len(readings))
 	out := make(map[string]float64, len(readings))
 	for name, rd := range readings {
 		if rd.Unreadable {
-			if prev, seen := r.prev[name]; seen {
+			if prev, seen := r.prev[name]; seen && !tooOld(prev) {
 				next[name] = prev
 			}
 			continue
@@ -50,7 +75,7 @@ func (r *Rates) Values(at time.Time, readings map[string]Reading) map[string]flo
 		}
 		prev, seen := r.prev[name]
 		switch {
-		case !seen:
+		case !seen || tooOld(prev):
 			next[name] = counterSample{rd.Value, at}
 		case !at.After(prev.at):
 			next[name] = prev // keep the older baseline
