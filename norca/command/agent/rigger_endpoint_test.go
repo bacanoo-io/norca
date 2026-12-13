@@ -356,7 +356,8 @@ func federationNamespacesStack(t *testing.T, names ...string) []byte {
 
 // A federation run whose package no longer has a namespace holds its
 // deletion: the release keeps the namespace, held, in a new revision. The
-// same package applied again only holds, and makes no new revision.
+// same package applied again only holds, and makes no new revision, also
+// after the held namespace was changed by hand.
 func TestHTTP_RiggerStackFederationHeldRerun(t *testing.T) {
 	ci.Parallel(t)
 
@@ -447,5 +448,21 @@ func TestHTTP_RiggerStackFederationHeldRerun(t *testing.T) {
 
 		_, _, err = client.Namespaces().Info("fedgone", nil)
 		must.NoError(t, err)
+
+		// The held namespace changed by hand is no drift of the release:
+		// the plan still only holds, and the run makes no new revision.
+		_, err = client.Namespaces().Register(&api.Namespace{Name: "fedgone", Description: "changed by hand"}, nil)
+		must.NoError(t, err)
+
+		plan, _, err = client.Rigger().StackPlan(&api.RiggerStackRequest{Files: one, Federation: true, Prune: true}, w)
+		must.NoError(t, err)
+		must.Len(t, 1, plan.Plan.Releases)
+		must.True(t, plan.Plan.Releases[0].Holding, must.Sprintf("the plan %+v", plan.Plan.Releases[0]))
+
+		apply(one)
+
+		current, count = revisions()
+		must.Eq(t, 2, current)
+		must.Eq(t, 2, count)
 	})
 }

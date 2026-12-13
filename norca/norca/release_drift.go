@@ -14,9 +14,10 @@ import (
 
 // Drift detection compares the resources a release owns with their live
 // state: a resource that was deleted, or whose content hash differs from the
-// hash recorded when the release applied it, has drifted. Drift is only
-// reported (the Drifted condition and a ReleaseDrifted event); it is never
-// corrected automatically.
+// hash recorded when the release applied it, has drifted; one the release
+// only holds for a federation run (ReleaseResourceRef.Held) never has. Drift
+// is only reported (the Drifted condition and a ReleaseDrifted event); it is
+// never corrected automatically.
 
 // computeDrift returns the drifted resources of a release.
 func (m *releaseManager) computeDrift(snap *state.StateSnapshot, rel *structs.Release) ([]*structs.ReleaseDriftEntry, error) {
@@ -28,6 +29,15 @@ func (m *releaseManager) computeDrift(snap *state.StateSnapshot, rel *structs.Re
 		// A key of the Consul KV created only belongs to the application
 		// once it exists: changed or gone, it is no drift.
 		if ref.KVEntry != nil && ref.KVEntry.CreateOnly {
+			continue
+		}
+		// A resource a federation run holds is not what the release
+		// wants: it is to be deleted or changed, and stays as somebody
+		// left it until a run with PruneGuarded does that. Its hash is
+		// that of the last apply that wrote it, for a held deletion an old
+		// one. Changed or gone it is no drift: an apply would hold it
+		// again, and the plan of the release shows what it holds.
+		if ref.Held {
 			continue
 		}
 		live, err := m.readLive(snap, ref)
