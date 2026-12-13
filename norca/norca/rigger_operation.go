@@ -97,7 +97,9 @@ type RiggerStackRequest struct {
 	PruneGuarded bool
 	// FederationObject names the package object a federation run applies,
 	// <epoch>.<version>-<digest> (structs.FederationObjectName); only with
-	// Federation. The operation records it (RiggerOperationSpec).
+	// Federation, and only the object of the stack sent: its digest is that
+	// of the stack (checkFederationRun). The operation records it
+	// (RiggerOperationSpec).
 	FederationObject string
 	structs.WriteRequest
 }
@@ -537,7 +539,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	}
 
 	if args.Federation {
-		if err := checkFederationRun(st); err != nil {
+		if err := checkFederationRun(st, args.FederationObject); err != nil {
 			return nil, nil, nil, err
 		}
 	} else if region := s.Region(); st.Region() != region {
@@ -583,7 +585,9 @@ func riggerStepHeld(rp rigger.ReleasePlan, args *RiggerStackRequest) bool {
 // run before its stack is loaded or fetched. A package object is named only
 // by a federation run (RiggerStackRequest.Federation), and is a name of one.
 // A federation run needs servers of a federation and runs in the namespace
-// norca-system: the namespace of the request is that of its stack.
+// norca-system: the namespace of the request is that of its stack. Its stack
+// is sent as files, as a package holds it: a region fetches nothing when it
+// applies a package, and a stack fetched from a source is no package.
 func (s *Server) checkFederationRequest(args *RiggerStackRequest) error {
 	if !args.Federation {
 		if args.FederationObject != "" {
@@ -607,6 +611,11 @@ func (s *Server) checkFederationRequest(args *RiggerStackRequest) error {
 			"a federation run is in the namespace %q, not %q", federationStackNamespace, namespace)
 	}
 
+	if len(args.Files) == 0 {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a federation run is of a stack sent as files, not of the published stack %q", args.Source)
+	}
+
 	if args.FederationObject != "" {
 		if _, _, _, err := structs.ParseFederationObjectName(args.FederationObject); err != nil {
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
@@ -617,18 +626,47 @@ func (s *Server) checkFederationRequest(args *RiggerStackRequest) error {
 }
 
 // checkFederationRun checks the stack of a federation run in place of its
-// region, after checkFederationRequest: it is the stack federation and
-// names no region, as it is of the region of the servers that run it.
-func checkFederationRun(st *rigger.Stack) error {
+// region, after checkFederationRequest: it is the stack federation, at the
+// root of its files, as a publish requires it of a package (its digest then
+// covers every file sent), and names no region, as it is of the region of
+// the servers that run it. The package object the run names (object, may be
+// empty) is the object of this stack: its name ends in the digest of the
+// stack, so the object a successful apply pins (riggerFederationPins) is
+// what was applied.
+func checkFederationRun(st *rigger.Stack, object string) error {
 	if st.Name() != federationStackName {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"a federation run is of the stack %q, not %q", federationStackName, st.Name())
+	}
+
+	if dir := st.Dir(); dir != "." {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack %s is in the directory %s, not at the root of its files, as the stack of a package is", st.Name(), dir)
 	}
 
 	if region := st.NamedRegion(); region != "" {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack %s names the region %q: a federation stack names no region, as it is of the region of the servers that run it",
 			st.Name(), region)
+	}
+
+	if object == "" {
+		return nil
+	}
+
+	_, _, named, err := structs.ParseFederationObjectName(object)
+	if err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+	}
+
+	digest, err := st.Digest()
+	if err != nil {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "the digest of the stack %s: %v", st.Name(), err)
+	}
+
+	if digest != named {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack sent, of the digest %s, is not the stack of the federation object %q", digest, object)
 	}
 
 	return nil

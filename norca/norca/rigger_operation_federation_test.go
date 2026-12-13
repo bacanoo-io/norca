@@ -34,12 +34,23 @@ type fedRunStack struct {
 	name, namespace string
 	region          string // rigger.region; empty for none
 	job             bool   // a release whose module renders a job
+	dir             string // the directory of the stack in its files; their root when empty
 }
 
 // archive is the archive of the stack: the release ns of a module that makes
 // a namespace, the release web of a job when s.job, and the outputs region
 // (rigger.region of the stack) and release_region (that of the release ns).
 func (s fedRunStack) archive(t *testing.T) []byte {
+	t.Helper()
+
+	archive, _ := s.archiveAndDigest(t)
+
+	return archive
+}
+
+// archiveAndDigest is the archive of the stack and the digest of the stack
+// in it, as a package object of it is named.
+func (s fedRunStack) archiveAndDigest(t *testing.T) ([]byte, string) {
 	t.Helper()
 
 	var b strings.Builder
@@ -57,14 +68,14 @@ func (s fedRunStack) archive(t *testing.T) []byte {
 	}
 
 	files := fstest.MapFS{
-		"s/stack.hcl": {Data: []byte(b.String())},
-		"s/outputs.hcl": {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n\n" +
+		"stack.hcl": {Data: []byte(b.String())},
+		"outputs.hcl": {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n\n" +
 			"output \"release_region\" {\n  value = module.ns.region\n}\n")},
-		"s/modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
-		"s/modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
-		"s/modules/ns/outputs.hcl":          {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n")},
-		"s/modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
-		"s/modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+		"modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
+		"modules/ns/outputs.hcl":          {Data: []byte("output \"region\" {\n  value = rigger.region\n}\n")},
+		"modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/web/web.norca.hcl": {Data: []byte(`job "web" {
   datacenters = ["dc1"]
 
   group "web" {
@@ -76,16 +87,31 @@ func (s fedRunStack) archive(t *testing.T) []byte {
 `)},
 	}
 
+	// The stack is at the root of its files, as that of a package is,
+	// unless the test puts it below.
+	dir := cmp.Or(s.dir, ".")
+	if dir != "." {
+		below := fstest.MapFS{}
+		for name, f := range files {
+			below[dir+"/"+name] = f
+		}
+
+		files = below
+	}
+
 	eng, err := rigger.New(riggerEvaluationOptions()...)
 	must.NoError(t, err)
 
-	st, diags := eng.LoadStack(t.Context(), files, "s")
+	st, diags := eng.LoadStack(t.Context(), files, dir)
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
 	archive, err := st.Archive()
 	must.NoError(t, err)
 
-	return archive
+	digest, err := st.Digest()
+	must.NoError(t, err)
+
+	return archive, digest
 }
 
 // fedRunConvert converts the release requests of the federation run tests
@@ -161,9 +187,11 @@ func mustBadRequest(t *testing.T, err error, want string) {
 // A stack run with Federation is the federation's run of its configuration
 // package in this region: the stack federation of the namespace norca-system,
 // which names no region and is evaluated in the region of the servers, on
-// servers of a federation, and its plan renders a configuration package. The
-// name of the package object, when given, is one. Without Federation the
-// region check of every stack stays.
+// servers of a federation, and its plan renders a configuration package. It
+// is sent as files, at their root, as a package holds it, and the package
+// object, when named, is the object of that stack: its name ends in the
+// digest of the stack. Without Federation the region check of every stack
+// stays.
 func TestRiggerStack_FederationRun(t *testing.T) {
 	ci.Parallel(t)
 
@@ -194,6 +222,11 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 	withJob := federation
 	withJob.job = true
 
+	below := federation
+	below.dir = "pkg"
+
+	_, digest := federation.archiveAndDigest(t)
+
 	// Files no stack loads from: what is refused with them is refused
 	// before the stack is loaded.
 	unloadable := []byte("not an archive")
@@ -203,6 +236,7 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 		srv        *Server
 		stack      fedRunStack
 		files      []byte // instead of the archive of stack
+		source     string // a published stack, instead of files
 		namespace  string // of the request; that of stack when empty
 		federation bool
 		object     string
@@ -216,7 +250,16 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 			name: "prune guarded without federation before the load", srv: fed, files: unloadable, namespace: federationStackNamespace,
 			prune: true, err: "PruneGuarded is only for a federation run",
 		},
-		{name: "a package object", srv: fed, stack: federation, federation: true, object: "1.2-sha256:" + strings.Repeat("ab", 32)},
+		{name: "a package object", srv: fed, stack: federation, federation: true, object: structs.FederationObjectName(1, 2, digest)},
+		{
+			name: "a package object of another stack", srv: fed, stack: federation, federation: true,
+			object: "1.2-sha256:" + strings.Repeat("ab", 32), err: "is not the stack of the federation object",
+		},
+		{name: "a stack below the root of its files", srv: fed, stack: below, federation: true, err: "not at the root of its files"},
+		{
+			name: "a published stack", srv: fed, source: "norca/federation", namespace: federationStackNamespace,
+			federation: true, err: "sent as files",
+		},
 		{name: "a region named", srv: fed, stack: named, federation: true, err: "a federation stack names no region"},
 		{name: "the own region named", srv: fed, stack: namedOwn, federation: true, err: "a federation stack names no region"},
 		{name: "another stack", srv: fed, stack: other, federation: true, err: `stack "federation"`},
@@ -244,7 +287,9 @@ func TestRiggerStack_FederationRun(t *testing.T) {
 				Files: tt.files, Federation: tt.federation, FederationObject: tt.object, PruneGuarded: tt.prune,
 				WriteRequest: structs.WriteRequest{Region: tt.srv.Region(), Namespace: namespace},
 			}
-			if req.Files == nil {
+			if tt.source != "" {
+				req.Source = tt.source
+			} else if req.Files == nil {
 				req.Files = tt.stack.archive(t)
 			}
 

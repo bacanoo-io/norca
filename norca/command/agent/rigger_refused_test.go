@@ -22,10 +22,25 @@ import (
 func stackArchive(t *testing.T, files fstest.MapFS) []byte {
 	t.Helper()
 
+	return stackArchiveOf(t, files, "s")
+}
+
+// rootStackArchive is the archive of the stack at the root of files, as the
+// stack of a configuration package is: a federation run takes no other.
+func rootStackArchive(t *testing.T, files fstest.MapFS) []byte {
+	t.Helper()
+
+	return stackArchiveOf(t, files, ".")
+}
+
+// stackArchiveOf is the archive of the stack in the directory dir of files.
+func stackArchiveOf(t *testing.T, files fstest.MapFS, dir string) []byte {
+	t.Helper()
+
 	eng, err := rigger.New()
 	must.NoError(t, err)
 
-	st, diags := eng.LoadStack(t.Context(), files, "s")
+	st, diags := eng.LoadStack(t.Context(), files, dir)
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
 	archive, err := st.Archive()

@@ -190,12 +190,12 @@ func federationRunStack(t *testing.T, name string, job bool) []byte {
 		stack += "\nmodule \"web\" {\n  source = \"./modules/web\"\n}\n"
 	}
 
-	return stackArchive(t, fstest.MapFS{
-		"s/stack.hcl":                       {Data: []byte(stack)},
-		"s/modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
-		"s/modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
-		"s/modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
-		"s/modules/web/web.norca.hcl": {Data: []byte(`job "web" {
+	return rootStackArchive(t, fstest.MapFS{
+		"stack.hcl":                       {Data: []byte(stack)},
+		"modules/ns/metadata.hcl":         {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/ns/fedrun.namespace.hcl": {Data: []byte("namespace \"fedrun\" {\n  description = \"made by the federation\"\n}\n")},
+		"modules/web/metadata.hcl":        {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"modules/web/web.norca.hcl": {Data: []byte(`job "web" {
   datacenters = ["dc1"]
 
   group "web" {
@@ -342,16 +342,16 @@ func federationNamespacesStack(t *testing.T, names ...string) []byte {
 	t.Helper()
 
 	files := fstest.MapFS{
-		"s/stack.hcl":               {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\nmodule \"ns\" {\n  source = \"./modules/ns\"\n}\n")},
-		"s/modules/ns/metadata.hcl": {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
+		"stack.hcl":               {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\nmodule \"ns\" {\n  source = \"./modules/ns\"\n}\n")},
+		"modules/ns/metadata.hcl": {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
 	}
 	for _, name := range names {
-		files["s/modules/ns/"+name+".namespace.hcl"] = &fstest.MapFile{
+		files["modules/ns/"+name+".namespace.hcl"] = &fstest.MapFile{
 			Data: fmt.Appendf(nil, "namespace %q {\n  description = \"made by the federation\"\n}\n", name),
 		}
 	}
 
-	return stackArchive(t, files)
+	return rootStackArchive(t, files)
 }
 
 // A federation run whose package no longer has a namespace holds its

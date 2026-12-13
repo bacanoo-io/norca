@@ -49,7 +49,11 @@ func TestFederationPins_LastApplied(t *testing.T) {
 	must.NoError(t, s.State().UpsertNamespaces(1000, []*structs.Namespace{ns}))
 
 	ctx := t.Context()
-	object := func(v uint64) string { return structs.FederationObjectName(1, v, pruneDigest("a")) }
+	// The objects of the stack the runs send: a federation run takes no
+	// object of another digest.
+	stack := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
+	_, digest := stack.archiveAndDigest(t)
+	object := func(v uint64) string { return structs.FederationObjectName(1, v, digest) }
 	pinned := func() []string {
 		t.Helper()
 		pins, err := s.federationPins.PinnedFederationObjects(ctx)
@@ -60,7 +64,6 @@ func TestFederationPins_LastApplied(t *testing.T) {
 	must.SliceEmpty(t, pinned(), must.Sprint("no apply yet"))
 
 	// Two successful federation applies record their objects; the newest pins.
-	stack := fedRunStack{name: federationStackName, namespace: federationStackNamespace}
 	apply := func(name string) *RiggerOperation {
 		t.Helper()
 		req := fedRunRequest(t, s, stack, federationStackNamespace)
@@ -148,7 +151,7 @@ func TestFederationPins_LastApplied(t *testing.T) {
 		must.NoError(t, err)
 	}
 	// The pointer names 1.1, as after a rollback.
-	raw, err := json.Marshal(structs.FederationPointer{Epoch: 1, Version: 1, Digest: pruneDigest("a"), Object: object(1)})
+	raw, err := json.Marshal(structs.FederationPointer{Epoch: 1, Version: 1, Digest: digest, Object: object(1)})
 	must.NoError(t, err)
 	_, err = kv.Put(ctx, structs.FederationCurrentKey, raw)
 	must.NoError(t, err)
