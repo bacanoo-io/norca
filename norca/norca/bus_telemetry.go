@@ -139,15 +139,15 @@ func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) e
 	if err != nil {
 		return err
 	}
-	stopped := make(chan error, 1)
+	// The consumer tells its errors here; one is enough to look at while
+	// another waits (an error that ends the consumer also closes it).
+	notes := make(chan error, 1)
 	cc, err := consumer.Consume(func(m jetstream.Msg) {
 		s.handleTelemetry(m)
 	}, jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
-		if errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, jetstream.ErrNoHeartbeat) {
-			select {
-			case stopped <- err:
-			default:
-			}
+		select {
+		case notes <- err:
+		default:
 		}
 	}))
 	if err != nil {
@@ -155,18 +155,46 @@ func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) e
 	}
 	defer cc.Stop()
 	// While this server reads the stream, the reports it takes are kept by
-	// it (Metrics.Report refuses them otherwise).
+	// it (Metrics.Report refuses them otherwise). It reads until the stream
+	// or the consumer is gone, not until the consumer is silent for a while:
+	// a report is not refused for a stream that is there.
 	s.reportBus.streamRead.Store(true)
 	defer s.reportBus.streamRead.Store(false)
 
-	select {
-	case <-ctx.Done():
-		return nil
-	case err := <-stopped:
+	lookup := func() error {
+		lookupCtx, cancel := context.WithTimeout(ctx, telemetryStreamWait)
+		defer cancel()
+		_, err := consumer.Info(lookupCtx)
 		return err
-	case <-cc.Closed():
-		return errors.New("the telemetry consumer stopped")
 	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case err := <-notes:
+			if telemetryReadEnded(err, lookup) {
+				return err
+			}
+		case <-cc.Closed():
+			return errors.New("the telemetry consumer stopped")
+		}
+	}
+}
+
+// telemetryReadEnded tells whether an error of the telemetry consumer means
+// that this server no longer reads the stream and has to start over. The
+// consumer or its connection being gone does. Any other error may pass: the
+// consumer asks for its messages again by itself after a time without a
+// heartbeat (the server that leads the consumer changed, as in a rolling
+// restart), so it ends the reading only when lookup, which asks the bus for
+// the consumer, answers that the consumer or its stream does not exist. A
+// lookup that fails for another reason (no answer in time) proves nothing.
+func telemetryReadEnded(err error, lookup func() error) bool {
+	if errors.Is(err, jetstream.ErrConsumerDeleted) || errors.Is(err, jetstream.ErrConnectionClosed) {
+		return true
+	}
+	found := lookup()
+	return errors.Is(found, jetstream.ErrConsumerNotFound) || errors.Is(found, jetstream.ErrStreamNotFound)
 }
 
 // autoscalerUsageHistory reads the usage of a task group for the built-in
