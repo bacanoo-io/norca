@@ -552,8 +552,10 @@ type ReleaseResourceRef struct {
 
 	// Held marks a resource of the status that a federation run kept as it
 	// is: its revision deletes it, or changes it in a way that stops work
-	// (the bounds of a NodeGroup), and only a run with PruneGuarded, or one
-	// that is no federation run, does that. HeldReason says why it is held.
+	// (a NodeGroup that would shrink below its size or be switched off),
+	// and only a run with PruneGuarded, or one that is no federation run,
+	// does that. A resource that changed while the run deleted it is kept
+	// so too; the next run deletes it. HeldReason says why it is held.
 	Held       bool   `json:"held,omitempty"`
 	HeldReason string `json:"heldReason,omitempty"`
 }
