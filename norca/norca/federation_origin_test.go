@@ -542,8 +542,10 @@ func TestFederation_OldOriginStateResets(t *testing.T) {
 }
 
 // The capacity source carries the epoch the region's KV_fed-config records
-// and the version of its valid pointer while that is a source, no version
-// without a valid pointer, and neither once the config is a mirror; it
+// and the version of its valid pointer while that is a source and the region
+// holds the object of the pointer (TestFederation_CapacityMetaNeedsObject),
+// no version without a valid pointer, and neither once the config is a
+// mirror; it
 // carries the lineage of the config while there is one (a mirror that holds
 // one carries it too, TestFederationOrigin_MoveBackUnseen); its generation
 // stays.
@@ -556,7 +558,8 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	name := bus.FederationCapacityStream("us")
 	capacityMeta := func() map[string]string {
 		t.Helper()
-		must.NoError(t, syncFederationCapacityMeta(ctx, js, "us"))
+		_, err := syncFederationCapacityMeta(ctx, js, "us")
+		must.NoError(t, err)
 		meta, err := federationStreamMeta(ctx, js, name)
 		must.NoError(t, err)
 		return meta
@@ -598,9 +601,9 @@ func TestFederation_CapacityMeta(t *testing.T) {
 
 	// A pointer, then the epoch raised: both follow.
 	d := pruneDigest("d")
-	putFederationPointer(t, js, structs.FederationPointer{
-		Epoch: 1, Version: 7, Digest: d, Object: structs.FederationObjectName(1, 7, d),
-	})
+	seventh := structs.FederationPointer{Epoch: 1, Version: 7, Digest: d, Object: structs.FederationObjectName(1, 7, d)}
+	putFederationObject(t, js, seventh)
+	putFederationPointer(t, js, seventh)
 	meta = capacityMeta()
 	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
 	must.Eq(t, "7", meta[bus.MetaFederationVersion])
@@ -619,9 +622,9 @@ func TestFederation_CapacityMeta(t *testing.T) {
 	must.Eq(t, "4", meta[bus.MetaFederationEpoch])
 	_, ok = meta[bus.MetaFederationVersion]
 	must.False(t, ok, must.Sprintf("a version without a valid pointer: %v", meta))
-	putFederationPointer(t, js, structs.FederationPointer{
-		Epoch: 4, Version: 8, Digest: d, Object: structs.FederationObjectName(4, 8, d),
-	})
+	eighth := structs.FederationPointer{Epoch: 4, Version: 8, Digest: d, Object: structs.FederationObjectName(4, 8, d)}
+	putFederationObject(t, js, eighth)
+	putFederationPointer(t, js, eighth)
 	must.Eq(t, "8", capacityMeta()[bus.MetaFederationVersion])
 
 	// The config becomes a mirror of eu, never connected.
@@ -634,6 +637,80 @@ func TestFederation_CapacityMeta(t *testing.T) {
 		must.False(t, ok, must.Sprintf("%s on the capacity of an empty mirror: %v", key, meta))
 	}
 	must.Eq(t, generation, meta[bus.MetaFederationGeneration])
+}
+
+// putFederationObject writes the object a pointer names into fed-packages, as
+// a publish does before it writes the pointer.
+func putFederationObject(t *testing.T, js jetstream.JetStream, p structs.FederationPointer) {
+	t.Helper()
+	obs, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	_, err = obs.PutBytes(t.Context(), p.Object, fmt.Appendf(nil, "package %d.%d", p.Epoch, p.Version))
+	must.NoError(t, err)
+}
+
+// The capacity source reports the version of the pointer only while the
+// region holds the object the pointer names, whole, in a fed-packages that is
+// a source: a pointer whose object never arrived, lost its chunks, or sits in
+// a fed-packages that is a mirror, reports no version, and the object the
+// region lacks is named.
+func TestFederation_CapacityMetaNeedsObject(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "us", Regions: []string{"us"}}
+	s, js, _ := startPromotionServer(t, fed)
+	ctx := t.Context()
+	waitBus(t, func() (bool, error) {
+		err := s.reconcileFederation(ctx, js, fed)
+		return err == nil, err
+	})
+	sync := func() (version string, reported bool, lacking string) {
+		t.Helper()
+		lacking, err := syncFederationCapacityMeta(ctx, js, "us")
+		must.NoError(t, err)
+		meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("us"))
+		must.NoError(t, err)
+		version, reported = meta[bus.MetaFederationVersion]
+		return version, reported, lacking
+	}
+
+	// The pointer arrived, its object did not.
+	d := pruneDigest("d")
+	pointer := structs.FederationPointer{Epoch: 1, Version: 5, Digest: d, Object: structs.FederationObjectName(1, 5, d)}
+	putFederationPointer(t, js, pointer)
+	version, reported, lacking := sync()
+	must.False(t, reported, must.Sprintf("the version %s of a pointer whose object the region lacks", version))
+	must.Eq(t, pointer.Object, lacking)
+
+	// The object is whole: the version is reported.
+	putFederationObject(t, js, pointer)
+	version, _, lacking = sync()
+	must.Eq(t, "5", version)
+	must.Eq(t, "", lacking)
+
+	// Its chunks are gone, its meta stays.
+	obs, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	info, err := obs.GetInfo(ctx, pointer.Object)
+	must.NoError(t, err)
+	packages, err := js.Stream(ctx, bus.FederationPackagesStream)
+	must.NoError(t, err)
+	must.NoError(t, packages.Purge(ctx, jetstream.WithPurgeSubject(federationChunkSubject(info.NUID))))
+	version, reported, lacking = sync()
+	must.False(t, reported, must.Sprintf("the version %s of a pointer whose object lost its chunks", version))
+	must.Eq(t, pointer.Object, lacking)
+
+	// The object is whole again, but fed-packages is a mirror: a region in
+	// the middle of discarding its sources vouches for nothing.
+	putFederationObject(t, js, pointer)
+	version, _, _ = sync()
+	must.Eq(t, "5", version)
+	must.NoError(t, js.DeleteStream(ctx, bus.FederationPackagesStream))
+	spec := federationSpecNamed(t, "eu", []string{"eu", "us"}, bus.FederationPackagesStream)
+	_, err = js.CreateStream(ctx, spec.MirrorConfig("us", 1))
+	must.NoError(t, err)
+	version, reported, _ = sync()
+	must.False(t, reported, must.Sprintf("the version %s while fed-packages is a mirror", version))
 }
 
 // The origin writes the lineage its KV_fed-config records over a key lineage
@@ -703,6 +780,66 @@ func TestFederation_LineageKeyRepaired(t *testing.T) {
 	must.NotEq(t, recorded, fresh)
 	must.Eq(t, 1, logged(madeMsg))
 	must.Eq(t, 2, logged(repairedMsg))
+}
+
+// An old origin that discards its sources stops reporting its version first:
+// the version on its capacity source is what another region discards its own
+// copy for, and it must not outlive the object it vouches for, also when the
+// discard fails halfway or the leader stops right after it.
+func TestFederation_OldOriginRetractsVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	regions := []string{"eu", "us"}
+	fed := &config.FederationConfig{Origin: "eu", Regions: regions}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	// eu is the origin at 1.3 and reports it.
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream, bus.FederationCapacityStream("eu")} {
+		spec := federationSpecNamed(t, "eu", regions, name)
+		waitBus(t, func() (bool, error) {
+			_, err := ensureFederationSource(ctx, js, spec, 1, hclog.NewNullLogger())
+			return err == nil, err
+		})
+	}
+	d := pruneDigest("d")
+	pointer := structs.FederationPointer{Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d)}
+	putFederationObject(t, js, pointer)
+	putFederationPointer(t, js, pointer)
+	_, err := syncFederationCapacityMeta(ctx, js, "eu")
+	must.NoError(t, err)
+	meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
+	must.NoError(t, err)
+	must.Eq(t, "3", meta[bus.MetaFederationVersion])
+
+	// The block names us and the gate is open, but the delete of the source
+	// fails: the version is gone from the capacity source all the same.
+	failing := &faultJS{JetStream: js, deletes: -1}
+	pass := s.newFederationPass(failing)
+	open := true
+	pass.discardOld = &open
+	moved := federationSpecNamed(t, "us", regions, bus.FederationPackagesStream)
+	must.ErrorIs(t, s.ensureFederationMirror(ctx, failing, moved, 1, pass), errFaultJS)
+	meta, err = federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
+	must.NoError(t, err)
+	version, reported := meta[bus.MetaFederationVersion]
+	must.False(t, reported, must.Sprintf("eu still reports the version %s while it discards its sources", version))
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch], must.Sprint("the epoch stays: the config is still a source"))
+
+	// The sources are still whole, so the next pass reports the version again.
+	_, err = syncFederationCapacityMeta(ctx, js, "eu")
+	must.NoError(t, err)
+	meta, err = federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
+	must.NoError(t, err)
+	must.Eq(t, "3", meta[bus.MetaFederationVersion])
 }
 
 // mirrorOf returns the API prefix and the creation time of a stream of the
@@ -1055,9 +1192,9 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 	waitFederationStreams(t, servers, js, "eu", regions)
 
 	d := pruneDigest("d")
-	first := putFederationPointer(t, js["eu"], structs.FederationPointer{
-		Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d),
-	})
+	third := structs.FederationPointer{Epoch: 1, Version: 3, Digest: d, Object: structs.FederationObjectName(1, 3, d)}
+	putFederationObject(t, js["eu"], third)
+	first := putFederationPointer(t, js["eu"], third)
 	waitFederation(t, func() error {
 		got, err := readFederationPointer(ctx, js["us"])
 		if err != nil {
@@ -1065,6 +1202,9 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 		}
 		if !bytes.Equal(first, got) {
 			return fmt.Errorf("us: pointer %s, want %s", got, first)
+		}
+		if _, err := readFederationObject(ctx, js["us"], third.Object); err != nil {
+			return fmt.Errorf("us: object %s: %w", third.Object, err)
 		}
 		return nil
 	})
@@ -1167,6 +1307,138 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// lackingObjectLogMessage is the start of the constant message of a region
+// whose pointer names a package object it does not hold.
+const lackingObjectLogMessage = "federation: the pointer of this region's config names a package object this region does not hold"
+
+// The origin moves from eu to us after the pointer of 1.2 reached us and
+// before its object did: the packages and the config are two streams. us
+// promotes its copy to 2.2, a pointer whose object only eu holds, so us
+// reports no version and logs the object it lacks. Once eu names us too, it
+// keeps its sources, the only copy of that object, and logs that us is behind
+// its version 2. A publish on us, 2.3, whose object us holds, lets eu discard
+// its sources and mirror us.
+func TestFederationOrigin_GateWaitsForObject(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	moveOrigin := func(region string) {
+		t.Helper()
+		cfg := servers[region].GetConfig().Copy()
+		cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
+		must.NoError(t, servers[region].Reload(cfg))
+	}
+	waitPointer := func(region string, want structs.FederationPointer) {
+		t.Helper()
+		raw, err := json.Marshal(want)
+		must.NoError(t, err)
+		waitFederation(t, func() error {
+			got, err := readFederationPointer(ctx, js[region])
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			if !bytes.Equal(raw, got) {
+				return fmt.Errorf("%s: pointer %s, want %s", region, got, raw)
+			}
+			return nil
+		})
+	}
+
+	// 1.1 reaches us whole; of 1.2 only the pointer does.
+	first := writeFederationVersion(t, js["eu"])
+	waitPointer("us", first)
+	waitFederation(t, func() error {
+		_, err := readFederationObject(ctx, js["us"], first.Object)
+		return err
+	})
+	d := pruneDigest("e")
+	second := structs.FederationPointer{Epoch: 1, Version: 2, Digest: d, Object: structs.FederationObjectName(1, 2, d)}
+	putFederationPointer(t, js["eu"], second)
+	waitPointer("us", second)
+
+	// us takes over: it holds the pointer 2.2 and not its object, so its
+	// capacity source reports the epoch and no version.
+	moveOrigin("us")
+	promoted := second
+	promoted.Epoch = 2
+	waitPointer("us", promoted)
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, js["us"], bus.FederationCapacityStream("us"))
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "2" {
+			return fmt.Errorf("us: capacity metadata %v", meta)
+		}
+		return nil
+	})
+
+	// The object of 1.2 is written in eu, which alone holds it.
+	putFederationObject(t, js["eu"], second)
+	moved := []string{bus.FederationPackagesStream, bus.FederationConfigStream}
+	created := map[string]time.Time{}
+	for _, name := range moved {
+		_, at, err := federationStreamState(ctx, js["eu"], name)
+		must.NoError(t, err)
+		created[name] = at
+	}
+
+	// eu names us: the epoch of us is above, but us vouches for no version,
+	// so eu keeps its sources and the object.
+	moveOrigin("eu")
+	waitFederation(t, func() error {
+		if len(logs.lines("eu", "[ERROR]", behindLogMessage)) > 0 {
+			return nil
+		}
+		if _, _, err := mirrorOf(ctx, js["eu"], bus.FederationPackagesStream); err == nil {
+			return errors.New("eu discarded the only copy of the object of its pointer")
+		}
+		return errors.New("eu logged no error for the version of us")
+	})
+	waitFederationPasses(t, servers["eu"], 3)
+	behindLines := logs.lines("eu", "[ERROR]", behindLogMessage)
+	must.SliceLen(t, 1, behindLines)
+	behindFields(t, behindLines[0], "us", 0, 2)
+	for _, name := range moved {
+		stream, err := js["eu"].Stream(ctx, name)
+		must.NoError(t, err)
+		info := stream.CachedInfo()
+		must.Nil(t, info.Config.Mirror, must.Sprintf("eu discarded %s", name))
+		must.Eq(t, created[name], info.Created)
+	}
+	_, err := readFederationObject(ctx, js["eu"], second.Object)
+	must.NoError(t, err)
+	meta, err := federationStreamMeta(ctx, js["us"], bus.FederationCapacityStream("us"))
+	must.NoError(t, err)
+	version, reported := meta[bus.MetaFederationVersion]
+	must.False(t, reported, must.Sprintf("us reports the version %s of a pointer whose object it lacks", version))
+	must.SliceLen(t, 1, logs.lines("us", "[ERROR]", lackingObjectLogMessage, "object_name="+second.Object),
+		must.Sprint("us logs the object it lacks once"))
+
+	// The next version published on us, 2.3, is whole there: eu discards its
+	// sources for mirrors of us and holds its pointer and object.
+	last := writeFederationVersion(t, js["us"])
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 3}, structs.FederationPair{Epoch: last.Epoch, Version: last.Version})
+	waitFederation(t, func() error {
+		for _, name := range moved {
+			prefix, _, err := mirrorOf(ctx, js["eu"], name)
+			if err != nil {
+				return err
+			}
+			if prefix != "$JS.fed-us.API" {
+				return fmt.Errorf("eu: %s mirrors %s", name, prefix)
+			}
+		}
+		_, err := readFederationObject(ctx, js["eu"], last.Object)
+		return err
+	})
+	waitPointer("eu", last)
 }
 
 // unknownEpochLogMessage is the constant message of an origin that raises its

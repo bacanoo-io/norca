@@ -42,6 +42,11 @@ type federationState struct {
 	// logged while it kept its sources (noteOldOriginState), "" when none.
 	oldOriginState atomic.Pointer[string]
 
+	// lackingObject is the object the pointer of the region's source of the
+	// config names and the region does not hold, as logged last
+	// (noteFederationObjectLacking), "" when none.
+	lackingObject atomic.Pointer[string]
+
 	// passes counts the passes of the reconcile loop, failed ones included.
 	passes atomic.Uint64
 

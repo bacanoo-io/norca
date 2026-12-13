@@ -133,10 +133,13 @@ func (s *Server) reconcileFederationLoop(ctx context.Context, js jetstream.JetSt
 //
 // The capacity source of the region carries the epoch recorded on its
 // KV_fed-config and the version of its pointer while that stream is a source,
-// and always the lineage of that copy (syncFederationCapacityMeta): an old
+// the version only while the region holds the object of that pointer, and
+// always the lineage of that copy (syncFederationCapacityMeta): an old
 // origin reads them to tell that the new origin holds a copy of its config,
 // has promoted it and caught up with its own version, and an origin taking
-// the role back to tell which epochs to raise above.
+// the role back to tell which epochs to raise above. A source of the config
+// whose pointer names an object the region lacks is logged once per object
+// (noteFederationObjectLacking).
 //
 // Every stream the region is the source of, whatever the block names as the
 // origin, holds one durable per other listed region, which that region's
@@ -216,8 +219,11 @@ func (s *Server) reconcileFederation(ctx context.Context, js jetstream.JetStream
 		}
 		errs = append(errs, originErr)
 	}
-	if err := syncFederationCapacityMeta(ctx, js, region); err != nil {
+	lacking, err := syncFederationCapacityMeta(ctx, js, region)
+	if err != nil {
 		errs = append(errs, err)
+	} else {
+		s.noteFederationObjectLacking(lacking)
 	}
 	if err := s.deleteDroppedFederationMirrors(ctx, js, specs); err != nil {
 		errs = append(errs, err)
@@ -692,9 +698,10 @@ func ensureFederationSource(ctx context.Context, js jetstream.JetStream, spec bu
 // which discards its sources and mirrors the new one once the new origin has
 // promoted its own copy, and not before (oldOriginMayDiscard): its sources may
 // be the only authoritative copy, while the block may name a region by
-// mistake, or one with a mirror behind its source, or with no mirror. A
-// capacity or registry stream that is a source where a mirror belongs is left
-// alone and logged: only its region writes it.
+// mistake, or one with a mirror behind its source, or with no mirror. Before
+// it deletes a source it stops reporting its version
+// (retractFederationVersion). A capacity or registry stream that is a source
+// where a mirror belongs is left alone and logged: only its region writes it.
 //
 // A capacity or registry mirror records the generation of its source
 // (keepFederationMirror); a mirror made here records it from the start when
@@ -733,6 +740,11 @@ func (s *Server) ensureFederationMirror(ctx context.Context, js jetstream.JetStr
 	}
 	switch {
 	case oldSource:
+		// The version the region reports is what another region discards
+		// its own copy for: it goes before the sources it vouches for.
+		if err := retractFederationVersion(ctx, js, s.config.Region); err != nil {
+			return err
+		}
 		s.logger.Info("federation: discarding the source of the old origin",
 			"stream", spec.Name, "origin", spec.SourceRegion)
 		if err := js.DeleteStream(ctx, spec.Name); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
@@ -1154,8 +1166,10 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 //     when this region holds no valid pointer;
 //   - its metadata records a version (MetaFederationVersion, the version of
 //     the new origin's valid pointer, kept in step on every pass of the new
-//     origin; no key is version 0) at least the version of this region's own
-//     pointer, or 0 when this region holds no valid pointer.
+//     origin and reported only while the new origin holds the object of that
+//     pointer in a source of its own, syncFederationCapacityMeta; no key is
+//     version 0) at least the version of this region's own pointer, or 0
+//     when this region holds no valid pointer.
 //
 // A new origin with no mirror at all makes fresh sources at epoch 1 with a
 // lineage of its own (ensureFederationSource): the old origin never discards
@@ -1170,7 +1184,11 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // before it becomes the origin is a procedure of a later phase (origin
 // check). The version keeps the sources while the new origin promoted a copy
 // that lagged behind this region's: they hold versions the new origin lacks,
-// until it publishes up to this region's version.
+// until it publishes up to this region's version. That covers a copy whose
+// pointer arrived before its object, the two being separate streams: the new
+// origin then reports no version until it publishes one whose object it
+// holds, so the object only this region holds is not discarded for a pointer
+// that names it.
 //
 // Otherwise the sources are kept, and why is logged once per change of what
 // the new origin answers (noteOldOriginState): at error level when it answers
@@ -1290,6 +1308,33 @@ func (s *Server) noteOldOriginState(state string) bool {
 	return *prev != state
 }
 
+// noteFederationObjectLacking records the object the pointer of the region's
+// source of the config names and the region does not hold (lacking of
+// syncFederationCapacityMeta), "" when it holds it or is no source, and logs
+// a change: at error level a new object the region lacks, at info level once
+// it lacks none any more (it holds the object, its pointer names another, or
+// its config is no source). While it lacks one the region reports no version,
+// so an old origin, which may hold the only copy of that object, keeps its
+// sources.
+func (s *Server) noteFederationObjectLacking(lacking string) {
+	prev := s.federation.lackingObject.Swap(&lacking)
+	was := ""
+	if prev != nil {
+		was = *prev
+	}
+	switch {
+	case lacking == was:
+	case lacking != "":
+		s.logger.Error("federation: the pointer of this region's config names a package object this region does not hold, "+
+			"so it reports no version and an old origin keeps its sources: "+
+			"publish the next version here, or move the origin back to a region that holds the object",
+			"object_name", lacking)
+	default:
+		s.logger.Info("federation: the pointer of this region's config no longer names a package object this region lacks",
+			"object_name", was)
+	}
+}
+
 // federationCapacityMeta is what the capacity source of a region reports of
 // its KV_fed-config: the recorded epoch, the version of the valid pointer and
 // the lineage, each "" for no key.
@@ -1333,26 +1378,38 @@ func (m federationCapacityMeta) keys() [3][2]string {
 // source in step with its KV_fed-config. While that stream is a source (the
 // origin that promoted, or an old origin that still keeps its sources): the
 // epoch the config records (MetaFederationEpoch) and the version of its valid
-// pointer (MetaFederationVersion), no version without a valid pointer. A
-// region whose KV_fed-config is a mirror, or missing, has both keys removed.
+// pointer (MetaFederationVersion). A region whose KV_fed-config is a mirror,
+// or missing, has both keys removed.
+//
+// The version is what another region discards its own copy for
+// (oldOriginMayDiscard), so the region reports it only while it holds what
+// the pointer names: OBJ_fed-packages is a source too, and the object of the
+// pointer is whole in it (federationObjectComplete). The packages and the
+// config are two streams, and a pointer may reach a mirror before its
+// object: a region that was promoted in between holds a pointer whose object
+// only the old origin has. It reports no version then, as without a valid
+// pointer, and lacking names the object, "" otherwise; the caller logs it. A
+// region whose OBJ_fed-packages is a mirror while its config is a source is
+// discarding its sources, and reports no version either.
+//
 // The lineage of the config (MetaFederationLineage, federationLineage) is
 // reported whether it is a source or a mirror, none when it holds none. It
 // runs on every pass, so the version follows the publishes. The other
 // metadata, the generation among them, is kept (updateFederationStream). A
 // capacity stream that is a mirror or missing is left to the reconcile.
-func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, region string) error {
+func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, region string) (lacking string, err error) {
 	var want federationCapacityMeta
 	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
 	if err == nil {
 		want.lineage, err = federationLineage(ctx, configStream)
 		if err != nil {
-			return err
+			return "", err
 		}
 	}
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound):
 	case err != nil:
-		return fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
+		return "", fmt.Errorf("reading the federation stream %s: %w", bus.FederationConfigStream, err)
 	case configStream.CachedInfo().Config.Mirror == nil:
 		want.epoch = configStream.CachedInfo().Config.Metadata[bus.MetaFederationEpoch]
 		pointer, _, err := federationCurrent(ctx, configStream)
@@ -1360,23 +1417,31 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 		case errors.Is(err, errFederationPointerInvalid):
 			// No version: the readers of the pointer log the value.
 		case err != nil:
-			return err
+			return "", err
 		case pointer != nil:
-			want.version = strconv.FormatUint(pointer.Version, 10)
+			held, err := federationSourceHoldsObject(ctx, js, pointer.Object)
+			if err != nil {
+				return "", err
+			}
+			if held {
+				want.version = strconv.FormatUint(pointer.Version, 10)
+			} else {
+				lacking = pointer.Object
+			}
 		}
 	}
 
 	name := bus.FederationCapacityStream(region)
 	capacity, err := js.Stream(ctx, name)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return nil
+		return lacking, nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading the federation stream %s: %w", name, err)
+		return "", fmt.Errorf("reading the federation stream %s: %w", name, err)
 	}
 	cfg := capacity.CachedInfo().Config
 	if cfg.Mirror != nil || want.inStep(cfg.Metadata) {
-		return nil
+		return lacking, nil
 	}
 	_, err = updateFederationStreamIf(ctx, js, name, func(c *jetstream.StreamConfig) bool {
 		if c.Mirror != nil || want.inStep(c.Metadata) {
@@ -1388,7 +1453,84 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 		want.apply(c.Metadata)
 		return true
 	})
+	return lacking, err
+}
+
+// retractFederationVersion removes the version from the metadata of the
+// region's capacity source (MetaFederationVersion), before the region
+// discards the sources of an old origin: the version says that the region
+// holds the object of its pointer, and a discard that stops halfway, or a
+// leader that stops right after it, must not leave it standing until the next
+// pass (syncFederationCapacityMeta, which also writes it again when the
+// sources are still whole). The epoch stays, as long as the config is a
+// source. A capacity stream that is missing or a mirror reports nothing.
+func retractFederationVersion(ctx context.Context, js jetstream.JetStream, region string) error {
+	name := bus.FederationCapacityStream(region)
+	capacity, err := js.Stream(ctx, name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the federation stream %s: %w", name, err)
+	}
+	cfg := capacity.CachedInfo().Config
+	if _, reported := cfg.Metadata[bus.MetaFederationVersion]; cfg.Mirror != nil || !reported {
+		return nil
+	}
+	_, err = updateFederationStreamIf(ctx, js, name, func(c *jetstream.StreamConfig) bool {
+		if _, reported := c.Metadata[bus.MetaFederationVersion]; c.Mirror != nil || !reported {
+			return false
+		}
+		delete(c.Metadata, bus.MetaFederationVersion)
+		return true
+	})
 	return err
+}
+
+// federationSourceHoldsObject reports whether the region's OBJ_fed-packages
+// is a source that holds the object name whole (federationObjectComplete). A
+// stream that is missing or a mirror holds nothing the region can vouch for.
+func federationSourceHoldsObject(ctx context.Context, js jetstream.JetStream, name string) (bool, error) {
+	packages, err := js.Stream(ctx, bus.FederationPackagesStream)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
+	}
+	if packages.CachedInfo().Config.Mirror != nil {
+		return false, nil
+	}
+	return federationObjectComplete(ctx, packages, name)
+}
+
+// federationObjectComplete reports whether the copy of fed-packages that
+// packages is holds the object name whole: its meta, not marked deleted, and
+// as many chunks under the NUID of the meta as the meta counts. A publish
+// writes the chunks before the meta, and a mirror stores in the order of its
+// source, so a copy can hold chunks without their meta; and a purge or a lost
+// message can leave a meta without its chunks.
+func federationObjectComplete(ctx context.Context, packages jetstream.Stream, name string) (bool, error) {
+	msg, err := packages.GetLastMsgForSubject(ctx, federationMetaSubject(name))
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the meta of the object %s: %w", name, err)
+	}
+	var meta jetstream.ObjectInfo
+	if err := json.Unmarshal(msg.Data, &meta); err != nil || meta.NUID == "" || meta.Deleted {
+		return false, nil
+	}
+	if meta.Chunks == 0 {
+		return true, nil
+	}
+	subject := federationChunkSubject(meta.NUID)
+	info, err := packages.Info(ctx, jetstream.WithSubjectFilter(subject))
+	if err != nil {
+		return false, fmt.Errorf("counting the chunks of the object %s: %w", name, err)
+	}
+	return info.State.Subjects[subject] >= uint64(meta.Chunks), nil
 }
 
 // deleteDroppedFederationMirrors deletes the capacity and registry mirrors

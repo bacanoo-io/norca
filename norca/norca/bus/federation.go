@@ -48,8 +48,9 @@ const (
 	MetaFederationSourceGeneration  = "norca.federation.source_generation"
 	// MetaFederationVersion is the version of the valid pointer of a
 	// region's KV_fed-config, carried by its capacity source next to the
-	// epoch (MetaFederationEpoch) while that stream is a source; absent when
-	// it holds no valid pointer.
+	// epoch (MetaFederationEpoch) while that stream is a source and the
+	// region's OBJ_fed-packages, a source too, holds the object the pointer
+	// names; absent when it holds no valid pointer, or not that object.
 	MetaFederationVersion = "norca.federation.version"
 	// MetaFederationHealed is the time (RFC 3339) at which a mirror was last
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
