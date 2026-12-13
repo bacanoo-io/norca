@@ -5,6 +5,7 @@ package norca
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,7 +53,8 @@ const (
 	federationPublishTimeout = 10 * time.Minute
 
 	// federationBusTimeout bounds the reads and writes of the account
-	// FEDERATION of one call.
+	// FEDERATION of one call, and each write of a publish by itself
+	// (federationWrite).
 	federationBusTimeout = 30 * time.Second
 )
 
@@ -447,7 +449,9 @@ func (s *Server) publishFederation(ctx context.Context, cfg *config.FederationCo
 		blockUnchanged: func() error { return s.federationBlockUnchanged(cfg) },
 		step:           s.config.federationPublishStep,
 		logger:         s.logger.Named("federation")}
-	revision, written, err := w.write(busCtx)
+	// Not busCtx: each write has its own time (federationWrite.write), so
+	// the read above and a slow write leave the next one its time.
+	revision, written, err := w.write(ctx)
 	if errors.Is(err, errFederationObjectReplaced) {
 		s.logger.Named("federation").Error("a refused publish replaced the object of the published pointer",
 			"object_name", pointer.Object, "error", err)
@@ -860,7 +864,9 @@ func (s *Server) federationPublishLeads() bool {
 // right before the pointer, and an error from it refuses the pointer
 // (Server.federationBlockUnchanged). step, when set, is called right before
 // the object and right before the pointer, before blockUnchanged (tests).
-// logger, when set, logs a replaced history value (none without it).
+// logger, when set, logs a replaced history value and a pointer found
+// written after its write failed (none without it). timeout bounds each
+// write by itself, federationBusTimeout when zero.
 type federationWrite struct {
 	js             jetstream.JetStream
 	revision       uint64
@@ -870,6 +876,12 @@ type federationWrite struct {
 	blockUnchanged func() error
 	step           func(string)
 	logger         hclog.Logger
+	timeout        time.Duration
+}
+
+// bounded is ctx with the time of one write of the publish.
+func (w federationWrite) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, cmp.Or(w.timeout, federationBusTimeout))
 }
 
 // write writes a published version: the envelope as the object the pointer
@@ -882,6 +894,17 @@ type federationWrite struct {
 // not count (federationHistory), is replaced at the revision read, and the
 // replace is logged (writeHistory). A failed history write after the pointer
 // is returned as historyErr; the version is published.
+//
+// The object, the pointer and the history key each have their own time
+// (bounded), so one slow write does not take the time of the next. A pointer
+// write that fails otherwise than on its revision, as a timeout or a lost
+// answer, may have been stored all the same: the pointer is read again
+// (pointerWritten), and when it is the pointer of this write, the version is
+// published and its history key is written as after an answered write.
+// Without that the caller would be told to retry a pair that is no longer the
+// next one, and the version would stay without its history entry. When the
+// pointer can't be read again either, the error of the write is returned and
+// that stays possible.
 //
 // An object written for a pointer that is then refused stays. It carries the
 // pair the publish took, the next one, so the pruning keeps it among the
@@ -914,13 +937,9 @@ type federationWrite struct {
 // before, and after an origin move a version of the old epoch, which the new
 // origin carries over only when its mirror had it before the promotion.
 func (w federationWrite) write(ctx context.Context) (written uint64, historyErr, err error) {
-	store, err := w.js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	store, kv, err := w.buckets(ctx)
 	if err != nil {
-		return 0, nil, federationBusError(fmt.Errorf("opening the object store %s: %w", bus.FederationPackagesBucket, err))
-	}
-	kv, err := w.js.KeyValue(ctx, bus.FederationConfigBucket)
-	if err != nil {
-		return 0, nil, federationBusError(fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err))
+		return 0, nil, err
 	}
 	value, err := json.Marshal(w.pointer)
 	if err != nil {
@@ -928,7 +947,7 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 	}
 
 	w.atStep("object")
-	if _, err := store.PutBytes(ctx, w.pointer.Object, w.envelope); err != nil {
+	if err := w.writeObject(ctx, store); err != nil {
 		return 0, nil, federationBusError(fmt.Errorf("writing the object %s: %w", w.pointer.Object, err))
 	}
 
@@ -938,23 +957,84 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 			return 0, nil, err
 		}
 	}
-	if w.revision == 0 {
-		written, err = kv.Create(ctx, structs.FederationCurrentKey, value)
-	} else {
-		written, err = kv.Update(ctx, structs.FederationCurrentKey, value, w.revision)
-	}
+	written, err = w.writePointer(ctx, kv, value)
 	switch {
 	case errors.Is(err, jetstream.ErrKeyExists), errors.Is(err, jetstream.ErrKeyRevisionMismatch):
-		if replaced := w.replacedObject(ctx, store, kv); replaced != nil {
+		readCtx, cancel := w.bounded(ctx)
+		defer cancel()
+		if replaced := w.replacedObject(readCtx, store, kv); replaced != nil {
 			return 0, nil, replaced
 		}
 		return 0, nil, structs.NewErrRPCCodedf(http.StatusConflict,
 			"the pointer changed while the pair %d.%d was published; read the next pair again", w.pointer.Epoch, w.pointer.Version)
 	case err != nil:
-		return 0, nil, federationBusError(fmt.Errorf("writing the federation pointer: %w", err))
+		stored, ok := w.pointerWritten(ctx, kv, value)
+		if !ok {
+			return 0, nil, federationBusError(fmt.Errorf("writing the federation pointer: %w", err))
+		}
+		if w.logger != nil {
+			w.logger.Warn("the write of the pointer failed, but the pointer is written: the version is published",
+				"object_name", w.pointer.Object, "revision", stored, "error", err)
+		}
+		written = stored
 	}
 
-	return written, w.writeHistory(ctx, kv), nil
+	historyCtx, cancel := w.bounded(ctx)
+	defer cancel()
+	return written, w.writeHistory(historyCtx, kv), nil
+}
+
+// buckets opens the object store of the packages and the bucket of the
+// pointer and the history.
+func (w federationWrite) buckets(ctx context.Context) (jetstream.ObjectStore, jetstream.KeyValue, error) {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	store, err := w.js.ObjectStore(ctx, bus.FederationPackagesBucket)
+	if err != nil {
+		return nil, nil, federationBusError(fmt.Errorf("opening the object store %s: %w", bus.FederationPackagesBucket, err))
+	}
+	kv, err := w.js.KeyValue(ctx, bus.FederationConfigBucket)
+	if err != nil {
+		return nil, nil, federationBusError(fmt.Errorf("opening the bucket %s: %w", bus.FederationConfigBucket, err))
+	}
+	return store, kv, nil
+}
+
+// writeObject writes the envelope as the object the pointer names.
+func (w federationWrite) writeObject(ctx context.Context, store jetstream.ObjectStore) error {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	_, err := store.PutBytes(ctx, w.pointer.Object, w.envelope)
+	return err
+}
+
+// writePointer writes the pointer on the key current at the revision read
+// before, or creates the key when there was none.
+func (w federationWrite) writePointer(ctx context.Context, kv jetstream.KeyValue, value []byte) (uint64, error) {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	if w.revision == 0 {
+		return kv.Create(ctx, structs.FederationCurrentKey, value)
+	}
+	return kv.Update(ctx, structs.FederationCurrentKey, value, w.revision)
+}
+
+// pointerWritten tells, after the write of the pointer failed with no answer
+// on its revision, whether the pointer is written all the same, and at which
+// revision: the key current holds the value of this write, at a revision
+// after the one read before. A pointer that can't be read counts as not
+// written. Another publish of the same pair and digest writes the same
+// value, so the write found may be its own: the version published is the
+// same, and its history key, when it is there already, is kept and reported
+// (writeHistory).
+func (w federationWrite) pointerWritten(ctx context.Context, kv jetstream.KeyValue, value []byte) (uint64, bool) {
+	ctx, cancel := w.bounded(ctx)
+	defer cancel()
+	entry, err := kv.Get(ctx, structs.FederationCurrentKey)
+	if err != nil || entry.Revision() <= w.revision || !bytes.Equal(entry.Value(), value) {
+		return 0, false
+	}
+	return entry.Revision(), true
 }
 
 // writeHistory writes the history entry on the key of the pair, after the

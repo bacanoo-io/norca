@@ -5,11 +5,13 @@ package norca
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -882,6 +884,155 @@ func TestFederationWrite_HistoryKeyNoEntry(t *testing.T) {
 	must.Eq(t, "the new entry", stored.Message)
 	must.StrContains(t, logs.String(), "replaced a value on a history key that was no history entry")
 	must.StrContains(t, logs.String(), "history_key="+historyKey)
+}
+
+// unansweredPointerJS is a JetStream whose bucket of the pointer gives no
+// answer to the write of the key current: the write waits for the end of its
+// time and fails with it. With stored the pointer is written before, as when
+// only the answer is lost; with other that value is written in its place, as
+// by another publish.
+type unansweredPointerJS struct {
+	jetstream.JetStream
+	stored bool
+	other  []byte
+}
+
+func (j unansweredPointerJS) KeyValue(ctx context.Context, bucket string) (jetstream.KeyValue, error) {
+	kv, err := j.JetStream.KeyValue(ctx, bucket)
+	if err != nil {
+		return nil, err
+	}
+	return unansweredPointerKV{KeyValue: kv, js: j}, nil
+}
+
+type unansweredPointerKV struct {
+	jetstream.KeyValue
+	js unansweredPointerJS
+}
+
+func (k unansweredPointerKV) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if key != structs.FederationCurrentKey {
+		return k.KeyValue.Create(ctx, key, value, opts...)
+	}
+	return k.unanswered(ctx, func(ctx context.Context, value []byte) error {
+		_, err := k.KeyValue.Create(ctx, key, value, opts...)
+		return err
+	}, value)
+}
+
+func (k unansweredPointerKV) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if key != structs.FederationCurrentKey {
+		return k.KeyValue.Update(ctx, key, value, revision)
+	}
+	return k.unanswered(ctx, func(ctx context.Context, value []byte) error {
+		_, err := k.KeyValue.Update(ctx, key, value, revision)
+		return err
+	}, value)
+}
+
+// unanswered stores what the fake says and returns at the end of the time of
+// the write, with its error.
+func (k unansweredPointerKV) unanswered(ctx context.Context, store func(context.Context, []byte) error, value []byte) (uint64, error) {
+	if k.js.other != nil {
+		value = k.js.other
+	}
+	if k.js.stored || k.js.other != nil {
+		if err := store(context.WithoutCancel(ctx), value); err != nil {
+			return 0, err
+		}
+	}
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// A write of the pointer that gets no answer may be stored all the same. The
+// write reads the pointer again: when it is its own, the version is
+// published and gets its history key, each within its own time, as the time
+// of the pointer write is used up; when it is not written, or is the pointer
+// of another publish, the write fails as one to retry and no history key is
+// written.
+func TestFederationWrite_PointerUnanswered(t *testing.T) {
+	ci.Parallel(t)
+
+	d := pruneDigest("u")
+	other, err := json.Marshal(structs.FederationPointer{
+		Epoch: 1, Version: 2, Digest: pruneDigest("o"), Object: structs.FederationObjectName(1, 2, pruneDigest("o")),
+	})
+	must.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		first     bool // the key current does not exist yet: the pointer is created
+		stored    bool
+		other     []byte
+		published bool
+	}{
+		{name: "the first pointer is stored", first: true, stored: true, published: true},
+		{name: "a later pointer is stored", stored: true, published: true},
+		{name: "the pointer is not stored"},
+		{name: "the first pointer is not stored", first: true},
+		{name: "another pointer is stored", other: other},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+
+			s, _ := startFederationEndpointServer(t, []string{fedEndpointRegion})
+			js := federationJS(t, s)
+			ctx := t.Context()
+			kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+			must.NoError(t, err)
+
+			pointer := structs.FederationPointer{Epoch: 1, Version: 1, Digest: d, Object: structs.FederationObjectName(1, 1, d)}
+			var revision uint64
+			if !tc.first {
+				revision, err = kv.Put(ctx, structs.FederationCurrentKey, []byte("no pointer"))
+				must.NoError(t, err)
+			}
+
+			var logs bytes.Buffer
+			w := federationWrite{
+				js:       unansweredPointerJS{JetStream: js, stored: tc.stored, other: tc.other},
+				revision: revision, pointer: pointer, envelope: []byte("package"),
+				entry:   structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: "unanswered", Time: time.Now().UTC()},
+				logger:  hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn}),
+				timeout: 2 * time.Second,
+			}
+			written, historyErr, err := w.write(ctx)
+
+			historyKey := structs.FederationHistoryKey(1, 1)
+			if !tc.published {
+				must.Error(t, err)
+				code, _, ok := structs.CodeFromRPCCodedErr(err)
+				must.True(t, ok, must.Sprintf("not a coded error: %v", err))
+				must.Eq(t, http.StatusServiceUnavailable, code, must.Sprint(err))
+				_, err = kv.Get(ctx, historyKey)
+				must.ErrorIs(t, err, jetstream.ErrKeyNotFound)
+				return
+			}
+
+			must.NoError(t, err)
+			must.NoError(t, historyErr)
+			current, err := kv.Get(ctx, structs.FederationCurrentKey)
+			must.NoError(t, err)
+			must.Eq(t, current.Revision(), written)
+			var got structs.FederationPointer
+			must.NoError(t, json.Unmarshal(current.Value(), &got))
+			must.Eq(t, pointer, got)
+
+			history, err := kv.Get(ctx, historyKey)
+			must.NoError(t, err)
+			var stored structs.FederationHistoryEntry
+			must.NoError(t, json.Unmarshal(history.Value(), &stored))
+			must.Eq(t, "unanswered", stored.Message)
+			must.StrContains(t, logs.String(), "the write of the pointer failed, but the pointer is written")
+
+			// The next pair follows the version, as after an answered write.
+			view, err := readFederationConfig(ctx, js)
+			must.NoError(t, err)
+			must.Eq(t, structs.FederationPair{Epoch: 1, Version: 2}, view.next)
+		})
+	}
 }
 
 // Reading needs federation read, the origin check federation publish.
