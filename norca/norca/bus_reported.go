@@ -39,12 +39,13 @@ func (s *Server) handleReported(m jetstream.Msg) {
 		return
 	}
 
-	published := time.Now()
+	received := time.Now()
+	published := received
 	var sequence uint64
 	if meta, err := m.Metadata(); err == nil {
 		published = meta.Timestamp
 		sequence = meta.Sequence.Stream
-		msg.At = reportTakenTime(msg.At, published)
+		msg.At = reportTakenTime(msg.At, published, received)
 	}
 	if s.metricsStore != nil && !s.metricsStore.IngestReported(&msg, published, sequence) {
 		return // delivered again (a sequence at or before the position): the autoscaler has it too
@@ -56,19 +57,31 @@ func (s *Server) handleReported(m jetstream.Msg) {
 	}
 }
 
-// reportTakenTime returns when a report counts as taken: the later of the time
-// its server noted (at) and the time the stream stored its message (stored).
-// A server publishes a report at once and keeps none for later
-// (publishReported, connectReportBus), so the two are the same moment on two clocks, that of the server that took
-// the report and that of the server that leads the stream. A report can not be
-// older than either says, and the leader counts a time ahead of its own clock
-// as now: one clock that runs behind does not make the reports look expired.
-// A message without a time of its server keeps none.
-func reportTakenTime(at, stored time.Time) time.Time {
-	if at.IsZero() || !stored.After(at) {
+// reportTakenTime returns when a report counts as taken, for this server: the
+// later of the time its server noted (at) and the time the stream stored its
+// message (stored), but not after this server received the message
+// (received). A server publishes a report at once and keeps none for later
+// (publishReported, connectReportBus), so at and stored are the same moment
+// on two clocks, that of the server that took the report and that of the
+// server that leads the stream. A report is not older than either says: one
+// clock that runs behind does not make the reports look expired. And it was
+// not taken after it arrived here, whatever a clock that runs ahead says: the
+// time is kept in the metrics store of this server and read back by its own
+// clock when it becomes the leader, where a time ahead of it would keep a
+// value current past its time to live. A message without a time of its server
+// keeps none.
+func reportTakenTime(at, stored, received time.Time) time.Time {
+	if at.IsZero() {
 		return at
 	}
-	return stored.UTC()
+	taken := at
+	if stored.After(taken) {
+		taken = stored
+	}
+	if taken.After(received) {
+		taken = received
+	}
+	return taken.UTC()
 }
 
 // isScaledReportTarget reports whether a scaling policy scales the target of a

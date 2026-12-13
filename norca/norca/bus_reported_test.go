@@ -17,20 +17,24 @@ import (
 func TestReportTakenTime(t *testing.T) {
 	ci.Parallel(t)
 
-	stored := time.Unix(1_700_000_000, 0)
+	stored := time.Unix(1_700_000_000, 0).UTC()
 	tests := []struct {
-		name string
-		at   time.Time
-		want time.Time
+		name     string
+		at       time.Time
+		received time.Time
+		want     time.Time
 	}{
-		{"the clock of the server is behind: the time of the stream", stored.Add(-30 * time.Second), stored},
-		{"the clock of the stream is behind: the time of the server", stored.Add(30 * time.Second), stored.Add(30 * time.Second)},
-		{"the same", stored, stored},
-		{"no time of the server stays none", time.Time{}, time.Time{}},
+		{"the clock of the server is behind: the time of the stream", stored.Add(-30 * time.Second), stored, stored},
+		{"the same", stored, stored, stored},
+		{"no time of the server stays none", time.Time{}, stored, time.Time{}},
+		{"read long after (a restart): the time it was taken", stored.Add(-time.Second), stored.Add(time.Hour), stored},
+		{"the clock of the server is ahead: not after it arrived", stored.Add(30 * time.Second), stored.Add(time.Second), stored.Add(time.Second)},
+		{"the clock of the stream is ahead: not after it arrived", stored.Add(-40 * time.Second), stored.Add(-40 * time.Second), stored.Add(-40 * time.Second)},
+		{"both clocks are ahead of this server", stored.Add(10 * time.Second), stored.Add(-20 * time.Second), stored.Add(-20 * time.Second)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			must.Eq(t, tt.want, reportTakenTime(tt.at, stored))
+			must.Eq(t, tt.want, reportTakenTime(tt.at, stored, tt.received))
 		})
 	}
 }
