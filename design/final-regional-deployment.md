@@ -154,8 +154,9 @@ adds.
   (`norca.federation.version`), and the old origin waits until that version is at least its own as
   well. Until then it logs one error naming both versions: publish on the new origin until it reaches
   the old origin's version. Moving the origin back is not a way out yet: an origin whose
-  `KV_fed-config` is already a source keeps its epoch, so the other old origin would wait forever
-  (open, for the origin-move work).
+  `KV_fed-config` is already a source keeps its epoch, so the other old origin would wait forever.
+  Decided 2026-12-12 (open question 2): in F3 such a move raises the epoch above every epoch the
+  region knows.
 - **Known limits, hardened in phase F1d** (recorded 2026-12-10; the F1 review reproduced them).
   - **Writes through a reply subject.** NATS checks the subject of a message that comes over a leaf
     link, never its reply subject. A region can send an allowed request, for example
@@ -450,7 +451,7 @@ binding "federation" {
   (`controller-lease/norca-gitops`), `Leading()` as the fence before every side effect; the new leader
   re-runs a run that was `Applying`.
 - **The token:** the deployer creates the binding's token secret in each region (the binding kind names
-  token secrets).
+  token secrets): `norca-system/gitops/federation/token`, below the binding's own path (open question 3).
 
 ### 5.2 Ownership and the first apply
 
@@ -681,7 +682,7 @@ repositories and the lab cases `federation` and `gate`.
 | F1d | The link hardening of 3.2 ("Known limits"): the link account `FEDLINK` without streams, with stream info and the reset of the region's own durable imported as services; durable sourcing with one durable per region pair (`FEDM_<src>_<dst>`) and per-pair delivery and flow-control subjects. | The F1 test that pins the reply-subject write now shows the write refused; a consumer create or delete for another region's stream is refused; a region receives no delivery meant for another region; every F1b link test still passes. |
 | F2a | Rigger: the kind and field check function (4.1), vendoring, the signed payload with epoch and version. `norca-federation publish / status / history / origin check`; the server endpoints and RPCs of 4.3; the `federation` ACL block; the event topic `Federation`. | Unit tests of vendoring (a remote source rewritten; one left is refused), the digest over region files, the signature binding, the kind and field refusals (a job, a hook, a module rendering a job, a secret block, an auth method secret, the scheduler emergency switches), the version race through `Federation.Publish`, the ACL grants. |
 | F2b | The deployer: the extended `federation` block and its checks (7.2), per-region ACL bootstrap, the binding's token secret, the trust domain. | Plan validation tests; a three-region example renders. |
-| F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local. `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
+| F3 | Servers: a stack run with `federation = true` (own region, the check at both renders, refuse a take-over without `adopt`, guarded deletions held with the `held` mark, `-prune-guarded`, the last applied pair recorded and pinned by the pruning loop); the namespace and node pool delete checks made local; moving the origin back raises the epoch (open question 2). The deployer: the binding's token secret moves to `gitops/federation/token` (open question 3). `norca-gitops`: the source kind `federation` (event watch, fetch, verify, `Files` and `Values`, refusals, pair order, plan-first, `adopt`, guarded prune). | Server tests of the flag, the region, the refusals at plan and apply, the take-over and the guarded deletions; operator tests over a fake server; failover during a run; a bad signature; a replayed old package; a lower pair. Lab: new case `federation`, three regions: one publish, the pointer seen in every region within 10 s and applied after its Rigger operation; the origin stopped, the others heal a hand change from their last version; `origin move`. |
 | F4 | Capacity summaries by each leader (with the datacenters of each node pool); `place` with `-write <region>`; `propose`. | Unit tests over recorded summaries (fit, labels, weights, headroom, stale); a test walks the summary type and finds no job, deployment or allocation field. `-write`: the variant sets `region`, `datacenters` and `node_pool` and changes nothing else (a golden file); a second region, a region left out and a job of a stack are refused or hinted; a fake HTTP server sees no request other than `Federation.Capacity`. |
 | F5 | Registry notices (7.3); norca-doc (the mode, the package, the boundaries in operator words, troubleshooting). | Lab: a registry change in one region synced in another; docs build. |
 | F6 | Removing the authoritative mode (section 8). | As listed in section 8. |
@@ -775,5 +776,25 @@ Calls made while building F2 (2026-12-12/13, open to correction):
 Open, for the maintainer:
 
 1. ~~Where `norca-federation` lives~~: decided 2026-12-12, the deployer repository.
-2. Moving the origin back to an old origin whose sources are still held (3.2): raise its epoch above
-   the highest epoch another listed region reports, or keep it unsupported.
+2. ~~Moving the origin back to an old origin whose sources are still held~~: decided 2026-12-12, raise
+   its epoch (F3). A region that becomes the origin while its `KV_fed-config` is already a source (it
+   was an old origin that still kept its sources) records the epoch one above the highest epoch it
+   knows: its own, and the `norca.federation.epoch` of every listed region's own `FED_CAPACITY_<region>`
+   source, read remotely as the old-origin gate reads it (`federationStreamInfo`; a mirror does not
+   carry its source's metadata). It rewrites `current` with that epoch, writes it into its capacity metadata as a
+   promotion does, and emits `FederationOriginPromoted`. The version gate of 3.2 is unchanged: the
+   region that was the origin meanwhile keeps its sources until the version of the moved-back origin
+   is at least its own. A region that was unreachable may report a stale epoch; the worst case is one
+   more wait with its logged error, never a lost version. `origin check` still warns when the target
+   is an old origin that keeps its sources, and says which versions are missing. Tests: a move to a
+   lagging mirror and back, the old origin waiting and then releasing; a listed region down during
+   the move back.
+3. ~~Where the binding's token lives~~: decided 2026-12-12, below the binding's own secret path. A
+   `norca-gitops` Binding names only secrets below `gitops/<binding>/` or `gitops/shared/` of its
+   namespace (`internal/operator/secrets.go`, `CheckSecretRef`), and that isolation stays as it is.
+   The binding is `federation` in the namespace `norca-system`, so the deployer writes the token into
+   the secret `norca-system/gitops/federation/token` (item `token`) instead of
+   `norca-system/federation-binding`; the ACL policy and the token keep the name `federation-binding`.
+   `gitops/shared/` is not used: every binding of the namespace could read a management token there.
+   This deployer change comes first in F3, with its tests, `doc/security.md`, `doc/multi-region.md` and
+   the federation pages of norca-doc (`tokens.default = "gitops/federation/token"` is then exact).

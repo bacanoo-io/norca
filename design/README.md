@@ -5,7 +5,7 @@ SPDX-License-Identifier: MPL-2.0
 
 # Norca Technical Architecture & Design Reference
 
-Norca (`v0.1.0`) is an independent, clean-room, MPL-2.0 licensed distributed orchestrator forked from HashiCorp Nomad `v1.6.5` (the final MPL-2.0 release), retaining wire and API compatibility (`1.6.5`) while introducing a comprehensive cloud-native control plane in a single zero-external-dependency binary (`norca`).
+Norca (`v0.1.0`) is an independent, clean-room, MPL-2.0 licensed distributed orchestrator forked from HashiCorp Nomad `v1.6.5` (the final MPL-2.0 release); its HTTP API grew out of the `1.6.5` API but is Norca's own, extended and changed, and it introduces a comprehensive cloud-native control plane in a single zero-external-dependency binary (`norca`).
 
 This directory contains the authoritative technical architecture and implementation design documents for each functional domain introduced in Norca. Every document maps architectural concepts directly to the implementation in `norca/`, including Raft FSM message types, `MemDB` schemas, cryptographic envelopes, mathematical models, HCL specifications, and CLI/HTTP interfaces.
 
