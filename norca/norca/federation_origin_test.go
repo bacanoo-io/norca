@@ -1309,6 +1309,89 @@ func TestFederationOrigin_GateWaitsForVersion(t *testing.T) {
 	})
 }
 
+// An old origin whose key current holds no valid pointer, or no value, is not
+// at 0.0: the highest pair of its history entries stands in for its pointer,
+// here 2.3, so a new origin of its lineage opens the gate only with an epoch
+// above 2 and a version of at least 3. A valid pointer decides by itself. The
+// server's own domain stands in for the new origin.
+func TestFederationOrigin_GateFallsBackToHistory(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+		c.Logger = hclog.NewInterceptLogger(&hclog.LoggerOptions{Name: "server", Level: hclog.Debug, Output: logs})
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "2"})
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	for _, pair := range []structs.FederationPair{{Epoch: 1, Version: 7}, {Epoch: 2, Version: 3}} {
+		_, err := kv.Put(ctx, structs.FederationHistoryKey(pair.Epoch, pair.Version), historyEntry(t))
+		must.NoError(t, err)
+	}
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+	_, err = js.CreateStream(ctx, capacityCfg)
+	must.NoError(t, err)
+	gate := func(epoch, version string) bool {
+		t.Helper()
+		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+			c.Metadata[bus.MetaFederationEpoch] = epoch
+			c.Metadata[bus.MetaFederationVersion] = version
+		}))
+		discard, err := s.oldOriginMayDiscard(ctx, js, "eu", s.newFederationPass(js))
+		must.NoError(t, err)
+		return discard
+	}
+	lastBehind := func() string {
+		last := ""
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			if strings.Contains(line, "[ERROR]") && strings.Contains(line, behindLogMessage) {
+				last = line
+			}
+		}
+		return last
+	}
+
+	for _, tc := range []struct {
+		name string
+		set  func()
+	}{
+		{name: "a value that is no pointer", set: func() {
+			_, err := kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+			must.NoError(t, err)
+		}},
+		{name: "no value", set: func() {
+			must.NoError(t, kv.Purge(ctx, structs.FederationCurrentKey))
+		}},
+	} {
+		tc.set()
+		must.False(t, gate("2", "9"), must.Sprintf("%s: an epoch not above the epoch 2 of the history opened the gate", tc.name))
+		must.False(t, gate("3", "2"), must.Sprintf("%s: a version below the version 3 of the history opened the gate", tc.name))
+		behindFields(t, lastBehind(), "eu", 2, 3)
+		must.True(t, gate("3", "3"), must.Sprint(tc.name))
+		must.True(t, gate("4", "5"), must.Sprint(tc.name))
+	}
+
+	// A valid pointer decides, whatever the history holds.
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{
+		Epoch: 2, Version: 5, Digest: d, Object: structs.FederationObjectName(2, 5, d),
+	})
+	must.False(t, gate("3", "4"))
+	must.True(t, gate("3", "5"))
+}
+
 // lackingObjectLogMessage is the start of the constant message of a region
 // whose pointer names a package object it does not hold.
 const lackingObjectLogMessage = "federation: the pointer of this region's config names a package object this region does not hold"

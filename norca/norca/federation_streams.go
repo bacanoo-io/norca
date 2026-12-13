@@ -1162,14 +1162,14 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 //     copy of this region's config, not a config of its own;
 //   - its metadata records an epoch (MetaFederationEpoch, which
 //     syncFederationCapacityMeta writes once the new origin's KV_fed-config
-//     is a source) above the epoch of this region's own pointer, or above 0
-//     when this region holds no valid pointer;
+//     is a source) above the epoch of this region's own pair: that of its
+//     pointer, or without a valid pointer the highest pair of its history
+//     entries (federationOwnPair);
 //   - its metadata records a version (MetaFederationVersion, the version of
 //     the new origin's valid pointer, kept in step on every pass of the new
 //     origin and reported only while the new origin holds the object of that
 //     pointer in a source of its own, syncFederationCapacityMeta; no key is
-//     version 0) at least the version of this region's own pointer, or 0
-//     when this region holds no valid pointer.
+//     version 0) at least the version of this region's own pair.
 //
 // A new origin with no mirror at all makes fresh sources at epoch 1 with a
 // lineage of its own (ensureFederationSource): the old origin never discards
@@ -1180,10 +1180,9 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // reports, at or above its own (raiseFederationEpochIfBack): an old origin
 // taking the role back, or two sources at one epoch. So the sources, which
 // may be the only authoritative copy, are kept while the block names a region
-// by mistake, or
-// one with a mirror behind its source, or with no mirror. Checking a region
-// before it becomes the origin is a procedure of a later phase (origin
-// check). The version keeps the sources while the new origin promoted a copy
+// by mistake, or one with a mirror behind its source, or with no mirror.
+// Checking a region before it becomes the origin is a procedure of a later
+// phase (origin check). The version keeps the sources while the new origin promoted a copy
 // that lagged behind this region's: they hold versions the new origin lacks,
 // until it publishes up to this region's version. That covers a copy whose
 // pointer arrived before its object, the two being separate streams: the new
@@ -1213,6 +1212,34 @@ func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream
 	return discard, nil
 }
 
+// federationOwnPair returns the pair the gate of an old origin compares with
+// what the new origin reports: the epoch and the version of the pointer of
+// configStream, this region's fed-config. Without a valid pointer (a value
+// that is no pointer, which is logged, or a deleted or purged key) it is the
+// highest pair of the history entries, as for the next publish
+// (federationNextPair) and a promotion (federationPromotionEpoch): the
+// versions were published all the same, and the pair 0.0 would open the gate
+// for any promoted copy. It is 0.0 only for a config with neither.
+func (s *Server) federationOwnPair(ctx context.Context, configStream jetstream.Stream) (structs.FederationPair, error) {
+	pointer, _, err := federationCurrent(ctx, configStream)
+	switch {
+	case errors.Is(err, errFederationPointerInvalid):
+		s.logInvalidFederationPointer("federation: the config of the old origin holds no valid pointer, taking the highest pair of its history", err)
+	case err != nil:
+		return structs.FederationPair{}, err
+	case pointer != nil:
+		return structs.FederationPair{Epoch: pointer.Epoch, Version: pointer.Version}, nil
+	}
+	keys, _, err := federationHistory(ctx, configStream)
+	if err != nil {
+		return structs.FederationPair{}, err
+	}
+	if highest := federationHighestPair(keys); highest != nil {
+		return *highest, nil
+	}
+	return structs.FederationPair{}, nil
+}
+
 // decideOldOrigin is the decision of oldOriginMayDiscard, made once per pass.
 func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, newOrigin string, pass *federationPass) (bool, error) {
 	configStream, err := js.Stream(ctx, bus.FederationConfigStream)
@@ -1228,16 +1255,11 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if err != nil {
 		return false, err
 	}
-	var own, ownVersion uint64
-	pointer, _, err := federationCurrent(ctx, configStream)
-	switch {
-	case errors.Is(err, errFederationPointerInvalid):
-		s.logInvalidFederationPointer("federation: the config of the old origin holds no valid pointer, taking it as none", err)
-	case err != nil:
+	ownPair, err := s.federationOwnPair(ctx, configStream)
+	if err != nil {
 		return false, err
-	case pointer != nil:
-		own, ownVersion = pointer.Epoch, pointer.Version
 	}
+	own, ownVersion := ownPair.Epoch, ownPair.Version
 
 	name := bus.FederationCapacityStream(newOrigin)
 	info, err := federationStreamInfo(ctx, js, newOrigin, name)
