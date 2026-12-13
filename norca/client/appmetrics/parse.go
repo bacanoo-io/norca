@@ -47,7 +47,8 @@ func finite(v float64) bool {
 // the fractional timestamps of OpenMetrics, and returns the series whose
 // metric name is in include. The series of one name (different label sets)
 // are summed. A name of a counter family is a counter; an untyped name is a
-// gauge; histogram and summary names are dropped.
+// gauge; histogram and summary names are dropped, also when no TYPE line
+// declares them (see promBody.sampleType).
 //
 // A sum is a value only when every sample of the name was read: the sum of
 // the rest would be a lower value that looks like a restart of a counter.
@@ -64,6 +65,7 @@ func ParsePrometheus(r io.Reader, include map[string]struct{}) (map[string]Readi
 		types:   make(map[string]string),
 		sums:    make(map[string]float64),
 		bad:     make(map[string]struct{}),
+		dist:    make(map[string]struct{}),
 	}
 
 	for {
@@ -102,6 +104,9 @@ type promBody struct {
 	sums map[string]float64
 	// bad holds the included names with a sample that could not be read.
 	bad map[string]struct{}
+	// dist holds the sample names, included or not, that have a series with
+	// an le or a quantile label: the series of a histogram or a summary.
+	dist map[string]struct{}
 }
 
 func (p *promBody) line(line []byte) {
@@ -115,20 +120,28 @@ func (p *promBody) line(line []byte) {
 	}
 
 	name, rest := splitSampleName(line)
-	if _, ok := p.include[name]; !ok {
+	_, included := p.include[name]
+	closing := -1
+	if len(rest) > 0 && rest[0] == '{' {
+		var distribution bool
+		closing, distribution = labelsEnd(rest)
+		if distribution {
+			// Noted for the names that are not included too: the series
+			// tell what the included sum and count belong to.
+			p.dist[name] = struct{}{}
+			return
+		}
+		if included && closing < 0 {
+			p.bad[name] = struct{}{}
+		}
+		if closing < 0 {
+			return
+		}
+	}
+	if !included {
 		return
 	}
-	if len(rest) > 0 && rest[0] == '{' {
-		closing, distribution := labelsEnd(rest)
-		if closing < 0 {
-			p.bad[name] = struct{}{}
-			return
-		}
-		if distribution {
-			return
-		}
-		rest = rest[closing+1:]
-	}
+	rest = rest[closing+1:]
 	v, ok := sampleValue(rest)
 	if !ok {
 		p.bad[name] = struct{}{}
@@ -160,24 +173,56 @@ func (p *promBody) longLine(start []byte) {
 	}
 }
 
-// readings returns the result of the body. The types are applied here, when
-// the whole body was read: a TYPE line may follow the samples of its family.
+// readings returns the result of the body. What a name is, is decided here,
+// when the whole body was read: a TYPE line may follow the samples of its
+// family, and the sum of a histogram may come before its buckets.
 func (p *promBody) readings() map[string]Reading {
 	out := make(map[string]Reading, len(p.sums)+len(p.bad))
 	for name, sum := range p.sums {
-		typ, ignored := sampleType(name, p.types)
+		typ, ignored := p.sampleType(name)
 		if ignored {
 			continue
 		}
 		out[name] = Reading{Value: sum, Counter: typ == "counter"}
 	}
 	for name := range p.bad {
-		if _, ignored := sampleType(name, p.types); ignored {
+		if _, ignored := p.sampleType(name); ignored {
 			continue
 		}
 		out[name] = Reading{Unreadable: true}
 	}
 	return out
+}
+
+// distributionSuffixes are the sample names a histogram or a summary adds to
+// its own name.
+var distributionSuffixes = []string{"_bucket", "_sum", "_count", "_created"}
+
+// sampleType returns the type of the family a sample name belongs to and
+// whether the name is a part of a histogram or summary, which is never
+// reported. A declared type decides. A name with no declared type is such a
+// part when the body has a series with an le or quantile label under the name
+// itself or under the name the suffix was added to (x or x_bucket for x_sum):
+// the sum and the count of a distribution grow for ever and are no gauges.
+func (p *promBody) sampleType(name string) (typ string, ignored bool) {
+	if typ, ignored = sampleType(name, p.types); typ != "" {
+		return typ, ignored
+	}
+	if _, ok := p.dist[name]; ok {
+		return "", true
+	}
+	for _, s := range distributionSuffixes {
+		base, found := strings.CutSuffix(name, s)
+		if !found {
+			continue
+		}
+		_, summary := p.dist[base]
+		_, histogram := p.dist[base+"_bucket"]
+		if summary || histogram {
+			return "", true
+		}
+	}
+	return "", false
 }
 
 // splitSampleName splits a sample line into the metric name and what follows

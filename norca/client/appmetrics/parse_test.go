@@ -254,3 +254,60 @@ func TestParsePrometheus_UnreadableSeriesGivesNoRateSpike(t *testing.T) {
 	must.MapEmpty(t, r.Values(t0.Add(20*time.Second), read("q{a=\"1\"} 1002 # {t=\"x\"} bad\nq{a=\"2\"} 12\n")))
 	must.Eq(t, 0.2, r.Values(t0.Add(30*time.Second), read("q{a=\"1\"} 1003\nq{a=\"2\"} 13\n"))["q"])
 }
+
+// Without a TYPE line only the le and quantile labels tell a histogram or a
+// summary: its sum and count are ever-growing values, not gauges.
+func TestParsePrometheus_UntypedDistributionParts(t *testing.T) {
+	include := set("latency_bucket", "latency_sum", "latency_count", "latency_created",
+		"rpc_seconds", "rpc_seconds_sum", "rpc_seconds_count", "depth", "queue_count", "jobs_count")
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "parts after the series",
+			body: "latency_bucket{le=\"1\"} 3\nlatency_bucket{le=\"+Inf\"} 5\nlatency_sum 2\nlatency_count 5\n" +
+				"latency_created 17\n" +
+				"rpc_seconds{quantile=\"0.5\"} 1\nrpc_seconds_sum 9\nrpc_seconds_count 3\n",
+		},
+		{
+			name: "parts before the series",
+			body: "latency_sum 2\nlatency_count 5\nlatency_created 17\nlatency_bucket{le=\"1\"} 3\n" +
+				"rpc_seconds_sum 9\nrpc_seconds_count 3\nrpc_seconds{quantile=\"0.5\"} 1\n",
+		},
+		{
+			name: "parts that cannot be read",
+			body: "latency_sum NaN\nlatency_count 5 x y\nlatency_bucket{le=\"1\"} 3\n" +
+				"rpc_seconds_sum\nrpc_seconds{quantile=\"0.5\"} NaN\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := tt.body + "depth 7\nqueue_count 4\n# TYPE jobs_count counter\njobs_count 11\n"
+			got, err := ParsePrometheus(strings.NewReader(body), include)
+			must.NoError(t, err)
+			must.Eq(t, map[string]Reading{
+				"depth":       {Value: 7},
+				"queue_count": {Value: 4}, // no series of a distribution named queue
+				"jobs_count":  {Value: 11, Counter: true},
+			}, got)
+		})
+	}
+}
+
+// The series of the distribution need not be included to tell its parts.
+func TestParsePrometheus_UntypedDistributionSeriesNotIncluded(t *testing.T) {
+	body := "latency_bucket{le=\"1\"} 3\nlatency_sum 2\nrpc_seconds{quantile=\"0.5\"} 1\nrpc_seconds_count 3\n" +
+		"other{le=\"" + strings.Repeat("x", 10) + "\"} 1\ndepth 7\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("latency_sum", "rpc_seconds_count", "depth"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"depth": {Value: 7}}, got)
+}
+
+// A declared type decides: the heuristic is for names with no TYPE line.
+func TestParsePrometheus_TypedNameNextToDistribution(t *testing.T) {
+	body := "# TYPE work_count gauge\nwork_count 4\nwork{quantile=\"0.5\"} 1\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("work_count"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"work_count": {Value: 4}}, got)
+}
