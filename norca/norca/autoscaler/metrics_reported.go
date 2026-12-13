@@ -71,6 +71,11 @@ type reportedRing struct {
 	// lastTTL the time to live it asked for (0 when it asked for none).
 	lastAt  time.Time
 	lastTTL time.Duration
+
+	// lastLive is when the latest report of the value was received live
+	// (recordReported). A seed does not set it, although it may set lastAt
+	// to the time of the seed (reportTakenAt).
+	lastLive time.Time
 }
 
 // reportedKey returns the key a message of reported values is kept under: its
@@ -147,6 +152,7 @@ func (c *usageCollector) recordReported(now time.Time, msg *structs.ReportedMetr
 			continue
 		}
 		if gu.putReported(name, slot, start, cutoff, structs.AppUsageValue{Avg: v, Max: v, Samples: 1}, takenAt, msg.TTL) {
+			gu.reported[name].lastLive = now
 			added = true
 		}
 	}
@@ -206,7 +212,8 @@ func (gu *groupUsage) putReported(name string, slot, start, cutoff int64, v stru
 // A name without one (the store started after the report) is
 // current for the default time to live from end. The values of the interval in
 // progress when the collector started (at started; inProgress) are left out
-// for a name the collector already took a report of live: the store's average
+// for a name the collector already took a report of live (lastLive; an earlier
+// seed is no live report, whatever time it left in lastAt): the store's average
 // of that interval holds the live report too, which would count twice. A seed
 // never takes the place of a report taken later. It reports whether a value
 // was added.
@@ -226,7 +233,7 @@ func (gu *groupUsage) seedReported(width, cutoff int64, started, end, now time.T
 			// the live path takes it, on the leader's clock.
 			takenAt, ttl = reportTakenAt(l.At, now), l.TTL
 		}
-		if ring := gu.reported[name]; inProgress && ring != nil && !ring.lastAt.Before(started) {
+		if ring := gu.reported[name]; inProgress && ring != nil && !ring.lastLive.IsZero() && !ring.lastLive.Before(started) {
 			// Only a report time the store noted may move the live one: the
 			// end of the window is no report time, and its default time to
 			// live would replace the one the live report asked for.

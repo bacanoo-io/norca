@@ -595,3 +595,39 @@ func TestUsageCollector_ReportedReachesBackToNewestOnly(t *testing.T) {
 	_, err = apm.Query("reported.queue_depth", sdk.TimeRange{From: newest.Add(-40 * time.Second), To: newest.Add(-30 * time.Second)})
 	must.ErrorIs(t, err, errNoReportedValue)
 }
+
+// The window in progress is left out only for a name the collector took a
+// report of live. A seed of an earlier window of the same pass, whose newest
+// report is a few seconds old and so counts as taken now, is no live report:
+// the window in progress, which holds the newest values, is still taken.
+func TestUsageCollector_SeedReportedWindowInProgressAfterFreshSeed(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_010, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 5*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+
+	clock.Advance(3 * time.Second)
+	// The newest report the store took is 2 seconds old: within the clock skew.
+	last := map[string]metricsstore.ReportedLast{"queue_depth": {At: clock.Now().Add(-2 * time.Second), TTL: time.Minute}}
+	usage := &structs.TaskGroupUsage{Namespace: structs.DefaultNamespace, JobID: "api", TaskGroup: "web"}
+	must.Eq(t, 2, c.seed(clock.Now(), []UsageSeed{
+		{
+			At: start.Add(-40 * time.Second), End: start.Add(-10 * time.Second), Usage: usage,
+			Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 10, Max: 10}},
+			ReportedLast: last,
+		},
+		{
+			At: start.Add(-10 * time.Second), End: start.Add(20 * time.Second), Usage: usage,
+			Reported:     map[string]structs.TaskGroupUsageValue{"queue_depth": {Avg: 5000, Max: 5000}},
+			ReportedLast: last,
+		},
+	}))
+
+	// The last two seconds are in the bucket of the window in progress.
+	ms, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: clock.Now().Add(-2 * time.Second), To: clock.Now()})
+	must.NoError(t, err)
+	must.Eq(t, 5000.0, ms[0].Value)
+}
