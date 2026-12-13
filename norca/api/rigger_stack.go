@@ -215,6 +215,11 @@ type RiggerOperationRelease struct {
 	// Held is set for a release a federation run keeps, or in the plan will
 	// keep, because it holds resources whose deletion or change stops work.
 	Held bool `json:"held,omitempty"`
+	// Holds are, in the outcomes, the resources the release holds after the
+	// operation: "<kind>/<namespace>/<name>: <reason>" as its current
+	// revision records them. The apply decides them, so they can differ
+	// from what the plan showed as held.
+	Holds []string `json:"holds,omitempty"`
 }
 
 // RiggerLogLine is a record of the log of an operation (time, level, msg
