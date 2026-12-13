@@ -5,6 +5,7 @@ package norca
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -525,6 +526,108 @@ func TestMetricsReport_StreamGone(t *testing.T) {
 	var resp structs.MetricsReportResponse
 	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, at)))
 	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, at)))
+}
+
+// cutBus is the in-process bus behind a switch: cut closes the connections
+// made through it and lets none be made until join.
+type cutBus struct {
+	inner nats.InProcessConnProvider
+
+	l     sync.Mutex
+	down  bool
+	conns []net.Conn
+}
+
+func (b *cutBus) InProcessConn() (net.Conn, error) {
+	b.l.Lock()
+	defer b.l.Unlock()
+	if b.down {
+		return nil, errors.New("the bus is cut")
+	}
+	conn, err := b.inner.InProcessConn()
+	if err == nil {
+		b.conns = append(b.conns, conn)
+	}
+	return conn, err
+}
+
+func (b *cutBus) cut() {
+	b.l.Lock()
+	defer b.l.Unlock()
+	b.down = true
+	for _, conn := range b.conns {
+		_ = conn.Close()
+	}
+	b.conns = nil
+}
+
+func (b *cutBus) join() {
+	b.l.Lock()
+	defer b.l.Unlock()
+	b.down = false
+}
+
+// A report that is answered with an error is not published later. While the
+// connection to the bus is being made again, the client library would keep
+// the message and send it after the reconnect: the caller, told 503, reports
+// again, and the two would be averaged in one bucket.
+func TestMetricsReport_NotPublishedAfterRefusal(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	ep := NewMetricsEndpoint(s, nil)
+	report := func(value float64, at time.Time) error {
+		req := reportRequest(job, "")
+		req.Values = map[string]float64{"queue_depth": value}
+		var resp structs.MetricsReportResponse
+		return ep.report(req, &resp, at)
+	}
+
+	// The connection of the reports goes through the switch.
+	link := &cutBus{inner: s.bus}
+	reportConn, err := s.reportBus.get(func() (*nats.Conn, error) {
+		return s.connectReportBus(nats.InProcessServer(link), nats.ReconnectWait(50*time.Millisecond))
+	})
+	must.NoError(t, err)
+
+	nc, err := s.bus.Connect()
+	must.NoError(t, err)
+	defer nc.Close()
+	msgs := make(chan *nats.Msg, 4)
+	sub, err := nc.ChanSubscribe(structs.BusReportedSubject(s.Region(), s.config.NodeID), msgs)
+	must.NoError(t, err)
+	defer func() { _ = sub.Unsubscribe() }()
+	must.NoError(t, nc.Flush())
+
+	link.cut()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(reportConn.IsReconnecting),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+	now := time.Now()
+	started := time.Now()
+	must.Eq(t, 503, reportCode(t, report(111, now)))
+	must.Less(t, reportFlushTimeout, time.Since(started), must.Sprint("the refusal does not wait for a flush"))
+	// The refused report kept no slot of its target.
+	must.Eq(t, 503, reportCode(t, report(111, now)))
+
+	link.join()
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(reportConn.IsConnected),
+		wait.Timeout(10*time.Second), wait.Gap(10*time.Millisecond)))
+	must.NoError(t, reportConn.FlushTimeout(5*time.Second))
+	must.NoError(t, report(222, now.Add(2*time.Second)))
+
+	// Only the report that was answered with success is on the bus.
+	select {
+	case m := <-msgs:
+		var msg structs.ReportedMetrics
+		must.NoError(t, json.Unmarshal(m.Data, &msg))
+		must.Eq(t, 222.0, msg.Values["queue_depth"], must.Sprint("a report answered with 503 was published after the reconnect"))
+	case <-time.After(5 * time.Second):
+		t.Fatal("the report was not published")
+	}
 }
 
 func TestReportIdentityKey(t *testing.T) {

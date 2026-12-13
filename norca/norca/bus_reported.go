@@ -58,7 +58,8 @@ func (s *Server) handleReported(m jetstream.Msg) {
 
 // reportTakenTime returns when a report counts as taken: the later of the time
 // its server noted (at) and the time the stream stored its message (stored).
-// A server publishes a report at once (publishReported), so the two are the same moment on two clocks, that of the server that took
+// A server publishes a report at once and keeps none for later
+// (publishReported, connectReportBus), so the two are the same moment on two clocks, that of the server that took
 // the report and that of the server that leads the stream. A report can not be
 // older than either says, and the leader counts a time ahead of its own clock
 // as now: one clock that runs behind does not make the reports look expired.

@@ -169,7 +169,7 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
 			"this server does not read the telemetry stream now, the reported values would be lost; retry in a moment"))
 	}
-	err = m.srv.publishReported(&structs.ReportedMetrics{
+	handed, err := m.srv.publishReported(&structs.ReportedMetrics{
 		Namespace: published,
 		Target:    args.Target,
 		Values:    args.Values,
@@ -177,11 +177,19 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		At:        now.UTC(),
 		Server:    m.srv.config.NodeID,
 	})
-	if err != nil {
+	if err != nil && !handed {
 		m.srv.reportLimits.targets.release(targetKey, now)
 		m.srv.logger.Warn("publishing reported metrics failed", "error", err)
 		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
 			"reported metrics could not be published on the system bus"))
+	}
+	if err != nil {
+		// The bus may have got the message although it did not confirm it:
+		// the target keeps its slot, so a retry within the interval is not
+		// averaged with it.
+		m.srv.logger.Warn("publishing reported metrics was not confirmed", "error", err)
+		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
+			"the system bus did not confirm the reported metrics; they may have been published"))
 	}
 	return nil
 }
@@ -474,24 +482,40 @@ func (c *reportBusConn) close() {
 	}
 }
 
+// connectReportBus opens the connection the reports are published on. It
+// keeps no message while it is being made again (nats.ReconnectBufSize(-1)):
+// by default the client library takes a publish then, and sends it after the
+// reconnect, when its caller was long told that the report failed.
+func (s *Server) connectReportBus(options ...nats.Option) (*nats.Conn, error) {
+	return s.bus.Connect(append([]nats.Option{
+		nats.Name("norca-server-reported-metrics"),
+		nats.ReconnectBufSize(-1),
+	}, options...)...)
+}
+
 // publishReported publishes msg on the subject of this server for the reported
-// values and waits until the bus has taken it.
-func (s *Server) publishReported(msg *structs.ReportedMetrics) error {
+// values and waits until the bus has taken it. handed tells whether the
+// connection took the message: with an error and handed false nothing was
+// sent and nothing will be; with an error and handed true the bus did not
+// confirm in time (the flush failed) and may have got the message all the
+// same.
+func (s *Server) publishReported(msg *structs.ReportedMetrics) (handed bool, err error) {
 	if s.bus == nil {
-		return errors.New("the servers run no system bus")
+		return false, errors.New("the servers run no system bus")
 	}
 	data, err := json.Marshal(msg)
 	if err != nil {
-		return fmt.Errorf("encoding the reported values: %w", err)
+		return false, fmt.Errorf("encoding the reported values: %w", err)
 	}
-	nc, err := s.reportBus.get(func() (*nats.Conn, error) {
-		return s.bus.Connect(nats.Name("norca-server-reported-metrics"))
-	})
+	nc, err := s.reportBus.get(func() (*nats.Conn, error) { return s.connectReportBus() })
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := nc.Publish(structs.BusReportedSubject(s.config.Region, s.config.NodeID), data); err != nil {
-		return err
+		return false, fmt.Errorf("publishing the reported values: %w", err)
 	}
-	return nc.FlushTimeout(reportFlushTimeout)
+	if err := nc.FlushTimeout(reportFlushTimeout); err != nil {
+		return true, fmt.Errorf("waiting for the bus to take the reported values: %w", err)
+	}
+	return true, nil
 }
