@@ -471,7 +471,8 @@ func (r *stackRun) dependencies(n *node) []string {
 }
 
 // part evaluates a part of the stack (design 7.5): its published stack
-// with the values the stack gives it, in the region of the stack and its
+// with the values the stack gives it over those of the file of the region
+// of the stack in regions/ of the part, in the region of the stack and its
 // namespace unless the part names one. Its releases are named
 // <part>-<release> and depend on what the part reads; its generated values
 // are <part>-<name>. It returns the outputs of the part.
@@ -505,8 +506,13 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		}
 	}
 
-	vars, diags := variables(r.budget, p.Stack.Vars, inputs)
+	inputs, diags := withRegionValues(p.Stack.FS, p.Stack.Regions, StackRegion(r.stack), p.Source, inputs)
 	if diags.HasErrors() {
+		return cty.DynamicVal, diags
+	}
+
+	vars, moreDiags := variables(r.budget, p.Stack.Vars, inputs)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return cty.DynamicVal, diags
 	}
 
@@ -581,7 +587,9 @@ func (r *stackRun) use(name string, u generatedUse) {
 	r.twice = append(r.twice, d)
 }
 
-// release evaluates a release of the stack.
+// release evaluates a release of the stack, its module with the values the
+// stack gives it over those of the file of the region of the stack in
+// regions/ of the module. The release records the values given.
 func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 	rel := n.release
 	rr := &ReleaseResult{Release: rel, Name: r.prefix + rel.Name, Enabled: true, Namespace: StackNamespace(r.stack), DependsOn: r.dependencies(n)}
@@ -607,6 +615,15 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 		return rr, diags
 	}
 
+	region := StackRegion(r.stack)
+
+	inputs, moreDiags = WithRegionValues(rel.Module, region, inputs)
+	diags = append(diags, moreDiags...)
+
+	if moreDiags.HasErrors() {
+		return rr, diags
+	}
+
 	vars, moreDiags := variables(r.budget, rel.Module, inputs)
 	rr.Vars = vars
 
@@ -622,7 +639,7 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 
 	md := rel.Module.Metadata
 	facts := Facts{
-		Release: rr.Name, Namespace: rr.Namespace, Region: StackRegion(r.stack),
+		Release: rr.Name, Namespace: rr.Namespace, Region: region,
 		ModuleName: md.Name, ModuleVersion: md.Version,
 	}
 

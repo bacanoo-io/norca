@@ -45,6 +45,9 @@ type Stack struct {
 	// with: values/*.vars.hcl (also in directories under values/) of a stack
 	// of one's own and examples/*.vars.hcl of a published one (design 7.5).
 	ValueFiles []string
+	// Regions are the regions of the files of regions/ (RegionFile), by
+	// their names as the directory lists them, in its order.
+	Regions []string
 	// Metadata is the stack block of metadata.hcl of a published stack
 	// (design 7.5); nil for a stack that has none.
 	Metadata *module.Metadata
@@ -165,10 +168,6 @@ const (
 	// vendorDir holds the modules of sources a vendored stack carries, in
 	// vendor/modules/.
 	vendorDir = "vendor"
-	// RegionsDir holds the values of the stack in each region,
-	// regions/<region>.vars.hcl. The loader does not read them; they are
-	// files of the stack, which its digest covers.
-	RegionsDir = "regions"
 )
 
 // stackDirs are the directories a stack may have.
@@ -386,14 +385,16 @@ func (s *Stack) readFiles(ctx context.Context, fsys fs.FS, limits Limits) hcl.Di
 }
 
 // stackDir tells whether the walk of a stack goes into its directory p:
-// into values/ and the directories under it, and into examples/ itself (as
-// a module's, the value files of a published stack); not into the other
-// directories a stack may have, and a directory it may not have is
-// reported.
+// into values/ and the directories under it, into examples/ itself (as a
+// module's, the value files of a published stack) and into regions/; not
+// into the other directories a stack may have, and a directory it may not
+// have, one under regions/ too, is reported.
 func stackDir(p string) (descend bool, diag *hcl.Diagnostic) {
 	switch {
-	case p == valuesDir || p == examplesDir || strings.HasPrefix(p, valuesDir+"/"):
+	case p == valuesDir || p == examplesDir || p == RegionsDir || strings.HasPrefix(p, valuesDir+"/"):
 		return true, nil
+	case strings.HasPrefix(p, RegionsDir+"/"):
+		return false, regionsDiag(p)
 	case stackDirs[p] || strings.HasPrefix(p, examplesDir+"/"):
 		return false, nil
 	}
@@ -431,6 +432,8 @@ func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 		return nil
 	case strings.HasPrefix(p, examplesDir+"/"):
 		return nil // any other file of examples/, as a module's (design 4.5)
+	case strings.HasPrefix(p, RegionsDir+"/"):
+		return s.readRegion(fsys, p, limits)
 	case strings.HasPrefix(p, valuesDir+"/"), !strings.HasSuffix(p, ".hcl"):
 		if isStackDoc(path.Base(p)) {
 			return nil
@@ -439,18 +442,8 @@ func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 		return unknownStackFile(p)
 	}
 
-	if limits.FileBytes > 0 {
-		info, err := fs.Stat(fsys, p)
-		if err != nil {
-			return hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "File not read", Detail: err.Error() + "."}}
-		}
-
-		if info.Size() > limits.FileBytes {
-			return hcl.Diagnostics{{
-				Severity: hcl.DiagError, Summary: "File too large",
-				Detail: fmt.Sprintf("%s has %d bytes, more than the %d a file of a stack may have.", p, info.Size(), limits.FileBytes),
-			}}
-		}
+	if diags := checkSize(fsys, p, limits); diags.HasErrors() {
+		return diags
 	}
 
 	src, err := fs.ReadFile(fsys, p)
@@ -466,6 +459,45 @@ func (s *Stack) readFile(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
 	}
 
 	return append(diags, s.decodeFile(p, src, file)...)
+}
+
+// readRegion lists the region of the file at p of regions/: read when a
+// plan or a validation evaluates the stack in that region.
+func (s *Stack) readRegion(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
+	region, diag := regionOf(p, p)
+	if diag != nil {
+		return hcl.Diagnostics{diag}
+	}
+
+	if diags := checkSize(fsys, p, limits); diags.HasErrors() {
+		return diags
+	}
+
+	s.Regions = append(s.Regions, region)
+
+	return nil
+}
+
+// checkSize refuses the file at p of a stack when it is larger than a file
+// may be.
+func checkSize(fsys fs.FS, p string, limits Limits) hcl.Diagnostics {
+	if limits.FileBytes <= 0 {
+		return nil
+	}
+
+	info, err := fs.Stat(fsys, p)
+	if err != nil {
+		return hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "File not read", Detail: err.Error() + "."}}
+	}
+
+	if info.Size() > limits.FileBytes {
+		return hcl.Diagnostics{{
+			Severity: hcl.DiagError, Summary: "File too large",
+			Detail: fmt.Sprintf("%s has %d bytes, more than the %d a file of a stack may have.", p, info.Size(), limits.FileBytes),
+		}}
+	}
+
+	return nil
 }
 
 // decodeFile decodes a file of the stack by its name.

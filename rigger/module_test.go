@@ -19,6 +19,7 @@ import (
 	"testing/fstest"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/zclconf/go-cty/cty"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/resource"
@@ -391,5 +392,157 @@ func TestEngine_ValidateModule_Icon(t *testing.T) {
 				t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), tt.expected)
 			}
 		})
+	}
+}
+
+// sizedModule is a module whose variable size is "s" by default, with the
+// output size, and the files of regions/ given.
+func sizedModule(regions map[string]string) fstest.MapFS {
+	fsys := fstest.MapFS{
+		metadataFile:          {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		variablesFile:         {Data: []byte("variable \"size\" {\n  type    = string\n  default = \"s\"\n}\n\nvariable \"count\" {\n  type    = number\n  default = 1\n}\n")},
+		"web.var.hcl":         {Data: []byte("variable \"web\" {\n  path = \"apps/web\"\n\n  items {\n    size  = var.size\n    count = var.count\n  }\n}\n")},
+		outputsFile:           {Data: []byte("output \"size\" {\n  value = var.size\n}\n")},
+		"examples/a.vars.hcl": {Data: []byte("count = 2\n")},
+	}
+
+	for name, data := range regions {
+		fsys[name] = &fstest.MapFile{Data: []byte(data)}
+	}
+
+	return fsys
+}
+
+// The values of a module in a region, regions/<region>.vars.hcl of the
+// module, go over its defaults and under the values its release is given:
+// a release in eu has the size of the file of eu, one given a size has that
+// size, and one in us, of no file, the default. As the release of a stack
+// and as an install alike.
+func TestModule_RegionValues(t *testing.T) {
+	t.Parallel()
+
+	const euValues = "size = \"m\"\n"
+
+	tests := []struct {
+		name, region, given, want string
+	}{
+		{name: "in eu", region: "eu", want: `"m"`},
+		{name: "given a size in eu", region: "eu", given: "l", want: `"l"`},
+		{name: "in us", region: "us", want: `"s"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/stack", func(t *testing.T) {
+			t.Parallel()
+
+			values := "{ replicas = var.replicas }"
+			if tt.given != "" {
+				values = fmt.Sprintf("{ replicas = var.replicas, size = %q }", tt.given)
+			}
+
+			files := regionalStack(tt.region, map[string]string{
+				"modules/web/regions/eu.vars.hcl": euValues,
+				"stack.hcl": fmt.Sprintf("rigger {\n  name      = \"regional\"\n  region    = %q\n  namespace = \"apps\"\n}\n\n"+
+					"module \"web\" {\n  source = \"./modules/web\"\n  values = %s\n}\n", tt.region, values),
+			})
+
+			plan := planOf(t, regionalEngine(t, newFakeCluster(), "", false), files, nil)
+			if got, want := outputValues(plan), "size="+tt.want; !strings.Contains(got, want) {
+				t.Errorf("outputs = %s, want %s", got, want)
+			}
+		})
+
+		t.Run(tt.name+"/install", func(t *testing.T) {
+			t.Parallel()
+
+			e := engine(t)
+
+			m, diags := e.LoadModule(t.Context(), sizedModule(map[string]string{euFile: euValues}))
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			in := rigger.Install{Release: webName, Namespace: "apps", Region: tt.region}
+			if tt.given != "" {
+				in.Values = rigger.Values{"size": {Value: cty.StringVal(tt.given)}}
+			}
+
+			res, diags := e.Evaluate(t.Context(), m, in)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if len(res.Outputs) != 1 || string(res.Outputs[0].Value) != tt.want {
+				t.Errorf("outputs = %+v, want size %s", res.Outputs, tt.want)
+			}
+		})
+	}
+}
+
+// ValidateModule checks each file of regions/ of a module: a value of no
+// variable or of the wrong type fails it, and the error names the file. A
+// file that fits is valid.
+func TestValidateModule_RegionFiles(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		regions  map[string]string
+		expected []string // empty for a module that validates
+	}{
+		{name: "files that fit", regions: map[string]string{euFile: "size = \"m\"\n", usFile: "count = 3\n"}},
+		{name: "no variable", regions: map[string]string{euFile: "size = \"m\"\n", usFile: "colour = \"red\"\n"}, expected: []string{usFile, `"colour"`}},
+		{name: "wrong type", regions: map[string]string{usFile: "count = \"many\"\n"}, expected: []string{usFile, "var.count"}},
+		{name: "of global", regions: map[string]string{globalFile: "count = \"many\"\n"}, expected: []string{globalFile}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := engine(t)
+
+			m, diags := e.LoadModule(t.Context(), sizedModule(tt.regions))
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			diags = e.ValidateModule(t.Context(), m)
+			if len(tt.expected) == 0 {
+				if diags.HasErrors() {
+					t.Errorf("ValidateModule = %v, want it valid", diags)
+				}
+
+				return
+			}
+
+			for _, want := range tt.expected {
+				if !strings.Contains(diags.Error(), want) {
+					t.Errorf("ValidateModule = %q, want an error that names %s", diags.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+// regions/ of a module holds a file <region>.vars.hcl for each region and
+// nothing else: any other entry fails the load, which names it; a name that
+// starts with a dot is left out.
+func TestEngine_LoadModule_RegionsBadEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"regions/notes.md", "regions/eu.hcl", "regions/eu/extra.vars.hcl"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := engine(t).LoadModule(t.Context(), sizedModule(map[string]string{entry: "size = \"m\"\n"}))
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), strings.TrimSuffix(entry, "/extra.vars.hcl")) {
+				t.Errorf("diagnostics = %q, want an error that names %s", diags.Error(), entry)
+			}
+		})
+	}
+
+	if _, diags := engine(t).LoadModule(t.Context(), sizedModule(map[string]string{"regions/.keep": ""})); diags.HasErrors() {
+		t.Errorf("a hidden file of regions/: %v", diags)
 	}
 }

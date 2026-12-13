@@ -140,6 +140,23 @@ func variables(b *budget, m *lang.Module, inputs map[string]Input) (cty.Value, h
 	return vars, append(diags, b.within(diags)...)
 }
 
+// CheckGiven checks values given for some of the variables of m, as the
+// file of a region gives them: each names a variable of m, has its type and
+// passes its validations. A variable without a value is not checked, nor
+// are the rules, which read every variable.
+func CheckGiven(m *lang.Module, inputs map[string]Input) hcl.Diagnostics {
+	diags := undeclared(m, inputs)
+
+	for _, v := range m.Variables {
+		if _, given := inputs[v.Name]; given {
+			_, moreDiags := assign(v, inputs)
+			diags = append(diags, moreDiags...)
+		}
+	}
+
+	return diags
+}
+
 // undeclared reports the inputs for which m declares no variable.
 func undeclared(m *lang.Module, inputs map[string]Input) hcl.Diagnostics {
 	names := make([]string, 0, len(m.Variables))

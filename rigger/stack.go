@@ -15,9 +15,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/big"
-	"path"
 	"slices"
-	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -82,30 +80,60 @@ func (s *Stack) ValueFiles() []string { return slices.Clone(s.s.ValueFiles) }
 // ReadValueFile reads a value file of the stack, such as values/dev.vars.hcl.
 func (s *Stack) ReadValueFile(p string) ([]byte, error) { return fs.ReadFile(s.s.FS, p) }
 
-// RegionFiles are the paths of the entries of regions/ of the stack
+// RegionFiles are the paths of the files of regions/ of the stack
 // directory, sorted: regions/<region>.vars.hcl holds the values of the stack
-// in one region, which ReadValueFile reads. A name that starts with a dot,
-// which the digest leaves out, is not listed; a stack without regions/ has
-// none.
-func (s *Stack) RegionFiles() ([]string, error) {
-	entries, err := fs.ReadDir(s.s.FS, lang.RegionsDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+// in one region (RegionValues). The loader refuses any other entry of
+// regions/ but a name that starts with a dot, which the digest leaves out;
+// a stack without regions/ has none.
+func (s *Stack) RegionFiles() []string {
+	out := make([]string, 0, len(s.s.Regions))
+	for _, region := range s.s.Regions {
+		out = append(out, lang.RegionFile(region))
 	}
 
-	if err != nil {
-		return nil, err
+	slices.Sort(out)
+
+	return out
+}
+
+// RegionValues are the values of the stack in a region: those of its file
+// regions/<region>.vars.hcl, named exactly as the region; nil when the stack
+// has none. A plan of the stack in the region takes them over the defaults
+// of its variables and under the values of the run (PlanStack).
+func (s *Stack) RegionValues(region string) (Values, hcl.Diagnostics) {
+	_, values, diags := s.regionValues(region)
+
+	return values, diags
+}
+
+// regionValues are the path of the file of a region of the stack and its
+// values; an empty path and no values when the stack has none.
+func (s *Stack) regionValues(region string) (string, Values, hcl.Diagnostics) {
+	file, inputs, diags := eval.RegionValues(s.s.FS, s.s.Regions, region, "")
+	if file == "" || diags.HasErrors() {
+		return "", nil, diags
 	}
 
-	var out []string
-
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), ".") {
-			out = append(out, path.Join(lang.RegionsDir, e.Name()))
-		}
+	values := make(Values, len(inputs))
+	for name, in := range inputs {
+		values[name] = Value{Value: in.Value, Range: in.Range}
 	}
 
-	return out, nil
+	return file, values, diags
+}
+
+// withRegionValues are values over the values of the file of a region of
+// the stack, and the path of that file; values and an empty path when the
+// stack has none.
+func (s *Stack) withRegionValues(region string, values Values) (string, Values, hcl.Diagnostics) {
+	file, regional, diags := s.regionValues(region)
+	if file == "" || diags.HasErrors() {
+		return "", values, diags
+	}
+
+	maps.Copy(regional, values)
+
+	return file, regional, diags
 }
 
 // Metadata is the stack block of a published stack (design 7.5); nil for a
@@ -334,10 +362,13 @@ type SecretPlan struct {
 
 // StackPlan is the plan of a stack: what an apply would do.
 type StackPlan struct {
-	Stack    string        `json:"stack"`
-	Region   string        `json:"region"`
-	Releases []ReleasePlan `json:"releases"`
-	Secrets  []SecretPlan  `json:"secrets,omitempty"`
+	Stack  string `json:"stack"`
+	Region string `json:"region"`
+	// RegionFile is the file of the values of the stack in its region,
+	// regions/<region>.vars.hcl, the plan took; empty when it has none.
+	RegionFile string        `json:"region_file,omitempty"`
+	Releases   []ReleasePlan `json:"releases"`
+	Secrets    []SecretPlan  `json:"secrets,omitempty"`
 	// Generate are the names of the values an apply generates.
 	Generate []string `json:"generate,omitempty"`
 	Outputs  []Output `json:"outputs"`
@@ -418,10 +449,12 @@ func generatedPath(stackNamespace, stack, namespace string) string {
 var ErrNoCluster = errors.New("the engine has no release API or secret store (rigger.WithReleases, rigger.WithSecrets)")
 
 // PlanStack evaluates a stack with its values and compares every release
-// with the cluster (design 9.2): unchanged by the digest the current
-// revision records when the server finds no drift, else install or upgrade
-// with the server's plan, and remove for a release the stack owns and no
-// longer has. It changes nothing.
+// with the cluster (design 9.2). The values of the stack in its region,
+// regions/<region>.vars.hcl, go under values, over the defaults of its
+// variables (StackPlan.RegionFile). A release is unchanged by the digest
+// the current revision records when the server finds no drift, else install
+// or upgrade with the server's plan, and remove for a release the stack owns
+// and no longer has. It changes nothing.
 func (e *Engine) PlanStack(ctx context.Context, s *Stack, values Values) (_ *StackPlan, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.plan", &retDiags)
 
@@ -450,6 +483,13 @@ func (e *Engine) planStack(ctx context.Context, s *Stack, values Values) (*Stack
 		Stack: s.Name(), Region: s.Region(), namespace: eval.StackNamespace(s.s), generated: map[string]string{},
 		commit: s.sourceCommit(),
 	}
+
+	file, values, moreDiags := s.withRegionValues(plan.Region, values)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return nil, diags
+	}
+
+	plan.RegionFile = file
 
 	existing, err := e.readAllGenerated(ctx, plan.namespace, plan.Stack, eval.StackNamespaces(s.s))
 	if err != nil {
@@ -1003,22 +1043,61 @@ func (s *Stack) Namespace() string { return eval.StackNamespace(s.s) }
 // ValidateStack evaluates a stack with values without a cluster (rigger stack
 // validate): its variables, rules, locals, the values and modules of its
 // releases, its checks, secrets and outputs. Generated values stand as
-// fresh random values.
+// fresh random values. The stack is evaluated in its region with the values
+// of its file of the region under values, as a plan takes them, and then
+// with the file of each other region of regions/, each as its own value
+// set under values, in that region; the first evaluation that fails ends
+// the validation.
 func (e *Engine) ValidateStack(ctx context.Context, s *Stack, values Values) (retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.validate", &retDiags)
 
 	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.validate", "stack", s.Name())
 
-	vars, diags := e.stackVariables(ctx, s, values)
-	if !diags.HasErrors() {
-		evalCtx, cancel := e.evaluationContext(ctx)
-		defer cancel()
+	regions := []string{s.Region()}
+	for _, region := range slices.Sorted(slices.Values(s.s.Regions)) {
+		if region != s.Region() {
+			regions = append(regions, region)
+		}
+	}
 
-		_, moreDiags := eval.EvaluateStack(evalCtx, s.s, vars, func(string, string) (string, bool) { return generate(), false }, e.evalConfig())
-		diags = append(diags, moreDiags...)
+	var diags hcl.Diagnostics
+
+	for _, region := range regions {
+		diags = append(diags, e.validateStackIn(ctx, s, region, values)...)
+		if diags.HasErrors() {
+			break
+		}
 	}
 
 	span.End(ctx, diagsErr(diags))
 
 	return diags
+}
+
+// validateStackIn evaluates the stack s in a region with the values of its
+// file of the region under values. A stack that names its region stays in
+// it, with the values of the file of the other region.
+func (e *Engine) validateStackIn(ctx context.Context, s *Stack, region string, values Values) hcl.Diagnostics {
+	if region != s.Region() {
+		view := *s.s
+		view.HostRegion = region
+		s = &Stack{s: &view}
+	}
+
+	_, values, diags := s.withRegionValues(region, values)
+	if diags.HasErrors() {
+		return diags
+	}
+
+	vars, moreDiags := e.stackVariables(ctx, s, values)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return diags
+	}
+
+	evalCtx, cancel := e.evaluationContext(ctx)
+	defer cancel()
+
+	_, moreDiags = eval.EvaluateStack(evalCtx, s.s, vars, func(string, string) (string, bool) { return generate(), false }, e.evalConfig())
+
+	return append(diags, moreDiags...)
 }

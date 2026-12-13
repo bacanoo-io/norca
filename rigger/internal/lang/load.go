@@ -136,7 +136,7 @@ func tooManyModules(limit int) *hcl.Diagnostic {
 }
 
 // topDirs are the directories a module may have.
-var topDirs = map[string]bool{"files": true, "examples": true, "tests": true}
+var topDirs = map[string]bool{"files": true, "examples": true, "tests": true, RegionsDir: true}
 
 // The schemas of the files that hold blocks of one kind or two.
 var (
@@ -275,7 +275,13 @@ func (l *loader) visit(p string, d fs.DirEntry, err error) error {
 	}
 
 	kind, rt, name := Classify(p)
-	if kind == FileUnknown {
+
+	switch {
+	case kind == FileUnknown && strings.HasPrefix(p, RegionsDir+"/"):
+		l.diags = append(l.diags, regionsDiag(l.name(p)))
+
+		return nil
+	case kind == FileUnknown:
 		l.diags = append(l.diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError,
 			Summary:  "Unknown file",
@@ -303,12 +309,16 @@ func (l *loader) visitDir(p string, d fs.DirEntry) error {
 		return nil
 	case strings.HasPrefix(p, "files/"), strings.HasPrefix(p, "examples/"), strings.HasPrefix(p, "tests/"):
 		return nil
+	case strings.HasPrefix(p, RegionsDir+"/"):
+		l.diags = append(l.diags, regionsDiag(l.name(p)))
+
+		return fs.SkipDir
 	}
 
 	l.diags = append(l.diags, &hcl.Diagnostic{
 		Severity: hcl.DiagError,
 		Summary:  "Unknown directory",
-		Detail:   l.name(p) + " is not a directory a module may have: files/, examples/ and tests/.",
+		Detail:   l.name(p) + " is not a directory a module may have: files/, examples/, tests/ and regions/.",
 	})
 
 	return fs.SkipDir
@@ -354,6 +364,10 @@ func (l *loader) parse(p string, kind FileKind, rt ResourceType, name string) er
 		return nil
 	case FileTest:
 		l.mod.Tests = append(l.mod.Tests, p)
+
+		return nil
+	case FileRegion:
+		l.mod.Regions = append(l.mod.Regions, name)
 
 		return nil
 	case FileData, FileDoc, FileUnknown:
@@ -424,7 +438,7 @@ func (l *loader) decode(file *hcl.File, kind FileKind, rt ResourceType, name str
 		return diags
 	case FileResource:
 		return m.decodeResource(file, rt, name)
-	case FileUnknown, FileData, FileExample, FileTest, FileDoc:
+	case FileUnknown, FileData, FileExample, FileTest, FileRegion, FileDoc:
 	}
 
 	return nil

@@ -327,9 +327,10 @@ func TestWriteNextSteps(t *testing.T) {
 	}
 }
 
-// Without --region an install asks the cluster for its region; when that
-// fails it stops, rather than evaluate the module with the region global
-// (review 2026-11-28 R28). With --region the cluster is not asked.
+// Without --region or NORCA_REGION an install asks the cluster for its
+// region; when that fails it stops, rather than evaluate the module with
+// the region global (review 2026-11-28 R28). With --region, or with
+// NORCA_REGION, the region the command talks to, the cluster is not asked.
 func TestInstall_RegionOfCluster(t *testing.T) {
 	fake := &installServer{}
 
@@ -339,6 +340,7 @@ func TestInstall_RegionOfCluster(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	t.Setenv("NORCA_ADDR", srv.URL)
 	t.Setenv("NORCA_NAMESPACE", "")
+	t.Setenv("NORCA_REGION", "")
 	t.Setenv(serverEnv, "")
 
 	dir := writeTree(t, map[string]string{metadataFile: "module {\n  name    = \"kv\"\n  version = \"1.0.0\"\n}\n"})
@@ -351,6 +353,13 @@ func TestInstall_RegionOfCluster(t *testing.T) {
 	_, _, stderr = runInstallCommand(t, dir, flagName, "kv", "--region", "eu")
 	if strings.Contains(stderr, "the region of the cluster") {
 		t.Errorf("install with --region: stderr %q", stderr)
+	}
+
+	t.Setenv("NORCA_REGION", "eu")
+
+	_, _, stderr = runInstallCommand(t, dir, flagName, "kv")
+	if strings.Contains(stderr, "the region of the cluster") {
+		t.Errorf("install with NORCA_REGION: stderr %q", stderr)
 	}
 }
 

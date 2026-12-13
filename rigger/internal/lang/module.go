@@ -36,6 +36,9 @@ type Module struct {
 	// and of the test files under tests/.
 	Examples []string
 	Tests    []string
+	// Regions are the regions of the files of regions/ (RegionFile), by
+	// their names as the directory lists them, in its order.
+	Regions []string
 	// Sources are the bytes of the parsed files by name, for diagnostics and
 	// for runtime references (design 4.2). The files of a child module are
 	// named from the directory of the module that was loaded first:

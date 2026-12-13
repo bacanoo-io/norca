@@ -5,9 +5,19 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
@@ -300,4 +310,308 @@ func TestPathOrAddress(t *testing.T) {
 			t.Logf("stdout:\n%s\nstderr:\n%s", stdout, stderr)
 		})
 	}
+}
+
+// A plan names the file of the values of the region it took, and a plan
+// that took none names none.
+func TestWritePlan_RegionValues(t *testing.T) {
+	t.Parallel()
+
+	for file, want := range map[string]bool{"regions/eu.vars.hcl": true, "": false} {
+		var out bytes.Buffer
+		if err := writePlan(&out, &rigger.StackPlan{Stack: siteStack, Region: "eu", RegionFile: file}, false, false); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := strings.Contains(out.String(), "Region values: regions/eu.vars.hcl\n"); got != want {
+			t.Errorf("plan of the region file %q:\n%s", file, out.String())
+		}
+
+		if strings.Contains(out.String(), "Region values:") != want {
+			t.Errorf("plan of the region file %q has a line of region values:\n%s", file, out.String())
+		}
+	}
+}
+
+// regionalFiles are the files of a stack in apps whose rigger block names
+// the region named, none when it is empty: the variable replicas, 1 by
+// default and 3 in regions/eu.vars.hcl, and the release web of a Variable
+// of it.
+func regionalFiles(named string) map[string]string {
+	region := ""
+	if named != "" {
+		region = fmt.Sprintf("  region    = %q\n", named)
+	}
+
+	return map[string]string{
+		stackFile: "rigger {\n  name      = \"regional\"\n" + region + "  namespace = \"apps\"\n}\n\n" +
+			"module \"web\" {\n  source = \"./modules/web\"\n  values = { replicas = var.replicas }\n}\n",
+		variablesFile:                 "variable \"replicas\" {\n  type    = number\n  default = 1\n}\n",
+		"regions/eu.vars.hcl":         "replicas = 3\n",
+		"modules/web/" + metadataFile: "module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n",
+		"modules/web/variables.hcl":   "variable \"replicas\" {\n  type = number\n}\n",
+		"modules/web/web.var.hcl":     "variable \"web\" {\n  path = \"apps/web\"\n\n  items {\n    replicas = \"${var.replicas}\"\n  }\n}\n",
+	}
+}
+
+// regionAPI is the API of a cluster whose agent is of the region agent: it
+// plans a stack on the servers, and answers what a plan here reads with no
+// release and no secret, and the plan of a release with no change. It
+// records the region each request names, by path: none for the region of
+// the agent.
+type regionAPI struct {
+	agent string
+
+	mu      sync.Mutex
+	regions map[string][]string
+}
+
+func (a *regionAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	a.regions[r.URL.Path] = append(a.regions[r.URL.Path], r.URL.Query().Get("region"))
+	a.mu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json")
+
+	switch {
+	case r.URL.Path == "/v1/agent/self":
+		_, _ = fmt.Fprintf(w, `{"Config":{"Region":%q}}`, a.agent)
+	case r.URL.Path == "/v1/rigger/stack/plan":
+		_, _ = w.Write([]byte(`{"Plan":{"stack":"regional","region":"eu","region_file":"regions/eu.vars.hcl","releases":[],"outputs":[]}}`))
+	case r.URL.Path == "/v1/releases":
+		_, _ = w.Write([]byte(`[]`))
+	case strings.HasPrefix(r.URL.Path, "/v1/release/") && strings.HasSuffix(r.URL.Path, "/plan"):
+		_, _ = w.Write([]byte(`{}`))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// requested are the regions the requests of the API named, of every path
+// or, given one, of that path.
+func (a *regionAPI) requested(paths ...string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	var out []string
+
+	for p, regions := range a.regions {
+		if len(paths) == 0 || slices.Contains(paths, p) {
+			out = append(out, regions...)
+		}
+	}
+
+	return slices.Compact(slices.Sorted(slices.Values(out)))
+}
+
+// startRegionAPI serves a regionAPI of the region agent and points the
+// environment of the commands at it, with NORCA_REGION env.
+func startRegionAPI(t *testing.T, agent, env string) *regionAPI {
+	t.Helper()
+
+	fake := &regionAPI{agent: agent, regions: map[string][]string{}}
+
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+
+	t.Setenv("NORCA_ADDR", srv.URL)
+	t.Setenv("NORCA_REGION", env)
+	t.Setenv("NORCA_NAMESPACE", "")
+	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
+	t.Setenv(serverEnv, "")
+
+	return fake
+}
+
+// A stack command talks to the region the stack names, else to that of
+// --region, else of NORCA_REGION, else to none: the agent the command talks
+// to answers for its own region; never to global, unless one of them names
+// it. On the servers that is the region of the request; here, the engine
+// evaluates the stack in that region, the agent's when nothing names one,
+// as the servers of the region evaluate it.
+//
+//nolint:paralleltest // the API and the region are of the environment (t.Setenv)
+func TestStackCommand_RegionRouting(t *testing.T) {
+	const agent = "agent-region"
+
+	tests := []struct {
+		name, named, flag, env string
+		// want is the region the requests name; the engine here is of it,
+		// of the agent when it is empty.
+		want string
+	}{
+		{name: "the stack names eu", named: "eu", flag: "us", env: "ap", want: "eu"},
+		{name: "--region", flag: "us", env: "ap", want: "us"},
+		{name: "NORCA_REGION", env: "ap", want: "ap"},
+		{name: "none", want: ""},
+	}
+
+	logger := slog.New(slog.DiscardHandler)
+
+	for _, tt := range tests {
+		t.Run(tt.name+"/server", func(t *testing.T) {
+			fake := startRegionAPI(t, agent, tt.env)
+			dir := writeTree(t, regionalFiles(tt.named))
+
+			var stdout, stderr bytes.Buffer
+			if err := serverPlan(t.Context(), logger, &stdout, &stderr, &stackFlags{dir: dir, region: tt.flag}); err != nil {
+				t.Fatalf("serverPlan() = %v\nstderr:\n%s", err, stderr.String())
+			}
+
+			if got := fake.requested("/v1/rigger/stack/plan"); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("the plan went to the regions %q, want %q", got, tt.want)
+			}
+
+			if !strings.Contains(stdout.String(), "Region values: regions/eu.vars.hcl") {
+				t.Errorf("the plan of the servers does not name their region file:\n%s", stdout.String())
+			}
+		})
+
+		t.Run(tt.name+"/here", func(t *testing.T) {
+			fake := startRegionAPI(t, agent, tt.env)
+			dir := writeTree(t, regionalFiles(tt.named))
+
+			eng, s, values, diags, err := stackClusterEngine(t.Context(), logger, &stackFlags{dir: dir, region: tt.flag})
+			if err != nil || diags.HasErrors() {
+				t.Fatalf("stackClusterEngine() = %v, %v", err, diags)
+			}
+
+			plan, diags := eng.PlanStack(t.Context(), s, values)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if want := cmp.Or(tt.want, agent); s.Region() != want || plan.Region != want {
+				t.Errorf("the stack is of %q, its plan of %q, want %q", s.Region(), plan.Region, want)
+			}
+
+			if got := fake.requested(); !slices.Equal(got, []string{tt.want}) {
+				t.Errorf("the requests went to the regions %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A plan here of a stack that names no region is the plan of the servers of
+// the region of the agent: its region and the digest of its release are
+// those of an engine of that region, which the servers build, and not those
+// of global.
+//
+//nolint:paralleltest // the API and the region are of the environment (t.Setenv)
+func TestStackCommand_ClientRegionDigests(t *testing.T) {
+	startRegionAPI(t, "eu", "")
+
+	logger := slog.New(slog.DiscardHandler)
+	f := &stackFlags{dir: writeTree(t, regionalFiles(""))}
+
+	eng, _, _, diags, err := stackClusterEngine(t.Context(), logger, f)
+	if err != nil || diags.HasErrors() {
+		t.Fatalf("stackClusterEngine() = %v, %v", err, diags)
+	}
+
+	plan, here := planDigests(t, eng, f)
+	if plan.Region != "eu" || plan.RegionFile != "regions/eu.vars.hcl" || len(here) != 1 {
+		t.Fatalf("the plan here is of %q with %q and the releases %q, want eu, regions/eu.vars.hcl and web", plan.Region, plan.RegionFile, here)
+	}
+
+	client, err := newClient("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for region, same := range map[string]bool{"eu": true, globalRegion: false} {
+		servers, err := clusterEngine(logger, client, "apps", rigger.WithRegion(region))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, theirs := planDigests(t, servers, f); slices.Equal(here, theirs) != same {
+			t.Errorf("the digests here %q and of an engine of %s %q: equal is %t, want %t", here, region, theirs, !same, same)
+		}
+	}
+}
+
+// planDigests plans the stack of the flags with the engine; it returns the
+// plan and the digests of its releases, as <release>=<digest>.
+func planDigests(t *testing.T, eng *rigger.Engine, f *stackFlags) (*rigger.StackPlan, []string) {
+	t.Helper()
+
+	s, values, diags, err := loadStack(t.Context(), eng, f)
+	if err != nil || diags.HasErrors() {
+		t.Fatalf("loadStack() = %v, %v", err, diags)
+	}
+
+	plan, diags := eng.PlanStack(t.Context(), s, values)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	out := make([]string, 0, len(plan.Releases))
+	for _, r := range plan.Releases {
+		out = append(out, r.Release.Name+"="+r.Digest)
+	}
+
+	return plan, out
+}
+
+// stack vendor writes the modules of sources of a synced stack into it,
+// rewrites their sources to the local copies and removes the lock file,
+// which pins nothing any more; the stack then validates without the
+// registry. Vendored again, it changes nothing: its digest is the same.
+func TestStackCommand_Vendor(t *testing.T) {
+	_, reg, _, _ := publishedRegistry(t)
+	t.Setenv("RIGGER_GLOBAL_REGISTRY", reg)
+
+	stack := writeTree(t, map[string]string{stackFile: "rigger {\n  name = \"greet\"\n}\n\nmodule \"hello\" {\n  source  = \"acme/greeter\"\n  version = \"~> 1.0\"\n}\n"})
+	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", stack)
+
+	const local = "./vendor/modules/acme_greeter_1.0.0/modules/greeter"
+
+	riggerRun(t, exitOK, []string{"vendored hello (acme/greeter 1.0.0) into " + local}, "stack", "vendor", stack)
+
+	src, err := os.ReadFile(filepath.Join(stack, stackFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(string(src), `source = "`+local+`"`) || strings.Contains(string(src), "version") {
+		t.Errorf("the vendored stack.hcl:\n%s", src)
+	}
+
+	if _, err := os.Stat(filepath.Join(stack, lockFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the lock file of the vendored stack: %v", err)
+	}
+
+	digest := func() string {
+		t.Helper()
+
+		eng, err := offlineEngine(slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s, diags := eng.LoadStack(t.Context(), os.DirFS(stack), ".")
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		d, err := s.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return d
+	}
+
+	before := digest()
+
+	riggerRun(t, exitOK, []string{"nothing to vendor"}, "stack", "vendor", stack)
+
+	if after := digest(); after != before {
+		t.Errorf("the digest of the stack vendored again is %s, was %s", after, before)
+	}
+
+	// Nothing is fetched any more.
+	t.Setenv("RIGGER_GLOBAL_REGISTRY", filepath.Join(t.TempDir(), "none"))
+	riggerRun(t, exitOK, []string{isValid}, "stack", "validate", stack)
 }

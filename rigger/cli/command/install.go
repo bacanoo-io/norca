@@ -4,7 +4,6 @@
 package command
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +20,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
@@ -196,23 +194,6 @@ func (f *installFlags) target() string {
 	return f.dir
 }
 
-// installRegion is the region a release is evaluated in: that of --region,
-// or else the region of the cluster. A cluster that can't be asked is an
-// error: the region is in the digest of the release, so a guess now and then
-// would be an upgrade now and then. A cluster without a region is global.
-func installRegion(ctx context.Context, client *api.Client, flag string) (string, error) {
-	if flag != "" {
-		return flag, nil
-	}
-
-	info, err := norcaapi.NewCluster(client).Info(ctx)
-	if err != nil {
-		return "", fmt.Errorf("the region of the cluster (or give --region): %w", err)
-	}
-
-	return cmp.Or(info.Region, "global"), nil
-}
-
 func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *installFlags) error {
 	client, err := newClient(f.region)
 	if err != nil {
@@ -240,7 +221,7 @@ func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer,
 		return err
 	}
 
-	region, err := installRegion(ctx, client, f.region)
+	region, err := clusterRegion(ctx, client, f.region)
 	if err != nil {
 		return err
 	}

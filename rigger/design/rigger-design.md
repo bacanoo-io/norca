@@ -1675,8 +1675,7 @@ rigger/                   (in the norca repository since 2026-11-21)
 
   module/                 the metadata of a module, variables, outputs, form schema: plain data
   resource/               the evaluated resources and hooks: plain, serializable data
-  host/                   ports a host implements: Cluster, JobDecoder, Releases, Secrets, Store, Clock,
-                          FederationFieldChecker
+  host/                   ports a host implements: Cluster, JobDecoder, Releases, Secrets, Store, Clock
   source/                 port Fetcher and the addresses of sources
   fetch/                  the fetcher: git (go-git), OCI, directories, the global registry, the cache
   index/                  the format of the global registry
@@ -1684,7 +1683,6 @@ rigger/                   (in the norca repository since 2026-11-21)
   oci/                    OCI registries
   bundle/                 bundles for a cluster without a network
   sign/                   keys, signatures, the statement a signature makes
-  fedpackage/             the envelope of a configuration package of a federation: the stack archive and its signatures
   version/                semver and constraints
   runref/                 runtime references a host resolves
   oplog/                  the log as a tree of operations
@@ -1735,7 +1733,6 @@ section of norca-doc). README.md has the same layout as a table.
 | `JobDecoder` | turn an evaluated `job` block into a job the cluster accepts | the jobspec decoder, linked into `cli/norcaapi` | its own decoder |
 | `ResourceDecoder` (optional) | decode the kinds that have a file format of the host from their block written as HCL | Norca's parsers of object kinds, objects, quotas and external services (`norca/helper/resourcespec`), in `cli/norcaapi` | the same |
 | `ResourceChecker` (optional) | check an evaluated resource as the host takes it into a release, without a cluster: every evaluation (validate, render, test, publish, plan) refuses what the mapping onto the release API would (added 2026-12-01) | the mapping of `cli/norcaapi` | the same |
-| `FederationFieldChecker` (optional, in `FederationCheck`) | check the fields of a resource of a configuration package that only the host can read (added 2026-12-12): a scheduler configuration that rejects job registration or pauses the evaluation broker, an OIDC client secret of an auth method, an object of a kind that is neither a configuration kind (by group and name) nor listed in the `allowed_kinds` of the federation (by name); the record and volume kinds are refused by name in any group | `cli/norcaapi.FederationFields` | the same (the servers check a package on Publish with it, the deployer before it publishes) |
 | `Releases` | current revision and its digest, plan, apply, history, rollback, uninstall, drift; composed of small interfaces (`ReleaseReader`, `ReleasePlanner`, `ReleaseWriter`; decided by the maintainer, 2026-11-17) | release API | release endpoints, in process |
 | `Secrets` | create-once secrets of a stack | secret API | secret store |
 | `Fetcher` (optional) | bytes of a module version, when the host has its own cache | package `fetch` (git, OCI, directories, the global registry) | the leader's registry cache |
@@ -1812,14 +1809,8 @@ res, diags := eng.Evaluate(ctx, mod, rigger.Install{
 plan, diags := eng.PlanStack(ctx, stack)       // what would change
 diags = eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: false})
 
-// a configuration package of a federation (section 15, 2026-12-12)
 v, diags := eng.VendorStack(ctx, root, dir)    // v.Files: the stack with every module and part local
-check := rigger.FederationCheck{Fields: norcaapi.FederationFields{AllowedKinds: allowed}}
-diags = eng.CheckFederationStack(ctx, stack, values, check)
-diags = plan.CheckFederation(check)            // the same check over a plan
-kinds := rigger.FederationKinds()              // the resource kinds a package may hold
-envelope, err := fedpackage.Write(archive, sigs)
-signers := sign.VerifyStatement(digest, "federation", "<epoch>.<version>", sigs, keys)
+regional, diags := stack.RegionValues("eu")    // the values of regions/eu.vars.hcl; nil without one
 ```
 
 - `Load` fetches, verifies and parses; `Evaluate` is a pure function of the
@@ -1828,18 +1819,12 @@ signers := sign.VerifyStatement(digest, "federation", "<epoch>.<version>", sigs,
 - Everything returned is plain data that serializes (JSON, msgpack), so the
   server can pass it through its RPC and store it in a revision.
 - Errors are diagnostics with a source position, never a panic.
-- The federation calls (section 15, "Vendoring" and "Configuration
-  packages"): `VendorStack` writes a synced stack out with its modules and
-  parts of sources copied in; `CheckFederationStack` and
-  `StackPlan.CheckFederation` refuse what a configuration package may not
-  hold, the fields through the host's `FederationFieldChecker`;
-  `FederationKinds` lists the resource kinds it may hold, as a copy;
-  `Stack.RegionFiles` lists its `regions/`, whose files the host reads
-  with `ReadValueFile` to check it with the values of each region;
-  `fedpackage.Write` and `Read` make and open its envelope; and
-  `sign.VerifyStatement` is `sign.Verify` that also requires the statement
-  to bind the digest, `docker-reference rigger/<module>`, `rigger.module`
-  and `rigger.version`.
+- `VendorStack` writes a synced stack out with its modules and parts of
+  sources copied in (section 15, "Vendoring"; `rigger stack vendor`).
+  `Stack.RegionFiles` lists the files of its `regions/` and
+  `Stack.RegionValues` reads the values of one region from them (section
+  15, "Values per region"); `PlanStack` takes them itself, and names the
+  file it took in `StackPlan.RegionFile`.
 
 ### 12.4 Rules the core keeps, because a server runs it
 
@@ -2347,10 +2332,8 @@ Phase 2 as built (2026-11-18), checked against a dev agent
   `CHANGELOG.md`, `LICENSE`, `NOTICE`, `icon.png`, and the directories
   `keys/`, `examples/`, `files/` are taken; before, any such file was
   taken, in the digest; since 2026-12-12 also `parts/`, the local parts,
-  `vendor/`, the modules of sources of a vendored stack, and `regions/`,
-  `<region>.vars.hcl` with the values of each region of a configuration
-  package, which the loader does not read: the host evaluates the stack
-  with the file of each region, and the digest covers them). A release is
+  and `vendor/`, the modules of sources of a vendored stack; since
+  2026-12-13 `regions/`, the values of each region, below). A release is
   the label of a `module` block; its settings are `atomic`, `wait`
   (default true: the next release waits until this one is ready; false for
   one that need not), `timeout`, `max_history`. Locals and releases are
@@ -2667,10 +2650,10 @@ Phase 6 as built (2026-11-18), the global registry:
   directory; the digest of the stack covers only the files of its
   directory, so a part outside it is not in the digest (vendoring refuses
   such a part).
-- **Vendoring** (2026-12-12, `Engine.VendorStack`): a synced stack becomes
-  one whose every module and part is local, so that it loads and evaluates
-  without a fetcher; a federation publishes its configuration package this
-  way. The stack is loaded as `LoadStack` loads it, its lock file resolving
+- **Vendoring** (2026-12-12, `Engine.VendorStack`; the command `rigger
+  stack vendor [dir]`, 2026-12-13): a synced stack becomes one whose every
+  module and part is local, so that it loads and evaluates without a
+  fetcher. The stack is loaded as `LoadStack` loads it, its lock file resolving
   and fetching the modules and parts of sources, and the files of its
   directory are written out with them: a module of a source of the stack
   in `vendor/modules/<slug>/`, a published part in `parts/<part>/`, and a
@@ -2687,25 +2670,41 @@ Phase 6 as built (2026-11-18), the global registry:
   not a configuration package, and its own modules must lie in its
   `modules/`), and a file vendoring would write over with another content
   (a stale `vendor/`, two sources of one slug, a published part over a
-  local `parts/<part>/`). Vendoring a vendored stack changes nothing.
-- **Configuration packages** (2026-12-12): the stack a federation
-  publishes to every region holds only configuration, so that every region
-  installs it alike. `Engine.CheckFederationStack` evaluates the stack as
-  `PlanStack` does (in the child process when the engine has one) and
-  `StackPlan.CheckFederation` checks a plan; both refuse a kind outside
-  `FederationKinds()` (namespaces, node pools, quotas, the ACL kinds,
-  network and admission policies, service intentions, object kinds, the
-  scheduler configuration, objects), a hook, a secret of the stack or a
-  secret item of a release, a generated value, a module or part of a
-  source, and what the host's `FederationFieldChecker` refuses. A plan made
-  without a stack fails the check: nothing shows its sources are local.
-  The package travels as an envelope (`fedpackage`): an uncompressed tar of
-  `stack.tar.gz` and `signatures/<n>.json`, at most 8 MiB. Its signatures
-  sign the statement of section 8.1 over the digest of the stack, for the
-  module `federation` and the version `<epoch>.<version>` it is published
-  as; `sign.VerifyStatement` counts a signature only when its statement
-  names that digest, `docker-reference rigger/<module>`, `rigger.module`
-  and `rigger.version`, so a signature of another version is not replayed.
+  local `parts/<part>/`). Vendoring a vendored stack changes nothing. The
+  command writes the files over those of the stack directory, removes the
+  lock file, which pins nothing any more, and prints a line for each
+  source it vendored.
+- **Values per region** (2026-12-13): one stack serves every region, and
+  `regions/<region>.vars.hcl` holds what differs in a region: the values of
+  variables, as a file of `values/` has them. A plan of a stack in a region
+  (that of its `rigger` block, else the region of the engine: of the
+  servers that run it, or of the cluster the program talks to) takes the
+  file of that region, if there is one; its values go over the defaults of
+  the variables and under the values of the run, variable by variable. A
+  region without a file takes none; a variable the file names that the
+  stack does not declare is an error naming the file and the variable. The
+  file is found by the exact name of the region (`EU.vars.hcl` is the file
+  of `EU`, never of `eu`, also on a file system that ignores case), and
+  `regions/global.vars.hcl` is the file of `global`. `regions/` holds those
+  files and nothing else: any other entry, a subdirectory, or a name that
+  is no region is a load error that names it; files whose name starts with
+  a dot are left out, as everywhere. A plan reads no file of another
+  region, but `rigger stack validate` (and so `publish` and a registry)
+  evaluates the stack in each region of `regions/` with its file. The
+  digest of the stack covers `regions/`; the digest of a release covers
+  the values it was rendered with, the revision records the values given
+  to it. The plan names the file it took (`StackPlan.RegionFile`, the line
+  `Region values:` of `rigger stack plan`). A module has the same:
+  `regions/<region>.vars.hcl` of the module, the region of its install
+  (`Install.Region`, in a stack the region of the stack), over the
+  defaults of its variables and under the values of its release;
+  `rigger module validate` and `publish` check each file in its region.
+  A local module or part of a stack is a module or stack like any other
+  here; the modules a module calls from its `modules.hcl` take only the
+  values their parent gives them. The program, like the servers, plans a
+  stack that names no region in the region it talks to (`--region`, else
+  `NORCA_REGION`, else the region of the agent), so its plan and the
+  digests of its releases are those of the servers of that region.
 - **The namespace `norca`** lists `norca-rigger-registry`. Its signing key is
   for the maintainers to make (`rigger key generate -out norca`, the public
   half into `keys/norca/`); until then the update lists nothing of it:

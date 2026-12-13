@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -423,5 +424,66 @@ func TestApplyStack_UninstallOfAReleaseGone(t *testing.T) {
 
 	if removed, err := e.DestroyStack(t.Context(), s); err != nil || len(removed) != 2 {
 		t.Errorf("destroy of releases gone meanwhile = %v, %v; want both done", removed, err)
+	}
+}
+
+// statusTorn is a cluster whose release db has its record and not its
+// current revision, as an uninstall or an apply interrupted between its two
+// writes leaves it: the stack owns it, and Current does not find it.
+type statusTorn struct{ *fakeCluster }
+
+func (c statusTorn) Current(ctx context.Context, ref host.ReleaseRef) (host.Revision, error) {
+	if ref.Name == "db" {
+		return host.Revision{}, host.ErrNotFound
+	}
+
+	return c.fakeCluster.Current(ctx, ref)
+}
+
+// The status of a stack shows a release whose record is there without its
+// current revision as the list of the releases has it, and a destroy of
+// the stack removes it with the others.
+func TestStack_StatusAndDestroyOfARecordWithoutRevision(t *testing.T) {
+	t.Parallel()
+
+	f := newFakeCluster()
+	files := stackFiles(twoReleases)
+
+	if _, diags := stackEngine(t, f).ApplyStack(t.Context(), planOf(t, stackEngine(t, f), files, nil), rigger.ApplyOptions{}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	torn := statusTorn{f}
+
+	e, err := rigger.New(rigger.WithReleases(torn), rigger.WithSecrets(f), rigger.WithLogger(slog.New(slog.DiscardHandler)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := mustLoad(t, e, files)
+
+	status, err := e.StackStatus(t.Context(), s)
+	if err != nil {
+		t.Fatalf("status of a stack with a record without its revision: %v", err)
+	}
+
+	var names []string
+	for _, rs := range status {
+		names = append(names, rs.Revision.Release.Name)
+	}
+
+	slices.Sort(names)
+
+	if !slices.Equal(names, []string{"app", "db"}) {
+		t.Errorf("releases of the status = %q, want app and db", names)
+	}
+
+	removed, err := e.DestroyStack(t.Context(), s)
+	if err != nil {
+		t.Fatalf("destroy of a stack with a record without its revision: %v", err)
+	}
+
+	if len(removed) != 2 || len(f.releases) != 0 {
+		t.Errorf("destroy removed %v and left %v, want both removed", removed, f.releases)
 	}
 }

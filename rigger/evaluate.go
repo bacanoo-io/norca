@@ -24,8 +24,11 @@ import (
 type Install struct {
 	Release   string
 	Namespace string
-	Region    string
-	Values    Values
+	// Region is the region of the release: rigger.region of the module, and
+	// the file of the values of the module in it, regions/<region>.vars.hcl,
+	// whose values Values go over.
+	Region string
+	Values Values
 
 	// Source is the address a release records for a module loaded from
 	// files (LoadModule): "local" for one a server was sent; empty records
@@ -90,11 +93,16 @@ func (e *Engine) evaluate(ctx context.Context, m *Module, in Install) (*Result, 
 		return nil, diags
 	}
 
+	values, diags := moduleValues(m, in.Region, in.Values)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+
 	ctx, cancel := e.evaluationContext(ctx)
 	defer cancel()
 
-	vars, diags := e.variables(ctx, m, in.Values)
-	if diags.HasErrors() {
+	vars, moreDiags := e.variables(ctx, m, values)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return nil, diags
 	}
 

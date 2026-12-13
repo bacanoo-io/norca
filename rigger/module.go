@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"slices"
 
 	"github.com/hashicorp/hcl/v2"
@@ -247,6 +248,25 @@ func (e *Engine) CheckValues(ctx context.Context, m *Module, values Values) (ret
 	return diags
 }
 
+// moduleValues are values over the values of the file of a region of m,
+// regions/<region>.vars.hcl: what a release of m in the region evaluates
+// with. It returns values when m has no file of the region.
+func moduleValues(m *Module, region string, values Values) (Values, hcl.Diagnostics) {
+	_, inputs, diags := eval.RegionValues(m.mod.FS, m.mod.Regions, region, m.mod.Prefix)
+	if diags.HasErrors() || len(inputs) == 0 {
+		return values, diags
+	}
+
+	merged := make(Values, len(inputs)+len(values))
+	for name, in := range inputs {
+		merged[name] = Value{Value: in.Value, Range: in.Range}
+	}
+
+	maps.Copy(merged, values)
+
+	return merged, diags
+}
+
 // variables gives the variables of m their values and checks them; it
 // returns the object var.* of an evaluation. The rules of the variables are
 // an evaluation of their own, within the time of one (design 12.4).
@@ -271,8 +291,8 @@ func (e *Engine) variables(ctx context.Context, m *Module, values Values) (cty.V
 // (design 10, rigger module validate): its icon, its test files (parsed, not
 // run), every value file of its examples/, checked against its variables
 // and evaluated (design 7.4), the module with no values when every variable
-// has a default, and a warning for each variable that changes
-// nothing (design 14.1). A module with a job is evaluated only by an engine
+// has a default, every file of regions/ (checkRegion), and a warning for
+// each variable that changes nothing (design 14.1). A module with a job is evaluated only by an engine
 // with a job decoder. An engine given the kinds of its host (WithKinds)
 // first refuses a resource of another kind, and then checks nothing else.
 func (e *Engine) ValidateModule(ctx context.Context, m *Module) (retDiags hcl.Diagnostics) {
@@ -299,23 +319,41 @@ func (e *Engine) ValidateModule(ctx context.Context, m *Module) (retDiags hcl.Di
 
 	for _, p := range m.mod.Examples {
 		if err := ctx.Err(); err != nil {
-			diags = append(diags, &hcl.Diagnostic{Severity: hcl.DiagError, Summary: "Validation cancelled", Detail: err.Error() + "."})
+			diags = append(diags, cancelledDiag(err))
 
 			break
 		}
 
-		diags = append(diags, e.checkExample(ctx, m, p)...)
+		diags = append(diags, e.checkExample(ctx, m, p, globalRegion)...)
 	}
 
 	diags = append(diags, e.checkDefaults(ctx, m)...)
+
+	for _, region := range slices.Sorted(slices.Values(m.mod.Regions)) {
+		if diags.HasErrors() {
+			break
+		}
+
+		diags = append(diags, e.checkRegion(ctx, m, region)...)
+	}
 
 	span.End(ctx, diagsErr(diags))
 
 	return diags
 }
 
-// checkExample checks the value file at p.
-func (e *Engine) checkExample(ctx context.Context, m *Module, p string) hcl.Diagnostics {
+// globalRegion is the region of an install that names none.
+const globalRegion = "global"
+
+// cancelledDiag is the error of a validation whose context ended.
+func cancelledDiag(err error) *hcl.Diagnostic {
+	return &hcl.Diagnostic{Severity: hcl.DiagError, Summary: "Validation cancelled", Detail: err.Error() + "."}
+}
+
+// checkExample checks the value file at p as an install in a region takes
+// it: m evaluates with its values over those of the file of the region; an
+// engine that can't evaluate m checks the values.
+func (e *Engine) checkExample(ctx context.Context, m *Module, p, region string) hcl.Diagnostics {
 	src, err := fs.ReadFile(m.fsys, p)
 	if err != nil {
 		return hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Example not read", Detail: err.Error() + "."}}
@@ -327,13 +365,70 @@ func (e *Engine) checkExample(ctx context.Context, m *Module, p string) hcl.Diag
 	}
 
 	if !e.canEvaluate(m) {
-		return append(diags, e.CheckValues(ctx, m, values)...)
+		regional, moreDiags := moduleValues(m, region, values)
+		if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+			return diags
+		}
+
+		return append(diags, e.CheckValues(ctx, m, regional)...)
 	}
 
 	md := m.mod.Metadata
-	_, moreDiags := e.evaluate(ctx, m, Install{Release: md.Name, Namespace: "default", Region: "global", Values: values})
+	_, moreDiags := e.evaluate(ctx, m, Install{Release: md.Name, Namespace: "default", Region: region, Values: values})
 
 	return append(diags, moreDiags...)
+}
+
+// checkRegion checks the file of the values of a region of m,
+// regions/<region>.vars.hcl, as its own value set: each value is of a
+// variable of m, of its type; and m evaluates in the region with the values
+// of each example over them, or, without examples, with them alone when
+// they give every variable without a default its value. The examples of
+// global and the defaults were evaluated with the file of global already.
+func (e *Engine) checkRegion(ctx context.Context, m *Module, region string) hcl.Diagnostics {
+	if err := ctx.Err(); err != nil {
+		return hcl.Diagnostics{cancelledDiag(err)}
+	}
+
+	_, inputs, diags := eval.RegionValues(m.mod.FS, m.mod.Regions, region, m.mod.Prefix)
+	if diags.HasErrors() {
+		return diags
+	}
+
+	if diags = append(diags, eval.CheckGiven(m.mod, inputs)...); diags.HasErrors() || region == globalRegion {
+		return diags
+	}
+
+	if len(m.mod.Examples) > 0 {
+		for _, p := range m.mod.Examples {
+			if diags = append(diags, e.checkExample(ctx, m, p, region)...); diags.HasErrors() {
+				break
+			}
+		}
+
+		return diags
+	}
+
+	if !e.canEvaluate(m) || !valuesAll(m.mod, inputs) {
+		return diags
+	}
+
+	md := m.mod.Metadata
+	_, moreDiags := e.evaluate(ctx, m, Install{Release: md.Name, Namespace: "default", Region: region})
+
+	return append(diags, moreDiags...)
+}
+
+// valuesAll reports whether every variable of m without a default has a
+// value in inputs.
+func valuesAll(m *lang.Module, inputs map[string]eval.Input) bool {
+	for _, v := range m.Variables {
+		if _, given := inputs[v.Name]; !given && v.Default == cty.NilVal {
+			return false
+		}
+	}
+
+	return true
 }
 
 // checkDefaults evaluates a module with no values when every variable has
@@ -350,7 +445,7 @@ func (e *Engine) checkDefaults(ctx context.Context, m *Module) hcl.Diagnostics {
 	}
 
 	md := m.mod.Metadata
-	_, diags := e.evaluate(ctx, m, Install{Release: md.Name, Namespace: "default", Region: "global"})
+	_, diags := e.evaluate(ctx, m, Install{Release: md.Name, Namespace: "default", Region: globalRegion})
 
 	return diags
 }

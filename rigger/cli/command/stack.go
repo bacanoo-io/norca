@@ -5,11 +5,13 @@ package command
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
@@ -56,6 +58,7 @@ const (
 	cmdStatus  = "status"
 	cmdDestroy = "destroy"
 	cmdSync    = "sync"
+	cmdVendor  = "vendor"
 )
 
 // The flags of the stack commands, and of install, module render and the
@@ -94,12 +97,28 @@ its constraint; --upgrade takes the newest version that meets it.`,
 		flags: []string{"upgrade"},
 	},
 	{
+		use:   "vendor [dir]",
+		short: "Copy the modules and parts of sources into a synced stack",
+		long: `Make the synced stack in dir (default: the current directory) one whose every
+module and part is local, so that it loads and evaluates without a registry:
+copy each module of a source into vendor/modules/<source>@<version>/ of the
+stack (every character outside [A-Za-z0-9._-] written as _), a published
+part into parts/<part>/, rewrite the source of each block to its copy, drop
+its version, and remove rigger.lock.hcl, which pins nothing any more. A
+line for each source vendored; a stack vendored already does not change.`,
+		example: `  rigger stack sync && rigger stack vendor
+  rigger stack vendor stacks/platform`,
+	},
+	{
 		use:   "validate [dir|source]",
 		short: "Evaluate a stack without a cluster",
 		long: `Evaluate a stack without a cluster: with the values of --values and --var,
 or, without them, with each value file of the stack: values/*.vars.hcl, and
 examples/*.vars.hcl of a published stack (or with none, when it has none).
-A registry validates a published stack the same way.`,
+Each time the stack is evaluated in its region (global, when its rigger block
+names none) with the values of regions/<region>.vars.hcl under them, and with
+the file of each other region of regions/ in that region. A registry
+validates a published stack the same way.`,
 		example: `  rigger stack validate
   rigger stack validate stacks/platform --values values/dev.vars.hcl
   rigger stack validate acme/data-platform --version "~> 1.2"`,
@@ -111,7 +130,12 @@ A registry validates a published stack the same way.`,
 		long: `Plan a stack against its cluster: the releases an apply installs, upgrades,
 keeps or removes, with the changes of their resources. The command exits
 with 2 when the plan has changes, with 0 when it has none; a release to
-remove is a change only with --prune.`,
+remove is a change only with --prune.
+
+The stack is of the region its rigger block names, else of the region the
+command talks to: --region, else NORCA_REGION, else the region of the agent.
+The values of regions/<region>.vars.hcl of the stack go under those of
+--values and --var; the plan names the file (Region values:).`,
 		example: `  rigger stack plan --values values/prod.vars.hcl
   rigger stack plan acme/data-platform --version "~> 1.2" --values my.vars.hcl --json
   rigger stack plan --server`,
@@ -178,11 +202,11 @@ func (a *app) newStackCommand() *cobra.Command {
 
 	return newGroup(&cobra.Command{
 		Use:   "stack",
-		Short: "Work with a stack: sync, validate, plan, apply, status, destroy, publish",
+		Short: "Work with a stack: sync, vendor, validate, plan, apply, status, destroy, publish",
 		Long: `The commands of a stack, a set of modules installed together, in the
 directory dir (default: the current one).
 
-Every stack command but sync and publish takes, instead of a directory, a
+Every stack command but sync, vendor and publish takes, instead of a directory, a
 published stack: <namespace>/<name> of the global registry or a git address,
 with --version "~> 1.2". An argument is a directory when it is there or starts
 with ./, ../ or /; else one that reads as a source is a source. Nothing records the version a run took: --version is
@@ -211,7 +235,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 				return errServerOnly
 			}
 
-			if f.address != "" && (name == cmdSync || name == cmdPublish) {
+			if f.address != "" && (name == cmdSync || name == cmdPublish || name == cmdVendor) {
 				return fmt.Errorf("stack %s works on a stack in a directory", name)
 			}
 
@@ -230,7 +254,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	flags.BoolVar(&f.json, jsonFlag, false, "write the plan or the status as JSON; apply: one document with the plan and the outcomes")
 	flags.BoolVar(&f.prune, pruneFlag, false, "uninstall the releases the stack owns and no longer has")
 	flags.BoolVar(&f.adopt, adoptFlag, false, "take over releases another package manager applied or another stack owns")
-	flags.StringVar(&f.region, regionFlag, "", "the region to talk to (default: the region of the stack)")
+	flags.StringVar(&f.region, regionFlag, "", "the region to talk to, for a stack that names none (default: NORCA_REGION, else the region of the agent)")
 	flags.BoolVar(&f.upgrade, "upgrade", false, "take the newest version that meets each constraint, not the locked one")
 	flags.StringVar(&f.version, versionFlag, "", `a published stack: the version `+"`constraint`"+` ("~> 1.2"); none takes the newest`)
 	flags.BoolVar(&f.server, serverFlag, serverDefault() && !isLocalStackCommand(name), serverUsage)
@@ -245,7 +269,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 // isLocalStackCommand reports whether a stack command works here alone:
 // --server is an error for it, and RIGGER_SERVER doesn't apply to it.
 func isLocalStackCommand(cmd string) bool {
-	return cmd == cmdSync || cmd == cmdPublish || cmd == cmdValidate
+	return cmd == cmdSync || cmd == cmdPublish || cmd == cmdValidate || cmd == cmdVendor
 }
 
 // stackCommand is the function of rigger stack <cmd>: here, or with
@@ -255,6 +279,7 @@ func stackCommand(logger *slog.Logger, stdout, stderr io.Writer, cmd string, f *
 		cmdPublish:  func(ctx context.Context) error { return publishStack(ctx, logger, stdout, stderr, f) },
 		cmdValidate: func(ctx context.Context) error { return validateStack(ctx, logger, stdout, stderr, f) },
 		cmdSync:     func(ctx context.Context) error { return syncStack(ctx, logger, stdout, stderr, f) },
+		cmdVendor:   func(ctx context.Context) error { return vendorStack(ctx, logger, stdout, stderr, f) },
 		cmdPlan:     func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, false) },
 		cmdApply:    func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, true) },
 		cmdStatus:   func(ctx context.Context) error { return stackStatus(ctx, logger, stdout, stderr, f) },
@@ -349,7 +374,12 @@ func loadStack(ctx context.Context, eng *rigger.Engine, f *stackFlags) (*rigger.
 	return s, values, append(diags, moreDiags...), nil
 }
 
-// stackClusterEngine connects to the cluster of a stack.
+// stackClusterEngine connects to the cluster of a stack: to the region the
+// stack names, else to that of --region or NORCA_REGION, else to the agent
+// of NORCA_ADDR, which answers for its own region. The engine is of that
+// region (clusterRegion), so a stack that names none is evaluated as the
+// servers of the region evaluate it: rigger.region, its file of
+// regions/ and the digests of its releases are theirs.
 func stackClusterEngine(ctx context.Context, logger *slog.Logger, f *stackFlags) (*rigger.Engine, *rigger.Stack, rigger.Values, hcl.Diagnostics, error) {
 	offline, err := offlineEngine(logger)
 	if err != nil {
@@ -361,17 +391,19 @@ func stackClusterEngine(ctx context.Context, logger *slog.Logger, f *stackFlags)
 		return nil, s, values, diags, err
 	}
 
-	region := f.region
-	if region == "" {
-		region = s.Region()
-	}
+	named := cmp.Or(s.NamedRegion(), f.region)
 
-	client, err := newClient(region)
+	client, err := newClient(named)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 
-	eng, err := clusterEngine(logger, client, s.Namespace())
+	region, err := clusterRegion(ctx, client, named)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+
+	eng, err := clusterEngine(logger, client, s.Namespace(), rigger.WithRegion(region))
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -709,6 +741,10 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintf(tw, "stack %s, region %s\n", plan.Stack, plan.Region)
 
+	if plan.RegionFile != "" {
+		_, _ = fmt.Fprintf(tw, "Region values: %s\n", plan.RegionFile)
+	}
+
 	for _, r := range plan.Releases {
 		_, _ = fmt.Fprintf(tw, "  %s %s\t%s\t%s\t%s %s\n", planSigns[r.Action], r.Release.Name, r.Release.Namespace, planAction(r, prune),
 			r.Module.Name, r.Module.Version)
@@ -872,3 +908,73 @@ func syncStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Write
 
 // lockFile is the name of the lock file of a stack.
 const lockFile = "rigger.lock.hcl"
+
+// vendorStack makes the synced stack in the directory of the flags one whose
+// every module and part is local (Engine.VendorStack): it writes the files
+// of the vendored stack over those of the directory, a file that is the
+// same left as it is, and removes the lock file, which pins nothing any
+// more. Nothing else of the directory is removed. A line for each source
+// vendored.
+func vendorStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
+	eng, err := offlineEngine(logger)
+	if err != nil {
+		return err
+	}
+
+	root, rel, err := moduleRoot(f.dir)
+	if err != nil {
+		return err
+	}
+
+	v, diags := eng.VendorStack(ctx, os.DirFS(root), rel)
+	if diags.HasErrors() {
+		return reportDiags(stderr, f.dir, diags)
+	}
+
+	if err := writeWarnings(stderr, f.dir, diags); err != nil {
+		return err
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(v.Files)) {
+		if err := writeVendored(filepath.Join(f.dir, filepath.FromSlash(name)), v.Files[name]); err != nil {
+			return err
+		}
+	}
+
+	if err := os.Remove(filepath.Join(f.dir, lockFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	if len(v.Vendored) == 0 {
+		_, err := fmt.Fprintf(stdout, "nothing to vendor: every module and part of the stack in %s is local\n", f.dir)
+
+		return err
+	}
+
+	for _, src := range v.Vendored {
+		what := src.Release
+		if src.Part {
+			what = "the part " + src.Release
+		}
+
+		if _, err := fmt.Fprintf(stdout, "vendored %s (%s %s) into %s\n", what, src.Source, src.Version, src.Dir); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// writeVendored writes a file of a vendored stack at p, unless it holds
+// that content already. The files are of version control, not secret.
+func writeVendored(p string, data []byte) error {
+	if old, err := os.ReadFile(filepath.Clean(p)); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+		return err
+	}
+
+	return atomicfile.Write(p, data, 0o644)
+}

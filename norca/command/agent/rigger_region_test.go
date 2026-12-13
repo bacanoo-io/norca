@@ -118,9 +118,92 @@ func TestRiggerStack_RegionOfServers(t *testing.T) {
 		must.NoError(t, err)
 		must.Eq(t, "eu", v.Items["region"], must.Sprint("rigger.region of the release"))
 
+		// Planned again, by the same servers, nothing changes: the region
+		// of the releases is in their digests.
+		plan, _, err = client.Rigger().StackPlan(here, nil)
+		must.NoError(t, err)
+		mustUnchanged(t, plan.Plan)
+
 		_, _, err = client.Rigger().StackPlan(away, nil)
 		must.ErrorContains(t, err,
 			`the stack away is of the region "us", these servers of "eu": send the request to that region`)
 		must.ErrorContains(t, err, "400")
+	})
+}
+
+// mustUnchanged fails unless the plan has releases, each unchanged.
+func mustUnchanged(t *testing.T, plan *api.RiggerStackPlan) {
+	t.Helper()
+
+	must.NotNil(t, plan)
+	must.SliceNotEmpty(t, plan.Releases)
+
+	for _, r := range plan.Releases {
+		must.Eq(t, string(rigger.ActionUnchanged), r.Action, must.Sprintf("release %s/%s", r.Release.Namespace, r.Release.Name))
+	}
+}
+
+// The servers of eu apply a stack that names no region with the values of
+// its regions/eu.vars.hcl over the defaults of its variables: the quota of
+// its release has the limit of that file, the plan names the file, and a
+// plan after the apply changes nothing.
+func TestRiggerStack_RegionValues(t *testing.T) {
+	ci.Parallel(t)
+
+	eng, err := rigger.New()
+	must.NoError(t, err)
+
+	st, diags := eng.LoadStack(t.Context(), fstest.MapFS{
+		"s/stack.hcl": {Data: []byte("rigger {\n  name      = \"limits\"\n  namespace = \"default\"\n}\n\n" +
+			"module \"quota\" {\n  source = \"./modules/q\"\n  values = { cpu = var.cpu }\n}\n")},
+		"s/variables.hcl":           {Data: []byte("variable \"cpu\" {\n  type    = number\n  default = 1000\n}\n")},
+		"s/regions/eu.vars.hcl":     {Data: []byte("cpu = 2500\n")},
+		"s/regions/us.vars.hcl":     {Data: []byte("cpu = 4000\n")},
+		"s/modules/q/metadata.hcl":  {Data: []byte("module {\n  name    = \"q\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/q/variables.hcl": {Data: []byte("variable \"cpu\" {\n  type = number\n}\n")},
+		"s/modules/q/limits.quota.hcl": {Data: []byte("quota \"limits\" {\n  limit {\n    region = rigger.region\n\n" +
+			"    region_limit {\n      cpu = var.cpu\n    }\n  }\n}\n")},
+	}, "s")
+	must.False(t, diags.HasErrors(), must.Sprint(diags))
+
+	files, err := st.Archive()
+	must.NoError(t, err)
+
+	req := &api.RiggerStackRequest{Files: files}
+
+	httpACLTest(t, func(c *Config) { c.Region = "eu" }, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		client := s.Client()
+		client.SetSecretID(s.RootToken.SecretID)
+
+		var plan *api.RiggerStackPlanResponse
+
+		// The kinds of Rigger are registered by the leader after its
+		// election.
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			var err error
+			plan, _, err = client.Rigger().StackPlan(req, nil)
+
+			return err
+		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+		must.Eq(t, "eu", plan.Plan.Region)
+		must.Eq(t, "regions/eu.vars.hcl", plan.Plan.RegionFile)
+
+		op, _, err := client.Rigger().StackApply(req, nil)
+		must.NoError(t, err)
+		must.Eq(t, "Succeeded", waitOperation(t, client, op.Name).Status.Phase)
+
+		q, _, err := client.Quotas().Info("limits", nil)
+		must.NoError(t, err)
+		must.Len(t, 1, q.Limits)
+		must.Eq(t, "eu", q.Limits[0].Region)
+		must.NotNil(t, q.Limits[0].RegionLimit)
+		must.NotNil(t, q.Limits[0].RegionLimit.CPU)
+		must.Eq(t, 2500, *q.Limits[0].RegionLimit.CPU, must.Sprint("the cpu of regions/eu.vars.hcl"))
+
+		plan, _, err = client.Rigger().StackPlan(req, nil)
+		must.NoError(t, err)
+		mustUnchanged(t, plan.Plan)
 	})
 }

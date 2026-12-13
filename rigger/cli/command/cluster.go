@@ -6,6 +6,7 @@ package command
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -47,15 +48,37 @@ func writeOptions(ctx context.Context) *api.WriteOptions {
 	return (&api.WriteOptions{}).WithContext(ctx)
 }
 
+// clusterRegion is the region a command evaluates in, the one its client
+// talks to: region, which the command names (the region of a stack, or
+// --region), else NORCA_REGION, else the region of the agent of the client.
+// A cluster that can't be asked is an error: the region is in the digest of
+// a release, so a guess now and then would be an upgrade now and then. A
+// cluster without a region is global.
+func clusterRegion(ctx context.Context, client *api.Client, region string) (string, error) {
+	if region = cmp.Or(region, api.DefaultConfig().Region); region != "" {
+		return region, nil
+	}
+
+	info, err := norcaapi.NewCluster(client).Info(ctx)
+	if err != nil {
+		return "", fmt.Errorf("the region of the cluster (or give --region): %w", err)
+	}
+
+	return cmp.Or(info.Region, globalRegion), nil
+}
+
+// globalRegion is the region of a cluster that names none.
+const globalRegion = "global"
+
 // clusterEngine returns an engine with the ports over the cluster of the
-// client; secrets live in namespace.
-func clusterEngine(logger *slog.Logger, client *api.Client, namespace string) (*rigger.Engine, error) {
+// client and the options opts; secrets live in namespace.
+func clusterEngine(logger *slog.Logger, client *api.Client, namespace string, opts ...rigger.Option) (*rigger.Engine, error) {
 	fetcher, err := newFetcher()
 	if err != nil {
 		return nil, err
 	}
 
-	return rigger.New(
+	return rigger.New(append([]rigger.Option{
 		rigger.WithLogger(logger),
 		rigger.WithFetcher(fetcher),
 		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
@@ -67,7 +90,7 @@ func clusterEngine(logger *slog.Logger, client *api.Client, namespace string) (*
 		// One inspector per engine: an engine is made for one run of a command.
 		rigger.WithServiceInspector(norcaapi.NewServiceInspector(client)),
 		rigger.WithSecrets(norcaapi.NewSecrets(client, namespace)),
-	)
+	}, opts...)...)
 }
 
 // cacheDir is the cache of the rigger program: RIGGER_CACHE_DIR, else

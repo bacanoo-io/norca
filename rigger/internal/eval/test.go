@@ -211,6 +211,11 @@ func testEvaluate(b *budget, m *lang.Module, t *Test, facts Facts, cfg Config) (
 		return cty.NilVal, nil, diags
 	}
 
+	inputs, diags = WithRegionValues(m, facts.Region, inputs)
+	if diags.HasErrors() {
+		return cty.NilVal, nil, diags
+	}
+
 	vars, diags := variables(b, m, inputs)
 	if diags.HasErrors() {
 		return cty.NilVal, nil, diags

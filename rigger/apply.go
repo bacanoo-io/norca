@@ -538,14 +538,19 @@ func (e *Engine) planInstall(ctx context.Context, m *Module, in Install, set hos
 	md := m.mod.Metadata
 	facts := eval.Facts{Release: in.Release, Namespace: in.Namespace, Region: in.Region, ModuleName: md.Name, ModuleVersion: md.Version}
 
-	vars, res, diags := e.evaluateModule(ctx, m, in.Values, facts)
+	regional, diags := moduleValues(m, in.Region, in.Values)
 	if diags.HasErrors() {
+		return nil, diags
+	}
+
+	vars, res, moreDiags := e.evaluateModule(ctx, m, regional, facts)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return nil, diags
 	}
 
 	ref := host.ReleaseRef{Namespace: in.Namespace, Name: in.Release}
 
-	moreDiags := e.checkServices(ctx, []*serviceRelease{{ref: ref, module: m.mod, result: res, inputs: vars}}, nil)
+	moreDiags = e.checkServices(ctx, []*serviceRelease{{ref: ref, module: m.mod, result: res, inputs: vars}}, nil)
 	diags = append(diags, moreDiags...)
 
 	if moreDiags.HasErrors() {

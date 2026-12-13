@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -1227,8 +1228,8 @@ func TestStack_RegionFiles(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	if got, err := s.RegionFiles(); err != nil || got != nil {
-		t.Errorf("RegionFiles() = %q, %v, want none", got, err)
+	if got := s.RegionFiles(); len(got) != 0 {
+		t.Errorf("RegionFiles() = %q, want none", got)
 	}
 
 	for _, name := range []string{"s/regions/us.vars.hcl", "s/regions/eu.vars.hcl", "s/regions/.keep"} {
@@ -1240,9 +1241,8 @@ func TestStack_RegionFiles(t *testing.T) {
 		t.Fatal(diags)
 	}
 
-	got, err := s.RegionFiles()
-	if want := []string{"regions/eu.vars.hcl", "regions/us.vars.hcl"}; err != nil || !slices.Equal(got, want) {
-		t.Errorf("RegionFiles() = %q, %v, want %q", got, err, want)
+	if got, want := s.RegionFiles(), []string{euFile, usFile}; !slices.Equal(got, want) {
+		t.Errorf("RegionFiles() = %q, want %q", got, want)
 	}
 }
 
@@ -1273,12 +1273,18 @@ func regionStack(named string) fstest.MapFS {
 func regionEngine(t *testing.T, region string, child bool) *rigger.Engine {
 	t.Helper()
 
+	return regionalEngine(t, newFakeCluster(), region, child)
+}
+
+// regionalEngine is regionEngine over the fake cluster f.
+func regionalEngine(t *testing.T, f *fakeCluster, region string, child bool) *rigger.Engine {
+	t.Helper()
+
 	var opts []rigger.Option
 	if region != "" {
 		opts = append(opts, rigger.WithRegion(region))
 	}
 
-	f := newFakeCluster()
 	if child {
 		return childEngine(t, f, nil, opts...)
 	}
@@ -1369,4 +1375,310 @@ func TestStack_RegionOfTheEngine(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The files of regions/ of the tests, and the values of a region file.
+const (
+	euFile        = "regions/eu.vars.hcl"
+	usFile        = "regions/us.vars.hcl"
+	globalFile    = "regions/global.vars.hcl"
+	threeReplicas = "replicas = 3\n"
+)
+
+// regionalStack is a stack in apps: the variables replicas (a number, 1 by
+// default) and tier ("basic"), the release web, whose module has the
+// variables replicas and size ("s"), and the outputs replicas and size of
+// the release and tier of the stack. Its rigger block names the region
+// named, none when it is empty. files are more files of the stack
+// directory by their path in it, over these.
+func regionalStack(named string, files map[string]string) fstest.MapFS {
+	region := ""
+	if named != "" {
+		region = fmt.Sprintf("  region    = %q\n", named)
+	}
+
+	fsys := fstest.MapFS{
+		stackPath: {Data: []byte("rigger {\n  name      = \"regional\"\n" + region + "  namespace = \"apps\"\n}\n\n" +
+			"module \"web\" {\n  source = \"./modules/web\"\n  values = { replicas = var.replicas }\n}\n")},
+		"s/variables.hcl": {Data: []byte("variable \"replicas\" {\n  type    = number\n  default = 1\n}\n\n" +
+			"variable \"tier\" {\n  default = \"basic\"\n}\n")},
+		"s/outputs.hcl": {Data: []byte("output \"replicas\" {\n  value = module.web.replicas\n}\n\n" +
+			"output \"size\" {\n  value = module.web.size\n}\n\noutput \"tier\" {\n  value = var.tier\n}\n")},
+		"s/modules/web/metadata.hcl":  {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+		"s/modules/web/variables.hcl": {Data: []byte("variable \"replicas\" {\n  type = number\n}\n\nvariable \"size\" {\n  type    = string\n  default = \"s\"\n}\n")},
+		"s/modules/web/web.var.hcl": {Data: []byte("variable \"web\" {\n  path = \"apps/web\"\n\n  items {\n" +
+			"    replicas = var.replicas\n    size     = var.size\n  }\n}\n")},
+		"s/modules/web/outputs.hcl": {Data: []byte("output \"replicas\" {\n  value = var.replicas\n}\n\noutput \"size\" {\n  value = var.size\n}\n")},
+	}
+
+	for name, data := range files {
+		fsys["s/"+name] = &fstest.MapFile{Data: []byte(data)}
+	}
+
+	return fsys
+}
+
+// outputValues are the outputs of a plan as name=value, the value as JSON,
+// sorted by name.
+func outputValues(plan *rigger.StackPlan) string {
+	out := make([]string, 0, len(plan.Outputs))
+	for _, o := range plan.Outputs {
+		out = append(out, o.Name+"="+string(o.Value))
+	}
+
+	slices.Sort(out)
+
+	return strings.Join(out, " ")
+}
+
+// webRef is the release web of regionalStack.
+var webRef = host.ReleaseRef{Namespace: testNamespace, Name: webName}
+
+// A stack whose rigger block names no region, planned by an engine of eu,
+// takes the values of regions/eu.vars.hcl over the defaults of its
+// variables, and no other file of regions/: the plan names the file, the
+// release records the value given, and a plan after the apply changes
+// nothing. In this process and in a child of the evaluations alike.
+func TestStack_RegionValuesApplied(t *testing.T) {
+	t.Parallel()
+
+	for _, child := range []bool{false, true} {
+		t.Run(fmt.Sprintf("child=%t", child), func(t *testing.T) {
+			t.Parallel()
+
+			f := newFakeCluster()
+			e := regionalEngine(t, f, "eu", child)
+			files := regionalStack("", map[string]string{euFile: threeReplicas, usFile: "replicas = 7\n"})
+
+			plan := planOf(t, e, files, nil)
+			if plan.Region != "eu" || plan.RegionFile != euFile {
+				t.Errorf("plan region %q, region file %q, want eu and regions/eu.vars.hcl", plan.Region, plan.RegionFile)
+			}
+
+			if got, want := outputValues(plan), `replicas=3 size="s" tier="basic"`; got != want {
+				t.Errorf("outputs = %s, want %s", got, want)
+			}
+
+			if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			web := f.releases[webRef]
+			if len(web) != 1 {
+				t.Fatalf("revisions of web = %d, want 1", len(web))
+			}
+
+			if data, err := json.Marshal(web[0].Values); err != nil || string(data) != `{"replicas":3}` {
+				t.Errorf("values of the revision of web = %s, %v, want {\"replicas\":3}", data, err)
+			}
+
+			if again := planOf(t, e, files, nil); actions(again) != "web:unchanged" {
+				t.Errorf("plan after the apply = %s, want web:unchanged", actions(again))
+			}
+		})
+	}
+}
+
+// The values of the run go over those of the file of the region, a
+// variable at a time: replicas given 5 is 5, though regions/eu.vars.hcl
+// gives it 3, and tier, which the run does not give, keeps the value of the
+// file.
+func TestStack_RegionValuesPrecedence(t *testing.T) {
+	t.Parallel()
+
+	e := regionalEngine(t, newFakeCluster(), "eu", false)
+	files := regionalStack("", map[string]string{euFile: "replicas = 3\ntier     = \"gold\"\n"})
+
+	plan := planOf(t, e, files, rigger.Values{"replicas": {Value: ctyNumber(5)}})
+	if got, want := outputValues(plan), `replicas=5 size="s" tier="gold"`; got != want {
+		t.Errorf("outputs = %s, want %s", got, want)
+	}
+}
+
+// A stack without a file of its region takes the defaults of its
+// variables, and its plan names no file.
+func TestStack_RegionFileMissing(t *testing.T) {
+	t.Parallel()
+
+	e := regionalEngine(t, newFakeCluster(), "eu", false)
+
+	plan := planOf(t, e, regionalStack("", map[string]string{usFile: "replicas = 7\n"}), nil)
+	if plan.RegionFile != "" {
+		t.Errorf("region file = %q, want none", plan.RegionFile)
+	}
+
+	if got, want := outputValues(plan), `replicas=1 size="s" tier="basic"`; got != want {
+		t.Errorf("outputs = %s, want %s", got, want)
+	}
+
+	values, diags := mustLoad(t, e, regionalStack("", nil)).RegionValues("eu")
+	if diags.HasErrors() || values != nil {
+		t.Errorf("RegionValues(eu) = %v, %v, want none", values, diags)
+	}
+}
+
+// A value of the file of the region for a variable the stack does not
+// declare fails the plan, which names the file and the variable.
+func TestStack_RegionFileUndeclared(t *testing.T) {
+	t.Parallel()
+
+	e := regionalEngine(t, newFakeCluster(), "eu", false)
+	s := mustLoad(t, e, regionalStack("", map[string]string{euFile: "replicas = 3\ncolour   = \"red\"\n"}))
+
+	_, diags := e.PlanStack(t.Context(), s, nil)
+	for _, want := range []string{euFile, `"colour"`} {
+		if !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %q, want them to name %s", diags.Error(), want)
+		}
+	}
+}
+
+// regions/ holds a file <region>.vars.hcl for each region and nothing else:
+// any other entry fails the load of the stack, which names it. A name that
+// starts with a dot is left out, as the digest leaves it out.
+func TestStack_RegionsDirBadEntry(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"regions/notes.md", "regions/eu.hcl", "regions/e.u.vars.hcl", "regions/eu/extra.vars.hcl"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := engine(t).LoadStack(t.Context(), regionalStack("", map[string]string{entry: threeReplicas}), "s")
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), strings.TrimSuffix(entry, "/extra.vars.hcl")) {
+				t.Errorf("diagnostics = %q, want an error that names %s", diags.Error(), entry)
+			}
+		})
+	}
+
+	s := mustLoad(t, engine(t), regionalStack("", map[string]string{"regions/.keep": "", euFile: threeReplicas}))
+	if got, want := s.RegionFiles(), []string{euFile}; !slices.Equal(got, want) {
+		t.Errorf("RegionFiles() = %q, want %q", got, want)
+	}
+}
+
+// The file of a region is the one named exactly as the region: on a file
+// system that ignores case too, regions/EU.vars.hcl is the file of EU, and
+// a stack in eu takes no values from it.
+func TestStack_RegionExactName(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	for name, f := range regionalStack("", map[string]string{"regions/EU.vars.hcl": threeReplicas}) {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, f.Data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for region, want := range map[string]string{"eu": "", "EU": "regions/EU.vars.hcl"} {
+		t.Run(region, func(t *testing.T) {
+			t.Parallel()
+
+			e := regionalEngine(t, newFakeCluster(), region, false)
+
+			s, diags := e.LoadStack(t.Context(), os.DirFS(dir), "s")
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			plan, diags := e.PlanStack(t.Context(), s, nil)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if plan.RegionFile != want {
+				t.Errorf("region file in %s = %q, want %q", region, plan.RegionFile, want)
+			}
+		})
+	}
+}
+
+// The file of a stack in global, regions/global.vars.hcl, is the file of a
+// stack that names no region planned by an engine of no region, as the
+// command line plans one without --region; a stack that names its region
+// takes the file of that region, whatever the region of the engine.
+func TestStack_RegionGlobal(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{
+		globalFile: "replicas = 2\n", euFile: threeReplicas, usFile: "replicas = 4\n",
+	}
+
+	tests := []struct {
+		name, engine, named string
+		wantFile, wantOut   string
+	}{
+		{name: "no region anywhere", wantFile: globalFile, wantOut: "replicas=2"},
+		{name: "the stack names eu", named: "eu", wantFile: euFile, wantOut: "replicas=3"},
+		{name: "the stack names eu on an engine of us", engine: "us", named: "eu", wantFile: euFile, wantOut: "replicas=3"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			plan := planOf(t, regionalEngine(t, newFakeCluster(), tt.engine, false), regionalStack(tt.named, files), nil)
+			if plan.RegionFile != tt.wantFile || !strings.HasPrefix(outputValues(plan), tt.wantOut+" ") {
+				t.Errorf("region file %q, outputs %s, want %q and %s", plan.RegionFile, outputValues(plan), tt.wantFile, tt.wantOut)
+			}
+		})
+	}
+}
+
+// ValidateStack evaluates the stack in its region and with the file of
+// each other region, each as its own value set: a value of no variable, or
+// of the wrong type, in the file of any region fails it, and the error
+// names the file.
+func TestValidateStack_RegionFiles(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		files    map[string]string
+		expected []string // empty for a stack that validates
+	}{
+		{name: "files that fit", files: map[string]string{euFile: threeReplicas, usFile: "tier = \"gold\"\n"}},
+		{name: "no variable", files: map[string]string{euFile: threeReplicas, usFile: "colour = \"red\"\n"}, expected: []string{usFile, `"colour"`}},
+		{name: "wrong type", files: map[string]string{usFile: "replicas = \"many\"\n"}, expected: []string{usFile, "var.replicas"}},
+		{name: "of the region of the stack", files: map[string]string{globalFile: "replicas = \"many\"\n"}, expected: []string{globalFile}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := engine(t)
+
+			diags := e.ValidateStack(t.Context(), mustLoad(t, e, regionalStack("", tt.files)), nil)
+			if len(tt.expected) == 0 {
+				if diags.HasErrors() {
+					t.Errorf("ValidateStack = %v, want it valid", diags)
+				}
+
+				return
+			}
+
+			for _, want := range tt.expected {
+				if !strings.Contains(diags.Error(), want) {
+					t.Errorf("ValidateStack = %q, want an error that names %s", diags.Error(), want)
+				}
+			}
+		})
+	}
+}
+
+// mustLoad loads the stack s of files with e.
+func mustLoad(t *testing.T, e *rigger.Engine, files fstest.MapFS) *rigger.Stack {
+	t.Helper()
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return s
 }

@@ -30,6 +30,8 @@ const (
 	FileExample
 	// FileTest is a test file under tests/.
 	FileTest
+	// FileRegion is the value file of a region, regions/<region>.vars.hcl.
+	FileRegion
 	// FileDoc is the documentation, the license and the icon, and every
 	// file of examples/ and tests/ that is no value file and no test: kept
 	// and in the digest, not read.
@@ -113,7 +115,8 @@ var docFiles = map[string]bool{
 
 // Classify says what the file at p (slash separated, relative to the module)
 // holds. For a resource file it gives the type and the name of the
-// resource. Hidden files (a name that starts with a dot) are FileDoc.
+// resource, for the file of a region the region. Hidden files (a name that
+// starts with a dot) are FileDoc.
 func Classify(p string) (FileKind, ResourceType, string) {
 	dir, name := path.Split(p)
 	if strings.HasPrefix(name, ".") {
@@ -138,6 +141,10 @@ func Classify(p string) (FileKind, ResourceType, string) {
 		}
 
 		return FileDoc, ResourceType{}, ""
+	case RegionsDir:
+		if region, diag := regionOf(p, p); diag == nil {
+			return FileRegion, ResourceType{}, region
+		}
 	}
 
 	return FileUnknown, ResourceType{}, ""

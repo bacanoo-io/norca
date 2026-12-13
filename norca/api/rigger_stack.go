@@ -83,9 +83,12 @@ type RiggerDriftEntry struct {
 
 // RiggerStackPlan is the plan of a stack.
 type RiggerStackPlan struct {
-	Stack    string              `json:"stack"`
-	Region   string              `json:"region"`
-	Releases []RiggerReleasePlan `json:"releases"`
+	Stack  string `json:"stack"`
+	Region string `json:"region"`
+	// RegionFile is the file of the values of the stack in its region the
+	// plan took, regions/<region>.vars.hcl; empty when it has none.
+	RegionFile string              `json:"region_file,omitempty"`
+	Releases   []RiggerReleasePlan `json:"releases"`
 	// Generate are the values an apply generates; Secrets what it does to
 	// the secrets of the stack.
 	Generate []string         `json:"generate,omitempty"`

@@ -112,7 +112,9 @@ func valuesHCL(values rigger.Values) string {
 
 // serverStack is a stack request of the flags: the files of a stack in a
 // directory, or the source of a published one, with the values of the
-// flags, and the client of its region in its namespace.
+// flags, and the client in its namespace of the region the stack names,
+// else of --region or NORCA_REGION, else of none: the agent of NORCA_ADDR
+// answers for its own region, whose servers then take the stack as theirs.
 func serverStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *stackFlags) (*api.Client, *api.RiggerStackRequest, error) {
 	req := &api.RiggerStackRequest{Source: f.address, Version: f.version, Prune: f.prune, Adopt: f.adopt}
 	namespace, region := f.namespace, f.region
@@ -132,7 +134,7 @@ func serverStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *
 		}
 
 		namespace = s.Namespace()
-		region = cmp.Or(region, s.Region())
+		region = cmp.Or(s.NamedRegion(), region)
 		form = s.FormSchema()
 	}
 
