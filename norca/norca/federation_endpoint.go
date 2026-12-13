@@ -741,7 +741,8 @@ func (s *Server) federationCheckEngine(token string, more ...rigger.Option) (*ri
 // federationConfigView is what a server reads of its region's copy of
 // fed-config: the pointer on the key current with its revision, or why the
 // value there is no pointer, the epoch the promotion of the origin recorded
-// (0 for none), the highest pair of its history keys (nil for none), whether
+// (0 for none), the highest epoch and the highest version of its history
+// keys (federationHistoryCeiling, nil for none), whether
 // the copy is a mirror, the lineage of the copy ("" for none, federationLineage),
 // and the pair the next publish takes, or why there is none (overflow,
 // errFederationNextPairOverflow; next is the zero pair then).
@@ -771,7 +772,7 @@ func (v *federationConfigView) warnings() []string {
 }
 
 // readFederationConfig reads the view of the copy of fed-config js sees. A
-// missing stream is jetstream.ErrStreamNotFound. The highest pair of the
+// missing stream is jetstream.ErrStreamNotFound. The ceiling of the
 // history counts only the keys that hold a history entry (federationHistory).
 // A next pair that would overflow is no error: the view says so (overflow),
 // so that the reads still answer.
@@ -797,7 +798,7 @@ func readFederationConfig(ctx context.Context, js jetstream.JetStream) (*federat
 	if err != nil {
 		return nil, err
 	}
-	view.history = federationHighestPair(keys)
+	view.history = federationHistoryCeiling(keys)
 	view.lineage, err = federationLineage(ctx, stream)
 	if err != nil {
 		return nil, err
@@ -827,50 +828,68 @@ func federationHighestPair(keys []fedHistoryKey) *structs.FederationPair {
 	return &structs.FederationPair{Epoch: highest.Epoch, Version: highest.Version}
 }
 
-// federationNextPair is the pair the next publish takes: the version after
-// the pointer's, in the epoch of the pointer or the recorded epoch of the
-// promotion when that is higher (a promotion whose raise of the pointer is
-// still to come). Without a pointer it is in the recorded epoch, or the
-// epoch 1 when none is recorded, or the epoch of history, the highest pair
-// of the history keys (nil for none), when that is higher; its version is
-// the one after the version of history, and 1 without a history. So a
-// promotion without a valid pointer goes on above the versions published:
-// a source without a pointer reports the version of its history
-// (federationHeldHistoryVersion) and the copies of the old origin wait for
-// that version (decideOldOrigin), which the first publish of the new epoch
-// must not fall below.
+// federationHistoryCeiling returns what the next publish stays above: the
+// highest epoch and the highest version of the history keys, each by itself,
+// nil without a key. The two need not be of one key: the versions count on
+// across the epochs, and where a history holds a higher version in a lower
+// epoch, the next version is still above it.
+func federationHistoryCeiling(keys []fedHistoryKey) *structs.FederationPair {
+	if len(keys) == 0 {
+		return nil
+	}
+	var ceiling structs.FederationPair
+	for _, k := range keys {
+		ceiling.Epoch = max(ceiling.Epoch, k.pointer.Epoch)
+		ceiling.Version = max(ceiling.Version, k.pointer.Version)
+	}
+	return &ceiling
+}
+
+// federationNextPair is the pair the next publish takes. Its version is the
+// one after the highest version there is: that of the pointer, or that of
+// history, the ceiling of the history keys (federationHistoryCeiling, nil
+// for none), when that is higher; 1 with neither. Its epoch is the highest
+// of the epoch of the pointer, the recorded epoch of the promotion (above
+// the pointer's while the raise of the pointer is still to come), the epoch
+// of history, and 1.
 //
-// With a pointer too the pair is never at or below history, and is then the
-// version after it: a pointer lower than the history must not lead a publish
-// below the versions published, onto a pair whose history key exists.
+// So the versions count on across the epochs, in every order a pair comes
+// about: a promotion with a pointer and a raise write a new epoch on the
+// version there is, and the publish after either takes the next version in
+// that epoch; a promotion without a valid pointer goes on above the
+// versions of the history. The regions rely on it: a source without a
+// pointer reports the version of its history (federationHeldHistoryVersion),
+// and a region that keeps the copy another origin left compares the version
+// the new origin reports with its own as a number (decideOldOrigin). A
+// version that started again at 1 in a new epoch would stand below the
+// versions of the epoch before, and the copies that hold it would be
+// discarded for a region that holds only those.
+//
+// Nor is the pair ever at or below a pair of the history: a pointer lower
+// than the history, or one whose version is below a version of an earlier
+// epoch, must not lead a publish onto a pair whose history key exists.
 //
 // A version to raise that is already the highest one is
 // errFederationNextPairOverflow, with the zero pair.
 func federationNextPair(pointer *structs.FederationPointer, recorded uint64, history *structs.FederationPair) (structs.FederationPair, error) {
-	if pointer == nil {
-		next := structs.FederationPair{Epoch: max(recorded, 1), Version: 1}
-		if history == nil {
-			return next, nil
+	next := structs.FederationPair{Epoch: max(recorded, 1)}
+	of := "pointer"
+	if pointer != nil {
+		next.Epoch = max(next.Epoch, pointer.Epoch)
+		next.Version = pointer.Version
+	}
+	if history != nil {
+		next.Epoch = max(next.Epoch, history.Epoch)
+		if pointer == nil || history.Version > next.Version {
+			next.Version, of = history.Version, "history"
 		}
-		if history.Version == math.MaxUint64 {
-			return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the history can't be raised",
-				errFederationNextPairOverflow, history.Version)
-		}
-		return structs.FederationPair{Epoch: max(next.Epoch, history.Epoch), Version: history.Version + 1}, nil
 	}
-	if pointer.Version == math.MaxUint64 {
-		return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the pointer can't be raised",
-			errFederationNextPairOverflow, pointer.Version)
+	if next.Version == math.MaxUint64 {
+		return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the %s can't be raised",
+			errFederationNextPairOverflow, next.Version, of)
 	}
-	next := structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}
-	if history == nil || federationPairCompare(next, *history) > 0 {
-		return next, nil
-	}
-	if history.Version == math.MaxUint64 {
-		return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the history can't be raised",
-			errFederationNextPairOverflow, history.Version)
-	}
-	return structs.FederationPair{Epoch: history.Epoch, Version: history.Version + 1}, nil
+	next.Version++
+	return next, nil
 }
 
 // errFederationNextPairOverflow is why there is no next pair: the version it

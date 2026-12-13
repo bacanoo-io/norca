@@ -867,8 +867,11 @@ func TestFederationNextPair(t *testing.T) {
 		{name: "no pointer in a promoted epoch", recorded: 3, history: pair(3, 2), want: structs.FederationPair{Epoch: 3, Version: 3}},
 		{name: "a recorded epoch above the history", recorded: 3, history: pair(2, 7), want: structs.FederationPair{Epoch: 3, Version: 8}},
 		{name: "a history above the recorded epoch", recorded: 2, history: pair(4, 2), want: structs.FederationPair{Epoch: 4, Version: 3}},
-		{name: "a pointer of a promoted epoch below the history's version", pointer: pointer(2, 2), recorded: 2, history: pair(1, 5),
-			want: structs.FederationPair{Epoch: 2, Version: 3}},
+		{name: "a pointer of a promoted epoch below a version of the history", pointer: pointer(2, 2), recorded: 2, history: pair(2, 5),
+			want: structs.FederationPair{Epoch: 2, Version: 6}},
+		{name: "a pointer above the versions and below the epoch of the history", pointer: pointer(1, 7), history: pair(2, 3),
+			want: structs.FederationPair{Epoch: 2, Version: 8}},
+		{name: "a raised pointer", pointer: pointer(3, 5), recorded: 3, history: pair(1, 5), want: structs.FederationPair{Epoch: 3, Version: 6}},
 		{name: "a pointer below the history", pointer: pointer(1, 2), history: pair(1, 5), want: structs.FederationPair{Epoch: 1, Version: 6}},
 		{name: "the pointer's version can't be raised", pointer: pointer(1, math.MaxUint64), err: "can't be raised"},
 		{name: "the history's version can't be raised", history: pair(1, math.MaxUint64), err: "can't be raised"},
@@ -885,6 +888,45 @@ func TestFederationNextPair(t *testing.T) {
 			must.Eq(t, tc.want, got)
 		})
 	}
+}
+
+// What a publish stays above is the highest epoch and the highest version of
+// the history keys, each by itself: the versions 2.1 and 2.2 beside 1.1 to
+// 1.5 give 2.5, so that the next version is above every version published.
+func TestFederationHistoryCeiling(t *testing.T) {
+	ci.Parallel(t)
+
+	key := func(epoch, version uint64) fedHistoryKey {
+		return fedHistoryKey{pointer: structs.FederationPointer{Epoch: epoch, Version: version}}
+	}
+	must.Nil(t, federationHistoryCeiling(nil))
+	must.Eq(t, &structs.FederationPair{Epoch: 1, Version: 5}, federationHistoryCeiling([]fedHistoryKey{key(1, 5), key(1, 4)}))
+	must.Eq(t, &structs.FederationPair{Epoch: 2, Version: 5},
+		federationHistoryCeiling([]fedHistoryKey{key(1, 4), key(1, 5), key(2, 1), key(2, 2)}))
+	must.Eq(t, &structs.FederationPair{Epoch: 3, Version: 6}, federationHistoryCeiling([]fedHistoryKey{key(3, 6), key(1, 2)}))
+}
+
+// The next pair a server reads of a config is above every version of its
+// history, also where the versions started again in a later epoch: 1.1 to
+// 1.5, then 2.1 with the pointer on it, give 2.6, not 2.2.
+func TestFederationConfigView_NextAboveEveryVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _ := startFederationEndpointServer(t, []string{fedEndpointRegion})
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	putFederationHistory(t, js, 1, 5)
+	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, structs.FederationHistoryKey(2, 1), historyEntry(t))
+	must.NoError(t, err)
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{Epoch: 2, Version: 1, Digest: d, Object: structs.FederationObjectName(2, 1, d)})
+
+	view, err := readFederationConfig(ctx, js)
+	must.NoError(t, err)
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 6}, view.next)
 }
 
 // The history key of a pair is written only when it does not exist: a write

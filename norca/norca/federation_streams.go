@@ -1187,7 +1187,16 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 //     the new origin's valid pointer, kept in step on every pass of the new
 //     origin and reported only while the new origin holds the object of that
 //     pointer in a source of its own, syncFederationCapacityMeta; no key is
-//     version 0) at least the version of this region's own pair.
+//     version 0) at least the version of this region's own pair;
+//   - when this region has a version, its metadata records the epoch that
+//     version was published in (MetaFederationVersionEpoch), and it is not
+//     below the epoch this region's own version was published in
+//     (federationPublishedEpoch). The versions count on across the epochs
+//     (federationNextPair), so the number alone decides wherever every
+//     publish kept to that. The epoch holds the gate where one did not: a
+//     history that started again at 1 in a later epoch stands, by its
+//     number, below the versions of the epoch before, which a region may
+//     hold without holding any of the later ones.
 //
 // A new origin with no mirror at all makes fresh sources at epoch 1 with a
 // lineage of its own (ensureFederationSource): the old origin never discards
@@ -1211,8 +1220,9 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // Otherwise the sources are kept, and why is logged once per change of what
 // the new origin answers (noteOldOriginState): at error level when it answers
 // with another lineage (naming both), without an epoch or with one that is
-// not above, with a version that does not parse, or with one below this
-// region's (naming the version to publish up to on the new origin), at debug
+// not above, with a version that does not parse, with one below this
+// region's (naming the version to publish up to on the new origin), or with
+// one published in an earlier epoch than this region's, at debug
 // level when it is not reachable. An error or no answer never discards.
 //
 // A spoke whose block names a new origin asks the same gate for the mirrors
@@ -1238,11 +1248,12 @@ func (s *Server) oldOriginMayDiscard(ctx context.Context, js jetstream.JetStream
 }
 
 // federationOwnPair returns the pair the gate of an old origin compares with
-// what the new origin reports (federationCopyPair), and logs a value on
-// current that is no pointer: as that of the config of an old origin, or of
-// the copy of a spoke when configStream is a mirror.
-func (s *Server) federationOwnPair(ctx context.Context, configStream jetstream.Stream) (structs.FederationPair, error) {
-	_, pair, invalid, err := federationCopyPair(ctx, configStream)
+// what the new origin reports (federationCopyPair), with the epoch the
+// version of that pair was published in (federationPublishedEpoch), and logs
+// a value on current that is no pointer: as that of the config of an old
+// origin, or of the copy of a spoke when configStream is a mirror.
+func (s *Server) federationOwnPair(ctx context.Context, configStream jetstream.Stream) (pair structs.FederationPair, published uint64, err error) {
+	pointer, pair, invalid, err := federationCopyPair(ctx, configStream)
 	switch {
 	case invalid == nil:
 	case configStream.CachedInfo().Config.Mirror != nil:
@@ -1250,15 +1261,35 @@ func (s *Server) federationOwnPair(ctx context.Context, configStream jetstream.S
 	default:
 		s.logInvalidFederationPointer("federation: the config of the old origin holds no valid pointer, taking the highest pair of its history", invalid)
 	}
-	return pair, err
+	return pair, federationPublishedEpoch(pointer, pair), err
+}
+
+// federationPublishedEpoch returns the epoch the version of a copy of
+// fed-config was published in, pair being the pair the copy stands at and
+// pointer its valid pointer, nil for none (federationCopyPair). For a pointer
+// it is the epoch in the name of its object: a promotion and a raise write
+// their epoch on the pointer of a version published before, and leave the
+// object. Without a pointer the pair is that of a history key, which is the
+// pair the version was published as.
+func federationPublishedEpoch(pointer *structs.FederationPointer, pair structs.FederationPair) uint64 {
+	if pointer == nil {
+		return pair.Epoch
+	}
+	epoch, _, _, err := structs.ParseFederationObjectName(pointer.Object)
+	if err != nil {
+		// No valid pointer has such a name (FederationPointer.Validate).
+		return pointer.Epoch
+	}
+	return epoch
 }
 
 // federationCopyPair returns the pair a copy of fed-config, configStream,
 // stands at: the epoch and the version of its pointer, which is returned
 // too. Without a valid pointer (a value that is no pointer, returned as
 // invalid, or a deleted or purged key) it is the highest pair of the history
-// entries, as for the next publish (federationNextPair) and a promotion
-// (federationPromotionEpoch): the versions were published all the same, and
+// entries, which the next publish (federationNextPair) and a promotion
+// (federationPromotionEpoch) go on above: the versions were published all
+// the same, and
 // the pair 0.0 would open the gate of an old origin for any promoted copy.
 // It is 0.0 only for a copy with neither.
 func federationCopyPair(ctx context.Context, configStream jetstream.Stream) (pointer *structs.FederationPointer, pair structs.FederationPair, invalid, err error) {
@@ -1317,7 +1348,7 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if err != nil {
 		return false, err
 	}
-	ownPair, err := s.federationOwnPair(ctx, configStream)
+	ownPair, published, err := s.federationOwnPair(ctx, configStream)
 	if err != nil {
 		return false, err
 	}
@@ -1380,6 +1411,19 @@ func (s *Server) decideOldOrigin(ctx context.Context, js jetstream.JetStream, ne
 	if version < ownVersion {
 		if s.noteOldOriginState(gate.state(fmt.Sprintf("behind/%d/%d", version, ownVersion))) {
 			gate.behind(structs.FederationPair{Epoch: epoch, Version: version}, structs.FederationPair{Epoch: own, Version: ownVersion})
+		}
+		return false, nil
+	}
+	// The number is at least this region's. It counts only for a version
+	// published in the epoch of this region's version or a later one: the
+	// versions of an earlier epoch are not those this region holds,
+	// whatever their numbers. A region without a version holds none the
+	// new origin could lack.
+	recordedVersionEpoch := meta[bus.MetaFederationVersionEpoch]
+	versionEpoch, ok, err := federationMetaEpoch(name, meta, bus.MetaFederationVersionEpoch)
+	if ownVersion > 0 && (err != nil || !ok || versionEpoch < published) {
+		if s.noteOldOriginState(gate.state(fmt.Sprintf("published/%q/%d/%d", recordedVersionEpoch, version, published))) {
+			gate.earlierEpoch(recordedVersionEpoch, version, structs.FederationPair{Epoch: published, Version: ownVersion}, err)
 		}
 		return false, nil
 	}
@@ -1505,6 +1549,29 @@ func (g federationCopyGate) behind(theirs, own structs.FederationPair) {
 		"epoch", own.Epoch, "version", own.Version)
 }
 
+// earlierEpoch logs that the version the new origin reports was published
+// in an epoch (recorded, "" for none reported, with err when it does not
+// parse) below the one the version of this region's copy was published in
+// (own), so that its number does not say that the new origin holds what
+// this region holds.
+func (g federationCopyGate) earlierEpoch(recorded string, version uint64, own structs.FederationPair, err error) {
+	args := []any{
+		"origin", g.origin, "origin_version", version, "origin_version_epoch", recorded,
+		"version", own.Version, "version_epoch", own.Epoch,
+	}
+	if err != nil {
+		args = append(args, "error", err)
+	}
+	if g.spoke {
+		g.logger.Error("federation: the version the new origin reports was published in an epoch before that of this region's copy, "+
+			"or in none it names, keeping the mirrors of the old origin: "+
+			"publish on the new origin, or move the origin to the region whose copy is the newest", args...)
+		return
+	}
+	g.logger.Error("federation: the version the new origin reports was published in an epoch before that of this region's version, "+
+		"or in none it names, keeping the sources of the old origin: publish on the new origin", args...)
+}
+
 // noteOldOriginState records what the new origin answered a region that
 // keeps the copy another origin left (the sources of an old origin, the
 // mirrors of a spoke; federationCopyGate.state), "" once it discards them,
@@ -1546,11 +1613,13 @@ func (s *Server) noteFederationObjectLacking(lacking string) {
 }
 
 // federationCapacityMeta is what the capacity source of a region reports of
-// its KV_fed-config: the epoch and the version of a source, the lineage, and
+// its KV_fed-config: the epoch and the version of a source with the epoch
+// that version was published in, the lineage, and
 // the epoch and the version of the copy another origin left with the domain
 // of the region that copy follows, each "" for no key.
 type federationCapacityMeta struct {
-	epoch, version, lineage        string
+	epoch, version, versionEpoch   string
+	lineage                        string
 	copyEpoch, copyVersion, copyOf string
 }
 
@@ -1578,10 +1647,11 @@ func (m federationCapacityMeta) apply(meta map[string]string) {
 }
 
 // keys pairs each metadata key with its value in m.
-func (m federationCapacityMeta) keys() [6][2]string {
-	return [6][2]string{
+func (m federationCapacityMeta) keys() [7][2]string {
+	return [7][2]string{
 		{bus.MetaFederationEpoch, m.epoch},
 		{bus.MetaFederationVersion, m.version},
+		{bus.MetaFederationVersionEpoch, m.versionEpoch},
 		{bus.MetaFederationLineage, m.lineage},
 		{bus.MetaFederationCopyEpoch, m.copyEpoch},
 		{bus.MetaFederationCopyVersion, m.copyVersion},
@@ -1610,6 +1680,12 @@ func (m federationCapacityMeta) keys() [6][2]string {
 // should publish for. A source without a
 // valid pointer reports the highest version of its history whose object it
 // holds (federationHeldHistoryVersion).
+//
+// With the version goes the epoch it was published in
+// (MetaFederationVersionEpoch): that of the object the pointer names
+// (federationPublishedEpoch), or of the pair of that history entry. The
+// region that reads the version compares the two epochs before the numbers
+// count (decideOldOrigin).
 //
 // A region whose KV_fed-config is a mirror that does not follow origin, the
 // origin its block names, holds the copy another origin left, which it keeps
@@ -1666,13 +1742,18 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 			switch {
 			case held:
 				want.version = strconv.FormatUint(pointer.Version, 10)
+				want.versionEpoch = strconv.FormatUint(federationPublishedEpoch(pointer, pair), 10)
 			case source:
 				lacking = pointer.Object
 			}
 		} else {
-			want.version, err = federationHeldHistoryVersion(ctx, js, configStream)
+			held, err := federationHeldHistoryVersion(ctx, js, configStream)
 			if err != nil {
 				return "", err
+			}
+			if held != (structs.FederationPair{}) {
+				want.version = strconv.FormatUint(held.Version, 10)
+				want.versionEpoch = strconv.FormatUint(held.Epoch, 10)
 			}
 		}
 	case region != origin && !federationMirrorFollows(configStream.CachedInfo().Config.Mirror, origin):
@@ -1714,8 +1795,10 @@ func syncFederationCapacityMeta(ctx context.Context, js jetstream.JetStream, reg
 	return lacking, err
 }
 
-// retractFederationVersion removes the version from the metadata of the
-// region's capacity source (MetaFederationVersion), before the region
+// retractFederationVersion removes the version, and the epoch it was
+// published in, from the metadata of the
+// region's capacity source (MetaFederationVersion,
+// MetaFederationVersionEpoch), before the region
 // discards the sources of an old origin: the version says that the region
 // holds the object of its pointer, and a discard that stops halfway, or a
 // leader that stops right after it, must not leave it standing until the next
@@ -1740,35 +1823,39 @@ func retractFederationVersion(ctx context.Context, js jetstream.JetStream, regio
 			return false
 		}
 		delete(c.Metadata, bus.MetaFederationVersion)
+		delete(c.Metadata, bus.MetaFederationVersionEpoch)
 		return true
 	})
 	return err
 }
 
 // federationHeldHistoryVersion returns what a source of fed-config without a
-// valid pointer reports as its version: the version of the highest pair that
+// valid pointer reports as its version: the highest pair that
 // has a history entry in configStream and an object, whole, in the region's
-// OBJ_fed-packages, which must be a source; "" when there is none. A region
+// OBJ_fed-packages, which must be a source; the zero pair when there is none.
+// The region reports its version, and its epoch as the epoch that version
+// was published in. A region
 // that promoted a copy whose pointer was lost holds those versions, and the
 // other regions compare the version with the same history
 // (federationCopyPair): without it they would wait until the new origin had
 // published as many versions again, which adds nothing they lack. An object
 // without a history entry was never published, and a history entry without
 // its object is a version the region can't vouch for.
-func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream) (string, error) {
+func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, configStream jetstream.Stream) (structs.FederationPair, error) {
+	var none structs.FederationPair
 	packages, err := js.Stream(ctx, bus.FederationPackagesStream)
 	if errors.Is(err, jetstream.ErrStreamNotFound) {
-		return "", nil
+		return none, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
+		return none, fmt.Errorf("reading the federation stream %s: %w", bus.FederationPackagesStream, err)
 	}
 	if packages.CachedInfo().Config.Mirror != nil {
-		return "", nil
+		return none, nil
 	}
 	keys, _, err := federationHistory(ctx, configStream)
 	if err != nil || len(keys) == 0 {
-		return "", err
+		return none, err
 	}
 	published := make(map[structs.FederationPair]bool, len(keys))
 	for _, k := range keys {
@@ -1776,7 +1863,7 @@ func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, c
 	}
 	info, err := packages.Info(ctx, jetstream.WithSubjectFilter(federationMetaPrefix+">"))
 	if err != nil {
-		return "", fmt.Errorf("listing the federation packages: %w", err)
+		return none, fmt.Errorf("listing the federation packages: %w", err)
 	}
 	objects := federationObjectVersions(info.State.Subjects)
 	slices.SortFunc(objects, func(a, b federationVersion) int {
@@ -1788,13 +1875,13 @@ func federationHeldHistoryVersion(ctx context.Context, js jetstream.JetStream, c
 		}
 		whole, err := federationObjectComplete(ctx, packages, obj.name)
 		if err != nil {
-			return "", err
+			return none, err
 		}
 		if whole {
-			return strconv.FormatUint(obj.pointer.Version, 10), nil
+			return structs.FederationPair{Epoch: obj.pointer.Epoch, Version: obj.pointer.Version}, nil
 		}
 	}
-	return "", nil
+	return none, nil
 }
 
 // federationSourceHoldsObject reports whether the region's OBJ_fed-packages

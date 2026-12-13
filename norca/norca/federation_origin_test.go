@@ -434,7 +434,9 @@ func TestFederation_OldOriginGate(t *testing.T) {
 	// end, TestFederationOrigin_GateEqualVersion checks the version).
 	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
 	capacityCfg := capacity.SourceConfig(1)
-	capacityCfg.Metadata = map[string]string{bus.MetaFederationVersion: "3", bus.MetaFederationLineage: lineage}
+	capacityCfg.Metadata = map[string]string{
+		bus.MetaFederationVersion: "3", bus.MetaFederationVersionEpoch: "1", bus.MetaFederationLineage: lineage,
+	}
 	_, err := js.CreateStream(ctx, capacityCfg)
 	must.NoError(t, err)
 	setMeta := func(key, value string) {
@@ -823,6 +825,7 @@ func TestFederation_OldOriginRetractsVersion(t *testing.T) {
 	meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("eu"))
 	must.NoError(t, err)
 	must.Eq(t, "3", meta[bus.MetaFederationVersion])
+	must.Eq(t, "1", meta[bus.MetaFederationVersionEpoch])
 
 	// The block names us and the gate is open, but the delete of the source
 	// fails: the version is gone from the capacity source all the same.
@@ -836,6 +839,8 @@ func TestFederation_OldOriginRetractsVersion(t *testing.T) {
 	must.NoError(t, err)
 	version, reported := meta[bus.MetaFederationVersion]
 	must.False(t, reported, must.Sprintf("eu still reports the version %s while it discards its sources", version))
+	_, reported = meta[bus.MetaFederationVersionEpoch]
+	must.False(t, reported, must.Sprintf("eu still reports the epoch of a version it retracted: %v", meta))
 	must.Eq(t, "1", meta[bus.MetaFederationEpoch], must.Sprint("the epoch stays: the config is still a source"))
 
 	// The sources are still whole, so the next pass reports the version again.
@@ -1347,11 +1352,13 @@ func TestFederationOrigin_GateFallsBackToHistory(t *testing.T) {
 	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
 	_, err = js.CreateStream(ctx, capacityCfg)
 	must.NoError(t, err)
+	// The new origin reports its version as published in its own epoch.
 	gate := func(epoch, version string) bool {
 		t.Helper()
 		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
 			c.Metadata[bus.MetaFederationEpoch] = epoch
 			c.Metadata[bus.MetaFederationVersion] = version
+			c.Metadata[bus.MetaFederationVersionEpoch] = epoch
 		}))
 		discard, err := s.oldOriginMayDiscard(ctx, js, "eu", s.newFederationPass(js))
 		must.NoError(t, err)
@@ -2369,6 +2376,8 @@ func TestFederation_CapacityMetaVersionWithoutPointer(t *testing.T) {
 		err := s.reconcileFederation(ctx, js, fed)
 		return err == nil, err
 	})
+	// version is the version the region reports, and with it the epoch that
+	// version was published in: "5 of 1" for 1.5.
 	version := func() string {
 		t.Helper()
 		lacking, err := syncFederationCapacityMeta(ctx, js, "us", "us")
@@ -2376,7 +2385,13 @@ func TestFederation_CapacityMetaVersionWithoutPointer(t *testing.T) {
 		must.Eq(t, "", lacking)
 		meta, err := federationStreamMeta(ctx, js, bus.FederationCapacityStream("us"))
 		must.NoError(t, err)
-		return meta[bus.MetaFederationVersion]
+		v, reported := meta[bus.MetaFederationVersion]
+		epoch, epochReported := meta[bus.MetaFederationVersionEpoch]
+		must.Eq(t, reported, epochReported, must.Sprintf("the version and the epoch it was published in go together: %v", meta))
+		if !reported {
+			return ""
+		}
+		return v + " of " + epoch
 	}
 	d := pruneDigest("d")
 	pointer := func(epoch, v uint64) structs.FederationPointer {
@@ -2388,29 +2403,117 @@ func TestFederation_CapacityMetaVersionWithoutPointer(t *testing.T) {
 	must.Eq(t, "", version())
 	// The objects of 1.4 and 1.5: the highest one counts.
 	putFederationObject(t, js, pointer(1, 4))
-	must.Eq(t, "4", version())
+	must.Eq(t, "4 of 1", version())
 	putFederationObject(t, js, pointer(1, 5))
-	must.Eq(t, "5", version())
+	must.Eq(t, "5 of 1", version())
 	// An object without a history entry was never published.
 	putFederationObject(t, js, pointer(1, 6))
-	must.Eq(t, "5", version())
+	must.Eq(t, "5 of 1", version())
 	// The object of 1.5 is gone: 1.4 is the highest version held.
 	obs, err := js.ObjectStore(ctx, bus.FederationPackagesBucket)
 	must.NoError(t, err)
 	must.NoError(t, obs.Delete(ctx, pointer(1, 5).Object))
-	must.Eq(t, "4", version())
+	must.Eq(t, "4 of 1", version())
 
 	// A value that is no pointer is no pointer either.
 	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
 	must.NoError(t, err)
 	_, err = kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
 	must.NoError(t, err)
-	must.Eq(t, "4", version())
+	must.Eq(t, "4 of 1", version())
 	// A valid pointer decides alone.
 	first := pointer(2, 1)
 	putFederationObject(t, js, first)
 	putFederationPointer(t, js, first)
-	must.Eq(t, "1", version())
+	must.Eq(t, "1 of 2", version())
+	// A promotion or a raise writes its epoch on the pointer; the version
+	// was published in the epoch its object names.
+	raised := first
+	raised.Epoch = 4
+	putFederationPointer(t, js, raised)
+	must.Eq(t, "1 of 2", version())
+}
+
+// The gate of an old origin, and of a spoke that keeps the copy of one,
+// compares the version the new origin reports with its own as a number, so
+// a publish numbers on above every version published, across the epochs:
+// eu's copy was promoted without a pointer over the history 1.1 to 1.5, and
+// its next version is 2.6, not 2.1. us, whose copy holds that history and
+// the object of 1.5, not the object of 2.6, is promoted to the epoch 3 and
+// reports the version 5 (federationHeldHistoryVersion): below eu's 6, so eu
+// keeps the only copy of 2.6.
+//
+// The number alone does not decide: the new origin reports the epoch its
+// version was published in, and a region whose own version was published in
+// a later epoch keeps its copy whatever the numbers, as does one that reads
+// no such epoch. Here the config of eu is then one whose versions started
+// again in the epoch 2, at 2.1: the 5 of the epoch 1 is not above it. The
+// server's own capacity source stands in for the new origin.
+func TestFederation_GateComparesTheEpochOfTheVersion(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "2"})
+	putFederationHistory(t, js, 1, 5)
+	view, err := readFederationConfig(ctx, js)
+	must.NoError(t, err)
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 6}, view.next)
+	d := pruneDigest("d")
+	publish := func(epoch, version uint64) {
+		t.Helper()
+		kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
+		must.NoError(t, err)
+		_, err = kv.Put(ctx, structs.FederationHistoryKey(epoch, version), historyEntry(t))
+		must.NoError(t, err)
+		putFederationPointer(t, js, structs.FederationPointer{Epoch: epoch, Version: version, Digest: d, Object: structs.FederationObjectName(epoch, version, d)})
+	}
+	publish(view.next.Epoch, view.next.Version)
+
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+	_, err = js.CreateStream(ctx, capacityCfg)
+	must.NoError(t, err)
+	// gate is the gate of eu while the new origin reports the epoch, the
+	// version and the epoch that version was published in ("" for no key).
+	gate := func(epoch, version, versionEpoch string) bool {
+		t.Helper()
+		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+			c.Metadata[bus.MetaFederationEpoch] = epoch
+			c.Metadata[bus.MetaFederationVersion] = version
+			delete(c.Metadata, bus.MetaFederationVersionEpoch)
+			if versionEpoch != "" {
+				c.Metadata[bus.MetaFederationVersionEpoch] = versionEpoch
+			}
+		}))
+		discard, err := s.oldOriginMayDiscard(ctx, js, "eu", s.newFederationPass(js))
+		must.NoError(t, err)
+		return discard
+	}
+
+	must.False(t, gate("3", "5", "1"), must.Sprint("eu at 2.6 discarded its sources for a new origin that holds 1.5"))
+	must.True(t, gate("3", "6", "2"), must.Sprint("the new origin holds 2.6"))
+	must.True(t, gate("3", "7", "3"), must.Sprint("the new origin published 3.7"))
+
+	// Versions that started again in the epoch 2: the number of the epoch 1
+	// is above eu's, and says nothing.
+	publish(2, 1)
+	must.False(t, gate("3", "5", "1"), must.Sprint("eu at 2.1 discarded its sources for the version 5 of the epoch 1"))
+	must.False(t, gate("3", "5", ""), must.Sprint("eu discarded its sources for a version of no known epoch"))
+	must.False(t, gate("3", "5", "one"), must.Sprint("eu discarded its sources for a version of an epoch that does not parse"))
+	must.True(t, gate("3", "1", "2"), must.Sprint("the new origin holds 2.1"))
+	must.True(t, gate("3", "6", "3"), must.Sprint("the new origin published 3.6"))
 }
 
 // A spoke whose copy of the config holds a value on current that is no
@@ -2483,6 +2586,7 @@ func TestFederation_SourceEpochIsHigherOfRecordedAndPointer(t *testing.T) {
 		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
 			c.Metadata[bus.MetaFederationEpoch] = epoch
 			c.Metadata[bus.MetaFederationVersion] = version
+			c.Metadata[bus.MetaFederationVersionEpoch] = epoch
 		}))
 	}
 	recorded := func() string {
@@ -3027,14 +3131,21 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	_, err := js.CreateStream(ctx, capacityCfg)
 	must.NoError(t, err)
 	// setMeta writes the epoch and the version in one update, as the sync of
-	// the capacity metadata does; "" removes the key.
+	// the capacity metadata does; "" removes the key. A version goes with
+	// the epoch it was published in, 1 as the versions of this config.
 	setMeta := func(epoch, version string) {
 		t.Helper()
+		versionEpoch := ""
+		if version != "" {
+			versionEpoch = "1"
+		}
 		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
 			if c.Metadata == nil {
 				c.Metadata = map[string]string{}
 			}
-			for key, v := range map[string]string{bus.MetaFederationEpoch: epoch, bus.MetaFederationVersion: version} {
+			for key, v := range map[string]string{
+				bus.MetaFederationEpoch: epoch, bus.MetaFederationVersion: version, bus.MetaFederationVersionEpoch: versionEpoch,
+			} {
 				if v == "" {
 					delete(c.Metadata, key)
 				} else {

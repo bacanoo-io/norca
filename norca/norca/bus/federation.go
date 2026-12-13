@@ -54,6 +54,15 @@ const (
 	// pointer it is the highest version with a history entry whose object
 	// the region holds, absent when there is none.
 	MetaFederationVersion = "norca.federation.version"
+	// MetaFederationVersionEpoch is the epoch the version of
+	// MetaFederationVersion was published in, carried beside it and absent
+	// with it: the epoch in the name of the object that version names. It
+	// is not the epoch of the pointer, which a promotion or a raise writes
+	// anew on a version published before. A region compares it with the
+	// epoch its own version was published in before it discards its copy
+	// for the version: the number of an earlier epoch says nothing of the
+	// versions of a later one.
+	MetaFederationVersionEpoch = "norca.federation.version_epoch"
 	// MetaFederationHealed is the time (RFC 3339) at which a mirror was last
 	// rebuilt for a lost message, recorded on the rebuilt mirror, so that
 	// every leader of the region keeps the interval between two rebuilds.
