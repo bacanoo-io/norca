@@ -195,6 +195,48 @@ namespace "a" {
 	must.ErrorContains(t, err, "variable/a/config/app")
 }
 
+// The plan of a federation run tells a token that may write a resource and
+// not read it nothing of a deletion the release does not hold yet: it shows
+// it as deleted, and the apply decides. Once the release holds the resource,
+// which its status says to who reads the release, the plan of that token
+// shows the hold too, so a run that only holds is seen to change nothing.
+func TestReleaseApply_FederationHoldShownWithoutRead(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	writeOnly := mock.CreatePolicyAndToken(t, c.srv.State(), 1000, "pool-write-only", `
+namespace "default" {
+  policy = "write"
+  object "rigger.norca.io/Release" { capabilities = ["read", "write"] }
+}
+node_pool "pool-wo" { capabilities = ["write", "delete"] }`)
+
+	pool := &structs.ReleaseResource{Type: structs.ReleaseResourceNodePool, NodePool: &structs.NodePool{Name: "pool-wo"}}
+	_, err := c.apply("default", "rel-wo", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "wo"}, Resources: []*structs.ReleaseResource{pool}, Federation: true,
+	})
+	must.NoError(t, err)
+
+	remove := func(dryRun bool) *structs.ReleaseApplyResponse {
+		resp, err := c.applyAs(writeOnly.SecretID, "default", "rel-wo", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "wo"}, Federation: true, DryRun: dryRun,
+		})
+		must.NoError(t, err)
+		return resp
+	}
+	key := structs.ReleaseResourceNodePool + "/pool-wo"
+
+	// Not held yet: the plan does not say that the pool exists.
+	must.MapEmpty(t, heldChanges(remove(true).Changes))
+
+	// The apply holds it, and the status of the release says so.
+	remove(false)
+	must.Eq(t, map[string]string{key: releaseHeldNodePool}, heldResources(c.get("default", "rel-wo")))
+
+	// Now the plan shows the hold.
+	must.Eq(t, map[string]string{key: structs.ReleaseChangeDelete + ": " + releaseHeldNodePool}, heldChanges(remove(true).Changes))
+}
+
 // guardedResources are the resources of a release whose removal stops work,
 // the namespace ns-<suffix>, the node pool pool-<suffix> and the NodeGroup
 // group-<suffix> with the bounds max, and one whose removal does not, the

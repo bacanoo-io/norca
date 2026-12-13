@@ -1943,10 +1943,14 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 			continue
 		}
 		// Whether a deletion is held tells whether the resource exists: it
-		// is said to a caller who may read it only. A resource the plan
-		// can't read is shown as deleted; the apply decides.
+		// is said to a caller who may read it. A resource the plan can't
+		// read is shown as deleted; the apply decides. One the release
+		// holds already (ref.Held) is the exception: its status says so to
+		// who reads the release, and that the hold stays is what the apply
+		// this caller may make records there. So the plan of a run that
+		// only holds shows only holds, whatever the token may read.
 		live, err := op.m.readLive(snap, ref)
-		if err != nil || !live.exists() || !allowReleaseResourceRead(aclObj, live.res) {
+		if err != nil || !live.exists() || !(ref.Held || allowReleaseResourceRead(aclObj, live.res)) {
 			continue
 		}
 		if err := op.planHeld(snap, change, ref, live, nil); err != nil {
@@ -1958,7 +1962,7 @@ func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.Releas
 	if op.holdGuarded {
 		for i, change := range changes[len(changes)-len(removed):] {
 			ref := removed[i]
-			if change.Held || change.Action != structs.ReleaseChangeDelete || !allowQuotaRead(aclObj) {
+			if change.Held || change.Action != structs.ReleaseChangeDelete || !(ref.Held || allowQuotaRead(aclObj)) {
 				continue
 			}
 			withNamespace, err := quotaOfHeldNamespace(snap, ref, changes)
