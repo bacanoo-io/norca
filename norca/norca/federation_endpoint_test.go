@@ -1314,8 +1314,13 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 			must.NoError(t, json.Unmarshal(current.Value(), &got))
 			next := structs.FederationPair{Epoch: 1, Version: 2}
 			if tc.superseded {
-				// The revision of the pointer this write stored is gone.
-				must.Zero(t, written)
+				// The revision of the pointer this write stored is gone:
+				// the answer is the revision of the history key it
+				// wrote, the last thing the publish stored.
+				history, err := kv.Get(ctx, historyKey)
+				must.NoError(t, err)
+				must.Eq(t, history.Revision(), written)
+				must.Positive(t, written)
 				must.Eq(t, uint64(2), got.Version)
 				next.Version = 3
 			} else {

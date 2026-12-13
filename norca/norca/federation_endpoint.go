@@ -1070,7 +1070,8 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 
 	historyCtx, cancel := w.bounded(ctx)
 	defer cancel()
-	return written, w.writeHistory(historyCtx, kv), nil
+	_, historyErr = w.writeHistory(historyCtx, kv)
+	return written, historyErr, nil
 }
 
 // unanswered ends a write whose pointer write failed (writeErr) otherwise
@@ -1116,7 +1117,7 @@ func (w federationWrite) write(ctx context.Context) (written uint64, historyErr,
 // the package written last, which is what a publish is; the other publish
 // finds the history key kept and says so.
 func (w federationWrite) unanswered(ctx context.Context, store jetstream.ObjectStore, kv jetstream.KeyValue,
-	value []byte, writeErr error) (written uint64, historyErr, err error) {
+	value []byte, writeErr error) (uint64, error, error) {
 
 	failed := federationBusError(fmt.Errorf("writing the federation pointer: %w", writeErr))
 	readCtx, cancel := w.bounded(ctx)
@@ -1144,7 +1145,7 @@ func (w federationWrite) unanswered(ctx context.Context, store jetstream.ObjectS
 
 	historyCtx, cancel := w.bounded(ctx)
 	defer cancel()
-	historyErr = w.writeHistory(historyCtx, kv)
+	historyRevision, historyErr := w.writeHistory(historyCtx, kv)
 	if errors.Is(historyErr, jetstream.ErrKeyExists) {
 		switch {
 		case readErr != nil:
@@ -1171,6 +1172,11 @@ func (w federationWrite) unanswered(ctx context.Context, store jetstream.ObjectS
 		w.warnf("the pair %d.%d is published with the history entry of this publish, but another publish of the same stack "+
 			"wrote the object %s after this one: the object holds its signatures, not those of this publish",
 			w.pointer.Epoch, w.pointer.Version, w.pointer.Object)
+	}
+	if superseded && historyRevision > 0 {
+		// The pointer this write stored is gone with its revision: the
+		// history key is the last thing the publish stored.
+		written = historyRevision
 	}
 	if w.logger != nil {
 		w.logger.Warn("the write of the pointer failed, but the pointer is written: the version is published",
@@ -1289,11 +1295,14 @@ func (w federationWrite) writePointer(ctx context.Context, kv jetstream.KeyValue
 // (superseded): a publish takes the pair after the pointer or after the
 // highest history key (federationNextPair), so a pointer of this pair was
 // stored before it, or a history key of this pair exists, which unanswered
-// then finds. The revision is 0 then: the stream keeps one value of a key,
-// and the one that was stored is gone, so whether it was the value of this
-// write can't be read any more (unanswered). A later pointer than that says
-// nothing of this pair (an origin move takes a new epoch), and counts as not
-// written, as a pointer that can't be read does.
+// then finds. The revision is then that of the pointer found, the next
+// version's: the stream keeps one value of a key, and the one that was
+// stored is gone with its revision, so whether it was the value of this
+// write can't be read any more (unanswered, which answers the revision of
+// the history key it writes; a publish never answers the revision 0). A
+// later pointer than that says nothing of this pair (an origin move takes a
+// new epoch), and counts as not written, as a pointer that can't be read
+// does.
 func (w federationWrite) pointerWritten(ctx context.Context, kv jetstream.KeyValue, value []byte) (revision uint64, written, superseded bool) {
 	entry, err := kv.Get(ctx, structs.FederationCurrentKey)
 	if err != nil || entry.Revision() <= w.revision {
@@ -1306,47 +1315,51 @@ func (w federationWrite) pointerWritten(ctx context.Context, kv jetstream.KeyVal
 	if json.Unmarshal(entry.Value(), &current) != nil {
 		return 0, false, false
 	}
-	next := current.Epoch == w.pointer.Epoch && current.Version > 0 && current.Version-1 == w.pointer.Version
-	return 0, next, next
+	if current.Epoch != w.pointer.Epoch || current.Version == 0 || current.Version-1 != w.pointer.Version {
+		return 0, false, false
+	}
+	return entry.Revision(), true, true
 }
 
 // writeHistory writes the history entry on the key of the pair, after the
-// pointer, and returns why it is not there. The key is created; when it
+// pointer, and returns the revision it wrote, or why the entry is not
+// there. The key is created; when it
 // exists, a history entry there (federationHistory counts it) is kept and
 // reported, and a value that is no history entry is replaced with an update
 // at the revision read, so a value written since is not overwritten.
-func (w federationWrite) writeHistory(ctx context.Context, kv jetstream.KeyValue) error {
+func (w federationWrite) writeHistory(ctx context.Context, kv jetstream.KeyValue) (uint64, error) {
 	key := structs.FederationHistoryKey(w.pointer.Epoch, w.pointer.Version)
 	data, err := json.Marshal(w.entry)
 	if err != nil {
-		return fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
+		return 0, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
 	}
-	_, err = kv.Create(ctx, key, data)
+	revision, err := kv.Create(ctx, key, data)
 	if err == nil {
-		return nil
+		return revision, nil
 	}
 	if !errors.Is(err, jetstream.ErrKeyExists) {
-		return fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
+		return 0, fmt.Errorf("the pointer %d.%d was written, but not the history key %s: %w", w.pointer.Epoch, w.pointer.Version, key, err)
 	}
 	existing, getErr := kv.Get(ctx, key)
 	if getErr != nil {
-		return fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and can't be read: %w",
+		return 0, fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and can't be read: %w",
 			w.pointer.Epoch, w.pointer.Version, key, errors.Join(err, getErr))
 	}
 	invalid := validFederationHistoryEntry(existing.Value())
 	if invalid == nil {
-		return fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and was kept: %w",
+		return 0, fmt.Errorf("the pointer %d.%d was written, but the history key %s exists already and was kept: %w",
 			w.pointer.Epoch, w.pointer.Version, key, err)
 	}
-	if _, err := kv.Update(ctx, key, data, existing.Revision()); err != nil {
-		return fmt.Errorf("the pointer %d.%d was written, but the history key %s holds no history entry (%v) and was not replaced: %w",
+	revision, err = kv.Update(ctx, key, data, existing.Revision())
+	if err != nil {
+		return 0, fmt.Errorf("the pointer %d.%d was written, but the history key %s holds no history entry (%v) and was not replaced: %w",
 			w.pointer.Epoch, w.pointer.Version, key, invalid, err)
 	}
 	if w.logger != nil {
 		w.logger.Warn("replaced a value on a history key that was no history entry",
 			"history_key", key, "replaced_revision", existing.Revision(), "error", invalid)
 	}
-	return nil
+	return revision, nil
 }
 
 // atStep calls the step hook, when set.
