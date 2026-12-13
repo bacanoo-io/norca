@@ -329,6 +329,7 @@ func reportedServer(t *testing.T, scaled bool) (*Server, *structs.Job, func()) {
 			"norca-usage-"+structs.BusSubjectToken(s.config.NodeID))
 		return err == nil, err
 	})
+	waitReportStream(t, s)
 	job := scaledTestJob(scaled)
 	must.NoError(t, s.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1000, nil, job))
 	waitScaled(t, s, scaledKey(job), scaled)

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/acl"
@@ -71,6 +72,15 @@ func (m *Metrics) refuse(reason string, err error) error {
 // custom object on the system bus, for every server of the region. Only the
 // region of the request is asked for: a report is never forwarded to the
 // leader, every server takes reports and publishes them.
+//
+// Success means published, not stored. The telemetry stream acknowledges no
+// message (the nodes publish on it too and must get no answer), so the server
+// can not know that the stream kept the report. It refuses a report with 503
+// while it does not read the stream itself (there is none yet, or it lost
+// it), which is when a report would be dropped for certain. A stream that
+// loses its leader between two heartbeats of this server's consumer, or that
+// refuses the message for its limits, still drops an accepted report; the
+// next report of the operator makes up for it.
 //
 // With ACLs off, the budget of a caller is keyed by the address of its
 // connection, or for a request of the HTTP layer of this server by
@@ -153,6 +163,11 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 		m.srv.reportLimits.targets.release(targetKey, now)
 		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
 			"reported metrics need the system bus"))
+	}
+	if !m.srv.reportBus.streamRead.Load() {
+		m.srv.reportLimits.targets.release(targetKey, now)
+		return m.refuse(reportRefusedBus, structs.NewErrRPCCoded(http.StatusServiceUnavailable,
+			"this server does not read the telemetry stream now, the reported values would be lost; retry in a moment"))
 	}
 	err = m.srv.publishReported(&structs.ReportedMetrics{
 		Namespace: published,
@@ -422,6 +437,10 @@ type reportBusConn struct {
 	l      sync.Mutex
 	nc     *nats.Conn
 	closed bool
+
+	// streamRead tells that the consumer of this server reads the telemetry
+	// stream (consumeTelemetry): the stream is there to keep a report.
+	streamRead atomic.Bool
 }
 
 // get returns the open connection, opening it with connect when there is

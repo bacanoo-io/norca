@@ -150,6 +150,10 @@ func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) e
 		return err
 	}
 	defer cc.Stop()
+	// While this server reads the stream, the reports it takes are kept by
+	// it (Metrics.Report refuses them otherwise).
+	s.reportBus.streamRead.Store(true)
+	defer s.reportBus.streamRead.Store(false)
 
 	select {
 	case <-ctx.Done():

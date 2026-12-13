@@ -22,6 +22,7 @@ import (
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/nats-io/nats.go"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 // refusalSink records the labeled counters of the global metrics sink, as
@@ -104,6 +105,7 @@ func TestMetricsReport_ACL(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	st := s.fsm.State()
 
 	cases := []struct {
@@ -145,6 +147,7 @@ func TestMetricsReport_UnknownTarget(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 
 	missing := reportRequest(job, "")
@@ -185,6 +188,7 @@ func TestMetricsReport_RateLimit(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, 2, 100)
 	ep := NewMetricsEndpoint(s, nil)
 	now := time.Now()
@@ -206,6 +210,7 @@ func TestMetricsReport_IdentityRateLimit(t *testing.T) {
 	s, _, cleanup := TestACLServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	st := s.fsm.State()
 	first := mock.CreatePolicyAndToken(t, st, 10, "first", submitMetricsPolicy(structs.DefaultNamespace))
 	second := mock.CreatePolicyAndToken(t, st, 12, "second", submitMetricsPolicy(structs.DefaultNamespace))
@@ -242,6 +247,7 @@ func TestMetricsReport_SourceAddrKeysBudget(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, reportIdentityBurst+1, 100)
 	ep := NewMetricsEndpoint(s, nil)
 	now := time.Now()
@@ -284,6 +290,7 @@ func TestMetricsReport_ConnectionIgnoresSourceAddr(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, 2, 100)
 	now := time.Now()
 
@@ -318,6 +325,7 @@ func TestMetricsReport_WorkloadIdentitySharesJobBudget(t *testing.T) {
 	s, _, cleanup := TestACLServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	waitForActiveRootKey(t, s)
 	st := s.fsm.State()
 
@@ -421,6 +429,7 @@ func TestMetricsReport_IdentityTableFull(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 	ep := NewMetricsEndpoint(s, nil)
 	now := time.Now()
@@ -442,6 +451,7 @@ func TestMetricsReport_PublishFailureFreesTargetSlot(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 	ep := NewMetricsEndpoint(s, nil)
 	now := time.Now()
@@ -452,6 +462,69 @@ func TestMetricsReport_PublishFailureFreesTargetSlot(t *testing.T) {
 	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)))
 	// Not 429: the first attempt did not keep the slot.
 	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, now)))
+}
+
+// waitReportStream waits until the server reads the telemetry stream, a little
+// after it has a leader: until then it refuses a report with 503. A server
+// without a bus never does.
+func waitReportStream(t *testing.T, s *Server) {
+	t.Helper()
+	if s.bus == nil {
+		return
+	}
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(s.reportBus.streamRead.Load),
+		wait.Timeout(30*time.Second), wait.Gap(20*time.Millisecond),
+	), must.Sprint("the server does not read the telemetry stream"))
+}
+
+// reportEvery returns a function that reports for the job at a time of its
+// own, two seconds after the one before: no attempt meets the limit of the
+// target.
+func reportEvery(s *Server, job *structs.Job) func() error {
+	ep := NewMetricsEndpoint(s, nil)
+	now := time.Now()
+	return func() error {
+		now = now.Add(2 * time.Second)
+		var resp structs.MetricsReportResponse
+		return ep.report(reportRequest(job, ""), &resp, now)
+	}
+}
+
+// A report is answered with success only while its server reads the telemetry
+// stream. The stream takes a message without an acknowledgement, so a report
+// published while there is no stream would be dropped with nobody the wiser:
+// it is refused with 503 instead, and its target keeps no slot.
+func TestMetricsReport_StreamGone(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := installRefusalSink(t)
+	s, cleanup := TestServer(t, enableBus(t))
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
+	job := upsertReportJobs(t, s, 1, 100)[0]
+	report := reportEvery(s, job)
+	must.NoError(t, report())
+	refusedBefore := sink.refused("bus")
+
+	must.NoError(t, busJS(t, s).DeleteStream(t.Context(), bus.TelemetryStreamName(s.Region())))
+	var err error
+	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
+		err = report()
+		return err != nil
+	}), wait.Timeout(45*time.Second), wait.Gap(100*time.Millisecond)),
+		must.Sprint("a report is still answered with success after the stream is gone"))
+	must.Eq(t, 503, reportCode(t, err))
+	must.ErrorContains(t, err, "telemetry stream")
+	must.Eq(t, refusedBefore+1, sink.refused("bus"))
+
+	// The refused report kept no slot: at the same time it is refused for
+	// the stream again, not for the rate of its target.
+	ep := NewMetricsEndpoint(s, nil)
+	at := time.Now().Add(time.Hour)
+	var resp structs.MetricsReportResponse
+	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, at)))
+	must.Eq(t, 503, reportCode(t, ep.report(reportRequest(job, ""), &resp, at)))
 }
 
 func TestReportIdentityKey(t *testing.T) {
@@ -476,6 +549,7 @@ func TestMetricsReport_RefusalReasons(t *testing.T) {
 	s, cleanup := TestServer(t, enableBus(t))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, 3, 100)
 	ep := NewMetricsEndpoint(s, nil)
 	now := time.Now()
@@ -515,6 +589,7 @@ func TestMetricsReport_TTLAboveMax(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, 2, 100)
 
 	over := reportRequest(jobs[0], "")
@@ -541,6 +616,7 @@ func TestMetricsReport_TTLMaxReload(t *testing.T) {
 	})
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	jobs := upsertReportJobs(t, s, 3, 100)
 	ep := NewMetricsEndpoint(s, nil)
 	report := func(job *structs.Job) error {
@@ -574,6 +650,7 @@ func TestMetricsReport_PublishesOnBus(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 
 	job := mock.Job()
 	job.ID, job.Namespace = "orders", "prod"
@@ -619,6 +696,7 @@ func TestMetricsReport_NoBus(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	must.Nil(t, s.bus)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 
@@ -637,6 +715,7 @@ func TestMetricsReport_ForwardsToRegion(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 
 	// A region without servers is no path, and the request is not answered
@@ -690,6 +769,7 @@ func TestMetricsReport_ObjectACL(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	st := s.fsm.State()
 	upsertReportObject(t, s, true)
 
@@ -774,6 +854,7 @@ func TestMetricsReport_ClusterScopedObjectACL(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	st := s.fsm.State()
 	upsertReportObject(t, s, false)
 
@@ -824,6 +905,7 @@ func TestMetricsReport_ObjectACLOtherNamespace(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 	st := s.fsm.State()
 	upsertReportObject(t, s, true)
 	must.NoError(t, st.UpsertNamespaces(60, []*structs.Namespace{{Name: "elsewhere"}}))
@@ -861,6 +943,7 @@ func TestMetricsReport_ReleaseKindRefused(t *testing.T) {
 	defer cleanup()
 	codec := rpcClient(t, s)
 	testutil.WaitForLeader(t, s.RPC)
+	waitReportStream(t, s)
 
 	token := mock.CreatePolicyAndToken(t, s.fsm.State(), 10, "reads-revisions",
 		`namespace "default" { capabilities = ["submit-metrics"]
