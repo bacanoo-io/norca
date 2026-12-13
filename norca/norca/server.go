@@ -275,32 +275,6 @@ type Server struct {
 	bus         *bus.Server
 	busRoutesCh chan struct{}
 
-	// federation is the federation block in use and the channels of its
-	// loops (federation.go).
-	federation federationState
-
-	// busFedTrust is what the links of the federation are checked with:
-	// made in setupBus with the block and TLS, replaced by reloadBusTLS, read
-	// by the grant of the links and the remote loop. nil without either.
-	busFedTrust atomic.Pointer[busFederationTrust]
-
-	// federationPins names the package objects the pruning keeps besides the
-	// newest ten (federation_prune.go).
-	federationPins FederationPins
-
-	// federationPromotionHook is told when the origin finished the
-	// promotion of its mirrors (federation_streams.go).
-	federationPromotionHook FederationPromotionHook
-
-	// federationConn is the connection of the Federation endpoint into the
-	// account FEDERATION, made at its first use and closed with the bus
-	// (federation_endpoint.go).
-	federationConn federationConn
-
-	// federationPublish serializes the publishes of configuration packages
-	// on this server (Federation.Publish).
-	federationPublish sync.Mutex
-
 	// cdcLeafConsumers remembers the consumers made for the leaf nodes
 	// (cdc_leaf.go).
 	cdcLeafConsumers cdcLeafConsumers
@@ -556,12 +530,6 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		csiVolumeStates:         newCSIVolumeStates(),
 		aclCache:                aclCache,
 		workersEventCh:          make(chan interface{}, 1),
-		federation:              newFederationState(config.Federation),
-	}
-	s.federationPins = riggerFederationPins{srv: s}
-	s.federationPromotionHook = federationEventHook{s: s}
-	if config.federationPromotionHook != nil {
-		s.federationPromotionHook = config.federationPromotionHook
 	}
 
 	s.tlsConfig.Store(config.TLSConfig)
@@ -1183,11 +1151,6 @@ func (s *Server) Reload(newConfig *Config) error {
 		reloadSchedulers(s, newVals)
 	}
 
-	if err := s.reloadFederation(newConfig.Federation); err != nil {
-		s.logger.Error("reloading the federation configuration failed", "error", err)
-		_ = multierror.Append(&mErr, err)
-	}
-
 	raftRC := raft.ReloadableConfig{
 		TrailingLogs:      newConfig.RaftConfig.TrailingLogs,
 		SnapshotInterval:  newConfig.RaftConfig.SnapshotInterval,
@@ -1591,7 +1554,6 @@ func (s *Server) setupRpcServer(server *rpc.Server, ctx *RPCContext) {
 	_ = server.Register(NewReleaseEndpoint(s, ctx))
 	_ = server.Register(NewRiggerEndpoint(s, ctx))
 	_ = server.Register(NewBackupEndpoint(s, ctx))
-	_ = server.Register(NewFederationEndpoint(s, ctx))
 	_ = server.Register(NewNetworkPolicyEndpoint(s, ctx))
 	_ = server.Register(NewSecretEndpoint(s, ctx))
 	_ = server.Register(NewSecretEngineEndpoint(s, ctx))
@@ -1799,9 +1761,6 @@ func (s *Server) setupSerf(conf *serf.Config, ch chan serf.Event, path string) (
 	if s.config.Bus != nil && s.config.Bus.Enabled {
 		conf.Tags[busTag] = strconv.Itoa(s.config.Bus.Port)
 		conf.Tags[busClusterTag] = strconv.Itoa(s.config.Bus.ClusterPort)
-		if s.config.Bus.LeafNodes.Enabled || s.config.Federation != nil {
-			conf.Tags[busLeafTag] = strconv.Itoa(s.config.Bus.LeafNodes.Port)
-		}
 	}
 	conf.Tags["rpc_addr"] = s.clientRpcAdvertise.(*net.TCPAddr).IP.String()         // Address that clients will use to RPC to servers
 	conf.Tags["port"] = fmt.Sprintf("%d", s.serverRpcAdvertise.(*net.TCPAddr).Port) // Port servers use to RPC to one and another

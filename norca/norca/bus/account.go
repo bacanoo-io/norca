@@ -24,49 +24,19 @@ import (
 const AccountName = "NORCA"
 
 // accountConfig enables JetStream for the bus account, with the limits of
-// the server, and declares the account FEDERATION beside it with the storage
-// limit of the federation: file storage up to FederationBytes and no memory
-// storage. The limits of an account can only be set through the
+// the server. The limits of an account can only be set through the
 // configuration parser of nats-server.
-//
-// The account is declared whether or not the federation is on, so a server
-// that turns it on later finds the account in the same place; without the
-// federation its limit is zero, which books nothing of the storage of the
-// server (the plan of Config.Validate counts FederationBytes) and lets the
-// account hold no stream. NATS counts an untiered account limit once for
-// every replica of every stream (jetstream.go, the account usage), so in an
-// R3 region the account holds about a third of the limit as data; the
-// storage plan books the limit per server, which over-books and is safe.
-//
-// The account FEDLINK is declared beside them, always and without
-// JetStream: both ends of every federation link bind it, and it reaches
-// FEDERATION only through the exports and imports of the plan of the region
-// list (federationLinkConfig).
-func accountConfig(c *Config) string {
-	fed, link := federationLinkConfig(c)
-	return `accounts { ` + AccountName + ` { jetstream: enabled }, ` +
-		FederationAccountName + ` { jetstream: { max_file: ` + strconv.FormatInt(c.FederationBytes(), 10) + `, max_mem: 0 }` + fed + ` }, ` +
-		FederationLinkAccountName + ` { jetstream: disabled` + link + ` } }`
-}
+const accountConfig = `accounts { ` + AccountName + ` { jetstream: enabled } }`
 
 // storeReaderConfig is the bus account of the store reader (ReadStoreKV),
-// with a user the connections without credentials log in as, and the account
-// FEDERATION with a user of its own: the streams of both are in the store.
-const storeReaderConfig = `accounts {
-  ` + AccountName + ` { jetstream: enabled, users: [{user: "store-reader"}] }
-  ` + FederationAccountName + ` { jetstream: enabled, users: [{user: "` + StoreReaderFederationUser + `"}] }
-}
+// with a user the connections without credentials log in as.
+const storeReaderConfig = `accounts { ` + AccountName + ` { jetstream: enabled, users: [{user: "store-reader"}] } }
 no_auth_user: "store-reader"`
 
-// StoreReaderFederationUser is the user of the account FEDERATION of the
-// store reader (ReadStoreKV); the account NORCA is the one of the
-// connections without credentials.
-const StoreReaderFederationUser = "store-reader-federation"
-
 // newAccounts returns the configured accounts of an embedded server.
-func newAccounts(c *Config) ([]*natsserver.Account, error) {
+func newAccounts() ([]*natsserver.Account, error) {
 	o := &natsserver.Options{}
-	if err := o.ProcessConfigString(accountConfig(c)); err != nil {
+	if err := o.ProcessConfigString(accountConfig); err != nil {
 		return nil, fmt.Errorf("bus: configuring the account %s: %w", AccountName, err)
 	}
 	return o.Accounts, nil

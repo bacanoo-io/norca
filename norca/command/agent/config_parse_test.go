@@ -6,8 +6,10 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -889,4 +891,26 @@ func permutations(arr []string) [][]string {
 	}
 	helper(arr, len(arr))
 	return res
+}
+
+// The server block has no federation block: a config that has one is refused
+// as any other unknown block of the server is.
+func TestAgentConfig_FederationBlockUnknown(t *testing.T) {
+	ci.Parallel(t)
+
+	parse := func(block string) error {
+		path := filepath.Join(t.TempDir(), "server.hcl")
+		require.NoError(t, os.WriteFile(path, []byte("server {\n  "+block+" {}\n}\n"), 0o600))
+		_, err := ParseConfigFile(path)
+		return err
+	}
+
+	unknown := parse("not_a_block")
+	require.ErrorContains(t, unknown, "unexpected keys not_a_block")
+
+	federation := parse("federation")
+	require.Error(t, federation)
+	require.Equal(t,
+		strings.ReplaceAll(unknown.Error(), "not_a_block", "federation"),
+		federation.Error())
 }

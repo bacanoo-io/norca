@@ -232,11 +232,7 @@ func (n *NodePool) UpsertNodePools(args *structs.NodePoolUpsertRequest, reply *s
 // deleted.
 func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *structs.GenericResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
-	// Norca: in the regional mode every region is its own authoritative
-	// region, so the delete is served by the region it is addressed to.
-	if n.srv.federationConfig() == nil {
-		args.Region = n.srv.config.AuthoritativeRegion
-	}
+	args.Region = n.srv.config.AuthoritativeRegion
 	if done, err := n.srv.forward("NodePool.DeleteNodePools", args, args, reply); done {
 		return err
 	}
@@ -278,8 +274,7 @@ func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *s
 	}
 
 	// Verify that the node pools we're deleting do not have nodes or
-	// non-terminal jobs in this region or, outside the regional mode, in any
-	// federated region.
+	// non-terminal jobs in this region or in any federated region.
 	var mErr multierror.Error
 	for _, name := range args.Names {
 		regionsWithNonTerminal, regionsWithNodes, err := n.nodePoolRegionsInUse(args.AuthToken, name)
@@ -313,9 +308,6 @@ func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *s
 // nodePoolRegionsInUse returns a list of regions where the node pool is still
 // in use for non-terminal jobs, and a list of regions where it is in use by
 // nodes. On an error both lists hold the regions found so far, in that order.
-//
-// Norca: in the regional mode each region is its own cluster and decides
-// from its own jobs and nodes only: no other region is asked.
 func (n *NodePool) nodePoolRegionsInUse(token, poolName string) ([]string, []string, error) {
 	regions := n.srv.Regions()
 	thisRegion := n.srv.Region()
@@ -345,9 +337,6 @@ func (n *NodePool) nodePoolRegionsInUse(token, poolName string) ([]string, []str
 			hasNonTerminal = append(hasNonTerminal, thisRegion)
 			break
 		}
-	}
-	if n.srv.federationConfig() != nil {
-		return hasNonTerminal, hasNodes, nil
 	}
 
 	for _, region := range regions {

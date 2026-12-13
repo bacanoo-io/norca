@@ -98,25 +98,9 @@ type BusStatus struct {
 
 	Started time.Time
 
-	// Domain is the JetStream domain of the server (fed-<region>).
-	Domain string
-
 	Routes      []*BusRoute
 	JetStream   *BusJetStream
 	Connections *BusConnections
-
-	// FederationLinks are the leaf node links of the account FEDLINK.
-	FederationLinks []*BusFederationLink
-}
-
-// BusFederationLink is a leaf node link of the account FEDLINK: the
-// region at the other end, and the server, address and direction of the link.
-type BusFederationLink struct {
-	Region   string
-	Server   string
-	Address  string
-	Outgoing bool
-	RTT      string
 }
 
 // BusRoute is a route to another server of the region.
@@ -152,10 +136,7 @@ type BusJetStream struct {
 
 // BusStream is a JetStream stream as stored on one server.
 type BusStream struct {
-	Name string
-	// Account is the NATS account the stream belongs to (NORCA or
-	// FEDERATION).
-	Account  string
+	Name     string
 	Subjects []string
 
 	// Leader is the server leading the stream's replicas; Replicas the
@@ -183,8 +164,7 @@ type BusConnections struct {
 	Tokens   int
 	// Workloads are the connections of tasks with their workload identity.
 	Workloads int
-	// Leaves are the leaf nodes attached for change data capture; the links
-	// of the federation are in BusStatus.FederationLinks.
+	// Leaves are the leaf nodes attached for change data capture.
 	Leaves   int
 	InMsgs   int64
 	OutMsgs  int64

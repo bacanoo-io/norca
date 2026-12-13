@@ -109,7 +109,7 @@ func convertNorcaServerBlocks(s *ServerConfig, ports *Ports) (*norcaServerBlocks
 	if out.backup, err = s.Backup.toServerConfig(); err != nil {
 		return nil, err
 	}
-	if out.bus, err = s.Bus.toServerConfig(ports, s.Federation != nil); err != nil {
+	if out.bus, err = s.Bus.toServerConfig(ports); err != nil {
 		return nil, fmt.Errorf("invalid server bus configuration: %w", err)
 	}
 	if out.metricsStore, err = s.MetricsStore.toServerConfig(); err != nil {
@@ -174,9 +174,6 @@ func validateNorcaBlocks(c *Config) error {
 			return err
 		}
 		serverBus = blocks.bus
-		if err := validateFederation(c.Region, c.Server, c.TLSConfig, c.ACL); err != nil {
-			return err
-		}
 	}
 	if c.Client != nil && c.Client.Enabled {
 		if _, err := convertNorcaClientBlocks(c.Client, c.Vault); err != nil {
@@ -194,25 +191,6 @@ func validateNorcaBlocks(c *Config) error {
 				return fmt.Errorf("telemetry.otlp.logs.events: %w", err)
 			}
 		}
-	}
-	return nil
-}
-
-// validateFederation checks the federation block of the server of the given
-// region against the agent's TLS and ACL settings and the bus block. The agent
-// runs it when it starts the server and config validate runs it on the files.
-func validateFederation(region string, s *ServerConfig, tls *config.TLSConfig, acl *ACLConfig) error {
-	if s == nil || s.Federation == nil {
-		return nil
-	}
-	// The federation runs on the system bus: without it the block would do
-	// nothing.
-	if s.Bus != nil && s.Bus.Enabled != nil && !*s.Bus.Enabled {
-		return errors.New("invalid server federation configuration: server.federation needs the system bus, " +
-			"but server.bus is disabled (enabled = false)")
-	}
-	if err := s.Federation.Validate(region, tls != nil && tls.EnableRPC, acl != nil && acl.Enabled); err != nil {
-		return fmt.Errorf("invalid server federation configuration: %w", err)
 	}
 	return nil
 }

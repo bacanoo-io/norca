@@ -146,22 +146,12 @@ func (s *Server) ensureConsulKVBucket(ctx context.Context, js jetstream.JetStrea
 	return err
 }
 
-// busConnectFunc opens an in-process connection of the Norca server to the
-// bus: Bus.Connect for the account NORCA, Bus.ConnectFederation for the
-// account FEDERATION.
-type busConnectFunc func(options ...nats.Option) (*nats.Conn, error)
-
 // busRetryLoop runs fn until ctx ends, again after a backoff when it fails.
 func (s *Server) busRetryLoop(ctx context.Context, what string, fn func(context.Context, jetstream.JetStream) error) {
-	s.busRetryLoopConn(ctx, what, s.bus.Connect, fn)
-}
-
-// busRetryLoopConn is busRetryLoop with the connection made by connect.
-func (s *Server) busRetryLoopConn(ctx context.Context, what string, connect busConnectFunc, fn func(context.Context, jetstream.JetStream) error) {
 	failures := 0
 	for ctx.Err() == nil {
 		start := time.Now()
-		err := s.withBusJetStreamConn(ctx, connect, fn)
+		err := s.withBusJetStream(ctx, fn)
 		if ctx.Err() != nil {
 			return
 		}
@@ -185,12 +175,6 @@ func (s *Server) busRetryLoopConn(ctx context.Context, what string, connect busC
 // withBusJetStream waits until JetStream is ready and runs fn with an
 // in-process connection.
 func (s *Server) withBusJetStream(ctx context.Context, fn func(context.Context, jetstream.JetStream) error) error {
-	return s.withBusJetStreamConn(ctx, s.bus.Connect, fn)
-}
-
-// withBusJetStreamConn is withBusJetStream with the connection made by
-// connect.
-func (s *Server) withBusJetStreamConn(ctx context.Context, connect busConnectFunc, fn func(context.Context, jetstream.JetStream) error) error {
 	for !s.bus.JetStreamReady() {
 		select {
 		case <-ctx.Done():
@@ -198,7 +182,7 @@ func (s *Server) withBusJetStreamConn(ctx context.Context, connect busConnectFun
 		case <-time.After(time.Second):
 		}
 	}
-	nc, err := connect(nats.NoEcho())
+	nc, err := s.bus.Connect(nats.NoEcho())
 	if err != nil {
 		return err
 	}

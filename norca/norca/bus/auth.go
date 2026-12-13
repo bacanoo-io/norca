@@ -7,7 +7,6 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"errors"
-	"fmt"
 	"math"
 	"net"
 	"runtime"
@@ -27,10 +26,6 @@ const (
 	KindWorkload = "workload"
 	// KindLeaf is a NATS server attached as a leaf node with an ACL token.
 	KindLeaf = "leaf"
-	// KindFederation is a server of another region of the federation,
-	// attached as a leaf node into the account FEDLINK
-	// (FederationLinkGrant).
-	KindFederation = "federation"
 )
 
 // Credentials are what a connection presented in its CONNECT message.
@@ -55,14 +50,12 @@ type Credentials struct {
 
 // Grant is what an authenticated connection may do.
 type Grant struct {
-	// Kind is KindNode, KindToken or KindWorkload, KindLeaf or
-	// KindFederation for a leaf node (KindInternal for the server's own
-	// connections).
+	// Kind is KindNode, KindToken or KindWorkload (KindInternal for the
+	// server's own connections).
 	Kind string
 
 	// Name identifies the connection in the status: the node ID, the
-	// token accessor ID, <allocation ID>/<task> of a workload identity, or
-	// the region of a federation link.
+	// token accessor ID, or <allocation ID>/<task> of a workload identity.
 	Name string
 
 	// All grants every subject of the bus.
@@ -305,12 +298,10 @@ func (a *clientAuth) grantOf(creds Credentials) (grant *Grant, accName string, o
 	switch {
 	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalToken)) == 1:
 		grant, internal = &Grant{Kind: KindInternal, Name: "server", All: true}, true
-	case !creds.Leaf && creds.Token != "" && subtle.ConstantTimeCompare([]byte(creds.Token), []byte(s.internalFedToken)) == 1:
-		grant, internal = &Grant{Kind: KindInternal, Name: internalFederationName, All: true, Account: FederationAccountName}, true
 	default:
 		g, err := s.authz(creds)
 		if err != nil || g == nil {
-			s.logRefusal(creds, err)
+			s.logger.Debug("connection refused", "remote", addrString(creds.Remote), "error", err)
 			return nil, "", false
 		}
 		grant = g
@@ -333,108 +324,20 @@ func (a *clientAuth) grantOf(creds Credentials) (grant *Grant, accName string, o
 	return grant, accName, true
 }
 
-// ErrFederationLinkRefused marks the error of an Authorizer that refused a
-// leaf node as a link of the federation (a wrong name in its certificate, a
-// region not in the list, no certificate): Check logs it at warning level, at
-// most once per federationRefusalInterval and remote host.
-var ErrFederationLinkRefused = errors.New("federation link refused")
-
-// federationRefusalInterval is how often a refused federation link of one
-// remote host is logged at warning level; the others are logged at debug
-// level.
-const federationRefusalInterval = time.Minute
-
-// federationRefusalHosts is how many remote hosts of refused federation links
-// are recorded at most (federationRefusalWarn).
-const federationRefusalHosts = 1024
-
-// logRefusal logs a connection the Authorizer refused: a refused federation
-// link at warning level when federationRefusalWarn allows it, anything else
-// at debug level.
-func (s *Server) logRefusal(creds Credentials, err error) {
-	if errors.Is(err, ErrFederationLinkRefused) {
-		if s.federationRefusalWarn(creds.Remote, time.Now()) {
-			s.logger.Warn("bus federation link refused", "remote", addrString(creds.Remote), "error", err)
-		} else {
-			s.logger.Debug("bus federation link refused", "remote", addrString(creds.Remote), "error", err)
-		}
-		return
-	}
-	s.logger.Debug("connection refused", "remote", addrString(creds.Remote), "error", err)
-}
-
-// federationRefusalWarn reports whether a refused federation link from the
-// host of remote is logged at warning level now: the first time, and then
-// once federationRefusalInterval has passed since the last warning for that
-// host. The port is left out, since every dial of a leaf comes from another
-// one.
-//
-// The record stays bounded, whatever the number of hosts that dial:
-//
-//   - the hosts whose interval has passed are forgotten by a sweep, which
-//     runs at most once per federationRefusalInterval;
-//   - at most federationRefusalHosts hosts are recorded. While the record is
-//     full, the refusal of a host it does not hold is logged at debug level
-//     and not recorded.
-func (s *Server) federationRefusalWarn(remote net.Addr, now time.Time) bool {
-	host := addrString(remote)
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	s.refusalLock.Lock()
-	defer s.refusalLock.Unlock()
-	at, known := s.refusalWarned[host]
-	if known && now.Sub(at) < federationRefusalInterval {
-		return false
-	}
-	if s.refusalWarned == nil {
-		s.refusalWarned = map[string]time.Time{}
-	}
-	if now.Sub(s.refusalSwept) >= federationRefusalInterval {
-		for h, at := range s.refusalWarned {
-			if now.Sub(at) >= federationRefusalInterval {
-				delete(s.refusalWarned, h)
-			}
-		}
-		s.refusalSwept = now
-		_, known = s.refusalWarned[host]
-	}
-	if !known && len(s.refusalWarned) >= federationRefusalHosts {
-		return false
-	}
-	s.refusalWarned[host] = now
-	return true
-}
-
-// internalFederationName is the name of the grant of the server's own
-// connections into the account FEDERATION (ConnectFederation).
-const internalFederationName = "server-federation"
-
 // grantShapeError checks that a grant fits the connection it was made for;
 // internal is set for the grants of the server's own connections, which
 // Check makes itself.
 //   - Only the server's own connections hold a KindInternal grant.
 //   - A leaf node holds a leaf grant (a change data capture reader) in a
-//     reader account, or a federation link in the account FEDLINK; and only
-//     a leaf node holds one of them.
-//   - Nothing but a federation link gets into the account FEDLINK.
-//   - No other connection gets into the account FEDERATION but the server's
-//     own federation connection: no link, token, node or workload does.
+//     reader account, and only a leaf node holds one.
 func grantShapeError(leaf, internal bool, g *Grant) error {
-	leafKind := g.Kind == KindLeaf || g.Kind == KindFederation
 	switch {
 	case internal != (g.Kind == KindInternal):
 		return errors.New("only the server's own connections hold an internal grant")
-	case leaf != leafKind:
-		return errors.New("a leaf node connection needs a leaf or federation grant, and only a leaf node gets one")
-	case g.Kind == KindFederation && g.Account != FederationLinkAccountName:
-		return fmt.Errorf("a federation link must be in the account %s", FederationLinkAccountName)
+	case leaf != (g.Kind == KindLeaf):
+		return errors.New("a leaf node connection needs a leaf grant, and only a leaf node gets one")
 	case g.Kind == KindLeaf && !strings.HasPrefix(g.Account, ReaderAccountPrefix):
 		return errors.New("a leaf node reader must be in a reader account")
-	case g.Account == FederationLinkAccountName && g.Kind != KindFederation:
-		return fmt.Errorf("only a federation link gets into the account %s", FederationLinkAccountName)
-	case g.Account == FederationAccountName && !(internal && g.Name == internalFederationName):
-		return fmt.Errorf("only the server's own federation connection gets into the account %s", FederationAccountName)
 	}
 	return nil
 }

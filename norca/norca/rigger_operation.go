@@ -85,30 +85,17 @@ type RiggerStackRequest struct {
 	Adopt bool
 	// Origin is where the files of the stack came from; only with Files.
 	Origin *RiggerStackOrigin
-	// Federation runs the configuration package of the federation in the
-	// region of these servers: the stack federation of the namespace
-	// norca-system, which names no region and is of the region of the
-	// servers that run it; its plan and its apply render a configuration
-	// package (checkFederationRequest, checkFederationRun,
-	// checkFederationPlan).
+	// Federation asks for a federation run, which these servers refuse:
+	// they are in no federation (checkFederationRequest).
 	Federation bool
 	// PruneGuarded lets a federation run with Prune remove the resources an
 	// apply holds back because removing them stops work.
 	PruneGuarded bool
-	// FederationObject names the package object a federation run applies,
-	// <epoch>.<version>-<digest> (structs.FederationObjectName); only with
-	// Federation, and only the object of the stack sent: its digest is that
-	// of the stack (checkFederationRun). The operation records it
-	// (RiggerOperationSpec).
+	// FederationObject names the package object a federation run applies;
+	// only with Federation. The operation records it (RiggerOperationSpec).
 	FederationObject string
 	structs.WriteRequest
 }
-
-// The stack of a federation run and its namespace.
-const (
-	federationStackName      = "federation"
-	federationStackNamespace = "norca-system"
-)
 
 // RiggerStackPlanResponse is the plan of a stack.
 type RiggerStackPlanResponse struct {
@@ -248,13 +235,6 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 	warnings := diagWarnings(diags)
 
 	if args.Federation {
-		more, err := r.srv.checkFederationPlan(plan)
-		if err != nil {
-			return err
-		}
-
-		warnings = append(warnings, more...)
-
 		if err := planHeldRemovals(ctx, eng, plan, args); err != nil {
 			return err
 		}
@@ -475,7 +455,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		return nil, nil, nil, err
 	}
 
-	if err := s.checkFederationRequest(args); err != nil {
+	if err := checkFederationRequest(args); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -489,7 +469,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 	if args.Federation {
 		// A federation stack names no region: it is of the region of these
-		// servers (checkFederationRun).
+		// servers.
 		opts = append(slices.Clip(opts), rigger.WithRegion(s.Region()))
 	}
 
@@ -538,11 +518,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 			"the stack %s is of the namespace %q: send the request in that namespace", st.Name(), st.Namespace())
 	}
 
-	if args.Federation {
-		if err := checkFederationRun(st, args.FederationObject); err != nil {
-			return nil, nil, nil, err
-		}
-	} else if region := s.Region(); st.Region() != region {
+	if region := s.Region(); st.Region() != region {
 		// A stack without a region is of global, as the CLI sends it.
 		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack %s is of the region %q, these servers of %q: send the request to that region", st.Name(), st.Region(), region)
@@ -582,107 +558,24 @@ func riggerStepHeld(rp rigger.ReleasePlan, args *RiggerStackRequest) bool {
 }
 
 // checkFederationRequest checks what a stack request says of a federation
-// run before its stack is loaded or fetched. A package object is named only
-// by a federation run (RiggerStackRequest.Federation), and is a name of one.
-// A federation run needs servers of a federation and runs in the namespace
-// norca-system: the namespace of the request is that of its stack. Its stack
-// is sent as files, as a package holds it: a region fetches nothing when it
-// applies a package, and a stack fetched from a source is no package.
-func (s *Server) checkFederationRequest(args *RiggerStackRequest) error {
-	if !args.Federation {
-		if args.FederationObject != "" {
-			return structs.NewErrRPCCodedf(http.StatusBadRequest,
-				"a federation object %q goes only with a federation run", args.FederationObject)
-		}
-		if args.PruneGuarded {
-			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", pruneGuardedOnlyFederation)
-		}
-
-		return nil
-	}
-
-	if s.federationConfig() == nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"this region is in no federation: a federation run needs the federation block in the configuration of the servers")
-	}
-
-	if namespace := args.RequestNamespace(); namespace != federationStackNamespace {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"a federation run is in the namespace %q, not %q", federationStackNamespace, namespace)
-	}
-
-	if len(args.Files) == 0 {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"a federation run is of a stack sent as files, not of the published stack %q", args.Source)
+// run before its stack is loaded or fetched: these servers are in no
+// federation, so a federation run is refused, and so are the fields that go
+// only with one.
+func checkFederationRequest(args *RiggerStackRequest) error {
+	if args.Federation {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "this region is in no federation: a federation run is refused")
 	}
 
 	if args.FederationObject != "" {
-		if _, _, _, err := structs.ParseFederationObjectName(args.FederationObject); err != nil {
-			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
-		}
+		return structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a federation object %q goes only with a federation run", args.FederationObject)
+	}
+
+	if args.PruneGuarded {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", pruneGuardedOnlyFederation)
 	}
 
 	return nil
-}
-
-// checkFederationRun checks the stack of a federation run in place of its
-// region, after checkFederationRequest: it is the stack federation, at the
-// root of its files, as a publish requires it of a package (its digest then
-// covers every file sent), and names no region, as it is of the region of
-// the servers that run it. The package object the run names (object, may be
-// empty) is the object of this stack: its name ends in the digest of the
-// stack, so the object a successful apply pins (riggerFederationPins) is
-// what was applied.
-func checkFederationRun(st *rigger.Stack, object string) error {
-	if st.Name() != federationStackName {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"a federation run is of the stack %q, not %q", federationStackName, st.Name())
-	}
-
-	if dir := st.Dir(); dir != "." {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"the stack %s is in the directory %s, not at the root of its files, as the stack of a package is", st.Name(), dir)
-	}
-
-	if region := st.NamedRegion(); region != "" {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"the stack %s names the region %q: a federation stack names no region, as it is of the region of the servers that run it",
-			st.Name(), region)
-	}
-
-	if object == "" {
-		return nil
-	}
-
-	_, _, named, err := structs.ParseFederationObjectName(object)
-	if err != nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
-	}
-
-	digest, err := st.Digest()
-	if err != nil {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "the digest of the stack %s: %v", st.Name(), err)
-	}
-
-	if digest != named {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"the stack sent, of the digest %s, is not the stack of the federation object %q", digest, object)
-	}
-
-	return nil
-}
-
-// checkFederationPlan checks that the plan of a federation run renders a
-// configuration package of the federation of these servers
-// (federationCheck). A refusal is a 400 with the text of its diagnostics;
-// the warnings of the check are returned.
-func (s *Server) checkFederationPlan(plan *rigger.StackPlan) ([]string, error) {
-	diags := plan.CheckFederation(federationCheck(s.federationConfig()))
-	if diags.HasErrors() {
-		return nil, riggerDiagsError(diags)
-	}
-
-	return diagWarnings(diags), nil
 }
 
 // noGlobalDir is an empty index: that of a global registry never synced.
@@ -765,13 +658,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			return nil, riggerDiagsError(diags)
 		}
 
-		// The render at the apply is checked again: the plan applied is
-		// this one, not the one a caller saw before.
 		if args.Federation {
-			if _, err := s.checkFederationPlan(plan); err != nil {
-				return nil, err
-			}
-
 			if err := planHeldRemovals(planCtx, eng, plan, args); err != nil {
 				return nil, err
 			}
@@ -1294,10 +1181,6 @@ func (o *riggerOperationOperator) reconcile(ws memdb.WatchSet) (time.Time, error
 
 // keepLast deletes the finished operations of a stack beyond the newest
 // riggerOperationsKept; the pass that follows the delete purges their logs.
-// The newest successful apply of the federation stack that names a package
-// object is kept at any age: the pruning keeps that object
-// (riggerFederationPins). An operation that does not decode is kept and
-// logged.
 func (o *riggerOperationOperator) keepLast(objs []*structs.CustomObject) {
 	if len(objs) <= riggerOperationsKept {
 		return
@@ -1305,23 +1188,9 @@ func (o *riggerOperationOperator) keepLast(objs []*structs.CustomObject) {
 
 	slices.SortFunc(objs, func(a, b *structs.CustomObject) int { return cmp.Compare(b.CreateIndex, a.CreateIndex) })
 
-	pinKept := false
-
-	for i, obj := range objs {
+	for _, obj := range objs[riggerOperationsKept:] {
 		op, err := riggerOperationFromObject(obj)
-		if err != nil {
-			o.logger.Debug("an operation that does not decode is kept", "operation", obj.Namespace+"/"+obj.Name, "error", err)
-
-			continue
-		}
-
-		if !pinKept && isPinnedFederationApply(op) {
-			pinKept = true
-
-			continue
-		}
-
-		if i < riggerOperationsKept || !isFinishedRiggerOperation(op.Status.Phase) {
+		if err != nil || !isFinishedRiggerOperation(op.Status.Phase) {
 			continue
 		}
 

@@ -14,9 +14,8 @@
 // the bus of a region with a single server runs a standalone JetStream. When
 // a second server appears, the bus restarts clustered; the standalone store
 // is kept aside (StandaloneStoreDir). Its streams are not carried over by
-// NATS: the Norca server copies the Consul KV bucket from it (ReadStoreKV)
-// and carries the streams of the account FEDERATION over with their
-// sequences (CarryOverAccount); the other streams of NORCA are rebuilt.
+// NATS: the Norca server copies the Consul KV bucket from it (ReadStoreKV),
+// the other streams are rebuilt.
 package bus
 
 import (
@@ -52,11 +51,6 @@ type Server struct {
 	// server; it is random per start and never leaves the process.
 	internalToken string
 
-	// internalFedToken authenticates the in-process connections of the
-	// Norca server into the account FEDERATION (ConnectFederation); random
-	// per start like internalToken.
-	internalFedToken string
-
 	// routesLock serializes the route changes, which may restart the
 	// embedded server.
 	routesLock sync.Mutex
@@ -67,30 +61,17 @@ type Server struct {
 	storeAside bool
 
 	// nsLock guards the embedded server, replaced when the bus becomes
-	// clustered. ns, opts, clustered, fedRemote, and the TLS and the
-	// federation regions of config change only under routesLock as well, so
-	// a holder of routesLock reads them without nsLock; opts is used under
-	// routesLock only.
+	// clustered. ns, opts, clustered and the TLS of config change only under
+	// routesLock as well, so a holder of routesLock reads them without
+	// nsLock; opts is used under routesLock only.
 	nsLock    sync.RWMutex
 	ns        *natsserver.Server
 	opts      *natsserver.Options
 	clustered bool
 
-	// fedRemote is the leaf node remote of the account FEDLINK
-	// (SetFederationRemote); nil without one.
-	fedRemote *FederationRemote
-
 	// registerLock serializes the limit check and the registration of a
 	// connection in its account (clientAuth.Check).
 	registerLock sync.Mutex
-
-	// refusalLock guards refusalWarned, when a refused federation link of
-	// each remote host was last logged at warning level, and refusalSwept,
-	// when the hosts whose interval had passed were last forgotten
-	// (federationRefusalWarn).
-	refusalLock   sync.Mutex
-	refusalWarned map[string]time.Time
-	refusalSwept  time.Time
 
 	// apiLock guards apiServer and apiLeader: the embedded server and the
 	// meta leader whose JetStream API answered (JetStreamReady).
@@ -163,17 +144,12 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 	if err != nil {
 		return nil, err
 	}
-	fedToken, err := randomToken()
-	if err != nil {
-		return nil, err
-	}
 	s := &Server{
-		config:           config.Copy(),
-		logger:           logger.Named("bus"),
-		authz:            authz,
-		internalToken:    token,
-		internalFedToken: fedToken,
-		clients:          map[uint64]*client{},
+		config:        config.Copy(),
+		logger:        logger.Named("bus"),
+		authz:         authz,
+		internalToken: token,
+		clients:       map[uint64]*client{},
 
 		maxPendingResponses: ReaderMaxPendingResponses,
 		responseThreshold:   ReaderResponseThreshold,
@@ -196,7 +172,7 @@ func New(config *Config, logger hclog.Logger, authz Authorizer) (*Server, error)
 // start creates and starts an embedded server.
 func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *natsserver.Options, error) {
 	config := s.config
-	accounts, err := newAccounts(config)
+	accounts, err := newAccounts()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -209,7 +185,6 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 		MaxPayload:                 config.MaxPayload,
 		JetStream:                  true,
 		StoreDir:                   config.StoreDir,
-		JetStreamDomain:            config.JetStreamDomain,
 		JetStreamMaxMemory:         config.MaxMemory,
 		JetStreamMaxStore:          config.MaxStorage,
 		NoSigs:                     true,
@@ -236,10 +211,10 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 		}
 		opts.Routes = s.routeURLs(routes)
 	}
-	if config.leafListener() {
+	if config.LeafNodes.Enabled {
 		// The leaf nodes authenticate as clients do, through the custom
 		// authentication (no leaf users are configured); the TLS is that of
-		// the client connections. The federation turns the listener on too.
+		// the client connections.
 		opts.LeafNode = natsserver.LeafNodeOpts{
 			Host: config.BindAddr,
 			Port: config.LeafNodes.Port,
@@ -248,10 +223,6 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 			opts.LeafNode.TLSConfig = config.ClientTLS
 			opts.LeafNode.TLSTimeout = 5
 		}
-	}
-	// A server started clustered keeps the remote of the federation.
-	if opts.LeafNode.Remotes, err = s.federationRemotes(); err != nil {
-		return nil, nil, err
 	}
 
 	ns, err := natsserver.NewServer(opts)
@@ -275,7 +246,7 @@ func (s *Server) start(clustered bool, routes []string) (*natsserver.Server, *na
 
 // leafPort is the port of the leaf node listener, 0 when it is off.
 func leafPort(c *Config) int {
-	if !c.leafListener() {
+	if !c.LeafNodes.Enabled {
 		return 0
 	}
 	return c.LeafNodes.Port
@@ -408,9 +379,7 @@ var ErrTLSNeedsRestart = errors.New("bus: turning TLS on or off needs a restart"
 // connections made from now on use them. The open connections are checked
 // against them, and those a new handshake would refuse (a certificate of a
 // distrusted or removed CA) are closed; the others keep the TLS they were
-// made with. A bus that becomes clustered later starts with them. The
-// federation remote is kept as it is: its TLS configuration is replaced by
-// SetFederationRemote.
+// made with. A bus that becomes clustered later starts with them.
 func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	s.routesLock.Lock()
 	defer s.routesLock.Unlock()
@@ -426,7 +395,7 @@ func (s *Server) ReloadTLS(clientTLS, clusterTLS *tls.Config) error {
 	if s.clustered {
 		opts.Cluster.TLSConfig = s.trust.wrap(clusterTLS)
 	}
-	if s.config.leafListener() {
+	if s.config.LeafNodes.Enabled {
 		opts.LeafNode.TLSConfig = clientTLS
 	}
 	if err := s.reload(s.ns, opts); err != nil {
@@ -453,7 +422,7 @@ func (s *Server) tlsEnabled() bool {
 // becomeClustered restarts the standalone server clustered with the given
 // routes. Connections are closed and reconnect.
 func (s *Server) becomeClustered(routes []string) error {
-	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV and the FEDERATION streams of the standalone bus are carried over, its other streams are rebuilt",
+	s.logger.Warn("another server joined the region: restarting the system bus clustered; the Consul KV of the standalone bus is carried over, its other streams are rebuilt",
 		"standalone_store", s.StandaloneStoreDir())
 
 	old := s.server()
@@ -539,23 +508,6 @@ func (s *Server) Connect(options ...nats.Option) (*nats.Conn, error) {
 		nats.Name("norca-server"),
 		nats.MaxReconnects(-1),
 		nats.CustomInboxPrefix(InternalInboxPrefix),
-	}, options...)
-	return nats.Connect("", options...)
-}
-
-// ConnectFederation opens an in-process connection of the Norca server into
-// the account FEDERATION with full rights, like Connect for the account
-// NORCA. Its requests to other regions cross the links as service imports
-// of FEDERATION: NATS gives each an _R_ reply subject at the import, the
-// answer comes back on it, and only this region's FEDLINK hands it to the
-// reply subject the connection chose. So no reply subject a caller chooses
-// ever crosses a link, and the connection keeps the inbox of its options.
-func (s *Server) ConnectFederation(options ...nats.Option) (*nats.Conn, error) {
-	options = append([]nats.Option{
-		nats.InProcessServer(s),
-		nats.Token(s.internalFedToken),
-		nats.Name("norca-server-federation"),
-		nats.MaxReconnects(-1),
 	}, options...)
 	return nats.Connect("", options...)
 }

@@ -28,11 +28,9 @@ import (
 
 const (
 	// busTag and busClusterTag are the Serf tags with the client and cluster
-	// ports of a server's system bus; busLeafTag the leaf node port, set
-	// while the listener runs (leaf nodes or a federation).
+	// ports of a server's system bus.
 	busTag        = "bus"
 	busClusterTag = "bus_cluster"
-	busLeafTag    = "bus_leaf"
 
 	// busRoutesInterval is how often the routes are compared with the Serf
 	// members besides the member events.
@@ -55,16 +53,6 @@ func (s *Server) setupBus() error {
 
 	cfg.ServerName = fmt.Sprintf("%s.%s", s.config.NodeName, s.config.Region)
 	cfg.Region = s.config.Region
-	// The domain of every server of the bus, with or without a federation
-	// block; the readers of the change feed emulate "norca-<region>", which
-	// is never the real one.
-	cfg.JetStreamDomain = bus.FederationDomain(s.config.Region)
-	cfg.Federation = s.config.Federation != nil
-	if s.config.Federation != nil {
-		// The accounts of the bus carry the links of the pairs of these
-		// regions from the start; a reload of the list sets them again.
-		cfg.FederationRegions = s.config.Federation.Regions
-	}
 	if s.config.RPCAddr != nil {
 		cfg.BindAddr = s.config.RPCAddr.IP.String()
 	}
@@ -90,15 +78,6 @@ func (s *Server) setupBus() error {
 			return err
 		}
 		cfg.ClientTLS, cfg.ClusterTLS = clientTLS, clusterTLS
-		// The links of the federation are checked with it from the first
-		// connection on.
-		if s.config.Federation != nil {
-			trust, err := newBusFederationTrust(s.config.TLSConfig, 1)
-			if err != nil {
-				return fmt.Errorf("system bus: %w", err)
-			}
-			s.busFedTrust.Store(trust)
-		}
 	}
 
 	b, err := bus.New(cfg, s.logger, s.busAuthorize)
@@ -126,11 +105,6 @@ func (s *Server) setupBus() error {
 	go s.busCarryOverLoop()
 	go s.busRetryLoop(s.shutdownCtx, "consuming the task group usage", s.consumeTelemetry)
 	go s.busRetryLoop(s.shutdownCtx, "answering the stream information requests of the readers", s.serveReaderStreamInfo)
-	// Every server keeps its own remote to the origin (adding the block
-	// needs a restart).
-	if s.config.Federation != nil && !s.config.federationLoopsOff {
-		go s.federationRemoteLoop(s.shutdownCh)
-	}
 	return nil
 }
 
@@ -171,7 +145,6 @@ func (s *Server) shutdownBus() {
 	if s.bus != nil {
 		s.consulKV.close()
 		s.reportBus.close()
-		s.federationConn.close()
 		s.bus.Shutdown()
 	}
 	if s.metricsStore != nil {
@@ -184,19 +157,6 @@ func (s *Server) shutdownBus() {
 // reloadBusTLS applies a reloaded agent TLS configuration to the listeners
 // of the system bus, as reloadTLSConnections does to the RPC listener.
 // Turning the TLS of the bus on or off applies only after a restart.
-//
-// With the federation block, a TLS reload runs two option reloads of the
-// bus: ReloadTLS for the listeners, then, from the remote loop,
-// SetFederationRemote with the TLS configuration of the next TLSGeneration
-// (the trust of the links is replaced here). NATS uses the new configuration
-// of the remote for its next dial only and keeps the open link, so on the
-// spoke side the remote loop first checks the hub of that link with the new
-// trust (recheckFederationHub): a hub it still takes keeps the link, one it
-// refuses has the remote removed and set again, a third reload, and the link
-// is dialed under the new configuration. On the hub side ReloadTLS closes at
-// once the connections, federation links included, whose certificate the new
-// configuration refuses (recheckTrust); the periodic Revalidate, within about
-// a minute, runs the grant of every link again with the new trust.
 func (s *Server) reloadBusTLS(conf *config.TLSConfig) error {
 	if s.bus == nil {
 		return nil
@@ -213,13 +173,7 @@ func (s *Server) reloadBusTLS(conf *config.TLSConfig) error {
 		s.logger.Warn("turning the TLS of the system bus on or off applies only after a restart")
 		return nil
 	}
-	if err != nil {
-		return err
-	}
-	if clientTLS == nil {
-		return nil
-	}
-	return s.reloadFederationTrust(conf)
+	return err
 }
 
 // busTLS returns the TLS configurations of the bus listeners from the agent
@@ -264,16 +218,16 @@ func busTLS(conf *config.TLSConfig, region string) (*tls.Config, *tls.Config, er
 // that accepts and the side that dials: the peer must present a certificate
 // of the CA for "server.<region>.norca" (busPeerVerifier).
 func busRouteVerifier(pool *x509.CertPool, region string, checks ...tlsutil.ConnectionVerifier) tlsutil.ConnectionVerifier {
-	return busPeerVerifier("bus route", pool, []string{federationServerName(region)}, checks...)
+	return busPeerVerifier("bus route", pool, []string{"server." + region + ".norca"}, checks...)
 }
 
-// busPeerVerifier returns a VerifyConnection for a peer server of the bus (a
-// route, or the hub of a federation link): the peer must present a
-// certificate of the CA (any key usage) that names one of names. The checks
-// of the incoming TLS configuration then run on the chains verified here.
-// It is the VerifyConnection and not the VerifyPeerCertificate, which a
-// resumed TLS session skips: every handshake is checked, with the
-// certificates of the session when it is resumed. Errors start with label.
+// busPeerVerifier returns a VerifyConnection for a peer server of the bus:
+// the peer must present a certificate of the CA (any key usage) that names
+// one of names. The checks of the incoming TLS configuration then run on the
+// chains verified here. It is the VerifyConnection and not the
+// VerifyPeerCertificate, which a resumed TLS session skips: every handshake
+// is checked, with the certificates of the session when it is resumed.
+// Errors start with label.
 func busPeerVerifier(label string, pool *x509.CertPool, names []string, checks ...tlsutil.ConnectionVerifier) tlsutil.ConnectionVerifier {
 	verifyChains := tlsutil.ChainConnectionVerifiers(checks...)
 	return func(cs tls.ConnectionState) error {
@@ -320,15 +274,9 @@ func verifyBusPeer(cs tls.ConnectionState, pool *x509.CertPool, checks tlsutil.C
 
 // busAuthorize authenticates a bus connection: a node with its ID and
 // secret, anyone else with an ACL token or a workload identity whose
-// policies have a bus rule; a leaf node without a token as a server of
-// another region of the federation (busFederationGrant), and one with an ACL
-// token whose cdc rule allows a leaf (busLeafGrant). The federation is chosen
-// first: the leaf nodes of the change feed may be off while the listener runs
-// for the federation.
+// policies have a bus rule; a leaf node with an ACL token whose cdc rule
+// allows a leaf (busLeafGrant).
 func (s *Server) busAuthorize(c bus.Credentials) (*bus.Grant, error) {
-	if c.Leaf && c.Token == "" {
-		return s.busFederationGrant(c)
-	}
 	if c.Leaf {
 		return s.busLeafGrant(c)
 	}
@@ -504,12 +452,8 @@ func (s *Server) busRoutesLoop() {
 	}
 }
 
-// notifyBusRoutes asks busRoutesLoop to compare the routes now, and the
-// federation remote loop its remote: both follow the Serf members.
+// notifyBusRoutes asks busRoutesLoop to compare the routes now.
 func (s *Server) notifyBusRoutes() {
-	if s.config.Federation != nil {
-		s.signalFederationRemote()
-	}
 	if s.busRoutesCh == nil {
 		return
 	}

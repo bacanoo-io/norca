@@ -72,8 +72,7 @@ func ReadStoreKV(ctx context.Context, storeDir, bucket string, maxStorage int64,
 // openStore starts a temporary standalone server without listeners on a
 // JetStream store that no server uses. It has the accounts of
 // storeReaderConfig: a connection without credentials lands in the bus
-// account, one with the user StoreReaderFederationUser in the account
-// FEDERATION. closeStore shuts the server down.
+// account. closeStore shuts the server down.
 func openStore(storeDir string, maxStorage int64, logger hclog.Logger) (ns *natsserver.Server, closeStore func(), err error) {
 	opts := &natsserver.Options{}
 	if err := opts.ProcessConfigString(storeReaderConfig); err != nil {

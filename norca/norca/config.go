@@ -523,40 +523,6 @@ type Config struct {
 	// disabled by default here; the agent enables it on servers.
 	Bus *bus.Config
 
-	// Federation is the federation block of the agent: the regions that
-	// share a configuration package and the origin that publishes it. nil
-	// without the block. It is validated by the agent.
-	Federation *config.FederationConfig
-
-	// FederationReconcileInterval, FederationPruneInterval and
-	// FederationRemoteInterval are the periods of the federation loops
-	// (streams of the leader, pruning of the package versions, leaf remote
-	// of the bus). Zero means the defaults of 30 s, 1 min and 30 s. Each loop
-	// reads its period once when it starts. Not part of the agent
-	// configuration; tests shorten them.
-	FederationReconcileInterval time.Duration
-	FederationPruneInterval     time.Duration
-	FederationRemoteInterval    time.Duration
-
-	// federationLoopsOff stops federationLeader from starting any loop. Only
-	// tests set it, to call the steps of the loops directly.
-	federationLoopsOff bool
-
-	// federationPromotionHook replaces the promotion hook of the server
-	// (Server.federationPromotionHook) when set. Only tests set it.
-	federationPromotionHook FederationPromotionHook
-
-	// federationPublishIsLeader replaces the leadership check of a publish
-	// (Server.federationPublishLeads) when set. Only tests set it.
-	federationPublishIsLeader func() bool
-
-	// federationPublishStep is called by a publish right before it checks
-	// again that it leads the region and is the origin ("check"), right
-	// before it writes the object ("object") and right before its last check
-	// of the federation block and the pointer ("pointer"), when set. Only
-	// tests set it, to act as another publisher or a reload in between.
-	federationPublishStep func(step string)
-
 	// MetricsStore configures the history of the task group usage the
 	// clients publish on the bus, kept in <DataDir>/tsdb. nil (the default
 	// here) disables it; the agent enables it on servers.
@@ -688,7 +654,6 @@ func (c *Config) Copy() *Config {
 	nc.AdmissionConfig = c.AdmissionConfig.Copy()
 	nc.MTLSConfig = c.MTLSConfig.Copy()
 	nc.KeyringConfig = c.KeyringConfig.Copy()
-	nc.Federation = c.Federation.Copy()
 
 	return &nc
 }

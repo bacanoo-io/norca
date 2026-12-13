@@ -143,7 +143,6 @@ type Policy struct {
 	Plugin      *PluginPolicy       `hcl:"plugin"`
 	Admission   *AdmissionPolicy    `hcl:"admission"`
 	Backup      *BackupPolicy       `hcl:"backup"`
-	Federation  *FederationPolicy   `hcl:"federation"`
 	Bus         *BusPolicy          `hcl:"bus"`
 	CDC         *CDCPolicy          `hcl:"cdc"`
 	Raw         string              `hcl:"-"`
@@ -162,7 +161,6 @@ func (p *Policy) IsEmpty() bool {
 		p.Plugin == nil &&
 		p.Admission == nil &&
 		p.Backup == nil &&
-		p.Federation == nil &&
 		p.Bus == nil &&
 		p.CDC == nil
 }
@@ -535,10 +533,6 @@ func Parse(rules string) (*Policy, error) {
 
 	if p.Backup != nil && !p.Backup.isValid() {
 		return nil, fmt.Errorf("Invalid backup policy: %#v", p.Backup)
-	}
-
-	if p.Federation != nil && !p.Federation.isValid() {
-		return nil, fmt.Errorf("Invalid federation policy: %#v", p.Federation)
 	}
 
 	if p.Plugin != nil && !p.Plugin.isValid() {
