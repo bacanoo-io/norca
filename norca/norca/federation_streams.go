@@ -1176,10 +1176,11 @@ func federationProbeRegion(ctx context.Context, js jetstream.JetStream, region s
 // its sources for it, whatever the epochs, and no lineage on either side
 // counts as another lineage. The epoch is above only once the new origin has
 // promoted a copy of this region's config (federationPromotionEpoch raises
-// the epoch it finds), or has raised its epoch above a strictly higher one
-// that a region of the same lineage reports (raiseFederationEpochIfBack): an
-// old origin taking the role back. So the sources, which may be the only
-// authoritative copy, are kept while the block names a region by mistake, or
+// the epoch it finds), or has raised its epoch above the one this region
+// reports, at or above its own (raiseFederationEpochIfBack): an old origin
+// taking the role back, or two sources at one epoch. So the sources, which
+// may be the only authoritative copy, are kept while the block names a region
+// by mistake, or
 // one with a mirror behind its source, or with no mirror. Checking a region
 // before it becomes the origin is a procedure of a later phase (origin
 // check). The version keeps the sources while the new origin promoted a copy
@@ -1872,8 +1873,9 @@ func promoteFederationStream(ctx context.Context, js jetstream.JetStream, spec b
 //
 // A config that is a source already is checked in every pass
 // (raiseFederationEpochIfBack): its epoch is raised only when a listed region
-// of the same lineage reports a higher one, which is an old origin taking the
-// role back from a region that promoted above it.
+// of the same lineage reports one at or above it, which is a second source
+// of the config, e.g. an old origin taking the role back from a region that
+// promoted a copy of it.
 //
 // A new origin with no mirror at all makes fresh sources, the config at epoch
 // 1 with a lineage of its own (ensureFederationSource): it never raises its
@@ -1943,19 +1945,39 @@ func (s *Server) federationPromotionEpoch(ctx context.Context, configStream jets
 
 // raiseFederationEpochIfBack raises the epoch of the origin's config, which
 // configStream is and which is a source already, when another listed region
-// of the same lineage reports an epoch above the one it records
-// (federationKnownEpoch). That is an old origin taking the role back: its
-// config is still a source, with the epoch it had, while the region that
-// took the role over promoted a copy of it above that epoch, and that region,
-// now an old origin itself, keeps its sources until this region reports an
-// epoch above its own (oldOriginMayDiscard). The new epoch is one above the
-// highest one reported.
+// of the same lineage reports an epoch at or above the one it records
+// (federationKnownEpoch). A region reports an epoch only while its own
+// config is a source, so that region is a second source of this config:
+//
+//   - an old origin taking the role back: its config is still a source, with
+//     the epoch it had, while the region that took the role over promoted a
+//     copy of it above that epoch;
+//   - the same at an equal epoch: the origin was at epoch 1 without a
+//     pointer, and the region that took the role over promoted its copy from
+//     no pointer, to 1 as well;
+//   - two regions that each promoted a copy of the same base to the same
+//     epoch, while the blocks of the regions disagreed on the origin.
+//
+// The other region, an old origin once its block names this one, keeps its
+// sources until this region reports an epoch above its own
+// (oldOriginMayDiscard), and never raises its own: at an equal epoch the two
+// would wait for each other for good. The new epoch is one above the highest
+// one reported. The version gate of the old origin is not touched by a raise:
+// it still keeps its sources until this region's version reaches its own.
 //
 // Only a region of the same lineage counts (the key lineage of fed-config,
 // federationLineage): a region that made a config of its own is no copy of
-// this one, and a raise above it would open the gate of its sources. A
-// config without a lineage is never raised. An epoch equal to the recorded
-// one raises nothing either.
+// this one, and a raise above it would open the gate of its sources. That
+// keeps a new origin on fresh sources, at the epoch 1 with a lineage of its
+// own, from raising above an old origin at the same epoch. A config without
+// a lineage is never raised.
+//
+// Only the origin raises, and after a raise no region reports an epoch at or
+// above its own, so a second pass raises nothing. Two regions raise in turn
+// only while each names itself the origin and still reaches the other. The
+// links follow the block (a region dials the origin it names, and one that
+// names itself dials nobody), so that lasts only until the remote loop of
+// the region that took the role, woken by the reload, removes its remote.
 //
 // The epoch is written as a promotion writes it: the configuration is read
 // again right before the update, and one that is a mirror or records another
@@ -2031,8 +2053,8 @@ func (s *Server) raiseFederationEpochIfBack(ctx context.Context, js jetstream.Je
 // the pass is not read again, one that gives no answer or has no capacity
 // stream is marked not reachable, and one that answers reachable.
 //
-// It returns the highest epoch above own, the epoch the origin records, that
-// a region of the origin's lineage reports, and 0 when no region does;
+// It returns the highest epoch at or above own, the epoch the origin records,
+// that a region of the origin's lineage reports, and 0 when no region does;
 // unknown lists, in the order of the list, the regions whose capacity source
 // did not answer, or was not read for an earlier failure in the pass, or
 // answered with the lineage and an epoch that does not parse. A region
@@ -2092,7 +2114,7 @@ func federationKnownEpoch(ctx context.Context, js jetstream.JetStream, cfg *conf
 		switch {
 		case err != nil:
 			unknown = append(unknown, a.region)
-		case ok && epoch > own:
+		case ok && epoch >= own:
 			highest = max(highest, epoch)
 		}
 	}

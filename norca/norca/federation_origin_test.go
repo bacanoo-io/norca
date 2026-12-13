@@ -1725,6 +1725,157 @@ func TestFederationOrigin_MoveBackRegionDown(t *testing.T) {
 	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
 }
 
+// An origin counts the epoch a listed region reports on its capacity source
+// when that region holds the origin's lineage and its epoch is at or above
+// the origin's own: a second source of one config, which the origin raises
+// above. A lower epoch, another lineage, or none counts for nothing. The
+// server's own domain stands in for the listed region.
+func TestFederationKnownEpoch(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	lineage := uuid.Generate()
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage, bus.MetaFederationEpoch: "3"}
+	waitBus(t, func() (bool, error) {
+		_, err := js.CreateStream(ctx, capacityCfg)
+		return err == nil, err
+	})
+	// zz is the origin that asks; eu, this server, is the listed region.
+	asking := &config.FederationConfig{Origin: "zz", Regions: []string{"zz", "eu"}}
+	known := func(own uint64, lineage string) uint64 {
+		t.Helper()
+		highest, unknown := federationKnownEpoch(ctx, js, asking, own, lineage, s.newFederationPass(js))
+		must.SliceEmpty(t, unknown)
+		return highest
+	}
+
+	must.Eq(t, 3, known(2, lineage), must.Sprint("an epoch above the own one"))
+	must.Eq(t, 3, known(3, lineage), must.Sprint("an epoch equal to the own one is a second source of the config"))
+	must.Eq(t, 0, known(4, lineage), must.Sprint("an epoch below the own one"))
+	must.Eq(t, 0, known(3, uuid.Generate()), must.Sprint("a region of another lineage"))
+	must.Eq(t, 0, known(3, ""), must.Sprint("no lineage matches none"))
+}
+
+// The origin moves back to eu from us, which promoted a copy of eu's config
+// to the epoch eu records itself: eu was a fresh origin at epoch 1 without a
+// pointer, so us promoted from no pointer to 0+1, and published 1.1. Two
+// sources of one lineage at one epoch would wait for each other for good: eu
+// raises its epoch above the one us reports, to 2, once, and emits one
+// FederationOriginPromoted. us, an old origin now, keeps its sources while eu
+// holds no version, and discards them for mirrors of eu once eu published 2.1.
+func TestFederationOrigin_MoveBackSameEpoch(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	p := newFederationPKI(t)
+	servers := startFederationRegionListsOpts(t, p, "eu", lists, logs.capture)
+	f := &moveBackFederation{p: p, regions: regions, servers: servers, js: federationJSByRegion(t, servers), logs: logs}
+	waitFederationStreams(t, servers, f.js, "eu", regions)
+	ctx := t.Context()
+	lineage := federationLineageOf(t, f.js["eu"])
+	waitFederation(t, func() error {
+		stream, err := f.js["us"].Stream(ctx, bus.FederationConfigStream)
+		if err != nil {
+			return err
+		}
+		got, err := federationLineage(ctx, stream)
+		if err != nil {
+			return err
+		}
+		if got != lineage {
+			return fmt.Errorf("us: lineage %q, want %q", got, lineage)
+		}
+		return nil
+	})
+
+	// us takes the role over; eu is not told, as if it were down. The copy of
+	// us holds no pointer: it is promoted to the epoch 1, the epoch of eu.
+	f.moveOrigin(t, "us", "us")
+	waitFederation(t, func() error {
+		stream, err := f.js["us"].Stream(ctx, bus.FederationConfigStream)
+		if err != nil {
+			return err
+		}
+		cfg := stream.CachedInfo().Config
+		if cfg.Mirror != nil || cfg.Metadata[bus.MetaFederationEpoch] != "1" {
+			return fmt.Errorf("us: the config is not promoted at the epoch 1: %v", cfg.Metadata)
+		}
+		return nil
+	})
+	own := writeFederationVersion(t, f.js["us"])
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 1}, structs.FederationPair{Epoch: own.Epoch, Version: own.Version})
+	must.Eq(t, lineage, federationLineageOf(t, f.js["us"]))
+	meta, err := federationStreamMeta(ctx, f.js["eu"], bus.FederationConfigStream)
+	must.NoError(t, err)
+	must.Eq(t, "1", meta[bus.MetaFederationEpoch])
+
+	// The role moves back: us names eu again and dials it. Any error of us
+	// about eu, or the raise of eu, says the two have read each other.
+	sub := subscribePromotions(t, f.servers["eu"])
+	mark := f.logs.mark("us")
+	f.moveOrigin(t, "us", "eu")
+	epochOf := func() string {
+		t.Helper()
+		meta, err := federationStreamMeta(ctx, f.js["eu"], bus.FederationConfigStream)
+		must.NoError(t, err)
+		return meta[bus.MetaFederationEpoch]
+	}
+	waitFederation(t, func() error {
+		if epochOf() == "2" || len(f.logs.linesSince("us", mark, "[ERROR]", "origin=eu")) > 0 {
+			return nil
+		}
+		return errors.New("eu and us have not read each other")
+	})
+	waitFederationPasses(t, f.servers["eu"], 3)
+	must.Eq(t, "2", epochOf(), must.Sprint("eu did not raise its epoch above the equal epoch of us"))
+	ev, payload := waitFederationEvent(t, sub, structs.TypeFederationOriginPromoted, func(*structs.FederationEvent) bool { return true })
+	must.Eq(t, "eu", ev.Key)
+	must.Eq(t, uint64(2), payload.Epoch)
+	must.Nil(t, payload.Pointer)
+
+	// us keeps its sources and its 1.1 while eu holds no version.
+	waitFederation(t, func() error {
+		if len(f.logs.linesSince("us", mark, "[ERROR]", behindLogMessage)) > 0 {
+			return nil
+		}
+		return errors.New("us logged no error for the version of eu")
+	})
+	for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+		stream, err := f.js["us"].Stream(ctx, name)
+		must.NoError(t, err)
+		must.Nil(t, stream.CachedInfo().Config.Mirror, must.Sprintf("us discarded %s", name))
+	}
+	f.waitPointer(t, own, "us")
+
+	// eu publishes 2.1: us discards its sources and mirrors eu.
+	next := writeFederationVersion(t, f.js["eu"])
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 1}, structs.FederationPair{Epoch: next.Epoch, Version: next.Version})
+	f.waitMirrorsOf(t, "eu", "us")
+	f.waitPointer(t, next, "us")
+
+	// Nothing raises the epoch again.
+	for _, s := range f.servers {
+		s.signalFederationReconcile()
+	}
+	mustNoPromotionEvent(t, sub, 3*time.Second)
+	must.Eq(t, "2", epochOf())
+	must.SliceLen(t, 1, f.logs.lines("eu", raisedLogMessage))
+	must.SliceEmpty(t, f.logs.lines("us", raisedLogMessage))
+}
+
 // raisedLogMessage is the constant message of an origin that raised its
 // epoch above the epochs of the listed regions.
 const raisedLogMessage = "raised the epoch of the origin above the epochs of the listed regions"
