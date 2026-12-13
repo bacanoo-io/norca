@@ -269,6 +269,75 @@ func TestFederationHealth_Loss(t *testing.T) {
 	must.True(t, h.loss(logger, other, a, at(late+4*time.Second)))
 }
 
+// A mirror kept from a rebuild for objects only it holds is logged once per
+// change of those objects, and again after a pass that did not keep it.
+func TestFederationHealth_LossHeld(t *testing.T) {
+	ci.Parallel(t)
+
+	logs := &syncBuffer{}
+	logger := federationHealthLogger(logs)
+	h := newFederationHealth()
+	const stream = bus.FederationPackagesStream
+	t0 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	held := func() int { return federationLogLines(logs, "[WARN]", "stream="+stream, "it is kept as it is") }
+	missing := []string{"$O.fed-packages.C.a"}
+
+	h.lossHeld(logger, stream, []string{"e1.v1"}, 1)
+	h.lossHeld(logger, stream, []string{"e1.v1"}, 1)
+	must.Eq(t, 1, held())
+	h.lossHeld(logger, stream, []string{"e1.v1", "e1.v2"}, 1)
+	must.Eq(t, 2, held())
+	// A pass that counts the loss, or finds none, ends it.
+	must.False(t, h.loss(logger, stream, missing, t0))
+	h.lossHeld(logger, stream, []string{"e1.v1", "e1.v2"}, 1)
+	must.Eq(t, 3, held())
+	must.False(t, h.loss(logger, stream, nil, t0.Add(time.Second)))
+	h.lossHeld(logger, stream, []string{"e1.v1", "e1.v2"}, 1)
+	must.Eq(t, 4, held())
+	// Keeping the mirror does not start the count of a loss again.
+	must.False(t, h.loss(logger, stream, missing, t0.Add(2*time.Second)))
+	h.lossHeld(logger, stream, []string{"e1.v1"}, 1)
+	must.True(t, h.loss(logger, stream, missing, t0.Add(3*time.Second)))
+}
+
+// The objects only the mirror holds are those the region keeps whose meta,
+// or some chunk, the source holds no more.
+func TestFederationObjectsOnlyHere(t *testing.T) {
+	ci.Parallel(t)
+
+	meta := federationMetaSubject
+	chunks := federationChunkSubject
+	mirrored := map[string]uint64{
+		meta("pinned"): 1, chunks("np"): 3,
+		meta("current"): 1, chunks("nc"): 2,
+		meta("other"): 1, chunks("no"): 1,
+	}
+	nuids := map[string]string{"pinned": "np", "current": "nc", "other": "no"}
+	for _, tc := range []struct {
+		name string
+		src  map[string]uint64
+		keep []string
+		want []string
+	}{
+		{name: "the source holds all", keep: []string{"pinned", "current"},
+			src: map[string]uint64{meta("pinned"): 1, chunks("np"): 3, meta("current"): 1, chunks("nc"): 2}},
+		{name: "the source pruned the pinned object", keep: []string{"pinned", "current", ""},
+			src: map[string]uint64{meta("current"): 1, chunks("nc"): 2}, want: []string{"pinned"}},
+		{name: "the source holds fewer chunks", keep: []string{"current", "pinned"},
+			src:  map[string]uint64{meta("pinned"): 1, chunks("np"): 2, meta("current"): 1, chunks("nc"): 1},
+			want: []string{"current", "pinned"}},
+		{name: "an object the region does not keep", keep: []string{"current"},
+			src: map[string]uint64{meta("current"): 1, chunks("nc"): 2}},
+		{name: "a kept object the mirror lacks too", keep: []string{"gone", "pinned", "pinned"},
+			src: map[string]uint64{chunks("np"): 3}, want: []string{"pinned"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := federationObjectsOnlyHere(tc.src, mirrored, federationKeepView{keep: tc.keep, nuids: nuids})
+			must.Eq(t, tc.want, got)
+		})
+	}
+}
+
 // TestFederationHealth_Forget checks that the states of mirrors and durables
 // that are no longer wanted are dropped, and the wanted ones kept.
 func TestFederationHealth_Forget(t *testing.T) {

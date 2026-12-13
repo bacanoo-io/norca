@@ -107,13 +107,17 @@ const federationLossPasses = 2
 
 // federationLossState is what the loss check saw of a mirror and did to it:
 // the missing subjects the last pass found and the passes in a row that found
-// the same ones, when it last rebuilt the mirror, and the missing subjects it
-// last logged, "" when the mirror was found complete since.
+// the same ones, when it last rebuilt the mirror, the missing subjects it
+// last logged, "" when the mirror was found complete since, and the objects
+// it last kept the mirror for.
 type federationLossState struct {
 	seen   string
 	passes int
 	healed time.Time
 	warned string
+	// held names the objects for which the mirror was last kept from a
+	// rebuild (lossHeld), "" when it was not.
+	held string
 }
 
 // newFederationHealth returns a health with nothing seen yet.
@@ -298,6 +302,7 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 		l = &federationLossState{}
 		h.losses[stream] = l
 	}
+	l.held = ""
 	if len(missing) == 0 {
 		l.seen, l.passes, l.warned = "", 0, ""
 		return false
@@ -329,6 +334,34 @@ func (h *federationHealth) loss(logger log.Logger, stream string, missing []stri
 	return false
 }
 
+// lossHeld records that the mirror of stream, which lacks missing messages
+// its source holds, is not rebuilt, because it holds the objects only, which
+// the region's prune keeps and its source holds no more
+// (federationObjectsOnlyHere): a rebuild would drop them. It is logged at
+// Warn once per change of those objects, with what ends it (logger carries
+// the source region). The next call of loss, for a pass that finds no loss or
+// a loss that no such object stands against, clears it, so it is logged
+// again when it comes back.
+func (h *federationHealth) lossHeld(logger log.Logger, stream string, only []string, missing int) {
+	h.l.Lock()
+	defer h.l.Unlock()
+	l := h.losses[stream]
+	if l == nil {
+		l = &federationLossState{}
+		h.losses[stream] = l
+	}
+	key := strings.Join(only, "\n")
+	if l.held == key {
+		return
+	}
+	l.held = key
+	logger.Warn("federation: the mirror lacks messages its source holds; it is kept as it is, "+
+		"since a rebuild would drop a package object this region keeps and its source holds no more",
+		"stream", stream, "missing", missing, "objects", only,
+		"remedy", "the mirror is rebuilt once this region has applied a version whose object its source holds; "+
+			"until then a version this mirror holds in part can't be applied here")
+}
+
 // rebuilt records that the mirror of stream was deleted at now to be rebuilt
 // for a lost message, after loss allowed it and the delete succeeded: the
 // heal interval runs from now, the count of passes starts again, and nothing
@@ -341,7 +374,7 @@ func (h *federationHealth) rebuilt(stream string, now time.Time) {
 		l = &federationLossState{}
 		h.losses[stream] = l
 	}
-	l.healed, l.warned, l.seen, l.passes = now, "", "", 0
+	l.healed, l.warned, l.seen, l.passes, l.held = now, "", "", 0, ""
 }
 
 // healedWithin returns the time of the last rebuild of the mirror of stream
@@ -505,6 +538,34 @@ type federationKeepView struct {
 	// invalid holds the history keys of fed-config whose value on the mirror
 	// is no history entry.
 	invalid map[string]bool
+}
+
+// federationObjectsOnlyHere returns the names, sorted, of the objects of
+// fed-packages the region's prune always keeps (view.keep: its pins and the
+// object its key current names) that the mirror holds and its source does
+// not: the meta is on the mirror (mirrored, its subjects with their counts)
+// and not on the source (src), or the source holds fewer chunks of it than
+// the mirror. The origin prunes by its own pins, so it may have removed the
+// object a region that is more than the kept versions behind still pins. A
+// mirror made again holds only what its source holds, so those objects go
+// with a rebuild.
+func federationObjectsOnlyHere(src, mirrored map[string]uint64, view federationKeepView) []string {
+	var only []string
+	for _, name := range view.keep {
+		meta := federationMetaSubject(name)
+		if name == "" || mirrored[meta] == 0 {
+			continue
+		}
+		var chunks string
+		if nuid, ok := view.nuids[name]; ok {
+			chunks = federationChunkSubject(nuid)
+		}
+		if src[meta] == 0 || chunks != "" && src[chunks] < mirrored[chunks] {
+			only = append(only, name)
+		}
+	}
+	slices.Sort(only)
+	return slices.Compact(only)
 }
 
 // federationLossKept returns the subjects of missing that the mirror of
@@ -707,6 +768,12 @@ func (s *Server) federationKeepViewOf(ctx context.Context, js jetstream.JetStrea
 //     in a row (federationHealth.loss); a pass that finds none, or does not
 //     check, starts the count again.
 //
+// A mirror of the packages that holds an object its region keeps (a pin, the
+// object of current) while its source holds it no more is not rebuilt, since
+// the rebuild would drop that object (federationObjectsOnlyHere): the loss is
+// logged once (federationHealth.lossHeld) and stays until the region has
+// applied a version whose object the source holds.
+//
 // A mirror with a lost message is rebuilt (deleted, then made again from the
 // first sequence by createFederationMirror, with the replicas it is given and
 // the generation it recorded) when federationHealth.loss allows it, at most
@@ -779,6 +846,14 @@ func (s *Server) checkFederationMirrorLoss(ctx context.Context, js jetstream.Jet
 	missing = federationLossKept(spec.Name, src.State.Subjects, found, view)
 	if len(missing) == 0 {
 		return nil
+	}
+	// A rebuild gives the mirror only what its source holds: it must not
+	// cost the region the object it applied and may heal from.
+	if spec.Name == bus.FederationPackagesStream {
+		if only := federationObjectsOnlyHere(src.State.Subjects, mirror.State.Subjects, view); len(only) > 0 {
+			s.federation.health.lossHeld(logger, spec.Name, only, len(missing))
+			return nil
+		}
 	}
 	now := time.Now()
 	s.federation.health.noteHeal(spec.Name, federationHealedAt(logger, mirror), now)

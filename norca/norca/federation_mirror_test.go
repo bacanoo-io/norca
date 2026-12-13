@@ -1226,6 +1226,100 @@ func TestFederation_MirrorLossHealed(t *testing.T) {
 	must.Eq(t, healed, federationCreatedOf(t, js["us"], streams...), must.Sprint("a mirror was made again within the heal interval"))
 }
 
+// staticFederationPins pins the objects it names.
+type staticFederationPins []string
+
+// PinnedFederationObjects returns the names.
+func (p staticFederationPins) PinnedFederationObjects(context.Context) ([]string, error) {
+	return p, nil
+}
+
+// A rebuild for a lost message does not cost a region the object it applied.
+// eu holds the objects of 1.1 and 1.2 and us mirrors both; eu then prunes
+// 1.1, by its own pins, while us still pins it, and us's mirror loses a
+// chunk of 1.2. A rebuild would give us only what eu holds, so the mirror is
+// kept, with 1.1 in it, and that is logged once. Once us pins 1.2, which eu
+// holds, the loss is healed: the mirror is made again and equals its source.
+// The test runs us's passes itself, with us's loop quiet.
+func TestFederation_HealKeepsPinnedObject(t *testing.T) {
+	regions := []string{"eu", "us"}
+	logs := newFederationLogs(regions...)
+	logFederationFailure(t, logs, regions...)
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists, logs.capture, func(c *Config) {
+		if c.Region == "us" {
+			// The test runs the passes and sets the pins of us: neither
+			// the reconcile nor the prune runs beside it.
+			c.FederationReconcileInterval = time.Hour
+			c.FederationPruneInterval = time.Hour
+		}
+	})
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	us := servers["us"]
+	packages := bus.FederationPackagesStream
+	spec := federationSpecNamed(t, "eu", regions, packages)
+
+	obs, err := js["eu"].ObjectStore(ctx, bus.FederationPackagesBucket)
+	must.NoError(t, err)
+	applied := structs.FederationObjectName(1, 1, pruneDigest("a"))
+	next := structs.FederationObjectName(1, 2, pruneDigest("b"))
+	appliedInfo, err := obs.PutBytes(ctx, applied, bytes.Repeat([]byte("a"), 300<<10))
+	must.NoError(t, err)
+	nextInfo, err := obs.PutBytes(ctx, next, bytes.Repeat([]byte("b"), 300<<10))
+	must.NoError(t, err)
+	waitFederation(t, func() error {
+		us.signalFederationReconcile()
+		return mirrorEqualsSource(ctx, js["eu"], js["us"], packages)
+	})
+	quietFederationLoop(t, us)
+	us.federationPins = staticFederationPins{applied}
+	created := federationCreatedOf(t, js["us"], packages)
+
+	// eu removes 1.1 as its prune does, the chunks first; us loses a chunk
+	// of 1.2.
+	source, err := js["eu"].Stream(ctx, packages)
+	must.NoError(t, err)
+	must.NoError(t, source.Purge(ctx, jetstream.WithPurgeSubject(federationChunkSubject(appliedInfo.NUID))))
+	must.NoError(t, source.Purge(ctx, jetstream.WithPurgeSubject(federationMetaSubject(applied))))
+	mirror, err := js["us"].Stream(ctx, packages)
+	must.NoError(t, err)
+	must.NoError(t, mirror.DeleteMsg(ctx, federationMirrorSeq(t, js["us"], packages, federationChunkSubject(nextInfo.NUID))))
+
+	pass := func() {
+		t.Helper()
+		must.NoError(t, us.checkFederationMirrorLoss(ctx, js["us"], spec, 1, us.newFederationPass(js["us"])))
+	}
+	held := func() []string {
+		return logs.lines("us", "[WARN]", "it is kept as it is, since a rebuild would drop a package object", "stream="+packages+" ")
+	}
+	for range federationLossPasses + 2 {
+		pass()
+	}
+	must.Eq(t, created, federationCreatedOf(t, js["us"], packages), must.Sprint("us rebuilt the mirror and dropped the object it pins"))
+	_, err = readFederationObject(ctx, js["us"], applied)
+	must.NoError(t, err)
+	must.SliceLen(t, 1, held())
+	must.StrContains(t, held()[0], applied)
+	_, heals := federationLossWarns(logs, "us", packages)
+	must.Zero(t, heals)
+
+	// us applied 1.2: nothing it keeps is only here, and the loss heals.
+	us.federationPins = staticFederationPins{next}
+	for range federationLossPasses {
+		pass()
+	}
+	_, heals = federationLossWarns(logs, "us", packages)
+	must.Eq(t, 1, heals)
+	waitFederation(t, func() error {
+		return mirrorEqualsSource(ctx, js["eu"], js["us"], packages)
+	})
+	must.NotEq(t, created, federationCreatedOf(t, js["us"], packages))
+	_, err = readFederationObject(ctx, js["us"], next)
+	must.NoError(t, err)
+	must.SliceLen(t, 1, held())
+}
+
 // A pass that never reaches the loss check of a mirror starts its count
 // again, as one that finds no loss does: us's mirror of eu's capacity lacks
 // its message in one pass, the next pass skips the mirror (its region is not
