@@ -44,3 +44,19 @@ func TestRates_AbsentNameStartsOver(t *testing.T) {
 	must.MapEmpty(t, r.Values(t0.Add(2*time.Second), c(20)))
 	must.Eq(t, 5.0, r.Values(t0.Add(4*time.Second), c(30))["n"])
 }
+
+func TestRates_UnreadableKeepsBaseline(t *testing.T) {
+	var r Rates
+	r.Values(t0, c(1000))
+	bad := map[string]Reading{"n": {Unreadable: true}, "g": {Unreadable: true}}
+	must.MapEmpty(t, r.Values(t0.Add(10*time.Second), bad))
+	// The rate is taken over the two intervals since the last value read.
+	must.Eq(t, 10.0, r.Values(t0.Add(20*time.Second), c(1200))["n"])
+}
+
+func TestRates_UnreadableFirstReading(t *testing.T) {
+	var r Rates
+	must.MapEmpty(t, r.Values(t0, map[string]Reading{"n": {Unreadable: true}}))
+	must.MapEmpty(t, r.Values(t0.Add(time.Second), c(10)))
+	must.Eq(t, 5.0, r.Values(t0.Add(3*time.Second), c(20))["n"])
+}

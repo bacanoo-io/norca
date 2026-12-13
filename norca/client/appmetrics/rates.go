@@ -25,7 +25,9 @@ type Rates struct {
 // is returned as it is. A counter is returned as the increase per second since
 // its previous reading; it has no value on its first reading, after a decrease
 // (the application restarted) and when time did not advance. A counter that is
-// missing from readings is forgotten, so its next reading starts over.
+// missing from readings is forgotten, so its next reading starts over. An
+// unreadable reading has no value and changes nothing: the next reading of the
+// counter gives the rate since the last one that was read.
 func (r *Rates) Values(at time.Time, readings map[string]Reading) map[string]float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -33,6 +35,12 @@ func (r *Rates) Values(at time.Time, readings map[string]Reading) map[string]flo
 	next := make(map[string]counterSample, len(readings))
 	out := make(map[string]float64, len(readings))
 	for name, rd := range readings {
+		if rd.Unreadable {
+			if prev, seen := r.prev[name]; seen {
+				next[name] = prev
+			}
+			continue
+		}
 		if !finite(rd.Value) {
 			continue
 		}

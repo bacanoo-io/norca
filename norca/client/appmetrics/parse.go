@@ -3,8 +3,8 @@
 
 // Package appmetrics reads the values an application exposes for scaling.
 // The input comes from the application and is untrusted: every parser here
-// bounds the body and the line length, skips what it cannot read and never
-// panics.
+// bounds the body and the line length, gives no value for what it cannot read
+// and never panics.
 package appmetrics
 
 import (
@@ -23,41 +23,60 @@ const (
 	// maxBodyLen bounds what a parser reads, whatever the reader gives.
 	maxBodyLen = 1 << 20
 	// maxLineLen bounds one line of the Prometheus text format; a longer
-	// line is skipped.
+	// line is not read.
 	maxLineLen = 8 << 10
 )
 
 // Reading is one value read from an application. Counter is true for a
 // monotonically increasing value that has to be turned into a rate.
+//
+// Unreadable is true when the application gave the name but a sample of it
+// could not be read: the read has no value for the name, and the name's
+// earlier readings still stand. Value and Counter mean nothing then.
 type Reading struct {
-	Value   float64
-	Counter bool
+	Value      float64
+	Counter    bool
+	Unreadable bool
 }
 
 func finite(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
-// ParsePrometheus reads the Prometheus text format and returns the series
-// whose metric name is in include. The series of one name (different label
-// sets) are summed. A name of a counter family is a counter; an untyped name
-// is a gauge; histogram and summary names are dropped. Lines that cannot be
-// read, values that are NaN or infinite and sums that overflow are skipped.
-// A body longer than maxBodyLen is an error, as is a read error.
+// ParsePrometheus reads the Prometheus text format, with the exemplars and
+// the fractional timestamps of OpenMetrics, and returns the series whose
+// metric name is in include. The series of one name (different label sets)
+// are summed. A name of a counter family is a counter; an untyped name is a
+// gauge; histogram and summary names are dropped.
+//
+// A sum is a value only when every sample of the name was read: the sum of
+// the rest would be a lower value that looks like a restart of a counter.
+// When a sample line of a name cannot be read (a malformed line, a line over
+// maxLineLen, a value that is NaN or infinite, a sum that overflows) the name
+// is returned as Unreadable. A body longer than maxBodyLen is an error, as is
+// a read error.
 func ParsePrometheus(r io.Reader, include map[string]struct{}) (map[string]Reading, error) {
 	lr := &io.LimitedReader{R: r, N: maxBodyLen + 1}
 	br := bufio.NewReaderSize(lr, maxLineLen)
 
-	out := make(map[string]Reading)
-	types := make(map[string]string)
-	bad := make(map[string]struct{})
+	p := promBody{
+		include: include,
+		types:   make(map[string]string),
+		sums:    make(map[string]float64),
+		bad:     make(map[string]struct{}),
+	}
 
 	for {
 		line, err := br.ReadSlice('\n')
-		tooLong := errors.Is(err, bufio.ErrBufferFull)
-		for errors.Is(err, bufio.ErrBufferFull) {
-			// Discard the rest of an over-long line.
-			_, err = br.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			// The name is at the start of the line: look at it before
+			// the next read reuses the buffer.
+			p.longLine(line)
+			line = nil
+			for errors.Is(err, bufio.ErrBufferFull) {
+				// Discard the rest of an over-long line.
+				_, err = br.ReadSlice('\n')
+			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return nil, fmt.Errorf("read metrics: %w", err)
@@ -65,81 +84,161 @@ func ParsePrometheus(r io.Reader, include map[string]struct{}) (map[string]Readi
 		if lr.N <= 0 {
 			return nil, fmt.Errorf("metrics body is longer than %d bytes", maxBodyLen)
 		}
-		if len(line) > 0 && !tooLong {
-			parsePromLine(line, include, types, bad, out)
-		}
+		p.line(line)
 		if err != nil {
 			break
 		}
 	}
-
-	for name := range bad {
-		delete(out, name)
-	}
-	return out, nil
+	return p.readings(), nil
 }
 
-func parsePromLine(line []byte, include map[string]struct{}, types map[string]string,
-	bad map[string]struct{}, out map[string]Reading) {
+// promBody is what one body in the Prometheus text format gave so far.
+type promBody struct {
+	include map[string]struct{}
+	// types holds the declared type of the families that have an included
+	// sample name.
+	types map[string]string
+	// sums holds the sum of the samples read of each included name.
+	sums map[string]float64
+	// bad holds the included names with a sample that could not be read.
+	bad map[string]struct{}
+}
 
+func (p *promBody) line(line []byte) {
 	line = bytes.TrimSpace(line)
 	if len(line) == 0 {
 		return
 	}
 	if line[0] == '#' {
-		parsePromType(line, include, types)
+		parsePromType(line, p.include, p.types)
 		return
 	}
 
-	end := bytes.IndexAny(line, "{ \t")
-	if end < 0 {
-		end = len(line)
-	}
-	if _, ok := include[string(line[:end])]; !ok {
+	name, rest := splitSampleName(line)
+	if _, ok := p.include[name]; !ok {
 		return
 	}
-	name := string(line[:end])
-	rest := line[end:]
-
 	if len(rest) > 0 && rest[0] == '{' {
 		closing, distribution := labelsEnd(rest)
-		if closing < 0 || distribution {
+		if closing < 0 {
+			p.bad[name] = struct{}{}
+			return
+		}
+		if distribution {
 			return
 		}
 		rest = rest[closing+1:]
 	}
-	// A line with an OpenMetrics exemplar has more than two fields and is
-	// skipped like any other malformed line.
-	fields := strings.Fields(string(rest))
-	if len(fields) == 0 || len(fields) > 2 {
+	v, ok := sampleValue(rest)
+	if !ok {
+		p.bad[name] = struct{}{}
 		return
 	}
-	if len(fields) == 2 {
-		if _, err := strconv.ParseInt(fields[1], 10, 64); err != nil {
-			return
+	sum := p.sums[name] + v
+	if !finite(sum) {
+		p.bad[name] = struct{}{}
+		return
+	}
+	p.sums[name] = sum
+}
+
+// longLine takes the start of a line that is longer than maxLineLen. The line
+// is not read; when it is a sample of an included name, the name has a sample
+// that could not be read.
+func (p *promBody) longLine(start []byte) {
+	start = bytes.TrimLeft(start, " \t")
+	if len(start) == 0 || start[0] == '#' {
+		return
+	}
+	// A start with no end of the name is a name longer than any included.
+	if !bytes.ContainsAny(start, "{ \t") {
+		return
+	}
+	name, _ := splitSampleName(start)
+	if _, ok := p.include[name]; ok {
+		p.bad[name] = struct{}{}
+	}
+}
+
+// readings returns the result of the body. The types are applied here, when
+// the whole body was read: a TYPE line may follow the samples of its family.
+func (p *promBody) readings() map[string]Reading {
+	out := make(map[string]Reading, len(p.sums)+len(p.bad))
+	for name, sum := range p.sums {
+		typ, ignored := sampleType(name, p.types)
+		if ignored {
+			continue
 		}
+		out[name] = Reading{Value: sum, Counter: typ == "counter"}
+	}
+	for name := range p.bad {
+		if _, ignored := sampleType(name, p.types); ignored {
+			continue
+		}
+		out[name] = Reading{Unreadable: true}
+	}
+	return out
+}
+
+// splitSampleName splits a sample line into the metric name and what follows
+// it (the label set, the value).
+func splitSampleName(line []byte) (name string, rest []byte) {
+	end := bytes.IndexAny(line, "{ \t")
+	if end < 0 {
+		end = len(line)
+	}
+	return string(line[:end]), line[end:]
+}
+
+// sampleValue reads what follows the name and the label set of a sample:
+// "value [timestamp] [# {exemplar labels} value [timestamp]]". It returns
+// false when this is not what rest holds or the value is not finite. The
+// timestamp and the exemplar are checked and not used.
+func sampleValue(rest []byte) (float64, bool) {
+	sample, exemplar, hasExemplar := bytes.Cut(rest, []byte("#"))
+	fields := strings.Fields(string(sample))
+	if len(fields) == 0 || len(fields) > 2 {
+		return 0, false
 	}
 	v, err := strconv.ParseFloat(fields[0], 64)
 	if err != nil || !finite(v) {
-		return
+		return 0, false
 	}
+	if len(fields) == 2 && !validTimestamp(fields[1]) {
+		return 0, false
+	}
+	if hasExemplar && !validExemplar(exemplar) {
+		return 0, false
+	}
+	return v, true
+}
 
-	typ, ignored := sampleType(name, types)
-	if ignored {
-		return
-	}
+// validTimestamp accepts the integer milliseconds of the Prometheus format
+// and the fractional seconds of OpenMetrics.
+func validTimestamp(s string) bool {
+	ts, err := strconv.ParseFloat(s, 64)
+	return err == nil && finite(ts)
+}
 
-	if _, dropped := bad[name]; dropped {
-		return
+// validExemplar checks what follows the '#' of an OpenMetrics exemplar:
+// "{labels} value [timestamp]".
+func validExemplar(b []byte) bool {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || b[0] != '{' {
+		return false
 	}
-	cur := out[name]
-	cur.Value += v
-	cur.Counter = typ == "counter"
-	if !finite(cur.Value) {
-		bad[name] = struct{}{}
-		return
+	closing, _ := labelsEnd(b)
+	if closing < 0 {
+		return false
 	}
-	out[name] = cur
+	fields := strings.Fields(string(b[closing+1:]))
+	if len(fields) == 0 || len(fields) > 2 {
+		return false
+	}
+	if _, err := strconv.ParseFloat(fields[0], 64); err != nil {
+		return false
+	}
+	return len(fields) == 1 || validTimestamp(fields[1])
 }
 
 // familySuffixes are the sample names a family adds to its own name.

@@ -8,6 +8,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shoenig/test/must"
 )
@@ -36,7 +37,8 @@ func TestParsePrometheus(t *testing.T) {
 		"http_requests_in_flight": {Value: 42}, // label series summed
 		"http_requests_total":     {Value: 1000, Counter: true},
 		"checkout_queue":          {Value: 180}, // untyped is a gauge
-	}, got) // histogram parts, NaN and other names absent
+		"nan_value":               {Unreadable: true},
+	}, got) // histogram parts and other names absent
 }
 
 func TestParsePrometheus_MalformedIncludedLine(t *testing.T) {
@@ -44,7 +46,12 @@ func TestParsePrometheus_MalformedIncludedLine(t *testing.T) {
 	got, err := ParsePrometheus(strings.NewReader(body),
 		set("checkout_queue", "queue_b", "queue_c", "queue_d"))
 	must.NoError(t, err)
-	must.Eq(t, map[string]Reading{"queue_b": {Value: 7}}, got)
+	must.Eq(t, map[string]Reading{
+		"checkout_queue": {Unreadable: true},
+		"queue_b":        {Value: 7},
+		"queue_c":        {Unreadable: true},
+		"queue_d":        {Unreadable: true},
+	}, got)
 }
 
 func TestParsePrometheus_QuotedBraceInLabel(t *testing.T) {
@@ -54,18 +61,23 @@ func TestParsePrometheus_QuotedBraceInLabel(t *testing.T) {
 	must.Eq(t, map[string]Reading{"q": {Value: 4}}, got)
 }
 
-func TestParsePrometheus_InfAndOverflowDropped(t *testing.T) {
+func TestParsePrometheus_InfAndOverflowUnreadable(t *testing.T) {
 	body := "a +Inf\nb -Inf\nc 1e308\nc 1e308\nd 3\n"
 	got, err := ParsePrometheus(strings.NewReader(body), set("a", "b", "c", "d"))
 	must.NoError(t, err)
-	must.Eq(t, map[string]Reading{"d": {Value: 3}}, got)
+	must.Eq(t, map[string]Reading{
+		"a": {Unreadable: true},
+		"b": {Unreadable: true},
+		"c": {Unreadable: true},
+		"d": {Value: 3},
+	}, got)
 }
 
-func TestParsePrometheus_LongLineSkipped(t *testing.T) {
+func TestParsePrometheus_LongLineUnreadable(t *testing.T) {
 	body := "q 1\nq{l=\"" + strings.Repeat("x", 3*maxLineLen) + "\"} 100\nr 2\n"
 	got, err := ParsePrometheus(strings.NewReader(body), set("q", "r"))
 	must.NoError(t, err)
-	must.Eq(t, map[string]Reading{"q": {Value: 1}, "r": {Value: 2}}, got)
+	must.Eq(t, map[string]Reading{"q": {Unreadable: true}, "r": {Value: 2}}, got)
 }
 
 func TestParsePrometheus_BodyBounded(t *testing.T) {
@@ -179,4 +191,66 @@ func FuzzParseJSON(f *testing.F) {
 			must.True(t, allFinite(got))
 		}
 	})
+}
+
+func TestParsePrometheus_UnreadableSampleMarksName(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+	}{
+		{name: "three fields", line: "q{a=\"2\"} 7 8 9"},
+		{name: "timestamp is not a number", line: "q{a=\"2\"} 7 later"},
+		{name: "nan value", line: "q{a=\"2\"} NaN"},
+		{name: "infinite value", line: "q{a=\"2\"} +Inf"},
+		{name: "no value", line: "q{a=\"2\"}"},
+		{name: "label set not closed", line: "q{a=\"2\" 7"},
+		{name: "exemplar without labels", line: "q{a=\"2\"} 7 # 0.5"},
+		{name: "line over the limit", line: "q{a=\"" + strings.Repeat("x", 3*maxLineLen) + "\"} 7"},
+		{name: "line over the limit after spaces", line: "  q{a=\"" + strings.Repeat("x", 3*maxLineLen) + "\"} 7"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := "# TYPE q counter\nq{a=\"1\"} 5\n" + tt.line + "\nr 2\n"
+			got, err := ParsePrometheus(strings.NewReader(body), set("q", "r"))
+			must.NoError(t, err)
+			// The sum of the series that could be read is not a value of q.
+			must.Eq(t, map[string]Reading{"q": {Unreadable: true}, "r": {Value: 2}}, got)
+		})
+	}
+}
+
+func TestParsePrometheus_LongLineOfOtherName(t *testing.T) {
+	long := strings.Repeat("x", 3*maxLineLen)
+	body := "q 1\nother{l=\"" + long + "\"} 100\n# HELP q " + long + "\n" + long + " 3\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("q"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"q": {Value: 1}}, got)
+}
+
+func TestParsePrometheus_ExemplarAndFloatTimestamp(t *testing.T) {
+	body := "# TYPE q counter\n" +
+		"q{a=\"1\"} 5 # {trace_id=\"ab#c\"} 0.3 1700000000.123\n" +
+		"q{a=\"2\"} 7 1700000000.5\n" +
+		"q{a=\"3\"} 1 1700000000 # {trace_id=\"d\"} 1\n" +
+		"q{a=\"#4\"} 2 # {} 1\n" +
+		"# EOF\n"
+	got, err := ParsePrometheus(strings.NewReader(body), set("q"))
+	must.NoError(t, err)
+	must.Eq(t, map[string]Reading{"q": {Value: 15, Counter: true}}, got)
+}
+
+// A read in which one label series of a counter cannot be read must not look
+// like a restart of the counter: the next full read would give the whole
+// missing series as the increase of one interval.
+func TestParsePrometheus_UnreadableSeriesGivesNoRateSpike(t *testing.T) {
+	read := func(body string) map[string]Reading {
+		got, err := ParsePrometheus(strings.NewReader("# TYPE q counter\n"+body), set("q"))
+		must.NoError(t, err)
+		return got
+	}
+	var r Rates
+	must.MapEmpty(t, r.Values(t0, read("q{a=\"1\"} 1000\nq{a=\"2\"} 10\n")))
+	must.Eq(t, 0.2, r.Values(t0.Add(10*time.Second), read("q{a=\"1\"} 1001\nq{a=\"2\"} 11\n"))["q"])
+	must.MapEmpty(t, r.Values(t0.Add(20*time.Second), read("q{a=\"1\"} 1002 # {t=\"x\"} bad\nq{a=\"2\"} 12\n")))
+	must.Eq(t, 0.2, r.Values(t0.Add(30*time.Second), read("q{a=\"1\"} 1003\nq{a=\"2\"} 13\n"))["q"])
 }
