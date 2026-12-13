@@ -399,8 +399,9 @@ func oldOriginLogLines(logs *syncBuffer, level string) int {
 
 // The gate of an old origin's sources opens only when the new origin's
 // capacity stream answers with the lineage of the region's own config, an
-// epoch above the epoch of the region's own pointer, or above 0 without one,
-// and a version at least the own one. While it stays shut, what the new
+// epoch above the epoch the region stands at (the higher of the epoch its
+// config records and that of its pointer), and a version at least the own
+// one. While it stays shut, what the new
 // origin answered is logged once per change: at error level for another
 // lineage or none, or an epoch that is missing or not above, at debug level
 // when the new origin does not answer.
@@ -490,11 +491,13 @@ func TestFederation_OldOriginGate(t *testing.T) {
 	must.True(t, discard, must.Sprint("one pass decides once"))
 	must.False(t, gate("eu"))
 
-	// Without a pointer of its own, an epoch above 0 opens it.
+	// Without a pointer of its own, the epoch its config records, 1, still
+	// stands: the region reports it, so only an epoch above it opens the
+	// gate.
 	kv, err := js.KeyValue(ctx, bus.FederationConfigBucket)
 	must.NoError(t, err)
 	must.NoError(t, kv.Purge(ctx, structs.FederationCurrentKey))
-	must.True(t, gate("eu"))
+	must.False(t, gate("eu"))
 	setEpoch("0")
 	must.False(t, gate("eu"))
 
@@ -1946,6 +1949,92 @@ func TestFederationOrigin_MoveBackRegionDown(t *testing.T) {
 	meta, err := federationStreamMeta(t.Context(), f.js["eu"], bus.FederationConfigStream)
 	must.NoError(t, err)
 	must.Eq(t, "3", meta[bus.MetaFederationEpoch])
+}
+
+// A source reports, gates on and raises from one epoch: the higher of the
+// epoch its config records and the epoch of its pair. Here a pointer made by
+// hand, 5.1, stands above the recorded epoch 2, and later the recorded epoch
+// 7 above the pointer. The server's own capacity source stands in for the
+// other region.
+func TestFederation_SourceEpochIsHigherOfRecordedAndPointer(t *testing.T) {
+	ci.Parallel(t)
+
+	fed := &config.FederationConfig{Origin: "eu", Regions: []string{"eu"}}
+	enable := enableFederation(t, fed)
+	s, cleanup := TestServer(t, func(c *Config) {
+		enable(c)
+		c.Region = "eu"
+		c.federationLoopsOff = true
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	js := federationJS(t, s)
+	ctx := t.Context()
+
+	lineage := createConfigSource(t, js, map[string]string{bus.MetaFederationEpoch: "2"})
+	d := pruneDigest("d")
+	putFederationPointer(t, js, structs.FederationPointer{Epoch: 5, Version: 1, Digest: d, Object: structs.FederationObjectName(5, 1, d)})
+	capacity := federationSpecNamed(t, "eu", fed.Regions, bus.FederationCapacityStream("eu"))
+	capacityCfg := capacity.SourceConfig(1)
+	capacityCfg.Metadata = map[string]string{bus.MetaFederationLineage: lineage}
+	_, err := js.CreateStream(ctx, capacityCfg)
+	must.NoError(t, err)
+	report := func(epoch, version string) {
+		t.Helper()
+		must.NoError(t, updateFederationStream(ctx, js, capacity.Name, func(c *jetstream.StreamConfig) {
+			c.Metadata[bus.MetaFederationEpoch] = epoch
+			c.Metadata[bus.MetaFederationVersion] = version
+		}))
+	}
+	recorded := func() string {
+		t.Helper()
+		meta, err := federationStreamMeta(ctx, js, bus.FederationConfigStream)
+		must.NoError(t, err)
+		return meta[bus.MetaFederationEpoch]
+	}
+
+	// The raise: zz is the origin that asks, eu the listed region. An epoch
+	// between the recorded one and the pointer's is not above this config.
+	asking := &config.FederationConfig{Origin: "zz", Regions: []string{"zz", "eu"}}
+	raise := func() bool {
+		t.Helper()
+		stream, err := js.Stream(ctx, bus.FederationConfigStream)
+		must.NoError(t, err)
+		raised, err := s.raiseFederationEpochIfBack(ctx, js, asking, stream, s.newFederationPass(js))
+		must.NoError(t, err)
+		return raised
+	}
+	report("3", "1")
+	must.False(t, raise(), must.Sprint("a region at an epoch below the pointer's raised the epoch"))
+	must.Eq(t, "2", recorded())
+	report("5", "1")
+	must.True(t, raise())
+	must.Eq(t, "6", recorded(), must.Sprint("the raise must go above the epoch of the pointer"))
+
+	// The report: the higher of the two.
+	must.NoError(t, updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+		c.Metadata[bus.MetaFederationEpoch] = "2"
+	}))
+	_, err = syncFederationCapacityMeta(ctx, js, "eu")
+	must.NoError(t, err)
+	meta, err := federationStreamMeta(ctx, js, capacity.Name)
+	must.NoError(t, err)
+	must.Eq(t, "5", meta[bus.MetaFederationEpoch], must.Sprint("the region reports the recorded epoch below its pointer's"))
+
+	// The gate: the recorded epoch 7 stands above the pointer's 5.
+	must.NoError(t, updateFederationStream(ctx, js, bus.FederationConfigStream, func(c *jetstream.StreamConfig) {
+		c.Metadata[bus.MetaFederationEpoch] = "7"
+	}))
+	gate := func(epoch string) bool {
+		t.Helper()
+		report(epoch, "1")
+		discard, err := s.oldOriginMayDiscard(ctx, js, "eu", s.newFederationPass(js))
+		must.NoError(t, err)
+		return discard
+	}
+	must.False(t, gate("6"), must.Sprint("an epoch below the one this region reports opened the gate"))
+	must.False(t, gate("7"))
+	must.True(t, gate("8"))
 }
 
 // An origin counts the epoch a listed region reports on its capacity source
