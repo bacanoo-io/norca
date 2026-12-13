@@ -895,6 +895,9 @@ type unansweredPointerJS struct {
 	jetstream.JetStream
 	stored bool
 	other  []byte
+	// then, when set, runs after the pointer is stored and before the
+	// write fails: what another publish does meanwhile.
+	then func()
 }
 
 func (j unansweredPointerJS) KeyValue(ctx context.Context, bucket string) (jetstream.KeyValue, error) {
@@ -940,38 +943,91 @@ func (k unansweredPointerKV) unanswered(ctx context.Context, store func(context.
 		if err := store(context.WithoutCancel(ctx), value); err != nil {
 			return 0, err
 		}
+		if k.js.then != nil {
+			k.js.then()
+		}
 	}
 	<-ctx.Done()
 	return 0, ctx.Err()
 }
 
 // A write of the pointer that gets no answer may be stored all the same. The
-// write reads the pointer again: when it is its own, the version is
+// write reads the pointer again: when it is its own, or the pointer of the
+// next version, which only follows a pointer of this pair, the version is
 // published and gets its history key, each within its own time, as the time
-// of the pointer write is used up; when it is not written, or is the pointer
-// of another publish, the write fails as one to retry and no history key is
-// written.
+// of the pointer write is used up. When it is not written, or is another
+// pointer, the write fails as one to retry and no history key is written.
+// A pointer of the same value that another publish of the pair wrote is not
+// taken for this write's: an object that holds another envelope is a
+// conflict, and a history key that is there already is the replaced object
+// a refused pointer reports.
 func TestFederationWrite_PointerUnanswered(t *testing.T) {
 	ci.Parallel(t)
 
-	d := pruneDigest("u")
-	other, err := json.Marshal(structs.FederationPointer{
-		Epoch: 1, Version: 2, Digest: pruneDigest("o"), Object: structs.FederationObjectName(1, 2, pruneDigest("o")),
-	})
-	must.NoError(t, err)
+	d := pruneDigest("9")
+	pointerOf := func(version uint64, digest string) []byte {
+		raw, err := json.Marshal(structs.FederationPointer{
+			Epoch: 1, Version: version, Digest: digest, Object: structs.FederationObjectName(1, version, digest),
+		})
+		must.NoError(t, err)
+		return raw
+	}
+	historyKey := structs.FederationHistoryKey(1, 1)
 
+	type meanwhile func(t *testing.T, js jetstream.JetStream)
+	// supersede is a publish of the version through another server after
+	// the pointer was stored: the key current moves on.
+	supersede := func(version uint64) meanwhile {
+		return func(t *testing.T, js jetstream.JetStream) {
+			kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+			must.NoError(t, err)
+			_, err = kv.Put(t.Context(), structs.FederationCurrentKey, pointerOf(version, pruneDigest("e")))
+			must.NoError(t, err)
+		}
+	}
+	// otherObject is another publish of the same pair and digest that
+	// wrote the object last.
+	otherObject := func(t *testing.T, js jetstream.JetStream) {
+		store, err := js.ObjectStore(t.Context(), bus.FederationPackagesBucket)
+		must.NoError(t, err)
+		_, err = store.PutBytes(t.Context(), structs.FederationObjectName(1, 1, d), []byte("the package of another publish"))
+		must.NoError(t, err)
+	}
+	// otherHistory is another publish of the same pair whose pointer
+	// passed: it wrote the history key.
+	otherHistory := func(t *testing.T, js jetstream.JetStream) {
+		kv, err := js.KeyValue(t.Context(), bus.FederationConfigBucket)
+		must.NoError(t, err)
+		raw, err := json.Marshal(structs.FederationHistoryEntry{Signer: pruneDigest("b"), Message: "another publish", Time: time.Now().UTC()})
+		must.NoError(t, err)
+		_, err = kv.Create(t.Context(), historyKey, raw)
+		must.NoError(t, err)
+	}
+
+	const (
+		published = iota
+		retry     // 503, no history key
+		conflict  // 409, no history key
+		replaced  // errFederationObjectReplaced, the history key of the other publish
+	)
 	tests := []struct {
-		name      string
-		first     bool // the key current does not exist yet: the pointer is created
-		stored    bool
-		other     []byte
-		published bool
+		name       string
+		first      bool // the key current does not exist yet: the pointer is created
+		stored     bool
+		other      []byte
+		then       meanwhile
+		want       int
+		superseded bool // the pointer is that of the next version at the end
 	}{
-		{name: "the first pointer is stored", first: true, stored: true, published: true},
-		{name: "a later pointer is stored", stored: true, published: true},
-		{name: "the pointer is not stored"},
-		{name: "the first pointer is not stored", first: true},
-		{name: "another pointer is stored", other: other},
+		{name: "the first pointer is stored", first: true, stored: true},
+		{name: "a later pointer is stored", stored: true},
+		{name: "the pointer is stored and the next version published", stored: true, then: supersede(2), superseded: true},
+		{name: "the pointer is not stored", want: retry},
+		{name: "the first pointer is not stored", first: true, want: retry},
+		{name: "another pointer is stored", other: pointerOf(1, pruneDigest("f")), want: retry},
+		{name: "a pointer two versions later", stored: true, then: supersede(3), want: retry},
+		{name: "the object of another publish", stored: true, then: otherObject, want: conflict},
+		{name: "the history key of another publish", stored: true, then: otherHistory, want: replaced},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -990,9 +1046,13 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 				must.NoError(t, err)
 			}
 
+			fake := unansweredPointerJS{JetStream: js, stored: tc.stored, other: tc.other}
+			if tc.then != nil {
+				fake.then = func() { tc.then(t, js) }
+			}
 			var logs bytes.Buffer
 			w := federationWrite{
-				js:       unansweredPointerJS{JetStream: js, stored: tc.stored, other: tc.other},
+				js:       fake,
 				revision: revision, pointer: pointer, envelope: []byte("package"),
 				entry:   structs.FederationHistoryEntry{Signer: pruneDigest("c"), Message: "unanswered", Time: time.Now().UTC()},
 				logger:  hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Warn}),
@@ -1000,14 +1060,23 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 			}
 			written, historyErr, err := w.write(ctx)
 
-			historyKey := structs.FederationHistoryKey(1, 1)
-			if !tc.published {
+			if tc.want != published {
 				must.Error(t, err)
+				history, getErr := kv.Get(ctx, historyKey)
+				if tc.want == replaced {
+					must.ErrorIs(t, err, errFederationObjectReplaced)
+					must.NoError(t, getErr)
+					must.StrContains(t, string(history.Value()), "another publish")
+					return
+				}
+				must.ErrorIs(t, getErr, jetstream.ErrKeyNotFound)
 				code, _, ok := structs.CodeFromRPCCodedErr(err)
 				must.True(t, ok, must.Sprintf("not a coded error: %v", err))
-				must.Eq(t, http.StatusServiceUnavailable, code, must.Sprint(err))
-				_, err = kv.Get(ctx, historyKey)
-				must.ErrorIs(t, err, jetstream.ErrKeyNotFound)
+				wantCode := http.StatusServiceUnavailable
+				if tc.want == conflict {
+					wantCode = http.StatusConflict
+				}
+				must.Eq(t, wantCode, code, must.Sprint(err))
 				return
 			}
 
@@ -1015,10 +1084,18 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 			must.NoError(t, historyErr)
 			current, err := kv.Get(ctx, structs.FederationCurrentKey)
 			must.NoError(t, err)
-			must.Eq(t, current.Revision(), written)
 			var got structs.FederationPointer
 			must.NoError(t, json.Unmarshal(current.Value(), &got))
-			must.Eq(t, pointer, got)
+			next := structs.FederationPair{Epoch: 1, Version: 2}
+			if tc.superseded {
+				// The revision of the pointer this write stored is gone.
+				must.Zero(t, written)
+				must.Eq(t, uint64(2), got.Version)
+				next.Version = 3
+			} else {
+				must.Eq(t, current.Revision(), written)
+				must.Eq(t, pointer, got)
+			}
 
 			history, err := kv.Get(ctx, historyKey)
 			must.NoError(t, err)
@@ -1027,10 +1104,10 @@ func TestFederationWrite_PointerUnanswered(t *testing.T) {
 			must.Eq(t, "unanswered", stored.Message)
 			must.StrContains(t, logs.String(), "the write of the pointer failed, but the pointer is written")
 
-			// The next pair follows the version, as after an answered write.
+			// The next pair follows, as after an answered write.
 			view, err := readFederationConfig(ctx, js)
 			must.NoError(t, err)
-			must.Eq(t, structs.FederationPair{Epoch: 1, Version: 2}, view.next)
+			must.Eq(t, next, view.next)
 		})
 	}
 }
