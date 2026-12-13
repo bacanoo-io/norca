@@ -216,7 +216,8 @@ func VerifyStatement(digest, module, version, lineage string, sigs []Signature, 
 
 // ValidLineage tells whether lineage is an id as the servers make them for
 // the config of a federation: 36 characters, five groups of 8, 4, 4, 4 and
-// 12 hex digits with a dash between them. Only such a lineage is signed for
+// 12 hex digits with a dash between them, the letters in lower case, so
+// that one id has one spelling. Only such a lineage is signed for
 // (ForLineage) and counted (VerifyStatement).
 func ValidLineage(lineage string) bool {
 	const length = 36
@@ -233,7 +234,7 @@ func ValidLineage(lineage string) bool {
 				return false
 			}
 		default:
-			if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
 				return false
 			}
 		}

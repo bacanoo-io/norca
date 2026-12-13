@@ -299,6 +299,8 @@ func TestLineage_OnlyAnID(t *testing.T) {
 	for _, bad := range []string{
 		"main", long, fedLineage + "\n", " " + fedLineage, "5a3f1c0e8b2d4e6f9a1b0c2d3e4f5a6b",
 		"5a3f1c0e-8b2d-4e6f-9a1b-0c2d3e4f5a6g", "5a3f1c0e-8b2d-4e6f-9a1b_0c2d3e4f5a6b",
+		// The servers make lower case: one id has one spelling.
+		strings.ToUpper(fedLineage), "5A3f1c0e-8b2d-4e6f-9a1b-0c2d3e4f5a6b",
 	} {
 		if sign.ValidLineage(bad) {
 			t.Errorf("ValidLineage(%.40q) = true", bad)
@@ -321,7 +323,7 @@ func TestLineage_OnlyAnID(t *testing.T) {
 		}
 	}
 
-	if !sign.ValidLineage(fedLineage) || !sign.ValidLineage(strings.ToUpper(fedLineage)) {
+	if !sign.ValidLineage(fedLineage) {
 		t.Error("ValidLineage refuses an id")
 	}
 
