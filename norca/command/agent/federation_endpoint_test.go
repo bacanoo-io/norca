@@ -128,7 +128,7 @@ func TestFederationHTTP_Routes(t *testing.T) {
 func fedHTTPPackage(t *testing.T, desc string, pair structs.FederationPair, key *ecdsa.PrivateKey) ([]byte, string) {
 	t.Helper()
 	files := fstest.MapFS{
-		"stack.hcl": {Data: []byte("rigger {\n  name      = \"fed\"\n  namespace = \"default\"\n}\n\n" +
+		"stack.hcl": {Data: []byte("rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\n" +
 			"module \"ns\" {\n  source = \"./modules/ns\"\n}\n")},
 		"modules/ns/metadata.hcl":       {Data: []byte("module {\n  name    = \"ns\"\n  version = \"1.0.0\"\n}\n")},
 		"modules/ns/team.namespace.hcl": {Data: fmt.Appendf(nil, "namespace \"team\" {\n  description = %q\n}\n", desc)},

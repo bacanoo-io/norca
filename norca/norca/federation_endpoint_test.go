@@ -36,11 +36,12 @@ import (
 // origin of their federation.
 const fedEndpointRegion = "global"
 
-// fedStackHCL is the stack.hcl of a configuration package: the stack fed with
-// the release ns of the local module that makes the namespace team, and the
-// module blocks of extra.
+// fedStackHCL is the stack.hcl of a configuration package: the stack
+// federation of the namespace norca-system, the one a federation run applies,
+// with the release ns of the local module that makes the namespace team, and
+// the module blocks of extra.
 func fedStackHCL(extra string) string {
-	return "rigger {\n  name      = \"fed\"\n  namespace = \"default\"\n}\n\n" +
+	return "rigger {\n  name      = \"federation\"\n  namespace = \"norca-system\"\n}\n\n" +
 		"module \"ns\" {\n  source = \"./modules/ns\"\n}\n" + extra
 }
 
@@ -380,6 +381,18 @@ func TestFederationPublish_Refusals(t *testing.T) {
 	namedRegion := fedPackageFiles("refused", "")
 	namedRegion["stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(fedStackHCL(""), "}\n\nmodule", "  region    = \"us\"\n}\n\nmodule", 1))}
 
+	// Each region's federation run applies only the stack federation of
+	// the namespace norca-system; a stack that names no namespace is of
+	// default.
+	withStack := func(from, to string) fstest.MapFS {
+		files := fedPackageFiles("refused", "")
+		files["stack.hcl"] = &fstest.MapFile{Data: []byte(strings.Replace(fedStackHCL(""), from, to, 1))}
+		return files
+	}
+	otherName := withStack(`name      = "federation"`, `name      = "fed"`)
+	otherNamespace := withStack(`namespace = "norca-system"`, `namespace = "default"`)
+	noNamespace := withStack("  namespace = \"norca-system\"\n", "")
+
 	notAtRoot := fstest.MapFS{}
 	for name, f := range plain {
 		notAtRoot["s/"+name] = f
@@ -411,6 +424,21 @@ func TestFederationPublish_Refusals(t *testing.T) {
 			name: "a region named",
 			req:  func() *structs.FederationPublishRequest { return signed(namedRegion) },
 			want: "a federation stack names no region",
+		},
+		{
+			name: "another stack name",
+			req:  func() *structs.FederationPublishRequest { return signed(otherName) },
+			want: `the stack of the package is "fed" in the namespace "norca-system": a federation stack is "federation" in the namespace "norca-system"`,
+		},
+		{
+			name: "another namespace",
+			req:  func() *structs.FederationPublishRequest { return signed(otherNamespace) },
+			want: `the stack of the package is "federation" in the namespace "default": a federation stack is "federation" in the namespace "norca-system"`,
+		},
+		{
+			name: "no namespace",
+			req:  func() *structs.FederationPublishRequest { return signed(noNamespace) },
+			want: `the stack of the package is "federation" in the namespace "default": a federation stack is "federation" in the namespace "norca-system"`,
 		},
 		{
 			name: "a remote source",

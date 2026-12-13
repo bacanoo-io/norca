@@ -344,8 +344,9 @@ func (f *Federation) readAccess(args structs.RequestWithIdentity, publish bool) 
 //
 //  1. The envelope is at most fedpackage.MaxBytes, and fedpackage.Read
 //     accepts it.
-//  2. Its stack loads, at the root of its files, and has the digest of the
-//     request.
+//  2. Its stack loads, at the root of its files, is the stack federation of
+//     the namespace norca-system, the one a federation run applies, names no
+//     region, and has the digest of the request.
 //  3. At least one signature by the keys of the request signs that digest
 //     for module federation and version "<epoch>.<version>".
 //  4. The stack is a configuration package in every region of the
@@ -515,6 +516,14 @@ func (s *Server) checkFederationPackage(ctx context.Context, cfg *config.Federat
 	if dir := st.Dir(); dir != "." {
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack of the package is in the directory %s, not at the root of its files", dir)
+	}
+	// Each region applies the package with a federation run, which refuses
+	// another stack (stackOperation, checkFederationRun): refuse it here
+	// before a publish that every region would then refuse.
+	if name, namespace := st.Name(), st.Namespace(); name != federationStackName || namespace != federationStackNamespace {
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the stack of the package is %q in the namespace %q: a federation stack is %q in the namespace %q, as each region's federation run refuses another",
+			name, namespace, federationStackName, federationStackNamespace)
 	}
 	if region := st.NamedRegion(); region != "" {
 		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
