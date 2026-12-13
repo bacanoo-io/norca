@@ -2939,3 +2939,88 @@ func TestFederationOrigin_GateEqualVersion(t *testing.T) {
 	setMeta("2", "")
 	must.True(t, gate())
 }
+
+// The origin moves from eu to us while the key current holds no pointer, with
+// the history at 1.5 in both. us promotes without a pointer and records the
+// epoch 2. Its next publish is 2.6, above the history, and not 2.1: us then
+// reports the version 6, so eu, whose history stands at 1.5, discards its
+// sources after that one publish and does not wait for five.
+func TestFederationOrigin_PublishAfterPromotionWithoutPointer(t *testing.T) {
+	regions := []string{"eu", "us"}
+	lists := map[string][]string{"eu": regions, "us": regions}
+	servers := startFederationRegionListsOpts(t, newFederationPKI(t), "eu", lists)
+	js := federationJSByRegion(t, servers)
+	ctx := t.Context()
+	waitFederationStreams(t, servers, js, "eu", regions)
+	moveOrigin := func(region string) {
+		t.Helper()
+		cfg := servers[region].GetConfig().Copy()
+		cfg.Federation = &config.FederationConfig{Origin: "us", Regions: regions}
+		must.NoError(t, servers[region].Reload(cfg))
+	}
+	waitCurrent := func(region string, want []byte) {
+		t.Helper()
+		waitFederation(t, func() error {
+			got, err := readFederationPointer(ctx, js[region])
+			if err != nil {
+				return fmt.Errorf("%s: %w", region, err)
+			}
+			if !bytes.Equal(want, got) {
+				return fmt.Errorf("%s: current %s, want %s", region, got, want)
+			}
+			return nil
+		})
+	}
+
+	// 1.1 to 1.5 reach us whole; then current loses its pointer in both.
+	var fifth structs.FederationPointer
+	for range 5 {
+		fifth = writeFederationVersion(t, js["eu"])
+	}
+	must.Eq(t, structs.FederationPair{Epoch: 1, Version: 5}, structs.FederationPair{Epoch: fifth.Epoch, Version: fifth.Version})
+	waitFederation(t, func() error {
+		_, err := readFederationObject(ctx, js["us"], fifth.Object)
+		return err
+	})
+	kv, err := js["eu"].KeyValue(ctx, bus.FederationConfigBucket)
+	must.NoError(t, err)
+	_, err = kv.Put(ctx, structs.FederationCurrentKey, []byte(jetStreamAPIAnswer))
+	must.NoError(t, err)
+	waitCurrent("us", []byte(jetStreamAPIAnswer))
+	waitMirrorEqualsSource(t, js["eu"], js["us"], bus.FederationConfigStream)
+
+	// us takes over without a pointer: the epoch 2, and the version 5 of the
+	// history whose object it holds.
+	moveOrigin("us")
+	waitFederation(t, func() error {
+		meta, err := federationStreamMeta(ctx, js["us"], bus.FederationCapacityStream("us"))
+		if err != nil {
+			return fmt.Errorf("us: %w", err)
+		}
+		if meta[bus.MetaFederationEpoch] != "2" || meta[bus.MetaFederationVersion] != "5" {
+			return fmt.Errorf("us: capacity metadata %v", meta)
+		}
+		return nil
+	})
+
+	// One publish on us, before eu names it.
+	last := writeFederationVersion(t, js["us"])
+	moveOrigin("eu")
+	waitFederation(t, func() error {
+		for _, name := range []string{bus.FederationPackagesStream, bus.FederationConfigStream} {
+			prefix, _, err := mirrorOf(ctx, js["eu"], name)
+			if err != nil {
+				return fmt.Errorf("eu after the publish of %d.%d on us: %w", last.Epoch, last.Version, err)
+			}
+			if prefix != "$JS.fed-us.API" {
+				return fmt.Errorf("eu: %s mirrors %s", name, prefix)
+			}
+		}
+		_, err := readFederationObject(ctx, js["eu"], last.Object)
+		return err
+	})
+	raw, err := json.Marshal(last)
+	must.NoError(t, err)
+	waitCurrent("eu", raw)
+	must.Eq(t, structs.FederationPair{Epoch: 2, Version: 6}, structs.FederationPair{Epoch: last.Epoch, Version: last.Version})
+}

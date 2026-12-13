@@ -751,7 +751,8 @@ func TestFederationEndpoint_NextPairOverflow(t *testing.T) {
 
 // federationNextPair takes the version after the pointer's, in the recorded
 // epoch when that is higher, and never a pair at or below the highest pair of
-// the history.
+// the history; without a pointer it takes the version after the history's,
+// in the recorded epoch too.
 func TestFederationNextPair(t *testing.T) {
 	ci.Parallel(t)
 
@@ -776,7 +777,10 @@ func TestFederationNextPair(t *testing.T) {
 			want: structs.FederationPair{Epoch: 2, Version: 4}},
 		{name: "no pointer after versions", history: pair(1, 5), want: structs.FederationPair{Epoch: 1, Version: 6}},
 		{name: "no pointer in a promoted epoch", recorded: 3, history: pair(3, 2), want: structs.FederationPair{Epoch: 3, Version: 3}},
-		{name: "a recorded epoch above the history", recorded: 3, history: pair(2, 7), want: structs.FederationPair{Epoch: 3, Version: 1}},
+		{name: "a recorded epoch above the history", recorded: 3, history: pair(2, 7), want: structs.FederationPair{Epoch: 3, Version: 8}},
+		{name: "a history above the recorded epoch", recorded: 2, history: pair(4, 2), want: structs.FederationPair{Epoch: 4, Version: 3}},
+		{name: "a pointer of a promoted epoch below the history's version", pointer: pointer(2, 2), recorded: 2, history: pair(1, 5),
+			want: structs.FederationPair{Epoch: 2, Version: 3}},
 		{name: "a pointer below the history", pointer: pointer(1, 2), history: pair(1, 5), want: structs.FederationPair{Epoch: 1, Version: 6}},
 		{name: "the pointer's version can't be raised", pointer: pointer(1, math.MaxUint64), err: "can't be raised"},
 		{name: "the history's version can't be raised", history: pair(1, math.MaxUint64), err: "can't be raised"},

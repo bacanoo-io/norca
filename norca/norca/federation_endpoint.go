@@ -774,24 +774,39 @@ func federationHighestPair(keys []fedHistoryKey) *structs.FederationPair {
 // federationNextPair is the pair the next publish takes: the version after
 // the pointer's, in the epoch of the pointer or the recorded epoch of the
 // promotion when that is higher (a promotion whose raise of the pointer is
-// still to come); without a pointer the first version of the recorded epoch,
-// or of the epoch 1 when none is recorded. It is never at or below history,
-// the highest pair of the history keys (nil for none), and is then the
-// version after it: a pointer that is gone (a value that is no pointer, a
-// deleted or purged key) or lower than the history must not lead a publish
+// still to come). Without a pointer it is in the recorded epoch, or the
+// epoch 1 when none is recorded, or the epoch of history, the highest pair
+// of the history keys (nil for none), when that is higher; its version is
+// the one after the version of history, and 1 without a history. So a
+// promotion without a valid pointer goes on above the versions published:
+// a source without a pointer reports the version of its history
+// (federationHeldHistoryVersion) and the copies of the old origin wait for
+// that version (decideOldOrigin), which the first publish of the new epoch
+// must not fall below.
+//
+// With a pointer too the pair is never at or below history, and is then the
+// version after it: a pointer lower than the history must not lead a publish
 // below the versions published, onto a pair whose history key exists.
 //
 // A version to raise that is already the highest one is
 // errFederationNextPairOverflow, with the zero pair.
 func federationNextPair(pointer *structs.FederationPointer, recorded uint64, history *structs.FederationPair) (structs.FederationPair, error) {
-	next := structs.FederationPair{Epoch: max(recorded, 1), Version: 1}
-	if pointer != nil {
-		if pointer.Version == math.MaxUint64 {
-			return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the pointer can't be raised",
-				errFederationNextPairOverflow, pointer.Version)
+	if pointer == nil {
+		next := structs.FederationPair{Epoch: max(recorded, 1), Version: 1}
+		if history == nil {
+			return next, nil
 		}
-		next = structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}
+		if history.Version == math.MaxUint64 {
+			return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the history can't be raised",
+				errFederationNextPairOverflow, history.Version)
+		}
+		return structs.FederationPair{Epoch: max(next.Epoch, history.Epoch), Version: history.Version + 1}, nil
 	}
+	if pointer.Version == math.MaxUint64 {
+		return structs.FederationPair{}, fmt.Errorf("%w: the version %d of the pointer can't be raised",
+			errFederationNextPairOverflow, pointer.Version)
+	}
+	next := structs.FederationPair{Epoch: max(pointer.Epoch, recorded), Version: pointer.Version + 1}
 	if history == nil || federationPairCompare(next, *history) > 0 {
 		return next, nil
 	}
