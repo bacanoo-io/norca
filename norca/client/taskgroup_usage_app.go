@@ -21,25 +21,20 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 )
 
-const (
-	// appScrapeConcurrency is the most application reads running at once on
-	// a client.
-	appScrapeConcurrency = 8
-
-	// appScrapeJobConcurrency is the most reads of the allocations of one
-	// job running at once: the endpoints of one job that accept a connection
-	// and never answer hold this many slots for the read timeout, and leave
-	// the rest to the other jobs.
-	appScrapeJobConcurrency = appScrapeConcurrency / 2
-)
+// appScrapeConcurrency is the most application reads running at once on a
+// client.
+const appScrapeConcurrency = 8
 
 // errAppReadSkipped is the error of a read that got no slot in time.
 var errAppReadSkipped = errors.New("no read slot was free")
 
 // appReadSlots hands the read slots of a client to the reads that wait for
 // one. A free slot goes to the waiting read whose job runs the fewest reads,
-// and among those to the one that waits longest, so the reads of a job with
-// many allocations do not keep the reads of the other jobs waiting.
+// and among those to the one that waits longest. No slot stays free while a
+// read waits, so a job alone uses all of them; the read of another job gets
+// the next slot that comes free, before the reads of the job that wait
+// longer. Behind endpoints that accept a connection and never answer it
+// waits for one read timeout at most, not for every read of their job.
 type appReadSlots struct {
 	mu sync.Mutex
 	// held counts the slots in use, perJob those of each job.
@@ -112,21 +107,14 @@ func (p *appReadSlots) releaseLocked(job string) {
 	p.giveLocked()
 }
 
-// giveLocked gives the free slots to the waiting reads that may run.
+// giveLocked gives the free slots to the waiting reads.
 func (p *appReadSlots) giveLocked() {
-	for p.held < appScrapeConcurrency {
-		next := -1
+	for p.held < appScrapeConcurrency && len(p.waiting) > 0 {
+		next := 0
 		for i, w := range p.waiting {
-			n := p.perJob[w.job]
-			if n >= appScrapeJobConcurrency {
-				continue
-			}
-			if next < 0 || n < p.perJob[p.waiting[next].job] {
+			if p.perJob[w.job] < p.perJob[p.waiting[next].job] {
 				next = i
 			}
-		}
-		if next < 0 {
-			return
 		}
 		w := p.waiting[next]
 		p.waiting = slices.Delete(p.waiting, next, next+1)
@@ -143,9 +131,8 @@ type appReadFunc func(context.Context, appmetrics.Target) (map[string]appmetrics
 // appScrapes schedules the reads of the application values of the running
 // allocations. A read runs in its own goroutine, so a slow endpoint never
 // delays the sampling of the usage; an allocation has at most one read in
-// flight, a job at most appScrapeJobConcurrency and the client at most
-// appScrapeConcurrency. A read that gets no slot within its interval is
-// skipped.
+// flight and the client at most appScrapeConcurrency, shared between the jobs
+// (see appReadSlots). A read that gets no slot within its interval is skipped.
 type appScrapes struct {
 	read   appReadFunc
 	agg    *allocrunner.TaskGroupUsageAggregator

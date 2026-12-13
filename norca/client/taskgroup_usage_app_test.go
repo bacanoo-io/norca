@@ -107,21 +107,23 @@ func slotCounts(p *appReadSlots) (held, waiting, jobs int) {
 	return p.held, len(p.waiting), len(p.perJob)
 }
 
-func TestAppReadSlots_JobCapAndBound(t *testing.T) {
+func TestAppReadSlots_BoundAndRelease(t *testing.T) {
 	ci.Parallel(t)
 
 	p := newAppReadSlots()
 	ctx := context.Background()
-	for range appScrapeJobConcurrency {
-		must.NoError(t, p.acquire(ctx, "a", time.Hour))
+	// While no read of another job waits, one job takes every free slot.
+	for range appScrapeConcurrency {
+		must.NoError(t, p.acquire(ctx, "a", 0))
 	}
 
-	// One more read of the job waits and gives up at its bound, and leaves
-	// nothing behind.
+	// One more read waits and gives up at its bound, and leaves nothing
+	// behind.
 	must.ErrorIs(t, p.acquire(ctx, "a", 20*time.Millisecond), errAppReadSkipped)
+	must.ErrorIs(t, p.acquire(ctx, "b", 20*time.Millisecond), errAppReadSkipped)
 	held, waiting, _ := slotCounts(p)
 	must.Eq(t, 0, waiting)
-	must.Eq(t, appScrapeJobConcurrency, held)
+	must.Eq(t, appScrapeConcurrency, held)
 
 	// A read whose context ends stops waiting.
 	canceled, cancel := context.WithCancel(ctx)
@@ -130,22 +132,13 @@ func TestAppReadSlots_JobCapAndBound(t *testing.T) {
 	_, waiting, _ = slotCounts(p)
 	must.Eq(t, 0, waiting)
 
-	// The other jobs take the rest of the slots at once.
-	for range appScrapeConcurrency - appScrapeJobConcurrency {
-		must.NoError(t, p.acquire(ctx, "b", 0))
-	}
-	must.ErrorIs(t, p.acquire(ctx, "c", 20*time.Millisecond), errAppReadSkipped)
-
 	// A read that waits gets the slot another gives back.
 	got := waitingSlot(t, p, ctx, "a")
 	p.release("a")
 	must.NoError(t, <-got)
 
-	for range appScrapeJobConcurrency {
+	for range appScrapeConcurrency {
 		p.release("a")
-	}
-	for range appScrapeConcurrency - appScrapeJobConcurrency {
-		p.release("b")
 	}
 	held, waiting, jobs := slotCounts(p)
 	must.Eq(t, 0, held)
@@ -158,17 +151,17 @@ func TestAppReadSlots_FewestReadsOfTheJobFirst(t *testing.T) {
 
 	p := newAppReadSlots()
 	ctx := context.Background()
-	for _, job := range []string{"a", "a", "a", "a", "b", "b", "b", "d"} {
+	for _, job := range []string{"a", "a", "a", "a", "a", "a", "a", "d"} {
 		must.NoError(t, p.acquire(ctx, job, time.Hour))
 	}
 
-	// Two reads of b wait before one of c does.
-	b1 := waitingSlot(t, p, ctx, "b")
-	b2 := waitingSlot(t, p, ctx, "b")
+	// Two reads of a wait before one of c does.
+	a1 := waitingSlot(t, p, ctx, "a")
+	a2 := waitingSlot(t, p, ctx, "a")
 	c := waitingSlot(t, p, ctx, "c")
 
-	// The free slot goes to c, which runs no read, not to b, which waits
-	// longer and runs three.
+	// The free slot goes to c, which runs no read, not to a, which waits
+	// longer and runs seven.
 	p.release("d")
 	must.NoError(t, <-c)
 	_, waiting, _ := slotCounts(p)
@@ -176,19 +169,20 @@ func TestAppReadSlots_FewestReadsOfTheJobFirst(t *testing.T) {
 
 	// Among the reads of one job the one that waits longest is next.
 	p.release("a")
-	must.NoError(t, <-b1)
+	must.NoError(t, <-a1)
 	select {
-	case err := <-b2:
-		t.Fatalf("the second read of b got a slot over the cap of its job: %v", err)
+	case err := <-a2:
+		t.Fatalf("the second read of a got a slot when none was free: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	// b is at its cap: its read waits though a slot is free.
-	p.release("a")
-	held, _, _ := slotCounts(p)
-	must.Eq(t, appScrapeConcurrency-1, held)
-	p.release("b")
-	must.NoError(t, <-b2)
+	// No read of another job waits: a takes the slot c gives back.
+	p.release("c")
+	must.NoError(t, <-a2)
+	held, waiting, jobs := slotCounts(p)
+	must.Eq(t, appScrapeConcurrency, held)
+	must.Eq(t, 0, waiting)
+	must.Eq(t, 1, jobs)
 }
 
 func TestAppScrapes_OneReadPerInterval(t *testing.T) {
@@ -488,20 +482,26 @@ func TestAppScrapes_ReadWithoutSlotIsSkipped(t *testing.T) {
 	waitFor(t, func() bool { return appGroup(t, agg) != nil })
 }
 
-// The allocations of one job whose endpoints never answer do not hold every
-// slot: the read of another job starts at once.
-func TestAppScrapes_OneJobLeavesSlotsToOthers(t *testing.T) {
+// The allocations of one job whose endpoints never answer take the slots that
+// are free, but not for long from the others: the read of another job gets
+// the next slot that comes free, before the reads of the job that wait longer.
+func TestAppScrapes_OtherJobGetsNextFreeSlot(t *testing.T) {
 	ci.Parallel(t)
 
-	var hung, reads atomic.Int32
+	token := make(chan struct{})
+	var hung, reads, hungAtRead atomic.Int32
 	read := func(ctx context.Context, tgt appmetrics.Target) (map[string]appmetrics.Reading, error) {
 		if isAppAllocTarget(tgt) {
+			hungAtRead.Store(hung.Load())
 			reads.Add(1)
 			return map[string]appmetrics.Reading{"queue": {Value: 1}}, nil
 		}
 		hung.Add(1)
-		<-ctx.Done()
-		return nil, ctx.Err()
+		select {
+		case <-token:
+		case <-ctx.Done():
+		}
+		return nil, errors.New("hung")
 	}
 	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
 	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
@@ -509,17 +509,28 @@ func TestAppScrapes_OneJobLeavesSlotsToOthers(t *testing.T) {
 	defer a.wg.Wait()
 	defer cancel()
 
+	// No other job waits: the job uses every slot, and 12 of its reads wait.
 	for i := range 20 {
 		other := appAllocOf("hung", 9200+i, time.Hour)
 		a.observe(ctx, other, appState(other), time.Hour)
 	}
-	waitFor(t, func() bool { return hung.Load() >= appScrapeConcurrency/2 })
-	time.Sleep(100 * time.Millisecond)
-	must.Eq(t, appScrapeConcurrency/2, int(hung.Load()))
+	waitFor(t, func() bool {
+		_, waiting, _ := slotCounts(a.slots)
+		return hung.Load() == appScrapeConcurrency && waiting == 20-appScrapeConcurrency
+	})
 
 	alloc := appAlloc(time.Hour)
 	a.observe(ctx, alloc, appState(alloc), time.Hour)
+	waitFor(t, func() bool {
+		_, waiting, _ := slotCounts(a.slots)
+		return waiting == 20-appScrapeConcurrency+1
+	})
+	must.Eq(t, 0, int(reads.Load()))
+
+	// One read of the job ends: the slot goes to the other job.
+	token <- struct{}{}
 	waitFor(t, func() bool { return reads.Load() == 1 })
+	must.Eq(t, appScrapeConcurrency, int(hungAtRead.Load()))
 }
 
 // A name the application gave with a sample that cannot be read has no value,
