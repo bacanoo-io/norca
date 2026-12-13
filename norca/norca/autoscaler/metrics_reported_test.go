@@ -682,3 +682,50 @@ func TestAutoscaler_ReportedTTLMaxReload(t *testing.T) {
 	must.True(t, r == a.runner.Load(), must.Sprint("the run is not restarted for the maximum"))
 	must.NoError(t, query())
 }
+
+// An instant query of a reported value reads the bucket of the newest report,
+// as an instant query of the other metrics reads the latest bucket: it is not
+// the average of every report of the time to live.
+func TestUsageCollector_ReportedInstantIsNewestReport(t *testing.T) {
+	ci.Parallel(t)
+
+	start := time.Unix(1_700_000_000, 0)
+	clock := &fakeClock{now: start}
+	c := newUsageCollector()
+	c.setActive(true, 10*time.Minute, start)
+	apm := reportedAPM(c, clock, 10*time.Second)
+	instant := func(at time.Time) (float64, error) {
+		ms, err := apm.Query("reported.queue_depth", sdk.TimeRange{From: at, To: at})
+		if err != nil {
+			return 0, err
+		}
+		return ms[0].Value, nil
+	}
+
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 900}))
+	clock.Advance(time.Minute)
+	c.recordReported(clock.Now(), reportedMsg("api", clock.Now(), 5*time.Minute, map[string]float64{"queue_depth": 100}))
+	clock.Advance(2 * time.Minute)
+
+	v, err := instant(clock.Now())
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+
+	// An instant between the two reports reads the report before it.
+	v, err = instant(start.Add(30 * time.Second))
+	must.NoError(t, err)
+	must.Eq(t, 900.0, v)
+
+	// An instant before the first report has no value.
+	_, err = instant(start.Add(-time.Minute))
+	must.ErrorIs(t, err, errNoReportedValue)
+
+	// The newest report is read until its time to live ends.
+	clock.Advance(3*time.Minute - time.Second)
+	v, err = instant(clock.Now())
+	must.NoError(t, err)
+	must.Eq(t, 100.0, v)
+	clock.Advance(time.Second)
+	_, err = instant(clock.Now())
+	must.ErrorIs(t, err, errNoReportedValue)
+}

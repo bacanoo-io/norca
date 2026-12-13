@@ -268,8 +268,10 @@ func (gu *groupUsage) dropStaleReported(cutoff int64) {
 // is not there. The time to live is that of the report, or three evaluation
 // intervals of the policy that asks, at most ttlMax and the window. A range
 // that ends after the newest report holds that report, also when it starts
-// later: the value is current until its time to live ends. It does not wait
-// for a full window: a reported value is valid from its first report.
+// later: the value is current until its time to live ends. An instant query
+// (from is not before to) reads the bucket of the newest report that is not
+// after to. It does not wait for a full window: a reported value is valid
+// from its first report.
 func (c *usageCollector) queryReported(now time.Time, key targetKey, name string, evalInterval, ttlMax time.Duration, from, to time.Time) (usageAggregate, error) {
 	c.l.Lock()
 	defer c.l.Unlock()
@@ -295,30 +297,49 @@ func (c *usageCollector) queryReported(now time.Time, key targetKey, name string
 		// The window ended before the value was current: it is expired.
 		return usageAggregate{}, errNoReportedValue
 	}
-	if from.Before(oldest) || !from.Before(to) {
+	instant := !from.Before(to)
+	if from.Before(oldest) || instant {
 		from = oldest
 	}
 
 	fromNano, toNano := c.rangeLocked(now, from, to)
-	// The newest report is current until its time to live ends, however short
-	// the window of the query is: a window that ends after that report reaches
-	// back to its bucket. Without this a value reported less often than the
-	// window is long would be missing between its reports.
-	if newest, ok := ring.newestStart(); ok && newest <= toNano && newest < fromNano {
+	width := int64(c.bucketWidth)
+	newest, ok := ring.newestStart(math.MaxInt64)
+	if !ok {
+		return usageAggregate{}, errNoReportedValue
+	}
+	switch {
+	case instant:
+		// The value at an instant is that of the newest report by then, as
+		// an instant query of the other metrics reads the latest bucket.
+		// That report is current when it is the newest of all, or when its
+		// bucket is within the time to live.
+		at, ok := ring.newestStart(toNano)
+		if !ok || (at != newest && at+width <= fromNano) {
+			return usageAggregate{}, errNoReportedValue
+		}
+		fromNano, toNano = at, at
+	case newest <= toNano && newest < fromNano:
+		// The newest report is current until its time to live ends, however
+		// short the window of the query is: a window that ends after that
+		// report reaches back to its bucket. Without this a value reported
+		// less often than the window is long would be missing between its
+		// reports.
 		fromNano = newest
 	}
-	agg, ok := ring.aggregate(fromNano, toNano, int64(c.bucketWidth))
+	agg, ok := ring.aggregate(fromNano, toNano, width)
 	if !ok {
 		return usageAggregate{}, errNoReportedValue
 	}
 	return agg, nil
 }
 
-// newestStart returns the start of the newest bucket that holds a value (Unix
-// nanoseconds); ok is false for a ring without one.
-func (r *valueRing) newestStart() (start int64, ok bool) {
+// newestStart returns the start of the newest bucket that holds a value and
+// does not start after until (Unix nanoseconds); ok is false for a ring
+// without one.
+func (r *valueRing) newestStart(until int64) (start int64, ok bool) {
 	for i := range r.buckets {
-		if b := &r.buckets[i]; b.weight > 0 && b.start > start {
+		if b := &r.buckets[i]; b.weight > 0 && b.start <= until && b.start > start {
 			start, ok = b.start, true
 		}
 	}
