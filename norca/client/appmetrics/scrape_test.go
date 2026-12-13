@@ -180,3 +180,32 @@ func TestScraper_IgnoresProxy(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1.0, got["queue_depth"].Value)
 }
+
+func TestScraper_HugeHeaderFails(t *testing.T) {
+	headerLen := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Padding", strings.Repeat("a", headerLen))
+		_, _ = w.Write([]byte("queue_depth 1\n"))
+	}))
+	defer srv.Close()
+	tgt := Target{
+		URL: srv.URL, Format: structs.AppMetricsFormatPrometheus,
+		Include: map[string]struct{}{"queue_depth": {}},
+	}
+
+	// The headers of an ordinary response fit.
+	headerLen = 2 << 10
+	got, err := NewScraper(time.Second).Read(context.Background(), tgt)
+	require.NoError(t, err)
+	require.Equal(t, 1.0, got["queue_depth"].Value)
+
+	// A megabyte of headers is refused, like a body over the limit.
+	headerLen = 1 << 20
+	got, err = NewScraper(time.Second).Read(context.Background(), tgt)
+	require.Error(t, err)
+	require.Nil(t, got)
+
+	tr, ok := NewScraper(time.Second).client.Transport.(*http.Transport)
+	require.True(t, ok)
+	require.Equal(t, int64(maxResponseHeaderLen), tr.MaxResponseHeaderBytes)
+}

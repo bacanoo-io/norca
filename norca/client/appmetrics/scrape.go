@@ -90,11 +90,15 @@ func TargetFor(alloc *structs.Allocation, status *structs.AllocNetworkStatus, m 
 }
 
 // Scraper reads application endpoints over plain HTTP. It follows no proxy
-// and no redirect, bounds the time and the size of a read, and is safe for
-// concurrent use.
+// and no redirect, bounds the time and the size (headers and body) of a read,
+// and is safe for concurrent use.
 type Scraper struct {
 	client *http.Client
 }
+
+// maxResponseHeaderLen bounds the status line and the headers of a response;
+// the body has its own bound, structs.AppMetricsMaxBody.
+const maxResponseHeaderLen = 16 << 10
 
 // defaultReadTimeout bounds a read when the caller gives no positive timeout.
 const defaultReadTimeout = 5 * time.Second
@@ -106,13 +110,14 @@ func NewScraper(timeout time.Duration) *Scraper {
 		timeout = defaultReadTimeout
 	}
 	tr := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: timeout}).DialContext,
-		ResponseHeaderTimeout: timeout,
-		MaxIdleConns:          32,
-		MaxIdleConnsPerHost:   2,
-		IdleConnTimeout:       30 * time.Second,
-		DisableCompression:    true,
+		Proxy:                  nil,
+		DialContext:            (&net.Dialer{Timeout: timeout}).DialContext,
+		ResponseHeaderTimeout:  timeout,
+		MaxResponseHeaderBytes: maxResponseHeaderLen,
+		MaxIdleConns:           32,
+		MaxIdleConnsPerHost:    2,
+		IdleConnTimeout:        30 * time.Second,
+		DisableCompression:     true,
 	}
 	return &Scraper{client: &http.Client{
 		Transport: tr,
@@ -124,8 +129,8 @@ func NewScraper(timeout time.Duration) *Scraper {
 }
 
 // Read fetches the target and returns the values it declares. A non-2xx
-// status, a redirect, a body over structs.AppMetricsMaxBody bytes and a
-// timeout are errors. The body is never logged or returned in an error.
+// status, a redirect, headers over maxResponseHeaderLen bytes, a body over
+// structs.AppMetricsMaxBody bytes and a timeout are errors. The body is never logged or returned in an error.
 func (s *Scraper) Read(ctx context.Context, t Target) (map[string]Reading, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.URL, nil)
 	if err != nil {
