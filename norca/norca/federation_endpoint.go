@@ -1187,7 +1187,8 @@ func (w federationWrite) warnf(format string, args ...any) {
 		w.warn(msg)
 	}
 	if w.logger != nil {
-		w.logger.Warn(msg, "object_name", w.pointer.Object)
+		w.logger.Warn("the version is published with a warning for the publisher",
+			"object_name", w.pointer.Object, "warning", msg)
 	}
 }
 
