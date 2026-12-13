@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,115 @@ func appGroup(t *testing.T, agg *allocrunner.TaskGroupUsageAggregator) *structs.
 	}
 	must.Len(t, 1, groups)
 	return groups[0]
+}
+
+// waitingSlot starts an acquire of a slot for job and returns its result once
+// the read is in the queue or has its slot.
+func waitingSlot(t *testing.T, p *appReadSlots, ctx context.Context, job string) <-chan error {
+	t.Helper()
+	p.mu.Lock()
+	before := len(p.waiting) + p.held
+	p.mu.Unlock()
+	done := make(chan error, 1)
+	go func() { done <- p.acquire(ctx, job, time.Hour) }()
+	waitFor(t, func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.waiting)+p.held == before+1
+	})
+	return done
+}
+
+// slotCounts returns the slots in use, the reads that wait and the jobs that
+// hold a slot.
+func slotCounts(p *appReadSlots) (held, waiting, jobs int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.held, len(p.waiting), len(p.perJob)
+}
+
+func TestAppReadSlots_JobCapAndBound(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newAppReadSlots()
+	ctx := context.Background()
+	for range appScrapeJobConcurrency {
+		must.NoError(t, p.acquire(ctx, "a", time.Hour))
+	}
+
+	// One more read of the job waits and gives up at its bound, and leaves
+	// nothing behind.
+	must.ErrorIs(t, p.acquire(ctx, "a", 20*time.Millisecond), errAppReadSkipped)
+	held, waiting, _ := slotCounts(p)
+	must.Eq(t, 0, waiting)
+	must.Eq(t, appScrapeJobConcurrency, held)
+
+	// A read whose context ends stops waiting.
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	must.ErrorIs(t, p.acquire(canceled, "a", time.Hour), context.Canceled)
+	_, waiting, _ = slotCounts(p)
+	must.Eq(t, 0, waiting)
+
+	// The other jobs take the rest of the slots at once.
+	for range appScrapeConcurrency - appScrapeJobConcurrency {
+		must.NoError(t, p.acquire(ctx, "b", 0))
+	}
+	must.ErrorIs(t, p.acquire(ctx, "c", 20*time.Millisecond), errAppReadSkipped)
+
+	// A read that waits gets the slot another gives back.
+	got := waitingSlot(t, p, ctx, "a")
+	p.release("a")
+	must.NoError(t, <-got)
+
+	for range appScrapeJobConcurrency {
+		p.release("a")
+	}
+	for range appScrapeConcurrency - appScrapeJobConcurrency {
+		p.release("b")
+	}
+	held, waiting, jobs := slotCounts(p)
+	must.Eq(t, 0, held)
+	must.Eq(t, 0, waiting)
+	must.Eq(t, 0, jobs)
+}
+
+func TestAppReadSlots_FewestReadsOfTheJobFirst(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newAppReadSlots()
+	ctx := context.Background()
+	for _, job := range []string{"a", "a", "a", "a", "b", "b", "b", "d"} {
+		must.NoError(t, p.acquire(ctx, job, time.Hour))
+	}
+
+	// Two reads of b wait before one of c does.
+	b1 := waitingSlot(t, p, ctx, "b")
+	b2 := waitingSlot(t, p, ctx, "b")
+	c := waitingSlot(t, p, ctx, "c")
+
+	// The free slot goes to c, which runs no read, not to b, which waits
+	// longer and runs three.
+	p.release("d")
+	must.NoError(t, <-c)
+	_, waiting, _ := slotCounts(p)
+	must.Eq(t, 2, waiting)
+
+	// Among the reads of one job the one that waits longest is next.
+	p.release("a")
+	must.NoError(t, <-b1)
+	select {
+	case err := <-b2:
+		t.Fatalf("the second read of b got a slot over the cap of its job: %v", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// b is at its cap: its read waits though a slot is free.
+	p.release("a")
+	held, _, _ := slotCounts(p)
+	must.Eq(t, appScrapeConcurrency-1, held)
+	p.release("b")
+	must.NoError(t, <-b2)
 }
 
 func TestAppScrapes_OneReadPerInterval(t *testing.T) {
@@ -207,37 +317,240 @@ func TestAppScrapes_ReadValueReachesAggregator(t *testing.T) {
 	must.Eq(t, 7, g.App["queue"].Avg)
 }
 
-// A counter's rate is taken over the time between two reads as they were
-// taken, not as they were scheduled: a read that waited (on the semaphore or
-// a slow endpoint) is not divided by the shorter scheduled interval.
-func TestAppScrapes_CounterRateUsesReadTime(t *testing.T) {
+// appAllocOf returns an allocation of the job whose endpoint is on port, so
+// a fake read tells the allocations apart by the URL of the target.
+func appAllocOf(job string, port int, interval time.Duration) *structs.Allocation {
+	alloc := appAlloc(interval)
+	alloc.JobID, alloc.Job.ID = job, job
+	alloc.AllocatedResources.Shared.Ports[0].Value = port
+	return alloc
+}
+
+// isAppAllocTarget reports whether tgt is the endpoint of an allocation made
+// by appAlloc, not by appAllocOf with another port.
+func isAppAllocTarget(tgt appmetrics.Target) bool {
+	return strings.Contains(tgt.URL, ":9100/")
+}
+
+// syncBuffer is a log output that is read while reads still write to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+// lines counts the log lines of the level that hold text.
+func (b *syncBuffer) lines(level, text string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, line := range strings.Split(b.buf.String(), "\n") {
+		if strings.Contains(line, "["+level+"]") && strings.Contains(line, text) {
+			n++
+		}
+	}
+	return n
+}
+
+// The time of a read is when it starts, however long it waited for a slot
+// after it was scheduled: a counter's rate is taken over the time between the
+// starts of two reads, and the next read is due an interval after the start.
+func TestAppScrapes_ReadTimeIsItsStart(t *testing.T) {
 	ci.Parallel(t)
 
 	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
-	var reads atomic.Int32
-	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
-		if reads.Add(1) == 1 {
-			return map[string]appmetrics.Reading{"queue": {Value: 0, Counter: true}}, nil
+	token := make(chan struct{})
+	var hung, reads atomic.Int32
+	read := func(ctx context.Context, tgt appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		if !isAppAllocTarget(tgt) {
+			hung.Add(1)
+			select {
+			case <-token:
+			case <-ctx.Done():
+			}
+			return nil, errors.New("hung")
 		}
-		// The second read is taken 3s after it was scheduled.
-		clock.advance(3 * time.Second)
-		return map[string]appmetrics.Reading{"queue": {Value: 40, Counter: true}}, nil
+		n := reads.Add(1)
+		return map[string]appmetrics.Reading{"queue": {Value: float64(130 * (n - 1)), Counter: true}}, nil
 	}
 	agg := allocrunner.NewTaskGroupUsageAggregator()
 	a := newAppScrapes(read, agg, clock.now)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.wg.Wait()
+	defer cancel()
 
-	alloc := appAlloc(time.Second)
-	a.observe(context.Background(), alloc, appState(alloc), time.Second)
-	a.wg.Wait()
+	alloc := appAlloc(10 * time.Second)
+	a.observe(ctx, alloc, appState(alloc), time.Minute)
+	waitFor(t, func() bool { return reads.Load() == 1 })
 	must.Nil(t, appGroup(t, agg), must.Sprint("a counter has no rate on its first read"))
 
-	clock.advance(time.Second)
-	a.observe(context.Background(), alloc, appState(alloc), time.Second)
-	a.wg.Wait()
+	// The endpoints of two other jobs hang and hold every slot.
+	for i := range appScrapeConcurrency {
+		other := appAllocOf(fmt.Sprintf("hung-%d", i%2), 9200+i, time.Hour)
+		a.observe(ctx, other, appState(other), time.Hour)
+	}
+	waitFor(t, func() bool { return hung.Load() == appScrapeConcurrency })
+
+	// The second read is scheduled 10s after the first and gets a slot 3s
+	// later.
+	clock.advance(10 * time.Second)
+	waitFor(t, func() bool {
+		a.observe(ctx, alloc, appState(alloc), time.Minute)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.allocs[alloc.ID].inFlight
+	})
+	time.Sleep(50 * time.Millisecond)
+	must.Eq(t, 1, int(reads.Load()))
+	clock.advance(3 * time.Second)
+	token <- struct{}{}
+
+	var g *structs.TaskGroupUsage
+	waitFor(t, func() bool {
+		g = appGroup(t, agg)
+		return g != nil
+	})
+	// 130 over the 13s between the starts of the reads.
+	must.Eq(t, 10, g.App["queue"].Avg)
+
+	// 11s after it was scheduled, 8s after it started: the next is not due.
+	clock.advance(8 * time.Second)
+	a.observe(ctx, alloc, appState(alloc), time.Minute)
+	time.Sleep(50 * time.Millisecond)
+	must.Eq(t, 2, int(reads.Load()))
+
+	clock.advance(2 * time.Second)
+	waitFor(t, func() bool {
+		a.observe(ctx, alloc, appState(alloc), time.Minute)
+		return reads.Load() == 3
+	})
+}
+
+// A read that gets no slot within its interval is skipped and told; it does
+// not wait on, behind the reads that hold the slots.
+func TestAppScrapes_ReadWithoutSlotIsSkipped(t *testing.T) {
+	ci.Parallel(t)
+
+	release := make(chan struct{})
+	var hung, reads atomic.Int32
+	read := func(ctx context.Context, tgt appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		if isAppAllocTarget(tgt) {
+			reads.Add(1)
+			return map[string]appmetrics.Reading{"queue": {Value: 1}}, nil
+		}
+		hung.Add(1)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, errors.New("hung")
+	}
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	a := newAppScrapes(read, agg, clock.now)
+	var logs syncBuffer
+	a.logger = hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Debug})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.wg.Wait()
+	defer cancel()
+
+	for i := range appScrapeConcurrency {
+		other := appAllocOf(fmt.Sprintf("hung-%d", i%2), 9200+i, time.Hour)
+		a.observe(ctx, other, appState(other), time.Hour)
+	}
+	waitFor(t, func() bool { return hung.Load() == appScrapeConcurrency })
+
+	alloc := appAlloc(50 * time.Millisecond)
+	a.observe(ctx, alloc, appState(alloc), time.Minute)
+	waitFor(t, func() bool { return logs.lines("WARN", "read skipped") == 1 })
+	must.Eq(t, 0, int(reads.Load()))
+
+	// A skipped read is due again at once, and its repeats are not told
+	// again at Warn.
+	waitFor(t, func() bool {
+		a.observe(ctx, alloc, appState(alloc), time.Minute)
+		return logs.lines("DEBUG", "read skipped") >= 1
+	})
+	must.Eq(t, 1, logs.lines("WARN", "read skipped"))
+	must.Eq(t, 0, int(reads.Load()))
+
+	// With a slot free it is read.
+	close(release)
+	waitFor(t, func() bool {
+		a.observe(ctx, alloc, appState(alloc), time.Minute)
+		return reads.Load() >= 1
+	})
+	waitFor(t, func() bool { return appGroup(t, agg) != nil })
+}
+
+// The allocations of one job whose endpoints never answer do not hold every
+// slot: the read of another job starts at once.
+func TestAppScrapes_OneJobLeavesSlotsToOthers(t *testing.T) {
+	ci.Parallel(t)
+
+	var hung, reads atomic.Int32
+	read := func(ctx context.Context, tgt appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		if isAppAllocTarget(tgt) {
+			reads.Add(1)
+			return map[string]appmetrics.Reading{"queue": {Value: 1}}, nil
+		}
+		hung.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, allocrunner.NewTaskGroupUsageAggregator(), clock.now)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer a.wg.Wait()
+	defer cancel()
+
+	for i := range 20 {
+		other := appAllocOf("hung", 9200+i, time.Hour)
+		a.observe(ctx, other, appState(other), time.Hour)
+	}
+	waitFor(t, func() bool { return hung.Load() >= appScrapeConcurrency/2 })
+	time.Sleep(100 * time.Millisecond)
+	must.Eq(t, appScrapeConcurrency/2, int(hung.Load()))
+
+	alloc := appAlloc(time.Hour)
+	a.observe(ctx, alloc, appState(alloc), time.Hour)
+	waitFor(t, func() bool { return reads.Load() == 1 })
+}
+
+// A name the application gave with a sample that cannot be read has no value,
+// and the operator is told which.
+func TestAppScrapes_UnreadableNameIsLogged(t *testing.T) {
+	ci.Parallel(t)
+
+	read := func(context.Context, appmetrics.Target) (map[string]appmetrics.Reading, error) {
+		return map[string]appmetrics.Reading{
+			"queue": {Unreadable: true},
+			"depth": {Value: 4},
+		}, nil
+	}
+	agg := allocrunner.NewTaskGroupUsageAggregator()
+	clock := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	a := newAppScrapes(read, agg, clock.now)
+	var logs syncBuffer
+	a.logger = hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Debug})
+
+	alloc := appAlloc(time.Second)
+	for range 3 {
+		a.observe(context.Background(), alloc, appState(alloc), time.Second)
+		a.wg.Wait()
+		clock.advance(time.Second)
+	}
+	must.Eq(t, 1, logs.lines("WARN", "cannot be read: queue"))
+	must.Eq(t, 2, logs.lines("DEBUG", "cannot be read: queue"))
 	g := appGroup(t, agg)
 	must.NotNil(t, g)
-	// 40 over the 4s between the reads, not over the 1s between the schedules.
-	must.Eq(t, 10, g.App["queue"].Avg)
+	must.Eq(t, 4, g.App["depth"].Avg)
+	must.MapNotContainsKey(t, g.App, "queue")
 }
 
 func TestAppScrapes_NoMetricsBlockNoRead(t *testing.T) {
