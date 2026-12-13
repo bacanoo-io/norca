@@ -60,7 +60,7 @@ func TestStore_IngestStreamDuplicates(t *testing.T) {
 	defer func() { must.NoError(t, s.Close()) }()
 	must.False(t, s.IngestStream(usage("api", 1, 30, 40), second, 8))
 	// A stream that was created again starts its sequences over.
-	s.StreamOpened(base)
+	s.StreamOpened(base.Add(time.Minute), 0)
 	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(3*time.Second), 1))
 	must.False(t, s.IngestStream(nil, base.Add(4*time.Second), 2))
 }
@@ -77,7 +77,7 @@ func TestStore_StreamOrderIsTheSequence(t *testing.T) {
 
 	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
 	created := base.Add(-time.Hour)
-	s.StreamOpened(created)
+	s.StreamOpened(created, 4)
 	must.True(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(10*time.Second), 5))
 	// The clock of the new stream leader is 6 seconds behind.
 	must.True(t, s.IngestReported(reportedMsg("api", queueDepth(7)), base.Add(4*time.Second), 6),
@@ -88,22 +88,76 @@ func TestStore_StreamOrderIsTheSequence(t *testing.T) {
 
 	// The same stream opened again (the consumer started again) keeps the
 	// position.
-	s.StreamOpened(created)
+	s.StreamOpened(created, 6)
 	must.False(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(10*time.Second), 5))
 
 	// The stream was created again: its first message is new, also with a
 	// publish time before the position in the old stream.
 	recreated := base.Add(-time.Minute)
-	s.StreamOpened(recreated)
+	s.StreamOpened(recreated, 0)
 	must.True(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(8*time.Second), 1))
 	must.NoError(t, s.Close())
 
 	// The position and its stream survive a restart.
 	s = openTest(t, cfg)
 	defer func() { must.NoError(t, s.Close()) }()
-	s.StreamOpened(recreated)
+	s.StreamOpened(recreated, 1)
 	must.False(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(8*time.Second), 1))
 	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(9*time.Second), 2))
+}
+
+// A stream can step back under the time it was created: a server that lost
+// the unsynced end of its file, or a stream restored from a backup, gives the
+// sequences after its last message to new messages. The position follows the
+// stream back, or these new messages would be skipped as redeliveries.
+func TestStore_StreamSteppedBack(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	created := base.Add(-time.Hour)
+	s.StreamOpened(created, 0)
+	for seq := uint64(1); seq <= 10; seq++ {
+		must.True(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(time.Duration(seq)*time.Second), seq))
+	}
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	// The stream lost its last three messages.
+	s.StreamOpened(created, 7)
+	must.False(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(7*time.Second), 7), must.Sprint("redelivery"))
+	must.True(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(20*time.Second), 8),
+		must.Sprint("a new message with a sequence the stream gave out before"))
+	must.False(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(20*time.Second), 8), must.Sprint("redelivery"))
+	must.Eq(t, 2, s.Status().DuplicateReports)
+}
+
+// A position saved without its stream (a series file written before the
+// stream was noted) is a position in the stream the store is told first: the
+// messages before it are redeliveries, not new.
+func TestStore_StreamPositionWithoutStream(t *testing.T) {
+	ci.Parallel(t)
+	cfg := testConfig(t.TempDir())
+	s := openTest(t, cfg)
+
+	base := time.Now().Add(-time.Hour).Truncate(30 * time.Second)
+	must.True(t, s.IngestStream(usage("api", 1, 10, 20), base.Add(time.Second), 7))
+	must.True(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(2*time.Second), 8))
+	must.NoError(t, s.Close())
+
+	s = openTest(t, cfg)
+	defer func() { must.NoError(t, s.Close()) }()
+	created := base.Add(-time.Hour)
+	s.StreamOpened(created, 20)
+	must.False(t, s.IngestStream(usage("api", 1, 30, 40), base.Add(2*time.Second), 8),
+		must.Sprint("a message before the saved position is a redelivery"))
+	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(3*time.Second), 9))
+
+	// The stream is noted now: another one starts the position over.
+	s.StreamOpened(created.Add(time.Minute), 30)
+	must.True(t, s.IngestStream(usage("api", 1, 50, 60), base.Add(4*time.Second), 9))
 }
 
 // TestStore_Coalesce checks the weighted averages and the maxima of the

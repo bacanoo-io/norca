@@ -145,7 +145,8 @@ type Store struct {
 	// streamID and streamSeq are the position in the stream of the reports,
 	// saved with the series: the stream by the time it was created (Unix
 	// nanoseconds, 0 when not told, see StreamOpened) and the sequence of the
-	// newest message taken from it. A message of that stream at or before
+	// newest message taken from it, at most that of the last message the
+	// stream had when it was opened. A message of that stream at or before
 	// the sequence is a redelivery.
 	streamID  int64
 	streamSeq uint64
@@ -279,19 +280,29 @@ func (s *Store) IngestStream(report *structs.TaskGroupUsageReport, at time.Time,
 }
 
 // StreamOpened tells the store which stream the messages of IngestStream and
-// IngestReported are read from, by the time the stream was created; the reader
+// IngestReported are read from: the time the stream was created, and the
+// sequence of its last message (lastSeq) as the reader found it; the reader
 // calls it before it reads. A stream that was created again starts its
 // sequences over: when created is not the time of the stream the position is
 // in, the position starts over too, so the messages of the new stream are not
-// taken for redeliveries.
-func (s *Store) StreamOpened(created time.Time) {
+// taken for redeliveries. A position without a stream (a series file written
+// before the stream was noted, or messages taken before the first call) is
+// kept and counts as one in the stream told. The position is never past
+// lastSeq: a stream can lose its last messages with its time unchanged (a
+// server that lost the unsynced end of its file after a power loss, a stream
+// restored from a backup) and gives their sequences to new messages.
+func (s *Store) StreamOpened(created time.Time, lastSeq uint64) {
 	id := created.UnixNano()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id == s.streamID {
+	seq := min(s.streamSeq, lastSeq)
+	if id != s.streamID && s.streamID != 0 {
+		seq = 0
+	}
+	if id == s.streamID && seq == s.streamSeq {
 		return
 	}
-	s.streamID, s.streamSeq = id, 0
+	s.streamID, s.streamSeq = id, seq
 	s.seriesDirty = true
 }
 

@@ -100,7 +100,8 @@ func (s *Server) ensureTelemetryStream(ctx context.Context, js jetstream.JetStre
 // A report is acknowledged once it is handled; a report whose acknowledgement
 // was lost comes again, and the metrics store takes it once: it orders the
 // messages by their stream sequence, within the stream it is told here (a
-// stream that was created again starts its sequences over).
+// stream that was created again starts its sequences over, and one that lost
+// its last messages gives their sequences out again).
 func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) error {
 	name := bus.TelemetryStreamName(s.config.Region)
 	var stream jetstream.Stream
@@ -122,7 +123,10 @@ func (s *Server) consumeTelemetry(ctx context.Context, js jetstream.JetStream) e
 	}
 
 	if s.metricsStore != nil {
-		s.metricsStore.StreamOpened(stream.CachedInfo().Created)
+		// The information is that of the lookup above: the stream has no
+		// message after its last sequence that this server could have taken.
+		info := stream.CachedInfo()
+		s.metricsStore.StreamOpened(info.Created, info.State.LastSeq)
 	}
 
 	consumer, err := js.CreateOrUpdateConsumer(ctx, name, jetstream.ConsumerConfig{
