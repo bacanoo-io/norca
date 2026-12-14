@@ -27,9 +27,8 @@ module('Unit | Adapter | Job', function (hooks) {
 
     this.server = startMirage(this.owner);
 
-    this.initializeUI = async ({ region, namespace } = {}) => {
+    this.initializeUI = async ({ namespace } = {}) => {
       if (namespace) window.localStorage.nomadActiveNamespace = namespace;
-      if (region) window.localStorage.nomadActiveRegion = region;
 
       this.server.create('namespace');
       this.server.create('namespace', { id: 'some-namespace' });
@@ -38,17 +37,11 @@ module('Unit | Adapter | Job', function (hooks) {
       this.server.create('job', { id: 'job-1', namespaceId: 'default' });
       this.server.create('job', { id: 'job-2', namespaceId: 'some-namespace' });
 
-      this.server.create('region', { id: 'region-1' });
-      this.server.create('region', { id: 'region-2' });
-
       this.system = this.owner.lookup('service:system');
 
-      // Namespace, default region, and all regions are requests that all
-      // job requests depend on. Fetching them ahead of time means testing
+      // Namespaces are requests that all job requests depend on. Fetching them ahead of time means testing
       // job adapter behavior in isolation.
       await this.system.get('namespaces');
-      this.system.get('shouldIncludeRegion');
-      await this.system.get('defaultRegion');
 
       // Reset the handledRequests array to avoid accounting for this
       // namespaces request everywhere.
@@ -424,7 +417,7 @@ module('Unit | Adapter | Job', function (hooks) {
     });
   });
 
-  test('when there is no region set, requests are made without the region query param', async function (assert) {
+  test('requests name no region', async function (assert) {
     await this.initializeUI();
 
     const { pretender } = this.server;
@@ -442,176 +435,6 @@ module('Unit | Adapter | Job', function (hooks) {
       [`/v1/job/${jobName}`, '/v1/jobs'],
       'No requests include the region query param'
     );
-  });
-
-  test('when there is a region set, requests are made with the region query param', async function (assert) {
-    const region = 'region-2';
-
-    await this.initializeUI({ region });
-
-    const { pretender } = this.server;
-    const jobName = 'job-1';
-    const jobNamespace = 'default';
-    const jobId = JSON.stringify([jobName, jobNamespace]);
-
-    await settled();
-    this.subject().findRecord(null, { modelName: 'job' }, jobId);
-    this.subject().findAll(null, { modelName: 'job' }, null);
-    await settled();
-
-    assert.deepEqual(
-      pretender.handledRequests.mapBy('url'),
-      [`/v1/job/${jobName}?region=${region}`, `/v1/jobs?region=${region}`],
-      'Requests include the region query param'
-    );
-  });
-
-  test('when the region is set to the default region, requests are made without the region query param', async function (assert) {
-    await this.initializeUI({ region: 'region-1' });
-
-    const { pretender } = this.server;
-    const jobName = 'job-1';
-    const jobNamespace = 'default';
-    const jobId = JSON.stringify([jobName, jobNamespace]);
-
-    await settled();
-    this.subject().findRecord(null, { modelName: 'job' }, jobId);
-    this.subject().findAll(null, { modelName: 'job' }, null);
-    await settled();
-
-    assert.deepEqual(
-      pretender.handledRequests.mapBy('url'),
-      [`/v1/job/${jobName}`, '/v1/jobs'],
-      'No requests include the region query param'
-    );
-  });
-
-  test('fetchRawDefinition requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-
-    await this.subject().fetchRawDefinition(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/job/${job.plainId}?region=${region}`);
-    assert.equal(request.method, 'GET');
-  });
-
-  test('forcePeriodic requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-    job.set('periodic', true);
-
-    await this.subject().forcePeriodic(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(
-      request.url,
-      `/v1/job/${job.plainId}/periodic/force?region=${region}`
-    );
-    assert.equal(request.method, 'POST');
-  });
-
-  test('stop requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-
-    await this.subject().stop(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/job/${job.plainId}?region=${region}`);
-    assert.equal(request.method, 'DELETE');
-  });
-
-  test('purge requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-
-    await this.subject().purge(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(
-      request.url,
-      `/v1/job/${job.plainId}?purge=true&region=${region}`
-    );
-    assert.equal(request.method, 'DELETE');
-  });
-
-  test('parse requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    await this.initializeUI({ region });
-
-    await this.subject().parse('job "name-goes-here" {');
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/jobs/parse?namespace=*&region=${region}`);
-    assert.equal(request.method, 'POST');
-    assert.deepEqual(JSON.parse(request.requestBody), {
-      JobHCL: 'job "name-goes-here" {',
-      Canonicalize: true,
-    });
-  });
-
-  test('plan requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-    job.set('_newDefinitionJSON', {});
-
-    await this.subject().plan(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/job/${job.plainId}/plan?region=${region}`);
-    assert.equal(request.method, 'POST');
-  });
-
-  test('run requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-    job.set('_newDefinitionJSON', {});
-
-    await this.subject().run(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/jobs?region=${region}`);
-    assert.equal(request.method, 'POST');
-  });
-
-  test('update requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-    job.set('_newDefinitionJSON', {});
-
-    await this.subject().update(job);
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/job/${job.plainId}?region=${region}`);
-    assert.equal(request.method, 'POST');
-  });
-
-  test('scale requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-
-    await this.subject().scale(job, 'group-1', 5, 'Reason: a test');
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(request.url, `/v1/job/${job.plainId}/scale?region=${region}`);
-    assert.equal(request.method, 'POST');
-  });
-
-  test('dispatch requests include the activeRegion', async function (assert) {
-    const region = 'region-2';
-    const job = await this.initializeWithJob({ region });
-    job.set('parameterized', true);
-
-    await this.subject().dispatch(job, {}, '');
-
-    const request = this.server.pretender.handledRequests[0];
-    assert.equal(
-      request.url,
-      `/v1/job/${job.plainId}/dispatch?region=${region}`
-    );
-    assert.equal(request.method, 'POST');
   });
 
   module('#fetchRawSpecification', function () {

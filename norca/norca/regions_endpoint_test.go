@@ -10,44 +10,31 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/shoenig/test/must"
 )
 
-func TestRegionList(t *testing.T) {
+// The regions are the own region only: every region is its own cluster, and
+// a server knows no other.
+func TestRegions_OwnOnly(t *testing.T) {
 	ci.Parallel(t)
 
-	// Make the servers
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
 		c.Region = "region1"
 	})
 	defer cleanupS1()
-	codec := rpcClient(t, s1)
-
 	s2, cleanupS2 := TestServer(t, func(c *Config) {
 		c.Region = "region2"
 	})
 	defer cleanupS2()
 
-	// Join the servers
-	s2Addr := fmt.Sprintf("127.0.0.1:%d",
-		s2.config.SerfConfig.MemberlistConfig.BindPort)
-	if n, err := s1.Join([]string{s2Addr}); err != nil || n != 1 {
-		t.Fatalf("Failed joining: %v (%d joined)", err, n)
-	}
+	// The join fails: the servers of another region are refused.
+	_, err := s1.Join([]string{fmt.Sprintf("127.0.0.1:%d", s2.config.SerfConfig.MemberlistConfig.BindPort)})
+	must.Error(t, err)
 
-	// Query the regions list
-	testutil.WaitForResult(func() (bool, error) {
-		var arg structs.GenericRequest
+	for _, s := range []*Server{s1, s2} {
 		var out []string
-		if err := msgpackrpc.CallWithCodec(codec, "Region.List", &arg, &out); err != nil {
-			t.Fatalf("err: %v", err)
-		}
-		if len(out) != 2 || out[0] != "region1" || out[1] != "region2" {
-			t.Fatalf("unexpected regions: %v", out)
-		}
-		return true, nil
-	}, func(err error) {
-		t.Fatalf("err: %v", err)
-	})
+		must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Region.List", &structs.GenericRequest{}, &out))
+		must.Eq(t, []string{s.Region()}, out)
+	}
 }

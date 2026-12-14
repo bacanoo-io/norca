@@ -42,7 +42,6 @@ import {
  */
 export default class ObjectsDetail extends Component {
   @service token;
-  @service system;
   @service eventStream;
   @service router;
   @service notifications;
@@ -85,10 +84,6 @@ export default class ObjectsDetail extends Component {
   async saved() {
     this.editing = false;
     await this.load();
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
   }
 
   get ref() {
@@ -290,19 +285,19 @@ export default class ObjectsDetail extends Component {
   async load() {
     try {
       const [object, kind] = await Promise.all([
-        getObject(this.token, this.region, this.ref),
-        getKind(this.token, this.region, this.args.group, this.args.kind)
+        getObject(this.token, this.ref),
+        getKind(this.token, this.args.group, this.args.kind)
           .then((r) => r.body)
           .catch(() => null),
       ]);
       this.object = object.body;
       this.kind = kind;
       const [events, scale] = await Promise.all([
-        objectEvents(this.token, this.region, this.ref)
+        objectEvents(this.token, this.ref)
           .then((r) => r.body || [])
           .catch(() => []),
         kind?.Scale
-          ? getScale(this.token, this.region, this.ref)
+          ? getScale(this.token, this.ref)
               .then((r) => r.body)
               .catch(() => null)
           : null,
@@ -333,14 +328,14 @@ export default class ObjectsDetail extends Component {
       namespace: parent.Namespace,
     };
     const [jobs, objects] = await Promise.all([
-      listOwnedJobs(this.token, this.region, ref)
+      listOwnedJobs(this.token, ref)
         .then((r) => r.body || [])
         .catch(() => null),
-      listKinds(this.token, this.region)
+      listKinds(this.token)
         .then(async ({ body }) => {
           const lists = await Promise.all(
             (body || []).map((k) =>
-              listObjects(this.token, this.region, k.Group, k.Kind, '*')
+              listObjects(this.token, k.Group, k.Kind, '*')
                 .then((r) => r.body || [])
                 .catch(() => [])
             )
@@ -380,7 +375,7 @@ export default class ObjectsDetail extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      const { body } = await deleteObject(this.token, this.region, this.ref, {
+      const { body } = await deleteObject(this.token, this.ref, {
         propagation: this.deletionMode,
         cas: this.object.ModifyIndex,
       });
@@ -418,11 +413,10 @@ export default class ObjectsDetail extends Component {
     }
   }
 
-  setup = modifier((element, [kindId, name, namespace, region]) => {
+  setup = modifier((element, [kindId, name, namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${kindId}/${name}`],
-      region,
       namespace: namespace || '*',
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),

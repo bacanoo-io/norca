@@ -49,81 +49,80 @@ export function mtlsMode(instances = []) {
   return [...modes].join(', ');
 }
 
-export function listServices(token, region, namespace) {
-  return apiRequest(token, '/v1/services', { params: { region, namespace } });
+export function listServices(token, namespace) {
+  return apiRequest(token, '/v1/services', { params: { namespace } });
 }
 
-export function serviceInstances(token, region, name, namespace) {
+export function serviceInstances(token, name, namespace) {
   return apiRequest(token, `/v1/service/${encodeURIComponent(name)}`, {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
 // External services: endpoints (an address) and domains (a DNS alias)
 // registered without a job.
-export function listExternalServices(token, region, namespace) {
+export function listExternalServices(token, namespace) {
   return apiRequest(token, '/v1/services/external', {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function saveExternalService(token, region, namespace, svc) {
+export function saveExternalService(token, namespace, svc) {
   return apiRequest(
     token,
     `/v1/service/external/${encodeURIComponent(svc.Name)}`,
-    { method: 'PUT', params: { region, namespace }, data: svc }
+    { method: 'PUT', params: { namespace }, data: svc }
   );
 }
 
 // The file form (HCL or JSON) of external services: parseExternalServices
 // returns { Items, Problems } (a file with errors is not an HTTP error), and
 // formatExternalServices the HCL text of items.
-export function parseExternalServices(token, region, namespace, text, json) {
+export function parseExternalServices(token, namespace, text, json) {
   return apiRequest(token, '/v1/service/external/parse', {
     method: 'POST',
-    params: { region, namespace },
+    params: { namespace },
     data: { Text: text, JSON: json || undefined },
   });
 }
 
-export function formatExternalServices(token, region, namespace, items) {
+export function formatExternalServices(token, namespace, items) {
   return apiRequest(token, '/v1/service/external/format', {
     method: 'POST',
-    params: { region, namespace },
+    params: { namespace },
     data: { Items: items },
   });
 }
 
-export function deleteExternalService(token, region, namespace, id) {
+export function deleteExternalService(token, namespace, id) {
   return apiRequest(token, `/v1/service/external/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function listNodes(token, region) {
-  return apiRequest(token, '/v1/nodes', { params: { region } });
+export function listNodes(token) {
+  return apiRequest(token, '/v1/nodes');
 }
 
-export function listIntentions(token, region, namespace) {
+export function listIntentions(token, namespace) {
   return apiRequest(token, '/v1/service-intentions', {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function saveIntention(token, region, intention) {
+export function saveIntention(token, intention) {
   return apiRequest(token, '/v1/service-intention', {
     method: 'PUT',
-    params: { region, namespace: intention.Namespace },
+    params: { namespace: intention.Namespace },
     data: intention,
   });
 }
 
-export function deleteIntention(token, region, i) {
+export function deleteIntention(token, i) {
   return apiRequest(token, '/v1/service-intention', {
     method: 'DELETE',
     params: {
-      region,
       namespace: i.Namespace,
       source: i.Source,
       destination: i.Destination,
@@ -132,16 +131,14 @@ export function deleteIntention(token, region, i) {
   });
 }
 
-export function listNetworkPolicies(token, region, namespace) {
+export function listNetworkPolicies(token, namespace) {
   return apiRequest(token, '/v1/network-policies', {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function listAdminPolicies(token, region) {
-  return apiRequest(token, '/v1/admin-network-policies', {
-    params: { region },
-  });
+export function listAdminPolicies(token) {
+  return apiRequest(token, '/v1/admin-network-policies');
 }
 
 export function policyPath(admin, name) {
@@ -150,22 +147,22 @@ export function policyPath(admin, name) {
   }/${encodeURIComponent(name)}`;
 }
 
-export function getPolicy(token, region, { admin, name, namespace }) {
+export function getPolicy(token, { admin, name, namespace }) {
   return apiRequest(token, policyPath(admin, name), {
-    params: { region, namespace: admin ? undefined : namespace },
+    params: { namespace: admin ? undefined : namespace },
   });
 }
 
-export function policyStatus(token, region, { admin, name, namespace }) {
+export function policyStatus(token, { admin, name, namespace }) {
   return apiRequest(token, `${policyPath(admin, name)}/status`, {
-    params: { region, namespace: admin ? undefined : namespace },
+    params: { namespace: admin ? undefined : namespace },
   });
 }
 
-export function deletePolicy(token, region, { admin, name, namespace }) {
+export function deletePolicy(token, { admin, name, namespace }) {
   return apiRequest(token, policyPath(admin, name), {
     method: 'DELETE',
-    params: { region, namespace: admin ? undefined : namespace },
+    params: { namespace: admin ? undefined : namespace },
   });
 }
 

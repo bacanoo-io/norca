@@ -23,51 +23,37 @@ import LocalList from 'nomad-ui/utils/local-list';
 const POLL_MS = 30000;
 
 /**
- * Deployments across jobs and the regions in scope, newest first.
+ * Deployments across jobs, newest first.
  */
 export default class DeploymentsList extends Component {
   @service token;
   @service frame;
   @service eventStream;
 
-  @tracked regions = [];
+  @tracked result = {};
   @tracked isLoading = true;
   @tracked showAll = false;
-
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
   }
 
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.scopedRegions[0] || 'Local region';
-    const ns =
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${region}, ${ns}`;
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
   get all() {
-    return this.regions
-      .flatMap((r) =>
-        (r.deployments || []).map((d) => ({
-          ...d,
-          region: r.region,
-          shortId: d.ID.split('-')[0],
-          jobRouteId: `${d.JobID}@${d.Namespace || 'default'}`,
-          isActive: ACTIVE.includes(d.Status),
-          waitsForApproval: waitsForApproval(d.Status, deploymentGate(d)),
-          progress: progressSegments(d),
-        }))
-      )
+    return (this.result.deployments || [])
+      .map((d) => ({
+        ...d,
+        shortId: d.ID.split('-')[0],
+        jobRouteId: `${d.JobID}@${d.Namespace || 'default'}`,
+        isActive: ACTIVE.includes(d.Status),
+        waitsForApproval: waitsForApproval(d.Status, deploymentGate(d)),
+        progress: progressSegments(d),
+      }))
       .sort((a, b) => (b.CreateIndex || 0) - (a.CreateIndex || 0));
   }
 
@@ -75,47 +61,35 @@ export default class DeploymentsList extends Component {
     return this.showAll ? this.all : this.all.filter((d) => d.isActive);
   }
 
-  get columns() {
-    const columns = [
-      { key: 'JobID', label: 'Job', sortable: true, hideable: false },
-      { key: 'JobVersion', label: 'Version', sortable: true },
-    ];
-    if (this.isAllRegions)
-      columns.push({ key: 'region', label: 'Region', sortable: true });
-    columns.push(
-      { key: 'Status', label: 'Status', sortable: true },
-      { key: 'progress.healthy', label: 'Healthy', sortable: true },
-      { key: 'StatusDescription', label: 'Description' }
-    );
-    return columns;
-  }
+  columns = [
+    { key: 'JobID', label: 'Job', sortable: true, hideable: false },
+    { key: 'JobVersion', label: 'Version', sortable: true },
+    { key: 'Status', label: 'Status', sortable: true },
+    { key: 'progress.healthy', label: 'Healthy', sortable: true },
+    { key: 'StatusDescription', label: 'Description' },
+  ];
 
   // Newest first until the user sorts by a column.
   list = new LocalList({
     sortBy: 'CreateIndex',
     sortDescending: true,
-    searchProps: ['JobID', 'Namespace', 'Status', 'region'],
+    searchProps: ['JobID', 'Namespace', 'Status'],
   });
 
   get tableRows() {
     return this.list.rows(this.rows);
   }
 
-  get errors() {
-    return this.regions.filter((r) => r.error);
+  get error() {
+    return this.result.error;
   }
 
-  async loadRegion(region) {
+  async fetch() {
     try {
-      const { body, index } = await listDeployments(
-        this.token,
-        region,
-        this.namespace
-      );
-      return { region, deployments: body || [], index };
+      const { body, index } = await listDeployments(this.token, this.namespace);
+      return { deployments: body || [], index };
     } catch (e) {
       return {
-        region,
         deployments: [],
         error:
           e.status === 403
@@ -126,56 +100,38 @@ export default class DeploymentsList extends Component {
   }
 
   async load() {
-    const regions = await Promise.all(
-      this.scopedRegions.map((r) => this.loadRegion(r))
-    );
-    if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    const result = await this.fetch();
+    if (this.isDestroying || this.isDestroyed) return result;
+    this.result = result;
     this.isLoading = false;
+    return result;
   }
 
-  async refreshRegion(region) {
-    const fresh = await this.loadRegion(region);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    return fresh;
-  }
-
-  setup = modifier((element, [regions, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const timers = new Map();
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: ['Deployment'],
-        region,
-        namespace,
-        onEvents: () => {
-          if (timers.has(region)) return;
-          timers.set(
-            region,
-            setTimeout(() => {
-              timers.delete(region);
-              waitForPromise(this.refreshRegion(region));
-            }, 1000)
-          );
-        },
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+    let timer = null;
+    const unsubscribe = this.eventStream.subscribe({
+      topics: ['Deployment'],
+      namespace,
+      onEvents: () => {
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = null;
+          waitForPromise(this.load());
+        }, 1000);
+      },
+      onResync: async () => (await this.load())?.index || 0,
+    });
     let poll = null;
     if (config.environment !== 'test') {
       poll = setInterval(() => {
-        if (
-          regions.some(
-            (r) => this.eventStream.stateFor(r, namespace) !== 'open'
-          )
-        )
+        if (this.eventStream.stateFor(namespace) !== 'open')
           waitForPromise(this.load());
       }, POLL_MS);
     }
     return () => {
-      unsubscribers.forEach((u) => u());
-      timers.forEach((t) => clearTimeout(t));
+      unsubscribe();
+      clearTimeout(timer);
       clearInterval(poll);
     };
   });

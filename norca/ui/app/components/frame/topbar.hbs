@@ -2,7 +2,6 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-{{keyboard-commands this.regionKeyCommands}}
 <header class="navbar navbar-expand-md d-print-none norca-topbar" data-test-global-header>
   <div class="container-xl gap-2 flex-wrap">
     <button
@@ -25,17 +24,14 @@
     {{/if}}
 
     <div class="d-flex gap-2 ms-auto align-items-center flex-wrap norca-topbar-end">
-      {{#if this.system.shouldShowRegions}}
-        <span data-test-region-switcher-parent>
-          <Ui::Select
-            @label="Region"
-            @options={{this.regionOptions}}
-            @value={{this.regionValue}}
-            @onChange={{this.frame.selectRegion}}
-            class="w-auto"
-            data-test-region-switcher
-          />
-        </span>
+      {{#if this.system.regionLinks.length}}
+        {{! Every region is its own cluster: a link opens the UI of the region. }}
+        <Ui::Dropdown @label={{this.region}} @icon="world" @triggerClass="btn-ghost-secondary" data-test-region-switcher as |dd|>
+          <dd.Header>Other regions</dd.Header>
+          {{#each this.system.regionLinks as |link|}}
+            <dd.Item @href={{link.url}} @icon="external-link" data-test-region-link={{link.region}}>{{link.region}}</dd.Item>
+          {{/each}}
+        </Ui::Dropdown>
       {{/if}}
       {{#if this.system.shouldShowNamespaces}}
         <Ui::Select

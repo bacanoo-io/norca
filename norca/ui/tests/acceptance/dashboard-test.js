@@ -55,12 +55,12 @@ module('Acceptance | dashboard', function (hooks) {
     await a11yAudit(assert);
   });
 
-  test('the federation strip has a column for the region with leader, servers and clients', async function (assert) {
+  test('the stat tiles count the clients of the region', async function (assert) {
     await visit('/');
-    assert.dom('[data-test-federation-region]').exists({ count: 1 });
-    assert.dom('[data-test-region-servers]').hasText(/^\d+\/1 alive$/);
-    assert.dom('[data-test-region-clients]').includesText('2/2 ready');
-    assert.dom('[data-test-region-leader]').doesNotHaveTextContaining('none');
+    assert
+      .dom('[data-test-stat="clients"] [data-test-stat-value]')
+      .hasText('2');
+    assert.dom('[data-test-stat="clients"]').includesText('of 2 clients');
   });
 
   test('a down client and a blocked evaluation become warnings that say what to do', async function (assert) {
@@ -85,31 +85,6 @@ module('Acceptance | dashboard', function (hooks) {
       'no warnings'
     );
     assert.dom('[data-test-no-warnings]').exists();
-  });
-
-  test('with several regions, "All regions" shows one column per region', async function (assert) {
-    server.create('region', { id: 'eu-west' });
-    server.create('region', { id: 'us-east' });
-    window.localStorage.norcaRegionScope = '*';
-
-    await visit('/');
-    assert.dom('[data-test-federation-region]').exists({ count: 2 });
-    assert.dom('[data-test-federation-region="eu-west"]').exists();
-    assert.dom('[data-test-federation-region="us-east"]').exists();
-    assert.dom('[data-test-page-subtitle]').includesText('All regions');
-    assert.strictEqual(Layout.navbar.regionSwitcher.value, '*');
-  });
-
-  test('choosing a region in the top bar scopes the dashboard to it', async function (assert) {
-    server.create('region', { id: 'eu-west' });
-    server.create('region', { id: 'us-east' });
-    window.localStorage.norcaRegionScope = '*';
-
-    await visit('/');
-    await Layout.navbar.regionSwitcher.select('us-east');
-    assert.strictEqual(currentURL(), '/?region=us-east');
-    assert.dom('[data-test-federation-region]').exists({ count: 1 });
-    assert.dom('[data-test-federation-region="us-east"]').exists();
   });
 
   test('the dashboard subscribes to the event stream, shows the events and refreshes', async function (assert) {

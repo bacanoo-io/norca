@@ -357,7 +357,9 @@ func generalOptionsUsage(usageOpts usageOptsFlags) string {
     Default = http://127.0.0.1:4646
 
   -region=<region>
-    The region of the Norca servers to forward commands to.
+    The region the commands are for. It must be the region of the agent at
+    -address: every region is its own cluster, and a request for another
+    region is refused.
     Overrides the NORCA_REGION environment variable if set.
     Defaults to the Agent's local region.
 `

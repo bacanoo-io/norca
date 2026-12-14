@@ -6,27 +6,19 @@
 
 /* eslint-disable ember/no-controller-access-in-routes */
 import { inject as service } from '@ember/service';
-import { later, next } from '@ember/runloop';
+import { later } from '@ember/runloop';
 import Route from '@ember/routing/route';
 import { AbortError } from '@ember-data/adapter/error';
 import RSVP from 'rsvp';
 import { action } from '@ember/object';
 import classic from 'ember-classic-decorator';
-import { unloadRegionData } from 'nomad-ui/utils/region-store';
 
 @classic
 export default class ApplicationRoute extends Route {
   @service config;
   @service system;
-  @service store;
   @service token;
   @service router;
-
-  queryParams = {
-    region: {
-      refreshModel: true,
-    },
-  };
 
   // The routes a visitor without a token may open on a cluster with ACLs:
   // the sign-in page, the return of an SSO sign-in (the tokens page with
@@ -62,14 +54,6 @@ export default class ApplicationRoute extends Route {
     this.router.on('routeWillChange', (transition) => {
       if (!transition.queryParamsOnly) this.gate(transition);
     });
-    // The next page is there (also after a redirect): it is drawn. Not
-    // for an aborted transition: that one rolls back to the page left,
-    // whose records a region switch has unloaded.
-    this.router.on('routeDidChange', (transition) => {
-      if (transition?.isAborted) return;
-      this.controllerFor('application').switchingRegion = false;
-      this.abortedSwitches = 0;
-    });
   }
 
   resetController(controller, isExiting) {
@@ -81,8 +65,8 @@ export default class ApplicationRoute extends Route {
   async beforeModel(transition) {
     let promises;
 
-    // service:router#transitionTo can cause this to rerun because of refreshModel on
-    // the region query parameter, this skips rerunning the detection/loading queries.
+    // A transition of query parameters only does not rerun the detection
+    // and loading queries.
     if (transition.queryParamsOnly) {
       promises = Promise.resolve(true);
     } else {
@@ -115,8 +99,6 @@ export default class ApplicationRoute extends Route {
         .catch();
 
       promises = await RSVP.all([
-        this.get('system.regions'),
-        this.get('system.defaultRegion'),
         fetchSelfTokenAndPolicies,
         checkFuzzySearchPresence,
       ]);
@@ -127,41 +109,13 @@ export default class ApplicationRoute extends Route {
       if (this.gate(transition)) return promises;
     }
 
-    if (!this.get('system.shouldShowRegions')) return promises;
-
-    const queryParam = transition.to.queryParams.region;
-    const defaultRegion = this.get('system.defaultRegion.region');
-    const currentRegion = this.get('system.activeRegion') || defaultRegion;
-
-    // Only reset the store if the region actually changed. The signed-in
-    // token, its roles and policies are kept until they are fetched from
-    // the new region: without them every action the token's policies allow
-    // would be hidden in between.
-    const regionChanged =
-      (queryParam && queryParam !== currentRegion) ||
-      (!queryParam && currentRegion !== defaultRegion);
-    if (regionChanged) {
-      // A page is shown (a switch, not the start): it is taken down first.
-      // Drawn again before the next page is there, it would read the
-      // records unloaded here and crash the render.
-      if (transition.from) {
-        this.controllerFor('application').switchingRegion = true;
-      }
-      unloadRegionData(this.store, this.token);
-    }
-
-    this.set('system.activeRegion', queryParam || defaultRegion);
-
-    // In the background, once the requests go to the new region.
-    if (regionChanged) this.token.revalidateSelfToken();
-
     return promises;
   }
 
-  // Model is being used as a way to propagate the region and
-  // one time token query parameters for use in setupController.
+  // Model is being used as a way to propagate the one time token query
+  // parameter for use in setupController.
   model(
-    { region },
+    _params,
     {
       to: {
         queryParams: { ott },
@@ -169,18 +123,11 @@ export default class ApplicationRoute extends Route {
     }
   ) {
     return {
-      region,
       hasOneTimeToken: ott,
     };
   }
 
-  setupController(controller, { region, hasOneTimeToken }) {
-    if (region === this.get('system.defaultRegion.region')) {
-      next(() => {
-        controller.set('region', null);
-      });
-    }
-
+  setupController(controller, { hasOneTimeToken }) {
     super.setupController(...arguments);
 
     if (hasOneTimeToken) {
@@ -203,43 +150,9 @@ export default class ApplicationRoute extends Route {
     this.controllerFor('application').set('error', null);
   }
 
-  // Where a region switch whose request was aborted goes instead: the
-  // page it was going to, unless that page needs parameters (an ID), else
-  // the dashboard; on a second abort the dashboard, and then no further
-  // attempt (the spinner stays, the menu still works). Not
-  // transition.retry(): the same request could abort again, in a loop.
-  recoverAbortedSwitch(transition) {
-    if (transition?.isAborted) return; // a newer transition takes over
-    this.abortedSwitches = (this.abortedSwitches || 0) + 1;
-    if (this.abortedSwitches > 2) return;
-    let target = 'index';
-    const to = transition?.to;
-    if (this.abortedSwitches === 1 && to?.name) {
-      let needsParams = false;
-      for (let info = to; info; info = info.parent) {
-        if (Object.keys(info.params || {}).length) needsParams = true;
-      }
-      if (!needsParams) target = to.name;
-    }
-    const region = this.get('system.activeRegion');
-    // After the failed transition is done with: started from its error
-    // handling, the router would take it for that same transition.
-    next(() => {
-      this.router.transitionTo(target, { queryParams: { region } });
-    });
-  }
-
   @action
-  error(error, transition) {
-    // switchingRegion stays set: the page left has no data any more, and
-    // it must not be drawn again before a next page is there (the error
-    // page wins over the spinner; routeDidChange clears it).
-    if (error instanceof AbortError) {
-      if (this.controllerFor('application').switchingRegion) {
-        this.recoverAbortedSwitch(transition);
-      }
-      return;
-    }
+  error(error) {
+    if (error instanceof AbortError) return;
     if (
       error.errors?.any(
         (e) =>

@@ -34,17 +34,11 @@ module('Unit | Adapter | Volume', function (hooks) {
         namespaceId: 'some-namespace',
       });
 
-      this.server.create('region', { id: 'region-1' });
-      this.server.create('region', { id: 'region-2' });
-
       this.system = this.owner.lookup('service:system');
 
-      // Namespace, default region, and all regions are requests that all
-      // job requests depend on. Fetching them ahead of time means testing
+      // Namespaces are requests that all job requests depend on. Fetching them ahead of time means testing
       // job adapter behavior in isolation.
       await this.system.get('namespaces');
-      this.system.get('shouldIncludeRegion');
-      await this.system.get('defaultRegion');
 
       // Reset the handledRequests array to avoid accounting for this
       // namespaces request everywhere.

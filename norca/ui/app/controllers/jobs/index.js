@@ -23,7 +23,6 @@ import classic from 'ember-classic-decorator';
 import WithListActions, {
   viewStateOf,
 } from 'nomad-ui/mixins/with-list-actions';
-import { ALL_REGIONS } from 'nomad-ui/services/frame';
 
 const DEFAULT_SORT_PROPERTY = 'modifyIndex';
 const DEFAULT_SORT_DESCENDING = true;
@@ -37,7 +36,6 @@ export default class IndexController extends Controller.extend(
   @service system;
   @service userSettings;
   @service router;
-  @service frame;
 
   viewParams = [
     'qpType',
@@ -54,23 +52,11 @@ export default class IndexController extends Controller.extend(
     return viewStateOf(this);
   }
 
-  // The jobs of every region in the "All regions" scope of the top bar.
-  get isAllRegions() {
-    return this.frame.regionScope === ALL_REGIONS;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.system.shouldShowRegions
-      ? `Region ${this.system.activeRegion}`
-      : null;
-    const namespace = this.system.shouldShowNamespaces
-      ? this.qpNamespace === '*'
-        ? 'all namespaces'
-        : `namespace ${this.qpNamespace || 'default'}`
-      : null;
-    return [region, namespace].filter(Boolean).join(', ');
+    if (!this.system.shouldShowNamespaces) return '';
+    return this.qpNamespace === '*'
+      ? 'all namespaces'
+      : `namespace ${this.qpNamespace || 'default'}`;
   }
 
   get columns() {

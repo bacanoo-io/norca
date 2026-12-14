@@ -3650,7 +3650,7 @@ func TestACL_Login(t *testing.T) {
 }
 
 // twoACLRegions starts the servers of two regions, a and b, each with ACLs
-// and its own bootstrap token, joined over the WAN.
+// and its own bootstrap token: two independent clusters.
 func twoACLRegions(t *testing.T) (a, b *Server, rootA, rootB *structs.ACLToken) {
 	t.Helper()
 
@@ -3658,7 +3658,6 @@ func twoACLRegions(t *testing.T) (a, b *Server, rootA, rootB *structs.ACLToken) 
 	t.Cleanup(cleanupA)
 	b, rootB, cleanupB := TestACLServer(t, func(c *Config) { c.Region = "b" })
 	t.Cleanup(cleanupB)
-	TestJoin(t, a, b)
 	testutil.WaitForLeader(t, a.RPC)
 	testutil.WaitForLeader(t, b.RPC)
 
@@ -3684,13 +3683,13 @@ func TestACL_WritesAreLocal(t *testing.T) {
 	must.NoError(t, err)
 	must.NotNil(t, inB)
 
-	// Region a does not know it, asked locally or from region b.
+	// Region a does not know it.
 	inA, err := a.State().ACLPolicyByName(nil, policy.Name)
 	must.NoError(t, err)
 	must.Nil(t, inA)
 
 	var get structs.SingleACLPolicyResponse
-	must.NoError(t, b.RPC("ACL.GetPolicy", &structs.ACLPolicySpecificRequest{
+	must.NoError(t, a.RPC("ACL.GetPolicy", &structs.ACLPolicySpecificRequest{
 		Name:         policy.Name,
 		QueryOptions: structs.QueryOptions{Region: "a", AuthToken: rootA.SecretID},
 	}, &get))
@@ -3723,7 +3722,6 @@ func TestACLToken_Regional(t *testing.T) {
 	}
 	must.NotNil(t, resolve(a, "a"))
 	must.Nil(t, resolve(b, "b"))
-	must.Nil(t, resolve(a, "b"))
 
 	for _, typ := range []reflect.Type{
 		reflect.TypeFor[structs.ACLToken](),

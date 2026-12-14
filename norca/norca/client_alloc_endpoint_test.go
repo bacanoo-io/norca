@@ -1101,16 +1101,9 @@ func TestAlloc_ExecStreaming(t *testing.T) {
 	})
 	defer cleanupRS()
 
-	remoteRegionServer, cleanupRRS := TestServer(t, func(c *Config) {
-		c.Region = "two"
-	})
-	defer cleanupRRS()
-
 	TestJoin(t, localServer, remoteServer)
-	TestJoin(t, localServer, remoteRegionServer)
 	testutil.WaitForLeader(t, localServer.RPC)
 	testutil.WaitForLeader(t, remoteServer.RPC)
-	testutil.WaitForLeader(t, remoteRegionServer.RPC)
 
 	c, cleanup := client.TestClient(t, func(c *config.Config) {
 		c.Servers = []string{localServer.config.RPCAddr.String()}
@@ -1178,7 +1171,6 @@ func TestAlloc_ExecStreaming(t *testing.T) {
 		{"client", c.StreamingRpcHandler},
 		{"local_server", localServer.StreamingRpcHandler},
 		{"remote_server", remoteServer.StreamingRpcHandler},
-		{"remote_region", remoteRegionServer.StreamingRpcHandler},
 	}
 
 	for _, tc := range cases {
@@ -1232,6 +1224,37 @@ func TestAlloc_ExecStreaming(t *testing.T) {
 			}
 		})
 	}
+
+	// A request for another region is refused: every region is its own
+	// cluster.
+	t.Run("other_region", func(t *testing.T) {
+		req := &cstructs.AllocExecRequest{
+			AllocID:      a.ID,
+			Task:         a.Job.TaskGroups[0].Tasks[0].Name,
+			Tty:          true,
+			Cmd:          []string{"placeholder command"},
+			QueryOptions: nstructs.QueryOptions{Region: "two"},
+		}
+		handler, err := localServer.StreamingRpcHandler("Allocations.Exec")
+		require.NoError(t, err)
+		p1, p2 := net.Pipe()
+		defer p1.Close()
+		defer p2.Close()
+		errCh := make(chan error)
+		frames := make(chan *drivers.ExecTaskStreamingResponseMsg)
+		go handler(p2)
+		go decodeFrames(t, p1, frames, errCh)
+		require.NoError(t, codec.NewEncoder(p1, nstructs.MsgpackHandle).Encode(req))
+
+		select {
+		case <-time.After(3 * time.Second):
+			require.FailNow(t, "timed out before getting the error")
+		case err := <-errCh:
+			require.ErrorContains(t, err, nstructs.RegionNotServedMsg("two"))
+		case f := <-frames:
+			require.FailNow(t, "unexpected frame", "%#v", f)
+		}
+	})
 }
 
 func decodeFrames(t *testing.T, p1 net.Conn, frames chan<- *drivers.ExecTaskStreamingResponseMsg, errCh chan<- error) {

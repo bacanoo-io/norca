@@ -30,7 +30,6 @@ import {
  */
 export default class ScalingPolicy extends Component {
   @service token;
-  @service system;
   @service eventStream;
 
   @tracked policy = null;
@@ -87,10 +86,6 @@ export default class ScalingPolicy extends Component {
   async saved() {
     this.editJob = null;
     await this.load();
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
   }
 
   get namespace() {
@@ -173,7 +168,6 @@ export default class ScalingPolicy extends Component {
       job: this.target.Job,
       group: this.target.Group,
       namespace: this.target.Namespace,
-      region: this.region,
     };
     const persisted = (this.group?.Events || []).map((e) => eventItem(e, ctx));
     return [...this.live, ...persisted].sort(
@@ -236,7 +230,6 @@ export default class ScalingPolicy extends Component {
     try {
       const { body } = await getPolicy(
         this.token,
-        this.region,
         this.args.policyId,
         this.namespace
       );
@@ -244,10 +237,10 @@ export default class ScalingPolicy extends Component {
       const t = body.Target || {};
       const object = objectTargetOf(body);
       const [scale, builtin, kind] = await Promise.all([
-        jobScale(this.token, this.region, t.Job, t.Namespace || 'default')
+        jobScale(this.token, t.Job, t.Namespace || 'default')
           .then((r) => r.body)
           .catch(() => null),
-        listPolicies(this.token, this.region, {
+        listPolicies(this.token, {
           namespace: t.Namespace || 'default',
           job: t.Job,
           engine: 'builtin',
@@ -257,7 +250,7 @@ export default class ScalingPolicy extends Component {
         // Whether the objects of the kind have a namespace; a token that may
         // not read the kind keeps the namespace of the target.
         object
-          ? getKind(this.token, this.region, object.group, object.kind)
+          ? getKind(this.token, object.group, object.kind)
               .then((r) => r.body)
               .catch(() => null)
           : null,
@@ -279,11 +272,10 @@ export default class ScalingPolicy extends Component {
     }
   }
 
-  setup = modifier((element, [policyId, region, namespace]) => {
+  setup = modifier((element, [policyId, namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['Scaling'],
-      region,
       namespace,
       onEvents: (events) => {
         const mine = events.filter(

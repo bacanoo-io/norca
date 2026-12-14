@@ -20,21 +20,13 @@ module('Unit | Adapter | Deployment', function (hooks) {
 
     this.server = startMirage(this.owner);
 
-    this.initialize = async ({ region } = {}) => {
-      if (region) window.localStorage.nomadActiveRegion = region;
-
-      this.server.create('region', { id: 'region-1' });
-      this.server.create('region', { id: 'region-2' });
-
+    this.initialize = async () => {
       this.server.create('node-pool');
       this.server.create('node');
       const job = this.server.create('job', { createAllocations: false });
       const deploymentRecord = server.schema.deployments.where({
         jobId: job.id,
       }).models[0];
-
-      this.system.get('shouldIncludeRegion');
-      await this.system.get('defaultRegion');
 
       const deployment = await this.store.findRecord(
         'deployment',
@@ -53,21 +45,14 @@ module('Unit | Adapter | Deployment', function (hooks) {
   const testCases = [
     {
       variation: '',
-      region: null,
       fail: (id) => `POST /v1/deployment/fail/${id}`,
       promote: (id) => `POST /v1/deployment/promote/${id}`,
-    },
-    {
-      variation: 'with non-default region',
-      region: 'region-2',
-      fail: (id) => `POST /v1/deployment/fail/${id}?region=region-2`,
-      promote: (id) => `POST /v1/deployment/promote/${id}?region=region-2`,
     },
   ];
 
   testCases.forEach((testCase) => {
     test(`promote makes the correct API call ${testCase.variation}`, async function (assert) {
-      const deployment = await this.initialize({ region: testCase.region });
+      const deployment = await this.initialize();
       await this.subject().promote(deployment);
 
       const request = this.server.pretender.handledRequests[0];
@@ -83,7 +68,7 @@ module('Unit | Adapter | Deployment', function (hooks) {
     });
 
     test(`fail makes the correct API call ${testCase.variation}`, async function (assert) {
-      const deployment = await this.initialize({ region: testCase.region });
+      const deployment = await this.initialize();
       await this.subject().fail(deployment);
 
       const request = this.server.pretender.handledRequests[0];

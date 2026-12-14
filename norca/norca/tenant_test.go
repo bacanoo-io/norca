@@ -667,6 +667,23 @@ func TestTenant_IntentBeforeCreate(t *testing.T) {
 	must.Nil(t, pol)
 }
 
+// The quota of a tenant has limits of the region only: a region block of
+// another region is refused at apply, naming the region.
+func TestTenant_QuotaOfOtherRegionRefused(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newTenantTest(t)
+	defer cleanup()
+
+	_, err := c.apply("", structs.TenantKind, "team-r", map[string]any{
+		"quota": map[string]any{"region": map[string]any{
+			"global":  map[string]any{"cpu": 1000},
+			"eu-west": map[string]any{"cpu": 1000},
+		}},
+	})
+	must.ErrorContains(t, err, `the region block "eu-west" is not applied here: this is region "global"`)
+	must.Nil(t, c.get("", structs.TenantKind, "team-r"))
+}
+
 // What the status lists and the tenant could not create is marked pending,
 // and nothing that exists is (review findings TEN-7 and TEN-1).
 func TestTenant_PendingResources(t *testing.T) {
@@ -776,55 +793,6 @@ func TestTenantSpec_RoleObjects(t *testing.T) {
 		must.NoError(t, err)
 		must.ErrorContains(t, spec.validate("t1"), `role "dev"`, must.Sprint(name))
 	}
-}
-
-// A deleted tenant of a cluster with two regions and ACLs: the deletion of
-// its namespace is checked in the region only, so it needs nothing of the
-// other region.
-func TestTenant_DeletionWithTwoRegions(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
-		c.Region = "region1"
-	})
-	defer cleanupS1()
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
-		c.Region = "region2"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-	waitTenantKind(t, s1)
-	c := &certTest{t: t, s: s1, token: root.SecretID}
-	write := structs.WriteRequest{Region: "region1", AuthToken: c.token}
-
-	var resp structs.CustomObjectWriteResponse
-	must.NoError(t, c.s.RPC("CustomObject.Apply", &structs.CustomObjectApplyRequest{
-		Object:       &structs.CustomObject{Group: structs.OperatorsGroup, Kind: structs.TenantKind, Name: "fed"},
-		WriteRequest: write,
-	}, &resp))
-	waitTenant(c, "fed", "ready", tenantReady)
-	must.NoError(t, c.s.RPC("CustomObject.Delete", &structs.CustomObjectDeleteRequest{
-		Group: structs.OperatorsGroup, Kind: structs.TenantKind, Name: "fed", WriteRequest: write,
-	}, &resp))
-
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
-		return c.get("", structs.TenantKind, "fed") == nil
-	}), wait.Timeout(60*time.Second), wait.Gap(100*time.Millisecond)),
-		must.Func(func() string {
-			log, _ := c.s.State().ObjectEventLog(nil, structs.OperatorsGroup, structs.TenantKind, "", "fed")
-			var events []string
-			if log != nil {
-				for _, e := range log.Events {
-					events = append(events, e.Reason+": "+e.Message)
-				}
-			}
-			return fmt.Sprintf("the tenant is still there; events: %q", events)
-		}))
-	ns, err := c.s.State().NamespaceByName(nil, "fed")
-	must.NoError(t, err)
-	must.Nil(t, ns)
 }
 
 // tenantByHand makes the resources a tenant is to take over, as an operator

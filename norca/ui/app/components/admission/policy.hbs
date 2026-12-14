@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-admission-policy {{this.setup @name this.region}}>
+<div data-test-admission-policy {{this.setup @name}}>
   <Ui::PageHeader @pretitle="Admission policies" @title={{@name}} @subtitle={{this.policy.Description}}>
     <:actions>
       {{#if (and this.policy this.canWrite)}}
@@ -59,7 +59,7 @@
   </Ui::PageBody>
 
   {{#if this.editing}}
-    <Admission::Editor @policy={{this.policy}} @region={{this.region}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
+    <Admission::Editor @policy={{this.policy}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
   {{/if}}
 
   {{#if this.confirming}}

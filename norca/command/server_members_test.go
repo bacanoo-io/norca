@@ -93,54 +93,42 @@ func TestMembersCommand_Fails(t *testing.T) {
 	must.StrContains(t, ui.ErrorWriter.String(), "Error querying servers")
 }
 
-// Tests that a single server region that left should still
-// not return an error and list other members in other regions
-func TestServerMembersCommand_MultiRegion_Leave(t *testing.T) {
+// The members are the servers of the region: a server of another region
+// can't join, and the leader of the region is marked.
+func TestServerMembersCommand_OwnRegionOnly(t *testing.T) {
 	ci.Parallel(t)
 
-	config1 := func(c *agent.Config) {
+	srv1, client1, url := testServer(t, false, func(c *agent.Config) {
 		c.Region = "r1"
 		c.Datacenter = "d1"
-	}
-
-	srv1, client1, url := testServer(t, false, config1)
+	})
 	defer srv1.Shutdown()
 
-	config2 := func(c *agent.Config) {
+	srv2, _, _ := testServer(t, false, func(c *agent.Config) {
 		c.Region = "r2"
 		c.Datacenter = "d2"
-	}
-
-	srv2, _, _ := testServer(t, false, config2)
+	})
 	defer srv2.Shutdown()
 
-	// Join with srv1
 	addr := fmt.Sprintf("127.0.0.1:%d",
 		srv1.Agent.Server().GetConfig().SerfConfig.MemberlistConfig.BindPort)
-
 	_, err := srv2.Agent.Server().Join([]string{addr})
-	must.NoError(t, err)
+	must.ErrorContains(t, err, "every region is its own cluster")
 
 	ui := cli.NewMockUi()
 	cmd := &ServerMembersCommand{Meta: Meta{Ui: ui}}
 
-	// Get our own node name
 	name, err := client1.Agent().NodeName()
 	must.NoError(t, err)
 
-	// Query the members
 	code := cmd.Run([]string{"-address=" + url})
-	must.Zero(t, code)
+	must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
 
-	must.StrContains(t, ui.OutputWriter.String(), name)
-	ui.OutputWriter.Reset()
-
-	// Make one of the servers leave
-	srv2.Agent.Leave()
-
-	// Query again, should still contain expected output
-	code = cmd.Run([]string{"-address=" + url})
-	must.Zero(t, code)
-
-	must.StrContains(t, ui.OutputWriter.String(), name)
+	out := ui.OutputWriter.String()
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	must.Len(t, 2, lines, must.Sprint(out))
+	must.StrContains(t, lines[1], name)
+	must.StrContains(t, lines[1], "true")
+	must.StrContains(t, lines[1], "r1")
+	must.StrNotContains(t, out, "r2")
 }

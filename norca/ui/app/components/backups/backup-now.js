@@ -21,20 +21,8 @@ export default class BackupsBackupNow extends Component {
 
   @tracked note = '';
   @tracked pin = false;
-  @tracked region = this.args.regions?.[0] || '';
   @tracked isRunning = false;
   @tracked error = null;
-
-  get regionOptions() {
-    return (this.args.regions || []).map((r) => ({
-      value: r,
-      label: r || 'Local region',
-    }));
-  }
-
-  get hasRegionChoice() {
-    return (this.args.regions || []).length > 1;
-  }
 
   @action setNote(value) {
     this.note = value;
@@ -44,10 +32,6 @@ export default class BackupsBackupNow extends Component {
     this.pin = value;
   }
 
-  @action setRegion(value) {
-    this.region = value;
-  }
-
   @action
   async submit(event) {
     event?.preventDefault();
@@ -55,7 +39,7 @@ export default class BackupsBackupNow extends Component {
     this.error = null;
     try {
       const labels = this.note.trim() ? { note: this.note.trim() } : {};
-      const { body } = await startBackup(this.token, this.region, {
+      const { body } = await startBackup(this.token, {
         labels,
         pin: this.pin,
       });
@@ -65,7 +49,7 @@ export default class BackupsBackupNow extends Component {
           'It appears in the list when it is uploaded to every destination.',
         color: 'success',
       });
-      this.args.onStarted?.(this.region, body?.ID);
+      this.args.onStarted?.(body?.ID);
     } catch (e) {
       this.error = errorMessage(e);
     } finally {

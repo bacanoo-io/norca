@@ -5,7 +5,6 @@
  */
 
 /* eslint-disable qunit/require-expect */
-/* eslint-disable qunit/no-conditional-assertions */
 import { currentURL, visit } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
@@ -14,14 +13,24 @@ import a11yAudit from 'nomad-ui/tests/helpers/a11y-audit';
 import JobsList from 'nomad-ui/tests/pages/jobs/list';
 import ClientsList from 'nomad-ui/tests/pages/clients/list';
 import Layout from 'nomad-ui/tests/pages/layout';
-import Allocation from 'nomad-ui/tests/pages/allocations/detail';
 
-module('Acceptance | regions (only one)', function (hooks) {
+// Every region is its own cluster. The UI talks to the region of its agent
+// only; ui.region_urls of the agent configuration lists the web UIs of the
+// other regions, and the region switcher links to them.
+function agentConfig(regionURLs) {
+  return {
+    Region: 'eu-1',
+    UI: { Enabled: true, ...(regionURLs ? { RegionURLs: regionURLs } : {}) },
+    ACL: { Enabled: true },
+    Version: { Version: '1.1.0', VersionMetadata: '', VersionPrerelease: '' },
+  };
+}
+
+module('Acceptance | regions', function (hooks) {
   setupApplicationTest(hooks);
   setupMirage(hooks);
 
   hooks.beforeEach(function () {
-    server.create('agent');
     server.create('node-pool');
     server.create('node');
     server.createList('job', 2, {
@@ -30,213 +39,69 @@ module('Acceptance | regions (only one)', function (hooks) {
     });
   });
 
-  test('it passes an accessibility audit', async function (assert) {
+  test('without region URLs there is no region switcher', async function (assert) {
+    server.create('agent', { config: agentConfig() });
+
+    await JobsList.visit();
+
+    assert.notOk(Layout.navbar.regionSwitcher.isPresent, 'no region switcher');
+    assert.ok(document.title.includes('Jobs'));
+    assert.notOk(document.title.includes('eu-1'), 'no region in the title');
+  });
+
+  test('the region switcher links to the UIs of the other regions, in the same tab', async function (assert) {
+    server.create('agent', {
+      config: agentConfig({
+        'us-1': 'https://us-1.example.com/ui',
+        'eu-1': 'https://eu-1.example.com/ui',
+        'ap-1': 'http://ap-1.example.com:4646/ui',
+        bad: 'javascript:alert(1)',
+      }),
+    });
+
     await JobsList.visit();
     await a11yAudit(assert);
+
+    const switcher = Layout.navbar.regionSwitcher;
+    assert.ok(switcher.isPresent, 'the region switcher is shown');
+    assert.strictEqual(switcher.label, 'eu-1', 'it names the own region');
+    await switcher.open();
+    assert.deepEqual(
+      switcher.links.map((l) => l.region),
+      ['ap-1', 'us-1'],
+      'the other regions with an http(s) URL, sorted; the own region is left out'
+    );
+    assert.strictEqual(
+      switcher.links.objectAt(0).href,
+      'http://ap-1.example.com:4646/ui'
+    );
+    assert.strictEqual(
+      switcher.links.objectAt(1).href,
+      'https://us-1.example.com/ui'
+    );
+    switcher.links.forEach((link) => {
+      assert.notOk(link.target, `${link.region} opens in the same tab`);
+    });
+    assert.ok(document.title.includes('eu-1'), 'the region is in the title');
   });
 
-  test('when there is only one region, the region switcher is not shown in the nav bar and the region is not in the page title', async function (assert) {
-    server.create('region', { id: 'global' });
+  test('pages and api requests never name a region', async function (assert) {
+    server.create('agent', {
+      config: agentConfig({ 'us-1': 'https://us-1.example.com/ui' }),
+    });
 
     await JobsList.visit();
-
-    assert.notOk(Layout.navbar.regionSwitcher.isPresent, 'No region switcher');
-    assert.ok(document.title.includes('Jobs'));
-  });
-
-  test('when the only region is not named "global", the region switcher still is not shown', async function (assert) {
-    server.create('region', { id: 'some-region' });
-
-    await JobsList.visit();
-
-    assert.notOk(Layout.navbar.regionSwitcher.isPresent, 'No region switcher');
-  });
-
-  test('pages do not include the region query param', async function (assert) {
-    server.create('region', { id: 'global' });
-
-    await JobsList.visit();
-    assert.equal(currentURL(), '/jobs', 'No region query param');
-
+    assert.strictEqual(currentURL(), '/jobs', 'no region query param');
     const jobId = JobsList.jobs.objectAt(0).id;
     await JobsList.jobs.objectAt(0).clickRow();
-    assert.equal(
-      currentURL(),
-      `/jobs/${jobId}@default`,
-      'No region query param'
-    );
-
+    assert.strictEqual(currentURL(), `/jobs/${jobId}@default`);
     await ClientsList.visit();
-    assert.equal(currentURL(), '/clients', 'No region query param');
-  });
-
-  test('api requests do not include the region query param', async function (assert) {
-    server.create('region', { id: 'global' });
-
-    await JobsList.visit();
-    await JobsList.jobs.objectAt(0).clickRow();
-    await Layout.gutter.visitClients();
+    assert.strictEqual(currentURL(), '/clients');
     await Layout.gutter.visitServers();
+    await visit('/');
+
     server.pretender.handledRequests.forEach((req) => {
       assert.notOk(req.url.includes('region='), req.url);
     });
-  });
-});
-
-module('Acceptance | regions (many)', function (hooks) {
-  setupApplicationTest(hooks);
-  setupMirage(hooks);
-
-  hooks.beforeEach(function () {
-    server.create('agent');
-    server.create('node-pool');
-    server.create('node');
-    server.createList('job', 2, {
-      createAllocations: false,
-      noDeployments: true,
-    });
-    server.create('allocation');
-    server.create('region', { id: 'global' });
-    server.create('region', { id: 'region-2' });
-  });
-
-  test('the region switcher is rendered in the nav bar and the region is in the page title', async function (assert) {
-    await JobsList.visit();
-
-    assert.ok(
-      Layout.navbar.regionSwitcher.isPresent,
-      'Region switcher is shown'
-    );
-    assert.ok(document.title.includes('Jobs - global'));
-  });
-
-  test('when on the default region, pages do not include the region query param', async function (assert) {
-    await JobsList.visit();
-
-    assert.equal(currentURL(), '/jobs', 'No region query param');
-    assert.equal(
-      window.localStorage.nomadActiveRegion,
-      'global',
-      'Region in localStorage'
-    );
-  });
-
-  test('switching regions sets localStorage and the region query param', async function (assert) {
-    const newRegion = server.db.regions[1].id;
-
-    await JobsList.visit();
-
-    await Layout.navbar.regionSwitcher.select(newRegion);
-
-    assert.ok(
-      currentURL().includes(`region=${newRegion}`),
-      'New region is the region query param value'
-    );
-    assert.equal(
-      window.localStorage.nomadActiveRegion,
-      newRegion,
-      'New region in localStorage'
-    );
-  });
-
-  test('switching regions to the default region, unsets the region query param', async function (assert) {
-    const startingRegion = server.db.regions[1].id;
-    const defaultRegion = server.db.regions[0].id;
-
-    await JobsList.visit({ region: startingRegion });
-
-    await Layout.navbar.regionSwitcher.select(defaultRegion);
-
-    assert.notOk(
-      currentURL().includes('region='),
-      'No region query param for the default region'
-    );
-    assert.equal(
-      window.localStorage.nomadActiveRegion,
-      defaultRegion,
-      'New region in localStorage'
-    );
-  });
-
-  test('switching regions on deep pages redirects to the application root', async function (assert) {
-    const newRegion = server.db.regions[1].id;
-
-    await Allocation.visit({ id: server.db.allocations[0].id });
-
-    await Layout.navbar.regionSwitcher.select(newRegion);
-
-    assert.ok(currentURL().includes('/jobs?'), 'Back at the jobs page');
-  });
-
-  test('navigating directly to a page with the region query param sets the application to that region', async function (assert) {
-    const allocation = server.db.allocations[0];
-    const region = server.db.regions[1].id;
-    await Allocation.visit({ id: allocation.id, region });
-
-    assert.equal(
-      currentURL(),
-      `/allocations/${allocation.id}?region=${region}`,
-      'Region param is persisted when navigating straight to a detail page'
-    );
-    assert.equal(
-      window.localStorage.nomadActiveRegion,
-      region,
-      'Region is also set in localStorage from a detail page'
-    );
-  });
-
-  test('when the region is not the default region, all api requests other than the agent/self request include the region query param', async function (assert) {
-    window.localStorage.removeItem('nomadTokenSecret');
-    const region = server.db.regions[1].id;
-
-    await JobsList.visit({ region });
-
-    await JobsList.jobs.objectAt(0).clickRow();
-    await Layout.gutter.visitClients();
-    await Layout.gutter.visitServers();
-
-    const regionsRequest = server.pretender.handledRequests.find((req) =>
-      req.responseURL.includes('/v1/regions')
-    );
-    const appRequests = server.pretender.handledRequests.filter(
-      (req) => !req.responseURL.includes('/v1/regions')
-    );
-
-    assert.notOk(
-      regionsRequest.url.includes('region='),
-      'The regions request is made without a region qp'
-    );
-
-    appRequests.forEach((req) => {
-      if (
-        req.url === '/v1/agent/self' ||
-        req.url === '/v1/acl/token/self' ||
-        req.url === '/v1/agent/members' ||
-        // the feature detection of the start, before the region is known
-        req.url === '/v1/search/fuzzy'
-      ) {
-        assert.notOk(req.url.includes('region='), `(no region) ${req.url}`);
-      } else if (
-        req.url.startsWith('/v1/status/leader?') ||
-        req.url.startsWith('/v1/operator/raft/configuration?')
-      ) {
-        // The regions card of the servers page queries every region.
-        assert.ok(
-          server.db.regions.some((r) => req.url.endsWith(`region=${r.id}`)),
-          `(each region) ${req.url}`
-        );
-      } else {
-        assert.ok(req.url.includes(`region=${region}`), req.url);
-      }
-    });
-  });
-
-  test('choosing All regions on the servers page stays on the servers page', async function (assert) {
-    await visit('/servers');
-    await Layout.navbar.regionSwitcher.select('*');
-
-    assert.ok(currentURL().startsWith('/servers'), 'Still on the servers page');
-    assert.strictEqual(Layout.navbar.regionSwitcher.value, '*');
-    window.localStorage.removeItem('norcaRegionScope');
   });
 });

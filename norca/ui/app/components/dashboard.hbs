@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div class="norca-dashboard" data-test-dashboard {{this.live this.regions this.namespace}}>
+<div class="norca-dashboard" data-test-dashboard {{this.live this.namespace}}>
   <Ui::PageHeader @pretitle="Overview" @title="Dashboard" @subtitle={{this.scopeLabel}}>
     <:actions>
       <span class="text-secondary small d-none d-md-inline" data-test-stream-state={{this.streamState}}>
@@ -24,100 +24,13 @@
           <Ui::Spinner @showLabel={{true}} @label="Loading the cluster overview" />
         </Ui::Card>
       {{else}}
-        {{! Federation strip: the dashboard's one emphasized element. }}
-        <Ui::Card @flush={{true}} class="mb-3" data-test-federation>
-          <div class="norca-federation" style={{this.federationStyle}}>
-            {{#each this.columns as |column|}}
-              <section
-                class="norca-federation-column norca-region-{{column.colorIndex}}"
-                aria-label="Region {{column.label}}"
-                data-test-federation-region={{column.region}}
-              >
-                <div class="d-flex align-items-start justify-content-between">
-                  <h2 class="norca-federation-name" data-test-region-name>{{column.label}}</h2>
-                  <Ui::StatusIndicator
-                    @dotOnly={{true}}
-                    @animated={{column.healthy}}
-                    @tone={{if column.error "danger" (if column.healthy "success" "warning")}}
-                    @label={{if column.error "Unreachable" (if column.healthy "Healthy" "Needs attention")}}
-                    class="mt-2"
-                  />
-                </div>
-                {{#if column.error}}
-                  <p class="text-danger small mb-0" data-test-region-error>{{column.error}}</p>
-                {{else}}
-                  <dl class="norca-federation-rows">
-                    <div class="norca-federation-row">
-                      <dt>Leader</dt>
-                      <dd class="font-monospace" data-test-region-leader>{{or column.leaderName "none"}}</dd>
-                    </div>
-                    <div class="norca-federation-row">
-                      <dt>Servers</dt>
-                      <dd data-test-region-servers>{{column.servers.alive}}/{{column.servers.total}} alive</dd>
-                    </div>
-                    <div class="norca-federation-row">
-                      <dt>Clients</dt>
-                      <dd data-test-region-clients>
-                        {{#if column.clientsForbidden}}
-                          <span class="text-secondary">not permitted</span>
-                        {{else}}
-                          {{column.clients.ready}}/{{column.clients.total}} ready
-                          {{#if column.clients.down}}<span class="text-warning">({{column.clients.down}} down)</span>{{/if}}
-                        {{/if}}
-                      </dd>
-                    </div>
-                    {{#if column.seal}}
-                      <div class="norca-federation-row">
-                        <dt>Seal</dt>
-                        <dd data-test-region-seal>
-                          {{column.seal.types}}
-                          {{#if column.seal.sealed}}
-                            <span class="text-danger">({{column.seal.sealed}} sealed)</span>
-                          {{else if column.seal.total}}
-                            <span class="text-secondary">(unsealed)</span>
-                          {{/if}}
-                        </dd>
-                      </div>
-                    {{/if}}
-                    {{#if column.backup}}
-                      <div class="norca-federation-row">
-                        <dt>Last backup</dt>
-                        <dd data-test-region-backup>
-                          {{#if column.backup.lastSuccess}}
-                            <LinkTo @route="backups">{{moment-from-now column.backup.lastSuccess}}</LinkTo>
-                          {{else}}
-                            <span class="text-secondary">{{if column.backup.enabled "none yet" "not scheduled"}}</span>
-                          {{/if}}
-                          {{#if column.backup.overdue}}<span class="text-warning">(overdue)</span>{{/if}}
-                        </dd>
-                      </div>
-                    {{/if}}
-                    <div class="norca-federation-row norca-federation-row-wrap">
-                      <dt>Allocations</dt>
-                      <dd>
-                        <span data-test-region-allocations>
-                          {{column.allocations.running}} running, {{column.allocations.pending}} pending,
-                          {{column.failedTotal}} failed
-                        </span>
-                      </dd>
-                      <dd class="norca-federation-bar">
-                        <Ui::StackedBar @label="Allocations of {{column.label}}" @segments={{column.allocationSegments}} />
-                      </dd>
-                    </div>
-                  </dl>
-                {{/if}}
-              </section>
-            {{/each}}
-          </div>
-        </Ui::Card>
-
         <div class="row row-cards mb-3">
           <div class="col-sm-6 col-lg-3">
             <Ui::Stat
               @id="deployments"
               @label="Deployments in progress"
               @value={{this.totals.runningDeployments}}
-              @hint={{if this.isAllRegions (concat "in " this.columns.length " regions") "in the region"}}
+              @hint="in the region"
               @color="blue"
               @route="jobs"
             />
@@ -199,7 +112,6 @@
                     @caption="Deployments in progress"
                     @columns={{array
                       (hash key="job" label="Job")
-                      (hash key="region" label="Region")
                       (hash key="version" label="Version")
                       (hash key="progress" label="Healthy")
                     }}
@@ -207,7 +119,6 @@
                     as |deployment|
                   >
                     <td><LinkTo @route="jobs.job.deployments" @model={{deployment.jobRouteId}}>{{deployment.JobID}}</LinkTo></td>
-                    <td><span class="norca-region">{{deployment.Region}}</span></td>
                     <td>v{{deployment.JobVersion}}</td>
                     <td class="w-33">
                       <div class="small text-secondary">{{deployment.progress.healthy}} of {{deployment.progress.desired}}</div>

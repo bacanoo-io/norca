@@ -9,14 +9,13 @@ import { listObjects } from 'nomad-ui/utils/objects';
 import { NODE_GROUP, nodeIndex } from 'nomad-ui/utils/node-scaling';
 
 /**
- * The NodeGroup objects of the active region and the index of their nodes
+ * The NodeGroup objects of the region and the index of their nodes
  * (utils/node-scaling), shared by the client list and the client page. A
  * cluster without the node scaling kinds, or a token that can't read them,
  * gets an empty index: the pages show no badges then.
  */
 export default class NodeScalingService extends Service {
   @service token;
-  @service system;
 
   @tracked groups = [];
   @tracked index = nodeIndex([]);
@@ -42,7 +41,6 @@ export default class NodeScalingService extends Service {
     try {
       const { body } = await listObjects(
         this.token,
-        this.system.activeRegion || '',
         NODE_GROUP.group,
         NODE_GROUP.kind
       );

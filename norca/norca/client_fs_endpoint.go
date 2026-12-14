@@ -53,56 +53,6 @@ func handleStreamResultError(err error, code *int64, encoder *codec.Encoder) {
 	})
 }
 
-// forwardRegionStreamingRpc is used to make a streaming RPC to a different
-// region. It looks up the allocation in the remote region to determine what
-// remote server can route the request.
-func forwardRegionStreamingRpc(fsrv *Server, conn io.ReadWriteCloser,
-	encoder *codec.Encoder, args interface{}, method, allocID string, qo *structs.QueryOptions) {
-	// Request the allocation from the target region
-	allocReq := &structs.AllocSpecificRequest{
-		AllocID:      allocID,
-		QueryOptions: *qo,
-	}
-	var allocResp structs.SingleAllocResponse
-	if err := fsrv.forwardRegion(qo.RequestRegion(), "Alloc.GetAlloc", allocReq, &allocResp); err != nil {
-		handleStreamResultError(err, nil, encoder)
-		return
-	}
-
-	if allocResp.Alloc == nil {
-		handleStreamResultError(structs.NewErrUnknownAllocation(allocID), pointer.Of(int64(404)), encoder)
-		return
-	}
-
-	// Determine the Server that has a connection to the node.
-	srv, err := fsrv.serverWithNodeConn(allocResp.Alloc.NodeID, qo.RequestRegion())
-	if err != nil {
-		var code *int64
-		if structs.IsErrNoNodeConn(err) {
-			code = pointer.Of(int64(404))
-		}
-		handleStreamResultError(err, code, encoder)
-		return
-	}
-
-	// Get a connection to the server
-	srvConn, err := fsrv.streamingRpc(srv, method)
-	if err != nil {
-		handleStreamResultError(err, nil, encoder)
-		return
-	}
-	defer srvConn.Close()
-
-	// Send the request.
-	outEncoder := codec.NewEncoder(srvConn, structs.MsgpackHandle)
-	if err := outEncoder.Encode(args); err != nil {
-		handleStreamResultError(err, nil, encoder)
-		return
-	}
-
-	structs.Bridge(conn, srvConn)
-}
-
 // List is used to list the contents of an allocation's directory.
 func (f *FileSystem) List(args *cstructs.FsListRequest, reply *cstructs.FsListResponse) error {
 	// We only allow stale reads since the only potentially stale information is
@@ -112,7 +62,7 @@ func (f *FileSystem) List(args *cstructs.FsListRequest, reply *cstructs.FsListRe
 
 	authErr := f.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := f.srv.forward("FileSystem.List", args, args, reply); done {
 		return err
 	}
@@ -172,7 +122,7 @@ func (f *FileSystem) Stat(args *cstructs.FsStatRequest, reply *cstructs.FsStatRe
 
 	authErr := f.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := f.srv.forward("FileSystem.Stat", args, args, reply); done {
 		return err
 	}
@@ -239,10 +189,9 @@ func (f *FileSystem) stream(conn io.ReadWriteCloser) {
 
 	authErr := f.srv.Authenticate(nil, &args)
 
-	// Check if we need to forward to a different region
+	// Every region is its own cluster: a request for another is refused.
 	if r := args.RequestRegion(); r != f.srv.Region() {
-		forwardRegionStreamingRpc(f.srv, conn, encoder, &args, "FileSystem.Stream",
-			args.AllocID, &args.QueryOptions)
+		handleStreamResultError(errors.New(structs.RegionNotServedMsg(r)), pointer.Of(int64(400)), encoder)
 		return
 	}
 	f.srv.MeasureRPCRate("file_system", structs.RateMetricRead, &args)
@@ -309,7 +258,7 @@ func (f *FileSystem) stream(conn io.ReadWriteCloser) {
 	state, ok := f.srv.getNodeConn(nodeID)
 	if !ok {
 		// Determine the Server that has a connection to the node.
-		srv, err := f.srv.serverWithNodeConn(nodeID, f.srv.Region())
+		srv, err := f.srv.serverWithNodeConn(nodeID)
 		if err != nil {
 			var code *int64
 			if structs.IsErrNoNodeConn(err) {
@@ -364,10 +313,9 @@ func (f *FileSystem) logs(conn io.ReadWriteCloser) {
 
 	authErr := f.srv.Authenticate(nil, &args)
 
-	// Check if we need to forward to a different region
+	// Every region is its own cluster: a request for another is refused.
 	if r := args.RequestRegion(); r != f.srv.Region() {
-		forwardRegionStreamingRpc(f.srv, conn, encoder, &args, "FileSystem.Logs",
-			args.AllocID, &args.QueryOptions)
+		handleStreamResultError(errors.New(structs.RegionNotServedMsg(r)), pointer.Of(int64(400)), encoder)
 		return
 	}
 	f.srv.MeasureRPCRate("file_system", structs.RateMetricRead, &args)
@@ -437,7 +385,7 @@ func (f *FileSystem) logs(conn io.ReadWriteCloser) {
 	state, ok := f.srv.getNodeConn(nodeID)
 	if !ok {
 		// Determine the Server that has a connection to the node.
-		srv, err := f.srv.serverWithNodeConn(nodeID, f.srv.Region())
+		srv, err := f.srv.serverWithNodeConn(nodeID)
 		if err != nil {
 			var code *int64
 			if structs.IsErrNoNodeConn(err) {

@@ -68,11 +68,10 @@ export function indexAgeDays(registry, now = Date.now()) {
 const enc = encodeURIComponent;
 
 // The registries: objects of the kind, with spec and status as written.
-export async function listRiggerRegistries(token, region) {
+export async function listRiggerRegistries(token) {
   const r = await apiRequest(
     token,
-    `/v1/objects/${REGISTRY_GROUP}/${REGISTRY_KIND}`,
-    { params: { region } }
+    `/v1/objects/${REGISTRY_GROUP}/${REGISTRY_KIND}`
   );
   const list = Array.isArray(r.body) ? r.body : r.body?.Objects || [];
   return {
@@ -87,13 +86,13 @@ export async function listRiggerRegistries(token, region) {
 }
 
 // Writes a registry; cas is the ModifyIndex the change is based on.
-export function applyRiggerRegistry(token, region, name, spec, cas) {
+export function applyRiggerRegistry(token, name, spec, cas) {
   return apiRequest(
     token,
     `/v1/object/${REGISTRY_GROUP}/${REGISTRY_KIND}/${enc(name)}`,
     {
       method: 'PUT',
-      params: { region, cas: cas === undefined ? undefined : String(cas) },
+      params: { cas: cas === undefined ? undefined : String(cas) },
       data: {
         Group: REGISTRY_GROUP,
         Kind: REGISTRY_KIND,
@@ -104,25 +103,24 @@ export function applyRiggerRegistry(token, region, name, spec, cas) {
   );
 }
 
-export function deleteRiggerRegistry(token, region, name) {
+export function deleteRiggerRegistry(token, name) {
   return apiRequest(
     token,
     `/v1/object/${REGISTRY_GROUP}/${REGISTRY_KIND}/${enc(name)}`,
-    { method: 'DELETE', params: { region } }
+    { method: 'DELETE' }
   );
 }
 
-export function syncRiggerRegistry(token, region, name) {
+export function syncRiggerRegistry(token, name) {
   return apiRequest(token, `/v1/rigger/registry/${enc(name)}/sync`, {
     method: 'PUT',
-    params: { region },
   });
 }
 
 // query: { kind, text, category, keyword, offset, limit }; the answer is
 // { Items, Total, Commit }, the items as the servers write them.
-export function searchRiggerRegistry(token, region, name, query = {}) {
-  const params = { region };
+export function searchRiggerRegistry(token, name, query = {}) {
+  const params = {};
   for (const key of ['kind', 'text', 'category', 'keyword']) {
     if (query[key]) params[key] = query[key];
   }
@@ -136,18 +134,12 @@ export function searchRiggerRegistry(token, region, name, query = {}) {
 // What an install form needs of a version of a module: Metadata, Readme,
 // FormSchema, Versions, Meets, Unmet, Icon, Origin. The schema keeps its
 // keys.
-export async function riggerModuleDetail(
-  token,
-  region,
-  registry,
-  module,
-  version
-) {
+export async function riggerModuleDetail(token, registry, module, version) {
   const r = await apiRequest(
     token,
     `/v1/rigger/registry/${enc(registry)}/module`,
     {
-      params: { region, name: module, version: version || undefined },
+      params: { name: module, version: version || undefined },
     }
   );
   const body = r.body || {};
@@ -156,16 +148,9 @@ export async function riggerModuleDetail(
 
 // The icon of a version of a module as an object URL, null when it has
 // none; the caller revokes it.
-export async function riggerModuleIcon(
-  token,
-  region,
-  registry,
-  module,
-  version
-) {
+export async function riggerModuleIcon(token, registry, module, version) {
   const params = new URLSearchParams({ name: module });
   if (version) params.set('version', version);
-  if (region) params.set('region', region);
   const response = await token.authorizedRawRequest(
     `/v1/rigger/registry/${enc(registry)}/icon?${params}`,
     { method: 'GET' }
@@ -177,10 +162,10 @@ export async function riggerModuleIcon(
 
 // Installs (plan: plans) a release of a module of a registry. body:
 // { Release, Registry, Module, Version, ValuesJSON, Adopt }.
-export async function riggerInstall(token, region, namespace, body, plan) {
+export async function riggerInstall(token, namespace, body, plan) {
   const r = await apiRequest(token, '/v1/rigger/install', {
     method: 'PUT',
-    params: { region, namespace, plan: plan ? 'true' : undefined },
+    params: { namespace, plan: plan ? 'true' : undefined },
     data: body,
   });
   return { ...r, body: normalize(r.body) };
@@ -262,14 +247,8 @@ export function riggerBackend({ token, registry, module }) {
     kind: 'rigger',
     noun: 'module',
     hasAdopt: true,
-    async load(region, version) {
-      const r = await riggerModuleDetail(
-        token,
-        region,
-        registry,
-        module,
-        version
-      );
+    async load(version) {
+      const r = await riggerModuleDetail(token, registry, module, version);
       return { detail: r.body, version: r.body?.Metadata?.version || version };
     },
     schema(detail) {
@@ -299,8 +278,8 @@ export function riggerBackend({ token, registry, module }) {
       if (adopt) body.Adopt = true;
       return body;
     },
-    async plan(region, namespace, release, body) {
-      const r = await riggerInstall(token, region, namespace, body, true);
+    async plan(namespace, release, body) {
+      const r = await riggerInstall(token, namespace, body, true);
       return {
         changes: (r.body?.Changes || []).map((c) => ({
           Action: c.Action,
@@ -310,8 +289,8 @@ export function riggerBackend({ token, registry, module }) {
         warnings: r.body?.Warnings || [],
       };
     },
-    async apply(region, namespace, release, body) {
-      const r = await riggerInstall(token, region, namespace, body, false);
+    async apply(namespace, release, body) {
+      const r = await riggerInstall(token, namespace, body, false);
       return {
         Revision: r.body?.Revision,
         Action: r.body?.Action,
@@ -327,18 +306,12 @@ export function riggerBackend({ token, registry, module }) {
 // A version of a published stack of a registry: Source (the address to
 // apply it by), Metadata, Readme, FormSchema, Versions, Meets, Unmet,
 // Warnings. The schema keeps its keys.
-export async function riggerStackDetail(
-  token,
-  region,
-  registry,
-  stack,
-  version
-) {
+export async function riggerStackDetail(token, registry, stack, version) {
   const r = await apiRequest(
     token,
     `/v1/rigger/registry/${enc(registry)}/stack`,
     {
-      params: { region, name: stack, version: version || undefined },
+      params: { name: stack, version: version || undefined },
     }
   );
   return r;
@@ -347,10 +320,10 @@ export async function riggerStackDetail(
 // A request of a stack: plan, status, apply or destroy. body: { Source,
 // Version, ValuesJSON, Prune, Adopt }; an apply and a destroy answer the
 // operation they started.
-export function riggerStackRequest(token, region, namespace, action, body) {
+export function riggerStackRequest(token, namespace, action, body) {
   return apiRequest(token, `/v1/rigger/stack/${action}`, {
     method: 'PUT',
-    params: { region, namespace },
+    params: { namespace },
     data: body,
   });
 }
@@ -360,12 +333,12 @@ export const OPERATION_KIND = 'Operation';
 // The operations of a namespace (objects of the kind
 // rigger.norca.io/Operation), of one stack when stack is given, the newest
 // first.
-export async function listRiggerOperations(token, region, namespace, stack) {
+export async function listRiggerOperations(token, namespace, stack) {
   const r = await apiRequest(
     token,
     `/v1/objects/${REGISTRY_GROUP}/${OPERATION_KIND}`,
     {
-      params: { region, namespace },
+      params: { namespace },
     }
   );
   const list = Array.isArray(r.body) ? r.body : r.body?.Objects || [];
@@ -386,17 +359,9 @@ export async function listRiggerOperations(token, region, namespace, stack) {
 
 // A page of the log of an operation after the sequence after, waiting up
 // to wait for the first record: { Lines, Phase, Finished, LogUnavailable }.
-export function riggerOperationLog(
-  token,
-  region,
-  namespace,
-  name,
-  after,
-  wait
-) {
+export function riggerOperationLog(token, namespace, name, after, wait) {
   return apiRequest(token, `/v1/rigger/operation/${enc(name)}/log`, {
     params: {
-      region,
       namespace,
       after: after ? String(after) : undefined,
       wait: wait || undefined,
@@ -404,10 +369,10 @@ export function riggerOperationLog(
   });
 }
 
-export function cancelRiggerOperation(token, region, namespace, name) {
+export function cancelRiggerOperation(token, namespace, name) {
   return apiRequest(token, `/v1/rigger/operation/${enc(name)}/cancel`, {
     method: 'PUT',
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
@@ -453,14 +418,8 @@ export function riggerStackBackend({ token, registry, stack }) {
     hasAdopt: true,
     hasReleaseName: false,
     applyLabel: 'Apply',
-    async load(region, version) {
-      const r = await riggerStackDetail(
-        token,
-        region,
-        registry,
-        stack,
-        version
-      );
+    async load(version) {
+      const r = await riggerStackDetail(token, registry, stack, version);
       source = r.body?.Source || '';
       return { detail: r.body, version: r.body?.Metadata?.version || version };
     },
@@ -486,14 +445,8 @@ export function riggerStackBackend({ token, registry, stack }) {
       if (adopt) body.Adopt = true;
       return body;
     },
-    async plan(region, namespace, release, body) {
-      const r = await riggerStackRequest(
-        token,
-        region,
-        namespace,
-        'plan',
-        body
-      );
+    async plan(namespace, release, body) {
+      const r = await riggerStackRequest(token, namespace, 'plan', body);
       const plan = r.body?.Plan || {};
       const releases = plan.releases || [];
       return {
@@ -516,14 +469,8 @@ export function riggerStackBackend({ token, registry, stack }) {
         ],
       };
     },
-    async apply(region, namespace, release, body) {
-      const r = await riggerStackRequest(
-        token,
-        region,
-        namespace,
-        'apply',
-        body
-      );
+    async apply(namespace, release, body) {
+      const r = await riggerStackRequest(token, namespace, 'apply', body);
       return { Operation: r.body?.name, Stack: r.body?.spec?.stack };
     },
     command({ namespace, values, adopt, version, form }) {

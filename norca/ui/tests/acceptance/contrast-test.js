@@ -35,8 +35,8 @@ const PAGES = [
   '/kinds/db.example.com/PostgresCluster',
   '/admission',
   '/admission/no-privileged-containers',
-  '/deployments?region=eu-west',
-  '/deployments/d-bl-0000-0000-0000-000000000008?region=eu-west',
+  '/deployments',
+  '/deployments/d-bl-0000-0000-0000-000000000008',
 ];
 
 module('Acceptance | contrast of the feature area pages', function (hooks) {

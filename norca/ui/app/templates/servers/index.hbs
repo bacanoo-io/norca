@@ -5,14 +5,14 @@
 ~}}
 
 {{page-title "Servers"}}
-<Ui::PageHeader @pretitle="Operations" @title="Servers and regions" @subtitle="Server members of every region, as seen by the agent">
+<Ui::PageHeader @pretitle="Operations" @title="Servers" @subtitle="Server members of the region, as seen by the agent">
   <:actions>
     {{#unless this.isForbidden}}
       <Ui::Button
         @icon="refresh"
-        @disabled={{this.regionsLoading}}
-        data-test-refresh-regions
-        {{on "click" this.refreshRegions}}
+        @disabled={{this.summaryLoading}}
+        data-test-refresh-servers
+        {{on "click" this.refreshSummary}}
       >Refresh</Ui::Button>
     {{/unless}}
   </:actions>
@@ -21,11 +21,6 @@
   {{#if this.isForbidden}}
     <ForbiddenMessage />
   {{else}}
-    <Servers::Regions
-      @summaries={{this.regionRows}}
-      @isLoading={{this.regionsLoading}}
-      class="mb-3"
-    />
     <Ui::DataTable
       @id="servers"
       @caption="Servers"
@@ -47,8 +42,6 @@
           @r={{r}}
           @isLeader={{this.isLeader agent}}
           @raftPeer={{this.raftPeerOf agent}}
-          @region={{this.regionOf agent}}
-          @colorIndex={{this.colorIndexOf (this.regionOf agent)}}
         />
       </:row>
       <:empty>

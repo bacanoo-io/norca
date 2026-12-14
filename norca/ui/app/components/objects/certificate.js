@@ -148,7 +148,6 @@ export default class ObjectsCertificate extends Component {
     try {
       const { body } = await revokeCertificate(
         this.token,
-        this.args.region,
         this.namespace,
         name
       );

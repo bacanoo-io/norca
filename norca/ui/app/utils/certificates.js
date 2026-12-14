@@ -24,24 +24,24 @@ export const SECRET_LABEL_CERTIFICATE = 'norca.io/certificate';
 
 // The issuing CAs of the region (the active one first), and the PEM bundle
 // a client of the certificates has to trust.
-export function certificateRoots(token, region) {
-  return apiRequest(token, '/v1/certificates/roots', { params: { region } });
+export function certificateRoots(token) {
+  return apiRequest(token, '/v1/certificates/roots');
 }
 
 // The PEM revocation list of an issuing CA: of the active one without
 // authority.
-export function certificateRevocationList(token, region, authority) {
+export function certificateRevocationList(token, authority) {
   return apiRequest(token, '/v1/certificates/crl', {
-    params: { region, authority },
+    params: { authority },
   });
 }
 
 // Revokes the current certificate of a Certificate object; the servers issue
 // a new one.
-export function revokeCertificate(token, region, namespace, name) {
+export function revokeCertificate(token, namespace, name) {
   return apiRequest(token, `/v1/certificate/${enc(name)}/revoke`, {
     method: 'PUT',
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 

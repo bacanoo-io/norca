@@ -54,7 +54,7 @@ func TestHTTP_Variables(t *testing.T) {
 			require.NoError(t, err)
 			respW := httptest.NewRecorder()
 			obj, err := s.Server.VariablesListRequest(respW, req)
-			require.EqualError(t, err, "No path to region")
+			require.ErrorContains(t, err, structs.RegionNotServedMsg("bad"))
 			require.Nil(t, obj)
 		})
 		t.Run("list", func(t *testing.T) {
@@ -125,7 +125,7 @@ func TestHTTP_Variables(t *testing.T) {
 			require.NoError(t, err)
 			respW := httptest.NewRecorder()
 			obj, err := s.Server.VariableSpecificRequest(respW, req)
-			require.EqualError(t, err, "No path to region")
+			require.ErrorContains(t, err, structs.RegionNotServedMsg("bad"))
 			require.Nil(t, obj)
 		})
 		t.Run("query_unset_path", func(t *testing.T) {
@@ -185,7 +185,7 @@ func TestHTTP_Variables(t *testing.T) {
 			require.NoError(t, err)
 			respW := httptest.NewRecorder()
 			obj, err := s.Server.VariableSpecificRequest(respW, req)
-			require.EqualError(t, err, "No path to region")
+			require.ErrorContains(t, err, structs.RegionNotServedMsg("bad"))
 			require.Nil(t, obj)
 		})
 		t.Run("create_no_items", func(t *testing.T) {
@@ -256,7 +256,7 @@ func TestHTTP_Variables(t *testing.T) {
 
 			// Make the request
 			obj, err := s.Server.VariableSpecificRequest(respW, req)
-			require.EqualError(t, err, "No path to region")
+			require.ErrorContains(t, err, structs.RegionNotServedMsg("bad"))
 			require.Nil(t, obj)
 		})
 		t.Run("update", func(t *testing.T) {
@@ -389,7 +389,7 @@ func TestHTTP_Variables(t *testing.T) {
 
 			// Make the request
 			obj, err := s.Server.VariableSpecificRequest(respW, req)
-			require.EqualError(t, err, "No path to region")
+			require.ErrorContains(t, err, structs.RegionNotServedMsg("bad"))
 			require.Nil(t, obj)
 		})
 		t.Run("delete-cas", func(t *testing.T) {

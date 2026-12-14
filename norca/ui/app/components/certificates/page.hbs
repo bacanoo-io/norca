@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-certificates {{this.setup this.region}}>
+<div data-test-certificates {{this.setup}}>
   <Ui::PageHeader @pretitle="Configuration" @title="Certificates" @subtitle={{this.scopeLabel}}>
     <:actions>
       <Ui::Button @route="objects" @query={{hash kind=this.certificateKindId}} @icon="box" data-test-certificate-objects>Certificate objects</Ui::Button>

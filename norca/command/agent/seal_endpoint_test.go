@@ -9,39 +9,33 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 )
 
-// The server of the agent is the default server of an unseal request in the
-// region of the agent only: a request to another region has to name its
-// server, the name of the local one is unknown there.
-func TestHTTP_OperatorUnseal_OtherRegionNeedsServerID(t *testing.T) {
+// An unseal request for another region is refused, with or without a server:
+// every region is its own cluster. The server of the agent is the default of
+// the own region, named or not.
+func TestHTTP_OperatorUnseal_OtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
 
 	httpTest(t, nil, func(s *TestAgent) {
 		body := func() *operatorUnsealBody { return &operatorUnsealBody{Reset: true} }
 
-		req, err := http.NewRequest(http.MethodPost, "/v1/operator/unseal?region=other", encodeReq(body()))
-		must.NoError(t, err)
-		_, err = s.Server.OperatorUnsealRequest(httptest.NewRecorder(), req)
-		must.ErrorContains(t, err, "server_id is required for a request to another region")
-		must.Eq(t, http.StatusBadRequest, err.(HTTPCodedError).Code())
+		for _, query := range []string{"?region=other", "?region=other&server_id=x"} {
+			req, err := http.NewRequest(http.MethodPost, "/v1/operator/unseal"+query, encodeReq(body()))
+			must.NoError(t, err)
+			_, err = s.Server.OperatorUnsealRequest(httptest.NewRecorder(), req)
+			must.ErrorContains(t, err, structs.RegionNotServedMsg("other"), must.Sprint(query))
+		}
 
-		// a named server is passed on to the region (which does not exist
-		// here)
-		req, err = http.NewRequest(http.MethodPost, "/v1/operator/unseal?region=other&server_id=x", encodeReq(body()))
-		must.NoError(t, err)
-		_, err = s.Server.OperatorUnsealRequest(httptest.NewRecorder(), req)
-		must.ErrorContains(t, err, "No path to region")
-
-		// the own region, named or not, keeps the default
 		for _, query := range []string{"", "?region=" + s.Config.Region} {
-			req, err = http.NewRequest(http.MethodPost, "/v1/operator/unseal"+query, encodeReq(body()))
+			req, err := http.NewRequest(http.MethodPost, "/v1/operator/unseal"+query, encodeReq(body()))
 			must.NoError(t, err)
 			_, err = s.Server.OperatorUnsealRequest(httptest.NewRecorder(), req)
 			if err != nil {
 				must.StrNotContains(t, err.Error(), "server_id is required")
-				must.StrNotContains(t, err.Error(), "No path to region")
+				must.StrNotContains(t, err.Error(), "is not served here")
 			}
 		}
 	})

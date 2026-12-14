@@ -32,7 +32,7 @@ func (op *Operator) BusStatus(args *structs.BusStatusRequest, reply *structs.Bus
 	}
 
 	if args.ServerID != "" {
-		target, err := op.srv.getServer(op.srv.config.Region, args.ServerID)
+		target, err := op.srv.getServer(args.ServerID)
 		if err != nil {
 			return err
 		}

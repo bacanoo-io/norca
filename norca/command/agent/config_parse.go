@@ -251,6 +251,12 @@ func extraKeys(c *Config) error {
 		helper.RemoveEqualFold(&c.ExtraKeysHCL, "client")
 	}
 
+	// The ui.region_urls map of a JSON file leaves its keys on the top level
+	if c.UI != nil && len(c.UI.RegionURLs) > 0 {
+		helper.RemoveEqualFold(&c.ExtraKeysHCL, "region_urls")
+		helper.RemoveEqualFold(&c.ExtraKeysHCL, "ui")
+	}
+
 	// stats is an unused key, continue to silently ignore it
 	helper.RemoveEqualFold(&c.Client.ExtraKeysHCL, "stats")
 

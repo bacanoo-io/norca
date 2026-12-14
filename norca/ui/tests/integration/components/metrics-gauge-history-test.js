@@ -116,7 +116,7 @@ module('Integration | Component | Metrics gauge history', function (hooks) {
     // The Raft and bus series are kept in the hosts store.
     this.server.metricsRetention = 30 * 86400e9;
     this.server.metricsHostRetention = 7 * 86400e9;
-    this.agent = { name: 'server-2.global', region: 'global' };
+    this.agent = { name: 'server-2.global' };
     await render(hbs`<Metrics::ServerHistory @server={{this.agent}} />`);
     await waitFor('[data-test-gauge-chart="bus-streams"] [data-test-chart]');
 
@@ -124,8 +124,7 @@ module('Integration | Component | Metrics gauge history', function (hooks) {
     const urls = history(this.server);
     const named = urls.filter(
       (url) =>
-        url.includes('server_id=server-2.global') &&
-        url.includes('region=global')
+        url.includes('server_id=server-2.global') && !url.includes('region=')
     );
     assert.ok(urls.length > 0, 'the history is read');
     assert.strictEqual(

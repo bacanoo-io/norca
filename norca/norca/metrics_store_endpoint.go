@@ -59,7 +59,7 @@ func (m *MetricsStore) local(method, serverID string, args metricsStoreRequest, 
 		return nil, true, err
 	}
 	if serverID != "" {
-		target, err := m.srv.getServer(m.srv.config.Region, serverID)
+		target, err := m.srv.getServer(serverID)
 		if err != nil {
 			return nil, true, err
 		}
@@ -316,7 +316,7 @@ func (op *Operator) MetricsStoreStatus(args *structs.MetricsStoreStatusRequest, 
 	}
 
 	if args.ServerID != "" {
-		target, err := op.srv.getServer(op.srv.config.Region, args.ServerID)
+		target, err := op.srv.getServer(args.ServerID)
 		if err != nil {
 			return err
 		}

@@ -20,7 +20,6 @@ import { listRiggerOperations } from 'nomad-ui/utils/rigger';
 export default class PackagesRiggerStacks extends Component {
   @service token;
   @service frame;
-  @service system;
 
   @tracked releases = [];
   @tracked operations = [];
@@ -30,10 +29,6 @@ export default class PackagesRiggerStacks extends Component {
   setup = modifier(() => {
     this.load();
   });
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
@@ -82,9 +77,9 @@ export default class PackagesRiggerStacks extends Component {
       const [releases, operations] = await waitForPromise(
         Promise.all([
           apiRequest(this.token, '/v1/releases', {
-            params: { region: this.region, namespace: this.namespace },
+            params: { namespace: this.namespace },
           }).then((r) => normalize(r.body || [])),
-          listRiggerOperations(this.token, this.region, this.namespace),
+          listRiggerOperations(this.token, this.namespace),
         ])
       );
       this.releases = releases;

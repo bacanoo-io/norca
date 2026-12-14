@@ -90,7 +90,7 @@ module('Acceptance | quotas', function (hooks) {
     assert.strictEqual(currentURL(), '/quotas/new');
   });
 
-  test('a quota is created with per-region limits from the form', async function (assert) {
+  test('a quota is created with the limit of the region from the form', async function (assert) {
     useToken(null, 'management');
     await visit('/quotas/new');
     await a11yAudit(assert, STRICT);

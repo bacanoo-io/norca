@@ -36,7 +36,6 @@ const FULL_STEPS = ['Mode', 'Preview', 'Confirm', 'Approval'];
  */
 export default class BackupsRestoreWizard extends Component {
   @service token;
-  @service system;
   @service backups;
   @service abilities;
   @service router;
@@ -55,12 +54,8 @@ export default class BackupsRestoreWizard extends Component {
   @tracked typed = '';
   @tracked restore = null;
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get regionName() {
-    return this.backup?.Region || this.region;
+    return this.backup?.Region;
   }
 
   get steps() {
@@ -147,11 +142,7 @@ export default class BackupsRestoreWizard extends Component {
 
   async load() {
     try {
-      const { body } = await getBackup(
-        this.token,
-        this.region,
-        this.args.backupId
-      );
+      const { body } = await getBackup(this.token, this.args.backupId);
       this.backup = body;
       if (this.args.mode === 'full' || this.args.mode === 'selective') {
         this.mode = this.args.mode;
@@ -224,7 +215,6 @@ export default class BackupsRestoreWizard extends Component {
     this.error = null;
     try {
       const { body } = await restoreBackup(this.token, {
-        region: this.region,
         id: this.args.backupId,
         Mode: 'selective',
         Items: this.requestItems,
@@ -251,7 +241,6 @@ export default class BackupsRestoreWizard extends Component {
     this.error = null;
     try {
       const { body } = await restoreBackup(this.token, {
-        region: this.region,
         id: this.args.backupId,
         Mode: 'selective',
         Items: this.requestItems,
@@ -275,7 +264,6 @@ export default class BackupsRestoreWizard extends Component {
     this.error = null;
     try {
       const { body } = await restoreBackup(this.token, {
-        region: this.region,
         id: this.args.backupId,
         Mode: 'full',
         DryRun: true,
@@ -308,7 +296,6 @@ export default class BackupsRestoreWizard extends Component {
     this.error = null;
     try {
       const { body } = await restoreBackup(this.token, {
-        region: this.region,
         id: this.args.backupId,
         Mode: 'full',
         DryRun: false,

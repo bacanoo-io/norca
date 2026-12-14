@@ -45,7 +45,7 @@ func (a *ClientAllocations) GarbageCollectAll(args *structs.NodeSpecificRequest,
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.GarbageCollectAll", args, args, reply); done {
 		return err
 	}
@@ -97,7 +97,7 @@ func (a *ClientAllocations) Signal(args *structs.AllocSignalRequest, reply *stru
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.Signal", args, args, reply); done {
 		return err
 	}
@@ -155,7 +155,7 @@ func (a *ClientAllocations) GarbageCollect(args *structs.AllocSpecificRequest, r
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.GarbageCollect", args, args, reply); done {
 		return err
 	}
@@ -213,7 +213,7 @@ func (a *ClientAllocations) Restart(args *structs.AllocRestartRequest, reply *st
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.Restart", args, args, reply); done {
 		return err
 	}
@@ -266,7 +266,7 @@ func (a *ClientAllocations) Stats(args *cstructs.AllocStatsRequest, reply *cstru
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.Stats", args, args, reply); done {
 		return err
 	}
@@ -323,7 +323,7 @@ func (a *ClientAllocations) Checks(args *cstructs.AllocChecksRequest, reply *cst
 
 	authErr := a.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := a.srv.forward("ClientAllocations.Checks", args, args, reply); done {
 		return err
 	}
@@ -386,10 +386,9 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 
 	authErr := a.srv.Authenticate(nil, &args)
 
-	// Check if we need to forward to a different region
+	// Every region is its own cluster: a request for another is refused.
 	if r := args.RequestRegion(); r != a.srv.Region() {
-		forwardRegionStreamingRpc(a.srv, conn, encoder, &args, "Allocations.Exec",
-			args.AllocID, &args.QueryOptions)
+		handleStreamResultError(errors.New(structs.RegionNotServedMsg(r)), pointer.Of(int64(400)), encoder)
 		return
 	}
 	a.srv.MeasureRPCRate("client_allocations", structs.RateMetricWrite, &args)
@@ -465,7 +464,7 @@ func (a *ClientAllocations) exec(conn io.ReadWriteCloser) {
 	state, ok := a.srv.getNodeConn(nodeID)
 	if !ok {
 		// Determine the Server that has a connection to the node.
-		srv, err := a.srv.serverWithNodeConn(nodeID, a.srv.Region())
+		srv, err := a.srv.serverWithNodeConn(nodeID)
 		if err != nil {
 			var code *int64
 			if structs.IsErrNoNodeConn(err) {

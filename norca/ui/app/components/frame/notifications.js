@@ -28,13 +28,10 @@ export default class FrameNotifications extends Component {
     return topics;
   }
 
-  // Re-subscribes whenever the region or namespace scope changes.
-  subscribe = modifier((element, [regions, namespace, topics]) => {
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({ topics, region, namespace })
-    );
-    return () => unsubscribers.forEach((unsubscribe) => unsubscribe());
-  });
+  // Re-subscribes whenever the namespace scope changes.
+  subscribe = modifier((element, [namespace, topics]) =>
+    this.eventStream.subscribe({ topics, namespace })
+  );
 
   get items() {
     return this.eventStream.recentEvents

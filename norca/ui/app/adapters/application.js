@@ -20,7 +20,6 @@ export const namespace = 'v1';
 export default class ApplicationAdapter extends RESTAdapter {
   namespace = namespace;
 
-  @service system;
   @service token;
 
   @computed('token.secret')
@@ -67,15 +66,6 @@ export default class ApplicationAdapter extends RESTAdapter {
 
   ajaxOptions(url, verb, options = {}) {
     options.data || (options.data = {});
-    if (this.get('system.shouldIncludeRegion')) {
-      // Region should only ever be a query param. The default ajaxOptions
-      // behavior is to include data attributes in the requestBody for PUT
-      // and POST requests. This works around that.
-      const region = this.get('system.activeRegion');
-      if (region) {
-        url = associateRegion(url, region);
-      }
-    }
     return super.ajaxOptions(url, verb, options);
   }
 
@@ -142,12 +132,6 @@ export default class ApplicationAdapter extends RESTAdapter {
   urlForUpdateRecord() {
     return this.urlForFindRecord(...arguments);
   }
-}
-
-function associateRegion(url, region) {
-  return url.indexOf('?') !== -1
-    ? `${url}&region=${region}`
-    : `${url}?region=${region}`;
 }
 
 // The IDs of the records in a list response (Nomad lists are JSON arrays of

@@ -52,12 +52,12 @@ module('Unit | Service | event-stream', function (hooks) {
     assert.true(matchesTopics(event, ['*']));
   });
 
-  test('subscribers of a region share one connection with the union of their topics', async function (assert) {
+  test('subscribers of a namespace share one connection with the union of their topics', async function (assert) {
     const calls = stubRequests(this.service, []);
-    const off1 = this.service.subscribe({ topics: ['Job'], region: 'eu' });
+    const off1 = this.service.subscribe({ topics: ['Job'], namespace: 'web' });
     const off2 = this.service.subscribe({
       topics: ['Node', 'Job'],
-      region: 'eu',
+      namespace: 'web',
     });
     await flush();
 
@@ -75,7 +75,7 @@ module('Unit | Service | event-stream', function (hooks) {
       0,
       'the last unsubscribe closes it'
     );
-    assert.strictEqual(this.service.stateFor('eu'), 'closed');
+    assert.strictEqual(this.service.stateFor('web'), 'closed');
   });
 
   test('events are dispatched to the matching subscribers and kept as recent events', async function (assert) {
@@ -90,12 +90,12 @@ module('Unit | Service | event-stream', function (hooks) {
     const nodeEvents = [];
     this.service.subscribe({
       topics: ['Job'],
-      region: 'eu',
+      namespace: 'web',
       onEvents: (e) => jobEvents.push(...e),
     });
     this.service.subscribe({
       topics: ['Node'],
-      region: 'eu',
+      namespace: 'web',
       onEvents: (e) => nodeEvents.push(...e),
     });
     await flush();
@@ -108,11 +108,6 @@ module('Unit | Service | event-stream', function (hooks) {
       nodeEvents.map((e) => e.Key),
       ['n1']
     );
-    assert.strictEqual(
-      jobEvents[0].Region,
-      'eu',
-      'events are tagged with their region'
-    );
     assert.deepEqual(
       this.service.recentEvents.map((e) => e.Key),
       ['n1', 'web'],
@@ -124,21 +119,21 @@ module('Unit | Service | event-stream', function (hooks) {
     this.service.enabled = false; // no connection needed for this one
     this.service.subscribe({
       topics: ['Job'],
-      region: 'eu',
+      namespace: 'web',
       onResync: () => 30,
     });
     this.service.subscribe({
       topics: ['Node'],
-      region: 'eu',
+      namespace: 'web',
       onResync: () => Promise.resolve(20),
     });
     this.service.subscribe({
       topics: ['Node'],
-      region: 'us',
+      namespace: 'other',
       onResync: () => 5,
     });
 
-    const index = await this.service.resync('eu|*');
+    const index = await this.service.resync('web');
     assert.strictEqual(index, 20);
   });
 

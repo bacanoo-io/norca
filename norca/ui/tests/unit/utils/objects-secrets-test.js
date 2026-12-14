@@ -316,7 +316,6 @@ module('Unit | Utility | objects and secrets', function () {
     assert.strictEqual(sealed.types, 'shares (3 of 5)');
     assert.strictEqual(sealed.sealed, 1);
     const summary = {
-      region: 'eu',
       leader: 'x',
       servers: { total: 1, alive: 1 },
       clients: { down: 0, disconnected: 0 },
@@ -327,12 +326,13 @@ module('Unit | Utility | objects and secrets', function () {
       backup: null,
       seal: sealed,
     };
-    const warnings = buildWarnings([summary]);
-    assert.strictEqual(warnings[0].title, '1 server is sealed in eu.');
+    const warnings = buildWarnings(summary);
+    assert.strictEqual(warnings[0].title, '1 server is sealed in the region.');
     assert.strictEqual(warnings[0].route, 'secrets');
-    const recovery = buildWarnings([
-      { ...summary, seal: { ...sealed, needsRecovery: true } },
-    ]);
+    const recovery = buildWarnings({
+      ...summary,
+      seal: { ...sealed, needsRecovery: true },
+    });
     assert.ok(recovery[0].title.includes('needs recovery'));
   });
 });

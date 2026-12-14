@@ -28,7 +28,6 @@ const DEPTHS = [
  */
 export default class BackupsJobHistory extends Component {
   @service token;
-  @service system;
   @service backups;
   @service router;
 
@@ -46,10 +45,6 @@ export default class BackupsJobHistory extends Component {
   @tracked currentVersions = [];
 
   depths = DEPTHS;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get tabs() {
     return [
@@ -83,7 +78,7 @@ export default class BackupsJobHistory extends Component {
       const { body } = await apiRequest(
         this.token,
         `/v1/job/${encodeURIComponent(job)}/versions`,
-        { params: { region: this.region, namespace } }
+        { params: { namespace } }
       );
       this.currentVersions = (body?.Versions || []).map((v) => v.Version);
     } catch (e) {
@@ -98,7 +93,7 @@ export default class BackupsJobHistory extends Component {
     this.isLoading = true;
     this.error = null;
     try {
-      const { body } = await listBackups(this.token, this.region);
+      const { body } = await listBackups(this.token);
       let list = (body?.Backups || []).filter((b) => b.Status !== 'failed');
       if (this.depth !== 'all') list = list.slice(0, Number(this.depth));
       const versions = new Map();
@@ -106,7 +101,6 @@ export default class BackupsJobHistory extends Component {
       const allocations = new Map();
       for (const backup of list) {
         const base = {
-          region: this.region,
           id: backup.ID,
           identity: this.backups.identity,
           job,

@@ -2,18 +2,16 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-service-detail {{this.setup @name this.scopedRegions this.namespace}}>
+<div data-test-service-detail {{this.setup @name this.namespace}}>
   <Ui::PageHeader @pretitle="Services" @title={{@name}} @subtitle={{concat "namespace " this.namespace}} />
 
   <Ui::PageBody>
     {{#if this.isLoading}}
       <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the service" /></Ui::Card>
     {{else}}
-      {{#each this.regions as |r|}}
-        {{#if r.error}}
-          <Ui::Alert @tone="danger" @title="The instances in {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-        {{/if}}
-      {{/each}}
+      {{#if this.error}}
+        <Ui::Alert @tone="danger" @title="The instances could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+      {{/if}}
       {{#if (not-eq this.summary.discoverable this.summary.total)}}
         <Ui::Alert @tone="warning" class="mb-3" data-test-left-out>
           {{this.summary.excluded}} of {{this.summary.total}} instances are left out of discovery: they are not ready or a check is critical. Look at the failing check below and at the logs of the allocation.
@@ -38,7 +36,6 @@
               <div class="small text-secondary">external</div>
             {{/if}}
           </td>
-          {{#if this.isAllRegions}}<td><span class="norca-region">{{i.region}}</span></td>{{/if}}
           <td class="font-monospace" data-test-instance-address>{{i.hostPort}}</td>
           {{#each i.roleChecks as |check|}}
             <td>

@@ -894,8 +894,8 @@ func regionForJob(job *api.Job, queryRegion, apiRegion, agentRegion string) (str
 		jobRegion = apiRegion
 	}
 
-	// If no query param was passed, we forward to the job's region
-	// if one is available
+	// If no query param was passed, the request is for the job's region
+	// if one is available; the servers refuse another region than theirs
 	if requestRegion == "" && job.Region != nil {
 		requestRegion = *job.Region
 		jobRegion = *job.Region

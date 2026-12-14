@@ -284,7 +284,7 @@ func TestDebug_MultiRegion(t *testing.T) {
 			name:          "invalid region - all servers, all clients",
 			args:          []string{"-address", addrServer1, "-region", "never", "-duration", "50ms", "-interval", "50ms", "-server-id", "all", "-node-id", "all"},
 			expectedCode:  1,
-			expectedError: "500 (No path to region)",
+			expectedError: "400 (region never is not served here: every region is its own cluster; send the request to an address of region never)",
 		},
 	}
 

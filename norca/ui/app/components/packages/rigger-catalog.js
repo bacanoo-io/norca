@@ -38,7 +38,6 @@ const SEARCH_DELAY = 250;
  */
 export default class PackagesRiggerCatalog extends Component {
   @service token;
-  @service system;
   @service router;
 
   @tracked registries = [];
@@ -71,11 +70,6 @@ export default class PackagesRiggerCatalog extends Component {
     this.loadRegistries();
     return () => this.releaseIcon();
   });
-
-  // Registries are objects of a region: that of the UI.
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get registry() {
     return this.registries.find((r) => r.name === this.registryName) || null;
@@ -159,9 +153,7 @@ export default class PackagesRiggerCatalog extends Component {
     this.isLoadingRegistries = true;
     this.registriesError = null;
     try {
-      const r = await waitForPromise(
-        listRiggerRegistries(this.token, this.region)
-      );
+      const r = await waitForPromise(listRiggerRegistries(this.token));
       this.registries = r.body.sort((a, b) => a.name.localeCompare(b.name));
       if (!this.registry) {
         this.registryName =
@@ -189,7 +181,7 @@ export default class PackagesRiggerCatalog extends Component {
     this.isSearching = true;
     try {
       const r = await waitForPromise(
-        searchRiggerRegistry(this.token, this.region, this.registryName, {
+        searchRiggerRegistry(this.token, this.registryName, {
           kind: this.kind,
           text: this.text.trim(),
           category: this.category,
@@ -294,13 +286,7 @@ export default class PackagesRiggerCatalog extends Component {
       const detail =
         card.kind === 'stack' ? riggerStackDetail : riggerModuleDetail;
       const r = await waitForPromise(
-        detail(
-          this.token,
-          this.region,
-          this.registryName,
-          card.address,
-          card.newest
-        )
+        detail(this.token, this.registryName, card.address, card.newest)
       );
       if (this.selected !== card) return;
       this.detail = r.body;
@@ -309,7 +295,6 @@ export default class PackagesRiggerCatalog extends Component {
         const url = await waitForPromise(
           riggerModuleIcon(
             this.token,
-            this.region,
             this.registryName,
             card.address,
             card.newest
@@ -348,7 +333,6 @@ export default class PackagesRiggerCatalog extends Component {
         response.Stack,
         {
           queryParams: {
-            region: release.region || null,
             operation: response.Operation,
           },
         }
@@ -358,10 +342,7 @@ export default class PackagesRiggerCatalog extends Component {
     this.router.transitionTo(
       'packages.release',
       release.namespace,
-      release.name,
-      {
-        queryParams: { region: release.region || null },
-      }
+      release.name
     );
   }
 }

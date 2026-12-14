@@ -35,7 +35,6 @@ export function kindOwners(releases) {
  */
 export default class KindsList extends Component {
   @service token;
-  @service system;
 
   @tracked kinds = [];
   @tracked counts = {};
@@ -62,10 +61,6 @@ export default class KindsList extends Component {
   @action created(doc) {
     this.editing = false;
     this.router.transitionTo('kinds.kind', doc.Group, doc.Kind);
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
   }
 
   list = new LocalList({
@@ -111,9 +106,9 @@ export default class KindsList extends Component {
     });
   }
 
-  async load(region) {
+  async load() {
     try {
-      this.kinds = (await listKinds(this.token, region)).body || [];
+      this.kinds = (await listKinds(this.token)).body || [];
       this.error = null;
     } catch (e) {
       this.error =
@@ -130,7 +125,6 @@ export default class KindsList extends Component {
           try {
             const { body } = await listObjects(
               this.token,
-              region,
               k.Group,
               k.Kind,
               '*'
@@ -141,7 +135,7 @@ export default class KindsList extends Component {
           }
         })
       ),
-      listReleases(this.token, region, '*')
+      listReleases(this.token, '*')
         .then((r) => r.body)
         .catch(() => []),
     ]);
@@ -150,7 +144,7 @@ export default class KindsList extends Component {
     this.owners = kindOwners(releases);
   }
 
-  setup = modifier((element, [region]) => {
-    waitForPromise(Promise.resolve().then(() => this.load(region)));
+  setup = modifier(() => {
+    waitForPromise(Promise.resolve().then(() => this.load()));
   });
 }

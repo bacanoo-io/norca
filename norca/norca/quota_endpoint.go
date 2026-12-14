@@ -61,6 +61,9 @@ func (q *Quota) UpsertQuotaSpecs(args *structs.QuotaSpecUpsertRequest, reply *st
 			}
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid quota specification %q: %v", name, err)
 		}
+		if err := quotaLimitsOfRegion(spec, q.srv.Region()); err != nil {
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid quota specification %q: %v", spec.Name, err)
+		}
 		spec.Canonicalize()
 		spec.SetHash()
 	}
@@ -347,6 +350,19 @@ func (q *Quota) checkRead(args structs.RequestWithIdentity) error {
 	}
 	if !aclObj.AllowQuotaRead() {
 		return structs.ErrPermissionDenied
+	}
+	return nil
+}
+
+// quotaLimitsOfRegion refuses a quota specification with a limit of another
+// region than region: every region is its own cluster and applies only its
+// own limits, so a limit of another region would never be enforced.
+func quotaLimitsOfRegion(spec *structs.QuotaSpec, region string) error {
+	for _, l := range spec.Limits {
+		if l != nil && l.Region != region {
+			return fmt.Errorf("the limit of region %q is not applied here: this is region %q, "+
+				"and every region is its own cluster; apply the limit in region %q", l.Region, region, l.Region)
+		}
 	}
 	return nil
 }

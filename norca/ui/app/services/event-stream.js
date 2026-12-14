@@ -19,7 +19,6 @@ const RECENT_LIMIT = 50;
  *
  *   const unsubscribe = this.eventStream.subscribe({
  *     topics: ['Deployment', 'Job:example'],
- *     region: 'eu-west',          // '' = the agent's region
  *     namespace: '*',             // default: '*'
  *     replay: true,               // start with the events still buffered
  *     onEvents(events, index) {}, // every batch with matching events
@@ -28,15 +27,15 @@ const RECENT_LIMIT = 50;
  *                                 // X-Nomad-Index of the refetched state
  *   });
  *
- * One connection is kept per region and namespace (UI plan: one event
- * stream connection per region updates all open views), subscribed to the
- * union of the topics of its subscribers. It resumes after the last
+ * One connection is kept per namespace, to the region of the agent (every
+ * region is its own cluster), subscribed to the union of the topics of its
+ * subscribers. It resumes after the last
  * delivered index with `exact=true`; see utils/event-stream-connection.
  */
 export default class EventStreamService extends Service {
   @service token;
 
-  /** `${region}|${namespace}` -> connection state */
+  /** namespace -> connection state */
   @tracked states = {};
 
   /** the latest events of all connections, newest first */
@@ -53,19 +52,11 @@ export default class EventStreamService extends Service {
     return this.token.authorizedRawRequest(url, init);
   }
 
-  subscribe({
-    topics,
-    region = '',
-    namespace = '*',
-    replay = false,
-    onEvents,
-    onResync,
-  }) {
+  subscribe({ topics, namespace = '*', replay = false, onEvents, onResync }) {
     const subscription = {
       replay,
       topics: [...new Set(topics || [])],
-      key: connectionKey(region, namespace),
-      region,
+      key: connectionKey(namespace),
       namespace,
       onEvents,
       onResync,
@@ -90,8 +81,8 @@ export default class EventStreamService extends Service {
     );
   }
 
-  stateFor(region = '', namespace = '*') {
-    return this.states[connectionKey(region, namespace)] || STATES.idle;
+  stateFor(namespace = '*') {
+    return this.states[connectionKey(namespace)] || STATES.idle;
   }
 
   setState(key, state) {
@@ -107,7 +98,7 @@ export default class EventStreamService extends Service {
     return [...topics].sort();
   }
 
-  reconcile({ key, region, namespace }) {
+  reconcile({ key, namespace }) {
     if (!this.enabled) return;
     const topics = this.topicsFor(key);
     const existing = this.connections.get(key);
@@ -131,11 +122,10 @@ export default class EventStreamService extends Service {
     );
     const connection = new EventStreamConnection({
       topics,
-      region,
       namespace,
       replay: replay && !resumeIndex,
       request: (url, init) => this.request(url, init),
-      onBatch: (batch) => this.dispatch(key, region, batch),
+      onBatch: (batch) => this.dispatch(key, batch),
       onResync: () => this.resync(key),
       onStateChange: (state) => this.setState(key, state),
     });
@@ -144,17 +134,16 @@ export default class EventStreamService extends Service {
     connection.start();
   }
 
-  dispatch(key, region, { Index, Events }) {
+  dispatch(key, { Index, Events }) {
     if (this.isDestroying || this.isDestroyed) return;
-    const tagged = Events.map((event) => ({ ...event, Region: region }));
-    this.recentEvents = [...tagged.reverse(), ...this.recentEvents].slice(
-      0,
-      RECENT_LIMIT
-    );
+    this.recentEvents = [
+      ...Events.slice().reverse(),
+      ...this.recentEvents,
+    ].slice(0, RECENT_LIMIT);
 
     for (const s of this.subscriptions) {
       if (s.key !== key || !s.onEvents) continue;
-      const matching = tagged.filter((e) => matchesTopics(e, s.topics));
+      const matching = Events.filter((e) => matchesTopics(e, s.topics));
       if (matching.length) s.onEvents(matching, Index);
     }
   }
@@ -184,8 +173,8 @@ export default class EventStreamService extends Service {
   }
 }
 
-function connectionKey(region, namespace) {
-  return `${region || ''}|${namespace || '*'}`;
+function connectionKey(namespace) {
+  return namespace || '*';
 }
 
 // A subscription topic is "Topic" or "Topic:Key"; "*" matches everything.

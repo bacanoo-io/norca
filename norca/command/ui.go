@@ -125,9 +125,6 @@ func (c *UiCommand) Run(args []string) int {
 	if ns := c.clientConfig().Namespace; ns != "" {
 		qp.Add("namespace", ns)
 	}
-	if region := c.clientConfig().Region; region != "" {
-		qp.Add("region", region)
-	}
 	url.RawQuery = qp.Encode()
 
 	// Set one-time secret

@@ -40,6 +40,9 @@ func (a *Agent) register() {
 
 func (a *Agent) Profile(args *structs.AgentPprofRequest, reply *structs.AgentPprofResponse) error {
 	authErr := a.srv.Authenticate(nil, args)
+	if region := args.RequestRegion(); region != "" && region != a.srv.config.Region {
+		return structs.NewErrRegionNotServed(region)
+	}
 	a.srv.MeasureRPCRate("agent", structs.RateMetricRead, args)
 	if authErr != nil {
 		return structs.ErrPermissionDenied
@@ -53,19 +56,8 @@ func (a *Agent) Profile(args *structs.AgentPprofRequest, reply *structs.AgentPpr
 		return structs.ErrPermissionDenied
 	}
 
-	// Forward to different region if necessary
-	// this would typically be done in a.srv.forward() but since
-	// we are targeting a specific server, not just the leader
-	// we must manually handle region forwarding here.
-	region := args.RequestRegion()
-	if region == "" {
+	if args.RequestRegion() == "" {
 		return fmt.Errorf("missing target RPC")
-	}
-
-	if region != a.srv.config.Region {
-		// Mark that we are forwarding
-		args.SetForwarded()
-		return a.srv.forwardRegion(region, "Agent.Profile", args, reply)
 	}
 
 	// Targeting a node, forward request to node
@@ -75,7 +67,7 @@ func (a *Agent) Profile(args *structs.AgentPprofRequest, reply *structs.AgentPpr
 
 	// Handle serverID not equal to ours
 	if args.ServerID != "" {
-		serverToFwd, err := a.forwardFor(args.ServerID, region)
+		serverToFwd, err := a.forwardFor(args.ServerID)
 		if err != nil {
 			return err
 		}
@@ -139,6 +131,10 @@ func (a *Agent) monitor(conn io.ReadWriteCloser) {
 		return
 	}
 	authErr := a.srv.Authenticate(nil, &args)
+	if region := args.RequestRegion(); region != "" && region != a.srv.config.Region {
+		handleStreamResultError(errors.New(structs.RegionNotServedMsg(region)), pointer.Of(int64(400)), encoder)
+		return
+	}
 	a.srv.MeasureRPCRate("agent", structs.RateMetricRead, &args)
 	if authErr != nil {
 		handleStreamResultError(structs.ErrPermissionDenied, nil, encoder)
@@ -171,19 +167,14 @@ func (a *Agent) monitor(conn io.ReadWriteCloser) {
 		return
 	}
 
-	region := args.RequestRegion()
-	if region == "" {
+	if args.RequestRegion() == "" {
 		handleStreamResultError(fmt.Errorf("missing target RPC"), pointer.Of(int64(400)), encoder)
 		return
 	}
-	if region != a.srv.config.Region {
-		// Mark that we are forwarding
-		args.SetForwarded()
-	}
 
-	// Try to forward request to remote region/server
+	// Try to forward request to another server of the region
 	if args.ServerID != "" {
-		serverToFwd, err := a.forwardFor(args.ServerID, region)
+		serverToFwd, err := a.forwardFor(args.ServerID)
 		if err != nil {
 			handleStreamResultError(err, pointer.Of(int64(400)), encoder)
 			return
@@ -294,10 +285,10 @@ OUTER:
 	}
 }
 
-// forwardFor returns a serverParts for a request to be forwarded to.
-// A response of nil, nil indicates that the current server is equal to the
-// serverID and region so the request should not be forwarded.
-func (a *Agent) forwardFor(serverID, region string) (*serverParts, error) {
+// forwardFor returns a serverParts of the region for a request to be
+// forwarded to. A response of nil, nil indicates that the current server is
+// equal to the serverID so the request should not be forwarded.
+func (a *Agent) forwardFor(serverID string) (*serverParts, error) {
 	var target *serverParts
 	var err error
 
@@ -312,7 +303,7 @@ func (a *Agent) forwardFor(serverID, region string) (*serverParts, error) {
 			return nil, nil
 		}
 	} else {
-		target, err = a.srv.getServer(region, serverID)
+		target, err = a.srv.getServer(serverID)
 		if err != nil {
 			return nil, err
 		}
@@ -416,6 +407,9 @@ func (a *Agent) forwardProfileClient(args *structs.AgentPprofRequest, reply *str
 // Host returns data about the agent's host system for the `debug` command.
 func (a *Agent) Host(args *structs.HostDataRequest, reply *structs.HostDataResponse) error {
 	authErr := a.srv.Authenticate(nil, args)
+	if region := args.RequestRegion(); region != "" && region != a.srv.config.Region {
+		return structs.NewErrRegionNotServed(region)
+	}
 	a.srv.MeasureRPCRate("agent", structs.RateMetricRead, args)
 	if authErr != nil {
 		return structs.ErrPermissionDenied
@@ -429,19 +423,8 @@ func (a *Agent) Host(args *structs.HostDataRequest, reply *structs.HostDataRespo
 		return structs.ErrPermissionDenied
 	}
 
-	// Forward to different region if necessary
-	// this would typically be done in a.srv.forward() but since
-	// we are targeting a specific server, not just the leader
-	// we must manually handle region forwarding here.
-	region := args.RequestRegion()
-	if region == "" {
+	if args.RequestRegion() == "" {
 		return fmt.Errorf("missing target RPC")
-	}
-
-	if region != a.srv.config.Region {
-		// Mark that we are forwarding
-		args.SetForwarded()
-		return a.srv.forwardRegion(region, "Agent.Host", args, reply)
 	}
 
 	// Targeting a client node, forward request to node
@@ -461,7 +444,7 @@ func (a *Agent) Host(args *structs.HostDataRequest, reply *structs.HostDataRespo
 
 	// Handle serverID not equal to ours
 	if args.ServerID != "" {
-		srv, err := a.forwardFor(args.ServerID, region)
+		srv, err := a.forwardFor(args.ServerID)
 		if err != nil {
 			return err
 		}
@@ -511,7 +494,7 @@ func (a *Agent) findClientConn(nodeID string) (*nodeConnState, *serverParts, err
 	}
 
 	// Determine the server that has a connection to the node
-	srv, err := a.srv.serverWithNodeConn(nodeID, a.srv.Region())
+	srv, err := a.srv.serverWithNodeConn(nodeID)
 	if err != nil {
 		code := 500
 		if structs.IsErrNoNodeConn(err) {

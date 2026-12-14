@@ -4,7 +4,9 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"net/rpc"
 	"testing"
 	"time"
@@ -112,6 +114,41 @@ func TestQuotaEndpoint_CRUD(t *testing.T) {
 	out, err := s1.fsm.State().QuotaSpecByName(nil, q2.Name)
 	must.NoError(t, err)
 	must.Nil(t, out)
+}
+
+// A region applies only its own limits: a quota specification with a limit
+// of another region is refused at apply, naming that region, and nothing of
+// it is stored.
+func TestQuota_LimitOfOtherRegionRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	other := mockQuotaSpec()
+	other.Limits = append(other.Limits, &structs.QuotaLimit{
+		Region:      "eu-west",
+		RegionLimit: &structs.Resources{CPU: 500},
+	})
+	err := upsertQuotaRPC(t, codec, "", other)
+	must.ErrorContains(t, err, `the limit of region "eu-west" is not applied here`)
+	must.ErrorContains(t, err, `this is region "global"`)
+	code, _, ok := structs.CodeFromRPCCodedErr(errors.New(err.Error()))
+	must.True(t, ok)
+	must.Eq(t, http.StatusBadRequest, code)
+
+	stored, err := s1.State().QuotaSpecByName(nil, other.Name)
+	must.NoError(t, err)
+	must.Nil(t, stored)
+
+	// The limit of the own region alone is applied.
+	own := mockQuotaSpec()
+	must.NoError(t, upsertQuotaRPC(t, codec, "", own))
+	stored, err = s1.State().QuotaSpecByName(nil, own.Name)
+	must.NoError(t, err)
+	must.NotNil(t, stored)
 }
 
 func TestQuotaEndpoint_ACL(t *testing.T) {

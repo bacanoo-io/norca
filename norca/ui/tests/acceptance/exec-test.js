@@ -55,12 +55,9 @@ module('Acceptance | exec', function (hooks) {
     await a11yAudit(assert);
   });
 
-  test('/exec/:job should show the region, namespace, and job name', async function (assert) {
+  test('/exec/:job should show the namespace and job name', async function (assert) {
     server.create('namespace');
     let namespace = server.create('namespace');
-
-    server.create('region', { id: 'global' });
-    server.create('region', { id: 'region-2' });
 
     this.job = server.create('job', {
       createAllocations: false,
@@ -71,22 +68,19 @@ module('Acceptance | exec', function (hooks) {
     await Exec.visitJob({
       job: this.job.id,
       namespace: namespace.id,
-      region: 'region-2',
     });
 
-    assert.ok(document.title.includes('Exec - region-2'));
+    assert.ok(document.title.includes('Exec'));
 
-    assert.equal(Exec.header.region.text, this.job.region);
     assert.equal(Exec.header.namespace.text, this.job.namespace);
     assert.equal(Exec.header.job, this.job.name);
 
     assert.notOk(Exec.jobDead.isPresent);
   });
 
-  test('/exec/:job should not show region and namespace when there are none', async function (assert) {
+  test('/exec/:job should not show the namespace when there is none', async function (assert) {
     await Exec.visitJob({ job: this.job.id });
 
-    assert.ok(Exec.header.region.isHidden);
     assert.ok(Exec.header.namespace.isHidden);
   });
 

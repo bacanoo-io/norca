@@ -32,22 +32,17 @@ const ACTIONS = {
  *
  * Arguments: @deploymentId, @status, @gate (waitingSince, decision,
  * decidedBy, decidedAt: the deployment-gate fragment or deploymentGate()),
- * @namespace, @jobName, @version, @region (the active region by default),
+ * @namespace, @jobName, @version,
  * @onChange (called after a decision), @onError (optional: receives
  * { title, description } of a failed approval instead of the inline alert),
  * @showDecision (false hides the decision once made).
  */
 export default class DeploymentsGate extends Component {
   @service token;
-  @service system;
 
   @tracked working = null;
   @tracked confirming = false;
   @tracked actionError = null;
-
-  get region() {
-    return this.args.region ?? (this.system.activeRegion || '');
-  }
 
   get isWaiting() {
     return waitsForApproval(this.args.status, this.args.gate);
@@ -99,12 +94,7 @@ export default class DeploymentsGate extends Component {
   async decide(name) {
     this.working = name;
     try {
-      await deploymentAction(
-        this.token,
-        this.region,
-        name,
-        this.args.deploymentId
-      );
+      await deploymentAction(this.token, name, this.args.deploymentId);
       this.confirming = false;
       await this.args.onChange?.();
     } catch (e) {

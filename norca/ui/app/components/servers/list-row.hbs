@@ -20,13 +20,6 @@
       <span class="text-secondary">Follower</span>
     {{/if}}
   </@r.Cell>
-  <@r.Cell @key="region" data-test-server-region>
-    {{#if @region}}
-      <span class="norca-region norca-region-{{@colorIndex}}">{{@region}}</span>
-    {{else}}
-      <span class="text-secondary">–</span>
-    {{/if}}
-  </@r.Cell>
   <@r.Cell @key="address" class="font-monospace text-truncate" title={{@agent.address}} data-test-server-address>{{@agent.address}}</@r.Cell>
   <@r.Cell @key="serfPort" class="tabular-nums" data-test-server-port>{{@agent.serfPort}}</@r.Cell>
   <@r.Cell @key="datacenter" data-test-server-datacenter>{{@agent.datacenter}}</@r.Cell>

@@ -2,8 +2,8 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-admission {{this.setup this.region}}>
-  <Ui::PageHeader @pretitle="Configuration" @title="Admission policies" @subtitle={{or this.region "Local region"}}>
+<div data-test-admission {{this.setup}}>
+  <Ui::PageHeader @pretitle="Configuration" @title="Admission policies">
     <:actions>
       {{#if this.canWrite}}
         <Ui::Button @variant="primary" @icon="plus" data-test-new-admission {{on "click" this.openEditor}}>New policy</Ui::Button>
@@ -94,6 +94,6 @@
   </Ui::PageBody>
 
   {{#if this.editing}}
-    <Admission::Editor @region={{this.region}} @onSaved={{this.created}} @onClose={{this.closeEditor}} />
+    <Admission::Editor @onSaved={{this.created}} @onClose={{this.closeEditor}} />
   {{/if}}
 </div>

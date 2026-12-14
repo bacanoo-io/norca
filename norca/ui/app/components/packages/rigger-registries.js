@@ -29,7 +29,6 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
  */
 export default class PackagesRiggerRegistries extends Component {
   @service token;
-  @service system;
   @service notifications;
 
   @tracked registries = [];
@@ -54,10 +53,6 @@ export default class PackagesRiggerRegistries extends Component {
   setup = modifier(() => {
     this.load();
   });
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get rows() {
     return this.registries.map((r) => {
@@ -118,9 +113,7 @@ export default class PackagesRiggerRegistries extends Component {
     this.isLoading = true;
     this.loadError = null;
     try {
-      const r = await waitForPromise(
-        listRiggerRegistries(this.token, this.region)
-      );
+      const r = await waitForPromise(listRiggerRegistries(this.token));
       this.registries = r.body.sort((a, b) => a.name.localeCompare(b.name));
     } catch (e) {
       this.loadError = errorMessage(e);
@@ -132,9 +125,7 @@ export default class PackagesRiggerRegistries extends Component {
   @action async sync(row) {
     this.syncing = row.name;
     try {
-      await waitForPromise(
-        syncRiggerRegistry(this.token, this.region, row.name)
-      );
+      await waitForPromise(syncRiggerRegistry(this.token, row.name));
       this.notifications.add({ title: `${row.name} synced`, color: 'success' });
     } catch (e) {
       this.notifications.add({
@@ -245,7 +236,6 @@ export default class PackagesRiggerRegistries extends Component {
       await waitForPromise(
         applyRiggerRegistry(
           this.token,
-          this.region,
           name,
           this.formSpec,
           this.editing.registry?.modifyIndex
@@ -272,7 +262,7 @@ export default class PackagesRiggerRegistries extends Component {
     this.isDeleting = true;
     try {
       await waitForPromise(
-        deleteRiggerRegistry(this.token, this.region, this.toDelete.name)
+        deleteRiggerRegistry(this.token, this.toDelete.name)
       );
       this.toDelete = null;
       await this.load();

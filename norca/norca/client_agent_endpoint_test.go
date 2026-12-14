@@ -131,7 +131,6 @@ OUTER:
 
 func TestMonitor_Monitor_RemoteServer(t *testing.T) {
 	ci.Parallel(t)
-	foreignRegion := "foo"
 
 	// start servers
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
@@ -143,15 +142,9 @@ func TestMonitor_Monitor_RemoteServer(t *testing.T) {
 	})
 	defer cleanupS2()
 
-	s3, cleanupS3 := TestServer(t, func(c *Config) {
-		c.Region = foreignRegion
-	})
-	defer cleanupS3()
-
-	TestJoin(t, s1, s2, s3)
+	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 	testutil.WaitForLeader(t, s2.RPC)
-	testutil.WaitForLeader(t, s3.RPC)
 
 	// determine leader and nonleader
 	servers := []*Server{s1, s2}
@@ -215,21 +208,13 @@ func TestMonitor_Monitor_RemoteServer(t *testing.T) {
 			region:      "global",
 		},
 		{
-			desc:        "remote server, different region",
-			serverID:    s3.serf.LocalMember().Name,
-			expectedLog: "remote region logger",
-			logger:      s3.logger,
-			origin:      nonLeader,
-			region:      foreignRegion,
-		},
-		{
-			desc:        "different region, region mismatch",
-			serverID:    s3.serf.LocalMember().Name,
-			expectedLog: "remote region logger",
-			logger:      s3.logger,
+			desc:        "another region",
+			serverID:    leader.serf.LocalMember().Name,
+			expectedLog: "other region log",
+			logger:      leader.logger,
 			origin:      nonLeader,
 			region:      "bar",
-			expectedErr: "No path to region",
+			expectedErr: structs.RegionNotServedMsg("bar"),
 		},
 	}
 
@@ -585,82 +570,37 @@ func TestAgentProfile_RemoteClient(t *testing.T) {
 	require.Equal(c.NodeID(), reply.AgentID)
 }
 
-// Test that we prevent a forwarding loop if the requested
-// serverID does not exist in the requested region
-func TestAgentProfile_RemoteRegionMisMatch(t *testing.T) {
-	require := require.New(t)
+// Agent.Profile and Agent.Host refuse a request for another region: every
+// region is its own cluster.
+func TestAgentProfile_OtherRegionRefused(t *testing.T) {
+	ci.Parallel(t)
 
-	// start server and client
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0
 		c.Region = "foo"
 		c.EnableDebug = true
 	})
 	defer cleanupS1()
-
-	s2, cleanup := TestServer(t, func(c *Config) {
-		c.NumSchedulers = 0
-		c.Region = "bar"
-		c.EnableDebug = true
-	})
-	defer cleanup()
-
-	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 
 	req := structs.AgentPprofRequest{
-		ReqType:  pprof.CPUReq,
-		ServerID: s1.serf.LocalMember().Name,
-		QueryOptions: structs.QueryOptions{
-			Region: "bar",
-		},
+		ReqType:      pprof.CmdReq,
+		ServerID:     s1.serf.LocalMember().Name,
+		QueryOptions: structs.QueryOptions{Region: "bar"},
 	}
-
 	reply := structs.AgentPprofResponse{}
-
 	err := s1.RPC("Agent.Profile", &req, &reply)
-	require.Contains(err.Error(), "unknown Nomad server")
-	require.Nil(reply.Payload)
-}
+	require.ErrorContains(t, err, structs.RegionNotServedMsg("bar"))
+	require.Nil(t, reply.Payload)
 
-// Test that Agent.Profile can forward to a different region
-func TestAgentProfile_RemoteRegion(t *testing.T) {
-	require := require.New(t)
-
-	// start server and client
-	s1, cleanupS1 := TestServer(t, func(c *Config) {
-		c.NumSchedulers = 0
-		c.Region = "foo"
-	})
-	defer cleanupS1()
-
-	s2, cleanup := TestServer(t, func(c *Config) {
-		c.NumSchedulers = 0
-		c.Region = "bar"
-		c.EnableDebug = true
-	})
-	defer cleanup()
-
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	req := structs.AgentPprofRequest{
-		ReqType:  pprof.CPUReq,
-		ServerID: s2.serf.LocalMember().Name,
-		QueryOptions: structs.QueryOptions{
-			Region: "bar",
-		},
+	hostReq := structs.HostDataRequest{
+		ServerID:     s1.serf.LocalMember().Name,
+		QueryOptions: structs.QueryOptions{Region: "bar"},
 	}
-
-	reply := structs.AgentPprofResponse{}
-
-	cpuProfileLock.Lock()
-	err := s1.RPC("Agent.Profile", &req, &reply)
-	cpuProfileLock.Unlock()
-	require.NoError(err)
-
-	require.NotNil(reply.Payload)
-	require.Equal(s2.serf.LocalMember().Name, reply.AgentID)
+	var hostReply structs.HostDataResponse
+	err = s1.RPC("Agent.Host", &hostReq, &hostReply)
+	require.ErrorContains(t, err, structs.RegionNotServedMsg("bar"))
+	require.Nil(t, hostReply.HostData)
 }
 
 func TestAgentProfile_Server(t *testing.T) {

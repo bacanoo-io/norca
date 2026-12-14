@@ -68,12 +68,8 @@ export default class NetworkPolicies extends Component {
   async load() {
     try {
       const { body, index } = this.args.admin
-        ? await listAdminPolicies(this.token, this.args.region)
-        : await listNetworkPolicies(
-            this.token,
-            this.args.region,
-            this.namespace
-          );
+        ? await listAdminPolicies(this.token)
+        : await listNetworkPolicies(this.token, this.namespace);
       this.policies = body || [];
       this.error = null;
       return index;
@@ -90,11 +86,10 @@ export default class NetworkPolicies extends Component {
     }
   }
 
-  setup = modifier((element, [region, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['NetworkPolicy'],
-      region,
       namespace,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),

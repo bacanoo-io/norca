@@ -20,7 +20,6 @@ import { matchText, denialItem } from 'nomad-ui/utils/admission';
  */
 export default class AdmissionPolicy extends Component {
   @service token;
-  @service system;
   @service router;
   @service eventStream;
   @service notifications;
@@ -33,10 +32,6 @@ export default class AdmissionPolicy extends Component {
   @tracked isDeleting = false;
   @tracked deleteError = null;
   @tracked editing = false;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get canWrite() {
     return allowsBlock(this.token, 'Admission', 'write');
@@ -69,11 +64,9 @@ export default class AdmissionPolicy extends Component {
     return `/v1/admission-policy/${encodeURIComponent(this.args.name)}`;
   }
 
-  async load(region) {
+  async load() {
     try {
-      this.policy = (
-        await apiRequest(this.token, this.path, { params: { region } })
-      ).body;
+      this.policy = (await apiRequest(this.token, this.path)).body;
       this.loadError = null;
     } catch (e) {
       this.loadError =
@@ -85,11 +78,10 @@ export default class AdmissionPolicy extends Component {
     }
   }
 
-  setup = modifier((element, [name, region]) => {
-    waitForPromise(Promise.resolve().then(() => this.load(region)));
+  setup = modifier((element, [name]) => {
+    waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['AdmissionPolicy'],
-      region,
       onEvents: (events) => {
         const mine = events
           .filter((e) => e.Type.endsWith('AdmissionDenied'))
@@ -101,9 +93,9 @@ export default class AdmissionPolicy extends Component {
             (e) => e.Key === name && e.Type.startsWith('AdmissionPolicy')
           )
         )
-          waitForPromise(this.load(region));
+          waitForPromise(this.load());
       },
-      onResync: () => this.load(region),
+      onResync: () => this.load(),
     });
     return () => unsubscribe();
   });
@@ -119,7 +111,7 @@ export default class AdmissionPolicy extends Component {
   @action
   async saved() {
     this.editing = false;
-    await this.load(this.region);
+    await this.load();
   }
 
   @action ask() {
@@ -138,7 +130,6 @@ export default class AdmissionPolicy extends Component {
     try {
       await apiRequest(this.token, this.path, {
         method: 'DELETE',
-        params: { region: this.region },
       });
       this.notifications.add({
         title: `Admission policy ${this.args.name} deleted`,

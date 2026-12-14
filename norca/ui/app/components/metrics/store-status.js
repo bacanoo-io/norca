@@ -37,7 +37,7 @@ function mostCommon(values) {
  * groups and of the scaling) or forgot; and its hosts
  * store (the host metrics, norca.node.*, norca.server.*, norca.bus.*): the
  * retention and the disk use against host_max_disk_size. A server whose
- * retentions or disk caps differ from the other servers of its region is
+ * retentions or disk caps differ from the other servers of the region is
  * marked: the same query answers with a different range depending on the
  * server it reaches. Needs operator read; without it the card is left out.
  *
@@ -74,7 +74,7 @@ export default class MetricsStoreStatus extends Component {
           const body = await fetchJSON(
             this.token,
             '/v1/operator/metrics-store',
-            { server_id: server.name, region: server.region }
+            { server_id: server.name }
           );
           return { server, status: body.Status || {} };
         } catch (e) {
@@ -94,37 +94,28 @@ export default class MetricsStoreStatus extends Component {
     this.state = 'ready';
   }
 
-  // The values most servers of each region have.
+  // The values most servers of the region have.
   get common() {
-    const byRegion = new Map();
-    this.statuses
+    const list = this.statuses
       .filter((r) => r.status && r.status.Enabled)
-      .forEach((r) => {
-        const region = r.server.region || '';
-        if (!byRegion.has(region)) byRegion.set(region, []);
-        byRegion.get(region).push(r.status);
-      });
-    const common = new Map();
-    byRegion.forEach((list, region) =>
-      common.set(region, {
-        retention: mostCommon(list.map((s) => s.Retention)),
-        maxDiskSize: mostCommon(list.map((s) => s.MaxDiskSize)),
-        hostRetention: mostCommon(list.map((s) => s.Hosts?.Retention)),
-        hostMaxDiskSize: mostCommon(list.map((s) => s.Hosts?.MaxDiskSize)),
-        count: list.length,
-      })
-    );
-    return common;
+      .map((r) => r.status);
+    return {
+      retention: mostCommon(list.map((s) => s.Retention)),
+      maxDiskSize: mostCommon(list.map((s) => s.MaxDiskSize)),
+      hostRetention: mostCommon(list.map((s) => s.Hosts?.Retention)),
+      hostMaxDiskSize: mostCommon(list.map((s) => s.Hosts?.MaxDiskSize)),
+      count: list.length,
+    };
   }
 
   get rows() {
     const common = this.common;
     return this.statuses.map(({ server, status, error }) => {
-      const row = { name: server.name, region: server.region, error };
+      const row = { name: server.name, error };
       if (!status) return row;
       row.enabled = status.Enabled;
       if (!status.Enabled) return row;
-      const c = common.get(server.region || '') || {};
+      const c = common;
       const several = c.count > 1;
       const oldest = status.Oldest && moment(status.Oldest);
       const hosts = status.Hosts;

@@ -5,8 +5,8 @@
 
 import { apiRequest } from 'nomad-ui/utils/norca-api';
 
-// Quotas (kubernetes-features-spec.md, item 1): a QuotaSpec has one limit
-// per region; the usage of a region is reported by that region's servers
+// Quotas (kubernetes-features-spec.md, item 1): a QuotaSpec has the limit
+// of the region; its usage is reported by the servers of the region
 // (QuotaUsage.Used, keyed by the hash of the limit). In a limit 0 (or null)
 // means unlimited and a negative value means disallowed.
 
@@ -105,14 +105,10 @@ export function usageRows(limit, used) {
   }).filter(Boolean);
 }
 
-// The limit of a spec for a region, and its usage.
-export function limitFor(spec, region) {
-  const limits = spec?.Limits || [];
-  return (
-    limits.find((l) => l.Region === region) ||
-    (region ? null : limits[0]) ||
-    null
-  );
+// The limit of a spec: a region keeps only its own limit (every region is
+// its own cluster).
+export function limitFor(spec) {
+  return spec?.Limits?.[0] || null;
 }
 
 export function usedFor(usage, limit) {
@@ -125,32 +121,28 @@ export function usedFor(usage, limit) {
   );
 }
 
-export function listQuotas(token, region) {
-  return apiRequest(token, '/v1/quotas', { params: { region } });
+export function listQuotas(token) {
+  return apiRequest(token, '/v1/quotas');
 }
 
-export function listUsages(token, region) {
-  return apiRequest(token, '/v1/quota-usages', { params: { region } });
+export function listUsages(token) {
+  return apiRequest(token, '/v1/quota-usages');
 }
 
-export function getQuota(token, region, name) {
-  return apiRequest(token, `/v1/quota/${encodeURIComponent(name)}`, {
-    params: { region },
-  });
+export function getQuota(token, name) {
+  return apiRequest(token, `/v1/quota/${encodeURIComponent(name)}`);
 }
 
-export function saveQuota(token, region, spec) {
+export function saveQuota(token, spec) {
   return apiRequest(token, `/v1/quota/${encodeURIComponent(spec.Name)}`, {
     method: 'PUT',
-    params: { region },
     data: spec,
   });
 }
 
-export function deleteQuota(token, region, name) {
+export function deleteQuota(token, name) {
   return apiRequest(token, `/v1/quota/${encodeURIComponent(name)}`, {
     method: 'DELETE',
-    params: { region },
   });
 }
 

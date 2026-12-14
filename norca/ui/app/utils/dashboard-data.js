@@ -9,10 +9,10 @@ import { normalize as normalizeRelease } from 'nomad-ui/utils/releases';
 // here did not find an IPv6 leader ([addr]:port).
 import { leaderName } from 'nomad-ui/utils/servers-data';
 
-// Data of the dashboard: one summary per region, built from the list APIs
-// (status/leader, agent/members, nodes, jobs with summaries, deployments,
-// evaluations). The fetches go through the token service's raw request so
-// every region is queried explicitly with ?region=.
+// Data of the dashboard: the summary of the region, built from the list
+// APIs (status/leader, agent/members, nodes, jobs with summaries,
+// deployments, evaluations), fetched through the token service's raw
+// request.
 
 const EMPTY_ALLOCS = {
   running: 0,
@@ -32,7 +32,7 @@ export function withParams(path, params) {
   return qs ? `${path}?${qs}` : path;
 }
 
-async function getJSON(request, path, params) {
+async function getJSON(request, path, params = {}) {
   const response = await request(withParams(path, params));
   if (!response.ok) {
     const error = new Error(
@@ -46,7 +46,7 @@ async function getJSON(request, path, params) {
 }
 
 // Optional parts of a summary: a 403 (the token cannot list clients, for
-// example) leaves that part empty instead of failing the region.
+// example) leaves that part empty instead of failing the summary.
 async function optional(promise, fallback) {
   try {
     return await promise;
@@ -90,18 +90,13 @@ export function summarizeAllocations(jobs = []) {
   return allocs;
 }
 
-export function summarizeServers(members = [], region) {
-  // Members carry their region in the tags; without tags (or without a known
-  // region) all members are counted.
-  const tagged = members.some((m) => m.Tags?.region);
-  const own =
-    tagged && region
-      ? members.filter((m) => m.Tags?.region === region)
-      : members;
+// The server members: every member is a server of the region (a server
+// refuses the servers of another region).
+export function summarizeServers(members = []) {
   return {
-    total: own.length,
-    alive: own.filter((m) => m.Status === 'alive').length,
-    members: own,
+    total: members.length,
+    alive: members.filter((m) => m.Status === 'alive').length,
+    members,
   };
 }
 
@@ -129,11 +124,8 @@ export function deploymentProgress(deployment) {
   return { desired, healthy, unhealthy };
 }
 
-export async function fetchRegionSummary(
-  request,
-  { region, namespace, members }
-) {
-  const params = { region, namespace: namespace || '*' };
+export async function fetchRegionSummary(request, { namespace, members }) {
+  const params = { namespace: namespace || '*' };
   const [
     leader,
     nodes,
@@ -146,11 +138,11 @@ export async function fetchRegionSummary(
     releases,
     seal,
   ] = await Promise.all([
-    getJSON(request, '/v1/status/leader', { region }).catch(() => ({
+    getJSON(request, '/v1/status/leader').catch(() => ({
       body: null,
       index: 0,
     })),
-    optional(getJSON(request, '/v1/nodes', { region }), []),
+    optional(getJSON(request, '/v1/nodes'), []),
     optional(getJSON(request, '/v1/jobs', { ...params, meta: 'true' }), []),
     optional(getJSON(request, '/v1/deployments', params), []),
     optional(
@@ -161,16 +153,16 @@ export async function fetchRegionSummary(
       []
     ),
     // the backup schedule: any failure (no permission) leaves it out
-    getJSON(request, '/v1/operator/backups', { region }).catch(() => ({
+    getJSON(request, '/v1/operator/backups').catch(() => ({
       body: null,
       index: 0,
     })),
     // quotas and their usage in the region: left out without permission
-    getJSON(request, '/v1/quotas', { region }).catch(() => ({
+    getJSON(request, '/v1/quotas').catch(() => ({
       body: null,
       index: 0,
     })),
-    getJSON(request, '/v1/quota-usages', { region }).catch(() => ({
+    getJSON(request, '/v1/quota-usages').catch(() => ({
       body: null,
       index: 0,
     })),
@@ -180,16 +172,15 @@ export async function fetchRegionSummary(
       index: 0,
     })),
     // the seal status of the servers: left out without operator read
-    getJSON(request, '/v1/operator/seal', { region }).catch(() => ({
+    getJSON(request, '/v1/operator/seal').catch(() => ({
       body: null,
       index: 0,
     })),
   ]);
 
-  const servers = summarizeServers(members, region);
+  const servers = summarizeServers(members);
   const latest = latestDeployments(deployments.body || []);
   return {
-    region,
     leader: leader.body,
     leaderName: leaderName(leader.body, servers),
     servers,
@@ -204,15 +195,13 @@ export async function fetchRegionSummary(
           d.Status === 'pending' ||
           d.Status === 'paused'
       )
-      .map((d) => ({ ...d, Region: region, progress: deploymentProgress(d) })),
-    failedDeployments: latest
-      .filter((d) => d.Status === 'failed')
-      .map((d) => ({ ...d, Region: region })),
+      .map((d) => ({ ...d, progress: deploymentProgress(d) })),
+    failedDeployments: latest.filter((d) => d.Status === 'failed'),
     blockedEvaluations: (evaluations.body || []).filter(
       (e) => e.Status === 'blocked'
     ),
     backup: summarizeBackups(backups.body),
-    quotas: nearlyFullQuotas(quotas.body, usages.body, region),
+    quotas: nearlyFullQuotas(quotas.body, usages.body),
     releases: releaseProblems(releases.body),
     seal: summarizeSeal(seal.body),
     // the newest index of the fetched state, to resume the event stream after
@@ -226,7 +215,7 @@ export async function fetchRegionSummary(
   };
 }
 
-// The backup schedule of a region: last success, overdue (older than two
+// The backup schedule of the region: last success, overdue (older than two
 // intervals), the last error. Null when the token cannot read backups.
 export function summarizeBackups(body) {
   const schedule = body?.Schedule;
@@ -240,7 +229,7 @@ export function summarizeBackups(body) {
   };
 }
 
-// The key protection of a region (GET /v1/operator/seal): the seal types
+// The key protection of the region (GET /v1/operator/seal): the seal types
 // and how many servers are sealed. Null when the token cannot read it.
 export function summarizeSeal(body) {
   if (!body) return null;
@@ -266,10 +255,10 @@ export function summarizeSeal(body) {
 }
 
 // The quota dimensions of the region at 90 % or more of their limit.
-export function nearlyFullQuotas(specs, usages, region) {
+export function nearlyFullQuotas(specs, usages) {
   const result = [];
   for (const spec of specs || []) {
-    const limit = limitFor(spec, region);
+    const limit = limitFor(spec);
     if (!limit) continue;
     const usage = (usages || []).find((u) => u.Name === spec.Name);
     for (const row of usageRows(limit, usedFor(usage, limit))) {
@@ -300,9 +289,9 @@ export function releaseProblems(body) {
   return problems;
 }
 
-export function unreachableRegion(region, error) {
+// The summary when the servers do not answer.
+export function unreachableRegion(error) {
   return {
-    region,
     leader: null,
     leaderName: null,
     servers: { total: 0, alive: 0, members: [] },
@@ -321,173 +310,152 @@ export function unreachableRegion(region, error) {
   };
 }
 
-// Warnings across the regions, most severe first; each says what to do.
-export function buildWarnings(summaries) {
+// The warnings of the summary of the region, most severe first; each says
+// what to do.
+export function buildWarnings(s) {
   const warnings = [];
-  for (const s of summaries) {
-    const where = s.region || 'the local region';
-    const Region = s.region ? `Region ${s.region}` : 'The local region';
-    if (s.error) {
-      warnings.push({
-        tone: 'danger',
-        title: `${Region} cannot be reached.`,
-        text: `${s.error}. Check the federation connection and the servers of the region.`,
-        route: 'servers',
-      });
-      continue;
-    }
-    if (!s.leader) {
-      warnings.push({
-        tone: 'danger',
-        title: `${Region} has no leader.`,
-        text: 'Check that a quorum of servers is running and can reach each other.',
-        route: 'servers',
-      });
-    }
-    if (s.servers.total && s.servers.alive < s.servers.total) {
-      const n = s.servers.total - s.servers.alive;
-      warnings.push({
-        tone: 'danger',
-        title: `${n} ${
-          n === 1 ? 'server is' : 'servers are'
-        } not alive in ${where}.`,
-        text: 'Restart the server agents or remove the failed members to restore fault tolerance.',
-        route: 'servers',
-      });
-    }
-    if (s.seal?.needsRecovery) {
-      warnings.push({
-        tone: 'danger',
-        title: `The secret store of ${where} needs recovery.`,
-        text: 'Its key is wrapped by no seal of the region (a restore from a backup with other seals). Recover it with norca operator unseal -recover or the age copy of the backup.',
-        route: 'secrets',
-      });
-    } else if (s.seal?.sealed) {
-      const n = s.seal.sealed;
-      warnings.push({
-        tone: 'danger',
-        title: `${n} ${
-          n === 1 ? 'server is' : 'servers are'
-        } sealed in ${where}.`,
-        text: 'A sealed server rejects secret and Variable reads and workload identity signing. Unseal it with norca operator unseal.',
-        route: 'secrets',
-      });
-    }
-    if (s.clients.down) {
-      warnings.push({
-        tone: 'warning',
-        title: `${s.clients.down} ${
-          s.clients.down === 1 ? 'client is' : 'clients are'
-        } down in ${where}.`,
-        text: 'Their allocations are rescheduled to other clients. Bring the clients back or remove them.',
-        route: 'clients',
-      });
-    }
-    if (s.clients.disconnected) {
-      warnings.push({
-        tone: 'warning',
-        title: `${s.clients.disconnected} ${
-          s.clients.disconnected === 1 ? 'client is' : 'clients are'
-        } disconnected in ${where}.`,
-        text: 'Allocations of disconnected clients are kept until max_client_disconnect expires.',
-        route: 'clients',
-      });
-    }
-    const quotaBlocked = s.blockedEvaluations.filter(
-      (e) => e.QuotaLimitReached
-    );
-    for (const name of [
-      ...new Set(quotaBlocked.map((e) => e.QuotaLimitReached)),
-    ]) {
-      const n = quotaBlocked.filter((e) => e.QuotaLimitReached === name).length;
-      warnings.push({
-        tone: 'warning',
-        title: `${n} ${
-          n === 1 ? 'evaluation is' : 'evaluations are'
-        } blocked by quota ${name} in ${where}.`,
-        text: 'They run when the quota frees up: stop other work of the namespaces or raise the limit.',
-        route: 'quotas.quota',
-        model: name,
-      });
-    }
-    for (const q of s.quotas || []) {
-      warnings.push({
-        tone: q.percent >= 100 ? 'danger' : 'warning',
-        title: `Quota ${q.name} is ${
-          q.percent >= 100 ? 'full' : 'nearly full'
-        } in ${where}: ${q.dimension} at ${q.percent}%.`,
-        text: 'New work of its namespaces will wait or be rejected. Raise the limit or free resources.',
-        route: 'quotas.quota',
-        model: q.name,
-      });
-    }
-    for (const r of s.releases || []) {
-      warnings.push({
-        tone: 'warning',
-        title:
-          r.kind === 'drift'
-            ? `Release ${r.name} differs from its revision in ${where}.`
-            : `A hook of release ${r.name} failed in ${where}.`,
-        text:
-          r.kind === 'drift'
-            ? 'Its resources were changed outside the release. Roll back, or take the change into the variables and upgrade.'
-            : 'Look at the hook job and its allocations, fix the cause and upgrade or roll back the release.',
-        route: 'packages.release',
-        models: [r.namespace || 'default', r.name],
-      });
-    }
-    const otherBlocked = s.blockedEvaluations.length - quotaBlocked.length;
-    if (otherBlocked) {
-      const n = otherBlocked;
-      warnings.push({
-        tone: 'warning',
-        title: `${n} ${
-          n === 1 ? 'evaluation is' : 'evaluations are'
-        } blocked in ${where}.`,
-        text: 'They wait for capacity: add clients, free resources or relax the placement constraints.',
-        route: 'evaluations',
-      });
-    }
-    if (s.backup?.overdue) {
-      warnings.push({
-        tone: 'warning',
-        title: `The last successful backup of ${where} is overdue.`,
-        text: `${
-          s.backup.lastError ? `${s.backup.lastError}. ` : ''
-        }Check the backup destinations and the server logs, then start a backup.`,
-        route: 'backups',
-      });
-    }
-    for (const d of s.failedDeployments) {
-      warnings.push({
-        tone: 'warning',
-        title: `The latest deployment of ${d.JobID} failed in ${where}.`,
-        text: `${
-          d.StatusDescription || 'Deployment failed'
-        }. Fix the job and run it again, or revert to a working version.`,
-        route: 'jobs.job.deployments',
-        model: `${d.JobID}@${d.Namespace || 'default'}`,
-      });
-    }
-  }
+  const where = 'the region';
   const order = { danger: 0, warning: 1, info: 2 };
+  if (s.error) {
+    return [
+      {
+        tone: 'danger',
+        title: 'The servers of the region cannot be reached.',
+        text: `${s.error}. Check that the servers are running and that the agent can reach them.`,
+        route: 'servers',
+      },
+    ];
+  }
+  if (!s.leader) {
+    warnings.push({
+      tone: 'danger',
+      title: 'The region has no leader.',
+      text: 'Check that a quorum of servers is running and can reach each other.',
+      route: 'servers',
+    });
+  }
+  if (s.servers.total && s.servers.alive < s.servers.total) {
+    const n = s.servers.total - s.servers.alive;
+    warnings.push({
+      tone: 'danger',
+      title: `${n} ${
+        n === 1 ? 'server is' : 'servers are'
+      } not alive in ${where}.`,
+      text: 'Restart the server agents or remove the failed members to restore fault tolerance.',
+      route: 'servers',
+    });
+  }
+  if (s.seal?.needsRecovery) {
+    warnings.push({
+      tone: 'danger',
+      title: `The secret store of ${where} needs recovery.`,
+      text: 'Its key is wrapped by no seal of the region (a restore from a backup with other seals). Recover it with norca operator unseal -recover or the age copy of the backup.',
+      route: 'secrets',
+    });
+  } else if (s.seal?.sealed) {
+    const n = s.seal.sealed;
+    warnings.push({
+      tone: 'danger',
+      title: `${n} ${
+        n === 1 ? 'server is' : 'servers are'
+      } sealed in ${where}.`,
+      text: 'A sealed server rejects secret and Variable reads and workload identity signing. Unseal it with norca operator unseal.',
+      route: 'secrets',
+    });
+  }
+  if (s.clients.down) {
+    warnings.push({
+      tone: 'warning',
+      title: `${s.clients.down} ${
+        s.clients.down === 1 ? 'client is' : 'clients are'
+      } down in ${where}.`,
+      text: 'Their allocations are rescheduled to other clients. Bring the clients back or remove them.',
+      route: 'clients',
+    });
+  }
+  if (s.clients.disconnected) {
+    warnings.push({
+      tone: 'warning',
+      title: `${s.clients.disconnected} ${
+        s.clients.disconnected === 1 ? 'client is' : 'clients are'
+      } disconnected in ${where}.`,
+      text: 'Allocations of disconnected clients are kept until max_client_disconnect expires.',
+      route: 'clients',
+    });
+  }
+  const quotaBlocked = s.blockedEvaluations.filter((e) => e.QuotaLimitReached);
+  for (const name of [
+    ...new Set(quotaBlocked.map((e) => e.QuotaLimitReached)),
+  ]) {
+    const n = quotaBlocked.filter((e) => e.QuotaLimitReached === name).length;
+    warnings.push({
+      tone: 'warning',
+      title: `${n} ${
+        n === 1 ? 'evaluation is' : 'evaluations are'
+      } blocked by quota ${name} in ${where}.`,
+      text: 'They run when the quota frees up: stop other work of the namespaces or raise the limit.',
+      route: 'quotas.quota',
+      model: name,
+    });
+  }
+  for (const q of s.quotas || []) {
+    warnings.push({
+      tone: q.percent >= 100 ? 'danger' : 'warning',
+      title: `Quota ${q.name} is ${
+        q.percent >= 100 ? 'full' : 'nearly full'
+      } in ${where}: ${q.dimension} at ${q.percent}%.`,
+      text: 'New work of its namespaces will wait or be rejected. Raise the limit or free resources.',
+      route: 'quotas.quota',
+      model: q.name,
+    });
+  }
+  for (const r of s.releases || []) {
+    warnings.push({
+      tone: 'warning',
+      title:
+        r.kind === 'drift'
+          ? `Release ${r.name} differs from its revision in ${where}.`
+          : `A hook of release ${r.name} failed in ${where}.`,
+      text:
+        r.kind === 'drift'
+          ? 'Its resources were changed outside the release. Roll back, or take the change into the variables and upgrade.'
+          : 'Look at the hook job and its allocations, fix the cause and upgrade or roll back the release.',
+      route: 'packages.release',
+      models: [r.namespace || 'default', r.name],
+    });
+  }
+  const otherBlocked = s.blockedEvaluations.length - quotaBlocked.length;
+  if (otherBlocked) {
+    const n = otherBlocked;
+    warnings.push({
+      tone: 'warning',
+      title: `${n} ${
+        n === 1 ? 'evaluation is' : 'evaluations are'
+      } blocked in ${where}.`,
+      text: 'They wait for capacity: add clients, free resources or relax the placement constraints.',
+      route: 'evaluations',
+    });
+  }
+  if (s.backup?.overdue) {
+    warnings.push({
+      tone: 'warning',
+      title: `The last successful backup of ${where} is overdue.`,
+      text: `${
+        s.backup.lastError ? `${s.backup.lastError}. ` : ''
+      }Check the backup destinations and the server logs, then start a backup.`,
+      route: 'backups',
+    });
+  }
+  for (const d of s.failedDeployments) {
+    warnings.push({
+      tone: 'warning',
+      title: `The latest deployment of ${d.JobID} failed in ${where}.`,
+      text: `${
+        d.StatusDescription || 'Deployment failed'
+      }. Fix the job and run it again, or revert to a working version.`,
+      route: 'jobs.job.deployments',
+      model: `${d.JobID}@${d.Namespace || 'default'}`,
+    });
+  }
   return warnings.sort((a, b) => order[a.tone] - order[b.tone]);
-}
-
-export function totals(summaries) {
-  const sum = (fn) => summaries.reduce((acc, s) => acc + fn(s), 0);
-  return {
-    runningDeployments: sum((s) => s.runningDeployments.length),
-    blockedEvaluations: sum((s) => s.blockedEvaluations.length),
-    failedAllocations: sum((s) => s.allocations.failed + s.allocations.lost),
-    clientsReady: sum((s) => s.clients.ready),
-    clientsTotal: sum((s) => s.clients.total),
-    allocations: {
-      running: sum((s) => s.allocations.running),
-      pending: sum((s) => s.allocations.pending),
-      failed: sum((s) => s.allocations.failed),
-      lost: sum((s) => s.allocations.lost),
-      complete: sum((s) => s.allocations.complete),
-    },
-  };
 }

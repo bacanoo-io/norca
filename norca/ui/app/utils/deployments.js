@@ -6,41 +6,36 @@
 import { apiRequest } from 'nomad-ui/utils/norca-api';
 import { deploymentProgress } from 'nomad-ui/utils/dashboard-data';
 
-// Deployments across jobs and regions. A job runs in one region; every
-// region keeps the deployments of its own jobs. A deployment of a job with
+// Deployments across jobs. A deployment of a job with
 // an approval gate starts pending and waits until an operator approves
 // (runs) or rejects (fails) it.
 
 export const ACTIVE = ['running', 'paused', 'pending', 'initializing'];
 
-export function listDeployments(token, region, namespace) {
+export function listDeployments(token, namespace) {
   return apiRequest(token, '/v1/deployments', {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function getDeployment(token, region, id) {
-  return apiRequest(token, `/v1/deployment/${encodeURIComponent(id)}`, {
-    params: { region },
-  });
+export function getDeployment(token, id) {
+  return apiRequest(token, `/v1/deployment/${encodeURIComponent(id)}`);
 }
 
-export function deploymentAllocations(token, region, id) {
+export function deploymentAllocations(token, id) {
   return apiRequest(
     token,
-    `/v1/deployment/allocations/${encodeURIComponent(id)}`,
-    { params: { region } }
+    `/v1/deployment/allocations/${encodeURIComponent(id)}`
   );
 }
 
 // Approve (`run`) or reject (`fail`) a deployment that waits for approval.
-export function deploymentAction(token, region, action, id) {
+export function deploymentAction(token, action, id) {
   return apiRequest(
     token,
     `/v1/deployment/${action}/${encodeURIComponent(id)}`,
     {
       method: 'PUT',
-      params: { region },
       data: { DeploymentID: id },
     }
   );

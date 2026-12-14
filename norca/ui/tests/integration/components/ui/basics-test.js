@@ -92,7 +92,7 @@ module('Integration | Component | ui basics', function (hooks) {
 
   test('Ui::Card, Ui::PageHeader and Ui::EmptyState render their blocks', async function (assert) {
     await render(hbs`
-      <Ui::PageHeader @pretitle="Overview" @title="Dashboard" @subtitle="All regions">
+      <Ui::PageHeader @pretitle="Overview" @title="Dashboard" @subtitle="All namespaces">
         <:actions><button type="button" data-test-action>Run</button></:actions>
       </Ui::PageHeader>
       <Ui::Card @title="Warnings" data-test-card>
@@ -106,7 +106,7 @@ module('Integration | Component | ui basics', function (hooks) {
     `);
     assert.dom('[data-test-page-title]').hasText('Dashboard');
     assert.dom('[data-test-page-pretitle]').hasText('Overview');
-    assert.dom('[data-test-page-subtitle]').hasText('All regions');
+    assert.dom('[data-test-page-subtitle]').hasText('All namespaces');
     assert.dom('[data-test-action]').exists();
     assert.dom('[data-test-card] [data-test-card-title]').hasText('Warnings');
     assert.dom('[data-test-card] .card-body').hasText('Body');

@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-backup-detail {{this.live @backupId this.region}}>
+<div data-test-backup-detail {{this.live @backupId}}>
   <Ui::PageHeader @pretitle="Backups" @title={{@backupId}}>
     <:subtitle>
       {{#if this.backup}}
@@ -119,13 +119,13 @@
           </div>
         {{else if (eq this.tab "contents")}}
           {{#if this.isUsable}}
-            <Backups::Contents @backup={{this.backup}} @region={{this.region}} @type={{@type}} @job={{@job}} @onParamsChange={{@onParamsChange}} />
+            <Backups::Contents @backup={{this.backup}} @type={{@type}} @job={{@job}} @onParamsChange={{@onParamsChange}} />
           {{else}}
             <Ui::Card><Ui::EmptyState @icon="alert-triangle" @title="This backup failed" @message="A failed backup has no content to browse. Pick a complete backup from the list." /></Ui::Card>
           {{/if}}
         {{else if (eq this.tab "compare")}}
           {{#if this.isUsable}}
-            <Backups::Compare @backup={{this.backup}} @region={{this.region}} @against={{@against}} @type={{@type}} @job={{@job}} @onParamsChange={{@onParamsChange}} />
+            <Backups::Compare @backup={{this.backup}} @against={{@against}} @type={{@type}} @job={{@job}} @onParamsChange={{@onParamsChange}} />
           {{else}}
             <Ui::Card><Ui::EmptyState @icon="alert-triangle" @title="This backup failed" @message="A failed backup cannot be compared. Pick a complete backup from the list." /></Ui::Card>
           {{/if}}

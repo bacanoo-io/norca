@@ -30,9 +30,7 @@
   </Ui::PageHeader>
 
   <Ui::PageBody>
-    {{#if this.isAllRegions}}
-      <Jobs::FederatedList @regions={{this.frame.scopedRegions}} @namespace={{this.qpNamespace}} />
-    {{else if this.isForbidden}}
+    {{#if this.isForbidden}}
       <Ui::Card>
         <ForbiddenMessage />
       </Ui::Card>

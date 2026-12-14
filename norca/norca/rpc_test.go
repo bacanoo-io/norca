@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/rpc"
 	"os"
 	"path"
@@ -175,29 +176,86 @@ func TestRPC_WaitForConsistentReads(t *testing.T) {
 
 }
 
-func TestRPC_forwardRegion(t *testing.T) {
+// A request for another region is refused, never forwarded: every region is
+// its own cluster. The error carries the HTTP status 400. Region names are
+// compared as they are written: the own region in another case is another
+// region.
+func TestRPC_OtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, cleanupS1 := TestServer(t, nil)
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.Region = "alpha"
+	})
 	defer cleanupS1()
 	s2, cleanupS2 := TestServer(t, func(c *Config) {
-		c.Region = "global"
+		c.Region = "beta"
 	})
 	defer cleanupS2()
-	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 	testutil.WaitForLeader(t, s2.RPC)
 
-	var out struct{}
-	err := s1.forwardRegion("global", "Status.Ping", &structs.GenericRequest{}, &out)
-	if err != nil {
-		t.Fatalf("err: %v", err)
+	codec := rpcClient(t, s1)
+	job := mock.Job()
+	job.Region = "beta"
+	node := mock.Node()
+
+	type call struct {
+		name   string
+		method string
+		args   any
+		reply  any
+	}
+	calls := func(region string) []call {
+		return []call{
+			{"write", "Job.Register", &structs.JobRegisterRequest{Job: job,
+				WriteRequest: structs.WriteRequest{Region: region, Namespace: job.Namespace}}, &structs.JobRegisterResponse{}},
+			{"read", "Job.List", &structs.JobListRequest{
+				QueryOptions: structs.QueryOptions{Region: region}}, &structs.JobListResponse{}},
+			{"stale read", "Job.List", &structs.JobListRequest{
+				QueryOptions: structs.QueryOptions{Region: region, AllowStale: true}}, &structs.JobListResponse{}},
+			{"status", "Status.Leader", &structs.GenericRequest{
+				QueryOptions: structs.QueryOptions{Region: region}}, new(string)},
+			{"agent host", "Agent.Host", &structs.HostDataRequest{ServerID: "leader",
+				QueryOptions: structs.QueryOptions{Region: region}}, &structs.HostDataResponse{}},
+			{"metrics report", structs.MetricsReportRPCMethod, &structs.MetricsReportRequest{
+				WriteRequest: structs.WriteRequest{Region: region}}, &structs.MetricsReportResponse{}},
+			{"seal status", "Operator.SealStatus", &structs.SealStatusRequest{
+				QueryOptions: structs.QueryOptions{Region: region}}, &structs.SealStatusResponse{}},
+			{"node register", "Node.Register", &structs.NodeRegisterRequest{Node: node,
+				WriteRequest: structs.WriteRequest{Region: region}}, &structs.NodeUpdateResponse{}},
+		}
 	}
 
-	err = s2.forwardRegion("global", "Status.Ping", &structs.GenericRequest{}, &out)
-	if err != nil {
-		t.Fatalf("err: %v", err)
+	for _, region := range []string{"beta", "Alpha"} {
+		want := "region " + region + " is not served here: every region is its own cluster; " +
+			"send the request to an address of region " + region
+		for _, c := range calls(region) {
+			t.Run(region+"/"+c.name, func(t *testing.T) {
+				err := msgpackrpc.CallWithCodec(codec, c.method, c.args, c.reply)
+				must.Error(t, err)
+				code, msg, ok := structs.CodeFromRPCCodedErr(errors.New(err.Error()))
+				must.True(t, ok, must.Sprintf("not a coded error: %v", err))
+				must.Eq(t, http.StatusBadRequest, code)
+				must.Eq(t, want, msg)
+			})
+		}
 	}
+
+	// Nothing reached either region.
+	for _, s := range []*Server{s1, s2} {
+		out, err := s.State().JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		must.Nil(t, out, must.Sprintf("job in %s", s.Region()))
+		n, err := s.State().NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		must.Nil(t, n, must.Sprintf("node in %s", s.Region()))
+	}
+
+	// The own region, named as it is, is served.
+	var leader string
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Status.Leader", &structs.GenericRequest{
+		QueryOptions: structs.QueryOptions{Region: "alpha"}}, &leader))
+	must.NotEq(t, "", leader)
 }
 
 func TestRPC_getServer(t *testing.T) {
@@ -214,13 +272,13 @@ func TestRPC_getServer(t *testing.T) {
 	testutil.WaitForLeader(t, s2.RPC)
 
 	// Lookup by name
-	srv, err := s1.getServer("global", s2.serf.LocalMember().Name)
+	srv, err := s1.getServer(s2.serf.LocalMember().Name)
 	require.NoError(t, err)
 
 	require.Equal(t, srv.Name, s2.serf.LocalMember().Name)
 
 	// Lookup by id
-	srv, err = s2.getServer("global", s1.serf.LocalMember().Tags["id"])
+	srv, err = s2.getServer(s1.serf.LocalMember().Tags["id"])
 	require.NoError(t, err)
 
 	require.Equal(t, srv.Name, s1.serf.LocalMember().Name)
@@ -1254,12 +1312,12 @@ func TestRPC_TLS_Enforcement_RPC(t *testing.T) {
 			rpcs:   localClientsOnlyRPCs,
 			canRPC: true,
 		},
-		// Other region server.
+		// Other region server: every region is its own cluster.
 		{
 			name:   "other region server/standard rpc",
 			cn:     "server.other.norca",
 			rpcs:   standardRPCs,
-			canRPC: true,
+			canRPC: false,
 		},
 		{
 			name:   "other region server/servers only rpc",
@@ -1360,8 +1418,8 @@ func TestRPC_TLS_Enforcement_RPC(t *testing.T) {
 // TestRPC_TLS_Enforcement_NodeRegister checks which certificates may register
 // a new node, the one registration that carries no credential (review finding
 // JOG-5, point 1). With verify_server_hostname the TLS handshake of the RPC
-// listener accepts only a certificate named client.<region>.norca of its own
-// region or server.<region>.norca of any region (rpcNameAndRegionValidator in
+// listener accepts only a certificate named client.<region>.norca or
+// server.<region>.norca of its own region (rpcNameAndRegionValidator in
 // server.go): a CLI certificate of the same CA cannot reach Node.Register, on
 // a follower or on the leader. Without verify_server_hostname any certificate
 // of the CA can.

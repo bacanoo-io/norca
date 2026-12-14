@@ -27,7 +27,7 @@ const newRow = (key = '', value = '') => ({ id: ++rowId, key, value });
  * overwritten. Values are typed into password fields and live only in this
  * component; they are dropped when it closes.
  *
- *   <Secrets::ValueForm @secret={{this.secret}} @region={{this.region}}
+ *   <Secrets::ValueForm @secret={{this.secret}}
  *     @onSaved={{this.saved}} @onClose={{this.close}} />
  */
 export default class SecretsValueForm extends Component {
@@ -156,12 +156,7 @@ export default class SecretsValueForm extends Component {
     this.isFilling = true;
     this.error = null;
     try {
-      const { body } = await readSecret(
-        this.token,
-        this.args.region,
-        s.Namespace,
-        s.Path
-      );
+      const { body } = await readSecret(this.token, s.Namespace, s.Path);
       const items = body?.Items || {};
       this.rows = Object.keys(items)
         .sort()
@@ -195,7 +190,6 @@ export default class SecretsValueForm extends Component {
     try {
       const { body } = await writeSecret(
         this.token,
-        this.args.region,
         this.namespace,
         this.targetPath,
         {

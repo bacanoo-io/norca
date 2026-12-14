@@ -1158,55 +1158,6 @@ func TestNodePoolEndpoint_DeleteNodePools_ACL(t *testing.T) {
 	}
 }
 
-// The delete check of a node pool is local: a job of another region in a
-// node pool of the same name does not keep the pool of the region.
-func TestNodePoolEndpoint_DeleteNodePools_Local(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
-		c.Region = "region1"
-	})
-	defer cleanupS1()
-	codec := rpcClient(t, s1)
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
-		c.Region = "region2"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-
-	// The pool exists in both regions; region2 has a job in it.
-	np1 := mock.NodePool()
-	for _, s := range []*Server{s1, s2} {
-		index, err := s.State().LatestIndex()
-		must.NoError(t, err)
-		must.NoError(t, s.State().UpsertNodePools(structs.MsgTypeTestSetup, index+1, []*structs.NodePool{np1}))
-	}
-	job := mock.SystemJob()
-	job.NodePool = np1.Name
-	index, err := s2.State().LatestIndex()
-	must.NoError(t, err)
-	must.NoError(t, s2.State().UpsertJob(structs.MsgTypeTestSetup, index+1, nil, job))
-
-	req := &structs.NodePoolDeleteRequest{
-		Names: []string{np1.Name},
-		WriteRequest: structs.WriteRequest{
-			Region:    s1.Region(),
-			AuthToken: root.SecretID,
-		},
-	}
-	var resp structs.GenericResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, "NodePool.DeleteNodePools", req, &resp))
-
-	out, err := s1.State().NodePoolByName(nil, np1.Name)
-	must.NoError(t, err)
-	must.Nil(t, out)
-	out, err = s2.State().NodePoolByName(nil, np1.Name)
-	must.NoError(t, err)
-	must.NotNil(t, out)
-}
-
 func TestNodePoolEndpoint_ListJobs_ACLs(t *testing.T) {
 	ci.Parallel(t)
 

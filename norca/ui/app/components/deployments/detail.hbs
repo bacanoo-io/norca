@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-deployment-detail {{this.setup @deploymentId this.region}}>
+<div data-test-deployment-detail {{this.setup @deploymentId}}>
   <Ui::PageHeader @pretitle="Deployments" @title={{if this.deployment (concat this.deployment.JobID " v" this.deployment.JobVersion) "Deployment"}}>
     <:subtitle>
       <span class="font-monospace">{{@deploymentId}}</span>
@@ -38,7 +38,7 @@
           @namespace={{this.deployment.Namespace}}
           @jobName={{this.deployment.JobID}}
           @version={{this.deployment.JobVersion}}
-          @region={{this.region}}
+         
           @onChange={{this.reload}}
           class="mb-3"
         />

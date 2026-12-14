@@ -8,8 +8,8 @@
 name        = "apps"
 description = "Resources of the example applications"
 
-# One limit per region. "global" is the default region name; add a limit
-# block for every region of a federation (multi-region example).
+# The limit of the region. "global" is the default region name; a quota
+# holds the limit of its own region only (multi-region example).
 limit {
   region = "global"
 

@@ -20,16 +20,13 @@ export const RELOAD_DEBOUNCE_MS = config.environment === 'test' ? 10 : 5000;
  */
 export default class TopologyLiveUpdates extends Component {
   @service eventStream;
-  @service system;
 
   timer = null;
 
   constructor() {
     super(...arguments);
-    this.region = this.system.activeRegion || '';
     this.unsubscribe = this.eventStream.subscribe({
       topics: ['Node', 'Allocation'],
-      region: this.region,
       namespace: '*',
       onEvents: () => this.schedule(),
       onResync: () => this.schedule(),
@@ -37,7 +34,7 @@ export default class TopologyLiveUpdates extends Component {
   }
 
   get state() {
-    return this.eventStream.stateFor(this.region, '*');
+    return this.eventStream.stateFor('*');
   }
 
   get isLive() {

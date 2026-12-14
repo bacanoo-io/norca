@@ -19,12 +19,8 @@ module('Unit | Adapter | Allocation', function (hooks) {
 
     this.server = startMirage(this.owner);
 
-    this.initialize = async (allocationId, { region } = {}) => {
-      if (region) window.localStorage.nomadActiveRegion = region;
-
+    this.initialize = async (allocationId) => {
       this.server.create('namespace');
-      this.server.create('region', { id: 'region-1' });
-      this.server.create('region', { id: 'region-2' });
 
       this.server.create('node-pool');
       this.server.create('node');
@@ -32,8 +28,6 @@ module('Unit | Adapter | Allocation', function (hooks) {
       this.server.create('allocation', { id: 'alloc-1' });
       this.system = this.owner.lookup('service:system');
       await this.system.get('namespaces');
-      this.system.get('shouldIncludeRegion');
-      await this.system.get('defaultRegion');
 
       const allocation = await this.store.findRecord(
         'allocation',
@@ -54,7 +48,6 @@ module('Unit | Adapter | Allocation', function (hooks) {
       variation: '',
       id: 'alloc-1',
       task: 'task-name',
-      region: null,
       path: 'some/path',
       ls: `GET /v1/client/fs/ls/alloc-1?path=${encodeURIComponent(
         'some/path'
@@ -65,29 +58,12 @@ module('Unit | Adapter | Allocation', function (hooks) {
       stop: 'POST /v1/allocation/alloc-1/stop',
       restart: 'PUT /v1/client/allocation/alloc-1/restart',
     },
-    {
-      variation: 'with non-default region',
-      id: 'alloc-1',
-      task: 'task-name',
-      region: 'region-2',
-      path: 'some/path',
-      ls: `GET /v1/client/fs/ls/alloc-1?path=${encodeURIComponent(
-        'some/path'
-      )}&region=region-2`,
-      stat: `GET /v1/client/fs/stat/alloc-1?path=${encodeURIComponent(
-        'some/path'
-      )}&region=region-2`,
-      stop: 'POST /v1/allocation/alloc-1/stop?region=region-2',
-      restart: 'PUT /v1/client/allocation/alloc-1/restart?region=region-2',
-    },
   ];
 
   testCases.forEach((testCase) => {
     test(`ls makes the correct API call ${testCase.variation}`, async function (assert) {
       const { pretender } = this.server;
-      const allocation = await this.initialize(testCase.id, {
-        region: testCase.region,
-      });
+      const allocation = await this.initialize(testCase.id);
 
       await this.subject().ls(allocation, testCase.path);
       const req = pretender.handledRequests[0];
@@ -96,9 +72,7 @@ module('Unit | Adapter | Allocation', function (hooks) {
 
     test(`stat makes the correct API call ${testCase.variation}`, async function (assert) {
       const { pretender } = this.server;
-      const allocation = await this.initialize(testCase.id, {
-        region: testCase.region,
-      });
+      const allocation = await this.initialize(testCase.id);
 
       await this.subject().stat(allocation, testCase.path);
       const req = pretender.handledRequests[0];
@@ -107,9 +81,7 @@ module('Unit | Adapter | Allocation', function (hooks) {
 
     test(`stop makes the correct API call ${testCase.variation}`, async function (assert) {
       const { pretender } = this.server;
-      const allocation = await this.initialize(testCase.id, {
-        region: testCase.region,
-      });
+      const allocation = await this.initialize(testCase.id);
 
       await this.subject().stop(allocation);
       const req = pretender.handledRequests[0];
@@ -118,9 +90,7 @@ module('Unit | Adapter | Allocation', function (hooks) {
 
     test(`restart makes the correct API call ${testCase.variation}`, async function (assert) {
       const { pretender } = this.server;
-      const allocation = await this.initialize(testCase.id, {
-        region: testCase.region,
-      });
+      const allocation = await this.initialize(testCase.id);
 
       await this.subject().restart(allocation);
       const req = pretender.handledRequests[0];
@@ -129,9 +99,7 @@ module('Unit | Adapter | Allocation', function (hooks) {
 
     test(`restart with optional task name makes the correct API call ${testCase.variation}`, async function (assert) {
       const { pretender } = this.server;
-      const allocation = await this.initialize(testCase.id, {
-        region: testCase.region,
-      });
+      const allocation = await this.initialize(testCase.id);
 
       await this.subject().restart(allocation, testCase.task);
       const req = pretender.handledRequests[0];

@@ -21,15 +21,14 @@ func NewRegionEndpoint(srv *Server, ctx *RPCContext) *Region {
 	return &Region{srv: srv, ctx: ctx, logger: srv.logger.Named("region")}
 }
 
-// List is used to list all of the known regions. No leader forwarding is
-// required for this endpoint because memberlist is used to populate the
-// peers list we read from.
+// List is used to list the regions: the region of this server only, as
+// every region is its own cluster. No leader forwarding is required.
 func (r *Region) List(args *structs.GenericRequest, reply *[]string) error {
 	// note: we're intentionally throwing away any auth error here and only
 	// authenticate so that we can measure rate metrics
 	r.srv.Authenticate(r.ctx, args)
 	r.srv.MeasureRPCRate("region", structs.RateMetricList, args)
 
-	*reply = r.srv.Regions()
+	*reply = []string{r.srv.Region()}
 	return nil
 }

@@ -12,14 +12,9 @@ export default function generateExecUrl(
   const queryParams = {};
 
   const namespace = get(job, 'namespace.name');
-  const region = get(job, 'region');
 
   if (namespace) {
     queryParams.namespace = namespace;
-  }
-
-  if (region) {
-    queryParams.region = region;
   }
 
   if (task) {

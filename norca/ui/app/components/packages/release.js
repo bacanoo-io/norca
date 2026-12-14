@@ -39,7 +39,6 @@ import { listRiggerRegistries, riggerBackend } from 'nomad-ui/utils/rigger';
  */
 export default class PackagesRelease extends Component {
   @service token;
-  @service system;
   @service router;
   @service eventStream;
   @service notifications;
@@ -141,7 +140,7 @@ export default class PackagesRelease extends Component {
   async loadRegistries() {
     if (!this.isRigger) return;
     try {
-      const r = await listRiggerRegistries(this.token, this.region);
+      const r = await listRiggerRegistries(this.token);
       this.clusterRegistries = r.body || [];
     } catch (e) {
       this.clusterRegistries = null;
@@ -159,10 +158,6 @@ export default class PackagesRelease extends Component {
   @action upgraded() {
     this.upgrading = false;
     this.load();
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
   }
 
   get canWrite() {
@@ -341,12 +336,7 @@ export default class PackagesRelease extends Component {
   async load() {
     const ns = this.args.namespace;
     try {
-      const { body } = await getRelease(
-        this.token,
-        this.region,
-        ns,
-        this.args.name
-      );
+      const { body } = await getRelease(this.token, ns, this.args.name);
       this.release = body;
       this.loadError = null;
     } catch (e) {
@@ -358,10 +348,10 @@ export default class PackagesRelease extends Component {
       return;
     }
     const [history, events] = await Promise.all([
-      releaseHistory(this.token, this.region, ns, this.args.name)
+      releaseHistory(this.token, ns, this.args.name)
         .then((r) => r.body || [])
         .catch(() => []),
-      releaseEvents(this.token, this.region, ns, this.args.name)
+      releaseEvents(this.token, ns, this.args.name)
         .then((r) => r.body || [])
         .catch(() => []),
     ]);
@@ -375,11 +365,10 @@ export default class PackagesRelease extends Component {
     this.isLoading = false;
   }
 
-  setup = modifier((element, [name, namespace, region]) => {
+  setup = modifier((element, [name, namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${RELEASE_KIND}/${name}`],
-      region,
       namespace,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),
@@ -406,7 +395,6 @@ export default class PackagesRelease extends Component {
     try {
       const { body } = await checkDrift(
         this.token,
-        this.region,
         this.args.namespace,
         this.args.name
       );
@@ -425,7 +413,6 @@ export default class PackagesRelease extends Component {
     try {
       const { body } = await testRelease(
         this.token,
-        this.region,
         this.args.namespace,
         this.args.name
       );
@@ -463,7 +450,6 @@ export default class PackagesRelease extends Component {
     try {
       const { body } = await rollbackRelease(
         this.token,
-        this.region,
         this.args.namespace,
         this.args.name,
         {
@@ -488,7 +474,6 @@ export default class PackagesRelease extends Component {
     try {
       const { body } = await rollbackRelease(
         this.token,
-        this.region,
         this.args.namespace,
         this.args.name,
         {
@@ -532,7 +517,6 @@ export default class PackagesRelease extends Component {
     try {
       await uninstallRelease(
         this.token,
-        this.region,
         this.args.namespace,
         this.args.name,
         this.skipHooks

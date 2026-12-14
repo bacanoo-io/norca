@@ -380,7 +380,7 @@ func TestSeal_RewrapOnline(t *testing.T) {
 		if l == nil {
 			return false
 		}
-		_, err := l.getServer(l.Region(), restarted.config.NodeID)
+		_, err := l.getServer(restarted.config.NodeID)
 		return err == nil
 	})
 	for _, share := range resp.Shares[:3] {

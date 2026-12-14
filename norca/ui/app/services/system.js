@@ -19,7 +19,7 @@ export default class SystemService extends Service {
   @service token;
   @service store;
 
-  @computed('activeRegion')
+  @computed
   get leader() {
     const token = this.token;
 
@@ -65,68 +65,22 @@ export default class SystemService extends Service {
     });
   }
 
-  @computed
-  get defaultRegion() {
-    const token = this.token;
-    return PromiseObject.create({
-      promise: token
-        .authorizedRawRequest(`/${namespace}/agent/members`)
-        .then(jsonWithDefault({}))
-        .then((json) => {
-          return { region: json.ServerRegion };
-        }),
-    });
+  // The links of the region switcher: the web UIs of the other regions,
+  // from ui.region_urls of the agent configuration, sorted by region. Every
+  // region is its own cluster with its own tokens: a link opens the UI of
+  // the region, and this UI never asks another region. An entry of the own
+  // region is left out.
+  @computed('agent.config.{Region,UI.RegionURLs}')
+  get regionLinks() {
+    const urls = this.get('agent.config.UI.RegionURLs') || {};
+    const own = this.get('agent.config.Region');
+    return Object.keys(urls)
+      .filter((region) => region !== own && /^https?:\/\//i.test(urls[region]))
+      .sort()
+      .map((region) => ({ region, url: urls[region] }));
   }
 
   @computed
-  get regions() {
-    const token = this.token;
-
-    return PromiseArray.create({
-      promise: token
-        .authorizedRawRequest(`/${namespace}/regions`)
-        .then(jsonWithDefault([])),
-    });
-  }
-
-  @computed('regions.[]')
-  get activeRegion() {
-    const regions = this.regions;
-    const region = window.localStorage.nomadActiveRegion;
-
-    if (regions.includes(region)) {
-      return region;
-    }
-
-    return null;
-  }
-
-  set activeRegion(value) {
-    if (value == null) {
-      window.localStorage.removeItem('nomadActiveRegion');
-      return;
-    } else {
-      // All localStorage values are strings. Stringify first so
-      // the return value is consistent with what is persisted.
-      const strValue = value + '';
-      window.localStorage.nomadActiveRegion = strValue;
-    }
-  }
-
-  @computed('regions.[]')
-  get shouldShowRegions() {
-    return this.get('regions.length') > 1;
-  }
-
-  @computed('activeRegion', 'defaultRegion.region', 'shouldShowRegions')
-  get shouldIncludeRegion() {
-    return (
-      this.shouldShowRegions &&
-      this.activeRegion !== this.get('defaultRegion.region')
-    );
-  }
-
-  @computed('activeRegion')
   get namespaces() {
     return PromiseArray.create({
       promise: this.store

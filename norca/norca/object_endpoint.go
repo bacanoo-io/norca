@@ -1145,7 +1145,7 @@ func (c *CustomObject) Apply(args *structs.CustomObjectApplyRequest, reply *stru
 			}
 			// A tenant: its namespace, ACL policies and roles.
 			if isTenantKind(kind.Group, kind.Kind) {
-				if err := checkTenantApply(snap, existing, obj); err != nil {
+				if err := checkTenantApply(snap, c.srv.Region(), existing, obj); err != nil {
 					return nil, "", err
 				}
 			}

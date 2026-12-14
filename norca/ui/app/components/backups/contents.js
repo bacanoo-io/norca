@@ -269,7 +269,6 @@ export default class BackupsContents extends Component {
       const params = { type: this.type, namespace: this.namespace };
       if (this.args.job) params.job = this.args.job;
       const { body } = await backupContents(this.token, {
-        region: this.args.region,
         id: this.args.backup.ID,
         identity: this.backups.identity,
         ...params,

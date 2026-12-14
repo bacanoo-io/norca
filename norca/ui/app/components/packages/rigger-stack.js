@@ -49,7 +49,6 @@ function outcomeText(outcome) {
 
 export default class PackagesRiggerStack extends Component {
   @service token;
-  @service system;
   @service notifications;
 
   @tracked releases = [];
@@ -83,10 +82,6 @@ export default class PackagesRiggerStack extends Component {
       this.followGeneration++;
     };
   });
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   // What the stack is, by the owner its releases record.
   get owner() {
@@ -184,15 +179,10 @@ export default class PackagesRiggerStack extends Component {
       const [releases, operations, registries] = await waitForPromise(
         Promise.all([
           apiRequest(this.token, '/v1/releases', {
-            params: { region: this.region, namespace: '*', owner },
+            params: { namespace: '*', owner },
           }).then((r) => normalize(r.body || [])),
-          listRiggerOperations(
-            this.token,
-            this.region,
-            this.args.namespace,
-            this.args.name
-          ),
-          listRiggerRegistries(this.token, this.region)
+          listRiggerOperations(this.token, this.args.namespace, this.args.name),
+          listRiggerRegistries(this.token)
             .then((r) => r.body)
             .catch(() => []),
         ])
@@ -222,7 +212,6 @@ export default class PackagesRiggerStack extends Component {
         const r = await waitForPromise(
           riggerOperationLog(
             this.token,
-            this.region,
             this.args.namespace,
             op.name,
             after,
@@ -284,12 +273,7 @@ export default class PackagesRiggerStack extends Component {
 
   async reloadOperations() {
     this.operations = await waitForPromise(
-      listRiggerOperations(
-        this.token,
-        this.region,
-        this.args.namespace,
-        this.args.name
-      )
+      listRiggerOperations(this.token, this.args.namespace, this.args.name)
     );
   }
 
@@ -305,7 +289,6 @@ export default class PackagesRiggerStack extends Component {
       await waitForPromise(
         cancelRiggerOperation(
           this.token,
-          this.region,
           this.args.namespace,
           this.operation.name
         )
@@ -321,16 +304,10 @@ export default class PackagesRiggerStack extends Component {
     this.statusError = null;
     try {
       const r = await waitForPromise(
-        riggerStackRequest(
-          this.token,
-          this.region,
-          this.args.namespace,
-          'status',
-          {
-            Source: this.source,
-            Version: this.version,
-          }
-        )
+        riggerStackRequest(this.token, this.args.namespace, 'status', {
+          Source: this.source,
+          Version: this.version,
+        })
       );
       this.status = r.body;
     } catch (e) {
@@ -367,16 +344,10 @@ export default class PackagesRiggerStack extends Component {
     this.actionError = null;
     try {
       const r = await waitForPromise(
-        riggerStackRequest(
-          this.token,
-          this.region,
-          this.args.namespace,
-          'destroy',
-          {
-            Source: this.source,
-            Version: this.version,
-          }
-        )
+        riggerStackRequest(this.token, this.args.namespace, 'destroy', {
+          Source: this.source,
+          Version: this.version,
+        })
       );
       this.toDestroy = false;
       this.notifications.add({

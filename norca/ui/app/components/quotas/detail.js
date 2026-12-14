@@ -25,14 +25,13 @@ import {
  */
 export default class QuotasDetail extends Component {
   @service token;
-  @service system;
   @service router;
   @service eventStream;
   @service abilities;
   @service notifications;
 
   @tracked spec = null;
-  @tracked usages = {};
+  @tracked usage = null;
   @tracked namespaces = [];
   @tracked evaluations = [];
   @tracked isLoading = true;
@@ -42,17 +41,13 @@ export default class QuotasDetail extends Component {
   @tracked isDeleting = false;
   @tracked deleteError = null;
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get canWrite() {
     return this.abilities.can('write quota-spec');
   }
 
   get limits() {
     return (this.spec?.Limits || []).map((limit) => {
-      const usage = this.usages[limit.Region];
+      const usage = this.usage;
       return {
         region: limit.Region,
         rows: usageRows(limit, usedFor(usage, limit)),
@@ -106,7 +101,7 @@ export default class QuotasDetail extends Component {
 
   async load() {
     try {
-      const { body } = await getQuota(this.token, this.region, this.args.name);
+      const { body } = await getQuota(this.token, this.args.name);
       this.spec = body;
       this.notFound = false;
     } catch (e) {
@@ -115,32 +110,25 @@ export default class QuotasDetail extends Component {
       this.isLoading = false;
       return;
     }
-    const usages = {};
-    await Promise.all(
-      (this.spec.Limits || []).map(async (limit) => {
-        try {
-          const { body } = await apiRequest(
-            this.token,
-            `/v1/quota/usage/${encodeURIComponent(this.args.name)}`,
-            { params: { region: limit.Region } }
-          );
-          usages[limit.Region] = body;
-        } catch (e) {
-          // a new quota has no usage yet; other failures: unavailable
-          usages[limit.Region] = e.status === 404 ? { Used: {} } : null;
-        }
-      })
-    );
+    // The servers keep the usage of their own region, which is the region
+    // of the limit (every region is its own cluster).
+    let usage;
+    try {
+      usage = (
+        await apiRequest(
+          this.token,
+          `/v1/quota/usage/${encodeURIComponent(this.args.name)}`
+        )
+      ).body;
+    } catch (e) {
+      // a new quota has no usage yet; other failures: unavailable
+      usage = e.status === 404 ? { Used: {} } : null;
+    }
     const [namespaces, evaluations] = await Promise.all([
-      this.optional(
-        apiRequest(this.token, '/v1/namespaces', {
-          params: { region: this.region },
-        })
-      ),
+      this.optional(apiRequest(this.token, '/v1/namespaces')),
       this.optional(
         apiRequest(this.token, '/v1/evaluations', {
           params: {
-            region: this.region,
             namespace: '*',
             filter: 'Status == "blocked" and QuotaLimitReached != ""',
           },
@@ -148,17 +136,16 @@ export default class QuotasDetail extends Component {
       ),
     ]);
     if (this.isDestroying || this.isDestroyed) return;
-    this.usages = usages;
+    this.usage = usage;
     this.namespaces = namespaces || [];
     this.evaluations = evaluations || [];
     this.isLoading = false;
   }
 
-  live = modifier((element, [name, region]) => {
+  live = modifier((element, [name]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`Quota:${name}`],
-      region,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),
     });
@@ -181,7 +168,7 @@ export default class QuotasDetail extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      await deleteQuota(this.token, this.region, this.args.name);
+      await deleteQuota(this.token, this.args.name);
       this.notifications.add({
         title: `Quota ${this.args.name} deleted`,
         color: 'success',

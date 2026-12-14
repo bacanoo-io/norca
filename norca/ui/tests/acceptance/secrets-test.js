@@ -464,10 +464,8 @@ module('Acceptance | secrets', function (hooks) {
     assert.dom('[data-test-gutter-link="secrets"]').doesNotExist();
   });
 
-  test('the dashboard shows the seal and warns about sealed servers', async function (assert) {
+  test('the dashboard warns about sealed servers', async function (assert) {
     await visit('/');
-    assert.dom('[data-test-region-seal]').includesText('shares (2 of 3)');
-    assert.dom('[data-test-region-seal]').includesText('1 sealed');
-    assert.dom('[data-test-dashboard]').includesText('1 server is sealed');
+    assert.dom('[data-test-warnings]').includesText('1 server is sealed');
   });
 });

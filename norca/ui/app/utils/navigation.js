@@ -159,7 +159,7 @@ export const NAVIGATION = [
     items: [
       {
         id: 'servers',
-        label: 'Servers and regions',
+        label: 'Servers',
         icon: 'server',
         route: 'servers',
         shortcut: ['g', 's'],

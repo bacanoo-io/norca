@@ -4,7 +4,6 @@
 package lang
 
 import (
-	"regexp"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -20,8 +19,12 @@ const RegionsDir = "regions"
 // regionSuffix ends the name of the file of a region.
 const regionSuffix = ".vars.hcl"
 
-// regionName is the name of a region a file of regions/ is named after.
-var regionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+// isRegionName reports whether name is a name of a region a file of
+// regions/ can be named after: every name Norca accepts for a region (not
+// empty, no NUL), as one element of a path.
+func isRegionName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "\x00/")
+}
 
 // RegionFile is the path of the file of the values of a region, relative to
 // the directory of its stack or module.
@@ -32,8 +35,8 @@ func RegionFile(region string) string { return RegionsDir + "/" + region + regio
 // other file of regions/ is an error, named name in it.
 func regionOf(p, name string) (string, *hcl.Diagnostic) {
 	base, ok := strings.CutPrefix(p, RegionsDir+"/")
-	if ok && !strings.Contains(base, "/") {
-		if region, ok := strings.CutSuffix(base, regionSuffix); ok && regionName.MatchString(region) {
+	if ok {
+		if region, ok := strings.CutSuffix(base, regionSuffix); ok && isRegionName(region) {
 			return region, nil
 		}
 	}
@@ -47,6 +50,6 @@ func regionsDiag(name string) *hcl.Diagnostic {
 	return &hcl.Diagnostic{
 		Severity: hcl.DiagError, Summary: "Unknown file of regions/",
 		Detail: name + " is not a file regions/ may have: it holds a file <region>.vars.hcl for each region, " +
-			"named exactly as the region (letters, digits, - and _), and nothing else.",
+			"named exactly as the region, and nothing else.",
 	}
 }

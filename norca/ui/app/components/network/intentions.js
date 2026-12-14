@@ -47,10 +47,6 @@ export default class NetworkIntentions extends Component {
   @tracked isDeleting = false;
   @tracked deleteError = null;
 
-  get region() {
-    return this.args.region;
-  }
-
   get namespace() {
     return this.frame.namespace || '*';
   }
@@ -117,11 +113,7 @@ export default class NetworkIntentions extends Component {
 
   async load() {
     try {
-      const { body, index } = await listIntentions(
-        this.token,
-        this.region,
-        this.namespace
-      );
+      const { body, index } = await listIntentions(this.token, this.namespace);
       this.intentions = body || [];
       this.error = null;
       return index;
@@ -136,11 +128,10 @@ export default class NetworkIntentions extends Component {
     }
   }
 
-  setup = modifier((element, [region, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['ServiceIntention'],
-      region,
       namespace,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),
@@ -201,7 +192,7 @@ export default class NetworkIntentions extends Component {
       const { isNew, ...intention } = e;
       intention.Source = intention.Source.trim();
       intention.Destination = intention.Destination.trim();
-      await saveIntention(this.token, this.region, intention);
+      await saveIntention(this.token, intention);
       this.editing = null;
       await this.load();
     } catch (err) {
@@ -227,7 +218,7 @@ export default class NetworkIntentions extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      await deleteIntention(this.token, this.region, this.deleting);
+      await deleteIntention(this.token, this.deleting);
       this.deleting = null;
       await this.load();
     } catch (e) {

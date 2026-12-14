@@ -32,7 +32,7 @@ const OWN_TABS = ['json', 'cli'];
  *
  *   <Packages::SchemaForm @backend={{this.backend}} @registry="global"
  *     @pack="redis" @version="1.0.0" @detail={{this.detail}}
- *     @region={{this.region}} @onDeployed={{this.deployed}}
+ *     @onDeployed={{this.deployed}}
  *     @onClose={{this.close}} />
  *
  * For an upgrade, @releaseName, @namespace and @initialValues (the values
@@ -66,8 +66,8 @@ export default class PackagesSchemaForm extends Component {
   // (a backend with hasAdopt).
   @tracked adopt = false;
 
-  // The secret paths a secret-path field offers, and the region and
-  // namespace they were listed for (loadSecretPaths).
+  // The secret paths a secret-path field offers, and the namespace they
+  // were listed for (loadSecretPaths).
   @tracked secretPaths = [];
   secretPathsFor = null;
 
@@ -92,10 +92,6 @@ export default class PackagesSchemaForm extends Component {
 
   get isUpgrade() {
     return Boolean(this.args.isUpgrade);
-  }
-
-  get region() {
-    return this.args.region || '';
   }
 
   get form() {
@@ -196,8 +192,12 @@ export default class PackagesSchemaForm extends Component {
     return list;
   }
 
+  // A region-select field offers the region of this cluster: every region
+  // is its own cluster, and another region is installed through its own
+  // servers.
   get regions() {
-    return (this.system.regions || []).slice().sort();
+    const own = this.system.get('agent.config.Region');
+    return own ? [own] : [];
   }
 
   get payloadValues() {
@@ -255,10 +255,10 @@ export default class PackagesSchemaForm extends Component {
   // in the render that asks for it.
   loadSecretPaths() {
     if (!this.hasSecretPathField) return;
-    const key = `${this.region}\n${this.namespace}`;
+    const key = this.namespace;
     if (this.secretPathsFor === key) return;
     this.secretPathsFor = key;
-    waitForPromise(listSecrets(this.token, this.region, this.namespace))
+    waitForPromise(listSecrets(this.token, this.namespace))
       .then(({ body }) => {
         if (this.secretPathsFor !== key || this.isDestroying) return;
         this.secretPaths = (body || [])
@@ -272,7 +272,7 @@ export default class PackagesSchemaForm extends Component {
   }
 
   fetchDetail(version) {
-    return waitForPromise(this.backend.load(this.region, version));
+    return waitForPromise(this.backend.load(version));
   }
 
   async load(version) {
@@ -417,7 +417,6 @@ export default class PackagesSchemaForm extends Component {
     try {
       this.plan = await waitForPromise(
         this.backend.plan(
-          this.region,
           this.namespace,
           this.releaseName.trim(),
           this.requestBody
@@ -437,7 +436,6 @@ export default class PackagesSchemaForm extends Component {
     try {
       const body = await waitForPromise(
         this.backend.apply(
-          this.region,
           this.namespace,
           this.releaseName.trim(),
           this.requestBody
@@ -465,7 +463,6 @@ export default class PackagesSchemaForm extends Component {
       this.args.onDeployed?.(body, {
         name: this.releaseName.trim(),
         namespace: this.namespace,
-        region: this.region,
       });
     } catch (e) {
       this.actionError = errorMessage(e);

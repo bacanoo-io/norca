@@ -2,16 +2,16 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-deployments {{this.setup this.scopedRegions this.namespace}}>
+<div data-test-deployments {{this.setup this.namespace}}>
   <Ui::PageHeader @pretitle="Workloads" @title="Deployments" @subtitle={{this.scopeLabel}} />
 
   <Ui::PageBody>
     {{#if this.isLoading}}
       <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the deployments" /></Ui::Card>
     {{else}}
-      {{#each this.errors as |r|}}
-        <Ui::Alert @tone="danger" @title="The deployments of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-      {{/each}}
+      {{#if this.error}}
+        <Ui::Alert @tone="danger" @title="The deployments could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+      {{/if}}
 
       <Ui::DataTable
         @id="deployments"
@@ -46,10 +46,9 @@
         <:row as |d r|>
           <r.Row data-test-deployment-row={{d.ID}}>
             <r.Cell @key="JobID">
-              <LinkTo @route="deployments.deployment" @model={{d.ID}} @query={{hash region=(or d.region null)}} data-test-deployment-link={{d.JobID}}>{{d.JobID}}</LinkTo>
+              <LinkTo @route="deployments.deployment" @model={{d.ID}} data-test-deployment-link={{d.JobID}}>{{d.JobID}}</LinkTo>
             </r.Cell>
             <r.Cell @key="JobVersion">v{{d.JobVersion}}</r.Cell>
-            <r.Cell @key="region"><span class="norca-region">{{d.region}}</span></r.Cell>
             <r.Cell @key="Status"><Deployments::Status @status={{d.Status}} @waitsForApproval={{d.waitsForApproval}} data-test-deployment-status /></r.Cell>
             <r.Cell @key="progress.healthy" class="w-25">
               <div class="small text-secondary">{{d.progress.healthy}} of {{d.progress.desired}}</div>

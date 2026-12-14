@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"strings"
 	"testing"
@@ -15,6 +16,8 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/hashicorp/raft"
 	"github.com/hashicorp/serf/serf"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,14 +43,6 @@ func TestServer_Join_SyncsRegionServers(t *testing.T) {
 	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 
-	// A server of another region is not asked: s3 does not join it.
-	other, cleanupOther := TestServer(t, func(c *Config) {
-		quiet(1)(c)
-		c.Region = "region2"
-	})
-	defer cleanupOther()
-	TestJoin(t, s1, other)
-
 	s3, cleanupS3 := TestServer(t, quiet(0))
 	defer cleanupS3()
 	TestJoin(t, s1, s3)
@@ -55,12 +50,9 @@ func TestServer_Join_SyncsRegionServers(t *testing.T) {
 	// s2 was not named in the join of s3, and nothing gossips.
 	testutil.WaitForResult(func() (bool, error) {
 		for _, s := range []*Server{s1, s2, s3} {
-			if n := len(s.Members()); n != 4 {
-				return false, fmt.Errorf("%s sees %d of 4 servers", s.config.NodeName, n)
+			if n := len(s.Members()); n != 3 {
+				return false, fmt.Errorf("%s sees %d of 3 servers", s.config.NodeName, n)
 			}
-		}
-		if n := len(other.Members()); n != 3 {
-			return false, fmt.Errorf("the server of the other region sees %d servers, want 3 (not s3)", n)
 		}
 		return true, nil
 	}, func(err error) {
@@ -84,7 +76,10 @@ func TestServer_Join_SyncsRegionServers(t *testing.T) {
 	})
 }
 
-func TestNomad_JoinPeer(t *testing.T) {
+// A server refuses a server of another region in its gossip pool: every
+// region is its own cluster, so a join across regions fails and names both
+// regions, and neither server lists the other.
+func TestServer_RefusesMemberOfOtherRegion(t *testing.T) {
 	ci.Parallel(t)
 
 	s1, cleanupS1 := TestServer(t, nil)
@@ -93,30 +88,58 @@ func TestNomad_JoinPeer(t *testing.T) {
 		c.Region = "region2"
 	})
 	defer cleanupS2()
-	TestJoin(t, s1, s2)
 
-	testutil.WaitForResult(func() (bool, error) {
-		if members := s1.Members(); len(members) != 2 {
-			return false, fmt.Errorf("bad: %#v", members)
-		}
-		if members := s2.Members(); len(members) != 2 {
-			return false, fmt.Errorf("bad: %#v", members)
-		}
-		return true, nil
-	}, func(err error) {
-		t.Fatalf("err: %v", err)
-	})
-
-	testutil.WaitForResult(func() (bool, error) {
+	// Each server knows itself once Serf has delivered its own join event.
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
 		for _, s := range []*Server{s1, s2} {
-			if p := peerCounts(s, ""); p.regions != 2 || p.local != 1 {
-				return false, fmt.Errorf("bad: %+v", p)
+			if n := localPeerCount(s); n != 1 {
+				return fmt.Errorf("%s knows %d servers, want itself", s.config.NodeName, n)
 			}
 		}
-		return true, nil
-	}, func(err error) {
-		t.Fatalf("err: %v", err)
-	})
+		return nil
+	}), wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond)))
+
+	addr := fmt.Sprintf("127.0.0.1:%d", s1.config.SerfConfig.MemberlistConfig.BindPort)
+	n, err := s2.Join([]string{addr})
+	must.Zero(t, n)
+	must.ErrorContains(t, err, `region "global"`)
+	must.ErrorContains(t, err, `region "region2"`)
+	must.ErrorContains(t, err, "every region is its own cluster")
+
+	must.Wait(t, wait.ContinualSuccess(wait.ErrorFunc(func() error {
+		for _, s := range []*Server{s1, s2} {
+			if n := len(s.Members()); n != 1 {
+				return fmt.Errorf("%s lists %d members, want itself only", s.config.NodeName, n)
+			}
+			if n := localPeerCount(s); n != 1 {
+				return fmt.Errorf("%s knows %d servers, want itself only", s.config.NodeName, n)
+			}
+		}
+		return nil
+	}), wait.Timeout(time.Second), wait.Gap(50*time.Millisecond)))
+}
+
+// The merge delegate refuses a member that is no server, and a server of
+// another region, naming both regions.
+func TestServer_MergeDelegate(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	own := s1.LocalMember()
+	other := s1.LocalMember()
+	other.Name = "other.region2"
+	other.Tags = maps.Clone(own.Tags)
+	other.Tags["region"] = "region2"
+	client := s1.LocalMember()
+	client.Name = "client"
+	client.Tags = map[string]string{"role": "node"}
+
+	md := &serfMergeDelegate{region: "global"}
+	must.NoError(t, md.NotifyMerge([]*serf.Member{&own}))
+	must.ErrorContains(t, md.NotifyMerge([]*serf.Member{&own, &other}),
+		`member "other.region2" is a server of region "region2", and this server is of region "global"`)
+	must.ErrorContains(t, md.NotifyMerge([]*serf.Member{&client}), `member "client" is not a server`)
 }
 
 func TestNomad_RemovePeer(t *testing.T) {
@@ -148,8 +171,8 @@ func TestNomad_RemovePeer(t *testing.T) {
 
 	testutil.WaitForResult(func() (bool, error) {
 		for _, s := range []*Server{s1, s2} {
-			if p := peerCounts(s, ""); p.regions != 1 {
-				return false, fmt.Errorf("bad: %+v", p)
+			if n := localPeerCount(s); n != 1 {
+				return false, fmt.Errorf("%s knows %d servers, want 1", s.config.NodeName, n)
 			}
 		}
 		return true, nil
@@ -226,8 +249,8 @@ func TestNomad_ReapPeer(t *testing.T) {
 	s3.reconcileCh <- s2mem
 
 	testutil.WaitForResult(func() (bool, error) {
-		if p := peerCounts(s1, "global"); p.inRegion != 2 {
-			return false, fmt.Errorf("bad: %+v", p)
+		if n := localPeerCount(s1); n != 2 {
+			return false, fmt.Errorf("s1 knows %d servers, want 2", n)
 		}
 		peers, err := s1.numPeers()
 		if err != nil {
@@ -237,8 +260,8 @@ func TestNomad_ReapPeer(t *testing.T) {
 			return false, fmt.Errorf("bad: %#v", peers)
 		}
 
-		if p := peerCounts(s3, "global"); p.inRegion != 2 {
-			return false, fmt.Errorf("bad: %+v", p)
+		if n := localPeerCount(s3); n != 2 {
+			return false, fmt.Errorf("s3 knows %d servers, want 2", n)
 		}
 		peers, err = s3.numPeers()
 		if err != nil {
@@ -408,8 +431,8 @@ func TestNomad_BootstrapExpect_Observer(t *testing.T) {
 			if peers != expect {
 				return false, fmt.Errorf("expected %d peers, got %d", expect, peers)
 			}
-			if p := peerCounts(s, ""); p.local != expect {
-				return false, fmt.Errorf("expected %d local peers, got %d", expect, p.local)
+			if n := localPeerCount(s); n != expect {
+				return false, fmt.Errorf("expected %d local peers, got %d", expect, n)
 			}
 
 		}
@@ -500,17 +523,11 @@ func TestNomad_NonBootstraping_ShouldntBootstap(t *testing.T) {
 
 }
 
-// peerCount is what a test reads of a server's peer maps.
-type peerCount struct {
-	regions  int // regions in s.peers
-	inRegion int // servers of the asked region in s.peers
-	local    int // s.localPeers
-}
-
-// peerCounts reads the peer maps under the peer lock: the serf event handler
-// writes them while a test waits for them.
-func peerCounts(s *Server, region string) peerCount {
+// localPeerCount reads the servers of the region this server knows, under
+// the peer lock: the serf event handler writes them while a test waits for
+// them.
+func localPeerCount(s *Server) int {
 	s.peerLock.RLock()
 	defer s.peerLock.RUnlock()
-	return peerCount{regions: len(s.peers), inRegion: len(s.peers[region]), local: len(s.localPeers)}
+	return len(s.localPeers)
 }

@@ -122,24 +122,23 @@ module('Acceptance | servers list', function (hooks) {
     assert.equal(currentURL(), '/settings/tokens');
   });
 
-  test('the regions card shows the leader, the servers and the Raft peers of each region', async function (assert) {
+  test('the rows show the leader and the Raft peers of the region', async function (assert) {
     faker.seed(1);
     server.createList('node-pool', 1);
     server.createList('node', 1);
     server.createList('agent', 3);
-    const alive = server.db.agents.filter(
-      (a) => a.member.Status === 'alive'
-    ).length;
 
     await ServersList.visit();
 
-    assert.equal(ServersList.regions.length, 1, 'One region');
-    const region = ServersList.regions.objectAt(0);
-    assert.equal(region.connection, 'Reachable');
-    assert.equal(region.leader, server.db.agents[0].name);
-    assert.equal(region.servers, alive + '/3 alive');
-    assert.equal(region.raft, '3 of 3 voting');
-    assert.equal(ServersList.servers.objectAt(0).raft, 'Voter');
+    assert.equal(ServersList.servers.length, 3);
+    assert.equal(
+      ServersList.servers.filter((row) => row.leader === 'Leader').length,
+      1,
+      'one leader'
+    );
+    ServersList.servers.forEach((row) => {
+      assert.equal(row.raft, 'Voter', `${row.name} is a voter`);
+    });
   });
 
   test('without operator:read the Raft peers are marked as not permitted', async function (assert) {
@@ -152,7 +151,7 @@ module('Acceptance | servers list', function (hooks) {
 
     await ServersList.visit();
 
-    assert.equal(ServersList.regions.objectAt(0).raft, 'not permitted');
+    assert.equal(ServersList.servers.objectAt(0).raft, '–');
     assert.equal(ServersList.servers.objectAt(0).leader, 'Leader');
   });
 });

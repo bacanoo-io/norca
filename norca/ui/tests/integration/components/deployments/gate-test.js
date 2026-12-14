@@ -47,7 +47,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = WAITING;
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @namespace="prod" @jobName="web" @version={{4}} @region="" />`);
+      @namespace="prod" @jobName="web" @version={{4}} />`);
 
     assert
       .dom('[data-test-deployment-gate]')
@@ -71,12 +71,12 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = WAITING;
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="eu" @onChange={{this.onChange}} />`);
+      @jobName="web" @version={{4}} @onChange={{this.onChange}} />`);
 
     await click('[data-test-gate-approve]');
     assert.equal(this.requests.length, 1);
     assert.equal(this.requests[0].method, 'PUT');
-    assert.equal(this.requests[0].url, '/v1/deployment/run/d-1?region=eu');
+    assert.equal(this.requests[0].url, '/v1/deployment/run/d-1');
     assert.deepEqual(JSON.parse(this.requests[0].body), {
       DeploymentID: 'd-1',
     });
@@ -87,7 +87,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = WAITING;
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" @onChange={{this.onChange}} />`);
+      @jobName="web" @version={{4}} @onChange={{this.onChange}} />`);
 
     await click('[data-test-gate-reject]');
     assert.dom('[data-test-confirm]').includesText('Reject version 4 of web?');
@@ -112,7 +112,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.answer = { status: 500, body: 'deployment d-1 is failed' };
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" @onChange={{this.onChange}} />`);
+      @jobName="web" @version={{4}} @onChange={{this.onChange}} />`);
 
     await click('[data-test-gate-reject]');
     await click('[data-test-confirm-submit]');
@@ -128,7 +128,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.onError = (e) => this.errors.push(e);
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" @onError={{this.onError}} />`);
+      @jobName="web" @version={{4}} @onError={{this.onError}} />`);
     await click('[data-test-gate-approve]');
     assert.deepEqual(this.errors, [
       {
@@ -141,7 +141,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
 
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" />`);
+      @jobName="web" @version={{4}} />`);
     await click('[data-test-gate-approve]');
     assert
       .dom('[data-test-gate-error]')
@@ -164,7 +164,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = WAITING;
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="pending" @gate={{this.gate}}
-      @namespace="prod" @jobName="web" @version={{4}} @region="" />`);
+      @namespace="prod" @jobName="web" @version={{4}} />`);
 
     assert.dom('[data-test-gate-waiting]').exists();
     assert.dom('[data-test-gate-approve]').doesNotExist();
@@ -184,7 +184,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     };
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="successful" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" />`);
+      @jobName="web" @version={{4}} />`);
 
     assert.dom('[data-test-gate-approve]').doesNotExist();
     assert.dom('[data-test-gate-decision="approved"]').includesText('Approved');
@@ -206,7 +206,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     };
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="failed" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" />`);
+      @jobName="web" @version={{4}} />`);
 
     assert.dom('[data-test-gate-decision="rejected"]').includesText('Rejected');
     assert
@@ -230,7 +230,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     };
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="failed" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" />`);
+      @jobName="web" @version={{4}} />`);
 
     assert.dom('[data-test-gate-decided-by]').doesNotExist();
     assert
@@ -243,7 +243,7 @@ module('Integration | Component | deployments/gate', function (hooks) {
     this.gate = { ...WAITING, decision: 'approved', decidedBy: 'acc-1' };
     await render(hbs`<Deployments::Gate
       @deploymentId="d-1" @status="running" @gate={{this.gate}}
-      @jobName="web" @version={{4}} @region="" @showDecision={{false}} />`);
+      @jobName="web" @version={{4}} @showDecision={{false}} />`);
     assert.dom('[data-test-gate-decision]').doesNotExist();
     assert.dom('[data-test-gate-waiting]').doesNotExist();
   });

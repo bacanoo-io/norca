@@ -23,9 +23,8 @@ import LocalList from 'nomad-ui/utils/local-list';
 const POLL_MS = 30000;
 
 /**
- * The installed packages: the releases of the regions and namespaces in
- * scope with package and version, revision, phase, drift, regions and
- * signature, and the tabs of Rigger (stacks, catalog, registries), which
+ * The installed packages: the releases of the namespaces in scope with
+ * package and version, revision, phase, drift and signature, and the tabs of Rigger (stacks, catalog, registries), which
  * installs and upgrades them.
  */
 export default class PackagesList extends Component {
@@ -33,7 +32,7 @@ export default class PackagesList extends Component {
   @service frame;
   @service eventStream;
 
-  @tracked regions = [];
+  @tracked result = {};
   @tracked isLoading = true;
   @tracked activeSection = 'releases';
 
@@ -56,25 +55,14 @@ export default class PackagesList extends Component {
     this.activeSection = sectionId;
   }
 
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
-
   get namespace() {
     return this.frame.namespace || '*';
   }
 
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.scopedRegions[0] || 'Local region';
-    const ns =
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${region}, ${ns}`;
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
   list = new LocalList({
@@ -88,7 +76,6 @@ export default class PackagesList extends Component {
     { key: 'revision', label: 'Revision', sortable: true },
     { key: 'phase', label: 'Status', sortable: true },
     { key: 'driftLabel', label: 'Drift', sortable: true },
-    { key: 'regions', label: 'Regions' },
     { key: 'signatureLabel', label: 'Signature', sortable: true },
   ];
 
@@ -97,50 +84,41 @@ export default class PackagesList extends Component {
   }
 
   get rows() {
-    return this.regions
-      .flatMap((r) =>
-        (r.releases || []).map((rel) => {
-          const pack = rel.Spec?.Pack || {};
-          const drifted = isDrifted(rel);
-          const sig = signature(rel);
-          return {
-            ...rel,
-            name: rel.Name,
-            region: r.region,
-            pack: `${pack.Name || '?'} ${pack.Version || ''}`.trim(),
-            revision: rel.Status?.Revision,
-            phase: rel.Status?.Phase || 'pending',
-            phaseTone: phaseTone(rel.Status?.Phase),
-            drifted,
-            driftLabel: drifted ? 'drifted' : 'in sync',
-            signature: sig,
-            signatureLabel: sig.label,
-            regionList: [r.region || 'local'],
-          };
-        })
-      )
+    return (this.result.releases || [])
+      .map((rel) => {
+        const pack = rel.Spec?.Pack || {};
+        const drifted = isDrifted(rel);
+        const sig = signature(rel);
+        return {
+          ...rel,
+          name: rel.Name,
+          pack: `${pack.Name || '?'} ${pack.Version || ''}`.trim(),
+          revision: rel.Status?.Revision,
+          phase: rel.Status?.Phase || 'pending',
+          phaseTone: phaseTone(rel.Status?.Phase),
+          drifted,
+          driftLabel: drifted ? 'drifted' : 'in sync',
+          signature: sig,
+          signatureLabel: sig.label,
+        };
+      })
       .sort((a, b) => a.Name.localeCompare(b.Name));
   }
 
-  get errors() {
-    return this.regions.filter((r) => r.error);
+  get error() {
+    return this.result.error;
   }
 
   get driftCount() {
     return this.rows.filter((r) => r.drifted).length;
   }
 
-  async loadRegion(region) {
+  async fetch() {
     try {
-      const { body, index } = await listReleases(
-        this.token,
-        region,
-        this.namespace
-      );
-      return { region, releases: body || [], index };
+      const { body, index } = await listReleases(this.token, this.namespace);
+      return { releases: body || [], index };
     } catch (e) {
       return {
-        region,
         releases: [],
         error:
           e.status === 403
@@ -151,45 +129,30 @@ export default class PackagesList extends Component {
   }
 
   async load() {
-    const regions = await Promise.all(
-      this.scopedRegions.map((r) => this.loadRegion(r))
-    );
-    if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    const result = await this.fetch();
+    if (this.isDestroying || this.isDestroyed) return result;
+    this.result = result;
     this.isLoading = false;
+    return result;
   }
 
-  async refreshRegion(region) {
-    const fresh = await this.loadRegion(region);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    return fresh;
-  }
-
-  setup = modifier((element, [regions, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: [`CustomObject:${RELEASE_KIND}`],
-        region,
-        namespace,
-        onEvents: () => waitForPromise(this.refreshRegion(region)),
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+    const unsubscribe = this.eventStream.subscribe({
+      topics: [`CustomObject:${RELEASE_KIND}`],
+      namespace,
+      onEvents: () => waitForPromise(this.load()),
+      onResync: async () => (await this.load())?.index || 0,
+    });
     let poll = null;
     if (config.environment !== 'test') {
       poll = setInterval(() => {
-        if (
-          regions.some(
-            (r) => this.eventStream.stateFor(r, namespace) !== 'open'
-          )
-        )
+        if (this.eventStream.stateFor(namespace) !== 'open')
           waitForPromise(this.load());
       }, POLL_MS);
     }
     return () => {
-      unsubscribers.forEach((u) => u());
+      unsubscribe();
       clearInterval(poll);
     };
   });

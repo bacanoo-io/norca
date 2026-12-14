@@ -88,12 +88,8 @@ func TestClientEndpoint_UpdateStatus_ConnOfNodeOnly(t *testing.T) {
 
 // Node.Register and Node.GetClientAllocs keep a connection as the node's
 // only for the node itself, as Node.UpdateStatus does (review finding SEC-3).
-// Sent to a server of one region but addressed to another region, where the
-// node does not exist, both returned without an error although nobody
-// checked the node's secret (GetClientAllocs refuses an unknown node since
-// review finding JOG-5); the first server then took the caller's connection
-// for the newest connection of the node. Since review finding JOG-18 the
-// first server refuses both, as node RPCs stay in their region. The node
+// Addressed to another region, both are refused, as every region is its own
+// cluster, and the caller's connection does not become the node's. The node
 // itself still registers its connection through every path: at the server it
 // reaches, and through a follower that forwards to the leader.
 func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) {
@@ -108,18 +104,9 @@ func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) 
 		c.ACLEnabled = true
 	})
 	defer cleanupFollower()
-	other, _, cleanupOther := TestACLServer(t, func(c *Config) {
-		c.Region = otherRegion
-	})
-	defer cleanupOther()
 	TestJoin(t, leader, follower)
-	TestJoin(t, leader, other)
 	testutil.WaitForLeader(t, follower.RPC)
-	testutil.WaitForLeader(t, other.RPC)
 	must.True(t, leader.IsLeader())
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(func() bool {
-		return len(leader.Regions()) == 2 && len(follower.Regions()) == 2
-	}), wait.Timeout(20*time.Second), wait.Gap(50*time.Millisecond)))
 	servers := []struct {
 		name string
 		srv  *Server
@@ -168,7 +155,7 @@ func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) 
 		return node
 	}
 
-	// A caller without the node's secret, through the other region.
+	// A caller without the node's secret, naming another region.
 	takeovers := []struct {
 		name    string
 		request func(victim *structs.Node) (string, any, any)
@@ -180,9 +167,6 @@ func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) 
 			request: func(victim *structs.Node) (string, any, any) {
 				return clientAllocs(victim.ID, uuid.Generate(), otherRegion, "", false)
 			},
-			// node RPCs are not forwarded to another region (review
-			// finding JOG-18); before, the other region answered the
-			// unknown node like a wrong secret
 			refused: nodeRPCRegionErr,
 		},
 		{
@@ -190,8 +174,6 @@ func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) 
 			request: func(victim *structs.Node) (string, any, any) {
 				return register(forged(victim.ID), otherRegion, "")
 			},
-			// before review finding JOG-18 the other region registered the
-			// node and the call passed
 			refused: nodeRPCRegionErr,
 		},
 	}

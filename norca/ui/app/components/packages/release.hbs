@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-release {{this.setup @name @namespace this.region}}>
+<div data-test-release {{this.setup @name @namespace}}>
   <Ui::PageHeader @pretitle={{concat "Packages / " @namespace}} @title={{@name}}>
     <:subtitle>
       {{#if this.release}}
@@ -270,7 +270,7 @@
         @version={{this.riggerTarget.version}}
         @releaseName={{this.release.Name}}
         @namespace={{this.release.Namespace}}
-        @region={{this.region}}
+       
         @initialValues={{this.deployedRevision.Spec.Values}}
         @onDeployed={{this.upgraded}}
         @onClose={{this.closeUpgrade}}

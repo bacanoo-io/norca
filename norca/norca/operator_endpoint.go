@@ -446,15 +446,6 @@ func (op *Operator) SchedulerGetConfiguration(args *structs.GenericRequest, repl
 	return nil
 }
 
-func (op *Operator) forwardStreamingRPC(region string, method string, args interface{}, in io.ReadWriteCloser) error {
-	server, err := op.srv.findRegionServer(region)
-	if err != nil {
-		return err
-	}
-
-	return op.forwardStreamingRPCToServer(server, method, args, in)
-}
-
 func (op *Operator) forwardStreamingRPCToServer(server *serverParts, method string, args interface{}, in io.ReadWriteCloser) error {
 	srvConn, err := op.srv.streamingRpc(server, method)
 	if err != nil {
@@ -493,12 +484,9 @@ func (op *Operator) snapshotSave(conn io.ReadWriteCloser) {
 
 	authErr := op.srv.Authenticate(nil, &args)
 
-	// Forward to appropriate region
+	// Every region is its own cluster: a request for another is refused.
 	if args.Region != op.srv.Region() {
-		err := op.forwardStreamingRPC(args.Region, "Operator.SnapshotSave", args, conn)
-		if err != nil {
-			handleFailure(500, err)
-		}
+		handleFailure(400, errors.New(structs.RegionNotServedMsg(args.Region)))
 		return
 	}
 
@@ -590,12 +578,9 @@ func (op *Operator) snapshotRestore(conn io.ReadWriteCloser) {
 
 	authErr := op.srv.Authenticate(nil, &args)
 
-	// Forward to appropriate region
+	// Every region is its own cluster: a request for another is refused.
 	if args.Region != op.srv.Region() {
-		err := op.forwardStreamingRPC(args.Region, "Operator.SnapshotRestore", args, conn)
-		if err != nil {
-			handleFailure(500, err)
-		}
+		handleFailure(400, errors.New(structs.RegionNotServedMsg(args.Region)))
 		return
 	}
 

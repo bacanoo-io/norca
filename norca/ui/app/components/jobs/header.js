@@ -50,12 +50,6 @@ export default class JobsHeader extends Component {
     return this.router.currentRouteName === 'jobs.job.dispatch';
   }
 
-  get region() {
-    return this.system.shouldShowRegions
-      ? this.args.job.region || this.system.activeRegion
-      : null;
-  }
-
   get owner() {
     return jobOwner(this.args.job);
   }

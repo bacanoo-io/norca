@@ -316,7 +316,6 @@ func TestClientEndpoint_Register_NodePool_EachRegion(t *testing.T) {
 		c.Region = "region-2"
 	})
 	defer cleanupS2()
-	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 	testutil.WaitForLeader(t, s2.RPC)
 

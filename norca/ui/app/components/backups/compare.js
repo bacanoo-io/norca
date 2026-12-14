@@ -102,7 +102,7 @@ export default class BackupsCompare extends Component {
 
   async loadOthers() {
     try {
-      const { body } = await listBackups(this.token, this.args.region);
+      const { body } = await listBackups(this.token);
       this.others = body?.Backups || [];
     } catch (e) {
       this.others = [];
@@ -122,7 +122,6 @@ export default class BackupsCompare extends Component {
       };
       if (this.type) params.type = this.type;
       const { body } = await backupDiff(this.token, {
-        region: this.args.region,
         id: this.args.backup.ID,
         identity: this.backups.identity,
         ...params,
@@ -164,7 +163,6 @@ export default class BackupsCompare extends Component {
     this.jobDiffLoading = true;
     try {
       const { body } = await backupDiff(this.token, {
-        region: this.args.region,
         id: this.args.backup.ID,
         identity: this.backups.identity,
         against: this.against,

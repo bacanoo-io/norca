@@ -33,7 +33,7 @@ func (s *ClientStats) Stats(args *nstructs.NodeSpecificRequest, reply *structs.C
 	args.QueryOptions.AllowStale = true
 	authErr := s.srv.Authenticate(nil, args)
 
-	// Potentially forward to a different region.
+	// Forward to the leader; a request for another region is refused.
 	if done, err := s.srv.forward("ClientStats.Stats", args, args, reply); done {
 		return err
 	}

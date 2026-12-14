@@ -26,7 +26,7 @@ const PERMISSION = 'write objects of this kind (object write)';
  * version that was edited.
  *
  *   <Objects::Editor @kind={{this.kind}} @object={{this.object}}
- *     @region={{this.region}} @onSaved={{this.saved}} @onClose={{this.close}} />
+ *     @onSaved={{this.saved}} @onClose={{this.close}} />
  *
  * Without @object it creates an object of the kind (in @namespace).
  */
@@ -131,13 +131,10 @@ export default class ObjectsEditor extends Component {
     let result;
     try {
       result = (
-        await applyObject(
-          this.token,
-          this.args.region,
-          this.ref(doc),
-          this.body(doc),
-          { dryRun: true, cas: this.cas }
-        )
+        await applyObject(this.token, this.ref(doc), this.body(doc), {
+          dryRun: true,
+          cas: this.cas,
+        })
       ).body;
     } catch (e) {
       throw editorError(e, PERMISSION);
@@ -160,13 +157,9 @@ export default class ObjectsEditor extends Component {
     let saved;
     try {
       saved = (
-        await applyObject(
-          this.token,
-          this.args.region,
-          this.ref(doc),
-          this.body(doc),
-          { cas: this.cas }
-        )
+        await applyObject(this.token, this.ref(doc), this.body(doc), {
+          cas: this.cas,
+        })
       ).body;
     } catch (e) {
       throw editorError(e, PERMISSION);

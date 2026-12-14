@@ -18,7 +18,6 @@ import (
 	"slices"
 	"sort"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -207,15 +206,13 @@ type Server struct {
 	nodeConns     map[string][]*nodeConnState
 	nodeConnsLock sync.RWMutex
 
-	// peers is used to track the known Nomad servers. This is
-	// used for region forwarding and clustering.
-	peers      map[string][]*serverParts
+	// localPeers are the servers of the region, by RPC address. Every
+	// region is its own cluster: Serf has no server of another region.
 	localPeers map[raft.ServerAddress]*serverParts
 	peerLock   sync.RWMutex
 
-	// serf is the Serf cluster containing only Nomad
-	// servers. This is used for multi-region federation
-	// and automatic clustering within regions.
+	// serf is the Serf cluster of the servers of the region. It is used
+	// for automatic clustering within the region.
 	serf *serf.Serf
 
 	// bootstrapped indicates if Server has bootstrapped or not.
@@ -515,7 +512,6 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 		rpcServer:               rpc.NewServer(),
 		streamingRpcs:           structs.NewStreamingRpcRegistry(),
 		nodeConns:               make(map[string][]*nodeConnState),
-		peers:                   make(map[string][]*serverParts),
 		localPeers:              make(map[raft.ServerAddress]*serverParts),
 		bootstrapped:            &atomic.Bool{},
 		reassertLeaderCh:        make(chan chan error),
@@ -827,22 +823,11 @@ func rpcNameAndRegionValidator(region string) func([][]byte, [][]*x509.Certifica
 	}
 }
 
+// validateRPCRegionPeer reports whether a certificate name is that of a
+// client or a server of the region: clients and servers connect only to the
+// servers of their region, as every region is its own cluster.
 func validateRPCRegionPeer(name, region string) bool {
-	parts := strings.Split(name, ".")
-	if len(parts) < 3 {
-		// Invalid SAN
-		return false
-	}
-	if parts[len(parts)-1] != "norca" {
-		// Incorrect service
-		return false
-	}
-	if parts[0] == "client" {
-		// Clients may only connect to servers in their region
-		return name == "client."+region+".norca"
-	}
-	// Servers may connect to any Nomad RPC service for federation.
-	return parts[0] == "server"
+	return name == "client."+region+".norca" || name == "server."+region+".norca"
 }
 
 // reloadTLSConnections updates a server's TLS configuration and reloads RPC
@@ -1798,7 +1783,7 @@ func (s *Server) setupSerf(conf *serf.Config, ch chan serf.Event, path string) (
 	// This value was tuned using https://www.serf.io/docs/internals/simulator.html to
 	// allow for convergence in 99.9% of nodes in a 10 node cluster
 	conf.LeavePropagateDelay = 1 * time.Second
-	conf.Merge = &serfMergeDelegate{}
+	conf.Merge = &serfMergeDelegate{region: s.config.Region}
 
 	// Until Nomad supports this fully, we disable automatic resolution.
 	// When enabled, the Serf gossip may just turn off if we are the minority
@@ -2209,19 +2194,6 @@ func (s *Server) isReadyForConsistentReads() bool {
 	return s.readyForConsistentReads.Load()
 }
 
-// Regions returns the known regions in the cluster.
-func (s *Server) Regions() []string {
-	s.peerLock.RLock()
-	defer s.peerLock.RUnlock()
-
-	regions := make([]string, 0, len(s.peers))
-	for region := range s.peers {
-		regions = append(regions, region)
-	}
-	sort.Strings(regions)
-	return regions
-}
-
 // RPC is used to make a local RPC call
 func (s *Server) RPC(method string, args interface{}, reply interface{}) error {
 	codec := &codec.InmemCodec{
@@ -2245,23 +2217,14 @@ func (s *Server) StreamingRpcHandler(method string) (structs.StreamingRpcHandler
 // Stats is used to return statistics for debugging and insight
 // for various sub-systems
 func (s *Server) Stats() map[string]map[string]string {
-	toString := func(v uint64) string {
-		return strconv.FormatUint(v, 10)
-	}
 	leader, _ := s.raft.LeaderWithID()
-
-	// The peers are updated by serf events, so they must be read under lock.
-	s.peerLock.RLock()
-	knownRegions := len(s.peers)
-	s.peerLock.RUnlock()
 
 	stats := map[string]map[string]string{
 		"nomad": {
-			"server":        "true",
-			"leader":        fmt.Sprintf("%v", s.IsLeader()),
-			"leader_addr":   string(leader),
-			"bootstrap":     fmt.Sprintf("%v", s.isSingleServerCluster()),
-			"known_regions": toString(uint64(knownRegions)),
+			"server":      "true",
+			"leader":      fmt.Sprintf("%v", s.IsLeader()),
+			"leader_addr": string(leader),
+			"bootstrap":   fmt.Sprintf("%v", s.isSingleServerCluster()),
 		},
 		"raft":    s.raft.Stats(),
 		"serf":    s.serf.Stats(),

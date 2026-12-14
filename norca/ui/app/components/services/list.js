@@ -21,9 +21,9 @@ import LocalList from 'nomad-ui/utils/local-list';
 const POLL_MS = 30000;
 
 /**
- * The native service catalog: every service of the regions and namespaces
- * in scope with the health of its instances per region (passing, warning,
- * critical, and how many take part in discovery), tags and mTLS mode.
+ * The native service catalog: every service of the namespaces in scope
+ * with the health of its instances (passing, warning, critical, and how
+ * many take part in discovery), tags and mTLS mode.
  * Live from the Service topic.
  */
 export default class ServicesList extends Component {
@@ -31,48 +31,27 @@ export default class ServicesList extends Component {
   @service frame;
   @service eventStream;
 
-  @tracked regions = [];
+  @tracked result = {};
   @tracked roots = null;
   @tracked isLoading = true;
-
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
   }
 
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.scopedRegions[0] || 'Local region';
-    const ns =
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${region}, ${ns}`;
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
-  get columns() {
-    const columns = [
-      { key: 'name', label: 'Service', sortable: true, hideable: false },
-      { key: 'namespace', label: 'Namespace', sortable: true },
-    ];
-    for (const r of this.regions)
-      columns.push({
-        key: `region-${r.region}`,
-        label: this.isAllRegions ? r.region : 'Healthy',
-        sortable: true,
-      });
-    columns.push(
-      { key: 'tags', label: 'Tags' },
-      { key: 'mtls', label: 'mTLS', sortable: true }
-    );
-    return columns;
-  }
+  columns = [
+    { key: 'name', label: 'Service', sortable: true, hideable: false },
+    { key: 'namespace', label: 'Namespace', sortable: true },
+    { key: 'healthy', label: 'Healthy', sortable: true },
+    { key: 'tags', label: 'Tags' },
+    { key: 'mtls', label: 'mTLS', sortable: true },
+  ];
 
   list = new LocalList({
     sortBy: 'name',
@@ -84,44 +63,18 @@ export default class ServicesList extends Component {
   }
 
   get rows() {
-    const rows = new Map();
-    for (const r of this.regions) {
-      for (const s of r.services || []) {
-        const key = `${s.namespace}/${s.name}`;
-        if (!rows.has(key))
-          rows.set(key, {
-            key,
-            name: s.name,
-            namespace: s.namespace,
-            tags: new Set(),
-            mtls: new Set(),
-            byRegion: {},
-            external: false,
-          });
-        const row = rows.get(key);
-        s.tags.forEach((t) => row.tags.add(t));
-        if (s.mtls) row.mtls.add(s.mtls);
-        if (s.external) row.external = true;
-        row.byRegion[r.region] = s.health;
-      }
-    }
-    return [...rows.values()]
-      .map((row) => {
-        const cells = this.regions.map((r) => ({
-          key: `region-${r.region}`,
-          health: row.byRegion[r.region] || null,
-        }));
-        return {
-          ...row,
-          ...Object.fromEntries(
-            cells.map((c) => [c.key, c.health ? c.health.passing : null])
-          ),
-          tags: [...row.tags],
-          tagText: [...row.tags].join(' '),
-          mtls: [...row.mtls].join(', '),
-          cells,
-        };
-      })
+    return (this.result.services || [])
+      .map((s) => ({
+        key: `${s.namespace}/${s.name}`,
+        name: s.name,
+        namespace: s.namespace,
+        health: s.health,
+        healthy: s.health ? s.health.passing : null,
+        external: s.external,
+        tags: s.tags,
+        tagText: s.tags.join(' '),
+        mtls: s.mtls || '',
+      }))
       .sort((a, b) =>
         a.name === b.name
           ? a.namespace.localeCompare(b.namespace)
@@ -131,13 +84,12 @@ export default class ServicesList extends Component {
 
   get totals() {
     const t = { services: 0, instances: 0, passing: 0, excluded: 0 };
-    for (const r of this.regions)
-      for (const s of r.services || []) {
-        t.services++;
-        t.instances += s.health.total;
-        t.passing += s.health.passing;
-        t.excluded += s.health.total - s.health.discoverable;
-      }
+    for (const s of this.result.services || []) {
+      t.services++;
+      t.instances += s.health.total;
+      t.passing += s.health.passing;
+      t.excluded += s.health.total - s.health.discoverable;
+    }
     return t;
   }
 
@@ -146,18 +98,14 @@ export default class ServicesList extends Component {
     return roots.find((r) => r.ID === this.roots.ActiveRootID) || null;
   }
 
-  get errors() {
-    return this.regions.filter((r) => r.error);
+  get error() {
+    return this.result.error;
   }
 
-  async loadRegion(region) {
-    const result = { region, services: [] };
+  async fetch() {
+    const result = { services: [] };
     try {
-      const { body, index } = await listServices(
-        this.token,
-        region,
-        this.namespace
-      );
+      const { body, index } = await listServices(this.token, this.namespace);
       result.index = index;
       const names = (body || []).flatMap((ns) =>
         (ns.Services || []).map((s) => ({
@@ -171,8 +119,8 @@ export default class ServicesList extends Component {
           let instances = [];
           try {
             instances =
-              (await serviceInstances(this.token, region, s.name, s.namespace))
-                .body || [];
+              (await serviceInstances(this.token, s.name, s.namespace)).body ||
+              [];
           } catch (e) {
             instances = [];
           }
@@ -194,62 +142,44 @@ export default class ServicesList extends Component {
   }
 
   async load() {
-    const [regions, roots] = await Promise.all([
-      Promise.all(this.scopedRegions.map((r) => this.loadRegion(r))),
-      apiRequest(this.token, '/v1/mtls/roots', {
-        params: { region: this.scopedRegions[0] },
-      })
+    const [result, roots] = await Promise.all([
+      this.fetch(),
+      apiRequest(this.token, '/v1/mtls/roots')
         .then((r) => r.body)
         .catch(() => null),
     ]);
-    if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    if (this.isDestroying || this.isDestroyed) return result;
+    this.result = result;
     this.roots = roots;
     this.isLoading = false;
+    return result;
   }
 
-  async refreshRegion(region) {
-    const fresh = await this.loadRegion(region);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    return fresh;
-  }
-
-  setup = modifier((element, [regions, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const timers = new Map();
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: ['Service'],
-        region,
-        namespace,
-        onEvents: () => {
-          if (timers.has(region)) return;
-          timers.set(
-            region,
-            setTimeout(() => {
-              timers.delete(region);
-              waitForPromise(this.refreshRegion(region));
-            }, 2000)
-          );
-        },
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+    let timer = null;
+    const unsubscribe = this.eventStream.subscribe({
+      topics: ['Service'],
+      namespace,
+      onEvents: () => {
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = null;
+          waitForPromise(this.load());
+        }, 2000);
+      },
+      onResync: async () => (await this.load())?.index || 0,
+    });
     let poll = null;
     if (config.environment !== 'test') {
       poll = setInterval(() => {
-        if (
-          regions.some(
-            (r) => this.eventStream.stateFor(r, namespace) !== 'open'
-          )
-        )
+        if (this.eventStream.stateFor(namespace) !== 'open')
           waitForPromise(this.load());
       }, POLL_MS);
     }
     return () => {
-      unsubscribers.forEach((u) => u());
-      timers.forEach((t) => clearTimeout(t));
+      unsubscribe();
+      clearTimeout(timer);
       clearInterval(poll);
     };
   });

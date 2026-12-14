@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-// One connection to /v1/event/stream for one region.
+// One connection to /v1/event/stream of the region of the agent.
 //
 // The stream is newline-delimited JSON: `{"Index": N, "Events": [...]}` per
 // batch and `{}` as heartbeat. The connection remembers the index of the last
@@ -26,14 +26,13 @@ export const STATES = {
 const MIN_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 30000;
 
-export function buildStreamURL({ topics, index, exact, region, namespace }) {
+export function buildStreamURL({ topics, index, exact, namespace }) {
   const params = new URLSearchParams();
   for (const topic of topics || []) params.append('topic', topic);
   if (index > 0) {
     params.set('index', String(index));
     if (exact) params.set('exact', 'true');
   }
-  if (region) params.set('region', region);
   if (namespace) params.set('namespace', namespace);
   const qs = params.toString();
   return `/v1/event/stream${qs ? `?${qs}` : ''}`;
@@ -73,7 +72,6 @@ export default class EventStreamConnection {
   /**
    * @param {object} options
    * @param {string[]} options.topics
-   * @param {string} [options.region]
    * @param {string} [options.namespace]
    * @param {boolean} [options.replay] start with the events the server still buffers
    * @param {(url: string, init: object) => Promise<Response>} options.request
@@ -117,14 +115,14 @@ export default class EventStreamConnection {
   }
 
   get url() {
-    const { topics, region, namespace, replay } = this.options;
+    const { topics, namespace, replay } = this.options;
     if (this.lastIndex > 0) {
       const index = this.lastIndex + 1;
-      return buildStreamURL({ topics, index, exact: true, region, namespace });
+      return buildStreamURL({ topics, index, exact: true, namespace });
     }
     // index=1 without exact: start with what the server still buffers.
     const index = replay ? 1 : 0;
-    return buildStreamURL({ topics, index, exact: false, region, namespace });
+    return buildStreamURL({ topics, index, exact: false, namespace });
   }
 
   async connect() {

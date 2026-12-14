@@ -5,7 +5,7 @@
 <span
   class="d-inline-flex"
   data-test-notifications
-  {{this.subscribe this.frame.scopedRegions this.frame.namespace this.topics}}
+  {{this.subscribe this.frame.namespace this.topics}}
 >
   <Ui::Dropdown
     @label="Notifications"
@@ -34,7 +34,6 @@
                 <Ui::StatusIndicator @tone={{item.tone}} @dotOnly={{true}} @label={{item.tone}} class="me-2 mt-2" />
                 <span>
                   <span class="d-block">{{item.title}}</span>
-                  {{#if item.region}}<span class="text-secondary small">{{item.region}}</span>{{/if}}
                 </span>
               </dd.Item>
             {{else}}

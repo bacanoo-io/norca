@@ -33,14 +33,11 @@ func TestCommand_Ui(t *testing.T) {
 			ExpectedURL: "http://127.0.0.1:4646?namespace=dev",
 		},
 		{
-			Name:        "set region via flag",
-			Args:        []string{"-region=earth"},
-			ExpectedURL: "http://127.0.0.1:4646?region=earth",
-		},
-		{
-			Name:        "set region and namespace via flag",
+			// The UI shows the region of the agent: a region is not part
+			// of the URL.
+			Name:        "region and namespace via flag",
 			Args:        []string{"-region=earth", "-namespace=dev"},
-			ExpectedURL: "http://127.0.0.1:4646?namespace=dev&region=earth",
+			ExpectedURL: "http://127.0.0.1:4646?namespace=dev",
 		},
 		{
 			Name: "set namespace via env var",
@@ -50,27 +47,12 @@ func TestCommand_Ui(t *testing.T) {
 			ExpectedURL: "http://127.0.0.1:4646?namespace=dev",
 		},
 		{
-			Name: "set region via env var",
-			SetupFn: func(t *testing.T) {
-				t.Setenv("NORCA_REGION", "earth")
-			},
-			ExpectedURL: "http://127.0.0.1:4646?region=earth",
-		},
-		{
-			Name: "set region and namespace via env var",
+			Name: "region and namespace via env var",
 			SetupFn: func(t *testing.T) {
 				t.Setenv("NORCA_REGION", "earth")
 				t.Setenv("NORCA_NAMESPACE", "dev")
 			},
-			ExpectedURL: "http://127.0.0.1:4646?namespace=dev&region=earth",
-		},
-		{
-			Name: "set region and namespace via env var",
-			SetupFn: func(t *testing.T) {
-				t.Setenv("NORCA_REGION", "earth")
-				t.Setenv("NORCA_NAMESPACE", "dev")
-			},
-			ExpectedURL: "http://127.0.0.1:4646?namespace=dev&region=earth",
+			ExpectedURL: "http://127.0.0.1:4646?namespace=dev",
 		},
 		{
 			Name: "flags have higher precedence",
@@ -82,7 +64,7 @@ func TestCommand_Ui(t *testing.T) {
 				"-region=mars",
 				"-namespace=prod",
 			},
-			ExpectedURL: "http://127.0.0.1:4646?namespace=prod&region=mars",
+			ExpectedURL: "http://127.0.0.1:4646?namespace=prod",
 		},
 	}
 

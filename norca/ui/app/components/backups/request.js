@@ -32,7 +32,6 @@ const POLL_MS = 5000;
  */
 export default class BackupsRequest extends Component {
   @service token;
-  @service system;
   @service backups;
   @service abilities;
   @service eventStream;
@@ -46,12 +45,8 @@ export default class BackupsRequest extends Component {
   @tracked actionError = null;
   @tracked reason = '';
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get regionName() {
-    return this.restore?.Preview?.Region || this.region;
+    return this.restore?.Preview?.Region;
   }
 
   get tone() {
@@ -122,11 +117,7 @@ export default class BackupsRequest extends Component {
 
   async load() {
     try {
-      const { body, index } = await getRestore(
-        this.token,
-        this.region,
-        this.args.restoreId
-      );
+      const { body, index } = await getRestore(this.token, this.args.restoreId);
       this.restore = body;
       this.loadError = null;
       return index;
@@ -141,11 +132,10 @@ export default class BackupsRequest extends Component {
     }
   }
 
-  live = modifier((element, [restoreId, region]) => {
+  live = modifier((element, [restoreId]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['Backup'],
-      region,
       onEvents: (events) => {
         if (events.some((e) => e.Key === restoreId))
           waitForPromise(this.load());
@@ -157,7 +147,7 @@ export default class BackupsRequest extends Component {
       timer = setInterval(() => {
         if (
           (this.isPending || this.isInProgress) &&
-          this.eventStream.stateFor(region, '*') !== 'open'
+          this.eventStream.stateFor('*') !== 'open'
         )
           waitForPromise(this.load());
       }, POLL_MS);
@@ -200,7 +190,6 @@ export default class BackupsRequest extends Component {
     try {
       const { body } = await approveRestore(
         this.token,
-        this.region,
         this.restore.ID,
         this.backups.identity
       );
@@ -221,7 +210,6 @@ export default class BackupsRequest extends Component {
     try {
       const { body } = await rejectRestore(
         this.token,
-        this.region,
         this.restore.ID,
         this.reason.trim()
       );

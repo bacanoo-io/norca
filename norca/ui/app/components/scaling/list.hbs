@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-scaling {{this.setup this.scopedRegions this.namespace}}>
+<div data-test-scaling {{this.setup this.namespace}}>
   <Ui::PageHeader @pretitle="Capacity" @title="Scaling" @subtitle={{this.scopeLabel}} />
 
   <Ui::PageBody>
@@ -13,9 +13,9 @@
         <Ui::EmptyState @icon="lock" @title="Not permitted" @message="Your token cannot list scaling policies in this namespace. Ask for the list-scaling-policies capability, or list-jobs and read-job." data-test-scaling-forbidden />
       </Ui::Card>
     {{else}}
-      {{#each this.errors as |r|}}
-        <Ui::Alert @tone="danger" @title="The scaling policies of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-      {{/each}}
+      {{#if this.error}}
+        <Ui::Alert @tone="danger" @title="The scaling policies could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+      {{/if}}
 
       <div class="row row-cards mb-3">
         <div class="col-sm-4">
@@ -68,7 +68,6 @@
                   {{#unless row.Enabled}}<Ui::Badge @color="orange" class="ms-1">disabled</Ui::Badge>{{/unless}}
                   {{#if (not-eq this.namespace row.namespace)}}<div class="small text-secondary">{{row.namespace}}</div>{{/if}}
                 </r.Cell>
-                <r.Cell @key="region"><span class="norca-region">{{row.region}}</span></r.Cell>
                 <r.Cell @key="engine" data-test-policy-engine>{{if (eq row.engine "builtin") "built-in" (if (eq row.engine "bounds") "bounds only" "external")}}</r.Cell>
                 <r.Cell @key="Min" data-test-policy-bounds>{{row.bounds}}</r.Cell>
                 <r.Cell @key="current" data-test-policy-current>{{row.current}}</r.Cell>

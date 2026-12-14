@@ -28,9 +28,6 @@ module('Acceptance | deployments', function (hooks) {
     server.create('agent');
     server.create('node-pool');
     server.create('node');
-    ['eu-west', 'us-east', 'ap-south'].forEach((id) =>
-      server.create('region', { id })
-    );
     server.create('job', {
       id: 'api',
       createAllocations: false,
@@ -40,38 +37,38 @@ module('Acceptance | deployments', function (hooks) {
     seedDeployments(server);
   });
 
-  test('the list shows the deployments of the region in scope', async function (assert) {
+  test('the list shows the active deployments', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments?region=eu-west');
+    await visit('/deployments');
 
     assert.dom('[data-test-page-title]').hasText('Deployments');
     assert.dom('[data-test-page-pretitle]').hasText('Workloads');
     assert
       .dom('[data-test-deployment-list] [data-test-ui-table-row]')
-      .exists({ count: 2 });
+      .exists({ count: 3 });
     assert.dom('[data-test-deployment-list]').includesText('web');
     assert.dom('[data-test-deployment-list]').includesText('billing');
-    assert.dom('[data-test-deployment-list]').doesNotIncludeText('api');
+    assert.dom('[data-test-deployment-list]').includesText('api');
     assert.dom('[data-test-rollout-card]').doesNotExist();
     await a11yAudit(assert, STRICT);
   });
 
   test('the list shows active deployments and, on request, the finished ones', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments?region=eu-west');
+    await visit('/deployments');
     assert
       .dom('[data-test-deployment-list] [data-test-ui-table-row]')
-      .exists({ count: 2 });
+      .exists({ count: 3 });
     await click('[data-test-show-all] input');
     assert
       .dom('[data-test-deployment-list] [data-test-ui-table-row]')
-      .exists({ count: 4 });
+      .exists({ count: 5 });
     assert.dom('[data-test-deployment-list]').includesText('worker');
   });
 
   test('a deployment shows its groups, canaries and allocations', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments/d-us-0000-0000-0000-000000000002?region=us-east');
+    await visit('/deployments/d-us-0000-0000-0000-000000000002');
 
     assert.dom('[data-test-page-title]').hasText('api v42');
     assert.dom('[data-test-deployment-status]').hasText('running');
@@ -86,7 +83,7 @@ module('Acceptance | deployments', function (hooks) {
 
   test('an unknown deployment says why it may be missing', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments/nope?region=eu-west');
+    await visit('/deployments/nope');
     assert
       .dom('[data-test-deployment-error]')
       .includesText('garbage collection');
@@ -95,7 +92,7 @@ module('Acceptance | deployments', function (hooks) {
   });
   test('a deployment that waits for approval says so in the list', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments?region=eu-west');
+    await visit('/deployments');
 
     assert
       .dom(
@@ -109,7 +106,7 @@ module('Acceptance | deployments', function (hooks) {
 
   test('a waiting deployment shows since when it waits, and approve opens the gate', async function (assert) {
     const token = useToken(null, 'management');
-    await visit(`/deployments/${WAITING}?region=eu-west`);
+    await visit(`/deployments/${WAITING}`);
 
     assert.dom('[data-test-page-title]').hasText('billing v8');
     assert.dom('[data-test-deployment-status]').hasText('waiting for approval');
@@ -124,7 +121,7 @@ module('Acceptance | deployments', function (hooks) {
     await click('[data-test-gate-approve]');
     const request = lastRequest('PUT', `/v1/deployment/run/${WAITING}`);
     assert.ok(request, 'PUT /v1/deployment/run/<id>');
-    assert.ok(request.url.includes('region=eu-west'));
+    assert.notOk(request.url.includes('region='), 'no region named');
     assert.deepEqual(lastBody('PUT', '/v1/deployment/run/'), {
       DeploymentID: WAITING,
     });
@@ -138,7 +135,7 @@ module('Acceptance | deployments', function (hooks) {
 
   test('reject asks for a confirmation and records the rejection', async function (assert) {
     useToken(null, 'management');
-    await visit(`/deployments/${WAITING}?region=eu-west`);
+    await visit(`/deployments/${WAITING}`);
 
     await click('[data-test-gate-reject]');
     assert
@@ -163,7 +160,7 @@ module('Acceptance | deployments', function (hooks) {
     useToken({
       Namespaces: [{ Name: 'default', Capabilities: ['read-job'] }],
     });
-    await visit(`/deployments/${WAITING}?region=eu-west`);
+    await visit(`/deployments/${WAITING}`);
 
     assert.dom('[data-test-gate-waiting]').exists();
     assert.dom('[data-test-gate-approve]').doesNotExist();
@@ -179,7 +176,7 @@ module('Acceptance | deployments', function (hooks) {
         { Name: 'default', Capabilities: ['read-job', 'submit-job'] },
       ],
     });
-    await visit(`/deployments/${WAITING}?region=eu-west`);
+    await visit(`/deployments/${WAITING}`);
 
     assert.dom('[data-test-gate-approve]').exists();
     assert.dom('[data-test-gate-reject]').exists();
@@ -192,7 +189,7 @@ module('Acceptance | deployments', function (hooks) {
       '/deployment/run/:id',
       () => new Response(403, {}, 'Permission denied')
     );
-    await visit(`/deployments/${WAITING}?region=eu-west`);
+    await visit(`/deployments/${WAITING}`);
 
     await click('[data-test-gate-approve]');
     assert
@@ -205,7 +202,7 @@ module('Acceptance | deployments', function (hooks) {
 
   test('a decided deployment shows the decision, who and when', async function (assert) {
     useToken(null, 'management');
-    await visit(`/deployments/${APPROVED}?region=eu-west`);
+    await visit(`/deployments/${APPROVED}`);
 
     assert.dom('[data-test-deployment-status]').hasText('successful');
     assert.dom('[data-test-gate-waiting]').doesNotExist();
@@ -220,7 +217,7 @@ module('Acceptance | deployments', function (hooks) {
 
   test('a deployment without a gate shows no gate', async function (assert) {
     useToken(null, 'management');
-    await visit('/deployments/d-us-0000-0000-0000-000000000002?region=us-east');
+    await visit('/deployments/d-us-0000-0000-0000-000000000002');
     assert.dom('[data-test-deployment-gate]').doesNotExist();
   });
 });

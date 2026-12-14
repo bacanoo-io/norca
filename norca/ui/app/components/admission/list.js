@@ -21,7 +21,6 @@ import LocalList from 'nomad-ui/utils/local-list';
  */
 export default class AdmissionList extends Component {
   @service token;
-  @service system;
   @service eventStream;
   @service abilities;
 
@@ -49,10 +48,6 @@ export default class AdmissionList extends Component {
   @action created(name) {
     this.editing = false;
     this.router.transitionTo('admission.policy', name);
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
   }
 
   list = new LocalList({
@@ -84,14 +79,10 @@ export default class AdmissionList extends Component {
       .sort((a, b) => a.Name.localeCompare(b.Name));
   }
 
-  async load(region) {
+  async load() {
     try {
       this.policies =
-        (
-          await apiRequest(this.token, '/v1/admission-policies', {
-            params: { region },
-          })
-        ).body || [];
+        (await apiRequest(this.token, '/v1/admission-policies')).body || [];
       this.error = null;
     } catch (e) {
       this.error =
@@ -102,9 +93,7 @@ export default class AdmissionList extends Component {
       this.isLoading = false;
     }
     try {
-      const { body } = await apiRequest(this.token, '/v1/agent/self', {
-        params: { region },
-      });
+      const { body } = await apiRequest(this.token, '/v1/agent/self');
       const list = body?.config?.Server?.Admission?.Webhooks;
       this.webhooks = Array.isArray(list) ? list : [];
     } catch (e) {
@@ -112,11 +101,10 @@ export default class AdmissionList extends Component {
     }
   }
 
-  setup = modifier((element, [region]) => {
-    waitForPromise(Promise.resolve().then(() => this.load(region)));
+  setup = modifier(() => {
+    waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['AdmissionPolicy'],
-      region,
       onEvents: (events) => {
         const denied = events.filter((e) =>
           ['JobAdmissionDenied', 'VariableAdmissionDenied'].includes(e.Type)
@@ -127,9 +115,9 @@ export default class AdmissionList extends Component {
             30
           );
         if (events.some((e) => e.Type.startsWith('AdmissionPolicy')))
-          waitForPromise(this.load(region));
+          waitForPromise(this.load());
       },
-      onResync: () => this.load(region),
+      onResync: () => this.load(),
     });
     return () => unsubscribe();
   });

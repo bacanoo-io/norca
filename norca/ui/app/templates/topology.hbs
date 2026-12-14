@@ -6,7 +6,7 @@
 
 {{page-title "Cluster Topology"}}
 <PageLayout>
-  <Ui::PageHeader @pretitle="Capacity" @title="Topology" @subtitle={{this.scopeLabel}}>
+  <Ui::PageHeader @pretitle="Capacity" @title="Topology">
     <:actions>
       {{#if (cannot "list all jobs")}}
         <Ui::Badge @color="orange" title="Your ACL token may limit your ability to list all allocations" data-test-partial-view>

@@ -133,20 +133,18 @@ func (c *NamespaceStatusCommand) Run(args []string) int {
 			return 1
 		}
 
-		// Get the quota usages
-		usages, failures := quotaUsages(spec, quotas)
+		// Get the quota usage of the region
+		usage, _, usageErr := quotas.Usage(spec.Name, nil)
 
 		// Format the limits
 		c.Ui.Output(c.Colorize().Color("\n[bold]Quota Limits[reset]"))
-		c.Ui.Output(formatQuotaLimits(spec, usages))
+		c.Ui.Output(formatQuotaLimits(spec, usage))
 
-		// Display any failures
-		if len(failures) != 0 {
-			c.Ui.Error(c.Colorize().Color("\n[bold][red]Lookup Failures[reset]"))
-			for region, failure := range failures {
-				c.Ui.Error(fmt.Sprintf("  * Failed to retrieve quota usage for region %q: %v", region, failure))
-				return 1
-			}
+		// Display a failure
+		if usageErr != nil {
+			c.Ui.Error(c.Colorize().Color("\n[bold][red]Lookup Failure[reset]"))
+			c.Ui.Error(fmt.Sprintf("  * Failed to retrieve the quota usage: %v", usageErr))
+			return 1
 		}
 	}
 

@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-objects {{this.setup this.region}}>
+<div data-test-objects {{this.setup}}>
   <Ui::PageHeader @pretitle="Workloads" @title="Objects" @subtitle={{this.scopeLabel}}>
     <:actions>
       {{#if this.kinds.length}}
@@ -85,6 +85,6 @@
   </Ui::PageBody>
 
   {{#if this.creating}}
-    <Objects::Editor @kind={{this.kind}} @namespace={{this.targetNamespace}} @region={{this.region}} @onSaved={{this.created}} @onClose={{this.closeCreate}} />
+    <Objects::Editor @kind={{this.kind}} @namespace={{this.targetNamespace}} @onSaved={{this.created}} @onClose={{this.closeCreate}} />
   {{/if}}
 </div>

@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/api"
-	multierror "github.com/hashicorp/go-multierror"
 	"github.com/posener/complete"
 	"github.com/ryanuber/columnize"
 )
@@ -119,12 +118,13 @@ func (c *ServerMembersCommand) Run(args []string) int {
 	// Sort the members
 	sort.Sort(api.AgentMembersNameSort(srvMembers.Members))
 
-	// Determine the leaders per region.
-	leaders, leaderErr := regionLeaders(client, srvMembers.Members)
+	// The leader of the region: every region is its own cluster, so the
+	// members are the servers of the region.
+	leader, leaderErr := client.Status().Leader()
 
 	if json || len(tmpl) > 0 {
 		for _, member := range srvMembers.Members {
-			member.Tags["Leader"] = fmt.Sprintf("%t", isLeader(member, leaders))
+			member.Tags["Leader"] = fmt.Sprintf("%t", isLeader(member, leader))
 		}
 		out, err := Format(json, tmpl, srvMembers.Members)
 		if err != nil {
@@ -139,9 +139,9 @@ func (c *ServerMembersCommand) Run(args []string) int {
 	// Format the list
 	var out []string
 	if verbose {
-		out = verboseOutput(srvMembers.Members, leaders)
+		out = verboseOutput(srvMembers.Members, leader)
 	} else {
-		out = standardOutput(srvMembers.Members, leaders)
+		out = standardOutput(srvMembers.Members, leader)
 	}
 
 	// Dump the list
@@ -150,14 +150,14 @@ func (c *ServerMembersCommand) Run(args []string) int {
 	// If there were leader errors display a warning
 	if leaderErr != nil {
 		c.Ui.Output("")
-		c.Ui.Warn(fmt.Sprintf("Error determining leaders: %s", leaderErr))
+		c.Ui.Warn(fmt.Sprintf("Error determining the leader: %s", leaderErr))
 		return 1
 	}
 
 	return 0
 }
 
-func standardOutput(mem []*api.AgentMember, leaders map[string]string) []string {
+func standardOutput(mem []*api.AgentMember, leader string) []string {
 	// Format the members list
 	members := make([]string, len(mem)+1)
 	members[0] = "Name|Address|Port|Status|Leader|Raft Version|Build|Datacenter|Region"
@@ -167,7 +167,7 @@ func standardOutput(mem []*api.AgentMember, leaders map[string]string) []string 
 			member.Addr,
 			member.Port,
 			member.Status,
-			isLeader(member, leaders),
+			isLeader(member, leader),
 			member.Tags["raft_vsn"],
 			member.Tags["build"],
 			member.Tags["dc"],
@@ -176,7 +176,7 @@ func standardOutput(mem []*api.AgentMember, leaders map[string]string) []string 
 	return members
 }
 
-func verboseOutput(mem []*api.AgentMember, leaders map[string]string) []string {
+func verboseOutput(mem []*api.AgentMember, leader string) []string {
 	// Format the members list
 	members := make([]string, len(mem)+1)
 	members[0] = "Name|Address|Port|Status|Leader|Protocol|Raft Version|Build|Datacenter|Region|Tags"
@@ -193,7 +193,7 @@ func verboseOutput(mem []*api.AgentMember, leaders map[string]string) []string {
 			member.Addr,
 			member.Port,
 			member.Status,
-			isLeader(member, leaders),
+			isLeader(member, leader),
 			member.ProtocolCur,
 			member.Tags["raft_vsn"],
 			member.Tags["build"],
@@ -205,44 +205,8 @@ func verboseOutput(mem []*api.AgentMember, leaders map[string]string) []string {
 	return members
 }
 
-// regionLeaders returns a map of regions to the IP of the member that is the
-// leader.
-func regionLeaders(client *api.Client, mem []*api.AgentMember) (map[string]string, error) {
-	// Determine the unique regions.
-	leaders := make(map[string]string)
-	regions := make(map[string]struct{})
-	for _, m := range mem {
-		// Ignore left members
-		// This prevents querying for leader status on regions where all members have left
-		if m.Status == "left" {
-			continue
-		}
-
-		regions[m.Tags["region"]] = struct{}{}
-	}
-
-	if len(regions) == 0 {
-		return leaders, nil
-	}
-
-	var mErr multierror.Error
-	status := client.Status()
-	for reg := range regions {
-		l, err := status.RegionLeader(reg)
-		if err != nil {
-			_ = multierror.Append(&mErr, fmt.Errorf("Region %q: %v", reg, err))
-			continue
-		}
-
-		leaders[reg] = l
-	}
-
-	return leaders, mErr.ErrorOrNil()
-}
-
-func isLeader(member *api.AgentMember, leaders map[string]string) bool {
-	addr := net.JoinHostPort(member.Addr, member.Tags["port"])
-	reg := member.Tags["region"]
-	regLeader, ok := leaders[reg]
-	return ok && regLeader == addr
+// isLeader reports whether the member is the leader, given by its RPC
+// address.
+func isLeader(member *api.AgentMember, leader string) bool {
+	return leader != "" && net.JoinHostPort(member.Addr, member.Tags["port"]) == leader
 }

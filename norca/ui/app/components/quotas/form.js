@@ -26,9 +26,11 @@ function toNumber(value) {
 }
 
 /**
- * Creating or editing a quota: name, description, enforcement, one limit
- * per region (CPU, memory, memory max, allocations, Variables; empty means
- * unlimited, -1 disallowed) and the task defaults and maximums.
+ * Creating or editing a quota: name, description, enforcement, the limit
+ * of the region (CPU, memory, memory max, allocations, Variables; empty
+ * means unlimited, -1 disallowed) and the task defaults and maximums.
+ * Every region is its own cluster: the servers keep the limit of their
+ * own region only.
  */
 export default class QuotasForm extends Component {
   @service token;
@@ -56,13 +58,12 @@ export default class QuotasForm extends Component {
     return !this.args.name;
   }
 
-  get region() {
-    return this.system.activeRegion || '';
+  get regionOptions() {
+    return [this.system.get('agent.config.Region') || 'global'];
   }
 
-  get regionOptions() {
-    const regions = (this.system.regions || []).slice().sort();
-    return regions.length ? regions : [this.region || 'global'];
+  get canAddLimit() {
+    return this.limits.length < this.regionOptions.length;
   }
 
   get nameError() {
@@ -98,7 +99,7 @@ export default class QuotasForm extends Component {
       return;
     }
     try {
-      const { body } = await getQuota(this.token, this.region, this.args.name);
+      const { body } = await getQuota(this.token, this.args.name);
       this.original = body;
       this.name = body.Name;
       this.description = body.Description || '';
@@ -175,7 +176,7 @@ export default class QuotasForm extends Component {
     this.error = null;
     try {
       const spec = this.buildSpec();
-      await saveQuota(this.token, this.region, spec);
+      await saveQuota(this.token, spec);
       this.notifications.add({
         title: `Quota ${spec.Name} saved`,
         color: 'success',

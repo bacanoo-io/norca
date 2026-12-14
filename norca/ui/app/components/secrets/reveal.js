@@ -19,7 +19,7 @@ import { readSecret } from 'nomad-ui/utils/secrets';
  * component goes away (navigation).
  *
  *   <Secrets::Reveal @secret={{this.secret}} @version={{3}}
- *     @region={{this.region}} @canRead={{this.canRead}} />
+ *     @canRead={{this.canRead}} />
  */
 export default class SecretsReveal extends Component {
   @service token;
@@ -60,7 +60,6 @@ export default class SecretsReveal extends Component {
     try {
       const { body } = await readSecret(
         this.token,
-        this.args.region,
         s.Namespace,
         s.Path,
         this.args.version

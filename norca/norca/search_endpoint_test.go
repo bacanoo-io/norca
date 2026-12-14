@@ -931,47 +931,6 @@ func TestSearch_PrefixSearch_RoundDownToEven(t *testing.T) {
 	require.Equal(t, job.ID, resp.Matches[structs.Jobs][0])
 }
 
-func TestSearch_PrefixSearch_MultiRegion(t *testing.T) {
-	ci.Parallel(t)
-
-	jobName := "exampleexample"
-
-	s1, cleanupS1 := TestServer(t, func(c *Config) {
-		c.NumSchedulers = 0
-		c.Region = "foo"
-	})
-	defer cleanupS1()
-
-	s2, cleanupS2 := TestServer(t, func(c *Config) {
-		c.NumSchedulers = 0
-		c.Region = "bar"
-	})
-	defer cleanupS2()
-
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	job := registerMockJob(s1, t, jobName, 0)
-
-	req := &structs.SearchRequest{
-		Prefix:  "",
-		Context: structs.Jobs,
-		QueryOptions: structs.QueryOptions{
-			Region:    "foo",
-			Namespace: job.Namespace,
-		},
-	}
-
-	codec := rpcClient(t, s2)
-
-	var resp structs.SearchResponse
-	require.NoError(t, msgpackrpc.CallWithCodec(codec, "Search.PrefixSearch", req, &resp))
-
-	require.Len(t, resp.Matches[structs.Jobs], 1)
-	require.Equal(t, job.ID, resp.Matches[structs.Jobs][0])
-	require.Equal(t, uint64(jobIndex), resp.Index)
-}
-
 func TestSearch_PrefixSearch_CSIPlugin(t *testing.T) {
 	ci.Parallel(t)
 

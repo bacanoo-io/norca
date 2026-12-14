@@ -23,7 +23,8 @@ func (c *QuotaStatusCommand) Help() string {
 	helpText := `
 Usage: norca quota status [options] <quota>
 
-  Status is used to view the status of a particular quota specification.
+  Status is used to view the status of a particular quota specification and
+  its usage in the region.
 
   If ACLs are enabled, this command requires a token with the 'quota:read'
   capability.
@@ -37,7 +38,7 @@ Status Specific Options:
   -json
     Output the quota specification in a JSON format. The usage is not
     included; 'norca quota inspect -json' outputs the specification with the
-    usage of every region.
+    usage in the region.
 
   -t
     Format and display the quota specification using a Go template.
@@ -121,52 +122,21 @@ func (c *QuotaStatusCommand) Run(args []string) int {
 	// Format the basics
 	c.Ui.Output(formatQuotaSpecBasics(spec))
 
-	// Get the quota usages
-	usages, failures := quotaUsages(spec, quotas)
+	// Get the quota usage of the region
+	usage, _, usageErr := quotas.Usage(spec.Name, nil)
 
 	// Format the limits
 	c.Ui.Output(c.Colorize().Color("\n[bold]Quota Limits[reset]"))
-	c.Ui.Output(formatQuotaLimits(spec, usages))
+	c.Ui.Output(formatQuotaLimits(spec, usage))
 
-	// Display any failures
-	if len(failures) != 0 {
-		c.Ui.Error(c.Colorize().Color("\n[bold][red]Lookup Failures[reset]"))
-		for region, failure := range failures {
-			c.Ui.Error(fmt.Sprintf("  * Failed to retrieve quota usage for region %q: %v", region, failure))
-			return 1
-		}
+	// Display a failure
+	if usageErr != nil {
+		c.Ui.Error(c.Colorize().Color("\n[bold][red]Lookup Failure[reset]"))
+		c.Ui.Error(fmt.Sprintf("  * Failed to retrieve the quota usage: %v", usageErr))
+		return 1
 	}
 
 	return 0
-}
-
-// quotaUsages returns the quota usages for the limits described by the spec. It
-// will make a request to each referenced Nomad region. If the region couldn't
-// be contacted, the error will be stored in the failures map
-func quotaUsages(spec *api.QuotaSpec, client *api.Quotas) (usages map[string]*api.QuotaUsage, failures map[string]error) {
-	// Determine the regions we have limits for
-	regions := make(map[string]struct{})
-	for _, limit := range spec.Limits {
-		regions[limit.Region] = struct{}{}
-	}
-
-	usages = make(map[string]*api.QuotaUsage, len(regions))
-	failures = make(map[string]error)
-	q := api.QueryOptions{}
-
-	// Retrieve the usage per region
-	for region := range regions {
-		q.Region = region
-		usage, _, err := client.Usage(spec.Name, &q)
-		if err != nil {
-			failures[region] = err
-			continue
-		}
-
-		usages[region] = usage
-	}
-
-	return usages, failures
 }
 
 // formatQuotaSpecBasics formats the basic information of the quota
@@ -191,9 +161,10 @@ func formatQuotaSpecBasics(spec *api.QuotaSpec) string {
 }
 
 // formatQuotaLimits formats the limits to display the quota usage versus the
-// limit per quota limit. It takes as input the specification as well as quota
-// usage by region. The formatter handles missing usages.
-func formatQuotaLimits(spec *api.QuotaSpec, usages map[string]*api.QuotaUsage) string {
+// limit per quota limit. It takes as input the specification as well as the
+// quota usage of the region, which holds the usage of the limits of the
+// region. The formatter handles a missing usage.
+func formatQuotaLimits(spec *api.QuotaSpec, usage *api.QuotaUsage) string {
 	if len(spec.Limits) == 0 {
 		return "No quota limits defined"
 	}
@@ -207,10 +178,9 @@ func formatQuotaLimits(spec *api.QuotaSpec, usages map[string]*api.QuotaUsage) s
 	for _, specLimit := range spec.Limits {
 		i++
 
-		// lookupUsage returns the regions quota usage for the limit
+		// lookupUsage returns the usage of the limit
 		lookupUsage := func() (*api.QuotaLimit, bool) {
-			usage, ok := usages[specLimit.Region]
-			if !ok {
+			if usage == nil {
 				return nil, false
 			}
 

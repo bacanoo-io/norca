@@ -5,7 +5,6 @@ package norca
 
 import (
 	"crypto/x509"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,9 +19,9 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-// nodeRPCRegionErr is the text a node RPC refused at a region boundary
-// carries.
-const nodeRPCRegionErr = "node RPCs stay in their region"
+// nodeRPCRegionErr is the text a node RPC refused for another region
+// carries: the error of every request for another region.
+const nodeRPCRegionErr = "is not served here: every region is its own cluster"
 
 // regionTestCerts holds a CA and writes certificates signed by it for the
 // two-region tests of node RPCs.
@@ -75,35 +74,20 @@ func (c regionTestCerts) tlsConfig(t *testing.T, name string) *config.TLSConfig 
 	}
 }
 
-// startRegionPair starts one server in region "alpha" and one in "beta",
-// joins them and waits until alpha can forward to beta. tlsFor returns the
-// TLS configuration of a region's server, or nil for none.
-func startRegionPair(t *testing.T, tlsFor func(region string) *config.TLSConfig) (alpha, beta *Server) {
+// startRegionServer starts a server of the region. tlsConf is its TLS
+// configuration, or nil for none.
+func startRegionServer(t *testing.T, region string, tlsConf *config.TLSConfig) *Server {
 	t.Helper()
-	start := func(region string) *Server {
-		s, cleanup := TestServer(t, func(c *Config) {
-			c.Region = region
-			c.NumSchedulers = 0
-			if tlsConf := tlsFor(region); tlsConf != nil {
-				c.TLSConfig = tlsConf
-			}
-		})
-		t.Cleanup(cleanup)
-		return s
-	}
-	alpha, beta = start("alpha"), start("beta")
-	TestJoin(t, alpha, beta)
-	testutil.WaitForLeader(t, alpha.RPC)
-	testutil.WaitForLeader(t, beta.RPC)
-	testutil.WaitForResult(func() (bool, error) {
-		alpha.peerLock.RLock()
-		defer alpha.peerLock.RUnlock()
-		if len(alpha.peers["beta"]) == 0 {
-			return false, fmt.Errorf("alpha does not know the servers of beta yet")
+	s, cleanup := TestServer(t, func(c *Config) {
+		c.Region = region
+		c.NumSchedulers = 0
+		if tlsConf != nil {
+			c.TLSConfig = tlsConf
 		}
-		return true, nil
-	}, func(err error) { t.Fatal(err) })
-	return alpha, beta
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, s.RPC)
+	return s
 }
 
 func nodeInState(t *testing.T, s *Server, nodeID string) bool {
@@ -114,26 +98,20 @@ func nodeInState(t *testing.T, s *Server, nodeID string) bool {
 }
 
 // TestNodeRPCRegion_TLS checks that the RPCs of a node stay in its region
-// with mTLS and verify_server_hostname (review finding JOG-18). A node with a
-// client.alpha.norca certificate could register itself in region beta by
-// naming beta in the request to a server of alpha: alpha forwarded the
-// request, beta accepted the certificate of alpha's server (servers of any
-// region are accepted for federation) and Node.Register does not check the
-// caller of a new node.
+// with mTLS and verify_server_hostname: a request naming another region is
+// refused, and a connection with a certificate of another region is refused,
+// whether of a client or a server.
 func TestNodeRPCRegion_TLS(t *testing.T) {
 	ci.Parallel(t)
 
 	certs := newRegionTestCerts(t)
-	alpha, beta := startRegionPair(t, func(region string) *config.TLSConfig {
-		return certs.tlsConfig(t, "server."+region+".norca")
-	})
+	alpha := startRegionServer(t, "alpha", certs.tlsConfig(t, "server.alpha.norca"))
 	clientTLS := certs.tlsConfig(t, "client.alpha.norca")
-	alphaServerTLS := certs.tlsConfig(t, "server.alpha.norca")
 
-	register := func(t *testing.T, s *Server, tlsConf *config.TLSConfig, region string) (string, error) {
+	register := func(t *testing.T, tlsConf *config.TLSConfig, region string) (string, error) {
 		t.Helper()
 		node := mock.Node()
-		codec := rpcClientWithTLS(t, s, tlsConf)
+		codec := rpcClientWithTLS(t, alpha, tlsConf)
 		defer codec.Close()
 		req := &structs.NodeRegisterRequest{
 			Node:         node,
@@ -144,33 +122,31 @@ func TestNodeRPCRegion_TLS(t *testing.T) {
 	}
 
 	t.Run("register in the own region", func(t *testing.T) {
-		nodeID, err := register(t, alpha, clientTLS, "alpha")
+		nodeID, err := register(t, clientTLS, "alpha")
 		must.NoError(t, err)
 		must.True(t, nodeInState(t, alpha, nodeID))
 	})
 
-	t.Run("register in another region through the own region", func(t *testing.T) {
-		nodeID, err := register(t, alpha, clientTLS, "beta")
+	t.Run("register naming another region", func(t *testing.T) {
+		nodeID, err := register(t, clientTLS, "beta")
 		must.ErrorContains(t, err, nodeRPCRegionErr)
-		must.False(t, nodeInState(t, beta, nodeID))
 		must.False(t, nodeInState(t, alpha, nodeID))
 	})
 
-	t.Run("register forwarded by a server of another region", func(t *testing.T) {
-		// What a server of alpha that does not refuse the request sends:
-		// beta must refuse it on its own.
-		nodeID, err := register(t, beta, alphaServerTLS, "beta")
-		must.ErrorContains(t, err, nodeRPCRegionErr)
-		must.False(t, nodeInState(t, beta, nodeID))
-	})
+	for _, name := range []string{"client.beta.norca", "server.beta.norca"} {
+		t.Run("certificate "+name, func(t *testing.T) {
+			nodeID, err := register(t, certs.tlsConfig(t, name), "alpha")
+			must.Error(t, err)
+			must.False(t, nodeInState(t, alpha, nodeID))
+		})
+	}
 
-	t.Run("update status in another region", func(t *testing.T) {
-		// A node of beta, registered there in-process.
+	t.Run("update status naming another region", func(t *testing.T) {
 		node := mock.Node()
 		var regResp structs.NodeUpdateResponse
-		must.NoError(t, beta.RPC("Node.Register", &structs.NodeRegisterRequest{
+		must.NoError(t, alpha.RPC("Node.Register", &structs.NodeRegisterRequest{
 			Node:         node,
-			WriteRequest: structs.WriteRequest{Region: "beta"},
+			WriteRequest: structs.WriteRequest{Region: "alpha"},
 		}, &regResp))
 
 		codec := rpcClientWithTLS(t, alpha, clientTLS)
@@ -184,32 +160,21 @@ func TestNodeRPCRegion_TLS(t *testing.T) {
 		err := msgpackrpc.CallWithCodec(codec, "Node.UpdateStatus", req, &resp)
 		must.ErrorContains(t, err, nodeRPCRegionErr)
 
-		out, err := beta.State().NodeByID(nil, node.ID)
+		out, err := alpha.State().NodeByID(nil, node.ID)
 		must.NoError(t, err)
 		must.NotNil(t, out)
 		must.NotEq(t, structs.NodeStatusDown, out.Status)
-
-		// A read that is not a node RPC still goes to beta.
-		getReq := &structs.NodeSpecificRequest{
-			NodeID:       node.ID,
-			QueryOptions: structs.QueryOptions{Region: "beta"},
-		}
-		var getResp structs.SingleNodeResponse
-		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.GetNode", getReq, &getResp))
-		must.NotNil(t, getResp.Node)
-		must.Eq(t, node.ID, getResp.Node.ID)
 	})
 }
 
 // TestNodeRPCRegion_Plain checks that without TLS too a node RPC naming
-// another region is refused by the server it reaches, instead of being
-// forwarded there (review finding JOG-18): the rule is about regions, not
-// certificates. A client whose region does not match the servers it was
-// pointed at gets the error instead of registering elsewhere.
+// another region is refused by the server it reaches: the rule is about
+// regions, not certificates. A client whose region does not match the
+// servers it was pointed at gets the error instead of registering.
 func TestNodeRPCRegion_Plain(t *testing.T) {
 	ci.Parallel(t)
 
-	alpha, beta := startRegionPair(t, func(string) *config.TLSConfig { return nil })
+	alpha := startRegionServer(t, "alpha", nil)
 
 	codec := rpcClient(t, alpha)
 	defer codec.Close()
@@ -221,9 +186,8 @@ func TestNodeRPCRegion_Plain(t *testing.T) {
 	}
 	var resp structs.NodeUpdateResponse
 	err := msgpackrpc.CallWithCodec(codec, "Node.Register", req, &resp)
-	must.ErrorContains(t, err, nodeRPCRegionErr)
-	must.ErrorContains(t, err, `this server is in region "alpha", the request names "beta"`)
-	must.False(t, nodeInState(t, beta, node.ID))
+	must.ErrorContains(t, err, structs.RegionNotServedMsg("beta"))
+	must.False(t, nodeInState(t, alpha, node.ID))
 
 	req.Region = "alpha"
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", req, &resp))

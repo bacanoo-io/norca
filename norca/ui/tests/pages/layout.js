@@ -15,7 +15,6 @@ import {
   property,
   text,
   triggerable,
-  value,
 } from 'ember-cli-page-object';
 import { getter } from 'ember-cli-page-object/macros';
 
@@ -24,13 +23,15 @@ export default create({
     scope: '[data-test-global-header]',
 
     regionSwitcher: {
-      scope: '[data-test-region-switcher-parent]',
+      scope: '[data-test-region-switcher]',
       isPresent: isPresent(),
-      value: value('select'),
-      select: fillable('select'),
-      options: collection('option', {
+      label: text('[data-test-dropdown-trigger]'),
+      open: clickable('[data-test-dropdown-trigger]'),
+      links: collection('[data-test-region-link]', {
+        region: attribute('data-test-region-link'),
+        href: attribute('href'),
+        target: attribute('target'),
         label: text(),
-        value: attribute('value'),
       }),
     },
 

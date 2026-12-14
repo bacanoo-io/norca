@@ -20,7 +20,6 @@ export default create({
   visitTask: visitable('/exec/:job/:task_group/:task_name'),
 
   header: {
-    region: { scope: '[data-test-region]' },
     namespace: { scope: '[data-test-namespace]' },
     job: text('[data-test-job]'),
   },

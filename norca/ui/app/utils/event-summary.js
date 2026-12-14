@@ -154,9 +154,6 @@ export function summarizeEvent(event) {
     ...item,
     color: TONE_COLORS[item.tone] || 'secondary',
     index: event.Index,
-    region: event.Region,
-    key: `${event.Region || ''}:${event.Index}:${event.Topic}:${event.Key}:${
-      event.Type
-    }`,
+    key: `${event.Index}:${event.Topic}:${event.Key}:${event.Type}`,
   };
 }

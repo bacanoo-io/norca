@@ -30,8 +30,8 @@ const KIND = (kind) => `${CERTIFICATE_GROUP}/${kind}`;
 
 // The objects of a kind in every namespace the token can read; an empty
 // list where the kind does not exist or the token cannot read it.
-function objectsOf(token, region, kind) {
-  return listObjects(token, region, CERTIFICATE_GROUP, kind, '*')
+function objectsOf(token, kind) {
+  return listObjects(token, CERTIFICATE_GROUP, kind, '*')
     .then((r) => r.body || [])
     .catch((e) => {
       if (e.status === 403 || e.status === 404) return [];
@@ -48,7 +48,6 @@ function objectsOf(token, region, kind) {
  */
 export default class CertificatesPage extends Component {
   @service token;
-  @service system;
   @service eventStream;
 
   @tracked certificates = [];
@@ -71,14 +70,8 @@ export default class CertificatesPage extends Component {
   issuerKindId = KIND(CERTIFICATE_ISSUER_KIND);
   orderKindId = KIND(CERTIFICATE_ORDER_KIND);
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get scopeLabel() {
-    return this.region
-      ? `Kept issued by the servers of the region ${this.region}`
-      : 'Kept issued by the servers';
+    return 'Kept issued by the servers';
   }
 
   get certificateRows() {
@@ -173,15 +166,15 @@ export default class CertificatesPage extends Component {
   }
 
   get bundleFile() {
-    return `norca-certificate-roots${this.region ? `-${this.region}` : ''}.pem`;
+    return 'norca-certificate-roots.pem';
   }
 
   async load() {
     try {
       const [certificates, issuers, orders] = await Promise.all([
-        objectsOf(this.token, this.region, CERTIFICATE_KIND),
-        objectsOf(this.token, this.region, CERTIFICATE_ISSUER_KIND),
-        objectsOf(this.token, this.region, CERTIFICATE_ORDER_KIND),
+        objectsOf(this.token, CERTIFICATE_KIND),
+        objectsOf(this.token, CERTIFICATE_ISSUER_KIND),
+        objectsOf(this.token, CERTIFICATE_ORDER_KIND),
       ]);
       if (this.isDestroying || this.isDestroyed) return;
       this.certificates = certificates;
@@ -197,7 +190,7 @@ export default class CertificatesPage extends Component {
 
   async loadRoots() {
     try {
-      const { body } = await certificateRoots(this.token, this.region);
+      const { body } = await certificateRoots(this.token);
       if (this.isDestroying || this.isDestroyed) return;
       this.roots = body;
       this.rootsError = null;
@@ -214,11 +207,7 @@ export default class CertificatesPage extends Component {
   async showRevocationList(row) {
     this.crlLoading = row.id;
     try {
-      const { body } = await certificateRevocationList(
-        this.token,
-        this.region,
-        row.id
-      );
+      const { body } = await certificateRevocationList(this.token, row.id);
       this.crl = { authority: row.id, shortId: row.shortId, pem: body?.CRL };
     } catch (e) {
       this.crl = {
@@ -236,7 +225,7 @@ export default class CertificatesPage extends Component {
     this.crl = null;
   }
 
-  setup = modifier((element, [region]) => {
+  setup = modifier(() => {
     waitForPromise(
       Promise.resolve().then(() => Promise.all([this.load(), this.loadRoots()]))
     );
@@ -246,7 +235,6 @@ export default class CertificatesPage extends Component {
         `CustomObject:${KIND(CERTIFICATE_ISSUER_KIND)}`,
         `CustomObject:${KIND(CERTIFICATE_ORDER_KIND)}`,
       ],
-      region,
       namespace: '*',
       // A revocation and a rotation change the CAs without an event of
       // their own: the trust bundle is read again with the objects.

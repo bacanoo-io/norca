@@ -4,7 +4,7 @@
  */
 
 /* eslint-disable qunit/require-expect */
-import { click, currentURL, fillIn, visit } from '@ember/test-helpers';
+import { click, currentURL, fillIn, findAll, visit } from '@ember/test-helpers';
 import { module, test } from 'qunit';
 import { setupApplicationTest } from 'ember-qunit';
 import { setupMirage } from 'ember-cli-mirage/test-support';
@@ -82,19 +82,18 @@ module('Acceptance | backups', function (hooks) {
       .includesText('Check the destinations');
   });
 
-  test('the dashboard shows the last backup per region and warns when it is overdue', async function (assert) {
+  test('the dashboard warns when the last backup is overdue', async function (assert) {
     useToken(null, 'management');
     seedBackups(server, { overdue: true });
     await visit('/');
 
-    assert.dom('[data-test-region-backup]').includesText('ago');
-    assert.dom('[data-test-region-backup]').includesText('overdue');
     assert
       .dom('[data-test-warnings]')
-      .includesText(
-        'The last successful backup of the local region is overdue'
-      );
-    await click('[data-test-region-backup] a');
+      .includesText('The last successful backup of the region is overdue');
+    const warning = findAll('[data-test-warning]').find((el) =>
+      el.textContent.includes('backup')
+    );
+    await click(warning);
     assert.strictEqual(currentURL(), '/backups');
   });
 

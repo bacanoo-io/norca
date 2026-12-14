@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-scaling-policy {{this.setup @policyId this.region this.namespace}}>
+<div data-test-scaling-policy {{this.setup @policyId this.namespace}}>
   <Ui::PageHeader @pretitle="Scaling" @title={{if this.policy (concat this.target.Job " / " this.target.Group) "Scaling policy"}}>
     <:subtitle><span class="font-monospace">{{@policyId}}</span>, namespace {{this.namespace}}</:subtitle>
     <:actions>

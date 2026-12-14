@@ -45,9 +45,7 @@ module('Integration | Component | page layout', function (hooks) {
     assert.ok(groups.includes('Operations'));
     assert.dom('[data-test-gutter-link="dashboard"]').hasText('Dashboard');
     assert.dom('[data-test-gutter-link="jobs"]').hasText('Jobs');
-    assert
-      .dom('[data-test-gutter-link="servers"]')
-      .hasText('Servers and regions');
+    assert.dom('[data-test-gutter-link="servers"]').hasText('Servers');
     assert
       .dom('[data-test-gutter-link="optimize"]')
       .doesNotExist('no Optimize item');

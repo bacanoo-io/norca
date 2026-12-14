@@ -23,7 +23,6 @@ module('Integration | Component | agent-monitor', function (hooks) {
   hooks.beforeEach(function () {
     // Normally this would be called server, but server is a prop of this component.
     this.pretender = new Pretender(function () {
-      this.get('/v1/regions', () => [200, {}, '[]']);
       this.get('/v1/agent/monitor', ({ queryParams }) => [
         200,
         {},
@@ -83,7 +82,7 @@ module('Integration | Component | agent-monitor', function (hooks) {
 
     await render(commonTemplate);
 
-    const logRequest = this.pretender.handledRequests[1];
+    const logRequest = this.pretender.handledRequests[0];
     assert.ok(logRequest.url.startsWith('/v1/agent/monitor'));
     assert.ok(logRequest.url.includes('client_id=client1'));
     assert.ok(logRequest.url.includes('log_level=info'));
@@ -101,11 +100,11 @@ module('Integration | Component | agent-monitor', function (hooks) {
 
     await render(commonTemplate);
 
-    const logRequest = this.pretender.handledRequests[1];
+    const logRequest = this.pretender.handledRequests[0];
     assert.ok(logRequest.url.startsWith('/v1/agent/monitor'));
     assert.ok(logRequest.url.includes('server_id=server1'));
     assert.ok(logRequest.url.includes('log_level=warn'));
-    assert.ok(logRequest.url.includes('region=us-west-1'));
+    assert.notOk(logRequest.url.includes('region='));
     assert.notOk(logRequest.url.includes('client_id'));
   });
 
@@ -130,7 +129,7 @@ module('Integration | Component | agent-monitor', function (hooks) {
     assert.ok(onLevelChange.calledOnce);
     assert.ok(onLevelChange.calledWith(newLevel));
 
-    const secondLogRequest = this.pretender.handledRequests[2];
+    const secondLogRequest = this.pretender.handledRequests[1];
     assert.ok(secondLogRequest.url.includes(`log_level=${newLevel}`));
   });
 

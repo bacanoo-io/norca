@@ -42,7 +42,7 @@ export default class SecretsMetaEditor extends Component {
     const meta = JSON.parse(text);
     const s = this.args.secret;
     try {
-      await writeSecret(this.token, this.args.region, s.Namespace, s.Path, {
+      await writeSecret(this.token, s.Namespace, s.Path, {
         meta: {
           ...meta,
           Labels: meta.Labels || null,

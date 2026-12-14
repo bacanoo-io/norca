@@ -18,8 +18,9 @@ import (
 )
 
 // A stack is of one region: the servers of another refuse to plan, apply
-// and destroy it, where rigger.region would not be true.
-func TestHTTP_RiggerStackRegion(t *testing.T) {
+// and destroy it before any plan, with the error of a request for another
+// region (every region is its own cluster) and the HTTP status 400.
+func TestRigger_StackOfOtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
 
 	eng, err := rigger.New()
@@ -42,7 +43,8 @@ func TestHTTP_RiggerStackRegion(t *testing.T) {
 		client.SetSecretID(s.RootToken.SecretID)
 
 		req := &api.RiggerStackRequest{Files: files}
-		want := `is of the region "elsewhere"`
+		want := "region elsewhere is not served here: every region is its own cluster; " +
+			"send the request to an address of region elsewhere"
 
 		_, _, err := client.Rigger().StackPlan(req, nil)
 		must.ErrorContains(t, err, want, must.Sprint("plan"))
@@ -50,9 +52,11 @@ func TestHTTP_RiggerStackRegion(t *testing.T) {
 
 		_, _, err = client.Rigger().StackApply(req, nil)
 		must.ErrorContains(t, err, want, must.Sprint("apply"))
+		must.ErrorContains(t, err, "400", must.Sprint("apply"))
 
 		_, _, err = client.Rigger().StackDestroy(req, nil)
 		must.ErrorContains(t, err, want, must.Sprint("destroy"))
+		must.ErrorContains(t, err, "400", must.Sprint("destroy"))
 	})
 }
 

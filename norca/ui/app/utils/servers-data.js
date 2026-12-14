@@ -3,17 +3,14 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
-// Data of the servers and regions page: per region the leader, the server
-// members, the Raft peers and whether the region answers (the federation
-// connection). With several regions every region is queried explicitly
-// with ?region= through the token service's raw request, like the
-// dashboard; a single-region cluster is queried without it.
+// Data of the servers page: the leader of the region, the server members,
+// the Raft peers and whether the servers answer.
 
-import { summarizeServers, withParams } from 'nomad-ui/utils/dashboard-data';
+import { summarizeServers } from 'nomad-ui/utils/dashboard-data';
 import formatHost from 'nomad-ui/utils/format-host';
 
-async function getJSON(request, path, params) {
-  const response = await request(withParams(path, params));
+async function getJSON(request, path) {
+  const response = await request(path);
   if (!response.ok) {
     const error = new Error(
       `${path}: ${response.status} ${response.statusText || ''}`.trim()
@@ -58,21 +55,14 @@ export function summarizeRaft(configuration) {
   };
 }
 
-// queryRegion is the region query param (default: the region; null sends
-// none).
-export async function fetchRegionServers(
-  request,
-  { region, members, queryRegion = region }
-) {
-  const servers = summarizeServers(members, region);
+// The leader, the servers and the Raft peers of the region.
+export async function fetchRegionServers(request, { members }) {
+  const servers = summarizeServers(members);
   let leader = null;
   try {
-    leader = await getJSON(request, '/v1/status/leader', {
-      region: queryRegion,
-    });
+    leader = await getJSON(request, '/v1/status/leader');
   } catch (e) {
     return {
-      region,
       reachable: false,
       error: e.message,
       leader: null,
@@ -87,9 +77,7 @@ export async function fetchRegionServers(
   let raftForbidden = false;
   try {
     raft = summarizeRaft(
-      await getJSON(request, '/v1/operator/raft/configuration', {
-        region: queryRegion,
-      })
+      await getJSON(request, '/v1/operator/raft/configuration')
     );
   } catch (e) {
     // The Raft configuration needs operator:read; without it the rest of
@@ -98,7 +86,6 @@ export async function fetchRegionServers(
   }
 
   return {
-    region,
     reachable: true,
     error: null,
     leader: leader || null,

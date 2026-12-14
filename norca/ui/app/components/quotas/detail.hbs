@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-quota-detail {{this.live @name this.region}}>
+<div data-test-quota-detail {{this.live @name}}>
   <Ui::PageHeader @pretitle="Quotas" @title={{@name}} @subtitle={{this.spec.Description}}>
     <:actions>
       {{#if (and this.spec this.canWrite)}}
@@ -29,13 +29,13 @@
           {{#each this.limits as |limit|}}
             <Ui::Card @title={{concat "Region " (or limit.region "local")}} class="mb-3" data-test-quota-limit={{limit.region}}>
               {{#if limit.unavailable}}
-                <p class="text-secondary mb-0">The usage of this region could not be read. Check that the region is reachable.</p>
+                <p class="text-secondary mb-0">The usage of the quota could not be read.</p>
               {{else}}
                 <Quotas::Usage @rows={{limit.rows}} @label={{concat @name " in " limit.region}} />
               {{/if}}
             </Ui::Card>
           {{else}}
-            <Ui::Card><Ui::EmptyState @icon="chart-pie" @title="No limits" @message="The quota limits no region yet. Edit it to add a limit per region." /></Ui::Card>
+            <Ui::Card><Ui::EmptyState @icon="chart-pie" @title="No limits" @message="The quota has no limit in this region yet. Edit it to add one." /></Ui::Card>
           {{/each}}
         </div>
         <div class="col-lg-5">
@@ -79,7 +79,7 @@
       @isRunning={{this.isDeleting}}
       @error={{this.deleteError}}
     >
-      <p class="mb-0">The limits stop applying in every region. A quota that a namespace still uses cannot be deleted: change the quota of those namespaces first.</p>
+      <p class="mb-0">The limit stops applying. A quota that a namespace still uses cannot be deleted: change the quota of those namespaces first.</p>
     </Ui::Confirm>
   {{/if}}
 </div>

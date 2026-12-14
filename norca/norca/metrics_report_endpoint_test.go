@@ -851,7 +851,7 @@ func TestMetricsReport_NoBus(t *testing.T) {
 	must.Eq(t, float32(1), sink.refused("bus"))
 }
 
-func TestMetricsReport_ForwardsToRegion(t *testing.T) {
+func TestMetricsReport_OtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
 
 	s, cleanup := TestServer(t, enableBus(t))
@@ -861,13 +861,13 @@ func TestMetricsReport_ForwardsToRegion(t *testing.T) {
 	waitReportStream(t, s)
 	job := upsertReportJobs(t, s, 1, 100)[0]
 
-	// A region without servers is no path, and the request is not answered
-	// here.
+	// A report for another region is refused, not answered here.
 	req := reportRequest(job, "")
 	req.Region = "nowhere"
 	var resp structs.MetricsReportResponse
 	err := msgpackrpc.CallWithCodec(codec, structs.MetricsReportRPCMethod, req, &resp)
-	must.ErrorContains(t, err, structs.ErrNoRegionPath.Error())
+	must.ErrorContains(t, err, structs.RegionNotServedMsg("nowhere"))
+	must.Eq(t, 400, reportCode(t, err))
 }
 
 const reportedObjectKind = "db.example.com/PostgresCluster"

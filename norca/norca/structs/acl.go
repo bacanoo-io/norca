@@ -457,7 +457,7 @@ type ACLRole struct {
 	// Nomad.
 	ID string
 
-	// Name is unique across the entire set of federated clusters and is
+	// Name is unique in the region and is
 	// supplied by the operator on role creation. The name can be modified by
 	// updating the role and including the Nomad generated ID. This update will
 	// not affect tokens created and linked to this role. This is a required
@@ -603,7 +603,7 @@ type ACLRoleListStub struct {
 	// Nomad.
 	ID string
 
-	// Name is unique across the entire set of federated clusters and is
+	// Name is unique in the region and is
 	// supplied by the operator on role creation. The name can be modified by
 	// updating the role and including the Nomad generated ID. This update will
 	// not affect tokens created and linked to this role. This is a required

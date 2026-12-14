@@ -46,12 +46,9 @@ func (e *Event) stream(conn io.ReadWriteCloser) {
 
 	authErr := e.srv.Authenticate(nil, &args)
 
-	// forward to appropriate region
+	// Every region is its own cluster: a stream of another is refused.
 	if args.Region != e.srv.config.Region {
-		err := e.forwardStreamingRPC(args.Region, "Event.Stream", args, conn)
-		if err != nil {
-			handleJsonResultError(err, pointer.Of(int64(500)), encoder)
-		}
+		handleJsonResultError(errors.New(structs.RegionNotServedMsg(args.Region)), pointer.Of(int64(400)), encoder)
 		return
 	}
 
@@ -307,15 +304,6 @@ func subscribeErrorCode(err error) int64 {
 	default:
 		return http.StatusInternalServerError
 	}
-}
-
-func (e *Event) forwardStreamingRPC(region string, method string, args interface{}, in io.ReadWriteCloser) error {
-	server, err := e.srv.findRegionServer(region)
-	if err != nil {
-		return err
-	}
-
-	return e.forwardStreamingRPCToServer(server, method, args, in)
 }
 
 func (e *Event) forwardStreamingRPCToServer(server *serverParts, method string, args interface{}, in io.ReadWriteCloser) error {

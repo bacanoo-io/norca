@@ -6,6 +6,8 @@ FEATURES:
 
 * jobs: A job can ask for an approval gate (`gate { approval = true }`): the deployment of each submitted version waits in `pending`, with nothing of the version placed, until an operator approves it with `norca deployment run` or rejects it with `norca deployment fail`, which returns the job to the version that ran before. The decision, who made it and when are recorded in the deployment and its events. Reverts, scaling, automatic reverts and the registration of a spec that equals a stable version are not gated. A release operation of Rigger ends at the gate with the `Ready` condition `Unknown` / `AwaitingApproval`, and a pack with a gated job and a post-install or post-upgrade hook is refused.
 
+* ui: The agent setting `ui { region_urls = { ... } }` lists the web UIs of the other regions; the region switcher of the UI links to them.
+
 IMPROVEMENTS:
 
 * jobs: A task can wait for a service of the built-in catalog with a `service_lookup` block (`service`, `namespace`, `datacenters`, `tag`, `min`, `timeout`, `exclude_self`, `scheme`, `port`, `separator`): before it starts, and before its `template` blocks render, the task waits until the service has `min` healthy instances (default 1, up to `timeout`, default `5m`), then reads the addresses as `${service.<label>.addresses}`, `${service.<label>.address}` and `${service.<label>.count}` in its `env`, `config` and `args`; a `template` reads them through an `env` variable set to a reference. While it waits the task shows `Service` events (`waiting for <service>: <n> of <min> healthy`); on timeout the task fails with `<service>: <n> of <min> healthy within <timeout>` and follows its restart policy. In HCL job files the functions `service_addresses()` and `service_address()` add the lookup and return its reference. A lookup that could never be met, such as a service of the task's own group that the task itself provides, is refused at validation.
@@ -13,10 +15,6 @@ IMPROVEMENTS:
 BUG FIXES:
 
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
-
-* ui: Switching the region on a job, client or volume page no longer breaks the page: the page is taken down before the data of the region left is dropped.
-
-* ui: Switching the region, or opening a page with the `?region=` of another region, no longer hides the actions the token's policies allow (the approval gate's Approve and Reject, deployment promote and fail, job run and stop, and the others checked against the token's namespace capabilities, even for a management token): the token, its roles and policies stay loaded across the switch until they are fetched again from the new region, which signs out a token local to the region left and drops policies deleted meanwhile.
 
 * backup: After a full restore or an operator snapshot restore, the clients of the cluster converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, the service registrations of the allocations that no longer run are removed, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore. After `operator backup restore-bootstrap` into a new cluster, the clients that survived the loss of the old servers resync by themselves (see the `client.auto_resync` entry under FEATURES); `norca node status` shows the open resync mark of such a node.
 

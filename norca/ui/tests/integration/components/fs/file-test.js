@@ -181,30 +181,6 @@ module('Integration | Component | fs/file', function (hooks) {
     );
   });
 
-  test('The view raw button respects the active region', async function (assert) {
-    const region = 'region-2';
-    window.localStorage.nomadActiveRegion = region;
-
-    const props = makeProps(fileStat('image/png', 1234));
-    this.setProperties(props);
-
-    await this.system.get('regions');
-    await render(commonTemplate);
-
-    click('[data-test-log-action="raw"]');
-    await settled();
-    assert.ok(
-      this.server.handledRequests.find(
-        ({ url: url }) =>
-          url ===
-          `/v1/client/fs/cat/${props.allocation.id}?path=${encodeURIComponent(
-            `${props.taskState.name}/${props.file}`
-          )}&region=${region}`
-      ),
-      'Request to file is made with region'
-    );
-  });
-
   test('The head and tail buttons are not shown when the file is small', async function (assert) {
     const props = makeProps(fileStat('application/json', 5000));
     this.setProperties(props);

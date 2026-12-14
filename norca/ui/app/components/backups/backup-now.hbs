@@ -9,11 +9,6 @@
         A backup of the whole cluster state of the region is taken now and uploaded to every configured destination.
         Typical use: before a major change.
       </p>
-      {{#if this.hasRegionChoice}}
-        <Ui::Field @label="Region" as |f|>
-          <Ui::Select @id={{f.id}} @options={{this.regionOptions}} @value={{this.region}} @onChange={{this.setRegion}} data-test-backup-now-region />
-        </Ui::Field>
-      {{/if}}
       <Ui::Field @label="Note" @help="Optional. Stored as the note label of the backup, for example: before the 2.0 upgrade." as |f|>
         <Ui::Input @id={{f.id}} @describedBy={{f.describedBy}} @value={{this.note}} @onInput={{this.setNote}} data-test-backup-now-note />
       </Ui::Field>

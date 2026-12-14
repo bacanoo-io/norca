@@ -2,8 +2,8 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-kinds {{this.setup this.region}}>
-  <Ui::PageHeader @pretitle="Configuration" @title="Type definitions" @subtitle={{or this.region "Local region"}}>
+<div data-test-kinds {{this.setup}}>
+  <Ui::PageHeader @pretitle="Configuration" @title="Type definitions">
     <:actions>
       {{#if this.canWrite}}
         <Ui::Button @variant="primary" @icon="plus" data-test-new-kind {{on "click" this.openEditor}}>New type definition</Ui::Button>
@@ -81,6 +81,6 @@
   </Ui::PageBody>
 
   {{#if this.editing}}
-    <Kinds::Editor @region={{this.region}} @onSaved={{this.created}} @onClose={{this.closeEditor}} />
+    <Kinds::Editor @onSaved={{this.created}} @onClose={{this.closeEditor}} />
   {{/if}}
 </div>

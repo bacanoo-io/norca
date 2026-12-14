@@ -72,13 +72,13 @@ export default class SecretsSealStatus extends Component {
     });
   }
 
-  async load(region) {
+  async load() {
     if (!this.allowed) {
       this.isLoading = false;
       return;
     }
     try {
-      this.status = (await sealStatus(this.token, region)).body;
+      this.status = (await sealStatus(this.token)).body;
       this.error = null;
     } catch (e) {
       this.error = e.status === 403 ? null : errorMessage(e);
@@ -88,7 +88,7 @@ export default class SecretsSealStatus extends Component {
     }
   }
 
-  setup = modifier((element, [region]) => {
-    waitForPromise(Promise.resolve().then(() => this.load(region)));
+  setup = modifier(() => {
+    waitForPromise(Promise.resolve().then(() => this.load()));
   });
 }

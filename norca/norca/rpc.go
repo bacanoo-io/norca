@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	golog "log"
-	"math/rand"
 	"net"
 	"net/rpc"
 	"strings"
@@ -591,20 +590,17 @@ func (r *rpcHandler) handleMultiplexV2(ctx context.Context, conn net.Conn, rpcCt
 
 }
 
-// forward is used to forward to a remote region or to forward to the local leader
-// Returns a bool of if forwarding was performed, as well as any error
+// forward is used to forward to the local leader. A request for another
+// region is refused, never forwarded: every region is its own cluster.
+// Returns a bool of if the request was handled (forwarded or refused), as well
+// as any error
 func (r *rpcHandler) forward(method string, info structs.RPCInfo, args interface{}, reply interface{}) (bool, error) {
 	region := info.RequestRegion()
 	if region == "" {
 		return true, fmt.Errorf("missing region for target RPC")
 	}
-
-	// Handle region forwarding
 	if region != r.srv.config.Region {
-		// Mark that we are forwarding the RPC
-		info.SetForwarded()
-		err := r.forwardRegion(region, method, args, reply)
-		return true, err
+		return true, structs.NewErrRegionNotServed(region)
 	}
 
 	// Check if we can allow a stale read
@@ -747,49 +743,13 @@ func (r *rpcHandler) forwardServer(server *serverParts, method string, args inte
 	return err
 }
 
-func (r *rpcHandler) findRegionServer(region string) (*serverParts, error) {
+// getServer returns the server of the region whose Serf name or ID is
+// serverID.
+func (r *rpcHandler) getServer(serverID string) (*serverParts, error) {
 	r.srv.peerLock.RLock()
 	defer r.srv.peerLock.RUnlock()
 
-	servers := r.srv.peers[region]
-	if len(servers) == 0 {
-		r.logger.Warn("no path found to region", "region", region)
-		return nil, structs.ErrNoRegionPath
-	}
-
-	// Select a random addr
-	offset := rand.Intn(len(servers))
-	return servers[offset], nil
-}
-
-// forwardRegion is used to forward an RPC call to a remote region, or fail if no servers
-func (r *rpcHandler) forwardRegion(region, method string, args interface{}, reply interface{}) error {
-	server, err := r.findRegionServer(region)
-	if err != nil {
-		return err
-	}
-
-	// Forward to remote Nomad
-	metrics.IncrCounter([]string{"server", "rpc", "cross-region", region}, 1)
-	span := r.srv.startForward(forwardRegion, method, args)
-	err = r.srv.connPool.RPC(region, server.Addr, method, args, reply)
-	span.end(err)
-	return err
-}
-
-func (r *rpcHandler) getServer(region, serverID string) (*serverParts, error) {
-	// Bail if we can't find any servers
-	r.srv.peerLock.RLock()
-	defer r.srv.peerLock.RUnlock()
-
-	servers := r.srv.peers[region]
-	if len(servers) == 0 {
-		r.logger.Warn("no path found to region", "region", region)
-		return nil, structs.ErrNoRegionPath
-	}
-
-	// Lookup server by id or name
-	for _, server := range servers {
+	for _, server := range r.srv.localPeers {
 		if server.Name == serverID || server.ID == serverID {
 			return server, nil
 		}

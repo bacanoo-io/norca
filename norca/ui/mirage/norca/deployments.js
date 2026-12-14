@@ -6,24 +6,19 @@
 import { Response } from 'miragejs';
 import { collection, body, plain, error, json, inNamespace } from './util';
 
-// Mirage routes of deployments per region. While norcaDeployments has
-// records (Deployment JSON plus Region and Allocations), the deployment
-// routes answer from it, per ?region=; otherwise they keep the behaviour of
-// the inherited routes (Ember Data shaped deployment models).
+// Mirage routes of deployments. While norcaDeployments has records
+// (Deployment JSON plus Allocations), the deployment routes answer from it;
+// otherwise they keep the behaviour of the inherited routes (Ember Data
+// shaped deployment models).
 
 function own(db) {
   const c = collection(db, 'norcaDeployments');
   return c.length ? c : null;
 }
 
-function inRegion(record, request) {
-  const region = request.queryParams.region;
-  return !region || (record.Region || 'global') === region;
-}
-
 function strip(record) {
   // eslint-disable-next-line no-unused-vars
-  const { Region, Allocations, ...rest } = plain(record);
+  const { Allocations, ...rest } = plain(record);
   return rest;
 }
 
@@ -34,7 +29,7 @@ export default function registerDeploymentRoutes(server) {
     if (mine)
       return json(
         mine
-          .where((d) => inRegion(d, request) && inNamespace(d, namespace))
+          .where((d) => inNamespace(d, namespace))
           .map(strip)
       );
     const { deployments, jobs } = schema;
@@ -65,9 +60,7 @@ export default function registerDeploymentRoutes(server) {
   server.get('/deployment/:id', function (schema, request) {
     const mine = own(schema.db);
     if (mine) {
-      const d = mine.where(
-        (x) => x.ID === request.params.id && inRegion(x, request)
-      )[0];
+      const d = mine.where((x) => x.ID === request.params.id)[0];
       return d ? json(strip(d)) : error(404, 'deployment not found');
     }
     return this.serialize(schema.deployments.find(request.params.id));
@@ -79,10 +72,7 @@ export default function registerDeploymentRoutes(server) {
       const namespace = request.queryParams.namespace || 'default';
       const d = mine
         .where(
-          (x) =>
-            x.JobID === request.params.id &&
-            inRegion(x, request) &&
-            inNamespace(x, namespace)
+          (x) => x.JobID === request.params.id && inNamespace(x, namespace)
         )
         .sort((a, b) => b.CreateIndex - a.CreateIndex)[0];
       return d ? json(strip(d)) : new Response(200, {}, 'null');
@@ -203,9 +193,8 @@ function accessorOf(schema, request) {
   return token?.accessorId || '';
 }
 
-function deployment(region, id, status, extra = {}) {
+function deployment(id, status, extra = {}) {
   return {
-    Region: region,
     ID: id,
     Namespace: 'default',
     JobID: 'api',
@@ -242,23 +231,22 @@ function deployment(region, id, status, extra = {}) {
 export const SEED_APPROVER = 'b2f6c1e0-0000-4000-8000-00000000a11c';
 
 /**
- * Seeds deployments of the regions: a running deployment of job web in
- * eu-west, one of job api v42 in us-east with canaries that wait for
- * promotion, a finished deployment of worker in eu-west, and in eu-west the
- * deployments of the gated job billing: v8 waits for approval, v7 was
- * approved and succeeded.
+ * Seeds deployments: a running deployment of job web, one of job api v42
+ * with canaries that wait for promotion, a finished deployment of worker,
+ * and the deployments of the gated job billing: v8 waits for approval, v7
+ * was approved and succeeded.
  */
 export function seedDeployments(server) {
   const c = collection(server.db, 'norcaDeployments');
   c.insert(
-    deployment('eu-west', 'd-eu-0000-0000-0000-000000000001', 'running', {
+    deployment('d-eu-0000-0000-0000-000000000001', 'running', {
       JobID: 'web',
       JobVersion: 3,
       StatusDescription: 'Deployment is running',
     })
   );
   c.insert(
-    deployment('us-east', 'd-us-0000-0000-0000-000000000002', 'running', {
+    deployment('d-us-0000-0000-0000-000000000002', 'running', {
       StatusDescription: 'Deployment is running but requires manual promotion',
       TaskGroups: {
         web: {
@@ -288,7 +276,7 @@ export function seedDeployments(server) {
     })
   );
   c.insert(
-    deployment('eu-west', 'd-wk-0000-0000-0000-000000000004', 'successful', {
+    deployment('d-wk-0000-0000-0000-000000000004', 'successful', {
       JobID: 'worker',
       JobVersion: 17,
       StatusDescription: 'Deployment completed successfully',
@@ -297,7 +285,7 @@ export function seedDeployments(server) {
   );
   const now = Date.now();
   c.insert(
-    deployment('eu-west', 'd-bl-0000-0000-0000-000000000008', 'pending', {
+    deployment('d-bl-0000-0000-0000-000000000008', 'pending', {
       JobID: 'billing',
       JobVersion: 8,
       StatusDescription: 'Deployment is waiting for approval',
@@ -325,7 +313,7 @@ export function seedDeployments(server) {
     })
   );
   c.insert(
-    deployment('eu-west', 'd-bl-0000-0000-0000-000000000007', 'successful', {
+    deployment('d-bl-0000-0000-0000-000000000007', 'successful', {
       JobID: 'billing',
       JobVersion: 7,
       StatusDescription: 'Deployment completed successfully',

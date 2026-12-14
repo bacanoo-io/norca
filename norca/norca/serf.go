@@ -57,7 +57,9 @@ func (s *Server) serfEventHandler() {
 	}
 }
 
-// nodeJoin is used to handle join events on the serf cluster
+// nodeJoin is used to handle join events on the serf cluster. The merge
+// delegate refuses the servers of other regions, so every server that joins
+// is of the region.
 func (s *Server) nodeJoin(me serf.MemberEvent) {
 	for _, m := range me.Members {
 		ok, parts := isNomadServer(m)
@@ -65,29 +67,14 @@ func (s *Server) nodeJoin(me serf.MemberEvent) {
 			s.logger.Warn("non-server in gossip pool", "member", m.Name)
 			continue
 		}
+		if parts.Region != s.config.Region {
+			s.logger.Warn("server of another region in gossip pool", "member", m.Name, "region", parts.Region)
+			continue
+		}
 		s.logger.Info("adding server", "server", parts)
 
-		// Check if this server is known
-		found := false
 		s.peerLock.Lock()
-		existing := s.peers[parts.Region]
-		for idx, e := range existing {
-			if e.Name == parts.Name {
-				existing[idx] = parts
-				found = true
-				break
-			}
-		}
-
-		// Add ot the list if not known
-		if !found {
-			s.peers[parts.Region] = append(existing, parts)
-		}
-
-		// Check if a local peer
-		if parts.Region == s.config.Region {
-			s.localPeers[raft.ServerAddress(parts.Addr.String())] = parts
-		}
+		s.localPeers[raft.ServerAddress(parts.Addr.String())] = parts
 		s.peerLock.Unlock()
 
 		// If we still expecting to bootstrap, may need to handle this
@@ -236,35 +223,13 @@ func (s *Server) maybeBootstrap() {
 func (s *Server) nodeFailed(me serf.MemberEvent) {
 	for _, m := range me.Members {
 		ok, parts := isNomadServer(m)
-		if !ok {
+		if !ok || parts.Region != s.config.Region {
 			continue
 		}
 		s.logger.Info("removing server", "server", parts)
 
-		// Remove the server if known
 		s.peerLock.Lock()
-		existing := s.peers[parts.Region]
-		n := len(existing)
-		for i := 0; i < n; i++ {
-			if existing[i].Name == parts.Name {
-				existing[i], existing[n-1] = existing[n-1], nil
-				existing = existing[:n-1]
-				n--
-				break
-			}
-		}
-
-		// Trim the list there are no known servers in a region
-		if n == 0 {
-			delete(s.peers, parts.Region)
-		} else {
-			s.peers[parts.Region] = existing
-		}
-
-		// Check if local peer
-		if parts.Region == s.config.Region {
-			delete(s.localPeers, raft.ServerAddress(parts.Addr.String()))
-		}
+		delete(s.localPeers, raft.ServerAddress(parts.Addr.String()))
 		s.peerLock.Unlock()
 	}
 }

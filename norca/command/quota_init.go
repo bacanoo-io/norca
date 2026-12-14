@@ -115,8 +115,8 @@ var defaultHclQuotaSpec = strings.TrimSpace(`
 name        = "default-quota"
 description = "Limit the shared default namespace"
 
-# Create a limit for the global region. Additional limits may
-# be specified in-order to limit other regions.
+# Create a limit for the global region. A region applies only its
+# own limit: apply the specification in each region with its limit.
 limit {
   region = "global"
   region_limit {

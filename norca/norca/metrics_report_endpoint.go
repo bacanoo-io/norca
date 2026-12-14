@@ -95,8 +95,7 @@ func (m *Metrics) report(args *structs.MetricsReportRequest, reply *structs.Metr
 	authErr := m.srv.Authenticate(m.ctx, args)
 
 	if region := args.RequestRegion(); region != "" && region != m.srv.config.Region {
-		args.SetForwarded()
-		return m.srv.forwardRegion(region, structs.MetricsReportRPCMethod, args, reply)
+		return structs.NewErrRegionNotServed(region)
 	}
 	m.srv.MeasureRPCRate("metrics_report", structs.RateMetricWrite, args)
 	if authErr != nil {
@@ -211,9 +210,7 @@ func (m *Metrics) identityOf(args *structs.MetricsReportRequest) *structs.Authen
 	if identity.GetACLToken() != nil || identity.GetClaims() != nil || (identity != nil && identity.RemoteIP != nil) {
 		return identity
 	}
-	// The address is that of the connection the request arrived on. A request
-	// forwarded from another region arrives on the connection of a server of
-	// that region: with ACLs off its callers share one budget there.
+	// The address is that of the connection the request arrived on.
 	var ip net.IP
 	if m.ctx == nil {
 		// Only the HTTP layer of this server calls the endpoint without a

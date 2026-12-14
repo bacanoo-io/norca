@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-packages {{this.setup this.scopedRegions this.namespace}}>
+<div data-test-packages {{this.setup this.namespace}}>
   <Ui::PageHeader @pretitle="Workloads" @title="Packages" @subtitle={{this.scopeLabel}} />
 
   <Ui::PageBody>
@@ -28,9 +28,9 @@
       {{#if this.isLoading}}
         <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the releases" /></Ui::Card>
       {{else}}
-        {{#each this.errors as |r|}}
-          <Ui::Alert @tone="danger" @title="The releases of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-        {{/each}}
+        {{#if this.error}}
+          <Ui::Alert @tone="danger" @title="The releases could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+        {{/if}}
         {{#if this.driftCount}}
           <Ui::Alert @tone="warning" @title="{{this.driftCount}} {{if (eq this.driftCount 1) 'release differs' 'releases differ'}} from their revision" class="mb-3" data-test-drift-alert>
             Their resources were changed outside the release. Roll back, or take the change into the variables and upgrade.
@@ -68,7 +68,7 @@
           <:row as |row r|>
             <r.Row data-test-release-row={{row.Name}}>
               <r.Cell @key="name">
-                <LinkTo @route="packages.release" @models={{array row.Namespace row.Name}} @query={{hash region=(or row.region null)}} data-test-release-link={{row.Name}}>{{row.Name}}</LinkTo>
+                <LinkTo @route="packages.release" @models={{array row.Namespace row.Name}} data-test-release-link={{row.Name}}>{{row.Name}}</LinkTo>
                 <div class="small text-secondary">{{row.Namespace}}</div>
               </r.Cell>
               <r.Cell @key="pack">{{row.pack}}</r.Cell>
@@ -76,9 +76,6 @@
               <r.Cell @key="phase"><Ui::StatusIndicator @tone={{row.phaseTone}} @label={{row.phase}} data-test-release-phase /></r.Cell>
               <r.Cell @key="driftLabel" data-test-release-drift>
                 {{#if row.drifted}}<Ui::Badge @color="orange">drifted</Ui::Badge>{{else}}<span class="text-secondary">in sync</span>{{/if}}
-              </r.Cell>
-              <r.Cell @key="regions">
-                {{#each row.regionList as |region|}}<span class="norca-region me-2">{{region}}</span>{{/each}}
               </r.Cell>
               <r.Cell @key="signatureLabel" title={{row.signature.title}} data-test-release-signature>
                 <Ui::StatusIndicator @tone={{row.signature.tone}} @label={{row.signature.label}} />

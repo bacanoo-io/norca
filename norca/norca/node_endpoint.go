@@ -112,8 +112,8 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		// connection and allow the server to send RPCs to the client.
 		// Only for the node itself, as this server authenticated the
 		// caller (see callerIsNode): that the forwarded call passed says
-		// nothing about the caller when it went to another region, where
-		// the node does not exist and the request registers a new one.
+		// nothing about the caller of a new node, which the request
+		// registers.
 		if err == nil && authErr == nil && n.ctx != nil && !isForwarded && args.Node != nil &&
 			n.callerIsNode(args, args.Node.ID) && n.ctx.setNodeIDIfUnset(args.Node.ID) {
 			n.srv.addNodeConn(n.ctx)

@@ -2207,7 +2207,7 @@ func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken str
 		}
 
 		retryIntv := registerRetryIntv
-		if err == noServersErr || structs.IsErrNoRegionPath(err) {
+		if err == noServersErr || structs.IsErrRegionNotServed(err) {
 			c.logger.Debug("registration waiting on servers")
 			c.triggerDiscovery()
 			retryIntv = noServerRetryIntv

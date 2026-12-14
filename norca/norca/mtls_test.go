@@ -368,7 +368,7 @@ func TestMTLS_RewrapOnRootKeyRotation(t *testing.T) {
 }
 
 // TestMTLS_RootsAreRegional checks that each region trusts its own CA only:
-// two joined regions never copy each other's roots, MTLS.Roots of a region
+// MTLS.Roots of a region
 // lists its own roots only, a root of another region found in the state
 // (for example from a restored backup of another region) is not served and
 // the leader removes it, and a certificate of one region does not verify
@@ -386,7 +386,6 @@ func TestMTLS_RootsAreRegional(t *testing.T) {
 		c.Region = "b"
 	})
 	defer cleanupB()
-	TestJoin(t, sa, sb)
 	testutil.WaitForLeader(t, sa.RPC)
 	testutil.WaitForLeader(t, sb.RPC)
 
@@ -404,9 +403,6 @@ func TestMTLS_RootsAreRegional(t *testing.T) {
 		}
 	}
 
-	// Many rounds of the CA loop (200ms in tests) pass: no region copies
-	// the roots of the other.
-	time.Sleep(10 * mtlsCAInterval)
 	for _, srv := range []*Server{sa, sb} {
 		stored, err := srv.State().MTLSRoots(nil)
 		must.NoError(t, err)

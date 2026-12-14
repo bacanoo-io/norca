@@ -32,7 +32,6 @@ import { kindOwners } from 'nomad-ui/components/kinds/list';
  */
 export default class KindsDetail extends Component {
   @service token;
-  @service system;
   @service eventStream;
   @service router;
   @service notifications;
@@ -79,11 +78,7 @@ export default class KindsDetail extends Component {
   @action
   async saved() {
     this.editing = false;
-    await this.load(this.region);
-  }
-
-  get region() {
-    return this.system.activeRegion || '';
+    await this.load();
   }
 
   get id() {
@@ -171,10 +166,10 @@ export default class KindsDetail extends Component {
       .join('\n');
   }
 
-  async load(region) {
+  async load() {
     try {
       this.kind = (
-        await getKind(this.token, region, this.args.group, this.args.kind)
+        await getKind(this.token, this.args.group, this.args.kind)
       ).body;
       this.loadError = null;
     } catch (e) {
@@ -187,10 +182,10 @@ export default class KindsDetail extends Component {
     }
     if (!this.kind) return;
     const [count, releases] = await Promise.all([
-      listObjects(this.token, region, this.args.group, this.args.kind, '*')
+      listObjects(this.token, this.args.group, this.args.kind, '*')
         .then((r) => (r.body || []).length)
         .catch(() => null),
-      listReleases(this.token, region, '*')
+      listReleases(this.token, '*')
         .then((r) => r.body)
         .catch(() => []),
     ]);
@@ -218,7 +213,6 @@ export default class KindsDetail extends Component {
     try {
       const { body } = await approveWebhook(
         this.token,
-        this.region,
         this.args.group,
         this.args.kind,
         webhook.Name,
@@ -233,7 +227,7 @@ export default class KindsDetail extends Component {
           : 'It is called for the writes it reviews from now on.',
         color: 'success',
       });
-      await this.load(this.region);
+      await this.load();
     } catch (e) {
       this.approvalError =
         e.status === 403
@@ -260,12 +254,7 @@ export default class KindsDetail extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      await deleteKind(
-        this.token,
-        this.region,
-        this.args.group,
-        this.args.kind
-      );
+      await deleteKind(this.token, this.args.group, this.args.kind);
       this.deleting = false;
       this.notifications.add({
         title: `Type definition ${this.id} deleted`,
@@ -282,17 +271,16 @@ export default class KindsDetail extends Component {
     }
   }
 
-  setup = modifier((element, [region, id]) => {
-    waitForPromise(Promise.resolve().then(() => this.load(region)));
+  setup = modifier((element, [id]) => {
+    waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${id}`],
-      region,
       namespace: '*',
       onEvents: (events) => {
         // only changes of the kind itself (key group/Kind), not its objects
-        if (events.some((e) => e.Key === id)) waitForPromise(this.load(region));
+        if (events.some((e) => e.Key === id)) waitForPromise(this.load());
       },
-      onResync: () => this.load(region),
+      onResync: () => this.load(),
     });
     return () => unsubscribe();
   });

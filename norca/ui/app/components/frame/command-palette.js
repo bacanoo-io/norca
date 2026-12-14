@@ -88,27 +88,14 @@ export default class FrameCommandPalette extends Component {
       },
     ];
 
-    const regions = this.system.shouldShowRegions
-      ? [
-          {
-            id: 'region-*',
-            section: 'Regions',
-            label: 'All regions',
-            icon: 'world',
-            run: () => this.frame.selectRegion('*'),
-          },
-          ...(this.system.regions || [])
-            .slice()
-            .sort()
-            .map((region) => ({
-              id: `region-${region}`,
-              section: 'Regions',
-              label: `Switch to ${region}`,
-              icon: 'world',
-              run: () => this.frame.selectRegion(region),
-            })),
-        ]
-      : [];
+    // The UIs of the other regions (ui.region_urls), in the same tab.
+    const regions = (this.system.regionLinks || []).map(({ region, url }) => ({
+      id: `region-${region}`,
+      section: 'Regions',
+      label: `Open the UI of ${region}`,
+      icon: 'world',
+      run: () => window.location.assign(url),
+    }));
 
     return [...pages, ...actions, ...regions];
   }

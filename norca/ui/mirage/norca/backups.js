@@ -147,20 +147,17 @@ function newId(index) {
   )}Z-${index}`;
 }
 
-function regionName(request) {
-  return request.queryParams.region || 'global';
-}
+// The region of the agent: every region is its own cluster.
+const REGION = 'global';
 
 export default function registerBackupRoutes(server) {
   server.get('/operator/backups', function ({ db }, request) {
-    const region = request.queryParams.region;
     const all = collection(db, 'norcaBackups')
-      .where((r) => !region || !r.Region || r.Region === region)
       .map(publicRecord)
       .sort((a, b) => (a.ID < b.ID ? 1 : -1));
     const schedules = collection(db, 'norcaBackupSchedules');
     const schedule = plain(
-      schedules.findBy({ Region: region || 'global' }) || schedules[0]
+      schedules.findBy({ Region: REGION }) || schedules[0]
     ) || {
       Enabled: false,
       Interval: 0,
@@ -189,7 +186,7 @@ export default function registerBackupRoutes(server) {
     const created = backups.insert({
       ...(template ? plain(template) : {}),
       ID: id,
-      Region: regionName(request),
+      Region: REGION,
       Trigger: 'manual',
       Status: 'complete',
       StatusDescription: '',
@@ -429,7 +426,7 @@ export default function registerBackupRoutes(server) {
       });
       const preview = {
         BackupID: r.ID,
-        Region: r.Region || regionName(request),
+        Region: r.Region || REGION,
         BackupIndex: r.RaftIndex,
         CurrentIndex: current?.RaftIndex || 0,
         Counts: counts,
@@ -444,7 +441,7 @@ export default function registerBackupRoutes(server) {
       };
       if (payload.DryRun)
         return json({ Restore: null, Results: null, Preview: preview });
-      const region = r.Region || regionName(request);
+      const region = r.Region || REGION;
       if (payload.Confirm !== region)
         return error(
           400,

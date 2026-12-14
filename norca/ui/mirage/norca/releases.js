@@ -13,12 +13,10 @@ import { collection, body, plain, error, json, inNamespace } from './util';
 
 function find(db, request) {
   const namespace = request.queryParams.namespace || 'default';
-  const region = request.queryParams.region;
   return collection(db, 'norcaReleases').where(
     (r) =>
       r.Name === request.params.name &&
-      (r.Namespace || 'default') === namespace &&
-      (!region || !r.Region || r.Region === region)
+      (r.Namespace || 'default') === namespace
   )[0];
 }
 
@@ -31,7 +29,6 @@ function view(r) {
 export default function registerReleaseRoutes(server) {
   server.get('/releases', function ({ db }, request) {
     const namespace = request.queryParams.namespace || 'default';
-    const region = request.queryParams.region;
     const prefix = request.queryParams.prefix || '';
     // owner: <kind>/<namespace>/<name> of the stack that owns a release.
     const owner = request.queryParams.owner || '';
@@ -48,8 +45,7 @@ export default function registerReleaseRoutes(server) {
           (r) =>
             inNamespace(r, namespace) &&
             r.Name.startsWith(prefix) &&
-            (!owner || ownedBy(r) === owner) &&
-            (!region || !r.Region || r.Region === region)
+            (!owner || ownedBy(r) === owner)
         )
         .map(view)
     );

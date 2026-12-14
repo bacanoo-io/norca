@@ -7,8 +7,8 @@ import { withParams } from 'nomad-ui/utils/dashboard-data';
 
 // Requests of the pages of the new feature areas (backups, quotas,
 // packages, objects, ...). They go through the token service's raw request
-// with an explicit ?region= (a page can show another region than the
-// active one) and return the decoded body with the X-Nomad-Index.
+// to the region of the agent and return the decoded body with the
+// X-Nomad-Index.
 
 export class ApiError extends Error {
   constructor(message, status, body) {
@@ -53,7 +53,7 @@ export function errorMessage(error) {
  * Sends a request and decodes the JSON answer.
  *
  *   const { body, index } = await apiRequest(this.token, '/v1/backups', {
- *     params: { region: 'eu' },
+ *     params: { namespace: 'default' },
  *   });
  *   await apiRequest(this.token, '/v1/backup', { method: 'PUT', data: {...} });
  *

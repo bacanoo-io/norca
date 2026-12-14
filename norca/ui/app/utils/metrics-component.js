@@ -73,13 +73,12 @@ export default class MetricsComponent extends Component {
     this.load.perform();
   }
 
-  // fetch reads /v1/metrics/<path> (of @serverId, in @region when given) and
+  // fetch reads /v1/metrics/<path> (of @serverId when given) and
   // notes the retention of the answer.
   async fetch(path, params = {}) {
     const response = await fetchMetrics(this.token, path, {
       ...params,
       server_id: this.serverId,
-      region: this.args.region,
     });
     if (this.serverId) {
       if (response && response.Enabled && response.Retention > 0) {

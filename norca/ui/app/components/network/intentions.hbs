@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-intentions {{this.setup this.region this.namespace}}>
+<div data-test-intentions {{this.setup this.namespace}}>
   {{#if this.isLoading}}
     <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the intentions" /></Ui::Card>
   {{else if this.error}}

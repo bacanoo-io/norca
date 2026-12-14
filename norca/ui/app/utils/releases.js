@@ -50,68 +50,64 @@ function path(name, suffix = '') {
   return `/v1/release/${encodeURIComponent(name)}${suffix}`;
 }
 
-export async function listReleases(token, region, namespace) {
+export async function listReleases(token, namespace) {
   const r = await apiRequest(token, '/v1/releases', {
-    params: { region, namespace },
+    params: { namespace },
   });
   return { ...r, body: normalize(r.body || []) };
 }
 
-export async function getRelease(token, region, namespace, name) {
+export async function getRelease(token, namespace, name) {
   const r = await apiRequest(token, path(name), {
-    params: { region, namespace },
+    params: { namespace },
   });
   return { ...r, body: normalize(r.body) };
 }
 
-export async function releaseHistory(token, region, namespace, name) {
+export async function releaseHistory(token, namespace, name) {
   const r = await apiRequest(token, path(name, '/history'), {
-    params: { region, namespace },
+    params: { namespace },
   });
   return { ...r, body: normalize(r.body || []) };
 }
 
-export async function releaseEvents(token, region, namespace, name) {
+export async function releaseEvents(token, namespace, name) {
   return apiRequest(
     token,
     `/v1/object/${RELEASE_KIND}/${encodeURIComponent(name)}/events`,
-    { params: { region, namespace } }
+    { params: { namespace } }
   );
 }
 
-export async function rollbackRelease(token, region, namespace, name, data) {
+export async function rollbackRelease(token, namespace, name, data) {
   const r = await apiRequest(token, path(name, '/rollback'), {
     method: 'POST',
-    params: { region, namespace },
+    params: { namespace },
     data,
   });
   return { ...r, body: normalize(r.body) };
 }
 
-export async function testRelease(token, region, namespace, name) {
+export async function testRelease(token, namespace, name) {
   const r = await apiRequest(token, path(name, '/test'), {
     method: 'POST',
-    params: { region, namespace },
+    params: { namespace },
   });
   return { ...r, body: normalize(r.body) };
 }
 
-export async function checkDrift(token, region, namespace, name) {
+export async function checkDrift(token, namespace, name) {
   const r = await apiRequest(token, path(name, '/drift'), {
     method: 'POST',
-    params: { region, namespace },
+    params: { namespace },
   });
   return { ...r, body: normalize(r.body) };
 }
 
-export function uninstallRelease(token, region, namespace, name, noHooks) {
+export function uninstallRelease(token, namespace, name, noHooks) {
   return apiRequest(token, path(name), {
     method: 'DELETE',
-    params: {
-      region,
-      namespace,
-      no_hooks: noHooks ? 'true' : undefined,
-    },
+    params: { namespace, no_hooks: noHooks ? 'true' : undefined },
   });
 }
 

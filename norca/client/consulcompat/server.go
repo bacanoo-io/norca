@@ -310,8 +310,6 @@ func (s *Server) writeError(w http.ResponseWriter, err error) {
 		code, msg = http.StatusForbidden, "Permission denied"
 	case strings.Contains(msg, structs.ErrTokenNotFound.Error()):
 		code, msg = http.StatusForbidden, "ACL not found"
-	case strings.Contains(msg, "No path to region"):
-		msg = "No path to datacenter"
 	}
 	http.Error(w, msg, code)
 }

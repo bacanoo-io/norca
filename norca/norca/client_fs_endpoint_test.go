@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	codec "github.com/hashicorp/go-msgpack/codec"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1152,147 +1153,49 @@ OUTER:
 	}
 }
 
-func TestClientFS_Streaming_Remote_Region(t *testing.T) {
+// FileSystem.Stream and FileSystem.Logs refuse a request for another
+// region: every region is its own cluster.
+func TestClientFS_OtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
-	require := require.New(t)
 
-	// Start a server and client
 	s1, cleanupS1 := TestServer(t, nil)
 	defer cleanupS1()
-	s2, cleanupS2 := TestServer(t, func(c *Config) {
-		c.Region = "two"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
 
-	c, cleanupC := client.TestClient(t, func(c *config.Config) {
-		c.Servers = []string{s2.config.RPCAddr.String()}
-		c.Region = "two"
-	})
-	defer cleanupC()
+	for _, tc := range []struct {
+		method string
+		req    any
+	}{
+		{"FileSystem.Stream", &cstructs.FsStreamRequest{
+			AllocID:      uuid.Generate(),
+			Path:         "alloc/logs/web.stdout.0",
+			Origin:       "start",
+			QueryOptions: structs.QueryOptions{Region: "two"},
+		}},
+		{"FileSystem.Logs", &cstructs.FsLogsRequest{
+			AllocID:      uuid.Generate(),
+			Task:         "web",
+			LogType:      "stdout",
+			Origin:       "start",
+			QueryOptions: structs.QueryOptions{Region: "two"},
+		}},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			handler, err := s1.StreamingRpcHandler(tc.method)
+			must.NoError(t, err)
+			p1, p2 := net.Pipe()
+			defer p1.Close()
+			defer p2.Close()
+			go handler(p2)
 
-	// Force an allocation onto the node
-	expected := "Hello from the other side"
-	a := mock.Alloc()
-	a.Job.Type = structs.JobTypeBatch
-	a.NodeID = c.NodeID()
-	a.Job.TaskGroups[0].Count = 1
-	a.Job.TaskGroups[0].Tasks[0] = &structs.Task{
-		Name:   "web",
-		Driver: "mock_driver",
-		Config: map[string]interface{}{
-			"run_for":       "2s",
-			"stdout_string": expected,
-		},
-		LogConfig: structs.DefaultLogConfig(),
-		Resources: &structs.Resources{
-			CPU:      500,
-			MemoryMB: 256,
-		},
-	}
-
-	// Wait for the client to connect
-	testutil.WaitForResult(func() (bool, error) {
-		nodes := s2.connectedNodes()
-		return len(nodes) == 1, nil
-	}, func(err error) {
-		t.Fatalf("should have a client")
-	})
-
-	// Upsert the allocation
-	state2 := s2.State()
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
-
-	// Wait for the client to run the allocation
-	testutil.WaitForResult(func() (bool, error) {
-		alloc, err := state2.AllocByID(nil, a.ID)
-		if err != nil {
-			return false, err
-		}
-		if alloc == nil {
-			return false, fmt.Errorf("unknown alloc")
-		}
-		if alloc.ClientStatus != structs.AllocClientStatusComplete {
-			return false, fmt.Errorf("alloc client status: %v", alloc.ClientStatus)
-		}
-
-		return true, nil
-	}, func(err error) {
-		t.Fatalf("Alloc on node %q not finished: %v", c.NodeID(), err)
-	})
-
-	// Force remove the connection locally in case it exists
-	s1.nodeConnsLock.Lock()
-	delete(s1.nodeConns, c.NodeID())
-	s1.nodeConnsLock.Unlock()
-
-	// Make the request
-	req := &cstructs.FsStreamRequest{
-		AllocID:      a.ID,
-		Path:         "alloc/logs/web.stdout.0",
-		Origin:       "start",
-		PlainText:    true,
-		QueryOptions: structs.QueryOptions{Region: "two"},
-	}
-
-	// Get the handler
-	handler, err := s1.StreamingRpcHandler("FileSystem.Stream")
-	require.Nil(err)
-
-	// Create a pipe
-	p1, p2 := net.Pipe()
-	defer p1.Close()
-	defer p2.Close()
-
-	errCh := make(chan error)
-	streamMsg := make(chan *cstructs.StreamErrWrapper)
-
-	// Start the handler
-	go handler(p2)
-
-	// Start the decoder
-	go func() {
-		decoder := codec.NewDecoder(p1, structs.MsgpackHandle)
-		for {
+			must.NoError(t, codec.NewEncoder(p1, structs.MsgpackHandle).Encode(tc.req))
 			var msg cstructs.StreamErrWrapper
-			if err := decoder.Decode(&msg); err != nil {
-				if err == io.EOF || strings.Contains(err.Error(), "closed") {
-					return
-				}
-				errCh <- fmt.Errorf("error decoding: %v", err)
-			}
-
-			streamMsg <- &msg
-		}
-	}()
-
-	// Send the request
-	encoder := codec.NewEncoder(p1, structs.MsgpackHandle)
-	require.Nil(encoder.Encode(req))
-
-	timeout := time.After(3 * time.Second)
-	received := ""
-OUTER:
-	for {
-		select {
-		case <-timeout:
-			t.Fatal("timeout")
-		case err := <-errCh:
-			t.Fatal(err)
-		case msg := <-streamMsg:
-			if msg.Error != nil {
-				t.Fatalf("Got error: %v", msg.Error.Error())
-			}
-
-			// Add the payload
-			received += string(msg.Payload)
-			if received == expected {
-				break OUTER
-			}
-		}
+			must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&msg))
+			must.NotNil(t, msg.Error)
+			must.StrContains(t, msg.Error.Error(), structs.RegionNotServedMsg("two"))
+			must.NotNil(t, msg.Error.Code)
+			must.Eq(t, int64(400), *msg.Error.Code)
+		})
 	}
 }
 
@@ -1924,151 +1827,6 @@ func TestClientFS_Logs_Remote_Server(t *testing.T) {
 		Origin:       "start",
 		PlainText:    true,
 		QueryOptions: structs.QueryOptions{Region: "global"},
-	}
-
-	// Get the handler
-	handler, err := s1.StreamingRpcHandler("FileSystem.Logs")
-	require.Nil(err)
-
-	// Create a pipe
-	p1, p2 := net.Pipe()
-	defer p1.Close()
-	defer p2.Close()
-
-	errCh := make(chan error)
-	streamMsg := make(chan *cstructs.StreamErrWrapper)
-
-	// Start the handler
-	go handler(p2)
-
-	// Start the decoder
-	go func() {
-		decoder := codec.NewDecoder(p1, structs.MsgpackHandle)
-		for {
-			var msg cstructs.StreamErrWrapper
-			if err := decoder.Decode(&msg); err != nil {
-				if err == io.EOF || strings.Contains(err.Error(), "closed") {
-					return
-				}
-				errCh <- fmt.Errorf("error decoding: %v", err)
-			}
-
-			streamMsg <- &msg
-		}
-	}()
-
-	// Send the request
-	encoder := codec.NewEncoder(p1, structs.MsgpackHandle)
-	require.Nil(encoder.Encode(req))
-
-	timeout := time.After(3 * time.Second)
-	received := ""
-OUTER:
-	for {
-		select {
-		case <-timeout:
-			t.Fatal("timeout")
-		case err := <-errCh:
-			t.Fatal(err)
-		case msg := <-streamMsg:
-			if msg.Error != nil {
-				t.Fatalf("Got error: %v", msg.Error.Error())
-			}
-
-			// Add the payload
-			received += string(msg.Payload)
-			if received == expected {
-				break OUTER
-			}
-		}
-	}
-}
-
-func TestClientFS_Logs_Remote_Region(t *testing.T) {
-	ci.Parallel(t)
-	require := require.New(t)
-
-	// Start a server and client
-	s1, cleanupS1 := TestServer(t, nil)
-	defer cleanupS1()
-	s2, cleanupS2 := TestServer(t, func(c *Config) {
-		c.Region = "two"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-
-	c, cleanup := client.TestClient(t, func(c *config.Config) {
-		c.Servers = []string{s2.config.RPCAddr.String()}
-		c.Region = "two"
-	})
-	defer cleanup()
-
-	// Force an allocation onto the node
-	expected := "Hello from the other side"
-	a := mock.Alloc()
-	a.Job.Type = structs.JobTypeBatch
-	a.NodeID = c.NodeID()
-	a.Job.TaskGroups[0].Count = 1
-	a.Job.TaskGroups[0].Tasks[0] = &structs.Task{
-		Name:   "web",
-		Driver: "mock_driver",
-		Config: map[string]interface{}{
-			"run_for":       "2s",
-			"stdout_string": expected,
-		},
-		LogConfig: structs.DefaultLogConfig(),
-		Resources: &structs.Resources{
-			CPU:      500,
-			MemoryMB: 256,
-		},
-	}
-
-	// Wait for the client to connect
-	testutil.WaitForResult(func() (bool, error) {
-		nodes := s2.connectedNodes()
-		return len(nodes) == 1, nil
-	}, func(err error) {
-		t.Fatalf("should have a client")
-	})
-
-	// Upsert the allocation
-	state2 := s2.State()
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
-
-	// Wait for the client to run the allocation
-	testutil.WaitForResult(func() (bool, error) {
-		alloc, err := state2.AllocByID(nil, a.ID)
-		if err != nil {
-			return false, err
-		}
-		if alloc == nil {
-			return false, fmt.Errorf("unknown alloc")
-		}
-		if alloc.ClientStatus != structs.AllocClientStatusComplete {
-			return false, fmt.Errorf("alloc client status: %v", alloc.ClientStatus)
-		}
-
-		return true, nil
-	}, func(err error) {
-		t.Fatalf("Alloc on node %q not finished: %v", c.NodeID(), err)
-	})
-
-	// Force remove the connection locally in case it exists
-	s1.nodeConnsLock.Lock()
-	delete(s1.nodeConns, c.NodeID())
-	s1.nodeConnsLock.Unlock()
-
-	// Make the request
-	req := &cstructs.FsLogsRequest{
-		AllocID:      a.ID,
-		Task:         a.Job.TaskGroups[0].Tasks[0].Name,
-		LogType:      "stdout",
-		Origin:       "start",
-		PlainText:    true,
-		QueryOptions: structs.QueryOptions{Region: "two"},
 	}
 
 	// Get the handler

@@ -19,7 +19,6 @@ import classic from 'ember-classic-decorator';
 @tagName('')
 export default class File extends Component {
   @service token;
-  @service system;
 
   allocation = null;
   taskState = null;
@@ -60,19 +59,10 @@ export default class File extends Component {
   isStreaming = false;
 
   @computed('allocation.id', 'taskState.name', 'file')
-  get catUrlWithoutRegion() {
+  get catUrl() {
     const taskUrlPrefix = this.taskState ? `${this.taskState.name}/` : '';
     const encodedPath = encodeURIComponent(`${taskUrlPrefix}${this.file}`);
     return `/v1/client/fs/cat/${this.allocation.id}?path=${encodedPath}`;
-  }
-
-  @computed('catUrlWithoutRegion', 'system.{activeRegion,shouldIncludeRegion}')
-  get catUrl() {
-    let apiPath = this.catUrlWithoutRegion;
-    if (this.system.shouldIncludeRegion) {
-      apiPath += `&region=${this.system.activeRegion}`;
-    }
-    return apiPath;
   }
 
   @computed('isLarge', 'mode')
@@ -187,7 +177,7 @@ export default class File extends Component {
 
     try {
       const response = await RSVP.race([
-        this.token.authorizedRequest(this.catUrlWithoutRegion),
+        this.token.authorizedRequest(this.catUrl),
         timeout(timing),
       ]);
 

@@ -2,8 +2,8 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-quotas {{this.live this.scopedRegions}}>
-  <Ui::PageHeader @pretitle="Capacity" @title="Quotas" @subtitle={{this.scopeLabel}}>
+<div data-test-quotas {{this.live}}>
+  <Ui::PageHeader @pretitle="Capacity" @title="Quotas">
     <:actions>
       {{#if this.canWrite}}
         <Ui::Button @variant="primary" @icon="plus" @route="quotas.new" data-test-new-quota>New quota</Ui::Button>
@@ -19,9 +19,9 @@
         <Ui::EmptyState @icon="lock" @title="Not permitted" @message="Your token cannot read quotas. Ask for a policy with quota { policy = &quot;read&quot; }." data-test-quotas-forbidden />
       </Ui::Card>
     {{else}}
-      {{#each this.errors as |r|}}
-        <Ui::Alert @tone="danger" @title="The quotas of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-      {{/each}}
+      {{#if this.error}}
+        <Ui::Alert @tone="danger" @title="The quotas could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+      {{/if}}
 
       {{#if this.cards.length}}
         <div class="row row-cards mb-3">
@@ -47,8 +47,8 @@
         <Ui::Card class="mb-3">
           <Ui::EmptyState
             @icon="chart-pie"
-            @title="No quotas in {{this.scopeLabel}}"
-            @message="A quota limits CPU, memory, allocations and Variables per region. Create one, then set it as the quota of a namespace."
+            @title="No quotas"
+            @message="A quota limits CPU, memory, allocations and Variables in the region. Create one, then set it as the quota of a namespace."
             data-test-quotas-empty
           >
             {{#if this.canWrite}}<Ui::Button @variant="primary" @icon="plus" @route="quotas.new">New quota</Ui::Button>{{/if}}
@@ -58,7 +58,7 @@
 
       {{#if this.specsWithoutLimit.length}}
         <p class="text-secondary small" data-test-quotas-without-limit>
-          Without a limit in {{if this.isAllRegions "these regions" "this region"}}: {{join ", " this.specsWithoutLimit}}.
+          Without a limit in this region: {{join ", " this.specsWithoutLimit}}.
         </p>
       {{/if}}
 
@@ -72,7 +72,6 @@
           as |e|
         >
           <td><LinkTo @route="jobs.job.index" @model={{e.jobRouteId}}>{{e.JobID}}</LinkTo></td>
-          {{#if this.isAllRegions}}<td><span class="norca-region">{{e.region}}</span></td>{{/if}}
           <td><LinkTo @route="quotas.quota" @model={{e.QuotaLimitReached}}>{{e.QuotaLimitReached}}</LinkTo></td>
           <td data-test-blocked-dimensions>{{e.dimensionText}}</td>
           <td>{{if e.since (moment-from-now e.since) "–"}}</td>

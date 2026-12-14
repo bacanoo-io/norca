@@ -7,10 +7,8 @@
 import Service, { inject as service } from '@ember/service';
 import { computed } from '@ember/object';
 import { tracked } from '@glimmer/tracking';
-import { waitForPromise } from '@ember/test-waiters';
 import { getOwner } from '@ember/application';
 import { task, timeout } from 'ember-concurrency';
-import queryString from 'query-string';
 import fetch from 'nomad-ui/utils/fetch';
 import classic from 'ember-classic-decorator';
 import moment from 'moment';
@@ -21,7 +19,6 @@ const EXPIRY_NOTIFICATION_TITLE = 'Your access is about to expire';
 @classic
 export default class TokenService extends Service {
   @service store;
-  @service system;
   @service router;
   @service notifications;
 
@@ -64,110 +61,40 @@ export default class TokenService extends Service {
     }
   }
 
-  // Whether the last token lookup failed for another reason than an
-  // answer about the token (not found, expired, ACLs off): a network or
-  // server error, after which the records held stay.
-  selfTokenFetchFailed = false;
-
   @task(function* () {
     const TokenAdapter = getOwner(this).lookup('adapter:token');
-    this.selfTokenFetchFailed = false;
     try {
       var token = yield TokenAdapter.findSelf();
       this.secret = token.secret;
       return token;
     } catch (e) {
       const errors = e.errors ? e.errors.mapBy('detail') : [];
-      let answered = false;
       if (errors.find((error) => error === 'ACL support disabled')) {
         this.set('aclEnabled', false);
-        answered = true;
       }
       if (errors.find((error) => error === 'ACL token not found')) {
         this.set('tokenNotFound', true);
-        answered = true;
       }
-      if (errors.find((error) => error === 'ACL token expired')) {
-        answered = true;
-      }
-      this.selfTokenFetchFailed = !answered;
       return null;
     }
   })
   fetchSelfToken;
 
-  // What stands for the fetched token and policies: the records a region
-  // switch put back into the store (keepACLRecords), or no token and no
-  // policies after reset(); undefined while the fetched ones are current.
-  @tracked restoredSelfToken = undefined;
-  @tracked restoredPolicies = undefined;
-  restoredRecords = [];
+  // What stands for the fetched token and policies after reset(): no token
+  // and no policies; undefined while the fetched ones are current.
+  @tracked clearedSelfToken = undefined;
+  @tracked clearedPolicies = undefined;
 
-  @computed('fetchSelfToken.lastSuccessful.value', 'restoredSelfToken')
+  @computed('fetchSelfToken.lastSuccessful.value', 'clearedSelfToken')
   get selfToken() {
-    if (this.restoredSelfToken !== undefined) return this.restoredSelfToken;
+    if (this.clearedSelfToken !== undefined) return this.clearedSelfToken;
     return this.fetchSelfToken.lastSuccessful?.value;
   }
 
-  @computed('fetchSelfTokenPolicies.lastSuccessful.value', 'restoredPolicies')
+  @computed('fetchSelfTokenPolicies.lastSuccessful.value', 'clearedPolicies')
   get selfTokenPolicies() {
-    if (this.restoredPolicies !== undefined) return this.restoredPolicies;
+    if (this.clearedPolicies !== undefined) return this.clearedPolicies;
     return this.fetchSelfTokenPolicies.lastSuccessful?.value;
-  }
-
-  // A region switch empties the store (utils/region-store) and pushes the
-  // signed-in token, its roles and its policies back at once: from then on
-  // they are these new records, until revalidateSelfToken (started by the
-  // switch) has fetched them from the new region. An undefined argument
-  // keeps what the tasks fetched. `records` are all the records pushed
-  // back; the ones the new region no longer has are unloaded after the
-  // revalidation.
-  keepACLRecords(selfToken, policies, records = []) {
-    this.restoredSelfToken = selfToken;
-    this.restoredPolicies = policies;
-    this.restoredRecords = records;
-  }
-
-  // After a region switch: fetches the token and its policies again, now
-  // from the new region (the store adds the active region). A token the
-  // region does not know (a local token of another region) is dropped like
-  // on a full load: the sign-in page follows. A request that fails keeps
-  // the records held, so the actions do not blink or disappear.
-  revalidateSelfToken() {
-    // Without ACLs there is no token to fetch.
-    if (!this.aclEnabled) return Promise.resolve();
-    return waitForPromise(
-      this.fetchSelfTokenAndPolicies
-        .perform({ keepOnFailure: true })
-        .then(() => {
-          if (this.needsSignIn) this.router.transitionTo('login');
-        })
-        .catch(() => {})
-    );
-  }
-
-  // The restored records that are not the token, one of its roles or one
-  // of its policies any more (deleted, or no longer granted) leave the
-  // store.
-  pruneRestoredRecords() {
-    const records = this.restoredRecords;
-    this.restoredRecords = [];
-    if (!records.length) return;
-    const keep = new Set();
-    const token = this.selfToken;
-    if (token) {
-      keep.add(token);
-      token
-        .hasMany('roles')
-        .ids()
-        .forEach((id) => keep.add(this.store.peekRecord('role', id)));
-    }
-    (this.selfTokenPolicies || []).forEach((policy) => keep.add(policy));
-    for (const record of records) {
-      if (!keep.has(record) && !record.isDestroyed && !record.isDestroying) {
-        record.unloadRecord();
-      }
-    }
   }
 
   async exchangeOneTimeToken(oneTimeToken) {
@@ -177,46 +104,30 @@ export default class TokenService extends Service {
     this.secret = token.secret;
   }
 
-  // Whether the last policy lookup failed (a network or server error, or a
-  // 403): the policies it returned are then not all of the token's.
-  policiesFetchFailed = false;
-
-  // The held policies the last lookup found deleted (404) and unloaded.
-  policiesGone = [];
-
-  // Loads the records of the IDs one by one, from the server (records kept
-  // across a region switch may be out of date). A 404 is an answer: the
-  // server keeps the name of a deleted policy (or role) on the tokens and
-  // roles that use it and skips it when it resolves the token, so the UI
-  // drops it too and unloads a copy it held. Any other error marks the
-  // lookup as failed.
+  // Loads the records of the IDs one by one, from the server. A 404 is an
+  // answer: the server keeps the name of a deleted policy (or role) on the
+  // tokens and roles that use it and skips it when it resolves the token,
+  // so the UI drops it too and unloads a copy it held.
   async reloadEach(type, ids) {
     const results = await Promise.allSettled(
       ids.map((id) => this.store.findRecord(type, id, { reload: true }))
     );
     const records = [];
-    const gone = [];
-    let failed = false;
     results.forEach((result, i) => {
       if (result.status === 'fulfilled') {
         records.push(result.value);
       } else if (codesForError(result.reason).includes('404')) {
         const held = this.store.peekRecord(type, ids[i]);
         if (held && !held.isDestroyed && !held.isDestroying) {
-          gone.push(held);
           held.unloadRecord();
         }
-      } else {
-        failed = true;
       }
     });
-    return { records, gone, failed };
+    return { records };
   }
 
   // The token's policies and its roles' policies, each fetched once.
   @task(function* () {
-    this.policiesFetchFailed = false;
-    this.policiesGone = [];
     const token = this.selfToken;
     if (token) {
       const roles = yield this.reloadEach('role', token.hasMany('roles').ids());
@@ -227,54 +138,28 @@ export default class TokenService extends Service {
         ]),
       ];
       const policies = yield this.reloadEach('policy', policyIds);
-      this.policiesFetchFailed = roles.failed || policies.failed;
-      this.policiesGone = policies.gone;
       return policies.records;
     }
     const anonymous = yield this.reloadEach('policy', ['anonymous']);
-    this.policiesFetchFailed = anonymous.failed;
-    this.policiesGone = anonymous.gone;
     return anonymous.records;
   })
   fetchSelfTokenPolicies;
 
-  // Fetched again, the records of the tasks are current: the ones a region
-  // switch restored are dropped once their replacement is there. With
-  // keepOnFailure (the revalidation after a region switch) a request that
-  // fails keeps the restored ones. Restartable: a newer fetch (a region
-  // switch during a sign-in) cancels the older one, which would otherwise
-  // finish with the records the switch unloaded.
+  // Fetched again, the records of the tasks are current: what reset() set
+  // in their place is dropped. Restartable: a newer fetch (a sign-in during
+  // a running one) cancels the older one.
   @task({ restartable: true })
-  *fetchSelfTokenAndPolicies({ keepOnFailure = false } = {}) {
-    const restored =
-      this.restoredSelfToken !== undefined ||
-      this.restoredPolicies !== undefined;
+  *fetchSelfTokenAndPolicies() {
     yield this.fetchSelfToken.perform();
-    if (keepOnFailure && restored && this.selfTokenFetchFailed) return;
-    this.restoredSelfToken = undefined;
+    this.clearedSelfToken = undefined;
     this.kickoffTokenTTLMonitoring();
     if (this.aclEnabled) {
       yield this.fetchSelfTokenPolicies.perform();
-      if (keepOnFailure && restored && this.policiesFetchFailed) {
-        // The policies held stay, but not the ones found deleted.
-        const gone = new Set(this.policiesGone);
-        if (this.restoredPolicies && gone.size) {
-          this.restoredPolicies = this.restoredPolicies.filter(
-            (policy) => !gone.has(policy)
-          );
-        }
-        return;
-      }
     }
-    this.restoredPolicies = undefined;
-    this.pruneRestoredRecords();
+    this.clearedPolicies = undefined;
   }
 
   // All non Ember Data requests should go through authorizedRequest.
-  // However, the request that gets regions falls into that category.
-  // This authorizedRawRequest is necessary in order to fetch data
-  // with the guarantee of a token but without the automatic region
-  // param since the region cannot be known at this point.
   authorizedRawRequest(url, options = {}) {
     const credentials = 'include';
     const headers = {};
@@ -288,13 +173,6 @@ export default class TokenService extends Service {
   }
 
   authorizedRequest(url, options) {
-    if (this.get('system.shouldIncludeRegion')) {
-      const region = this.get('system.activeRegion');
-      if (region && url.indexOf('region=') === -1) {
-        url = addParams(url, { region });
-      }
-    }
-
     return this.authorizedRawRequest(url, options);
   }
 
@@ -302,9 +180,8 @@ export default class TokenService extends Service {
   // before the task state below is reset (the sign-in page right after a
   // sign-out), until the next fetch.
   reset() {
-    this.restoredSelfToken = null;
-    this.restoredPolicies = [];
-    this.restoredRecords = [];
+    this.clearedSelfToken = null;
+    this.clearedPolicies = [];
     this.fetchSelfToken.cancelAll({ resetState: true });
     this.fetchSelfTokenPolicies.cancelAll({ resetState: true });
     this.fetchSelfTokenAndPolicies.cancelAll({ resetState: true });
@@ -370,10 +247,4 @@ export default class TokenService extends Service {
     }
   })
   monitorTokenTime;
-}
-
-function addParams(url, params) {
-  const paramsStr = queryString.stringify(params);
-  const delimiter = url.includes('?') ? '&' : '?';
-  return `${url}${delimiter}${paramsStr}`;
 }

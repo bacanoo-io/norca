@@ -116,14 +116,13 @@ module('Unit | Utility | generate-exec-url', function (hooks) {
     );
   });
 
-  test('it includes job namespace and region when they exist', function (assert) {
+  test('it includes the job namespace when it exists', function (assert) {
     generateExecUrl(this.router, {
       job: {
         namespace: {
           name: 'a-namespace',
         },
         plainId: 'job-name',
-        region: 'a-region',
       },
       allocation: {
         shortId: 'id',
@@ -140,7 +139,6 @@ module('Unit | Utility | generate-exec-url', function (hooks) {
           queryParams: {
             allocation: 'id',
             namespace: 'a-namespace',
-            region: 'a-region',
           },
         }
       )

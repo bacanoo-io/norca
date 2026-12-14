@@ -39,7 +39,6 @@ const TABS = [
  */
 export default class BackupsDetail extends Component {
   @service token;
-  @service system;
   @service router;
   @service eventStream;
   @service abilities;
@@ -57,10 +56,6 @@ export default class BackupsDetail extends Component {
   @tracked deleteError = null;
   @tracked download = null;
   @tracked isLinking = false;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get canWrite() {
     return this.abilities.can('write backup');
@@ -99,7 +94,7 @@ export default class BackupsDetail extends Component {
     const b = this.backup;
     if (!b) return [];
     return [
-      { title: 'Region', value: b.Region || this.region || 'local' },
+      { title: 'Region', value: b.Region || '–' },
       { title: 'Trigger', value: TRIGGER_LABELS[b.Trigger] || b.Trigger },
       {
         title: 'Started',
@@ -169,16 +164,12 @@ export default class BackupsDetail extends Component {
 
   async load() {
     try {
-      const { body, index } = await getBackup(
-        this.token,
-        this.region,
-        this.args.backupId
-      );
+      const { body, index } = await getBackup(this.token, this.args.backupId);
       this.backup = body;
       this.loadError = null;
       this.notFound = false;
       try {
-        const restores = await listRestores(this.token, this.region);
+        const restores = await listRestores(this.token);
         this.restores = (restores.body || []).filter(
           (r) => r.BackupID === this.args.backupId
         );
@@ -195,11 +186,10 @@ export default class BackupsDetail extends Component {
     }
   }
 
-  live = modifier((element, [backupId, region]) => {
+  live = modifier((element, [backupId]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['Backup'],
-      region,
       onEvents: (events) => {
         const relevant = events.some(
           (e) => e.Key === backupId || e.Payload?.Restore?.BackupID === backupId
@@ -221,12 +211,9 @@ export default class BackupsDetail extends Component {
     this.isPinning = true;
     this.actionError = null;
     try {
-      const { body } = await updateBackup(
-        this.token,
-        this.region,
-        this.backup.ID,
-        { Pinned: !this.backup.Pinned }
-      );
+      const { body } = await updateBackup(this.token, this.backup.ID, {
+        Pinned: !this.backup.Pinned,
+      });
       this.backup = body;
     } catch (e) {
       this.actionError = errorMessage(e);
@@ -251,7 +238,7 @@ export default class BackupsDetail extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      await deleteBackup(this.token, this.region, this.backup.ID);
+      await deleteBackup(this.token, this.backup.ID);
       this.notifications.add({
         title: `Backup ${this.backup.ID} deleted`,
         color: 'success',
@@ -270,11 +257,7 @@ export default class BackupsDetail extends Component {
     this.isLinking = true;
     this.actionError = null;
     try {
-      const { body } = await downloadURL(
-        this.token,
-        this.region,
-        this.backup.ID
-      );
+      const { body } = await downloadURL(this.token, this.backup.ID);
       this.download = body;
     } catch (e) {
       this.actionError = errorMessage(e);

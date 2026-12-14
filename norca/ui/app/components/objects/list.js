@@ -29,7 +29,6 @@ import { allowsObject } from 'nomad-ui/utils/norca-acl';
  */
 export default class ObjectsList extends Component {
   @service token;
-  @service system;
   @service frame;
   @service eventStream;
   @service router;
@@ -78,10 +77,6 @@ export default class ObjectsList extends Component {
   @tracked objectsLoading = false;
   @tracked error = null;
   @tracked objectsError = null;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
@@ -165,12 +160,12 @@ export default class ObjectsList extends Component {
   get scopeLabel() {
     const ns =
       this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${this.region || 'Local region'}, ${ns}`;
+    return ns;
   }
 
-  async loadKinds(region) {
+  async loadKinds() {
     try {
-      this.kinds = (await listKinds(this.token, region)).body || [];
+      this.kinds = (await listKinds(this.token)).body || [];
       this.error = null;
     } catch (e) {
       this.error =
@@ -189,7 +184,6 @@ export default class ObjectsList extends Component {
     try {
       const { body, index } = await listObjects(
         this.token,
-        this.region,
         k.Group,
         k.Kind,
         this.namespace
@@ -209,8 +203,8 @@ export default class ObjectsList extends Component {
     }
   }
 
-  setup = modifier((element, [region]) => {
-    waitForPromise(Promise.resolve().then(() => this.loadKinds(region)));
+  setup = modifier(() => {
+    waitForPromise(Promise.resolve().then(() => this.loadKinds()));
   });
 
   objectsLoader = modifier((element, [id, namespace]) => {
@@ -218,7 +212,6 @@ export default class ObjectsList extends Component {
     waitForPromise(Promise.resolve().then(() => this.loadObjects()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`CustomObject:${id}`],
-      region: this.region,
       namespace,
       onEvents: () => waitForPromise(this.loadObjects()),
       onResync: () => this.loadObjects(),

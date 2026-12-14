@@ -32,7 +32,6 @@ import LocalList from 'nomad-ui/utils/local-list';
  */
 export default class SecretsList extends Component {
   @service token;
-  @service system;
   @service frame;
   @service eventStream;
   @service router;
@@ -42,10 +41,6 @@ export default class SecretsList extends Component {
   @tracked isLoading = true;
   @tracked error = null;
   @tracked creating = false;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
@@ -67,7 +62,7 @@ export default class SecretsList extends Component {
   get scopeLabel() {
     const ns =
       this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${this.region || 'Local region'}, ${ns}`;
+    return ns;
   }
 
   list = new LocalList({
@@ -121,11 +116,7 @@ export default class SecretsList extends Component {
 
   async load() {
     try {
-      const { body, index } = await listSecrets(
-        this.token,
-        this.region,
-        this.namespace
-      );
+      const { body, index } = await listSecrets(this.token, this.namespace);
       this.secrets = body || [];
       this.error = null;
       return index;
@@ -156,7 +147,7 @@ export default class SecretsList extends Component {
     });
   }
 
-  setup = modifier((element, [region, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribers = [];
     // The Secret topic carries metadata only; it is subscribed for tokens
@@ -166,7 +157,6 @@ export default class SecretsList extends Component {
       unsubscribers.push(
         this.eventStream.subscribe({
           topics: ['Secret'],
-          region,
           namespace,
           onEvents: () => waitForPromise(this.load()),
           onResync: () => this.load(),
@@ -177,7 +167,6 @@ export default class SecretsList extends Component {
       unsubscribers.push(
         this.eventStream.subscribe({
           topics: ['SecretAccess'],
-          region,
           namespace,
           replay: true,
           onEvents: (events) => {

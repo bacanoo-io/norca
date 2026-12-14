@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-restore-request {{this.live @restoreId this.region}}>
+<div data-test-restore-request {{this.live @restoreId}}>
   <Ui::PageHeader @pretitle="Backups" @title={{if (eq this.restore.Mode "full") "Full restore request" "Restore"}}>
     <:subtitle>
       <span class="font-monospace">{{@restoreId}}</span>

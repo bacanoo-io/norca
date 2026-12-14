@@ -28,15 +28,7 @@ const formatter = new Intl.NumberFormat(window.navigator.locale || 'en', {
 @classic
 export default class TopologyControllers extends Controller.extend(Searchable) {
   @service userSettings;
-  @service system;
   @service router;
-
-  @computed('system.{shouldShowRegions,activeRegion}')
-  get scopeLabel() {
-    return this.system.shouldShowRegions && this.system.activeRegion
-      ? `Region ${this.system.activeRegion}`
-      : '';
-  }
 
   @computed('activeNode', 'activeAllocation')
   get infoPanelTitle() {

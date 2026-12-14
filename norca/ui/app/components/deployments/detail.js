@@ -26,17 +26,12 @@ import { formatNs } from 'nomad-ui/utils/scaling';
  */
 export default class DeploymentsDetail extends Component {
   @service token;
-  @service system;
   @service eventStream;
 
   @tracked deployment = null;
   @tracked allocations = [];
   @tracked isLoading = true;
   @tracked loadError = null;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get jobRouteId() {
     const d = this.deployment;
@@ -86,21 +81,12 @@ export default class DeploymentsDetail extends Component {
 
   async load() {
     try {
-      const { body } = await getDeployment(
-        this.token,
-        this.region,
-        this.args.deploymentId
-      );
+      const { body } = await getDeployment(this.token, this.args.deploymentId);
       this.deployment = body;
       try {
         this.allocations =
-          (
-            await deploymentAllocations(
-              this.token,
-              this.region,
-              this.args.deploymentId
-            )
-          ).body || [];
+          (await deploymentAllocations(this.token, this.args.deploymentId))
+            .body || [];
       } catch (e) {
         this.allocations = [];
       }
@@ -120,11 +106,10 @@ export default class DeploymentsDetail extends Component {
     return this.load();
   }
 
-  setup = modifier((element, [id, region]) => {
+  setup = modifier((element, [id]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`Deployment:${id}`],
-      region,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),
     });

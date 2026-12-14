@@ -35,7 +35,7 @@ export default class AgentMonitor extends Component {
   isStreaming = true;
   logger = null;
 
-  @computed('client.id', 'level', 'server.{id,region}')
+  @computed('client.id', 'level', 'server.id')
   get monitorParams() {
     assert(
       'Provide a client OR a server to AgentMonitor, not both.',
@@ -45,16 +45,10 @@ export default class AgentMonitor extends Component {
     const type = this.server ? 'server_id' : 'client_id';
     const id = this.server ? this.server.id : this.client && this.client.id;
 
-    const params = {
+    return {
       log_level: this.level,
       [type]: id,
     };
-
-    if (this.server) {
-      params.region = this.server.region;
-    }
-
-    return params;
   }
 
   get id() {

@@ -16,17 +16,22 @@ type QuotaInspectCommand struct {
 	Meta
 }
 
+// inspectedQuota is a quota specification with its usage in the region:
+// every region is its own cluster and keeps the usage of its own limits.
 type inspectedQuota struct {
-	Spec     *api.QuotaSpec
-	Usages   map[string]*api.QuotaUsage
-	Failures map[string]string `json:"UsageLookupErrors"`
+	Spec  *api.QuotaSpec
+	Usage *api.QuotaUsage
+
+	// UsageLookupError is the error of the lookup of the usage, if any.
+	UsageLookupError string `json:",omitempty"`
 }
 
 func (c *QuotaInspectCommand) Help() string {
 	helpText := `
 Usage: norca quota inspect [options] <quota>
 
-  Inspect is used to view raw information about a particular quota.
+  Inspect is used to view raw information about a particular quota, with its
+  usage in the region.
 
   If ACLs are enabled, this command requires a token with the 'quota:read'
   capability.
@@ -118,18 +123,12 @@ func (c *QuotaInspectCommand) Run(args []string) int {
 		return 0
 	}
 
-	// Get the quota usages
-	usages, failures := quotaUsages(spec, quotas)
-
-	failuresConverted := make(map[string]string, len(failures))
-	for r, e := range failures {
-		failuresConverted[r] = e.Error()
-	}
-
-	data := &inspectedQuota{
-		Spec:     spec,
-		Usages:   usages,
-		Failures: failuresConverted,
+	// Get the quota usage of the region
+	data := &inspectedQuota{Spec: spec}
+	if usage, _, err := quotas.Usage(spec.Name, nil); err != nil {
+		data.UsageLookupError = err.Error()
+	} else {
+		data.Usage = usage
 	}
 
 	ftr := JSONFormat{}

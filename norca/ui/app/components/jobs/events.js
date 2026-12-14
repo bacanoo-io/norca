@@ -34,7 +34,7 @@ export default class JobsEvents extends Component {
   }
 
   get streamState() {
-    return this.eventStream.stateFor(this.job.region || '', this.namespace);
+    return this.eventStream.stateFor(this.namespace);
   }
 
   get isEnabled() {
@@ -70,7 +70,6 @@ export default class JobsEvents extends Component {
     const id = this.job.plainId;
     const unsubscribe = this.eventStream.subscribe({
       topics: TOPICS.map((t) => `${t}:${id}`),
-      region: this.job.region || '',
       namespace: this.namespace,
       replay: true,
       onEvents: (events) => {

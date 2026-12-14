@@ -32,49 +32,34 @@ export function validItemKey(key) {
   return new RegExp(SECRET_ITEM_KEY_PATTERN).test(key || '');
 }
 
-export function listSecrets(token, region, namespace, prefix) {
+export function listSecrets(token, namespace, prefix) {
   return apiRequest(token, '/v1/secrets', {
-    params: {
-      region,
-      namespace: namespace || '*',
-      prefix: prefix || undefined,
-    },
+    params: { namespace: namespace || '*', prefix: prefix || undefined },
   });
 }
 
-export function getSecretMetadata(token, region, namespace, path) {
+export function getSecretMetadata(token, namespace, path) {
   return apiRequest(token, secretURL(path), {
-    params: { region, namespace, metadata: 'true' },
+    params: { namespace, metadata: 'true' },
   });
 }
 
 // The value of a version (0: the current one). Audited by the leader.
-export function readSecret(token, region, namespace, path, version) {
+export function readSecret(token, namespace, path, version) {
   return apiRequest(token, secretURL(path), {
-    params: {
-      region,
-      namespace,
-      version: version ? String(version) : undefined,
-    },
+    params: { namespace, version: version ? String(version) : undefined },
   });
 }
 
 // Writes a new version (items) and/or the metadata (meta). cas makes the
 // write conditional: the secret's ModifyIndex, or 0 for a new secret.
-export function writeSecret(
-  token,
-  region,
-  namespace,
-  path,
-  { items, meta, cas }
-) {
+export function writeSecret(token, namespace, path, { items, meta, cas }) {
   const data = {};
   if (items) data.Items = items;
   if (meta) data.Meta = meta;
   return apiRequest(token, secretURL(path), {
     method: 'PUT',
     params: {
-      region,
       namespace,
       cas: cas === undefined || cas === null ? undefined : String(cas),
     },
@@ -86,7 +71,6 @@ export function writeSecret(
 // undelete act on the current version and destroy removes the secret.
 export function secretVersionsOp(
   token,
-  region,
   namespace,
   path,
   op,
@@ -97,7 +81,6 @@ export function secretVersionsOp(
   return apiRequest(token, secretURL(path, suffix), {
     method,
     params: {
-      region,
       namespace,
       versions: versions?.length ? versions.join(',') : undefined,
       cas: cas === undefined || cas === null ? undefined : String(cas),
@@ -105,8 +88,8 @@ export function secretVersionsOp(
   });
 }
 
-export function sealStatus(token, region) {
-  return apiRequest(token, '/v1/operator/seal', { params: { region } });
+export function sealStatus(token) {
+  return apiRequest(token, '/v1/operator/seal');
 }
 
 // The user metadata of a secret (the SecretMeta part of the API object).
@@ -271,16 +254,16 @@ export function jobSecretReferences(job, path) {
 // At most this many jobs of the namespace are read to find references.
 export const JOB_SCAN_LIMIT = 50;
 
-export async function findReferencingJobs(token, region, namespace, path) {
+export async function findReferencingJobs(token, namespace, path) {
   const { body: stubs } = await apiRequest(token, '/v1/jobs', {
-    params: { region, namespace },
+    params: { namespace },
   });
   const list = (stubs || []).filter((j) => !j.ParentID);
   const scanned = list.slice(0, JOB_SCAN_LIMIT);
   const jobs = await Promise.all(
     scanned.map((stub) =>
       apiRequest(token, `/v1/job/${encodeURIComponent(stub.ID)}`, {
-        params: { region, namespace: stub.Namespace || namespace },
+        params: { namespace: stub.Namespace || namespace },
       })
         .then((r) => r.body)
         .catch(() => null)

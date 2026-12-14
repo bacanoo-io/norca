@@ -28,9 +28,9 @@ func (s *Server) isLocalServer(id string) bool {
 
 // findServer returns a server of the region by ID, Serf name, or node name.
 func (s *Server) findServer(id string) (*serverParts, error) {
-	target, err := s.getServer(s.Region(), id)
+	target, err := s.getServer(id)
 	if err != nil {
-		if alt, err2 := s.getServer(s.Region(), id+"."+s.Region()); err2 == nil {
+		if alt, err2 := s.getServer(id + "." + s.Region()); err2 == nil {
 			return alt, nil
 		}
 	}
@@ -42,8 +42,7 @@ func (s *Server) findServer(id string) (*serverParts, error) {
 func (op *Operator) SealStatus(args *structs.SealStatusRequest, reply *structs.SealStatusResponse) error {
 	authErr := op.srv.Authenticate(op.ctx, args)
 	if region := args.RequestRegion(); region != op.srv.Region() {
-		args.SetForwarded()
-		return op.srv.forwardRegion(region, "Operator.SealStatus", args, reply)
+		return structs.NewErrRegionNotServed(region)
 	}
 	op.srv.MeasureRPCRate("operator", structs.RateMetricRead, args)
 	if authErr != nil {
@@ -71,8 +70,8 @@ func (op *Operator) SealStatus(args *structs.SealStatusRequest, reply *structs.S
 	reply.Servers = []*structs.ServerSealStatus{op.srv.seal.status()}
 	if args.ServerID == "" {
 		op.srv.peerLock.RLock()
-		peers := make([]*serverParts, 0, len(op.srv.peers[op.srv.Region()]))
-		for _, p := range op.srv.peers[op.srv.Region()] {
+		peers := make([]*serverParts, 0, len(op.srv.localPeers))
+		for _, p := range op.srv.localPeers {
 			if !op.srv.isLocalServer(p.ID) {
 				peers = append(peers, p.Copy())
 			}
@@ -109,8 +108,7 @@ func (op *Operator) SealStatus(args *structs.SealStatusRequest, reply *structs.S
 func (op *Operator) SealUnseal(args *structs.SealUnsealRequest, reply *structs.SealUnsealResponse) (retErr error) {
 	authErr := op.srv.Authenticate(op.ctx, args)
 	if region := args.RequestRegion(); region != op.srv.Region() {
-		args.SetForwarded()
-		return op.srv.forwardRegion(region, "Operator.SealUnseal", args, reply)
+		return structs.NewErrRegionNotServed(region)
 	}
 	audit := op.srv.auditCall("Operator.SealUnseal", args)
 	defer audit.done(&retErr)
@@ -245,7 +243,7 @@ func (op *Operator) sealRewrapReporter(args *structs.SealRewrapDoneRequest) erro
 	// true, over the connection this server makes to the address that
 	// server has in Serf: neither the address nor the certificate of the
 	// sender is taken for it.
-	target, err := op.srv.getServer(op.srv.Region(), args.ServerID)
+	target, err := op.srv.getServer(args.ServerID)
 	if err != nil || target.ID != args.ServerID {
 		op.logger.Warn("rewrap report refused: the server it names is not reachable to confirm it",
 			"rewrap_id", args.RewrapID, "server_id", args.ServerID, "error", err)

@@ -17,9 +17,9 @@ module('Integration | Component | Metrics store status', function (hooks) {
   hooks.beforeEach(function () {
     this.server = startMirage(this.owner);
     this.servers = [
-      { name: 'server-1.global', region: 'global' },
-      { name: 'server-2.global', region: 'global' },
-      { name: 'server-3.global', region: 'global' },
+      { name: 'server-1.global' },
+      { name: 'server-2.global' },
+      { name: 'server-3.global' },
     ];
   });
 
@@ -53,8 +53,7 @@ module('Integration | Component | Metrics store status', function (hooks) {
     assert.ok(
       urls.some(
         (url) =>
-          url.includes('server_id=server-2.global') &&
-          url.includes('region=global')
+          url.includes('server_id=server-2.global') && !url.includes('region=')
       ),
       'each server is read by server_id'
     );

@@ -554,18 +554,9 @@ func TestOperator_SnapshotSave(t *testing.T) {
 	})
 	defer cleanupRS()
 
-	remoteRegionServer, cleanupRRS := TestServer(t, func(c *Config) {
-		c.Region = "two"
-		c.DevMode = false
-		c.DataDir = path.Join(dir, "remote_region_server")
-	})
-	defer cleanupRRS()
-
 	TestJoin(t, server1, server2)
-	TestJoin(t, server1, remoteRegionServer)
 	testutil.WaitForLeader(t, server1.RPC)
 	testutil.WaitForLeader(t, server2.RPC)
-	testutil.WaitForLeader(t, remoteRegionServer.RPC)
 
 	leader, nonLeader := server1, server2
 	if server2.IsLeader() {
@@ -579,7 +570,6 @@ func TestOperator_SnapshotSave(t *testing.T) {
 	}{
 		{"leader", leader},
 		{"non_leader", nonLeader},
-		{"remote_region", remoteRegionServer},
 	}
 
 	for _, c := range cases {
@@ -637,6 +627,25 @@ func TestOperator_SnapshotSave(t *testing.T) {
 			require.Equal(t, index, meta.Index)
 		})
 	}
+
+	// A snapshot of another region is refused: every region is its own
+	// cluster.
+	t.Run("other_region", func(t *testing.T) {
+		handler, err := leader.StreamingRpcHandler("Operator.SnapshotSave")
+		require.NoError(t, err)
+		p1, p2 := net.Pipe()
+		defer p1.Close()
+		defer p2.Close()
+		go handler(p2)
+
+		var req structs.SnapshotSaveRequest
+		req.Region = "two"
+		require.NoError(t, codec.NewEncoder(p1, structs.MsgpackHandle).Encode(&req))
+		var resp structs.SnapshotSaveResponse
+		require.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&resp))
+		require.Equal(t, 400, resp.ErrorCode)
+		require.Equal(t, structs.RegionNotServedMsg("two"), resp.ErrorMsg)
+	})
 }
 
 func TestOperator_SnapshotSave_ACL(t *testing.T) {
@@ -716,7 +725,7 @@ func TestOperator_SnapshotSave_ACL(t *testing.T) {
 func TestOperator_SnapshotRestore(t *testing.T) {
 	ci.Parallel(t)
 
-	targets := []string{"leader", "non_leader", "remote_region"}
+	targets := []string{"leader", "non_leader"}
 
 	for _, c := range targets {
 		t.Run(c, func(t *testing.T) {
@@ -803,18 +812,9 @@ func testRestoreSnapshot(t *testing.T, req *structs.SnapshotRestoreRequest, snap
 	})
 	defer cleanupRS()
 
-	remoteRegionServer, cleanupRRS := TestServer(t, func(c *Config) {
-		c.Region = "two"
-		c.DevMode = false
-		c.DataDir = path.Join(dir, "remote_region_server")
-	})
-	defer cleanupRRS()
-
 	TestJoin(t, server1, server2)
-	TestJoin(t, server1, remoteRegionServer)
 	testutil.WaitForLeader(t, server1.RPC)
 	testutil.WaitForLeader(t, server2.RPC)
-	testutil.WaitForLeader(t, remoteRegionServer.RPC)
 
 	leader, nonLeader := server1, server2
 	if server2.IsLeader() {
@@ -823,9 +823,8 @@ func testRestoreSnapshot(t *testing.T, req *structs.SnapshotRestoreRequest, snap
 
 	/////////  Actually run query now
 	mapping := map[string]*Server{
-		"leader":        leader,
-		"non_leader":    nonLeader,
-		"remote_region": remoteRegionServer,
+		"leader":     leader,
+		"non_leader": nonLeader,
 	}
 
 	server := mapping[target]

@@ -2,8 +2,8 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 
-  The header of the job page: position, name and status, the region,
-  namespace, type and owner, and the job's actions.
+  The header of the job page: position, name and status, the namespace,
+  type and owner, and the job's actions.
 ~}}
 <Ui::PageHeader @breadcrumbs={{this.breadcrumbs}} data-test-job-header>
   <:title>
@@ -22,9 +22,6 @@
   </:title>
   <:subtitle>
     <span class="d-inline-flex flex-wrap align-items-center gap-3">
-      {{#if this.region}}
-        <span data-test-job-region><span class="visually-hidden">Region </span><span class="norca-region">{{this.region}}</span></span>
-      {{/if}}
       {{#if this.system.shouldShowNamespaces}}
         <span data-test-job-namespace>Namespace {{@job.namespace.name}}</span>
       {{/if}}

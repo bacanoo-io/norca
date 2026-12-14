@@ -488,11 +488,11 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 			"the stack %s is of the namespace %q: send the request in that namespace", st.Name(), st.Namespace())
 	}
 
-	// A stack that names another region is refused: rigger.region would not
-	// be true here.
-	if region := s.Region(); st.Region() != region {
-		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"the stack %s is of the region %q, these servers of %q: send the request to that region", st.Name(), st.Region(), region)
+	// A stack that names another region is refused before any plan, with
+	// the error of every request for another region: every region is its
+	// own cluster, and rigger.region would not be true here.
+	if st.Region() != s.Region() {
+		return nil, nil, nil, structs.NewErrRegionNotServed(st.Region())
 	}
 
 	var values rigger.Values

@@ -53,7 +53,7 @@ function immediateScheduler(limit = 5) {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 module('Unit | Util | event-stream-connection', function () {
-  test('buildStreamURL encodes topics, index, exact, region and namespace', function (assert) {
+  test('buildStreamURL encodes topics, index, exact and namespace', function (assert) {
     assert.strictEqual(
       buildStreamURL({ topics: ['Job', 'Deployment:web'], index: 0 }),
       '/v1/event/stream?topic=Job&topic=Deployment%3Aweb'
@@ -63,10 +63,9 @@ module('Unit | Util | event-stream-connection', function () {
         topics: ['Job'],
         index: 12,
         exact: true,
-        region: 'eu',
         namespace: '*',
       }),
-      '/v1/event/stream?topic=Job&index=12&exact=true&region=eu&namespace=*'
+      '/v1/event/stream?topic=Job&index=12&exact=true&namespace=*'
     );
     assert.strictEqual(
       buildStreamURL({ topics: ['Job'], index: 0, exact: true }),
@@ -101,7 +100,7 @@ module('Unit | Util | event-stream-connection', function () {
     const batches = [];
     const connection = new EventStreamConnection({
       topics: ['Job'],
-      region: 'eu',
+      namespace: 'web',
       request,
       onBatch: (b) => batches.push(b.Index),
       schedule: immediateScheduler(1),
@@ -117,12 +116,12 @@ module('Unit | Util | event-stream-connection', function () {
     );
     assert.strictEqual(
       calls[0],
-      '/v1/event/stream?topic=Job&region=eu',
+      '/v1/event/stream?topic=Job&namespace=web',
       'first connect starts at the head'
     );
     assert.strictEqual(
       calls[1],
-      '/v1/event/stream?topic=Job&index=8&exact=true&region=eu',
+      '/v1/event/stream?topic=Job&index=8&exact=true&namespace=web',
       'reconnect resumes after the last delivered index with exact=true'
     );
   });

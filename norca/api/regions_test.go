@@ -5,15 +5,14 @@
 package api
 
 import (
-	"fmt"
 	"testing"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/api/internal/testutil"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 )
 
+// The regions are the region of the agent only: every region is its own
+// cluster, and a server of another region can't join.
 func TestRegionsList(t *testing.T) {
 	testutil.Parallel(t)
 	c1, s1 := makeClient(t, nil, func(c *testutil.TestServerConfig) {
@@ -26,29 +25,10 @@ func TestRegionsList(t *testing.T) {
 	})
 	defer s2.Stop()
 
-	// Join the servers
 	_, err := c2.Agent().Join(s1.SerfAddr)
-	must.NoError(t, err)
+	must.ErrorContains(t, err, "every region is its own cluster")
 
-	f := func() error {
-		regions, err := c1.Regions().List()
-		if err != nil {
-			return fmt.Errorf("failed to get regions: %w", err)
-		}
-		if n := len(regions); n != 2 {
-			return fmt.Errorf("expected 2 regions, got %d", n)
-		}
-		if regions[0] != "regionA" {
-			return fmt.Errorf("unexpected first region, got: %s", regions[0])
-		}
-		if regions[1] != "regionB" {
-			return fmt.Errorf("unexpected second region, got: %s", regions[1])
-		}
-		return nil
-	}
-	must.Wait(t, wait.InitialSuccess(
-		wait.ErrorFunc(f),
-		wait.Timeout(10*time.Second),
-		wait.Gap(1*time.Second),
-	))
+	regions, err := c1.Regions().List()
+	must.NoError(t, err)
+	must.Eq(t, []string{"regionA"}, regions)
 }

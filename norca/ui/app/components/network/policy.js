@@ -27,7 +27,6 @@ import {
  */
 export default class NetworkPolicy extends Component {
   @service token;
-  @service system;
   @service router;
   @service notifications;
 
@@ -38,10 +37,6 @@ export default class NetworkPolicy extends Component {
   @tracked confirming = false;
   @tracked isDeleting = false;
   @tracked deleteError = null;
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get ref() {
     return {
@@ -107,8 +102,8 @@ export default class NetworkPolicy extends Component {
   async load() {
     try {
       const [policy, status] = await Promise.all([
-        getPolicy(this.token, this.region, this.ref),
-        policyStatus(this.token, this.region, this.ref).catch(() => ({
+        getPolicy(this.token, this.ref),
+        policyStatus(this.token, this.ref).catch(() => ({
           body: [],
         })),
       ]);
@@ -142,7 +137,7 @@ export default class NetworkPolicy extends Component {
     this.isDeleting = true;
     this.deleteError = null;
     try {
-      await deletePolicy(this.token, this.region, this.ref);
+      await deletePolicy(this.token, this.ref);
       this.notifications.add({
         title: `Network policy ${this.args.name} deleted`,
         color: 'success',

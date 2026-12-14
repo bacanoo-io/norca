@@ -25,7 +25,6 @@ import (
 const (
 	forwardLeader = "leader"
 	forwardServer = "server"
-	forwardRegion = "region"
 	forwardClient = "client"
 )
 
@@ -46,7 +45,7 @@ type forwardSpan struct {
 }
 
 // startForward starts the span of forwarding method with args to a leader,
-// a server, a region or a client. The zero forwardSpan (no tracing, no
+// a server or a client. The zero forwardSpan (no tracing, no
 // traceparent in args) does nothing.
 func (s *Server) startForward(how, method string, args any) forwardSpan {
 	tracing := s.config.Tracing

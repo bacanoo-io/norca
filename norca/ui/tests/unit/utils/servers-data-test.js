@@ -65,7 +65,7 @@ module('Unit | Utility | servers-data', function () {
     assert.false(raft.byAddress['10.0.0.2:4647'].Voter);
   });
 
-  test('fetchRegionServers summarizes a region, without the Raft peers when they are forbidden', async function (assert) {
+  test('fetchRegionServers summarizes the region, without the Raft peers when they are forbidden', async function (assert) {
     const urls = [];
     const request = (url) => {
       urls.push(url);
@@ -74,50 +74,27 @@ module('Unit | Utility | servers-data', function () {
       return respond(403, null);
     };
 
-    const summary = await fetchRegionServers(request, {
-      region: 'eu-west',
-      members,
-    });
+    const summary = await fetchRegionServers(request, { members });
 
-    assert.deepEqual(urls, [
-      '/v1/status/leader?region=eu-west',
-      '/v1/operator/raft/configuration?region=eu-west',
-    ]);
+    assert.deepEqual(
+      urls,
+      ['/v1/status/leader', '/v1/operator/raft/configuration'],
+      'the requests name no region'
+    );
     assert.ok(summary.reachable);
     assert.equal(summary.leaderName, 'srv-1');
-    assert.equal(summary.servers.total, 2, 'only the members of the region');
-    assert.equal(summary.servers.alive, 1);
+    assert.equal(summary.servers.total, 3, 'every member the agent knows');
+    assert.equal(summary.servers.alive, 2);
     assert.equal(summary.raft, null);
     assert.ok(summary.raftForbidden);
   });
 
   test('fetchRegionServers marks a region that does not answer as unreachable', async function (assert) {
     const summary = await fetchRegionServers(() => respond(500, null), {
-      region: 'us-east',
       members,
     });
     assert.notOk(summary.reachable);
     assert.ok(summary.error);
-    assert.equal(summary.servers.total, 1);
-  });
-
-  test('fetchRegionServers sends no region query param when queryRegion is null', async function (assert) {
-    const urls = [];
-    const request = (url) => {
-      urls.push(url);
-      return respond(200, url.startsWith('/v1/status/leader') ? '' : null);
-    };
-
-    const summary = await fetchRegionServers(request, {
-      region: 'eu-west',
-      members,
-      queryRegion: null,
-    });
-
-    assert.deepEqual(urls, [
-      '/v1/status/leader',
-      '/v1/operator/raft/configuration',
-    ]);
-    assert.equal(summary.region, 'eu-west');
+    assert.equal(summary.servers.total, 3);
   });
 });

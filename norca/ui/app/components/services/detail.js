@@ -20,16 +20,16 @@ import {
 const ROLES = ['startup', 'readiness', 'liveness'];
 
 /**
- * A service: its instances per region in scope with address, allocation,
+ * A service: its instances with address, allocation,
  * the startup, readiness and liveness checks, whether discovery returns
  * them, and the intentions that name the service.
  */
 export default class ServicesDetail extends Component {
   @service token;
-  @service frame;
   @service eventStream;
 
-  @tracked regions = [];
+  @tracked rawInstances = [];
+  @tracked error = null;
   @tracked intentions = [];
   @tracked isLoading = true;
 
@@ -37,52 +37,37 @@ export default class ServicesDetail extends Component {
     return this.args.namespace || 'default';
   }
 
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
-
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
-  get columns() {
-    const columns = [{ key: 'instance', label: 'Instance' }];
-    if (this.isAllRegions) columns.push({ key: 'region', label: 'Region' });
-    columns.push(
-      { key: 'address', label: 'Address' },
-      ...ROLES.map((r) => ({ key: r, label: r[0].toUpperCase() + r.slice(1) })),
-      { key: 'health', label: 'Health' },
-      { key: 'discovery', label: 'In discovery' }
-    );
-    return columns;
-  }
+  columns = [
+    { key: 'instance', label: 'Instance' },
+    { key: 'address', label: 'Address' },
+    ...ROLES.map((r) => ({ key: r, label: r[0].toUpperCase() + r.slice(1) })),
+    { key: 'health', label: 'Health' },
+    { key: 'discovery', label: 'In discovery' },
+  ];
 
   get instances() {
-    return this.regions.flatMap((r) =>
-      (r.instances || []).map((i) => {
-        const checks = i.Checks || [];
-        return {
-          ...i,
-          region: r.region,
-          shortAlloc: i.AllocID ? i.AllocID.split('-')[0] : '',
-          hostPort: formatHost(i.Address, i.Port) || i.Address || '–',
-          roleChecks: ROLES.map((role) => {
-            const c = checks.filter((x) => x.Role === role);
-            if (!c.length) return null;
-            const bad = c.find((x) => x.Status !== 'passing');
-            return {
-              status: bad ? bad.Status : 'passing',
-              output: (bad || c[0]).Output,
-            };
-          }),
-          discoverable: inDiscovery(i),
-        };
-      })
-    );
+    return this.rawInstances.map((i) => {
+      const checks = i.Checks || [];
+      return {
+        ...i,
+        shortAlloc: i.AllocID ? i.AllocID.split('-')[0] : '',
+        hostPort: formatHost(i.Address, i.Port) || i.Address || '–',
+        roleChecks: ROLES.map((role) => {
+          const c = checks.filter((x) => x.Role === role);
+          if (!c.length) return null;
+          const bad = c.find((x) => x.Status !== 'passing');
+          return {
+            status: bad ? bad.Status : 'passing',
+            output: (bad || c[0]).Output,
+          };
+        }),
+        discoverable: inDiscovery(i),
+      };
+    });
   }
 
   get summary() {
-    return healthSummary(this.regions.flatMap((r) => r.instances || []));
+    return healthSummary(this.rawInstances);
   }
 
   get otherChecks() {
@@ -104,60 +89,45 @@ export default class ServicesDetail extends Component {
   }
 
   async load() {
-    const regions = await Promise.all(
-      this.scopedRegions.map(async (region) => {
-        try {
-          const { body, index } = await serviceInstances(
-            this.token,
-            region,
-            this.args.name,
-            this.namespace
-          );
-          return { region, instances: body || [], index };
-        } catch (e) {
-          return { region, instances: [], error: errorMessage(e) };
-        }
-      })
-    );
+    let instances = [];
+    let error = null;
+    try {
+      instances =
+        (await serviceInstances(this.token, this.args.name, this.namespace))
+          .body || [];
+    } catch (e) {
+      error = errorMessage(e);
+    }
     let intentions = [];
     try {
       intentions =
-        (
-          await listIntentions(
-            this.token,
-            this.scopedRegions[0],
-            this.namespace
-          )
-        ).body || [];
+        (await listIntentions(this.token, this.namespace)).body || [];
     } catch (e) {
       intentions = [];
     }
     if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    this.rawInstances = instances;
+    this.error = error;
     this.intentions = intentions;
     this.isLoading = false;
   }
 
-  setup = modifier((element, [name, regions, namespace]) => {
+  setup = modifier((element, [name, namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: ['Service', 'ServiceIntention'],
-        region,
-        namespace,
-        onEvents: (events) => {
-          if (
-            events.some(
-              (e) =>
-                e.Topic === 'ServiceIntention' ||
-                e.Payload?.Service?.ServiceName === name
-            )
+    return this.eventStream.subscribe({
+      topics: ['Service', 'ServiceIntention'],
+      namespace,
+      onEvents: (events) => {
+        if (
+          events.some(
+            (e) =>
+              e.Topic === 'ServiceIntention' ||
+              e.Payload?.Service?.ServiceName === name
           )
-            waitForPromise(this.load());
-        },
-        onResync: () => this.load(),
-      })
-    );
-    return () => unsubscribers.forEach((u) => u());
+        )
+          waitForPromise(this.load());
+      },
+      onResync: () => this.load(),
+    });
   });
 }

@@ -7,10 +7,11 @@ import Component from '@glimmer/component';
 import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { htmlSafe } from '@ember/template';
-import { ALL_REGIONS, ALL_NAMESPACES } from 'nomad-ui/services/frame';
+import { ALL_NAMESPACES } from 'nomad-ui/services/frame';
 
-// The top bar: command palette, region and namespace scope, notifications
-// from the event stream, color theme, user and token.
+// The top bar: command palette, the links to the UIs of the other regions,
+// namespace scope, notifications from the event stream, color theme, user
+// and token.
 export default class FrameTopbar extends Component {
   @service frame;
   @service system;
@@ -18,27 +19,9 @@ export default class FrameTopbar extends Component {
   @service store;
   @service router;
 
-  get regionOptions() {
-    const regions = (this.system.regions || []).slice().sort();
-    return [
-      { value: ALL_REGIONS, label: 'All regions' },
-      ...regions.map((r) => ({ value: r, label: r })),
-    ];
-  }
-
-  // r 1, r 2, ...: switch to the n-th region (keyboard service).
-  get regionKeyCommands() {
-    const regions = (this.system.regions || []).slice().sort();
-    if (regions.length <= 1) return [];
-    return regions.map((region, i) => ({
-      label: `Switch to ${region} region`,
-      pattern: ['r', `${i + 1}`],
-      action: () => this.frame.selectRegion(region),
-    }));
-  }
-
-  get regionValue() {
-    return this.frame.regionScope;
+  // The region of this UI, shown on the region switcher.
+  get region() {
+    return this.system.agent?.get('config.Region') || 'Region';
   }
 
   get namespaceOptions() {

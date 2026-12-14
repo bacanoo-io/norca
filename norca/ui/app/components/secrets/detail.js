@@ -38,7 +38,6 @@ const time = (ns) =>
  */
 export default class SecretsDetail extends Component {
   @service token;
-  @service system;
   @service eventStream;
   @service router;
   @service notifications;
@@ -59,10 +58,6 @@ export default class SecretsDetail extends Component {
   @tracked references = null;
   @tracked referencesError = null;
   @tracked accesses = [];
-
-  get region() {
-    return this.system.activeRegion || '';
-  }
 
   get namespace() {
     return this.args.namespace || 'default';
@@ -238,7 +233,6 @@ export default class SecretsDetail extends Component {
     try {
       const { body } = await getSecretMetadata(
         this.token,
-        this.region,
         this.namespace,
         this.args.path
       );
@@ -261,7 +255,6 @@ export default class SecretsDetail extends Component {
     try {
       this.references = await findReferencingJobs(
         this.token,
-        this.region,
         this.namespace,
         this.args.path
       );
@@ -375,7 +368,6 @@ export default class SecretsDetail extends Component {
       } else {
         const { body } = await secretVersionsOp(
           this.token,
-          this.region,
           this.namespace,
           s.Path,
           op,
@@ -434,14 +426,12 @@ export default class SecretsDetail extends Component {
     const s = this.secret;
     const { body } = await readSecret(
       this.token,
-      this.region,
       this.namespace,
       s.Path,
       version
     );
     const { body: written } = await writeSecret(
       this.token,
-      this.region,
       this.namespace,
       s.Path,
       { items: body?.Items || {}, cas: s.ModifyIndex }
@@ -453,7 +443,7 @@ export default class SecretsDetail extends Component {
     return secretMeta(this.secret);
   }
 
-  setup = modifier((element, [region, namespace, path]) => {
+  setup = modifier((element, [namespace, path]) => {
     waitForPromise(
       Promise.resolve().then(() =>
         Promise.all([this.load(), this.loadReferences()])
@@ -465,7 +455,6 @@ export default class SecretsDetail extends Component {
       unsubscribers.push(
         this.eventStream.subscribe({
           topics: [`Secret:${path}`],
-          region,
           namespace,
           onEvents: () => waitForPromise(this.load()),
           onResync: () => this.load(),
@@ -476,7 +465,6 @@ export default class SecretsDetail extends Component {
       unsubscribers.push(
         this.eventStream.subscribe({
           topics: ['SecretAccess'],
-          region,
           namespace,
           replay: true,
           onEvents: (events) => {

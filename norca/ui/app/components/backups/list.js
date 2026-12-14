@@ -27,59 +27,35 @@ import LocalList from 'nomad-ui/utils/local-list';
 const POLL_MS = 30000;
 
 /**
- * The backups page: per region in scope, the state of the schedule, the
- * restore requests that wait for approval and the backups, newest first.
+ * The backups page: the state of the schedule, the restore requests that wait for approval and the backups, newest first.
  * Updates from the Backup topic of the event stream.
  */
 export default class BackupsList extends Component {
   @service token;
-  @service frame;
-  @service system;
   @service eventStream;
   @service abilities;
   @service notifications;
 
-  @tracked regions = [];
+  @tracked result = {};
   @tracked isLoading = true;
   @tracked backupNowOpen = false;
   @tracked pinning = null;
   @tracked actionError = null;
 
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
-
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
   get canWrite() {
     return this.abilities.can('write backup');
   }
 
-  get scopeLabel() {
-    return this.isAllRegions
-      ? 'All regions'
-      : this.scopedRegions[0] || 'Local region';
-  }
-
-  get columns() {
-    const columns = [
-      { key: 'ID', label: 'Backup', sortable: true, hideable: false },
-      { key: 'time', label: 'Completed', sortable: true },
-    ];
-    if (this.isAllRegions)
-      columns.push({ key: 'region', label: 'Region', sortable: true });
-    columns.push(
-      { key: 'triggerLabel', label: 'Trigger', sortable: true },
-      { key: 'Status', label: 'Status', sortable: true },
-      { key: 'size', label: 'Size', sortable: true },
-      { key: 'destinations', label: 'Destinations' },
-      { key: 'labels', label: 'Labels' },
-      { key: 'pinned', label: 'Pinned', sortable: true }
-    );
-    return columns;
-  }
+  columns = [
+    { key: 'ID', label: 'Backup', sortable: true, hideable: false },
+    { key: 'time', label: 'Completed', sortable: true },
+    { key: 'triggerLabel', label: 'Trigger', sortable: true },
+    { key: 'Status', label: 'Status', sortable: true },
+    { key: 'size', label: 'Size', sortable: true },
+    { key: 'destinations', label: 'Destinations' },
+    { key: 'labels', label: 'Labels' },
+    { key: 'pinned', label: 'Pinned', sortable: true },
+  ];
 
   // Newest first until the user sorts by another column.
   list = new LocalList({
@@ -92,79 +68,68 @@ export default class BackupsList extends Component {
     return this.list.rows(this.rows);
   }
 
-  get schedules() {
-    return this.regions.map((r) => {
-      const s = r.schedule || {};
-      return {
-        region: r.region,
-        label: r.region || 'Local region',
-        forbidden: r.forbidden,
-        error: r.error,
-        schedule: scheduleLabel(s),
-        enabled: !!s.Enabled,
-        destinations: (s.Destinations || []).join(', '),
-        lastSuccess: isSet(s.LastSuccess) ? s.LastSuccess : null,
-        lastSuccessID: s.LastSuccessID,
-        lastError: s.LastError,
-        nextDue: isSet(s.NextDue) ? s.NextDue : null,
-        overdue: !!s.Overdue,
-      };
-    });
+  get schedule() {
+    const r = this.result;
+    const s = r.schedule || {};
+    return {
+      forbidden: r.forbidden,
+      error: r.error,
+      schedule: scheduleLabel(s),
+      enabled: !!s.Enabled,
+      destinations: (s.Destinations || []).join(', '),
+      lastSuccess: isSet(s.LastSuccess) ? s.LastSuccess : null,
+      lastSuccessID: s.LastSuccessID,
+      lastError: s.LastError,
+      nextDue: isSet(s.NextDue) ? s.NextDue : null,
+      overdue: !!s.Overdue,
+    };
   }
 
-  get warnings() {
-    return this.schedules.filter((s) => s.overdue || s.lastError);
+  get warning() {
+    const s = this.schedule;
+    return s.overdue || s.lastError ? s : null;
   }
 
   get pendingRestores() {
-    return this.regions.flatMap((r) =>
-      (r.restores || [])
-        .filter((x) => x.Status === 'pending')
-        .map((x) => ({ ...x, region: r.region }))
-    );
+    return (this.result.restores || []).filter((x) => x.Status === 'pending');
   }
 
   get recentRestores() {
-    return this.regions
-      .flatMap((r) =>
-        (r.restores || []).map((x) => ({ ...x, region: r.region }))
-      )
+    return (this.result.restores || [])
+      .slice()
       .sort((a, b) => (a.CreateTime < b.CreateTime ? 1 : -1))
       .slice(0, 5)
       .map((x) => ({ ...x, tone: statusTone(x.Status) }));
   }
 
   get rows() {
-    return this.regions.flatMap((r) =>
-      (r.backups || []).map((b) => ({
-        ...b,
-        region: r.region,
-        size: backupSize(b),
-        sizeLabel: formatSize(backupSize(b)),
-        triggerLabel: TRIGGER_LABELS[b.Trigger] || b.Trigger,
-        tone: statusTone(b.Status),
-        time: isSet(b.CompletedAt) ? b.CompletedAt : b.StartedAt,
-        labelList: Object.entries(b.Labels || {}).map(([k, v]) => `${k}=${v}`),
-        labelText: Object.entries(b.Labels || {})
-          .map(([k, v]) => `${k}=${v}`)
-          .join(' '),
-        pinned: b.Pinned ? 1 : 0,
-        destinationList: (b.Destinations || []).map((d) => ({
-          name: d.Name,
-          status: d.Status,
-          tone: statusTone(d.Status),
-          error: d.Error,
-        })),
-      }))
-    );
+    return (this.result.backups || []).map((b) => ({
+      ...b,
+      size: backupSize(b),
+      sizeLabel: formatSize(backupSize(b)),
+      triggerLabel: TRIGGER_LABELS[b.Trigger] || b.Trigger,
+      tone: statusTone(b.Status),
+      time: isSet(b.CompletedAt) ? b.CompletedAt : b.StartedAt,
+      labelList: Object.entries(b.Labels || {}).map(([k, v]) => `${k}=${v}`),
+      labelText: Object.entries(b.Labels || {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join(' '),
+      pinned: b.Pinned ? 1 : 0,
+      destinationList: (b.Destinations || []).map((d) => ({
+        name: d.Name,
+        status: d.Status,
+        tone: statusTone(d.Status),
+        error: d.Error,
+      })),
+    }));
   }
 
   get hasBackups() {
-    return this.regions.some((r) => (r.backups || []).length);
+    return (this.result.backups || []).length > 0;
   }
 
   get emptyMessage() {
-    const s = this.schedules[0];
+    const s = this.schedule;
     if (s?.enabled && s.nextDue) {
       return `No backup yet. The first scheduled backup runs ${new Date(
         s.nextDue
@@ -173,10 +138,10 @@ export default class BackupsList extends Component {
     return 'No backup yet. Configure a schedule in the backup block of the server configuration, or start one manually.';
   }
 
-  async loadRegion(region) {
-    const result = { region, backups: [], schedule: null, restores: [] };
+  async fetch() {
+    const result = { backups: [], schedule: null, restores: [] };
     try {
-      const { body, index } = await listBackups(this.token, region);
+      const { body, index } = await listBackups(this.token);
       result.backups = body?.Backups || [];
       result.schedule = body?.Schedule || null;
       result.index = index;
@@ -186,7 +151,7 @@ export default class BackupsList extends Component {
       return result;
     }
     try {
-      const { body } = await listRestores(this.token, region);
+      const { body } = await listRestores(this.token);
       result.restores = body || [];
     } catch (e) {
       result.restores = [];
@@ -196,42 +161,29 @@ export default class BackupsList extends Component {
 
   @action
   async load() {
-    const regions = await Promise.all(
-      this.scopedRegions.map((r) => this.loadRegion(r))
-    );
-    if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    const result = await this.fetch();
+    if (this.isDestroying || this.isDestroyed) return result;
+    this.result = result;
     this.isLoading = false;
+    return result;
   }
 
-  async refreshRegion(region) {
-    const fresh = await this.loadRegion(region);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    return fresh;
-  }
-
-  live = modifier((element, [regions]) => {
+  live = modifier(() => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: ['Backup'],
-        region,
-        onEvents: () => waitForPromise(this.refreshRegion(region)),
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+    const unsubscribe = this.eventStream.subscribe({
+      topics: ['Backup'],
+      onEvents: () => waitForPromise(this.load()),
+      onResync: async () => (await this.load())?.index || 0,
+    });
     let timer = null;
     if (config.environment !== 'test') {
       timer = setInterval(() => {
-        const open = regions.every(
-          (r) => this.eventStream.stateFor(r, '*') === 'open'
-        );
-        if (!open) waitForPromise(this.load());
+        if (this.eventStream.stateFor('*') !== 'open')
+          waitForPromise(this.load());
       }, POLL_MS);
     }
     return () => {
-      unsubscribers.forEach((u) => u());
+      unsubscribe();
       clearInterval(timer);
     };
   });
@@ -247,9 +199,9 @@ export default class BackupsList extends Component {
   }
 
   @action
-  async backupStarted(region) {
+  async backupStarted() {
     this.backupNowOpen = false;
-    await this.refreshRegion(region);
+    await this.load();
   }
 
   @action
@@ -257,10 +209,10 @@ export default class BackupsList extends Component {
     this.pinning = row.ID;
     this.actionError = null;
     try {
-      await updateBackup(this.token, row.region, row.ID, {
+      await updateBackup(this.token, row.ID, {
         Pinned: !row.Pinned,
       });
-      await this.refreshRegion(row.region);
+      await this.load();
     } catch (e) {
       this.actionError = `Could not ${row.Pinned ? 'unpin' : 'pin'} ${
         row.ID

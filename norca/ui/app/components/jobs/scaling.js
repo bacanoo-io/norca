@@ -179,7 +179,6 @@ export default class JobsScaling extends Component {
     waitForPromise(Promise.resolve().then(() => this.loadPolicies()));
     const unsubscribe = this.eventStream.subscribe({
       topics: [`Scaling:${this.job.plainId}`],
-      region: this.job.region || '',
       namespace: this.namespace,
       onEvents: (events) => {
         const decisions = events

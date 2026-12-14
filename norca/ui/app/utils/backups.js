@@ -171,106 +171,97 @@ export function identityLabel(identity) {
   return identity;
 }
 
-export function listBackups(token, region) {
-  return apiRequest(token, '/v1/operator/backups', { params: { region } });
+export function listBackups(token) {
+  return apiRequest(token, '/v1/operator/backups');
 }
 
-export function getBackup(token, region, id) {
-  return apiRequest(token, `/v1/operator/backup/${encodeURIComponent(id)}`, {
-    params: { region },
-  });
+export function getBackup(token, id) {
+  return apiRequest(token, `/v1/operator/backup/${encodeURIComponent(id)}`);
 }
 
-export function updateBackup(token, region, id, data) {
+export function updateBackup(token, id, data) {
   return apiRequest(token, `/v1/operator/backup/${encodeURIComponent(id)}`, {
     method: 'PUT',
-    params: { region },
     data,
   });
 }
 
-export function deleteBackup(token, region, id) {
+export function deleteBackup(token, id) {
   return apiRequest(token, `/v1/operator/backup/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    params: { region },
   });
 }
 
-export function startBackup(token, region, { labels, pin }) {
+export function startBackup(token, { labels, pin }) {
   return apiRequest(token, '/v1/operator/backups', {
     method: 'POST',
-    params: { region },
     data: { Labels: labels, Pin: !!pin, Detach: true },
   });
 }
 
-export function downloadURL(token, region, id) {
+export function downloadURL(token, id) {
   return apiRequest(
     token,
-    `/v1/operator/backup/${encodeURIComponent(id)}/download-url`,
-    { params: { region } }
+    `/v1/operator/backup/${encodeURIComponent(id)}/download-url`
   );
 }
 
-export function backupContents(token, { region, id, identity, ...params }) {
+export function backupContents(token, { id, identity, ...params }) {
   return apiRequest(
     token,
     `/v1/operator/backup/${encodeURIComponent(id)}/contents`,
     {
       method: 'POST',
-      params: { region, ...params },
+      params,
       data: { AgeIdentity: identity },
     }
   );
 }
 
-export function backupDiff(token, { region, id, identity, ...params }) {
+export function backupDiff(token, { id, identity, ...params }) {
   return apiRequest(
     token,
     `/v1/operator/backup/${encodeURIComponent(id)}/diff`,
     {
       method: 'POST',
-      params: { region, ...params },
+      params,
       data: { AgeIdentity: identity },
     }
   );
 }
 
-export function restoreBackup(token, { region, id, ...data }) {
+export function restoreBackup(token, { id, ...data }) {
   return apiRequest(
     token,
     `/v1/operator/backup/${encodeURIComponent(id)}/restore`,
-    { method: 'POST', params: { region }, data }
+    { method: 'POST', data }
   );
 }
 
-export function listRestores(token, region) {
-  return apiRequest(token, '/v1/operator/backup/restores', {
-    params: { region },
-  });
+export function listRestores(token) {
+  return apiRequest(token, '/v1/operator/backup/restores');
 }
 
-export function getRestore(token, region, id) {
+export function getRestore(token, id) {
   return apiRequest(
     token,
-    `/v1/operator/backup/restore/${encodeURIComponent(id)}`,
-    { params: { region } }
+    `/v1/operator/backup/restore/${encodeURIComponent(id)}`
   );
 }
 
-export function approveRestore(token, region, id, identity) {
+export function approveRestore(token, id, identity) {
   return apiRequest(
     token,
     `/v1/operator/backup/restore/${encodeURIComponent(id)}/approve`,
-    { method: 'POST', params: { region }, data: { AgeIdentity: identity } }
+    { method: 'POST', data: { AgeIdentity: identity } }
   );
 }
 
-export function rejectRestore(token, region, id, reason) {
+export function rejectRestore(token, id, reason) {
   return apiRequest(
     token,
     `/v1/operator/backup/restore/${encodeURIComponent(id)}/reject`,
-    { method: 'POST', params: { region }, data: { Reason: reason || '' } }
+    { method: 'POST', data: { Reason: reason || '' } }
   );
 }
 

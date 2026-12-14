@@ -8,14 +8,12 @@ import { tracked } from '@glimmer/tracking';
 import { inject as service } from '@ember/service';
 import { action } from '@ember/object';
 import { modifier } from 'ember-modifier';
-import { htmlSafe } from '@ember/template';
 import { waitForPromise } from '@ember/test-waiters';
 import config from 'nomad-ui/config/environment';
 import {
   fetchRegionSummary,
   unreachableRegion,
   buildWarnings,
-  totals,
 } from 'nomad-ui/utils/dashboard-data';
 import { summarizeEvent } from 'nomad-ui/utils/event-summary';
 
@@ -24,80 +22,32 @@ const REFRESH_DEBOUNCE_MS = 1000;
 const FALLBACK_POLL_MS = 30000;
 
 /**
- * The overview landing page: the federation strip (one column per region),
- * health numbers, warnings with what to do, deployments in progress and the
- * latest events. It loads the summaries once and then refreshes a region
- * when the event stream reports a change there (debounced); while the stream
- * is not connected it polls.
+ * The overview landing page: health numbers of the region, warnings with
+ * what to do, deployments in progress and the latest events. It loads the
+ * summary once and then refreshes it when the event stream reports a change
+ * (debounced); while the stream is not connected it polls.
  */
 export default class Dashboard extends Component {
   @service token;
-  @service system;
   @service frame;
   @service eventStream;
   @service abilities;
 
-  @tracked summaries = [];
+  @tracked summary = null;
   @tracked isLoading = true;
   @tracked loadedAt = null;
 
-  refreshTimers = new Map();
+  refreshTimer = null;
   pollTimer = null;
-  members = null;
-
-  get regions() {
-    return this.frame.scopedRegions;
-  }
 
   get namespace() {
     return this.frame.namespace;
   }
 
-  get isAllRegions() {
-    return this.regions.length > 1;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.regions[0] || 'Local region';
-    const ns =
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${region}, ${ns}`;
-  }
-
-  get columns() {
-    const all = (this.system.regions || []).slice().sort();
-    return this.summaries.map((summary) => {
-      const position = all.indexOf(summary.region);
-      const s = summary;
-      return {
-        ...s,
-        colorIndex: (position < 0 ? 0 : position % 6) + 1,
-        label: s.region || 'Local region',
-        failedTotal: s.allocations.failed + s.allocations.lost,
-        healthy:
-          !s.error &&
-          !!s.leader &&
-          s.servers.alive === s.servers.total &&
-          !s.clients.down &&
-          !s.seal?.sealed &&
-          !s.seal?.needsRecovery,
-        allocationSegments: [
-          { label: 'running', value: s.allocations.running, color: 'green' },
-          { label: 'pending', value: s.allocations.pending, color: 'azure' },
-          {
-            label: 'failed',
-            value: s.allocations.failed + s.allocations.lost,
-            color: 'red',
-          },
-        ],
-      };
-    });
-  }
-
-  get federationStyle() {
-    return htmlSafe(`--norca-columns: ${Math.max(1, this.summaries.length)}`);
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
   get hasAllocations() {
@@ -106,16 +56,30 @@ export default class Dashboard extends Component {
   }
 
   get totals() {
-    return totals(this.summaries);
+    const s = this.summary;
+    return {
+      runningDeployments: s?.runningDeployments.length || 0,
+      blockedEvaluations: s?.blockedEvaluations.length || 0,
+      failedAllocations: s ? s.allocations.failed + s.allocations.lost : 0,
+      clientsReady: s?.clients.ready || 0,
+      clientsTotal: s?.clients.total || 0,
+      allocations: s?.allocations || {
+        running: 0,
+        pending: 0,
+        failed: 0,
+        lost: 0,
+        complete: 0,
+      },
+    };
   }
 
   get warnings() {
-    return buildWarnings(this.summaries);
+    return this.summary ? buildWarnings(this.summary) : [];
   }
 
   get deployments() {
-    return this.summaries
-      .flatMap((s) => s.runningDeployments)
+    return (this.summary?.runningDeployments || [])
+      .slice()
       .sort((a, b) => (b.ModifyIndex || 0) - (a.ModifyIndex || 0))
       .map((d) => ({
         ...d,
@@ -136,27 +100,18 @@ export default class Dashboard extends Component {
   }
 
   get events() {
-    const regions = new Set(this.regions);
-    return this.eventStream.recentEvents
-      .filter((e) => !e.Region || regions.has(e.Region))
-      .slice(0, 8)
-      .map((event) => {
-        const item = summarizeEvent(event);
-        return {
-          ...item,
-          time:
-            this.isAllRegions && item.region ? item.region : `#${item.index}`,
-        };
-      });
+    return this.eventStream.recentEvents.slice(0, 8).map((event) => {
+      const item = summarizeEvent(event);
+      return { ...item, time: `#${item.index}` };
+    });
   }
 
   get streamState() {
-    const states = this.regions.map((r) =>
-      this.eventStream.stateFor(r, this.namespace)
-    );
-    if (states.every((s) => s === 'open')) return 'open';
-    if (states.some((s) => s === 'forbidden')) return 'forbidden';
-    return states.includes('open') ? 'partial' : 'connecting';
+    return this.eventStream.stateFor(this.namespace) === 'open'
+      ? 'open'
+      : this.eventStream.stateFor(this.namespace) === 'forbidden'
+      ? 'forbidden'
+      : 'connecting';
   }
 
   get allocationChart() {
@@ -201,73 +156,47 @@ export default class Dashboard extends Component {
     }
   }
 
-  async loadRegion(region, members) {
+  @action
+  async load() {
+    this.isLoading = !this.summary;
+    const members = await this.loadMembers();
+    let summary;
     try {
-      return await fetchRegionSummary(this.request, {
-        region,
+      summary = await fetchRegionSummary(this.request, {
         namespace: this.namespace,
         members,
       });
     } catch (e) {
-      return unreachableRegion(region, e);
+      summary = unreachableRegion(e);
     }
-  }
-
-  @action
-  async load() {
-    const regions = this.regions;
-    if (!regions.length) {
-      this.isLoading = false;
-      return;
-    }
-    this.isLoading = !this.summaries.length;
-    this.members = await this.loadMembers();
-    const summaries = await Promise.all(
-      regions.map((r) => this.loadRegion(r, this.members))
-    );
-    if (this.isDestroying || this.isDestroyed) return;
-    this.summaries = summaries;
+    if (this.isDestroying || this.isDestroyed) return summary;
+    this.summary = summary;
     this.isLoading = false;
     this.loadedAt = new Date();
+    return summary;
   }
 
-  async refreshRegion(region) {
-    this.members = await this.loadMembers();
-    const fresh = await this.loadRegion(region, this.members);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.summaries = this.summaries.map((s) =>
-      s.region === region ? fresh : s
-    );
-    return fresh;
+  scheduleRefresh() {
+    if (this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = null;
+      waitForPromise(this.load());
+    }, REFRESH_DEBOUNCE_MS);
   }
 
-  scheduleRefresh(region) {
-    if (this.refreshTimers.has(region)) return;
-    this.refreshTimers.set(
-      region,
-      setTimeout(() => {
-        this.refreshTimers.delete(region);
-        waitForPromise(this.refreshRegion(region));
-      }, REFRESH_DEBOUNCE_MS)
-    );
-  }
-
-  // Loads the data and subscribes to the event stream of every region in
-  // scope; runs again when the scope (regions, namespace) changes.
-  live = modifier((element, [regions, namespace]) => {
+  // Loads the data and subscribes to the event stream; runs again when the
+  // namespace scope changes.
+  live = modifier((element, [namespace]) => {
     // Deferred: tracked state must not change while the modifier installs.
     waitForPromise(Promise.resolve().then(() => this.load()));
 
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: TOPICS,
-        region,
-        namespace,
-        replay: true,
-        onEvents: () => this.scheduleRefresh(region),
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+    const unsubscribe = this.eventStream.subscribe({
+      topics: TOPICS,
+      namespace,
+      replay: true,
+      onEvents: () => this.scheduleRefresh(),
+      onResync: async () => (await this.load())?.index || 0,
+    });
 
     if (config.environment !== 'test') {
       this.pollTimer = setInterval(() => {
@@ -276,10 +205,10 @@ export default class Dashboard extends Component {
     }
 
     return () => {
-      unsubscribers.forEach((unsubscribe) => unsubscribe());
+      unsubscribe();
       clearInterval(this.pollTimer);
-      this.refreshTimers.forEach((timer) => clearTimeout(timer));
-      this.refreshTimers.clear();
+      clearTimeout(this.refreshTimer);
+      this.refreshTimer = null;
     };
   });
 }

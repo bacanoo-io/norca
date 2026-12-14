@@ -25,7 +25,7 @@ const PERMISSION = 'write object kinds (operator write)';
  * stored objects (how many are checked, converted to a new schema version,
  * changed, or would become invalid) before the write.
  *
- *   <Kinds::Editor @kind={{this.kind}} @region={{this.region}}
+ *   <Kinds::Editor @kind={{this.kind}}
  *     @onSaved={{this.saved}} @onClose={{this.close}} />
  */
 export default class KindsEditor extends Component {
@@ -79,15 +79,8 @@ export default class KindsEditor extends Component {
     const doc = JSON.parse(text);
     let plan;
     try {
-      plan = (
-        await planKind(
-          this.token,
-          this.args.region,
-          doc.Group,
-          doc.Kind,
-          kindBody(doc)
-        )
-      ).body;
+      plan = (await planKind(this.token, doc.Group, doc.Kind, kindBody(doc)))
+        .body;
     } catch (e) {
       throw editorError(e, PERMISSION);
     }
@@ -110,13 +103,7 @@ export default class KindsEditor extends Component {
   async submit(text) {
     const doc = JSON.parse(text);
     try {
-      await saveKind(
-        this.token,
-        this.args.region,
-        doc.Group,
-        doc.Kind,
-        kindBody(doc)
-      );
+      await saveKind(this.token, doc.Group, doc.Kind, kindBody(doc));
     } catch (e) {
       throw editorError(e, PERMISSION);
     }

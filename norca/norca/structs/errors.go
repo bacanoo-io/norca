@@ -14,7 +14,6 @@ import (
 const (
 	errNoLeader                   = "No cluster leader"
 	errNotReadyForConsistentReads = "Not ready to serve consistent reads"
-	errNoRegionPath               = "No path to region"
 	errTokenNotFound              = "ACL token not found"
 	errTokenExpired               = "ACL token expired"
 	errTokenInvalid               = "ACL token is invalid" // not a UUID
@@ -49,7 +48,6 @@ const (
 var (
 	ErrNoLeader                   = errors.New(errNoLeader)
 	ErrNotReadyForConsistentReads = errors.New(errNotReadyForConsistentReads)
-	ErrNoRegionPath               = errors.New(errNoRegionPath)
 	ErrTokenNotFound              = errors.New(errTokenNotFound)
 	ErrTokenExpired               = errors.New(errTokenExpired)
 	ErrTokenInvalid               = errors.New(errTokenInvalid)
@@ -88,12 +86,6 @@ var (
 // IsErrNoLeader returns whether the error is due to there being no leader.
 func IsErrNoLeader(err error) bool {
 	return err != nil && strings.Contains(err.Error(), errNoLeader)
-}
-
-// IsErrNoRegionPath returns whether the error is due to there being no path to
-// the given region.
-func IsErrNoRegionPath(err error) bool {
-	return err != nil && strings.Contains(err.Error(), errNoRegionPath)
 }
 
 // IsErrTokenNotFound returns whether the error is due to the passed token not
@@ -196,6 +188,26 @@ func IsErrNodeLacksRpc(err error) bool {
 
 func IsErrNoSuchFileOrDirectory(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "no such file or directory")
+}
+
+// RegionNotServedMsg is the message of a request for another region than
+// the servers': every region is its own cluster, and a server never forwards
+// a request to another region.
+func RegionNotServedMsg(region string) string {
+	return fmt.Sprintf("region %s is not served here: every region is its own cluster; "+
+		"send the request to an address of region %s", region, region)
+}
+
+// NewErrRegionNotServed is the error of a request for another region than
+// the servers' (RegionNotServedMsg), with the HTTP status 400.
+func NewErrRegionNotServed(region string) error {
+	return NewErrRPCCoded(400, RegionNotServedMsg(region))
+}
+
+// IsErrRegionNotServed returns whether the error is that of a request for
+// another region than the servers' (NewErrRegionNotServed).
+func IsErrRegionNotServed(err error) bool {
+	return err != nil && strings.Contains(err.Error(), " is not served here: every region is its own cluster")
 }
 
 // NewErrRPCCoded wraps an RPC error with a code to be converted to HTTP status

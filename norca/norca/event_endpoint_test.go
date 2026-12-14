@@ -213,9 +213,9 @@ OUTER:
 	}
 }
 
-// TestEventStream_RegionForward tests event streaming from one server
-// to another in a different region
-func TestEventStream_RegionForward(t *testing.T) {
+// TestEventStream_OtherRegionRefused checks that a stream of another region
+// is refused with the HTTP status 400: every region is its own cluster.
+func TestEventStream_OtherRegionRefused(t *testing.T) {
 	ci.Parallel(t)
 
 	s1, cleanupS1 := TestServer(t, func(c *Config) {
@@ -223,94 +223,25 @@ func TestEventStream_RegionForward(t *testing.T) {
 	})
 	defer cleanupS1()
 
-	s2, cleanupS2 := TestServer(t, func(c *Config) {
-		c.EnableEventBroker = true
-		c.Region = "foo"
-	})
-	defer cleanupS2()
-
-	TestJoin(t, s1, s2)
-
-	// Create request targed for region foo
 	req := structs.EventStreamRequest{
-		Topics: map[structs.Topic][]string{"*": {"*"}},
-		QueryOptions: structs.QueryOptions{
-			Region: "foo",
-		},
+		Topics:       map[structs.Topic][]string{"*": {"*"}},
+		QueryOptions: structs.QueryOptions{Region: "foo"},
 	}
-
-	// Query s1 handler
 	handler, err := s1.StreamingRpcHandler("Event.Stream")
-	require.Nil(t, err)
+	must.NoError(t, err)
 
 	p1, p2 := net.Pipe()
 	defer p1.Close()
 	defer p2.Close()
-
-	errCh := make(chan error)
-	streamMsg := make(chan *structs.EventStreamWrapper)
-
 	go handler(p2)
 
-	go func() {
-		decoder := codec.NewDecoder(p1, structs.MsgpackHandle)
-		for {
-			var msg structs.EventStreamWrapper
-			if err := decoder.Decode(&msg); err != nil {
-				if err == io.EOF || strings.Contains(err.Error(), "closed") {
-					return
-				}
-				errCh <- fmt.Errorf("error decoding: %w", err)
-			}
-
-			streamMsg <- &msg
-		}
-	}()
-
-	// publish with server 2
-	publisher, err := s2.State().EventBroker()
-	require.NoError(t, err)
-
-	node := mock.Node()
-	publisher.Publish(&structs.Events{Index: uint64(1), Events: []structs.Event{{Topic: "test", Payload: node}}})
-
-	// send req
-	encoder := codec.NewEncoder(p1, structs.MsgpackHandle)
-	require.Nil(t, encoder.Encode(req))
-
-	timeout := time.After(3 * time.Second)
-OUTER:
-	for {
-		select {
-		case <-timeout:
-			t.Fatal("timeout waiting for event stream")
-		case err := <-errCh:
-			t.Fatal(err)
-		case msg := <-streamMsg:
-			if msg.Error != nil {
-				t.Fatalf("Got error: %v", msg.Error.Error())
-			}
-
-			if bytes.Equal(msg.Event.Data, stream.JsonHeartbeat.Data) {
-				continue
-			}
-
-			var event structs.Events
-			err = json.Unmarshal(msg.Event.Data, &event)
-			require.NoError(t, err)
-
-			var out structs.Node
-			cfg := &mapstructure.DecoderConfig{
-				Metadata: nil,
-				Result:   &out,
-			}
-			dec, err := mapstructure.NewDecoder(cfg)
-			dec.Decode(event.Events[0].Payload)
-			require.NoError(t, err)
-			require.Equal(t, node.ID, out.ID)
-			break OUTER
-		}
-	}
+	must.NoError(t, codec.NewEncoder(p1, structs.MsgpackHandle).Encode(req))
+	var msg structs.EventStreamWrapper
+	must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&msg))
+	must.NotNil(t, msg.Error)
+	must.Eq(t, structs.RegionNotServedMsg("foo"), msg.Error.Error())
+	must.NotNil(t, msg.Error.Code)
+	must.Eq(t, int64(400), *msg.Error.Code)
 }
 
 func TestEventStream_ACL(t *testing.T) {

@@ -74,7 +74,7 @@ function renderBand(params, api) {
  * none. A chart without points says so instead of drawing an empty chart.
  *
  *   <Metrics::GaugeHistory @title="Host" @charts={{this.charts}}
- *     @serverId="server-1.global" @region="global" @range="24h" />
+ *     @serverId="server-1.global" @range="24h" />
  *
  * A chart: { id, title, axes: [{ unit, min, max }], band, series }. A series:
  * { name, metric, labels, prop ('Avg' or 'Max'), step, dashed, area, axis,

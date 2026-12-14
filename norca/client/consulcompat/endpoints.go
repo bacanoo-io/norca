@@ -307,8 +307,8 @@ func (s *Server) statusPeers(_ http.ResponseWriter, r *request, _ string) (any, 
 	return peers, nil
 }
 
-// catalogDatacenters serves GET /v1/catalog/datacenters: the regions of the
-// federation, or the datacenters of the local region.
+// catalogDatacenters serves GET /v1/catalog/datacenters: the region (every
+// region is its own cluster), or the datacenters of the region.
 func (s *Server) catalogDatacenters(_ http.ResponseWriter, r *request, _ string) (any, error) {
 	if s.cfg.DatacenterIsRegion {
 		args := &structs.GenericRequest{QueryOptions: r.queryOptions("", false)}

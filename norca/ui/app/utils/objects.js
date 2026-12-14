@@ -18,35 +18,33 @@ export function kindId(kind) {
   return `${kind.Group}/${kind.Kind}`;
 }
 
-export function listKinds(token, region) {
-  return apiRequest(token, '/v1/object-kinds', { params: { region } });
+export function listKinds(token) {
+  return apiRequest(token, '/v1/object-kinds');
 }
 
-export function getKind(token, region, group, kind) {
-  return apiRequest(token, `/v1/object-kind/${enc(group)}/${enc(kind)}`, {
-    params: { region },
-  });
+export function getKind(token, group, kind) {
+  return apiRequest(token, `/v1/object-kind/${enc(group)}/${enc(kind)}`);
 }
 
-export function listObjects(token, region, group, kind, namespace) {
+export function listObjects(token, group, kind, namespace) {
   return apiRequest(token, `/v1/objects/${enc(group)}/${enc(kind)}`, {
-    params: { region, namespace },
+    params: { namespace },
   });
 }
 
-export function getObject(token, region, { group, kind, name, namespace }) {
+export function getObject(token, { group, kind, name, namespace }) {
   return apiRequest(
     token,
     `/v1/object/${enc(group)}/${enc(kind)}/${enc(name)}`,
-    { params: { region, namespace } }
+    { params: { namespace } }
   );
 }
 
-export function objectEvents(token, region, { group, kind, name, namespace }) {
+export function objectEvents(token, { group, kind, name, namespace }) {
   return apiRequest(
     token,
     `/v1/object/${enc(group)}/${enc(kind)}/${enc(name)}/events`,
-    { params: { region, namespace } }
+    { params: { namespace } }
   );
 }
 
@@ -55,7 +53,6 @@ export function objectEvents(token, region, { group, kind, name, namespace }) {
 // stored, without storing it. cas is the ModifyIndex the change is based on.
 export function applyObject(
   token,
-  region,
   { group, kind, name, namespace },
   object,
   { dryRun = false, cas } = {}
@@ -66,7 +63,6 @@ export function applyObject(
     {
       method: 'PUT',
       params: {
-        region,
         namespace,
         dry_run: dryRun ? 'true' : undefined,
         cas: cas === undefined ? undefined : String(cas),
@@ -81,7 +77,6 @@ export function applyObject(
 // deletion; the answer is the object as it is after the request.
 export function deleteObject(
   token,
-  region,
   { group, kind, name, namespace },
   { propagation, cas, dryRun = false } = {}
 ) {
@@ -91,7 +86,6 @@ export function deleteObject(
     {
       method: 'DELETE',
       params: {
-        region,
         namespace,
         propagation: propagation || undefined,
         dry_run: dryRun ? 'true' : undefined,
@@ -103,29 +97,28 @@ export function deleteObject(
 
 // The scale subresource of an object: Replicas (desired, at the spec path
 // of the kind) and StatusReplicas (observed, at the status path).
-export function getScale(token, region, { group, kind, name, namespace }) {
+export function getScale(token, { group, kind, name, namespace }) {
   return apiRequest(
     token,
     `/v1/object/${enc(group)}/${enc(kind)}/${enc(name)}/scale`,
-    { params: { region, namespace } }
+    { params: { namespace } }
   );
 }
 
 // Approves (or revokes) a type-bound webhook of a kind; management only.
-export function approveWebhook(token, region, group, kind, webhook, revoke) {
+export function approveWebhook(token, group, kind, webhook, revoke) {
   return apiRequest(
     token,
     `/v1/object-kind/${enc(group)}/${enc(kind)}/webhook/${enc(webhook)}/${
       revoke ? 'revoke' : 'approve'
     }`,
-    { method: 'PUT', params: { region } }
+    { method: 'PUT' }
   );
 }
 
-export function deleteKind(token, region, group, kind) {
+export function deleteKind(token, group, kind) {
   return apiRequest(token, `/v1/object-kind/${enc(group)}/${enc(kind)}`, {
     method: 'DELETE',
-    params: { region },
   });
 }
 
@@ -144,10 +137,9 @@ export function ownerMetaValue({ group, kind, namespace, name }) {
 }
 
 // The jobs an object owns, by the owner reference in their meta.
-export function listOwnedJobs(token, region, ref) {
+export function listOwnedJobs(token, ref) {
   return apiRequest(token, '/v1/jobs', {
     params: {
-      region,
       namespace: '*',
       meta: 'true',
       filter: `Meta["${JOB_META_OWNER}"] == "${ownerMetaValue(ref)}"`,
@@ -198,18 +190,16 @@ export function ownerLink(owner, object) {
 
 // The dry run of a kind write: the kind as it would be stored and the
 // migration report of the stored objects.
-export function planKind(token, region, group, kind, objectKind) {
+export function planKind(token, group, kind, objectKind) {
   return apiRequest(token, `/v1/object-kind/${enc(group)}/${enc(kind)}/plan`, {
     method: 'POST',
-    params: { region },
     data: objectKind,
   });
 }
 
-export function saveKind(token, region, group, kind, objectKind) {
+export function saveKind(token, group, kind, objectKind) {
   return apiRequest(token, `/v1/object-kind/${enc(group)}/${enc(kind)}`, {
     method: 'PUT',
-    params: { region },
     data: objectKind,
   });
 }

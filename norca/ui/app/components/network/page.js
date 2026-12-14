@@ -19,7 +19,6 @@ const TABS = [
  */
 export default class NetworkPage extends Component {
   @service frame;
-  @service system;
 
   tabs = TABS;
 
@@ -29,14 +28,8 @@ export default class NetworkPage extends Component {
       : 'intentions';
   }
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get scopeLabel() {
     const ns = this.frame.namespace || '*';
-    return `${this.region || 'Local region'}, ${
-      ns === '*' ? 'all namespaces' : `namespace ${ns}`
-    }`;
+    return ns === '*' ? 'All namespaces' : `Namespace ${ns}`;
   }
 }

@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-services {{this.setup this.scopedRegions this.namespace}}>
+<div data-test-services {{this.setup this.namespace}}>
   <Ui::PageHeader @pretitle="Services and networking" @title="Services" @subtitle={{this.scopeLabel}}>
     <:actions>
       <Ui::Button @route="network" @icon="shield-lock">Intentions and network rules</Ui::Button>
@@ -13,9 +13,9 @@
     {{#if this.isLoading}}
       <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the service catalog" /></Ui::Card>
     {{else}}
-      {{#each this.errors as |r|}}
-        <Ui::Alert @tone="danger" @title="The services of {{or r.region 'the local region'}} could not be loaded" class="mb-3">{{r.error}}</Ui::Alert>
-      {{/each}}
+      {{#if this.error}}
+        <Ui::Alert @tone="danger" @title="The services could not be loaded" class="mb-3">{{this.error}}</Ui::Alert>
+      {{/if}}
 
       <div class="row row-cards mb-3">
         <div class="col-sm-6 col-lg-3">
@@ -75,16 +75,14 @@
               {{#if row.external}}<Ui::Badge class="ms-1">external</Ui::Badge>{{/if}}
             </r.Cell>
             <r.Cell @key="namespace">{{row.namespace}}</r.Cell>
-            {{#each row.cells as |cell|}}
-              <r.Cell @key={{cell.key}} data-test-service-health>
-                {{#if cell.health}}
-                  <Ui::StatusIndicator @tone={{cell.health.tone}} @label={{concat cell.health.passing "/" cell.health.total}} />
-                  {{#if (not-eq cell.health.discoverable cell.health.total)}}<div class="small text-warning">{{cell.health.excluded}} left out</div>{{/if}}
-                {{else}}
-                  <span class="text-secondary">–</span>
-                {{/if}}
-              </r.Cell>
-            {{/each}}
+            <r.Cell @key="healthy" data-test-service-health>
+              {{#if row.health}}
+                <Ui::StatusIndicator @tone={{row.health.tone}} @label={{concat row.health.passing "/" row.health.total}} />
+                {{#if (not-eq row.health.discoverable row.health.total)}}<div class="small text-warning">{{row.health.excluded}} left out</div>{{/if}}
+              {{else}}
+                <span class="text-secondary">–</span>
+              {{/if}}
+            </r.Cell>
             <r.Cell @key="tags">
               {{#each row.tags as |tag|}}<Ui::Badge class="me-1">{{tag}}</Ui::Badge>{{/each}}
             </r.Cell>

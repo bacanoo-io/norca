@@ -30,18 +30,8 @@ export default function registerQuotaRoutes(server) {
     );
   });
 
-  server.get('/quota-usages', function ({ db }, { queryParams }) {
-    const region = queryParams.region;
-    return json(
-      collection(db, 'norcaQuotaUsages').map((u) => {
-        const used = {};
-        Object.entries(u.Used || {}).forEach(([hash, limit]) => {
-          if (!region || !limit.Region || limit.Region === region)
-            used[hash] = limit;
-        });
-        return { ...plain(u), Used: used };
-      })
-    );
+  server.get('/quota-usages', function ({ db }) {
+    return json(collection(db, 'norcaQuotaUsages').map(plain));
   });
 
   server.get('/quota/usage/:name', function ({ db }, { params }) {

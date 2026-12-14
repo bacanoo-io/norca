@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-object-detail {{this.setup this.kindId @name @namespace this.region}}>
+<div data-test-object-detail {{this.setup this.kindId @name @namespace}}>
   <Ui::PageHeader @pretitle={{concat "Objects / " this.kindId}} @title={{@name}}>
     <:subtitle>
       {{#if this.health}}
@@ -52,7 +52,7 @@
         <Metrics::NodeGroupHistory @name={{this.object.Name}} class="mb-3" />
       {{/if}}
       {{#if this.isCertificate}}
-        <Objects::Certificate @object={{this.object}} @region={{this.region}} @onChanged={{this.reload}} />
+        <Objects::Certificate @object={{this.object}} @onChanged={{this.reload}} />
       {{/if}}
       {{#if this.isLoadBalancer}}
         <Metrics::LoadBalancerHistory @namespace={{this.object.Namespace}} @name={{this.object.Name}} class="mb-3" />
@@ -183,7 +183,7 @@
   </Ui::PageBody>
 
   {{#if this.editing}}
-    <Objects::Editor @kind={{this.kind}} @object={{this.object}} @region={{this.region}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
+    <Objects::Editor @kind={{this.kind}} @object={{this.object}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
   {{/if}}
 
   {{#if this.deleting}}

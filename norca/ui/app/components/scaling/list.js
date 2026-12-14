@@ -24,8 +24,8 @@ const POLL_MS = 30000;
 const LIVE_LIMIT = 30;
 
 /**
- * The scaling overview: every scaling policy of the regions and namespaces
- * in scope with its engine (built-in or external), bounds, the current
+ * The scaling overview: every scaling policy of the namespaces in scope
+ * with its engine (built-in or external), bounds, the current
  * count and the last decision, and a decision timeline from the scaling
  * events of the groups and the live decisions of the built-in engine.
  */
@@ -34,30 +34,19 @@ export default class ScalingList extends Component {
   @service frame;
   @service eventStream;
 
-  @tracked regions = [];
+  @tracked result = {};
   @tracked live = [];
   @tracked isLoading = true;
   @tracked engineFilter = '';
-
-  get scopedRegions() {
-    return this.frame.scopedRegions;
-  }
 
   get namespace() {
     return this.frame.namespace || '*';
   }
 
-  get isAllRegions() {
-    return this.scopedRegions.length > 1;
-  }
-
   get scopeLabel() {
-    const region = this.isAllRegions
-      ? 'All regions'
-      : this.scopedRegions[0] || 'Local region';
-    const ns =
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`;
-    return `${region}, ${ns}`;
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
   get engineOptions() {
@@ -69,25 +58,18 @@ export default class ScalingList extends Component {
     ];
   }
 
-  get columns() {
-    const columns = [
-      { key: 'target', label: 'Job / group', sortable: true, hideable: false },
-    ];
-    if (this.isAllRegions)
-      columns.push({ key: 'region', label: 'Region', sortable: true });
-    columns.push(
-      { key: 'engine', label: 'Engine', sortable: true },
-      { key: 'Min', label: 'Min–max', sortable: true },
-      { key: 'current', label: 'Current' },
-      { key: 'lastTime', label: 'Last decision', sortable: true },
-      { key: 'details', label: 'Policy', srOnly: true, hideable: false }
-    );
-    return columns;
-  }
+  columns = [
+    { key: 'target', label: 'Job / group', sortable: true, hideable: false },
+    { key: 'engine', label: 'Engine', sortable: true },
+    { key: 'Min', label: 'Min–max', sortable: true },
+    { key: 'current', label: 'Current' },
+    { key: 'lastTime', label: 'Last decision', sortable: true },
+    { key: 'details', label: 'Policy', srOnly: true, hideable: false },
+  ];
 
   list = new LocalList({
     sortBy: 'target',
-    searchProps: ['target', 'namespace', 'region'],
+    searchProps: ['target', 'namespace'],
   });
 
   get tableRows() {
@@ -95,28 +77,28 @@ export default class ScalingList extends Component {
   }
 
   get rows() {
-    return this.regions
-      .flatMap((r) => r.rows || [])
-      .filter((row) => !this.engineFilter || row.engine === this.engineFilter);
+    return (this.result.rows || []).filter(
+      (row) => !this.engineFilter || row.engine === this.engineFilter
+    );
   }
 
   get forbidden() {
-    return this.regions.length && this.regions.every((r) => r.forbidden);
+    return !!this.result.forbidden;
   }
 
-  get errors() {
-    return this.regions.filter((r) => r.error);
+  get error() {
+    return this.result.error;
   }
 
   get timeline() {
-    const persisted = this.regions.flatMap((r) => r.events || []);
+    const persisted = this.result.events || [];
     return [...this.live, ...persisted]
       .sort((a, b) => b.timestamp - a.timestamp)
       .slice(0, 25);
   }
 
   get counts() {
-    const rows = this.regions.flatMap((r) => r.rows || []);
+    const rows = this.result.rows || [];
     return {
       builtin: rows.filter((r) => r.engine === 'builtin').length,
       external: rows.filter((r) => r.engine === 'external').length,
@@ -124,14 +106,14 @@ export default class ScalingList extends Component {
     };
   }
 
-  async loadRegion(region) {
-    const result = { region, rows: [], events: [] };
+  async fetch() {
+    const result = { rows: [], events: [] };
     let stubs;
     let builtin;
     try {
       const [all, b] = await Promise.all([
-        listPolicies(this.token, region, { namespace: this.namespace }),
-        listPolicies(this.token, region, {
+        listPolicies(this.token, { namespace: this.namespace }),
+        listPolicies(this.token, {
           namespace: this.namespace,
           engine: 'builtin',
         }),
@@ -156,7 +138,6 @@ export default class ScalingList extends Component {
         try {
           const { body } = await jobScale(
             this.token,
-            region,
             target.Job,
             target.Namespace || 'default'
           );
@@ -171,7 +152,6 @@ export default class ScalingList extends Component {
         try {
           const { body } = await getPolicy(
             this.token,
-            region,
             s.ID,
             s.Target?.Namespace || 'default'
           );
@@ -187,13 +167,12 @@ export default class ScalingList extends Component {
       const ns = t.Namespace || 'default';
       const scale = scales.get(`${ns}/${t.Job}`);
       const group = scale?.TaskGroups?.[t.Group];
-      const ctx = { job: t.Job, group: t.Group, namespace: ns, region };
+      const ctx = { job: t.Job, group: t.Group, namespace: ns };
       const events = (group?.Events || []).map((e) => eventItem(e, ctx));
       result.events.push(...events);
       const last = events.find((e) => e.count !== null) || events[0];
       return {
         ...p,
-        region,
         namespace: ns,
         jobRouteId: `${t.Job}@${ns}`,
         engine: engineOf(p, builtin.has(p.ID)),
@@ -208,64 +187,46 @@ export default class ScalingList extends Component {
   }
 
   async load() {
-    const regions = await Promise.all(
-      this.scopedRegions.map((r) => this.loadRegion(r))
-    );
-    if (this.isDestroying || this.isDestroyed) return;
-    this.regions = regions;
+    const result = await this.fetch();
+    if (this.isDestroying || this.isDestroyed) return result;
+    this.result = result;
     this.isLoading = false;
+    return result;
   }
 
-  async refreshRegion(region) {
-    const fresh = await this.loadRegion(region);
-    if (this.isDestroying || this.isDestroyed) return fresh;
-    this.regions = this.regions.map((r) => (r.region === region ? fresh : r));
-    return fresh;
-  }
-
-  setup = modifier((element, [regions, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.resolve().then(() => this.load()));
-    const timers = new Map();
-    const unsubscribers = regions.map((region) =>
-      this.eventStream.subscribe({
-        topics: ['Scaling', 'Job'],
-        region,
-        namespace,
-        onEvents: (events) => {
-          const decisions = events
-            .filter((e) => e.Topic === 'Scaling')
-            .map(decisionItem);
-          if (decisions.length)
-            this.live = [...decisions.reverse(), ...this.live].slice(
-              0,
-              LIVE_LIMIT
-            );
-          if (timers.has(region)) return;
-          timers.set(
-            region,
-            setTimeout(() => {
-              timers.delete(region);
-              waitForPromise(this.refreshRegion(region));
-            }, 2000)
+    let timer = null;
+    const unsubscribe = this.eventStream.subscribe({
+      topics: ['Scaling', 'Job'],
+      namespace,
+      onEvents: (events) => {
+        const decisions = events
+          .filter((e) => e.Topic === 'Scaling')
+          .map(decisionItem);
+        if (decisions.length)
+          this.live = [...decisions.reverse(), ...this.live].slice(
+            0,
+            LIVE_LIMIT
           );
-        },
-        onResync: async () => (await this.refreshRegion(region))?.index || 0,
-      })
-    );
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = null;
+          waitForPromise(this.load());
+        }, 2000);
+      },
+      onResync: async () => (await this.load())?.index || 0,
+    });
     let poll = null;
     if (config.environment !== 'test') {
       poll = setInterval(() => {
-        if (
-          regions.some(
-            (r) => this.eventStream.stateFor(r, namespace) !== 'open'
-          )
-        )
+        if (this.eventStream.stateFor(namespace) !== 'open')
           waitForPromise(this.load());
       }, POLL_MS);
     }
     return () => {
-      unsubscribers.forEach((u) => u());
-      timers.forEach((t) => clearTimeout(t));
+      unsubscribe();
+      clearTimeout(timer);
       clearInterval(poll);
     };
   });

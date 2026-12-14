@@ -27,9 +27,11 @@
           </Ui::Field>
         </Ui::Card>
 
-        <Ui::Card @title="Limits per region" @subtitle="Empty means unlimited, -1 disallows the resource." class="mb-3">
+        <Ui::Card @title="Limit of the region" @subtitle="Empty means unlimited, -1 disallows the resource." class="mb-3">
           <:actions>
-            <Ui::Button @size="sm" @icon="plus" data-test-add-limit {{on "click" this.addLimit}}>Add a region</Ui::Button>
+            {{#if this.canAddLimit}}
+              <Ui::Button @size="sm" @icon="plus" data-test-add-limit {{on "click" this.addLimit}}>Add a limit</Ui::Button>
+            {{/if}}
           </:actions>
           <:default>
             {{#if this.limitErrors}}

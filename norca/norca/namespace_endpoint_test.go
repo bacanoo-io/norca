@@ -389,50 +389,6 @@ func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_Local(t *testing.T) {
 	}
 }
 
-// The delete check of a namespace is local: a job of another region in a
-// namespace of the same name does not keep the namespace of the region.
-func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_OtherRegion(t *testing.T) {
-	ci.Parallel(t)
-	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
-		c.Region = "region1"
-	})
-	defer cleanupS1()
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
-		c.Region = "region2"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-	codec := rpcClient(t, s1)
-
-	// The namespace exists in both regions; region2 has a job in it.
-	ns1 := mock.Namespace()
-	must.NoError(t, s1.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1}))
-	must.NoError(t, s2.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1}))
-	j := mock.Job()
-	j.Namespace = ns1.Name
-	must.NoError(t, s2.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, j))
-
-	// Without the permission the deletion is refused.
-	req := &structs.NamespaceDeleteRequest{
-		Namespaces:   []string{ns1.Name},
-		WriteRequest: structs.WriteRequest{Region: "region1"},
-	}
-	var resp structs.GenericResponse
-	err := msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp)
-	must.EqError(t, err, structs.ErrPermissionDenied.Error())
-
-	req.AuthToken = root.SecretID
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp))
-	out, err := s1.fsm.State().NamespaceByName(nil, ns1.Name)
-	must.NoError(t, err)
-	must.Nil(t, out)
-	out, err = s2.fsm.State().NamespaceByName(nil, ns1.Name)
-	must.NoError(t, err)
-	must.NotNil(t, out)
-}
-
 func TestNamespaceEndpoint_DeleteNamespaces_ACL(t *testing.T) {
 	ci.Parallel(t)
 	assert := assert.New(t)

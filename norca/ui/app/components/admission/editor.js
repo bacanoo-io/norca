@@ -21,7 +21,7 @@ import {
  * form of the policy checked against its schema, a diff before the write,
  * and the CEL compile errors of the server shown with the editor.
  *
- *   <Admission::Editor @policy={{this.policy}} @region={{this.region}}
+ *   <Admission::Editor @policy={{this.policy}}
  *     @onSaved={{this.saved}} @onClose={{this.close}} />
  *
  * Without @policy it creates a policy from a template.
@@ -82,7 +82,6 @@ export default class AdmissionEditor extends Component {
         `/v1/admission-policy/${encodeURIComponent(doc.Name)}`,
         {
           method: 'PUT',
-          params: { region: this.args.region || undefined },
           data: doc,
         }
       );

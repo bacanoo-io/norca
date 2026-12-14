@@ -59,7 +59,7 @@ func TestQuotaInspectCommand_Run(t *testing.T) {
 	must.Zero(t, code)
 
 	out := ui.OutputWriter.String()
-	must.StrContains(t, out, "Usages")
+	must.StrContains(t, out, `"Usage": {`)
 	must.StrContains(t, out, qs.Name)
 
 	ui.OutputWriter.Reset()

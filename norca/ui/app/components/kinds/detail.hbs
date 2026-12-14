@@ -2,7 +2,7 @@
   SPDX-FileCopyrightText: 2026 Norca contributors
   SPDX-License-Identifier: MPL-2.0
 ~}}
-<div data-test-kind-detail {{this.setup this.region this.id}}>
+<div data-test-kind-detail {{this.setup this.id}}>
   <Ui::PageHeader @pretitle="Type definitions" @title={{this.id}} @subtitle={{this.kind.Description}}>
     <:actions>
       <Ui::Button @route="objects" @query={{hash kind=this.id}} @icon="box" data-test-kind-objects-link>Objects</Ui::Button>
@@ -151,7 +151,7 @@
   </Ui::PageBody>
 
   {{#if this.editing}}
-    <Kinds::Editor @kind={{this.kind}} @region={{this.region}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
+    <Kinds::Editor @kind={{this.kind}} @onSaved={{this.saved}} @onClose={{this.closeEditor}} />
   {{/if}}
 
   {{#if this.approval}}

@@ -1539,7 +1539,7 @@ func TestStack_RegionFileUndeclared(t *testing.T) {
 func TestStack_RegionsDirBadEntry(t *testing.T) {
 	t.Parallel()
 
-	for _, entry := range []string{"regions/notes.md", "regions/eu.hcl", "regions/e.u.vars.hcl", "regions/eu/extra.vars.hcl"} {
+	for _, entry := range []string{"regions/notes.md", "regions/eu.hcl", "regions/eu/extra.vars.hcl"} {
 		t.Run(entry, func(t *testing.T) {
 			t.Parallel()
 
@@ -1553,6 +1553,42 @@ func TestStack_RegionsDirBadEntry(t *testing.T) {
 	s := mustLoad(t, engine(t), regionalStack("", map[string]string{"regions/.keep": "", euFile: threeReplicas}))
 	if got, want := s.RegionFiles(), []string{euFile}; !slices.Equal(got, want) {
 		t.Errorf("RegionFiles() = %q, want %q", got, want)
+	}
+}
+
+// A file of regions/ may be named after every region name Norca accepts,
+// a dot or a space included: the plan of the stack in such a region takes
+// its file.
+func TestStack_RegionNamesOfNorca(t *testing.T) {
+	t.Parallel()
+
+	files := map[string]string{euFile: threeReplicas}
+	regions := []string{"e.u", "eu west", "EU_1-a"}
+
+	for _, region := range regions {
+		files["regions/"+region+".vars.hcl"] = threeReplicas
+	}
+
+	for _, region := range regions {
+		t.Run(region, func(t *testing.T) {
+			t.Parallel()
+
+			e := regionalEngine(t, newFakeCluster(), region, false)
+			s := mustLoad(t, e, regionalStack("", files))
+
+			if !slices.Contains(s.RegionFiles(), "regions/"+region+".vars.hcl") {
+				t.Errorf("RegionFiles() = %q, want the file of %s", s.RegionFiles(), region)
+			}
+
+			plan, diags := e.PlanStack(t.Context(), s, nil)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if want := "regions/" + region + ".vars.hcl"; plan.RegionFile != want {
+				t.Errorf("region file in %s = %q, want %q", region, plan.RegionFile, want)
+			}
+		})
 	}
 }
 

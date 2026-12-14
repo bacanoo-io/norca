@@ -92,7 +92,6 @@ function newCheck(type = 'ttl') {
 export default class EndpointsPage extends Component {
   @service token;
   @service frame;
-  @service system;
   @service eventStream;
 
   @tracked services = [];
@@ -110,10 +109,6 @@ export default class EndpointsPage extends Component {
   @tracked isDeleting = false;
   @tracked deleteError = null;
 
-  get region() {
-    return this.system.activeRegion || '';
-  }
-
   get namespace() {
     return this.frame.namespace || '*';
   }
@@ -123,9 +118,9 @@ export default class EndpointsPage extends Component {
   }
 
   get scopeLabel() {
-    return `${this.region || 'Local region'}, ${
-      this.namespace === '*' ? 'all namespaces' : `namespace ${this.namespace}`
-    }`;
+    return this.namespace === '*'
+      ? 'All namespaces'
+      : `Namespace ${this.namespace}`;
   }
 
   get canWrite() {
@@ -193,7 +188,6 @@ export default class EndpointsPage extends Component {
     try {
       const { body, index } = await listExternalServices(
         this.token,
-        this.region,
         this.namespace
       );
       this.services = body || [];
@@ -212,7 +206,7 @@ export default class EndpointsPage extends Component {
 
   async loadNodes() {
     try {
-      const { body } = await listNodes(this.token, this.region);
+      const { body } = await listNodes(this.token);
       this.nodes = body || [];
     } catch {
       // without node read the owner column shows node IDs
@@ -220,11 +214,10 @@ export default class EndpointsPage extends Component {
     }
   }
 
-  setup = modifier((element, [region, namespace]) => {
+  setup = modifier((element, [namespace]) => {
     waitForPromise(Promise.all([this.load(), this.loadNodes()]));
     const unsubscribe = this.eventStream.subscribe({
       topics: ['Service'],
-      region,
       namespace,
       onEvents: () => waitForPromise(this.load()),
       onResync: () => this.load(),
@@ -505,7 +498,6 @@ export default class EndpointsPage extends Component {
       try {
         const { body } = await formatExternalServices(
           this.token,
-          this.region,
           this.editing.Namespace,
           [
             {
@@ -540,7 +532,6 @@ export default class EndpointsPage extends Component {
     try {
       const { body } = await parseExternalServices(
         this.token,
-        this.region,
         this.editing.Namespace,
         text,
         language === 'json'
@@ -621,7 +612,6 @@ export default class EndpointsPage extends Component {
     } else {
       const { body } = await formatExternalServices(
         this.token,
-        this.region,
         this.editing.Namespace,
         items
       );
@@ -635,7 +625,6 @@ export default class EndpointsPage extends Component {
   async validateHcl(text, language) {
     const { body } = await parseExternalServices(
       this.token,
-      this.region,
       this.editing.Namespace,
       text,
       language === 'json'
@@ -650,7 +639,6 @@ export default class EndpointsPage extends Component {
   async saveHcl(text, language) {
     const { body } = await parseExternalServices(
       this.token,
-      this.region,
       this.editing.Namespace,
       text,
       language === 'json'
@@ -659,7 +647,6 @@ export default class EndpointsPage extends Component {
     for (const item of body.Items) {
       await saveExternalService(
         this.token,
-        this.region,
         item.Namespace || this.editing.Namespace,
         item.Service
       );
@@ -681,12 +668,7 @@ export default class EndpointsPage extends Component {
     this.isSaving = true;
     this.saveError = null;
     try {
-      await saveExternalService(
-        this.token,
-        this.region,
-        this.editing.Namespace,
-        svc
-      );
+      await saveExternalService(this.token, this.editing.Namespace, svc);
       this.editing = null;
       await this.load();
     } catch (err) {
@@ -714,7 +696,6 @@ export default class EndpointsPage extends Component {
     try {
       await deleteExternalService(
         this.token,
-        this.region,
         this.deleting.Namespace,
         this.deleting.ID
       );

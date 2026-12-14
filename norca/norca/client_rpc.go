@@ -151,7 +151,7 @@ func (s *Server) removeNodeConn(ctx *RPCContext) {
 // ErrNoNodeConn is returned if all local peers could be queried but did not
 // have a connection to the node. Otherwise if a connection could not be found
 // and there were RPC errors, an error is returned.
-func (s *Server) serverWithNodeConn(nodeID, region string) (*serverParts, error) {
+func (s *Server) serverWithNodeConn(nodeID string) (*serverParts, error) {
 	// We skip ourselves.
 	selfAddr := s.LocalMember().Addr.String()
 
@@ -163,26 +163,10 @@ func (s *Server) serverWithNodeConn(nodeID, region string) (*serverParts, error)
 		},
 	}
 
-	// Select the list of servers to check based on what region we are querying
+	// The servers of the region
 	s.peerLock.RLock()
-
-	var rawTargets []*serverParts
-	if region == s.Region() {
-		rawTargets = make([]*serverParts, 0, len(s.localPeers))
-		for _, srv := range s.localPeers {
-			rawTargets = append(rawTargets, srv)
-		}
-	} else {
-		peers, ok := s.peers[region]
-		if !ok {
-			s.peerLock.RUnlock()
-			return nil, structs.ErrNoRegionPath
-		}
-		rawTargets = peers
-	}
-
-	targets := make([]*serverParts, 0, len(rawTargets))
-	for _, target := range rawTargets {
+	targets := make([]*serverParts, 0, len(s.localPeers))
+	for _, target := range s.localPeers {
 		targets = append(targets, target.Copy())
 	}
 	s.peerLock.RUnlock()
@@ -339,7 +323,7 @@ func NodeStreamingRpc(session *yamux.Session, method string) (net.Conn, error) {
 // work for streaming RPCs.
 func findNodeConnAndForward(srv *Server, nodeID, method string, args, reply interface{}) error {
 	// Determine the Server that has a connection to the node.
-	srvWithConn, err := srv.serverWithNodeConn(nodeID, srv.Region())
+	srvWithConn, err := srv.serverWithNodeConn(nodeID)
 	if err != nil {
 		return err
 	}

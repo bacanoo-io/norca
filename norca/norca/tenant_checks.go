@@ -20,13 +20,25 @@ import (
 
 // checkTenantApply checks a tenant written through the object API. obj has
 // the defaults of its schema; existing is the stored object or nil.
-func checkTenantApply(snap *state.StateSnapshot, existing, obj *structs.CustomObject) error {
+func checkTenantApply(snap *state.StateSnapshot, region string, existing, obj *structs.CustomObject) error {
 	spec, err := decodeTenantSpec(obj.Name, obj.Spec)
 	if err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid tenant: %v", err)
 	}
 	if err := spec.validate(obj.Name); err != nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "invalid tenant: %v", err)
+	}
+	// The quota of the tenant has limits of the region only, as a quota
+	// specification has. An empty region is refused when the quota is
+	// written, as a limit without a region.
+	if spec.Quota != nil {
+		for r := range spec.Quota.Region {
+			if r != "" && r != region {
+				return structs.NewErrRPCCodedf(http.StatusBadRequest,
+					"invalid tenant: quota: the region block %q is not applied here: this is region %q, "+
+						"and every region is its own cluster; apply the tenant in region %q", r, region, r)
+			}
+		}
 	}
 	if existing != nil {
 		if before := tenantNamespace(existing); before != "" && before != spec.Namespace.Name {
