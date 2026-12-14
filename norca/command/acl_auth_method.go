@@ -77,7 +77,6 @@ func formatAuthMethod(authMethod *api.ACLAuthMethod) string {
 	out := []string{
 		fmt.Sprintf("Name|%s", authMethod.Name),
 		fmt.Sprintf("Type|%s", authMethod.Type),
-		fmt.Sprintf("Locality|%s", authMethod.TokenLocality),
 		fmt.Sprintf("Max Token TTL|%s", authMethod.MaxTokenTTL.String()),
 		fmt.Sprintf("Default|%t", authMethod.Default),
 		fmt.Sprintf("Create Index|%d", authMethod.CreateIndex),

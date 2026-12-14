@@ -7256,9 +7256,9 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 			_, _ = yysep2, yy2arr2
 			const yyr2 bool = false // struct tag has 'toArray'
 			if yyr2 || yy2arr2 {
-				r.WriteArrayStart(11)
+				r.WriteArrayStart(10)
 			} else {
-				r.WriteMapStart(11)
+				r.WriteMapStart(10)
 			}
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
@@ -7317,35 +7317,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 			if yyr2 || yy2arr2 {
 				r.WriteArrayElem()
 				if false {
-				} else {
-					if z.EncBasicHandle().StringToRaw {
-						r.EncodeStringBytesRaw(z.BytesView(string(x.TokenLocality)))
-					} else {
-						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.TokenLocality))
-					}
-				}
-			} else {
-				r.WriteMapElemKey()
-				if z.IsJSONHandle() {
-					z.WriteStr("\"TokenLocality\"")
-				} else {
-					r.EncodeStringEnc(codecSelferCcUTF8100, `TokenLocality`)
-				}
-				r.WriteMapElemValue()
-				if false {
-				} else {
-					if z.EncBasicHandle().StringToRaw {
-						r.EncodeStringBytesRaw(z.BytesView(string(x.TokenLocality)))
-					} else {
-						r.EncodeStringEnc(codecSelferCcUTF8100, string(x.TokenLocality))
-					}
-				}
-			}
-			if yyr2 || yy2arr2 {
-				r.WriteArrayElem()
-				if false {
-				} else if yyxt13 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt13 != nil {
-					z.EncExtension(x.MaxTokenTTL, yyxt13)
+				} else if yyxt10 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt10 != nil {
+					z.EncExtension(x.MaxTokenTTL, yyxt10)
 				} else {
 					r.EncodeInt(int64(x.MaxTokenTTL))
 				}
@@ -7358,8 +7331,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 				}
 				r.WriteMapElemValue()
 				if false {
-				} else if yyxt14 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt14 != nil {
-					z.EncExtension(x.MaxTokenTTL, yyxt14)
+				} else if yyxt11 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt11 != nil {
+					z.EncExtension(x.MaxTokenTTL, yyxt11)
 				} else {
 					r.EncodeInt(int64(x.MaxTokenTTL))
 				}
@@ -7383,14 +7356,14 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeBool(bool(x.Default))
 				}
 			}
-			var yyn18 bool
+			var yyn15 bool
 			if x.Config == nil {
-				yyn18 = true
-				goto LABEL18
+				yyn15 = true
+				goto LABEL15
 			}
-		LABEL18:
+		LABEL15:
 			if yyr2 || yy2arr2 {
-				if yyn18 {
+				if yyn15 {
 					r.WriteArrayElem()
 					r.EncodeNil()
 				} else {
@@ -7409,7 +7382,7 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 					r.EncodeStringEnc(codecSelferCcUTF8100, `Config`)
 				}
 				r.WriteMapElemValue()
-				if yyn18 {
+				if yyn15 {
 					r.EncodeNil()
 				} else {
 					if x.Config == nil {
@@ -7451,8 +7424,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 				if false {
 				} else if !z.EncBasicHandle().TimeNotBuiltin {
 					r.EncodeTime(x.CreateTime)
-				} else if yyxt25 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt25 != nil {
-					z.EncExtension(x.CreateTime, yyxt25)
+				} else if yyxt22 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt22 != nil {
+					z.EncExtension(x.CreateTime, yyxt22)
 				} else if z.EncBinary() {
 					z.EncBinaryMarshal(x.CreateTime)
 				} else if !z.EncBinary() && z.IsJSONHandle() {
@@ -7471,8 +7444,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 				if false {
 				} else if !z.EncBasicHandle().TimeNotBuiltin {
 					r.EncodeTime(x.CreateTime)
-				} else if yyxt26 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt26 != nil {
-					z.EncExtension(x.CreateTime, yyxt26)
+				} else if yyxt23 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt23 != nil {
+					z.EncExtension(x.CreateTime, yyxt23)
 				} else if z.EncBinary() {
 					z.EncBinaryMarshal(x.CreateTime)
 				} else if !z.EncBinary() && z.IsJSONHandle() {
@@ -7486,8 +7459,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 				if false {
 				} else if !z.EncBasicHandle().TimeNotBuiltin {
 					r.EncodeTime(x.ModifyTime)
-				} else if yyxt28 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt28 != nil {
-					z.EncExtension(x.ModifyTime, yyxt28)
+				} else if yyxt25 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt25 != nil {
+					z.EncExtension(x.ModifyTime, yyxt25)
 				} else if z.EncBinary() {
 					z.EncBinaryMarshal(x.ModifyTime)
 				} else if !z.EncBinary() && z.IsJSONHandle() {
@@ -7506,8 +7479,8 @@ func (x *ACLAuthMethod) CodecEncodeSelf(e *codec1978.Encoder) {
 				if false {
 				} else if !z.EncBasicHandle().TimeNotBuiltin {
 					r.EncodeTime(x.ModifyTime)
-				} else if yyxt29 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt29 != nil {
-					z.EncExtension(x.ModifyTime, yyxt29)
+				} else if yyxt26 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt26 != nil {
+					z.EncExtension(x.ModifyTime, yyxt26)
 				} else if z.EncBinary() {
 					z.EncBinaryMarshal(x.ModifyTime)
 				} else if !z.EncBinary() && z.IsJSONHandle() {
@@ -7625,19 +7598,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 			} else {
 				x.Type = (string)(r.DecodeString())
 			}
-		case "TokenLocality":
-			if r.TryDecodeAsNil() {
-				x.TokenLocality = ""
-			} else {
-				x.TokenLocality = (string)(r.DecodeString())
-			}
 		case "MaxTokenTTL":
 			if r.TryDecodeAsNil() {
 				x.MaxTokenTTL = 0
 			} else {
 				if false {
-				} else if yyxt8 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt8 != nil {
-					z.DecExtension(x.MaxTokenTTL, yyxt8)
+				} else if yyxt7 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt7 != nil {
+					z.DecExtension(x.MaxTokenTTL, yyxt7)
 				} else {
 					x.MaxTokenTTL = (time.Duration)(r.DecodeInt64())
 				}
@@ -7676,8 +7643,8 @@ func (x *ACLAuthMethod) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 				if false {
 				} else if !z.DecBasicHandle().TimeNotBuiltin {
 					x.CreateTime = r.DecodeTime()
-				} else if yyxt14 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt14 != nil {
-					z.DecExtension(x.CreateTime, yyxt14)
+				} else if yyxt13 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt13 != nil {
+					z.DecExtension(x.CreateTime, yyxt13)
 				} else if z.DecBinary() {
 					z.DecBinaryUnmarshal(&x.CreateTime)
 				} else if !z.DecBinary() && z.IsJSONHandle() {
@@ -7693,8 +7660,8 @@ func (x *ACLAuthMethod) codecDecodeSelfFromMap(l int, d *codec1978.Decoder) {
 				if false {
 				} else if !z.DecBasicHandle().TimeNotBuiltin {
 					x.ModifyTime = r.DecodeTime()
-				} else if yyxt16 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt16 != nil {
-					z.DecExtension(x.ModifyTime, yyxt16)
+				} else if yyxt15 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt15 != nil {
+					z.DecExtension(x.ModifyTime, yyxt15)
 				} else if z.DecBinary() {
 					z.DecBinaryUnmarshal(&x.ModifyTime)
 				} else if !z.DecBinary() && z.IsJSONHandle() {
@@ -7726,16 +7693,16 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	var h codecSelfer100
 	z, r := codec1978.GenHelperDecoder(d)
 	_, _, _ = h, z, r
-	var yyj19 int
-	var yyb19 bool
-	var yyhl19 bool = l >= 0
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	var yyj18 int
+	var yyb18 bool
+	var yyhl18 bool = l >= 0
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7745,13 +7712,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Name = (string)(r.DecodeString())
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7761,29 +7728,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Type = (string)(r.DecodeString())
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
-		r.ReadArrayEnd()
-		return
-	}
-	r.ReadArrayElem()
-	if r.TryDecodeAsNil() {
-		x.TokenLocality = ""
-	} else {
-		x.TokenLocality = (string)(r.DecodeString())
-	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
-	} else {
-		yyb19 = r.CheckBreak()
-	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7792,19 +7743,19 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		x.MaxTokenTTL = 0
 	} else {
 		if false {
-		} else if yyxt24 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt24 != nil {
-			z.DecExtension(x.MaxTokenTTL, yyxt24)
+		} else if yyxt22 := z.Extension(z.I2Rtid(x.MaxTokenTTL)); yyxt22 != nil {
+			z.DecExtension(x.MaxTokenTTL, yyxt22)
 		} else {
 			x.MaxTokenTTL = (time.Duration)(r.DecodeInt64())
 		}
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7814,13 +7765,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.Default = (bool)(r.DecodeBool())
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7836,13 +7787,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 
 		x.Config.CodecDecodeSelf(d)
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7855,13 +7806,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			x.Hash = r.DecodeBytes(([]byte)(x.Hash), false)
 		}
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7872,8 +7823,8 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		if false {
 		} else if !z.DecBasicHandle().TimeNotBuiltin {
 			x.CreateTime = r.DecodeTime()
-		} else if yyxt30 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt30 != nil {
-			z.DecExtension(x.CreateTime, yyxt30)
+		} else if yyxt28 := z.Extension(z.I2Rtid(x.CreateTime)); yyxt28 != nil {
+			z.DecExtension(x.CreateTime, yyxt28)
 		} else if z.DecBinary() {
 			z.DecBinaryUnmarshal(&x.CreateTime)
 		} else if !z.DecBinary() && z.IsJSONHandle() {
@@ -7882,13 +7833,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			z.DecFallback(&x.CreateTime, false)
 		}
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7899,8 +7850,8 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		if false {
 		} else if !z.DecBasicHandle().TimeNotBuiltin {
 			x.ModifyTime = r.DecodeTime()
-		} else if yyxt32 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt32 != nil {
-			z.DecExtension(x.ModifyTime, yyxt32)
+		} else if yyxt30 := z.Extension(z.I2Rtid(x.ModifyTime)); yyxt30 != nil {
+			z.DecExtension(x.ModifyTime, yyxt30)
 		} else if z.DecBinary() {
 			z.DecBinaryUnmarshal(&x.ModifyTime)
 		} else if !z.DecBinary() && z.IsJSONHandle() {
@@ -7909,13 +7860,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 			z.DecFallback(&x.ModifyTime, false)
 		}
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7925,13 +7876,13 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 	} else {
 		x.CreateIndex = (uint64)(r.DecodeUint64())
 	}
-	yyj19++
-	if yyhl19 {
-		yyb19 = yyj19 > l
+	yyj18++
+	if yyhl18 {
+		yyb18 = yyj18 > l
 	} else {
-		yyb19 = r.CheckBreak()
+		yyb18 = r.CheckBreak()
 	}
-	if yyb19 {
+	if yyb18 {
 		r.ReadArrayEnd()
 		return
 	}
@@ -7942,17 +7893,17 @@ func (x *ACLAuthMethod) codecDecodeSelfFromArray(l int, d *codec1978.Decoder) {
 		x.ModifyIndex = (uint64)(r.DecodeUint64())
 	}
 	for {
-		yyj19++
-		if yyhl19 {
-			yyb19 = yyj19 > l
+		yyj18++
+		if yyhl18 {
+			yyb18 = yyj18 > l
 		} else {
-			yyb19 = r.CheckBreak()
+			yyb18 = r.CheckBreak()
 		}
-		if yyb19 {
+		if yyb18 {
 			break
 		}
 		r.ReadArrayElem()
-		z.DecStructFieldNotFound(yyj19-1, "")
+		z.DecStructFieldNotFound(yyj18-1, "")
 	}
 	r.ReadArrayEnd()
 }

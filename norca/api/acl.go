@@ -747,10 +747,6 @@ type ACLAuthMethod struct {
 	// convenience.
 	Type string
 
-	// TokenLocality is always ACLAuthMethodTokenLocalityLocal: the tokens
-	// of an SSO login are tokens of the region.
-	TokenLocality string
-
 	// MaxTokenTTL is the maximum life of a token created by this method.
 	MaxTokenTTL time.Duration
 
@@ -952,11 +948,6 @@ type ACLAuthMethodListStub struct {
 }
 
 const (
-	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality of
-	// every auth method: its ACL tokens can only be used in the region the
-	// login was made in.
-	ACLAuthMethodTokenLocalityLocal = "local"
-
 	// ACLAuthMethodTypeOIDC the ACLAuthMethod.Type and represents an
 	// auth-method which uses the OIDC protocol.
 	ACLAuthMethodTypeOIDC = "OIDC"

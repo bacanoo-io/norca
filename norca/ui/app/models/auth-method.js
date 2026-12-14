@@ -14,7 +14,6 @@ export default class AuthMethodModel extends Model {
    * @type {'JWT' | 'OIDC'}
    */
   @attr('string') type;
-  @attr('string') tokenLocality;
   @attr('string') maxTokenTTL;
   @attr('boolean') default;
   @attr('date') createTime;

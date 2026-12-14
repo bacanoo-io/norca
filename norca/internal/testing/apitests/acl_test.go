@@ -29,11 +29,10 @@ func TestACLOIDC_GetAuthURL(t *testing.T) {
 	// Generate and upsert an ACL auth method for use. Certain values must be
 	// taken from the cap OIDC provider just like real world use.
 	mockedAuthMethod := api.ACLAuthMethod{
-		Name:          "api-test-auth-method",
-		Type:          api.ACLAuthMethodTypeOIDC,
-		TokenLocality: api.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   10 * time.Hour,
-		Default:       true,
+		Name:        "api-test-auth-method",
+		Type:        api.ACLAuthMethodTypeOIDC,
+		MaxTokenTTL: 10 * time.Hour,
+		Default:     true,
 		Config: &api.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    oidcTestProvider.Addr(),
 			OIDCClientID:        "mock",
@@ -88,11 +87,10 @@ func TestACLOIDC_CompleteAuth(t *testing.T) {
 	// Generate and upsert an ACL auth method for use. Certain values must be
 	// taken from the cap OIDC provider just like real world use.
 	mockedAuthMethod := api.ACLAuthMethod{
-		Name:          "api-test-auth-method",
-		Type:          api.ACLAuthMethodTypeOIDC,
-		TokenLocality: api.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   10 * time.Hour,
-		Default:       true,
+		Name:        "api-test-auth-method",
+		Type:        api.ACLAuthMethodTypeOIDC,
+		MaxTokenTTL: 10 * time.Hour,
+		Default:     true,
 		Config: &api.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    oidcTestProvider.Addr(),
 			OIDCClientID:        "mock",

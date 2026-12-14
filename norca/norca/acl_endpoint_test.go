@@ -2915,19 +2915,6 @@ func TestACLEndpoint_UpsertACLAuthMethods(t *testing.T) {
 	}
 	// We expect this to err since there's already a default method of the same type
 	must.Error(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp))
-
-	// A global token locality is refused: every token is a token of its
-	// region.
-	am3 := &structs.ACLAuthMethod{Name: am1.Name, TokenLocality: "global"}
-	req = &structs.ACLAuthMethodUpsertRequest{
-		AuthMethods: []*structs.ACLAuthMethod{am3},
-		WriteRequest: structs.WriteRequest{
-			Region:    "global",
-			AuthToken: root.SecretID,
-		},
-	}
-	err = msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp)
-	must.ErrorContains(t, err, "invalid token locality 'global'")
 }
 
 func TestACL_UpsertBindingRules(t *testing.T) {
@@ -3746,5 +3733,19 @@ func TestACLToken_Regional(t *testing.T) {
 	} {
 		_, has := typ.FieldByName("Global")
 		must.False(t, has, must.Sprintf("%s has a Global field", typ))
+	}
+}
+
+// An auth method has no token locality: every token it makes is a token of
+// the region of the login.
+func TestACLAuthMethod_NoTokenLocality(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[structs.ACLAuthMethod](),
+		reflect.TypeFor[api.ACLAuthMethod](),
+	} {
+		_, has := typ.FieldByName("TokenLocality")
+		must.False(t, has, must.Sprintf("%s has a TokenLocality field", typ))
 	}
 }

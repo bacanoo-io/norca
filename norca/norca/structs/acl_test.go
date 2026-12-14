@@ -875,10 +875,9 @@ func TestACLAuthMethod_SetHash_Config(t *testing.T) {
 
 	base := func() *ACLAuthMethod {
 		return &ACLAuthMethod{
-			Name:          "sso",
-			Type:          ACLAuthMethodTypeJWT,
-			TokenLocality: ACLAuthMethodTokenLocalityLocal,
-			MaxTokenTTL:   time.Hour,
+			Name:        "sso",
+			Type:        ACLAuthMethodTypeJWT,
+			MaxTokenTTL: time.Hour,
 			Config: &ACLAuthMethodConfig{
 				JWTValidationPubKeys: []string{"key-1"},
 				JWKSURL:              "https://jwks.example.com",
@@ -948,11 +947,10 @@ func TestACLAuthMethod_Stub(t *testing.T) {
 
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	am := ACLAuthMethod{
-		Name:          fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
-		Type:          "acl-auth-mock-type",
-		TokenLocality: "locality",
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       true,
+		Name:        fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
+		Type:        "acl-auth-mock-type",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     true,
 		Config: &ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "http://example.com",
 			OIDCClientID:        "mock",
@@ -988,11 +986,10 @@ func TestACLAuthMethod_Equal(t *testing.T) {
 
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	am1 := &ACLAuthMethod{
-		Name:          fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
-		Type:          "acl-auth-mock-type",
-		TokenLocality: "locality",
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       true,
+		Name:        fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
+		Type:        "acl-auth-mock-type",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     true,
 		Config: &ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "http://example.com",
 			OIDCClientID:        "mock",
@@ -1040,11 +1037,10 @@ func TestACLAuthMethod_Copy(t *testing.T) {
 
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	am1 := &ACLAuthMethod{
-		Name:          fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
-		Type:          "acl-auth-mock-type",
-		TokenLocality: "locality",
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       true,
+		Name:        fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
+		Type:        "acl-auth-mock-type",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     true,
 		Config: &ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "http://example.com",
 			OIDCClientID:        "mock",
@@ -1087,17 +1083,14 @@ func TestACLAuthMethod_Validate(t *testing.T) {
 		{
 			"valid method",
 			&ACLAuthMethod{
-				Name:          "mock-auth-method",
-				Type:          "OIDC",
-				TokenLocality: "local",
-				MaxTokenTTL:   goodTTL,
+				Name:        "mock-auth-method",
+				Type:        "OIDC",
+				MaxTokenTTL: goodTTL,
 			},
 			false,
 			"",
 		},
 		{"invalid name", &ACLAuthMethod{Name: "is this name invalid?"}, true, "invalid name"},
-		{"invalid token locality", &ACLAuthMethod{TokenLocality: "regional"}, true, "invalid token locality"},
-		{"global token locality", &ACLAuthMethod{TokenLocality: "global"}, true, "invalid token locality 'global'"},
 		{"invalid type", &ACLAuthMethod{Type: "groovy"}, true, "invalid token type"},
 		{"invalid max ttl", &ACLAuthMethod{MaxTokenTTL: badTTL}, true, "invalid token type"},
 	}
@@ -1127,15 +1120,13 @@ func TestACLAuthMethod_Merge(t *testing.T) {
 
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	am1 := &ACLAuthMethod{
-		Name:          name,
-		TokenLocality: "local",
+		Name: name,
 	}
 	am2 := &ACLAuthMethod{
-		Name:          name,
-		Type:          "OIDC",
-		TokenLocality: "locality",
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       true,
+		Name:        name,
+		Type:        "OIDC",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     true,
 		Config: &ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "http://example.com",
 			OIDCClientID:        "mock",
@@ -1153,7 +1144,7 @@ func TestACLAuthMethod_Merge(t *testing.T) {
 	}
 
 	am1.Merge(am2)
-	must.Eq(t, am1.TokenLocality, "local")
+	must.Eq(t, "OIDC", am1.Type)
 	minTTL, _ := time.ParseDuration("10s")
 	maxTTL, _ := time.ParseDuration("10h")
 	must.NoError(t, am1.Validate(minTTL, maxTTL))

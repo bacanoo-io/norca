@@ -58,10 +58,9 @@ func TestACLBindingRuleUpdateCommand_Run(t *testing.T) {
 	// Create an ACL auth method that can be referenced within the ACL binding
 	// rule.
 	aclAuthMethod := structs.ACLAuthMethod{
-		Name:          "acl-binding-rule-cli-test",
-		Type:          "OIDC",
-		TokenLocality: "local",
-		MaxTokenTTL:   10 * time.Hour,
+		Name:        "acl-binding-rule-cli-test",
+		Type:        "OIDC",
+		MaxTokenTTL: 10 * time.Hour,
 	}
 	err := srv.Agent.Server().State().UpsertACLAuthMethods(10, []*structs.ACLAuthMethod{&aclAuthMethod})
 	must.NoError(t, err)

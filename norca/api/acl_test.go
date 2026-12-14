@@ -600,11 +600,10 @@ func TestACLAuthMethods(t *testing.T) {
 
 	// Create an ACL auth-method.
 	authMethod := ACLAuthMethod{
-		Name:          "acl-auth-method-api-test",
-		Type:          ACLAuthMethodTypeOIDC,
-		TokenLocality: ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   15 * time.Minute,
-		Default:       true,
+		Name:        "acl-auth-method-api-test",
+		Type:        ACLAuthMethodTypeOIDC,
+		MaxTokenTTL: 15 * time.Minute,
+		Default:     true,
 	}
 	_, writeMeta, err := testClient.ACLAuthMethods().Create(&authMethod, nil)
 	must.NoError(t, err)
@@ -624,7 +623,6 @@ func TestACLAuthMethods(t *testing.T) {
 	assertQueryMeta(t, queryMeta)
 	must.NotNil(t, aclAuthMethodReadResp)
 	must.Eq(t, authMethod.Name, aclAuthMethodReadResp.Name)
-	must.Eq(t, authMethod.TokenLocality, aclAuthMethodReadResp.TokenLocality)
 	must.Eq(t, authMethod.Type, aclAuthMethodReadResp.Type)
 
 	// Update the auth-method max token TTL.
@@ -660,11 +658,10 @@ func TestACLBindingRules(t *testing.T) {
 	defer testServer.Stop()
 
 	aclAuthMethod := ACLAuthMethod{
-		Name:          "auth0",
-		Type:          ACLAuthMethodTypeOIDC,
-		TokenLocality: ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   10 * time.Hour,
-		Default:       true,
+		Name:        "auth0",
+		Type:        ACLAuthMethodTypeOIDC,
+		MaxTokenTTL: 10 * time.Hour,
+		Default:     true,
 	}
 	_, _, err := testClient.ACLAuthMethods().Create(&aclAuthMethod, nil)
 	must.NoError(t, err)

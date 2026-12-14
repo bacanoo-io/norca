@@ -28,10 +28,9 @@ func TestProviderCache_ErrorHidesURLCredentials(t *testing.T) {
 	u.RawQuery = "api_key=SECRETVALUE"
 
 	authMethod := structs.ACLAuthMethod{
-		Name:          "test-oidc-auth-method",
-		Type:          "OIDC",
-		TokenLocality: "local",
-		MaxTokenTTL:   100 * time.Hour,
+		Name:        "test-oidc-auth-method",
+		Type:        "OIDC",
+		MaxTokenTTL: 100 * time.Hour,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    u.String(),
 			OIDCClientID:        "alice",

@@ -185,11 +185,6 @@ const (
 	// description length and should be used to validate the object.
 	maxACLBindingRuleDescriptionLength = 256
 
-	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality of
-	// every auth method: its ACL tokens are tokens of the region the login was
-	// made in, as every token is.
-	ACLAuthMethodTokenLocalityLocal = "local"
-
 	// ACLAuthMethodTypeOIDC the ACLAuthMethod.Type and represents an
 	// auth-method which uses the OIDC protocol.
 	ACLAuthMethodTypeOIDC = "OIDC"
@@ -728,12 +723,11 @@ type ACLRoleByNameResponse struct {
 // ACLAuthMethod is used to capture the properties of an authentication method
 // used for single sing-on
 type ACLAuthMethod struct {
-	Name          string
-	Type          string
-	TokenLocality string // always "local": the tokens are tokens of the region
-	MaxTokenTTL   time.Duration
-	Default       bool
-	Config        *ACLAuthMethodConfig
+	Name        string
+	Type        string
+	MaxTokenTTL time.Duration
+	Default     bool
+	Config      *ACLAuthMethodConfig
 
 	Hash []byte
 
@@ -756,7 +750,6 @@ func (a *ACLAuthMethod) SetHash() []byte {
 
 	_, _ = hash.Write([]byte(a.Name))
 	_, _ = hash.Write([]byte(a.Type))
-	_, _ = hash.Write([]byte(a.TokenLocality))
 	_, _ = hash.Write([]byte(a.MaxTokenTTL.String()))
 	_, _ = hash.Write([]byte(strconv.FormatBool(a.Default)))
 
@@ -916,7 +909,6 @@ func (a *ACLAuthMethod) Canonicalize() {
 func (a *ACLAuthMethod) Merge(b *ACLAuthMethod) {
 	if b != nil {
 		a.Type = helper.Merge(a.Type, b.Type)
-		a.TokenLocality = helper.Merge(a.TokenLocality, b.TokenLocality)
 		a.MaxTokenTTL = helper.Merge(a.MaxTokenTTL, b.MaxTokenTTL)
 		a.Config = helper.Merge(a.Config, b.Config)
 	}
@@ -930,12 +922,6 @@ func (a *ACLAuthMethod) Validate(minTTL, maxTTL time.Duration) error {
 
 	if !ValidACLAuthMethod.MatchString(a.Name) {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("invalid name '%s'", a.Name))
-	}
-
-	if a.TokenLocality != ACLAuthMethodTokenLocalityLocal {
-		mErr.Errors = append(mErr.Errors, fmt.Errorf(
-			"invalid token locality '%s' (must be %q: every token is a token of its region)",
-			a.TokenLocality, ACLAuthMethodTokenLocalityLocal))
 	}
 
 	if !slices.Contains(ValidACLAuthMethodTypes, a.Type) {

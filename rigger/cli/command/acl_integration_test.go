@@ -55,10 +55,9 @@ variable "description" {
 }
 `,
 	"jwt.auth.hcl": `auth_method "jwt" {
-  name           = "aclit-jwt"
-  type           = "JWT"
-  token_locality = "local"
-  max_token_ttl  = "1h"
+  name          = "aclit-jwt"
+  type          = "JWT"
+  max_token_ttl = "1h"
 
   config {
     jwt_validation_pub_keys = [var.jwt_key]
@@ -68,10 +67,9 @@ variable "description" {
 }
 `,
 	"sso.auth.hcl": `auth_method "sso" {
-  name           = "aclit-sso"
-  type           = "OIDC"
-  token_locality = "local"
-  max_token_ttl  = "1h"
+  name          = "aclit-sso"
+  type          = "OIDC"
+  max_token_ttl = "1h"
 
   config {
     oidc_discovery_url    = "https://idp.example.com"

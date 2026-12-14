@@ -24,14 +24,13 @@ var _ cli.Command = &ACLAuthMethodCreateCommand{}
 type ACLAuthMethodCreateCommand struct {
 	Meta
 
-	name          string
-	methodType    string
-	tokenLocality string
-	maxTokenTTL   time.Duration
-	isDefault     bool
-	config        string
-	json          bool
-	tmpl          string
+	name        string
+	methodType  string
+	maxTokenTTL time.Duration
+	isDefault   bool
+	config      string
+	json        bool
+	tmpl        string
 
 	testStdin io.Reader
 }
@@ -60,10 +59,6 @@ ACL Auth Method Create Options:
     Sets the duration of time all tokens created by this auth method should be
     valid for.
 
-  -token-locality
-    Defines the kind of token that this auth method should produce. The only
-    value, and the default, is 'local': the tokens are tokens of the region.
-
   -default
     Specifies whether this auth method should be treated as a default one in
     case no auth method is explicitly specified for a login command.
@@ -85,14 +80,13 @@ ACL Auth Method Create Options:
 func (a *ACLAuthMethodCreateCommand) AutocompleteFlags() complete.Flags {
 	return mergeAutocompleteFlags(a.Meta.AutocompleteFlags(FlagSetClient),
 		complete.Flags{
-			"-name":           complete.PredictAnything,
-			"-type":           complete.PredictSet("OIDC", "JWT"),
-			"-max-token-ttl":  complete.PredictAnything,
-			"-token-locality": complete.PredictSet("local"),
-			"-default":        complete.PredictSet("true", "false"),
-			"-config":         complete.PredictNothing,
-			"-json":           complete.PredictNothing,
-			"-t":              complete.PredictAnything,
+			"-name":          complete.PredictAnything,
+			"-type":          complete.PredictSet("OIDC", "JWT"),
+			"-max-token-ttl": complete.PredictAnything,
+			"-default":       complete.PredictSet("true", "false"),
+			"-config":        complete.PredictNothing,
+			"-json":          complete.PredictNothing,
+			"-t":             complete.PredictAnything,
 		})
 }
 
@@ -113,7 +107,6 @@ func (a *ACLAuthMethodCreateCommand) Run(args []string) int {
 	flags.Usage = func() { a.Ui.Output(a.Help()) }
 	flags.StringVar(&a.name, "name", "", "")
 	flags.StringVar(&a.methodType, "type", "", "")
-	flags.StringVar(&a.tokenLocality, "token-locality", "local", "")
 	flags.DurationVar(&a.maxTokenTTL, "max-token-ttl", 0, "")
 	flags.BoolVar(&a.isDefault, "default", false, "")
 	flags.StringVar(&a.config, "config", "", "")
@@ -133,10 +126,6 @@ func (a *ACLAuthMethodCreateCommand) Run(args []string) int {
 	// Perform some basic validation
 	if a.name == "" {
 		a.Ui.Error("ACL auth method name must be specified using the -name flag")
-		return 1
-	}
-	if a.tokenLocality != "local" {
-		a.Ui.Error("Token locality must be 'local': every token is a token of its region")
 		return 1
 	}
 	if a.maxTokenTTL < 1 {
@@ -167,12 +156,11 @@ func (a *ACLAuthMethodCreateCommand) Run(args []string) int {
 
 	// Set up the auth method with the passed parameters.
 	authMethod := api.ACLAuthMethod{
-		Name:          a.name,
-		Type:          strings.ToUpper(a.methodType),
-		TokenLocality: a.tokenLocality,
-		MaxTokenTTL:   a.maxTokenTTL,
-		Default:       a.isDefault,
-		Config:        &configJSON,
+		Name:        a.name,
+		Type:        strings.ToUpper(a.methodType),
+		MaxTokenTTL: a.maxTokenTTL,
+		Default:     a.isDefault,
+		Config:      &configJSON,
 	}
 
 	// Get the HTTP client.

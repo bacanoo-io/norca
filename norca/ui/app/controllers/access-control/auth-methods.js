@@ -19,7 +19,6 @@ export default class AccessControlAuthMethodsController extends Controller {
     { key: 'name', label: 'Name', sortable: true, hideable: false },
     { key: 'type', label: 'Type', sortable: true },
     { key: 'default', label: 'Default', sortable: true },
-    { key: 'tokenLocality', label: 'Token locality', sortable: true },
     { key: 'maxTokenTTL', label: 'Max token TTL', sortable: true },
     { key: 'createTime', label: 'Created', sortable: true },
   ];

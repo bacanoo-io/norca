@@ -265,11 +265,10 @@ func ACLManagementToken() *structs.ACLToken {
 func ACLOIDCAuthMethod() *structs.ACLAuthMethod {
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	method := structs.ACLAuthMethod{
-		Name:          fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
-		Type:          "OIDC",
-		TokenLocality: structs.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       false,
+		Name:        fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
+		Type:        "OIDC",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     false,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "http://example.com",
 			OIDCClientID:        "mock",
@@ -294,11 +293,10 @@ func ACLOIDCAuthMethod() *structs.ACLAuthMethod {
 func ACLJWTAuthMethod() *structs.ACLAuthMethod {
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	method := structs.ACLAuthMethod{
-		Name:          fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
-		Type:          "JWT",
-		TokenLocality: structs.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL:   maxTokenTTL,
-		Default:       false,
+		Name:        fmt.Sprintf("acl-auth-method-%s", uuid.Short()),
+		Type:        "JWT",
+		MaxTokenTTL: maxTokenTTL,
+		Default:     false,
 		Config: &structs.ACLAuthMethodConfig{
 			JWTValidationPubKeys: []string{},
 			OIDCDiscoveryURL:     "http://example.com",

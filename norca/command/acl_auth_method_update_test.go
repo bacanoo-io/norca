@@ -59,10 +59,9 @@ func TestACLAuthMethodUpdateCommand_Run(t *testing.T) {
 	// Create a test auth method
 	ttl, _ := time.ParseDuration("3600s")
 	method := &structs.ACLAuthMethod{
-		Name:          "test-auth-method",
-		Type:          "OIDC",
-		MaxTokenTTL:   ttl,
-		TokenLocality: "local",
+		Name:        "test-auth-method",
+		Type:        "OIDC",
+		MaxTokenTTL: ttl,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL: "http://example.com",
 		},
@@ -78,9 +77,9 @@ func TestACLAuthMethodUpdateCommand_Run(t *testing.T) {
 	ui.OutputWriter.Reset()
 	ui.ErrorWriter.Reset()
 
-	// Update the token locality
+	// Update the max token TTL
 	code = cmd.Run([]string{
-		"-address=" + url, "-token=" + rootACLToken.SecretID, "-token-locality=local", method.Name})
+		"-address=" + url, "-token=" + rootACLToken.SecretID, "-max-token-ttl=2h", method.Name})
 	must.Zero(t, code)
 	s := ui.OutputWriter.String()
 	must.StrContains(t, s, method.Name)

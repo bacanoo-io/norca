@@ -11,7 +11,6 @@ import { provide, pickOne } from '../utils';
 export default Factory.extend({
   name: () => pickOne(['vault', 'auth0', 'github', 'cognito', 'okta']),
   type: () => pickOne(['kubernetes', 'jwt', 'oidc', 'ldap', 'radius']),
-  tokenLocality: () => 'local',
   maxTokenTTL: () => faker.random.number({ min: 1, max: 1000 }) + 'h',
   default: () => faker.random.boolean(),
   createTime: () => faker.date.past(),

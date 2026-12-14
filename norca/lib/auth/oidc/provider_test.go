@@ -27,11 +27,10 @@ func TestProviderCache(t *testing.T) {
 	// Create a mocked auth-method; avoiding the mock as the hashicorp/cap lib
 	// performs validation on certain fields.
 	authMethod := structs.ACLAuthMethod{
-		Name:          "test-oidc-auth-method",
-		Type:          "OIDC",
-		TokenLocality: "local",
-		MaxTokenTTL:   100 * time.Hour,
-		Default:       true,
+		Name:        "test-oidc-auth-method",
+		Type:        "OIDC",
+		MaxTokenTTL: 100 * time.Hour,
+		Default:     true,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    oidcTestProvider.Addr(),
 			OIDCClientID:        "alice",

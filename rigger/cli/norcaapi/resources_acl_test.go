@@ -127,10 +127,9 @@ func TestReleaseResource_ACLAuthMethodFormat(t *testing.T) {
 
 	req, err := applyRequest(t, map[string]string{
 		ssoAuthFile: `auth_method "sso" {
-  type           = "OIDC"
-  token_locality = "local"
-  max_token_ttl  = "1h"
-  default        = true
+  type          = "OIDC"
+  max_token_ttl = "1h"
+  default       = true
 
   config {
     oidc_discovery_url      = "https://idp.example.com"
@@ -160,7 +159,7 @@ func TestReleaseResource_ACLAuthMethodFormat(t *testing.T) {
 
 	// The client secret is not in it.
 	want := &api.ACLAuthMethod{
-		Name: "sso", Type: "OIDC", TokenLocality: "local", MaxTokenTTL: time.Hour, Default: true,
+		Name: "sso", Type: "OIDC", MaxTokenTTL: time.Hour, Default: true,
 		Config: &api.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:     "https://idp.example.com",
 			OIDCClientID:         "norca",
@@ -256,6 +255,11 @@ func TestReleaseResource_ACLKindsInvalid(t *testing.T) {
 			name: "auth method with an unknown attribute of its config", file: ssoAuthFile,
 			src:      "auth_method \"sso\" {\n  type = \"JWT\"\n  max_token_ttl = \"1h\"\n  config {\n    no_such = 1\n  }\n}\n",
 			expected: "unknown attribute no_such",
+		},
+		{
+			name: "auth method with a token locality", file: ssoAuthFile,
+			src:      "auth_method \"sso\" {\n  type = \"JWT\"\n  token_locality = \"local\"\n  max_token_ttl = \"1h\"\n}\n",
+			expected: "unknown attribute token_locality",
 		},
 		{
 			name: "auth method without max_token_ttl", file: ssoAuthFile,

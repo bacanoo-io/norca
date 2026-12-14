@@ -23,7 +23,6 @@ const METHODS = [
       name: 'okta',
       type: 'OIDC',
       default: true,
-      tokenLocality: 'local',
       maxTokenTTL: '8h',
     },
     cells: { type: 'OIDC', default: 'default' },
@@ -33,10 +32,9 @@ const METHODS = [
       name: 'ci',
       type: 'JWT',
       default: false,
-      tokenLocality: 'local',
       maxTokenTTL: '1h',
     },
-    cells: { locality: 'local', ttl: '1h' },
+    cells: { type: 'JWT', ttl: '1h' },
   },
 ];
 
@@ -67,6 +65,10 @@ module('Acceptance | access control | auth methods', function (hooks) {
         );
       }
     }
+
+    assert
+      .dom('[data-test-auth-method-locality]')
+      .doesNotExist('an auth method has no token locality');
 
     await a11yAudit(assert);
 

@@ -25,13 +25,12 @@ var _ cli.Command = &ACLAuthMethodUpdateCommand{}
 type ACLAuthMethodUpdateCommand struct {
 	Meta
 
-	methodType    string
-	tokenLocality string
-	maxTokenTTL   time.Duration
-	isDefault     bool
-	config        string
-	json          bool
-	tmpl          string
+	methodType  string
+	maxTokenTTL time.Duration
+	isDefault   bool
+	config      string
+	json        bool
+	tmpl        string
 
 	testStdin io.Reader
 }
@@ -56,10 +55,6 @@ ACL Auth Method Update Options:
     Updates the duration of time all tokens created by this auth method should be
     valid for.
 
-  -token-locality
-    Updates the kind of token that this auth method should produce. The only
-    value is 'local': the tokens are tokens of the region.
-
   -default
     Specifies whether this auth method should be treated as a default one in
     case no auth method is explicitly specified for a login command.
@@ -82,13 +77,12 @@ ACL Auth Method Update Options:
 func (a *ACLAuthMethodUpdateCommand) AutocompleteFlags() complete.Flags {
 	return mergeAutocompleteFlags(a.Meta.AutocompleteFlags(FlagSetClient),
 		complete.Flags{
-			"-type":           complete.PredictSet("OIDC", "JWT"),
-			"-max-token-ttl":  complete.PredictAnything,
-			"-token-locality": complete.PredictSet("local"),
-			"-default":        complete.PredictSet("true", "false"),
-			"-config":         complete.PredictNothing,
-			"-json":           complete.PredictNothing,
-			"-t":              complete.PredictAnything,
+			"-type":          complete.PredictSet("OIDC", "JWT"),
+			"-max-token-ttl": complete.PredictAnything,
+			"-default":       complete.PredictSet("true", "false"),
+			"-config":        complete.PredictNothing,
+			"-json":          complete.PredictNothing,
+			"-t":             complete.PredictAnything,
 		})
 }
 
@@ -108,7 +102,6 @@ func (a *ACLAuthMethodUpdateCommand) Run(args []string) int {
 	flags := a.Meta.FlagSet(a.Name(), FlagSetClient)
 	flags.Usage = func() { a.Ui.Output(a.Help()) }
 	flags.StringVar(&a.methodType, "type", "", "")
-	flags.StringVar(&a.tokenLocality, "token-locality", "", "")
 	flags.DurationVar(&a.maxTokenTTL, "max-token-ttl", 0, "")
 	flags.StringVar(&a.config, "config", "", "")
 	flags.BoolVar(&a.isDefault, "default", false, "")
@@ -143,7 +136,7 @@ func (a *ACLAuthMethodUpdateCommand) Run(args []string) int {
 
 	// Check if any command-specific flags were set
 	setFlags := []string{}
-	for _, f := range []string{"type", "token-locality", "max-token-ttl", "config", "default"} {
+	for _, f := range []string{"type", "max-token-ttl", "config", "default"} {
 		if flagPassed(flags, f) {
 			setFlags = append(setFlags, f)
 		}
@@ -154,14 +147,6 @@ func (a *ACLAuthMethodUpdateCommand) Run(args []string) int {
 	}
 
 	updatedMethod := *originalMethod
-
-	if slices.Contains(setFlags, "token-locality") {
-		if a.tokenLocality != "local" {
-			a.Ui.Error("Token locality must be 'local': every token is a token of its region")
-			return 1
-		}
-		updatedMethod.TokenLocality = a.tokenLocality
-	}
 
 	if slices.Contains(setFlags, "type") {
 		if !slices.Contains([]string{"OIDC", "JWT"}, strings.ToUpper(a.methodType)) {

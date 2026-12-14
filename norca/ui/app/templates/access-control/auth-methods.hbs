@@ -53,7 +53,6 @@
         <r.Cell @key="default" data-test-auth-method-default>
           {{#if method.default}}<Ui::Badge @color="green">default</Ui::Badge>{{else}}<span class="text-secondary">–</span>{{/if}}
         </r.Cell>
-        <r.Cell @key="tokenLocality" data-test-auth-method-locality>{{method.tokenLocality}}</r.Cell>
         <r.Cell @key="maxTokenTTL" class="font-monospace" data-test-auth-method-ttl>{{method.maxTokenTTL}}</r.Cell>
         <r.Cell @key="createTime" class="text-nowrap" data-test-auth-method-created>
           {{#if method.createTime}}

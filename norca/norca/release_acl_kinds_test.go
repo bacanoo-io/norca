@@ -50,8 +50,7 @@ func testACLPack(desc, selector string) []*structs.ReleaseResource {
 
 func testJWTMethod(name string) *structs.ACLAuthMethod {
 	return &structs.ACLAuthMethod{
-		Name: name, Type: structs.ACLAuthMethodTypeJWT, TokenLocality: structs.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL: time.Hour,
+		Name: name, Type: structs.ACLAuthMethodTypeJWT, MaxTokenTTL: time.Hour,
 		Config: &structs.ACLAuthMethodConfig{
 			JWTValidationPubKeys: []string{testJWTPublicKey},
 			BoundAudiences:       []string{"norca"},
@@ -63,8 +62,7 @@ func testJWTMethod(name string) *structs.ACLAuthMethod {
 
 func testOIDCMethod(name string) *structs.ACLAuthMethod {
 	return &structs.ACLAuthMethod{
-		Name: name, Type: structs.ACLAuthMethodTypeOIDC, TokenLocality: structs.ACLAuthMethodTokenLocalityLocal,
-		MaxTokenTTL: time.Hour,
+		Name: name, Type: structs.ACLAuthMethodTypeOIDC, MaxTokenTTL: time.Hour,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "https://idp.example.com",
 			OIDCClientID:        "norca",

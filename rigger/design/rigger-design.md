@@ -736,7 +736,7 @@ in snake case:
 - `role "<name>" { description, policies = ["<policy>", ...] }`: the
   policies by their names. The release updates a role of its name in place,
   so the role keeps its ID and the tokens linked to it.
-- `auth_method "<name>" { type, token_locality, max_token_ttl, default,
+- `auth_method "<name>" { type, max_token_ttl, default,
   config { ... } }`: `max_token_ttl` is a duration and required; the config
   block has the fields of the configuration of an auth method
   (`oidc_discovery_url`, `oidc_client_id`, `oidc_client_secret`,
