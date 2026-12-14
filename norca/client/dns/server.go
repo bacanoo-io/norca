@@ -4,9 +4,9 @@
 // Package dns is the built-in DNS server of the client. It answers names of
 // the native service catalog:
 //
-//	<service>.service.<domain>                       default namespace, local region
+//	<service>.service.<domain>                       default namespace
 //	<service>.service.<namespace>.<domain>           the given namespace
-//	<service>.service.<namespace>.<region>.<domain>  another region
+//	<service>.service.<namespace>.<region>.<domain>  the same, naming the region
 //	<tag>.<service>.service...                       instances with the tag
 //	_<service>._<tag|tcp|udp>.service...             RFC 2782 style SRV names
 //	<hex IP>.addr.<domain>                           the targets of SRV records
@@ -15,6 +15,11 @@
 // Optionally, it answers *.service.consul names as
 // well (<service>.service[.<datacenter>].consul). Other names are forwarded
 // to the configured recursors or refused.
+//
+// Service discovery is region-local: the server answers only for the region
+// of its client. A name of another region, or a Consul name whose datacenter
+// is another region (datacenter_is_region), is refused as a name of a
+// namespace it does not serve; it is never forwarded to that region.
 package dns
 
 import (
@@ -63,8 +68,12 @@ type Config struct {
 	ConsulCompat bool
 
 	// ConsulDatacenterIsRegion maps the datacenter label of Consul names to
-	// a Nomad region; otherwise it selects a Nomad datacenter.
+	// the region; otherwise it selects a datacenter of the region.
 	ConsulDatacenterIsRegion bool
+
+	// Region of the client, the only region answered for. A name that
+	// names another region is refused.
+	Region string
 
 	// Recursors are host:port nameservers for other names.
 	Recursors []string
@@ -292,6 +301,7 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 	}
 
 	lookup := &serviceLookup{query: discovery.Query{Namespace: s.cfg.Namespaces[0]}}
+	region := ""
 	front, rest := labels[:idx], labels[idx+1:]
 
 	// RFC 2782: _service._tag or _service._tcp
@@ -331,7 +341,7 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 		}
 		if datacenter != "" {
 			if s.cfg.ConsulDatacenterIsRegion {
-				lookup.query.Region = datacenter
+				region = datacenter
 			} else {
 				lookup.query.Datacenter = datacenter
 			}
@@ -340,7 +350,7 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 		switch len(rest) {
 		case 0:
 		case 2:
-			lookup.query.Region = rest[1]
+			region = rest[1]
 			fallthrough
 		case 1:
 			lookup.query.Namespace = rest[0]
@@ -349,6 +359,12 @@ func (s *Server) parseService(zone string, labels []string) (*serviceLookup, err
 		}
 	}
 
+	if region != "" && !strings.EqualFold(region, s.cfg.Region) {
+		// discovery is region-local: never forwarded to another region
+		s.logger.Debug("refused a name of another region", "region", region)
+		lookup.refused = true
+		return lookup, nil
+	}
 	lookup.refused = !s.answersNamespace(lookup.query.Namespace)
 	return lookup, nil
 }

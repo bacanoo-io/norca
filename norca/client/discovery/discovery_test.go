@@ -61,10 +61,6 @@ func (f *FakeCatalog) RPC(method string, args, reply any) error {
 	f.tokens = append(f.tokens, req.AuthToken)
 	f.asked[req.Region] = true
 
-	if _, ok := f.regions[req.Region]; !ok && req.Region != "eu" {
-		return errors.New("No path to region")
-	}
-
 	deadline := time.Now().Add(req.MaxQueryTime)
 	for req.MinQueryIndex >= f.index && time.Now().Before(deadline) {
 		go func() { time.Sleep(10 * time.Millisecond); f.cond.Broadcast() }()
@@ -169,9 +165,6 @@ func TestResolver_Topology(t *testing.T) {
 		}),
 		wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond),
 	))
-	catalog.lock.Lock()
-	must.Eq(t, map[string]bool{"eu": true}, catalog.asked)
-	catalog.lock.Unlock()
 
 	// tags are filtered before the topology selection
 	tagged := reg("t1", "dc-a", true)
@@ -181,17 +174,9 @@ func TestResolver_Topology(t *testing.T) {
 	res, _ = r.Resolve(ctx, Query{Namespace: "default", Name: "api", Tag: "blue"})
 	must.Eq(t, []string{"t1"}, ids(res.Instances))
 
-	// an explicit lookup of another region is not ordered by topology
-	catalog.Set("us", reg("us1", "us-dc", false))
-	res, _ = r.Resolve(ctx, Query{Namespace: "default", Name: "api", Region: "us"})
-	must.Len(t, 0, res.Instances)
-	must.True(t, res.Known)
-
-	// unknown region
-	_, err = r.Resolve(ctx, Query{Namespace: "default", Name: "api", Region: "nowhere"})
-	must.ErrorContains(t, err, "No path to region")
-
+	// every lookup went to the region of the client, with the token
 	catalog.lock.Lock()
+	must.Eq(t, map[string]bool{"eu": true}, catalog.asked)
 	for _, token := range catalog.tokens {
 		must.Eq(t, "token", token)
 	}

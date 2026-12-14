@@ -167,9 +167,14 @@ left unset in the job is filled in by each region's servers from their own
 settings do:
 
 ```shell
-dig @127.0.0.1 -p 8600 test-app.service.apps.norca SRV   # on an eu-2 node: eu-2 instances
+dig @127.0.0.1 -p 8600 test-app.service.apps.norca SRV        # on an eu-2 node: eu-2 instances
 # no healthy instance in eu-2 -> NXDOMAIN
+dig @127.0.0.1 -p 8600 test-app.service.apps.eu-1.norca SRV   # on an eu-2 node: REFUSED
 ```
+
+A DNS name that names another region (or, with `datacenter_is_region`, a
+`.consul` name of another datacenter) is refused: the DNS server of a client
+answers only for its own region.
 
 A job that names failover regions in a `discovery` block is refused when it
 is parsed or registered.

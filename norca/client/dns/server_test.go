@@ -5,8 +5,10 @@ package dns
 
 import (
 	"fmt"
+	"maps"
 	"net"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,10 +29,20 @@ type fakeCatalog struct {
 	lock    sync.Mutex
 	index   uint64
 	regions map[string][]*structs.ServiceRegistration
+
+	// asked records the regions the lookups were sent to.
+	asked map[string]bool
 }
 
 func newFakeCatalog() *fakeCatalog {
-	return &fakeCatalog{index: 1, regions: make(map[string][]*structs.ServiceRegistration)}
+	return &fakeCatalog{index: 1, regions: make(map[string][]*structs.ServiceRegistration), asked: make(map[string]bool)}
+}
+
+// askedRegions returns the regions the lookups were sent to.
+func (f *fakeCatalog) askedRegions() map[string]bool {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	return maps.Clone(f.asked)
 }
 
 func (f *fakeCatalog) set(region string, regs ...*structs.ServiceRegistration) {
@@ -55,6 +67,7 @@ func (f *fakeCatalog) rpc(_ string, args, reply any) error {
 	}
 	defer f.lock.Unlock()
 
+	f.asked[req.Region] = true
 	for _, reg := range f.regions[req.Region] {
 		if reg.ServiceName == req.ServiceName && reg.Namespace == req.Namespace {
 			resp.Services = append(resp.Services, reg.Copy())
@@ -93,7 +106,18 @@ func newTestServer(t *testing.T, cfg Config, local structs.Topology) *testServer
 	if cfg.TTL == 0 {
 		cfg.TTL = 5 * time.Second
 	}
-	srv, err := New(testlog.HCLogger(t), cfg, resolver)
+	if cfg.Region == "" {
+		cfg.Region = local.Region
+	}
+	// New listens on the UDP port the system picked and then on the same
+	// TCP port, which another listener may hold already: try another port.
+	var srv *Server
+	var err error
+	for range 10 {
+		if srv, err = New(testlog.HCLogger(t), cfg, resolver); err == nil || !strings.HasPrefix(err.Error(), "failed to listen on tcp") {
+			break
+		}
+	}
 	must.NoError(t, err)
 	t.Cleanup(func() {
 		srv.Shutdown()
@@ -213,10 +237,15 @@ func TestDNS_ServiceRecords(t *testing.T) {
 	must.Eq(t, []string{"0a000001.addr.norca.:8080"}, answers(s.query(t, "_web._blue.service.norca", dns.TypeSRV)))
 	must.Len(t, 3, s.query(t, "_web._tcp.service.norca", dns.TypeSRV).Answer)
 
-	// namespaces and regions
+	// namespaces and regions: a name may carry the own region; a name of
+	// another region is refused and never leaves the region
 	must.Eq(t, dns.RcodeNameError, s.query(t, "db.service.norca", dns.TypeA).Rcode)
 	must.Eq(t, []string{"10.1.0.1"}, answers(s.query(t, "db.service.prod.norca", dns.TypeA)))
-	must.Eq(t, []string{"10.9.0.1"}, answers(s.query(t, "db.service.prod.us.norca", dns.TypeA)))
+	must.Eq(t, []string{"10.1.0.1"}, answers(s.query(t, "db.service.prod.eu.norca", dns.TypeA)))
+	must.Eq(t, []string{"10.1.0.1"}, answers(s.query(t, "db.service.prod.EU.norca", dns.TypeA)))
+	resp = s.query(t, "db.service.prod.us.norca", dns.TypeA)
+	must.Eq(t, dns.RcodeRefused, resp.Rcode)
+	must.Len(t, 0, resp.Answer)
 	must.Eq(t, dns.RcodeRefused, s.query(t, "db.service.secret.norca", dns.TypeA).Rcode)
 
 	// host name addresses are CNAMEs
@@ -238,6 +267,8 @@ func TestDNS_ServiceRecords(t *testing.T) {
 
 	// TCP works as well
 	must.Eq(t, []string{"10.0.0.1", "10.0.0.2"}, answers(s.exchange(t, "tcp", "web.service.norca", dns.TypeA)))
+
+	must.Eq(t, map[string]bool{"eu": true}, s.catalog.askedRegions())
 }
 
 func TestDNS_ConsulCompat(t *testing.T) {
@@ -250,8 +281,31 @@ func TestDNS_ConsulCompat(t *testing.T) {
 
 	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "web.service.consul", dns.TypeA)))
 	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "web.service.cluster", dns.TypeA)))
-	must.Eq(t, []string{"10.9.0.1"}, answers(s.query(t, "web.service.us.consul", dns.TypeA)))
 	must.Eq(t, []string{"0a000001.addr.consul.:8080"}, answers(s.query(t, "_web._tcp.service.consul", dns.TypeSRV)))
+
+	// the datacenter is the region: the own one is answered, another one
+	// is refused and never asked
+	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "web.service.eu.consul", dns.TypeA)))
+	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "web.service.eu.dc.consul", dns.TypeA)))
+	must.Eq(t, dns.RcodeRefused, s.query(t, "web.service.us.consul", dns.TypeA).Rcode)
+	must.Eq(t, dns.RcodeRefused, s.query(t, "web.service.us.dc.consul", dns.TypeA).Rcode)
+	must.Eq(t, dns.RcodeRefused, s.query(t, "_web._tcp.service.us.consul", dns.TypeSRV).Rcode)
+	must.Eq(t, map[string]bool{"eu": true}, s.catalog.askedRegions())
+}
+
+// Without datacenter_is_region the datacenter label of a Consul name selects
+// a datacenter of the own region.
+func TestDNS_ConsulDatacenter(t *testing.T) {
+	ci.Parallel(t)
+
+	s := newTestServer(t, Config{ConsulCompat: true}, structs.Topology{Region: "eu", Datacenter: "dc1"})
+	other := instance("w2", "default", "web", "10.0.0.2", 8080)
+	other.Datacenter = "dc2"
+	s.catalog.set("eu", instance("w1", "default", "web", "10.0.0.1", 8080), other)
+
+	must.Eq(t, []string{"10.0.0.2"}, answers(s.query(t, "web.service.dc2.consul", dns.TypeA)))
+	must.Eq(t, dns.RcodeNameError, s.query(t, "web.service.us.consul", dns.TypeA).Rcode)
+	must.Eq(t, map[string]bool{"eu": true}, s.catalog.askedRegions())
 }
 
 func TestDNS_Truncation(t *testing.T) {

@@ -39,6 +39,7 @@ func (c *Client) setupDiscovery() error {
 			Domain:                   cfg.DNS.DomainName(),
 			ConsulCompat:             cfg.DNS.IsConsulCompat(),
 			ConsulDatacenterIsRegion: cfg.ConsulCompat.DatacenterIsRegion(),
+			Region:                   cfg.Region,
 			Recursors:                cfg.DNS.RecursorAddrs(),
 			TTL:                      cfg.DNS.TTLDuration(),
 			Namespaces:               cfg.DNS.NamespaceList(),

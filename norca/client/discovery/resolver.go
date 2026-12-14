@@ -11,14 +11,12 @@ import (
 	glob "github.com/ryanuber/go-glob"
 )
 
-// Query is a lookup of the instances of a service.
+// Query is a lookup of the instances of a service in the region of the
+// client.
 type Query struct {
 	// Namespace and Name of the service.
 	Namespace string
 	Name      string
-
-	// Region of the service; empty for the region of the client.
-	Region string
 
 	// Datacenter, if set, limits the instances to one datacenter.
 	Datacenter string
@@ -47,15 +45,15 @@ type Result struct {
 	// Instances are the eligible instances, in topology order.
 	Instances []*structs.ServiceRegistration
 
-	// Known reports whether the service has any registration in the queried
-	// region, eligible or not.
+	// Known reports whether the service has any registration in the region,
+	// eligible or not.
 	Known bool
 }
 
 // Resolver resolves lookups from a Cache: it keeps the healthy instances (and
 // those of services publishing not ready instances) and selects them by
 // topology relative to the client. It answers with the instances of the
-// queried region only; it never falls back to another region.
+// region of the client only.
 type Resolver struct {
 	cache *Cache
 	local func() structs.Topology
@@ -70,24 +68,17 @@ func NewResolver(cache *Cache, local func() structs.Topology) *Resolver {
 // Resolve answers q.
 func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 	local := r.local()
-	region := q.Region
-	if region == "" {
-		region = local.Region
-	}
-
-	regs, discovery, err := r.cache.Get(ctx, Key{Region: region, Namespace: q.Namespace, Name: q.Name})
+	regs, discovery, err := r.cache.Get(ctx, Key{Region: local.Region, Namespace: q.Namespace, Name: q.Name})
 	if err != nil {
 		return nil, err
 	}
 
 	result := &Result{Known: len(regs) > 0}
 	result.Instances = Eligible(regs, q)
-	if region == local.Region {
-		if q.OrderOnly {
-			result.Instances = orderByTopology(result.Instances, local, discovery)
-		} else {
-			result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
-		}
+	if q.OrderOnly {
+		result.Instances = orderByTopology(result.Instances, local, discovery)
+	} else {
+		result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
 	}
 	return result, nil
 }

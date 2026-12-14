@@ -45,9 +45,12 @@ func TestDNS_NamespacePatterns(t *testing.T) {
 	// .consul names: the default namespace, or one named with .ns
 	must.Eq(t, []string{"10.0.0.1"}, answers(s.query(t, "web.service.consul", dns.TypeA)))
 	must.Eq(t, []string{"10.0.1.1"}, answers(s.query(t, "api.service.team-a.ns.consul", dns.TypeA)))
-	must.Eq(t, []string{"10.9.0.1"}, answers(s.query(t, "api.service.team-a.ns.us.dc.consul", dns.TypeA)))
+	must.Eq(t, []string{"10.0.1.1"}, answers(s.query(t, "api.service.team-a.ns.eu.dc.consul", dns.TypeA)))
 	// the .dc label alone stays in the default namespace
-	must.Eq(t, dns.RcodeNameError, s.query(t, "api.service.us.dc.consul", dns.TypeA).Rcode)
+	must.Eq(t, dns.RcodeNameError, s.query(t, "api.service.eu.dc.consul", dns.TypeA).Rcode)
+	// the datacenter is the region: another region is refused
+	must.Eq(t, dns.RcodeRefused, s.query(t, "api.service.team-a.ns.us.dc.consul", dns.TypeA).Rcode)
+	must.Eq(t, dns.RcodeRefused, s.query(t, "api.service.us.dc.consul", dns.TypeA).Rcode)
 	must.Eq(t, dns.RcodeRefused, s.query(t, "db.service.secret.ns.consul", dns.TypeA).Rcode)
 	must.NotEq(t, dns.RcodeSuccess, s.query(t, "api.service.team-a.xx.consul", dns.TypeA).Rcode)
 }

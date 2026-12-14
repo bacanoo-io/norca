@@ -43,8 +43,7 @@ type RPCFunc func(method string, args, reply any) error
 // (region, namespace, service name) is created on its first lookup, which
 // waits for the first answer of the servers; from then on a blocking query
 // keeps it up to date, so lookups do not reach the servers. Entries that are
-// not used for a while are dropped. Entries of other regions reach their
-// servers through region forwarding.
+// not used for a while are dropped.
 type Cache struct {
 	logger hclog.Logger
 	rpc    RPCFunc
