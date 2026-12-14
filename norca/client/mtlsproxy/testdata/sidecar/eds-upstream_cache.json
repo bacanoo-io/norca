@@ -2,7 +2,7 @@
   "resources": [
     {
       "@type": "type.googleapis.com/envoy.config.endpoint.v3.ClusterLoadAssignment",
-      "cluster_name": "upstream_remote-cache",
+      "cluster_name": "upstream_cache",
       "endpoints": [
         {
           "lb_endpoints": [
@@ -10,8 +10,8 @@
               "endpoint": {
                 "address": {
                   "socket_address": {
-                    "address": "192.168.10.5",
-                    "port_value": 8443
+                    "address": "10.0.0.5",
+                    "port_value": 24002
                   }
                 }
               }
@@ -21,5 +21,5 @@
       ]
     }
   ],
-  "version_info": "63128209516ac329"
+  "version_info": "0a95e18a3af0448b"
 }

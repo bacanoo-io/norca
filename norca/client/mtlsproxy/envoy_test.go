@@ -92,16 +92,14 @@ func testSidecar() *Sidecar {
 		},
 		Upstreams: []Upstream{
 			{
-				Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres", Region: "global",
-				Endpoints:  []Endpoint{{Address: "10.0.0.2", Port: 24000}, {Address: "10.0.0.1", Port: 24001}, {Address: "10.0.0.2", Port: 24000}},
-				TrustedCAs: "-----BEGIN CERTIFICATE-----\nCA1\n-----END CERTIFICATE-----\n",
+				Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres",
+				Endpoints: []Endpoint{{Address: "10.0.0.2", Port: 24000}, {Address: "10.0.0.1", Port: 24001}, {Address: "10.0.0.2", Port: 24000}},
 			},
 			{
-				Name: "remote-cache", LocalPort: 6379, Namespace: "cache", Service: "redis", Region: "eu",
-				Endpoints:  []Endpoint{{Address: "192.168.10.5", Port: 8443}},
-				TrustedCAs: "-----BEGIN CERTIFICATE-----\nCA-EU\n-----END CERTIFICATE-----\n",
+				Name: "cache", LocalPort: 6379, Namespace: "cache", Service: "redis",
+				Endpoints: []Endpoint{{Address: "10.0.0.5", Port: 24002}},
 			},
-			{Name: "empty", LocalPort: 7000, Namespace: "default", Service: "nothing", Region: "global"},
+			{Name: "empty", LocalPort: 7000, Namespace: "default", Service: "nothing"},
 		},
 	}
 }
@@ -125,48 +123,25 @@ func TestSidecar_Golden(t *testing.T) {
 	must.Eq(t, files, again)
 }
 
-// An upstream whose region has no known CA fails closed: no endpoints, and
-// a validation context no workload certificate passes.
-func TestSidecar_UpstreamWithoutCAs(t *testing.T) {
+// An upstream is a service of the region of the sidecar: its server
+// certificate must be signed by a CA of the trust bundle of the region and
+// carry the regional DNS name of the service in that region.
+func TestSidecar_UpstreamTrust(t *testing.T) {
 	ci.Parallel(t)
 
 	s := testSidecar()
 	s.Upstreams = []Upstream{{
-		Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres", Region: "global",
+		Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres",
 		Endpoints: []Endpoint{{Address: "10.0.0.1", Port: 24000}},
 	}}
 	files, err := s.Files(testIdentity())
 	must.NoError(t, err)
-	must.StrNotContains(t, string(files["eds-upstream_db.json"]), "10.0.0.1")
-	trust := string(files["sds-trust-upstream_db.json"])
-	must.StrContains(t, trust, unmatchableName)
-	must.StrNotContains(t, trust, "postgres.service")
-	must.StrNotContains(t, trust, "CA1")
-
-	// with the CAs of its region, only those are trusted
-	s.Upstreams[0].TrustedCAs = "REGION-CA"
-	files, err = s.Files(testIdentity())
-	must.NoError(t, err)
 	must.StrContains(t, string(files["eds-upstream_db.json"]), "10.0.0.1")
-	trust = string(files["sds-trust-upstream_db.json"])
-	must.StrContains(t, trust, "REGION-CA")
+	trust := string(files["sds-trust-upstream_db.json"])
+	must.StrContains(t, trust, "CA1")
+	must.StrContains(t, trust, "CA2")
 	must.StrContains(t, trust, "postgres.service.default.global.norca")
-	must.StrNotContains(t, trust, "CA1")
-	must.StrNotContains(t, trust, "CA2")
-}
-
-func TestRegionCAs(t *testing.T) {
-	ci.Parallel(t)
-
-	cas := RegionCAs([]*structs.MTLSRoot{
-		{ID: "b", Region: "global", RootCert: "G2"},
-		{ID: "a", Region: "global", RootCert: "G1\n"},
-		{ID: "c", Region: "eu", RootCert: "EU"},
-		{ID: "d", Region: "", RootCert: "NOREGION"},
-		{ID: "e", Region: "us", RootCert: "  "},
-		nil,
-	})
-	must.Eq(t, map[string]string{"global": "G1\nG2\n", "eu": "EU\n"}, cas)
+	must.StrContains(t, string(files[ClustersFile]), `"sni": "postgres.service.default.global.norca"`)
 }
 
 func TestSidecar_NoIdentity(t *testing.T) {
@@ -176,31 +151,6 @@ func TestSidecar_NoIdentity(t *testing.T) {
 	must.ErrorContains(t, err, "not available")
 	_, err = testSidecar().Files(&Identity{CertPEM: []byte("x")})
 	must.ErrorContains(t, err, "not available")
-}
-
-func TestGateway_Golden(t *testing.T) {
-	ci.Parallel(t)
-
-	g := &Gateway{
-		NodeID:        "alloc2-mtls-gateway-gw",
-		Cluster:       "mtls-gateway",
-		ConfigDir:     "/secrets/envoy",
-		Region:        "eu",
-		ListenAddress: "0.0.0.0",
-		ListenPort:    8443,
-		Routes: []Route{
-			{Namespace: "default", Service: "api", Endpoints: []Endpoint{{Address: "10.1.0.1", Port: 25001}}},
-			{Namespace: "cache", Service: "Redis", Endpoints: []Endpoint{{Address: "10.1.0.2", Port: 25002}, {Address: "10.1.0.3", Port: 25003}}},
-		},
-	}
-	files, err := g.Files()
-	must.NoError(t, err)
-	checkGolden(t, "gateway", files)
-
-	empty := &Gateway{NodeID: "n", Cluster: "c", ConfigDir: "/secrets/envoy", Region: "eu", ListenAddress: "0.0.0.0", ListenPort: 8443}
-	files, err = empty.Files()
-	must.NoError(t, err)
-	checkGolden(t, "gateway-empty", files)
 }
 
 func TestServiceName(t *testing.T) {
@@ -279,10 +229,8 @@ func TestFilterEndpoints(t *testing.T) {
 		reg("10.0.0.2", 2, structs.MTLSModeApp, true),
 		reg("10.0.0.3", 3, structs.MTLSModeSidecar, false),
 		reg("10.0.0.4", 4, "", true),
-		reg("10.0.0.5", 5, structs.MTLSModeGateway, true),
+		reg("10.0.0.5", 5, "gateway", true),
 		reg("", 6, structs.MTLSModeSidecar, true),
 	}
-	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.0.2", 2}},
-		FilterEndpoints(regs, []string{structs.MTLSModeApp, structs.MTLSModeSidecar}))
-	must.Eq(t, []Endpoint{{"10.0.0.5", 5}}, FilterEndpoints(regs, []string{structs.MTLSModeGateway}))
+	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.0.2", 2}}, FilterEndpoints(regs))
 }

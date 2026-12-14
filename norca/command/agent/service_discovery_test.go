@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,14 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client"
 	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
+	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
 )
@@ -25,7 +30,7 @@ func TestApiServicesToStructs_Discovery(t *testing.T) {
 	ci.Parallel(t)
 
 	out := ApiServicesToStructs([]*api.Service{
-		{Name: "a", Provider: "nomad", Discovery: &api.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2, Failover: []string{"eu"}}},
+		{Name: "a", Provider: "nomad", Discovery: &api.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2}},
 		{Name: "b", Provider: "nomad", Discovery: &api.ServiceDiscovery{OverflowFraction: pointer.Of(0.0)}},
 		{Name: "c", Provider: "nomad"},
 		{Name: "d", Provider: "nomad", Discovery: &api.ServiceDiscovery{OverflowFraction: pointer.Of(0.35)}},
@@ -34,7 +39,7 @@ func TestApiServicesToStructs_Discovery(t *testing.T) {
 	// an unset overflow fraction stays unset: the servers fill in their
 	// default at registration
 	must.Eq(t, &structs.ServiceDiscovery{
-		Prefer: "datacenter", MinLocal: 2, Failover: []string{"eu"},
+		Prefer: "datacenter", MinLocal: 2,
 	}, out[0].Discovery)
 	must.Nil(t, out[0].Discovery.OverflowFraction)
 	must.Eq(t, pointer.Of(0.0), out[1].Discovery.OverflowFraction)
@@ -193,5 +198,67 @@ func TestHTTP_ServiceGetHealthy(t *testing.T) {
 		})
 		must.Len(t, 1, get(builtin, ""))
 		must.Len(t, 2, get(builtin, "?healthy=false"))
+	})
+}
+
+// serverAgent is an agent without a client.
+type serverAgent struct{}
+
+func (serverAgent) RPC(string, any, any) error          { return errors.New("no servers") }
+func (serverAgent) Server() *norca.Server               { return nil }
+func (serverAgent) Client() *client.Client              { return nil }
+func (serverAgent) Stats() map[string]map[string]string { return nil }
+func (serverAgent) GetConfig() *Config                  { return DefaultConfig() }
+func (serverAgent) GetMetricsSink() *metrics.InmemSink  { return nil }
+
+func TestHTTP_ServiceParseNear(t *testing.T) {
+	ci.Parallel(t)
+
+	s := &HTTPServer{agent: serverAgent{}, logger: testlog.HCLogger(t)}
+
+	// near=self needs a client agent
+	req := httptest.NewRequest(http.MethodGet, "/v1/service/api?near=self", nil)
+	_, err := s.parseNear(req)
+	must.ErrorContains(t, err, "requires a client agent")
+	req = httptest.NewRequest(http.MethodGet, "/v1/service/api?near=rack", nil)
+	_, err = s.parseNear(req)
+	must.ErrorContains(t, err, `near must be "self"`)
+	req = httptest.NewRequest(http.MethodGet, "/v1/service/api", nil)
+	n, err := s.parseNear(req)
+	must.NoError(t, err)
+	must.Nil(t, n)
+}
+
+func TestHTTP_ServiceNearSelf(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		settings := &structs.ServiceDiscovery{Prefer: "datacenter", MinLocal: 1}
+		dc := s.Agent.Client().Datacenter()
+		regs := []*structs.ServiceRegistration{
+			{ID: "local", ServiceName: "api", Namespace: "default", NodeID: "n", JobID: "j", AllocID: "a",
+				Address: "10.0.0.1", Datacenter: dc, Ready: true, Discovery: settings},
+			{ID: "remote", ServiceName: "api", Namespace: "default", NodeID: "n", JobID: "j", AllocID: "b",
+				Address: "10.0.0.2", Datacenter: dc + "-other", Ready: true, Discovery: settings},
+		}
+		must.NoError(t, s.server.State().UpsertServiceRegistrations(structs.MsgTypeTestSetup, 10, regs))
+
+		get := func(srv *HTTPServer, query string) []*structs.ServiceRegistration {
+			req, err := http.NewRequest(http.MethodGet, "/v1/service/api"+query, nil)
+			must.NoError(t, err)
+			obj, err := srv.ServiceRegistrationRequest(httptest.NewRecorder(), req)
+			must.NoError(t, err)
+			return obj.([]*structs.ServiceRegistration)
+		}
+
+		must.Len(t, 2, get(s.Server, ""))
+		local := get(s.Server, "?near=self")
+		must.Len(t, 1, local)
+		must.Eq(t, "local", local[0].ID)
+
+		// lookups made by workloads are topology-aware by default
+		builtin := &HTTPServer{agent: s.Agent, Addr: builtinHTTPAddr, logger: s.Server.logger}
+		must.Len(t, 1, get(builtin, ""))
+		must.Len(t, 2, get(builtin, "?near=none"))
 	})
 }

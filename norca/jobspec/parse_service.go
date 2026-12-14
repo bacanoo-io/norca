@@ -1185,11 +1185,13 @@ func parseServiceExpose(o *ast.ObjectItem) (*api.ServiceExpose, error) {
 }
 
 func parseServiceDiscovery(o *ast.ObjectItem) (*api.ServiceDiscovery, error) {
+	if err := refuseHCLKeys(o.Val, map[string]error{"failover": api.ErrDiscoveryFailover}); err != nil {
+		return nil, multierror.Prefix(err, "discovery ->")
+	}
 	valid := []string{
 		"prefer",
 		"min_local",
 		"overflow_fraction",
-		"failover",
 		"include_not_ready",
 	}
 	if err := checkHCLKeys(o.Val, valid); err != nil {
@@ -1272,7 +1274,14 @@ func parseServiceMTLS(o *ast.ObjectItem) (*api.ServiceMTLS, error) {
 			return nil, fmt.Errorf("mtls -> upstream: must have exactly one label")
 		}
 		name := uo.Keys[0].Token.Value().(string)
-		if err := checkHCLKeys(uo.Val, []string{"service", "namespace", "region", "gateway", "local_port"}); err != nil {
+		err := refuseHCLKeys(uo.Val, map[string]error{
+			"region":  api.ErrMTLSUpstreamRegion,
+			"gateway": api.ErrMTLSUpstreamGateway,
+		})
+		if err != nil {
+			return nil, multierror.Prefix(err, fmt.Sprintf("mtls -> upstream %q ->", name))
+		}
+		if err := checkHCLKeys(uo.Val, []string{"service", "namespace", "local_port"}); err != nil {
 			return nil, multierror.Prefix(err, fmt.Sprintf("mtls -> upstream %q ->", name))
 		}
 		var um map[string]interface{}

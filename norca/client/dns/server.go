@@ -11,8 +11,8 @@
 //	_<service>._<tag|tcp|udp>.service...             RFC 2782 style SRV names
 //	<hex IP>.addr.<domain>                           the targets of SRV records
 //
-// with A, AAAA and SRV records of the healthy instances, ordered by topology
-// with regional failover. Optionally, it answers *.service.consul names as
+// with A, AAAA and SRV records of the healthy instances, ordered by topology.
+// Optionally, it answers *.service.consul names as
 // well (<service>.service[.<datacenter>].consul). Other names are forwarded
 // to the configured recursors or refused.
 package dns

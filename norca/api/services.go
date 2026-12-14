@@ -5,8 +5,13 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -108,8 +113,13 @@ type ServiceRegistrationCheck struct {
 	Output string
 }
 
+// ErrDiscoveryFailover refuses a discovery block that names failover
+// regions: service discovery answers with the instances of its own region
+// only.
+var ErrDiscoveryFailover = errors.New("discovery failover is not supported: service discovery is region-local")
+
 // ServiceDiscovery is the discovery block of a service using the Nomad
-// provider: the topology preference, regional failover and whether instances
+// provider: the topology preference within the region and whether instances
 // that are not ready are discoverable.
 type ServiceDiscovery struct {
 	// Prefer is "none" (default), "datacenter" or "region".
@@ -125,12 +135,35 @@ type ServiceDiscovery struct {
 	// (the default_overflow_fraction server setting, 0.2 unless configured).
 	OverflowFraction *float64 `mapstructure:"overflow_fraction" hcl:"overflow_fraction,optional"`
 
-	// Failover is the ordered list of regions queried when the local region
-	// has no healthy instance.
-	Failover []string `mapstructure:"failover" hcl:"failover,optional"`
-
 	// IncludeNotReady makes instances that are not ready discoverable too.
 	IncludeNotReady bool `mapstructure:"include_not_ready" hcl:"include_not_ready,optional"`
+}
+
+// UnmarshalJSON decodes a discovery block and refuses one with failover
+// regions (ErrDiscoveryFailover) instead of dropping them.
+func (d *ServiceDiscovery) UnmarshalJSON(data []byte) error {
+	if err := refuseJSONFields(data, map[string]error{"failover": ErrDiscoveryFailover}); err != nil {
+		return err
+	}
+	type plain ServiceDiscovery
+	return json.Unmarshal(data, (*plain)(d))
+}
+
+// refuseJSONFields returns the error of a field of the JSON object data that
+// refused names, by its lower case name: field names match without regard to
+// case, as encoding/json matches them.
+func refuseJSONFields(data []byte, refused map[string]error) error {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil {
+		// Not an object: the decoding that follows reports it.
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		if err, ok := refused[strings.ToLower(name)]; ok {
+			return err
+		}
+	}
+	return nil
 }
 
 // DefaultServiceDiscoveryOverflowFraction is the default of the

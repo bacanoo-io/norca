@@ -223,12 +223,10 @@ func (tr *TaskRunner) initHooks() {
 		}
 	}
 
-	// The Envoy task of a sidecar or gateway mode mtls service gets its
-	// configuration from the client (Norca).
 	if tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup); tg.UsesMTLS() && tr.rpcClient != nil {
-		// The Envoy task of a sidecar or gateway mode mtls service gets
-		// its configuration from the client.
-		if task.Kind.IsMTLSProxy() || task.Kind.IsMTLSGateway() {
+		// The Envoy task of a sidecar mode mtls service gets its
+		// configuration from the client.
+		if task.Kind.IsMTLSProxy() {
 			tr.runnerHooks = append(tr.runnerHooks, newMTLSEnvoyHook(&mtlsEnvoyHookConfig{
 				alloc:        alloc,
 				task:         task,

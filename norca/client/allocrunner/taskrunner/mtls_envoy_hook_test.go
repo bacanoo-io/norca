@@ -192,27 +192,35 @@ func TestMTLSEnvoyHook_Configure(t *testing.T) {
 	alloc := mock.Alloc()
 	tg := alloc.Job.TaskGroups[0]
 	tg.Networks = structs.Networks{{Mode: "bridge"}}
-	tg.Services = []*structs.Service{{
-		Name: "mtls-gateway", PortLabel: "gw", Provider: structs.ServiceProviderNomad,
-		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeGateway},
-	}}
-	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: "gw", Value: 8443, To: 9443}}
-	task := &structs.Task{Name: "mtls-gateway-mtls-gateway", Kind: structs.NewTaskKind(structs.MTLSGatewayPrefix, "mtls-gateway")}
+	tg.Services = []*structs.Service{
+		{
+			Name: "api", PortLabel: "8080", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+				{Name: "db", Service: "postgres", LocalPort: 5432},
+				{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
+			}},
+		},
+		{Name: "web", PortLabel: "8081", Provider: structs.ServiceProviderNomad, MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp}},
+	}
+	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: structs.MTLSProxyPortLabel("api"), Value: 25000, To: -1}}
+	task := &structs.Task{Name: "mtls-proxy-api", Kind: structs.NewTaskKind(structs.MTLSProxyPrefix, "api")}
 
 	h := newMTLSEnvoyHook(&mtlsEnvoyHookConfig{alloc: alloc, task: task, region: "eu", logger: testlog.HCLogger(t)})
 	rc := &mtlsproxy.RunnerConfig{}
 	must.NoError(t, h.configure(rc, "/secrets/envoy"))
-	must.NotNil(t, rc.Gateway)
-	must.Eq(t, 9443, rc.Gateway.ListenPort)
-	must.Eq(t, "eu", rc.Gateway.Region)
+	must.NotNil(t, rc.Sidecar)
+	must.Eq(t, "eu", rc.Sidecar.Region)
+	must.Eq(t, 8080, rc.Sidecar.AppPort)
+	// the upstreams are services of the region of the client; an upstream
+	// without a namespace is in the namespace of the job
+	must.Eq(t, []mtlsproxy.Upstream{
+		{Name: "db", LocalPort: 5432, Namespace: alloc.Namespace, Service: "postgres"},
+		{Name: "cache", LocalPort: 6379, Namespace: "cache", Service: "redis"},
+	}, rc.Sidecar.Upstreams)
 
-	// host networking listens on the host port
-	tg.Networks[0].Mode = "host"
-	rc = &mtlsproxy.RunnerConfig{}
-	must.NoError(t, h.configure(rc, "/secrets/envoy"))
-	must.Eq(t, 8443, rc.Gateway.ListenPort)
-
-	// the service must exist
-	task.Kind = structs.NewTaskKind(structs.MTLSGatewayPrefix, "other")
-	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar or gateway mode mtls service")
+	// the service must exist and be in sidecar mode
+	task.Kind = structs.NewTaskKind(structs.MTLSProxyPrefix, "web")
+	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar mode mtls service")
+	task.Kind = structs.NewTaskKind(structs.MTLSProxyPrefix, "other")
+	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar mode mtls service")
 }

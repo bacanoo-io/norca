@@ -33,8 +33,7 @@ type MTLSConfig struct {
 	Enabled *bool `hcl:"enabled"`
 
 	// TrustDomain is the SPIFFE trust domain of the region. Defaults to
-	// "<region>.norca"; regions that set the same value share a trust
-	// domain.
+	// "<region>.norca".
 	TrustDomain string `hcl:"trust_domain"`
 
 	// LeafCertTTL is the lifetime of workload certificates (default 24h).
@@ -44,10 +43,6 @@ type MTLSConfig struct {
 	// CACertTTL is the lifetime of the CA certificate (default 5 years).
 	CACertTTL    time.Duration `hcl:"-"`
 	CACertTTLHCL string        `hcl:"ca_cert_ttl" json:"-"`
-
-	// Federation copies the CAs of the other regions into the trust bundle
-	// of the region. Defaults to true.
-	Federation *bool `hcl:"federation"`
 
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
@@ -67,7 +62,6 @@ func (c *MTLSConfig) Copy() *MTLSConfig {
 	}
 	nc := *c
 	nc.Enabled = pointer.Copy(c.Enabled)
-	nc.Federation = pointer.Copy(c.Federation)
 	nc.ExtraKeysHCL = nil
 	return &nc
 }
@@ -99,9 +93,6 @@ func (c *MTLSConfig) Merge(o *MTLSConfig) *MTLSConfig {
 	if o.CACertTTLHCL != "" {
 		result.CACertTTLHCL = o.CACertTTLHCL
 	}
-	if o.Federation != nil {
-		result.Federation = pointer.Copy(o.Federation)
-	}
 	return result
 }
 
@@ -111,9 +102,6 @@ func (c *MTLSConfig) Merge(o *MTLSConfig) *MTLSConfig {
 func (c *MTLSConfig) Finalize() error {
 	if c.Enabled == nil {
 		c.Enabled = pointer.Of(true)
-	}
-	if c.Federation == nil {
-		c.Federation = pointer.Of(true)
 	}
 	if c.LeafCertTTLHCL != "" {
 		d, err := time.ParseDuration(c.LeafCertTTLHCL)
@@ -149,9 +137,4 @@ func (c *MTLSConfig) Finalize() error {
 // IsEnabled returns whether the certificate authority runs.
 func (c *MTLSConfig) IsEnabled() bool {
 	return c == nil || c.Enabled == nil || *c.Enabled
-}
-
-// FederationEnabled returns whether the CAs of other regions are trusted.
-func (c *MTLSConfig) FederationEnabled() bool {
-	return c == nil || c.Federation == nil || *c.Federation
 }

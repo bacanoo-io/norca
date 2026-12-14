@@ -157,7 +157,7 @@ func TestMTLSHook_ChangeMode_RotationCoalesced(t *testing.T) {
 	must.Eq(t, []string{"mTLS certificate renewed and trust bundle rotated"}, restarts)
 }
 
-// A new CA of another region changes only the bundle.
+// A new CA that signs no certificate of the task changes only the bundle.
 func TestMTLSHook_ChangeMode_ChangeOn(t *testing.T) {
 	ci.Parallel(t)
 
@@ -173,7 +173,7 @@ func TestMTLSHook_ChangeMode_ChangeOn(t *testing.T) {
 		_, signals := lc.actions()
 		must.SliceEmpty(t, signals)
 
-		rpc.addCA("eu-root", false)
+		rpc.addCA("extra-root", false)
 		waitFor(t, 10*time.Second, func() bool {
 			_, signals := lc.actions()
 			return len(signals) == 1
@@ -190,7 +190,7 @@ func TestMTLSHook_ChangeMode_ChangeOn(t *testing.T) {
 		m := &structs.ServiceMTLS{ChangeMode: structs.MTLSChangeModeRestart, ChangeOn: structs.MTLSChangeOnCertificate}
 		h, lc := startMTLSHook(t, rpc, m)
 
-		rpc.addCA("eu-root", false)
+		rpc.addCA("extra-root", false)
 		waitFor(t, 10*time.Second, func() bool {
 			data, err := os.ReadFile(filepath.Join(h.dir, mtlsCAFile))
 			return err == nil && strings.Count(string(data), "BEGIN CERTIFICATE") == 2
@@ -215,7 +215,7 @@ func TestMTLSHook_ChangeMode_Noop(t *testing.T) {
 	_, lc := startMTLSHook(t, rpc, nil)
 
 	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() >= 2 })
-	rpc.addCA("eu-root", false)
+	rpc.addCA("extra-root", false)
 	time.Sleep(time.Second)
 	restarts, signals := lc.actions()
 	must.SliceEmpty(t, restarts)

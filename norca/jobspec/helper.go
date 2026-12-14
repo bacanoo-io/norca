@@ -59,6 +59,30 @@ func checkHCLKeys(node ast.Node, valid []string) error {
 	return result
 }
 
+// refuseHCLKeys returns the errors of the keys of node that refused names:
+// keys that are not merely unknown but name something the job can't ask
+// for, with a message that says why.
+func refuseHCLKeys(node ast.Node, refused map[string]error) error {
+	var list *ast.ObjectList
+	switch n := node.(type) {
+	case *ast.ObjectList:
+		list = n
+	case *ast.ObjectType:
+		list = n.List
+	default:
+		return fmt.Errorf("cannot check HCL keys of type %T", n)
+	}
+
+	var result error
+	for _, item := range list.Items {
+		key := item.Keys[0].Token.Value().(string)
+		if err, ok := refused[key]; ok {
+			result = multierror.Append(result, err)
+		}
+	}
+	return result
+}
+
 // UnusedKeys returns a pretty-printed error if any `hcl:",unusedKeys"` is not empty
 func unusedKeys(obj interface{}) error {
 	val := reflect.ValueOf(obj)

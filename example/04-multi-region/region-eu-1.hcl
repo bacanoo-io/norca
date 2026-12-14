@@ -18,13 +18,8 @@ server {
   # The servers of all regions share one gossip pool: use the same encrypt
   # key in every region (norca.hcl).
 
-  # The trust domain of native mTLS defaults to "<region>.norca"; the
-  # regions set the same one to share it. Federation copies the CAs of the
-  # other regions into the trust bundle of this one (the default).
-  mtls {
-    trust_domain = "eu.norca"
-    federation   = true
-  }
+  # Native mTLS is regional: the region runs its own CA, with the trust
+  # domain "eu-1.norca" (the default "<region>.norca"), and trusts only it.
 
   # The default overflow fraction of discovery blocks is a setting of each
   # region: the servers of a region fill it in when they register a job

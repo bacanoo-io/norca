@@ -125,7 +125,6 @@ func (s *HTTPServer) serviceGetRequest(
 	if err := s.agent.RPC(structs.ServiceRegistrationGetServiceRPCMethod, &args, &reply); err != nil {
 		return nil, err
 	}
-	s.serviceFailover(&args, &reply)
 	setMeta(resp, &reply.QueryMeta)
 
 	if reply.Services == nil {

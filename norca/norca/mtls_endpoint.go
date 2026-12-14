@@ -27,10 +27,10 @@ func NewMTLSEndpoint(srv *Server, ctx *RPCContext) *MTLS {
 }
 
 // Roots returns the trust bundle of the region: the public certificates of
-// its CAs and of the CAs of the federated regions. The certificates are
-// public, so the endpoint needs no ACL capability; any caller that can
-// authenticate (including the anonymous token) may read them, which lets
-// the leaders of other regions fetch them without a token.
+// its own CAs. Workload mTLS is region-local, so the bundle never holds the
+// CAs of another region. The certificates are public, so the endpoint needs
+// no ACL capability; any caller that can authenticate (including the
+// anonymous token) may read them.
 func (m *MTLS) Roots(args *structs.MTLSRootsRequest, reply *structs.MTLSRootsResponse) error {
 	authErr := m.srv.Authenticate(m.ctx, args)
 	if done, err := m.srv.forward("MTLS.Roots", args, args, reply); done {
@@ -54,25 +54,16 @@ func (m *MTLS) Roots(args *structs.MTLSRootsRequest, reply *structs.MTLSRootsRes
 			reply.Roots = make([]*structs.MTLSRoot, 0, len(roots))
 			reply.TrustDomain, reply.ActiveRootID = "", ""
 			for _, root := range roots {
-				if root.Region == region && root.Active {
+				if root.Region != region {
+					continue
+				}
+				if root.Active {
 					reply.TrustDomain = root.TrustDomain
 					reply.ActiveRootID = root.ID
 				}
 				reply.Roots = append(reply.Roots, root.Public())
 			}
-			// Own region first, then by region and age.
 			slices.SortStableFunc(reply.Roots, func(a, b *structs.MTLSRoot) int {
-				switch {
-				case a.Region == region && b.Region != region:
-					return -1
-				case a.Region != region && b.Region == region:
-					return 1
-				case a.Region != b.Region:
-					if a.Region < b.Region {
-						return -1
-					}
-					return 1
-				}
 				return a.NotBefore.Compare(b.NotBefore)
 			})
 

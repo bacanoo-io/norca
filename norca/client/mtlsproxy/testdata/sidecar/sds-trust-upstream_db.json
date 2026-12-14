@@ -14,10 +14,10 @@
           }
         ],
         "trusted_ca": {
-          "inline_string": "-----BEGIN CERTIFICATE-----\nCA1\n-----END CERTIFICATE-----\n"
+          "inline_string": "-----BEGIN CERTIFICATE-----\nCA1\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nCA2\n-----END CERTIFICATE-----\n"
         }
       }
     }
   ],
-  "version_info": "e33aa4bcdfd32020"
+  "version_info": "7e3ad22f6c88d5f7"
 }

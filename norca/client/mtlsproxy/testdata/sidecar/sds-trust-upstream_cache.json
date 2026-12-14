@@ -2,22 +2,22 @@
   "resources": [
     {
       "@type": "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret",
-      "name": "trust_upstream_remote-cache",
+      "name": "trust_upstream_cache",
       "validation_context": {
         "match_typed_subject_alt_names": [
           {
             "matcher": {
-              "exact": "redis.service.cache.eu.norca",
+              "exact": "redis.service.cache.global.norca",
               "ignore_case": true
             },
             "san_type": "DNS"
           }
         ],
         "trusted_ca": {
-          "inline_string": "-----BEGIN CERTIFICATE-----\nCA-EU\n-----END CERTIFICATE-----\n"
+          "inline_string": "-----BEGIN CERTIFICATE-----\nCA1\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nCA2\n-----END CERTIFICATE-----\n"
         }
       }
     }
   ],
-  "version_info": "afbbddf629915e10"
+  "version_info": "94bf9cc565c4a75e"
 }

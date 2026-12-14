@@ -6,7 +6,9 @@ package jobspec2
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,7 +41,44 @@ func newHCLDecoder() *gohcl.Decoder {
 	decoder.RegisterBlockDecoder(reflect.TypeOf(api.Constraint{}), decodeConstraint)
 	decoder.RegisterBlockDecoder(reflect.TypeOf(api.AllocAffinity{}), decodeAllocAffinity)
 
+	// arguments that name another region for discovery or mTLS
+	decoder.RegisterBlockDecoder(reflect.TypeOf(api.ServiceDiscovery{}), refusingDecoder(map[string]error{
+		"failover": api.ErrDiscoveryFailover,
+	}))
+	decoder.RegisterBlockDecoder(reflect.TypeOf(api.ServiceMTLSUpstream{}), refusingDecoder(map[string]error{
+		"region":  api.ErrMTLSUpstreamRegion,
+		"gateway": api.ErrMTLSUpstreamGateway,
+	}))
+
 	return decoder
+}
+
+// refusingDecoder returns a block decoder that refuses the arguments refused
+// names, with their error as the detail, and decodes the rest of the block
+// by its struct tags. A refused argument is not merely unknown: it names
+// something the job can't ask for, and the error says why.
+func refusingDecoder(refused map[string]error) gohcl.BodyDecoderFunc {
+	schema := &hcl.BodySchema{}
+	for _, name := range slices.Sorted(maps.Keys(refused)) {
+		schema.Attributes = append(schema.Attributes, hcl.AttributeSchema{Name: name})
+	}
+	return func(body hcl.Body, ctx *hcl.EvalContext, val interface{}) hcl.Diagnostics {
+		content, rest, diags := body.PartialContent(schema)
+		for _, attr := range schema.Attributes {
+			if a, ok := content.Attributes[attr.Name]; ok {
+				diags = append(diags, &hcl.Diagnostic{
+					Severity: hcl.DiagError,
+					Summary:  "Unsupported argument",
+					Detail:   refused[attr.Name].Error(),
+					Subject:  a.NameRange.Ptr(),
+				})
+			}
+		}
+		if diags.HasErrors() {
+			return diags
+		}
+		return gohcl.DecodeBody(rest, ctx, val)
+	}
 }
 
 func decodeDuration(expr hcl.Expression, ctx *hcl.EvalContext, val interface{}) hcl.Diagnostics {

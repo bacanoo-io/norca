@@ -5,7 +5,6 @@ package agent
 
 import (
 	"net/http"
-	"slices"
 	"strconv"
 
 	"github.com/bacanoo-io/norca/norca/api"
@@ -73,42 +72,6 @@ func (s *HTTPServer) parseNear(req *http.Request) (*structs.Topology, error) {
 	return &topology, nil
 }
 
-// serviceFailover performs the regional failover of a topology-aware service
-// lookup: if the local region has no instance left after filtering, the
-// regions of the failover list of the service are queried in order, and the
-// instances of the first one with any are returned.
-//
-// The failover queries do not block and the index of the local region is
-// kept, so blocking callers wake up on local changes.
-func (s *HTTPServer) serviceFailover(args *structs.ServiceRegistrationByNameRequest,
-	reply *structs.ServiceRegistrationByNameResponse) {
-
-	if args.Near == nil || len(reply.Services) > 0 || reply.Discovery == nil ||
-		(args.Region != "" && args.Region != args.Near.Region) {
-		return
-	}
-
-	for _, region := range reply.Discovery.Failover {
-		if region == args.Near.Region {
-			continue
-		}
-		fargs := *args
-		fargs.Region = region
-		fargs.MinQueryIndex = 0
-		fargs.Near = nil
-		fargs.NextToken = ""
-		var freply structs.ServiceRegistrationByNameResponse
-		if err := s.agent.RPC(structs.ServiceRegistrationGetServiceRPCMethod, &fargs, &freply); err != nil {
-			s.logger.Debug("service failover lookup failed", "service", args.ServiceName, "region", region, "error", err)
-			continue
-		}
-		if len(freply.Services) > 0 {
-			reply.Services = freply.Services
-			return
-		}
-	}
-}
-
 // apiServiceDiscoveryToStructs converts the discovery block of a service. An
 // unset overflow fraction stays unset: the servers fill in their configured
 // default when the job is registered.
@@ -120,7 +83,6 @@ func apiServiceDiscoveryToStructs(in *api.ServiceDiscovery) *structs.ServiceDisc
 		Prefer:           in.Prefer,
 		MinLocal:         in.MinLocal,
 		OverflowFraction: pointer.Copy(in.OverflowFraction),
-		Failover:         slices.Clone(in.Failover),
 		IncludeNotReady:  in.IncludeNotReady,
 	}
 }

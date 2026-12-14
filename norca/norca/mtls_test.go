@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	"slices"
 	"testing"
 	"time"
 
@@ -315,11 +314,11 @@ func TestMTLS_RotationRewrapAndPrune(t *testing.T) {
 		WriteRequest: structs.WriteRequest{Region: "global"},
 	}, &reply))
 
-	// A retired root is removed once its certificates have expired, and an
-	// expired root of another region too.
+	// A retired root is removed once its certificates have expired, and a
+	// root of another region at once.
 	old.RotatedOutAt = time.Now().Add(-48 * time.Hour)
-	foreign := &structs.MTLSRoot{ID: "foreign-expired", Region: "other", TrustDomain: "global.norca",
-		RootCert: old.RootCert, NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(-time.Hour)}
+	foreign := &structs.MTLSRoot{ID: "foreign", Region: "other", TrustDomain: "other.norca",
+		RootCert: old.RootCert, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour)}
 	_, _, err = srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag,
 		&structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{old, foreign}})
 	must.NoError(t, err)
@@ -368,90 +367,85 @@ func TestMTLS_RewrapOnRootKeyRotation(t *testing.T) {
 	}, &structs.KeyringDeleteRootKeyResponse{}))
 }
 
-func TestMTLS_Federation(t *testing.T) {
+// TestMTLS_RootsAreRegional checks that each region trusts its own CA only:
+// two joined regions never copy each other's roots, MTLS.Roots of a region
+// lists its own roots only, a root of another region found in the state
+// (for example from a restored backup of another region) is not served and
+// the leader removes it, and a certificate of one region does not verify
+// with the bundle of the other.
+func TestMTLS_RootsAreRegional(t *testing.T) {
 	ci.Parallel(t)
 
-	s1, cleanup1 := TestServer(t, func(c *Config) {
+	sa, cleanupA := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0
-		c.Region = "eu"
+		c.Region = "a"
 	})
-	defer cleanup1()
-	s2, cleanup2 := TestServer(t, func(c *Config) {
+	defer cleanupA()
+	sb, cleanupB := TestServer(t, func(c *Config) {
 		c.NumSchedulers = 0
-		c.Region = "us"
+		c.Region = "b"
 	})
-	defer cleanup2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
+	defer cleanupB()
+	TestJoin(t, sa, sb)
+	testutil.WaitForLeader(t, sa.RPC)
+	testutil.WaitForLeader(t, sb.RPC)
 
-	r1 := waitForMTLSRoot(t, s1)
-	r2 := waitForMTLSRoot(t, s2)
+	ra := waitForMTLSRoot(t, sa)
+	rb := waitForMTLSRoot(t, sb)
 	// The trust domain of a region comes from its own name.
-	must.Eq(t, "eu.norca", r1.TrustDomain)
-	must.Eq(t, "us.norca", r2.TrustDomain)
+	must.Eq(t, "a.norca", ra.TrustDomain)
+	must.Eq(t, "b.norca", rb.TrustDomain)
 
-	// Each region trusts the CA of the other.
-	hasRoot := func(srv *Server, id string) func() bool {
-		return func() bool {
-			roots, err := srv.State().MTLSRoots(nil)
-			must.NoError(t, err)
-			return slices.ContainsFunc(roots, func(r *structs.MTLSRoot) bool { return r.ID == id })
+	onlyOwn := func(srv *Server, roots []*structs.MTLSRoot) {
+		t.Helper()
+		must.SliceNotEmpty(t, roots)
+		for _, root := range roots {
+			must.Eq(t, srv.Region(), root.Region, must.Sprintf("root %s", root.ID))
 		}
 	}
-	for _, check := range []func() bool{hasRoot(s1, r2.ID), hasRoot(s2, r1.ID)} {
-		must.Wait(t, wait.InitialSuccess(wait.BoolFunc(check), wait.Timeout(20*time.Second), wait.Gap(100*time.Millisecond)))
+
+	// Many rounds of the CA loop (200ms in tests) pass: no region copies
+	// the roots of the other.
+	time.Sleep(10 * mtlsCAInterval)
+	for _, srv := range []*Server{sa, sb} {
+		stored, err := srv.State().MTLSRoots(nil)
+		must.NoError(t, err)
+		onlyOwn(srv, stored)
+		roots := mtlsRoots(t, srv)
+		onlyOwn(srv, roots.Roots)
 	}
-	copied, err := s1.State().MTLSRootByID(nil, r2.ID)
-	must.NoError(t, err)
-	must.Eq(t, "us", copied.Region)
-	must.Nil(t, copied.SigningKey)
-	must.False(t, copied.Active && copied.Region == s1.Region())
+	roots := mtlsRoots(t, sb)
+	must.Eq(t, rb.ID, roots.ActiveRootID)
+	must.Eq(t, "b.norca", roots.TrustDomain)
 
-	// A certificate of one region verifies with the bundle of the other.
-	alloc, token := mtlsTestAlloc(t, s2, nil)
+	// A root of region a in the state of b is not served, and b's leader
+	// removes it.
+	foreign := ra.Public()
+	_, _, err := sb.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{foreign}})
+	must.NoError(t, err)
+	onlyOwn(sb, mtlsRoots(t, sb).Roots)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			got, err := sb.State().MTLSRootByID(nil, foreign.ID)
+			must.NoError(t, err)
+			return got == nil
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+
+	// A certificate signed in a does not verify with the bundle of b.
+	alloc, token := mtlsTestAlloc(t, sa, nil)
 	var reply structs.MTLSSignResponse
-	must.NoError(t, s2.RPC("MTLS.SignCertificate", &structs.MTLSSignRequest{
+	must.NoError(t, sa.RPC("MTLS.SignCertificate", &structs.MTLSSignRequest{
 		AllocID: alloc.ID, TaskName: "web", IdentityToken: token, CSR: newTestCSR(t),
-		WriteRequest: structs.WriteRequest{Region: "us"},
+		WriteRequest: structs.WriteRequest{Region: "a"},
 	}, &reply))
-	roots := mtlsRoots(t, s1)
-	must.Eq(t, r1.ID, roots.ActiveRootID)
-	must.Eq(t, "eu", roots.Roots[0].Region)
-	_, err = mtlsBundle(t, roots).Verify([]*x509.Certificate{parsePEMCert(t, reply.CertPEM)})
+	_, err = mtlsBundle(t, mtlsRoots(t, sb)).Verify([]*x509.Certificate{parsePEMCert(t, reply.CertPEM)})
+	must.Error(t, err)
+	_, err = mtlsBundle(t, mtlsRoots(t, sa)).Verify([]*x509.Certificate{parsePEMCert(t, reply.CertPEM)})
 	must.NoError(t, err)
-
-	// A rotation in one region reaches the other.
-	var rotate structs.MTLSRotateResponse
-	must.NoError(t, s2.RPC("MTLS.RotateCA", &structs.MTLSRotateRequest{
-		WriteRequest: structs.WriteRequest{Region: "us"}}, &rotate))
-	must.Wait(t, wait.InitialSuccess(wait.BoolFunc(hasRoot(s1, rotate.RootID)), wait.Timeout(20*time.Second), wait.Gap(100*time.Millisecond)))
-}
-
-func TestMTLS_FederationChanges(t *testing.T) {
-	ci.Parallel(t)
-
-	a1 := &structs.MTLSRoot{ID: "a1", Region: "a", RootCert: "pem-a1", Active: true}
-	b1 := &structs.MTLSRoot{ID: "b1", Region: "b", RootCert: "pem-b1", Active: true}
-	b2 := &structs.MTLSRoot{ID: "b2", Region: "b", RootCert: "pem-b2", Active: true}
-	retiredB1 := b1.Copy()
-	retiredB1.Active = false
-
-	// Region a unreachable (not fetched): its root stays. b rotated.
-	req := mtlsFederationChanges([]*structs.MTLSRoot{a1, b1},
-		map[string][]*structs.MTLSRoot{"b": {retiredB1, b2}}, true)
-	must.SliceEmpty(t, req.DeleteIDs)
-	must.Len(t, 2, req.Roots)
-
-	// b reports only b2: b1 is removed. Unchanged roots are not written.
-	req = mtlsFederationChanges([]*structs.MTLSRoot{a1, retiredB1, b2},
-		map[string][]*structs.MTLSRoot{"b": {b2}}, true)
-	must.Eq(t, []string{"b1"}, req.DeleteIDs)
-	must.SliceEmpty(t, req.Roots)
-
-	// Federation disabled: every foreign root goes.
-	req = mtlsFederationChanges([]*structs.MTLSRoot{a1, b2}, nil, false)
-	must.Eq(t, []string{"a1", "b2"}, req.DeleteIDs)
 }
 
 func TestMTLS_JobValidation(t *testing.T) {
@@ -587,18 +581,14 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	job := mock.Job()
 	tg := job.TaskGroups[0]
 	tg.Tasks[0].Services = nil
-	tg.Networks = structs.Networks{{Mode: "bridge", ReservedPorts: []structs.Port{{Label: "gw", Value: 8443, To: 8443}}}}
+	tg.Networks = structs.Networks{{Mode: "bridge"}}
 	tg.Services = []*structs.Service{
 		{
 			Name: "api", PortLabel: "8080", Provider: structs.ServiceProviderNomad,
 			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
 				{Name: "db", Service: "postgres", LocalPort: 5432},
-				{Name: "remote", Service: "redis", Region: "eu", LocalPort: 6379},
+				{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
 			}},
-		},
-		{
-			Name: "mtls-gateway", PortLabel: "gw", Provider: structs.ServiceProviderNomad,
-			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeGateway},
 		},
 	}
 	must.NoError(t, register(job))
@@ -606,7 +596,7 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	stored, err := srv.State().JobByID(nil, job.Namespace, job.ID)
 	must.NoError(t, err)
 	stg := stored.TaskGroups[0]
-	must.Len(t, 3, stg.Tasks)
+	must.Len(t, 2, stg.Tasks)
 
 	proxy := stg.LookupTask("mtls-proxy-api")
 	must.NotNil(t, proxy)
@@ -615,11 +605,6 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	must.NotNil(t, proxy.Lifecycle)
 	must.True(t, proxy.Lifecycle.Sidecar)
 	must.Eq(t, "${meta.norca.mtls.envoy_image}", proxy.Config["image"])
-
-	gateway := stg.LookupTask("mtls-gateway-mtls-gateway")
-	must.NotNil(t, gateway)
-	must.True(t, gateway.Kind.IsMTLSGateway())
-	must.Nil(t, gateway.Lifecycle)
 
 	var injected *structs.Port
 	for i, p := range stg.Networks[0].DynamicPorts {
@@ -634,7 +619,16 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	must.NoError(t, register(stored.Copy()))
 	stored, err = srv.State().JobByID(nil, job.Namespace, job.ID)
 	must.NoError(t, err)
-	must.Len(t, 3, stored.TaskGroups[0].Tasks)
+	must.Len(t, 2, stored.TaskGroups[0].Tasks)
+
+	// workload mTLS is region-local: a gateway to other regions is refused
+	gateway := job.Copy()
+	gateway.ID = "gateway"
+	gateway.TaskGroups[0].Services = append(gateway.TaskGroups[0].Services, &structs.Service{
+		Name: "mtls-gateway", PortLabel: "8443", Provider: structs.ServiceProviderNomad,
+		MTLS: &structs.ServiceMTLS{Mode: "gateway"},
+	})
+	must.ErrorContains(t, register(gateway), structs.ErrMTLSModeGateway.Error())
 
 	// sidecars need bridge networking
 	host := job.Copy()
@@ -654,6 +648,6 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	must.NoError(t, register(custom))
 	stored, err = srv.State().JobByID(nil, custom.Namespace, custom.ID)
 	must.NoError(t, err)
-	must.Len(t, 3, stored.TaskGroups[0].Tasks)
+	must.Len(t, 2, stored.TaskGroups[0].Tasks)
 	must.Nil(t, stored.TaskGroups[0].LookupTask("mtls-proxy-api"))
 }

@@ -21,15 +21,13 @@ func TestServiceDiscovery_Validate(t *testing.T) {
 	var nilDiscovery *ServiceDiscovery
 	must.NoError(t, nilDiscovery.Validate())
 
-	valid := &ServiceDiscovery{Prefer: DiscoveryPreferDatacenter, MinLocal: 2, OverflowFraction: pointer.Of(0.2), Failover: []string{"eu", "us"}}
+	valid := &ServiceDiscovery{Prefer: DiscoveryPreferDatacenter, MinLocal: 2, OverflowFraction: pointer.Of(0.2)}
 	must.NoError(t, valid.Validate())
 
-	err := (&ServiceDiscovery{Prefer: "rack", MinLocal: -1, OverflowFraction: pointer.Of(2.0), Failover: []string{"eu", "eu", ""}}).Validate()
+	err := (&ServiceDiscovery{Prefer: "rack", MinLocal: -1, OverflowFraction: pointer.Of(2.0)}).Validate()
 	must.ErrorContains(t, err, "prefer must be")
 	must.ErrorContains(t, err, "min_local must be non-negative")
 	must.ErrorContains(t, err, "overflow_fraction must be between 0 and 1")
-	must.ErrorContains(t, err, `"eu" listed more than once`)
-	must.ErrorContains(t, err, "must not be empty")
 
 	d := &ServiceDiscovery{}
 	d.Canonicalize()
@@ -37,9 +35,8 @@ func TestServiceDiscovery_Validate(t *testing.T) {
 
 	c := valid.Copy()
 	must.True(t, c.Equal(valid))
-	c.Failover[0] = "ap"
+	c.MinLocal = 3
 	must.False(t, c.Equal(valid))
-	must.Eq(t, "eu", valid.Failover[0])
 	// the overflow fraction: unset is valid and differs from an explicit
 	// value; the copy is deep
 	unset := &ServiceDiscovery{Prefer: DiscoveryPreferDatacenter}
@@ -76,7 +73,6 @@ func TestServiceDiscovery_MsgpackCompat(t *testing.T) {
 		Prefer           string
 		MinLocal         int
 		OverflowFraction float64
-		Failover         []string
 		IncludeNotReady  bool
 	}
 	for _, f := range []float64{0.2, 0} {
@@ -142,15 +138,15 @@ func TestServiceDiscoveryDiff(t *testing.T) {
 
 	must.Nil(t, serviceDiscoveryDiff(nil, nil, false))
 
-	added := serviceDiscoveryDiff(nil, &ServiceDiscovery{Prefer: "datacenter", Failover: []string{"eu"}}, false)
+	added := serviceDiscoveryDiff(nil, &ServiceDiscovery{Prefer: "datacenter"}, false)
 	must.Eq(t, DiffTypeAdded, added.Type)
 
 	edited := serviceDiscoveryDiff(
-		&ServiceDiscovery{Prefer: "datacenter", Failover: []string{"eu"}},
-		&ServiceDiscovery{Prefer: "datacenter", Failover: []string{"eu", "us"}}, false)
+		&ServiceDiscovery{Prefer: "datacenter", MinLocal: 1},
+		&ServiceDiscovery{Prefer: "datacenter", MinLocal: 2}, false)
 	must.Eq(t, DiffTypeEdited, edited.Type)
 	must.Len(t, 1, edited.Fields)
-	must.Eq(t, "Failover", edited.Fields[0].Name)
+	must.Eq(t, "MinLocal", edited.Fields[0].Name)
 
 	// the overflow fraction is a pointer, which primitiveObjectDiff skips
 	fraction := serviceDiscoveryDiff(
@@ -173,7 +169,7 @@ func TestServiceDiscoveryDiff(t *testing.T) {
 			must.Eq(t, DiffTypeNone, f.Type, must.Sprint(f.Name))
 		}
 	}
-	must.Eq(t, []string{"Failover", "OverflowFraction"}, names)
+	must.Eq(t, []string{"OverflowFraction"}, names)
 
 	sDiff := serviceDiff(
 		&Service{Name: "api", Discovery: &ServiceDiscovery{Prefer: "none"}},

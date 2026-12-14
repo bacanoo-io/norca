@@ -30,11 +30,6 @@ const (
 	// originates mTLS to the upstreams of the service.
 	MTLSModeSidecar = "sidecar"
 
-	// MTLSModeGateway means the service is a cross-region gateway: an
-	// injected Envoy task forwards TLS connections by their SNI name to the
-	// mTLS services of its region, without terminating them.
-	MTLSModeGateway = "gateway"
-
 	// MTLSChangeMode* say what happens to the running tasks that use the
 	// certificate of an app mode service when the client writes a renewed
 	// certificate or a trust bundle with a new CA: nothing (the default, the
@@ -55,20 +50,12 @@ const (
 	// DNS server.
 	DefaultMTLSDNSDomain = "norca"
 
-	// MTLSProxyPrefix and MTLSGatewayPrefix are the TaskKind names (and the
-	// task name prefixes) of the injected Envoy tasks of sidecar and gateway
-	// mode services.
-	MTLSProxyPrefix   = "mtls-proxy"
-	MTLSGatewayPrefix = "mtls-gateway"
-
-	// DefaultMTLSGatewayService is the name of the gateway service an upstream
-	// in another region connects through, in the namespace
-	// MTLSGatewayNamespace of that region.
-	DefaultMTLSGatewayService = "mtls-gateway"
-	MTLSGatewayNamespace      = DefaultNamespace
+	// MTLSProxyPrefix is the TaskKind name (and the task name prefix) of
+	// the injected Envoy tasks of sidecar mode services.
+	MTLSProxyPrefix = "mtls-proxy"
 
 	// MTLSServiceMetaKey is the meta key the client sets on the registrations
-	// of mtls services to their mode; gateways only forward to registrations
+	// of mtls services to their mode; sidecars only connect to registrations
 	// with mode app or sidecar.
 	MTLSServiceMetaKey = "norca-mtls"
 
@@ -91,7 +78,7 @@ const (
 type ServiceMTLS struct {
 	// Mode is "app" (default): the application uses the certificate itself;
 	// "sidecar": an injected Envoy task terminates and originates mTLS for
-	// the application; "gateway": the service is a cross-region SNI gateway.
+	// the application.
 	Mode string
 
 	// Upstreams are the services the sidecar proxy exposes locally. They are
@@ -103,7 +90,7 @@ type ServiceMTLS struct {
 	// CA: MTLSChangeModeNoop (empty means noop), MTLSChangeModeSignal or
 	// MTLSChangeModeRestart. A group service applies it to every task of
 	// the group except injected proxy tasks, a task service to its task.
-	// Sidecar and gateway modes don't use it: Envoy reloads the files.
+	// Sidecar mode doesn't use it: Envoy reloads the files.
 	ChangeMode string
 
 	// ChangeSignal is the signal sent with MTLSChangeModeSignal.
@@ -114,7 +101,15 @@ type ServiceMTLS struct {
 	ChangeOn string
 }
 
-// ServiceMTLSUpstream is an upstream block of a service mtls block.
+// mtlsModeGateway is a mode the mtls block refuses with ErrMTLSModeGateway.
+const mtlsModeGateway = "gateway"
+
+// ErrMTLSModeGateway refuses an mtls block in mode "gateway": a gateway would
+// connect the services of other regions, and workload mTLS is region-local.
+var ErrMTLSModeGateway = errors.New(`mtls mode "gateway" is not supported: workload mTLS is region-local`)
+
+// ServiceMTLSUpstream is an upstream block of a service mtls block: a
+// service of the region of the job. Workload mTLS is region-local.
 type ServiceMTLSUpstream struct {
 	// Name is the label of the block.
 	Name string
@@ -126,15 +121,6 @@ type ServiceMTLSUpstream struct {
 	// the namespace of the job.
 	Namespace string
 
-	// Region is the region of the destination service; empty means the
-	// region of the client. Connections to another region go through the
-	// gateway of that region.
-	Region string
-
-	// Gateway is the name of the gateway service in the namespace
-	// MTLSGatewayNamespace of Region; empty means DefaultMTLSGatewayService.
-	Gateway string
-
 	// LocalPort is the port the sidecar listens on for the upstream, on
 	// 127.0.0.1 of the network namespace of the group.
 	LocalPort int
@@ -143,24 +129,6 @@ type ServiceMTLSUpstream struct {
 // IsSidecar returns whether the mtls block uses the Envoy sidecar.
 func (m *ServiceMTLS) IsSidecar() bool {
 	return m != nil && m.Mode == MTLSModeSidecar
-}
-
-// IsGateway returns whether the mtls block makes the service a gateway.
-func (m *ServiceMTLS) IsGateway() bool {
-	return m != nil && m.Mode == MTLSModeGateway
-}
-
-// NeedsProxy returns whether the mtls block needs an injected Envoy task.
-func (m *ServiceMTLS) NeedsProxy() bool {
-	return m.IsSidecar() || m.IsGateway()
-}
-
-// GatewayService returns the gateway service name of the upstream.
-func (u *ServiceMTLSUpstream) GatewayService() string {
-	if u.Gateway == "" {
-		return DefaultMTLSGatewayService
-	}
-	return u.Gateway
 }
 
 // MTLSProxyPortLabel returns the label of the dynamic port injected for the
@@ -172,11 +140,6 @@ func MTLSProxyPortLabel(service string) string {
 // IsMTLSProxy returns whether the TaskKind is a native mTLS sidecar proxy.
 func (k TaskKind) IsMTLSProxy() bool {
 	return k.hasPrefix(MTLSProxyPrefix)
-}
-
-// IsMTLSGateway returns whether the TaskKind is a native mTLS gateway.
-func (k TaskKind) IsMTLSGateway() bool {
-	return k.hasPrefix(MTLSGatewayPrefix)
 }
 
 // Copy returns a deep copy of m.
@@ -255,16 +218,6 @@ func (m *ServiceMTLS) Validate() error {
 		if u.Namespace != "" && !validNamespaceName.MatchString(u.Namespace) {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream %q namespace %q is invalid", u.Name, u.Namespace))
 		}
-		if u.Region != "" && !validUpstreamRegion.MatchString(u.Region) {
-			mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream %q region %q is invalid", u.Name, u.Region))
-		}
-		if u.Gateway != "" {
-			if u.Region == "" {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream %q gateway is only used with region", u.Name))
-			} else if !validIntentionService.MatchString(u.Gateway) {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream %q gateway %q is not a valid service name", u.Name, u.Gateway))
-			}
-		}
 		if u.LocalPort < 1 || u.LocalPort > 65535 {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream %q local_port must be between 1 and 65535", u.Name))
 		} else if other, ok := ports[u.LocalPort]; ok {
@@ -275,20 +228,22 @@ func (m *ServiceMTLS) Validate() error {
 	}
 
 	switch m.Mode {
-	case "", MTLSModeApp, MTLSModeGateway:
+	case "", MTLSModeApp:
 		if len(m.Upstreams) > 0 {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream blocks are only used in mode %q", MTLSModeSidecar))
 		}
 	case MTLSModeSidecar:
+	case mtlsModeGateway:
+		mErr.Errors = append(mErr.Errors, ErrMTLSModeGateway)
 	default:
-		mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls mode must be %q, %q or %q, not %q",
-			MTLSModeApp, MTLSModeSidecar, MTLSModeGateway, m.Mode))
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls mode must be %q or %q, not %q",
+			MTLSModeApp, MTLSModeSidecar, m.Mode))
 	}
 
 	switch m.ChangeMode {
 	case "", MTLSChangeModeNoop:
 	case MTLSChangeModeSignal, MTLSChangeModeRestart:
-		if m.NeedsProxy() {
+		if m.IsSidecar() {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf(
 				"mtls change_mode is only used in mode %q: in mode %q Envoy reloads the certificate itself", MTLSModeApp, m.Mode))
 		}
@@ -346,7 +301,7 @@ func (a MTLSChangeAction) Merge(b MTLSChangeAction) MTLSChangeAction {
 // changeActions returns the actions of an app mode mtls block for a renewed
 // certificate and for a trust bundle with a new CA.
 func (m *ServiceMTLS) changeActions() (cert, bundle MTLSChangeAction) {
-	if m == nil || m.NeedsProxy() {
+	if m == nil || m.IsSidecar() {
 		return
 	}
 	var action MTLSChangeAction
@@ -376,7 +331,7 @@ func (m *ServiceMTLS) changeActions() (cert, bundle MTLSChangeAction) {
 // group and of the task. Injected Envoy tasks and Connect proxy and gateway
 // tasks are never restarted or signaled.
 func (tg *TaskGroup) MTLSChangeActions(task *Task) (cert, bundle MTLSChangeAction) {
-	if tg == nil || task == nil || task.Kind.IsMTLSProxy() || task.Kind.IsMTLSGateway() ||
+	if tg == nil || task == nil || task.Kind.IsMTLSProxy() ||
 		task.Kind.IsConnectProxy() || task.Kind.IsAnyConnectGateway() {
 		return
 	}
@@ -390,26 +345,20 @@ func (tg *TaskGroup) MTLSChangeActions(task *Task) (cert, bundle MTLSChangeActio
 	return
 }
 
-var (
-	// validUpstreamName matches upstream labels; they name Envoy clusters
-	// and configuration files.
-	validUpstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
+// validUpstreamName matches upstream labels; they name Envoy clusters and
+// configuration files.
+var validUpstreamName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
-	// validUpstreamRegion matches region names usable in DNS names.
-	validUpstreamRegion = regexp.MustCompile(`^[A-Za-z0-9-]{1,63}$`)
-)
-
-// ValidateMTLSProxies checks the services of the task group that need an
-// injected Envoy task: sidecar and gateway mode services must be group
-// services of a group with exactly one network, in bridge mode for sidecars
-// and in bridge or host mode for gateways; the upstream listeners of all
+// ValidateMTLSProxies checks the sidecar mode services of the task group,
+// which get an injected Envoy task: they must be group services of a group
+// with exactly one network, in bridge mode; the upstream listeners of all
 // sidecars of the group share the loopback address of the group, so their
 // ports must differ.
 func (tg *TaskGroup) ValidateMTLSProxies() error {
 	var mErr multierror.Error
 	for _, t := range tg.Tasks {
 		for _, s := range t.Services {
-			if s != nil && s.MTLS.NeedsProxy() {
+			if s != nil && s.MTLS.IsSidecar() {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf(
 					"service %q of task %q: mtls mode %q is only supported on group services", s.Name, t.Name, s.MTLS.Mode))
 			}
@@ -418,7 +367,7 @@ func (tg *TaskGroup) ValidateMTLSProxies() error {
 
 	ports := make(map[int]string)
 	for _, s := range tg.Services {
-		if s == nil || !s.MTLS.NeedsProxy() {
+		if s == nil || !s.MTLS.IsSidecar() {
 			continue
 		}
 		if !IsValidMTLSServiceName(s.Name) {
@@ -430,53 +379,26 @@ func (tg *TaskGroup) ValidateMTLSProxies() error {
 				"service %q: mtls mode %q requires exactly 1 network in group %q, found %d", s.Name, s.MTLS.Mode, tg.Name, len(tg.Networks)))
 			continue
 		}
-		network := tg.Networks[0]
-		switch {
-		case s.MTLS.IsSidecar():
-			if network.Mode != "bridge" {
+		if network := tg.Networks[0]; network.Mode != "bridge" {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf(
+				"service %q: mtls mode %q requires bridge networking, found %q in group %q", s.Name, s.MTLS.Mode, network.Mode, tg.Name))
+		}
+		if s.PortLabel == "" {
+			mErr.Errors = append(mErr.Errors, fmt.Errorf(
+				"service %q: mtls mode %q requires the port of the application", s.Name, s.MTLS.Mode))
+		}
+		for _, u := range s.MTLS.Upstreams {
+			if u == nil {
+				continue
+			}
+			if other, ok := ports[u.LocalPort]; ok && other != s.Name {
 				mErr.Errors = append(mErr.Errors, fmt.Errorf(
-					"service %q: mtls mode %q requires bridge networking, found %q in group %q", s.Name, s.MTLS.Mode, network.Mode, tg.Name))
+					"services %q and %q use the same upstream local_port %d", other, s.Name, u.LocalPort))
 			}
-			if s.PortLabel == "" {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf(
-					"service %q: mtls mode %q requires the port of the application", s.Name, s.MTLS.Mode))
-			}
-			for _, u := range s.MTLS.Upstreams {
-				if u == nil {
-					continue
-				}
-				if other, ok := ports[u.LocalPort]; ok && other != s.Name {
-					mErr.Errors = append(mErr.Errors, fmt.Errorf(
-						"services %q and %q use the same upstream local_port %d", other, s.Name, u.LocalPort))
-				}
-				ports[u.LocalPort] = s.Name
-			}
-		case s.MTLS.IsGateway():
-			if network.Mode != "bridge" && network.Mode != "host" {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf(
-					"service %q: mtls mode %q requires bridge or host networking, found %q in group %q", s.Name, s.MTLS.Mode, network.Mode, tg.Name))
-			}
-			if s.PortLabel == "" || !networkHasPortLabel(network, s.PortLabel) {
-				mErr.Errors = append(mErr.Errors, fmt.Errorf(
-					"service %q: mtls mode %q requires the label of a port of the group network", s.Name, s.MTLS.Mode))
-			}
+			ports[u.LocalPort] = s.Name
 		}
 	}
 	return mErr.ErrorOrNil()
-}
-
-func networkHasPortLabel(n *NetworkResource, label string) bool {
-	for _, p := range n.ReservedPorts {
-		if p.Label == label {
-			return true
-		}
-	}
-	for _, p := range n.DynamicPorts {
-		if p.Label == label {
-			return true
-		}
-	}
-	return false
 }
 
 // MTLSProxiesChanged returns whether the configuration of the injected Envoy
@@ -486,7 +408,7 @@ func MTLSProxiesChanged(a, b *TaskGroup) bool {
 	proxies := func(tg *TaskGroup) map[string]*ServiceMTLS {
 		out := make(map[string]*ServiceMTLS)
 		for _, s := range tg.Services {
-			if s != nil && s.MTLS.NeedsProxy() {
+			if s != nil && s.MTLS.IsSidecar() {
 				out[s.Name+"\x00"+s.PortLabel] = s.MTLS
 			}
 		}
@@ -649,8 +571,7 @@ func MTLSServiceDNSNames(service, namespace, region string) []string {
 }
 
 // MTLSRoot is a certificate authority in the trust bundle of a region: the
-// CAs of the region itself, current and retired, and the CAs federated from
-// the other regions.
+// CAs of the region, current and retired. A region trusts only its own CAs.
 type MTLSRoot struct {
 	// ID is the UUID of the root.
 	ID string
@@ -665,8 +586,8 @@ type MTLSRoot struct {
 	RootCert string
 
 	// SigningKey is the PKCS #8 encoded private key of the CA, encrypted
-	// with the root key SigningKeyID of the keyring. Only the roots of the
-	// region itself have it; it never leaves the servers.
+	// with the root key SigningKeyID of the keyring. It never leaves the
+	// servers.
 	SigningKey []byte
 
 	// SigningKeyID is the ID of the keyring root key that encrypts
@@ -733,8 +654,8 @@ type MTLSRootsResponse struct {
 	// ActiveRootID is the ID of the CA that signs new certificates.
 	ActiveRootID string
 
-	// Roots are the CAs to trust: those of the region and of the federated
-	// regions.
+	// Roots are the CAs to trust: those of the region, the active one and
+	// the retired ones whose certificates may still be valid.
 	Roots []*MTLSRoot
 
 	QueryMeta

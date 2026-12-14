@@ -27,10 +27,11 @@ type FakeCatalog struct {
 	regions map[string][]*structs.ServiceRegistration
 	calls   int
 	tokens  []string
+	asked   map[string]bool
 }
 
 func NewFakeCatalog() *FakeCatalog {
-	f := &FakeCatalog{index: 1, regions: make(map[string][]*structs.ServiceRegistration)}
+	f := &FakeCatalog{index: 1, regions: make(map[string][]*structs.ServiceRegistration), asked: make(map[string]bool)}
 	f.cond = sync.NewCond(&f.lock)
 	return f
 }
@@ -58,6 +59,7 @@ func (f *FakeCatalog) RPC(method string, args, reply any) error {
 	defer f.lock.Unlock()
 	f.calls++
 	f.tokens = append(f.tokens, req.AuthToken)
+	f.asked[req.Region] = true
 
 	if _, ok := f.regions[req.Region]; !ok && req.Region != "eu" {
 		return errors.New("No path to region")
@@ -85,7 +87,7 @@ func reg(id, dc string, healthy bool) *structs.ServiceRegistration {
 	r := &structs.ServiceRegistration{
 		ID: id, ServiceName: "api", Namespace: "default", Datacenter: dc,
 		Address: "10.0.0.1", Port: 80, Ready: true, Health: structs.ServiceHealthPassing,
-		Discovery: &structs.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2, OverflowFraction: pointer.Of(0.2), Failover: []string{"us", "ap"}},
+		Discovery: &structs.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2, OverflowFraction: pointer.Of(0.2)},
 	}
 	if !healthy {
 		r.Health = structs.ServiceHealthCritical
@@ -101,7 +103,10 @@ func ids(regs []*structs.ServiceRegistration) []string {
 	return out
 }
 
-func TestResolver_TopologyAndFailover(t *testing.T) {
+// TestResolver_Topology checks the topology selection, and that discovery is
+// region-local: with no healthy instance in the region the answer is empty,
+// and no other region is asked.
+func TestResolver_Topology(t *testing.T) {
 	ci.Parallel(t)
 
 	catalog := NewFakeCatalog()
@@ -124,7 +129,6 @@ func TestResolver_TopologyAndFailover(t *testing.T) {
 	res, err := r.Resolve(ctx, q)
 	must.NoError(t, err)
 	must.Eq(t, []string{"a1", "a2"}, ids(res.Instances))
-	must.Eq(t, "eu", res.Region)
 
 	resolveIDs := func() []string {
 		res, err := r.Resolve(ctx, q)
@@ -147,20 +151,27 @@ func TestResolver_TopologyAndFailover(t *testing.T) {
 		reg("c1", "dc-c", true))
 	waitFor([]string{"a1", "b1", "c1"})
 
-	// no healthy instance in the region: the first failover region with
-	// healthy instances
+	// no healthy instance in the region: no answer, although other regions
+	// have healthy instances, and no other region is asked
 	catalog.Set("eu", reg("a1", "dc-a", false))
-	waitFor([]string{"us1"})
+	waitFor([]string{})
 	res, _ = r.Resolve(ctx, q)
-	must.Eq(t, "us", res.Region)
 	must.True(t, res.Known)
 
-	catalog.Set("us", reg("us1", "us-dc", false))
-	waitFor([]string{"ap1"})
-
-	// all registrations gone: the remembered settings still fail over
+	// no registration left: the service is no longer known (the answer
+	// was already empty, so wait for Known itself)
 	catalog.Set("eu")
-	waitFor([]string{"ap1"})
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			res, err := r.Resolve(ctx, q)
+			must.NoError(t, err)
+			return !res.Known && len(res.Instances) == 0
+		}),
+		wait.Timeout(5*time.Second), wait.Gap(20*time.Millisecond),
+	))
+	catalog.lock.Lock()
+	must.Eq(t, map[string]bool{"eu": true}, catalog.asked)
+	catalog.lock.Unlock()
 
 	// tags are filtered before the topology selection
 	tagged := reg("t1", "dc-a", true)
@@ -170,7 +181,8 @@ func TestResolver_TopologyAndFailover(t *testing.T) {
 	res, _ = r.Resolve(ctx, Query{Namespace: "default", Name: "api", Tag: "blue"})
 	must.Eq(t, []string{"t1"}, ids(res.Instances))
 
-	// lookups of another region are not ordered by topology nor failed over
+	// an explicit lookup of another region is not ordered by topology
+	catalog.Set("us", reg("us1", "us-dc", false))
 	res, _ = r.Resolve(ctx, Query{Namespace: "default", Name: "api", Region: "us"})
 	must.Len(t, 0, res.Instances)
 	must.True(t, res.Known)

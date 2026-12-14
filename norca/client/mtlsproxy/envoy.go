@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Package mtlsproxy generates the Envoy configuration of the native mTLS
-// sidecar and gateway tasks.
+// sidecar tasks.
 //
 // Envoy gets a static bootstrap that points its listeners (LDS) and clusters
 // (CDS) at files in the configuration directory; the clusters of the
@@ -53,12 +53,9 @@ const (
 	certSecretName  = "workload"
 	trustSecretName = "trust"
 
-	localAppCluster  = "local_app"
-	inboundListener  = "inbound"
-	gatewayListener  = "gateway"
-	unknownCluster   = "gateway_unknown"
-	upstreamPrefix   = "upstream_"
-	gatewayRoutePref = "route_"
+	localAppCluster = "local_app"
+	inboundListener = "inbound"
+	upstreamPrefix  = "upstream_"
 
 	// spiffeValidator is the name of the Envoy certificate validator that
 	// verifies peers per SPIFFE trust domain.
@@ -76,7 +73,6 @@ const (
 	typeDownstreamTLS = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext"
 	typeUpstreamTLS   = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext"
 	typeSPIFFE        = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.SPIFFECertValidatorConfig"
-	typeTLSInspector  = "type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector"
 )
 
 // connectTimeout is the timeout of connections to upstream hosts.
@@ -103,8 +99,8 @@ type Identity struct {
 }
 
 // ParseBundle groups the CA certificates of a PEM trust bundle by the trust
-// domain of their spiffe://<trust-domain> URI SAN, which the CAs of every
-// region carry. CAs without one are skipped.
+// domain of their spiffe://<trust-domain> URI SAN, which every CA of the
+// region carries. CAs without one are skipped.
 func ParseBundle(bundle []byte) ([]TrustBundle, error) {
 	byDomain := make(map[string]*strings.Builder)
 	rest := bundle
@@ -156,7 +152,8 @@ func ServiceName(service, namespace, region string) string {
 	return strings.ToLower(fmt.Sprintf("%s.service.%s.%s.%s", service, namespace, region, structs.DefaultMTLSDNSDomain))
 }
 
-// Upstream is an upstream of a sidecar.
+// Upstream is an upstream of a sidecar: a service of the region of the
+// sidecar.
 type Upstream struct {
 	// Name is the label of the upstream block.
 	Name string
@@ -164,20 +161,12 @@ type Upstream struct {
 	// LocalPort is the port of the listener on 127.0.0.1.
 	LocalPort int
 
-	// Namespace, Service and Region identify the destination service.
+	// Namespace and Service identify the destination service.
 	Namespace string
 	Service   string
-	Region    string
 
-	// Endpoints are the instances of the service, or of the gateway of its
-	// region for a service of another region.
+	// Endpoints are the instances of the service.
 	Endpoints []Endpoint
-
-	// TrustedCAs are the PEM encoded CA certificates of the region of the
-	// service (its current and retired roots): the only CAs the server
-	// certificate may be signed by. Without them the upstream fails closed:
-	// it gets no endpoints.
-	TrustedCAs string
 }
 
 // Sidecar is the configuration of the sidecar of a service.
@@ -209,30 +198,6 @@ type Sidecar struct {
 	Upstreams []Upstream
 }
 
-// Route is a destination of a gateway.
-type Route struct {
-	Namespace string
-	Service   string
-	Endpoints []Endpoint
-}
-
-// Gateway is the configuration of a cross-region gateway.
-type Gateway struct {
-	NodeID    string
-	Cluster   string
-	ConfigDir string
-
-	// Region of the gateway; routes match the SNI names of this region.
-	Region string
-
-	// ListenAddress and ListenPort are the address of the listener.
-	ListenAddress string
-	ListenPort    int
-
-	// Routes are the mTLS services of the region.
-	Routes []Route
-}
-
 // Files returns the configuration files of the sidecar.
 func (s *Sidecar) Files(id *Identity) (map[string][]byte, error) {
 	if id == nil || len(id.CertPEM) == 0 || len(id.KeyPEM) == 0 || len(id.Bundles) == 0 {
@@ -255,24 +220,17 @@ func (s *Sidecar) Files(id *Identity) (map[string][]byte, error) {
 
 	listeners := []any{s.inbound()}
 	clusters := []any{staticCluster(localAppCluster, []Endpoint{{Address: s.AppAddress, Port: s.AppPort}})}
+	cas := bundlePEM(id.Bundles)
 	upstreams := append([]Upstream(nil), s.Upstreams...)
 	sort.Slice(upstreams, func(i, j int) bool { return upstreams[i].Name < upstreams[j].Name })
 	for _, u := range upstreams {
 		name := upstreamPrefix + u.Name
-		listeners = append(listeners, listener(name, "127.0.0.1", u.LocalPort, nil,
-			[]any{map[string]any{"filters": []any{tcpProxy(name, name)}}}, nil))
+		listeners = append(listeners, listener(name, "127.0.0.1", u.LocalPort,
+			[]any{map[string]any{"filters": []any{tcpProxy(name, name)}}}))
 
-		sni := ServiceName(u.Service, u.Namespace, u.Region)
+		sni := ServiceName(u.Service, u.Namespace, s.Region)
 		clusters = append(clusters, s.edsCluster(name, upstreamTLS(s.ConfigDir, name, sni)))
-
-		// Fail closed while the CAs of the region of the upstream are
-		// unknown: no endpoints, and a validation context that can't
-		// accept any server.
-		endpoints, cas := u.Endpoints, u.TrustedCAs
-		if strings.TrimSpace(cas) == "" {
-			endpoints, cas, sni = nil, string(id.CertPEM), unmatchableName
-		}
-		add(endpointsFile(name), discoveryResponse(loadAssignment(typeLoadAssign, name, endpoints)))
+		add(endpointsFile(name), discoveryResponse(loadAssignment(typeLoadAssign, name, u.Endpoints)))
 		add(upstreamTrustFile(name), discoveryResponse(upstreamTrustSecret(name, cas, sni)))
 	}
 	add(ListenersFile, discoveryResponse(listeners...))
@@ -301,63 +259,11 @@ func (s *Sidecar) inbound() any {
 			tcpProxy(inboundListener, localAppCluster),
 		},
 	}
-	return listener(inboundListener, "0.0.0.0", s.InboundPort, nil, []any{chain}, nil)
+	return listener(inboundListener, "0.0.0.0", s.InboundPort, []any{chain})
 }
 
 func (s *Sidecar) edsCluster(name string, tls any) any {
 	return edsCluster(s.ConfigDir, name, tls)
-}
-
-// Files returns the configuration files of the gateway.
-func (g *Gateway) Files() (map[string][]byte, error) {
-	files := make(map[string][]byte)
-	var err error
-	add := func(name string, value any) {
-		if err != nil {
-			return
-		}
-		var b []byte
-		b, err = marshal(value)
-		files[name] = b
-	}
-
-	add(BootstrapFile, bootstrap(g.NodeID, g.Cluster, g.ConfigDir))
-
-	routes := append([]Route(nil), g.Routes...)
-	sort.Slice(routes, func(i, j int) bool {
-		if routes[i].Namespace != routes[j].Namespace {
-			return routes[i].Namespace < routes[j].Namespace
-		}
-		return routes[i].Service < routes[j].Service
-	})
-	chains := []any{}
-	clusters := []any{staticCluster(unknownCluster, nil)}
-	seen := make(map[string]bool, len(routes))
-	for _, r := range routes {
-		sni := ServiceName(r.Service, r.Namespace, g.Region)
-		if seen[sni] {
-			continue
-		}
-		seen[sni] = true
-		name := gatewayRoutePref + strings.ToLower(r.Namespace) + "_" + strings.ToLower(r.Service)
-		chains = append(chains, map[string]any{
-			"filter_chain_match": map[string]any{"server_names": []string{sni}},
-			"filters":            []any{tcpProxy(name, name)},
-		})
-		clusters = append(clusters, edsCluster(g.ConfigDir, name, nil))
-		add(endpointsFile(name), discoveryResponse(loadAssignment(typeLoadAssign, name, r.Endpoints)))
-	}
-
-	// TLS passthrough: the TLS inspector reads the SNI name, connections
-	// without a known name go to a cluster without hosts and are closed.
-	listenerFilters := []any{map[string]any{
-		"name":         "envoy.filters.listener.tls_inspector",
-		"typed_config": map[string]any{"@type": typeTLSInspector},
-	}}
-	defaultChain := map[string]any{"filters": []any{tcpProxy(unknownCluster, unknownCluster)}}
-	add(ListenersFile, discoveryResponse(listener(gatewayListener, g.ListenAddress, g.ListenPort, listenerFilters, chains, defaultChain)))
-	add(ClustersFile, discoveryResponse(clusters...))
-	return files, err
 }
 
 // endpointsFile returns the EDS file of a cluster.
@@ -439,15 +345,24 @@ func trustSecret(bundles []TrustBundle) any {
 	}
 }
 
+// bundlePEM returns the CA certificates of the trust bundle of the region,
+// in the order of their trust domains.
+func bundlePEM(bundles []TrustBundle) string {
+	var b strings.Builder
+	for _, tb := range bundles {
+		b.WriteString(tb.PEM)
+	}
+	return b.String()
+}
+
 // upstreamTrustSecret returns the validation context of an upstream
-// cluster: the server certificate must be signed by a CA of the region of
-// the destination (cas) and carry the regional DNS name of the service
-// (san).
+// cluster: the server certificate must be signed by a CA of the region (cas)
+// and carry the regional DNS name of the service (san).
 //
 // It uses the default validator: the SPIFFE validator of Envoy ignores DNS
 // subject alt name matchers (checked with Envoy 1.39.3 and 1.40.1: a server
 // presenting the certificate of another service was accepted). Each
-// upstream has its own secret, because the CAs and the name differ.
+// upstream has its own secret, because the name differs.
 func upstreamTrustSecret(cluster, cas, san string) any {
 	return map[string]any{
 		"@type": typeSecret,
@@ -461,10 +376,6 @@ func upstreamTrustSecret(cluster, cas, san string) any {
 		},
 	}
 }
-
-// unmatchableName is the DNS name an upstream requires while it fails
-// closed; no workload certificate carries it.
-const unmatchableName = "no-trusted-ca.invalid"
 
 // upstreamTrustName and upstreamTrustFile name the validation context of
 // an upstream cluster and its SDS file.
@@ -490,10 +401,9 @@ func commonTLS(dir, trust, trustFile string) any {
 	}
 }
 
-// upstreamTLS originates mTLS to a service: the SNI name lets gateways
-// route the connection, and the server certificate must carry the regional
-// DNS name of the service (checked by the validation context of the
-// cluster).
+// upstreamTLS originates mTLS to a service: the SNI name is the regional DNS
+// name of the service, which the server certificate must carry (checked by
+// the validation context of the cluster).
 func upstreamTLS(dir, cluster, name string) any {
 	return transportSocket(map[string]any{
 		"@type":              typeUpstreamTLS,
@@ -517,20 +427,13 @@ func tcpProxy(statPrefix, cluster string) any {
 	}
 }
 
-func listener(name, address string, port int, listenerFilters, chains []any, defaultChain any) any {
-	l := map[string]any{
+func listener(name, address string, port int, chains []any) any {
+	return map[string]any{
 		"@type":         typeListener,
 		"name":          name,
 		"address":       socketAddress(address, port),
 		"filter_chains": chains,
 	}
-	if len(listenerFilters) > 0 {
-		l["listener_filters"] = listenerFilters
-	}
-	if defaultChain != nil {
-		l["default_filter_chain"] = defaultChain
-	}
-	return l
 }
 
 func socketAddress(address string, port int) any {
@@ -548,7 +451,7 @@ func staticCluster(name string, endpoints []Endpoint) any {
 }
 
 func edsCluster(dir, name string, tls any) any {
-	c := map[string]any{
+	return map[string]any{
 		"@type":           typeCluster,
 		"name":            name,
 		"type":            "EDS",
@@ -557,11 +460,8 @@ func edsCluster(dir, name string, tls any) any {
 			"service_name": name,
 			"eds_config":   fileSource(dir, endpointsFile(name)),
 		},
+		"transport_socket": tls,
 	}
-	if tls != nil {
-		c["transport_socket"] = tls
-	}
-	return c
 }
 
 // loadAssignment returns the endpoints of a cluster, sorted; typeURL is set

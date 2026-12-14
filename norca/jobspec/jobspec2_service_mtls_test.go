@@ -33,8 +33,6 @@ job "mtls" {
         upstream "cache" {
           service    = "redis"
           namespace  = "cache"
-          region     = "eu"
-          gateway    = "edge"
           local_port = 6379
         }
       }
@@ -71,16 +69,6 @@ job "mtls" {
         }
       }
     }
-
-    service {
-      name     = "mtls-gateway"
-      port     = "gw"
-      provider = "nomad"
-
-      mtls {
-        mode = "gateway"
-      }
-    }
   }
 }
 `
@@ -95,14 +83,12 @@ func TestParse_ServiceMTLS(t *testing.T) {
 		must.Len(t, 2, m.Upstreams)
 		must.Eq(t, &api.ServiceMTLSUpstream{Name: "db", Service: "postgres", LocalPort: 5432}, m.Upstreams[0])
 		must.Eq(t, &api.ServiceMTLSUpstream{
-			Name: "cache", Service: "redis", Namespace: "cache", Region: "eu", Gateway: "edge", LocalPort: 6379}, m.Upstreams[1])
+			Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379}, m.Upstreams[1])
 
 		empty := job.TaskGroups[0].Services[1].MTLS
 		must.NotNil(t, empty)
 		empty.Canonicalize()
 		must.Eq(t, api.MTLSModeApp, empty.Mode)
-
-		must.Eq(t, api.MTLSModeGateway, job.TaskGroups[0].Services[3].MTLS.Mode)
 
 		must.Eq(t, &api.ServiceMTLS{ChangeMode: api.MTLSChangeModeRestart}, job.TaskGroups[0].Services[2].MTLS)
 		must.Eq(t, &api.ServiceMTLS{
@@ -131,5 +117,13 @@ func TestParse_ServiceMTLS(t *testing.T) {
 
 		_, err = jobspec.Parse(strings.NewReader(strings.Replace(serviceMTLSJob, "change_on ", "change_at ", 1)))
 		must.ErrorContains(t, err, "change_at")
+	})
+
+	t.Run("hcl2 invalid key", func(t *testing.T) {
+		_, err := jobspec2.ParseWithConfig(&jobspec2.ParseConfig{
+			Path: "input.hcl",
+			Body: []byte(strings.Replace(serviceMTLSJob, "local_port = 5432", "local_prt = 5432", 1)),
+		})
+		must.ErrorContains(t, err, `An argument named "local_prt" is not expected here`)
 	})
 }

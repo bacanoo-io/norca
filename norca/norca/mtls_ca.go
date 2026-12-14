@@ -44,15 +44,13 @@ import (
 // keyring garbage collector never deletes a root key that still encrypts a CA
 // key.
 //
-// Trust across regions: each leader periodically fetches the public roots of
-// every other region of the federation (MTLS.Roots, through region forwarding)
-// and stores them in its own table, so the trust bundle of every region
-// contains the CAs of all regions. No region is special and a region that is
-// unreachable keeps its last known roots.
+// Workload mTLS is region-local: the trust bundle of a region holds only the
+// CAs of the region, so a workload certificate is trusted in the region that
+// issued it and nowhere else.
 
 var (
-	// mtlsCAInterval is the period of the leader's CA maintenance and trust
-	// bundle federation. Tests lower it.
+	// mtlsCAInterval is the period of the leader's CA maintenance. Tests
+	// lower it.
 	mtlsCAInterval = time.Minute
 
 	// mtlsCARetryInterval is the period of the CA maintenance while it
@@ -134,8 +132,9 @@ func defaultMTLSTrustDomain(region string) string {
 	return b.String()
 }
 
-// mtlsLocalRoots splits the roots of the state into the active root of the
-// region, the other roots of the region and the roots of other regions.
+// mtlsSplitRoots splits the roots of the state into the active root of the
+// region, the other roots of the region and the roots of other regions; the
+// leader deletes the last ones.
 func mtlsSplitRoots(region string, roots []*structs.MTLSRoot) (active *structs.MTLSRoot, local, foreign []*structs.MTLSRoot) {
 	for _, root := range roots {
 		switch {
@@ -364,8 +363,7 @@ func signWorkloadCert(signer *mtlsSigner, csr *x509.CertificateRequest, spiffeID
 
 // runMTLSCA is the leader loop of the certificate authority: it creates the
 // CA of the region, rotates it when needed, re-encrypts its key after a root
-// key rotation, removes expired roots and copies the roots of the other
-// regions.
+// key rotation and removes the roots that are no longer trusted.
 func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 	if !s.mtlsConfig().IsEnabled() {
 		return
@@ -408,9 +406,6 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 				} else {
 					s.mtls.logger.Warn("certificate authority maintenance failed", "error", err)
 				}
-			}
-			if err := s.mtls.federate(); err != nil {
-				s.mtls.logger.Debug("trust bundle federation incomplete", "error", err)
 			}
 		}
 		timer.Reset(interval)
@@ -485,8 +480,9 @@ func (m *mtlsCA) reconcile() error {
 	}
 
 	// Remove retired roots once no certificate they signed can be valid,
-	// and expired roots of other regions. A retired root that still has a
-	// key (an older server retired it) loses it.
+	// and every root of another region: a region trusts only its own CAs. A
+	// retired root that still has a key (an older server retired it) loses
+	// it.
 	for _, root := range local {
 		switch {
 		case !now.Before(root.NotAfter),
@@ -497,9 +493,7 @@ func (m *mtlsCA) reconcile() error {
 		}
 	}
 	for _, root := range foreign {
-		if !now.Before(root.NotAfter) {
-			req.DeleteIDs = append(req.DeleteIDs, root.ID)
-		}
+		req.DeleteIDs = append(req.DeleteIDs, root.ID)
 	}
 
 	if len(req.Roots) == 0 && len(req.DeleteIDs) == 0 {
@@ -596,93 +590,4 @@ func (m *mtlsCA) rotate() (*structs.MTLSRoot, uint64, error) {
 	m.forgetSigners(root.ID)
 	m.logger.Info("rotated the certificate authority of the region on request", "root_id", root.ID)
 	return root, index, nil
-}
-
-// federate copies the public roots of the other regions into the trust
-// bundle of the region. A region that can't be reached keeps its last known
-// roots; the roots of a region are removed when it reports none, or when
-// federation is disabled.
-func (m *mtlsCA) federate() error {
-	if !ServersMeetMinimumNorcaVersion(m.srv.serf.Members(), m.srv.Region(), false) {
-		return nil
-	}
-	region := m.srv.Region()
-	enabled := m.srv.mtlsConfig().FederationEnabled()
-
-	// Fetch outside the lock: the RPCs may take a while.
-	fetched := make(map[string][]*structs.MTLSRoot)
-	var errs []error
-	if enabled {
-		for _, other := range m.srv.Regions() {
-			if other == region {
-				continue
-			}
-			args := &structs.MTLSRootsRequest{QueryOptions: structs.QueryOptions{Region: other, AllowStale: true}}
-			var reply structs.MTLSRootsResponse
-			if err := m.srv.RPC("MTLS.Roots", args, &reply); err != nil {
-				errs = append(errs, fmt.Errorf("region %s: %w", other, err))
-				continue
-			}
-			var own []*structs.MTLSRoot
-			for _, root := range reply.Roots {
-				if root != nil && root.Region == other {
-					own = append(own, root.Public())
-				}
-			}
-			fetched[other] = own
-		}
-	}
-
-	m.lock.Lock()
-	defer m.lock.Unlock()
-
-	roots, err := m.srv.State().MTLSRoots(nil)
-	if err != nil {
-		return err
-	}
-	_, _, foreign := mtlsSplitRoots(region, roots)
-	req := mtlsFederationChanges(foreign, fetched, enabled)
-	if len(req.Roots) > 0 || len(req.DeleteIDs) > 0 {
-		if _, _, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req); err != nil {
-			return err
-		}
-		m.logger.Debug("updated the roots of other regions", "upserted", len(req.Roots), "deleted", len(req.DeleteIDs))
-	}
-	return errors.Join(errs...)
-}
-
-// mtlsFederationChanges compares the stored roots of other regions with the
-// roots fetched from them.
-func mtlsFederationChanges(stored []*structs.MTLSRoot, fetched map[string][]*structs.MTLSRoot, enabled bool) *structs.MTLSRootsUpsertRequest {
-	req := &structs.MTLSRootsUpsertRequest{}
-	byID := make(map[string]*structs.MTLSRoot, len(stored))
-	for _, root := range stored {
-		byID[root.ID] = root
-		if !enabled {
-			req.DeleteIDs = append(req.DeleteIDs, root.ID)
-			continue
-		}
-		roots, ok := fetched[root.Region]
-		if !ok {
-			continue // unreachable: keep the last known roots
-		}
-		if !slices.ContainsFunc(roots, func(r *structs.MTLSRoot) bool { return r.ID == root.ID }) {
-			req.DeleteIDs = append(req.DeleteIDs, root.ID)
-		}
-	}
-	if !enabled {
-		return req
-	}
-	for _, roots := range fetched {
-		for _, root := range roots {
-			existing, ok := byID[root.ID]
-			if ok && existing.Region == root.Region && existing.RootCert == root.RootCert &&
-				existing.Active == root.Active && existing.RotatedOutAt.Equal(root.RotatedOutAt) &&
-				existing.TrustDomain == root.TrustDomain {
-				continue
-			}
-			req.Roots = append(req.Roots, root)
-		}
-	}
-	return req
 }

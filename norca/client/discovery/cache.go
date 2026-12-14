@@ -4,8 +4,8 @@
 // Package discovery serves service discovery on the client from the native
 // service catalog: a cache of the registrations of the services the
 // consumers of the client ask for, and the resolution of a lookup with
-// health filtering, topology-aware selection and regional failover. The
-// built-in DNS server uses it.
+// health filtering and topology-aware selection. The built-in DNS server
+// uses it.
 package discovery
 
 import (
@@ -45,9 +45,6 @@ type RPCFunc func(method string, args, reply any) error
 // keeps it up to date, so lookups do not reach the servers. Entries that are
 // not used for a while are dropped. Entries of other regions reach their
 // servers through region forwarding.
-//
-// The cache remembers the last discovery settings of a service even when all
-// its instances are gone, so regional failover keeps working.
 type Cache struct {
 	logger hclog.Logger
 	rpc    RPCFunc
@@ -108,9 +105,8 @@ func (c *Cache) Stop() {
 	c.cancel()
 }
 
-// Get returns the registrations of a service, and its last known discovery
-// settings. The first lookup of a service waits for the servers until ctx is
-// done.
+// Get returns the registrations of a service and its discovery settings.
+// The first lookup of a service waits for the servers until ctx is done.
 func (c *Cache) Get(ctx context.Context, key Key) ([]*structs.ServiceRegistration, *structs.ServiceDiscovery, error) {
 	c.lock.Lock()
 	if c.stopped {
@@ -172,9 +168,7 @@ func (c *Cache) watch(e *entry) {
 			e.err = nil
 			e.regs = reply.Services
 			e.index = reply.Index
-			if reply.Discovery != nil {
-				e.discovery = reply.Discovery
-			}
+			e.discovery = reply.Discovery
 		}
 		e.lock.Unlock()
 

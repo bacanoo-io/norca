@@ -69,7 +69,7 @@ Step-by-step deployment examples (development agent, single node, three nodes, m
 
 ### Packages
 
-`norca rigger` is Rigger, the package manager of Norca; the standalone `rigger` program has the same commands. It installs modules (packages written in typed HCL) and stacks (several modules with their values) as releases, with versions, registries, a lock file and signatures. The operations modules (NATS, the cross-region mTLS gateway, RustFS as the backup store, Consul, the LoadBalancer operator) live in the [Norca registry](https://github.com/bacanoo-io/norca-registry), and the [global registry](https://github.com/bacanoo-io/norca-global-registry) lists them as `norca/<name>`. A stack names a module by that source:
+`norca rigger` is Rigger, the package manager of Norca; the standalone `rigger` program has the same commands. It installs modules (packages written in typed HCL) and stacks (several modules with their values) as releases, with versions, registries, a lock file and signatures. The operations modules (NATS, RustFS as the backup store, Consul, the LoadBalancer operator) live in the [Norca registry](https://github.com/bacanoo-io/norca-registry), and the [global registry](https://github.com/bacanoo-io/norca-global-registry) lists them as `norca/<name>`. A stack names a module by that source:
 
 ```hcl
 # stack.hcl
@@ -150,11 +150,11 @@ State of 2026-11-17. A review of the Norca-specific code in November 2026 found 
 | Change data capture (consumers of the change streams over the system bus) | Implemented (alpha), phases 1–3 | [change data capture](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/change-data-capture.md) |
 | Server roles: observers and hot standby servers | Implemented (alpha), phases 1–4 | [server roles plan][roles] |
 | Backup and restore (scheduled, encrypted, selective and full restore, web UI) | Implemented (alpha), phases 1–4 | [backup plan][backup] |
-| Service discovery without Consul (catalog, built-in DNS, Consul-compatible read layer, external services) | Implemented (alpha), phases 1–4 | [Consul independence plan][consul] |
+| Service discovery without Consul (catalog, built-in DNS, Consul-compatible read layer, external services; region-local) | Implemented (alpha), phases 1–4 | [Consul independence plan][consul] |
 | Full Consul as an option, through the `consul` module | Implemented (alpha), phase 6 | [Consul independence plan][consul] |
-| Native mTLS (per-region CA, SPIFFE workload certificates, intentions, Envoy sidecar and gateway) | Implemented (alpha), phase 5 | [Consul independence plan][consul] |
+| Native mTLS (per-region CA, SPIFFE workload certificates, intentions, Envoy sidecar; region-local) | Implemented (alpha), phase 5 | [Consul independence plan][consul] |
 | Package management with Rigger (`norca rigger`: modules and stacks, git and OCI sources, registries, lock files, signing, server-side releases) | Implemented (alpha) | [Rigger](rigger/README.md), [status](rigger/STATUS.md) |
-| Norca module registry (`nats`, `mtls-gateway`, `rustfs`, `consul`, `traefik`, `forgejo`, `postgres`, `openobserve`, `otel-collector`, `seaweedfs`, `seaweedfs-csi`, and the operator modules `loadbalancer-operator`, `nodescaler-operator`, `norca-provider`, `norca-acme`, `norca-dns`), listed in the global registry of Rigger | Implemented (alpha) | [registry](https://github.com/bacanoo-io/norca-registry#readme) |
+| Norca module registry (`nats`, `rustfs`, `consul`, `traefik`, `forgejo`, `postgres`, `openobserve`, `otel-collector`, `seaweedfs`, `seaweedfs-csi`, and the operator modules `loadbalancer-operator`, `nodescaler-operator`, `norca-provider`, `norca-acme`, `norca-dns`), listed in the global registry of Rigger | Implemented (alpha) | [registry](https://github.com/bacanoo-io/norca-registry#readme) |
 | Embedded secret storage | In progress, phases 0–4 | [secrets plan][secrets] |
 | New web UI (Ember 6.12 LTS, Tabler, ECharts) | Implemented (alpha), phases 1–4 | [UI plan][ui] |
 

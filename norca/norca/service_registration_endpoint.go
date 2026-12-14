@@ -426,8 +426,7 @@ func (s *ServiceRegistration) listAllServiceRegistrations(
 
 	// Perform ACL resolution. The request already goes through forwarding
 	// and metrics setup before being called. A client node reads every
-	// namespace, like the listing of a single namespace: the mTLS gateways
-	// list the services of their region with the identity of the node.
+	// namespace, like the listing of a single namespace.
 	aclObj, err := s.srv.ResolveClientOrACL(args)
 	if err != nil {
 		return err

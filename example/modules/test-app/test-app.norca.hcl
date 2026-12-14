@@ -136,7 +136,6 @@ job "test-app" {
         content {
           prefer    = discovery.value
           min_local = var.discovery_min_local > 0 ? var.discovery_min_local : null
-          failover  = length(var.discovery_failover) > 0 ? var.discovery_failover : null
         }
       }
 

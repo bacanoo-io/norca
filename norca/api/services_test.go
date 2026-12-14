@@ -5,6 +5,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -65,6 +66,45 @@ func TestServiceDiscovery_Canonicalize(t *testing.T) {
 		s = &Service{Provider: "nomad", Discovery: &ServiceDiscovery{OverflowFraction: pointerOf(f)}}
 		s.Canonicalize(task, tg, j)
 		must.Eq(t, pointerOf(f), s.Discovery.OverflowFraction)
+	}
+}
+
+// TestServiceDiscovery_UnmarshalJSON checks that a job sent as JSON with
+// failover regions in a discovery block, or with an mtls upstream in a region
+// or through a gateway, is refused when it is decoded, not stripped of them:
+// service discovery and workload mTLS are region-local.
+func TestServiceDiscovery_UnmarshalJSON(t *testing.T) {
+	testutil.Parallel(t)
+
+	const jobJSON = `{"Job": {"ID": "web", "TaskGroups": [{"Name": "web", "Services": [{
+		"Name": "api", "Provider": "nomad",
+		"Discovery": {"Prefer": "datacenter", "MinLocal": 2 %s},
+		"MTLS": {"Mode": "sidecar", "Upstreams": [{"Name": "db", "Service": "postgres", "LocalPort": 5432 %s}]}
+	}]}]}}`
+
+	var ok JobRegisterRequest
+	must.NoError(t, json.Unmarshal(fmt.Appendf(nil, jobJSON, "", ""), &ok))
+	service := ok.Job.TaskGroups[0].Services[0]
+	must.Eq(t, &ServiceDiscovery{Prefer: "datacenter", MinLocal: 2}, service.Discovery)
+	must.Eq(t, []*ServiceMTLSUpstream{{Name: "db", Service: "postgres", LocalPort: 5432}}, service.MTLS.Upstreams)
+
+	cases := []struct {
+		name      string
+		discovery string
+		upstream  string
+		want      error
+	}{
+		{name: "failover", discovery: `, "Failover": ["eu-1"]`, want: ErrDiscoveryFailover},
+		{name: "failover lower case", discovery: `, "failover": []`, want: ErrDiscoveryFailover},
+		{name: "upstream region", upstream: `, "Region": "eu-1"`, want: ErrMTLSUpstreamRegion},
+		{name: "upstream gateway", upstream: `, "Gateway": "mtls-gateway"`, want: ErrMTLSUpstreamGateway},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var req JobRegisterRequest
+			err := json.Unmarshal(fmt.Appendf(nil, jobJSON, tc.discovery, tc.upstream), &req)
+			must.ErrorIs(t, err, tc.want)
+		})
 	}
 }
 

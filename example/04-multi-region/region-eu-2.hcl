@@ -19,10 +19,8 @@ server {
     retry_join = ["10.0.1.11", "10.0.1.12", "10.0.1.13", "10.0.0.11"] # CHANGE_ME
   }
 
-  mtls {
-    trust_domain = "eu.norca"
-    federation   = true
-  }
+  # Native mTLS: the own CA of eu-2, trust domain "eu-2.norca" (see
+  # region-eu-1.hcl).
 
   # Applied by the eu-2 servers to the jobs they register (see region-eu-1.hcl).
   native_service_discovery {

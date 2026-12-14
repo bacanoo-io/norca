@@ -308,13 +308,13 @@ func TestDNS_Recursion(t *testing.T) {
 // TestDNS_TopologyAcceptance is the acceptance scenario of the plan: with
 // prefer = "datacenter" and min_local = 2, a client in a datacenter gets the
 // instances of its datacenter while at least two are healthy there, the rest
-// of its region when only one is left, and the first failover region when the
-// region has none.
+// of its region when only one is left, and no answer when the region has
+// none: another region is never used.
 func TestDNS_TopologyAcceptance(t *testing.T) {
 	ci.Parallel(t)
 
 	s := newTestServer(t, Config{}, structs.Topology{Region: "eu", Datacenter: "fsn1"})
-	settings := &structs.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2, OverflowFraction: pointer.Of(0.2), Failover: []string{"us"}}
+	settings := &structs.ServiceDiscovery{Prefer: "datacenter", MinLocal: 2, OverflowFraction: pointer.Of(0.2)}
 
 	inst := func(id, dc, ip string, healthy bool) *structs.ServiceRegistration {
 		r := instance(id, "default", "api", ip, 80)
@@ -350,7 +350,8 @@ func TestDNS_TopologyAcceptance(t *testing.T) {
 	s.catalog.set("eu",
 		inst("a", "fsn1", "10.0.0.1", false), inst("b", "fsn1", "10.0.0.2", false),
 		inst("c", "nbg1", "10.0.1.1", false), inst("d", "nbg1", "10.0.1.2", false))
-	eventually([]string{"10.9.0.1"})
+	eventually([]string{})
+	must.Eq(t, dns.RcodeNameError, s.query(t, "api.service.norca", dns.TypeA).Rcode)
 
 	// back to health
 	s.catalog.set("eu", inst("a", "fsn1", "10.0.0.1", true), inst("b", "fsn1", "10.0.0.2", true))

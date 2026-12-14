@@ -354,8 +354,8 @@ type ServiceRegistrationByNameResponse struct {
 	Services []*ServiceRegistration
 
 	// Discovery is the discovery settings of the service, taken from its
-	// registrations before any filtering. Callers use it for regional
-	// failover when no instance is left.
+	// registrations before any filtering. Callers order the instances by
+	// its topology preference.
 	Discovery *ServiceDiscovery
 
 	QueryMeta

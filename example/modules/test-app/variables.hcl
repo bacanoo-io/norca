@@ -277,26 +277,6 @@ variable "discovery_min_local" {
   }
 }
 
-variable "discovery_failover" {
-  type        = list(string)
-  default     = []
-  description = "Regions queried, in order, when the local region has no healthy instance."
-
-  validation {
-    item {
-      min_length = 1
-    }
-  }
-
-  ui {
-    tab     = "networking"
-    group   = "Service discovery"
-    order   = 4
-    widget  = "tags"
-    show_if = "discovery_prefer != \"\""
-  }
-}
-
 # ---------------------------------------------------------------------------
 # Built-in autoscaler
 # ---------------------------------------------------------------------------

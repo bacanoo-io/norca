@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// Bundle is a trust bundle: the CA certificates of the regions, grouped by
+// Bundle is a trust bundle: the CA certificates of the region, grouped by
 // the trust domain each CA issues certificates for. A CA is only trusted for
 // the trust domain in its own URI SAN (spiffe://<trust-domain>).
 type Bundle struct {

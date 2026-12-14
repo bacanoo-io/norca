@@ -29,8 +29,6 @@ func apiServiceMTLSToStructs(in *api.ServiceMTLS) *structs.ServiceMTLS {
 			Name:      u.Name,
 			Service:   u.Service,
 			Namespace: u.Namespace,
-			Region:    u.Region,
-			Gateway:   u.Gateway,
 			LocalPort: u.LocalPort,
 		})
 	}

@@ -26,16 +26,11 @@ func TestServiceMTLS_Validate(t *testing.T) {
 			name: "sidecar",
 			mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Upstreams: []*ServiceMTLSUpstream{
 				{Name: "db", Service: "postgres", LocalPort: 5432},
-				{Name: "remote", Service: "redis", Namespace: "cache", Region: "eu", Gateway: "gw", LocalPort: 6379},
+				{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
 			}},
 		},
 		{name: "sidecar without upstreams", mtls: &ServiceMTLS{Mode: MTLSModeSidecar}},
-		{name: "gateway", mtls: &ServiceMTLS{Mode: MTLSModeGateway}},
-		{
-			name: "upstream in gateway mode",
-			mtls: &ServiceMTLS{Mode: MTLSModeGateway, Upstreams: []*ServiceMTLSUpstream{{Name: "db", Service: "postgres", LocalPort: 5432}}},
-			err:  "only used in mode",
-		},
+		{name: "gateway", mtls: &ServiceMTLS{Mode: "gateway"}, err: ErrMTLSModeGateway.Error()},
 		{
 			name: "upstream without local port",
 			mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Upstreams: []*ServiceMTLSUpstream{{Name: "db", Service: "postgres"}}},
@@ -48,13 +43,8 @@ func TestServiceMTLS_Validate(t *testing.T) {
 			err: "use the same local_port",
 		},
 		{
-			name: "gateway without region",
-			mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Upstreams: []*ServiceMTLSUpstream{{Name: "a", Service: "postgres", Gateway: "gw", LocalPort: 5432}}},
-			err:  "gateway is only used with region",
-		},
-		{
 			name: "invalid upstream fields",
-			mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Upstreams: []*ServiceMTLSUpstream{{Name: "a/b", Service: "${x}", Namespace: "n s", Region: "e.u", LocalPort: 5432}}},
+			mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Upstreams: []*ServiceMTLSUpstream{{Name: "a/b", Service: "${x}", Namespace: "n s", LocalPort: 5432}}},
 			err:  "may only contain",
 		},
 		{
@@ -79,7 +69,6 @@ func TestServiceMTLS_Validate(t *testing.T) {
 		{name: "change on without mode", mtls: &ServiceMTLS{ChangeOn: MTLSChangeOnBundle}, err: "change_on requires change_mode"},
 		{name: "bad change on", mtls: &ServiceMTLS{ChangeMode: MTLSChangeModeRestart, ChangeOn: "key"}, err: "mtls change_on must be"},
 		{name: "change mode in sidecar mode", mtls: &ServiceMTLS{Mode: MTLSModeSidecar, ChangeMode: MTLSChangeModeRestart}, err: "Envoy reloads"},
-		{name: "change mode in gateway mode", mtls: &ServiceMTLS{Mode: MTLSModeGateway, ChangeMode: MTLSChangeModeSignal, ChangeSignal: "SIGHUP"}, err: "only used in mode"},
 		{name: "noop in sidecar mode", mtls: &ServiceMTLS{Mode: MTLSModeSidecar, ChangeMode: MTLSChangeModeNoop}},
 	}
 	for _, tc := range cases {
@@ -208,14 +197,14 @@ func TestServiceDiff_MTLS(t *testing.T) {
 	must.Nil(t, serviceMTLSDiff(new.MTLS, new.MTLS.Copy(), false))
 
 	// the fields of upstreams are diffed
-	region := edited.Copy()
-	region.MTLS.Upstreams[0].Region = "eu"
-	d = serviceMTLSDiff(edited.MTLS, region.MTLS, false)
+	namespace := edited.Copy()
+	namespace.MTLS.Upstreams[0].Namespace = "db"
+	d = serviceMTLSDiff(edited.MTLS, namespace.MTLS, false)
 	must.NotNil(t, d)
 	must.Len(t, 1, d.Objects)
 	must.Len(t, 1, d.Objects[0].Fields)
-	must.Eq(t, "Region", d.Objects[0].Fields[0].Name)
-	must.Eq(t, "eu", d.Objects[0].Fields[0].New)
+	must.Eq(t, "Namespace", d.Objects[0].Fields[0].Name)
+	must.Eq(t, "db", d.Objects[0].Fields[0].New)
 }
 
 func TestServiceMTLS_ChangeMode(t *testing.T) {
@@ -337,7 +326,7 @@ func TestTaskGroup_ValidateMTLSProxies(t *testing.T) {
 	group := func(mode string, services ...*Service) *TaskGroup {
 		return &TaskGroup{
 			Name:     "g",
-			Networks: Networks{{Mode: mode, ReservedPorts: []Port{{Label: "gw", Value: 8443}}}},
+			Networks: Networks{{Mode: mode}},
 			Services: services,
 			Tasks:    []*Task{{Name: "app"}},
 		}
@@ -349,11 +338,8 @@ func TestTaskGroup_ValidateMTLSProxies(t *testing.T) {
 		}
 		return &Service{Name: name, PortLabel: port, Provider: ServiceProviderNomad, MTLS: m}
 	}
-	gateway := &Service{Name: "mtls-gateway", PortLabel: "gw", Provider: ServiceProviderNomad, MTLS: &ServiceMTLS{Mode: MTLSModeGateway}}
 
 	must.NoError(t, group("bridge", sidecar("api", "8080", 5432), sidecar("admin", "9090", 6379)).ValidateMTLSProxies())
-	must.NoError(t, group("bridge", gateway).ValidateMTLSProxies())
-	must.NoError(t, group("host", gateway).ValidateMTLSProxies())
 	must.NoError(t, group("host", &Service{Name: "api", MTLS: &ServiceMTLS{Mode: MTLSModeApp}}).ValidateMTLSProxies())
 
 	must.ErrorContains(t, group("host", sidecar("api", "8080")).ValidateMTLSProxies(), "requires bridge networking")
@@ -361,10 +347,6 @@ func TestTaskGroup_ValidateMTLSProxies(t *testing.T) {
 	must.ErrorContains(t, group("bridge", sidecar("api", "8080", 5432), sidecar("admin", "9090", 5432)).ValidateMTLSProxies(),
 		"use the same upstream local_port")
 	must.ErrorContains(t, group("bridge", sidecar("${NORCA_JOB_NAME}", "8080")).ValidateMTLSProxies(), "not interpolated")
-	badGateway := gateway.Copy()
-	badGateway.PortLabel = "nope"
-	must.ErrorContains(t, group("bridge", badGateway).ValidateMTLSProxies(), "label of a port")
-	must.ErrorContains(t, group("cni/x", gateway).ValidateMTLSProxies(), "bridge or host")
 
 	noNetwork := group("bridge", sidecar("api", "8080"))
 	noNetwork.Networks = nil
@@ -405,8 +387,6 @@ func TestTaskKind_MTLS(t *testing.T) {
 	ci.Parallel(t)
 
 	must.True(t, NewTaskKind(MTLSProxyPrefix, "api").IsMTLSProxy())
-	must.False(t, NewTaskKind(MTLSProxyPrefix, "api").IsMTLSGateway())
-	must.True(t, NewTaskKind(MTLSGatewayPrefix, "gw").IsMTLSGateway())
 	must.False(t, TaskKind(MTLSProxyPrefix+":").IsMTLSProxy())
 	must.False(t, NewTaskKind(ConnectProxyPrefix, "api").IsMTLSProxy())
 	must.Eq(t, "mtls-proxy-api", MTLSProxyPortLabel("api"))

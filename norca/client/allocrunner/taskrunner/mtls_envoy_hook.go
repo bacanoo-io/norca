@@ -37,7 +37,7 @@ const (
 )
 
 // mtlsEnvoyHook configures the Envoy task injected for a native mTLS
-// sidecar or gateway mode service: it resolves the image, writes the Envoy
+// sidecar mode service: it resolves the image, writes the Envoy
 // configuration into the secrets directory of the task and keeps it up to
 // date (intentions, upstream instances, certificate renewals) while the task
 // runs. The workload certificate of the task comes from the mtls hook, which
@@ -119,8 +119,7 @@ func (h *mtlsEnvoyHook) Prestart(ctx context.Context, req *interfaces.TaskPresta
 	return nil
 }
 
-// configure fills in the sidecar or gateway configuration from the
-// allocation.
+// configure fills in the sidecar configuration from the allocation.
 func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string) error {
 	tg := h.alloc.Job.LookupTaskGroup(h.alloc.TaskGroup)
 	if tg == nil {
@@ -129,40 +128,18 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 	serviceName := h.task.Kind.Value()
 	var service *structs.Service
 	for _, s := range tg.Services {
-		if s != nil && s.Name == serviceName && s.MTLS.NeedsProxy() {
+		if s != nil && s.Name == serviceName && s.MTLS.IsSidecar() {
 			service = s
 			break
 		}
 	}
 	if service == nil {
-		return fmt.Errorf("no sidecar or gateway mode mtls service %q in group %q", serviceName, tg.Name)
+		return fmt.Errorf("no sidecar mode mtls service %q in group %q", serviceName, tg.Name)
 	}
 	var ports structs.AllocatedPorts
 	if h.alloc.AllocatedResources != nil {
 		ports = h.alloc.AllocatedResources.Shared.Ports
 	}
-	nodeID := h.alloc.ID + "-" + h.task.Name
-
-	if h.task.Kind.IsMTLSGateway() {
-		mapping, ok := ports.Get(service.PortLabel)
-		if !ok {
-			return fmt.Errorf("port %q of gateway %q not allocated", service.PortLabel, service.Name)
-		}
-		port := mapping.Value
-		if len(tg.Networks) == 1 && tg.Networks[0].Mode != "host" && mapping.To > 0 {
-			port = mapping.To
-		}
-		cfg.Gateway = &mtlsproxy.Gateway{
-			NodeID:        nodeID,
-			Cluster:       service.Name,
-			ConfigDir:     configDir,
-			Region:        h.region,
-			ListenAddress: "0.0.0.0",
-			ListenPort:    port,
-		}
-		return nil
-	}
-
 	inbound, ok := ports.Get(structs.MTLSProxyPortLabel(service.Name))
 	if !ok {
 		return fmt.Errorf("port %q of the sidecar of %q not allocated", structs.MTLSProxyPortLabel(service.Name), service.Name)
@@ -172,7 +149,7 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 		return fmt.Errorf("service %q: %w", service.Name, err)
 	}
 	sidecar := &mtlsproxy.Sidecar{
-		NodeID:      nodeID,
+		NodeID:      h.alloc.ID + "-" + h.task.Name,
 		Cluster:     service.Name,
 		ConfigDir:   configDir,
 		Namespace:   h.alloc.Namespace,
@@ -182,7 +159,6 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 		AppAddress:  "127.0.0.1",
 		AppPort:     appPort,
 	}
-	cfg.Gateways = make(map[string]string)
 	for _, u := range service.MTLS.Upstreams {
 		if u == nil {
 			continue
@@ -192,15 +168,10 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 			LocalPort: u.LocalPort,
 			Namespace: u.Namespace,
 			Service:   u.Service,
-			Region:    u.Region,
 		}
 		if up.Namespace == "" {
 			up.Namespace = h.alloc.Namespace
 		}
-		if up.Region == "" {
-			up.Region = h.region
-		}
-		cfg.Gateways[u.Name] = u.GatewayService()
 		sidecar.Upstreams = append(sidecar.Upstreams, up)
 	}
 	cfg.Sidecar = sidecar
@@ -209,8 +180,7 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 
 // mtlsCatalogToken returns the token the Envoy configuration reads the
 // catalog with, like the built-in DNS server: the token of the client dns
-// block, or the identity of the node. The same token reads the catalog of
-// another region for an upstream there.
+// block, or the identity of the node.
 func (tr *TaskRunner) mtlsCatalogToken() string {
 	if dns := tr.clientConfig.DNS; dns != nil && dns.Token != "" {
 		return dns.Token

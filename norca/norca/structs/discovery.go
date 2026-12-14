@@ -6,10 +6,8 @@ package structs
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/hashicorp/go-multierror"
@@ -29,7 +27,7 @@ const (
 	DiscoveryPreferDatacenter = "datacenter"
 
 	// DiscoveryPreferRegion returns every instance of the region, as "none"
-	// does; it exists so the failover list can be used on its own explicitly.
+	// does.
 	DiscoveryPreferRegion = "region"
 
 	// DefaultDiscoveryOverflowFraction is the default fraction of all eligible
@@ -49,8 +47,8 @@ type Topology struct {
 
 // ServiceDiscovery is the discovery block of a service using the Nomad
 // provider. It tells consumers of the native catalog how to choose among the
-// instances of the service. The settings are copied into every registration of
-// the service.
+// instances of the service in their region. The settings are copied into
+// every registration of the service.
 type ServiceDiscovery struct {
 	// Prefer is the topology preference: "none" (default), "datacenter" or
 	// "region".
@@ -70,10 +68,6 @@ type ServiceDiscovery struct {
 	// with the value they were stored with.
 	OverflowFraction *float64
 
-	// Failover is the ordered list of regions queried when the local region
-	// has no eligible instance.
-	Failover []string
-
 	// IncludeNotReady makes instances that are not healthy (or not yet ready)
 	// eligible for discovery as well, for stateful clusters whose members must
 	// find each other before they are ready.
@@ -87,7 +81,6 @@ func (d *ServiceDiscovery) Copy() *ServiceDiscovery {
 	}
 	nd := *d
 	nd.OverflowFraction = pointer.Copy(d.OverflowFraction)
-	nd.Failover = slices.Clone(d.Failover)
 	return &nd
 }
 
@@ -99,8 +92,7 @@ func (d *ServiceDiscovery) Equal(o *ServiceDiscovery) bool {
 	return d.Prefer == o.Prefer &&
 		d.MinLocal == o.MinLocal &&
 		pointer.Eq(d.OverflowFraction, o.OverflowFraction) &&
-		d.IncludeNotReady == o.IncludeNotReady &&
-		slices.Equal(d.Failover, o.Failover)
+		d.IncludeNotReady == o.IncludeNotReady
 }
 
 // Canonicalize sets the defaults of the discovery block.
@@ -110,9 +102,6 @@ func (d *ServiceDiscovery) Canonicalize() {
 	}
 	if d.Prefer == "" {
 		d.Prefer = DiscoveryPreferNone
-	}
-	if len(d.Failover) == 0 {
-		d.Failover = nil
 	}
 }
 
@@ -134,17 +123,6 @@ func (d *ServiceDiscovery) Validate() error {
 	}
 	if f := d.OverflowFraction; f != nil && (*f < 0 || *f > 1) {
 		mErr.Errors = append(mErr.Errors, errors.New("discovery overflow_fraction must be between 0 and 1"))
-	}
-	seen := make(map[string]struct{}, len(d.Failover))
-	for _, region := range d.Failover {
-		if region == "" {
-			mErr.Errors = append(mErr.Errors, errors.New("discovery failover regions must not be empty"))
-			continue
-		}
-		if _, ok := seen[region]; ok {
-			mErr.Errors = append(mErr.Errors, fmt.Errorf("discovery failover region %q listed more than once", region))
-		}
-		seen[region] = struct{}{}
 	}
 	return mErr.ErrorOrNil()
 }
@@ -239,14 +217,8 @@ func serviceDiscoveryDiff(old, new *ServiceDiscovery, contextual bool) *ObjectDi
 	if diff == nil {
 		diff = &ObjectDiff{Type: DiffTypeNone, Name: "Discovery"}
 	}
-	// primitiveObjectDiff skips pointer and slice fields
-	for _, f := range []*FieldDiff{
-		fieldDiff(strings.Join(o.Failover, ","), strings.Join(n.Failover, ","), "Failover", contextual),
-		fieldDiff(formatOverflowFraction(o.OverflowFraction), formatOverflowFraction(n.OverflowFraction), "OverflowFraction", contextual),
-	} {
-		if f == nil {
-			continue
-		}
+	// primitiveObjectDiff skips pointer fields
+	if f := fieldDiff(formatOverflowFraction(o.OverflowFraction), formatOverflowFraction(n.OverflowFraction), "OverflowFraction", contextual); f != nil {
 		diff.Fields = append(diff.Fields, f)
 		if f.Type != DiffTypeNone && diff.Type == DiffTypeNone {
 			diff.Type = DiffTypeEdited

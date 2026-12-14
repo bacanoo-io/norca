@@ -4,6 +4,7 @@
 package jobspec_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -26,7 +27,6 @@ job "discovery" {
         prefer            = "datacenter"
         min_local         = 2
         overflow_fraction = 0.3
-        failover          = ["eu-gcp", "us-hetzner"]
         include_not_ready = true
       }
 
@@ -53,7 +53,6 @@ func TestParse_ServiceDiscovery(t *testing.T) {
 		must.Eq(t, "datacenter", d.Prefer)
 		must.Eq(t, 2, d.MinLocal)
 		must.Eq(t, 0.3, *d.OverflowFraction)
-		must.Eq(t, []string{"eu-gcp", "us-hetzner"}, d.Failover)
 		must.True(t, d.IncludeNotReady)
 		must.Eq(t, 2, service.Checks[0].SuccessBeforePassing)
 		must.Eq(t, 3, service.Checks[0].FailuresBeforeCritical)
@@ -78,4 +77,76 @@ func TestParse_ServiceDiscovery(t *testing.T) {
 		_, err := jobspec.Parse(strings.NewReader(strings.Replace(serviceDiscoveryJob, "min_local", "min_locals", 1)))
 		must.ErrorContains(t, err, "min_locals")
 	})
+
+	t.Run("hcl2 invalid key", func(t *testing.T) {
+		_, err := jobspec2.ParseWithConfig(&jobspec2.ParseConfig{
+			Path: "input.hcl",
+			Body: []byte(strings.Replace(serviceDiscoveryJob, "min_local", "min_locals", 1)),
+		})
+		must.ErrorContains(t, err, `An argument named "min_locals" is not expected here`)
+	})
+}
+
+// TestJobspec_FailoverRegionsRefused checks that a job naming another region
+// for service discovery or workload mTLS fails to parse, with a message that
+// names the field and says discovery and mTLS are region-local: the failover
+// regions of a discovery block, and the region and gateway of an mtls
+// upstream.
+func TestJobspec_FailoverRegionsRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	const upstreamJob = `
+job "mtls" {
+  group "group" {
+    service {
+      name     = "api"
+      port     = "http"
+      provider = "nomad"
+
+      mtls {
+        mode = "sidecar"
+
+        upstream "cache" {
+          service    = "redis"
+          %s
+          local_port = 6379
+        }
+      }
+    }
+  }
+}
+`
+	cases := []struct {
+		name string
+		job  string
+		want error
+	}{
+		{
+			name: "discovery failover",
+			job: strings.Replace(serviceDiscoveryJob, "min_local         = 2",
+				`min_local = 2
+        failover  = ["eu-gcp", "us-hetzner"]`, 1),
+			want: api.ErrDiscoveryFailover,
+		},
+		{
+			name: "upstream region",
+			job:  fmt.Sprintf(upstreamJob, `region = "eu"`),
+			want: api.ErrMTLSUpstreamRegion,
+		},
+		{
+			name: "upstream gateway",
+			job:  fmt.Sprintf(upstreamJob, `gateway = "edge"`),
+			want: api.ErrMTLSUpstreamGateway,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+" hcl2", func(t *testing.T) {
+			_, err := jobspec2.ParseWithConfig(&jobspec2.ParseConfig{Path: "input.hcl", Body: []byte(tc.job)})
+			must.ErrorContains(t, err, "Unsupported argument; "+tc.want.Error())
+		})
+		t.Run(tc.name+" hcl1", func(t *testing.T) {
+			_, err := jobspec.Parse(strings.NewReader(tc.job))
+			must.ErrorContains(t, err, tc.want.Error())
+		})
+	}
 }

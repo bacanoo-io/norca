@@ -65,7 +65,8 @@ func (f *fakeMTLSServer) rotate(id string) {
 }
 
 // addCA adds a CA to the trust bundle, the new active one with activate (a
-// rotation), or else like the CA of a federated region.
+// rotation), or else a CA that signs no certificate of the task, which only
+// changes the bundle.
 func (f *fakeMTLSServer) addCA(id string, activate bool) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must.NoError(f.t, err)

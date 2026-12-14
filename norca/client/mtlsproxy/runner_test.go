@@ -27,14 +27,14 @@ type fakeServers struct {
 	index      uint64
 	intentions []*structs.ServiceIntention
 	regs       map[string][]*structs.ServiceRegistration // region/namespace/name
-	roots      []*structs.MTLSRoot
 	calls      map[string]int
 	tokens     map[string]string // method -> last token
+	regions    map[string]bool   // regions of the catalog reads
 }
 
 func newFakeServers() *fakeServers {
 	return &fakeServers{index: 1, regs: make(map[string][]*structs.ServiceRegistration),
-		calls: make(map[string]int), tokens: make(map[string]string)}
+		calls: make(map[string]int), tokens: make(map[string]string), regions: make(map[string]bool)}
 }
 
 func (f *fakeServers) update(fn func()) {
@@ -80,38 +80,9 @@ func (f *fakeServers) RPC(method string, args, reply any) error {
 		defer f.lock.Unlock()
 		f.calls[method]++
 		f.tokens[method] = a.AuthToken
+		f.regions[a.Region] = true
 		r := reply.(*structs.ServiceRegistrationByNameResponse)
 		r.Services = f.regs[a.Region+"/"+a.Namespace+"/"+a.ServiceName]
-		r.Index = f.index
-	case "MTLS.Roots":
-		a := args.(*structs.MTLSRootsRequest)
-		f.wait(&a.QueryOptions)
-		f.lock.Lock()
-		defer f.lock.Unlock()
-		r := reply.(*structs.MTLSRootsResponse)
-		r.Roots = f.roots
-		r.Index = f.index
-	case structs.ServiceRegistrationListRPCMethod:
-		a := args.(*structs.ServiceRegistrationListRequest)
-		f.wait(&a.QueryOptions)
-		f.lock.Lock()
-		defer f.lock.Unlock()
-		f.calls[method]++
-		r := reply.(*structs.ServiceRegistrationListResponse)
-		byNS := make(map[string]*structs.ServiceRegistrationListStub)
-		for key, regs := range f.regs {
-			parts := strings.SplitN(key, "/", 3)
-			if parts[0] != a.Region || len(regs) == 0 {
-				continue
-			}
-			stub, ok := byNS[parts[1]]
-			if !ok {
-				stub = &structs.ServiceRegistrationListStub{Namespace: parts[1]}
-				byNS[parts[1]] = stub
-				r.Services = append(r.Services, stub)
-			}
-			stub.Services = append(stub.Services, &structs.ServiceRegistrationStub{ServiceName: parts[2]})
-		}
 		r.Index = f.index
 	default:
 		return fmt.Errorf("unexpected RPC %s", method)
@@ -124,14 +95,16 @@ func instance(address string, port int, mode string) *structs.ServiceRegistratio
 		Meta: map[string]string{structs.MTLSServiceMetaKey: mode}}
 }
 
-// writeIdentity writes the files of the mtls hook.
-func writeIdentity(t *testing.T, dir, cert string) {
+// writeIdentity writes the files of the mtls hook, with a trust bundle of
+// a new CA, and returns a line of the PEM of that CA.
+func writeIdentity(t *testing.T, dir, cert string) string {
 	t.Helper()
 	ca, _, _ := testCA(t, "global.norca")
 	must.NoError(t, os.MkdirAll(dir, 0o755))
 	must.NoError(t, os.WriteFile(filepath.Join(dir, certFile), []byte(cert), 0o600))
 	must.NoError(t, os.WriteFile(filepath.Join(dir, keyFile), []byte("key"), 0o600))
 	must.NoError(t, os.WriteFile(filepath.Join(dir, bundleFile), ca, 0o600))
+	return strings.Split(string(ca), "\n")[1]
 }
 
 func waitForFile(t *testing.T, dir, name, substr string) {
@@ -150,10 +123,6 @@ func TestRunner_Sidecar(t *testing.T) {
 	ci.Parallel(t)
 
 	servers := newFakeServers()
-	servers.roots = []*structs.MTLSRoot{
-		{ID: "global-1", Region: "global", RootCert: "CA-GLOBAL-1"},
-		{ID: "eu-1", Region: "eu", RootCert: "CA-EU-1"},
-	}
 	servers.intentions = []*structs.ServiceIntention{
 		{Namespace: "default", SourceNamespace: "default", Source: "web", Destination: "api", Action: "allow"},
 	}
@@ -161,15 +130,18 @@ func TestRunner_Sidecar(t *testing.T) {
 		instance("10.0.0.1", 24000, structs.MTLSModeSidecar),
 		instance("10.0.0.9", 5432, ""), // not an mtls instance
 	}
-	servers.regs["eu/default/"+structs.DefaultMTLSGatewayService] = []*structs.ServiceRegistration{
-		instance("192.168.1.1", 8443, structs.MTLSModeGateway),
+	servers.regs["global/cache/redis"] = []*structs.ServiceRegistration{
+		instance("10.0.0.5", 6379, structs.MTLSModeApp),
+	}
+	servers.regs["eu/cache/redis"] = []*structs.ServiceRegistration{
+		instance("192.168.1.1", 6379, structs.MTLSModeApp),
 	}
 
 	tmp := t.TempDir()
 	certDir := filepath.Join(tmp, "mtls")
 	confDir := filepath.Join(tmp, "envoy")
 	must.NoError(t, os.MkdirAll(confDir, 0o755))
-	writeIdentity(t, certDir, "CERT-1")
+	ca1 := writeIdentity(t, certDir, "CERT-1")
 
 	r := NewRunner(RunnerConfig{
 		Logger:       hclog.NewNullLogger(),
@@ -185,8 +157,8 @@ func TestRunner_Sidecar(t *testing.T) {
 			Namespace: "default", Service: "api", Region: "global",
 			InboundPort: 25000, AppAddress: "127.0.0.1", AppPort: 8080,
 			Upstreams: []Upstream{
-				{Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres", Region: "global"},
-				{Name: "remote", LocalPort: 6379, Namespace: "cache", Service: "redis", Region: "eu"},
+				{Name: "db", LocalPort: 5432, Namespace: "default", Service: "postgres"},
+				{Name: "cache", LocalPort: 6379, Namespace: "cache", Service: "redis"},
 			},
 		},
 	})
@@ -195,31 +167,22 @@ func TestRunner_Sidecar(t *testing.T) {
 
 	// the first configuration is complete when Start returns
 	for _, name := range []string{BootstrapFile, ListenersFile, ClustersFile, CertSecretFile, TrustSecretFile,
-		"eds-upstream_db.json", "eds-upstream_remote.json"} {
+		"eds-upstream_db.json", "eds-upstream_cache.json"} {
 		_, err := os.Stat(filepath.Join(confDir, name))
 		must.NoError(t, err, must.Sprintf("missing %s", name))
 	}
 	waitForFile(t, confDir, ListenersFile, "web.service.default.norca")
 	waitForFile(t, confDir, "eds-upstream_db.json", "10.0.0.1")
-	waitForFile(t, confDir, "eds-upstream_remote.json", "192.168.1.1")
-	waitForFile(t, confDir, ClustersFile, "redis.service.cache.eu.norca")
+	waitForFile(t, confDir, "eds-upstream_cache.json", "10.0.0.5")
+	waitForFile(t, confDir, ClustersFile, "redis.service.cache.global.norca")
 
-	// each upstream trusts the CAs of the region of its destination only
-	waitForFile(t, confDir, "sds-trust-upstream_db.json", "CA-GLOBAL-1")
-	waitForFile(t, confDir, "sds-trust-upstream_remote.json", "CA-EU-1")
-	dbTrust, err := os.ReadFile(filepath.Join(confDir, "sds-trust-upstream_db.json"))
+	// the upstreams are services of the region: they trust the CAs of the
+	// trust bundle of the region
+	waitForFile(t, confDir, "sds-trust-upstream_db.json", ca1)
+	waitForFile(t, confDir, "sds-trust-upstream_cache.json", ca1)
+	cache, err := os.ReadFile(filepath.Join(confDir, "eds-upstream_cache.json"))
 	must.NoError(t, err)
-	must.StrNotContains(t, string(dbTrust), "CA-EU")
-	remoteTrust, err := os.ReadFile(filepath.Join(confDir, "sds-trust-upstream_remote.json"))
-	must.NoError(t, err)
-	must.StrNotContains(t, string(remoteTrust), "CA-GLOBAL")
-
-	// a CA rotation in region eu (the retired root stays trusted) is followed
-	servers.update(func() {
-		servers.roots = append(servers.roots, &structs.MTLSRoot{ID: "eu-2", Region: "eu", RootCert: "CA-EU-2"})
-	})
-	waitForFile(t, confDir, "sds-trust-upstream_remote.json", "CA-EU-2")
-	waitForFile(t, confDir, "sds-trust-upstream_remote.json", "CA-EU-1")
+	must.StrNotContains(t, string(cache), "192.168.1.1")
 	db, err := os.ReadFile(filepath.Join(confDir, "eds-upstream_db.json"))
 	must.NoError(t, err)
 	must.StrNotContains(t, string(db), "10.0.0.9")
@@ -234,12 +197,15 @@ func TestRunner_Sidecar(t *testing.T) {
 	waitForFile(t, confDir, ListenersFile, "batch.service.default.norca")
 	waitForFile(t, confDir, "eds-upstream_db.json", "10.0.0.2")
 
-	writeIdentity(t, certDir, "CERT-2")
+	// a new trust bundle (a CA rotation of the region) is followed
+	ca2 := writeIdentity(t, certDir, "CERT-2")
 	waitForFile(t, confDir, CertSecretFile, "CERT-2")
+	waitForFile(t, confDir, "sds-trust-upstream_db.json", ca2)
 
 	servers.lock.Lock()
 	must.Eq(t, "node-secret", servers.tokens["ServiceIntention.List"])
 	must.Eq(t, "catalog-token", servers.tokens[structs.ServiceRegistrationGetServiceRPCMethod])
+	must.Eq(t, map[string]bool{"global": true}, servers.regions)
 	servers.lock.Unlock()
 }
 
@@ -258,53 +224,6 @@ func TestRunner_SidecarWithoutCertificate(t *testing.T) {
 		Sidecar:      &Sidecar{Namespace: "default", Service: "api", Region: "global"},
 	})
 	must.ErrorContains(t, r.Start(context.Background()), "workload certificate")
-}
-
-func TestRunner_Gateway(t *testing.T) {
-	ci.Parallel(t)
-
-	servers := newFakeServers()
-	servers.regs["eu/default/api"] = []*structs.ServiceRegistration{instance("10.1.0.1", 25001, structs.MTLSModeSidecar)}
-	servers.regs["eu/cache/redis"] = []*structs.ServiceRegistration{instance("10.1.0.2", 6379, structs.MTLSModeApp)}
-	servers.regs["eu/default/plain"] = []*structs.ServiceRegistration{instance("10.1.0.3", 80, "")}
-	servers.regs["eu/default/mtls-gateway"] = []*structs.ServiceRegistration{instance("10.1.0.4", 8443, structs.MTLSModeGateway)}
-
-	dir := t.TempDir()
-	r := NewRunner(RunnerConfig{
-		Logger:       hclog.NewNullLogger(),
-		RPC:          servers.RPC,
-		CatalogToken: func() string { return "" },
-		NodeSecret:   func() string { return "" },
-		Region:       "eu",
-		Writer:       &Writer{Dir: dir},
-		Interval:     20 * time.Millisecond,
-		Gateway: &Gateway{NodeID: "n", Cluster: "mtls-gateway", ConfigDir: "/secrets/envoy", Region: "eu",
-			ListenAddress: "0.0.0.0", ListenPort: 8443},
-	})
-	must.NoError(t, r.Start(context.Background()))
-	defer r.Stop()
-
-	waitForFile(t, dir, ListenersFile, "api.service.default.eu.norca")
-	waitForFile(t, dir, ListenersFile, "redis.service.cache.eu.norca")
-	waitForFile(t, dir, "eds-route_cache_redis.json", "10.1.0.2")
-	lds, err := os.ReadFile(filepath.Join(dir, ListenersFile))
-	must.NoError(t, err)
-	must.StrNotContains(t, string(lds), "plain.service")
-	must.StrNotContains(t, string(lds), "mtls-gateway.service")
-
-	// a service that goes away loses its route and endpoints file
-	servers.update(func() { delete(servers.regs, "eu/cache/redis") })
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool {
-			_, err := os.Stat(filepath.Join(dir, "eds-route_cache_redis.json"))
-			return os.IsNotExist(err)
-		}),
-		wait.Timeout(5*time.Second),
-		wait.Gap(10*time.Millisecond),
-	))
-	lds, err = os.ReadFile(filepath.Join(dir, ListenersFile))
-	must.NoError(t, err)
-	must.StrNotContains(t, string(lds), "redis.service")
 }
 
 func TestWriter(t *testing.T) {

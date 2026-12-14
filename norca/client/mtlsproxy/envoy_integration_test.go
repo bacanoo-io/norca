@@ -9,7 +9,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -43,7 +42,7 @@ func envoyBinary(t *testing.T) string {
 }
 
 // issueLeaf signs a workload certificate like the servers do.
-func issueLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, namespace, service string, region ...string) *Identity {
+func issueLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, namespace, service string) *Identity {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	must.NoError(t, err)
@@ -56,7 +55,7 @@ func issueLeaf(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, name
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		URIs:         []*url.URL{id},
-		DNSNames:     structs.MTLSServiceDNSNames(service, namespace, append(region, "global")[0]),
+		DNSNames:     structs.MTLSServiceDNSNames(service, namespace, "global"),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, caKey)
 	must.NoError(t, err)
@@ -159,10 +158,10 @@ func TestEnvoy_SidecarToSidecar(t *testing.T) {
 	binary := envoyBinary(t)
 
 	caPEM, ca, caKey := testCA(t, "global.norca")
-	// a second region of the federation, with its own CA in the same
-	// trust domain
-	euPEM, euCA, euKey := testCA(t, "global.norca")
-	bundles, err := ParseBundle(append(append([]byte{}, caPEM...), euPEM...))
+	// another region, with its own CA; the trust bundle of the region holds
+	// only its own CA
+	_, euCA, euKey := testCA(t, "global.norca")
+	bundles, err := ParseBundle(caPEM)
 	must.NoError(t, err)
 
 	apiID := issueLeaf(t, ca, caKey, "default", "api")
@@ -189,9 +188,8 @@ func TestEnvoy_SidecarToSidecar(t *testing.T) {
 		Namespace: "default", Service: "web", Region: "global",
 		InboundPort: freePort(t), AppAddress: "127.0.0.1", AppPort: freePort(t),
 		Upstreams: []Upstream{{
-			Name: "api", LocalPort: upstreamPort, Namespace: "default", Service: "api", Region: "global",
-			Endpoints:  []Endpoint{{Address: "127.0.0.1", Port: inboundPort}},
-			TrustedCAs: string(caPEM),
+			Name: "api", LocalPort: upstreamPort, Namespace: "default", Service: "api",
+			Endpoints: []Endpoint{{Address: "127.0.0.1", Port: inboundPort}},
 		}},
 	}
 
@@ -259,8 +257,8 @@ func TestEnvoy_SidecarToSidecar(t *testing.T) {
 	), must.Sprint("the server certificate was not restored"))
 
 	// a server certificate with the right name, signed by the CA of
-	// another region of the federation (in the trust bundle), is refused:
-	// an upstream only trusts the CAs of the region of its destination
+	// another region, is refused: an upstream only trusts the CAs of its
+	// own region
 	otherRegion := issueLeaf(t, euCA, euKey, "default", "api")
 	otherRegion.Bundles = bundles
 	write(apiWriter, api, otherRegion)
@@ -287,108 +285,4 @@ func TestEnvoy_SidecarToSidecar(t *testing.T) {
 		wait.Timeout(20*time.Second),
 		wait.Gap(200*time.Millisecond),
 	), must.Sprint("a client certificate of an unknown CA was accepted"))
-}
-
-func TestEnvoy_Gateway(t *testing.T) {
-	ci.Parallel(t)
-	binary := envoyBinary(t)
-
-	caPEM, ca, caKey := testCA(t, "global.norca")
-	bundles, err := ParseBundle(caPEM)
-	must.NoError(t, err)
-
-	// api runs in region eu behind its gateway, web in region global
-	apiID := issueLeaf(t, ca, caKey, "default", "api", "eu")
-	apiID.Bundles = bundles
-	webID := issueLeaf(t, ca, caKey, "default", "web")
-	webID.Bundles = bundles
-
-	appPort := echoServer(t)
-	inboundPort := freePort(t)
-	gatewayPort := freePort(t)
-	upstreamPort := freePort(t)
-	apiDir, gwDir, webDir := t.TempDir(), t.TempDir(), t.TempDir()
-
-	api := &Sidecar{
-		NodeID: "api", Cluster: "api", ConfigDir: apiDir,
-		Namespace: "default", Service: "api", Region: "eu",
-		InboundPort: inboundPort, AppAddress: "127.0.0.1", AppPort: appPort,
-		Intentions: []*structs.ServiceIntention{
-			{Namespace: "default", SourceNamespace: "default", Source: "web", Destination: "api", Action: "allow"},
-		},
-	}
-	gateway := &Gateway{
-		NodeID: "gw", Cluster: "mtls-gateway", ConfigDir: gwDir, Region: "eu",
-		ListenAddress: "127.0.0.1", ListenPort: gatewayPort,
-		Routes: []Route{{Namespace: "default", Service: "api", Endpoints: []Endpoint{{Address: "127.0.0.1", Port: inboundPort}}}},
-	}
-	web := &Sidecar{
-		NodeID: "web", Cluster: "web", ConfigDir: webDir,
-		Namespace: "default", Service: "web", Region: "global",
-		InboundPort: freePort(t), AppAddress: "127.0.0.1", AppPort: freePort(t),
-		Upstreams: []Upstream{{
-			Name: "api", LocalPort: upstreamPort, Namespace: "default", Service: "api", Region: "eu",
-			Endpoints:  []Endpoint{{Address: "127.0.0.1", Port: gatewayPort}},
-			TrustedCAs: string(caPEM),
-		}},
-	}
-
-	files, err := api.Files(apiID)
-	must.NoError(t, err)
-	_, err = (&Writer{Dir: apiDir}).Write(files)
-	must.NoError(t, err)
-	files, err = gateway.Files()
-	must.NoError(t, err)
-	_, err = (&Writer{Dir: gwDir}).Write(files)
-	must.NoError(t, err)
-	files, err = web.Files(webID)
-	must.NoError(t, err)
-	_, err = (&Writer{Dir: webDir}).Write(files)
-	must.NoError(t, err)
-
-	runEnvoy(t, binary, apiDir)
-	runEnvoy(t, binary, gwDir)
-	runEnvoy(t, binary, webDir)
-
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return roundTrip(upstreamPort) }),
-		wait.Timeout(20*time.Second),
-		wait.Gap(200*time.Millisecond),
-	), must.Sprint("connection through the gateway failed"))
-
-	// The gateway passes the TLS connection through: a client connecting
-	// to it directly with the SNI name of api gets the certificate of the
-	// sidecar of api, and a connection with another name is closed.
-	pool := x509.NewCertPool()
-	must.True(t, pool.AppendCertsFromPEM(caPEM))
-	webPair, err := tls.X509KeyPair(webID.CertPEM, webID.KeyPEM)
-	must.NoError(t, err)
-	dialGateway := func(sni string) (*tls.Conn, error) {
-		return tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp",
-			net.JoinHostPort("127.0.0.1", strconv.Itoa(gatewayPort)), &tls.Config{
-				ServerName:   sni,
-				RootCAs:      pool,
-				Certificates: []tls.Certificate{webPair},
-			})
-	}
-	conn, err := dialGateway("api.service.default.eu.norca")
-	must.NoError(t, err)
-	peer := conn.ConnectionState().PeerCertificates
-	must.SliceNotEmpty(t, peer)
-	must.SliceContains(t, peer[0].DNSNames, "api.service.default.eu.norca")
-	_ = conn.Close()
-	_, err = dialGateway("db.service.default.eu.norca")
-	must.Error(t, err)
-
-	// an unknown SNI name is closed by the gateway
-	gateway.Routes = nil
-	files, err = gateway.Files()
-	must.NoError(t, err)
-	_, err = (&Writer{Dir: gwDir}).Write(files)
-	must.NoError(t, err)
-	must.Wait(t, wait.InitialSuccess(
-		wait.BoolFunc(func() bool { return !roundTrip(upstreamPort) }),
-		wait.Timeout(20*time.Second),
-		wait.Gap(200*time.Millisecond),
-	), must.Sprint("the gateway still forwards a removed route"))
 }

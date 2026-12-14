@@ -4,6 +4,7 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
 	"net/url"
 	"time"
@@ -18,10 +19,6 @@ const (
 	// front of the service port, enforces the service intentions and
 	// exposes the upstreams on local ports.
 	MTLSModeSidecar = "sidecar"
-
-	// MTLSModeGateway makes the service a cross-region gateway forwarding
-	// TLS connections by SNI to the mTLS services of its region.
-	MTLSModeGateway = "gateway"
 
 	// MTLSChangeMode* are the change modes of an app mode mtls block: what
 	// happens to the running tasks after a certificate renewal or a new CA
@@ -52,8 +49,7 @@ const (
 type ServiceMTLS struct {
 	// Mode is "app" (default): the application uses the certificate
 	// written into its secrets directory; "sidecar": an injected Envoy
-	// task terminates and originates mTLS; "gateway": the service is a
-	// cross-region SNI gateway.
+	// task terminates and originates mTLS.
 	Mode string `mapstructure:"mode" hcl:"mode,optional"`
 
 	// Upstreams are the services a sidecar proxy exposes locally (sidecar
@@ -75,7 +71,16 @@ type ServiceMTLS struct {
 	ChangeOn string `mapstructure:"change_on" hcl:"change_on,optional"`
 }
 
-// ServiceMTLSUpstream is an upstream block of a service mtls block.
+// ErrMTLSUpstreamRegion and ErrMTLSUpstreamGateway refuse an mtls upstream
+// that names a region or a gateway: workload mTLS connects the services of
+// one region, and an upstream is a service of the region of the job.
+var (
+	ErrMTLSUpstreamRegion  = errors.New("mtls upstream region is not supported: workload mTLS is region-local")
+	ErrMTLSUpstreamGateway = errors.New("mtls upstream gateway is not supported: workload mTLS is region-local")
+)
+
+// ServiceMTLSUpstream is an upstream block of a service mtls block: a
+// service of the region of the job.
 type ServiceMTLSUpstream struct {
 	Name    string `hcl:"name,label"`
 	Service string `mapstructure:"service" hcl:"service,optional"`
@@ -83,15 +88,22 @@ type ServiceMTLSUpstream struct {
 	// Namespace of the service; empty for the namespace of the job.
 	Namespace string `mapstructure:"namespace" hcl:"namespace,optional"`
 
-	// Region of the service; empty for the region of the client. Another
-	// region is reached through its gateway.
-	Region string `mapstructure:"region" hcl:"region,optional"`
-
-	// Gateway is the gateway service of Region, in its default namespace
-	// (default "mtls-gateway").
-	Gateway string `mapstructure:"gateway" hcl:"gateway,optional"`
-
 	LocalPort int `mapstructure:"local_port" hcl:"local_port,optional"`
+}
+
+// UnmarshalJSON decodes an upstream and refuses one that names a region
+// (ErrMTLSUpstreamRegion) or a gateway (ErrMTLSUpstreamGateway) instead of
+// dropping them.
+func (u *ServiceMTLSUpstream) UnmarshalJSON(data []byte) error {
+	err := refuseJSONFields(data, map[string]error{
+		"region":  ErrMTLSUpstreamRegion,
+		"gateway": ErrMTLSUpstreamGateway,
+	})
+	if err != nil {
+		return err
+	}
+	type plain ServiceMTLSUpstream
+	return json.Unmarshal(data, (*plain)(u))
 }
 
 // Canonicalize sets the defaults of the mtls block.
@@ -121,8 +133,8 @@ type MTLSRoot struct {
 	ModifyIndex  uint64
 }
 
-// MTLSRoots is the trust bundle of a region: its CAs and those of the
-// federated regions.
+// MTLSRoots is the trust bundle of a region: its own CAs, the active one
+// and the retired ones whose certificates may still be valid.
 type MTLSRoots struct {
 	TrustDomain  string
 	ActiveRootID string

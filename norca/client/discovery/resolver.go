@@ -47,19 +47,15 @@ type Result struct {
 	// Instances are the eligible instances, in topology order.
 	Instances []*structs.ServiceRegistration
 
-	// Region the instances come from; differs from the queried region after
-	// a regional failover.
-	Region string
-
 	// Known reports whether the service has any registration in the queried
 	// region, eligible or not.
 	Known bool
 }
 
 // Resolver resolves lookups from a Cache: it keeps the healthy instances (and
-// those of services publishing not ready instances), selects them by topology
-// relative to the client, and fails over to the regions of the failover list
-// of the service when the local region has none.
+// those of services publishing not ready instances) and selects them by
+// topology relative to the client. It answers with the instances of the
+// queried region only; it never falls back to another region.
 type Resolver struct {
 	cache *Cache
 	local func() structs.Topology
@@ -84,30 +80,13 @@ func (r *Resolver) Resolve(ctx context.Context, q Query) (*Result, error) {
 		return nil, err
 	}
 
-	result := &Result{Region: region, Known: len(regs) > 0}
+	result := &Result{Known: len(regs) > 0}
 	result.Instances = Eligible(regs, q)
 	if region == local.Region {
 		if q.OrderOnly {
 			result.Instances = orderByTopology(result.Instances, local, discovery)
 		} else {
 			result.Instances = structs.SelectByTopology(result.Instances, local, discovery)
-		}
-	}
-	if len(result.Instances) > 0 || region != local.Region || discovery == nil {
-		return result, nil
-	}
-
-	// regional failover, in the order of the list
-	for _, failover := range discovery.Failover {
-		if failover == local.Region {
-			continue
-		}
-		regs, _, err := r.cache.Get(ctx, Key{Region: failover, Namespace: q.Namespace, Name: q.Name})
-		if err != nil {
-			continue
-		}
-		if instances := Eligible(regs, q); len(instances) > 0 {
-			return &Result{Instances: instances, Region: failover, Known: true}, nil
 		}
 	}
 	return result, nil

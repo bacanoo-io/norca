@@ -16,8 +16,10 @@ stop the other. Nothing is replicated between the regions.
 
 This shows: federated regions with requests forwarded by `-region`, one job per region
 (the test application installed as a release in each region on its own),
-native mTLS across regions through a gateway installed as a release in each
-region, and per-region backups.
+service discovery and native mTLS inside each region, and per-region
+backups. Service discovery and mTLS are region-local: a lookup answers with
+the instances of one region, and a workload certificate is trusted only in
+the region that issued it.
 
 A third region is added the same way as `eu-2`.
 
@@ -25,21 +27,18 @@ A third region is added the same way as `eu-2`.
 
 - Everything of 03 in every region.
 - The regions reach each other over the VPN on 4647 (RPC) and 4648 (gossip)
-  between the servers (the system bus stays inside a region), 8443 (mTLS gateway)
-  between the clients.
-- One CA for both regions (the servers verify `server.<region>.norca`).
-- The [global registry](../README.md#the-module-registry) of Rigger, which
-  the servers of each region sync in step 6 (the `mtls-gateway` module).
+  between the servers (the system bus stays inside a region). The clients
+  of one region don't connect to the other.
+- One CA for the agent TLS of both regions (the servers verify
+  `server.<region>.norca`).
 
 ## Files
 
 | File | |
 | --- | --- |
-| [region-eu-1.hcl](region-eu-1.hcl) | Region, certificate and mTLS trust domain of the eu-1 nodes (`/etc/norca.d/region.hcl`) |
+| [region-eu-1.hcl](region-eu-1.hcl) | Region and certificate of the eu-1 nodes (`/etc/norca.d/region.hcl`) |
 | [region-eu-2.hcl](region-eu-2.hcl) | Same for eu-2, with the join address in eu-1 and the catalog token of the clients |
 | [quota-apps.hcl](quota-apps.hcl) | The quota of `apps` with a limit per region, applied in each region |
-| [mtls-gateway.norca.hcl](mtls-gateway.norca.hcl) | The mTLS gateway of a region as a plain job (what the [mtls-gateway module](https://github.com/bacanoo-io/norca-registry/blob/main/modules/mtls-gateway/README.md) renders with its defaults) |
-| [probe-eu-2.norca.hcl](probe-eu-2.norca.hcl) | The probe in eu-2, reading test-api of eu-1 |
 
 ## Steps
 
@@ -104,11 +103,11 @@ norca server members                                    # the servers of both re
 NORCA_TOKEN=$NORCA_TOKEN_EU2 norca status -region eu-2   # forwarded to eu-2
 ```
 
-The native mTLS CAs of the regions trust each other (`mtls.federation`, a
-trust domain shared by the federation):
+Each region runs its own native mTLS CA and trusts only it:
 
 ```shell
-norca operator api /v1/mtls/roots          # roots of eu-1 and eu-2, within a few minutes
+norca operator api -region eu-1 /v1/mtls/roots                               # the CA of eu-1
+NORCA_TOKEN=$NORCA_TOKEN_EU2 norca operator api -region eu-2 /v1/mtls/roots  # the CA of eu-2
 ```
 
 ### 4. Objects of each region
@@ -135,14 +134,13 @@ export NORCA_TOKEN=$NORCA_TOKEN_EU1
 
 A job runs in one region. Rigger installs a release in one region too, so
 each region gets its own release of test-app, with the values of
-[03](../03-three-node/README.md) (`test-app.hcl`) and the failover list
-explained below:
+[03](../03-three-node/README.md) (`test-app.hcl`):
 
 ```shell
 norca rigger install ../modules/test-app -name test-app -namespace apps -region eu-1 \
-  -f ../03-three-node/test-app.hcl -var 'discovery_failover=["eu-1", "eu-2"]'
+  -f ../03-three-node/test-app.hcl
 NORCA_TOKEN=$NORCA_TOKEN_EU2 norca rigger install ../modules/test-app -name test-app -namespace apps -region eu-2 \
-  -f ../03-three-node/test-app.hcl -var 'discovery_failover=["eu-1", "eu-2"]'
+  -f ../03-three-node/test-app.hcl
 NORCA_TOKEN=$NORCA_TOKEN_EU2 norca rigger release status test-app -namespace apps -region eu-2
 ```
 
@@ -157,58 +155,51 @@ norca deployment list -region eu-1 -namespace apps
 NORCA_TOKEN=$NORCA_TOKEN_EU2 norca deployment list -region eu-2 -namespace apps
 ```
 
-Discovery across regions (`discovery { prefer = "datacenter", min_local = 2,
-failover = ["eu-1", "eu-2"] }`): lookups stay in the caller's region (own
+Discovery is regional (`discovery { prefer = "datacenter", min_local = 2 }`
+of 03): a lookup answers with the instances of the caller's region (own
 datacenter first, then the rest of the region while the datacenter has fewer
-than two healthy instances). Only when the caller's region has no healthy instance at
-all, e.g. while every eu-2 instance fails its readiness check, the answer comes
-from the next region of the list (the caller's own region is skipped). The
-overflow fraction left unset in the job is filled in by each region's servers
-from their own `native_service_discovery { default_overflow_fraction }`
+than two healthy instances). When the caller's region has no healthy
+instance, e.g. while every eu-2 instance fails its readiness check, the
+answer is empty; it never comes from the other region. The overflow fraction
+left unset in the job is filled in by each region's servers from their own
+`native_service_discovery { default_overflow_fraction }`
 (`region-eu-*.hcl`), so the jobs of the two regions can differ if the
 settings do:
 
 ```shell
 dig @127.0.0.1 -p 8600 test-app.service.apps.norca SRV   # on an eu-2 node: eu-2 instances
-# no healthy instance in eu-2 -> the same query answers with the eu-1 instances
+# no healthy instance in eu-2 -> NXDOMAIN
 ```
 
-The answer carries the addresses of the other region; reaching them needs
-routing between the regions or the mTLS gateway of step 6.
+A job that names failover regions in a `discovery` block is refused when it
+is parsed or registered.
 
-### 6. mTLS across regions
+### 6. Native mTLS in each region
+
+Native mTLS works inside a region: the sidecars of a region connect to the
+services of the same region, with certificates of its CA, and the
+intentions of the region decide. Run step 6 of
+[03](../03-three-node/README.md#6-native-mtls-test-api-probe-and-intentions)
+in each region, with `-region`:
 
 ```shell
-# A gateway in every region that offers services to the others (a system
-# job on every node): the mtls-gateway module of the global registry. There
-# is no install into several regions at once, so each region syncs the
-# registry and gets its own release.
-gateway='{"Release": "mtls-gateway", "Registry": "global", "Module": "norca/mtls-gateway", "Version": "~> 0.2"}'
-norca rigger registry sync global -region eu-1
-echo "$gateway" | norca operator api -region eu-1 -X PUT /v1/rigger/install
-export NORCA_TOKEN=$NORCA_TOKEN_EU2
-norca rigger registry sync global -region eu-2
-echo "$gateway" | norca operator api -region eu-2 -X PUT /v1/rigger/install
-export NORCA_TOKEN=$NORCA_TOKEN_EU1
-# without the registry: norca job run -var region=eu-1 mtls-gateway.norca.hcl (and eu-2)
-
-# test-api in eu-1 (behind its sidecar, values of 03), the probe in eu-2:
 norca rigger install ../modules/test-app -name test-api -namespace apps -region eu-1 -f ../03-three-node/test-api.hcl
-NORCA_TOKEN=$NORCA_TOKEN_EU2 norca job run probe-eu-2.norca.hcl
-
-# The intentions of the destination region decide.
+norca job run -region eu-1 ../03-three-node/probe.norca.hcl
 norca service intention create -region eu-1 -namespace apps probe test-api
-NORCA_TOKEN=$NORCA_TOKEN_EU2 norca alloc logs -region eu-2 -namespace apps -task probe <probe alloc ID>    # "<h1>test-api</h1>"
+
+export NORCA_TOKEN=$NORCA_TOKEN_EU2
+norca rigger install ../modules/test-app -name test-api -namespace apps -region eu-2 -f ../03-three-node/test-api.hcl
+norca job run -region eu-2 ../03-three-node/probe.norca.hcl
+norca service intention create -region eu-2 -namespace apps probe test-api
+norca alloc logs -region eu-2 -namespace apps -task probe <probe alloc ID>    # "<h1>test-api</h1>"
+export NORCA_TOKEN=$NORCA_TOKEN_EU1
 ```
 
-The probe's sidecar connects to the gateway service of eu-1 (static port
-8443 on the eu-1 nodes); the gateway forwards the TLS stream by its SNI name
-`test-api.service.apps.eu-1.norca` to a sidecar of test-api without
-terminating it.
-
-Intentions are regional, as everything is, so the intention is created with
-`-region eu-1`, where test-api runs; an intention in eu-2 has no effect on
-it. See [authorization](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/native-mtls/sidecar-and-gateway.md#authorization).
+The probe of each region reaches the test-api of its own region. Intentions
+are regional, as everything is: an intention in eu-2 has no effect in eu-1.
+An mtls `upstream` names a service of the job's region; one that names a
+`region` or a `gateway` is refused when the job is parsed or registered, as
+is an mtls block in mode `gateway`.
 
 ### 7. Backups per region
 
@@ -229,19 +220,18 @@ Secrets, catalogs and workload certificates are regional: run step 11 of
 with every command), so each region has its own
 OpenObserve and the collectors of a region export to it. The agent
 configuration of 03 already has the `telemetry` block (`prometheus { enabled = true }`)
-the collectors scrape; the mTLS gateways have metrics with
-`envoy_task_enabled` and `metrics_enabled` of the mtls-gateway module.
+the collectors scrape.
 
 ### 9. Teardown
 
 ```shell
+norca job stop -region eu-1 -namespace apps -purge probe
 norca rigger release uninstall test-api -namespace apps -region eu-1
 norca rigger release uninstall test-app -namespace apps -region eu-1
-norca rigger release uninstall mtls-gateway -region eu-1
 export NORCA_TOKEN=$NORCA_TOKEN_EU2
 norca job stop -region eu-2 -namespace apps -purge probe
+norca rigger release uninstall test-api -namespace apps -region eu-2
 norca rigger release uninstall test-app -namespace apps -region eu-2
-norca rigger release uninstall mtls-gateway -region eu-2
 ```
 
 Then stop the agents of eu-2 and eu-1 as in 03.
@@ -254,10 +244,9 @@ Either region's UI shows the whole federation:
   region switcher.
 - **Deployments**: the deployment of test-app in each region, each with its
   own state.
-- **Packages**: the releases of each region (`test-app` in both, `test-api`
-  in eu-1, `mtls-gateway` in both); the
-  [registries](../README.md#the-catalog-in-the-web-ui) are per region (sync
-  `global` in each).
-- **Intentions and rules**: the intention `probe → test-api` in eu-1.
-- **Services** (per region): `mtls-gateway`, `test-api` in eu-1, `probe` in eu-2.
+- **Packages**: the releases of each region (`test-app` and `test-api` in
+  both); the [registries](../README.md#the-catalog-in-the-web-ui) are per
+  region.
+- **Intentions and rules** (per region): the intention `probe → test-api`.
+- **Services** (per region): `test-app`, `test-api` and `probe`.
 - **Backups** (per region).

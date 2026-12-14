@@ -26,14 +26,14 @@ func TestHTTP_ServiceMTLSConversion(t *testing.T) {
 		Upstreams: []*api.ServiceMTLSUpstream{
 			nil,
 			{Name: "db", Service: "postgres", LocalPort: 5432},
-			{Name: "cache", Service: "redis", Namespace: "cache", Region: "eu", Gateway: "edge", LocalPort: 6379},
+			{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
 		},
 	})
 	must.Eq(t, &structs.ServiceMTLS{
 		Mode: structs.MTLSModeSidecar,
 		Upstreams: []*structs.ServiceMTLSUpstream{
 			{Name: "db", Service: "postgres", LocalPort: 5432},
-			{Name: "cache", Service: "redis", Namespace: "cache", Region: "eu", Gateway: "edge", LocalPort: 6379},
+			{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
 		},
 	}, got)
 }
