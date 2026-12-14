@@ -72,9 +72,6 @@ type ObjectKind struct {
 	// Scale describes the scale subresource.
 	Scale *ObjectKindScale
 
-	// Replicated is reserved for multi-region replication.
-	Replicated bool
-
 	// Version is the schema version (1 by default); Migration converts
 	// objects stored at older versions.
 	Version   uint64

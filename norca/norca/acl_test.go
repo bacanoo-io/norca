@@ -46,7 +46,6 @@ func TestAuthenticate_mTLS(t *testing.T) {
 	setCfg := func(name string, bootstrapExpect int) func(*Config) {
 		return func(c *Config) {
 			c.Region = "regionFoo"
-			c.AuthoritativeRegion = "regionFoo"
 			c.ACLEnabled = true
 			c.BootstrapExpect = bootstrapExpect
 			c.NumSchedulers = 0

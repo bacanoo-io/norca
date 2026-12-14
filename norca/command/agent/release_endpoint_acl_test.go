@@ -25,7 +25,7 @@ func TestReleaseRequestFromRendered_ACLKinds(t *testing.T) {
 				Name: "ops", Description: "operators", Policies: []*api.ACLRolePolicyLink{{Name: "read"}},
 			}},
 			{Type: api.ReleaseResourceACLAuthMethod, ACLAuthMethod: &api.ACLAuthMethod{
-				Name: "sso", Type: api.ACLAuthMethodTypeOIDC, TokenLocality: api.ACLAuthMethodTokenLocalityGlobal,
+				Name: "sso", Type: api.ACLAuthMethodTypeOIDC, TokenLocality: api.ACLAuthMethodTokenLocalityLocal,
 				MaxTokenTTL: time.Hour,
 				Config: &api.ACLAuthMethodConfig{
 					OIDCDiscoveryURL: "https://idp.example.com", OIDCClientID: "norca",
@@ -54,7 +54,7 @@ func TestReleaseRequestFromRendered_ACLKinds(t *testing.T) {
 	must.NotNil(t, method)
 	must.Eq(t, "sso", method.Name)
 	must.Eq(t, time.Hour, method.MaxTokenTTL)
-	must.Eq(t, structs.ACLAuthMethodTokenLocalityGlobal, method.TokenLocality)
+	must.Eq(t, structs.ACLAuthMethodTokenLocalityLocal, method.TokenLocality)
 	must.Eq(t, 5*time.Second, method.Config.ClockSkewLeeway)
 	must.Eq(t, "norca", method.Config.OIDCClientID)
 	must.Eq(t, map[string]string{"email": "email"}, method.Config.ClaimMappings)

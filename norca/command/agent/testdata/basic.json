@@ -3,7 +3,6 @@
     {
       "enabled": true,
       "policy_ttl": "60s",
-      "replication_token": "foobar",
       "token_ttl": "60s",
       "role_ttl": "60s",
       "token_min_expiration_ttl": "1h",
@@ -236,7 +235,6 @@
   "server": [
     {
       "acl_token_gc_threshold": "12h",
-      "authoritative_region": "foobar",
       "auto_revert_bound_policies": "any_stable",
       "bootstrap_expect": 5,
       "csi_plugin_gc_threshold": "12h",
@@ -270,7 +268,6 @@
       "raft_multiplier": 4,
       "redundancy_zone": "foo",
       "rejoin_after_leave": true,
-      "replication_backoff": "45s",
       "retry_interval": "15s",
       "retry_join": [
         "1.1.1.1",

@@ -42,9 +42,8 @@ type Snapshot interface {
 type Deps struct {
 	Logger hclog.Logger
 
-	// Region of the server, and the authoritative region of the federation.
-	Region              string
-	AuthoritativeRegion string
+	// Region of the server.
+	Region string
 
 	// ServerName is the name of this server, recorded as the server that
 	// took a backup (TakenBy).
@@ -552,7 +551,7 @@ func (m *Manager) delegate(ctx context.Context, cfg *Config, dests []Destination
 // removes what the observer uploaded, or still uploads, under the ID.
 func (m *Manager) supersede(opts *SaveOptions, id string, start time.Time, dests []Destination, cause error) {
 	failed := &structs.BackupRecord{
-		ID: id, Region: m.deps.Region, AuthoritativeRegion: m.deps.AuthoritativeRegion,
+		ID: id, Region: m.deps.Region,
 		Trigger: opts.Trigger, StartedAt: start, NorcaVersion: version.NorcaVersion,
 		NomadVersion: version.Version, Labels: maps.Clone(opts.Labels),
 	}
@@ -640,15 +639,14 @@ func (m *Manager) take(ctx context.Context, cfg *Config, dests []Destination, op
 	}
 	start := time.Now().UTC()
 	record := &structs.BackupRecord{
-		Region:              m.deps.Region,
-		AuthoritativeRegion: m.deps.AuthoritativeRegion,
-		Trigger:             opts.Trigger,
-		StartedAt:           start,
-		NorcaVersion:        version.NorcaVersion,
-		NomadVersion:        version.Version,
-		TakenBy:             m.deps.ServerName,
-		Labels:              maps.Clone(opts.Labels),
-		Pinned:              opts.Pin,
+		Region:       m.deps.Region,
+		Trigger:      opts.Trigger,
+		StartedAt:    start,
+		NorcaVersion: version.NorcaVersion,
+		NomadVersion: version.Version,
+		TakenBy:      m.deps.ServerName,
+		Labels:       maps.Clone(opts.Labels),
+		Pinned:       opts.Pin,
 	}
 	failed := func(err error) *structs.BackupRecord {
 		record.Status = structs.BackupStatusFailed

@@ -113,7 +113,7 @@ func formatTokens(tokens []*api.ACLTokenListStub) string {
 	}
 
 	output := make([]string, 0, len(tokens)+1)
-	output = append(output, "Name|Type|Global|Accessor ID|Expired")
+	output = append(output, "Name|Type|Accessor ID|Expired")
 	for _, p := range tokens {
 		expired := false
 		if p.ExpirationTime != nil && !p.ExpirationTime.IsZero() {
@@ -123,7 +123,7 @@ func formatTokens(tokens []*api.ACLTokenListStub) string {
 		}
 
 		output = append(output, fmt.Sprintf(
-			"%s|%s|%t|%s|%v", p.Name, p.Type, p.Global, p.AccessorID, expired))
+			"%s|%s|%s|%v", p.Name, p.Type, p.AccessorID, expired))
 	}
 
 	return formatList(output)

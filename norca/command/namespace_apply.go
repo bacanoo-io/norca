@@ -33,9 +33,8 @@ Usage: norca namespace apply [options] <input>
   Instead of a file, you may instead pass the namespace name to create
   or update as the only argument.
 
-  If ACLs are enabled, this command requires a management ACL token. In
-  federated clusters, the namespace will be created in the authoritative region
-  and will be replicated to all federated regions.
+  If ACLs are enabled, this command requires a management ACL token. The
+  namespace is created in the region of the request only.
 
 General Options:
 

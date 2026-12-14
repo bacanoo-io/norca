@@ -171,8 +171,7 @@ type BackupRecord struct {
 	// 20261024T140000Z-1834567.
 	ID string
 
-	Region              string
-	AuthoritativeRegion string
+	Region string
 
 	// Trigger is "schedule", "manual" or "pre-restore".
 	Trigger string
@@ -727,8 +726,8 @@ type BackupRestorePreview struct {
 	// from the current keyring.
 	KeysAdded []string
 
-	// Warnings explain risky effects, for example the rollback of global
-	// ACL objects when the authoritative region is restored.
+	// Warnings explain risky effects, for example the deletion of the ACL
+	// tokens created after the backup.
 	Warnings []string
 
 	// Objects are the changed objects, From being the backup and To the

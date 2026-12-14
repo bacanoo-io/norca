@@ -40,7 +40,7 @@ const KINDS = {
     plural: 'tokens',
     section: 'access-control.tokens',
     detail: { route: 'access-control.tokens.token', param: 'id' },
-    draft: { name: '', type: 'client', global: false },
+    draft: { name: '', type: 'client' },
     related: { policies: 'policy', roles: 'role' },
     newRelated: { policies: 'policy', roles: 'role' },
     linkedBy: [],

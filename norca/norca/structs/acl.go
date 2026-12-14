@@ -70,8 +70,8 @@ const (
 	ACLListRolesRPCMethod = "ACL.ListRoles"
 
 	// ACLGetRolesByIDRPCMethod is the RPC method for detailing a number of ACL
-	// roles using their ID. This is an internal only RPC endpoint and used by
-	// the ACL Role replication process.
+	// roles using their ID. This is an internal only RPC endpoint, used by the
+	// clients to resolve the roles of a token.
 	//
 	// Args: ACLRolesByIDRequest
 	// Reply: ACLRolesByIDResponse
@@ -118,13 +118,6 @@ const (
 	// Reply: ACLAuthMethodGetResponse
 	ACLGetAuthMethodRPCMethod = "ACL.GetAuthMethod"
 
-	// ACLGetAuthMethodsRPCMethod is the RPC method for getting multiple auth
-	// methods using their names.
-	//
-	// Args: ACLAuthMethodsGetRequest
-	// Reply: ACLAuthMethodsGetResponse
-	ACLGetAuthMethodsRPCMethod = "ACL.GetAuthMethods"
-
 	// ACLUpsertBindingRulesRPCMethod is the RPC method for batch creating or
 	// modifying binding rules.
 	//
@@ -144,13 +137,6 @@ const (
 	// Args: ACLBindingRulesListRequest
 	// Reply: ACLBindingRulesListResponse
 	ACLListBindingRulesRPCMethod = "ACL.ListBindingRules"
-
-	// ACLGetBindingRulesRPCMethod is the RPC method for getting multiple
-	// binding rules using their IDs.
-	//
-	// Args: ACLBindingRulesRequest
-	// Reply: ACLBindingRulesResponse
-	ACLGetBindingRulesRPCMethod = "ACL.GetBindingRules"
 
 	// ACLGetBindingRuleRPCMethod is the RPC method for detailing an individual
 	// binding rule using its ID.
@@ -187,7 +173,7 @@ const (
 const (
 	// ACLMaxExpiredBatchSize is the maximum number of expired ACL tokens that
 	// will be garbage collected in a single trigger. This number helps limit
-	// the replication pressure due to expired token deletion. If there are a
+	// the Raft pressure due to expired token deletion. If there are a
 	// large number of expired tokens pending garbage collection, this value is
 	// a potential limiting factor.
 	ACLMaxExpiredBatchSize = 4096
@@ -199,14 +185,10 @@ const (
 	// description length and should be used to validate the object.
 	maxACLBindingRuleDescriptionLength = 256
 
-	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality that
-	// will generate ACL tokens which can only be used on the local cluster the
-	// request was made.
+	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality of
+	// every auth method: its ACL tokens are tokens of the region the login was
+	// made in, as every token is.
 	ACLAuthMethodTokenLocalityLocal = "local"
-
-	// ACLAuthMethodTokenLocalityGlobal is the ACLAuthMethod.TokenLocality that
-	// will generate ACL tokens which can be used on all federated clusters.
-	ACLAuthMethodTokenLocalityGlobal = "global"
 
 	// ACLAuthMethodTypeOIDC the ACLAuthMethod.Type and represents an
 	// auth-method which uses the OIDC protocol.
@@ -359,9 +341,6 @@ func (a *ACLToken) Validate(minTTL, maxTTL time.Duration, existing *ACLToken) er
 			}
 		}
 	default:
-		if existing.Global != a.Global {
-			mErr.Errors = append(mErr.Errors, errors.New("cannot toggle global mode"))
-		}
 		if existing.ExpirationTTL != a.ExpirationTTL {
 			mErr.Errors = append(mErr.Errors, errors.New("cannot update expiration TTL"))
 		}
@@ -396,8 +375,8 @@ func (a *ACLToken) IsExpired(t time.Time) bool {
 		return false
 	}
 
-	// Check and ensure the time location is set to UTC. This is vital for
-	// consistency with multi-region global tokens.
+	// Check and ensure the time location is set to UTC, the location of the
+	// stored expiration times.
 	if t.Location() != time.UTC {
 		t = t.UTC()
 	}
@@ -659,9 +638,8 @@ type ACLRoleListStub struct {
 type ACLRolesUpsertRequest struct {
 	ACLRoles []*ACLRole
 
-	// AllowMissingPolicies skips the ACL Role policy link verification and is
-	// used by the replication process. The replication cannot ensure policies
-	// are present before ACL Roles are replicated.
+	// AllowMissingPolicies skips the ACL Role policy link verification: the
+	// role may link policies that do not exist yet.
 	AllowMissingPolicies bool
 
 	// ExpectedModifyIndex, when set, makes the upsert a check-and-set,
@@ -752,7 +730,7 @@ type ACLRoleByNameResponse struct {
 type ACLAuthMethod struct {
 	Name          string
 	Type          string
-	TokenLocality string // is the token valid locally or globally?
+	TokenLocality string // always "local": the tokens are tokens of the region
 	MaxTokenTTL   time.Duration
 	Default       bool
 	Config        *ACLAuthMethodConfig
@@ -954,9 +932,10 @@ func (a *ACLAuthMethod) Validate(minTTL, maxTTL time.Duration) error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("invalid name '%s'", a.Name))
 	}
 
-	if !slices.Contains([]string{ACLAuthMethodTokenLocalityLocal, ACLAuthMethodTokenLocalityGlobal}, a.TokenLocality) {
-		mErr.Errors = append(
-			mErr.Errors, fmt.Errorf("invalid token locality '%s'", a.TokenLocality))
+	if a.TokenLocality != ACLAuthMethodTokenLocalityLocal {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf(
+			"invalid token locality '%s' (must be %q: every token is a token of its region)",
+			a.TokenLocality, ACLAuthMethodTokenLocalityLocal))
 	}
 
 	if !slices.Contains(ValidACLAuthMethodTypes, a.Type) {
@@ -971,12 +950,6 @@ func (a *ACLAuthMethod) Validate(minTTL, maxTTL time.Duration) error {
 	}
 
 	return mErr.ErrorOrNil()
-}
-
-// TokenLocalityIsGlobal returns whether the auth method creates global ACL
-// tokens or not.
-func (a *ACLAuthMethod) TokenLocalityIsGlobal() bool {
-	return a.TokenLocality == ACLAuthMethodTokenLocalityGlobal
 }
 
 // ACLAuthMethodConfig is used to store configuration of an auth method
@@ -1187,18 +1160,6 @@ type ACLAuthMethodGetRequest struct {
 // ACLAuthMethodGetResponse is used to return a single auth method
 type ACLAuthMethodGetResponse struct {
 	AuthMethod *ACLAuthMethod
-	QueryMeta
-}
-
-// ACLAuthMethodsGetRequest is used to query a set of auth methods
-type ACLAuthMethodsGetRequest struct {
-	Names []string
-	QueryOptions
-}
-
-// ACLAuthMethodsGetResponse is used to return a set of auth methods
-type ACLAuthMethodsGetResponse struct {
-	AuthMethods map[string]*ACLAuthMethod
 	QueryMeta
 }
 
@@ -1466,12 +1427,6 @@ type ACLBindingRuleListStub struct {
 type ACLBindingRulesUpsertRequest struct {
 	ACLBindingRules []*ACLBindingRule
 
-	// AllowMissingAuthMethods skips the ACL binding rule auth method link
-	// verification and is used by the replication process. The replication
-	// cannot ensure auth methods are present before ACL binding rules are
-	// replicated.
-	AllowMissingAuthMethods bool
-
 	WriteRequest
 }
 
@@ -1505,20 +1460,6 @@ type ACLBindingRulesListRequest struct {
 // binding rule listings.
 type ACLBindingRulesListResponse struct {
 	ACLBindingRules []*ACLBindingRuleListStub
-	QueryMeta
-}
-
-// ACLBindingRulesRequest is the request object when performing a lookup of
-// multiple binding rules by the ID.
-type ACLBindingRulesRequest struct {
-	ACLBindingRuleIDs []string
-	QueryOptions
-}
-
-// ACLBindingRulesResponse is the response object when performing a lookup of
-// multiple binding rules by their IDs.
-type ACLBindingRulesResponse struct {
-	ACLBindingRules map[string]*ACLBindingRule
 	QueryMeta
 }
 

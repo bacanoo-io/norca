@@ -236,18 +236,8 @@ func (n *Node) Register(args *structs.NodeRegisterRequest, reply *structs.NodeUp
 		n.srv.addNodeConn(n.ctx)
 	}
 
-	// Commit this update via Raft.
-	//
-	// Only the authoritative region is allowed to create the node pool for the
-	// node if it doesn't exist yet. This prevents non-authoritative regions
-	// from having to push their local state to the authoritative region.
-	//
-	// Nodes in non-authoritative regions that are registered with a new node
-	// pool are kept in the `initializing` status until the node pool is
-	// created and replicated.
-	if n.srv.Region() == n.srv.config.AuthoritativeRegion {
-		args.CreateNodePool = true
-	}
+	// Commit this update via Raft. The node pool of the node is created
+	// with the registration if it doesn't exist yet.
 	_, index, err := n.srv.raftApply(structs.NodeRegisterRequestType, args)
 	if err != nil {
 		n.logger.Error("register failed", "error", err)

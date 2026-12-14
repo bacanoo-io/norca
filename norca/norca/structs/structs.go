@@ -704,10 +704,6 @@ type NodeRegisterRequest struct {
 	// completes the node's open resync mark.
 	ResyncCompleted bool
 
-	// CreateNodePool is used to indicate that the node's node pool should be
-	// create along with the node registration if it doesn't exist.
-	CreateNodePool bool
-
 	WriteRequest
 }
 
@@ -5588,8 +5584,7 @@ type Namespace struct {
 	// Meta is the set of metadata key/value pairs that attached to the namespace
 	Meta map[string]string
 
-	// Hash is the hash of the namespace which is used to efficiently replicate
-	// cross-regions.
+	// Hash is the hash of the namespace.
 	Hash []byte
 
 	// Raft Indexes
@@ -5749,18 +5744,6 @@ type NamespaceSpecificRequest struct {
 // SingleNamespaceResponse is used to return a single namespace
 type SingleNamespaceResponse struct {
 	Namespace *Namespace
-	QueryMeta
-}
-
-// NamespaceSetRequest is used to query a set of namespaces
-type NamespaceSetRequest struct {
-	Namespaces []string
-	QueryOptions
-}
-
-// NamespaceSetResponse is used to return a set of namespaces
-type NamespaceSetResponse struct {
-	Namespaces map[string]*Namespace // Keyed by namespace Name
 	QueryMeta
 }
 
@@ -12102,15 +12085,9 @@ const (
 	// tokens. We periodically scan for expired tokens and delete them.
 	CoreJobOneTimeTokenGC = "one-time-token-gc"
 
-	// CoreJobLocalTokenExpiredGC is used for the garbage collection of
-	// expired local ACL tokens. We periodically scan for expired tokens and
-	// delete them.
-	CoreJobLocalTokenExpiredGC = "local-token-expired-gc"
-
-	// CoreJobGlobalTokenExpiredGC is used for the garbage collection of
-	// expired global ACL tokens. We periodically scan for expired tokens and
-	// delete them.
-	CoreJobGlobalTokenExpiredGC = "global-token-expired-gc"
+	// CoreJobTokenExpiredGC is used for the garbage collection of expired
+	// ACL tokens. We periodically scan for expired tokens and delete them.
+	CoreJobTokenExpiredGC = "token-expired-gc"
 
 	// CoreJobRootKeyRotateGC is used for periodic key rotation and
 	// garbage collection of unused encryption keys.
@@ -13175,14 +13152,13 @@ type ACLToken struct {
 	// will inherit the permissions of all policies detailed within the role.
 	Roles []*ACLTokenRoleLink
 
-	Global     bool // Global or Region local
 	Hash       []byte
 	CreateTime time.Time // Time of creation
 
 	// ExpirationTime represents the point after which a token should be
 	// considered revoked and is eligible for destruction. This time should
-	// always use UTC to account for multi-region global tokens. It is a
-	// pointer, so we can store nil, rather than the zero value of time.Time.
+	// always use UTC. It is a pointer, so we can store nil, rather than the
+	// zero value of time.Time.
 	ExpirationTime *time.Time
 
 	// ExpirationTTL is a convenience field for helping set ExpirationTime to a
@@ -13235,7 +13211,6 @@ var (
 		Name:       "Anonymous Token",
 		Type:       ACLClientToken,
 		Policies:   []string{"anonymous"},
-		Global:     false,
 	}
 
 	// LeaderACLToken is used to represent a leader's own token; this object
@@ -13253,7 +13228,6 @@ type ACLTokenListStub struct {
 	Type           string
 	Policies       []string
 	Roles          []*ACLTokenRoleLink
-	Global         bool
 	Hash           []byte
 	CreateTime     time.Time
 	ExpirationTime *time.Time
@@ -13276,11 +13250,6 @@ func (a *ACLToken) SetHash() []byte {
 	_, _ = hash.Write([]byte(a.Type))
 	for _, policyName := range a.Policies {
 		_, _ = hash.Write([]byte(policyName))
-	}
-	if a.Global {
-		_, _ = hash.Write([]byte("global"))
-	} else {
-		_, _ = hash.Write([]byte("local"))
 	}
 
 	// Iterate the ACL role links and hash the ID. The ID is immutable and the
@@ -13305,7 +13274,6 @@ func (a *ACLToken) Stub() *ACLTokenListStub {
 		Type:           a.Type,
 		Policies:       a.Policies,
 		Roles:          a.Roles,
-		Global:         a.Global,
 		Hash:           a.Hash,
 		CreateTime:     a.CreateTime,
 		ExpirationTime: a.ExpirationTime,
@@ -13316,19 +13284,12 @@ func (a *ACLToken) Stub() *ACLTokenListStub {
 
 // ACLTokenListRequest is used to request a list of tokens
 type ACLTokenListRequest struct {
-	GlobalOnly bool
 	QueryOptions
 }
 
 // ACLTokenSpecificRequest is used to query a specific token
 type ACLTokenSpecificRequest struct {
 	AccessorID string
-	QueryOptions
-}
-
-// ACLTokenSetRequest is used to query a set of tokens
-type ACLTokenSetRequest struct {
-	AccessorIDS []string
 	QueryOptions
 }
 
@@ -13341,12 +13302,6 @@ type ACLTokenListResponse struct {
 // SingleACLTokenResponse is used to return a single token
 type SingleACLTokenResponse struct {
 	Token *ACLToken
-	QueryMeta
-}
-
-// ACLTokenSetResponse is used to return a set of token
-type ACLTokenSetResponse struct {
-	Tokens map[string]*ACLToken // Keyed by Accessor ID
 	QueryMeta
 }
 

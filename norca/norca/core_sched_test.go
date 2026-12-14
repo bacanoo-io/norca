@@ -6,6 +6,7 @@ package norca
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -2728,25 +2729,16 @@ func TestCoreScheduler_ExpiredACLTokenGC(t *testing.T) {
 
 	now := time.Now().UTC()
 
-	// Craft some specific local and global tokens. For each type, one is
-	// expired, one is not.
-	expiredGlobal := mock.ACLToken()
-	expiredGlobal.Global = true
-	expiredGlobal.ExpirationTime = pointer.Of(now.Add(-2 * time.Hour))
+	// Craft two tokens: one is expired, one is not.
+	expired := mock.ACLToken()
+	expired.ExpirationTime = pointer.Of(now.Add(-2 * time.Hour))
 
-	unexpiredGlobal := mock.ACLToken()
-	unexpiredGlobal.Global = true
-	unexpiredGlobal.ExpirationTime = pointer.Of(now.Add(2 * time.Hour))
-
-	expiredLocal := mock.ACLToken()
-	expiredLocal.ExpirationTime = pointer.Of(now.Add(-2 * time.Hour))
-
-	unexpiredLocal := mock.ACLToken()
-	unexpiredLocal.ExpirationTime = pointer.Of(now.Add(2 * time.Hour))
+	unexpired := mock.ACLToken()
+	unexpired.ExpirationTime = pointer.Of(now.Add(2 * time.Hour))
 
 	// Upsert these into state.
 	err := testServer.State().UpsertACLTokens(structs.MsgTypeTestSetup, 10, []*structs.ACLToken{
-		expiredGlobal, unexpiredGlobal, expiredLocal, unexpiredLocal,
+		expired, unexpired,
 	})
 	require.NoError(t, err)
 
@@ -2762,16 +2754,13 @@ func TestCoreScheduler_ExpiredACLTokenGC(t *testing.T) {
 	require.NoError(t, err)
 	coreScheduler := NewCoreScheduler(testServer, snap)
 
-	// Trigger global and local periodic garbage collection runs.
+	// Trigger the periodic garbage collection run.
 	index, err := testServer.State().LatestIndex()
 	require.NoError(t, err)
 	index++
 
-	globalGCEval := testServer.coreJobEval(structs.CoreJobGlobalTokenExpiredGC, index)
-	require.NoError(t, coreScheduler.Process(globalGCEval))
-
-	localGCEval := testServer.coreJobEval(structs.CoreJobLocalTokenExpiredGC, index)
-	require.NoError(t, coreScheduler.Process(localGCEval))
+	gcEval := testServer.coreJobEval(structs.CoreJobTokenExpiredGC, index)
+	require.NoError(t, coreScheduler.Process(gcEval))
 
 	// Ensure the ACL tokens stored within state are as expected.
 	iter, err := testServer.State().ACLTokens(nil, state.SortDefault)
@@ -2781,7 +2770,7 @@ func TestCoreScheduler_ExpiredACLTokenGC(t *testing.T) {
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		tokens = append(tokens, raw.(*structs.ACLToken))
 	}
-	require.ElementsMatch(t, []*structs.ACLToken{rootACLToken, unexpiredGlobal, unexpiredLocal}, tokens)
+	require.ElementsMatch(t, []*structs.ACLToken{rootACLToken, unexpired}, tokens)
 }
 
 func TestCoreScheduler_ExpiredACLTokenGC_Force(t *testing.T) {
@@ -2797,45 +2786,27 @@ func TestCoreScheduler_ExpiredACLTokenGC_Force(t *testing.T) {
 	// tokens with expiry can use this as their base and use Add().
 	expiryTimeThreshold := time.Now().UTC()
 
-	// Track expired and non-expired tokens for local and global tokens in
-	// separate arrays, so we have a clear way to test state.
-	var expiredGlobalTokens, nonExpiredGlobalTokens, expiredLocalTokens, nonExpiredLocalTokens []*structs.ACLToken
+	// Track expired and non-expired tokens in separate arrays, so we have a
+	// clear way to test state.
+	var expiredTokens, nonExpiredTokens []*structs.ACLToken
 
 	// Add the root ACL token to the appropriate array. This will be returned
 	// from state so must be accounted for and tested.
-	nonExpiredGlobalTokens = append(nonExpiredGlobalTokens, rootACLToken)
+	nonExpiredTokens = append(nonExpiredTokens, rootACLToken)
 
-	// Generate and upsert a number of mixed expired, non-expired global
-	// tokens.
-	for i := 0; i < 20; i++ {
+	// Generate and upsert a number of mixed expired, non-expired tokens.
+	for i := range 40 {
 		mockedToken := mock.ACLToken()
-		mockedToken.Global = true
 		if i%2 == 0 {
-			expiredGlobalTokens = append(expiredGlobalTokens, mockedToken)
+			expiredTokens = append(expiredTokens, mockedToken)
 			mockedToken.ExpirationTime = pointer.Of(expiryTimeThreshold.Add(-24 * time.Hour))
 		} else {
-			nonExpiredGlobalTokens = append(nonExpiredGlobalTokens, mockedToken)
+			nonExpiredTokens = append(nonExpiredTokens, mockedToken)
 			mockedToken.ExpirationTime = pointer.Of(expiryTimeThreshold.Add(24 * time.Hour))
 		}
 	}
 
-	// Generate and upsert a number of mixed expired, non-expired local
-	// tokens.
-	for i := 0; i < 20; i++ {
-		mockedToken := mock.ACLToken()
-		mockedToken.Global = false
-		if i%2 == 0 {
-			expiredLocalTokens = append(expiredLocalTokens, mockedToken)
-			mockedToken.ExpirationTime = pointer.Of(expiryTimeThreshold.Add(-24 * time.Hour))
-		} else {
-			nonExpiredLocalTokens = append(nonExpiredLocalTokens, mockedToken)
-			mockedToken.ExpirationTime = pointer.Of(expiryTimeThreshold.Add(24 * time.Hour))
-		}
-	}
-
-	allTokens := append(expiredGlobalTokens, nonExpiredGlobalTokens...)
-	allTokens = append(allTokens, expiredLocalTokens...)
-	allTokens = append(allTokens, nonExpiredLocalTokens...)
+	allTokens := append(slices.Clone(expiredTokens), nonExpiredTokens...)
 
 	// Upsert them all.
 	err := testServer.State().UpsertACLTokens(structs.MsgTypeTestSetup, 10, allTokens)
@@ -2876,5 +2847,5 @@ func TestCoreScheduler_ExpiredACLTokenGC_Force(t *testing.T) {
 	require.NoError(t, err)
 
 	tokens = fromIteratorFunc(iter)
-	require.ElementsMatch(t, append(nonExpiredGlobalTokens, nonExpiredLocalTokens...), tokens)
+	require.ElementsMatch(t, nonExpiredTokens, tokens)
 }

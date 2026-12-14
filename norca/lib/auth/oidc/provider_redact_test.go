@@ -30,7 +30,7 @@ func TestProviderCache_ErrorHidesURLCredentials(t *testing.T) {
 	authMethod := structs.ACLAuthMethod{
 		Name:          "test-oidc-auth-method",
 		Type:          "OIDC",
-		TokenLocality: "global",
+		TokenLocality: "local",
 		MaxTokenTTL:   100 * time.Hour,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    u.String(),

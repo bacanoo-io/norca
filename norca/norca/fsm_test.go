@@ -265,24 +265,12 @@ func TestFSM_UpsertNode_NodePool(t *testing.T) {
 			name: "create new node pool with node",
 			setupReqFn: func(req *structs.NodeRegisterRequest) {
 				req.Node.NodePool = "new"
-				req.CreateNodePool = true
 			},
 			validateFn: func(t *testing.T, node *structs.Node, pool *structs.NodePool) {
 				must.NotNil(t, pool)
 				must.Eq(t, "new", pool.Name)
 				must.Eq(t, pool.Name, node.NodePool)
 				must.Eq(t, node.ModifyIndex, pool.CreateIndex)
-			},
-		},
-		{
-			name: "don't create new node pool with node",
-			setupReqFn: func(req *structs.NodeRegisterRequest) {
-				req.Node.NodePool = "new"
-				req.CreateNodePool = false
-			},
-			validateFn: func(t *testing.T, node *structs.Node, pool *structs.NodePool) {
-				must.Nil(t, pool)
-				must.Eq(t, "new", node.NodePool)
 			},
 		},
 	}

@@ -138,10 +138,6 @@ type Config struct {
 	// Region is the region this Nomad server belongs to.
 	Region string
 
-	// AuthoritativeRegion is the region which is treated as the authoritative source
-	// for ACLs and Policies. This provides a single source of truth to resolve conflicts.
-	AuthoritativeRegion string
-
 	// Datacenter is the datacenter this Nomad server belongs to.
 	Datacenter string
 
@@ -356,20 +352,12 @@ type Config struct {
 	// ACLEnabled controls if ACL enforcement and management is enabled.
 	ACLEnabled bool
 
-	// ReplicationBackoff is how much we backoff when replication errors.
-	// This is a tunable knob for testing primarily.
-	ReplicationBackoff time.Duration
-
 	// AutoRevertAnyStable lets the automatic revert of a deployment go to the
 	// latest stable version of a job with bound ACL policies even when that
 	// version was registered before the policies last changed (Norca, the
 	// server option auto_revert_bound_policies, "any_stable" by default).
 	// Off ("strict"), such a deployment fails without a revert.
 	AutoRevertAnyStable bool
-
-	// ReplicationToken is the ACL Token Secret ID used to fetch from
-	// the Authoritative Region.
-	ReplicationToken string
 
 	// TokenMinExpirationTTL is used to enforce the lowest acceptable value for
 	// ACL token expiration.
@@ -591,16 +579,6 @@ type Config struct {
 	// watcher of the dynamic secrets; tests drive their own watchers.
 	secretLeaseWatcherDisabled bool
 
-	// SecretsReplicationInterval is the longest time between two full
-	// comparisons of the replicated secrets with the authoritative region
-	// on the leader of another region (the blocking query on their metadata
-	// returns earlier for every change); 0 means the default of 5 minutes.
-	SecretsReplicationInterval time.Duration
-
-	// secretsReplicationDisabled keeps the leader from running the
-	// replication of secrets; tests drive their own rounds instead.
-	secretsReplicationDisabled bool
-
 	// JobDefaultPriority is the default Job priority if not specified.
 	JobDefaultPriority int
 
@@ -668,7 +646,6 @@ func DefaultConfig() *Config {
 
 	c := &Config{
 		Region:                           DefaultRegion,
-		AuthoritativeRegion:              DefaultRegion,
 		Datacenter:                       DefaultDC,
 		NodeName:                         hostname,
 		NodeID:                           uuid.Generate(),
@@ -720,7 +697,6 @@ func DefaultConfig() *Config {
 		RPCHoldTimeout:                   5 * time.Second,
 		StatsCollectionInterval:          1 * time.Minute,
 		TLSConfig:                        &config.TLSConfig{},
-		ReplicationBackoff:               30 * time.Second,
 		AutoRevertAnyStable:              true,
 		EnableEventBroker:                true,
 		EventBufferSize:                  1000,

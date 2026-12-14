@@ -213,10 +213,8 @@ type ClientConfig struct {
 
 	// NodePool defines the node pool in which the client is registered.
 	//
-	// If the node pool does not exist, it will be created automatically if the
-	// node registers in the authoritative region. In non-authoritative
-	// regions, the node is kept in the 'initializing' status until the node
-	// pool is created and replicated.
+	// If the node pool does not exist, it is created automatically when the
+	// node registers.
 	NodePool string `hcl:"node_pool"`
 
 	// Options is used for configuration of nomad internals,
@@ -459,11 +457,6 @@ type ACLConfig struct {
 	RoleTTL    time.Duration
 	RoleTTLHCL string `hcl:"role_ttl" json:"-"`
 
-	// ReplicationToken is used by servers to replicate tokens and policies
-	// from the authoritative region. This must be a valid management token
-	// within the authoritative region.
-	ReplicationToken string `hcl:"replication_token"`
-
 	// TokenMinExpirationTTL is used to enforce the lowest acceptable value for
 	// ACL token expiration. This is used by the Nomad servers to validate ACL
 	// tokens with an expiration value set upon creation.
@@ -494,16 +487,6 @@ func (a *ACLConfig) Copy() *ACLConfig {
 type ServerConfig struct {
 	// Enabled controls if we are a server
 	Enabled bool `hcl:"enabled"`
-
-	// AuthoritativeRegion is used to control which region is treated as
-	// the source of truth for global tokens and ACL policies.
-	AuthoritativeRegion string `hcl:"authoritative_region"`
-
-	// ReplicationBackoff is how long the replication from the authoritative
-	// region (ACL objects, namespaces, node pools, quotas, secrets) waits
-	// after a failure before it tries again, and at most between two tries
-	// of a namespace deletion this region refused (Norca). Default 30s.
-	ReplicationBackoff string `hcl:"replication_backoff"`
 
 	// AutoRevertBoundPolicies chooses the version the automatic revert of a
 	// deployment goes to for a job with bound ACL policies (Norca):
@@ -2072,9 +2055,6 @@ func (a *ACLConfig) Merge(b *ACLConfig) *ACLConfig {
 	if b.TokenMaxExpirationTTLHCL != "" {
 		result.TokenMaxExpirationTTLHCL = b.TokenMaxExpirationTTLHCL
 	}
-	if b.ReplicationToken != "" {
-		result.ReplicationToken = b.ReplicationToken
-	}
 	return &result
 }
 
@@ -2084,12 +2064,6 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 
 	if b.Enabled {
 		result.Enabled = true
-	}
-	if b.AuthoritativeRegion != "" {
-		result.AuthoritativeRegion = b.AuthoritativeRegion
-	}
-	if b.ReplicationBackoff != "" {
-		result.ReplicationBackoff = b.ReplicationBackoff
 	}
 	if b.AutoRevertBoundPolicies != "" {
 		result.AutoRevertBoundPolicies = b.AutoRevertBoundPolicies

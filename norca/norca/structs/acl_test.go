@@ -33,7 +33,6 @@ func TestACLToken_Canonicalize(t *testing.T) {
 					Type:        "client",
 					Policies:    []string{"foo", "bar"},
 					Roles:       []*ACLTokenRoleLink{},
-					Global:      false,
 					CreateTime:  time.Now().UTC(),
 					CreateIndex: 10,
 					ModifyIndex: 20,
@@ -52,7 +51,6 @@ func TestACLToken_Canonicalize(t *testing.T) {
 					Name:     "my cool token " + uuid.Generate(),
 					Type:     "client",
 					Policies: []string{"foo", "bar"},
-					Global:   false,
 				}
 
 				mockToken.Canonicalize()
@@ -68,7 +66,6 @@ func TestACLToken_Canonicalize(t *testing.T) {
 					Name:          "my cool token " + uuid.Generate(),
 					Type:          "client",
 					Policies:      []string{"foo", "bar"},
-					Global:        false,
 					ExpirationTTL: 10 * time.Hour,
 				}
 
@@ -1100,6 +1097,7 @@ func TestACLAuthMethod_Validate(t *testing.T) {
 		},
 		{"invalid name", &ACLAuthMethod{Name: "is this name invalid?"}, true, "invalid name"},
 		{"invalid token locality", &ACLAuthMethod{TokenLocality: "regional"}, true, "invalid token locality"},
+		{"global token locality", &ACLAuthMethod{TokenLocality: "global"}, true, "invalid token locality 'global'"},
 		{"invalid type", &ACLAuthMethod{Type: "groovy"}, true, "invalid token type"},
 		{"invalid max ttl", &ACLAuthMethod{MaxTokenTTL: badTTL}, true, "invalid token type"},
 	}
@@ -1130,7 +1128,7 @@ func TestACLAuthMethod_Merge(t *testing.T) {
 	maxTokenTTL, _ := time.ParseDuration("3600s")
 	am1 := &ACLAuthMethod{
 		Name:          name,
-		TokenLocality: "global",
+		TokenLocality: "local",
 	}
 	am2 := &ACLAuthMethod{
 		Name:          name,
@@ -1155,7 +1153,7 @@ func TestACLAuthMethod_Merge(t *testing.T) {
 	}
 
 	am1.Merge(am2)
-	must.Eq(t, am1.TokenLocality, "global")
+	must.Eq(t, am1.TokenLocality, "local")
 	minTTL, _ := time.ParseDuration("10s")
 	maxTTL, _ := time.ParseDuration("10h")
 	must.NoError(t, am1.Validate(minTTL, maxTTL))
@@ -1218,16 +1216,6 @@ func TestACLAuthMethod_Canonicalize(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestACLAuthMethod_TokenLocalityIsGlobal(t *testing.T) {
-	ci.Parallel(t)
-
-	globalAuthMethod := &ACLAuthMethod{TokenLocality: "global"}
-	must.True(t, globalAuthMethod.TokenLocalityIsGlobal())
-
-	localAuthMethod := &ACLAuthMethod{TokenLocality: "local"}
-	must.False(t, localAuthMethod.TokenLocalityIsGlobal())
 }
 
 func TestACLBindingRule_Canonicalize(t *testing.T) {
@@ -1564,13 +1552,6 @@ func Test_ACLBindingRulesListRequest(t *testing.T) {
 	ci.Parallel(t)
 
 	req := ACLBindingRulesListRequest{}
-	require.True(t, req.IsRead())
-}
-
-func Test_ACLBindingRulesRequest(t *testing.T) {
-	ci.Parallel(t)
-
-	req := ACLBindingRulesRequest{}
 	require.True(t, req.IsRead())
 }
 

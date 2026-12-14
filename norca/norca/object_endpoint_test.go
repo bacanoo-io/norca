@@ -255,7 +255,6 @@ func TestObjectKindEndpoint_Invalid(t *testing.T) {
 		"rule not bool":   mod(func(k *structs.ObjectKind) { k.Rules[0].Expression = "'x'" }),
 		"bad column":      mod(func(k *structs.ObjectKind) { k.Columns[0].Path = "" }),
 		"bad scale":       mod(func(k *structs.ObjectKind) { k.Scale = &structs.ObjectKindScale{SpecPath: "status.replicas"} }),
-		"replicated":      mod(func(k *structs.ObjectKind) { k.Replicated = true }),
 		"duplicate colum": mod(func(k *structs.ObjectKind) { k.Columns = append(k.Columns, k.Columns[0]) }),
 	}
 	for name, kind := range cases {

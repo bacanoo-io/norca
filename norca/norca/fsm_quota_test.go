@@ -139,34 +139,6 @@ func TestPlanApply_EvaluatePlanQuota(t *testing.T) {
 	must.False(t, over)
 }
 
-func TestLeader_DiffQuotaSpecs(t *testing.T) {
-	ci.Parallel(t)
-	fsm := testFSM(t)
-	state := fsm.State()
-
-	same, changed, deleted := mockQuotaSpec(), mockQuotaSpec(), mockQuotaSpec()
-	for _, q := range []*structs.QuotaSpec{same, changed, deleted} {
-		q.SetHash()
-	}
-	must.NoError(t, state.UpsertQuotaSpecs(structs.MsgTypeTestSetup, 100, []*structs.QuotaSpec{same, changed, deleted}))
-
-	remoteSame := same.Copy()
-	remoteSame.ModifyIndex = 50
-	remoteChanged := changed.Copy()
-	remoteChanged.Description = "changed"
-	remoteChanged.SetHash()
-	remoteChanged.ModifyIndex = 60
-	added := mockQuotaSpec()
-	added.SetHash()
-	added.ModifyIndex = 70
-
-	del, update := diffQuotaSpecs(state, 55, []*structs.QuotaSpec{remoteSame, remoteChanged, added})
-	must.Eq(t, []string{deleted.Name}, del)
-	must.Len(t, 2, update)
-	names := []string{update[0].Name, update[1].Name}
-	must.SliceContainsAll(t, []string{changed.Name, added.Name}, names)
-}
-
 // A plan that is applied in part is checked against the quota for the part
 // that is applied: a node that is refused takes the stops of the plan on it
 // with it, and what is left may add to the quota.

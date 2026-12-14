@@ -680,8 +680,7 @@ region they are written to, as their endpoints do. Their endpoints publish no
 events on the event stream; the release publishes its own.
 
 The network kinds (built 2026-12-03, step T5) are stored by the servers of
-the region they are written to, as their endpoints do; they are not
-replicated to other regions.
+the region they are written to, as their endpoints do.
 
 - `network_policy "<name>" { ... }` holds what `norca network-policy apply`
   reads at the top of its file (`namespace`, `description`, `selector`,
@@ -709,8 +708,7 @@ replicated to other regions.
   (`read-job` to plan it).
 
 A node pool (built 2026-12-03, step T5) is cluster-scoped and named by its
-name; the servers write it to the authoritative region, as `norca node pool
-apply` does. Its file is the one of `norca node pool apply`: `node_pool
+name; the servers of the region write it, as `norca node pool apply` does. Its file is the one of `norca node pool apply`: `node_pool
 "<name>" { description, meta { ... }, scheduler_config { ... } }`, decoded the
 same way; a `name` attribute names it otherwise than the label (needed by the
 copies of `for_each` or `count`). It comes before the namespaces and the jobs,
@@ -721,7 +719,7 @@ which run in it, and it is deleted after them.
 - The built-in pools `all` and `default` are the cluster's: a module that
   has one is refused, in a plan too, and a release never deletes them.
 - The servers refuse to delete a pool that still has nodes or jobs that are
-  not dead, in any region, and the operation of the release fails with their
+  not dead in the region, and the operation of the release fails with their
   message: a pool leaves a release only after its nodes and jobs left the
   pool. The release keeps listing it until then.
 - `scheduler_config` is passed through; this build of the servers (the
@@ -731,8 +729,8 @@ which run in it, and it is deleted after them.
   supported"): a namespace can't name a pool here, only a job can run in one.
 
 The ACL kinds (built 2026-12-03, step T5 of the deployer's tree plan) are
-cluster-scoped like the ACL policies, and written to the authoritative region
-the way an ACL policy is. Their attributes are the fields of Norca's API types
+cluster-scoped like the ACL policies, and written to the region the way an
+ACL policy is. Their attributes are the fields of Norca's API types
 in snake case:
 
 - `role "<name>" { description, policies = ["<policy>", ...] }`: the

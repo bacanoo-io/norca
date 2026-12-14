@@ -36,9 +36,8 @@ Usage: norca node pool apply [options] <input>
   from stdin by specifying "-", otherwise a path to the file is expected.
 
   If ACLs are enabled, this command requires a token with the 'write' capability
-  in a 'node_pool' policy that matches the node pool being targeted. In
-  federated clusters, the node pool will be created in the authoritative region
-  and will be replicated to all federated regions.
+  in a 'node_pool' policy that matches the node pool being targeted. The node
+  pool is created in the region of the request only.
 
 General Options:
 

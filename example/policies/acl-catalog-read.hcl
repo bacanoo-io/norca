@@ -7,7 +7,7 @@
 # anonymous_token of the Consul-compatible API. read-job is the capability
 # the service catalog checks; it also allows reading job specifications.
 #   norca acl policy apply -description "Catalog read" catalog-read acl-catalog-read.hcl
-#   norca acl token create -name catalog-read -policy catalog-read -global
+#   norca acl token create -name catalog-read -policy catalog-read
 namespace "*" {
   capabilities = ["read-job"]
 }

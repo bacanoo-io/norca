@@ -94,8 +94,7 @@ type QuotaSpec struct {
 	// or QuotaEnforceSubmit.
 	Enforce string
 
-	// Hash is the hash of the specification and is used to efficiently diff
-	// when quotas are replicated across regions.
+	// Hash is the hash of the specification.
 	Hash []byte
 
 	// Raft indexes.

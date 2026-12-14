@@ -649,8 +649,8 @@ func MTLSServiceDNSNames(service, namespace, region string) []string {
 }
 
 // MTLSRoot is a certificate authority in the trust bundle of a region: the
-// CAs of the region itself, current and retired, and the CAs replicated from
-// the other regions of the federation.
+// CAs of the region itself, current and retired, and the CAs federated from
+// the other regions.
 type MTLSRoot struct {
 	// ID is the UUID of the root.
 	ID string

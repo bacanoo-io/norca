@@ -932,13 +932,13 @@ func TestNodePoolEndpoint_DeleteNodePools(t *testing.T) {
 			name:  "delete pool occupied by node",
 			pools: []string{pools[3].Name},
 			expectedErr: fmt.Sprintf(
-				"node pool %q has nodes in regions: [global]", pools[3].Name),
+				"node pool %q has nodes", pools[3].Name),
 		},
 		{
 			name:  "delete pool occupied by job",
 			pools: []string{pools[4].Name},
 			expectedErr: fmt.Sprintf(
-				"node pool %q has non-terminal jobs in regions: [global]", pools[4].Name),
+				"node pool %q has non-terminal jobs", pools[4].Name),
 		},
 		{
 			name:        "pool doesn't exist",
@@ -1117,13 +1117,13 @@ func TestNodePoolEndpoint_DeleteNodePools_ACL(t *testing.T) {
 			name:        "no delete pool occupied by node",
 			token:       root.SecretID,
 			pools:       []string{"prod-3"},
-			expectedErr: "node pool \"prod-3\" has nodes in regions: [global]",
+			expectedErr: "node pool \"prod-3\" has nodes",
 		},
 		{
 			name:        "no delete pool occupied by job",
 			token:       root.SecretID,
 			pools:       []string{"prod-4"},
-			expectedErr: "node pool \"prod-4\" has non-terminal jobs in regions: [global]",
+			expectedErr: "node pool \"prod-4\" has non-terminal jobs",
 		},
 	}
 
@@ -1158,51 +1158,37 @@ func TestNodePoolEndpoint_DeleteNodePools_ACL(t *testing.T) {
 	}
 }
 
-func TestNodePoolEndpoint_DeleteNodePools_NonLocal(t *testing.T) {
+// The delete check of a node pool is local: a job of another region in a
+// node pool of the same name does not keep the pool of the region.
+func TestNodePoolEndpoint_DeleteNodePools_Local(t *testing.T) {
 	ci.Parallel(t)
 
 	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
 		c.Region = "region1"
-		c.AuthoritativeRegion = "region1"
-		c.ACLEnabled = true
 	})
 	defer cleanupS1()
 	codec := rpcClient(t, s1)
-
 	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
 		c.Region = "region2"
-		c.AuthoritativeRegion = "region1"
-		c.ACLEnabled = true
-		c.ReplicationBackoff = 20 * time.Millisecond
-		c.ReplicationToken = root.SecretID
 	})
 	defer cleanupS2()
 	TestJoin(t, s1, s2)
 	testutil.WaitForLeader(t, s1.RPC)
 	testutil.WaitForLeader(t, s2.RPC)
 
-	// Write a node pool to the authoritative region
+	// The pool exists in both regions; region2 has a job in it.
 	np1 := mock.NodePool()
-	index, _ := s1.State().LatestIndex() // we need indexes to be correct here
-	must.NoError(t, s1.State().UpsertNodePools(
-		structs.MsgTypeTestSetup, index, []*structs.NodePool{np1}))
-
-	// Wait for the node pool to replicate
-	testutil.WaitForResult(func() (bool, error) {
-		store := s2.State()
-		out, err := store.NodePoolByName(nil, np1.Name)
-		return out != nil, err
-	}, func(err error) {
-		t.Fatalf("should replicate node pool")
-	})
-
-	// Create a job in the node pool on the non-authoritative region
+	for _, s := range []*Server{s1, s2} {
+		index, err := s.State().LatestIndex()
+		must.NoError(t, err)
+		must.NoError(t, s.State().UpsertNodePools(structs.MsgTypeTestSetup, index+1, []*structs.NodePool{np1}))
+	}
 	job := mock.SystemJob()
 	job.NodePool = np1.Name
-	index, _ = s1.State().LatestIndex()
-	must.NoError(t, s2.State().UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
+	index, err := s2.State().LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, s2.State().UpsertJob(structs.MsgTypeTestSetup, index+1, nil, job))
 
-	// Deleting the node pool should fail
 	req := &structs.NodePoolDeleteRequest{
 		Names: []string{np1.Name},
 		WriteRequest: structs.WriteRequest{
@@ -1211,69 +1197,14 @@ func TestNodePoolEndpoint_DeleteNodePools_NonLocal(t *testing.T) {
 		},
 	}
 	var resp structs.GenericResponse
-	err := msgpackrpc.CallWithCodec(codec, "NodePool.DeleteNodePools", req, &resp)
-	must.ErrorContains(t, err, fmt.Sprintf(
-		"node pool %q has non-terminal jobs in regions: [%s]", np1.Name, s2.Region()))
-
-	// Stop the job and now deleting the node pool will work
-	job = job.Copy()
-	job.Stop = true
-	index, _ = s1.State().LatestIndex()
-	index++
-	must.NoError(t, s2.State().UpsertJob(structs.MsgTypeTestSetup, index, nil, job))
 	must.NoError(t, msgpackrpc.CallWithCodec(codec, "NodePool.DeleteNodePools", req, &resp))
 
-	// Wait for the namespace deletion to replicate
-	testutil.WaitForResult(func() (bool, error) {
-		store := s2.State()
-		out, err := store.NodePoolByName(nil, np1.Name)
-		return out == nil, err
-	}, func(err error) {
-		t.Fatalf("should replicate node pool deletion")
-	})
-}
-
-// A failed ListNodes in another region returns the error with the lists found
-// so far in the documented order: the regions with jobs that are not dead
-// first, the regions with nodes second.
-func TestNodePoolRegionsInUse_ErrorReturns(t *testing.T) {
-	ci.Parallel(t)
-
-	// Two regions, each its own authoritative region: the root token of
-	// region1 is unknown in region2.
-	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
-		c.Region = "region1"
-		c.AuthoritativeRegion = "region1"
-	})
-	defer cleanupS1()
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
-		c.Region = "region2"
-		c.AuthoritativeRegion = "region2"
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-	testutil.WaitForResult(func() (bool, error) {
-		return len(s1.Regions()) == 2, fmt.Errorf("regions %v", s1.Regions())
-	}, func(err error) {
-		t.Fatalf("region1 does not know region2: %v", err)
-	})
-
-	// The pool has a node in region1 and no job.
-	pool := mock.NodePool()
-	index, err := s1.State().LatestIndex()
+	out, err := s1.State().NodePoolByName(nil, np1.Name)
 	must.NoError(t, err)
-	must.NoError(t, s1.State().UpsertNodePools(structs.MsgTypeTestSetup, index+1, []*structs.NodePool{pool}))
-	node := mock.Node()
-	node.NodePool = pool.Name
-	must.NoError(t, s1.State().UpsertNode(structs.MsgTypeTestSetup, index+2, node))
-
-	endpoint := &NodePool{srv: s1}
-	nonTerminal, nodes, err := endpoint.nodePoolRegionsInUse(root.SecretID, pool.Name)
-	must.ErrorContains(t, err, structs.ErrPermissionDenied.Error())
-	must.SliceEmpty(t, nonTerminal)
-	must.Eq(t, []string{"region1"}, nodes)
+	must.Nil(t, out)
+	out, err = s2.State().NodePoolByName(nil, np1.Name)
+	must.NoError(t, err)
+	must.NotNil(t, out)
 }
 
 func TestNodePoolEndpoint_ListJobs_ACLs(t *testing.T) {

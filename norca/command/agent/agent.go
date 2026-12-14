@@ -200,22 +200,6 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 		conf.Region = agentConfig.Region
 	}
 
-	// Set the Authoritative Region if set, otherwise default to
-	// the same as the local region.
-	if agentConfig.Server.AuthoritativeRegion != "" {
-		conf.AuthoritativeRegion = agentConfig.Server.AuthoritativeRegion
-	} else if agentConfig.Region != "" {
-		conf.AuthoritativeRegion = agentConfig.Region
-	}
-	if backoff := agentConfig.Server.ReplicationBackoff; backoff != "" {
-		dur, err := time.ParseDuration(backoff)
-		if err != nil {
-			return nil, fmt.Errorf("replication_backoff: %w", err)
-		} else if dur <= 0 {
-			return nil, fmt.Errorf("replication_backoff should be greater than 0s")
-		}
-		conf.ReplicationBackoff = dur
-	}
 	switch agentConfig.Server.AutoRevertBoundPolicies {
 	case "":
 	case "strict":
@@ -301,9 +285,6 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 	}
 	if agentConfig.ACL.Enabled {
 		conf.ACLEnabled = true
-	}
-	if agentConfig.ACL.ReplicationToken != "" {
-		conf.ReplicationToken = agentConfig.ACL.ReplicationToken
 	}
 	if agentConfig.ACL.TokenMinExpirationTTL != 0 {
 		conf.ACLTokenMinExpirationTTL = agentConfig.ACL.TokenMinExpirationTTL

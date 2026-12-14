@@ -87,11 +87,6 @@ Put Options:
 
   -max-versions <n>
     Number of versions kept (default 10); older versions are destroyed.
-
-  -replicate
-    Replicate the secret to the other regions of the federation, where it
-    is read-only. Only allowed in the authoritative region;
-    "-replicate=false" stops the replication and removes the copies.
 `
 	return strings.TrimSpace(helpText)
 }
@@ -107,7 +102,6 @@ func (c *SecretPutCommand) AutocompleteFlags() complete.Flags {
 			"-rotate-every": complete.PredictAnything,
 			"-rotate-job":   complete.PredictAnything,
 			"-max-versions": complete.PredictAnything,
-			"-replicate":    complete.PredictNothing,
 		})
 }
 
@@ -118,7 +112,6 @@ func (c *SecretPutCommand) AutocompleteArgs() complete.Predictor {
 func (c *SecretPutCommand) Run(args []string) int {
 	var checkIndex int64
 	var maxVersions int
-	var replicate bool
 	var description, owner, expiresAt, rotateEvery, rotateJob string
 	var labels flaghelper.StringFlag
 
@@ -132,7 +125,6 @@ func (c *SecretPutCommand) Run(args []string) int {
 	flags.StringVar(&rotateEvery, "rotate-every", "", "")
 	flags.StringVar(&rotateJob, "rotate-job", "", "")
 	flags.IntVar(&maxVersions, "max-versions", 0, "")
-	flags.BoolVar(&replicate, "replicate", false, "")
 	if err := flags.Parse(args); err != nil {
 		return 1
 	}
@@ -166,7 +158,7 @@ func (c *SecretPutCommand) Run(args []string) int {
 
 	write := &api.SecretWrite{Items: items}
 	metaFlags := set["description"] || set["owner"] || set["label"] || set["expires-at"] ||
-		set["rotate-every"] || set["rotate-job"] || set["max-versions"] || set["replicate"]
+		set["rotate-every"] || set["rotate-job"] || set["max-versions"]
 	if metaFlags {
 		// Start from the existing metadata, so that only the flags given
 		// change it.
@@ -223,9 +215,6 @@ func (c *SecretPutCommand) Run(args []string) int {
 		}
 		if set["max-versions"] {
 			meta.MaxVersions = maxVersions
-		}
-		if set["replicate"] {
-			meta.Replicate = replicate
 		}
 		write.Meta = meta
 	}

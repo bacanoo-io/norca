@@ -111,11 +111,7 @@ func (s *Server) mtlsConfig() *config.MTLSConfig {
 		conf.TrustDomain = td
 	}
 	if conf.TrustDomain == "" {
-		region := s.config.AuthoritativeRegion
-		if region == "" {
-			region = s.config.Region
-		}
-		conf.TrustDomain = defaultMTLSTrustDomain(region)
+		conf.TrustDomain = defaultMTLSTrustDomain(s.config.Region)
 	}
 	return conf
 }

@@ -147,10 +147,6 @@ type ObjectKind struct {
 	// object, read and written by the autoscaler and "norca object scale".
 	Scale *ObjectKindScale
 
-	// Replicated marks a kind replicated from the authoritative region. It
-	// is reserved; replication is not implemented and true is rejected.
-	Replicated bool
-
 	// Version is the schema version (1 by default). It never decreases;
 	// raising it converts the stored objects with Migration (see
 	// objects_ecosystem.go).
@@ -262,9 +258,6 @@ func (k *ObjectKind) Validate() error {
 				mErr = multierror.Append(mErr, fmt.Errorf("scale: %v", err))
 			}
 		}
-	}
-	if k.Replicated {
-		mErr = multierror.Append(mErr, fmt.Errorf("replicated object kinds are not supported yet"))
 	}
 	if err := k.validateEcosystem(); err != nil {
 		mErr = multierror.Append(mErr, err)

@@ -128,7 +128,7 @@ func TestReleaseResource_ACLAuthMethodFormat(t *testing.T) {
 	req, err := applyRequest(t, map[string]string{
 		ssoAuthFile: `auth_method "sso" {
   type           = "OIDC"
-  token_locality = "global"
+  token_locality = "local"
   max_token_ttl  = "1h"
   default        = true
 
@@ -160,7 +160,7 @@ func TestReleaseResource_ACLAuthMethodFormat(t *testing.T) {
 
 	// The client secret is not in it.
 	want := &api.ACLAuthMethod{
-		Name: "sso", Type: "OIDC", TokenLocality: "global", MaxTokenTTL: time.Hour, Default: true,
+		Name: "sso", Type: "OIDC", TokenLocality: "local", MaxTokenTTL: time.Hour, Default: true,
 		Config: &api.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:     "https://idp.example.com",
 			OIDCClientID:         "norca",

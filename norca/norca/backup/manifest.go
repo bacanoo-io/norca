@@ -88,23 +88,22 @@ func PathFor(id string) (string, error) {
 // holds counts only, never names or content, so backups can be listed
 // without decrypting them.
 type Manifest struct {
-	ID                  string                     `json:"id"`
-	Region              string                     `json:"region"`
-	AuthoritativeRegion string                     `json:"authoritative_region"`
-	StartedAt           time.Time                  `json:"started_at"`
-	CreatedAt           time.Time                  `json:"created_at"`
-	Trigger             string                     `json:"trigger"`
-	NorcaVersion        string                     `json:"norca_version"`
-	NomadVersion        string                     `json:"nomad_version"`
-	RaftIndex           uint64                     `json:"raft_index"`
-	RaftTerm            uint64                     `json:"raft_term"`
-	TakenBy             string                     `json:"taken_by"`
-	Destination         string                     `json:"destination"`
-	Objects             map[string]*ManifestObject `json:"objects"`
-	Encryption          ManifestEncryption         `json:"encryption"`
-	Summary             map[string]int             `json:"summary"`
-	Labels              map[string]string          `json:"labels,omitempty"`
-	Pinned              bool                       `json:"pinned"`
+	ID           string                     `json:"id"`
+	Region       string                     `json:"region"`
+	StartedAt    time.Time                  `json:"started_at"`
+	CreatedAt    time.Time                  `json:"created_at"`
+	Trigger      string                     `json:"trigger"`
+	NorcaVersion string                     `json:"norca_version"`
+	NomadVersion string                     `json:"nomad_version"`
+	RaftIndex    uint64                     `json:"raft_index"`
+	RaftTerm     uint64                     `json:"raft_term"`
+	TakenBy      string                     `json:"taken_by"`
+	Destination  string                     `json:"destination"`
+	Objects      map[string]*ManifestObject `json:"objects"`
+	Encryption   ManifestEncryption         `json:"encryption"`
+	Summary      map[string]int             `json:"summary"`
+	Labels       map[string]string          `json:"labels,omitempty"`
+	Pinned       bool                       `json:"pinned"`
 
 	// Seals are the keyring seals that wrapped the keys of the region when
 	// the backup was taken (Norca).
@@ -144,19 +143,18 @@ type Latest struct {
 // NewManifest returns the manifest of a backup on a destination.
 func NewManifest(b *structs.BackupRecord, d *structs.BackupDestinationStatus) *Manifest {
 	m := &Manifest{
-		ID:                  b.ID,
-		Region:              b.Region,
-		AuthoritativeRegion: b.AuthoritativeRegion,
-		StartedAt:           b.StartedAt.UTC(),
-		CreatedAt:           b.CompletedAt.UTC(),
-		Trigger:             b.Trigger,
-		NorcaVersion:        b.NorcaVersion,
-		NomadVersion:        b.NomadVersion,
-		RaftIndex:           b.RaftIndex,
-		RaftTerm:            b.RaftTerm,
-		TakenBy:             b.TakenBy,
-		Destination:         d.Name,
-		Objects:             make(map[string]*ManifestObject, len(d.Objects)),
+		ID:           b.ID,
+		Region:       b.Region,
+		StartedAt:    b.StartedAt.UTC(),
+		CreatedAt:    b.CompletedAt.UTC(),
+		Trigger:      b.Trigger,
+		NorcaVersion: b.NorcaVersion,
+		NomadVersion: b.NomadVersion,
+		RaftIndex:    b.RaftIndex,
+		RaftTerm:     b.RaftTerm,
+		TakenBy:      b.TakenBy,
+		Destination:  d.Name,
+		Objects:      make(map[string]*ManifestObject, len(d.Objects)),
 		Encryption: ManifestEncryption{
 			Mode:                  d.EncryptionMode,
 			RecipientsFingerprint: d.RecipientsFingerprint,
@@ -202,24 +200,23 @@ func (m *Manifest) Record(dest Destination, backupPath string) *structs.BackupRe
 		seals = append(seals, &structs.SealInfo{Type: s.Type, KeyID: s.KeyID, Threshold: s.Threshold, Shares: s.Shares})
 	}
 	return &structs.BackupRecord{
-		Seals:               seals,
-		ID:                  m.ID,
-		Region:              m.Region,
-		AuthoritativeRegion: m.AuthoritativeRegion,
-		Trigger:             m.Trigger,
-		Status:              structs.BackupStatusComplete,
-		StartedAt:           m.StartedAt,
-		CompletedAt:         m.CreatedAt,
-		NorcaVersion:        m.NorcaVersion,
-		NomadVersion:        m.NomadVersion,
-		RaftIndex:           m.RaftIndex,
-		RaftTerm:            m.RaftTerm,
-		TakenBy:             m.TakenBy,
-		Path:                backupPath,
-		Destinations:        []*structs.BackupDestinationStatus{ds},
-		KeyIDs:              keyIDs,
-		Summary:             maps.Clone(m.Summary),
-		Labels:              maps.Clone(m.Labels),
-		Pinned:              m.Pinned,
+		Seals:        seals,
+		ID:           m.ID,
+		Region:       m.Region,
+		Trigger:      m.Trigger,
+		Status:       structs.BackupStatusComplete,
+		StartedAt:    m.StartedAt,
+		CompletedAt:  m.CreatedAt,
+		NorcaVersion: m.NorcaVersion,
+		NomadVersion: m.NomadVersion,
+		RaftIndex:    m.RaftIndex,
+		RaftTerm:     m.RaftTerm,
+		TakenBy:      m.TakenBy,
+		Path:         backupPath,
+		Destinations: []*structs.BackupDestinationStatus{ds},
+		KeyIDs:       keyIDs,
+		Summary:      maps.Clone(m.Summary),
+		Labels:       maps.Clone(m.Labels),
+		Pinned:       m.Pinned,
 	}
 }

@@ -31,7 +31,7 @@ func TestACLOIDC_GetAuthURL(t *testing.T) {
 	mockedAuthMethod := api.ACLAuthMethod{
 		Name:          "api-test-auth-method",
 		Type:          api.ACLAuthMethodTypeOIDC,
-		TokenLocality: api.ACLAuthMethodTokenLocalityGlobal,
+		TokenLocality: api.ACLAuthMethodTokenLocalityLocal,
 		MaxTokenTTL:   10 * time.Hour,
 		Default:       true,
 		Config: &api.ACLAuthMethodConfig{
@@ -90,7 +90,7 @@ func TestACLOIDC_CompleteAuth(t *testing.T) {
 	mockedAuthMethod := api.ACLAuthMethod{
 		Name:          "api-test-auth-method",
 		Type:          api.ACLAuthMethodTypeOIDC,
-		TokenLocality: api.ACLAuthMethodTokenLocalityGlobal,
+		TokenLocality: api.ACLAuthMethodTokenLocalityLocal,
 		MaxTokenTTL:   10 * time.Hour,
 		Default:       true,
 		Config: &api.ACLAuthMethodConfig{

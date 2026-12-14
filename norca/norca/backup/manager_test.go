@@ -64,10 +64,9 @@ func newTestEnv(t *testing.T, snapshotSize int) *testEnv {
 	env.keys = []*structs.RootKey{key}
 
 	env.deps = &Deps{
-		Region:              "eu",
-		AuthoritativeRegion: "eu",
-		ServerName:          "srv-1",
-		ServersReady:        func() bool { return true },
+		Region:       "eu",
+		ServerName:   "srv-1",
+		ServersReady: func() bool { return true },
 		Snapshot: func() (Snapshot, error) {
 			return &memSnapshot{data: env.snapshot, index: env.index.Add(1)}, nil
 		},

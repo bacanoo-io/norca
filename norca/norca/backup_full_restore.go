@@ -232,10 +232,6 @@ func (b *Backup) fullRestorePreview(loaded *backup.Loaded) (*structs.BackupResto
 		}
 	}
 
-	if b.srv.config.AuthoritativeRegion == "" || b.srv.config.AuthoritativeRegion == b.srv.Region() {
-		preview.Warnings = append(preview.Warnings,
-			"this is the authoritative region: the global ACL policies and tokens roll back in every region")
-	}
 	if preview.AllocationsStopped > 0 {
 		preview.Warnings = append(preview.Warnings, fmt.Sprintf(
 			"%d running allocations are not in the backup; their clients stop them", preview.AllocationsStopped))

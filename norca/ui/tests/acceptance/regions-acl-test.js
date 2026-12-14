@@ -20,9 +20,8 @@ import JobsList from 'nomad-ui/tests/pages/jobs/list';
 import Layout from 'nomad-ui/tests/pages/layout';
 import { useToken } from 'nomad-ui/tests/helpers/norca';
 
-// The ACL objects (the token, its policies and roles) are global: a region
-// switch, or a page opened with ?region= of another region, must keep what
-// the token may do. The capability-gated actions stay as the token's
+// A region switch, or a page opened with ?region= of another region, keeps
+// the token and what it may do. The capability-gated actions stay as the token's
 // policies say: the Run job button (an ember-can ability) and the approval
 // gate's Approve and Reject (utils/norca-acl).
 module('Acceptance | regions with ACLs', function (hooks) {

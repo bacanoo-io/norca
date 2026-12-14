@@ -171,7 +171,6 @@ func (n *NodePool) GetNodePool(args *structs.NodePoolSpecificRequest, reply *str
 // cannot be updated.
 func (n *NodePool) UpsertNodePools(args *structs.NodePoolUpsertRequest, reply *structs.GenericResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
-	args.Region = n.srv.config.AuthoritativeRegion
 	if done, err := n.srv.forward("NodePool.UpsertNodePools", args, args, reply); done {
 		return err
 	}
@@ -232,7 +231,6 @@ func (n *NodePool) UpsertNodePools(args *structs.NodePoolUpsertRequest, reply *s
 // deleted.
 func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *structs.GenericResponse) error {
 	authErr := n.srv.Authenticate(n.ctx, args)
-	args.Region = n.srv.config.AuthoritativeRegion
 	if done, err := n.srv.forward("NodePool.DeleteNodePools", args, args, reply); done {
 		return err
 	}
@@ -274,20 +272,19 @@ func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *s
 	}
 
 	// Verify that the node pools we're deleting do not have nodes or
-	// non-terminal jobs in this region or in any federated region.
+	// non-terminal jobs.
 	var mErr multierror.Error
 	for _, name := range args.Names {
-		regionsWithNonTerminal, regionsWithNodes, err := n.nodePoolRegionsInUse(args.AuthToken, name)
+		hasNonTerminal, hasNodes, err := n.nodePoolInUse(name)
 		if err != nil {
 			_ = multierror.Append(&mErr, err)
+			continue
 		}
-		if len(regionsWithNonTerminal) != 0 {
-			_ = multierror.Append(&mErr, fmt.Errorf(
-				"node pool %q has non-terminal jobs in regions: %v", name, regionsWithNonTerminal))
+		if hasNonTerminal {
+			_ = multierror.Append(&mErr, fmt.Errorf("node pool %q has non-terminal jobs", name))
 		}
-		if len(regionsWithNodes) != 0 {
-			_ = multierror.Append(&mErr, fmt.Errorf(
-				"node pool %q has nodes in regions: %v", name, regionsWithNodes))
+		if hasNodes {
+			_ = multierror.Append(&mErr, fmt.Errorf("node pool %q has nodes", name))
 		}
 	}
 
@@ -305,81 +302,29 @@ func (n *NodePool) DeleteNodePools(args *structs.NodePoolDeleteRequest, reply *s
 	return nil
 }
 
-// nodePoolRegionsInUse returns a list of regions where the node pool is still
-// in use for non-terminal jobs, and a list of regions where it is in use by
-// nodes. On an error both lists hold the regions found so far, in that order.
-func (n *NodePool) nodePoolRegionsInUse(token, poolName string) ([]string, []string, error) {
-	regions := n.srv.Regions()
-	thisRegion := n.srv.Region()
-	hasNodes := make([]string, 0, len(regions))
-	hasNonTerminal := make([]string, 0, len(regions))
-
-	// Check if the pool in use in this region
+// nodePoolInUse reports whether the node pool is still in use by
+// non-terminal jobs, and whether it is in use by nodes.
+func (n *NodePool) nodePoolInUse(poolName string) (hasNonTerminal, hasNodes bool, err error) {
 	snap, err := n.srv.State().Snapshot()
 	if err != nil {
-		return nil, nil, err
+		return false, false, err
 	}
 	iter, err := snap.NodesByNodePool(nil, poolName)
 	if err != nil {
-		return nil, nil, err
+		return false, false, err
 	}
-	found := iter.Next()
-	if found != nil {
-		hasNodes = append(hasNodes, thisRegion)
-	}
+	hasNodes = iter.Next() != nil
+
 	iter, err = snap.JobsByPool(nil, poolName)
 	if err != nil {
-		return nil, nil, err
+		return false, false, err
 	}
 	for raw := iter.Next(); raw != nil; raw = iter.Next() {
 		job := raw.(*structs.Job)
 		if job.Status != structs.JobStatusDead {
-			hasNonTerminal = append(hasNonTerminal, thisRegion)
+			hasNonTerminal = true
 			break
 		}
-	}
-
-	for _, region := range regions {
-		if region == thisRegion {
-			continue
-		}
-
-		nodesReq := &structs.NodePoolNodesRequest{
-			Name: poolName,
-			QueryOptions: structs.QueryOptions{
-				Region:    region,
-				AuthToken: token,
-				PerPage:   1, // we only care if there are any
-			},
-		}
-		var nodesResp structs.NodePoolNodesResponse
-		err := n.srv.RPC("NodePool.ListNodes", nodesReq, &nodesResp)
-		if err != nil {
-			return hasNonTerminal, hasNodes, err
-		}
-		if len(nodesResp.Nodes) != 0 {
-			hasNodes = append(hasNodes, region)
-		}
-
-		jobsReq := &structs.NodePoolJobsRequest{
-			Name: poolName,
-			QueryOptions: structs.QueryOptions{
-				Region:    region,
-				AuthToken: token,
-				PerPage:   1, // we only care if there are any
-				Filter:    `Status != "dead"`,
-			},
-		}
-		var jobsResp structs.NodePoolJobsResponse
-		err = n.srv.RPC("NodePool.ListJobs", jobsReq, &jobsResp)
-		if err != nil {
-			return hasNonTerminal, hasNodes, err
-		}
-
-		if len(jobsResp.Jobs) != 0 {
-			hasNonTerminal = append(hasNonTerminal, region)
-		}
-
 	}
 
 	return hasNonTerminal, hasNodes, nil

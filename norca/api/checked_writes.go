@@ -16,9 +16,8 @@ import (
 // Index 0 creates a resource that must not exist yet; any other index writes
 // only while the stored resource still has it. A write that fails the check
 // writes nothing and returns an error wrapping ErrIndexConflict: read the
-// resource again and decide. Namespaces, quotas, ACL policies and ACL roles
-// are written in the authoritative region, so the index is the one it
-// reports; network policies are regional.
+// resource again and decide. Every resource is written in its region, so the
+// index is the one the region reports.
 
 // ErrIndexConflict is wrapped by the errors of checked writes that failed
 // because the resource was created or changed since it was read (409

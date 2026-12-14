@@ -1,10 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Norca contributors
 # SPDX-License-Identifier: MPL-2.0
 
-# Region eu-1, the authoritative region of the federation: ACL policies and
-# tokens, namespaces and quotas are written here and replicated to the
-# other regions. Install as /etc/norca.d/region.hcl on the three nodes of
-# eu-1, next to norca.hcl and node.hcl of 03-three-node; the agent loads the
+# Region eu-1. Every region is on its own: its ACL policies and tokens,
+# namespaces and quotas are written in it. Install as /etc/norca.d/region.hcl
+# on the three nodes of eu-1, next to norca.hcl and node.hcl of 03-three-node; the agent loads the
 # files in lexical order, so this file overrides norca.hcl. Set it before
 # the first start: the region of a server can't be changed later.
 region = "eu-1"
@@ -16,16 +15,15 @@ tls {
 }
 
 server {
-  authoritative_region = "eu-1"
-
   # The servers of all regions share one gossip pool: use the same encrypt
   # key in every region (norca.hcl).
 
-  # The trust domain of native mTLS defaults to "<authoritative region>.norca",
-  # so all regions share it; federation copies the CAs of the other regions
-  # into the trust bundle of this one (the default).
+  # The trust domain of native mTLS defaults to "<region>.norca"; the
+  # regions set the same one to share it. Federation copies the CAs of the
+  # other regions into the trust bundle of this one (the default).
   mtls {
-    federation = true
+    trust_domain = "eu.norca"
+    federation   = true
   }
 
   # The default overflow fraction of discovery blocks is a setting of each

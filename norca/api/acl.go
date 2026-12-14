@@ -545,7 +545,6 @@ type ACLToken struct {
 	// will inherit the permissions of all policies detailed within the role.
 	Roles []*ACLTokenRoleLink
 
-	Global     bool
 	CreateTime time.Time
 
 	// ExpirationTime represents the point after which a token should be
@@ -630,7 +629,6 @@ type ACLTokenListStub struct {
 	Type       string
 	Policies   []string
 	Roles      []*ACLTokenRoleLink
-	Global     bool
 	CreateTime time.Time
 
 	// ExpirationTime represents the point after which a token should be
@@ -749,10 +747,8 @@ type ACLAuthMethod struct {
 	// convenience.
 	Type string
 
-	// Defines whether the auth-method creates a local or global token when
-	// performing SSO login. This should be set to either "local" or "global"
-	// and the API contains ACLAuthMethodTokenLocalityLocal and
-	// ACLAuthMethodTokenLocalityGlobal for convenience.
+	// TokenLocality is always ACLAuthMethodTokenLocalityLocal: the tokens
+	// of an SSO login are tokens of the region.
 	TokenLocality string
 
 	// MaxTokenTTL is the maximum life of a token created by this method.
@@ -956,14 +952,10 @@ type ACLAuthMethodListStub struct {
 }
 
 const (
-	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality that
-	// will generate ACL tokens which can only be used on the local cluster the
-	// request was made.
+	// ACLAuthMethodTokenLocalityLocal is the ACLAuthMethod.TokenLocality of
+	// every auth method: its ACL tokens can only be used in the region the
+	// login was made in.
 	ACLAuthMethodTokenLocalityLocal = "local"
-
-	// ACLAuthMethodTokenLocalityGlobal is the ACLAuthMethod.TokenLocality that
-	// will generate ACL tokens which can be used on all federated clusters.
-	ACLAuthMethodTokenLocalityGlobal = "global"
 
 	// ACLAuthMethodTypeOIDC the ACLAuthMethod.Type and represents an
 	// auth-method which uses the OIDC protocol.

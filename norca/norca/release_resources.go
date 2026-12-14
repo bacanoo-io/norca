@@ -800,7 +800,7 @@ func (op *releaseOp) deleteResourceAt(ref *structs.ReleaseResourceRef, index *ui
 		}, &generic)
 	case structs.ReleaseResourceNodePool:
 		// The endpoint refuses a pool that has nodes or jobs that are not
-		// dead, in any region: the deletion fails with its message, and the
+		// dead: the deletion fails with its message, and the
 		// release keeps the pool. A pool leaves a release only after its
 		// nodes and jobs left the pool.
 		if isBuiltInNodePool(ref) {

@@ -627,19 +627,19 @@ func TestACLAuthMethods(t *testing.T) {
 	must.Eq(t, authMethod.TokenLocality, aclAuthMethodReadResp.TokenLocality)
 	must.Eq(t, authMethod.Type, aclAuthMethodReadResp.Type)
 
-	// Update the auth-method token locality.
-	authMethod.TokenLocality = ACLAuthMethodTokenLocalityGlobal
+	// Update the auth-method max token TTL.
+	authMethod.MaxTokenTTL = 30 * time.Minute
 	_, writeMeta, err = testClient.ACLAuthMethods().Update(&authMethod, nil)
 	must.NoError(t, err)
 	assertWriteMeta(t, writeMeta)
 
-	// Re-read the auth-method and check the locality.
+	// Re-read the auth-method and check the TTL.
 	aclAuthMethodReadResp, queryMeta, err = testClient.ACLAuthMethods().Get(authMethod.Name, nil)
 	must.NoError(t, err)
 	assertQueryMeta(t, queryMeta)
 	must.NotNil(t, aclAuthMethodReadResp)
 	must.Eq(t, authMethod.Name, aclAuthMethodReadResp.Name)
-	must.Eq(t, authMethod.TokenLocality, aclAuthMethodReadResp.TokenLocality)
+	must.Eq(t, authMethod.MaxTokenTTL, aclAuthMethodReadResp.MaxTokenTTL)
 
 	// Delete the role.
 	writeMeta, err = testClient.ACLAuthMethods().Delete(authMethod.Name, nil)
@@ -662,7 +662,7 @@ func TestACLBindingRules(t *testing.T) {
 	aclAuthMethod := ACLAuthMethod{
 		Name:          "auth0",
 		Type:          ACLAuthMethodTypeOIDC,
-		TokenLocality: ACLAuthMethodTokenLocalityGlobal,
+		TokenLocality: ACLAuthMethodTokenLocalityLocal,
 		MaxTokenTTL:   10 * time.Hour,
 		Default:       true,
 	}

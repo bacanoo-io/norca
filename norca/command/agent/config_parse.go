@@ -6,10 +6,13 @@ package agent
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	client "github.com/bacanoo-io/norca/norca/client/config"
@@ -208,7 +211,27 @@ func convertDurations(xs []durationConversionMap) error {
 	return nil
 }
 
+// errAuthoritativeRegion refuses the authoritative_region of a server: every
+// region is on its own.
+var errAuthoritativeRegion = errors.New("authoritative_region is no longer supported: " +
+	"every region is on its own; configure the regions with one GitOps repository and " +
+	"regions/<region>.vars.hcl")
+
+// namesAuthoritativeRegion reports whether the unexpected keys hold
+// authoritative_region.
+func namesAuthoritativeRegion(keys []string) bool {
+	return slices.ContainsFunc(keys, func(k string) bool {
+		return strings.EqualFold(k, "authoritative_region")
+	})
+}
+
 func extraKeys(c *Config) error {
+	// A server with an authoritative region is refused with the way to
+	// configure the regions, not as an unknown key.
+	if namesAuthoritativeRegion(c.Server.ExtraKeysHCL) || namesAuthoritativeRegion(c.ExtraKeysHCL) {
+		return errAuthoritativeRegion
+	}
+
 	// hcl leaves behind extra keys when parsing JSON. These keys
 	// are kept on the top level, taken from slices or the keys of
 	// structs contained in slices. Clean up before looking for

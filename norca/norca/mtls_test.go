@@ -387,8 +387,9 @@ func TestMTLS_Federation(t *testing.T) {
 
 	r1 := waitForMTLSRoot(t, s1)
 	r2 := waitForMTLSRoot(t, s2)
-	must.Eq(t, "global.norca", r1.TrustDomain)
-	must.Eq(t, r1.TrustDomain, r2.TrustDomain)
+	// The trust domain of a region comes from its own name.
+	must.Eq(t, "eu.norca", r1.TrustDomain)
+	must.Eq(t, "us.norca", r2.TrustDomain)
 
 	// Each region trusts the CA of the other.
 	hasRoot := func(srv *Server, id string) func() bool {

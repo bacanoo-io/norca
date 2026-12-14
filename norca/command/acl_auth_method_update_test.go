@@ -80,7 +80,7 @@ func TestACLAuthMethodUpdateCommand_Run(t *testing.T) {
 
 	// Update the token locality
 	code = cmd.Run([]string{
-		"-address=" + url, "-token=" + rootACLToken.SecretID, "-token-locality=global", method.Name})
+		"-address=" + url, "-token=" + rootACLToken.SecretID, "-token-locality=local", method.Name})
 	must.Zero(t, code)
 	s := ui.OutputWriter.String()
 	must.StrContains(t, s, method.Name)

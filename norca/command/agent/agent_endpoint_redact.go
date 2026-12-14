@@ -15,7 +15,7 @@ const redactedValue = "<redacted>"
 
 // redactNorcaConfig removes the secrets of the Norca configuration blocks
 // from a copy of the agent configuration before the agent self endpoint
-// returns it, like the Vault, Consul and replication tokens above it.
+// returns it, like the Vault and Consul tokens above it.
 func redactNorcaConfig(c *Config) {
 	if c == nil {
 		return

@@ -78,12 +78,11 @@ func NewACLEndpoint(srv *Server, ctx *RPCContext) *ACL {
 
 // UpsertPolicies is used to create or update a set of policies
 func (a *ACL) UpsertPolicies(args *structs.ACLPolicyUpsertRequest, reply *structs.GenericResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
 	authErr := a.srv.Authenticate(a.ctx, args)
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	if done, err := a.srv.forward("ACL.UpsertPolicies", args, args, reply); done {
 		return err
@@ -132,12 +131,11 @@ func (a *ACL) UpsertPolicies(args *structs.ACLPolicyUpsertRequest, reply *struct
 
 // DeletePolicies is used to delete policies
 func (a *ACL) DeletePolicies(args *structs.ACLPolicyDeleteRequest, reply *structs.GenericResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
 	authErr := a.srv.Authenticate(a.ctx, args)
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	if done, err := a.srv.forward("ACL.DeletePolicies", args, args, reply); done {
 		return err
@@ -409,11 +407,11 @@ func (a *ACL) GetPolicies(args *structs.ACLPolicySetRequest, reply *structs.ACLP
 			reply.Policies = make(map[string]*structs.ACLPolicy)
 
 			// Look for the policy and check whether the caller has the
-			// permission to view it. This endpoint is used by the replication
-			// process, or Nomad clients looking up a callers policies. It is
-			// therefore safe, to perform auth checks here and ensures we do
-			// not return erroneous permission denied errors when a caller uses
-			// a token with dangling policies.
+			// permission to view it. This endpoint is used by Nomad clients
+			// looking up a callers policies. It is therefore safe, to perform
+			// auth checks here and ensures we do not return erroneous
+			// permission denied errors when a caller uses a token with
+			// dangling policies.
 			for _, policyName := range args.Names {
 				out, err := state.ACLPolicyByName(ws, policyName)
 				if err != nil {
@@ -484,11 +482,10 @@ func (a *ACL) GetClaimPolicies(args *structs.GenericRequest, reply *structs.ACLP
 
 // Bootstrap is used to bootstrap the initial token
 func (a *ACL) Bootstrap(args *structs.ACLTokenBootstrapRequest, reply *structs.ACLTokenUpsertResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	args.Region = a.srv.config.AuthoritativeRegion
 	providedTokenID := args.BootstrapSecret
 
 	// note: we're intentionally throwing away any auth error here and only
@@ -528,13 +525,12 @@ func (a *ACL) Bootstrap(args *structs.ACLTokenBootstrapRequest, reply *structs.A
 		args.ResetIndex = resetIdx
 	}
 
-	// Create a new global management token, override any parameter
+	// Create a new management token, override any parameter
 	args.Token = &structs.ACLToken{
 		AccessorID: uuid.Generate(),
 		SecretID:   uuid.Generate(),
 		Name:       "Bootstrap Token",
 		Type:       structs.ACLManagementToken,
-		Global:     true,
 		CreateTime: time.Now().UTC(),
 	}
 
@@ -600,7 +596,7 @@ func (a *ACL) fileBootstrapResetIndex() uint64 {
 
 // UpsertTokens is used to create or update a set of tokens
 func (a *ACL) UpsertTokens(args *structs.ACLTokenUpsertRequest, reply *structs.ACLTokenUpsertResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
@@ -608,29 +604,6 @@ func (a *ACL) UpsertTokens(args *structs.ACLTokenUpsertRequest, reply *structs.A
 	// Validate non-zero set of tokens
 	if len(args.Tokens) == 0 {
 		return structs.NewErrRPCCoded(http.StatusBadRequest, "must specify as least one token")
-	}
-
-	// Force the request to the authoritative region if we are creating global tokens
-	hasGlobal := false
-	allGlobal := true
-	for _, token := range args.Tokens {
-		if token.Global {
-			hasGlobal = true
-		} else {
-			allGlobal = false
-		}
-	}
-
-	// Disallow mixed requests with global and non-global tokens since we forward
-	// the entire request as a single batch.
-	if hasGlobal {
-		if !allGlobal {
-			return structs.NewErrRPCCoded(http.StatusBadRequest,
-				"cannot upsert mixed global and non-global tokens")
-		}
-
-		// Force the request to the authoritative region if it has global
-		args.Region = a.srv.config.AuthoritativeRegion
 	}
 
 	if done, err := a.srv.forward(structs.ACLUpsertTokensRPCMethod, args, args, reply); done {
@@ -777,7 +750,7 @@ func (a *ACL) upsertTokens(
 
 // DeleteTokens is used to delete tokens
 func (a *ACL) DeleteTokens(args *structs.ACLTokenDeleteRequest, reply *structs.GenericResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
@@ -809,9 +782,7 @@ func (a *ACL) DeleteTokens(args *structs.ACLTokenDeleteRequest, reply *structs.G
 		return err
 	}
 
-	// Determine if we are deleting local or global tokens
-	hasGlobal := false
-	allGlobal := true
+	// Refuse the deletion of tokens that do not exist
 	nonexistentTokens := make([]string, 0)
 	for _, accessor := range args.AccessorIDs {
 		token, err := state.ACLTokenByAccessorID(nil, accessor)
@@ -820,32 +791,11 @@ func (a *ACL) DeleteTokens(args *structs.ACLTokenDeleteRequest, reply *structs.G
 		}
 		if token == nil {
 			nonexistentTokens = append(nonexistentTokens, accessor)
-			continue
-		}
-		if token.Global {
-			hasGlobal = true
-		} else {
-			allGlobal = false
 		}
 	}
 
 	if len(nonexistentTokens) != 0 {
 		return structs.NewErrRPCCodedf(400, "Cannot delete nonexistent tokens: %v", strings.Join(nonexistentTokens, ", "))
-	}
-
-	// Disallow mixed requests with global and non-global tokens since we forward
-	// the entire request as a single batch.
-	if hasGlobal {
-		if !allGlobal {
-			return structs.NewErrRPCCoded(400, "cannot delete mixed global and non-global tokens")
-		}
-
-		// Force the request to the authoritative region if it has global
-		if a.srv.config.Region != a.srv.config.AuthoritativeRegion {
-			args.Region = a.srv.config.AuthoritativeRegion
-			_, err := a.srv.forward("ACL.DeleteTokens", args, args, reply)
-			return err
-		}
 	}
 
 	// Update via Raft
@@ -894,11 +844,6 @@ func (a *ACL) ListTokens(args *structs.ACLTokenListRequest, reply *structs.ACLTo
 
 			if prefix := args.QueryOptions.Prefix; prefix != "" {
 				iter, err = state.ACLTokenByAccessorIDPrefix(ws, prefix, sort)
-				opts = paginator.StructsTokenizerOptions{
-					WithID: true,
-				}
-			} else if args.GlobalOnly {
-				iter, err = state.ACLTokensByGlobal(ws, true, sort)
 				opts = paginator.StructsTokenizerOptions{
 					WithID: true,
 				}
@@ -1009,58 +954,6 @@ func (a *ACL) GetToken(args *structs.ACLTokenSpecificRequest, reply *structs.Sin
 				}
 				reply.Index = index
 			}
-			return nil
-		}}
-	return a.srv.blockingRPC(&opts)
-}
-
-// GetTokens is used to get a set of token
-func (a *ACL) GetTokens(args *structs.ACLTokenSetRequest, reply *structs.ACLTokenSetResponse) error {
-	if !a.srv.config.ACLEnabled {
-		return aclDisabled
-	}
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward("ACL.GetTokens", args, args, reply); done {
-		return err
-	}
-	a.srv.MeasureRPCRate("acl", structs.RateMetricList, args)
-	if authErr != nil {
-		return authErr
-	}
-	defer metrics.MeasureSince([]string{"server", "acl", "get_tokens"}, time.Now())
-
-	// Check management level permissions
-	if acl, err := a.srv.ResolveACL(args); err != nil {
-		return err
-	} else if acl == nil || !acl.IsManagement() {
-		return structs.ErrPermissionDenied
-	}
-
-	// Setup the blocking query
-	opts := blockingOptions{
-		queryOpts: &args.QueryOptions,
-		queryMeta: &reply.QueryMeta,
-		run: func(ws memdb.WatchSet, state *state.StateStore) error {
-			// Setup the output
-			reply.Tokens = make(map[string]*structs.ACLToken, len(args.AccessorIDS))
-
-			// Look for the token
-			for _, accessor := range args.AccessorIDS {
-				out, err := state.ACLTokenByAccessorID(ws, accessor)
-				if err != nil {
-					return err
-				}
-				if out != nil {
-					reply.Tokens[out.AccessorID] = out
-				}
-			}
-
-			// Use the last index that affected the token table
-			index, err := state.Index("acl_token")
-			if err != nil {
-				return err
-			}
-			reply.Index = index
 			return nil
 		}}
 	return a.srv.blockingRPC(&opts)
@@ -1279,9 +1172,6 @@ func (a *ACL) UpsertRoles(
 		return aclDisabled
 	}
 	authErr := a.srv.Authenticate(a.ctx, args)
-	// This endpoint always forwards to the authoritative region as ACL roles
-	// are global.
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	if done, err := a.srv.forward(structs.ACLUpsertRolesRPCMethod, args, args, reply); done {
 		return err
@@ -1428,10 +1318,6 @@ func (a *ACL) DeleteRolesByID(
 
 	authErr := a.srv.Authenticate(a.ctx, args)
 
-	// This endpoint always forwards to the authoritative region as ACL roles
-	// are global.
-	args.Region = a.srv.config.AuthoritativeRegion
-
 	if done, err := a.srv.forward(structs.ACLDeleteRolesByIDRPCMethod, args, args, reply); done {
 		return err
 	}
@@ -1567,13 +1453,11 @@ func (a *ACL) ListRoles(
 }
 
 // GetRolesByID is used to get a set of ACL Roles as defined by their ID. This
-// endpoint is used by the replication process and Nomad agent client token
-// resolution.
+// endpoint is used by the Nomad agent client token resolution.
 func (a *ACL) GetRolesByID(args *structs.ACLRolesByIDRequest, reply *structs.ACLRolesByIDResponse) error {
 
-	// This endpoint is only used by the replication process which is only
-	// running on ACL enabled clusters, so this check should never be
-	// triggered.
+	// This endpoint is only used by the clients of ACL enabled clusters, so
+	// this check should never be triggered.
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
@@ -1865,13 +1749,11 @@ func (a *ACL) policyNamesFromRoleLinks(roleLinks []*structs.ACLTokenRoleLink) (*
 func (a *ACL) UpsertAuthMethods(
 	args *structs.ACLAuthMethodUpsertRequest,
 	reply *structs.ACLAuthMethodUpsertResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the
-	// authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
 	authErr := a.srv.Authenticate(a.ctx, args)
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	if done, err := a.srv.forward(structs.ACLUpsertAuthMethodsRPCMethod, args, args, reply); done {
 		return err
@@ -1967,12 +1849,10 @@ func (a *ACL) UpsertAuthMethods(
 func (a *ACL) DeleteAuthMethods(
 	args *structs.ACLAuthMethodDeleteRequest,
 	reply *structs.ACLAuthMethodDeleteResponse) error {
-	// Ensure ACLs are enabled, and always flow modification requests to the
-	// authoritative region
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	authErr := a.srv.Authenticate(a.ctx, args)
 	if done, err := a.srv.forward(
@@ -2122,60 +2002,6 @@ func (a *ACL) GetAuthMethod(
 	})
 }
 
-// GetAuthMethods is used to get a set of auth methods
-func (a *ACL) GetAuthMethods(
-	args *structs.ACLAuthMethodsGetRequest,
-	reply *structs.ACLAuthMethodsGetResponse) error {
-	if !a.srv.config.ACLEnabled {
-		return aclDisabled
-	}
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward(
-		structs.ACLGetAuthMethodsRPCMethod, args, args, reply); done {
-		return err
-	}
-	a.srv.MeasureRPCRate("acl", structs.RateMetricList, args)
-	if authErr != nil {
-		return structs.ErrPermissionDenied
-	}
-	defer metrics.MeasureSince([]string{"server", "acl", "get_auth_methods"}, time.Now())
-
-	// allow only management token holders to query this endpoint
-	token := args.GetIdentity().GetACLToken()
-	if token == nil {
-		return structs.ErrTokenNotFound
-	}
-	if token.Type != structs.ACLManagementToken {
-		return structs.ErrPermissionDenied
-	}
-
-	// Setup the blocking query
-	return a.srv.blockingRPC(&blockingOptions{
-		queryOpts: &args.QueryOptions,
-		queryMeta: &reply.QueryMeta,
-		run: func(ws memdb.WatchSet, statestore *state.StateStore) error {
-			// Setup the output
-			reply.AuthMethods = make(map[string]*structs.ACLAuthMethod, len(args.Names))
-
-			// Look for the auth method
-			for _, methodName := range args.Names {
-				out, err := statestore.GetACLAuthMethodByName(ws, methodName)
-				if err != nil {
-					return err
-				}
-				if out != nil {
-					reply.AuthMethods[methodName] = out
-				}
-			}
-
-			// Use the index table to populate the query meta
-			return a.srv.setReplyQueryMeta(
-				statestore, state.TableACLAuthMethods, &reply.QueryMeta,
-			)
-		}},
-	)
-}
-
 // WhoAmI is a RPC for debugging authentication. This endpoint returns the same
 // AuthenticatedIdentity that will be used by RPC handlers, but unlike other
 // endpoints will try to authenticate workload identities even if ACLs are
@@ -2212,12 +2038,10 @@ func (a *ACL) WhoAmI(args *structs.GenericRequest, reply *structs.ACLWhoAmIRespo
 func (a *ACL) UpsertBindingRules(
 	args *structs.ACLBindingRulesUpsertRequest, reply *structs.ACLBindingRulesUpsertResponse) error {
 
-	// Ensure ACLs are enabled, and always flow modification requests to the
-	// authoritative region.
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	authErr := a.srv.Authenticate(a.ctx, args)
 	if done, err := a.srv.forward(structs.ACLUpsertBindingRulesRPCMethod, args, args, reply); done {
@@ -2339,12 +2163,10 @@ func (a *ACL) UpsertBindingRules(
 func (a *ACL) DeleteBindingRules(
 	args *structs.ACLBindingRulesDeleteRequest, reply *structs.ACLBindingRulesDeleteResponse) error {
 
-	// Ensure ACLs are enabled, and always flow modification requests to the
-	// authoritative region.
+	// Ensure ACLs are enabled
 	if !a.srv.config.ACLEnabled {
 		return aclDisabled
 	}
-	args.Region = a.srv.config.AuthoritativeRegion
 
 	authErr := a.srv.Authenticate(a.ctx, args)
 	if done, err := a.srv.forward(structs.ACLDeleteBindingRulesRPCMethod, args, args, reply); done {
@@ -2441,64 +2263,6 @@ func (a *ACL) ListBindingRules(
 	})
 }
 
-// GetBindingRules is used to query for a set of ACL binding rules. This
-// endpoint is used for replication purposes and is not exposed via the HTTP
-// API.
-func (a *ACL) GetBindingRules(
-	args *structs.ACLBindingRulesRequest, reply *structs.ACLBindingRulesResponse) error {
-
-	// This endpoint is only used by the replication process which is only
-	// running on ACL enabled clusters, so this check should never be
-	// triggered.
-	if !a.srv.config.ACLEnabled {
-		return aclDisabled
-	}
-
-	authErr := a.srv.Authenticate(a.ctx, args)
-	if done, err := a.srv.forward(structs.ACLGetBindingRulesRPCMethod, args, args, reply); done {
-		return err
-	}
-	a.srv.MeasureRPCRate("acl", structs.RateMetricRead, args)
-	if authErr != nil {
-		return structs.ErrPermissionDenied
-	}
-	defer metrics.MeasureSince([]string{"server", "acl", "get_rules"}, time.Now())
-
-	// Check management level permissions.
-	if acl, err := a.srv.ResolveACL(args); err != nil {
-		return err
-	} else if acl == nil || !acl.IsManagement() {
-		return structs.ErrPermissionDenied
-	}
-
-	// Set up and return the blocking query
-	return a.srv.blockingRPC(&blockingOptions{
-		queryOpts: &args.QueryOptions,
-		queryMeta: &reply.QueryMeta,
-		run: func(ws memdb.WatchSet, stateStore *state.StateStore) error {
-
-			// Instantiate the output map to the correct maximum length.
-			reply.ACLBindingRules = make(map[string]*structs.ACLBindingRule, len(args.ACLBindingRuleIDs))
-
-			// Look for the ACL role and add this to our mapping if we have
-			// found it.
-			for _, bindingRuleID := range args.ACLBindingRuleIDs {
-				out, err := stateStore.GetACLBindingRule(ws, bindingRuleID)
-				if err != nil {
-					return err
-				}
-				if out != nil {
-					reply.ACLBindingRules[out.ID] = out
-				}
-			}
-
-			// Use the index table to populate the query meta as we have no way
-			// of tracking the max index on deletes.
-			return a.srv.setReplyQueryMeta(stateStore, state.TableACLBindingRules, &reply.QueryMeta)
-		},
-	})
-}
-
 // GetBindingRule is used to retrieve a single ACL binding rule as defined by
 // its ID.
 func (a *ACL) GetBindingRule(
@@ -2575,10 +2339,6 @@ func (a *ACL) OIDCAuthURL(args *structs.ACLOIDCAuthURLRequest, reply *structs.AC
 		return err
 	}
 
-	// There is not a perfect place to run this defer since we potentially
-	// forward twice. It is likely there will be two distinct patterns to this
-	// timing in clusters that utilise a mixture of local and global with
-	// methods.
 	defer metrics.MeasureSince([]string{"server", "acl", "oidc_auth_url"}, time.Now())
 
 	// Validate the request arguments to ensure it contains all the data it
@@ -2606,15 +2366,6 @@ func (a *ACL) OIDCAuthURL(args *structs.ACLOIDCAuthURLRequest, reply *structs.AC
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth-method %q not found", args.AuthMethodName)
 	}
 
-	// If the authentication method generates global ACL tokens, we need to
-	// forward the request onto the authoritative regional leader.
-	if authMethod.TokenLocalityIsGlobal() {
-		args.Region = a.srv.config.AuthoritativeRegion
-
-		if done, err := a.srv.forward(structs.ACLOIDCAuthURLRPCMethod, args, args, reply); done {
-			return err
-		}
-	}
 
 	// Generate our OIDC request.
 	oidcReqOpts := []capOIDC.Option{
@@ -2674,10 +2425,6 @@ func (a *ACL) OIDCCompleteAuth(
 		return err
 	}
 
-	// There is not a perfect place to run this defer since we potentially
-	// forward twice. It is likely there will be two distinct patterns to this
-	// timing in clusters that utilise a mixture of local and global with
-	// methods.
 	defer metrics.MeasureSince([]string{"server", "acl", "oidc_complete_auth"}, time.Now())
 
 	// Validate the request arguments to ensure it contains all the data it
@@ -2705,15 +2452,6 @@ func (a *ACL) OIDCCompleteAuth(
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth-method %q not found", args.AuthMethodName)
 	}
 
-	// If the authentication method generates global ACL tokens, we need to
-	// forward the request onto the authoritative regional leader.
-	if authMethod.TokenLocalityIsGlobal() {
-		args.Region = a.srv.config.AuthoritativeRegion
-
-		if done, err := a.srv.forward(structs.ACLOIDCCompleteAuthRPCMethod, args, args, reply); done {
-			return err
-		}
-	}
 
 	// Use the cache to provide us with an OIDC provider for the auth method
 	// that was resolved from state.
@@ -2794,7 +2532,6 @@ func (a *ACL) OIDCCompleteAuth(
 	// least a separate function.
 	token := structs.ACLToken{
 		Name:          "OIDC-" + authMethod.Name,
-		Global:        authMethod.TokenLocalityIsGlobal(),
 		ExpirationTTL: authMethod.MaxTokenTTL,
 	}
 
@@ -2881,15 +2618,6 @@ func (a *ACL) Login(args *structs.ACLLoginRequest, reply *structs.ACLLoginRespon
 		)
 	}
 
-	// If the authentication method generates global ACL tokens, we need to
-	// forward the request onto the authoritative regional leader.
-	if authMethod.TokenLocalityIsGlobal() {
-		args.Region = a.srv.config.AuthoritativeRegion
-
-		if done, err := a.srv.forward(structs.ACLLoginRPCMethod, args, args, reply); done {
-			return err
-		}
-	}
 
 	// Generate a context with a deadline. This is used when making remote HTTP
 	// requests.
@@ -2942,7 +2670,6 @@ func (a *ACL) Login(args *structs.ACLLoginRequest, reply *structs.ACLLoginRespon
 	// least a separate function.
 	token := structs.ACLToken{
 		Name:          "JWT-" + authMethod.Name,
-		Global:        authMethod.TokenLocalityIsGlobal(),
 		ExpirationTTL: authMethod.MaxTokenTTL,
 	}
 

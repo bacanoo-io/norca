@@ -79,11 +79,6 @@ type serverSecrets struct {
 	// auditFile is the audit file, if configured.
 	auditFile *secretstore.AuditFile
 
-	// replicaKeys caches, in the authoritative region, the replication
-	// public keys of the other regions by region.
-	replicaKeysLock sync.Mutex
-	replicaKeys     map[string]*secretReplicaPublicKey
-
 	// operators bounds the calls to the operators of the engines,
 	// operatorCert is the client certificate of the leader in those calls.
 	operators    operatorSlots
@@ -147,8 +142,6 @@ func secretCodedError(err error) error {
 		return nil
 	case errors.Is(err, structs.ErrSecretConflict):
 		return structs.NewErrRPCCoded(http.StatusConflict, structs.ErrSecretConflict.Error())
-	case errors.Is(err, structs.ErrSecretReplicaConflict):
-		return structs.NewErrRPCCoded(http.StatusConflict, structs.ErrSecretReplicaConflict.Error())
 	case errors.Is(err, structs.ErrSecretNotFound), errors.Is(err, kv.ErrSecretNotFound):
 		return structs.NewErrRPCCoded(http.StatusNotFound, structs.ErrSecretNotFound.Error())
 	case errors.Is(err, kv.ErrVersionNotFound):
@@ -371,9 +364,6 @@ func (s *Server) secretWrite(args *secretWrite) (*structs.Secret, uint64, error)
 	if err != nil {
 		return nil, 0, err
 	}
-	if err := s.secretReplicaReadOnly(existing); err != nil {
-		return nil, 0, err
-	}
 	if err := checkSecretIndex(existing, args.checkIndex); err != nil {
 		return nil, 0, err
 	}
@@ -391,10 +381,6 @@ func (s *Server) secretWrite(args *secretWrite) (*structs.Secret, uint64, error)
 		meta = *args.metaIfNew.Copy()
 	}
 	meta.Canonicalize()
-	if meta.Replicate && !s.secretsAuthoritative() {
-		return nil, 0, structs.NewErrRPCCodedf(http.StatusBadRequest,
-			"replicate can only be set in the authoritative region %q", s.config.AuthoritativeRegion)
-	}
 
 	ctx, batch := secretstore.WithBatch(context.Background())
 	b := c.Barrier()
@@ -463,9 +449,6 @@ func (s *Server) secretVersionsOp(op string, args *structs.SecretVersionsRequest
 	}
 	if existing == nil {
 		return nil, 0, structs.ErrSecretNotFound
-	}
-	if err := s.secretReplicaReadOnly(existing); err != nil {
-		return nil, 0, err
 	}
 	if err := checkSecretIndex(existing, args.CheckIndex); err != nil {
 		return nil, 0, err

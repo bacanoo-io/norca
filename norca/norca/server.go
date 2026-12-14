@@ -2349,12 +2349,6 @@ func (s *Server) GetConfig() *Config {
 	return s.config
 }
 
-// ReplicationToken returns the token used for replication. We use a method to support
-// dynamic reloading of this value later.
-func (s *Server) ReplicationToken() string {
-	return s.config.ReplicationToken
-}
-
 // ClusterID returns the unique ID for this cluster.
 //
 // Any Nomad server agent may call this method to get at the ID.

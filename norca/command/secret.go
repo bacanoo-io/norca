@@ -137,13 +137,9 @@ func formatSecretMetadata(s *api.Secret) string {
 		fmt.Sprintf("Rotate Every|%s", rotate),
 		fmt.Sprintf("Rotate Job|%s", rotateJob),
 		fmt.Sprintf("Max Versions|%d", s.MaxVersions),
-		fmt.Sprintf("Replicate|%t", s.Replicate),
 		fmt.Sprintf("Create Time|%s", formatUnixNanoTime(s.CreateTime)),
 		fmt.Sprintf("Modify Time|%s", formatUnixNanoTime(s.ModifyTime)),
 		fmt.Sprintf("Modify Index|%d", s.ModifyIndex),
-	}
-	if s.Replica != nil {
-		out = append(out, fmt.Sprintf("Replicated From|%s (read-only replica)", s.Replica.Region))
 	}
 	return formatKV(out)
 }

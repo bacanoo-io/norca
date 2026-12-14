@@ -59,8 +59,7 @@ type NodePool struct {
 	// node pool.
 	SchedulerConfiguration *NodePoolSchedulerConfiguration
 
-	// Hash is the hash of the node pool which is used to efficiently diff when
-	// we replicate pools across regions.
+	// Hash is the hash of the node pool.
 	Hash []byte
 
 	// Raft indexes.

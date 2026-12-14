@@ -154,7 +154,7 @@ type QuotaLimit struct {
 	// fully disallowed.
 	Allocations *int `mapstructure:"allocations" hcl:"allocations,optional"`
 
-	// Hash is the hash of the object and is used to make replication efficient.
+	// Hash is the hash of the specification.
 	Hash []byte
 }
 

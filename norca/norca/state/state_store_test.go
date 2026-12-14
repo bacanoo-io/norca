@@ -9632,58 +9632,6 @@ func TestStateStore_ACLTokenByAccessorIDPrefix(t *testing.T) {
 	})
 }
 
-func TestStateStore_ACLTokensByGlobal(t *testing.T) {
-	ci.Parallel(t)
-
-	state := testStateStore(t)
-	tk1 := mock.ACLToken()
-	tk1.AccessorID = "aaaa" + tk1.AccessorID[4:]
-
-	tk2 := mock.ACLToken()
-	tk2.AccessorID = "aabb" + tk2.AccessorID[4:]
-
-	tk3 := mock.ACLToken()
-	tk3.AccessorID = "bbbb" + tk3.AccessorID[4:]
-	tk3.Global = true
-
-	tk4 := mock.ACLToken()
-	tk4.AccessorID = "ffff" + tk4.AccessorID[4:]
-
-	err := state.UpsertACLTokens(structs.MsgTypeTestSetup, 1000, []*structs.ACLToken{tk1, tk2, tk3, tk4})
-	require.NoError(t, err)
-
-	gatherTokens := func(iter memdb.ResultIterator) []*structs.ACLToken {
-		var tokens []*structs.ACLToken
-		for {
-			raw := iter.Next()
-			if raw == nil {
-				break
-			}
-			tokens = append(tokens, raw.(*structs.ACLToken))
-		}
-		return tokens
-	}
-
-	t.Run("only global tokens", func(t *testing.T) {
-		iter, err := state.ACLTokensByGlobal(nil, true, SortDefault)
-		require.NoError(t, err)
-
-		got := gatherTokens(iter)
-		require.Len(t, got, 1)
-		require.Equal(t, tk3.AccessorID, got[0].AccessorID)
-	})
-
-	t.Run("reverse order", func(t *testing.T) {
-		iter, err := state.ACLTokensByGlobal(nil, false, SortReverse)
-		require.NoError(t, err)
-
-		expected := []*structs.ACLToken{tk4, tk2, tk1}
-		got := gatherTokens(iter)
-		require.Len(t, got, 3)
-		require.Equal(t, expected, got)
-	})
-}
-
 func TestStateStore_OneTimeTokens(t *testing.T) {
 	ci.Parallel(t)
 	index := uint64(100)

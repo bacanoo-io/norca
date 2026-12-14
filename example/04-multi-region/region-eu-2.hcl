@@ -12,17 +12,7 @@ tls {
   key_file  = "/etc/norca.d/tls/eu-2-server-norca-key.pem"
 }
 
-acl {
-  enabled = true
-
-  # A global management token of the authoritative region:
-  #   norca acl token create -region eu-1 -type management -global -name replication-eu-2
-  replication_token = "CHANGE_ME"
-}
-
 server {
-  authoritative_region = "eu-1"
-
   # The eu-2 servers, plus one server of eu-1: joining it federates the
   # regions (all servers share one gossip pool, with the same encrypt key).
   server_join {
@@ -30,7 +20,8 @@ server {
   }
 
   mtls {
-    federation = true
+    trust_domain = "eu.norca"
+    federation   = true
   }
 
   # Applied by the eu-2 servers to the jobs they register (see region-eu-1.hcl).
@@ -40,12 +31,10 @@ server {
 }
 
 client {
-  # The clients of eu-2 read the catalog of eu-1 (the gateway of the
-  # upstream of the probe job) with this token, which must be valid in
-  # every region: a global token with read-job (../policies/acl-catalog-read.hcl).
-  #   norca acl token create -region eu-1 -name catalog-read -policy catalog-read -global
-  # Without it the clients use their node identity, which other regions
-  # don't accept.
+  # The clients of eu-2 read the catalog with this token, a token of eu-2
+  # with read-job (../policies/acl-catalog-read.hcl):
+  #   norca acl token create -region eu-2 -name catalog-read -policy catalog-read
+  # Without it the clients use their node identity.
   dns {
     token = "CHANGE_ME"
   }

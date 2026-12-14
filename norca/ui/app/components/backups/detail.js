@@ -116,7 +116,6 @@ export default class BackupsDetail extends Component {
       { title: 'Raft index', value: b.RaftIndex, mono: true },
       { title: 'Size', value: formatSize(backupSize(b)) },
       { title: 'Version', value: `Norca ${b.NorcaVersion || '?'}` },
-      { title: 'Authoritative region', value: b.AuthoritativeRegion || '–' },
       { title: 'Path', value: b.Path || '–', mono: true },
     ];
   }

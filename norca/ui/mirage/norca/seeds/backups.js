@@ -216,7 +216,6 @@ export default function seedBackups(
   const backups = collection(db, 'norcaBackups');
   const base = {
     Region: region,
-    AuthoritativeRegion: region,
     NorcaVersion: '0.1.0',
     NomadVersion: '1.6.5',
     RaftTerm: 3,

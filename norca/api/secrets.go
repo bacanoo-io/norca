@@ -40,10 +40,6 @@ type SecretMeta struct {
 
 	// MaxVersions is the number of versions kept (default 10).
 	MaxVersions int `json:",omitempty"`
-
-	// Replicate copies the secret to the other regions of the federation,
-	// where it is read-only. It can only be set in the authoritative region.
-	Replicate bool `json:",omitempty"`
 }
 
 // SecretRotate is the rotation hook of a secret: a parameterized job of the
@@ -61,22 +57,6 @@ type SecretVersion struct {
 	Deleted    bool
 	Destroyed  bool
 	ValueHash  string
-
-	// SourceHash is, for a replica, the version's value hash in the
-	// authoritative region.
-	SourceHash string `json:",omitempty"`
-}
-
-// SecretReplica describes a replica: a read-only copy of a secret of the
-// authoritative region.
-type SecretReplica struct {
-	// Region is the authoritative region the secret is replicated from.
-	Region string
-
-	// SourceCreateIndex and SourceModifyIndex are the indexes of the secret
-	// in the authoritative region at the last replication.
-	SourceCreateIndex uint64
-	SourceModifyIndex uint64
 }
 
 // Secret is the metadata of a secret: everything except its values.
@@ -92,10 +72,6 @@ type Secret struct {
 	ItemKeys       []string
 	ValueHash      string
 	Versions       []*SecretVersion
-
-	// Replica is set for a read-only copy of a secret of the authoritative
-	// region.
-	Replica *SecretReplica `json:",omitempty"`
 
 	CreateIndex uint64
 	ModifyIndex uint64
@@ -113,8 +89,6 @@ type SecretStub struct {
 	ExpiresAt      *time.Time
 	RotateEvery    time.Duration
 	Rotate         *SecretRotate
-	Replicate      bool
-	ReplicatedFrom string `json:",omitempty"`
 	CurrentVersion uint64
 	Deleted        bool
 	Destroyed      bool

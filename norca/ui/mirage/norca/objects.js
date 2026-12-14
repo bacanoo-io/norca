@@ -439,7 +439,6 @@ export function seedObjects(server) {
       { Name: 'Ready', Path: "status.conditions[?type=='Ready'].status" },
     ],
     Scale: { SpecPath: 'spec.replicas', StatusPath: 'status.readyReplicas' },
-    Replicated: false,
     Version: 2,
     Migration: null,
     Webhooks: [

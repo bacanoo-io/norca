@@ -6438,28 +6438,6 @@ func (s *StateStore) ACLTokens(ws memdb.WatchSet, sort SortOption) (memdb.Result
 	return iter, nil
 }
 
-// ACLTokensByGlobal returns an iterator over all the tokens filtered by global value
-func (s *StateStore) ACLTokensByGlobal(ws memdb.WatchSet, globalVal bool, sort SortOption) (memdb.ResultIterator, error) {
-	txn := s.db.ReadTxn()
-
-	var iter memdb.ResultIterator
-	var err error
-
-	// Walk the entire table
-	switch sort {
-	case SortReverse:
-		iter, err = txn.GetReverse("acl_token", "global", globalVal)
-	default:
-		iter, err = txn.Get("acl_token", "global", globalVal)
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	ws.Add(iter.WatchCh())
-	return iter, nil
-}
-
 // CanBootstrapACLToken checks if bootstrapping is possible and returns the reset index
 func (s *StateStore) CanBootstrapACLToken() (bool, uint64, error) {
 	txn := s.db.ReadTxn()

@@ -29,18 +29,17 @@ const (
 )
 
 const (
-	indexID            = "id"
-	indexJob           = "job"
-	indexNodeID        = "node_id"
-	indexAllocID       = "alloc_id"
-	indexServiceName   = "service_name"
-	indexExpiresGlobal = "expires-global"
-	indexExpiresLocal  = "expires-local"
-	indexKeyID         = "key_id"
-	indexPath          = "path"
-	indexName          = "name"
-	indexSigningKey    = "signing_key"
-	indexAuthMethod    = "auth_method"
+	indexID          = "id"
+	indexJob         = "job"
+	indexNodeID      = "node_id"
+	indexAllocID     = "alloc_id"
+	indexServiceName = "service_name"
+	indexExpires     = "expires"
+	indexKeyID       = "key_id"
+	indexPath        = "path"
+	indexName        = "name"
+	indexSigningKey  = "signing_key"
+	indexAuthMethod  = "auth_method"
 )
 
 var (
@@ -1007,55 +1006,27 @@ func aclTokenTableSchema() *memdb.TableSchema {
 					Field: "SecretID",
 				},
 			},
-			"global": {
-				Name:         "global",
-				AllowMissing: false,
-				Unique:       false,
-				Indexer: &memdb.FieldSetIndex{
-					Field: "Global",
-				},
-			},
-			indexExpiresGlobal: {
-				Name:         indexExpiresGlobal,
+			indexExpires: {
+				Name:         indexExpires,
 				AllowMissing: true,
 				Unique:       false,
 				Indexer: indexer.SingleIndexer{
 					ReadIndex:  indexer.ReadIndex(indexer.IndexFromTimeQuery),
-					WriteIndex: indexer.WriteIndex(indexExpiresGlobalFromACLToken),
-				},
-			},
-			indexExpiresLocal: {
-				Name:         indexExpiresLocal,
-				AllowMissing: true,
-				Unique:       false,
-				Indexer: indexer.SingleIndexer{
-					ReadIndex:  indexer.ReadIndex(indexer.IndexFromTimeQuery),
-					WriteIndex: indexer.WriteIndex(indexExpiresLocalFromACLToken),
+					WriteIndex: indexer.WriteIndex(indexExpiresFromACLToken),
 				},
 			},
 		},
 	}
 }
 
-func indexExpiresLocalFromACLToken(raw interface{}) ([]byte, error) {
-	return indexExpiresFromACLToken(raw, false)
-}
-
-func indexExpiresGlobalFromACLToken(raw interface{}) ([]byte, error) {
-	return indexExpiresFromACLToken(raw, true)
-}
-
 // indexExpiresFromACLToken implements the indexer.WriteIndex interface and
 // allows us to use an ACL tokens ExpirationTime as an index, if it is a
 // non-default value. This allows for efficient lookups when trying to deal
 // with removal of expired tokens from state.
-func indexExpiresFromACLToken(raw interface{}, global bool) ([]byte, error) {
+func indexExpiresFromACLToken(raw interface{}) ([]byte, error) {
 	p, ok := raw.(*structs.ACLToken)
 	if !ok {
 		return nil, fmt.Errorf("unexpected type %T for structs.ACLToken index", raw)
-	}
-	if p.Global != global {
-		return nil, indexer.ErrMissingValueForIndex
 	}
 	if !p.HasExpirationTime() {
 		return nil, indexer.ErrMissingValueForIndex

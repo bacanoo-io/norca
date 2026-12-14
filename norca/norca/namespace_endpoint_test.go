@@ -174,145 +174,6 @@ func TestNamespaceEndpoint_GetNamespace_Blocking(t *testing.T) {
 	}
 }
 
-func TestNamespaceEndpoint_GetNamespaces(t *testing.T) {
-	ci.Parallel(t)
-	assert := assert.New(t)
-	s1, cleanupS1 := TestServer(t, nil)
-	defer cleanupS1()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the register request
-	ns1 := mock.Namespace()
-	ns2 := mock.Namespace()
-	s1.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1, ns2})
-
-	// Lookup the namespace
-	get := &structs.NamespaceSetRequest{
-		Namespaces:   []string{ns1.Name, ns2.Name},
-		QueryOptions: structs.QueryOptions{Region: "global"},
-	}
-	var resp structs.NamespaceSetResponse
-	assert.Nil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", get, &resp))
-	assert.EqualValues(1000, resp.Index)
-	assert.Len(resp.Namespaces, 2)
-	assert.Contains(resp.Namespaces, ns1.Name)
-	assert.Contains(resp.Namespaces, ns2.Name)
-}
-
-func TestNamespaceEndpoint_GetNamespaces_ACL(t *testing.T) {
-	ci.Parallel(t)
-	assert := assert.New(t)
-	s1, root, cleanupS1 := TestACLServer(t, nil)
-	defer cleanupS1()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the register request
-	ns1 := mock.Namespace()
-	ns2 := mock.Namespace()
-	state := s1.fsm.State()
-	state.UpsertNamespaces(1000, []*structs.Namespace{ns1, ns2})
-
-	// Create the policy and tokens
-	validToken := mock.CreatePolicyAndToken(t, state, 1002, "test-valid",
-		mock.NamespacePolicy(ns1.Name, "", []string{acl.NamespaceCapabilityReadJob}))
-
-	// Lookup the namespace
-	get := &structs.NamespaceSetRequest{
-		Namespaces:   []string{ns1.Name, ns2.Name},
-		QueryOptions: structs.QueryOptions{Region: "global"},
-	}
-
-	// Lookup the namespaces without a token and expect a failure
-	{
-		var resp structs.NamespaceSetResponse
-		assert.NotNil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", get, &resp))
-	}
-
-	// Try with an non-management token
-	get.AuthToken = validToken.SecretID
-	{
-		var resp structs.NamespaceSetResponse
-		assert.NotNil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", get, &resp))
-	}
-
-	// Try with a root token
-	get.AuthToken = root.SecretID
-	{
-		var resp structs.NamespaceSetResponse
-		assert.Nil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", get, &resp))
-		assert.EqualValues(1000, resp.Index)
-		assert.Len(resp.Namespaces, 2)
-		assert.Contains(resp.Namespaces, ns1.Name)
-		assert.Contains(resp.Namespaces, ns2.Name)
-	}
-}
-
-func TestNamespaceEndpoint_GetNamespaces_Blocking(t *testing.T) {
-	ci.Parallel(t)
-	assert := assert.New(t)
-	s1, cleanupS1 := TestServer(t, nil)
-	defer cleanupS1()
-	state := s1.fsm.State()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the namespaces
-	ns1 := mock.Namespace()
-	ns2 := mock.Namespace()
-
-	// The clock starts before the writes are scheduled, and the second
-	// write is scheduled by the first: on a starved machine two timers
-	// fired late and in either order, and the query was sent long after
-	// they were set.
-	start := time.Now()
-
-	// First create an namespace
-	time.AfterFunc(100*time.Millisecond, func() {
-		assert.Nil(state.UpsertNamespaces(100, []*structs.Namespace{ns1}))
-
-		// Upsert the namespace we are watching later
-		time.AfterFunc(100*time.Millisecond, func() {
-			assert.Nil(state.UpsertNamespaces(200, []*structs.Namespace{ns2}))
-		})
-	})
-
-	// Lookup the namespace
-	req := &structs.NamespaceSetRequest{
-		Namespaces: []string{ns2.Name},
-		QueryOptions: structs.QueryOptions{
-			Region:        "global",
-			MinQueryIndex: 150,
-		},
-	}
-	var resp structs.NamespaceSetResponse
-	assert.Nil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", req, &resp))
-	assert.EqualValues(200, resp.Index)
-	assert.Len(resp.Namespaces, 1)
-	assert.Contains(resp.Namespaces, ns2.Name)
-
-	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp)
-	}
-
-	// Namespace delete triggers watches
-	start = time.Now()
-	time.AfterFunc(100*time.Millisecond, func() {
-		assert.Nil(state.DeleteNamespaces(300, []string{ns2.Name}))
-	})
-
-	req.QueryOptions.MinQueryIndex = 250
-	var resp2 structs.NamespaceSetResponse
-	assert.Nil(msgpackrpc.CallWithCodec(codec, "Namespace.GetNamespaces", req, &resp2))
-	assert.EqualValues(300, resp2.Index)
-	assert.Empty(resp2.Namespaces)
-
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp2)
-	}
-}
-
 func TestNamespaceEndpoint_List(t *testing.T) {
 	ci.Parallel(t)
 	assert := assert.New(t)
@@ -528,21 +389,16 @@ func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_Local(t *testing.T) {
 	}
 }
 
-func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_Federated_ACL(t *testing.T) {
+// The delete check of a namespace is local: a job of another region in a
+// namespace of the same name does not keep the namespace of the region.
+func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_OtherRegion(t *testing.T) {
 	ci.Parallel(t)
-	assert := assert.New(t)
 	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
 		c.Region = "region1"
-		c.AuthoritativeRegion = "region1"
-		c.ACLEnabled = true
 	})
 	defer cleanupS1()
 	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
 		c.Region = "region2"
-		c.AuthoritativeRegion = "region1"
-		c.ACLEnabled = true
-		c.ReplicationBackoff = 20 * time.Millisecond
-		c.ReplicationToken = root.SecretID
 	})
 	defer cleanupS2()
 	TestJoin(t, s1, s2)
@@ -550,43 +406,31 @@ func TestNamespaceEndpoint_DeleteNamespaces_NonTerminal_Federated_ACL(t *testing
 	testutil.WaitForLeader(t, s2.RPC)
 	codec := rpcClient(t, s1)
 
-	// Create the register request
+	// The namespace exists in both regions; region2 has a job in it.
 	ns1 := mock.Namespace()
-	s1.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1})
-
-	testutil.WaitForResult(func() (bool, error) {
-		state := s2.State()
-		out, err := state.NamespaceByName(nil, ns1.Name)
-		return out != nil, err
-	}, func(err error) {
-		t.Fatalf("should replicate namespace")
-	})
-
-	// Create a job in the namespace on the non-authority
+	must.NoError(t, s1.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1}))
+	must.NoError(t, s2.fsm.State().UpsertNamespaces(1000, []*structs.Namespace{ns1}))
 	j := mock.Job()
 	j.Namespace = ns1.Name
-	assert.Nil(s2.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, j))
+	must.NoError(t, s2.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1001, nil, j))
 
-	// Delete the namespaces without the correct permissions
+	// Without the permission the deletion is refused.
 	req := &structs.NamespaceDeleteRequest{
-		Namespaces: []string{ns1.Name},
-		WriteRequest: structs.WriteRequest{
-			Region: "global",
-		},
+		Namespaces:   []string{ns1.Name},
+		WriteRequest: structs.WriteRequest{Region: "region1"},
 	}
 	var resp structs.GenericResponse
 	err := msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp)
-	if assert.NotNil(err) {
-		assert.EqualError(err, structs.ErrPermissionDenied.Error())
-	}
+	must.EqError(t, err, structs.ErrPermissionDenied.Error())
 
-	// Try with a auth token
 	req.AuthToken = root.SecretID
-	var resp2 structs.GenericResponse
-	err = msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp2)
-	if assert.NotNil(err) {
-		assert.Contains(err.Error(), "has non-terminal jobs")
-	}
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Namespace.DeleteNamespaces", req, &resp))
+	out, err := s1.fsm.State().NamespaceByName(nil, ns1.Name)
+	must.NoError(t, err)
+	must.Nil(t, out)
+	out, err = s2.fsm.State().NamespaceByName(nil, ns1.Name)
+	must.NoError(t, err)
+	must.NotNil(t, out)
 }
 
 func TestNamespaceEndpoint_DeleteNamespaces_ACL(t *testing.T) {
@@ -887,56 +731,4 @@ func TestNamespaceEndpoint_DeleteNamespaces_Refused(t *testing.T) {
 	// What is not refused is deleted.
 	must.NoError(t, remove(empty.Name))
 	must.False(t, exists(empty.Name))
-}
-
-// The leader asks another region for the jobs of a namespace it deletes (for
-// a deleted tenant). Without a replication token it fails here: its own
-// ACL, a management secret of this region, never goes to the other region
-// (review finding SEC-18).
-func TestNamespaceEndpoint_DeleteNamespaces_LeaderACLStaysInRegion(t *testing.T) {
-	ci.Parallel(t)
-	s1, root, cleanupS1 := TestACLServer(t, func(c *Config) {
-		c.Region = "region1"
-		c.AuthoritativeRegion = "region1"
-	})
-	defer cleanupS1()
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
-		c.Region = "region2"
-		c.AuthoritativeRegion = "region1"
-		c.ReplicationBackoff = 20 * time.Millisecond
-		c.ReplicationToken = root.SecretID
-	})
-	defer cleanupS2()
-	TestJoin(t, s1, s2)
-	testutil.WaitForLeader(t, s1.RPC)
-	testutil.WaitForLeader(t, s2.RPC)
-
-	var leaderACL string
-	testutil.WaitForResult(func() (bool, error) {
-		leaderACL = s1.getLeaderAcl()
-		return leaderACL != "", fmt.Errorf("region1 has no leader ACL yet")
-	}, func(err error) { t.Fatal(err) })
-
-	// region2 would know the secret if it got it: then the deletion would
-	// be let through there, and the test sees that the secret was sent.
-	spy := mock.ACLManagementToken()
-	spy.SecretID = leaderACL
-	spy.Global = false
-	must.NoError(t, s2.fsm.State().UpsertACLTokens(structs.MsgTypeTestSetup, 1000, []*structs.ACLToken{spy}))
-
-	ns := mock.Namespace()
-	must.NoError(t, s1.fsm.State().UpsertNamespaces(1001, []*structs.Namespace{ns}))
-
-	req := &structs.NamespaceDeleteRequest{
-		Namespaces:   []string{ns.Name},
-		WriteRequest: structs.WriteRequest{Region: "region1", AuthToken: leaderACL},
-	}
-	var resp structs.GenericResponse
-	err := s1.RPC("Namespace.DeleteNamespaces", req, &resp)
-	must.Error(t, err, must.Sprint("the leader ACL was sent to region2"))
-	must.StrContains(t, err.Error(), "replication_token")
-	must.StrContains(t, err.Error(), `region "region2"`)
-	out, err := s1.fsm.State().NamespaceByName(nil, ns.Name)
-	must.NoError(t, err)
-	must.NotNil(t, out)
 }

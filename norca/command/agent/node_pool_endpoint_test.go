@@ -26,7 +26,8 @@ func TestHTTP_NodePool_List(t *testing.T) {
 		pool2 := mock.NodePool()
 		pool3 := mock.NodePool()
 		args := structs.NodePoolUpsertRequest{
-			NodePools: []*structs.NodePool{pool1, pool2, pool3},
+			NodePools:    []*structs.NodePool{pool1, pool2, pool3},
+			WriteRequest: structs.WriteRequest{Region: "global"},
 		}
 		var resp structs.GenericResponse
 		err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -56,7 +57,8 @@ func TestHTTP_NodePool_Info(t *testing.T) {
 		// Populate state with test data.
 		pool := mock.NodePool()
 		args := structs.NodePoolUpsertRequest{
-			NodePools: []*structs.NodePool{pool},
+			NodePools:    []*structs.NodePool{pool},
+			WriteRequest: structs.WriteRequest{Region: "global"},
 		}
 		var resp structs.GenericResponse
 		err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -161,7 +163,8 @@ func TestHTTP_NodePool_Update(t *testing.T) {
 			// Populate state with test node pool.
 			pool := mock.NodePool()
 			args := structs.NodePoolUpsertRequest{
-				NodePools: []*structs.NodePool{pool},
+				NodePools:    []*structs.NodePool{pool},
+				WriteRequest: structs.WriteRequest{Region: "global"},
 			}
 			var resp structs.GenericResponse
 			err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -205,7 +208,8 @@ func TestHTTP_NodePool_Update(t *testing.T) {
 			// Populate state with test node pool.
 			pool := mock.NodePool()
 			args := structs.NodePoolUpsertRequest{
-				NodePools: []*structs.NodePool{pool},
+				NodePools:    []*structs.NodePool{pool},
+				WriteRequest: structs.WriteRequest{Region: "global"},
 			}
 			var resp structs.GenericResponse
 			err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -247,7 +251,8 @@ func TestHTTP_NodePool_Update(t *testing.T) {
 			// Populate state with test node pool.
 			pool := mock.NodePool()
 			args := structs.NodePoolUpsertRequest{
-				NodePools: []*structs.NodePool{pool},
+				NodePools:    []*structs.NodePool{pool},
+				WriteRequest: structs.WriteRequest{Region: "global"},
 			}
 			var resp structs.GenericResponse
 			err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -288,7 +293,8 @@ func TestHTTP_NodePool_Delete(t *testing.T) {
 		// Populate state with test node pool.
 		pool := mock.NodePool()
 		args := structs.NodePoolUpsertRequest{
-			NodePools: []*structs.NodePool{pool},
+			NodePools:    []*structs.NodePool{pool},
+			WriteRequest: structs.WriteRequest{Region: "global"},
 		}
 		var resp structs.GenericResponse
 		err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -323,7 +329,8 @@ func TestHTTP_NodePool_NodesList(t *testing.T) {
 			pool1 := mock.NodePool()
 			pool2 := mock.NodePool()
 			args := structs.NodePoolUpsertRequest{
-				NodePools: []*structs.NodePool{pool1, pool2},
+				NodePools:    []*structs.NodePool{pool1, pool2},
+				WriteRequest: structs.WriteRequest{Region: "global"},
 			}
 			var resp structs.GenericResponse
 			err := s.Agent.RPC("NodePool.UpsertNodePools", &args, &resp)
@@ -424,7 +431,8 @@ func TestHTTP_NodePool_JobsList(t *testing.T) {
 
 		pool1, pool2 := mock.NodePool(), mock.NodePool()
 		npUpReq := structs.NodePoolUpsertRequest{
-			NodePools: []*structs.NodePool{pool1, pool2},
+			NodePools:    []*structs.NodePool{pool1, pool2},
+			WriteRequest: structs.WriteRequest{Region: "global"},
 		}
 		var npUpResp structs.GenericResponse
 		err := s.Agent.RPC("NodePool.UpsertNodePools", &npUpReq, &npUpResp)

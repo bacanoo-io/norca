@@ -98,13 +98,13 @@ func TestStateStore_UpsertACLBindingRules(t *testing.T) {
 	must.Eq(t, 1, count)
 
 	// Now try inserting an ACL binding rule using the missing auth methods
-	// argument to simulate replication.
-	replicatedACLBindingRule := []*structs.ACLBindingRule{mock.ACLBindingRule()}
-	must.NoError(t, testState.UpsertACLBindingRules(40, replicatedACLBindingRule, true))
+	// argument.
+	ruleWithoutMethod := []*structs.ACLBindingRule{mock.ACLBindingRule()}
+	must.NoError(t, testState.UpsertACLBindingRules(40, ruleWithoutMethod, true))
 
-	replicatedACLBindingRuleResp, err := testState.GetACLBindingRule(ws, replicatedACLBindingRule[0].ID)
+	ruleWithoutMethodResp, err := testState.GetACLBindingRule(ws, ruleWithoutMethod[0].ID)
 	must.NoError(t, err)
-	must.Eq(t, replicatedACLBindingRule[0].Hash, replicatedACLBindingRuleResp.Hash)
+	must.Eq(t, ruleWithoutMethod[0].Hash, ruleWithoutMethodResp.Hash)
 }
 
 func TestStateStore_DeleteACLBindingRules(t *testing.T) {

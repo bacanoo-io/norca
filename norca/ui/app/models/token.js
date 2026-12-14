@@ -12,7 +12,6 @@ import { hasMany } from '@ember-data/model';
 export default class Token extends Model {
   @attr('string') secret;
   @attr('string') name;
-  @attr('boolean') global;
   @attr('date') createTime;
   @attr('string') type;
   @hasMany('policy') policies;

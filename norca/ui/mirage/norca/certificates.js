@@ -115,7 +115,6 @@ export function seedCertificates(server) {
       Schema: '',
       Rules: null,
       Scale: null,
-      Replicated: false,
       Version: 1,
       Migration: null,
       Webhooks: null,

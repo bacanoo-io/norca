@@ -61,8 +61,8 @@ ACL Auth Method Create Options:
     valid for.
 
   -token-locality
-    Defines the kind of token that this auth method should produce. This can be
-    either 'local' or 'global'.
+    Defines the kind of token that this auth method should produce. The only
+    value, and the default, is 'local': the tokens are tokens of the region.
 
   -default
     Specifies whether this auth method should be treated as a default one in
@@ -88,7 +88,7 @@ func (a *ACLAuthMethodCreateCommand) AutocompleteFlags() complete.Flags {
 			"-name":           complete.PredictAnything,
 			"-type":           complete.PredictSet("OIDC", "JWT"),
 			"-max-token-ttl":  complete.PredictAnything,
-			"-token-locality": complete.PredictSet("local", "global"),
+			"-token-locality": complete.PredictSet("local"),
 			"-default":        complete.PredictSet("true", "false"),
 			"-config":         complete.PredictNothing,
 			"-json":           complete.PredictNothing,
@@ -113,7 +113,7 @@ func (a *ACLAuthMethodCreateCommand) Run(args []string) int {
 	flags.Usage = func() { a.Ui.Output(a.Help()) }
 	flags.StringVar(&a.name, "name", "", "")
 	flags.StringVar(&a.methodType, "type", "", "")
-	flags.StringVar(&a.tokenLocality, "token-locality", "", "")
+	flags.StringVar(&a.tokenLocality, "token-locality", "local", "")
 	flags.DurationVar(&a.maxTokenTTL, "max-token-ttl", 0, "")
 	flags.BoolVar(&a.isDefault, "default", false, "")
 	flags.StringVar(&a.config, "config", "", "")
@@ -135,8 +135,8 @@ func (a *ACLAuthMethodCreateCommand) Run(args []string) int {
 		a.Ui.Error("ACL auth method name must be specified using the -name flag")
 		return 1
 	}
-	if !slices.Contains([]string{"global", "local"}, a.tokenLocality) {
-		a.Ui.Error("Token locality must be set to either 'local' or 'global'")
+	if a.tokenLocality != "local" {
+		a.Ui.Error("Token locality must be 'local': every token is a token of its region")
 		return 1
 	}
 	if a.maxTokenTTL < 1 {

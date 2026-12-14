@@ -9,10 +9,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	aclpolicy "github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -927,130 +929,6 @@ func TestACLEndpoint_GetToken_Blocking(t *testing.T) {
 	}
 }
 
-func TestACLEndpoint_GetTokens(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, nil)
-	defer cleanupS1()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the register request
-	token := mock.ACLToken()
-	token2 := mock.ACLToken()
-	s1.fsm.State().UpsertACLTokens(structs.MsgTypeTestSetup, 1000, []*structs.ACLToken{token, token2})
-
-	// Lookup the token
-	get := &structs.ACLTokenSetRequest{
-		AccessorIDS: []string{token.AccessorID, token2.AccessorID},
-		QueryOptions: structs.QueryOptions{
-			Region:    "global",
-			AuthToken: root.SecretID,
-		},
-	}
-	var resp structs.ACLTokenSetResponse
-	if err := msgpackrpc.CallWithCodec(codec, "ACL.GetTokens", get, &resp); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	assert.Equal(t, uint64(1000), resp.Index)
-	assert.Equal(t, 2, len(resp.Tokens))
-	assert.Equal(t, token, resp.Tokens[token.AccessorID])
-
-	// Lookup non-existing token
-	get.AccessorIDS = []string{uuid.Generate()}
-	resp = structs.ACLTokenSetResponse{}
-	if err := msgpackrpc.CallWithCodec(codec, "ACL.GetTokens", get, &resp); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	assert.Equal(t, uint64(1000), resp.Index)
-	assert.Equal(t, 0, len(resp.Tokens))
-}
-
-func TestACLEndpoint_GetTokens_Blocking(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, nil)
-	defer cleanupS1()
-	state := s1.fsm.State()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the tokens
-	p1 := mock.ACLToken()
-	p2 := mock.ACLToken()
-
-	// The clock starts before the writes are scheduled, and the second
-	// write is scheduled by the first: on a starved machine two timers
-	// fired late and in either order, and the query was sent long after
-	// they were set.
-	start := time.Now()
-
-	// First create an unrelated token
-	time.AfterFunc(100*time.Millisecond, func() {
-		err := state.UpsertACLTokens(structs.MsgTypeTestSetup, 100, []*structs.ACLToken{p1})
-		if err != nil {
-			t.Errorf("err: %v", err)
-		}
-
-		// Upsert the token we are watching later
-		time.AfterFunc(100*time.Millisecond, func() {
-			err := state.UpsertACLTokens(structs.MsgTypeTestSetup, 200, []*structs.ACLToken{p2})
-			if err != nil {
-				t.Errorf("err: %v", err)
-			}
-		})
-	})
-
-	// Lookup the token
-	req := &structs.ACLTokenSetRequest{
-		AccessorIDS: []string{p2.AccessorID},
-		QueryOptions: structs.QueryOptions{
-			Region:        "global",
-			MinQueryIndex: 150,
-			AuthToken:     root.SecretID,
-		},
-	}
-	var resp structs.ACLTokenSetResponse
-	if err := msgpackrpc.CallWithCodec(codec, "ACL.GetTokens", req, &resp); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp)
-	}
-	if resp.Index != 200 {
-		t.Fatalf("Bad index: %d %d", resp.Index, 200)
-	}
-	if len(resp.Tokens) == 0 || resp.Tokens[p2.AccessorID] == nil {
-		t.Fatalf("bad: %#v", resp.Tokens)
-	}
-
-	// Eval delete triggers watches
-	start = time.Now()
-	time.AfterFunc(100*time.Millisecond, func() {
-		err := state.DeleteACLTokens(structs.MsgTypeTestSetup, 300, []string{p2.AccessorID})
-		if err != nil {
-			t.Errorf("err: %v", err)
-		}
-	})
-
-	req.QueryOptions.MinQueryIndex = 250
-	var resp2 structs.ACLTokenSetResponse
-	if err := msgpackrpc.CallWithCodec(codec, "ACL.GetTokens", req, &resp2); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp2)
-	}
-	if resp2.Index != 300 {
-		t.Fatalf("Bad index: %d %d", resp2.Index, 300)
-	}
-	if len(resp2.Tokens) != 0 {
-		t.Fatalf("bad: %#v", resp2.Tokens)
-	}
-}
-
 func TestACLEndpoint_ListTokens(t *testing.T) {
 	ci.Parallel(t)
 
@@ -1062,7 +940,6 @@ func TestACLEndpoint_ListTokens(t *testing.T) {
 	// Create the register request
 	p1 := mock.ACLToken()
 	p2 := mock.ACLToken()
-	p2.Global = true
 
 	p1.AccessorID = "aaaaaaaa-3350-4b4b-d185-0e1992ed43e9"
 	p2.AccessorID = "aaaabbbb-3350-4b4b-d185-0e1992ed43e9"
@@ -1096,21 +973,6 @@ func TestACLEndpoint_ListTokens(t *testing.T) {
 	}
 	assert.Equal(t, uint64(1000), resp2.Index)
 	assert.Equal(t, 1, len(resp2.Tokens))
-
-	// Lookup the global tokens
-	get = &structs.ACLTokenListRequest{
-		GlobalOnly: true,
-		QueryOptions: structs.QueryOptions{
-			Region:    "global",
-			AuthToken: root.SecretID,
-		},
-	}
-	var resp3 structs.ACLTokenListResponse
-	if err := msgpackrpc.CallWithCodec(codec, "ACL.ListTokens", get, &resp3); err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	assert.Equal(t, uint64(1000), resp3.Index)
-	assert.Equal(t, 2, len(resp3.Tokens))
 }
 
 func TestACLEndpoint_ListTokens_PaginationFiltering(t *testing.T) {
@@ -1535,7 +1397,6 @@ func TestACLEndpoint_Bootstrap(t *testing.T) {
 	assert.NotEqual(t, time.Time{}, created.CreateTime)
 	assert.Equal(t, structs.ACLManagementToken, created.Type)
 	assert.Equal(t, "Bootstrap Token", created.Name)
-	assert.Equal(t, true, created.Global)
 
 	// Check we created the token
 	out, err := s1.fsm.State().ACLTokenByAccessorID(nil, created.AccessorID)
@@ -1571,7 +1432,6 @@ func TestACLEndpoint_BootstrapOperator(t *testing.T) {
 	assert.NotEqual(t, time.Time{}, created.CreateTime)
 	assert.Equal(t, structs.ACLManagementToken, created.Type)
 	assert.Equal(t, "Bootstrap Token", created.Name)
-	assert.Equal(t, true, created.Global)
 
 	// Check we created the token
 	out, err := s1.fsm.State().ACLTokenByAccessorID(nil, created.AccessorID)
@@ -1631,7 +1491,6 @@ func TestACLEndpoint_Bootstrap_Reset(t *testing.T) {
 	assert.NotEqual(t, time.Time{}, created.CreateTime)
 	assert.Equal(t, structs.ACLManagementToken, created.Type)
 	assert.Equal(t, "Bootstrap Token", created.Name)
-	assert.Equal(t, true, created.Global)
 
 	// Check we created the token
 	out, err := s1.fsm.State().ACLTokenByAccessorID(nil, created.AccessorID)
@@ -2871,107 +2730,6 @@ func TestACLEndpoint_GetAuthMethod_Blocking(t *testing.T) {
 	must.Nil(t, resp2.AuthMethod)
 }
 
-func TestACLEndpoint_GetAuthMethods(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, nil)
-	defer cleanupS1()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the register request
-	authMethod := mock.ACLOIDCAuthMethod()
-	authMethod2 := mock.ACLOIDCAuthMethod()
-	must.NoError(t, s1.fsm.State().UpsertACLAuthMethods(1000, []*structs.ACLAuthMethod{authMethod, authMethod2}))
-
-	// Lookup the authMethod
-	get := &structs.ACLAuthMethodsGetRequest{
-		Names: []string{authMethod.Name, authMethod2.Name},
-		QueryOptions: structs.QueryOptions{
-			Region:    "global",
-			AuthToken: root.SecretID,
-		},
-	}
-	var resp structs.ACLAuthMethodsGetResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLGetAuthMethodsRPCMethod, get, &resp))
-	must.Eq(t, uint64(1000), resp.Index)
-	must.Eq(t, 2, len(resp.AuthMethods))
-	must.Eq(t, authMethod, resp.AuthMethods[authMethod.Name])
-	must.Eq(t, authMethod2, resp.AuthMethods[authMethod2.Name])
-
-	// Lookup non-existing authMethod
-	get.Names = []string{uuid.Generate()}
-	resp = structs.ACLAuthMethodsGetResponse{}
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLGetAuthMethodsRPCMethod, get, &resp))
-	must.Eq(t, uint64(1000), resp.Index)
-	must.Eq(t, 0, len(resp.AuthMethods))
-}
-
-func TestACLEndpoint_GetAuthMethods_Blocking(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, root, cleanupS1 := TestACLServer(t, nil)
-	defer cleanupS1()
-	state := s1.fsm.State()
-	codec := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	// Create the authMethods
-	am1 := mock.ACLOIDCAuthMethod()
-	am2 := mock.ACLOIDCAuthMethod()
-
-	// The clock starts before the writes are scheduled, and the second
-	// write is scheduled by the first: on a starved machine two timers
-	// fired late and in either order, and the query was sent long after
-	// they were set.
-	start := time.Now()
-
-	// First create an unrelated authMethod
-	time.AfterFunc(100*time.Millisecond, func() {
-		must.NoError(t, state.UpsertACLAuthMethods(100, []*structs.ACLAuthMethod{am1}))
-
-		// Upsert the authMethod we are watching later
-		time.AfterFunc(100*time.Millisecond, func() {
-			must.NoError(t, state.UpsertACLAuthMethods(200, []*structs.ACLAuthMethod{am2}))
-		})
-	})
-
-	// Lookup the authMethod
-	req := &structs.ACLAuthMethodsGetRequest{
-		Names: []string{am2.Name},
-		QueryOptions: structs.QueryOptions{
-			Region:        "global",
-			MinQueryIndex: 150,
-			AuthToken:     root.SecretID,
-		},
-	}
-	var resp structs.ACLAuthMethodsGetResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLGetAuthMethodsRPCMethod, req, &resp))
-
-	if elapsed := time.Since(start); elapsed < 200*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp)
-	}
-	must.Eq(t, resp.Index, 200)
-	must.NotEq(t, len(resp.AuthMethods), 0)
-	must.NotNil(t, resp.AuthMethods[am2.Name])
-
-	// Auth method delete triggers watches
-	start = time.Now()
-	time.AfterFunc(100*time.Millisecond, func() {
-		must.NoError(t, state.DeleteACLAuthMethods(300, []string{am2.Name}))
-	})
-
-	req.QueryOptions.MinQueryIndex = 250
-	var resp2 structs.ACLAuthMethodsGetResponse
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLGetAuthMethodsRPCMethod, req, &resp2))
-
-	if elapsed := time.Since(start); elapsed < 100*time.Millisecond {
-		t.Fatalf("should block (returned in %s) %#v", elapsed, resp2)
-	}
-	must.Eq(t, resp2.Index, 300)
-	must.Eq(t, len(resp2.AuthMethods), 0)
-}
-
 func TestACLEndpoint_ListAuthMethods(t *testing.T) {
 	ci.Parallel(t)
 
@@ -3158,7 +2916,8 @@ func TestACLEndpoint_UpsertACLAuthMethods(t *testing.T) {
 	// We expect this to err since there's already a default method of the same type
 	must.Error(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp))
 
-	// Update token locality
+	// A global token locality is refused: every token is a token of its
+	// region.
 	am3 := &structs.ACLAuthMethod{Name: am1.Name, TokenLocality: "global"}
 	req = &structs.ACLAuthMethodUpsertRequest{
 		AuthMethods: []*structs.ACLAuthMethod{am3},
@@ -3167,8 +2926,8 @@ func TestACLEndpoint_UpsertACLAuthMethods(t *testing.T) {
 			AuthToken: root.SecretID,
 		},
 	}
-	must.NoError(t, msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp))
-	must.Eq(t, resp.AuthMethods[0].TokenLocality, am3.TokenLocality)
+	err = msgpackrpc.CallWithCodec(codec, structs.ACLUpsertAuthMethodsRPCMethod, req, &resp)
+	must.ErrorContains(t, err, "invalid token locality 'global'")
 }
 
 func TestACL_UpsertBindingRules(t *testing.T) {
@@ -3395,92 +3154,6 @@ func TestACL_ListBindingRules(t *testing.T) {
 	must.Len(t, 1, result.reply.ACLBindingRules)
 	must.NotEq(t, result.reply.ACLBindingRules[0].ID, aclBindingRules[0].ID)
 	must.Greater(t, aclBindingRuleResp2.Index, result.reply.Index)
-}
-
-func TestACL_GetBindingRules(t *testing.T) {
-	ci.Parallel(t)
-
-	testServer, aclRootToken, testServerCleanupFn := TestACLServer(t, nil)
-	defer testServerCleanupFn()
-	codec := rpcClient(t, testServer)
-	testutil.WaitForLeader(t, testServer.RPC)
-
-	// Try reading a binding rule without setting a correct auth token.
-	aclBindingRuleReq1 := &structs.ACLBindingRulesRequest{
-		ACLBindingRuleIDs: []string{"nope"},
-		QueryOptions: structs.QueryOptions{
-			Region: DefaultRegion,
-		},
-	}
-	var aclBindingRuleResp1 structs.ACLBindingRulesResponse
-	err := msgpackrpc.CallWithCodec(codec, structs.ACLGetBindingRulesRPCMethod, aclBindingRuleReq1, &aclBindingRuleResp1)
-	must.EqError(t, err, "Permission denied")
-	must.MapEmpty(t, aclBindingRuleResp1.ACLBindingRules)
-
-	// Try reading a binding rule that doesn't exist.
-	aclBindingRuleReq2 := &structs.ACLBindingRulesRequest{
-		ACLBindingRuleIDs: []string{"nope"},
-		QueryOptions: structs.QueryOptions{
-			Region:    DefaultRegion,
-			AuthToken: aclRootToken.SecretID,
-		},
-	}
-	var aclBindingRuleResp2 structs.ACLBindingRulesResponse
-	err = msgpackrpc.CallWithCodec(codec, structs.ACLGetBindingRulesRPCMethod, aclBindingRuleReq2, &aclBindingRuleResp2)
-	must.NoError(t, err)
-	must.MapEmpty(t, aclBindingRuleResp1.ACLBindingRules)
-
-	// Create two ACL binding rules and put these directly into state.
-	aclBindingRules := []*structs.ACLBindingRule{mock.ACLBindingRule(), mock.ACLBindingRule()}
-	must.NoError(t, testServer.State().UpsertACLBindingRules(10, aclBindingRules, true))
-
-	// Try reading both binding rules that are within state.
-	aclBindingRuleReq3 := &structs.ACLBindingRulesRequest{
-		ACLBindingRuleIDs: []string{aclBindingRules[0].ID, aclBindingRules[1].ID},
-		QueryOptions: structs.QueryOptions{
-			Region:    DefaultRegion,
-			AuthToken: aclRootToken.SecretID,
-		},
-	}
-	var aclBindingRuleResp3 structs.ACLBindingRulesResponse
-	err = msgpackrpc.CallWithCodec(codec, structs.ACLGetBindingRulesRPCMethod, aclBindingRuleReq3, &aclBindingRuleResp3)
-	must.NoError(t, err)
-	must.MapLen(t, 2, aclBindingRuleResp3.ACLBindingRules)
-	must.MapContainsKeys(t, aclBindingRuleResp3.ACLBindingRules, []string{aclBindingRules[0].ID, aclBindingRules[1].ID})
-
-	// Now test a blocking query, where we wait for an update to the set which
-	// is triggered by a deletion.
-	type res struct {
-		err   error
-		reply *structs.ACLBindingRulesResponse
-	}
-	resultCh := make(chan *res)
-
-	go func(resultCh chan *res) {
-		aclBindingRuleReq4 := &structs.ACLBindingRulesRequest{
-			ACLBindingRuleIDs: []string{aclBindingRules[0].ID, aclBindingRules[1].ID},
-			QueryOptions: structs.QueryOptions{
-				Region:        DefaultRegion,
-				AuthToken:     aclRootToken.SecretID,
-				MinQueryIndex: aclBindingRuleResp3.Index,
-				MaxQueryTime:  10 * time.Second,
-			},
-		}
-		var aclBindingRuleResp4 structs.ACLBindingRulesResponse
-		err = msgpackrpc.CallWithCodec(codec, structs.ACLGetBindingRulesRPCMethod, aclBindingRuleReq4, &aclBindingRuleResp4)
-		resultCh <- &res{err: err, reply: &aclBindingRuleResp4}
-	}(resultCh)
-
-	// Delete an ACL role from state which should return the blocking query.
-	must.NoError(t, testServer.fsm.State().DeleteACLBindingRules(
-		aclBindingRuleResp3.Index+10, []string{aclBindingRules[0].ID}))
-
-	// Wait for the result and then test it.
-	result := <-resultCh
-	must.NoError(t, result.err)
-	must.MapLen(t, 1, result.reply.ACLBindingRules)
-	must.MapContainsKeys(t, result.reply.ACLBindingRules, []string{aclBindingRules[1].ID})
-	must.Greater(t, aclBindingRuleResp3.Index, result.reply.Index)
 }
 
 func TestACL_GetBindingRule(t *testing.T) {
@@ -3987,4 +3660,91 @@ func TestACL_Login(t *testing.T) {
 	must.Len(t, 0, completeAuthResp5.ACLToken.Policies)
 	must.Len(t, 0, completeAuthResp5.ACLToken.Roles)
 	must.Eq(t, structs.ACLManagementToken, completeAuthResp5.ACLToken.Type)
+}
+
+// twoACLRegions starts the servers of two regions, a and b, each with ACLs
+// and its own bootstrap token, joined over the WAN.
+func twoACLRegions(t *testing.T) (a, b *Server, rootA, rootB *structs.ACLToken) {
+	t.Helper()
+
+	a, rootA, cleanupA := TestACLServer(t, func(c *Config) { c.Region = "a" })
+	t.Cleanup(cleanupA)
+	b, rootB, cleanupB := TestACLServer(t, func(c *Config) { c.Region = "b" })
+	t.Cleanup(cleanupB)
+	TestJoin(t, a, b)
+	testutil.WaitForLeader(t, a.RPC)
+	testutil.WaitForLeader(t, b.RPC)
+
+	return a, b, rootA, rootB
+}
+
+// A policy written in region b is written there, and only there: the ACL
+// objects of a region are its own.
+func TestACL_WritesAreLocal(t *testing.T) {
+	ci.Parallel(t)
+
+	a, b, rootA, rootB := twoACLRegions(t)
+
+	policy := mock.ACLPolicy()
+	var resp structs.GenericResponse
+	must.NoError(t, b.RPC("ACL.UpsertPolicies", &structs.ACLPolicyUpsertRequest{
+		Policies:     []*structs.ACLPolicy{policy},
+		WriteRequest: structs.WriteRequest{Region: "b", AuthToken: rootB.SecretID},
+	}, &resp))
+	must.Positive(t, resp.Index)
+
+	inB, err := b.State().ACLPolicyByName(nil, policy.Name)
+	must.NoError(t, err)
+	must.NotNil(t, inB)
+
+	// Region a does not know it, asked locally or from region b.
+	inA, err := a.State().ACLPolicyByName(nil, policy.Name)
+	must.NoError(t, err)
+	must.Nil(t, inA)
+
+	var get structs.SingleACLPolicyResponse
+	must.NoError(t, b.RPC("ACL.GetPolicy", &structs.ACLPolicySpecificRequest{
+		Name:         policy.Name,
+		QueryOptions: structs.QueryOptions{Region: "a", AuthToken: rootA.SecretID},
+	}, &get))
+	must.Nil(t, get.Policy)
+}
+
+// Every token is regional: a token created in region a is not resolved in
+// region b, and no token type carries a global flag.
+func TestACLToken_Regional(t *testing.T) {
+	ci.Parallel(t)
+
+	a, b, rootA, _ := twoACLRegions(t)
+
+	var upsert structs.ACLTokenUpsertResponse
+	must.NoError(t, a.RPC(structs.ACLUpsertTokensRPCMethod, &structs.ACLTokenUpsertRequest{
+		Tokens:       []*structs.ACLToken{{Name: "ops", Type: structs.ACLManagementToken}},
+		WriteRequest: structs.WriteRequest{Region: "a", AuthToken: rootA.SecretID},
+	}, &upsert))
+	must.Len(t, 1, upsert.Tokens)
+	secret := upsert.Tokens[0].SecretID
+
+	resolve := func(srv *Server, region string) *structs.ACLToken {
+		t.Helper()
+		var resp structs.ResolveACLTokenResponse
+		must.NoError(t, srv.RPC("ACL.ResolveToken", &structs.ResolveACLTokenRequest{
+			SecretID:     secret,
+			QueryOptions: structs.QueryOptions{Region: region},
+		}, &resp))
+		return resp.Token
+	}
+	must.NotNil(t, resolve(a, "a"))
+	must.Nil(t, resolve(b, "b"))
+	must.Nil(t, resolve(a, "b"))
+
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[structs.ACLToken](),
+		reflect.TypeFor[structs.ACLTokenListStub](),
+		reflect.TypeFor[api.ACLToken](),
+		reflect.TypeFor[api.ACLTokenListStub](),
+	} {
+		_, has := typ.FieldByName("Global")
+		must.False(t, has, must.Sprintf("%s has a Global field", typ))
+	}
 }

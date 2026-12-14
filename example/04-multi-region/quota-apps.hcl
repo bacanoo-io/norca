@@ -1,9 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Norca contributors
 # SPDX-License-Identifier: MPL-2.0
 
-# The quota of the apps namespace in the federation: one limit per region.
-# Quotas and namespaces are global: apply them in the authoritative region.
+# The quota of the apps namespace: one limit per region. Quotas and
+# namespaces are regional: apply the file in every region.
 #   norca quota apply -region eu-1 quota-apps.hcl
+#   norca quota apply -region eu-2 quota-apps.hcl
 name        = "apps"
 description = "Resources of the example applications, per region"
 

@@ -117,24 +117,6 @@ func TestSecretCommands(t *testing.T) {
 	must.Nil(t, secret.Rotate)
 	must.Eq(t, 2, secret.CurrentVersion)
 
-	// Replication: set (this single region is authoritative), shown,
-	// removed; the other metadata is kept.
-	code, _, errOut = run(put, "-replicate", "app/db")
-	must.Zero(t, code, must.Sprint(errOut))
-	secret, _, err = client.Secrets().Info("app/db", nil)
-	must.NoError(t, err)
-	must.True(t, secret.Replicate)
-	must.Eq(t, 24*time.Hour, secret.RotateEvery)
-	code, out, _ = run(info, "app/db")
-	must.Zero(t, code)
-	must.StrContains(t, out, "Replicate")
-	must.StrContains(t, out, "true")
-	code, _, errOut = run(put, "-replicate=false", "app/db")
-	must.Zero(t, code, must.Sprint(errOut))
-	secret, _, err = client.Secrets().Info("app/db", nil)
-	must.NoError(t, err)
-	must.False(t, secret.Replicate)
-
 	// All items from stdin as a JSON object.
 	code, _, errOut = run(stdinPut(`{"a":"1","b":"2"}`), "app/json", "-")
 	must.Zero(t, code, must.Sprint(errOut))

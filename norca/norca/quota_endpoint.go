@@ -27,11 +27,8 @@ func NewQuotaEndpoint(srv *Server, ctx *RPCContext) *Quota {
 }
 
 // UpsertQuotaSpecs is used to create or update a set of quota specifications.
-// Quota specifications are global objects written in the authoritative region
-// and replicated to the other regions.
 func (q *Quota) UpsertQuotaSpecs(args *structs.QuotaSpecUpsertRequest, reply *structs.GenericResponse) error {
 	authErr := q.srv.Authenticate(q.ctx, args)
-	args.Region = q.srv.config.AuthoritativeRegion
 	if done, err := q.srv.forward("Quota.UpsertQuotaSpecs", args, args, reply); done {
 		return err
 	}
@@ -84,7 +81,6 @@ func (q *Quota) UpsertQuotaSpecs(args *structs.QuotaSpecUpsertRequest, reply *st
 // that is still attached to a namespace can't be deleted.
 func (q *Quota) DeleteQuotaSpecs(args *structs.QuotaSpecDeleteRequest, reply *structs.GenericResponse) error {
 	authErr := q.srv.Authenticate(q.ctx, args)
-	args.Region = q.srv.config.AuthoritativeRegion
 	if done, err := q.srv.forward("Quota.DeleteQuotaSpecs", args, args, reply); done {
 		return err
 	}

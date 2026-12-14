@@ -249,9 +249,7 @@ func (w *secretsWatcher) evaluate(ws memdb.WatchSet) time.Time {
 			}
 		}
 
-		// The rotation of a replica is the business of the authoritative
-		// region, which writes the new version that is then replicated.
-		if sec.RotateEvery > 0 && sec.Replica == nil {
+		if sec.RotateEvery > 0 {
 			dueAt := secretVersionTime(sec).Add(sec.RotateEvery)
 			if now.Before(dueAt) {
 				soon(dueAt)

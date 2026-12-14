@@ -40,9 +40,6 @@ Create Options:
   -type="client"
     Sets the type of token. Must be one of "client" (default), or "management".
 
-  -global=false
-    Toggles the global mode of the token. Global tokens are replicated to all regions.
-
   -policy=""
     Specifies a policy to associate with the token. Can be specified multiple times,
     but only with client type tokens.
@@ -72,7 +69,6 @@ func (c *ACLTokenCreateCommand) AutocompleteFlags() complete.Flags {
 		complete.Flags{
 			"name":      complete.PredictAnything,
 			"type":      complete.PredictAnything,
-			"global":    complete.PredictNothing,
 			"policy":    complete.PredictAnything,
 			"role-id":   complete.PredictAnything,
 			"role-name": complete.PredictAnything,
@@ -94,13 +90,12 @@ func (c *ACLTokenCreateCommand) Name() string { return "acl token create" }
 
 func (c *ACLTokenCreateCommand) Run(args []string) int {
 	var name, tokenType, ttl, tmpl string
-	var global, json bool
+	var json bool
 	var policies []string
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
 	flags.StringVar(&name, "name", "", "")
 	flags.StringVar(&tokenType, "type", "client", "")
-	flags.BoolVar(&global, "global", false, "")
 	flags.StringVar(&ttl, "ttl", "", "")
 	flags.BoolVar(&json, "json", false, "")
 	flags.StringVar(&tmpl, "t", "", "")
@@ -134,7 +129,6 @@ func (c *ACLTokenCreateCommand) Run(args []string) int {
 		Type:     tokenType,
 		Policies: policies,
 		Roles:    generateACLTokenRoleLinks(c.roleNames, c.roleIDs),
-		Global:   global,
 	}
 
 	// If the user set a TTL flag value, convert this to a time duration and

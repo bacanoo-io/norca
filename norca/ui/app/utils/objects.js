@@ -357,7 +357,6 @@ export const KIND_SCHEMA = {
       },
     },
     Scale: objectOrNull,
-    Replicated: { type: 'boolean', const: false },
     Version: { type: 'integer', minimum: 1 },
     Migration: objectOrNull,
     Webhooks: { type: ['array', 'null'], items: { type: 'object' } },

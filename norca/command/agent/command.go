@@ -198,7 +198,6 @@ func (c *Command) readConfig() *Config {
 
 	// ACL options
 	flags.BoolVar(&cmdConfig.ACL.Enabled, "acl-enabled", false, "")
-	flags.StringVar(&cmdConfig.ACL.ReplicationToken, "acl-replication-token", "", "")
 
 	if err := flags.Parse(c.args); err != nil {
 		return nil
@@ -672,7 +671,6 @@ func (c *Command) AutocompleteFlags() complete.Flags {
 		"-vault-tls-skip-verify":         complete.PredictNothing,
 		"-vault-tls-server-name":         complete.PredictAnything,
 		"-acl-enabled":                   complete.PredictNothing,
-		"-acl-replication-token":         complete.PredictAnything,
 	}
 }
 
@@ -1394,9 +1392,7 @@ Client Options:
 
   -node-pool
     Register this node in this node pool. If the node pool does not exist it
-    will be created automatically if the node registers in the authoritative
-    region. In non-authoritative regions, the node is kept in the
-    'initializing' status until the node pool is created and replicated.
+    is created automatically when the node registers.
 
   -meta
     User specified metadata to associated with the node. Each instance of -meta
@@ -1414,11 +1410,6 @@ ACL Options:
 
   -acl-enabled
     Specifies whether the agent should enable ACLs.
-
-  -acl-replication-token
-    The replication token for servers to use when replicating from the
-    authoritative region. The token must be a valid management token from the
-    authoritative region.
 
 Consul Options:
 

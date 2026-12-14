@@ -110,8 +110,6 @@ client {
 
 server {
   enabled                       = true
-  authoritative_region          = "foobar"
-  replication_backoff           = "45s"
   auto_revert_bound_policies    = "any_stable"
   bootstrap_expect              = 5
   data_dir                      = "/tmp/data"
@@ -178,7 +176,6 @@ acl {
   role_ttl                 = "60s"
   token_min_expiration_ttl = "1h"
   token_max_expiration_ttl = "100h"
-  replication_token        = "foobar"
 }
 
 telemetry {

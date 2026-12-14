@@ -25,12 +25,11 @@ func (s *Server) setupBackup() {
 		cfg = backup.DefaultConfig()
 	}
 	s.backup = backup.New(cfg, &backup.Deps{
-		Logger:              s.logger,
-		Region:              s.config.Region,
-		AuthoritativeRegion: s.config.AuthoritativeRegion,
-		ServerName:          s.config.NodeName,
-		Delegate:            s.delegateBackup,
-		TakenByObserver:     func() { s.metricsCounters.backupsByObserver.Add(1) },
+		Logger:          s.logger,
+		Region:          s.config.Region,
+		ServerName:      s.config.NodeName,
+		Delegate:        s.delegateBackup,
+		TakenByObserver: func() { s.metricsCounters.backupsByObserver.Add(1) },
 		ServersReady: func() bool {
 			return ServersMeetMinimumNorcaVersion(s.Members(), s.Region(), false)
 		},

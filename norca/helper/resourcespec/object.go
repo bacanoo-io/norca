@@ -92,7 +92,6 @@ type objectKindBodyHCL struct {
 	Rules       []*objectKindRuleHCL    `hcl:"rule,block"`
 	Columns     *objectKindColumnsHCL   `hcl:"columns,block"`
 	Scale       *objectKindScaleHCL     `hcl:"scale,block"`
-	Replicated  bool                    `hcl:"replicated,optional"`
 	Version     uint64                  `hcl:"version,optional"`
 	Migration   *objectKindMigrationHCL `hcl:"migration,block"`
 	Webhooks    []*objectKindWebhookHCL `hcl:"webhook,block"`
@@ -202,7 +201,6 @@ func parseObjectKind(path string, content []byte, jsonInput, files bool) (*api.O
 		Description: body.Description,
 		Namespaced:  body.Namespaced == nil || *body.Namespaced,
 		Schema:      body.Schema,
-		Replicated:  body.Replicated,
 	}
 	for _, r := range body.Rules {
 		kind.Rules = append(kind.Rules, &api.ObjectKindRule{Expression: r.Expression, Message: r.Message})

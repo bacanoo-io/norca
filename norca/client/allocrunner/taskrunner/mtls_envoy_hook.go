@@ -209,8 +209,8 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 
 // mtlsCatalogToken returns the token the Envoy configuration reads the
 // catalog with, like the built-in DNS server: the token of the client dns
-// block (a token valid in every region is needed for upstreams of other
-// regions when ACLs are enabled), or the identity of the node.
+// block, or the identity of the node. The same token reads the catalog of
+// another region for an upstream there.
 func (tr *TaskRunner) mtlsCatalogToken() string {
 	if dns := tr.clientConfig.DNS; dns != nil && dns.Token != "" {
 		return dns.Token

@@ -14,7 +14,6 @@ export default Factory.extend({
   },
   secretId: () => faker.random.uuid(),
   name: (i) => `${i === 0 ? 'Manager ' : ''}${faker.name.findName()}`,
-  global: () => faker.random.boolean(),
   type: (i) => (i === 0 ? 'management' : 'client'),
 
   oneTimeSecret: () => faker.random.uuid(),

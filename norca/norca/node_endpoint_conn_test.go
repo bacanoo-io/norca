@@ -100,22 +100,16 @@ func TestClientEndpoint_RegisterAndGetClientAllocs_ConnOfNodeOnly(t *testing.T) 
 	ci.Parallel(t)
 
 	const otherRegion = "regionB"
-	leader, root, cleanupLeader := TestACLServer(t, func(c *Config) {
-		c.AuthoritativeRegion = "global"
-	})
+	leader, _, cleanupLeader := TestACLServer(t, nil)
 	defer cleanupLeader()
 	testutil.WaitForLeader(t, leader.RPC)
 	follower, cleanupFollower := TestServer(t, func(c *Config) {
 		c.BootstrapExpect = 0
 		c.ACLEnabled = true
-		c.AuthoritativeRegion = "global"
 	})
 	defer cleanupFollower()
 	other, _, cleanupOther := TestACLServer(t, func(c *Config) {
 		c.Region = otherRegion
-		c.AuthoritativeRegion = "global"
-		c.ReplicationBackoff = 20 * time.Millisecond
-		c.ReplicationToken = root.SecretID
 	})
 	defer cleanupOther()
 	TestJoin(t, leader, follower)

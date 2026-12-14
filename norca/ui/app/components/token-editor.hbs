@@ -41,16 +41,6 @@
       <g.Option @value="management" @label="Management" data-test-token-type="management" />
     </Ui::RadioGroup>
 
-    <Ui::Switch
-      @label="Global token"
-      @help={{if this.tokenRecord.isNew "Replicate the token to every federated region." "Whether a token is global can only be chosen when it is created."}}
-      @checked={{this.tokenRecord.global}}
-      @disabled={{not this.tokenRecord.isNew}}
-      @onChange={{this.toggleGlobal}}
-      class="mb-3"
-      data-test-token-global
-    />
-
     {{#if this.tokenRecord.isNew}}
       <Ui::RadioGroup @label="Expires" @value={{this.expiration}} @onChange={{this.setExpiration}} data-test-token-expiration as |g|>
         {{#each this.expirationOptions as |option|}}

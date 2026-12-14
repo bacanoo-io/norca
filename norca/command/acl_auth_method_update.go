@@ -57,8 +57,8 @@ ACL Auth Method Update Options:
     valid for.
 
   -token-locality
-    Updates the kind of token that this auth method should produce. This can be
-    either 'local' or 'global'.
+    Updates the kind of token that this auth method should produce. The only
+    value is 'local': the tokens are tokens of the region.
 
   -default
     Specifies whether this auth method should be treated as a default one in
@@ -84,7 +84,7 @@ func (a *ACLAuthMethodUpdateCommand) AutocompleteFlags() complete.Flags {
 		complete.Flags{
 			"-type":           complete.PredictSet("OIDC", "JWT"),
 			"-max-token-ttl":  complete.PredictAnything,
-			"-token-locality": complete.PredictSet("local", "global"),
+			"-token-locality": complete.PredictSet("local"),
 			"-default":        complete.PredictSet("true", "false"),
 			"-config":         complete.PredictNothing,
 			"-json":           complete.PredictNothing,
@@ -156,8 +156,8 @@ func (a *ACLAuthMethodUpdateCommand) Run(args []string) int {
 	updatedMethod := *originalMethod
 
 	if slices.Contains(setFlags, "token-locality") {
-		if !slices.Contains([]string{"global", "local"}, a.tokenLocality) {
-			a.Ui.Error("Token locality must be set to either 'local' or 'global'")
+		if a.tokenLocality != "local" {
+			a.Ui.Error("Token locality must be 'local': every token is a token of its region")
 			return 1
 		}
 		updatedMethod.TokenLocality = a.tokenLocality

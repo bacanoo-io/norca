@@ -102,9 +102,7 @@ func TestConfig_Merge(t *testing.T) {
 			NomadServiceDiscovery: pointer.Of(false),
 		},
 		Server: &ServerConfig{
-			Enabled:             false,
-			AuthoritativeRegion: "global",
-			ReplicationBackoff:  "30s",
+			Enabled: false,
 
 			AutoRevertBoundPolicies: "strict",
 
@@ -139,7 +137,6 @@ func TestConfig_Merge(t *testing.T) {
 			RoleTTL:               60 * time.Second,
 			TokenMinExpirationTTL: 60 * time.Second,
 			TokenMaxExpirationTTL: 60 * time.Second,
-			ReplicationToken:      "foo",
 		},
 		Ports: &Ports{
 			HTTP: 4646,
@@ -281,9 +278,7 @@ func TestConfig_Merge(t *testing.T) {
 			NomadServiceDiscovery: pointer.Of(false),
 		},
 		Server: &ServerConfig{
-			Enabled:             true,
-			AuthoritativeRegion: "global2",
-			ReplicationBackoff:  "45s",
+			Enabled: true,
 
 			AutoRevertBoundPolicies: "any_stable",
 
@@ -327,7 +322,6 @@ func TestConfig_Merge(t *testing.T) {
 			RoleTTL:               20 * time.Second,
 			TokenMinExpirationTTL: 20 * time.Second,
 			TokenMaxExpirationTTL: 20 * time.Second,
-			ReplicationToken:      "foobar",
 		},
 		Ports: &Ports{
 			HTTP: 20000,

@@ -59,10 +59,8 @@ func (c *CoreScheduler) Process(eval *structs.Evaluation) error {
 		return c.csiPluginGC(eval)
 	case structs.CoreJobOneTimeTokenGC:
 		return c.expiredOneTimeTokenGC(eval)
-	case structs.CoreJobLocalTokenExpiredGC:
-		return c.expiredACLTokenGC(eval, false)
-	case structs.CoreJobGlobalTokenExpiredGC:
-		return c.expiredACLTokenGC(eval, true)
+	case structs.CoreJobTokenExpiredGC:
+		return c.expiredACLTokenGC(eval)
 	case structs.CoreJobRootKeyRotateOrGC:
 		return c.rootKeyRotateOrGC(eval)
 	case structs.CoreJobVariablesRekey:
@@ -94,10 +92,7 @@ func (c *CoreScheduler) forceGC(eval *structs.Evaluation) error {
 	if err := c.expiredOneTimeTokenGC(eval); err != nil {
 		return err
 	}
-	if err := c.expiredACLTokenGC(eval, false); err != nil {
-		return err
-	}
-	if err := c.expiredACLTokenGC(eval, true); err != nil {
+	if err := c.expiredACLTokenGC(eval); err != nil {
 		return err
 	}
 	if err := c.rootKeyGC(eval); err != nil {
@@ -797,10 +792,9 @@ func (c *CoreScheduler) expiredOneTimeTokenGC(eval *structs.Evaluation) error {
 }
 
 // expiredACLTokenGC handles running the garbage collector for expired ACL
-// tokens. It can be used for both local and global tokens and includes
-// behaviour to account for periodic and user actioned garbage collection
-// invocations.
-func (c *CoreScheduler) expiredACLTokenGC(eval *structs.Evaluation, global bool) error {
+// tokens of the region. It includes behaviour to account for periodic and
+// user actioned garbage collection invocations.
+func (c *CoreScheduler) expiredACLTokenGC(eval *structs.Evaluation) error {
 
 	// If ACLs are not enabled, we do not need to continue and should exit
 	// early. This is not an error condition as callers can blindly call this
@@ -810,26 +804,10 @@ func (c *CoreScheduler) expiredACLTokenGC(eval *structs.Evaluation, global bool)
 		return nil
 	}
 
-	// If the function has been triggered for global tokens, but we are not the
-	// authoritative region, we should exit. This is not an error condition as
-	// callers can blindly call this function without checking the
-	// configuration. If the caller wants this to be an error, they should
-	// check this config value themselves.
-	if global && c.srv.config.AuthoritativeRegion != c.srv.Region() {
-		return nil
-	}
-
-	// The object name is logged within the getThreshold function, therefore we
-	// want to be clear what token type this trigger is for.
-	tokenScope := "local"
-	if global {
-		tokenScope = "global"
-	}
-
-	expiryThresholdIdx := c.getThreshold(eval, tokenScope+" expired ACL tokens",
+	expiryThresholdIdx := c.getThreshold(eval, "expired ACL tokens",
 		"acl_token_expiration_gc_threshold", c.srv.config.ACLTokenExpirationGCThreshold)
 
-	expiredIter, err := c.snap.ACLTokensByExpired(global)
+	expiredIter, err := c.snap.ACLTokensByExpired()
 	if err != nil {
 		return err
 	}
@@ -883,7 +861,7 @@ func (c *CoreScheduler) expiredACLTokenGC(eval *structs.Evaluation, global bool)
 	// garbage collection in environments with a high rate of token creation
 	// and expiration.
 	c.logger.Debug("expired ACL token GC found eligible tokens",
-		"num", len(expiredAccessorIDs), "global", global)
+		"num", len(expiredAccessorIDs))
 
 	// Set up and make the RPC request which will return any error performing
 	// the deletion.

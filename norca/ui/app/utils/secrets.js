@@ -172,7 +172,7 @@ export function accessorLabel(accessor) {
         .join('/')
     : '';
   // clean room bugfix: System (a server component acting on its own
-  // authority: secret-rotation, secret-replication, secret-engine) was
+  // authority: secret-rotation, secret-engine) was
   // ignored, so these records read "anonymous", or named the task of a
   // revoked lease as if the task had acted.
   if (accessor.System) {

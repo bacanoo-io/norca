@@ -31,7 +31,6 @@ import (
 	vapi "github.com/hashicorp/vault/api"
 	"github.com/kr/pretty"
 	"github.com/shoenig/test/must"
-	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -304,209 +303,64 @@ func TestClientEndpoint_Register_NodePool(t *testing.T) {
 	}
 }
 
-func TestClientEndpoint_Register_NodePool_Multiregion(t *testing.T) {
+// Every region creates the node pool of a node that registers with a new
+// one: the pool is a pool of the region only.
+func TestClientEndpoint_Register_NodePool_EachRegion(t *testing.T) {
 	ci.Parallel(t)
 
-	// Helper function to setup client heartbeat.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	heartbeat := func(ctx context.Context, codec rpc.ClientCodec, req *structs.NodeUpdateStatusRequest) {
-		ticker := time.NewTicker(100 * time.Millisecond)
-		defer ticker.Stop()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-			default:
-			}
-
-			var resp structs.NodeUpdateResponse
-			msgpackrpc.CallWithCodec(codec, "Node.UpdateStatus", req, &resp)
-		}
-	}
-
-	// Create servers in two regions.
-	s1, rootToken1, cleanupS1 := TestACLServer(t, func(c *Config) {
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
 		c.Region = "region-1"
-		c.AuthoritativeRegion = "region-1"
 	})
 	defer cleanupS1()
-	codec1 := rpcClient(t, s1)
-	testutil.WaitForLeader(t, s1.RPC)
-
-	s2, _, cleanupS2 := TestACLServer(t, func(c *Config) {
+	s2, cleanupS2 := TestServer(t, func(c *Config) {
 		c.Region = "region-2"
-		c.AuthoritativeRegion = "region-1"
-
-		// Speed-up replication for testing.
-		c.ReplicationBackoff = 500 * time.Millisecond
-		c.ReplicationToken = rootToken1.SecretID
 	})
 	defer cleanupS2()
-	codec2 := rpcClient(t, s2)
+	TestJoin(t, s1, s2)
+	testutil.WaitForLeader(t, s1.RPC)
 	testutil.WaitForLeader(t, s2.RPC)
 
-	// Verify that registering a node with a new node pool in the authoritative
-	// region creates the node pool.
-	node1 := mock.Node()
-	node1.Status = ""
-	node1.NodePool = "new-pool-region-1"
-
-	// Register node in region-1.
-	req := &structs.NodeRegisterRequest{
-		Node:         node1,
-		WriteRequest: structs.WriteRequest{Region: "region-1"},
+	register := func(s *Server, region, pool string) *structs.Node {
+		node := mock.Node()
+		node.Status = ""
+		node.NodePool = pool
+		req := &structs.NodeRegisterRequest{
+			Node:         node,
+			WriteRequest: structs.WriteRequest{Region: region},
+		}
+		var resp structs.GenericResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s), "Node.Register", req, &resp))
+		return node
 	}
-	var resp structs.GenericResponse
-	err := msgpackrpc.CallWithCodec(codec1, "Node.Register", req, &resp)
-	must.NoError(t, err)
+	node1 := register(s1, "region-1", "new-pool-region-1")
+	node2 := register(s2, "region-2", "new-pool-region-2")
 
-	// Setup heartbeat for node in region-1.
-	go heartbeat(ctx, rpcClient(t, s1), &structs.NodeUpdateStatusRequest{
-		NodeID: node1.ID,
-		Status: structs.NodeStatusReady,
-		WriteRequest: structs.WriteRequest{
-			Region:    "region-1",
-			AuthToken: node1.SecretID,
-		},
-	})
-
-	// Verify client becomes ready.
-	must.Wait(t, wait.InitialSuccess(
-		wait.ErrorFunc(func() error {
-			n, err := s1.State().NodeByID(nil, node1.ID)
-			if err != nil {
-				return err
-			}
-			if n.Status != structs.NodeStatusReady {
-				return fmt.Errorf("expected node to be %s, got %s", structs.NodeStatusReady, n.Status)
-			}
-			return nil
-		}),
-		wait.Timeout(10*time.Second),
-		wait.Gap(time.Second),
-	))
-
-	// Verify that registering a node with a new node pool in the
-	// non-authoritative region does not create the node pool and the client is
-	// kept in the initializing status.
-	node2 := mock.Node()
-	node2.Status = ""
-	node2.NodePool = "new-pool-region-2"
-
-	// Register node in region-2.
-	req = &structs.NodeRegisterRequest{
-		Node:         node2,
-		WriteRequest: structs.WriteRequest{Region: "region-2"},
+	for _, tc := range []struct {
+		srv        *Server
+		own, other string
+	}{
+		{s1, node1.NodePool, node2.NodePool},
+		{s2, node2.NodePool, node1.NodePool},
+	} {
+		pool, err := tc.srv.State().NodePoolByName(nil, tc.own)
+		must.NoError(t, err)
+		must.NotNil(t, pool, must.Sprintf("node pool %s not created in %s", tc.own, tc.srv.Region()))
+		pool, err = tc.srv.State().NodePoolByName(nil, tc.other)
+		must.NoError(t, err)
+		must.Nil(t, pool, must.Sprintf("node pool %s found in %s", tc.other, tc.srv.Region()))
 	}
-	err = msgpackrpc.CallWithCodec(codec2, "Node.Register", req, &resp)
-	must.NoError(t, err)
 
-	// Setup heartbeat for node in region-2.
-	go heartbeat(ctx, rpcClient(t, s2), &structs.NodeUpdateStatusRequest{
-		NodeID: node2.ID,
-		Status: structs.NodeStatusReady,
-		WriteRequest: structs.WriteRequest{
-			Region:    "region-2",
-			AuthToken: node2.SecretID,
-		},
-	})
-
-	// Verify client is kept at the initializing status and has a node pool
-	// missing event.
-	must.Wait(t, wait.InitialSuccess(
-		wait.ErrorFunc(func() error {
-			n, err := s2.State().NodeByID(nil, node2.ID)
-			if err != nil {
-				return err
-			}
-			if !n.HasEvent(NodeWaitingForNodePool) {
-				return fmt.Errorf("node pool missing event not found:\n%v", n.Events)
-			}
-			return nil
-		}),
-		wait.Timeout(10*time.Second),
-		wait.Gap(time.Second),
-	))
-	must.Wait(t, wait.ContinualSuccess(
-		wait.ErrorFunc(func() error {
-			n, err := s2.State().NodeByID(nil, node2.ID)
-			if err != nil {
-				return err
-			}
-			if n.Status != structs.NodeStatusInit {
-				return fmt.Errorf("expected node to be %s, got %s", structs.NodeStatusInit, n.Status)
-			}
-			return nil
-		}),
-		wait.Timeout(time.Second),
-		wait.Gap(time.Second),
-	))
-
-	// Federate regions.
-	TestJoin(t, s1, s2)
-
-	// Verify node pool from authoritative region is replicated.
-	must.Wait(t, wait.InitialSuccess(
-		wait.ErrorFunc(func() error {
-			poolName := node1.NodePool
-			pool, err := s2.State().NodePoolByName(nil, poolName)
-			if err != nil {
-				return err
-			}
-			if pool == nil {
-				return fmt.Errorf("node pool %s not found in region-2", poolName)
-			}
-			return nil
-		}),
-		wait.Timeout(10*time.Second),
-		wait.Gap(time.Second),
-	))
-
-	// Create node pool for region-2.
-	nodePoolReq := &structs.NodePoolUpsertRequest{
-		NodePools: []*structs.NodePool{{Name: node2.NodePool}},
-		WriteRequest: structs.WriteRequest{
-			Region:    "region-2",
-			AuthToken: rootToken1.SecretID,
-		},
+	// The node of region-2 becomes ready: its pool exists.
+	req := &structs.NodeUpdateStatusRequest{
+		NodeID:       node2.ID,
+		Status:       structs.NodeStatusReady,
+		WriteRequest: structs.WriteRequest{Region: "region-2", AuthToken: node2.SecretID},
 	}
-	var nodePoolResp *structs.GenericResponse
-	err = msgpackrpc.CallWithCodec(codec2, "NodePool.UpsertNodePools", nodePoolReq, &nodePoolResp)
+	var resp structs.NodeUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(rpcClient(t, s2), "Node.UpdateStatus", req, &resp))
+	n, err := s2.State().NodeByID(nil, node2.ID)
 	must.NoError(t, err)
-
-	// Verify node pool exists in both regions and the node in region-2 is now
-	// ready.
-	must.Wait(t, wait.InitialSuccess(
-		wait.ErrorFunc(func() error {
-			for region, s := range map[string]*state.StateStore{
-				"region-1": s1.State(),
-				"region-2": s2.State(),
-			} {
-				poolName := node2.NodePool
-				pool, err := s.NodePoolByName(nil, poolName)
-				if err != nil {
-					return err
-				}
-				if pool == nil {
-					return fmt.Errorf("expected node pool %s to exist in region %s", poolName, region)
-				}
-			}
-
-			n, err := s2.State().NodeByID(nil, node2.ID)
-			if err != nil {
-				return err
-			}
-			if n.Status != structs.NodeStatusReady {
-				return fmt.Errorf("expected node to be %s, got %s", structs.NodeStatusReady, n.Status)
-			}
-			return nil
-		}),
-		wait.Timeout(10*time.Second),
-		wait.Gap(time.Second),
-	))
+	must.Eq(t, structs.NodeStatusReady, n.Status)
 }
 
 // Test the deprecated single node deregistration path

@@ -70,7 +70,7 @@ variable "description" {
 	"sso.auth.hcl": `auth_method "sso" {
   name           = "aclit-sso"
   type           = "OIDC"
-  token_locality = "global"
+  token_locality = "local"
   max_token_ttl  = "1h"
 
   config {

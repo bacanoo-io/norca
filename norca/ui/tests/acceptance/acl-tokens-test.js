@@ -46,13 +46,14 @@ module('Acceptance | access control | tokens', function (hooks) {
     assert.dom('[data-test-delete-token] [data-test-idle-button]').isDisabled();
   });
 
-  test('a client token is created with roles, policies, TTL and global', async function (assert) {
+  test('a client token is created with roles, policies and TTL', async function (assert) {
     await open('tokens');
     await click('[data-test-create-token]');
     assert.strictEqual(currentURL(), '/access-control/tokens/new');
     await a11yAudit(assert);
 
-    await click('[data-test-token-global] input');
+    // Every token is a token of its region: there is no global switch.
+    assert.dom('[data-test-token-global]').doesNotExist();
     await click('[data-test-token-expiration] input[value="10m"]');
     await pick('[data-test-token-roles]', '[data-test-role-name]', 'reader');
     await pick(
@@ -68,7 +69,6 @@ module('Acceptance | access control | tokens', function (hooks) {
       {
         Name: sent.Name,
         Type: sent.Type,
-        Global: sent.Global,
         ExpirationTTL: sent.ExpirationTTL,
         Policies: sent.Policies,
         Roles: sent.Roles,
@@ -76,7 +76,6 @@ module('Acceptance | access control | tokens', function (hooks) {
       {
         Name: 'CI Token',
         Type: 'client',
-        Global: true,
         ExpirationTTL: '10m',
         Policies: ['operator'],
         Roles: [{ ID: 'reader' }],
@@ -128,9 +127,8 @@ module('Acceptance | access control | tokens', function (hooks) {
     assert.dom('[data-test-token-name="Abandoned Token"]').doesNotExist();
   });
 
-  test('a saved token keeps its global flag and shows its expiration', async function (assert) {
+  test('a saved token shows its expiration', async function (assert) {
     await open('tokens', CLIENT_TOKEN);
-    assert.dom('[data-test-token-global] input').isDisabled();
     assert.dom('[data-test-token-expiration] input').doesNotExist();
 
     const lasting = this.server.db.tokens.findBy({ name: 'Multi Role Token' });

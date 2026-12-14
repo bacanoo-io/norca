@@ -155,10 +155,10 @@ func TestRelease_NodePoolInUse(t *testing.T) {
 		Pack: &structs.ReleasePack{Name: "pools"}, Atomic: pointer.Of(false),
 		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceNamespace, Namespace: &structs.Namespace{Name: "other"}}},
 	})
-	must.ErrorContains(t, err, `node pool "batch" has non-terminal jobs in regions`)
+	must.ErrorContains(t, err, `node pool "batch" has non-terminal jobs`)
 	must.NotNil(t, c.nodePool("batch"))
 	rel := c.get("default", "pools")
-	must.StrContains(t, rel.Status.LastOperation.Error, `node pool "batch" has non-terminal jobs in regions`)
+	must.StrContains(t, rel.Status.LastOperation.Error, `node pool "batch" has non-terminal jobs`)
 	owned := false
 	for _, ref := range rel.Status.Resources {
 		owned = owned || ref.Type == structs.ReleaseResourceNodePool && ref.Name == "batch"

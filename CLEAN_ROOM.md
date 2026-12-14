@@ -483,9 +483,9 @@ each names the failing test and its output before the change.
 | `3b73d2ac2` | `pack/internal/pkg/renderer`, `pack/internal/pkg/variable/parser` | A render by the servers has no environment functions and reads files only inside the pack |
 | `73b09bec4` | `norca/node_endpoint.go` | `Node.UpdateStatus` registers a connection as the node's only for a caller that is the node |
 | `6cf548ae0` | `norca/structs/structs.go`, `client/allocrunner/taskrunner/validate_hook.go`, `helper/users/lookup.go` | A task user in the dynamic form `norca:<id>` is refused |
-| `8b7c382fe` | `norca/namespace_endpoint.go` | The leader asks the other regions for the jobs of a namespace with the replication token |
+| `8b7c382fe` | `norca/namespace_endpoint.go` | The leader asks the other regions for the jobs of a namespace with the replication token (removed later with the authoritative mode) |
 | `d883afe18` | `norca/state/state_store.go`, `norca/fsm.go` | `UpsertCSIVolume` became a wrapper of a check-and-set variant; a register request may carry the modify index it expects |
-| `0074d6c9c` | `norca/fsm.go`, `norca/leader.go`, `norca/namespace_endpoint.go` | A namespace deletion the state store refuses returns its error; the namespace replication goes on after a refused deletion; a missing namespace is a 404 |
+| `0074d6c9c` | `norca/fsm.go`, `norca/leader.go`, `norca/namespace_endpoint.go` | A namespace deletion the state store refuses returns its error; the namespace replication goes on after a refused deletion; a missing namespace is a 404 (the replication part removed later with the authoritative mode) |
 | `f30dd5e41` | `norca/node_endpoint.go` | `Node.Register` and `Node.GetClientAllocs` register a connection as the node's only for a caller that is the node |
 | `16f362344` | `lib/auth/jwt/validator.go`, `lib/auth/oidc/provider.go` | The error of a failed call does not name the URL it called; also `norca/autoscaler/plugins/apm/prometheus/plugin.go`, which comes from Nomad Autoscaler v0.6.0 (MPL 2.0) |
 | `3984e3207` | `command/agent/agent_endpoint_redact.go` (a Norca file) | Fields of the v1.6.5 agent configuration are redacted in `/v1/agent/self`: `Consul.Auth`, the join lists, addresses given as URLs, plugin and client options |
@@ -498,15 +498,15 @@ each names the failing test and its output before the change.
 | `d2c4e438f` | `norca/job_endpoint.go` | `Job.Register` refuses a parent set by the caller; only the servers set it |
 | `d28a6453d` | `norca/structs/csi.go` | `CSIMountOptions.Equal` treats a missing and an empty block as equal |
 | `2f4c27a5a` | `norca/csi_endpoint.go` | A snapshot is created only by the plugin of its volume |
-| `76e4748f4` | `norca/namespace_endpoint.go` | Without a replication token the leader does not send its own credentials to another region |
-| `7976d0d7e`, `7257dec81` | `norca/leader.go` | The namespace replication deletes one namespace at a time, and retries a refused deletion within the replication backoff |
+| `76e4748f4` | `norca/namespace_endpoint.go` | Without a replication token the leader does not send its own credentials to another region (removed later with the authoritative mode) |
+| `7976d0d7e`, `7257dec81` | `norca/leader.go` | The namespace replication deletes one namespace at a time, and retries a refused deletion within the replication backoff (removed later with the authoritative mode) |
 | `a39008730` | `norca/leader.go` | A reasserted leadership stops the loops of the term before |
 | `d47b8edbe` | `norca/server.go` | A TLS reload reaches the system bus (a Norca component) |
 | `88e92bab5` | `client/client.go` | A TLS reload of the client reopens its bus connection |
 | `d25bb506c` | `norca/event_endpoint.go` | An exact event stream from an index the server has not reached answers 410 |
 | `ae29b547b`, `24a953b7f`, `bbf481076` | `api/api.go`, `api/acl.go`, `api/agent.go`, `api/allocations.go`, `api/allocations_exec.go`, `api/csi.go`, `api/deployments.go`, `api/evaluations.go`, `api/fs.go`, `api/jobs.go`, `api/namespace.go`, `api/nodes.go`, `api/quota.go`, `api/scaling.go` | A request path with a `.` or `..` segment or an inner empty one is refused; identifiers and query values are escaped |
 | `19db8e73c` | `norca/state/schema.go` | An index of jobs by their Norca owner (not a fix: one index entry for the owner lookup) |
-| `2208fffc9`, `8120ebe8f` | `command/agent/agent.go`, `command/agent/config.go`, `norca/config.go` | The server options `object_tombstone_gc_threshold` and `replication_backoff` (not fixes: new Norca options) |
+| `2208fffc9`, `8120ebe8f` | `command/agent/agent.go`, `command/agent/config.go`, `norca/config.go` | The server options `object_tombstone_gc_threshold` and `replication_backoff` (not fixes: new Norca options; `replication_backoff` removed later with the authoritative mode) |
 | `95462090d` | `norca/state/state_store.go` | `BlockingQuery` on an abandoned store waits for its context instead of running the query again in a busy loop (after a snapshot restore the leader's watchers spun until their restart and starved Raft on a slow server) |
 | `44e1f9faa`, `487e7ac95` | `command/job_stop_test.go`, `norca/event_endpoint_test.go` | Tests only: `TestStopCommand_multi` waits for the client node; `TestEventStream_ACLTokenExpiry` publishes until the stream closes |
 | `666939a30` | `norca/state/state_store.go` | `ACLPolicyByJob` looks the policies bound to a job up by its exact ID, not by prefix (the allocations of a job `ctr` got the policies bound to `ctrl`) |

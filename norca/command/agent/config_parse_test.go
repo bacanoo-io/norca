@@ -102,8 +102,6 @@ var basicConfig = &Config{
 	},
 	Server: &ServerConfig{
 		Enabled:                   true,
-		AuthoritativeRegion:       "foobar",
-		ReplicationBackoff:        "45s",
 		AutoRevertBoundPolicies:   "any_stable",
 		BootstrapExpect:           5,
 		DataDir:                   "/tmp/data",
@@ -176,7 +174,6 @@ var basicConfig = &Config{
 		TokenMinExpirationTTL:    1 * time.Hour,
 		TokenMaxExpirationTTLHCL: "100h",
 		TokenMaxExpirationTTL:    100 * time.Hour,
-		ReplicationToken:         "foobar",
 	},
 	Telemetry: &Telemetry{
 		Prometheus: &PrometheusConfig{
@@ -913,4 +910,51 @@ func TestAgentConfig_FederationBlockUnknown(t *testing.T) {
 	require.Equal(t,
 		strings.ReplaceAll(unknown.Error(), "not_a_block", "federation"),
 		federation.Error())
+}
+
+// Every region is on its own: a server config that still names an
+// authoritative region is refused with the way to configure the regions, for
+// another region and for its own one (once the usual single-region config),
+// in HCL and in JSON.
+func TestAgentConfig_AuthoritativeRegionRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	const want = "authoritative_region is no longer supported: every region is on its own; " +
+		"configure the regions with one GitOps repository and regions/<region>.vars.hcl"
+
+	cases := []struct {
+		name    string
+		file    string
+		content string
+	}{
+		{
+			name:    "hcl another region",
+			file:    "agent.hcl",
+			content: "region = \"eu\"\nserver {\n  enabled = true\n  authoritative_region = \"global\"\n}\n",
+		},
+		{
+			name:    "hcl own region",
+			file:    "agent.hcl",
+			content: "region = \"eu\"\nserver {\n  enabled = true\n  authoritative_region = \"eu\"\n}\n",
+		},
+		{
+			name:    "json another region",
+			file:    "agent.json",
+			content: `{"region": "eu", "server": {"enabled": true, "authoritative_region": "global"}}`,
+		},
+		{
+			name:    "json own region",
+			file:    "agent.json",
+			content: `{"region": "eu", "server": {"enabled": true, "authoritative_region": "eu"}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), tc.file)
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+
+			_, err := ParseConfigFile(path)
+			require.EqualError(t, err, want)
+		})
+	}
 }

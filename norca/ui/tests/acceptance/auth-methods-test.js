@@ -23,7 +23,7 @@ const METHODS = [
       name: 'okta',
       type: 'OIDC',
       default: true,
-      tokenLocality: 'global',
+      tokenLocality: 'local',
       maxTokenTTL: '8h',
     },
     cells: { type: 'OIDC', default: 'default' },

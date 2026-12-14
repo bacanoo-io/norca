@@ -95,28 +95,27 @@ func (c *Client) Backups() *Backups {
 
 // Backup is a backup of the Raft state and keyring of a region.
 type Backup struct {
-	ID                  string
-	Region              string
-	AuthoritativeRegion string
-	Trigger             string
-	Status              string
-	StatusDescription   string
-	StartedAt           time.Time
-	CompletedAt         time.Time
-	NorcaVersion        string
-	NomadVersion        string
-	RaftIndex           uint64
-	RaftTerm            uint64
-	TakenBy             string
-	Path                string
-	Destinations        []*BackupDestinationStatus
-	KeyIDs              []string
-	Seals               []*SealInfo
-	Summary             map[string]int
-	Labels              map[string]string
-	Pinned              bool
-	CreateIndex         uint64
-	ModifyIndex         uint64
+	ID                string
+	Region            string
+	Trigger           string
+	Status            string
+	StatusDescription string
+	StartedAt         time.Time
+	CompletedAt       time.Time
+	NorcaVersion      string
+	NomadVersion      string
+	RaftIndex         uint64
+	RaftTerm          uint64
+	TakenBy           string
+	Path              string
+	Destinations      []*BackupDestinationStatus
+	KeyIDs            []string
+	Seals             []*SealInfo
+	Summary           map[string]int
+	Labels            map[string]string
+	Pinned            bool
+	CreateIndex       uint64
+	ModifyIndex       uint64
 }
 
 // BackupDestinationStatus is the state of a backup on a destination.

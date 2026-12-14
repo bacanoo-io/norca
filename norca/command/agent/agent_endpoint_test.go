@@ -68,14 +68,6 @@ func TestHTTP_AgentSelf(t *testing.T) {
 		self = obj.(agentSelf)
 		require.Equal("<redacted>", self.Config.Vault.Token)
 
-		// Assign a ReplicationToken token and require it is redacted.
-		s.Config.ACL.ReplicationToken = "badc0deb-adc0-deba-dc0d-ebadc0debadc"
-		respW = httptest.NewRecorder()
-		obj, err = s.Server.AgentSelfRequest(respW, req)
-		require.NoError(err)
-		self = obj.(agentSelf)
-		require.Equal("<redacted>", self.Config.ACL.ReplicationToken)
-
 		// Check the Consul config
 		require.Empty(self.Config.Consul.Token)
 

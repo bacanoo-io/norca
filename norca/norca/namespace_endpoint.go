@@ -7,7 +7,6 @@ package norca
 import (
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/hashicorp/go-memdb"
@@ -33,7 +32,6 @@ func (n *Namespace) UpsertNamespaces(args *structs.NamespaceUpsertRequest,
 	reply *structs.GenericResponse) error {
 
 	authErr := n.srv.Authenticate(n.ctx, args)
-	args.Region = n.srv.config.AuthoritativeRegion
 	if done, err := n.srv.forward("Namespace.UpsertNamespaces", args, args, reply); done {
 		return err
 	}
@@ -85,7 +83,6 @@ func (n *Namespace) UpsertNamespaces(args *structs.NamespaceUpsertRequest,
 func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply *structs.GenericResponse) error {
 
 	authErr := n.srv.Authenticate(n.ctx, args)
-	args.Region = n.srv.config.AuthoritativeRegion
 	if done, err := n.srv.forward("Namespace.DeleteNamespaces", args, args, reply); done {
 		return err
 	}
@@ -113,8 +110,7 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 		}
 	}
 
-	// Norca: a namespace that does not exist is said so before anything is
-	// asked of the other regions, as a 404.
+	// Norca: a namespace that does not exist is said so, as a 404.
 	snap, err := n.srv.fsm.State().Snapshot()
 	if err != nil {
 		return err
@@ -129,15 +125,14 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 		}
 	}
 
-	// Check that the deleting namespaces do not have non-terminal jobs in both
-	// this region and all federated regions
+	// Check that the deleting namespaces do not have non-terminal jobs
 	var mErr multierror.Error
 	for _, ns := range args.Namespaces {
-		nonTerminal, err := n.nonTerminalNamespaces(args.AuthToken, ns)
+		terminal, err := n.namespaceTerminal(ns)
 		if err != nil {
 			_ = multierror.Append(&mErr, err)
-		} else if len(nonTerminal) != 0 {
-			_ = multierror.Append(&mErr, fmt.Errorf("namespace %q has non-terminal jobs in regions: %v", ns, nonTerminal))
+		} else if !terminal {
+			_ = multierror.Append(&mErr, fmt.Errorf("namespace %q has non-terminal jobs", ns))
 		}
 	}
 
@@ -156,42 +151,8 @@ func (n *Namespace) DeleteNamespaces(args *structs.NamespaceDeleteRequest, reply
 	return nil
 }
 
-// nonTerminalNamespaces returns the regions in which the namespace contains
-// non-terminal jobs, checking this region and every other region it knows.
-func (n *Namespace) nonTerminalNamespaces(authToken, namespace string) ([]string, error) {
-	regions := n.srv.Regions()
-	thisRegion := n.srv.Region()
-	terminal := make([]string, 0, len(regions))
-
-	// Check if this region is terminal
-	localTerminal, err := n.namespaceTerminalLocally(namespace)
-	if err != nil {
-		return nil, err
-	}
-	if !localTerminal {
-		terminal = append(terminal, thisRegion)
-	}
-
-	for _, region := range regions {
-		if region == thisRegion {
-			continue
-		}
-
-		remoteTerminal, err := n.namespaceTerminalInRegion(authToken, namespace, region)
-		if err != nil {
-			return nil, err
-		}
-		if !remoteTerminal {
-			terminal = append(terminal, region)
-		}
-	}
-
-	return terminal, nil
-}
-
-// namespaceTerminalLocally returns if the namespace contains only terminal jobs
-// in the local region .
-func (n *Namespace) namespaceTerminalLocally(namespace string) (bool, error) {
+// namespaceTerminal returns if the namespace contains only terminal jobs.
+func (n *Namespace) namespaceTerminal(namespace string) (bool, error) {
 	snap, err := n.srv.fsm.State().Snapshot()
 	if err != nil {
 		return false, err
@@ -215,70 +176,6 @@ func (n *Namespace) namespaceTerminalLocally(namespace string) (bool, error) {
 	}
 
 	return true, nil
-}
-
-// namespaceTerminalInRegion returns if the namespace contains only terminal
-// jobs in the given region .
-//
-// Norca: the other region is asked with the token of the caller, so the
-// caller needs a token that region knows. The leader calls this endpoint
-// too, for a deleted tenant (tenant_operator.go), with its leader ACL, which
-// only this region resolves: it asks with the replication token instead, a
-// global management token, when the servers have one. A caller with a token
-// of its own never gets the replication token. The leader ACL itself, a
-// management secret of this region, never goes to another region: without a
-// replication token the leader fails here when ACLs are on, and asks with no
-// token when they are off (no region checks one then).
-func (n *Namespace) namespaceTerminalInRegion(authToken, namespace, region string) (bool, error) {
-	leaderACL := n.srv.getLeaderAcl()
-	asLeader := leaderACL != "" && authToken == leaderACL
-	if asLeader {
-		switch replication := n.srv.ReplicationToken(); {
-		case replication != "":
-			authToken = replication
-		case n.srv.config.ACLEnabled:
-			return false, n.errLeaderCantAsk(namespace, region, structs.ErrPermissionDenied)
-		default:
-			authToken = ""
-		}
-	}
-
-	req := &structs.JobListRequest{
-		QueryOptions: structs.QueryOptions{
-			Region:     region,
-			Namespace:  namespace,
-			AllowStale: false,
-			AuthToken:  authToken,
-		},
-	}
-
-	var resp structs.JobListResponse
-	done, err := n.srv.forward("Job.List", req, req, &resp)
-	if !done {
-		return false, fmt.Errorf("unexpectedly did not forward Job.List to region %q", region)
-	} else if err != nil {
-		if asLeader && strings.Contains(err.Error(), structs.ErrPermissionDenied.Error()) {
-			return false, n.errLeaderCantAsk(namespace, region, err)
-		}
-		return false, err
-	}
-
-	for _, job := range resp.Jobs {
-		if job.Status != structs.JobStatusDead {
-			return false, nil
-		}
-	}
-
-	return true, nil
-}
-
-// errLeaderCantAsk says what is missing when the leader can't ask region for
-// the jobs of namespace: "Permission denied" alone names neither the region
-// nor the setting.
-func (n *Namespace) errLeaderCantAsk(namespace, region string, err error) error {
-	return fmt.Errorf("the servers can't ask region %q for the jobs of the namespace %q: "+
-		"set replication_token in the acl block of the servers of this region (%q) "+
-		"to the secret of a global management token: %w", region, namespace, n.srv.Region(), err)
 }
 
 // ListNamespaces is used to list the namespaces
@@ -397,62 +294,6 @@ func (n *Namespace) GetNamespace(args *structs.NamespaceSpecificRequest, reply *
 				}
 				reply.Index = index
 			}
-			return nil
-		}}
-	return n.srv.blockingRPC(&opts)
-}
-
-// GetNamespaces is used to get a set of namespaces
-func (n *Namespace) GetNamespaces(args *structs.NamespaceSetRequest, reply *structs.NamespaceSetResponse) error {
-
-	authErr := n.srv.Authenticate(n.ctx, args)
-	if done, err := n.srv.forward("Namespace.GetNamespaces", args, args, reply); done {
-		return err
-	}
-	n.srv.MeasureRPCRate("namespace", structs.RateMetricList, args)
-	if authErr != nil {
-		return structs.ErrPermissionDenied
-	}
-	defer metrics.MeasureSince([]string{"server", "namespace", "get_namespaces"}, time.Now())
-
-	// Check management permissions
-	if aclObj, err := n.srv.ResolveACL(args); err != nil {
-		return err
-	} else if aclObj != nil && !aclObj.IsManagement() {
-		return structs.ErrPermissionDenied
-	}
-
-	// Setup the blocking query
-	opts := blockingOptions{
-		queryOpts: &args.QueryOptions,
-		queryMeta: &reply.QueryMeta,
-		run: func(ws memdb.WatchSet, s *state.StateStore) error {
-			// Setup the output
-			reply.Namespaces = make(map[string]*structs.Namespace, len(args.Namespaces))
-
-			// Look for the namespace
-			for _, namespace := range args.Namespaces {
-				out, err := s.NamespaceByName(ws, namespace)
-				if err != nil {
-					return err
-				}
-				if out != nil {
-					reply.Namespaces[namespace] = out
-				}
-			}
-
-			// Use the last index that affected the policy table
-			index, err := s.Index(state.TableNamespaces)
-			if err != nil {
-				return err
-			}
-
-			// Ensure we never set the index to zero, otherwise a blocking query cannot be used.
-			// We floor the index at one, since realistically the first write must have a higher index.
-			if index == 0 {
-				index = 1
-			}
-			reply.Index = index
 			return nil
 		}}
 	return n.srv.blockingRPC(&opts)

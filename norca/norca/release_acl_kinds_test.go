@@ -63,7 +63,7 @@ func testJWTMethod(name string) *structs.ACLAuthMethod {
 
 func testOIDCMethod(name string) *structs.ACLAuthMethod {
 	return &structs.ACLAuthMethod{
-		Name: name, Type: structs.ACLAuthMethodTypeOIDC, TokenLocality: structs.ACLAuthMethodTokenLocalityGlobal,
+		Name: name, Type: structs.ACLAuthMethodTypeOIDC, TokenLocality: structs.ACLAuthMethodTokenLocalityLocal,
 		MaxTokenTTL: time.Hour,
 		Config: &structs.ACLAuthMethodConfig{
 			OIDCDiscoveryURL:    "https://idp.example.com",

@@ -30,7 +30,6 @@ var (
 		AccessorID: "autoscaler",
 		Name:       "Built-in autoscaler",
 		Type:       structs.ACLClientToken,
-		Global:     false,
 	}
 
 	// autoscalerACL is the resolved ACL of autoscalerACLToken.

@@ -33,8 +33,8 @@ type MTLSConfig struct {
 	Enabled *bool `hcl:"enabled"`
 
 	// TrustDomain is the SPIFFE trust domain of the region. Defaults to
-	// "<authoritative region>.norca", so the regions of a federation share
-	// a trust domain.
+	// "<region>.norca"; regions that set the same value share a trust
+	// domain.
 	TrustDomain string `hcl:"trust_domain"`
 
 	// LeafCertTTL is the lifetime of workload certificates (default 24h).

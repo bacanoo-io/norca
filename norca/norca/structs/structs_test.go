@@ -6509,7 +6509,6 @@ func TestACLTokenSetHash(t *testing.T) {
 		Name:     "foo",
 		Type:     ACLClientToken,
 		Policies: []string{"foo", "bar"},
-		Global:   false,
 	}
 	out1 := tk.SetHash()
 	assert.NotNil(t, out1)

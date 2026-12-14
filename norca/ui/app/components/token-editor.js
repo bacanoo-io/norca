@@ -26,7 +26,7 @@ export const EXPIRATION_OPTIONS = [
 ];
 
 /**
- * Form to create or edit an ACL token: name, type, global flag, expiration
+ * Form to create or edit an ACL token: name, type, expiration
  * (on creation only) and, for client tokens, the linked roles and policies.
  *
  * @param {Token} token - the token record to edit (may be new)
@@ -101,10 +101,6 @@ export default class TokenEditorComponent extends Component {
 
   @action updateType(type) {
     this.tokenRecord.set('type', type);
-  }
-
-  @action toggleGlobal(checked) {
-    this.tokenRecord.set('global', checked);
   }
 
   @action setExpiration(value) {

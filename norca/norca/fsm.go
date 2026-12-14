@@ -511,11 +511,8 @@ func (n *nomadFSM) applyUpsertNode(reqType structs.MessageType, buf []byte, inde
 	// Handle upgrade paths
 	req.Node.Canonicalize()
 
-	// Upsert node.
-	var opts []state.NodeUpsertOption
-	if req.CreateNodePool {
-		opts = append(opts, state.NodeUpsertWithNodePool)
-	}
+	// Upsert node, with its node pool if it doesn't exist yet.
+	opts := []state.NodeUpsertOption{state.NodeUpsertWithNodePool}
 	if req.ResyncCompleted {
 		opts = append(opts, state.NodeUpsertWithResyncCompleted())
 	}

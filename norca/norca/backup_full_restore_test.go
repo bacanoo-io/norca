@@ -4,11 +4,14 @@
 package norca
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
 	"filippo.io/age"
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/backup/s3fake"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -74,7 +77,7 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 	var policyResp structs.GenericResponse
 	must.NoError(t, ft.call("ACL.UpsertPolicies", &structs.ACLPolicyUpsertRequest{
 		Policies:     []*structs.ACLPolicy{{Name: "backup-write", Rules: `backup { policy = "write" }`}},
-		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: root.SecretID},
 	}, &policyResp))
 	var tokenResp structs.ACLTokenUpsertResponse
 	must.NoError(t, ft.call(structs.ACLUpsertTokensRPCMethod, &structs.ACLTokenUpsertRequest{
@@ -82,7 +85,7 @@ func newFullRestoreTest(t *testing.T, followers int, configure ...func(*Config))
 			{Name: "second admin", Type: structs.ACLManagementToken},
 			{Name: "backup writer", Type: structs.ACLClientToken, Policies: []string{"backup-write"}},
 		},
-		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: root.SecretID},
 	}, &tokenResp))
 	ft.second, ft.writer = tokenResp.Tokens[0], tokenResp.Tokens[1]
 
@@ -103,7 +106,7 @@ func (ft *fullRestoreTest) call(method string, args, reply any) error {
 }
 
 func (ft *fullRestoreTest) write(token *structs.ACLToken) structs.WriteRequest {
-	return structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: token.SecretID}
+	return structs.WriteRequest{Region: ft.srv.Region(), Namespace: "default", AuthToken: token.SecretID}
 }
 
 func (ft *fullRestoreTest) registerJob(job *structs.Job) {
@@ -577,4 +580,57 @@ func TestBackupEndpoint_GetRestorePreviewObjects(t *testing.T) {
 
 	// The stored record keeps its objects.
 	must.SliceNotEmpty(t, ft.restoreRecord(requested.Restore.ID).Preview.Objects)
+}
+
+// A backup belongs to its region only: in two joined regions, each region
+// saves and fully restores its own state, and neither the record nor the
+// manifest of a backup names an authority.
+func TestBackup_ManifestWithoutAuthority(t *testing.T) {
+	ci.Parallel(t)
+
+	regions := map[string]*fullRestoreTest{}
+	for _, region := range []string{"a", "b"} {
+		ft, cleanup := newFullRestoreTest(t, 0, func(c *Config) { c.Region = region })
+		t.Cleanup(cleanup)
+		regions[region] = ft
+	}
+	TestJoin(t, regions["a"].srv, regions["b"].srv)
+
+	for _, region := range []string{"a", "b"} {
+		ft := regions[region]
+
+		kept := mock.Job()
+		ft.registerJob(kept)
+		record := ft.save()
+		must.Eq(t, region, record.Region)
+		added := mock.Job()
+		ft.registerJob(added)
+
+		requested, err := ft.request(record.ID, ft.root, region, false)
+		must.NoError(t, err, must.Sprintf("region %s", region))
+		for _, w := range requested.Restore.Preview.Warnings {
+			must.StrNotContains(t, w, "authoritative")
+		}
+		approved, err := ft.approve(requested.Restore.ID, ft.second, ft.identity.String())
+		must.NoError(t, err, must.Sprintf("region %s", region))
+		must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status,
+			must.Sprintf("region %s: %s", region, approved.Restore.StatusDescription))
+
+		store := ft.srv.fsm.State()
+		got, err := store.JobByID(nil, kept.Namespace, kept.ID)
+		must.NoError(t, err)
+		must.NotNil(t, got, must.Sprintf("region %s", region))
+		got, err = store.JobByID(nil, added.Namespace, added.ID)
+		must.NoError(t, err)
+		must.Nil(t, got, must.Sprintf("region %s", region))
+	}
+
+	for _, typ := range []reflect.Type{
+		reflect.TypeFor[structs.BackupRecord](),
+		reflect.TypeFor[backup.Manifest](),
+		reflect.TypeFor[api.Backup](),
+	} {
+		_, has := typ.FieldByName("AuthoritativeRegion")
+		must.False(t, has, must.Sprintf("%s names an authoritative region", typ))
+	}
 }

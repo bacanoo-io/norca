@@ -53,12 +53,18 @@ func TestACLAuthMethodCreateCommand_Run(t *testing.T) {
 	ui.ErrorWriter.Reset()
 
 	must.Eq(t, 1, cmd.Run([]string{"-address=" + url, "-name=foobar", "-token-locality=global", "-max-token-ttl=3600s"}))
+	must.StrContains(t, ui.ErrorWriter.String(), "Token locality must be 'local'")
+
+	ui.OutputWriter.Reset()
+	ui.ErrorWriter.Reset()
+
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + url, "-name=foobar", "-max-token-ttl=3600s"}))
 	must.StrContains(t, ui.ErrorWriter.String(), "ACL auth method type must be set to 'OIDC'")
 
 	ui.OutputWriter.Reset()
 	ui.ErrorWriter.Reset()
 
-	must.Eq(t, 1, cmd.Run([]string{"-address=" + url, "-name=foobar", "-type=OIDC", "-token-locality=global", "-max-token-ttl=3600s"}))
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + url, "-name=foobar", "-type=OIDC", "-token-locality=local", "-max-token-ttl=3600s"}))
 	must.StrContains(t, ui.ErrorWriter.String(), "Must provide ACL auth method config in JSON format")
 
 	ui.OutputWriter.Reset()
@@ -67,7 +73,7 @@ func TestACLAuthMethodCreateCommand_Run(t *testing.T) {
 	// Create an auth method
 	args := []string{
 		"-address=" + url, "-token=" + rootACLToken.SecretID, "-name=acl-auth-method-cli-test",
-		"-type=OIDC", "-token-locality=global", "-default=true", "-max-token-ttl=3600s",
+		"-type=OIDC", "-token-locality=local", "-default=true", "-max-token-ttl=3600s",
 		"-config={\"OIDCDiscoveryURL\":\"http://example.com\", \"ExpirationLeeway\": \"1h\"}",
 	}
 	must.Eq(t, 0, cmd.Run(args))
@@ -91,7 +97,7 @@ func TestACLAuthMethodCreateCommand_Run(t *testing.T) {
 
 	args = []string{
 		"-address=" + url, "-token=" + rootACLToken.SecretID, "-name=acl-auth-method-cli-test",
-		"-type=OIDC", "-token-locality=global", "-default=false", "-max-token-ttl=3600s",
+		"-type=OIDC", "-default=false", "-max-token-ttl=3600s",
 		fmt.Sprintf("-config=@%s", configFile.Name()),
 	}
 	must.Eq(t, 0, cmd.Run(args))
