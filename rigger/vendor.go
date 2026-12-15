@@ -45,6 +45,11 @@ type VendoredSource struct {
 	// "./vendor/modules/..." or "./parts/<name>/..." in the stack, and
 	// "./modules/vendor/..." in the stack of a part.
 	Dir string
+	// Kind, Digest and Signatures are those of the source in the manifest
+	// of a package (PackageSource).
+	Kind       string
+	Digest     string
+	Signatures []string
 }
 
 // The directories of a vendored stack. A module of a source of the stack lies
@@ -116,9 +121,9 @@ func (e *Engine) vendorStack(ctx context.Context, root fs.FS, dir string) (Vendo
 		return VendoredStack{}, diags
 	}
 
-	v := &vendoring{files: map[string][]byte{}}
+	v := &vendoring{files: map[string][]byte{}, dir: "."}
 
-	moreDiags := v.vendor(s)
+	moreDiags := v.vendor(s, s.Dir, []string{s.Dir}, vendorModulesDir)
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return VendoredStack{}, diags
 	}
@@ -166,10 +171,13 @@ func inDir(dir, p string) bool {
 }
 
 // vendoring is the vendoring of one stack: the files written so far, by
-// their paths relative to the stack directory, and the blocks rewritten.
+// their paths relative to the directory they are packed from, and the
+// blocks rewritten. dir is the directory of the stack in the files: "." for
+// the files of the stack directory (VendorStack).
 type vendoring struct {
 	files    map[string][]byte
 	vendored []VendoredSource
+	dir      string
 }
 
 // vendoredCopy is a source copied into the files, and the directory it was
@@ -211,16 +219,18 @@ func vendorSlug(src, version string) string {
 	}, src+"@"+version)
 }
 
-// vendor writes the files of the stack s, its modules of sources and its
-// published parts into v, and rewrites the blocks of all of them.
-func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
-	if err := v.copy(s.Root, []string{s.Dir}, s.Dir, ""); err != nil {
+// vendor writes the files under dirs of the stack s, named from the
+// directory from of its root, its modules of sources (into modulesDir of
+// the stack directory) and its published parts into v, and rewrites the
+// blocks of all of them.
+func (v *vendoring) vendor(s *lang.Stack, from string, dirs []string, modulesDir string) hcl.Diagnostics {
+	if err := v.copy(s.Root, dirs, from, ""); err != nil {
 		return errorDiags("Stack not vendored", err)
 	}
 
-	delete(v.files, lang.LockFile)
+	delete(v.files, path.Join(v.dir, lang.LockFile))
 
-	sources, err := v.modules(s, "", vendorModulesDir, "")
+	sources, err := v.modules(s, v.dir, modulesDir, "", "")
 	if err != nil {
 		return errorDiags("Stack not vendored", err)
 	}
@@ -244,9 +254,17 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 		copied := copiedTo(copies, m)
 		into := cmp.Or(copied, path.Join(vendorPartsDir, p.Name, p.Stack.Dir))
 
+		ps, err := partSource(p)
+		if err != nil {
+			return append(diags, errorDiags("Stack not vendored", err)...)
+		}
+
 		src := "./" + into
 		sources[blockRef{blockType: "part", label: p.Name}] = src
-		v.vendored = append(v.vendored, VendoredSource{Release: p.Name, Part: true, Source: p.Source, Version: p.Locked.Version, Dir: src})
+		v.vendored = append(v.vendored, VendoredSource{
+			Release: p.Name, Part: true, Source: p.Source, Version: p.Locked.Version, Dir: src,
+			Kind: ps.Kind, Digest: ps.Digest, Signatures: ps.Signatures,
+		})
 
 		if copied != "" {
 			continue
@@ -260,7 +278,7 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 		}
 	}
 
-	return append(diags, rewriteSources(v.files, ".", sources)...)
+	return append(diags, rewriteSources(v.files, v.dir, sources)...)
 }
 
 // part writes the published stack of a part into the directory into of the
@@ -268,28 +286,30 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 // modules/vendor/ of it, and rewrites its blocks. Its lock file is left out:
 // every module of it is local now.
 func (v *vendoring) part(p *lang.StackPart, into string) hcl.Diagnostics {
-	partRoot := path.Join(vendorPartsDir, p.Name)
+	partRoot := path.Join(v.dir, vendorPartsDir, p.Name)
+	partDir := path.Join(v.dir, into)
 
 	if err := v.copy(p.Stack.Root, localDirs(p.Stack), "", partRoot); err != nil {
 		return errorDiags("Stack not vendored", fmt.Errorf("the part %s: %w", p.Name, err))
 	}
 
-	delete(v.files, path.Join(into, lang.LockFile))
+	delete(v.files, path.Join(partDir, lang.LockFile))
 
-	sources, err := v.modules(p.Stack, into, partVendorDir, p.Name+"-")
+	sources, err := v.modules(p.Stack, partDir, partVendorDir, p.Name+"-", p.Name)
 	if err != nil {
 		return errorDiags("Stack not vendored", fmt.Errorf("the part %s: %w", p.Name, err))
 	}
 
-	return rewriteSources(v.files, into, sources)
+	return rewriteSources(v.files, partDir, sources)
 }
 
 // modules copies the modules of sources of the stack s, whose directory is
 // dir of the files, into base/<slug>/ of it, and returns the new sources of
-// their blocks. prefix is put before the names of the releases in Vendored.
-// A directory holds one source: a second source of the same slug is an
+// their blocks. prefix is put before the names of the releases in Vendored;
+// part is the part the stack is of, empty for the stack itself. A
+// directory holds one source: a second source of the same slug is an
 // error, not merged into the files of the first.
-func (v *vendoring) modules(s *lang.Stack, dir, base, prefix string) (map[blockRef]string, error) {
+func (v *vendoring) modules(s *lang.Stack, dir, base, prefix, part string) (map[blockRef]string, error) {
 	sources := map[blockRef]string{}
 
 	var copies []vendoredCopy
@@ -326,9 +346,17 @@ func (v *vendoring) modules(s *lang.Stack, dir, base, prefix string) (map[blockR
 			copies = append(copies, vendoredCopy{module: m, dir: into})
 		}
 
+		ps, err := releaseSource(r, prefix+r.Name, part)
+		if err != nil {
+			return nil, err
+		}
+
 		src := "./" + path.Join(into, r.Module.Dir)
 		sources[blockRef{blockType: "module", label: r.Name}] = src
-		v.vendored = append(v.vendored, VendoredSource{Release: prefix + r.Name, Source: r.Source, Version: r.Locked.Version, Dir: src})
+		v.vendored = append(v.vendored, VendoredSource{
+			Release: prefix + r.Name, Source: r.Source, Version: r.Locked.Version, Dir: src,
+			Kind: ps.Kind, Digest: ps.Digest, Signatures: ps.Signatures,
+		})
 	}
 
 	return sources, nil

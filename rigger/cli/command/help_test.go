@@ -55,7 +55,7 @@ func TestRun_RootHelp(t *testing.T) {
 			expected: []string{
 				"Norca Rigger v9.9.9\nThe package manager of Norca: ",
 				"Usage:\n  rigger [flags]\n  rigger [command]",
-				"  stack       Work with a stack: sync, vendor, validate, plan, apply, status, destroy, publish",
+				"  stack       Work with a stack: sync, vendor, validate, render, plan, apply, status, destroy, publish",
 				"  completion  ",
 				"rigger help environment",
 				`Use "rigger help <command>" for more information about a command.`,
@@ -232,7 +232,7 @@ func TestRun_GroupNeedsACommand(t *testing.T) {
 		args     []string
 		expected string
 	}{
-		{args: []string{cmdStack}, expected: "rigger: stack needs a command: sync, vendor, validate, plan, apply, status, destroy or publish\n"},
+		{args: []string{cmdStack}, expected: "rigger: stack needs a command: sync, vendor, validate, render, plan, apply, status, destroy or publish\n"},
 		{args: []string{cmdStack, "aply"}, expected: "rigger: unknown stack command \"aply\"\n"},
 		{args: []string{cmdRelease}, expected: "rigger: release needs a command: list, status, history, rollback, test or uninstall\n"},
 		{args: []string{cmdKey}, expected: "rigger: key needs a command: generate, sign or verify\n"},

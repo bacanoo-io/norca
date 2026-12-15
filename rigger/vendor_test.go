@@ -6,6 +6,7 @@ package rigger_test
 import (
 	"bytes"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -142,12 +143,32 @@ func TestVendorStack_GitModule(t *testing.T) {
 		t.Errorf("source of the local module db = %q, want it unchanged", db["source"])
 	}
 
-	want := []rigger.VendoredSource{{Release: "web", Source: webSource, Version: publishedVersion, Dir: "./" + dir + "/modules/web"}}
-	if !slices.Equal(v.Vendored, want) {
-		t.Errorf("Vendored = %+v, want %+v", v.Vendored, want)
-	}
+	want := []rigger.VendoredSource{{Release: "web", Source: webSource, Version: publishedVersion, Dir: "./" + dir + "/modules/web", Kind: rigger.SourceGit}}
+	sameVendored(t, v.Vendored, want)
 
 	loadsOffline(t, v.Files)
+}
+
+// sameVendored checks the sources a vendoring reports against want, whose
+// digests are left out: each must be a tree digest, and no source of the
+// tests is signed.
+func sameVendored(t *testing.T, got, want []rigger.VendoredSource) {
+	t.Helper()
+
+	stripped := make([]rigger.VendoredSource, 0, len(got))
+
+	for _, src := range got {
+		if !strings.HasPrefix(src.Digest, "sha256:") {
+			t.Errorf("the digest of %s is %q, want a tree digest", src.Release, src.Digest)
+		}
+
+		src.Digest = ""
+		stripped = append(stripped, src)
+	}
+
+	if !reflect.DeepEqual(stripped, want) {
+		t.Errorf("Vendored = %+v, want %+v", stripped, want)
+	}
 }
 
 // dataWithWeb is publishedData whose stack has the module web of a git
@@ -217,12 +238,10 @@ func TestVendorStack_Part(t *testing.T) {
 	}
 
 	want := []rigger.VendoredSource{
-		{Release: partName, Part: true, Source: "acme/data", Version: publishedVersion, Dir: "./" + partDir},
-		{Release: "data-web", Source: webSource, Version: publishedVersion, Dir: "./" + moduleDir},
+		{Release: partName, Part: true, Source: "acme/data", Version: publishedVersion, Dir: "./" + partDir, Kind: rigger.SourcePublished},
+		{Release: "data-web", Source: webSource, Version: publishedVersion, Dir: "./" + moduleDir, Kind: rigger.SourceGit},
 	}
-	if !slices.Equal(v.Vendored, want) {
-		t.Errorf("Vendored = %+v, want %+v", v.Vendored, want)
-	}
+	sameVendored(t, v.Vendored, want)
 
 	loadsOffline(t, v.Files)
 }

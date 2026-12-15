@@ -128,6 +128,21 @@ validates a published stack the same way.`,
 		flags: []string{valuesFlag, varFlag, versionFlag},
 	},
 	{
+		use:   "render [dir]",
+		short: "Show what a region would get from a stack, without a cluster",
+		long: `Pack the synced stack in dir (default: the current directory) as it is sent to
+the servers, evaluate the package in the region of --region (default: the
+region the stack names, else global) and print the resources of every
+release as JSON: those of its modules, of its plain files and of its parts,
+with the values of regions/<region>.vars.hcl of the stack and of each part
+under those of --values and --var. Nothing is read from a cluster: node
+attributes, the releases that exist and the defaults of the servers are not
+known here, and a generated value is a random one, so a plan can differ.`,
+		example: `  rigger stack render stacks/regions/eu --region eu
+  rigger stack render --region us --values values/prod.vars.hcl --var replicas=3`,
+		flags: []string{valuesFlag, varFlag, regionFlag},
+	},
+	{
 		use:   "plan [dir|source]",
 		short: "Show what an apply would change",
 		long: `Plan a stack against its cluster: the releases an apply installs, upgrades,
@@ -205,11 +220,11 @@ func (a *app) newStackCommand() *cobra.Command {
 
 	return newGroup(&cobra.Command{
 		Use:   "stack",
-		Short: "Work with a stack: sync, vendor, validate, plan, apply, status, destroy, publish",
+		Short: "Work with a stack: sync, vendor, validate, render, plan, apply, status, destroy, publish",
 		Long: `The commands of a stack, a set of modules installed together, in the
 directory dir (default: the current one).
 
-Every stack command but sync, vendor and publish takes, instead of a directory, a
+Every stack command but sync, vendor, render and publish takes, instead of a directory, a
 published stack: <namespace>/<name> of the global registry or a git address,
 with --version "~> 1.2". An argument is a directory when it is there or starts
 with ./, ../ or /; else one that reads as a source is a source. Nothing records the version a run took: --version is
@@ -238,7 +253,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 				return errServerOnly
 			}
 
-			if f.address != "" && (name == cmdSync || name == cmdPublish || name == cmdVendor) {
+			if f.address != "" && (name == cmdSync || name == cmdPublish || name == cmdVendor || name == cmdRender) {
 				return fmt.Errorf("stack %s works on a stack in a directory", name)
 			}
 
@@ -264,6 +279,10 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	flags.StringVar(&f.namespace, namespaceFlag, "", "with --server, a published stack: the namespace of the stack (default: NORCA_NAMESPACE)")
 	flags.StringVar(&f.key, keyFlag, "", "the private `key` the version is signed with (password in RIGGER_KEY_PASSWORD)")
 
+	if name == cmdRender {
+		flags.Lookup(regionFlag).Usage = "the `region` to render the stack in (default: the region the stack names, else global)"
+	}
+
 	showOnly(cmd, doc.flags...)
 
 	return cmd
@@ -272,7 +291,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 // isLocalStackCommand reports whether a stack command works here alone:
 // --server is an error for it, and RIGGER_SERVER doesn't apply to it.
 func isLocalStackCommand(cmd string) bool {
-	return cmd == cmdSync || cmd == cmdPublish || cmd == cmdValidate || cmd == cmdVendor
+	return cmd == cmdSync || cmd == cmdPublish || cmd == cmdValidate || cmd == cmdVendor || cmd == cmdRender
 }
 
 // stackCommand is the function of rigger stack <cmd>: here, or with
@@ -283,6 +302,7 @@ func stackCommand(logger *slog.Logger, stdout, stderr io.Writer, cmd string, f *
 		cmdValidate: func(ctx context.Context) error { return validateStack(ctx, logger, stdout, stderr, f) },
 		cmdSync:     func(ctx context.Context) error { return syncStack(ctx, logger, stdout, stderr, f) },
 		cmdVendor:   func(ctx context.Context) error { return vendorStack(ctx, logger, stdout, stderr, f) },
+		cmdRender:   func(ctx context.Context) error { return renderStack(ctx, logger, stdout, stderr, f) },
 		cmdPlan:     func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, false) },
 		cmdApply:    func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, true) },
 		cmdStatus:   func(ctx context.Context) error { return stackStatus(ctx, logger, stdout, stderr, f) },
@@ -985,4 +1005,115 @@ func writeVendored(p string, data []byte) error {
 	}
 
 	return atomicfile.Write(p, data, 0o644)
+}
+
+// renderedNote is the first line of rigger stack render: what it cannot
+// know without a cluster.
+const renderedNote = "# rendered without a cluster: node attributes, existing releases and server-side defaults are not known here"
+
+// renderedStack is the output of rigger stack render after its first line.
+type renderedStack struct {
+	Stack      string                 `json:"stack"`
+	Region     string                 `json:"region"`
+	RegionFile string                 `json:"region_file,omitempty"`
+	Releases   []renderedStackRelease `json:"releases"`
+	Outputs    []rigger.Output        `json:"outputs"`
+}
+
+// renderedStackRelease is a release of rigger stack render.
+type renderedStackRelease struct {
+	Name      string             `json:"name"`
+	Namespace string             `json:"namespace"`
+	Part      string             `json:"part,omitempty"`
+	Module    string             `json:"module,omitempty"`
+	Version   string             `json:"version,omitempty"`
+	Enabled   bool               `json:"enabled"`
+	Resources []renderedResource `json:"resources"`
+}
+
+// renderStack packs the stack in the directory of the flags as it goes to
+// the servers (Engine.Package), loads the package and evaluates it in the
+// region of the flags without a cluster (Engine.RenderStack). It writes
+// renderedNote, then the releases with their resources as JSON; the items
+// of a secret are named, their values not shown.
+func renderStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
+	eng, err := offlineEngine(logger)
+	if err != nil {
+		return err
+	}
+
+	info, err := os.Stat(f.dir)
+	if err != nil {
+		return err
+	}
+
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", f.dir)
+	}
+
+	root, rel, err := moduleRoot(f.dir)
+	if err != nil {
+		return err
+	}
+
+	pkg, diags := eng.Package(ctx, os.DirFS(root), rel)
+	if diags.HasErrors() {
+		return reportDiags(stderr, f.dir, diags)
+	}
+
+	s, moreDiags := eng.LoadStackFiles(ctx, pkg.Archive)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return reportDiags(stderr, f.dir, diags)
+	}
+
+	if named := s.NamedRegion(); named != "" && f.region != "" && f.region != named {
+		return fmt.Errorf("the stack %s names the region %s; render it without --region or with --region %s", s.Name(), named, named)
+	}
+
+	values, moreDiags := readValues(&renderFlags{files: f.files, vars: f.vars}, s.FormSchema())
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return reportDiags(stderr, f.dir, diags)
+	}
+
+	out, moreDiags := eng.RenderStack(ctx, s, f.region, values)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return reportDiags(stderr, f.dir, diags)
+	}
+
+	if err := writeWarnings(stderr, f.dir, diags); err != nil {
+		return err
+	}
+
+	return writeRenderedStack(stdout, out)
+}
+
+// writeRenderedStack writes renderedNote and the rendered stack as JSON.
+func writeRenderedStack(w io.Writer, r *rigger.StackRender) error {
+	doc := renderedStack{
+		Stack: r.Stack, Region: r.Region, RegionFile: r.RegionFile,
+		Releases: make([]renderedStackRelease, 0, len(r.Releases)), Outputs: r.Outputs,
+	}
+
+	for _, rel := range r.Releases {
+		out := renderedStackRelease{
+			Name: rel.Name, Namespace: rel.Namespace, Part: rel.Part, Module: rel.Module, Version: rel.Version,
+			Enabled: rel.Enabled, Resources: make([]renderedResource, 0, len(rel.Resources)),
+		}
+
+		for _, res := range rel.Resources {
+			out.Resources = append(out.Resources, renderedResource{Resource: res, SecretItems: res.SecretItems()})
+		}
+
+		doc.Releases = append(doc.Releases, out)
+	}
+
+	if _, err := fmt.Fprintln(w, renderedNote); err != nil {
+		return err
+	}
+
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+
+	return enc.Encode(doc)
 }

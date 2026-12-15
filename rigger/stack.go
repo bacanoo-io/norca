@@ -38,6 +38,9 @@ type Stack struct {
 	// commit is the commit a stack loaded from files was fetched at
 	// (SetCommit).
 	commit string
+	// pkg is the manifest of the package the stack was loaded from
+	// (LoadStackFiles).
+	pkg *PackageManifest
 }
 
 // SetCommit says at which git commit the files of the stack were fetched:

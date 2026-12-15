@@ -59,7 +59,7 @@ func TestRiggerCommand_Help(t *testing.T) {
 	for _, want := range []string{
 		"Norca Rigger (built into Norca v" + version.NorcaVersion + ")\nThe package manager of Norca",
 		"Usage:\n  norca rigger [flags]\n  norca rigger [command]",
-		"  stack       Work with a stack: sync, vendor, validate, plan, apply,",
+		"  stack       Work with a stack: sync, vendor, validate, render, plan,",
 		"  module      Work with a module: render,",
 		`Use "norca rigger help <command>" for more information about a command.`,
 	} {

@@ -206,20 +206,38 @@ func writeArchiveFile(tw *tar.Writer, name string, data []byte) error {
 }
 
 // LoadStackFiles loads a stack from the files a client packed with
-// Stack.Archive. The files stay in memory; an entry that is not a regular
-// file, whose name is not a valid path, or that is there twice (a file or
-// the manifest) is refused, and the archive is bounded in size and number
-// of files. The stack is then loaded as from a directory (LoadStack), so it
-// reads nothing but these files.
+// Stack.Archive, or from a Package. The files stay in memory; an entry that
+// is not a regular file, whose name is not a valid path, or that is there
+// twice (a file or a manifest) is refused, and the archive is bounded in
+// size and number of files. The stack is then loaded as from a directory
+// (LoadStack), so it reads nothing but these files. The manifest of a
+// package (PackageManifestFile) is no file of the stack: the loaded stack
+// keeps it (Stack.PackageManifest), and one of another format is refused.
 func (e *Engine) LoadStackFiles(ctx context.Context, archive []byte) (_ *Stack, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.load_files", &retDiags)
 
-	files, dir, err := readStackArchive(archive)
+	files, dir, pkg, err := readStackArchive(archive)
 	if err != nil {
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Invalid files of a stack", Detail: err.Error() + "."}}
 	}
 
-	return e.LoadStack(ctx, files, dir)
+	s, diags := e.LoadStack(ctx, files, dir)
+	if s != nil {
+		s.pkg = pkg
+	}
+
+	return s, diags
+}
+
+// PackageManifest is the manifest of the package the stack was loaded from
+// (LoadStackFiles); nil for a stack loaded otherwise, or from files without
+// one.
+func (s *Stack) PackageManifest() *PackageManifest {
+	if s.pkg == nil {
+		return nil
+	}
+
+	return s.pkg.clone()
 }
 
 // LoadModuleFiles loads a module from the files a client packed with
@@ -228,7 +246,7 @@ func (e *Engine) LoadStackFiles(ctx context.Context, archive []byte) (_ *Stack, 
 func (e *Engine) LoadModuleFiles(ctx context.Context, archive []byte) (_ *Module, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "module.load_files", &retDiags)
 
-	files, dir, err := readStackArchive(archive)
+	files, dir, _, err := readStackArchive(archive)
 	if err != nil {
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Invalid files of a module", Detail: err.Error() + "."}}
 	}
@@ -236,21 +254,30 @@ func (e *Engine) LoadModuleFiles(ctx context.Context, archive []byte) (_ *Module
 	return e.LoadModuleAt(ctx, files, dir)
 }
 
-func readStackArchive(archive []byte) (fstest.MapFS, string, error) {
+// stackArchive is what an archive of a stack holds besides its files.
+type stackArchive struct {
+	manifest *stackArchiveManifest
+	pkg      *PackageManifest
+}
+
+// readStackArchive reads the files of an archive of a stack, the directory
+// of the stack in them and the manifest of a package, nil when the archive
+// has none.
+func readStackArchive(archive []byte) (fstest.MapFS, string, *PackageManifest, error) {
 	if len(archive) > maxStackArchiveBytes {
-		return nil, "", fmt.Errorf("the archive is %d bytes, more than %d", len(archive), maxStackArchiveBytes)
+		return nil, "", nil, fmt.Errorf("the archive is %d bytes, more than %d", len(archive), maxStackArchiveBytes)
 	}
 
 	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	defer gz.Close() //nolint:errcheck // read only
 
 	tr := tar.NewReader(io.LimitReader(gz, maxStackFilesBytes+1))
 	files := fstest.MapFS{}
 
-	var manifest *stackArchiveManifest
+	var read stackArchive
 
 	for {
 		h, err := tr.Next()
@@ -259,63 +286,86 @@ func readStackArchive(archive []byte) (fstest.MapFS, string, error) {
 		}
 
 		if err != nil {
-			return nil, "", err
+			return nil, "", nil, err
 		}
 
-		m, err := readStackEntry(tr, h, files)
-		if err != nil {
-			return nil, "", err
+		if err := readStackEntry(tr, h, files, &read); err != nil {
+			return nil, "", nil, err
 		}
-
-		if m == nil {
-			continue
-		}
-
-		// As a file is: an archive names its directory once.
-		if manifest != nil {
-			return nil, "", errors.New("the archive has more than one manifest")
-		}
-
-		manifest = m
 	}
 
-	if manifest == nil || !fs.ValidPath(manifest.Dir) {
-		return nil, "", errors.New("the archive names no directory of a stack")
+	if read.manifest == nil || !fs.ValidPath(read.manifest.Dir) {
+		return nil, "", nil, errors.New("the archive names no directory of a stack")
 	}
 
-	return files, path.Clean(manifest.Dir), nil
+	return files, path.Clean(read.manifest.Dir), read.pkg, nil
 }
 
 // readStackEntry reads one entry of an archive of a stack into files, or
-// returns it as the manifest.
-func readStackEntry(tr *tar.Reader, h *tar.Header, files fstest.MapFS) (*stackArchiveManifest, error) {
+// into read when it is a manifest. As a file is, a manifest is there once.
+func readStackEntry(tr *tar.Reader, h *tar.Header, files fstest.MapFS, read *stackArchive) error {
 	if err := targz.CheckEntry(h); err != nil {
-		return nil, err
+		return err
 	}
 
 	if h.Typeflag != tar.TypeReg || !fs.ValidPath(h.Name) || files[h.Name] != nil {
-		return nil, fmt.Errorf("the entry %q is not a file of a stack", h.Name)
+		return fmt.Errorf("the entry %q is not a file of a stack", h.Name)
 	}
 
 	if len(files) >= maxStackFiles {
-		return nil, fmt.Errorf("more than %d files", maxStackFiles)
+		return fmt.Errorf("more than %d files", maxStackFiles)
 	}
 
 	data, err := io.ReadAll(tr)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	if h.Name == stackManifest {
-		manifest := &stackArchiveManifest{}
-		if err := json.Unmarshal(data, manifest); err != nil {
-			return nil, fmt.Errorf("the manifest: %w", err)
+	switch h.Name {
+	case stackManifest:
+		if read.manifest != nil {
+			return errors.New("the archive has more than one manifest")
 		}
 
-		return manifest, nil
+		read.manifest = &stackArchiveManifest{}
+		if err := json.Unmarshal(data, read.manifest); err != nil {
+			return fmt.Errorf("the manifest: %w", err)
+		}
+	case PackageManifestFile:
+		if read.pkg != nil {
+			return fmt.Errorf("the archive has more than one %s", PackageManifestFile)
+		}
+
+		pkg, err := readPackageManifest(data)
+		if err != nil {
+			return err
+		}
+
+		read.pkg = pkg
+	default:
+		files[h.Name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
 
-	files[h.Name] = &fstest.MapFile{Data: data, Mode: 0o644}
+	return nil
+}
 
-	return nil, nil
+// readPackageManifest reads the manifest of a package: of PackageFormat,
+// with signatures that read as signatures.
+func readPackageManifest(data []byte) (*PackageManifest, error) {
+	var pkg PackageManifest
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
+	}
+
+	if pkg.Format != PackageFormat {
+		return nil, fmt.Errorf("%s is of the format %q, not %q", PackageManifestFile, pkg.Format, PackageFormat)
+	}
+
+	for _, ps := range pkg.Sources {
+		if _, err := decodeSignatures(ps); err != nil {
+			return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
+		}
+	}
+
+	return &pkg, nil
 }

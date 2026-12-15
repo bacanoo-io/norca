@@ -86,6 +86,34 @@ func (e *Engine) fetchStack(ctx context.Context, address, constraint string) (*S
 	return st, diags
 }
 
+// PackageByName fetches a published stack as FetchStack does and packs it
+// as Package packs a stack of a directory: the stack named by reference
+// that the servers resolve from their synced registries. The same stack
+// gives the same package by either way, its own modules being local
+// sources and its modules of sources vendored into modules/vendor/<slug>/.
+// With errors in the diagnostics the package is nil.
+func (e *Engine) PackageByName(ctx context.Context, address, constraint string) (_ *Package, retDiags hcl.Diagnostics) {
+	defer e.recoverDiags(ctx, "stack.package_by_name", &retDiags)
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.package_by_name", "source", source.Redact(address), "version", constraint)
+
+	p, diags := e.packageByName(ctx, address, constraint)
+	span.End(ctx, diagsErr(diags))
+
+	return p, diags
+}
+
+func (e *Engine) packageByName(ctx context.Context, address, constraint string) (*Package, hcl.Diagnostics) {
+	s, diags := e.fetchStack(ctx, address, constraint)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+
+	p, moreDiags := packStack(s.s)
+
+	return p, append(diags, moreDiags...)
+}
+
 // stackRequest is the request of the published stack of an address: of the
 // global registry or of a git repository (ErrNotStackSource).
 func stackRequest(address string) (source.Request, error) {
