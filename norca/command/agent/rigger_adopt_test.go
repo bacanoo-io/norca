@@ -37,7 +37,7 @@ func TestHTTP_RiggerAdopt_Pack(t *testing.T) {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {
@@ -130,7 +130,7 @@ func TestRiggerStack_ApplyUnownedNeedsAdopt(t *testing.T) {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {

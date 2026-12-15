@@ -212,7 +212,7 @@ func TestHTTP_RiggerInstall(t *testing.T) {
 		must.NoError(t, s.RPC("Release.GetRelease", &structs.ReleaseSpecificRequest{
 			Name: "web-local", QueryOptions: structs.QueryOptions{Region: "global", Namespace: "local", AuthToken: s.RootToken.SecretID},
 		}, &srel))
-		must.False(t, srel.Release.Spec.Pack.ServerRendered, must.Sprint("a local module is applied as a client's"))
+		must.True(t, srel.Release.Spec.Pack.ServerRendered, must.Sprint("the servers rendered the local module too: an admission rule tells it by its source"))
 		must.Eq(t, "", srel.Release.Spec.Pack.Registry, must.Sprint("a local module is of no registry"))
 
 		_, _, err = client.Rigger().Install(&api.RiggerInstallRequest{Release: "x", Registry: "acme", Files: files}, true, nil)

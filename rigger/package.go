@@ -89,6 +89,13 @@ func (e *Engine) pack(ctx context.Context, root fs.FS, dir string) (*Package, hc
 	return p, append(diags, moreDiags...)
 }
 
+// Package packs the stack as Engine.Package packs its directory: s must be
+// loaded with its sources (LoadStack, FetchStack), not only read
+// (ReadStack). With errors in the diagnostics the package is nil.
+func (s *Stack) Package() (*Package, hcl.Diagnostics) {
+	return packStack(s.s)
+}
+
 // The directories of a package that hold its sources as they were
 // fetched. They are hidden: no file of a stack lies there (stackFiles), and
 // no digest of a stack or module covers them.

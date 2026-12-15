@@ -69,6 +69,8 @@ func (e *Engine) fetchStack(ctx context.Context, address, constraint string) (*S
 		return nil, errorDiags("Stack not fetched", err)
 	}
 
+	fs.origin.Signers = joinSigners(fs.origin.Signers, fs.hostSigners)
+
 	diags := e.resolveLocked(ctx, fs.stack)
 	diags = append(diags, fs.advisories(hcl.Range{})...)
 
@@ -176,6 +178,9 @@ type fetchedStack struct {
 	origin     *StackOrigin
 	signatures []sign.Signature
 	listing    *source.Listing
+	// hostSigners are the keys of the rules of the host that sign it
+	// (verifyHostTrust).
+	hostSigners []string
 }
 
 // signed is what signs the stack.
@@ -261,6 +266,10 @@ func (e *Engine) fetchPublished(ctx context.Context, req source.Request) (*fetch
 		return nil, err
 	}
 
+	if err := e.pkg.checkDigest(req, digest); err != nil {
+		return nil, err
+	}
+
 	sigs, err := sign.ReadSignatures(fetched.FS, fetched.Dir)
 	if err != nil {
 		return nil, err
@@ -280,7 +289,7 @@ func (e *Engine) fetchPublished(ctx context.Context, req source.Request) (*fetch
 		}
 	}
 
-	if err := verifyHostTrust(fetched.TrustedKeys, fs.signed()); err != nil {
+	if fs.hostSigners, err = verifyHostTrust(fetched.TrustedKeys, fs.signed()); err != nil {
 		return nil, err
 	}
 

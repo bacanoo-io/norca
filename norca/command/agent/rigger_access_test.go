@@ -44,9 +44,10 @@ func (privateFetcher) Fetch(_ context.Context, req source.Request) (source.Fetch
 
 // Every use of a registry with an authSecret needs read on its Variable
 // beside the rights on the registries: a sync, a search, an install, a
-// detail, an icon and a stack, also through another registry of the same
-// repository and an entry of the global registry, and the write that would
-// take the authSecret away.
+// detail and an icon, also through another registry of the same repository
+// and an entry of the global registry, and the write that would take the
+// authSecret away. A stack sent as a package of a module of the registry
+// does not: the servers fetch nothing for it.
 func TestHTTP_RiggerRegistryAuth(t *testing.T) {
 	ci.Parallel(t)
 
@@ -121,7 +122,6 @@ func TestHTTP_RiggerRegistryAuth(t *testing.T) {
 			"search": func() error { _, _, err := denied.Rigger().SearchRegistry("private", nil, nil); return err },
 			"detail": func() error { _, _, err := denied.Rigger().ModuleDetail("private", "private", "", nil); return err },
 			"icon":   func() error { _, err := denied.Rigger().Icon("private", "private", "", nil); return err },
-			"stack":  func() error { _, _, err := denied.Rigger().StackPlan(stack, nil); return err },
 			"install": func() error {
 				return install("private", "private")
 			},
@@ -145,6 +145,13 @@ func TestHTTP_RiggerRegistryAuth(t *testing.T) {
 			must.ErrorContains(t, err, `read on the Variable "creds/private"`, must.Sprint(name))
 			must.ErrorContains(t, err, "403", must.Sprint(name))
 		}
+
+		// The servers fetch nothing for a package: its plan does not get to
+		// the registry (it fails later, at the generated values the token
+		// can't read).
+		_, _, err = denied.Rigger().StackPlan(stack, nil)
+		must.Error(t, err)
+		must.StrNotContains(t, err.Error(), "creds/private")
 
 		obj, err := store.CustomObjectByName(nil, structs.RiggerObjectGroup, structs.RiggerRegistryKind, "", "private")
 		must.NoError(t, err)

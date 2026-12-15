@@ -19,6 +19,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	norcaversion "github.com/bacanoo-io/norca/norca/version"
+	"github.com/bacanoo-io/norca/rigger"
 	riggerversion "github.com/bacanoo-io/norca/rigger/version"
 )
 
@@ -158,6 +159,11 @@ type applyInput struct {
 	// serverRendered reports whether the server rendered the pack templates
 	// from its verified pack catalog, binding pack.Digest to resources (PK-6).
 	serverRendered bool
+	// sources are the sources of what the server rendered the release of,
+	// as it checked them: release.sources of an admission rule. Nil for a
+	// release no server rendered now (a direct apply, a rollback), which
+	// has no release.sources.
+	sources []rigger.CheckedSource
 }
 
 // newOp starts an operation on a release in the current leadership term

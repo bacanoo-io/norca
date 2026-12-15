@@ -55,6 +55,10 @@ type riggerHosts struct {
 	// secretUpsert writes a secret; Secret.Upsert in the process unless
 	// set.
 	secretUpsert func(*structs.SecretUpsertRequest, *structs.SecretWriteResponse) error
+	// sources are the sources of the stack or module the server renders,
+	// as it checked them, for the admission of its releases
+	// (riggerServerEngine); set once it is loaded.
+	sources []rigger.CheckedSource
 }
 
 // RiggerEngine returns an engine of Rigger with the hosts of this server:

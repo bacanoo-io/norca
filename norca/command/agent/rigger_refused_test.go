@@ -28,7 +28,7 @@ func stackArchive(t *testing.T, files fstest.MapFS) []byte {
 	st, diags := eng.LoadStack(t.Context(), files, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	archive, err := st.Archive()
+	archive, err := packageArchive(st)
 	must.NoError(t, err)
 
 	return archive

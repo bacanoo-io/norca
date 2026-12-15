@@ -347,6 +347,29 @@ func TestPackage_Deterministic(t *testing.T) {
 	}
 }
 
+// A loaded stack packs as its directory does.
+func TestStack_Package(t *testing.T) {
+	t.Parallel()
+
+	tree, _ := threeTree(t)
+	e := newSyncEngine(t, tree)
+	files := syncedFiles(t, e, stackFiles(threeStack))
+
+	s, diags := e.LoadStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	p, diags := s.Package()
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if want := packed(t, e, files); !bytes.Equal(p.Archive, want.Archive) {
+		t.Error("the package of the loaded stack differs from that of its directory")
+	}
+}
+
 // randomBytes are n bytes that do not compress.
 func randomBytes(t *testing.T, n int) []byte {
 	t.Helper()

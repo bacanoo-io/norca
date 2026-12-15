@@ -408,9 +408,10 @@ func TestLoadStackFiles_ManifestOfTheAddresses(t *testing.T) {
 		})
 	}
 
-	// A source several releases take is there once for each, of one
-	// content: that loads.
-	t.Run("a source twice, of one content", func(t *testing.T) {
+	// A source of one content may be there for several releases, but only
+	// for releases the stack has: the manifest is matched with the stack
+	// release by release.
+	t.Run("a source twice, of one content, for a release the stack does not have", func(t *testing.T) {
 		t.Parallel()
 
 		archive := tampered(t, func(m *rigger.PackageManifest) {
@@ -419,8 +420,9 @@ func TestLoadStackFiles_ManifestOfTheAddresses(t *testing.T) {
 			m.Sources = append(m.Sources, web)
 		})
 
-		if _, diags := engine(t).LoadStackFiles(t.Context(), archive); diags.HasErrors() {
-			t.Errorf("the package does not load: %v", diags)
+		want := rigger.PackageManifestFile + " records " + webSource + " 1.0.0 for the release other, which the stack does not have"
+		if _, diags := engine(t).LoadStackFiles(t.Context(), archive); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %v, want %q", diags, want)
 		}
 	})
 }

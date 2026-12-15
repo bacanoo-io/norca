@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/rigger"
 	"github.com/hashicorp/go-memdb"
 	metrics "github.com/hashicorp/go-metrics"
 )
@@ -76,7 +77,7 @@ func validateTimeout(d time.Duration) error {
 // (Pack.ServerRendered) is dropped: the release counts as rendered by the
 // client.
 func (r *Release) Apply(args *structs.ReleaseApplyRequest, reply *structs.ReleaseApplyResponse) error {
-	return r.applyInternal(args, reply, false, "Release.Apply")
+	return r.applyInternal(args, reply, false, nil, "Release.Apply")
 }
 
 // applyInternal applies a release. forwardMethod is the RPC the request is
@@ -84,9 +85,11 @@ func (r *Release) Apply(args *structs.ReleaseApplyRequest, reply *structs.Releas
 // leader already). serverRendered marks the pack as rendered by the server
 // (release.pack.serverRendered): only a server that rendered the pack
 // itself (Rigger's server-side install, riggerServerEngine) sets it, with a
-// call that is never forwarded.
+// call that is never forwarded. sources are the sources of the stack or
+// module the server rendered it of, as the server checked them
+// (release.sources); nil for a release no server rendered.
 func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *structs.ReleaseApplyResponse,
-	serverRendered bool, forwardMethod string) error {
+	serverRendered bool, sources []rigger.CheckedSource, forwardMethod string) error {
 
 	authErr := r.srv.Authenticate(r.ctx, args)
 	if forwardMethod != "" {
@@ -167,6 +170,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		dryRun:         args.DryRun,
 		recordOnly:     args.RecordOnly,
 		serverRendered: serverRendered,
+		sources:        sources,
 
 		variablesSchemas: args.VariablesSchemas,
 

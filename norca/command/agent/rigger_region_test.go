@@ -34,7 +34,7 @@ func TestRigger_StackOfOtherRegionRefused(t *testing.T) {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {
@@ -82,7 +82,7 @@ func regionStackFiles(t *testing.T, name, region string) []byte {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	return files
@@ -170,7 +170,7 @@ func TestRiggerStack_RegionValues(t *testing.T) {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	req := &api.RiggerStackRequest{Files: files}

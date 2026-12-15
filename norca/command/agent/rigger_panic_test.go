@@ -32,7 +32,7 @@ func TestHTTP_RiggerStackPanic(t *testing.T) {
 		st, diags := eng.LoadStack(t.Context(), fsys, "s")
 		must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-		files, err := st.Archive()
+		files, err := packageArchive(st)
 		must.NoError(t, err)
 
 		return files

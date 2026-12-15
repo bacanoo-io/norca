@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strconv"
@@ -13,6 +14,44 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// riggerErrorBody is the answer of a Rigger request the servers refused
+// with diagnostics, to a client that accepts JSON.
+type riggerErrorBody struct {
+	Error       string
+	Diagnostics []norca.RiggerDiagnostic
+}
+
+// riggerFailed answers the error of a Rigger request. One of diagnostics is
+// its text, as always, unless the client accepts application/json: then it
+// is a riggerErrorBody, the text and the diagnostics, with the code of the
+// error.
+func riggerFailed(resp http.ResponseWriter, req *http.Request, err error) (any, error) {
+	code, msg, ok := structs.CodeFromRPCCodedErr(err)
+	if !ok {
+		return nil, err
+	}
+
+	text, diags, ok := norca.SplitRiggerError(msg)
+	if !ok {
+		return nil, err
+	}
+
+	if !strings.Contains(req.Header.Get("Accept"), "application/json") {
+		return nil, CodedError(code, text)
+	}
+
+	body, jsonErr := json.Marshal(riggerErrorBody{Error: text, Diagnostics: diags})
+	if jsonErr != nil {
+		return nil, CodedError(code, text)
+	}
+
+	resp.Header().Set("Content-Type", "application/json")
+	resp.WriteHeader(code)
+	_, _ = resp.Write(body)
+
+	return nil, nil
+}
 
 // RiggerRegistryRequest handles /v1/rigger/registry/<name>/sync (PUT or
 // POST: sync the registry now), /v1/rigger/registry/<name>/search (GET: a
@@ -68,7 +107,7 @@ func (s *HTTPServer) RiggerInstallRequest(resp http.ResponseWriter, req *http.Re
 
 	var out norca.RiggerInstallResponse
 	if err := s.agent.RPC("Rigger.Install", &args, &out); err != nil {
-		return nil, err
+		return riggerFailed(resp, req, err)
 	}
 
 	setIndex(resp, out.Index)
@@ -108,7 +147,7 @@ func (s *HTTPServer) riggerModuleDetail(resp http.ResponseWriter, req *http.Requ
 
 	var out norca.RiggerDetailResponse
 	if err := s.agent.RPC("Rigger.Detail", &args, &out); err != nil {
-		return nil, err
+		return riggerFailed(resp, req, err)
 	}
 
 	setMeta(resp, &out.QueryMeta)
@@ -175,8 +214,8 @@ func (s *HTTPServer) riggerRegistrySearch(resp http.ResponseWriter, req *http.Re
 
 // RiggerStackRequest handles /v1/rigger/stack/<action> (PUT or POST): plan
 // and status answer at once, apply and destroy start an operation and answer
-// with it. The body names a published stack (Source, Version) or sends a
-// local one (Files); the namespace of the request is that of the stack.
+// with it. The body names a published stack (Source, Version) or sends one
+// as a package (Files); the namespace of the request is that of the stack.
 func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
 	if req.Method != http.MethodPut && req.Method != http.MethodPost {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
@@ -193,7 +232,7 @@ func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Requ
 	case "plan":
 		var out norca.RiggerStackPlanResponse
 		if err := s.agent.RPC("Rigger.StackPlan", &args, &out); err != nil {
-			return nil, err
+			return riggerFailed(resp, req, err)
 		}
 
 		setIndex(resp, out.Index)
@@ -202,7 +241,7 @@ func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Requ
 	case "status":
 		var out norca.RiggerStackStatusResponse
 		if err := s.agent.RPC("Rigger.StackStatus", &args, &out); err != nil {
-			return nil, err
+			return riggerFailed(resp, req, err)
 		}
 
 		setIndex(resp, out.Index)
@@ -216,7 +255,7 @@ func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Requ
 
 		var out norca.RiggerOperationResponse
 		if err := s.agent.RPC(method, &args, &out); err != nil {
-			return nil, err
+			return riggerFailed(resp, req, err)
 		}
 
 		setIndex(resp, out.Index)
@@ -331,7 +370,7 @@ func (s *HTTPServer) riggerStackDetail(resp http.ResponseWriter, req *http.Reque
 
 	var out norca.RiggerStackDetailResponse
 	if err := s.agent.RPC("Rigger.StackDetail", &args, &out); err != nil {
-		return nil, err
+		return riggerFailed(resp, req, err)
 	}
 
 	setMeta(resp, &out.QueryMeta)

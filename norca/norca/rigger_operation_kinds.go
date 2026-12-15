@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/rigger"
 )
 
 // The kind Operation of Rigger (design/rig-integration.md 4.6b): an apply or
@@ -62,7 +63,22 @@ const riggerOperationKindSchema = `{
         },
         "prune": {"type": "boolean"},
         "adopt": {"type": "boolean"},
-        "requestedBy": {"type": "string"}
+        "requestedBy": {"type": "string"},
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "release": {"type": "string"},
+              "part": {"type": "string"},
+              "kind": {"type": "string", "enum": ["registry", "published", "git", "oci", "local"]},
+              "source": {"type": "string"},
+              "version": {"type": "string"},
+              "signed": {"type": "boolean"}
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
@@ -132,6 +148,10 @@ type RiggerOperationSpec struct {
 	Adopt  bool               `json:"adopt,omitempty"`
 	// RequestedBy is the accessor of the token that asked for it.
 	RequestedBy string `json:"requestedBy,omitempty"`
+	// Sources are the modules and parts of the stack as the servers checked
+	// them when they loaded its package: kind, source (without
+	// credentials), version and whether a trusted key signed it.
+	Sources []rigger.CheckedSource `json:"sources,omitempty"`
 }
 
 // RiggerOperationStatus is how an operation went.

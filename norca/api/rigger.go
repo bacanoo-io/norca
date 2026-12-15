@@ -384,9 +384,9 @@ type RiggerStackDetail struct {
 func (r *Rigger) StackDetail(registry, stack, version string, q *QueryOptions) (*RiggerStackDetail, *QueryMeta, error) {
 	var out RiggerStackDetail
 
-	qm, err := r.client.query(riggerModulePath(registry, "stack", stack, version), &out, q)
+	qm, err := r.client.query(riggerModulePath(registry, "stack", stack, version), &out, riggerQueryOptions(q))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, qm, nil
@@ -401,9 +401,9 @@ func (r *Rigger) Install(req *RiggerInstallRequest, plan bool, w *WriteOptions) 
 
 	var out RiggerInstallResponse
 
-	wm, err := r.client.put(path, req, &out, w)
+	wm, err := r.client.put(path, req, &out, riggerWriteOptions(w))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, wm, nil
@@ -414,9 +414,9 @@ func (r *Rigger) Install(req *RiggerInstallRequest, plan bool, w *WriteOptions) 
 func (r *Rigger) ModuleDetail(registry, module, version string, q *QueryOptions) (*RiggerModuleDetail, *QueryMeta, error) {
 	var out RiggerModuleDetail
 
-	qm, err := r.client.query(riggerModulePath(registry, "module", module, version), &out, q)
+	qm, err := r.client.query(riggerModulePath(registry, "module", module, version), &out, riggerQueryOptions(q))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, qm, nil

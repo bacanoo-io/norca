@@ -16,20 +16,43 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
+// PackageTrust is a fetcher whose host has rules of its own for the sources
+// of a package, which it did not fetch: what it would ask of a source it
+// fetched itself. LoadStackFiles asks the fetcher of the engine for them
+// when it implements PackageTrust, for every source of the package, and
+// takes the content only as it would take it fetched.
+type PackageTrust interface {
+	// PackageTrust returns the rules of the host for the source and version
+	// of req. An error refuses the source.
+	PackageTrust(ctx context.Context, req source.Request) (SourceTrust, error)
+}
+
+// SourceTrust is what a host asks of a source of a package.
+type SourceTrust struct {
+	// TrustedKeys are the rules of the host for the source, as
+	// source.Fetched.TrustedKeys: a signature by a key of each.
+	TrustedKeys [][]string
+	// Listing is what an index of the host lists of the version, as
+	// source.Fetched.Listing; nil when none lists it.
+	Listing *source.Listing
+}
+
 // packageFetcher fetches the modules and parts of a package from the files
 // of the package: a source by its source and version, from the directory
 // the manifest records for it. It never reaches a network or a disk.
 type packageFetcher struct {
 	files   fstest.MapFS
 	sources map[packageKey]PackageSource
+	// trust is the host's, nil without rules of a host.
+	trust PackageTrust
 }
 
 var _ source.Fetcher = (*packageFetcher)(nil)
 
 // newPackageFetcher is the fetcher of the sources of the manifest m, whose
-// files are files.
-func newPackageFetcher(files fstest.MapFS, m *PackageManifest) *packageFetcher {
-	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}}
+// files are files, with the rules of the host trust (nil for none).
+func newPackageFetcher(files fstest.MapFS, m *PackageManifest, trust PackageTrust) *packageFetcher {
+	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}, trust: trust}
 
 	for _, ps := range m.Sources {
 		key := packageKey{source: ps.Source, version: ps.Version}
@@ -50,6 +73,25 @@ func (e *notInPackageError) Error() string {
 }
 
 func (e *notInPackageError) Unwrap() error { return fs.ErrNotExist }
+
+// packageDigestError is the error of the files of a source of a package
+// whose tree digest is not the one its manifest records.
+type packageDigestError struct{ name, version string }
+
+func (e *packageDigestError) Error() string {
+	return fmt.Sprintf("the files of %s %s do not match the digest the package records", e.name, e.version)
+}
+
+// sourceName names a source in a message: a module or stack of the global
+// registry as global/<namespace>/<name>, as the registry and module of an
+// install name it; any other by its address, without credentials.
+func sourceName(req source.Request) string {
+	if req.Kind == source.KindGlobal {
+		return "global/" + source.Redact(req.Source)
+	}
+
+	return source.Redact(req.Source)
+}
 
 // Versions returns the versions of the source of req the package holds.
 func (f *packageFetcher) Versions(_ context.Context, req source.Request) ([]source.Available, error) {
@@ -73,8 +115,10 @@ func (f *packageFetcher) Versions(_ context.Context, req source.Request) ([]sour
 // Fetch returns the files of the source and version of req as the package
 // holds them, at their paths in what was fetched, with the signatures of
 // the manifest in the signature directory of req.Path, where the engine
-// reads them (sign.ReadSignatures).
-func (f *packageFetcher) Fetch(_ context.Context, req source.Request) (source.Fetched, error) {
+// reads them (sign.ReadSignatures); a local source (dir://) without them,
+// as nothing signs it. The rules of the host for the source come with
+// them.
+func (f *packageFetcher) Fetch(ctx context.Context, req source.Request) (source.Fetched, error) {
 	ps, ok := f.sources[packageKey{source: req.Source, version: req.Version}]
 	if !ok {
 		return source.Fetched{}, &notInPackageError{source: req.Source, version: req.Version}
@@ -94,16 +138,50 @@ func (f *packageFetcher) Fetch(_ context.Context, req source.Request) (source.Fe
 		}
 	}
 
-	for i, text := range ps.Signatures {
-		name := path.Join(dir, sign.SignatureDir, fmt.Sprintf("%02d.json", i))
-		files[name] = &fstest.MapFile{Data: []byte(text), Mode: 0o644}
+	if ps.Kind != SourceLocal {
+		for i, text := range ps.Signatures {
+			name := path.Join(dir, sign.SignatureDir, fmt.Sprintf("%02d.json", i))
+			files[name] = &fstest.MapFile{Data: []byte(text), Mode: 0o644}
+		}
 	}
 
-	return source.Fetched{
+	fetched := source.Fetched{
 		FS:  files,
 		Dir: dir,
 		Origin: source.Origin{
 			Source: req.Source, Version: req.Version, Ref: req.Ref, Commit: req.Commit, Repository: req.Repository,
 		},
-	}, nil
+	}
+
+	if f.trust != nil {
+		t, err := f.trust.PackageTrust(ctx, req)
+		if err != nil {
+			return source.Fetched{}, err
+		}
+
+		fetched.TrustedKeys, fetched.Listing = t.TrustedKeys, t.Listing
+	}
+
+	return fetched, nil
+}
+
+// checkDigest checks the tree digest of what was fetched for req, as the
+// engine computed it of the files, against the digest the manifest records
+// for the source. Any digest passes for a load that is not of a package (a
+// nil fetcher).
+func (f *packageFetcher) checkDigest(req source.Request, digest string) error {
+	if f == nil {
+		return nil
+	}
+
+	ps, ok := f.sources[packageKey{source: req.Source, version: req.Version}]
+	if !ok {
+		return &notInPackageError{source: req.Source, version: req.Version}
+	}
+
+	if ps.Digest != digest {
+		return &packageDigestError{name: sourceName(req), version: req.Version}
+	}
+
+	return nil
 }

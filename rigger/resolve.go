@@ -157,6 +157,9 @@ type fetchedModule struct {
 	listed   bool
 	keys     [][]byte
 	warnings []string
+	// hostSigners are the keys of the rules of the host that sign it
+	// (verifyHostTrust).
+	hostSigners []string
 }
 
 // advisories are the warnings the index of a registry records on the
@@ -191,6 +194,15 @@ var ErrNotTrusted = errors.New("not signed by a key the stack trusts")
 // locked are the signers the lock file records, which must still sign. It
 // sets the signatures and signers of the release.
 func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetchedModule, locked []string) error {
+	// A local source of a package (dir://) is signed by nothing: what it
+	// carries is not looked at, and a rule that requires a signature refuses
+	// it when the package is checked (checkPackage).
+	if e.pkg != nil && sourceKind(r.Address, false) == SourceLocal {
+		r.Signatures, r.Signers = nil, nil
+
+		return nil
+	}
+
 	signers, err := verifyTrust(trustRule(rules, r.Address.Registry), signedContent{
 		source: r.Source, version: fm.origin.Version, digest: fm.origin.Digest,
 		signatures: fm.signatures, keys: fm.keys, listed: fm.listed,
@@ -200,7 +212,7 @@ func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetched
 		return err
 	}
 
-	r.Signatures, r.Signers = fm.signatures, signers
+	r.Signatures, r.Signers = fm.signatures, joinSigners(signers, fm.hostSigners)
 
 	return nil
 }
@@ -265,17 +277,34 @@ func verifyTrust(rule eval.TrustRule, c signedContent, locked []string) ([]strin
 
 // verifyHostTrust verifies fetched content with the rules of the host for
 // its source (source.Fetched.TrustedKeys): a signature by a key of each.
-// They stand beside the trust of the stack, whose keys can't stand in.
-func verifyHostTrust(rules [][]string, c signedContent) error {
+// They stand beside the trust of the stack, whose keys can't stand in. It
+// returns the keys of the rules that sign the content.
+func verifyHostTrust(rules [][]string, c signedContent) ([]string, error) {
 	c.keys, c.listed = nil, false
 
+	var signers []string
+
 	for _, keys := range rules {
-		if _, err := verifyTrust(eval.TrustRule{Require: true, Keys: keys}, c, nil); err != nil {
-			return err
+		ids, err := verifyTrust(eval.TrustRule{Require: true, Keys: keys}, c, nil)
+		if err != nil {
+			return nil, err
+		}
+
+		signers = joinSigners(signers, ids)
+	}
+
+	return signers, nil
+}
+
+// joinSigners adds the key IDs of more to signers, each once.
+func joinSigners(signers, more []string) []string {
+	for _, id := range more {
+		if !slices.Contains(signers, id) {
+			signers = append(signers, id)
 		}
 	}
 
-	return nil
+	return signers
 }
 
 // meets checks that a version meets a constraint; an empty constraint
@@ -315,6 +344,10 @@ func (e *Engine) fetchLocked(ctx context.Context, r *lang.StackRelease, entry *l
 	}
 
 	fm, err := e.fetchModule(ctx, req)
+	if errors.As(err, new(*packageDigestError)) {
+		return nil, fmt.Errorf("module %s: %w", r.Name, err)
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -372,6 +405,12 @@ func (e *Engine) fetchAndLoad(ctx context.Context, req source.Request) (*fetched
 		return nil, err
 	}
 
+	// The digest a package records is never taken as it is: the files must
+	// have it.
+	if err := e.pkg.checkDigest(req, digest); err != nil {
+		return nil, err
+	}
+
 	origin := fetched.Origin
 	origin.Digest = digest
 
@@ -389,9 +428,10 @@ func (e *Engine) fetchAndLoad(ctx context.Context, req source.Request) (*fetched
 		return nil, err
 	}
 
-	if err := verifyHostTrust(fetched.TrustedKeys, signedContent{
+	fm.hostSigners, err = verifyHostTrust(fetched.TrustedKeys, signedContent{
 		source: req.Source, version: fm.origin.Version, digest: fm.origin.Digest, signatures: fm.signatures,
-	}); err != nil {
+	})
+	if err != nil {
 		return nil, err
 	}
 

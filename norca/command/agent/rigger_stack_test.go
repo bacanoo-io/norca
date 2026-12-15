@@ -92,7 +92,7 @@ func TestHTTP_RiggerStackOperations(t *testing.T) {
 	st, diags := eng.LoadStack(t.Context(), stackOpFiles, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	// The bus of the server, for the logs of the operations.
@@ -283,7 +283,7 @@ func TestHTTP_RiggerStackPlanServiceChecks(t *testing.T) {
 	st, diags := eng.LoadStack(t.Context(), stackServiceRefFiles, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {

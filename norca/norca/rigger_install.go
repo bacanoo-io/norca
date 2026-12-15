@@ -281,12 +281,11 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 		return err
 	}
 
-	// A module of a registry is fetched and verified by the server: its
-	// release is admitted as rendered by the server. A local one is a
-	// client's.
 	// A module of a registry records the registry of the cluster it came
 	// from: what an upgrade in the UI takes it from again.
-	eng, err := s.riggerServerEngine(&riggerHosts{srv: s, token: args.AuthToken, namespace: namespace, registry: args.Registry}, !local, rpcCtx, src)
+	h := &riggerHosts{srv: s, token: args.AuthToken, namespace: namespace, registry: args.Registry}
+
+	eng, err := s.riggerServerEngine(h, rpcCtx, src)
 	if err != nil {
 		return err
 	}
@@ -316,6 +315,8 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 			return err
 		}
 	}
+
+	h.sources = riggerModuleSources(args.Release, m)
 
 	if in.Values, err = riggerValues(args.Values, args.ValuesJSON); err != nil {
 		return err
@@ -356,6 +357,20 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 	return nil
 }
 
+// riggerModuleSources is the source of the module of an install, named by
+// its release: a module of a registry as the server fetched and verified
+// it, a local one as the files it was sent as, which nothing signs.
+func riggerModuleSources(release string, m *rigger.Module) []rigger.CheckedSource {
+	o := m.Origin()
+	if o == nil {
+		return []rigger.CheckedSource{{Release: release, Kind: rigger.SourceLocal, Source: riggerLocalSource, Version: m.Metadata().Version}}
+	}
+
+	return []rigger.CheckedSource{{
+		Release: release, Kind: rigger.SourceRegistry, Source: source.Redact(o.Source), Version: o.Version, Signed: len(o.Signers) > 0,
+	}}
+}
+
 // authorizeRiggerInstall checks what an install needs before anything is
 // fetched: write on releases in the namespace, and read on the kind of
 // registries for a module of a registry (ofRegistry); a local module needs
@@ -384,14 +399,13 @@ func (s *Server) authorizeRiggerInstall(args *RiggerInstallRequest, namespace st
 
 // riggerServerEngine returns an engine with the hosts h of this server and
 // the sources of the request, for one operation: a plan or an apply of a
-// stack, an install. The releases are applied as rendered by the server when
-// serverRendered is set and an index the servers synced vouches for all that
-// was fetched for them. The engine plans in a process of its own
-// (rigger_child.go), which it starts at its first plan; the caller closes
-// the engine at the end of the operation, which ends that process.
-func (s *Server) riggerServerEngine(h *riggerHosts, serverRendered bool, rpcCtx *RPCContext,
-	src *riggerSources, opts ...rigger.Option,
-) (*rigger.Engine, error) {
+// stack, an install. The releases are applied as rendered by the server,
+// which evaluates whatever it is given, a package too; where their sources
+// came from is h.sources (release.sources of admission). The engine plans
+// in a process of its own (rigger_child.go), which it starts at its first
+// plan; the caller closes the engine at the end of the operation, which
+// ends that process.
+func (s *Server) riggerServerEngine(h *riggerHosts, rpcCtx *RPCContext, src *riggerSources, opts ...rigger.Option) (*rigger.Engine, error) {
 	// The bundles imported into the cluster are sources: unpacked into the
 	// cache of this server first. Without their list none is one.
 	ctx, cancel := context.WithTimeout(context.Background(), riggerBundleTimeout)
@@ -405,7 +419,7 @@ func (s *Server) riggerServerEngine(h *riggerHosts, serverRendered bool, rpcCtx 
 	src.bundled = bundled
 
 	h.apply = func(req *structs.ReleaseApplyRequest, resp *structs.ReleaseApplyResponse) error {
-		return NewReleaseEndpoint(s, rpcCtx).applyInternal(req, resp, serverRendered && src.indexed(), "")
+		return NewReleaseEndpoint(s, rpcCtx).applyInternal(req, resp, true, h.sources, "")
 	}
 
 	return s.riggerEngine(h, append([]rigger.Option{
@@ -671,12 +685,6 @@ func riggerWarnings(m *rigger.Module, diags hcl.Diagnostics) []string {
 	}
 
 	return out
-}
-
-// riggerDiagsError is the error of the diagnostics of a module, a request
-// the client can correct.
-func riggerDiagsError(diags hcl.Diagnostics) error {
-	return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", diagsText(diags))
 }
 
 // diagsText is the text of the errors of diagnostics, as

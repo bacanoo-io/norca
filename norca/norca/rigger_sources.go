@@ -5,6 +5,7 @@ package norca
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/index"
 	"github.com/bacanoo-io/norca/rigger/source"
@@ -30,14 +32,15 @@ import (
 //     the history of the commit of its last sync, under the keys of each
 //     registry of that repository;
 //   - a tree of a bundle imported into the cluster, for exactly the
-//     repository, commit and digest a lock file records. A release with
-//     such a module, which no index of the servers vouches for, is not
-//     rendered by the server.
+//     repository, commit and digest a lock file records.
 //
 // All need read on the kind of registries, and a private
 // repository read on its Variable (rigger_access.go). A directory, an OCI
-// registry and any other repository are refused. The modules inside a
-// stack that was sent (./modules/x) are not fetched at all.
+// registry and any other repository are refused. A stack sent as a package
+// is fetched from nothing: every source comes from the files of the
+// package, and the servers ask of each what they would ask of it fetched
+// (PackageTrust): the keys of the registries of its repository, and the
+// listing of the global registry at its last sync.
 
 // riggerSources is the fetcher of one request on a server.
 type riggerSources struct {
@@ -63,11 +66,16 @@ type riggerSources struct {
 	// refused is the first refusal, for the code of the answer: the engine
 	// passes on only the text of an error of its fetcher.
 	refused error
-	// unindexed is set once something came from a bundle alone.
-	unindexed bool
+	// indexDir is the index of the global registry at the commit of its
+	// last sync as the servers read it for a package (globalListing),
+	// whatever the caller may read; empty until read.
+	indexDir string
 }
 
-var _ source.Fetcher = (*riggerSources)(nil)
+var (
+	_ source.Fetcher      = (*riggerSources)(nil)
+	_ rigger.PackageTrust = (*riggerSources)(nil)
+)
 
 // riggerBundledModule is a module of an imported bundle: what allows it as
 // a source, and where it is in the tree.
@@ -201,15 +209,6 @@ func (src *riggerSources) refusal() error {
 	defer src.mu.Unlock()
 
 	return src.refused
-}
-
-// indexed reports whether everything the request fetched is of an index
-// the servers synced.
-func (src *riggerSources) indexed() bool {
-	src.mu.Lock()
-	defer src.mu.Unlock()
-
-	return !src.unindexed
 }
 
 // authorize checks what every source needs.
@@ -540,20 +539,124 @@ func (src *riggerSources) bundledModule(req source.Request) (riggerBundledModule
 	return src.bundled[i], true
 }
 
-// fromBundle returns what a request locks from the tree of a bundle, and
-// counts it as vouched for by no index. The engine checks the digest.
+// fromBundle returns what a request locks from the tree of a bundle. The
+// engine checks the digest.
 func (src *riggerSources) fromBundle(req source.Request) (source.Fetched, bool) {
 	mod, ok := src.bundledModule(req)
 	if !ok {
 		return source.Fetched{}, false
 	}
 
-	src.mu.Lock()
-	src.unindexed = true
-	src.mu.Unlock()
-
 	return source.Fetched{
 		FS: os.DirFS(src.registries.fetcher.BundleDir(mod.repository, mod.commit, mod.dir, mod.digest)), Dir: path.Clean(mod.dir),
 		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.Ref, Commit: req.Commit},
 	}, true
+}
+
+// PackageTrust is what the servers ask of a source of a package, which they
+// did not fetch, as they ask it of one they fetch: a module or stack of a
+// git repository is signed by a key of each registry of the repository that
+// has trusted keys; a version the global registry lists at its last sync
+// has the digest it lists and a signature of a key of its namespace, and
+// one it blocks is refused. Any other source has no rules of the servers.
+func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
+	switch req.Kind {
+	case source.KindGit:
+		return rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository)}, nil
+	case source.KindGlobal:
+		listing, err := src.globalListing(ctx, req)
+
+		return rigger.SourceTrust{Listing: listing}, err
+	default:
+		return rigger.SourceTrust{}, nil
+	}
+}
+
+// globalListing is what the global registry lists of the version of req at
+// its last sync, nil when it lists nothing of it or was never synced. The
+// servers read the index to check a package whatever the caller may read:
+// the listing only refuses more. A version the index blocks is refused.
+func (src *riggerSources) globalListing(ctx context.Context, req source.Request) (*source.Listing, error) {
+	dir, err := src.readIndex(ctx)
+	if err != nil || dir == "" {
+		return nil, err
+	}
+
+	idx := os.DirFS(dir)
+
+	kind := index.KindModule
+	if req.Stack {
+		kind = index.KindStack
+	}
+
+	entry, err := index.ReadEntry(idx, kind, req.Namespace, req.Name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	v := entry.Version(req.Version)
+	if v == nil {
+		return nil, nil
+	}
+
+	advisories, err := index.ReadAdvisories(idx)
+	if err != nil {
+		return nil, err
+	}
+
+	if adv, blocked := advisories.Blocked(kind, req.Namespace, req.Name, v.Version); blocked {
+		return nil, src.refuse(structs.NewErrRPCCodedf(http.StatusBadRequest, "%s %s: %v: %s (%s)",
+			req.Source, v.Version, fetch.ErrBlocked, adv.Reason, adv.Decision))
+	}
+
+	keys, err := index.ReadKeys(idx, req.Namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	listing := &source.Listing{Name: entry.Name, Digest: v.Digest, Keys: keys}
+
+	for _, s := range v.Signatures {
+		listing.Signatures = append(listing.Signatures, source.ListedSignature{KeyID: s.KeyID, Signature: s.Signature})
+	}
+
+	for _, adv := range advisories.For(kind, req.Namespace, req.Name, v.Version) {
+		listing.Warnings = append(listing.Warnings, adv.Reason)
+	}
+
+	return listing, nil
+}
+
+// readIndex returns the index of the global registry at the commit of its
+// last good sync, empty without one. It is read with the credentials of
+// the registry, not by the rights of the caller: nothing of it goes to the
+// caller but what refuses a source.
+func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
+	src.mu.Lock()
+	dir := src.indexDir
+	src.mu.Unlock()
+
+	if dir != "" || src.global == nil {
+		return dir, nil
+	}
+
+	ctx, err := src.registries.srv.useRiggerRepository(ctx, nil, src.global.Status.Source)
+	if err != nil {
+		return "", err
+	}
+
+	dir, err = src.registries.fetcher.Checkout(ctx, src.global.Status.Source, src.global.Status.Commit)
+	if err != nil {
+		return "", err
+	}
+
+	src.mu.Lock()
+	src.indexDir = dir
+	src.mu.Unlock()
+
+	return dir, nil
 }

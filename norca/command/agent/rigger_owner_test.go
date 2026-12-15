@@ -30,7 +30,7 @@ func oneReleaseStack(t *testing.T, name, namespace, release string) *api.RiggerS
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	return &api.RiggerStackRequest{Files: files}

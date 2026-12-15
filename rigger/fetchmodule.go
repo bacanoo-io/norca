@@ -89,6 +89,8 @@ func verifiedModule(req source.Request, fm *fetchedModule, trustedKeys []string)
 		return nil, err
 	}
 
+	signers = joinSigners(signers, fm.hostSigners)
+
 	o := &ModuleOrigin{
 		Source: req.Source, Version: fm.origin.Version, Repository: fm.origin.Repository,
 		Ref: fm.origin.Ref, Commit: fm.origin.Commit, Digest: fm.origin.Digest,

@@ -67,9 +67,9 @@ const (
 
 // RiggerStackRequest names a stack and what to do with it: a published
 // stack (Source: <namespace>/<name> of the global registry, or a git
-// address; Version: a constraint), or a local stack sent as files (Files:
-// the archive of rigger Stack.Archive). The namespace of the request is the
-// namespace of the stack.
+// address; Version: a constraint), or a stack sent as a package (Files: the
+// archive of rigger Engine.Package, with every source it uses). The
+// namespace of the request is the namespace of the stack.
 type RiggerStackRequest struct {
 	Source, Version string
 	Files           []byte
@@ -427,10 +427,13 @@ func (s *Server) authorizeRiggerStack(args *RiggerStackRequest, capability strin
 
 // riggerStack checks the rights of a stack request (capability on releases,
 // see authorizeRiggerStack) and loads the stack and its values with an
-// engine of the caller's token: a published stack from its source, a local
-// one from its files, both with the sources a server fetches from
-// (rigger_sources.go). The stack is in the namespace of the request and of the
-// region of these servers: one that names no region is of it.
+// engine of the caller's token: a published stack from its source, which
+// the servers fetch and pack (rigger_sources.go), and one sent as a package
+// from its files. Either way the package is loaded as one: every source it
+// records is checked (rigger.Engine.LoadPackage), and the sources as
+// checked go to the admission of the releases. The stack is in the
+// namespace of the request and of the region of these servers: one that
+// names no region is of it.
 func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capability string, rpcCtx *RPCContext,
 	opts ...rigger.Option) (*rigger.Engine, *rigger.Stack, rigger.Values, error) {
 
@@ -450,7 +453,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	h := &riggerHosts{srv: s, token: args.AuthToken, namespace: namespace}
 	opts = append([]rigger.Option{rigger.WithRegion(s.Region())}, opts...)
 
-	eng, err := s.riggerServerEngine(h, !local, rpcCtx, src, opts...)
+	eng, err := s.riggerServerEngine(h, rpcCtx, src, opts...)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -466,13 +469,17 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	}
 
 	if local {
-		st, diags = eng.LoadStackFiles(ctx, args.Files)
+		st, diags = eng.LoadPackage(ctx, args.Files)
+		if rigger.IsNotPackage(diags) {
+			return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", errRiggerNotPackage)
+		}
+
 		if st != nil && origin != nil {
 			// The releases of the stack's own modules record the commit.
 			st.SetCommit(origin.Commit)
 		}
 	} else {
-		st, diags = eng.FetchStack(ctx, args.Source, args.Version)
+		st, diags = eng.FetchPackage(ctx, args.Source, args.Version)
 	}
 
 	if diags.HasErrors() {
@@ -500,8 +507,16 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		return nil, nil, nil, err
 	}
 
+	// Never nil: a stack the server rendered has its sources, none for one
+	// of plain files only.
+	h.sources = append([]rigger.CheckedSource{}, st.CheckedSources()...)
+
 	return eng, st, values, nil
 }
+
+// errRiggerNotPackage is the refusal of a stack sent as files that are not
+// a package.
+const errRiggerNotPackage = "the stack is not a package: send it with norca rigger, or pack it with rigger stack vendor"
 
 // noGlobalDir is an empty index: that of a global registry never synced.
 func (r *riggerRegistries) noGlobalDir() (string, error) {
@@ -616,7 +631,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		Name:      riggerOperationName(st.Name()),
 		Spec: RiggerOperationSpec{
 			Stack: st.Name(), Action: action, Source: args.Source, Version: args.Version,
-			Prune: args.Prune, Adopt: args.Adopt, RequestedBy: s.tokenAccessor(args),
+			Prune: args.Prune, Adopt: args.Adopt, RequestedBy: s.tokenAccessor(args), Sources: st.CheckedSources(),
 		},
 		Status: RiggerOperationStatus{
 			Phase: riggerOpRunning, Plan: steps, LogSubject: subject,

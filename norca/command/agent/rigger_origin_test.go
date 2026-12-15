@@ -33,7 +33,7 @@ func TestHTTP_RiggerStackOrigin(t *testing.T) {
 	st, diags := eng.LoadStack(t.Context(), stackOpFiles, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	withBus := func(c *Config) { c.Server.Bus = &BusConfig{Enabled: pointer.Of(true)} }

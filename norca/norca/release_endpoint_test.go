@@ -743,7 +743,7 @@ func TestRelease_ServerRenderedAdmission(t *testing.T) {
 	endpoint := NewReleaseEndpoint(c.srv, nil)
 	for count := 1; count <= 2; count++ {
 		var resp structs.ReleaseApplyResponse
-		must.NoError(t, endpoint.applyInternal(request(count), &resp, true, ""))
+		must.NoError(t, endpoint.applyInternal(request(count), &resp, true, nil, ""))
 		must.True(t, resp.Release.Spec.Pack.ServerRendered)
 	}
 

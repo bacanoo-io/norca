@@ -5,6 +5,7 @@ package rigger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/hashicorp/hcl/v2"
@@ -60,6 +61,8 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 			continue
 		}
 
+		p.Signers = joinSigners(p.Signers, fs.hostSigners)
+
 		diags = append(diags, e.resolveCounted(ctx, fs.stack, total)...)
 		if *total > e.limits.Modules {
 			return diags
@@ -88,6 +91,10 @@ func (e *Engine) fetchLockedStack(ctx context.Context, p *lang.StackPart, entry 
 	}
 
 	fs, err := e.fetchPublished(ctx, req)
+	if errors.As(err, new(*packageDigestError)) {
+		return nil, fmt.Errorf("part %s: %w", p.Name, err)
+	}
+
 	if err != nil {
 		return nil, err
 	}

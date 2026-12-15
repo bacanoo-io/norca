@@ -50,7 +50,7 @@ func TestHTTP_RiggerRequires(t *testing.T) {
 	}, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	stack, err := st.Archive()
+	stack, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {

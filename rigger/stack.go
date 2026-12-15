@@ -41,6 +41,9 @@ type Stack struct {
 	// pkg is the manifest of the package the stack was loaded from
 	// (LoadStackFiles).
 	pkg *PackageManifest
+	// checked are its sources as the load of the package checked them
+	// (checkPackage).
+	checked []CheckedSource
 }
 
 // SetCommit says at which git commit the files of the stack were fetched:

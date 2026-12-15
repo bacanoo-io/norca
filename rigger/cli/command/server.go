@@ -124,14 +124,12 @@ func serverStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *
 	var form map[string]any
 
 	if f.address == "" {
-		s, err := localStack(ctx, logger, stderr, f)
+		s, pkg, err := localStack(ctx, logger, stderr, f)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		if req.Files, err = s.Archive(); err != nil {
-			return nil, nil, err
-		}
+		req.Files = pkg.Archive
 
 		namespace = s.Namespace()
 		region = cmp.Or(s.NamedRegion(), region)
@@ -161,23 +159,29 @@ func serverStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *
 }
 
 // localStack loads the stack in the directory of the flags, without a
-// cluster: what is sent to the servers.
-func localStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *stackFlags) (*rigger.Stack, error) {
+// cluster, and packs it with every source it uses: the package is what is
+// sent to the servers, which evaluate it and check every source it records.
+func localStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *stackFlags) (*rigger.Stack, *rigger.Package, error) {
 	eng, err := offlineEngine(logger)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	s, _, diags, err := loadStack(ctx, eng, f)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if diags.HasErrors() {
-		return nil, reportDiags(stderr, f.dir, diags)
+		return nil, nil, reportDiags(stderr, f.dir, diags)
 	}
 
-	return s, nil
+	pkg, diags := s.Package()
+	if diags.HasErrors() {
+		return nil, nil, reportDiags(stderr, f.dir, diags)
+	}
+
+	return s, pkg, nil
 }
 
 // serverWarnings writes the warnings the servers return.

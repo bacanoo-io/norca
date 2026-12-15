@@ -58,7 +58,7 @@ func TestRiggerStack_PlainFilesServer(t *testing.T) {
 	st, diags := eng.LoadStack(t.Context(), stackPlainFiles, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	httpACLTest(t, nil, func(s *TestAgent) {

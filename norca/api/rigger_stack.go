@@ -15,9 +15,10 @@ const RiggerOperationKind = "Operation"
 
 // RiggerStackRequest names a stack and what to do with it: a published stack
 // (Source: <namespace>/<name> of the global registry, or a git address;
-// Version: a constraint), or a local stack sent as files (Files: the archive
-// of rigger Stack.Archive). The namespace of the write options is the
-// namespace of the stack.
+// Version: a constraint), or a stack sent as a package (Files: the archive
+// of rigger Engine.Package, with every source the stack uses). The
+// namespace of the write options is the namespace of the stack. An error
+// with diagnostics is a *RiggerError.
 type RiggerStackRequest struct {
 	Source  string
 	Version string
@@ -151,6 +152,22 @@ type RiggerOperationSpec struct {
 	Prune       bool               `json:"prune,omitempty"`
 	Adopt       bool               `json:"adopt,omitempty"`
 	RequestedBy string             `json:"requestedBy,omitempty"`
+	// Sources are the modules and parts of the stack as the servers checked
+	// them when they loaded its package.
+	Sources []RiggerCheckedSource `json:"sources,omitempty"`
+}
+
+// RiggerCheckedSource is a module or a part of a stack as the servers
+// checked it: Kind is registry, published, git, oci or local; Source the
+// address of the block without credentials; Signed is set when a trusted
+// key signed it.
+type RiggerCheckedSource struct {
+	Release string `json:"release"`
+	Part    string `json:"part,omitempty"`
+	Kind    string `json:"kind"`
+	Source  string `json:"source"`
+	Version string `json:"version,omitempty"`
+	Signed  bool   `json:"signed"`
 }
 
 // RiggerOperationStatus is how an operation went: Phase is Running,
@@ -208,9 +225,9 @@ type RiggerOperationLog struct {
 func (r *Rigger) StackPlan(req *RiggerStackRequest, w *WriteOptions) (*RiggerStackPlanResponse, *WriteMeta, error) {
 	var out RiggerStackPlanResponse
 
-	wm, err := r.client.put("/v1/rigger/stack/plan", req, &out, w)
+	wm, err := r.client.put("/v1/rigger/stack/plan", req, &out, riggerWriteOptions(w))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, wm, nil
@@ -220,9 +237,9 @@ func (r *Rigger) StackPlan(req *RiggerStackRequest, w *WriteOptions) (*RiggerSta
 func (r *Rigger) StackStatus(req *RiggerStackRequest, w *WriteOptions) (*RiggerStackStatus, *WriteMeta, error) {
 	var out RiggerStackStatus
 
-	wm, err := r.client.put("/v1/rigger/stack/status", req, &out, w)
+	wm, err := r.client.put("/v1/rigger/stack/status", req, &out, riggerWriteOptions(w))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, wm, nil
@@ -242,9 +259,9 @@ func (r *Rigger) StackDestroy(req *RiggerStackRequest, w *WriteOptions) (*Rigger
 func (r *Rigger) stackOperation(action string, req *RiggerStackRequest, w *WriteOptions) (*RiggerOperation, *WriteMeta, error) {
 	var out RiggerOperation
 
-	wm, err := r.client.put("/v1/rigger/stack/"+action, req, &out, w)
+	wm, err := r.client.put("/v1/rigger/stack/"+action, req, &out, riggerWriteOptions(w))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, riggerError(err)
 	}
 
 	return &out, wm, nil

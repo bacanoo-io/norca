@@ -137,10 +137,10 @@ func gitIn(t *testing.T, dir string, args ...string) {
 	must.NoError(t, err, must.Sprint(string(out)))
 }
 
-// A cluster without a network (design/rig-integration.md 4.6c): a stack
-// whose module comes from a git repository the servers can't reach fails;
-// with the bundle of its modules imported into the cluster, the servers
-// plan and apply it from the bundle.
+// A cluster without a network: a stack sent as a package whose module
+// comes from a git repository the servers can't reach is planned and
+// applied from the package, without a bundle; the servers fetch nothing
+// for it.
 func TestHTTP_RiggerBundles_Offline(t *testing.T) {
 	ci.Parallel(t)
 
@@ -188,10 +188,7 @@ module "hello" {
 	st, diags := eng.LoadStack(t.Context(), os.DirFS(stackDir), ".")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	var bundled bytes.Buffer
-	must.NoError(t, bundle.Write(&bundled, st.Name(), st.SourcedModules()))
-
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	// The repository is gone.
@@ -208,17 +205,17 @@ module "hello" {
 
 		req := &api.RiggerStackRequest{Files: files}
 
-		_, _, err := client.Rigger().StackPlan(req, nil)
-		must.Error(t, err, must.Sprint("a module of a repository the servers can't reach, without a bundle"))
+		var plan *api.RiggerStackPlanResponse
 
+		// The kinds of Rigger are registered by the leader after its
+		// election.
 		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
-			_, _, err := client.Rigger().ImportBundle(bundled.Bytes(), nil)
+			var err error
+			plan, _, err = client.Rigger().StackPlan(req, nil)
 
 			return err
 		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
 
-		plan, _, err := client.Rigger().StackPlan(req, nil)
-		must.NoError(t, err)
 		must.Len(t, 1, plan.Plan.Releases)
 		must.Eq(t, "install", plan.Plan.Releases[0].Action)
 

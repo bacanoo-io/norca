@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
 	"path"
 	"slices"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
+	"github.com/bacanoo-io/norca/rigger/oplog"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -214,32 +216,130 @@ func writeArchiveFile(tw *tar.Writer, name string, data []byte) error {
 // (LoadStack), so it reads nothing but these files. The manifest of a
 // package (PackageManifestFile) is no file of the stack: the loaded stack
 // keeps it (Stack.PackageManifest), and one of another format, or whose
-// directories of sources are not paths of the package, is refused. The
-// modules and parts of sources of a package are fetched from it, by the
-// source and version the lock files pin, from the directory the manifest
-// records (PackageSource.Dir), with the signatures it records; never from
-// the fetcher of the engine. A source the manifest does not list is an
-// error "<source> <version> is not in the package".
+// directories of sources are not paths of the package, is refused. A
+// package is loaded as LoadPackage loads it.
 func (e *Engine) LoadStackFiles(ctx context.Context, archive []byte) (_ *Stack, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.load_files", &retDiags)
 
+	return e.loadStackFiles(ctx, archive, nil, false)
+}
+
+// LoadPackage loads a stack from a Package, as a host that did not resolve
+// it evaluates it: an archive without PackageManifestFile is refused
+// (IsNotPackage, ErrNotPackage). The modules and parts of sources of the
+// package are fetched from it, by the source and version the lock files
+// pin, from the directory the manifest records (PackageSource.Dir), with
+// the signatures it records; never from the fetcher of the engine. A
+// source the manifest does not list is an error "<source> <version> is not
+// in the package". Nothing the manifest says is taken as it is:
+//
+//   - the tree digest of every source is computed again from its files and
+//     must be the one the manifest and the lock file record;
+//   - its signatures are verified against that digest, with the trust of
+//     the stack and, when the fetcher of the engine is a PackageTrust, the
+//     rules and the index of the host;
+//   - every source is matched with the release or part of the loaded stack
+//     that takes it, by the addresses and lock files of the stack, and the
+//     manifest records no other;
+//   - a local source, which nothing can sign, is refused where the trust of
+//     its stack requires a signature.
+//
+// The stack has its sources as checked (Stack.CheckedSources).
+func (e *Engine) LoadPackage(ctx context.Context, archive []byte) (_ *Stack, retDiags hcl.Diagnostics) {
+	defer e.recoverDiags(ctx, "stack.load_package", &retDiags)
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.load_package")
+
+	s, diags := e.loadStackFiles(ctx, archive, nil, true)
+	span.End(ctx, diagsErr(diags))
+
+	return s, diags
+}
+
+// FetchPackage fetches the newest version of a published stack that meets
+// the constraint (FetchStack), packs it (PackageByName) and loads that
+// package as LoadPackage does: a stack named by its address is evaluated
+// as one sent as a package is. Its own files are vouched for by its
+// signature, not refused as local sources; Stack.Origin is where it was
+// fetched from.
+func (e *Engine) FetchPackage(ctx context.Context, address, constraint string) (_ *Stack, retDiags hcl.Diagnostics) {
+	defer e.recoverDiags(ctx, "stack.fetch_package", &retDiags)
+
+	ctx, span := oplog.Start(ctx, e.logger, slog.LevelInfo, "stack.fetch_package", "source", source.Redact(address), "version", constraint)
+
+	s, diags := e.fetchPackage(ctx, address, constraint)
+	span.End(ctx, diagsErr(diags))
+
+	return s, diags
+}
+
+func (e *Engine) fetchPackage(ctx context.Context, address, constraint string) (*Stack, hcl.Diagnostics) {
+	fetched, diags := e.fetchStack(ctx, address, constraint)
+	if diags.HasErrors() {
+		return nil, diags
+	}
+
+	p, moreDiags := packStack(fetched.s)
+	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+		return nil, diags
+	}
+
+	s, moreDiags := e.loadStackFiles(ctx, p.Archive, fetched.origin, true)
+
+	// The warnings of the fetch (advisories, an unsigned version) come
+	// again from the load of the package: once is enough.
+	for _, d := range moreDiags {
+		if !slices.ContainsFunc(diags, func(o *hcl.Diagnostic) bool { return o.Summary == d.Summary && o.Detail == d.Detail }) {
+			diags = append(diags, d)
+		}
+	}
+
+	return s, diags
+}
+
+// loadStackFiles loads the stack of an archive; one of a package as
+// LoadPackage does, origin being the published stack it was packed of (nil
+// for one that was sent). An archive that is not a package is refused when
+// pkgOnly is set, else loaded as the files it is.
+func (e *Engine) loadStackFiles(ctx context.Context, archive []byte, origin *StackOrigin, pkgOnly bool) (*Stack, hcl.Diagnostics) {
 	files, dir, pkg, err := readStackArchive(archive)
 	if err != nil {
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Invalid files of a stack", Detail: err.Error() + "."}}
 	}
 
-	// The sources of a package come from its files, never from elsewhere.
-	le := e
-	if pkg != nil {
-		pe := *e
-		pe.fetcher = newPackageFetcher(files, pkg)
-		le = &pe
+	if pkg == nil {
+		if pkgOnly {
+			return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Not a package", Detail: ErrNotPackage.Error() + ".", Extra: notPackage{}}}
+		}
+
+		return e.LoadStack(ctx, files, dir)
 	}
 
-	s, diags := le.LoadStack(ctx, files, dir)
-	if s != nil {
-		s.pkg = pkg
+	// The sources of a package come from its files, never from elsewhere;
+	// the host still says what it asks of them.
+	trust, _ := e.fetcher.(PackageTrust)
+
+	pe := *e
+	pe.pkg = newPackageFetcher(files, pkg, trust)
+	pe.fetcher = pe.pkg
+
+	s, diags := pe.LoadStack(ctx, files, dir)
+	if s == nil {
+		return nil, diags
 	}
+
+	s.pkg = pkg
+
+	if diags.HasErrors() {
+		return s, diags
+	}
+
+	checked, err := pe.checkPackage(ctx, s.s, pkg, origin)
+	if err != nil {
+		return s, append(diags, errorDiags("Package refused", err)...)
+	}
+
+	s.checked, s.origin = checked, origin
 
 	return s, diags
 }

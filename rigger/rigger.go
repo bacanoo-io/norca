@@ -59,6 +59,9 @@ type Engine struct {
 	// region is the region of a stack whose rigger block names none
 	// (WithRegion); empty for global.
 	region string
+	// pkg is the fetcher of the package a copy of the engine loads a stack
+	// from (LoadStackFiles); nil for any other load.
+	pkg *packageFetcher
 }
 
 // Option configures an [Engine]. An option returns an error when its

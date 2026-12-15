@@ -144,7 +144,7 @@ func sentStack(t *testing.T, fetcher source.Fetcher, name, address string) *api.
 
 	_, st := lockedStack(t, fetcher, name, address)
 
-	archive, err := st.Archive()
+	archive, err := packageArchive(st)
 	must.NoError(t, err)
 
 	return &api.RiggerStackRequest{Files: archive}
@@ -183,8 +183,11 @@ func testPublicKey(t *testing.T) string {
 
 // The servers fetch only from the synced global registry and registered
 // git registries, at the commit of their sync and with their keys, for a
-// stack sent as files and a published one: no directory of the servers, no
-// OCI registry, no repository a request names.
+// published stack: no directory of the servers, no OCI registry, no
+// repository a request names. A stack sent as a package is fetched from
+// nothing: its sources, of a directory, an OCI registry or any repository,
+// come from the package, and the keys of the registries of a repository
+// still hold for its modules.
 func TestHTTP_RiggerSources(t *testing.T) {
 	ci.Parallel(t)
 
@@ -198,11 +201,10 @@ func TestHTTP_RiggerSources(t *testing.T) {
 	published := &api.RiggerStackRequest{Source: catalog.url() + "//stacks/site"}
 	sent := sentStack(t, local(), "greet", modules.url()+"//modules/greeter")
 
-	refused := map[string]*api.RiggerStackRequest{
-		"a directory":       sentStack(t, local(), "dirs", "dir://"+filepath.ToSlash(dir)),
-		"an OCI registry":   sentStack(t, anyFetcher{}, "ocis", "oci://127.0.0.1:1/acme/any"),
-		"a git repository":  sent,
-		"a published stack": published,
+	packages := map[string]*api.RiggerStackRequest{
+		"a directory":      sentStack(t, local(), "dirs", "dir://"+filepath.ToSlash(dir)),
+		"an OCI registry":  sentStack(t, anyFetcher{}, "ocis", "oci://127.0.0.1:1/acme/any"),
+		"a git repository": sent,
 	}
 
 	httpACLTest(t, nil, func(s *TestAgent) {
@@ -211,15 +213,18 @@ func TestHTTP_RiggerSources(t *testing.T) {
 		client := s.Client()
 		client.SetSecretID(s.RootToken.SecretID)
 
-		for name, req := range refused {
+		for name, req := range packages {
 			_, _, err := client.Rigger().StackPlan(req, nil)
-			must.ErrorContains(t, err, notRegistered, must.Sprint(name))
-			must.ErrorContains(t, err, "400", must.Sprint(name))
+			must.NoError(t, err, must.Sprint(name))
 		}
+
+		_, _, err := client.Rigger().StackPlan(published, nil)
+		must.ErrorContains(t, err, notRegistered)
+		must.ErrorContains(t, err, "400")
 
 		applyTestRegistry(t, client, "catalog", map[string]any{"type": "git", "source": catalog.url()})
 
-		_, _, err := client.Rigger().StackPlan(published, nil)
+		_, _, err = client.Rigger().StackPlan(published, nil)
 		must.ErrorContains(t, err, "has not been synced")
 
 		syncTestRegistry(t, client, "catalog")
@@ -229,6 +234,7 @@ func TestHTTP_RiggerSources(t *testing.T) {
 
 		op = waitOperation(t, client, op.Name)
 		must.Eq(t, "Succeeded", op.Status.Phase, must.Sprint(op.Status.Error))
+		must.Eq(t, []api.RiggerCheckedSource{{Release: "front", Kind: "local", Source: "./modules/front", Version: "1.0.0"}}, op.Spec.Sources)
 
 		rel, _, err := client.Releases().Info("front", nil)
 		must.NoError(t, err)
@@ -246,23 +252,28 @@ func TestHTTP_RiggerSources(t *testing.T) {
 		_, _, err = client.Rigger().StackPlan(newer, nil)
 		must.NoError(t, err)
 
-		applyTestRegistry(t, client, "modules", map[string]any{"type": "git", "source": modules.url()})
-		syncTestRegistry(t, client, "modules")
-
-		_, _, err = client.Rigger().StackPlan(sent, nil)
-		must.NoError(t, err)
-
-		// The modules of a registry need read on the registries.
+		// A package needs no right on the registries: the servers fetch
+		// nothing for it.
 		releasesOnly := mock.CreatePolicyAndToken(t, s.Agent.Server().State(), 1700, "sources-releases-only",
-			`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read", "write"] } }`)
+			`namespace "default" {
+  object "rigger.norca.io/Release" { capabilities = ["read", "write"] }
+  capabilities = ["list-secrets"]
+
+  secret "*" { capabilities = ["read-secret"] }
+}`)
 
 		limited := s.Client()
 		limited.SetSecretID(releasesOnly.SecretID)
 
 		_, _, err = limited.Rigger().StackPlan(sent, nil)
+		must.NoError(t, err)
+
+		// A published stack does.
+		_, _, err = limited.Rigger().StackPlan(published, nil)
 		must.ErrorContains(t, err, "Permission denied")
 
-		// The keys of a registry hold for whoever names its repository.
+		// The keys of a registry hold for whoever names its repository, in
+		// a package too.
 		applyTestRegistry(t, client, "strict", map[string]any{"type": "git", "source": modules.url(), "trustedKeys": []any{testPublicKey(t)}})
 		syncTestRegistry(t, client, "strict")
 
@@ -310,8 +321,8 @@ func TestHTTP_RiggerSources_GlobalLocalPath(t *testing.T) {
 }
 
 // An imported bundle is a source for what a lock file pins by repository,
-// commit and digest, while it is imported; what came from one without an
-// index is not rendered by the server.
+// commit and digest, while it is imported. The servers evaluate the stack:
+// its releases are rendered by them, whatever their sources.
 func TestHTTP_RiggerSources_Bundle(t *testing.T) {
 	ci.Parallel(t)
 
@@ -360,7 +371,7 @@ func TestHTTP_RiggerSources_Bundle(t *testing.T) {
 
 		rel, _, err := client.Releases().Info("bundled-mod", nil)
 		must.NoError(t, err)
-		must.False(t, rel.Spec.Pack.ServerRendered, must.Sprint("a module of a bundle alone is no module of the catalog of the servers"))
+		must.True(t, rel.Spec.Pack.ServerRendered, must.Sprint("the servers rendered the release of a module of a bundle"))
 
 		_, err = client.Rigger().DeleteBundle(b.Name, nil)
 		must.NoError(t, err)

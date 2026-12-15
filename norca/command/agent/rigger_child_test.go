@@ -128,7 +128,7 @@ func riggerChildStack(t *testing.T, name string, extra map[string]string) []byte
 	st, diags := eng.LoadStack(t.Context(), fsys, "s")
 	must.False(t, diags.HasErrors(), must.Sprint(diags))
 
-	files, err := st.Archive()
+	files, err := packageArchive(st)
 	must.NoError(t, err)
 
 	return files
