@@ -46,11 +46,6 @@ type Stack struct {
 	// Plain is the release of Files, which has no block in stack.hcl; nil
 	// for a stack without plain files.
 	Plain *StackRelease
-	// PartName is the label of the part a view of the stack is evaluated as:
-	// the evaluation of a stack sets it on its view of each part, whose
-	// stack two parts of one source share. Empty for a stack evaluated as
-	// itself.
-	PartName string
 	// Secrets are the secret blocks of secrets.hcl.
 	Secrets []*hcl.Block
 	// ValueFiles are the paths of the value files the stack is validated

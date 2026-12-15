@@ -221,7 +221,8 @@ func TestPlanStack_PlainReleaseNameCollision(t *testing.T) {
 }
 
 // The plain files of a part form the release named after the part, before
-// the releases of its modules (ruling R-a of the fleet plan).
+// the releases of its modules: a part's plain files form the release named
+// after the part.
 func TestPlanStack_PartPlainRelease(t *testing.T) {
 	t.Parallel()
 

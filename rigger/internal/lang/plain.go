@@ -86,8 +86,9 @@ func (s *Stack) plainNameDiags(p string) hcl.Diagnostics {
 // plainRelease is the release of the plain files of the stack: no block of
 // stack.hcl, its module made of the files, without variables, outputs or
 // children; nil for a stack without plain files. Its name is the evaluation's
-// (eval.StackPlainRelease): the name of the stack, or the label of the part
-// the stack is taken as.
+// (eval.StackPlainRelease, eval.PartPlainRelease): the name of the stack, or
+// the label of the part the stack is taken as; parts of one source share
+// the stack.
 func (s *Stack) plainRelease() *StackRelease {
 	if len(s.Files) == 0 {
 		return nil

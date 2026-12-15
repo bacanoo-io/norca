@@ -121,7 +121,7 @@ type generatedUse struct {
 func EvaluateStack(ctx context.Context, s *lang.Stack, vars cty.Value, generated Generated, cfg Config) (*StackResult, hcl.Diagnostics) {
 	b := newBudget(ctx, cfg.Steps)
 
-	res, _, diags := newStackRun(b, s, vars, generated, cfg, "").run()
+	res, _, diags := newStackRun(b, s, vars, generated, cfg, "", stackPlainName(s)).run()
 
 	return res, append(diags, b.within(diags)...)
 }
@@ -134,11 +134,14 @@ func EvaluateStack(ctx context.Context, s *lang.Stack, vars cty.Value, generated
 // EvaluateStack takes it. A part whose stack was not fetched contributes
 // nothing.
 func StackReleaseOrder(s *lang.Stack) ([]string, hcl.Diagnostics) {
-	return stackReleaseOrder(s, "")
+	return stackReleaseOrder(s, "", stackPlainName(s))
 }
 
-func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics) {
-	r := &stackRun{stack: s, prefix: prefix, plain: plainName(s)}
+// stackReleaseOrder is StackReleaseOrder of the stack s, or of the stack of
+// a part: prefix goes before the names of its releases, and plain is the
+// name of the release of its plain files, empty without one.
+func stackReleaseOrder(s *lang.Stack, prefix, plain string) ([]string, hcl.Diagnostics) {
+	r := &stackRun{stack: s, prefix: prefix, plain: plain}
 
 	nodes, diags := r.nodes()
 	if diags.HasErrors() {
@@ -163,7 +166,7 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 		case n.release != nil:
 			out = append(out, prefix+n.release.Name)
 		case n.part != nil && n.part.Stack != nil:
-			inner, moreDiags := stackReleaseOrder(partView(n.part), prefix+n.part.Name+"-")
+			inner, moreDiags := stackReleaseOrder(n.part.Stack, prefix+n.part.Name+"-", partPlainName(n.part))
 			if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 				return nil, diags
 			}
@@ -175,16 +178,23 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 	return out, diags
 }
 
-// StackPlainRelease is the name of the release of the plain files of a
-// stack (lang.Stack.Files): the name of the stack, or the label of the part
-// a view of the stack is evaluated as (lang.Stack.PartName).
+// StackPlainRelease is the name of the release of the plain files
+// (lang.Stack.Files) of a stack applied as itself: the name of the stack.
+// The release of the plain files of a part is named by PartPlainRelease,
+// since parts of one source share their stack.
 func StackPlainRelease(s *lang.Stack) string {
-	return or(s.PartName, s.Rigger.Name)
+	return s.Rigger.Name
 }
 
-// plainName is the name of the release of the plain files of a stack;
-// empty for a stack without plain files.
-func plainName(s *lang.Stack) string {
+// PartPlainRelease is the name of the release of the plain files of a part
+// (the Files of its stack): the label of the part.
+func PartPlainRelease(p *lang.StackPart) string {
+	return p.Name
+}
+
+// stackPlainName is the name of the release of the plain files of a stack
+// applied as itself; empty for a stack without plain files.
+func stackPlainName(s *lang.Stack) string {
 	if s.Plain == nil {
 		return ""
 	}
@@ -192,20 +202,23 @@ func plainName(s *lang.Stack) string {
 	return StackPlainRelease(s)
 }
 
-// partView is the stack of a part as the part: its plain files form the
-// release named after the part. The stack itself may be that of another
-// part of the same source too.
-func partView(p *lang.StackPart) *lang.Stack {
-	view := *p.Stack
-	view.PartName = p.Name
+// partPlainName is the name of the release of the plain files of a part;
+// empty for a part without plain files, or whose stack is not loaded.
+func partPlainName(p *lang.StackPart) string {
+	if p.Stack == nil || p.Stack.Plain == nil {
+		return ""
+	}
 
-	return &view
+	return PartPlainRelease(p)
 }
 
-func newStackRun(b *budget, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
+// newStackRun is the run of the stack s, or of the stack of a part: prefix
+// goes before the names of its releases, and plain is the name of the
+// release of its plain files, empty without one.
+func newStackRun(b *budget, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix, plain string) *stackRun {
 	return &stackRun{
 		budget: b, stack: s, cfg: cfg, generated: generated, res: &StackResult{Namespaces: map[string]string{}}, used: map[string]generatedUse{},
-		prefix: prefix, plain: plainName(s), partReleases: map[string][]string{},
+		prefix: prefix, plain: plain, partReleases: map[string][]string{},
 		base: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
 				varRoot:    vars,
@@ -356,7 +369,7 @@ func (r *stackRun) nodes() (map[string]*node, hcl.Diagnostics) {
 
 // plainTaken are the errors of a module or a part named like the release of
 // the plain files of the stack, and of a module named like that of a part:
-// the two would be one release (ruling R-a of the fleet plan).
+// a module or a part may not share the name of a release of plain files.
 func (r *stackRun) plainTaken() hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -374,8 +387,8 @@ func (r *stackRun) plainTaken() hcl.Diagnostics {
 		}
 
 		for _, p := range r.stack.Parts {
-			if p.Stack != nil && p.Stack.Plain != nil && r.prefix+rel.Name == p.Name {
-				taken(moduleRoot, rel.Name, "part", p.Name, rel.Block.LabelRanges[0])
+			if plain := partPlainName(p); plain != "" && r.prefix+rel.Name == plain {
+				taken(moduleRoot, rel.Name, "part", plain, rel.Block.LabelRanges[0])
 			}
 		}
 	}
@@ -608,13 +621,13 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		return cty.DynamicVal, diags
 	}
 
-	view := partView(p)
+	view := *p.Stack
 	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
 	view.Rigger.Namespace = partNamespace(r.stack, p)
 
-	sub := newStackRun(r.budget, view, vars, func(namespace, name string) (string, bool) {
+	sub := newStackRun(r.budget, &view, vars, func(namespace, name string) (string, bool) {
 		return r.generated(namespace, p.Name+"-"+name)
-	}, r.cfg, r.prefix+p.Name+"-")
+	}, r.cfg, r.prefix+p.Name+"-", partPlainName(p))
 
 	res, outputs, moreDiags := sub.run()
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
@@ -680,7 +693,8 @@ func (r *stackRun) use(name string, u generatedUse) {
 }
 
 // plainRelease evaluates the release of the plain files of the stack
-// (lang.Stack.Plain), named StackPlainRelease: its module, without
+// (lang.Stack.Plain), named StackPlainRelease, or PartPlainRelease for a
+// part: its module, without
 // variables, in the namespace of the stack and its region.
 func (r *stackRun) plainRelease() hcl.Diagnostics {
 	rel := r.stack.Plain
