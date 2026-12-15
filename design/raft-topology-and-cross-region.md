@@ -222,7 +222,7 @@ When Serf receives a join event (`nodeJoin` in `norca/norca/serf.go:61`), the se
 
 ## 5. Cross-Region Communication (What Replaces Raft)
 
-Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The cross-region data flows over RPC are: the replication of ACL, namespace, node pool and quota data from the authoritative region, which a non-authoritative leader pulls through the same forwarder (`norca/norca/leader.go:528-540`); the federation of the workload mTLS roots (`norca/norca/mtls_ca.go`, `federate`); and the job checks of a namespace or node pool delete, which ask every region for jobs (`namespace_endpoint.go`, `node_pool_endpoint.go`). The replication is planned for removal and the delete checks become local ([final-regional-deployment.md](final-regional-deployment.md) sections 5.4 and 8); the mTLS roots stay.
+Because Raft does not operate across regions, all inter-region interactions rely on **Cross-Region RPC Forwarding** (`forwardRegion`). The one cross-region data flow over RPC is the federation of the workload mTLS roots (`norca/norca/mtls_ca.go`, `federate`); a request addressed to another region (`-region`) is forwarded. The replication of ACL, namespace, node pool and quota data from an authoritative region, and the delete checks of a namespace or node pool that asked every region for jobs, were removed on 2026-12-13 ([federation-removal-plan.md](federation-removal-plan.md)): every region owns its own data.
 
 ```
 Client / User Request
@@ -310,10 +310,11 @@ Jobs are single-region: the `multiregion` block, the peer registration and the m
 watcher were removed on 2026-12-05 ([single-region-jobs-approval-gate.md](single-region-jobs-approval-gate.md)).
 An application in several regions is one job per region, submitted by its owner.
 
-Several regions share their platform configuration (ACL, namespaces, node pools, quotas, tenants) through
-the configuration packages of [final-regional-deployment.md](final-regional-deployment.md), mirrored over a
-leaf node tree of the bus account `FEDERATION`; every region is its own authority, and the replication from
-an authoritative region is removed in its phase F6.
+Every region is its own authority: nothing replicates between regions. Several regions get the same
+platform configuration (ACL, namespaces, node pools, quotas, tenants) from one GitOps repository bound in each
+region, with the values of each region in `regions/<region>.vars.hcl` of its stacks and modules. The
+authoritative mode and the final-regional federation were removed on 2026-12-13
+([federation-removal-plan.md](federation-removal-plan.md)).
 
 ---
 
@@ -359,4 +360,4 @@ If a server in a datacenter is terminated or permanently partitioned:
 1. **Never attempt to stretch a single Norca Raft cluster across wide-area geographic regions.** Raft is designed for low-latency, high-reliability boundaries.
 2. **Distribute Raft servers across 3 Datacenters (AZs) within the same Region.** This provides automatic high availability against datacenter outages without sacrificing Raft consensus speed.
 3. **Use Serf and Cross-Region RPC for global operations.** Norca handles multi-cloud and multi-region routing natively via its unified Serf mesh and Yamux-multiplexed RPC forwarder.
-4. **Run a workload in several regions as one job per region.** Each region schedules and maintains it in its own Raft store; the platform configuration reaches every region through the federation bundles.
+4. **Run a workload in several regions as one job per region.** Each region schedules and maintains it in its own Raft store; the platform configuration reaches every region from one GitOps repository bound in each.

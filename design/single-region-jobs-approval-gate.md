@@ -12,8 +12,8 @@ replaces the proposal "Multi-region jobs: regions pull the job, a chain of gates
 2026-11-26 (`multiregion-chained-rollout.md`), which is withdrawn. It also changes
 `global-state-across-regions.md`: that plan's line "Multi-region jobs are
 unchanged" becomes "There are no multi-region jobs", and nothing here needs its replicated global kinds (A1).
-Both plans were removed on 2026-12-09; the plan for several regions is
-[final-regional-deployment.md](final-regional-deployment.md).
+Both plans were removed on 2026-12-09. Since 2026-12-13 every region is on its own, with no
+authoritative mode ([federation-removal-plan.md](federation-removal-plan.md)).
 
 ## 1. In one paragraph
 
@@ -327,8 +327,9 @@ region).
   - a failing canary after the approval reverts;
   - a rejection;
   - the leader killed while the deployment is `pending`.
-- **Unchanged:** the existing lab case `multiregion`, which checks federation only (regions, token and
-  secret replication, API forwarding) and never submits a multi-region job.
+- **Unchanged:** the existing lab case `multiregion`, which checked federation only (regions, token and
+  secret replication, API forwarding) and never submitted a multi-region job. It was rewritten on
+  2026-12-13 for independent regions.
 - **Dropped:** the lab case for multi-region jobs (r1, r2, r3) of the withdrawn proposal.
 
 ## 9. Phases

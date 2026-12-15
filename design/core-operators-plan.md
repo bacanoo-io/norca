@@ -7,7 +7,7 @@ SPDX-License-Identifier: MPL-2.0
 
 **Status:** 2026-11-17 · phases 1 to 5 and the DNS records merged (see the "as built" sections below) · 2b
 postponed · registry tag v0.4.0 with the packs norca-dns and norca-provider 0.4.0 · tenants in more than one
-region: see [final-regional-deployment.md](final-regional-deployment.md) · clean room
+region: each region its own, from one GitOps repository ([federation-removal-plan.md](federation-removal-plan.md)) · clean room
 (see [Clean room](#clean-room)) · open questions decided 2026-11-12 (see [Decisions](#decisions)) · checked against
 the code 2026-11-15 (see [Checked against the code](#checked-against-the-code-2026-11-15))
 
@@ -283,8 +283,8 @@ is what holds:
 - **Checks at write.** The spec as above (role policies parsed with the ACL parser), no `default`
   namespace, no `norca.io/certificate-*` key in `namespace.meta` by hand, the namespace of a tenant
   can't change, two tenants never share a namespace (409), the status is the servers' (403).
-  **Tenants are written in the authoritative region only:** namespaces, ACL policies and roles are
-  replicated from there, so a tenant of another region would fight over them. The finalizer
+  **Tenants are regional:** each region writes its own (until 2026-12-13 they were written in the
+  authoritative region only, as namespaces, ACL policies and roles were replicated from there). The finalizer
   `norca.io/operators` is set by the object endpoint at write, not by the first pass, so a tenant
   deleted at once still cleans up.
 - **Ownership.** `status.resources` lists what the tenant created (roles with their IDs). A resource
@@ -305,12 +305,10 @@ is what holds:
   a release that touches a resource of a tenant fails (no skip with a warning); the conditions
   `Conflict` and `NamespaceNotEmpty` (and those of the other new kinds) go into the UI's list of
   conditions that are bad when true.
-- **More than one region (2026-11-16):** the tenant lives in the authoritative region only, and its
-  `tenant-isolation` network policy is written there only (network policies are regional). Losing that
-  region loses the Tenant objects. Planned in [final-regional-deployment.md](final-regional-deployment.md)
-  (2026-12-09, replacing the earlier plan of a replicated global kind): every region is its own authority,
-  the Tenant objects come to every region in the configuration bundle, and the operator of each region
-  writes the tenant's namespaces, quotas and network policy there.
+- **More than one region (2026-12-13):** every region is its own authority. The Tenant objects come to
+  every region from one GitOps repository bound in each, and the operator of each region writes the
+  tenant's namespaces, quotas and network policy there. The authoritative mode, in which the tenant lived
+  in the authoritative region only, was removed ([federation-removal-plan.md](federation-removal-plan.md)).
 - **Conditions:** `Ready`, `Conflict`, `NamespaceNotEmpty`, `Degraded`. No metric of its own:
   `norca.objects.count` / `degraded` count the tenants.
 - **Not built:** web UI (the generic object pages show tenants; `Conflict` and `NamespaceNotEmpty`

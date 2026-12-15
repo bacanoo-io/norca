@@ -8,9 +8,8 @@ SPDX-License-Identifier: MPL-2.0
 ## 1. Summary and Decisions
 
 Norca servers embed a NATS server (`github.com/nats-io/nats-server/v2`, Apache-2.0)
-with JetStream. The servers of a region form one NATS cluster; federated regions
-are linked only by a leaf node tree of the account `FEDERATION`, with the origin region as hub
-([final-regional-deployment.md](final-regional-deployment.md)). This **system bus** carries Norca's own traffic:
+with JetStream. The servers of a region form one NATS cluster, and the bus of a region is never
+linked to another region's. This **system bus** carries Norca's own traffic:
 
 | Use | Today | With the bus |
 | :--- | :--- | :--- |
@@ -69,16 +68,11 @@ Decisions:
   server appears, the standalone bus restarts clustered and moves its store
   to `<data_dir>/server/bus.standalone`; phase 3 copies the Consul KV bucket
   from there, the other streams are transient and rebuilt.
-- **Regions:** federated regions are linked by a leaf node tree of the account
-  `FEDERATION` only, every other region dialing the origin region
-  ([final-regional-deployment.md](final-regional-deployment.md): configuration
-  packages, capacity summaries, registry notices; one JetStream domain per
-  region; the links carry only the mirror plumbing of named streams). The
-  events, the telemetry and the KV of the account `NORCA` stay in their region;
-  no link carries that account. Decided 2026-12-09, a tree since 2026-12-10
-  (NATS closes a loop of leaf links); it replaces the gateways and the
-  supercluster planned here before ("a region reads another region's events
-  through the gateway").
+- **Regions:** the bus of a region is not linked to any other region. The
+  events, the telemetry and the KV stay in their region. A leaf node tree of an
+  account `FEDERATION` linked the regions from 2026-12-10 until the final-regional federation and the authoritative mode were removed on 2026-12-13 ([federation-removal-plan.md](federation-removal-plan.md));
+  the gateways and the supercluster planned here before ("a region reads another
+  region's events through the gateway") stay dropped.
 - **JetStream** stores its data in `<data_dir>/server/bus/` (a temporary
   directory in dev mode without a data dir). The JetStream meta
   leader is independent of the Raft leader of Norca; streams use
@@ -97,7 +91,7 @@ Decisions:
 | :--- | :--- | :--- |
 | `ports.bus` | `4649` | Client connections (nodes, external consumers, leaf nodes) |
 | `ports.bus_cluster` | `4650` | Routes between the servers of a region |
-| `ports.bus_gateway` | (dropped) | Not built: regions are linked by leaf node links of the account `FEDERATION` on `ports.bus_leafnode` (4652), see final-regional-deployment.md |
+| `ports.bus_gateway` | (dropped) | Not built: the bus of a region is not linked to other regions |
 
 They differ from the NATS defaults (4222/6222/7222), so a `nats` pack on a
 server node does not collide with the bus.
@@ -176,11 +170,9 @@ server node does not collide with the bus.
   `<prefix>.packs.pushed.>`, 24h). The leader consumes it with the durable
   consumer `norca-sync-<region>` and syncs the matching registries directly
   (no API call), with the same cooldown as the bridge.
-- Other regions: the leader of a region publishes a registry notice on
-  `norca.federation.registry.<region>` of the account `FEDERATION` when a
-  registry changes, and the other regions sync from that notice
-  ([final-regional-deployment.md](final-regional-deployment.md) section 7.3;
-  this replaces reading the `CustomObject` events of other regions).
+- Other regions: none. Each region syncs its registries from the notices of
+  its own bus; a registry that several regions use gets its push notices in
+  each of them.
 - CI pipelines publish push notices with an ACL token that has
   `bus { publish = ["nomad.packs.pushed", "nomad.packs.pushed.>"] }`.
   `norca-natsbridge notify-push` becomes `norca pack registry notify-push`.
@@ -289,7 +281,7 @@ with the `bus` block.
 
 ## 7. Operations
 
-- `norca operator bus status`: cluster routes, the federation leaf links, JetStream meta leader,
+- `norca operator bus status`: cluster routes, JetStream meta leader,
   streams and consumers with their lag, connections per kind.
 - UI: a "Bus" tab on the Servers page with the same data.
 - Metrics (go-metrics): connections, messages and bytes in and out, stream
@@ -325,8 +317,9 @@ deprecated:
    command).
 4. **Telemetry over the bus** together with the metrics store
    (`internal-metrics-storage-tstorage.md`).
-5. ~~**Gateways** between federated regions.~~ Replaced on 2026-12-09 by the leaf
-   node tree of the account `FEDERATION` (final-regional-deployment.md, phases F1a-F1c).
+5. ~~**Gateways** between regions.~~ Dropped: the bus of a region is not linked to
+   other regions (the leaf node tree that replaced them on 2026-12-09 was removed on
+   2026-12-13).
 6. (Done in phase 2: the bridge is removed.)
 
 ### 9.1 Phase 1 Status (2026-10-30)
