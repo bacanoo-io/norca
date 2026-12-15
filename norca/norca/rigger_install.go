@@ -29,12 +29,13 @@ import (
 	"github.com/bacanoo-io/norca/rigger/version"
 )
 
-// One module installed by the server (design/rig-integration.md 4.6a): a
-// module of a synced registry, fetched and verified by the server, or a
-// local module sent as files. The server evaluates it with the engine of
-// its hosts (rigger_host.go) and applies the release with the caller's
-// token; a module of a registry is applied as rendered by the server, a
-// local one as a client's. The servers have no built-in modules.
+// One module installed by the server: a module of a synced registry,
+// fetched and verified by the server, or a local module sent as files. The
+// server evaluates it with the engine of its hosts (rigger_host.go) and
+// applies the release with the caller's token, as evaluated by the servers
+// (release.pack.serverRendered) either way; its source says where the
+// module came from (release.sources): a registry, or local for files. The
+// servers have no built-in modules.
 
 // riggerInstallTimeout bounds an install: the fetch of the module, its
 // evaluation and the apply of its release.
@@ -363,6 +364,9 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 func riggerModuleSources(release string, m *rigger.Module) []rigger.CheckedSource {
 	o := m.Origin()
 	if o == nil {
+		// This is intended: a module sent as files stays a module archive,
+		// not a package, and its sources are this one local entry, which
+		// nothing signs.
 		return []rigger.CheckedSource{{Release: release, Kind: rigger.SourceLocal, Source: riggerLocalSource, Version: m.Metadata().Version}}
 	}
 
@@ -399,9 +403,10 @@ func (s *Server) authorizeRiggerInstall(args *RiggerInstallRequest, namespace st
 
 // riggerServerEngine returns an engine with the hosts h of this server and
 // the sources of the request, for one operation: a plan or an apply of a
-// stack, an install. The releases are applied as rendered by the server,
-// which evaluates whatever it is given, a package too; where their sources
-// came from is h.sources (release.sources of admission). The engine plans
+// stack, an install. The releases are applied as evaluated by the servers
+// (release.pack.serverRendered), whatever they evaluate, a package too;
+// where their content came from is h.sources (release.sources of
+// admission). The engine plans
 // in a process of its own (rigger_child.go), which it starts at its first
 // plan; the caller closes the engine at the end of the operation, which
 // ends that process.

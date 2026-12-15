@@ -516,7 +516,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 // errRiggerNotPackage is the refusal of a stack sent as files that are not
 // a package.
-const errRiggerNotPackage = "the stack is not a package: send it with norca rigger, or pack it with rigger stack vendor"
+const errRiggerNotPackage = "the stack is not a package: send it with norca rigger"
 
 // noGlobalDir is an empty index: that of a global registry never synced.
 func (r *riggerRegistries) noGlobalDir() (string, error) {

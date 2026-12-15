@@ -82,12 +82,14 @@ func (r *Release) Apply(args *structs.ReleaseApplyRequest, reply *structs.Releas
 
 // applyInternal applies a release. forwardMethod is the RPC the request is
 // forwarded with to the leader of its region ("" when the caller is the
-// leader already). serverRendered marks the pack as rendered by the server
-// (release.pack.serverRendered): only a server that rendered the pack
-// itself (Rigger's server-side install, riggerServerEngine) sets it, with a
-// call that is never forwarded. sources are the sources of the stack or
-// module the server rendered it of, as the server checked them
-// (release.sources); nil for a release no server rendered.
+// leader already). serverRendered marks the release as evaluated by the
+// servers (release.pack.serverRendered): from a package they checked, or a
+// stack or module they fetched by its name. It says who evaluated it, not
+// where its content came from. Only a server that evaluated it itself
+// (riggerServerEngine) sets it, with a call that is never forwarded.
+// sources are the sources of the stack or module it was evaluated of, as
+// the server checked them (release.sources), stored in the revision; nil
+// for a release no server evaluated.
 func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *structs.ReleaseApplyResponse,
 	serverRendered bool, sources []rigger.CheckedSource, forwardMethod string) error {
 
@@ -170,7 +172,7 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 		dryRun:         args.DryRun,
 		recordOnly:     args.RecordOnly,
 		serverRendered: serverRendered,
-		sources:        sources,
+		sources:        releaseSources(sources),
 
 		variablesSchemas: args.VariablesSchemas,
 
@@ -189,6 +191,20 @@ func (r *Release) applyInternal(args *structs.ReleaseApplyRequest, reply *struct
 	}
 	reply.Index = max(1, r.srv.raft.AppliedIndex())
 	return nil
+}
+
+// releaseSources are the sources a server checked as a revision stores
+// them; nil for nil, none of a release no server evaluated.
+func releaseSources(sources []rigger.CheckedSource) []*structs.ReleaseSource {
+	if sources == nil {
+		return nil
+	}
+
+	out := make([]*structs.ReleaseSource, 0, len(sources))
+	for _, s := range sources {
+		out = append(out, &structs.ReleaseSource{Kind: s.Kind, Source: s.Source, Version: s.Version, Signed: s.Signed})
+	}
+	return out
 }
 
 // resolveSecretNamespaces fills in the namespace of secrets given by path
@@ -329,8 +345,12 @@ func (r *Release) Rollback(args *structs.ReleaseRollbackRequest, reply *structs.
 		p.TrustedSigner = ""
 		in.pack = &p
 		// The resources of the revision are those the server rendered
-		// then; the revisions are written by the servers only.
+		// then, of the sources it checked then; the revisions are written
+		// by the servers only.
 		in.serverRendered = p.ServerRendered
+		if p.ServerRendered {
+			in.sources = append([]*structs.ReleaseSource{}, rev.Spec.Sources...)
+		}
 	}
 	if err := r.srv.releases.runApply(op, in, reply); err != nil {
 		return err

@@ -172,8 +172,10 @@ type ReleasePack struct {
 	Signer        string                  `json:"signer,omitempty"`
 	Signatures    []*ReleasePackSignature `json:"signatures,omitempty"`
 	TrustedSigner string                  `json:"trustedSigner,omitempty"`
-	// ServerRendered reports that the server rendered the pack from its own
-	// catalog. It is set by the server.
+	// ServerRendered reports that the servers evaluated the release: of a
+	// package they checked, or of a stack or module they fetched by its
+	// name. It says who evaluated it, not where its content came from. It
+	// is set by the server.
 	ServerRendered bool                 `json:"serverRendered,omitempty"`
 	Requires       *ReleasePackRequires `json:"requires,omitempty"`
 	// Manager is the package manager that applied the revision
@@ -288,9 +290,25 @@ type ReleaseRevisionSpec struct {
 
 	VariablesSchemas []*ReleaseVariablesSchema `json:"variablesSchemas,omitempty"`
 
+	// Sources are the sources of the stack or module the servers evaluated
+	// the revision of, as they checked them; only of a pack they rendered.
+	Sources []*ReleaseSource `json:"sources,omitempty"`
+
 	ContentDigest string `json:"contentDigest"`
 	User          string `json:"user,omitempty"`
 	CreateTime    string `json:"createTime,omitempty"`
+}
+
+// ReleaseSource is a module or a part of what the servers evaluated a
+// release of, as they checked it.
+type ReleaseSource struct {
+	// Kind is registry, published, git, oci or local.
+	Kind string `json:"kind"`
+	// Source is the address, without credentials.
+	Source  string `json:"source"`
+	Version string `json:"version,omitempty"`
+	// Signed is set for a source a key the servers hold signed.
+	Signed bool `json:"signed"`
 }
 
 // ReleaseRevisionStatus is the state of a revision.

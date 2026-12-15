@@ -19,7 +19,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	norcaversion "github.com/bacanoo-io/norca/norca/version"
-	"github.com/bacanoo-io/norca/rigger"
 	riggerversion "github.com/bacanoo-io/norca/rigger/version"
 )
 
@@ -156,14 +155,17 @@ type applyInput struct {
 	inputDigest string
 	adopt       bool
 
-	// serverRendered reports whether the server rendered the pack templates
-	// from its verified pack catalog, binding pack.Digest to resources (PK-6).
+	// serverRendered reports whether the servers evaluated the release:
+	// from a package they checked, or a stack or module they fetched by its
+	// name (release.pack.serverRendered). It says who evaluated it, not
+	// where its content came from: sources say that.
 	serverRendered bool
-	// sources are the sources of what the server rendered the release of,
-	// as it checked them: release.sources of an admission rule. Nil for a
-	// release no server rendered now (a direct apply, a rollback), which
-	// has no release.sources.
-	sources []rigger.CheckedSource
+	// sources are the sources of what the servers evaluated the release
+	// of, as they checked them: release.sources of an admission rule, and
+	// Sources of the revision. A rollback takes them from its revision. Nil
+	// for a release no server evaluated (a direct apply), which has no
+	// release.sources.
+	sources []*structs.ReleaseSource
 }
 
 // newOp starts an operation on a release in the current leadership term
@@ -808,6 +810,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 
 			ContentDigest:    digest,
 			VariablesSchemas: in.variablesSchemas,
+			Sources:          in.sources,
 		},
 		Status: &structs.ReleaseRevisionStatus{Phase: structs.ReleasePhasePending},
 	}

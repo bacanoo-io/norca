@@ -12,7 +12,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/admission"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/bacanoo-io/norca/rigger"
 )
 
 // ReleaseAdmissionDeniedPrefix starts the error of releases rejected by
@@ -106,8 +105,9 @@ func (m *releaseManager) admitRelease(snap *state.StateSnapshot, op *releaseOp, 
 			},
 			"resources": releaseResourceSummary(in.resources),
 		}
-		// Only what a server rendered has its sources: a rule that reads
-		// them fails for anything else, and a deny policy denies it.
+		// Only what the servers evaluated has its sources, a rollback to it
+		// too: a rule that reads them fails for anything else, and a deny
+		// policy denies it.
 		if in.sources != nil {
 			release["sources"] = releaseSourceSummary(in.sources)
 		}
@@ -125,7 +125,7 @@ func (m *releaseManager) admitRelease(snap *state.StateSnapshot, op *releaseOp, 
 // releaseSourceSummary describes the sources of a release for CEL rules: a
 // list of {kind, source, version, signed}. The source has no credentials
 // (rigger.CheckedSource).
-func releaseSourceSummary(sources []rigger.CheckedSource) []any {
+func releaseSourceSummary(sources []*structs.ReleaseSource) []any {
 	out := make([]any, 0, len(sources))
 	for _, s := range sources {
 		out = append(out, map[string]any{"kind": s.Kind, "source": s.Source, "version": s.Version, "signed": s.Signed})

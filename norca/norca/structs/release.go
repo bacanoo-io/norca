@@ -469,11 +469,13 @@ type ReleasePack struct {
 	// with, while admitting the release.
 	TrustedSigner string `json:"trustedSigner,omitempty"`
 
-	// ServerRendered reports that the server rendered the templates of the
-	// pack from its own catalog, so the digest and the signatures of the
-	// pack are those of what was applied. For a pack the client rendered
-	// they are what the client says. The server sets it; a value in a
-	// request is dropped. A rollback takes it from the revision.
+	// ServerRendered reports that the servers evaluated the release: of a
+	// package they checked, or of a stack or module they fetched by its
+	// name. It says who evaluated it, not where its content came from: the
+	// sources of a revision (ReleaseRevisionSpec.Sources) say that. For a
+	// pack the client rendered the digest and the signatures are what the
+	// client says. The server sets it; a value in a request is dropped. A
+	// rollback takes it from the revision.
 	ServerRendered bool `json:"serverRendered,omitempty"`
 
 	// Requires are the requirements of the pack on the server.
@@ -700,6 +702,13 @@ type ReleaseRevisionSpec struct {
 	// dependencies the values were validated against.
 	VariablesSchemas []*ReleaseVariablesSchema `json:"variablesSchemas,omitempty"`
 
+	// Sources are the sources of the stack or module the servers evaluated
+	// the revision of, as they checked them (release.sources of an
+	// admission rule): only of a pack the servers rendered
+	// (ReleasePack.ServerRendered). A rollback to the revision is admitted
+	// with them.
+	Sources []*ReleaseSource `json:"sources,omitempty"`
+
 	// Resources lists the resources of the revision.
 	Resources []*ReleaseResourceRef `json:"resources,omitempty"`
 
@@ -710,6 +719,18 @@ type ReleaseRevisionSpec struct {
 
 	User       string `json:"user,omitempty"`
 	CreateTime string `json:"createTime,omitempty"`
+}
+
+// ReleaseSource is a module or a part of what the servers evaluated a
+// release of, as they checked it.
+type ReleaseSource struct {
+	// Kind is registry, published, git, oci or local.
+	Kind string `json:"kind"`
+	// Source is the address, without credentials.
+	Source  string `json:"source"`
+	Version string `json:"version,omitempty"`
+	// Signed is set for a source a key the servers hold signed.
+	Signed bool `json:"signed"`
 }
 
 // ReleaseRevisionStatus is the state of a revision.

@@ -72,6 +72,20 @@ const releaseRevisionKindSchema = `{
         "pack": {"type": "object"},
         "values": {"type": "object"},
         "variablesSchemas": {"type": "array", "items": {"type": "object"}},
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "source", "signed"],
+            "properties": {
+              "kind": {"type": "string", "enum": ["registry", "published", "git", "oci", "local"]},
+              "source": {"type": "string"},
+              "version": {"type": "string"},
+              "signed": {"type": "boolean"}
+            },
+            "additionalProperties": false
+          }
+        },
         "resources": {"type": "array", "items": {"type": "object"}},
         "content": {"type": "string"},
         "contentDigest": {"type": "string"}

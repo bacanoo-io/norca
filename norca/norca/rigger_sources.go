@@ -20,6 +20,7 @@ import (
 	"github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/index"
+	"github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -68,7 +69,8 @@ type riggerSources struct {
 	refused error
 	// indexDir is the index of the global registry at the commit of its
 	// last sync as the servers read it for a package (globalListing),
-	// whatever the caller may read; empty until read.
+	// whatever the caller may read; empty until read, and while this server
+	// does not have it.
 	indexDir string
 }
 
@@ -211,10 +213,16 @@ func (src *riggerSources) refusal() error {
 	return src.refused
 }
 
+// mayReadRegistries reports whether the caller may read the kind of
+// registries.
+func (src *riggerSources) mayReadRegistries() bool {
+	return src.aclObj == nil ||
+		src.aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, structs.RiggerRegistryKindRef, acl.ObjectCapabilityRead)
+}
+
 // authorize checks what every source needs.
 func (src *riggerSources) authorize(req source.Request) error {
-	if src.aclObj == nil ||
-		src.aclObj.AllowObjectOperation(acl.ObjectClusterNamespace, structs.RiggerRegistryKindRef, acl.ObjectCapabilityRead) {
+	if src.mayReadRegistries() {
 		return nil
 	}
 
@@ -559,27 +567,89 @@ func (src *riggerSources) fromBundle(req source.Request) (source.Fetched, bool) 
 // has trusted keys; a version the global registry lists at its last sync
 // has the digest it lists and a signature of a key of its namespace, and
 // one it blocks is refused. Any other source has no rules of the servers.
-func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
+// A source is of a registry (rigger.SourceTrust.Registry) when it is of the
+// global registry or of a repository registered as a registry: a registry
+// block of a stack may name any repository.
+func (src *riggerSources) PackageTrust(_ context.Context, req source.Request) (rigger.SourceTrust, error) {
 	switch req.Kind {
 	case source.KindGit:
-		return rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository)}, nil
-	case source.KindGlobal:
-		listing, err := src.globalListing(ctx, req)
+		registered := len(src.repos[fetch.CanonicalRepository(req.Repository)]) > 0
 
-		return rigger.SourceTrust{Listing: listing}, err
+		return rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository), Registry: registered}, nil
+	case source.KindGlobal:
+		listing, err := src.packageListing(req)
+
+		return rigger.SourceTrust{Listing: listing, Registry: true}, err
 	default:
 		return rigger.SourceTrust{}, nil
 	}
 }
 
+// packageListing is the listing of the global registry for a source of a
+// package (globalListing). The servers read the index whatever the caller
+// may read, and only a caller with read on the kind of registries learns
+// what it says: another one learns neither the advisories of the version
+// nor why its listing refuses it, only that it is refused. The listing the
+// engine gets for it has no advisories, and its digest and its name are
+// those the caller sent, or the source is refused here.
+//
+// A source of a package is locked: its digest (req.Digest) is the one of its
+// files, or the lock file refuses it. What the engine checks of a listing
+// that tells what it lists (its name, its digest, the keys of its
+// namespace) is checked here for such a caller; a signature of a key of the
+// namespace the engine checks with an error that names only the source and
+// version.
+func (src *riggerSources) packageListing(req source.Request) (*source.Listing, error) {
+	listing, blocked, err := src.globalListing(req)
+
+	if src.mayReadRegistries() {
+		if blocked != nil {
+			return nil, src.refuse(blocked)
+		}
+
+		return listing, err
+	}
+
+	refused := err != nil || blocked != nil
+	if listing != nil && !refused {
+		refused = listing.Name != req.Name || listing.Digest != req.Digest || checkListingKeys(listing) != nil
+	}
+
+	if refused {
+		return nil, src.refuse(structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"%s %s: the global registry refuses the version; why needs read on %s",
+			req.Source, req.Version, structs.RiggerRegistryKindRef))
+	}
+
+	if listing != nil {
+		listing.Warnings = nil
+	}
+
+	return listing, nil
+}
+
+// checkListingKeys checks that the keys of the namespace a listing has
+// parse, as the engine parses them.
+func checkListingKeys(l *source.Listing) error {
+	for _, text := range l.Keys {
+		if _, err := sign.ParsePublicKey(text); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 // globalListing is what the global registry lists of the version of req at
-// its last sync, nil when it lists nothing of it or was never synced. The
-// servers read the index to check a package whatever the caller may read:
-// the listing only refuses more. A version the index blocks is refused.
-func (src *riggerSources) globalListing(ctx context.Context, req source.Request) (*source.Listing, error) {
-	dir, err := src.readIndex(ctx)
+// its last sync, nil when it lists nothing of it, was never synced or this
+// server does not have the index of its last sync. The servers read the
+// index to check a package whatever the caller may read: the listing only
+// refuses more. blocked is the refusal of a version the index blocks, with
+// the reason of the index.
+func (src *riggerSources) globalListing(req source.Request) (listing *source.Listing, blocked, err error) {
+	dir, err := src.readIndex()
 	if err != nil || dir == "" {
-		return nil, err
+		return nil, nil, err
 	}
 
 	idx := os.DirFS(dir)
@@ -591,34 +661,34 @@ func (src *riggerSources) globalListing(ctx context.Context, req source.Request)
 
 	entry, err := index.ReadEntry(idx, kind, req.Namespace, req.Name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	v := entry.Version(req.Version)
 	if v == nil {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	advisories, err := index.ReadAdvisories(idx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	if adv, blocked := advisories.Blocked(kind, req.Namespace, req.Name, v.Version); blocked {
-		return nil, src.refuse(structs.NewErrRPCCodedf(http.StatusBadRequest, "%s %s: %v: %s (%s)",
-			req.Source, v.Version, fetch.ErrBlocked, adv.Reason, adv.Decision))
+	if adv, ok := advisories.Blocked(kind, req.Namespace, req.Name, v.Version); ok {
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s %s: %v: %s (%s)",
+			req.Source, v.Version, fetch.ErrBlocked, adv.Reason, adv.Decision), nil
 	}
 
 	keys, err := index.ReadKeys(idx, req.Namespace)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	listing := &source.Listing{Name: entry.Name, Digest: v.Digest, Keys: keys}
+	listing = &source.Listing{Name: entry.Name, Digest: v.Digest, Keys: keys}
 
 	for _, s := range v.Signatures {
 		listing.Signatures = append(listing.Signatures, source.ListedSignature{KeyID: s.KeyID, Signature: s.Signature})
@@ -628,14 +698,14 @@ func (src *riggerSources) globalListing(ctx context.Context, req source.Request)
 		listing.Warnings = append(listing.Warnings, adv.Reason)
 	}
 
-	return listing, nil
+	return listing, nil, nil
 }
 
 // readIndex returns the index of the global registry at the commit of its
-// last good sync, empty without one. It is read with the credentials of
-// the registry, not by the rights of the caller: nothing of it goes to the
-// caller but what refuses a source.
-func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
+// last good sync as this server has it, empty without one: the tree in its
+// cache, or extracted from the mirror its sync fetched. A package never
+// makes the servers fetch: what they don't have, they don't list.
+func (src *riggerSources) readIndex() (string, error) {
 	src.mu.Lock()
 	dir := src.indexDir
 	src.mu.Unlock()
@@ -644,13 +714,12 @@ func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
 		return dir, nil
 	}
 
-	ctx, err := src.registries.srv.useRiggerRepository(ctx, nil, src.global.Status.Source)
-	if err != nil {
-		return "", err
+	if src.globalDir != "" {
+		return src.globalDir, nil
 	}
 
-	dir, err = src.registries.fetcher.Checkout(ctx, src.global.Status.Source, src.global.Status.Commit)
-	if err != nil {
+	dir, ok, err := src.registries.fetcher.CachedCheckout(src.global.Status.Source, src.global.Status.Commit)
+	if err != nil || !ok {
 		return "", err
 	}
 
