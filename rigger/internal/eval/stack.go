@@ -580,7 +580,8 @@ func (r *stackRun) dependencies(n *node) []string {
 // of the stack in regions/ of the part, in the region of the stack and its
 // namespace unless the part names one. Its releases are named
 // <part>-<release> and depend on what the part reads; its generated values
-// are <part>-<name>. It returns the outputs of the part.
+// are <part>-<name>. It returns the outputs of the part; null for a part
+// with enabled = false, which is not evaluated (disabledPart).
 func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	p := n.part
 	if p.Stack == nil {
@@ -590,28 +591,24 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		}}
 	}
 
-	inputs := map[string]Input{}
+	view := *p.Stack
+	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
+	view.Rigger.Namespace = partNamespace(r.stack, p)
 
-	if p.Values != nil {
-		v, diags := p.Values.Value(r.base)
-		if diags.HasErrors() {
+	enabled, diags := r.partEnabled(p)
+	if diags.HasErrors() {
+		return cty.DynamicVal, diags
+	}
+
+	if !enabled {
+		if diags := r.disabledPart(n, &view); diags.HasErrors() {
 			return cty.DynamicVal, diags
 		}
 
-		rng := p.Values.Range()
-		if v.IsNull() || !v.IsWhollyKnown() || !isObject(v) {
-			return cty.DynamicVal, hcl.Diagnostics{{
-				Severity: hcl.DiagError, Summary: "Invalid values",
-				Detail: "The values of a part are an object: one attribute per variable of its stack.", Subject: rng.Ptr(),
-			}}
-		}
-
-		for name, value := range attributeValues(v) {
-			inputs[name] = Input{Value: value, Range: &rng, Derived: true}
-		}
+		return cty.NullVal(cty.DynamicPseudoType), nil
 	}
 
-	inputs, diags := withRegionValues(p.Stack.FS, p.Stack.Regions, StackRegion(r.stack), p.Source, inputs)
+	inputs, diags := r.partInputs(p)
 	if diags.HasErrors() {
 		return cty.DynamicVal, diags
 	}
@@ -620,10 +617,6 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return cty.DynamicVal, diags
 	}
-
-	view := *p.Stack
-	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
-	view.Rigger.Namespace = partNamespace(r.stack, p)
 
 	sub := newStackRun(r.budget, &view, vars, func(namespace, name string) (string, bool) {
 		return r.generated(namespace, p.Name+"-"+name)
@@ -650,6 +643,102 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 	}
 
 	return outputs, diags
+}
+
+// partEnabled evaluates enabled of a part: true when it is not written.
+func (r *stackRun) partEnabled(p *lang.StackPart) (bool, hcl.Diagnostics) {
+	if p.Enabled == nil {
+		return true, nil
+	}
+
+	return r.enabled(p.Enabled, "a part")
+}
+
+// partInputs are the inputs of the variables of a part: the values the
+// stack gives it over those of the file of the region of the stack in
+// regions/ of the part, over the defaults of its variables.
+func (r *stackRun) partInputs(p *lang.StackPart) (map[string]Input, hcl.Diagnostics) {
+	inputs := map[string]Input{}
+
+	if p.Values != nil {
+		v, diags := p.Values.Value(r.base)
+		if diags.HasErrors() {
+			return nil, diags
+		}
+
+		rng := p.Values.Range()
+		if v.IsNull() || !v.IsWhollyKnown() || !isObject(v) {
+			return nil, hcl.Diagnostics{{
+				Severity: hcl.DiagError, Summary: "Invalid values",
+				Detail: "The values of a part are an object: one attribute per variable of its stack.", Subject: rng.Ptr(),
+			}}
+		}
+
+		for name, value := range attributeValues(v) {
+			inputs[name] = Input{Value: value, Range: &rng, Derived: true}
+		}
+	}
+
+	return withRegionValues(p.Stack.FS, p.Stack.Regions, StackRegion(r.stack), p.Source, inputs)
+}
+
+// disabledPart puts the releases of the part of n, switched off with
+// enabled = false, into the result: disabled, as a module block's enabled =
+// false disables its release, and not evaluated, so that the values of the
+// part may read what is switched off with it. The release of its plain
+// files comes first, then those of its modules in the order written; each
+// depends on what the part reads, and is in the namespace of the part
+// unless its block names another (disabledNamespace). view is the stack of
+// the part as the stack evaluates it.
+func (r *stackRun) disabledPart(n *node, view *lang.Stack) hcl.Diagnostics {
+	p := n.part
+	sub := newStackRun(r.budget, view, cty.EmptyObjectVal, r.generated, r.cfg, r.prefix+p.Name+"-", partPlainName(p))
+	deps := r.dependencies(n)
+
+	add := func(rel *lang.StackRelease, name, namespace string) {
+		r.res.Releases = append(r.res.Releases, &ReleaseResult{
+			Release: rel, Name: name, Namespace: namespace, DependsOn: slices.Clone(deps), Part: p,
+		})
+		r.partReleases[p.Name] = append(r.partReleases[p.Name], name)
+	}
+
+	if view.Plain != nil {
+		add(view.Plain, sub.plain, StackNamespace(view))
+	}
+
+	var diags hcl.Diagnostics
+
+	for _, rel := range view.Releases {
+		ns, moreDiags := sub.disabledNamespace(p, rel)
+		diags = append(diags, moreDiags...)
+
+		add(rel, sub.prefix+rel.Name, ns)
+	}
+
+	return diags
+}
+
+// disabledNamespace is the namespace of the release rel of the disabled
+// part p, whose stack r runs: that of the part when its block names none,
+// else the one it names, which may read rigger.* and nothing else of the
+// part, whose values are not evaluated.
+func (r *stackRun) disabledNamespace(p *lang.StackPart, rel *lang.StackRelease) (string, hcl.Diagnostics) {
+	if rel.Namespace == nil {
+		return StackNamespace(r.stack), nil
+	}
+
+	for _, t := range rel.Namespace.Variables() {
+		if t.RootName() != riggerRoot {
+			return "", hcl.Diagnostics{{
+				Severity: hcl.DiagError, Summary: "Namespace of a disabled part",
+				Detail: fmt.Sprintf("The part %q is disabled, so nothing of it is evaluated, and the namespace of its module %q reads its values. "+
+					"Name the namespace without var.*, local.* and module.*, or enable the part.", p.Name, rel.Name),
+				Subject: rel.Namespace.Range().Ptr(),
+			}}
+		}
+	}
+
+	return r.namespace(rel.Namespace)
 }
 
 // use records that the stack (u.part empty) or one of its parts uses the
@@ -792,52 +881,73 @@ func (r *stackRun) settings(rr *ReleaseResult) hcl.Diagnostics {
 	rel := rr.Release
 
 	if rel.Enabled != nil {
-		var enabled bool
-
-		v, diags := rel.Enabled.Value(r.base)
+		enabled, diags := r.enabled(rel.Enabled, "a release")
 		if diags.HasErrors() {
 			return diags
-		}
-
-		// As the meta-arguments of a resource: toGo would take the value
-		// out of its mark.
-		if v.ContainsMarked() {
-			return hcl.Diagnostics{sensitiveDiag("enabled of a release", rel.Enabled.Range())}
-		}
-
-		if err := toGo(v, &enabled); err != nil {
-			return hcl.Diagnostics{{
-				Severity: hcl.DiagError, Summary: "Invalid enabled",
-				Detail: "enabled of a release is true or false.", Subject: rel.Enabled.Range().Ptr(),
-			}}
 		}
 
 		rr.Enabled = enabled
 	}
 
 	if rel.Namespace != nil {
-		var ns string
-
-		v, diags := rel.Namespace.Value(r.base)
+		ns, diags := r.namespace(rel.Namespace)
 		if diags.HasErrors() {
 			return diags
-		}
-
-		if v.ContainsMarked() {
-			return hcl.Diagnostics{sensitiveDiag("the namespace of a release", rel.Namespace.Range())}
-		}
-
-		if err := toGo(v, &ns); err != nil || ns == "" {
-			return hcl.Diagnostics{{
-				Severity: hcl.DiagError, Summary: "Invalid namespace",
-				Detail: "namespace of a release is a name.", Subject: rel.Namespace.Range().Ptr(),
-			}}
 		}
 
 		rr.Namespace = ns
 	}
 
 	return nil
+}
+
+// enabled evaluates the enabled of a release or a part (whose, as "a
+// part"): true or false.
+func (r *stackRun) enabled(expr hcl.Expression, whose string) (bool, hcl.Diagnostics) {
+	var enabled bool
+
+	v, diags := expr.Value(r.base)
+	if diags.HasErrors() {
+		return false, diags
+	}
+
+	// As the meta-arguments of a resource: toGo would take the value out
+	// of its mark.
+	if v.ContainsMarked() {
+		return false, hcl.Diagnostics{sensitiveDiag("enabled of "+whose, expr.Range())}
+	}
+
+	if err := toGo(v, &enabled); err != nil {
+		return false, hcl.Diagnostics{{
+			Severity: hcl.DiagError, Summary: "Invalid enabled",
+			Detail: "enabled of " + whose + " is true or false.", Subject: expr.Range().Ptr(),
+		}}
+	}
+
+	return enabled, nil
+}
+
+// namespace evaluates the namespace of a release: a name.
+func (r *stackRun) namespace(expr hcl.Expression) (string, hcl.Diagnostics) {
+	var ns string
+
+	v, diags := expr.Value(r.base)
+	if diags.HasErrors() {
+		return "", diags
+	}
+
+	if v.ContainsMarked() {
+		return "", hcl.Diagnostics{sensitiveDiag("the namespace of a release", expr.Range())}
+	}
+
+	if err := toGo(v, &ns); err != nil || ns == "" {
+		return "", hcl.Diagnostics{{
+			Severity: hcl.DiagError, Summary: "Invalid namespace",
+			Detail: "namespace of a release is a name.", Subject: expr.Range().Ptr(),
+		}}
+	}
+
+	return ns, nil
 }
 
 // inputs evaluates the values of a release, with the generated values in

@@ -52,8 +52,10 @@ func (n *node) refs() []string {
 			out = append(out, valueRefs(attr.Expr)...)
 		}
 	case n.part != nil:
-		if n.part.Values != nil {
-			out = append(out, valueRefs(n.part.Values)...)
+		for _, e := range []hcl.Expression{n.part.Values, n.part.Enabled} {
+			if e != nil {
+				out = append(out, valueRefs(e)...)
+			}
 		}
 
 		for _, dep := range n.part.DependsOn {

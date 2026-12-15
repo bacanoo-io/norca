@@ -19,7 +19,7 @@ const localPartStack = `rigger {
   name = "site"
 }
 
-stack "db" {
+part "db" {
   source = "./parts/db"
   values = { size = 2 }
 }
@@ -114,7 +114,7 @@ func TestLocalPart_Refused(t *testing.T) {
 			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
-					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"./modules/db\"\n}\n")}
+					"rigger {\n  name = \"data\"\n}\n\npart \"inner\" {\n  source = \"./modules/db\"\n}\n")}
 			},
 		},
 		{
@@ -123,7 +123,7 @@ func TestLocalPart_Refused(t *testing.T) {
 			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
-					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"example/stack\"\n}\n")}
+					"rigger {\n  name = \"data\"\n}\n\npart \"inner\" {\n  source = \"example/stack\"\n}\n")}
 			},
 		},
 		{
@@ -132,7 +132,7 @@ func TestLocalPart_Refused(t *testing.T) {
 			expected: partHasNoParts,
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
-					"rigger {\n  name = \"data\"\n}\n\nstack \"inner\" {\n  source = \"github.com/acme/stack\"\n}\n")}
+					"rigger {\n  name = \"data\"\n}\n\npart \"inner\" {\n  source = \"github.com/acme/stack\"\n}\n")}
 			},
 		},
 		{

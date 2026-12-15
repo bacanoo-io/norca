@@ -42,7 +42,7 @@ A stack of your own, which names the registry `example` in its `rigger`
 block, takes it as a part:
 
 ```hcl
-stack "data" {
+part "data" {
   source  = "example/data-platform"
   version = "~> 1.2"
   values  = { database_node = "worker-1", databases = [{ name = "shop" }], bus_applications = ["shop"] }

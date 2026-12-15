@@ -101,7 +101,7 @@ module "web" {
 # A published stack can be taken as a part; its releases are named
 # <part>-<release>, its outputs read as stack.<part>.<output>:
 #
-#   stack "platform" {
+#   part "platform" {
 #     source  = "<% .Owner %>/web-platform"
 #     version = "~> 1.0"
 #     values  = { hostname = var.hostname }

@@ -44,7 +44,7 @@ func TestImportBundle_Part(t *testing.T) {
 		"stacks/data/modules/db/metadata.hcl": {Data: []byte("module {\n  name    = \"db\"\n  version = \"" + bundledVersion + "\"\n}\n")},
 	}
 	local := fstest.MapFS{
-		"s/stack.hcl": {Data: []byte("rigger {\n  name = \"site\"\n}\n\nstack \"data\" {\n  source = \"example.com/acme/stacks//stacks/data\"\n}\n")},
+		"s/stack.hcl": {Data: []byte("rigger {\n  name = \"site\"\n}\n\npart \"data\" {\n  source = \"example.com/acme/stacks//stacks/data\"\n}\n")},
 	}
 
 	eng, err := rigger.New(rigger.WithFetcher(partSource{published}), rigger.WithLogger(slog.New(slog.DiscardHandler)))

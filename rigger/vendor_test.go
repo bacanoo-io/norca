@@ -182,7 +182,7 @@ func TestVendorStack_Part(t *testing.T) {
 		partDir  = "parts/" + partName + "/stacks/data"
 	)
 
-	part := blockAttrs(t, v.Files["stack.hcl"], "stack", partName)
+	part := blockAttrs(t, v.Files["stack.hcl"], "part", partName)
 	if part["source"] != "./"+partDir {
 		t.Errorf("source of the part data = %q, want %q", part["source"], "./"+partDir)
 	}

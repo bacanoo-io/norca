@@ -21,7 +21,7 @@ func TestEvaluateStack_SharedPartPlainRelease(t *testing.T) {
 
 	fsys := fstest.MapFS{
 		stackFile: {Data: []byte("rigger {\n  name = \"shop\"\n}\n\n" +
-			"stack \"eu\" {\n  source = \"./parts/fleet\"\n}\n\nstack \"us\" {\n  source = \"./parts/fleet\"\n}\n")},
+			"part \"eu\" {\n  source = \"./parts/fleet\"\n}\n\npart \"us\" {\n  source = \"./parts/fleet\"\n}\n")},
 		"s/reader.acl.hcl":             {Data: []byte("policy \"reader\" {\n  rules = \"\"\n}\n")},
 		"s/parts/fleet/stack.hcl":      {Data: []byte("rigger {\n  name = \"fleet\"\n}\n")},
 		"s/parts/fleet/writer.acl.hcl": {Data: []byte("policy \"writer\" {\n  rules = \"\"\n}\n")},

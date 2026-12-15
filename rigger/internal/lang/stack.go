@@ -36,8 +36,8 @@ type Stack struct {
 	Outputs []*hcl.Block
 	// Releases are the module blocks of stack.hcl, in the order written.
 	Releases []*StackRelease
-	// Parts are the stack blocks of stack.hcl: published stacks taken as
-	// parts (design 7.5).
+	// Parts are the part blocks of stack.hcl: published stacks and local
+	// stacks taken as parts (design 7.5).
 	Parts []*StackPart
 	// Files are the plain files of the stack directory itself: job and
 	// resource files of the kinds a module holds, one object each, named by
@@ -128,7 +128,7 @@ type StackRelease struct {
 	Plain bool
 }
 
-// StackPart is a stack block of a stack: a published stack of a registry,
+// StackPart is a part block of a stack: a published stack of a registry,
 // or a stack of a local directory (./...), taken as a part. Its releases
 // are named <part>-<release>, that of its plain files <part>; the modules of
 // the stack read its outputs as stack.<part>.<output>. A part has no parts
@@ -142,6 +142,11 @@ type StackPart struct {
 	// Values are the values of the variables of the part, an expression
 	// over var.*, local.*, module.* and stack.*; nil when not written.
 	Values hcl.Expression
+	// Enabled switches the part off when false: every release of it is
+	// disabled, the release of its plain files too, as a module block's
+	// enabled disables its release. An expression as Values; nil when not
+	// written.
+	Enabled hcl.Expression
 	// DependsOn and DependsOnParts are the releases and parts written in
 	// depends_on.
 	DependsOn      []string
@@ -157,9 +162,14 @@ type StackPart struct {
 	Signers    []string
 }
 
-// blockStack is the stack block of a stack, a part, and the root of the
-// references to its outputs.
+// blockStack is the root of the references to the outputs of a part
+// (stack.<part>.<output>) and of the parts in depends_on (stack.<part>). As
+// a block of stack.hcl it is the block a part was written as before part
+// blocks: decodeStack refuses it with the block to write.
 const blockStack = "stack"
+
+// blockPart is the part block of a stack.
+const blockPart = "part"
 
 // The attributes of a module block of a stack that are expressions.
 const (
@@ -189,7 +199,10 @@ var stackDirs = map[string]bool{
 
 var (
 	stackSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
-		{Type: "rigger"}, {Type: blockModule, LabelNames: []string{labelName}}, {Type: blockStack, LabelNames: []string{labelName}},
+		{Type: "rigger"},
+		{Type: blockModule, LabelNames: []string{labelName}},
+		{Type: blockPart, LabelNames: []string{labelName}},
+		{Type: blockStack, LabelNames: []string{labelName}},
 	}}
 	secretsSchema = &hcl.BodySchema{Blocks: []hcl.BlockHeaderSchema{
 		{Type: "secret", LabelNames: []string{labelName}},
@@ -281,7 +294,7 @@ func (s *Stack) checkPublished() hcl.Diagnostics {
 
 	for _, p := range s.Parts {
 		diags = append(diags, errorAt(p.Block.DefRange, "Part of a published stack",
-			"A published stack has no stack blocks: parts are one level, a local stack over published stacks."))
+			"A published stack has no part blocks: parts are one level, a local stack over published stacks."))
 	}
 
 	if s.Metadata.Name != s.Rigger.Name {
@@ -556,7 +569,8 @@ func (s *Stack) decodeFile(p string, src []byte, file *hcl.File) hcl.Diagnostics
 	}
 }
 
-// decodeStack decodes stack.hcl: one rigger block and the module blocks.
+// decodeStack decodes stack.hcl: one rigger block, the module blocks and the
+// part blocks.
 func (s *Stack) decodeStack(file *hcl.File) hcl.Diagnostics {
 	content, diags := file.Body.Content(stackSchema)
 
@@ -569,6 +583,9 @@ func (s *Stack) decodeStack(file *hcl.File) hcl.Diagnostics {
 
 			diags = append(diags, s.decodeRigger(b)...)
 		case blockStack:
+			diags = append(diags, errorAt(b.DefRange, "Unsupported block type",
+				fmt.Sprintf("Blocks of type %q are parts: write part %q { ... }", blockStack, b.Labels[0])))
+		case blockPart:
 			p, moreDiags := decodePart(b)
 			diags = append(diags, moreDiags...)
 
@@ -790,8 +807,8 @@ func decodeDependsOn(attr *hcl.Attribute) (modules, parts []string, diags hcl.Di
 	return modules, parts, diags
 }
 
-// decodePart decodes a stack block of a stack: source, version, values,
-// depends_on.
+// decodePart decodes a part block of a stack: source, version, values,
+// depends_on, enabled.
 func decodePart(b *hcl.Block) (*StackPart, hcl.Diagnostics) {
 	name := b.Labels[0]
 	if !releaseName.MatchString(name) {
@@ -816,11 +833,13 @@ func decodePart(b *hcl.Block) (*StackPart, hcl.Diagnostics) {
 			moreDiags = gohcl.DecodeExpression(attr.Expr, nil, &p.Version)
 		case attrValues:
 			p.Values = attr.Expr
+		case "enabled":
+			p.Enabled = attr.Expr
 		case "depends_on":
 			p.DependsOn, p.DependsOnParts, moreDiags = decodeDependsOn(attr)
 		default:
 			moreDiags = hcl.Diagnostics{errorAt(attr.NameRange, "Unknown attribute",
-				"A stack block takes source, version, values and depends_on, not "+n+".")}
+				"A part block takes source, version, values, depends_on and enabled, not "+n+".")}
 		}
 
 		diags = append(diags, moreDiags...)

@@ -73,7 +73,7 @@ const siteStack = `rigger {
   }
 }
 
-stack "data" {
+part "data" {
   source  = "acme/data"
   version = "~> 1.0"
   values  = { size = 2 }
@@ -269,7 +269,7 @@ func syncedStack(t *testing.T, e *rigger.Engine, stack string) fstest.MapFS {
 // siteIn is siteStack in another namespace, its part named part.
 func siteIn(namespace, part string) string {
 	s := strings.Replace(siteStack, "name = \"site\"\n", "name      = \"site\"\n  namespace = \""+namespace+"\"\n", 1)
-	s = strings.Replace(s, "stack \"data\"", "stack \""+part+"\"", 1)
+	s = strings.Replace(s, "part \"data\"", "part \""+part+"\"", 1)
 
 	return strings.Replace(s, "stack.data.service", "stack."+part+".service", 1)
 }

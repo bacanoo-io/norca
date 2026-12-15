@@ -69,8 +69,8 @@ func TestSyncStack_SharedSource(t *testing.T) {
 		{
 			name: "two parts of one stack",
 			stack: acmeRegistry +
-				"\nstack \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n" +
-				"\nstack \"more\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n",
+				"\npart \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n" +
+				"\npart \"more\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n",
 			tree:     publishedData(),
 			expected: "data-db:install more-db:install",
 		},
@@ -132,8 +132,8 @@ func TestSyncStack_ConstraintsDiffer(t *testing.T) {
 		{
 			name: "parts",
 			stack: acmeRegistry +
-				"\nstack \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n" +
-				"\nstack \"more\" {\n  source  = \"acme/data\"\n  version = \"~> 2.0\"\n}\n",
+				"\npart \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n" +
+				"\npart \"more\" {\n  source  = \"acme/data\"\n  version = \"~> 2.0\"\n}\n",
 			tree:     publishedData(),
 			expected: "acme/data is a part more than once",
 		},
@@ -256,7 +256,7 @@ func TestSyncStack_RegistryMoved(t *testing.T) {
 		tree fstest.MapFS
 	}{
 		{name: "a module", body: "\nmodule \"one\" {\n  source  = \"acme/web\"\n  version = \"~> 1.0\"\n}\n", tree: webTree()},
-		{name: "a part", body: "\nstack \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n", tree: publishedData()},
+		{name: "a part", body: "\npart \"data\" {\n  source  = \"acme/data\"\n  version = \"~> 1.0\"\n}\n", tree: publishedData()},
 	}
 
 	for _, tt := range tests {
@@ -433,7 +433,7 @@ func TestSyncStack_ModulesBound(t *testing.T) {
 			tree:  moduleTree(4, 4),
 		},
 		{name: "local modules and a source", stack: stackOf(release, "./modules/top", "./modules/top", top), tree: moduleTree(4, 4), local: true},
-		{name: "parts of one stack", stack: stackOf("stack", "acme/wide", "acme/wide", "acme/wide"), tree: wideStack(4, 4)},
+		{name: "parts of one stack", stack: stackOf("part", "acme/wide", "acme/wide", "acme/wide"), tree: wideStack(4, 4)},
 	}
 
 	for _, tt := range tests {

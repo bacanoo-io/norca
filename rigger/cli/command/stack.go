@@ -103,9 +103,10 @@ its constraint; --upgrade takes the newest version that meets it.`,
 module and part is local, so that it loads and evaluates without a registry:
 copy each module of a source into vendor/modules/<source>@<version>/ of the
 stack (every character outside [A-Za-z0-9._-] written as _), a published
-part into parts/<part>/, rewrite the source of each block to its copy, drop
-its version, and remove rigger.lock.hcl, which pins nothing any more. A
-line for each source vendored; a stack vendored already does not change.`,
+part into parts/<part>/, rewrite the source of each module and part block
+to its copy, drop its version, and remove rigger.lock.hcl, which pins nothing
+any more. A line for each source vendored; a stack vendored already does not
+change.`,
 		example: `  rigger stack sync && rigger stack vendor
   rigger stack vendor stacks/platform`,
 	},

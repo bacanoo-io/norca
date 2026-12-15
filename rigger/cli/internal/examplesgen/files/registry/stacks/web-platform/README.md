@@ -38,7 +38,7 @@ A stack of one's own takes it as a part, and its modules read the outputs
 of the part as `stack.<part>.<output>`:
 
 ```hcl
-stack "web" {
+part "web" {
   source  = "<% .Owner %>/web-platform"
   version = "~> 1.0"
   values  = { hostname = "shop.example.com" }

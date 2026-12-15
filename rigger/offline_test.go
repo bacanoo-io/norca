@@ -132,7 +132,7 @@ func TestLoadStack_GlobalWithoutIndex(t *testing.T) {
 		}
 	}
 
-	const body = "rigger {\n  name = \"site\"\n%TRUST%}\n\nstack \"data\" {\n  source = \"author/data\"\n}\n\nmodule \"web\" {\n  source = \"author/web\"\n}\n"
+	const body = "rigger {\n  name = \"site\"\n%TRUST%}\n\npart \"data\" {\n  source = \"author/data\"\n}\n\nmodule \"web\" {\n  source = \"author/web\"\n}\n"
 
 	files := stackFiles(strings.Replace(body, "%TRUST%", "", 1))
 

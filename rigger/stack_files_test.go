@@ -184,7 +184,7 @@ func TestPlanStack_PlainReleaseNameCollision(t *testing.T) {
 		{
 			name: "a module named as a part",
 			stack: shopStack + "\nmodule \"fleet\" {\n  source = \"./modules/m\"\n}\n" +
-				"\nstack \"fleet\" {\n  source = \"./parts/fleet\"\n}\n",
+				"\npart \"fleet\" {\n  source = \"./parts/fleet\"\n}\n",
 			files: map[string]string{
 				moduleM: emptyModule, fleetStack: fleetRigger,
 				"parts/fleet/" + readerFile: readerPolicy,
@@ -193,7 +193,7 @@ func TestPlanStack_PlainReleaseNameCollision(t *testing.T) {
 		},
 		{
 			name:  "a part named as the stack",
-			stack: shopStack + "\nstack \"shop\" {\n  source = \"./parts/fleet\"\n}\n",
+			stack: shopStack + "\npart \"shop\" {\n  source = \"./parts/fleet\"\n}\n",
 			files: map[string]string{
 				readerFile: readerPolicy, fleetStack: fleetRigger,
 			},
@@ -226,7 +226,7 @@ func TestPlanStack_PlainReleaseNameCollision(t *testing.T) {
 func TestPlanStack_PartPlainRelease(t *testing.T) {
 	t.Parallel()
 
-	stack := shopStack + "\nstack \"fleet\" {\n  source = \"./parts/fleet\"\n}\n"
+	stack := shopStack + "\npart \"fleet\" {\n  source = \"./parts/fleet\"\n}\n"
 	files := map[string]string{
 		fleetStack:                           fleetStackM,
 		"parts/fleet/modules/m/metadata.hcl": emptyModule,
@@ -292,7 +292,7 @@ func TestPlanStack_PlainReleaseDependsOn(t *testing.T) {
 	t.Parallel()
 
 	stack := shopStack + "\nmodule \"m\" {\n  source     = \"./modules/m\"\n  depends_on = [module.shop]\n}\n" +
-		"\nstack \"fleet\" {\n  source     = \"./parts/fleet\"\n  depends_on = [module.shop]\n}\n"
+		"\npart \"fleet\" {\n  source     = \"./parts/fleet\"\n  depends_on = [module.shop]\n}\n"
 	files := map[string]string{
 		readerFile: readerPolicy, moduleM: emptyModule,
 		fleetStack:                           fleetStackM,

@@ -32,7 +32,7 @@ type VendoredStack struct {
 }
 
 // VendoredSource is one remote source written into the stack: a module block
-// or a stack block whose source was rewritten, in the order of the stack, a
+// or a part block whose source was rewritten, in the order of the stack, a
 // part followed by the modules of its own stack.
 type VendoredSource struct {
 	// Release is the name of the release, <part>-<release> for a module of
@@ -60,7 +60,7 @@ const (
 	partVendorDir    = "modules/vendor"
 )
 
-// The attributes of a module or stack block that vendoring rewrites.
+// The attributes of a module or part block that vendoring rewrites.
 const (
 	attrSource  = "source"
 	attrVersion = "version"
@@ -245,7 +245,7 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 		into := cmp.Or(copied, path.Join(vendorPartsDir, p.Name, p.Stack.Dir))
 
 		src := "./" + into
-		sources[blockRef{blockType: "stack", label: p.Name}] = src
+		sources[blockRef{blockType: "part", label: p.Name}] = src
 		v.vendored = append(v.vendored, VendoredSource{Release: p.Name, Part: true, Source: p.Source, Version: p.Locked.Version, Dir: src})
 
 		if copied != "" {

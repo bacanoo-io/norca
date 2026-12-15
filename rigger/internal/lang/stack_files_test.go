@@ -113,7 +113,7 @@ func TestStack_PartPlainFiles(t *testing.T) {
 	t.Parallel()
 
 	s, diags := lang.LoadStack(t.Context(), fstest.MapFS{
-		stackHCL:                       {Data: []byte(plainStackHCL + "\nstack \"fleet\" {\n  source = \"./parts/fleet\"\n}\n")},
+		stackHCL:                       {Data: []byte(plainStackHCL + "\npart \"fleet\" {\n  source = \"./parts/fleet\"\n}\n")},
 		"s/parts/fleet/stack.hcl":      {Data: []byte("rigger {\n  name = \"fleet\"\n}\n")},
 		"s/parts/fleet/reader.acl.hcl": {Data: []byte(readerPolicy)},
 	}, "s", limits)
