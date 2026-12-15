@@ -53,6 +53,12 @@ type ReleaseResult struct {
 	// not installed (design 6.4).
 	Enabled   bool
 	Namespace string
+	// NamespaceUnknown is set for a release of a disabled part whose block
+	// names its namespace by the values of the part, which are not
+	// evaluated: Namespace is the part's then, a stand-in, and a plan keeps
+	// every release of the stack of its name, in any namespace: a disabled
+	// part changes nothing.
+	NamespaceUnknown bool
 	// Values are the values the stack gives the module, converted to the
 	// types of its variables (TypedValues), sensitive ones marked; Vars the
 	// variables of the module with them and the defaults.
@@ -688,7 +694,7 @@ func (r *stackRun) partInputs(p *lang.StackPart) (map[string]Input, hcl.Diagnost
 // part may read what is switched off with it. The release of its plain
 // files comes first, then those of its modules in the order written; each
 // depends on what the part reads, and is in the namespace of the part
-// unless its block names another (disabledNamespace). view is the stack of
+// unless its block names another (disabledNamespace), which may be unknown. view is the stack of
 // the part as the stack evaluates it.
 //
 // The values of a disabled part are not checked, as those of a disabled
@@ -703,8 +709,8 @@ func (r *stackRun) disabledPart(n *node, view *lang.Stack) hcl.Diagnostics {
 
 	var diags hcl.Diagnostics
 
-	add := func(rel *lang.StackRelease, name, namespace string) {
-		rr := &ReleaseResult{Release: rel, Name: name, Namespace: namespace, DependsOn: slices.Clone(deps), Part: p}
+	add := func(rel *lang.StackRelease, name, namespace string, unknown bool) {
+		rr := &ReleaseResult{Release: rel, Name: name, Namespace: namespace, NamespaceUnknown: unknown, DependsOn: slices.Clone(deps), Part: p}
 		r.res.Releases = append(r.res.Releases, rr)
 		r.partReleases[p.Name] = append(r.partReleases[p.Name], name)
 
@@ -712,40 +718,39 @@ func (r *stackRun) disabledPart(n *node, view *lang.Stack) hcl.Diagnostics {
 	}
 
 	if view.Plain != nil {
-		add(view.Plain, sub.plain, StackNamespace(view))
+		add(view.Plain, sub.plain, StackNamespace(view), false)
 	}
 
 	for _, rel := range view.Releases {
-		ns, moreDiags := sub.disabledNamespace(p, rel)
+		ns, unknown, moreDiags := sub.disabledNamespace(rel)
 		diags = append(diags, moreDiags...)
 
-		add(rel, sub.prefix+rel.Name, ns)
+		add(rel, sub.prefix+rel.Name, ns, unknown)
 	}
 
 	return diags
 }
 
-// disabledNamespace is the namespace of the release rel of the disabled
-// part p, whose stack r runs: that of the part when its block names none,
-// else the one it names, which may read rigger.* and nothing else of the
-// part, whose values are not evaluated.
-func (r *stackRun) disabledNamespace(p *lang.StackPart, rel *lang.StackRelease) (string, hcl.Diagnostics) {
+// disabledNamespace is the namespace of the release rel of a disabled part,
+// whose stack r runs: that of the part when its block names none, else the
+// one it names when that reads nothing of the part but rigger.*. A
+// namespace that reads the values of the part (var.*, local.*, module.*)
+// is not evaluated, since they are not: unknown is set, and the namespace
+// of the part stands for it (ReleaseResult.NamespaceUnknown).
+func (r *stackRun) disabledNamespace(rel *lang.StackRelease) (ns string, unknown bool, diags hcl.Diagnostics) {
 	if rel.Namespace == nil {
-		return StackNamespace(r.stack), nil
+		return StackNamespace(r.stack), false, nil
 	}
 
 	for _, t := range rel.Namespace.Variables() {
 		if t.RootName() != riggerRoot {
-			return "", hcl.Diagnostics{{
-				Severity: hcl.DiagError, Summary: "Namespace of a disabled part",
-				Detail: fmt.Sprintf("The part %q is disabled, so nothing of it is evaluated, and the namespace of its module %q reads its values. "+
-					"Name the namespace without var.*, local.* and module.*, or enable the part.", p.Name, rel.Name),
-				Subject: rel.Namespace.Range().Ptr(),
-			}}
+			return StackNamespace(r.stack), true, nil
 		}
 	}
 
-	return r.namespace(rel.Namespace)
+	ns, diags = r.namespace(rel.Namespace)
+
+	return ns, false, diags
 }
 
 // use records that the stack (u.part empty) or one of its parts uses the

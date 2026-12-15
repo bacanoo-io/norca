@@ -16,6 +16,7 @@ import (
 	"maps"
 	"math/big"
 	"slices"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/zclconf/go-cty/cty"
@@ -608,41 +609,12 @@ func (e *Engine) readGenerated(ctx context.Context, stackNamespace, stack, names
 // A release of the stack is in the stack whether it is enabled or not: what
 // a plan removes is a release the stack owns whose entry is gone (design
 // 9.3). A release that was installed and is disabled since stays installed,
-// and nothing of the stack changes it until it is enabled again.
+// and nothing of the stack changes it until it is enabled again. A disabled
+// release whose namespace is not known (eval.ReleaseResult.NamespaceUnknown)
+// stands for every release of its name the stack owns, in any namespace:
+// each is kept as disabled, and none is removed.
 func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.StackResult) (hcl.Diagnostics, error) {
 	owner := host.StackOwner(plan.namespace, plan.Stack)
-	inStack := map[host.ReleaseRef]bool{}
-
-	for _, rr := range res.Releases {
-		ref := host.ReleaseRef{Namespace: rr.Namespace, Name: rr.Name}
-		inStack[ref] = true
-
-		rp := ReleasePlan{Release: ref, Action: ActionDisabled}
-
-		if rr.Enabled {
-			var err error
-
-			m := origin(rr.Release)
-
-			// A module of the stack's own directory came with the files
-			// of the stack: it is of their commit; one of a part's own
-			// directory of the commit the part was fetched at.
-			if m.commit == "" && rr.Release.Address == nil {
-				m.commit = plan.commit
-				if rr.Part != nil {
-					m.commit = partCommit(rr.Part)
-				}
-			}
-
-			rp, err = e.planRelease(ctx, ref, owner, plan.Region, m, rr.Values, rr.Result, settings(rr.Release))
-			if err != nil {
-				return nil, fmt.Errorf("release %s: %w", rr.Name, err)
-			}
-		}
-
-		rp.DependsOn = rr.DependsOn
-		plan.Releases = append(plan.Releases, rp)
-	}
 
 	owned, err := e.releases.Owned(ctx, owner)
 	if err != nil {
@@ -650,10 +622,41 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 	}
 
 	installed := map[host.ReleaseRef]host.Revision{}
+	byName := map[string][]host.Revision{}
 
 	for _, rev := range owned {
 		installed[rev.Release] = rev
+		byName[rev.Release.Name] = append(byName[rev.Release.Name], rev)
+	}
 
+	inStack := map[host.ReleaseRef]bool{}
+
+	var diags hcl.Diagnostics
+
+	for _, rr := range res.Releases {
+		for _, rev := range standsFor(rr, installed, byName) {
+			rp := ReleasePlan{Release: rev.Release, Action: ActionDisabled}
+			inStack[rev.Release] = true
+
+			if rr.Enabled {
+				if rp, err = e.planEnabled(ctx, plan, owner, rr, rev.Release); err != nil {
+					return nil, err
+				}
+			} else if rev.Number > 0 {
+				moreDiags, err := keptDisabled(&rp, rr, rev)
+				if err != nil {
+					return nil, err
+				}
+
+				diags = append(diags, moreDiags...)
+			}
+
+			rp.DependsOn = rr.DependsOn
+			plan.Releases = append(plan.Releases, rp)
+		}
+	}
+
+	for _, rev := range owned {
 		if !inStack[rev.Release] {
 			plan.Releases = append(plan.Releases, ReleasePlan{
 				Release: rev.Release, Action: ActionRemove, Module: rev.Module, Revision: rev.Number,
@@ -661,58 +664,91 @@ func (e *Engine) planReleases(ctx context.Context, plan *StackPlan, res *eval.St
 		}
 	}
 
-	return keptDisabled(plan, res, installed)
+	return diags, nil
 }
 
-// keptDisabled puts into the plan what stays of the disabled releases the
-// stack has installed: the revision and its module. It warns of one whose
-// module in the stack is not the one installed (another version, or another
-// content of the same version): the stack does not update a release that is
-// disabled. Its values are not compared, since a disabled release is not
-// evaluated. The releases of res are the first of the plan, in their order.
-func keptDisabled(plan *StackPlan, res *eval.StackResult, installed map[host.ReleaseRef]host.Revision) (hcl.Diagnostics, error) {
-	var diags hcl.Diagnostics
+// standsFor are the revisions a release of the stack stands for in a plan,
+// of those the stack owns: installed by reference, byName by name. An
+// enabled release, or a disabled one the stack has not installed, stands
+// for itself, a revision of number 0. A disabled one installed stands for
+// its revision; one whose namespace is unknown for every revision of its
+// name, sorted by namespace, or for itself when there is none.
+func standsFor(rr *eval.ReleaseResult, installed map[host.ReleaseRef]host.Revision, byName map[string][]host.Revision) []host.Revision {
+	ref := host.ReleaseRef{Namespace: rr.Namespace, Name: rr.Name}
 
-	for i, rr := range res.Releases {
-		rp := &plan.Releases[i]
-
-		rev, ok := installed[rp.Release]
-		if rr.Enabled || !ok {
-			continue
-		}
-
-		rp.Module, rp.Revision = rev.Module, rev.Number
-
-		if rr.Release == nil || rr.Release.Module == nil {
-			continue
-		}
-
-		digest, err := lang.Digest(rr.Release.Module)
-		if err != nil {
-			return nil, fmt.Errorf("release %s: %w", rr.Name, err)
-		}
-
-		md := rr.Release.Module.Metadata
-		if md.Version == rev.Module.Version && digest == rev.Module.Digest {
-			continue
-		}
-
-		has := fmt.Sprintf("the module %s %s", md.Name, md.Version)
-		if md.Version == rev.Module.Version {
-			has = fmt.Sprintf("another content of the module %s %s", md.Name, md.Version)
-		}
-
-		diags = append(diags, &hcl.Diagnostic{
-			Severity: hcl.DiagWarning, Summary: "Disabled release not updated",
-			Detail: fmt.Sprintf("The release %s is disabled and stays installed at revision %d, of the module %s %s. "+
-				"The stack has %s for it, which is applied when the release is enabled again. "+
-				"To uninstall the release, remove its block and apply with prune.",
-				rr.Name, rev.Number, rev.Module.Name, rev.Module.Version, has),
-			Subject: rr.Release.Block.DefRange.Ptr(),
+	switch {
+	case rr.Enabled:
+	case rr.NamespaceUnknown && len(byName[rr.Name]) > 0:
+		return slices.SortedFunc(slices.Values(byName[rr.Name]), func(a, b host.Revision) int {
+			return strings.Compare(a.Release.Namespace, b.Release.Namespace)
 		})
+	default:
+		if rev, ok := installed[ref]; ok {
+			return []host.Revision{rev}
+		}
 	}
 
-	return diags, nil
+	return []host.Revision{{Release: ref}}
+}
+
+// planEnabled plans the enabled release rr of the stack as ref.
+func (e *Engine) planEnabled(ctx context.Context, plan *StackPlan, owner string, rr *eval.ReleaseResult, ref host.ReleaseRef) (ReleasePlan, error) {
+	m := origin(rr.Release)
+
+	// A module of the stack's own directory came with the files of the
+	// stack: it is of their commit; one of a part's own directory of the
+	// commit the part was fetched at.
+	if m.commit == "" && rr.Release.Address == nil {
+		m.commit = plan.commit
+		if rr.Part != nil {
+			m.commit = partCommit(rr.Part)
+		}
+	}
+
+	rp, err := e.planRelease(ctx, ref, owner, plan.Region, m, rr.Values, rr.Result, settings(rr.Release))
+	if err != nil {
+		return ReleasePlan{}, fmt.Errorf("release %s: %w", rr.Name, err)
+	}
+
+	return rp, nil
+}
+
+// keptDisabled puts into the plan entry rp of the disabled release rr what
+// stays of the revision rev the stack has installed: the revision and its
+// module. It warns of one whose module in the stack is not the one
+// installed (another version, or another content of the same version): the
+// stack does not update a release that is disabled. Its values are not
+// compared, since a disabled release is not evaluated.
+func keptDisabled(rp *ReleasePlan, rr *eval.ReleaseResult, rev host.Revision) (hcl.Diagnostics, error) {
+	rp.Module, rp.Revision = rev.Module, rev.Number
+
+	if rr.Release == nil || rr.Release.Module == nil {
+		return nil, nil
+	}
+
+	digest, err := lang.Digest(rr.Release.Module)
+	if err != nil {
+		return nil, fmt.Errorf("release %s: %w", rr.Name, err)
+	}
+
+	md := rr.Release.Module.Metadata
+	if md.Version == rev.Module.Version && digest == rev.Module.Digest {
+		return nil, nil
+	}
+
+	has := fmt.Sprintf("the module %s %s", md.Name, md.Version)
+	if md.Version == rev.Module.Version {
+		has = fmt.Sprintf("another content of the module %s %s", md.Name, md.Version)
+	}
+
+	return hcl.Diagnostics{{
+		Severity: hcl.DiagWarning, Summary: "Disabled release not updated",
+		Detail: fmt.Sprintf("The release %s is disabled and stays installed at revision %d, of the module %s %s. "+
+			"The stack has %s for it, which is applied when the release is enabled again. "+
+			"To uninstall the release, remove its block and apply with prune.",
+			rr.Name, rev.Number, rev.Module.Name, rev.Module.Version, has),
+		Subject: rr.Release.Block.DefRange.Ptr(),
+	}}, nil
 }
 
 // partCommit is the commit a part was fetched at, as its lock entry pins

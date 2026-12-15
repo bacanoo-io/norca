@@ -193,7 +193,7 @@ func EncodeStackResult(res *eval.StackResult) (*StackResponse, error) {
 		}
 
 		w := Release{
-			Block: rr.Release.Name, Name: rr.Name, Enabled: rr.Enabled, Namespace: rr.Namespace,
+			Block: rr.Release.Name, Name: rr.Name, Enabled: rr.Enabled, Namespace: rr.Namespace, NamespaceUnknown: rr.NamespaceUnknown,
 			Values: values, Vars: vars, Result: result, DependsOn: rr.DependsOn, Pending: rr.Pending, Plain: rr.Release.Plain,
 		}
 		if rr.Part != nil {
@@ -241,7 +241,7 @@ func (r *StackResponse) Decode(s *lang.Stack) (*eval.StackResult, error) {
 		}
 
 		out.Releases = append(out.Releases, &eval.ReleaseResult{
-			Release: block, Name: w.Name, Enabled: w.Enabled, Namespace: w.Namespace,
+			Release: block, Name: w.Name, Enabled: w.Enabled, Namespace: w.Namespace, NamespaceUnknown: w.NamespaceUnknown,
 			Values: values, Vars: vars, Result: result, DependsOn: w.DependsOn, Pending: w.Pending, Part: part,
 		})
 	}

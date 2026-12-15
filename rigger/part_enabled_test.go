@@ -4,6 +4,8 @@
 package rigger_test
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -15,9 +17,9 @@ import (
 // and its module m of the version given.
 func fleetPartFiles(version string) map[string]string {
 	return map[string]string{
-		fleetStack:                           fleetStackM,
-		"parts/fleet/modules/m/metadata.hcl": strings.Replace(emptyModule, "1.0.0", version, 1),
-		"parts/fleet/" + readerFile:          readerPolicy,
+		fleetStack:                  fleetStackM,
+		fleetModuleM:                strings.Replace(emptyModule, "1.0.0", version, 1),
+		"parts/fleet/" + readerFile: readerPolicy,
 	}
 }
 
@@ -110,5 +112,93 @@ func checkKeptDisabled(t *testing.T, name string, e *rigger.Engine, f *fakeClust
 
 	if len(f.removed) != 0 || len(f.releases) != 2 {
 		t.Errorf("%s: removed = %v, releases = %d; want nothing removed", name, f.removed, len(f.releases))
+	}
+}
+
+// publishedPart is the stack shop of namespace ops whose part fleet names
+// the namespace of its module m by its variable namespace, as a published
+// part the stack cannot edit may: the stack gives it enabled and ns.
+func publishedPart(enabled, ns string) fstest.MapFS {
+	stack := "rigger {\n  name      = \"shop\"\n  region    = \"eu\"\n  namespace = \"ops\"\n}\n" +
+		"\npart \"fleet\" {\n  source  = \"./parts/fleet\"\n  enabled = " + enabled + "\n  values  = { namespace = \"" + ns + "\" }\n}\n"
+
+	return plainStack(stack, map[string]string{
+		fleetStack:                  "rigger {\n  name = \"fleet\"\n}\n\nmodule \"m\" {\n  source    = \"./modules/m\"\n  namespace = var.namespace\n}\n",
+		"parts/fleet/variables.hcl": "variable \"namespace\" {\n  type = string\n}\n",
+		fleetModuleM:                emptyModule,
+	})
+}
+
+// applyPlan plans files with e and applies the plan, with prune or not.
+func applyPlan(t *testing.T, e *rigger.Engine, files fstest.MapFS, prune bool) *rigger.StackPlan {
+	t.Helper()
+
+	plan := planOf(t, e, files, nil)
+	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{Prune: prune}); diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	return plan
+}
+
+// planRefs are the releases of a plan as action namespace/name.
+func planRefs(plan *rigger.StackPlan) string {
+	out := make([]string, 0, len(plan.Releases))
+	for _, rp := range plan.Releases {
+		out = append(out, fmt.Sprintf("%s %s/%s@%d", rp.Action, rp.Release.Namespace, rp.Release.Name, rp.Revision))
+	}
+
+	return strings.Join(out, ", ")
+}
+
+// A release of a disabled part whose namespace reads the values of the part
+// has no known namespace: it stands for every release of its name the
+// stack owns, in any namespace, each kept as disabled at its revision, and
+// a prune removes none. When the stack owns none, it is disabled and
+// nothing is installed. In this process and in a child evaluation alike.
+func TestPart_EnabledNamespaceUnknown(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// installed are the namespaces the part was applied to before,
+		// enabled and without prune.
+		installed []string
+		expected  string
+	}{
+		{name: "never installed", expected: "disabled ops/fleet-m@0"},
+		{name: "installed in apps", installed: []string{"apps"}, expected: "disabled apps/fleet-m@1"},
+		{name: "one name in two namespaces", installed: []string{"a", "b"}, expected: "disabled a/fleet-m@1, disabled b/fleet-m@1"},
+	}
+
+	for _, tt := range tests {
+		for _, name := range evaluations {
+			t.Run(tt.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+
+				f := newFakeCluster()
+				e := plainEngines(t, f)[name]
+
+				for _, ns := range tt.installed {
+					applyPlan(t, e, publishedPart("true", ns), false)
+				}
+
+				plan := applyPlan(t, e, publishedPart("false", "elsewhere"), true)
+				if got := planRefs(plan); got != tt.expected || plan.HasChanges(true) {
+					t.Errorf("plan = %s (changes %t), want %s without changes", got, plan.HasChanges(true), tt.expected)
+				}
+
+				var kept []string
+				for ref := range f.releases {
+					kept = append(kept, ref.Namespace+"/"+ref.Name)
+				}
+
+				slices.Sort(kept)
+
+				if len(f.removed) != 0 || len(kept) != len(tt.installed) {
+					t.Errorf("after the apply with prune: removed %v, releases %v; want the %d installed kept", f.removed, kept, len(tt.installed))
+				}
+			})
+		}
 	}
 }

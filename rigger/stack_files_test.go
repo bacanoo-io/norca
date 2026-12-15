@@ -106,9 +106,11 @@ const (
 	moduleM = "modules/m/metadata.hcl"
 	// fleetStack is the stack.hcl of the part fleet of a stack, fleetStackM
 	// the same with the module m of the part.
-	fleetStack  = "parts/fleet/stack.hcl"
-	fleetStackM = "rigger {\n  name = \"fleet\"\n}\n\nmodule \"m\" {\n  source = \"./modules/m\"\n}\n"
-	fleetRigger = "rigger {\n  name = \"fleet\"\n}\n"
+	fleetStack = "parts/fleet/stack.hcl"
+	// fleetModuleM is the metadata of the module m of the part fleet.
+	fleetModuleM = "parts/fleet/modules/m/metadata.hcl"
+	fleetStackM  = "rigger {\n  name = \"fleet\"\n}\n\nmodule \"m\" {\n  source = \"./modules/m\"\n}\n"
+	fleetRigger  = "rigger {\n  name = \"fleet\"\n}\n"
 )
 
 // evaluations are the engines of plainEngines: in this process and in a
@@ -228,9 +230,9 @@ func TestPlanStack_PartPlainRelease(t *testing.T) {
 
 	stack := shopStack + "\npart \"fleet\" {\n  source = \"./parts/fleet\"\n}\n"
 	files := map[string]string{
-		fleetStack:                           fleetStackM,
-		"parts/fleet/modules/m/metadata.hcl": emptyModule,
-		"parts/fleet/" + readerFile:          readerPolicy,
+		fleetStack:                  fleetStackM,
+		fleetModuleM:                emptyModule,
+		"parts/fleet/" + readerFile: readerPolicy,
 	}
 
 	for name, e := range plainEngines(t, newFakeCluster()) {
@@ -295,8 +297,8 @@ func TestPlanStack_PlainReleaseDependsOn(t *testing.T) {
 		"\npart \"fleet\" {\n  source     = \"./parts/fleet\"\n  depends_on = [module.shop]\n}\n"
 	files := map[string]string{
 		readerFile: readerPolicy, moduleM: emptyModule,
-		fleetStack:                           fleetStackM,
-		"parts/fleet/modules/m/metadata.hcl": emptyModule,
+		fleetStack:   fleetStackM,
+		fleetModuleM: emptyModule,
 	}
 
 	plan := planOf(t, plainEngines(t, newFakeCluster())["here"], plainStack(stack, files), nil)

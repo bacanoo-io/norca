@@ -105,16 +105,18 @@ type StackResponse struct {
 // Release is an evaluated release of a stack. Block is the label of its
 // module block, Part the part it is of (empty for one of the stack).
 type Release struct {
-	Block     string   `json:"block"`
-	Part      string   `json:"part,omitempty"`
-	Name      string   `json:"name"`
-	Enabled   bool     `json:"enabled"`
-	Namespace string   `json:"namespace"`
-	Values    Value    `json:"values"`
-	Vars      Value    `json:"vars"`
-	Result    *Result  `json:"result,omitempty"`
-	DependsOn []string `json:"depends_on,omitempty"`
-	Pending   bool     `json:"pending,omitempty"`
+	Block     string `json:"block"`
+	Part      string `json:"part,omitempty"`
+	Name      string `json:"name"`
+	Enabled   bool   `json:"enabled"`
+	Namespace string `json:"namespace"`
+	// NamespaceUnknown is eval.ReleaseResult.NamespaceUnknown.
+	NamespaceUnknown bool     `json:"namespace_unknown,omitempty"`
+	Values           Value    `json:"values"`
+	Vars             Value    `json:"vars"`
+	Result           *Result  `json:"result,omitempty"`
+	DependsOn        []string `json:"depends_on,omitempty"`
+	Pending          bool     `json:"pending,omitempty"`
 	// Plain is set for the release of the plain files of the stack, or of
 	// the part, which has no block.
 	Plain bool `json:"plain,omitempty"`

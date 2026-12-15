@@ -102,39 +102,15 @@ func TestPart_EnabledFalse(t *testing.T) {
 	}
 }
 
-// enabled of a part is true or false, and a disabled part names the
-// namespaces of its releases without its values.
-func TestPart_EnabledErrors(t *testing.T) {
+// enabled of a part is true or false.
+func TestPart_EnabledNotABool(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name      string
-		enabled   string
-		namespace string
-		expected  string
-	}{
-		{
-			name:     "not a bool",
-			enabled:  `"maybe"`,
-			expected: "enabled of a part is true or false.",
-		},
-		{
-			name:      "a namespace of the values of a disabled part",
-			enabled:   "false",
-			namespace: "  namespace = var.address\n",
-			expected:  `The part "fleet" is disabled, so nothing of it is evaluated, and the namespace of its module "m" reads its values.`,
-		},
-	}
+	const expected = "enabled of a part is true or false."
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			_, diags := evaluatePartStack(t, disabledPartFiles(tt.enabled, tt.namespace))
-			if !diags.HasErrors() || !strings.Contains(diags.Error(), tt.expected) {
-				t.Errorf("EvaluateStack() = %q, want %q", diags.Error(), tt.expected)
-			}
-		})
+	_, diags := evaluatePartStack(t, disabledPartFiles(`"maybe"`, ""))
+	if !diags.HasErrors() || !strings.Contains(diags.Error(), expected) {
+		t.Errorf("EvaluateStack() = %q, want %q", diags.Error(), expected)
 	}
 }
 
@@ -162,6 +138,24 @@ func TestPart_ReleaseNameTooLong(t *testing.T) {
 				t.Errorf("EvaluateStack() = %q, want %q", diags.Error(), expected)
 			}
 		})
+	}
+}
+
+// A disabled part whose release names its namespace by the values of the
+// part is no error: the namespace is unknown, and that of the part stands
+// for it.
+func TestPart_EnabledFalseNamespaceUnknown(t *testing.T) {
+	t.Parallel()
+
+	res, diags := evaluatePartStack(t, disabledPartFiles("false", "  namespace = var.address\n"))
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	for _, rr := range res.Releases {
+		if unknown := rr.Name == "fleet-m"; rr.NamespaceUnknown != unknown || rr.Namespace != "default" {
+			t.Errorf("release %s = namespace %q, unknown %t; want default, unknown %t", rr.Name, rr.Namespace, rr.NamespaceUnknown, unknown)
+		}
 	}
 }
 
