@@ -23,6 +23,7 @@ import (
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // A local stack sent as files (design/rig-integration.md 4.2 d of norca): a
@@ -212,7 +213,13 @@ func writeArchiveFile(tw *tar.Writer, name string, data []byte) error {
 // size and number of files. The stack is then loaded as from a directory
 // (LoadStack), so it reads nothing but these files. The manifest of a
 // package (PackageManifestFile) is no file of the stack: the loaded stack
-// keeps it (Stack.PackageManifest), and one of another format is refused.
+// keeps it (Stack.PackageManifest), and one of another format, or whose
+// directories of sources are not paths of the package, is refused. The
+// modules and parts of sources of a package are fetched from it, by the
+// source and version the lock files pin, from the directory the manifest
+// records (PackageSource.Dir), with the signatures it records; never from
+// the fetcher of the engine. A source the manifest does not list is an
+// error "<source> <version> is not in the package".
 func (e *Engine) LoadStackFiles(ctx context.Context, archive []byte) (_ *Stack, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.load_files", &retDiags)
 
@@ -221,7 +228,15 @@ func (e *Engine) LoadStackFiles(ctx context.Context, archive []byte) (_ *Stack, 
 		return nil, hcl.Diagnostics{{Severity: hcl.DiagError, Summary: "Invalid files of a stack", Detail: err.Error() + "."}}
 	}
 
-	s, diags := e.LoadStack(ctx, files, dir)
+	// The sources of a package come from its files, never from elsewhere.
+	le := e
+	if pkg != nil {
+		pe := *e
+		pe.fetcher = newPackageFetcher(files, pkg)
+		le = &pe
+	}
+
+	s, diags := le.LoadStack(ctx, files, dir)
 	if s != nil {
 		s.pkg = pkg
 	}
@@ -361,11 +376,47 @@ func readPackageManifest(data []byte) (*PackageManifest, error) {
 		return nil, fmt.Errorf("%s is of the format %q, not %q", PackageManifestFile, pkg.Format, PackageFormat)
 	}
 
+	dirs := map[packageKey]string{}
+
 	for _, ps := range pkg.Sources {
 		if _, err := decodeSignatures(ps); err != nil {
+			return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
+		}
+
+		if err := checkPackageDir(ps, dirs); err != nil {
 			return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
 		}
 	}
 
 	return &pkg, nil
+}
+
+// checkPackageDir checks the directory of the source ps of a manifest: one
+// of a source fetched by its address is a path of the package other than
+// its root, a local one has none (unless it is a directory of dir://), and
+// a source and version has one directory. dirs are those of the sources
+// before it.
+func checkPackageDir(ps PackageSource, dirs map[packageKey]string) error {
+	name := source.Redact(ps.Source) + " " + ps.Version
+
+	if ps.Dir == "" {
+		if ps.Kind != SourceLocal {
+			return fmt.Errorf("%s is of the kind %s and has no directory", name, ps.Kind)
+		}
+
+		return nil
+	}
+
+	if !fs.ValidPath(ps.Dir) || ps.Dir == "." {
+		return fmt.Errorf("the directory %q of %s is no directory of the package", ps.Dir, name)
+	}
+
+	key := packageKey{source: ps.Source, version: ps.Version}
+	if other, ok := dirs[key]; ok && other != ps.Dir {
+		return fmt.Errorf("%s has two directories, %s and %s", name, other, ps.Dir)
+	}
+
+	dirs[key] = ps.Dir
+
+	return nil
 }

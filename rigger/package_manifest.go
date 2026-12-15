@@ -70,6 +70,15 @@ type PackageSource struct {
 	// Signatures are the signatures the source carries, each the JSON of a
 	// signature of package sign; none for a local source.
 	Signatures []string `json:"signatures,omitempty"`
+	// Dir is the directory of the package that holds a source fetched by
+	// its address (a module or a published part), as it was fetched: its
+	// files at their paths in what was fetched, nothing rewritten, hidden
+	// files left out. It is .rigger-sources/modules/<slug> or
+	// .rigger-sources/parts/<slug> of the root of the package, <slug> being
+	// <source>@<version> with every character outside [A-Za-z0-9._-]
+	// written as _. Empty for a module or part that lies among the files of
+	// the stack.
+	Dir string `json:"dir,omitempty"`
 }
 
 // clone is a copy of m that shares nothing with it.
@@ -197,39 +206,4 @@ func partSource(p *lang.StackPart) (PackageSource, error) {
 	}
 
 	return ps, nil
-}
-
-// manifestSources are the sources of the loaded and resolved stack s: its
-// modules, then each part followed by the modules of its own stack.
-func manifestSources(s *lang.Stack) ([]PackageSource, error) {
-	var out []PackageSource
-
-	for _, r := range s.Releases {
-		ps, err := releaseSource(r, r.Name, "")
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, ps)
-	}
-
-	for _, p := range s.Parts {
-		ps, err := partSource(p)
-		if err != nil {
-			return nil, err
-		}
-
-		out = append(out, ps)
-
-		for _, r := range p.Stack.Releases {
-			ps, err := releaseSource(r, p.Name+"-"+r.Name, p.Name)
-			if err != nil {
-				return nil, err
-			}
-
-			out = append(out, ps)
-		}
-	}
-
-	return out, nil
 }

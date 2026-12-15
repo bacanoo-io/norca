@@ -25,17 +25,19 @@ import (
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/internal/targz"
 	"github.com/bacanoo-io/norca/rigger/oplog"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // Package is a stack as it travels to the servers: one archive with the
 // files of the stack and of every module and part it uses, and the manifest
 // of those sources. LoadStackFiles loads it.
 type Package struct {
-	// Archive is a gzip compressed tar: the files of the stack directory
-	// and of its local modules and parts, its modules and parts of sources
-	// vendored as rigger stack vendor writes them (vendor/modules/<slug>/,
-	// parts/<part>/), no lock file, and PackageManifestFile at its root.
-	// The same stack gives the same bytes.
+	// Archive is a gzip compressed tar: the files of the stack directory,
+	// its lock file included, and of its local modules and parts, as they
+	// are; every module and part of a source as it was fetched, in its own
+	// directory (PackageSource.Dir); and PackageManifestFile at its root.
+	// No source of a block is rewritten. The same stack gives the same
+	// bytes.
 	Archive  []byte
 	Manifest PackageManifest
 }
@@ -48,15 +50,19 @@ const largestFilesShown = 5
 
 // Package packs the stack in the directory dir of root. The stack is
 // loaded as LoadStack does, its lock file resolving and fetching the
-// modules and parts of sources, which are vendored as VendorStack vendors
-// them; unlike VendorStack, the local modules and parts of the stack may
-// lie outside its directory (../modules/x, a part ../../fleet): the archive
-// holds the directory that holds them all, with the stack in it. A
-// published stack keeps its metadata.hcl, and its modules of sources go into
-// modules/vendor/<slug>/, since a published stack carries its own modules
-// in modules/. The archive and its uncompressed files are bounded as
-// LoadStackFiles bounds them; a package over a bound is refused with the
-// largest files. With errors in the diagnostics the package is nil.
+// modules and parts of sources. The local modules and parts of the stack
+// may lie outside its directory (../modules/x, a part ../../fleet): the
+// archive holds the directory that holds them all, with the stack in it.
+// Each module or part of a source (git, OCI, a registry, a published
+// stack, dir://) is packed once per source and version, verbatim: the files
+// of what was fetched at their paths in it, hidden files left out, in
+// .rigger-sources/modules/<slug>/ or .rigger-sources/parts/<slug>/ of the
+// archive, <slug> being <source>@<version> with every character outside
+// [A-Za-z0-9._-] written as _. The manifest records that directory, the
+// tree digest and the signatures of each; LoadStackFiles fetches the
+// sources from there. The archive and its uncompressed files are bounded
+// as LoadStackFiles bounds them; a package over a bound is refused with
+// the largest files. With errors in the diagnostics the package is nil.
 func (e *Engine) Package(ctx context.Context, root fs.FS, dir string) (_ *Package, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.package", &retDiags)
 
@@ -83,40 +89,152 @@ func (e *Engine) pack(ctx context.Context, root fs.FS, dir string) (*Package, hc
 	return p, append(diags, moreDiags...)
 }
 
+// The directories of a package that hold its sources as they were
+// fetched. They are hidden: no file of a stack lies there (stackFiles), and
+// no digest of a stack or module covers them.
+const (
+	packageModulesDir = ".rigger-sources/modules"
+	packagePartsDir   = ".rigger-sources/parts"
+)
+
 // packStack packs the loaded and resolved stack s.
 func packStack(s *lang.Stack) (*Package, hcl.Diagnostics) {
 	dirs := localDirs(s)
 	base := commonDir(dirs)
 
-	modulesDir := vendorModulesDir
-	if s.Metadata != nil {
-		modulesDir = partVendorDir
-	}
-
-	v := &vendoring{files: map[string][]byte{}, dir: relDir(base, s.Dir)}
-
-	if diags := v.vendor(s, base, dirs, modulesDir); diags.HasErrors() {
-		return nil, diags
-	}
-
-	if _, ok := v.files[PackageManifestFile]; ok {
-		return nil, errorDiags("Stack not packed", fmt.Errorf(
-			"the package would have the file %s of the stack at its root, where its manifest lies; rename the file", PackageManifestFile))
-	}
-
-	sources, err := manifestSources(s)
+	local, err := stackFiles(s.Root, dirs)
 	if err != nil {
 		return nil, errorDiags("Stack not packed", err)
 	}
 
-	manifest := PackageManifest{Format: PackageFormat, Stack: s.Rigger.Name, Sources: sources}
+	p := &packing{files: make(map[string][]byte, len(local)), dirs: map[packageKey]packedSource{}, taken: map[string]packageKey{}}
 
-	archive, err := packArchive(v.files, v.dir, manifest)
+	for name, data := range local {
+		p.files[relDir(base, name)] = data
+	}
+
+	if _, ok := p.files[PackageManifestFile]; ok {
+		return nil, errorDiags("Stack not packed", fmt.Errorf(
+			"the package would have the file %s of the stack at its root, where its manifest lies; rename the file", PackageManifestFile))
+	}
+
+	if err := p.stack(s); err != nil {
+		return nil, errorDiags("Stack not packed", err)
+	}
+
+	manifest := PackageManifest{Format: PackageFormat, Stack: s.Rigger.Name, Sources: p.sources}
+
+	archive, err := packArchive(p.files, relDir(base, s.Dir), manifest)
 	if err != nil {
 		return nil, errorDiags("Stack not packed", err)
 	}
 
 	return &Package{Archive: archive, Manifest: manifest}, nil
+}
+
+// packing is a package being packed.
+type packing struct {
+	files   map[string][]byte
+	sources []PackageSource
+	// dirs are the sources packed, by source and version; taken the
+	// directories they took.
+	dirs  map[packageKey]packedSource
+	taken map[string]packageKey
+}
+
+// packageKey names a version of a source.
+type packageKey struct{ source, version string }
+
+// packedSource is where a source was packed, and its digest.
+type packedSource struct{ dir, digest string }
+
+// stack adds the sources of the stack s: its modules, then each part
+// followed by the modules of its own stack.
+func (p *packing) stack(s *lang.Stack) error {
+	if err := p.releases(s, "", ""); err != nil {
+		return err
+	}
+
+	for _, part := range s.Parts {
+		ps, err := partSource(part)
+		if err != nil {
+			return err
+		}
+
+		if part.Address != nil {
+			if ps.Dir, err = p.source(ps, part.Stack.Root, localDirs(part.Stack), packagePartsDir); err != nil {
+				return err
+			}
+		}
+
+		p.sources = append(p.sources, ps)
+
+		if err := p.releases(part.Stack, part.Name+"-", part.Name); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// releases adds the modules of the releases of the stack s; prefix goes
+// before the names of the releases, part names the part s is of.
+func (p *packing) releases(s *lang.Stack, prefix, part string) error {
+	for _, r := range s.Releases {
+		ps, err := releaseSource(r, prefix+r.Name, part)
+		if err != nil {
+			return err
+		}
+
+		if r.Address != nil {
+			if ps.Dir, err = p.source(ps, r.Module.Root, moduleDirs(r.Module), packageModulesDir); err != nil {
+				return err
+			}
+		}
+
+		p.sources = append(p.sources, ps)
+	}
+
+	return nil
+}
+
+// source packs the files under dirs of root, the fetched content of ps,
+// into base/<slug>/ at their paths, once for a source and version, and
+// returns that directory. One source and version of two contents, and two
+// sources of one slug, are refused: the package fetcher finds a source by
+// its source and version, and by its directory.
+func (p *packing) source(ps PackageSource, root fs.FS, dirs []string, base string) (string, error) {
+	key := packageKey{source: ps.Source, version: ps.Version}
+
+	if done, ok := p.dirs[key]; ok {
+		if done.digest != ps.Digest {
+			return "", fmt.Errorf("%s %s has two contents in the stack (%s and %s); a package holds one",
+				source.Redact(ps.Source), ps.Version, done.digest, ps.Digest)
+		}
+
+		return done.dir, nil
+	}
+
+	dir := path.Join(base, vendorSlug(ps.Source, ps.Version))
+	if other, ok := p.taken[dir]; ok {
+		return "", fmt.Errorf("%s %s and %s %s would both be packed into %s: the names of their directories are the same, "+
+			"as every character outside [A-Za-z0-9._-] of a source becomes _", source.Redact(other.source), other.version,
+			source.Redact(ps.Source), ps.Version, dir)
+	}
+
+	files, err := stackFiles(root, dirs)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", source.Redact(ps.Source), ps.Version, err)
+	}
+
+	for name, data := range files {
+		p.files[path.Join(dir, name)] = data
+	}
+
+	p.dirs[key] = packedSource{dir: dir, digest: ps.Digest}
+	p.taken[dir] = key
+
+	return dir, nil
 }
 
 // commonDir is the deepest directory that holds every one of dirs, clean

@@ -151,24 +151,40 @@ func packed(t *testing.T, e *rigger.Engine, files fstest.MapFS) *rigger.Package 
 	return p
 }
 
-// checkVendorLayout checks the entries of the package of threeStack: the
-// layout of rigger stack vendor at the root, every local file of the stack
-// lying in its directory, without the lock file and the signatures.
-func checkVendorLayout(t *testing.T, names []string) {
+// The directories of a package that hold the modules and parts of sources.
+const (
+	packedModules = ".rigger-sources/modules/"
+	packedParts   = ".rigger-sources/parts/"
+)
+
+// checkPackageLayout checks the entries of the package of threeStack, whose
+// files are files: every file of the stack directory, its lock file
+// included, at the root as it is; each module of a source in its own
+// directory at its path in the repository; no signature file.
+func checkPackageLayout(t *testing.T, entries []archiveEntry, files fstest.MapFS) {
 	t.Helper()
 
+	names := entryNames(entries)
+
 	for _, want := range []string{
-		rigger.PackageManifestFile, "stack.hcl", "modules/db/" + metadataFile,
-		"vendor/modules/" + webSlug + "/modules/web/" + metadataFile,
-		"vendor/modules/" + apiSlug + "/modules/api/" + metadataFile,
+		rigger.PackageManifestFile, "modules/db/" + metadataFile,
+		packedModules + webSlug + "/modules/web/" + metadataFile,
+		packedModules + apiSlug + "/modules/api/" + metadataFile,
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("the package has no %s: %v", want, names)
 		}
 	}
 
+	for _, name := range []string{"stack.hcl", "rigger.lock.hcl"} {
+		i := slices.Index(names, name)
+		if i < 0 || !bytes.Equal(entries[i].data, files["s/"+name].Data) {
+			t.Errorf("the package does not have the %s of the stack as it is", name)
+		}
+	}
+
 	for _, name := range names {
-		if strings.HasSuffix(name, "rigger.lock.hcl") || strings.Contains(name, sign.SignatureDir) {
+		if strings.Contains(name, sign.SignatureDir) {
 			t.Errorf("the package has %s", name)
 		}
 	}
@@ -185,7 +201,7 @@ func TestPackage_Local(t *testing.T) {
 	entries := readPackage(t, p.Archive)
 	names := entryNames(entries)
 
-	checkVendorLayout(t, names)
+	checkPackageLayout(t, entries, files)
 
 	digest := func(root fstest.MapFS, dir string) string {
 		t.Helper()
@@ -201,10 +217,13 @@ func TestPackage_Local(t *testing.T) {
 	want := rigger.PackageManifest{
 		Format: rigger.PackageFormat, Stack: "site",
 		Sources: []rigger.PackageSource{
-			{Release: "web", Kind: rigger.SourceGit, Source: webSource, Version: publishedVersion, Digest: digest(tree, "modules/web")},
+			{
+				Release: "web", Kind: rigger.SourceGit, Source: webSource, Version: publishedVersion, Digest: digest(tree, "modules/web"),
+				Dir: packedModules + webSlug,
+			},
 			{
 				Release: "api", Kind: rigger.SourceRegistry, Source: apiSource, Version: publishedVersion, Digest: digest(tree, "modules/api"),
-				Signatures: []string{apiSig},
+				Signatures: []string{apiSig}, Dir: packedModules + apiSlug,
 			},
 			{Release: "db", Kind: rigger.SourceLocal, Source: "./modules/db", Version: "1.0.0", Digest: digest(files, "s/modules/db")},
 		},
@@ -401,7 +420,7 @@ func TestPackage_SizeLimit(t *testing.T) {
 		}
 
 		const want = " MiB uncompressed, over the limit of 64 MiB; the largest files: files/zero.bin (50.0 MiB), " +
-			"vendor/modules/" + webSlug + "/modules/web/files/z00.bin (1.0 MiB), "
+			packedModules + webSlug + "/modules/web/files/z00.bin (1.0 MiB), "
 		if detail := diags[0].Detail; !strings.HasPrefix(detail, "the package is 65.") || !strings.Contains(detail, want) {
 			t.Errorf("the refusal is %q, want it to contain %q", detail, want)
 		}
@@ -488,6 +507,23 @@ func TestLoadStackFiles_PackageManifest(t *testing.T) {
 			name:     "a signature that is none",
 			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "signatures": ["x"]}]}`,
 			expected: "a signature of",
+		},
+		{
+			name:     "a source of an address without a directory",
+			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0"}]}`,
+			expected: "example.com/m 1.0.0 is of the kind git and has no directory",
+		},
+		{
+			name:     "a directory outside the package",
+			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "../m"}]}`,
+			expected: `the directory "../m" of example.com/m 1.0.0 is no directory of the package`,
+		},
+		{
+			name: "two directories of one source",
+			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [` +
+				`{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "a"},` +
+				`{"release": "n", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "b"}]}`,
+			expected: "example.com/m 1.0.0 has two directories, a and b",
 		},
 	}
 

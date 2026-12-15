@@ -121,9 +121,9 @@ func (e *Engine) vendorStack(ctx context.Context, root fs.FS, dir string) (Vendo
 		return VendoredStack{}, diags
 	}
 
-	v := &vendoring{files: map[string][]byte{}, dir: "."}
+	v := &vendoring{files: map[string][]byte{}}
 
-	moreDiags := v.vendor(s, s.Dir, []string{s.Dir}, vendorModulesDir)
+	moreDiags := v.vendor(s)
 	if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 		return VendoredStack{}, diags
 	}
@@ -171,13 +171,10 @@ func inDir(dir, p string) bool {
 }
 
 // vendoring is the vendoring of one stack: the files written so far, by
-// their paths relative to the directory they are packed from, and the
-// blocks rewritten. dir is the directory of the stack in the files: "." for
-// the files of the stack directory (VendorStack).
+// their paths relative to the stack directory, and the blocks rewritten.
 type vendoring struct {
 	files    map[string][]byte
 	vendored []VendoredSource
-	dir      string
 }
 
 // vendoredCopy is a source copied into the files, and the directory it was
@@ -219,18 +216,16 @@ func vendorSlug(src, version string) string {
 	}, src+"@"+version)
 }
 
-// vendor writes the files under dirs of the stack s, named from the
-// directory from of its root, its modules of sources (into modulesDir of
-// the stack directory) and its published parts into v, and rewrites the
-// blocks of all of them.
-func (v *vendoring) vendor(s *lang.Stack, from string, dirs []string, modulesDir string) hcl.Diagnostics {
-	if err := v.copy(s.Root, dirs, from, ""); err != nil {
+// vendor writes the files of the stack s, its modules of sources and its
+// published parts into v, and rewrites the blocks of all of them.
+func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
+	if err := v.copy(s.Root, []string{s.Dir}, s.Dir, ""); err != nil {
 		return errorDiags("Stack not vendored", err)
 	}
 
-	delete(v.files, path.Join(v.dir, lang.LockFile))
+	delete(v.files, lang.LockFile)
 
-	sources, err := v.modules(s, v.dir, modulesDir, "", "")
+	sources, err := v.modules(s, "", vendorModulesDir, "", "")
 	if err != nil {
 		return errorDiags("Stack not vendored", err)
 	}
@@ -278,7 +273,7 @@ func (v *vendoring) vendor(s *lang.Stack, from string, dirs []string, modulesDir
 		}
 	}
 
-	return append(diags, rewriteSources(v.files, v.dir, sources)...)
+	return append(diags, rewriteSources(v.files, ".", sources)...)
 }
 
 // part writes the published stack of a part into the directory into of the
@@ -286,21 +281,20 @@ func (v *vendoring) vendor(s *lang.Stack, from string, dirs []string, modulesDir
 // modules/vendor/ of it, and rewrites its blocks. Its lock file is left out:
 // every module of it is local now.
 func (v *vendoring) part(p *lang.StackPart, into string) hcl.Diagnostics {
-	partRoot := path.Join(v.dir, vendorPartsDir, p.Name)
-	partDir := path.Join(v.dir, into)
+	partRoot := path.Join(vendorPartsDir, p.Name)
 
 	if err := v.copy(p.Stack.Root, localDirs(p.Stack), "", partRoot); err != nil {
 		return errorDiags("Stack not vendored", fmt.Errorf("the part %s: %w", p.Name, err))
 	}
 
-	delete(v.files, path.Join(partDir, lang.LockFile))
+	delete(v.files, path.Join(into, lang.LockFile))
 
-	sources, err := v.modules(p.Stack, partDir, partVendorDir, p.Name+"-", p.Name)
+	sources, err := v.modules(p.Stack, into, partVendorDir, p.Name+"-", p.Name)
 	if err != nil {
 		return errorDiags("Stack not vendored", fmt.Errorf("the part %s: %w", p.Name, err))
 	}
 
-	return rewriteSources(v.files, partDir, sources)
+	return rewriteSources(v.files, into, sources)
 }
 
 // modules copies the modules of sources of the stack s, whose directory is
