@@ -145,8 +145,12 @@ type packing struct {
 // packageKey names a version of a source.
 type packageKey struct{ source, version string }
 
-// packedSource is where a source was packed, and its digest.
-type packedSource struct{ dir, digest string }
+// packedSource is where a source was packed, its digest and its
+// signatures.
+type packedSource struct {
+	dir, digest string
+	signatures  []string
+}
 
 // stack adds the sources of the stack s: its modules, then each part
 // followed by the modules of its own stack.
@@ -200,16 +204,17 @@ func (p *packing) releases(s *lang.Stack, prefix, part string) error {
 
 // source packs the files under dirs of root, the fetched content of ps,
 // into base/<slug>/ at their paths, once for a source and version, and
-// returns that directory. One source and version of two contents, and two
+// returns that directory. One source and version of two contents (another
+// digest or other signatures), and two
 // sources of one slug, are refused: the package fetcher finds a source by
 // its source and version, and by its directory.
 func (p *packing) source(ps PackageSource, root fs.FS, dirs []string, base string) (string, error) {
 	key := packageKey{source: ps.Source, version: ps.Version}
 
 	if done, ok := p.dirs[key]; ok {
-		if done.digest != ps.Digest {
-			return "", fmt.Errorf("%s %s has two contents in the stack (%s and %s); a package holds one",
-				source.Redact(ps.Source), ps.Version, done.digest, ps.Digest)
+		// As the loader checks the manifest (checkPackageSource).
+		if done.digest != ps.Digest || !slices.Equal(done.signatures, ps.Signatures) {
+			return "", twoContents(ps)
 		}
 
 		return done.dir, nil
@@ -231,7 +236,7 @@ func (p *packing) source(ps PackageSource, root fs.FS, dirs []string, base strin
 		p.files[path.Join(dir, name)] = data
 	}
 
-	p.dirs[key] = packedSource{dir: dir, digest: ps.Digest}
+	p.dirs[key] = packedSource{dir: dir, digest: ps.Digest, signatures: ps.Signatures}
 	p.taken[dir] = key
 
 	return dir, nil

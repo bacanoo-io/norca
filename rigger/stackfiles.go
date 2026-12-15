@@ -396,9 +396,9 @@ func readPackageManifest(data []byte) (*PackageManifest, error) {
 // address, which the servers trust: its kind is the one of its address (a
 // git module is no module of a registry); its directory is
 // <modules or parts dir>/<slug> of it, or none for a local path; and a
-// source and version the manifest names again is the same content, as
-// packing refuses two (several releases may take one source). seen are the
-// sources before it.
+// source and version in a directory of the package that the manifest names
+// again is the same content, as packing refuses two (several releases may
+// take one source). seen are the sources before it.
 func checkPackageSource(ps PackageSource, seen map[packageKey]PackageSource) error {
 	name := source.Redact(ps.Source) + " " + ps.Version
 
@@ -415,9 +415,16 @@ func checkPackageSource(ps PackageSource, seen map[packageKey]PackageSource) err
 		return fmt.Errorf("the directory of %s in the package is %q by its address, not %q", name, dir, ps.Dir)
 	}
 
+	// Only a source in a directory of the package is fetched by its source
+	// and version: local paths of two stacks (./modules/app of the stack
+	// and of a part) are two directories of files, not one source.
+	if ps.Dir == "" {
+		return nil
+	}
+
 	key := packageKey{source: ps.Source, version: ps.Version}
 	if other, ok := seen[key]; ok && !sameContent(other, ps) {
-		return fmt.Errorf("%s is there twice, of two contents; a package holds one", name)
+		return twoContents(ps)
 	}
 
 	seen[key] = ps

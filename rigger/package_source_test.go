@@ -463,3 +463,114 @@ func TestPackage_FileLimit(t *testing.T) {
 		t.Errorf("a package of %d files is packed", rigger.MaxStackFiles+1)
 	}
 }
+
+// A stack and a local part of it may each have a local module of the same
+// path and version, of other files: they are files of the package, not one
+// source, so the package packs and loads.
+func TestPackage_LocalPathsOfTwoStacks(t *testing.T) {
+	t.Parallel()
+
+	const appMetadata = "module {\n  name    = \"app\"\n  version = \"0.1.0\"\n}\n"
+
+	files := fstest.MapFS{
+		"s/stack.hcl": {Data: []byte("rigger {\n  name = \"s\"\n}\n\nmodule \"app\" {\n  source = \"./modules/app\"\n}\n\n" +
+			"part \"p\" {\n  source = \"./parts/p\"\n}\n")},
+		"s/modules/app/" + metadataFile:         {Data: []byte(appMetadata)},
+		"s/parts/p/stack.hcl":                   {Data: []byte("rigger {\n  name = \"p\"\n}\n\nmodule \"app\" {\n  source = \"./modules/app\"\n}\n")},
+		"s/parts/p/modules/app/" + metadataFile: {Data: []byte(appMetadata)},
+		"s/parts/p/modules/app/variables.hcl":   {Data: []byte("variable \"size\" {\n  default = 1\n}\n")},
+	}
+
+	e := engine(t)
+	p := packed(t, e, files)
+
+	app, partApp := packageSource(t, p.Manifest, "app"), packageSource(t, p.Manifest, "p-app")
+	if app.Source != partApp.Source || app.Version != partApp.Version || app.Digest == partApp.Digest {
+		t.Fatalf("the modules app = %+v and %+v, want one source and version of two digests", app, partApp)
+	}
+
+	if _, diags := e.LoadStackFiles(t.Context(), p.Archive); diags.HasErrors() {
+		t.Errorf("the package does not load: %v", diags)
+	}
+}
+
+// signedCommit is the commit at which commitFetcher has web signed.
+const signedCommit = "fedcba9876543210fedcba9876543210fedcba98"
+
+// commitFetcher fetches one version of each source, from signed at
+// signedCommit, which it names as the newest, and from plain at any other
+// commit: web is signed at one and not at the other, of one content.
+type commitFetcher struct{ plain, signed fstest.MapFS }
+
+func (f commitFetcher) Versions(_ context.Context, req source.Request) ([]source.Available, error) {
+	return []source.Available{{Version: publishedVersion, Ref: req.TagPrefix + publishedVersion, Commit: signedCommit}}, nil
+}
+
+func (f commitFetcher) Fetch(_ context.Context, req source.Request) (source.Fetched, error) {
+	tree, commit := f.plain, partCommit
+	if req.Commit == signedCommit {
+		tree, commit = f.signed, signedCommit
+	}
+
+	return source.Fetched{
+		FS: tree, Dir: req.Path,
+		Origin: source.Origin{Source: req.Source, Version: req.Version, Ref: req.TagPrefix + req.Version, Commit: commit},
+	}, nil
+}
+
+// One source and version of one digest that two stacks fetched with other
+// signatures is refused by packing, as the loader refuses its manifest:
+// the package holds one copy of a source.
+func TestPackage_SignaturesOfTwoContents(t *testing.T) {
+	t.Parallel()
+
+	plain := dataWithWeb(t)
+	signed := maps.Clone(plain)
+	signModule(t, signed, "modules/web", webName)
+
+	e, err := rigger.New(rigger.WithLogger(slog.New(slog.DiscardHandler)), rigger.WithFetcher(commitFetcher{plain: plain, signed: signed}))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The stack takes web at signedCommit, its part data at partCommit
+	// (the lock file of data).
+	stack := siteStack + "\nmodule \"web\" {\n  source  = \"" + webSource + "\"\n  version = \"~> 1.0\"\n}\n"
+
+	_, diags := e.Package(t.Context(), syncedFiles(t, e, stackFiles(stack)), "s")
+	if want := webSource + " 1.0.0 is there twice, of two contents; a package holds one"; !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+		t.Errorf("diagnostics = %v, want %q", diags, want)
+	}
+}
+
+// signModule signs the module in dir of tree, named name, with a fresh key.
+func signModule(t *testing.T, tree fstest.MapFS, dir, name string) {
+	t.Helper()
+
+	digest, err := engine(t).ModuleDigest(t.Context(), tree, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := sign.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := sign.KeyID(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sig, err := sign.Sign(key, digest, name, publishedVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := json.Marshal(sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tree[path.Join(dir, sign.SignatureDir, sign.FileName(id))] = &fstest.MapFile{Data: data}
+}

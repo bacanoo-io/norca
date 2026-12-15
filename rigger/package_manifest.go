@@ -244,3 +244,10 @@ func partSource(p *lang.StackPart) (PackageSource, error) {
 
 	return ps, nil
 }
+
+// twoContents is the refusal of the source ps, of a source and version
+// already packed or listed with another digest or other signatures: the
+// package fetcher finds a source by its source and version.
+func twoContents(ps PackageSource) error {
+	return fmt.Errorf("%s %s is there twice, of two contents; a package holds one", source.Redact(ps.Source), ps.Version)
+}
