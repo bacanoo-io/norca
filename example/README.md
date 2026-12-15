@@ -30,12 +30,12 @@ Each scenario builds on the previous one; read 02 before 03 and 03 before 04.
 | The Docker driver (every scenario) | Linux with Docker (01 also works on macOS with Docker) |
 | Bridge networking (`network { mode = "bridge" }`, the default of the test app outside 01) | A root client and the [CNI reference plugins](https://github.com/containernetworking/plugins/releases) in `/opt/cni/bin` |
 | Network rules (03) | Bridge networking and a kernel with nftables (`nf_tables`); the client sets the node attribute `norca.network_policy.nftables` |
-| Native mTLS sidecars (03, 04) | Docker; the clients pull the Envoy image (`envoyproxy/envoy:v1.40.1` by default, configurable by node meta, see [native mTLS: sidecar and gateway](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/native-mtls/sidecar-and-gateway.md#envoy-image)) |
+| Native mTLS sidecars (03, 04) | Docker; the clients pull the Envoy image (`envoyproxy/envoy:v1.40.1` by default, configurable by node meta, see [native mTLS: sidecar](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/native-mtls/sidecar.md#envoy-image)) |
 | Clusters of several nodes (03, 04) | The system bus of the servers (on by default): clients reach the servers on 4649, the servers each other on 4650, next to 4646–4648. The autoscaler and the usage history get their data over it |
 | Backups (02–04) | An S3-compatible store (RustFS with the `rustfs` module, AWS S3, ...); [age](https://github.com/FiloSottile/age) for the backup key pair |
 | The modules of the registry (02–04) | Access to GitHub from the servers, which fetch the global registry and the modules they install; or a checkout of the [Norca registry](https://github.com/bacanoo-io/norca-registry) |
 | The LoadBalancer operator (03) | Go and a checkout of [norca-platform](https://github.com/bacanoo-io/norca-platform) next to this repository, to build `norca-loadbalancer` (it runs with the `exec` driver) |
-| Multi region (04) | A network between the regions (e.g. a WireGuard VPN) |
+| Multi region (04) | Your workstation reaches the HTTP API of each region |
 
 Secrets, credentials and keys in these files are placeholders (`CHANGE_ME`).
 Never commit real ones.

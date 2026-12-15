@@ -208,3 +208,67 @@ func TestCluster_Info_Cancelled(t *testing.T) {
 		})
 	}
 }
+
+// The region of the servers comes from /v1/regions, which needs no token;
+// /v1/agent/self, which needs agent:read, is not asked.
+func TestCluster_Region(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, body, want string
+	}{
+		{name: "the region of the servers", body: `["eu-1"]`, want: "eu-1"},
+		{name: "none named", body: `[]`, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/regions" {
+					http.Error(w, "Permission denied", http.StatusForbidden)
+
+					return
+				}
+
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			client, err := api.NewClient(&api.Config{Address: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := NewCluster(client).Region(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got != tt.want {
+				t.Errorf("Region() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// A refused /v1/regions is an error that says what was asked.
+func TestCluster_RegionError(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "no cluster leader", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = NewCluster(client).Region(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "the region of the servers") {
+		t.Errorf("Region() = %v, want the error of the servers' region", err)
+	}
+}

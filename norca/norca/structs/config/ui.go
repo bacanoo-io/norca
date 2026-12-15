@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"golang.org/x/exp/slices"
 )
 
@@ -19,8 +20,9 @@ import (
 // before extending this configuration, consider reviewing NMD-125
 type UIConfig struct {
 
-	// Enabled is used to enable the web UI
-	Enabled bool `hcl:"enabled"`
+	// Enabled is used to enable the web UI. Unset (nil) in a ui block that
+	// does not name it, so that block keeps the UI as it was (on by default).
+	Enabled *bool `hcl:"enabled"`
 
 	// ContentSecurityPolicy is used to configure the CSP header
 	ContentSecurityPolicy *ContentSecurityPolicy `hcl:"content_security_policy"`
@@ -150,7 +152,7 @@ type LabelUIConfig struct {
 // `ui` configuration.
 func DefaultUIConfig() *UIConfig {
 	return &UIConfig{
-		Enabled:               true,
+		Enabled:               pointer.Of(true),
 		Consul:                &ConsulUIConfig{},
 		Vault:                 &VaultUIConfig{},
 		Label:                 &LabelUIConfig{},
@@ -167,6 +169,7 @@ func (old *UIConfig) Copy() *UIConfig {
 	nc := new(UIConfig)
 	*nc = *old
 
+	nc.Enabled = pointer.Copy(old.Enabled)
 	if old.Consul != nil {
 		nc.Consul = old.Consul.Copy()
 	}
@@ -203,7 +206,9 @@ func (old *UIConfig) Merge(other *UIConfig) *UIConfig {
 		return result
 	}
 
-	result.Enabled = other.Enabled
+	if other.Enabled != nil {
+		result.Enabled = pointer.Of(*other.Enabled)
+	}
 	result.Consul = result.Consul.Merge(other.Consul)
 	result.Vault = result.Vault.Merge(other.Vault)
 	result.Label = result.Label.Merge(other.Label)

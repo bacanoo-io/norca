@@ -50,7 +50,8 @@ func writeOptions(ctx context.Context) *api.WriteOptions {
 
 // clusterRegion is the region a command evaluates in, the one its client
 // talks to: region, which the command names (the region of a stack, or
-// --region), else NORCA_REGION, else the region of the agent of the client.
+// --region), else NORCA_REGION, else the region of the servers the client
+// talks to (/v1/regions, which needs no token).
 // A cluster that can't be asked is an error: the region is in the digest of
 // a release, so a guess now and then would be an upgrade now and then. A
 // cluster without a region is global.
@@ -59,12 +60,12 @@ func clusterRegion(ctx context.Context, client *api.Client, region string) (stri
 		return region, nil
 	}
 
-	info, err := norcaapi.NewCluster(client).Info(ctx)
+	region, err := norcaapi.NewCluster(client).Region(ctx)
 	if err != nil {
 		return "", fmt.Errorf("the region of the cluster (or give --region): %w", err)
 	}
 
-	return cmp.Or(info.Region, globalRegion), nil
+	return cmp.Or(region, globalRegion), nil
 }
 
 // globalRegion is the region of a cluster that names none.

@@ -57,6 +57,11 @@ func TestHTTP_AgentSelf(t *testing.T) {
 		require.NotNil(self.Config.ACL)
 		require.NotEmpty(self.Stats)
 
+		// The UI flag keeps its JSON shape: "Enabled": true
+		uiJSON, err := json.Marshal(self.Config.UI)
+		require.NoError(err)
+		require.Contains(string(uiJSON), `"Enabled":true`)
+
 		// Check the Vault config
 		require.Empty(self.Config.Vault.Token)
 

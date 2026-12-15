@@ -45,23 +45,23 @@ var minClusterIDVersion = version.Must(version.NewVersion("0.10.4"))
 var minOneTimeAuthenticationTokenVersion = version.Must(version.NewVersion("1.1.0"))
 
 // minACLRoleVersion is the Nomad version at which the ACL role table was
-// introduced. It forms the minimum version all federated servers must meet
-// before the feature can be used.
+// introduced. It forms the minimum version all servers of the region must
+// meet before the feature can be used.
 var minACLRoleVersion = version.Must(version.NewVersion("1.4.0"))
 
 // minACLAuthMethodVersion is the Nomad version at which the ACL auth methods
-// table was introduced. It forms the minimum version all federated servers must
-// meet before the feature can be used.
+// table was introduced. It forms the minimum version all servers of the
+// region must meet before the feature can be used.
 var minACLAuthMethodVersion = version.Must(version.NewVersion("1.5.0"))
 
 // minACLJWTAuthMethodVersion is the Nomad version at which the ACL JWT auth method type
-// was introduced. It forms the minimum version all federated servers must
-// meet before the feature can be used.
+// was introduced. It forms the minimum version all servers of the region
+// must meet before the feature can be used.
 var minACLJWTAuthMethodVersion = version.Must(version.NewVersion("1.5.4"))
 
 // minACLBindingRuleVersion is the Nomad version at which the ACL binding rules
-// table was introduced. It forms the minimum version all federated servers
-// must meet before the feature can be used.
+// table was introduced. It forms the minimum version all servers of the
+// region must meet before the feature can be used.
 var minACLBindingRuleVersion = version.Must(version.NewVersion("1.5.0"))
 
 // minNomadServiceRegistrationVersion is the Nomad version at which the service

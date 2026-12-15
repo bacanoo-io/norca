@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/stretchr/testify/require"
 )
 
@@ -15,7 +16,7 @@ func TestUIConfig_Merge(t *testing.T) {
 	ci.Parallel(t)
 
 	fullConfig := &UIConfig{
-		Enabled: true,
+		Enabled: pointer.Of(true),
 		Consul: &ConsulUIConfig{
 			BaseUIURL: "http://consul.example.com:8500",
 		},
@@ -51,7 +52,7 @@ func TestUIConfig_Merge(t *testing.T) {
 		{
 			name: "merge onto zero-values",
 			left: &UIConfig{
-				Enabled: false,
+				Enabled: pointer.Of(false),
 				Consul: &ConsulUIConfig{
 					BaseUIURL: "http://consul-other.example.com:8500",
 				},
@@ -60,9 +61,10 @@ func TestUIConfig_Merge(t *testing.T) {
 			expect: fullConfig,
 		},
 		{
+			// a ui block that does not set enabled keeps the UI as it was
 			name: "merge from zero-values",
 			left: &UIConfig{
-				Enabled: true,
+				Enabled: pointer.Of(true),
 				Consul: &ConsulUIConfig{
 					BaseUIURL: "http://consul-other.example.com:8500",
 				},
@@ -70,10 +72,22 @@ func TestUIConfig_Merge(t *testing.T) {
 			},
 			right: &UIConfig{},
 			expect: &UIConfig{
-				Enabled: false,
+				Enabled: pointer.Of(true),
 				Consul: &ConsulUIConfig{
 					BaseUIURL: "http://consul-other.example.com:8500",
 				},
+				Vault:                 &VaultUIConfig{},
+				Label:                 &LabelUIConfig{},
+				ContentSecurityPolicy: DefaultCSPConfig(),
+			},
+		},
+		{
+			name:  "merge an enabled = false",
+			left:  DefaultUIConfig(),
+			right: &UIConfig{Enabled: pointer.Of(false)},
+			expect: &UIConfig{
+				Enabled:               pointer.Of(false),
+				Consul:                &ConsulUIConfig{},
 				Vault:                 &VaultUIConfig{},
 				Label:                 &LabelUIConfig{},
 				ContentSecurityPolicy: DefaultCSPConfig(),
@@ -90,4 +104,14 @@ func TestUIConfig_Merge(t *testing.T) {
 		})
 	}
 
+}
+
+// Copy gives the copy its own Enabled: changing it leaves the original.
+func TestUIConfig_CopyEnabled(t *testing.T) {
+	ci.Parallel(t)
+
+	old := DefaultUIConfig()
+	nc := old.Copy()
+	*nc.Enabled = false
+	require.True(t, *old.Enabled)
 }

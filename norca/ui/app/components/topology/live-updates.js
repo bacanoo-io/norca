@@ -13,8 +13,7 @@ export const RELOAD_DEBOUNCE_MS = config.environment === 'test' ? 10 : 5000;
 
 /**
  * Reloads the topology when the event stream reports a change of a client
- * or an allocation in the active region, instead of polling the large
- * allocation list. Renders the live state.
+ * or an allocation, instead of polling the large allocation list. Renders the live state.
  *
  *   <Topology::LiveUpdates @onChange={{this.refresh}} />
  */

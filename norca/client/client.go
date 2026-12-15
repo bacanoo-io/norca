@@ -2190,6 +2190,22 @@ func (c *Client) retryRegisterNodeUntil(stop <-chan struct{}) bool {
 	return c.retryRegister(stop, c.registerNode)
 }
 
+// onceEvery lets an action happen at most once an interval: the first time,
+// then once interval has passed since the last allowed time.
+type onceEvery struct {
+	interval time.Duration
+	last     time.Time
+}
+
+// allow reports whether the action may happen at now, and if so records it.
+func (o *onceEvery) allow(now time.Time) bool {
+	if !o.last.IsZero() && now.Sub(o.last) < o.interval {
+		return false
+	}
+	o.last = now
+	return true
+}
+
 // retryRegister calls register until it succeeds, the client shuts down or
 // stop is closed (a nil stop is never closed). It reports whether register
 // succeeded.
@@ -2199,7 +2215,7 @@ func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken str
 
 	// When the client was pointed at the servers of another region, the
 	// operator is told, at most once a minute.
-	var lastRegionWarn time.Time
+	regionWarn := onceEvery{interval: regionMismatchWarnInterval}
 
 	for {
 		select {
@@ -2218,10 +2234,9 @@ func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken str
 		if structs.IsErrRegionNotServed(err) {
 			// The servers reached serve another region: the client is
 			// configured with the servers of another region than its own.
-			if time.Since(lastRegionWarn) >= regionMismatchWarnInterval {
+			if regionWarn.allow(time.Now()) {
 				c.logger.Warn("registration refused: the servers are of another region than the client's",
 					"region", c.Region(), "error", err)
-				lastRegionWarn = time.Now()
 			}
 			c.triggerDiscovery()
 			retryIntv = noServerRetryIntv

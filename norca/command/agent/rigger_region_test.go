@@ -13,6 +13,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	rigger "github.com/bacanoo-io/norca/rigger"
 )
@@ -129,8 +130,7 @@ func TestRiggerStack_RegionOfServers(t *testing.T) {
 		mustUnchanged(t, plan.Plan)
 
 		_, _, err = client.Rigger().StackPlan(away, nil)
-		must.ErrorContains(t, err,
-			`the stack away is of the region "us", these servers of "eu": send the request to that region`)
+		must.ErrorContains(t, err, structs.RegionNotServedMsg("us"))
 		must.ErrorContains(t, err, "400")
 	})
 }

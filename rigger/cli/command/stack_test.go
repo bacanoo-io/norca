@@ -372,11 +372,12 @@ func regionalFiles(named string) map[string]string {
 	}
 }
 
-// regionAPI is the API of a cluster whose agent is of the region agent: it
-// plans a stack on the servers, and answers what a plan here reads with no
-// release and no secret, and the plan of a release with no change. It
-// records the region each request names, by path: none for the region of
-// the agent.
+// regionAPI is the API of a cluster whose servers are of the region agent
+// (/v1/regions): it plans a stack on the servers, and answers what a plan
+// here reads with no release and no secret, and the plan of a release with
+// no change. The token of the commands holds no agent:read, so
+// /v1/agent/self is refused. It records the region each request names, by
+// path: none for the region of the servers.
 type regionAPI struct {
 	agent string
 
@@ -392,8 +393,10 @@ func (a *regionAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 
 	switch {
+	case r.URL.Path == "/v1/regions":
+		_, _ = fmt.Fprintf(w, `[%q]`, a.agent)
 	case r.URL.Path == "/v1/agent/self":
-		_, _ = fmt.Fprintf(w, `{"Config":{"Region":%q}}`, a.agent)
+		http.Error(w, "Permission denied", http.StatusForbidden)
 	case r.URL.Path == "/v1/rigger/stack/plan":
 		_, _ = w.Write([]byte(`{"Plan":{"stack":"regional","region":"eu","region_file":"regions/eu.vars.hcl","releases":[],"outputs":[]}}`))
 	case r.URL.Path == "/v1/releases":

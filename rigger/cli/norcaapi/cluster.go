@@ -45,6 +45,23 @@ func (c *Cluster) Info(ctx context.Context) (host.ClusterInfo, error) {
 	return info, nil
 }
 
+// Region returns the region of the servers the client talks to, from
+// /v1/regions, which needs no token: a token without agent:read learns the
+// region too. Every region is its own cluster, so the list holds that
+// region only; a cluster that names none is "".
+func (c *Cluster) Region(ctx context.Context) (string, error) {
+	var regions []string
+	if _, err := c.client.Raw().Query("/v1/regions", &regions, query(ctx, "")); err != nil {
+		return "", fmt.Errorf("the region of the servers: %w", err)
+	}
+
+	if len(regions) == 0 {
+		return "", nil
+	}
+
+	return regions[0], nil
+}
+
 // Namespaces returns the names of the namespaces of the region.
 func (c *Cluster) Namespaces(ctx context.Context) ([]string, error) {
 	nss, _, err := c.client.Namespaces().List(query(ctx, ""))

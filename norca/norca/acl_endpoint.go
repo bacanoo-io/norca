@@ -1182,8 +1182,8 @@ func (a *ACL) UpsertRoles(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "upsert_roles"}, time.Now())
 
-	// ACL roles can only be used once all servers, in all federated regions
-	// have been upgraded to 1.4.0 or greater.
+	// ACL roles can only be used once all servers of the region have been
+	// upgraded to 1.4.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLRoleVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL roles",
 			minACLRoleVersion)
@@ -1327,8 +1327,8 @@ func (a *ACL) DeleteRolesByID(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "delete_roles"}, time.Now())
 
-	// ACL roles can only be used once all servers, in all federated regions
-	// have been upgraded to 1.4.0 or greater.
+	// ACL roles can only be used once all servers of the region have been
+	// upgraded to 1.4.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLRoleVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL roles",
 			minACLRoleVersion)
@@ -1764,8 +1764,8 @@ func (a *ACL) UpsertAuthMethods(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "upsert_auth_methods"}, time.Now())
 
-	// ACL auth methods can only be used once all servers in all federated
-	// regions have been upgraded to 1.5.0 or greater.
+	// ACL auth methods can only be used once all servers of the region have
+	// been upgraded to 1.5.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLAuthMethodVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL auth methods",
 			minACLAuthMethodVersion)
@@ -1865,8 +1865,8 @@ func (a *ACL) DeleteAuthMethods(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "delete_auth_methods_by_name"}, time.Now())
 
-	// ACL auth methods can only be used once all servers in all federated
-	// regions have been upgraded to 1.5.0 or greater.
+	// ACL auth methods can only be used once all servers of the region have
+	// been upgraded to 1.5.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLRoleVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL auth methods",
 			minACLAuthMethodVersion)
@@ -2053,8 +2053,8 @@ func (a *ACL) UpsertBindingRules(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "upsert_binding_rules"}, time.Now())
 
-	// ACL binding rules can only be used once all servers in all federated
-	// regions have been upgraded to 1.5.0 or greater.
+	// ACL binding rules can only be used once all servers of the region have
+	// been upgraded to 1.5.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLBindingRuleVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL binding rules",
 			minACLBindingRuleVersion)
@@ -2178,8 +2178,8 @@ func (a *ACL) DeleteBindingRules(
 	}
 	defer metrics.MeasureSince([]string{"server", "acl", "delete_binding_rules"}, time.Now())
 
-	// ACL binding rules can only be used once all servers in all federated
-	// regions have been upgraded to 1.5.0 or greater.
+	// ACL binding rules can only be used once all servers of the region have
+	// been upgraded to 1.5.0 or greater.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLBindingRuleVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use ACL binding rules",
 			minACLBindingRuleVersion)
@@ -2366,7 +2366,6 @@ func (a *ACL) OIDCAuthURL(args *structs.ACLOIDCAuthURLRequest, reply *structs.AC
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth-method %q not found", args.AuthMethodName)
 	}
 
-
 	// Generate our OIDC request.
 	oidcReqOpts := []capOIDC.Option{
 		capOIDC.WithNonce(args.ClientNonce),
@@ -2451,7 +2450,6 @@ func (a *ACL) OIDCCompleteAuth(
 	if authMethod == nil {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "auth-method %q not found", args.AuthMethodName)
 	}
-
 
 	// Use the cache to provide us with an OIDC provider for the auth method
 	// that was resolved from state.
@@ -2582,9 +2580,9 @@ func (a *ACL) Login(args *structs.ACLLoginRequest, reply *structs.ACLLoginRespon
 	// Measure the login endpoint performance.
 	defer metrics.MeasureSince([]string{"server", "acl", "login"}, time.Now())
 
-	// This endpoint can only be used once all servers in all federated regions
-	// have been upgraded to minACLJWTAuthMethodVersion or greater, since JWT Auth
-	// method was introduced then.
+	// This endpoint can only be used once all servers of the region have been
+	// upgraded to minACLJWTAuthMethodVersion or greater, since JWT Auth method
+	// was introduced then.
 	if !ServersMeetMinimumVersion(a.srv.Members(), AllRegions, minACLJWTAuthMethodVersion, false) {
 		return fmt.Errorf("all servers should be running version %v or later to use JWT ACL auth methods",
 			minACLJWTAuthMethodVersion)
@@ -2617,7 +2615,6 @@ func (a *ACL) Login(args *structs.ACLLoginRequest, reply *structs.ACLLoginRespon
 			args.AuthMethodName,
 		)
 	}
-
 
 	// Generate a context with a deadline. This is used when making remote HTTP
 	// requests.

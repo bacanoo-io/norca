@@ -90,7 +90,8 @@ export default class Dashboard extends Component {
         s.servers.alive === s.servers.total &&
         !s.clients.down &&
         !s.seal?.sealed &&
-        !s.seal?.needsRecovery,
+        !s.seal?.needsRecovery &&
+        !s.backup?.overdue,
       allocationSegments: [
         { label: 'running', value: s.allocations.running, color: 'green' },
         { label: 'pending', value: s.allocations.pending, color: 'azure' },

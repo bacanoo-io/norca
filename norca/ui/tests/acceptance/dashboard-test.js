@@ -88,6 +88,20 @@ module('Acceptance | dashboard', function (hooks) {
     await a11yAudit(assert);
   });
 
+  test('an overdue backup makes the region need attention', async function (assert) {
+    server.get('/operator/backups', () => ({
+      Schedule: {
+        Enabled: true,
+        LastSuccess: new Date(Date.now() - 3 * 86400 * 1000).toISOString(),
+        Overdue: true,
+      },
+    }));
+    await visit('/');
+
+    assert.dom('[data-test-region-backup]').includesText('(overdue)');
+    assert.dom('[data-test-region-state]').includesText('Needs attention');
+  });
+
   test('the stat tiles count the clients of the region', async function (assert) {
     await visit('/');
     assert

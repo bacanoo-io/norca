@@ -35,6 +35,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client"
 	"github.com/bacanoo-io/norca/norca/helper/connprefix"
 	"github.com/bacanoo-io/norca/norca/helper/noxssrw"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca"
@@ -661,7 +662,7 @@ func (s *HTTPServer) registerHandlers(enableDebug bool) {
 	s.mux.HandleFunc("/v1/secret-lease/", s.wrap(s.SecretLeaseSpecificRequest))
 
 	agentConfig := s.agent.GetConfig()
-	uiConfigEnabled := agentConfig.UI != nil && agentConfig.UI.Enabled
+	uiConfigEnabled := agentConfig.UI != nil && pointer.Eq(agentConfig.UI.Enabled, pointer.Of(true))
 
 	if uiEnabled && uiConfigEnabled {
 		s.mux.Handle("/ui/", http.StripPrefix("/ui/", s.handleUI(agentConfig.UI.ContentSecurityPolicy, http.FileServer(&UIAssetWrapper{FileSystem: assetFS()}))))
