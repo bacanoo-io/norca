@@ -55,6 +55,39 @@ module('Acceptance | dashboard', function (hooks) {
     await a11yAudit(assert);
   });
 
+  test('the health card of the region shows the leader, servers, seal, last backup and allocations', async function (assert) {
+    server.create('region', { id: 'eu-1' });
+    server.get('/operator/seal', () => ({
+      Config: { Seals: [{ Type: 'shares', Threshold: 3, Shares: 5 }] },
+      Servers: [{ Sealed: false }],
+    }));
+    server.get('/operator/backups', () => ({
+      Schedule: {
+        Enabled: true,
+        LastSuccess: new Date(Date.now() - 3600 * 1000).toISOString(),
+        Overdue: false,
+      },
+    }));
+    await visit('/');
+
+    assert.dom('[data-test-region-health]').exists();
+    assert
+      .dom('[data-test-region-health] [data-test-card-title]')
+      .hasText('Region eu-1');
+    assert.dom('[data-test-region-leader]').doesNotIncludeText('none');
+    assert.dom('[data-test-region-servers]').hasText('1/1 alive');
+    assert.dom('[data-test-region-seal]').includesText('shares (3 of 5)');
+    assert.dom('[data-test-region-seal]').includesText('(unsealed)');
+    assert.dom('[data-test-region-backup]').includesText('an hour ago');
+    assert.dom('[data-test-region-allocations]').includesText('running');
+    assert.dom('[data-test-region-health] [data-test-stacked-bar]').exists();
+    assert.dom('[data-test-region-state]').includesText('Healthy');
+    assert
+      .dom('[data-test-no-warnings]')
+      .exists('the warnings stay as they are');
+    await a11yAudit(assert);
+  });
+
   test('the stat tiles count the clients of the region', async function (assert) {
     await visit('/');
     assert

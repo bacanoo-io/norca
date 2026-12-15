@@ -151,7 +151,7 @@ export default class BackupsRestoreWizard extends Component {
     } catch (e) {
       this.loadError =
         e.status === 404
-          ? 'The backup does not exist in this region. Pick the region in the top bar or go back to the list.'
+          ? 'The backup does not exist in this region; the backups of another region are shown by the UI of that region. Go back to the list.'
           : errorMessage(e);
     }
   }

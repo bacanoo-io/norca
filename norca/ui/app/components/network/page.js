@@ -15,7 +15,7 @@ const TABS = [
 /**
  * Intentions and network rules: service intentions (mTLS identities),
  * namespace network policies and cluster-wide admin network policies of the
- * active region.
+ * region.
  */
 export default class NetworkPage extends Component {
   @service frame;

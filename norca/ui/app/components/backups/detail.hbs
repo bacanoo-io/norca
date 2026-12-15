@@ -34,7 +34,7 @@
       <Ui::Card><Ui::Spinner @showLabel={{true}} @label="Loading the backup" /></Ui::Card>
     {{else if this.notFound}}
       <Ui::Card>
-        <Ui::EmptyState @icon="cloud-upload" @title="Backup not found" @message="It may have been deleted by retention or by hand, or it belongs to another region. Pick the region in the top bar or go back to the list." data-test-backup-not-found>
+        <Ui::EmptyState @icon="cloud-upload" @title="Backup not found" @message="It may have been deleted by retention or by hand, or it belongs to another region, whose backups are shown by the UI of that region. Go back to the list." data-test-backup-not-found>
           <Ui::Button @route="backups.index">All backups</Ui::Button>
         </Ui::EmptyState>
       </Ui::Card>

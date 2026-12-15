@@ -32,6 +32,7 @@ export default class Dashboard extends Component {
   @service frame;
   @service eventStream;
   @service abilities;
+  @service system;
 
   @tracked summary = null;
   @tracked isLoading = true;
@@ -70,6 +71,35 @@ export default class Dashboard extends Component {
         lost: 0,
         complete: 0,
       },
+    };
+  }
+
+  // The health of the region: leader, servers, seal, last backup and the
+  // allocations, from the summary the dashboard loads.
+  get health() {
+    const s = this.summary;
+    if (!s) return null;
+    const region = this.system.ownRegion;
+    return {
+      ...s,
+      title: region ? `Region ${region}` : 'Region',
+      failedTotal: s.allocations.failed + s.allocations.lost,
+      healthy:
+        !s.error &&
+        !!s.leader &&
+        s.servers.alive === s.servers.total &&
+        !s.clients.down &&
+        !s.seal?.sealed &&
+        !s.seal?.needsRecovery,
+      allocationSegments: [
+        { label: 'running', value: s.allocations.running, color: 'green' },
+        { label: 'pending', value: s.allocations.pending, color: 'azure' },
+        {
+          label: 'failed',
+          value: s.allocations.failed + s.allocations.lost,
+          color: 'red',
+        },
+      ],
     };
   }
 
@@ -165,6 +195,7 @@ export default class Dashboard extends Component {
       summary = await fetchRegionSummary(this.request, {
         namespace: this.namespace,
         members,
+        region: this.system.ownRegion,
       });
     } catch (e) {
       summary = unreachableRegion(e);

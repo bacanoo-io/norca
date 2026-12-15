@@ -6,6 +6,7 @@
 
 import Service, { inject as service } from '@ember/service';
 import { computed } from '@ember/object';
+import { tracked } from '@glimmer/tracking';
 import { alias } from '@ember/object/computed';
 import PromiseObject from '../utils/classes/promise-object';
 import PromiseArray from '../utils/classes/promise-array';
@@ -34,6 +35,28 @@ export default class SystemService extends Service {
           return leader;
         }),
     });
+  }
+
+  // The region of this UI, from /v1/regions: every region is its own
+  // cluster, and the servers answer their own region, without a token.
+  @tracked ownRegion = null;
+
+  async loadOwnRegion() {
+    if (this.ownRegion) return this.ownRegion;
+    try {
+      const res = await fetch(`/${namespace}/regions`);
+      const regions = res.ok ? await res.json() : [];
+      if (Array.isArray(regions) && regions[0]) this.ownRegion = regions[0];
+    } catch (e) {
+      // the region stays unknown; the page still works
+    }
+    return this.ownRegion;
+  }
+
+  // The agent configuration is read with the token of the session: it is
+  // read again after a sign-in and a sign-out, for the region links.
+  reloadAgent() {
+    this.notifyPropertyChange('agent');
   }
 
   @computed
@@ -70,10 +93,10 @@ export default class SystemService extends Service {
   // region is its own cluster with its own tokens: a link opens the UI of
   // the region, and this UI never asks another region. An entry of the own
   // region is left out.
-  @computed('agent.config.{Region,UI.RegionURLs}')
+  @computed('ownRegion', 'agent.config.{Region,UI.RegionURLs}')
   get regionLinks() {
     const urls = this.get('agent.config.UI.RegionURLs') || {};
-    const own = this.get('agent.config.Region');
+    const own = this.ownRegion || this.get('agent.config.Region');
     return Object.keys(urls)
       .filter((region) => region !== own && /^https?:\/\//i.test(urls[region]))
       .sort()

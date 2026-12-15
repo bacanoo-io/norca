@@ -94,6 +94,10 @@ const (
 	// connected to server yet
 	noServerRetryIntv = time.Second
 
+	// regionMismatchWarnInterval is how often a client whose servers serve
+	// another region warns about it
+	regionMismatchWarnInterval = time.Minute
+
 	// stateSnapshotIntv is how often the client snapshots state
 	stateSnapshotIntv = 60 * time.Second
 
@@ -2193,6 +2197,10 @@ func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken str
 
 	authToken := c.getRegistrationToken()
 
+	// When the client was pointed at the servers of another region, the
+	// operator is told, at most once a minute.
+	var lastRegionWarn time.Time
+
 	for {
 		select {
 		case <-stop:
@@ -2207,7 +2215,17 @@ func (c *Client) retryRegister(stop <-chan struct{}, register func(authToken str
 		}
 
 		retryIntv := registerRetryIntv
-		if err == noServersErr || structs.IsErrRegionNotServed(err) {
+		if structs.IsErrRegionNotServed(err) {
+			// The servers reached serve another region: the client is
+			// configured with the servers of another region than its own.
+			if time.Since(lastRegionWarn) >= regionMismatchWarnInterval {
+				c.logger.Warn("registration refused: the servers are of another region than the client's",
+					"region", c.Region(), "error", err)
+				lastRegionWarn = time.Now()
+			}
+			c.triggerDiscovery()
+			retryIntv = noServerRetryIntv
+		} else if err == noServersErr {
 			c.logger.Debug("registration waiting on servers")
 			c.triggerDiscovery()
 			retryIntv = noServerRetryIntv

@@ -54,7 +54,7 @@ module('Acceptance | volumes list', function (hooks) {
     await VolumesList.visit();
 
     assert.equal(currentURL(), '/csi/volumes');
-    assert.equal(document.title, 'CSI Volumes - Norca');
+    assert.equal(document.title, 'CSI Volumes - global - Norca');
   });
 
   test('/csi/volumes should list the first page of volumes sorted by name', async function (assert) {

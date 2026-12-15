@@ -19,8 +19,8 @@ import {
 } from 'nomad-ui/utils/quotas';
 
 /**
- * A quota: its limits with the usage of every region it limits, the task
- * defaults and maximums, the namespaces that use it and the evaluations it
+ * A quota: the limit of the region with its usage, the task defaults and
+ * maximums, the namespaces that use it and the evaluations it
  * blocks. Edit and delete for tokens with quota write.
  */
 export default class QuotasDetail extends Component {
@@ -29,6 +29,7 @@ export default class QuotasDetail extends Component {
   @service eventStream;
   @service abilities;
   @service notifications;
+  @service system;
 
   @tracked spec = null;
   @tracked usage = null;
@@ -46,14 +47,18 @@ export default class QuotasDetail extends Component {
   }
 
   get limits() {
-    return (this.spec?.Limits || []).map((limit) => {
-      const usage = this.usage;
-      return {
-        region: limit.Region,
-        rows: usageRows(limit, usedFor(usage, limit)),
-        unavailable: usage === null,
-      };
-    });
+    // the limit of this region only: every region is its own cluster
+    const own = this.system.ownRegion;
+    return (this.spec?.Limits || [])
+      .filter((limit) => limit && limit.Region === own)
+      .map((limit) => {
+        const usage = this.usage;
+        return {
+          region: limit.Region,
+          rows: usageRows(limit, usedFor(usage, limit)),
+          unavailable: usage === null,
+        };
+      });
   }
 
   get taskLimits() {

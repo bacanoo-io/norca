@@ -124,7 +124,7 @@ export default class BackupsRequest extends Component {
     } catch (e) {
       this.loadError =
         e.status === 404
-          ? 'The restore request does not exist in this region. Pick the region in the top bar or go back to the backups.'
+          ? 'The restore request does not exist in this region; the requests of another region are shown by the UI of that region. Go back to the backups.'
           : errorMessage(e);
       return 0;
     } finally {

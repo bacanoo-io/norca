@@ -970,8 +970,12 @@ function routes() {
     });
   });
 
-  this.get('/regions', function ({ regions }) {
-    return this.serialize(regions.all());
+  // The region of the servers: every region is its own cluster. Without a
+  // region record, the region of the agent configuration (or "global").
+  this.get('/regions', function ({ regions, agents }) {
+    const first = regions.first();
+    if (first) return [first.id];
+    return [agents.first()?.config?.Region || 'global'];
   });
 
   const clientAllocationStatsHandler = function (

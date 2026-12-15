@@ -101,6 +101,7 @@ export default class ApplicationRoute extends Route {
       promises = await RSVP.all([
         fetchSelfTokenAndPolicies,
         checkFuzzySearchPresence,
+        this.system.loadOwnRegion(),
       ]);
 
       // The token is known now: without one, a cluster with ACLs shows only

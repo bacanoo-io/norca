@@ -124,7 +124,10 @@ export function deploymentProgress(deployment) {
   return { desired, healthy, unhealthy };
 }
 
-export async function fetchRegionSummary(request, { namespace, members }) {
+export async function fetchRegionSummary(
+  request,
+  { namespace, members, region }
+) {
   const params = { namespace: namespace || '*' };
   const [
     leader,
@@ -201,7 +204,7 @@ export async function fetchRegionSummary(request, { namespace, members }) {
       (e) => e.Status === 'blocked'
     ),
     backup: summarizeBackups(backups.body),
-    quotas: nearlyFullQuotas(quotas.body, usages.body),
+    quotas: nearlyFullQuotas(quotas.body, usages.body, region),
     releases: releaseProblems(releases.body),
     seal: summarizeSeal(seal.body),
     // the newest index of the fetched state, to resume the event stream after
@@ -255,10 +258,10 @@ export function summarizeSeal(body) {
 }
 
 // The quota dimensions of the region at 90 % or more of their limit.
-export function nearlyFullQuotas(specs, usages) {
+export function nearlyFullQuotas(specs, usages, region) {
   const result = [];
   for (const spec of specs || []) {
-    const limit = limitFor(spec);
+    const limit = limitFor(spec, region);
     if (!limit) continue;
     const usage = (usages || []).find((u) => u.Name === spec.Name);
     for (const row of usageRows(limit, usedFor(usage, limit))) {

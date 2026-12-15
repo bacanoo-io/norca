@@ -24,6 +24,57 @@
           <Ui::Spinner @showLabel={{true}} @label="Loading the cluster overview" />
         </Ui::Card>
       {{else}}
+        {{! The health of the region: the dashboard's one emphasized element. }}
+        <Ui::Card @title={{this.health.title}} class="mb-3" data-test-region-health>
+          <:actions>
+            <Ui::StatusIndicator
+              @tone={{if this.health.error "danger" (if this.health.healthy "success" "warning")}}
+              @label={{if this.health.error "Unreachable" (if this.health.healthy "Healthy" "Needs attention")}}
+              @animated={{this.health.healthy}}
+              data-test-region-state
+            />
+          </:actions>
+          <:default>
+            {{#if this.health.error}}
+              <p class="text-danger mb-0" data-test-region-error>{{this.health.error}}</p>
+            {{else}}
+              <dl class="row mb-2">
+                <dt class="col-sm-4 col-lg-2 fw-normal text-secondary">Leader</dt>
+                <dd class="col-sm-8 col-lg-4 font-monospace" data-test-region-leader>{{or this.health.leaderName "none"}}</dd>
+                <dt class="col-sm-4 col-lg-2 fw-normal text-secondary">Servers</dt>
+                <dd class="col-sm-8 col-lg-4" data-test-region-servers>{{this.health.servers.alive}}/{{this.health.servers.total}} alive</dd>
+                {{#if this.health.seal}}
+                  <dt class="col-sm-4 col-lg-2 fw-normal text-secondary">Seal</dt>
+                  <dd class="col-sm-8 col-lg-4" data-test-region-seal>
+                    {{this.health.seal.types}}
+                    {{#if this.health.seal.sealed}}
+                      <span class="text-danger">({{this.health.seal.sealed}} sealed)</span>
+                    {{else if this.health.seal.total}}
+                      <span class="text-secondary">(unsealed)</span>
+                    {{/if}}
+                  </dd>
+                {{/if}}
+                {{#if this.health.backup}}
+                  <dt class="col-sm-4 col-lg-2 fw-normal text-secondary">Last backup</dt>
+                  <dd class="col-sm-8 col-lg-4" data-test-region-backup>
+                    {{#if this.health.backup.lastSuccess}}
+                      <LinkTo @route="backups">{{moment-from-now this.health.backup.lastSuccess}}</LinkTo>
+                    {{else}}
+                      <span class="text-secondary">{{if this.health.backup.enabled "none yet" "not scheduled"}}</span>
+                    {{/if}}
+                    {{#if this.health.backup.overdue}}<span class="text-warning">(overdue)</span>{{/if}}
+                  </dd>
+                {{/if}}
+              </dl>
+              <div class="small mb-1" data-test-region-allocations>
+                Allocations: {{this.health.allocations.running}} running, {{this.health.allocations.pending}} pending,
+                {{this.health.failedTotal}} failed
+              </div>
+              <Ui::StackedBar @label="Allocations of the region" @segments={{this.health.allocationSegments}} />
+            {{/if}}
+          </:default>
+        </Ui::Card>
+
         <div class="row row-cards mb-3">
           <div class="col-sm-6 col-lg-3">
             <Ui::Stat

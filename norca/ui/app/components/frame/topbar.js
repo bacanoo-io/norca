@@ -21,7 +21,7 @@ export default class FrameTopbar extends Component {
 
   // The region of this UI, shown on the region switcher.
   get region() {
-    return this.system.agent?.get('config.Region') || 'Region';
+    return this.system.ownRegion || 'Region';
   }
 
   get namespaceOptions() {

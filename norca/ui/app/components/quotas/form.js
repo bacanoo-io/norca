@@ -59,7 +59,7 @@ export default class QuotasForm extends Component {
   }
 
   get regionOptions() {
-    return [this.system.get('agent.config.Region') || 'global'];
+    return this.system.ownRegion ? [this.system.ownRegion] : [];
   }
 
   get canAddLimit() {
@@ -104,11 +104,14 @@ export default class QuotasForm extends Component {
       this.name = body.Name;
       this.description = body.Description || '';
       this.enforce = body.Enforce || 'schedule';
-      this.limits = (body.Limits || []).map((l) => {
-        const limit = this.emptyLimit(l.Region);
-        DIMENSIONS.forEach((d) => (limit[d.id] = toField(d.get(l))));
-        return limit;
-      });
+      // the limit of this region only: every region is its own cluster
+      this.limits = (body.Limits || [])
+        .filter((l) => l && l.Region === this.system.ownRegion)
+        .map((l) => {
+          const limit = this.emptyLimit(l.Region);
+          DIMENSIONS.forEach((d) => (limit[d.id] = toField(d.get(l))));
+          return limit;
+        });
       this.taskMaxCPU = toField(body.TaskMax?.CPU);
       this.taskMaxMemory = toField(body.TaskMax?.MemoryMB);
       this.taskDefaultCPU = toField(body.TaskDefaults?.CPU);

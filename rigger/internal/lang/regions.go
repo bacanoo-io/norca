@@ -21,7 +21,7 @@ const regionSuffix = ".vars.hcl"
 
 // isRegionName reports whether name is a name of a region a file of
 // regions/ can be named after: every name Norca accepts for a region (not
-// empty, no NUL), as one element of a path.
+// empty, no NUL, no '/').
 func isRegionName(name string) bool {
 	return name != "" && !strings.ContainsAny(name, "\x00/")
 }

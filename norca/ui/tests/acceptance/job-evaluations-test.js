@@ -48,7 +48,10 @@ module('Acceptance | job evaluations', function (hooks) {
       assert.equal(evaluation.id, shortId, `Evaluation ${index} is ${shortId}`);
     });
 
-    assert.equal(document.title, `Job ${job.name} evaluations - Norca`);
+    assert.equal(
+      document.title,
+      `Job ${job.name} evaluations - global - Norca`
+    );
   });
 
   test('evaluations table is sortable', async function (assert) {

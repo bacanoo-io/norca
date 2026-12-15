@@ -4,7 +4,7 @@
 ~}}
 
 {{page-title
-  (if this.system.regionLinks.length (concat this.system.agent.config.Region " - "))
+  (if this.system.ownRegion (concat this.system.ownRegion " - "))
   (if this.system.agent.config.UI.Label.Text (concat this.system.agent.config.UI.Label.Text " - "))
   "Norca"
   separator=" - "

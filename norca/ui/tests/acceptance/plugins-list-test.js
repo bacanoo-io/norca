@@ -32,7 +32,7 @@ module('Acceptance | plugins list', function (hooks) {
     await PluginsList.visit();
 
     assert.equal(currentURL(), '/csi/plugins');
-    assert.equal(document.title, 'CSI Plugins - Norca');
+    assert.equal(document.title, 'CSI Plugins - global - Norca');
   });
 
   test('/csi/plugins should list the first page of plugins sorted by id', async function (assert) {

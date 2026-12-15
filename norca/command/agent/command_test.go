@@ -336,6 +336,16 @@ func TestIsValidConfig(t *testing.T) {
 			err: "Region contains",
 		},
 		{
+			name: "RegionWithSlash",
+			conf: Config{
+				Client: &ClientConfig{
+					Enabled: true,
+				},
+				Region: "eu/west",
+			},
+			err: "Region contains invalid characters (null or '/')",
+		},
+		{
 			name: "InvalidDatacenter",
 			conf: Config{
 				Client: &ClientConfig{

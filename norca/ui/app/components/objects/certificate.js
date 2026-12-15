@@ -32,8 +32,8 @@ function when(value) {
  * secret the certificate is kept in, the serial number and the issuing CA,
  * the validity with the time of the renewal, the open order with an external
  * issuer, what failed and when it is tried again, and the revocation.
- * @object is the object, @region its region, @onChanged is called after a
- * revocation was asked for.
+ * @object is the object, @onChanged is called after a revocation was asked
+ * for.
  */
 export default class ObjectsCertificate extends Component {
   @service token;

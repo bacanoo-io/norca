@@ -105,10 +105,10 @@ export function usageRows(limit, used) {
   }).filter(Boolean);
 }
 
-// The limit of a spec: a region keeps only its own limit (every region is
-// its own cluster).
-export function limitFor(spec) {
-  return spec?.Limits?.[0] || null;
+// The limit of a spec in the region: every region is its own cluster and
+// applies only its own limit.
+export function limitFor(spec, region) {
+  return (spec?.Limits || []).find((l) => l && l.Region === region) || null;
 }
 
 export function usedFor(usage, limit) {

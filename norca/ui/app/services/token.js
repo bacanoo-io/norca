@@ -54,10 +54,16 @@ export default class TokenService extends Service {
   }
 
   set secret(value) {
+    const before = window.localStorage.nomadTokenSecret;
     if (value == null) {
       window.localStorage.removeItem('nomadTokenSecret');
     } else {
       window.localStorage.nomadTokenSecret = value;
+    }
+    // A sign-in or a sign-out: the agent configuration (the region links)
+    // is read again with the new token.
+    if (before !== window.localStorage.nomadTokenSecret) {
+      getOwner(this).lookup('service:system')?.reloadAgent();
     }
   }
 

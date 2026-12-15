@@ -196,7 +196,7 @@ export default class PackagesSchemaForm extends Component {
   // is its own cluster, and another region is installed through its own
   // servers.
   get regions() {
-    const own = this.system.get('agent.config.Region');
+    const own = this.system.ownRegion;
     return own ? [own] : [];
   }
 

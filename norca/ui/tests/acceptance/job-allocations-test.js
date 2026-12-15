@@ -75,7 +75,10 @@ module('Acceptance | job allocations', function (hooks) {
       );
     });
 
-    assert.equal(document.title, `Job ${job.name} allocations - Norca`);
+    assert.equal(
+      document.title,
+      `Job ${job.name} allocations - global - Norca`
+    );
   });
 
   test('clicking an allocation results in the correct endpoint being hit', async function (assert) {

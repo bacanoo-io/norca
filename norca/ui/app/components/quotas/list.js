@@ -31,6 +31,7 @@ export default class QuotasList extends Component {
   @service token;
   @service eventStream;
   @service abilities;
+  @service system;
 
   @tracked result = {};
   @tracked isLoading = true;
@@ -51,7 +52,7 @@ export default class QuotasList extends Component {
     const r = this.result;
     const cards = [];
     for (const spec of r.specs || []) {
-      const limit = limitFor(spec);
+      const limit = limitFor(spec, this.system.ownRegion);
       if (!limit) continue;
       const usage = (r.usages || []).find((u) => u.Name === spec.Name);
       const rows = usageRows(limit, usedFor(usage, limit));

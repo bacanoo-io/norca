@@ -321,9 +321,11 @@ func (c *Command) IsValidConfig(config, cmdConfig *Config) bool {
 		return false
 	}
 
-	// Check that the region does not contain invalid characters
-	if strings.ContainsAny(config.Region, "\000") {
-		c.Ui.Error("Region contains invalid characters")
+	// Check that the region does not contain invalid characters: a region
+	// names the server TLS names, URL paths and the files of the region
+	// values of Rigger (regions/<region>.vars.hcl), so no '/'
+	if strings.ContainsAny(config.Region, "\000/") {
+		c.Ui.Error("Region contains invalid characters (null or '/')")
 		return false
 	}
 

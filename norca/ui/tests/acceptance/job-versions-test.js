@@ -50,7 +50,7 @@ module('Acceptance | job versions', function (hooks) {
       versions.length,
       'Each version gets a row in the timeline'
     );
-    assert.equal(document.title, `Job ${job.name} versions - Norca`);
+    assert.equal(document.title, `Job ${job.name} versions - global - Norca`);
   });
 
   test('each version mentions the version number, the stability, and the submitted time', async function (assert) {
