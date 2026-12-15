@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"path"
@@ -292,5 +293,173 @@ func TestLoadStackFiles_SourceNotInPackage(t *testing.T) {
 	_, diags := engine(t).LoadStackFiles(t.Context(), repack(t, readPackage(t, p.Archive), string(data)))
 	if want := webSource + " 1.0.0 is not in the package"; !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
 		t.Errorf("diagnostics = %v, want %q", diags, want)
+	}
+}
+
+// tampered is the package of threeStack with its manifest changed by
+// change, as a client could send it.
+func tampered(t *testing.T, change func(m *rigger.PackageManifest)) []byte {
+	t.Helper()
+
+	tree, _ := threeTree(t)
+	e := newSyncEngine(t, tree)
+	p := packed(t, e, syncedFiles(t, e, stackFiles(threeStack)))
+
+	m := p.Manifest
+	m.Sources = slices.Clone(m.Sources)
+	change(&m)
+
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return repack(t, readPackage(t, p.Archive), string(data))
+}
+
+// setSource changes the source of the named release of m.
+func setSource(m *rigger.PackageManifest, release string, change func(ps *rigger.PackageSource)) {
+	for i := range m.Sources {
+		if m.Sources[i].Release == release {
+			change(&m.Sources[i])
+		}
+	}
+}
+
+// The manifest of a package says what the servers trust of its sources:
+// what it says of a source is checked against the source's address when
+// the package loads.
+func TestLoadStackFiles_ManifestOfTheAddresses(t *testing.T) {
+	t.Parallel()
+
+	webDir := packedModules + webSlug
+
+	tests := []struct {
+		name     string
+		change   func(m *rigger.PackageManifest)
+		expected string
+	}{
+		{
+			name: "a git module said to be of a registry",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, webName, func(ps *rigger.PackageSource) { ps.Kind = rigger.SourceRegistry })
+			},
+			expected: webSource + " 1.0.0 is of the kind git by its address, not registry",
+		},
+		{
+			name: "a module of a registry said to be local",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, "api", func(ps *rigger.PackageSource) { ps.Kind = rigger.SourceLocal })
+			},
+			expected: apiSource + " 1.0.0 is of the kind registry by its address, not local",
+		},
+		{
+			name: "a local module said to be of git",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, "db", func(ps *rigger.PackageSource) { ps.Kind = rigger.SourceGit })
+			},
+			expected: "./modules/db 1.0.0 is of the kind local by its address, not git",
+		},
+		{
+			name: "a module in the directory of another",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, webName, func(ps *rigger.PackageSource) { ps.Dir = packedModules + apiSlug })
+			},
+			expected: `the directory of ` + webSource + ` 1.0.0 in the package is "` + webDir + `" by its address, not "` + packedModules + apiSlug + `"`,
+		},
+		{
+			name: "a directory outside the package",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, webName, func(ps *rigger.PackageSource) { ps.Dir = "../web" })
+			},
+			expected: `not "../web"`,
+		},
+		{
+			name:     "a source without its directory",
+			change:   func(m *rigger.PackageManifest) { setSource(m, webName, func(ps *rigger.PackageSource) { ps.Dir = "" }) },
+			expected: `in the package is "` + webDir + `" by its address, not ""`,
+		},
+		{
+			name: "a local module with a directory",
+			change: func(m *rigger.PackageManifest) {
+				setSource(m, "db", func(ps *rigger.PackageSource) { ps.Dir = "modules/db" })
+			},
+			expected: `the directory of ./modules/db 1.0.0 in the package is "" by its address, not "modules/db"`,
+		},
+		{
+			name: "a source twice, of two contents",
+			change: func(m *rigger.PackageManifest) {
+				web := m.Sources[slices.IndexFunc(m.Sources, func(ps rigger.PackageSource) bool { return ps.Release == webName })]
+				web.Release, web.Digest = "other", "sha256:"+strings.Repeat("0", 64)
+				m.Sources = append(m.Sources, web)
+			},
+			expected: webSource + " 1.0.0 is there twice, of two contents; a package holds one",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := engine(t).LoadStackFiles(t.Context(), tampered(t, tt.change))
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), tt.expected) {
+				t.Errorf("diagnostics = %v, want %q", diags, tt.expected)
+			}
+		})
+	}
+
+	// A source several releases take is there once for each, of one
+	// content: that loads.
+	t.Run("a source twice, of one content", func(t *testing.T) {
+		t.Parallel()
+
+		archive := tampered(t, func(m *rigger.PackageManifest) {
+			web := m.Sources[slices.IndexFunc(m.Sources, func(ps rigger.PackageSource) bool { return ps.Release == webName })]
+			web.Release = "other"
+			m.Sources = append(m.Sources, web)
+		})
+
+		if _, diags := engine(t).LoadStackFiles(t.Context(), archive); diags.HasErrors() {
+			t.Errorf("the package does not load: %v", diags)
+		}
+	})
+}
+
+// A package of as many files as a stack may have loads: the manifests of
+// the archive are no files of the stack. The stack lies in a/ and its
+// module in m/ of the package, so every file comes before the manifest
+// rigger.package.json in the archive.
+func TestPackage_FileLimit(t *testing.T) {
+	t.Parallel()
+
+	files := fstest.MapFS{
+		"a/stack.hcl":       {Data: []byte("rigger {\n  name = \"many\"\n}\n\nmodule \"m\" {\n  source = \"../m\"\n}\n")},
+		"m/" + metadataFile: {Data: []byte(emptyModule)},
+	}
+
+	for i := len(files); i < rigger.MaxStackFiles; i++ {
+		files[fmt.Sprintf("a/files/f%04d.txt", i)] = &fstest.MapFile{Data: []byte("x\n")}
+	}
+
+	e := engine(t)
+
+	p, diags := e.Package(t.Context(), files, "a")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	names := entryNames(readPackage(t, p.Archive))
+	if len(names) != rigger.MaxStackFiles+2 || names[len(names)-1] != rigger.PackageManifestFile {
+		t.Fatalf("the archive has %d entries, the last %s; want %d files and the two manifests, the package manifest last",
+			len(names), names[len(names)-1], rigger.MaxStackFiles)
+	}
+
+	if _, diags := e.LoadStackFiles(t.Context(), p.Archive); diags.HasErrors() {
+		t.Errorf("a package of %d files does not load: %v", rigger.MaxStackFiles, diags)
+	}
+
+	files["a/files/one-more.txt"] = &fstest.MapFile{Data: []byte("x\n")}
+	if _, diags := e.Package(t.Context(), files, "a"); !diags.HasErrors() {
+		t.Errorf("a package of %d files is packed", rigger.MaxStackFiles+1)
 	}
 }

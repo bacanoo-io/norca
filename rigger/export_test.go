@@ -35,3 +35,7 @@ func EvaluateModuleForTest(ctx context.Context, e *Engine, m *Module, values Val
 // MaxPackageBytes is the bound of the compressed archive of a package, the
 // one LoadStackFiles enforces.
 const MaxPackageBytes = maxStackArchiveBytes
+
+// MaxStackFiles is the most files a stack sent as files, or a package, may
+// have.
+const MaxStackFiles = maxStackFiles

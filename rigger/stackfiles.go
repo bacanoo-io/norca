@@ -327,10 +327,6 @@ func readStackEntry(tr *tar.Reader, h *tar.Header, files fstest.MapFS, read *sta
 		return fmt.Errorf("the entry %q is not a file of a stack", h.Name)
 	}
 
-	if len(files) >= maxStackFiles {
-		return fmt.Errorf("more than %d files", maxStackFiles)
-	}
-
 	data, err := io.ReadAll(tr)
 	if err != nil {
 		return err
@@ -358,6 +354,11 @@ func readStackEntry(tr *tar.Reader, h *tar.Header, files fstest.MapFS, read *sta
 
 		read.pkg = pkg
 	default:
+		// The manifests are no files of the stack: they do not count.
+		if len(files) >= maxStackFiles {
+			return fmt.Errorf("more than %d files", maxStackFiles)
+		}
+
 		files[h.Name] = &fstest.MapFile{Data: data, Mode: 0o644}
 	}
 
@@ -376,14 +377,14 @@ func readPackageManifest(data []byte) (*PackageManifest, error) {
 		return nil, fmt.Errorf("%s is of the format %q, not %q", PackageManifestFile, pkg.Format, PackageFormat)
 	}
 
-	dirs := map[packageKey]string{}
+	seen := map[packageKey]PackageSource{}
 
 	for _, ps := range pkg.Sources {
 		if _, err := decodeSignatures(ps); err != nil {
 			return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
 		}
 
-		if err := checkPackageDir(ps, dirs); err != nil {
+		if err := checkPackageSource(ps, seen); err != nil {
 			return nil, fmt.Errorf("%s: %w", PackageManifestFile, err)
 		}
 	}
@@ -391,32 +392,41 @@ func readPackageManifest(data []byte) (*PackageManifest, error) {
 	return &pkg, nil
 }
 
-// checkPackageDir checks the directory of the source ps of a manifest: one
-// of a source fetched by its address is a path of the package other than
-// its root, a local one has none (unless it is a directory of dir://), and
-// a source and version has one directory. dirs are those of the sources
-// before it.
-func checkPackageDir(ps PackageSource, dirs map[packageKey]string) error {
+// checkPackageSource checks the source ps of a manifest against its
+// address, which the servers trust: its kind is the one of its address (a
+// git module is no module of a registry); its directory is
+// <modules or parts dir>/<slug> of it, or none for a local path; and a
+// source and version the manifest names again is the same content, as
+// packing refuses two (several releases may take one source). seen are the
+// sources before it.
+func checkPackageSource(ps PackageSource, seen map[packageKey]PackageSource) error {
 	name := source.Redact(ps.Source) + " " + ps.Version
 
-	if ps.Dir == "" {
-		if ps.Kind != SourceLocal {
-			return fmt.Errorf("%s is of the kind %s and has no directory", name, ps.Kind)
-		}
-
-		return nil
+	kind, dir, err := manifestKind(ps)
+	if err != nil {
+		return fmt.Errorf("the source %s: %w", name, err)
 	}
 
-	if !fs.ValidPath(ps.Dir) || ps.Dir == "." {
-		return fmt.Errorf("the directory %q of %s is no directory of the package", ps.Dir, name)
+	if ps.Kind != kind {
+		return fmt.Errorf("%s is of the kind %s by its address, not %s", name, kind, ps.Kind)
+	}
+
+	if ps.Dir != dir {
+		return fmt.Errorf("the directory of %s in the package is %q by its address, not %q", name, dir, ps.Dir)
 	}
 
 	key := packageKey{source: ps.Source, version: ps.Version}
-	if other, ok := dirs[key]; ok && other != ps.Dir {
-		return fmt.Errorf("%s has two directories, %s and %s", name, other, ps.Dir)
+	if other, ok := seen[key]; ok && !sameContent(other, ps) {
+		return fmt.Errorf("%s is there twice, of two contents; a package holds one", name)
 	}
 
-	dirs[key] = ps.Dir
+	seen[key] = ps
 
 	return nil
+}
+
+// sameContent reports two sources of a manifest of one content: the same
+// kind, digest, signatures and directory.
+func sameContent(a, b PackageSource) bool {
+	return a.Kind == b.Kind && a.Digest == b.Digest && a.Dir == b.Dir && slices.Equal(a.Signatures, b.Signatures)
 }

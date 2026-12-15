@@ -90,7 +90,8 @@ func (e *Engine) fetchStack(ctx context.Context, address, constraint string) (*S
 // as Package packs a stack of a directory: the stack named by reference
 // that the servers resolve from their synced registries. The same stack
 // gives the same package by either way, its own modules being local
-// sources and its modules of sources vendored into modules/vendor/<slug>/.
+// sources and its modules and parts of sources packed as they were fetched
+// into .rigger-sources/modules/<slug>/ and .rigger-sources/parts/<slug>/.
 // With errors in the diagnostics the package is nil.
 func (e *Engine) PackageByName(ctx context.Context, address, constraint string) (_ *Package, retDiags hcl.Diagnostics) {
 	defer e.recoverDiags(ctx, "stack.package_by_name", &retDiags)

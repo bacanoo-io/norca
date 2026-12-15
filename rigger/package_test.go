@@ -508,23 +508,6 @@ func TestLoadStackFiles_PackageManifest(t *testing.T) {
 			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "signatures": ["x"]}]}`,
 			expected: "a signature of",
 		},
-		{
-			name:     "a source of an address without a directory",
-			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0"}]}`,
-			expected: "example.com/m 1.0.0 is of the kind git and has no directory",
-		},
-		{
-			name:     "a directory outside the package",
-			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "../m"}]}`,
-			expected: `the directory "../m" of example.com/m 1.0.0 is no directory of the package`,
-		},
-		{
-			name: "two directories of one source",
-			manifest: `{"format": "` + rigger.PackageFormat + `", "stack": "s", "sources": [` +
-				`{"release": "m", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "a"},` +
-				`{"release": "n", "kind": "git", "source": "example.com/m", "version": "1.0.0", "dir": "b"}]}`,
-			expected: "example.com/m 1.0.0 has two directories, a and b",
-		},
 	}
 
 	for _, tt := range tests {

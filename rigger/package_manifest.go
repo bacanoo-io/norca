@@ -6,6 +6,8 @@ package rigger
 import (
 	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 
 	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/sign"
@@ -111,6 +113,41 @@ func sourceKind(addr *source.Request, part bool) string {
 	}
 }
 
+// registryStandIn stands in for the repository of a registry a stack names
+// when the address of a source of a manifest is read: the manifest does not
+// carry the registries, and any git repository gives the same kind.
+const registryStandIn = "https://registry.invalid/registry"
+
+// isPartSource reports a source of a manifest that is a part itself, not a
+// module: its release is the name of its part.
+func isPartSource(ps PackageSource) bool { return ps.Part != "" && ps.Release == ps.Part }
+
+// manifestKind is the kind the source ps of a manifest has by its address,
+// as sourceKind tells it of a loaded stack, and the directory of the
+// package it must lie in: none for a local path (./x, ../x), else
+// <modules or parts dir>/<slug>.
+func manifestKind(ps PackageSource) (kind, dir string, err error) {
+	part := isPartSource(ps)
+
+	if strings.HasPrefix(ps.Source, "./") || strings.HasPrefix(ps.Source, "../") {
+		return sourceKind(nil, part), "", nil
+	}
+
+	reg, _, _ := strings.Cut(ps.Source, "/")
+
+	req, err := source.Parse(ps.Source, map[string]string{reg: registryStandIn})
+	if err != nil {
+		return "", "", err
+	}
+
+	base := packageModulesDir
+	if part {
+		base = packagePartsDir
+	}
+
+	return sourceKind(&req, part), path.Join(base, vendorSlug(ps.Source, ps.Version)), nil
+}
+
 // encodeSignatures are the signatures as the manifest records them; nil
 // for none.
 func encodeSignatures(sigs []sign.Signature) ([]string, error) {
@@ -139,7 +176,7 @@ func decodeSignatures(ps PackageSource) ([]sign.Signature, error) {
 	for _, text := range ps.Signatures {
 		var s sign.Signature
 		if err := json.Unmarshal([]byte(text), &s); err != nil {
-			return nil, fmt.Errorf("a signature of %s %s: %w", ps.Source, ps.Version, err)
+			return nil, fmt.Errorf("a signature of %s %s: %w", source.Redact(ps.Source), ps.Version, err)
 		}
 
 		out = append(out, s)
