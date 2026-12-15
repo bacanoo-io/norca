@@ -138,6 +138,33 @@ func TestPart_EnabledErrors(t *testing.T) {
 	}
 }
 
+// A release of a part is named <part>-<release>, at most 63 characters,
+// whether the part is enabled or not.
+func TestPart_ReleaseNameTooLong(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("m", 60)
+	expected := `The release "fleet-` + long + `" is longer than 63 characters.`
+
+	for _, enabled := range []string{"true", "false"} {
+		t.Run("enabled="+enabled, func(t *testing.T) {
+			t.Parallel()
+
+			files := disabledPartFiles(enabled, "")
+			stack := strings.Replace(string(files["s/parts/fleet/stack.hcl"].Data), `module "m"`, `module "`+long+`"`, 1)
+			files["s/parts/fleet/stack.hcl"] = &fstest.MapFile{Data: []byte(stack)}
+
+			// The enabled part needs the value of its variable.
+			files[stackFile].Data = []byte(strings.Replace(string(files[stackFile].Data), "module.cache.address", `"cache:6379"`, 1))
+
+			_, diags := evaluatePartStack(t, files)
+			if !diags.HasErrors() || !strings.Contains(diags.Error(), expected) {
+				t.Errorf("EvaluateStack() = %q, want %q", diags.Error(), expected)
+			}
+		})
+	}
+}
+
 // A disabled part names the namespace of a release by a constant or by
 // rigger.*: the release is disabled in that namespace.
 func TestPart_EnabledFalseNamespace(t *testing.T) {

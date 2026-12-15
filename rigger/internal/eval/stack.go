@@ -690,23 +690,30 @@ func (r *stackRun) partInputs(p *lang.StackPart) (map[string]Input, hcl.Diagnost
 // depends on what the part reads, and is in the namespace of the part
 // unless its block names another (disabledNamespace). view is the stack of
 // the part as the stack evaluates it.
+//
+// The values of a disabled part are not checked, as those of a disabled
+// module are not: neither its values nor the variables of its stack are
+// evaluated, and a value wrong for them shows only when the part is
+// enabled. The names of its releases are checked as those of an enabled
+// part.
 func (r *stackRun) disabledPart(n *node, view *lang.Stack) hcl.Diagnostics {
 	p := n.part
 	sub := newStackRun(r.budget, view, cty.EmptyObjectVal, r.generated, r.cfg, r.prefix+p.Name+"-", partPlainName(p))
 	deps := r.dependencies(n)
 
+	var diags hcl.Diagnostics
+
 	add := func(rel *lang.StackRelease, name, namespace string) {
-		r.res.Releases = append(r.res.Releases, &ReleaseResult{
-			Release: rel, Name: name, Namespace: namespace, DependsOn: slices.Clone(deps), Part: p,
-		})
+		rr := &ReleaseResult{Release: rel, Name: name, Namespace: namespace, DependsOn: slices.Clone(deps), Part: p}
+		r.res.Releases = append(r.res.Releases, rr)
 		r.partReleases[p.Name] = append(r.partReleases[p.Name], name)
+
+		diags = append(diags, nameLength(rr)...)
 	}
 
 	if view.Plain != nil {
 		add(view.Plain, sub.plain, StackNamespace(view))
 	}
-
-	var diags hcl.Diagnostics
 
 	for _, rel := range view.Releases {
 		ns, moreDiags := sub.disabledNamespace(p, rel)
@@ -821,12 +828,8 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 	rr := &ReleaseResult{Release: rel, Name: r.prefix + rel.Name, Enabled: true, Namespace: StackNamespace(r.stack), DependsOn: r.dependencies(n)}
 	r.res.Releases = append(r.res.Releases, rr)
 
-	if len(rr.Name) > maxReleaseName {
-		return rr, hcl.Diagnostics{{
-			Severity: hcl.DiagError, Summary: "Release name too long",
-			Detail:  fmt.Sprintf("The release %q is longer than %d characters.", rr.Name, maxReleaseName),
-			Subject: rel.Block.DefRange.Ptr(),
-		}}
+	if diags := nameLength(rr); diags.HasErrors() {
+		return rr, diags
 	}
 
 	diags := r.settings(rr)
@@ -874,6 +877,20 @@ func (r *stackRun) release(n *node) (*ReleaseResult, hcl.Diagnostics) {
 	rr.Result = res
 
 	return rr, diags
+}
+
+// nameLength refuses the name of a release longer than a release name may
+// be: <part>-<release> of a part may be, though each label is not.
+func nameLength(rr *ReleaseResult) hcl.Diagnostics {
+	if len(rr.Name) <= maxReleaseName {
+		return nil
+	}
+
+	return hcl.Diagnostics{{
+		Severity: hcl.DiagError, Summary: "Release name too long",
+		Detail:  fmt.Sprintf("The release %q is longer than %d characters.", rr.Name, maxReleaseName),
+		Subject: rr.Release.Block.DefRange.Ptr(),
+	}}
 }
 
 // settings evaluates enabled and namespace of a release.
