@@ -55,16 +55,21 @@ func builtinReleaseResource(ref *structs.ReleaseResourceRef) bool {
 //
 // A resource the caller may not both read and write is left out: whether it
 // exists is not told to a caller who may not read it (PK-3), and an apply
-// refuses one the caller may not write anyway. So is one the operation's
-// own interrupted attempt made (attemptedResources).
+// refuses one the caller may not write anyway. So is one the release's
+// interrupted operation made (interruptedAttempt).
+//
+// An object that belongs to another object (CustomObject.Owners: one a
+// controller made) is refused, with a take-over too: the garbage collector
+// deletes it with its owner, whatever release declares it.
 func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl.ACL, rel *structs.Release,
 	resources []*structs.ReleaseResource, owners, tenants map[string]string) ([]*structs.ReleaseResourceRef, error) {
 
-	attempted, since, err := attemptedResources(snap, rel)
+	attempt, err := interruptedAttempt(snap, rel)
 	if err != nil {
 		return nil, err
 	}
 	var out []*structs.ReleaseResourceRef
+	var controlled []string
 	for _, res := range resources {
 		if res.IsHook() {
 			continue
@@ -84,33 +89,65 @@ func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl
 		if err != nil {
 			return nil, err
 		}
-		if !live.exists() || attempted[key] && live.createIndex > since {
+		if !live.exists() || attempt.made(key, live) {
+			continue
+		}
+		if o := live.res.Object; o != nil && len(o.Owners) > 0 && o.Owners[0] != nil {
+			controlled = append(controlled, fmt.Sprintf("%s %s belongs to object %s/%s; a release cannot take it over",
+				o.KindRef(), o.Name, o.Owners[0].Kind, o.Owners[0].Name))
 			continue
 		}
 		out = append(out, ref)
 	}
+	if len(controlled) > 0 {
+		return nil, structs.NewReleaseConflictError("%s", strings.Join(controlled, "; "))
+	}
 	return out, nil
 }
 
-// attemptedResources returns the keys of the resources of the revision the
-// last operation of rel attempted and did not deploy, and the index at which
-// that revision was written. An operation interrupted by a leader change
-// stops without recording what it made (failInterrupted): an object of the
-// revision made after the revision was written is that operation's, and so
-// the release's. None for a new release and for one whose last operation
-// deployed its revision.
-func attemptedResources(snap *state.StateSnapshot, rel *structs.Release) (map[string]bool, uint64, error) {
-	if rel == nil || rel.Spec == nil || rel.Status == nil || rel.Spec.Revision == 0 || rel.Spec.Revision == rel.Status.Revision {
-		return nil, 0, nil
+// releaseAttempt is what the last operation of a release attempted when a
+// leader change interrupted it: the keys of the resources of its revision,
+// and the indexes the revision was created and last written at.
+type releaseAttempt struct {
+	keys     map[string]bool
+	from, to uint64
+}
+
+// made reports whether the interrupted operation made the resource: it is
+// one of its revision, created after the revision was written and no later
+// than the revision was marked interrupted (failInterruptedRevision). One
+// made by hand after that is no one's.
+func (a *releaseAttempt) made(key string, live *liveResource) bool {
+	return a != nil && a.keys[key] && live.createIndex > a.from && live.createIndex <= a.to
+}
+
+// interruptedAttempt returns what the last operation of rel attempted when
+// a leader change interrupted it. Such an operation stops without recording
+// what it made (failInterrupted), so the objects it made are the release's
+// without a take-over. Nil when the last operation was not interrupted: one
+// that failed restored or recorded what it made (finishFailed), and an
+// object of its revision that exists now was made by someone else.
+func interruptedAttempt(snap *state.StateSnapshot, rel *structs.Release) (*releaseAttempt, error) {
+	if rel == nil || rel.Status == nil || rel.Status.LastOperation == nil {
+		return nil, nil
+	}
+	last := rel.Status.LastOperation
+	if last.Revision == 0 || last.Revision == rel.Status.Revision {
+		return nil, nil
 	}
 	obj, err := snap.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseRevisionKind,
-		rel.Namespace, structs.ReleaseRevisionObjectName(rel.Name, rel.Spec.Revision))
+		rel.Namespace, structs.ReleaseRevisionObjectName(rel.Name, last.Revision))
 	if err != nil || obj == nil {
-		return nil, 0, err
+		return nil, err
 	}
 	rev, err := structs.ReleaseRevisionFromObject(obj)
-	if err != nil || rev.Spec == nil {
-		return nil, 0, nil
+	if err != nil {
+		return nil, fmt.Errorf("revision %d of release %q: %w", last.Revision, rel.Name, err)
+	}
+	interrupted := last.Error == releaseInterruptedMessage ||
+		rev.Status != nil && rev.Status.Message == releaseInterruptedMessage
+	if !interrupted || rev.Spec == nil {
+		return nil, nil
 	}
 	keys := map[string]bool{}
 	for _, ref := range rev.Spec.Resources {
@@ -118,7 +155,7 @@ func attemptedResources(snap *state.StateSnapshot, rel *structs.Release) (map[st
 			keys[ref.Key()] = true
 		}
 	}
-	return keys, obj.CreateIndex, nil
+	return &releaseAttempt{keys: keys, from: obj.CreateIndex, to: obj.ModifyIndex}, nil
 }
 
 // unownedName is how the refusal of a take-over names a resource: "acl

@@ -12,6 +12,7 @@ import (
 	"github.com/shoenig/test/must"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/stream"
@@ -206,11 +207,17 @@ func TestReleaseApply_UnownedNotForOthers(t *testing.T) {
 		`namespace "dev" { object "rigger.norca.io/Release" { capabilities = ["read", "write"] } }`)
 	job := testReleaseJob("orphan")
 	job.Namespace = "default"
-	_, err := c.applyAs(devOnly.SecretID, "dev", "evil", &structs.ReleaseApplyRequest{
+	plan, err := c.applyAs(devOnly.SecretID, "dev", "evil", &structs.ReleaseApplyRequest{
 		Pack: &structs.ReleasePack{Name: "evil"}, DryRun: true,
 		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: job}},
 	})
 	must.NoError(t, err)
+	must.Len(t, 1, plan.Changes)
+	ch := plan.Changes[0]
+	must.Eq(t, structs.ReleaseResourceJob, ch.Type)
+	must.Eq(t, "", ch.Owner, must.Sprint("the plan told whether the job exists"))
+	must.StrContains(t, ch.Error, "Permission denied")
+	must.Eq(t, "the token may not read job", ch.NotChecked)
 	_, err = c.applyAs(devOnly.SecretID, "dev", "evil", &structs.ReleaseApplyRequest{
 		Pack:      &structs.ReleasePack{Name: "evil"},
 		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceJob, Job: job}},
@@ -220,8 +227,60 @@ func TestReleaseApply_UnownedNotForOthers(t *testing.T) {
 }
 
 // The resources an operation interrupted by a leader change made are the
-// release's: its next apply goes on without a take-over.
+// release's: its next apply goes on without a take-over. One of its
+// revision that it did not make, and that was made by hand after the
+// interruption, is no one's.
 func TestReleaseApply_InterruptedNotUnowned(t *testing.T) {
+	ci.Parallel(t)
+	c, during := newReleaseRaceTest(t, "default/intr", "namespace//intr-c")
+	pack := func(names ...string) []*structs.ReleaseResource {
+		out := []*structs.ReleaseResource{testReleaseVariable("one")}
+		for _, name := range names {
+			out = append(out, releaseNamespace(name, "v1"))
+		}
+		return out
+	}
+	_, err := c.apply("default", "intr", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "intr"}, Resources: pack(),
+	})
+	must.NoError(t, err)
+
+	// A leader change interrupts revision 2 after it made intr-b and before
+	// intr-c; the new leader marks the release and the revision failed, as
+	// failInterrupted does.
+	interrupt := func() { c.markInterrupted("default", "intr") }
+	during.Store(&interrupt)
+	_, err = c.apply("default", "intr", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "intr"}, Atomic: pointer.Of(false), Resources: pack("intr-b", "intr-c"),
+	})
+	must.ErrorContains(t, err, interruptedByLeaderChange)
+	c.srv.releases.failInterruptedRevision(c.get("default", "intr"))
+	must.Eq(t, interruptedByLeaderChange, c.revision("default", "intr", 2).Status.Message)
+	must.Eq(t, "v1", c.namespaceDescription("intr-b"))
+	must.Eq(t, "<none>", c.namespaceDescription("intr-c"))
+
+	// intr-c is made by hand after the interruption.
+	c.putNamespace(&structs.Namespace{Name: "intr-c", Description: "by hand"})
+	_, err = c.apply("default", "intr", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "intr"}, Resources: pack("intr-b", "intr-c"),
+	})
+	must.ErrorContains(t, err, "namespace intr-c exists and no release owns it; give --adopt to take it over")
+	must.StrNotContains(t, err.Error(), "intr-b")
+
+	_, err = c.apply("default", "intr", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "intr"}, Resources: pack("intr-b"),
+	})
+	must.NoError(t, err)
+	rel := c.get("default", "intr")
+	must.Eq(t, structs.ReleasePhaseDeployed, rel.Status.Phase)
+	must.SliceContainsFunc(t, rel.Status.Resources, "namespace//intr-b",
+		func(ref *structs.ReleaseResourceRef, key string) bool { return ref.Key() == key })
+}
+
+// An atomic operation that failed restored what it made: an object of its
+// revision made by hand after that is no one's, and the next apply takes it
+// over only when asked to.
+func TestReleaseApply_FailedAttemptNotExempt(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
 	defer cleanup()
@@ -231,28 +290,78 @@ func TestReleaseApply_InterruptedNotUnowned(t *testing.T) {
 	})
 	must.NoError(t, err)
 
-	// The second revision wrote the policy and was cut off before it
-	// recorded it: the status still has the first revision.
+	// Revision 2 makes the policy, fails on the job and is rolled back: the
+	// policy is deleted again.
+	bad := testReleaseJob("broken")
+	bad.TaskGroups[0].Tasks[0].Resources.CPU = -5
 	_, err = c.apply("default", "readers", &structs.ReleaseApplyRequest{
-		Pack:      &structs.ReleasePack{Name: "readers"},
-		Resources: []*structs.ReleaseResource{testReleaseVariable("one"), readerPolicy()},
+		Pack: &structs.ReleasePack{Name: "readers"}, Atomic: pointer.Of(true),
+		Resources: []*structs.ReleaseResource{testReleaseVariable("one"), readerPolicy(), {Type: structs.ReleaseResourceJob, Job: bad}},
 	})
+	must.ErrorContains(t, err, "rolled back to revision 1")
+	pol, err := c.srv.State().ACLPolicyByName(nil, "reader")
 	must.NoError(t, err)
-	obj, rel, err := releaseObject(mustSnapshot(t, c.srv), "default", "readers")
-	must.NoError(t, err)
-	rel.Status.Revision = 1
-	rel.Status.Phase = structs.ReleasePhaseFailed
-	rel.Status.Resources = slices.DeleteFunc(rel.Status.Resources, func(r *structs.ReleaseResourceRef) bool {
-		return r.Type == structs.ReleaseResourceACLPolicy
-	})
-	_, err = c.srv.releases.writeRelease(rel, obj.ModifyIndex)
-	must.NoError(t, err)
+	must.Nil(t, pol, must.Sprint("the rollback kept the policy"))
+	rel := c.get("default", "readers")
+	must.Eq(t, 2, rel.Spec.Revision)
+	must.Eq(t, 1, rel.Status.Revision)
 
-	_, err = c.apply("default", "readers", &structs.ReleaseApplyRequest{
-		Pack:      &structs.ReleasePack{Name: "readers"},
-		Resources: []*structs.ReleaseResource{testReleaseVariable("one"), readerPolicy()},
+	var generic structs.GenericResponse
+	must.NoError(t, c.srv.RPC("ACL.UpsertPolicies", &structs.ACLPolicyUpsertRequest{
+		Policies:     []*structs.ACLPolicy{readerPolicy().ACLPolicy},
+		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: c.token},
+	}, &generic))
+
+	for _, dryRun := range []bool{true, false} {
+		_, err = c.apply("default", "readers", &structs.ReleaseApplyRequest{
+			Pack: &structs.ReleasePack{Name: "readers"}, DryRun: dryRun,
+			Resources: []*structs.ReleaseResource{testReleaseVariable("one"), readerPolicy()},
+		})
+		must.ErrorContains(t, err, "acl policy reader exists and no release owns it; give --adopt to take it over",
+			must.Sprintf("dry run %v", dryRun))
+	}
+}
+
+// An object that belongs to another object (one a controller made) is
+// refused, with a take-over too: its owner's garbage collection deletes it.
+func TestReleaseApply_ControlledObjectRefused(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+
+	kind := &structs.ReleaseResource{Type: structs.ReleaseResourceObjectKind, ObjectKind: &structs.ObjectKind{
+		Group: "test.example.com", Kind: "Widget", Namespaced: true, Schema: testReleaseKindSchema,
+	}}
+	_, err := c.apply("default", "kinds", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "kinds"}, Resources: []*structs.ReleaseResource{kind},
 	})
 	must.NoError(t, err)
+	put := func(name string, owners ...*structs.ObjectOwnerReference) {
+		t.Helper()
+		var resp structs.CustomObjectWriteResponse
+		must.NoError(t, c.srv.RPC("CustomObject.Apply", &structs.CustomObjectApplyRequest{
+			Object: &structs.CustomObject{Group: "test.example.com", Kind: "Widget", Namespace: "default", Name: name,
+				Spec: map[string]any{"size": 2}, Owners: owners},
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: "default", AuthToken: c.token},
+		}, &resp))
+	}
+	put("parent")
+	put("child", &structs.ObjectOwnerReference{Kind: "test.example.com/Widget", Name: "parent"})
+
+	child := &structs.ReleaseResource{Type: structs.ReleaseResourceObject, Object: &structs.CustomObject{
+		Group: "test.example.com", Kind: "Widget", Namespace: "default", Name: "child", Spec: map[string]any{"size": 3},
+	}}
+	const refused = "test.example.com/Widget child belongs to object test.example.com/Widget/parent; a release cannot take it over"
+	for _, takeOver := range []bool{false, true} {
+		for _, dryRun := range []bool{true, false} {
+			_, err := c.apply("default", "children", &structs.ReleaseApplyRequest{
+				Pack: &structs.ReleasePack{Name: "children"}, DryRun: dryRun, TakeOwnership: takeOver,
+				Resources: []*structs.ReleaseResource{child},
+			})
+			must.ErrorContains(t, err, refused, must.Sprintf("take-over %v, dry run %v", takeOver, dryRun))
+		}
+	}
+	must.Nil(t, c.get("default", "children"))
 }
 
 // mustSnapshot returns a snapshot of the state of srv.
