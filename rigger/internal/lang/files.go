@@ -168,20 +168,30 @@ func classifyTop(name string) (FileKind, ResourceType, string) {
 		return FileDoc, ResourceType{}, ""
 	}
 
-	base, ok := strings.CutSuffix(name, ".hcl")
-	if !ok {
-		return FileUnknown, ResourceType{}, ""
-	}
-
-	stem, ext, found := strings.CutLast(base, ".")
-	if !found {
-		return FileUnknown, ResourceType{}, ""
-	}
-
-	rt, known := resourceTypes[ext]
+	rt, stem, known := resourceFile(name)
 	if !known || !resourceName.MatchString(stem) {
 		return FileUnknown, ResourceType{}, ""
 	}
 
 	return FileResource, rt, stem
+}
+
+// resourceFile splits the name of a file into the type of resource its
+// extension names and the part before the extension, the name of the
+// resource; known is false for a name whose extension names no kind. The
+// name before it is not checked (resourceName).
+func resourceFile(name string) (rt ResourceType, stem string, known bool) {
+	base, ok := strings.CutSuffix(name, ".hcl")
+	if !ok {
+		return ResourceType{}, "", false
+	}
+
+	stem, ext, found := strings.CutLast(base, ".")
+	if !found {
+		return ResourceType{}, "", false
+	}
+
+	rt, known = resourceTypes[ext]
+
+	return rt, stem, known
 }

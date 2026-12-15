@@ -194,7 +194,7 @@ func EncodeStackResult(res *eval.StackResult) (*StackResponse, error) {
 
 		w := Release{
 			Block: rr.Release.Name, Name: rr.Name, Enabled: rr.Enabled, Namespace: rr.Namespace,
-			Values: values, Vars: vars, Result: result, DependsOn: rr.DependsOn, Pending: rr.Pending,
+			Values: values, Vars: vars, Result: result, DependsOn: rr.DependsOn, Pending: rr.Pending, Plain: rr.Release.Plain,
 		}
 		if rr.Part != nil {
 			w.Part = rr.Part.Name
@@ -220,7 +220,7 @@ func (r *StackResponse) Decode(s *lang.Stack) (*eval.StackResult, error) {
 	out := &eval.StackResult{Generated: r.Used, Missing: r.Missing, Namespaces: r.Namespaces}
 
 	for _, w := range r.Releases {
-		part, block, err := findRelease(s, w.Part, w.Block)
+		part, block, err := findRelease(s, w.Part, w.Block, w.Plain)
 		if err != nil {
 			return nil, err
 		}
@@ -258,31 +258,46 @@ func (r *StackResponse) Decode(s *lang.Stack) (*eval.StackResult, error) {
 }
 
 // findRelease is the block of a release of s, or of one of its parts with
-// that part.
-func findRelease(s *lang.Stack, partName, name string) (*lang.StackPart, *lang.StackRelease, error) {
-	var part *lang.StackPart
+// that part; with plain, the release of the plain files of s or of the part.
+func findRelease(s *lang.Stack, partName, name string, plain bool) (*lang.StackPart, *lang.StackRelease, error) {
+	part, stack := partOf(s, partName)
 
-	releases := s.Releases
-
-	if partName != "" {
-		releases = nil
-
-		for _, p := range s.Parts {
-			if p.Name == partName && p.Stack != nil {
-				part, releases = p, p.Stack.Releases
+	switch {
+	case stack == nil:
+	case plain && stack.Plain != nil:
+		return part, stack.Plain, nil
+	case !plain:
+		for _, r := range stack.Releases {
+			if r.Name == name {
+				return part, r, nil
 			}
 		}
 	}
 
-	for _, r := range releases {
-		if r.Name == name {
-			return part, r, nil
-		}
-	}
-
-	if partName != "" {
+	switch {
+	case plain && partName != "":
+		name = "of the plain files of the part " + partName
+	case plain:
+		name = "of the plain files"
+	case partName != "":
 		name = partName + "-" + name
 	}
 
 	return nil, nil, fmt.Errorf("the child evaluated a release %s the stack does not have", name)
+}
+
+// partOf is the part of s of a name and its stack; no part and s for an
+// empty name, and nothing for a part s does not have or has not loaded.
+func partOf(s *lang.Stack, partName string) (*lang.StackPart, *lang.Stack) {
+	if partName == "" {
+		return nil, s
+	}
+
+	for _, p := range s.Parts {
+		if p.Name == partName && p.Stack != nil {
+			return p, p.Stack
+		}
+	}
+
+	return nil, nil
 }

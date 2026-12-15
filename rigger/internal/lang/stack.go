@@ -39,6 +39,18 @@ type Stack struct {
 	// Parts are the stack blocks of stack.hcl: published stacks taken as
 	// parts (design 7.5).
 	Parts []*StackPart
+	// Files are the plain files of the stack directory itself: job and
+	// resource files of the kinds a module holds, one object each, named by
+	// its file, in the order of their paths.
+	Files []*ResourceFile
+	// Plain is the release of Files, which has no block in stack.hcl; nil
+	// for a stack without plain files.
+	Plain *StackRelease
+	// PartName is the label of the part a view of the stack is evaluated as:
+	// the evaluation of a stack sets it on its view of each part, whose
+	// stack two parts of one source share. Empty for a stack evaluated as
+	// itself.
+	PartName string
 	// Secrets are the secret blocks of secrets.hcl.
 	Secrets []*hcl.Block
 	// ValueFiles are the paths of the value files the stack is validated
@@ -115,14 +127,18 @@ type StackRelease struct {
 	// keys of them the trust of the stack took.
 	Signatures []sign.Signature
 	Signers    []string
+	// Plain is set for the release of the plain files of a stack
+	// (Stack.Plain): it has no block of stack.hcl, Block is that of its
+	// first file, and its name is the evaluation's, not Name.
+	Plain bool
 }
 
 // StackPart is a stack block of a stack: a published stack of a registry,
 // or a stack of a local directory (./...), taken as a part. Its releases
-// are named <part>-<release>; the modules of the stack read its outputs as
-// stack.<part>.<output>. A part has no parts of its own. A local part is
-// loaded with the stack from the same root: Address and Locked are nil, and
-// it takes only local modules.
+// are named <part>-<release>, that of its plain files <part>; the modules of
+// the stack read its outputs as stack.<part>.<output>. A part has no parts
+// of its own. A local part is loaded with the stack from the same root:
+// Address and Locked are nil, and it takes only local modules.
 type StackPart struct {
 	// Name is the label.
 	Name    string
@@ -227,6 +243,7 @@ func loadStack(ctx context.Context, root fs.FS, dir string, limits Limits, part 
 	}
 
 	s.Vars.Metadata.Name = s.Rigger.Name
+	s.Plain = s.plainRelease()
 
 	// Before any is loaded or fetched: the modules of sources come later,
 	// one fetch for each.
@@ -418,7 +435,8 @@ func unknownStackFile(p string) hcl.Diagnostics {
 	return hcl.Diagnostics{{
 		Severity: hcl.DiagError, Summary: "Unknown file",
 		Detail: p + " is not a file a stack may have: stack.hcl, variables.hcl, locals.hcl, outputs.hcl, secrets.hcl, " +
-			"metadata.hcl, " + LockFile + ", values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
+			"metadata.hcl, " + LockFile + ", plain job and resource files (such as worker.norca.hcl and reader.acl.hcl), " +
+			"values/*.vars.hcl, examples/*.vars.hcl, the documentation (README.md, other *.md, " +
 			"CHANGELOG.md, LICENSE, NOTICE, icon.png) and the directories modules/, parts/, vendor/, keys/, examples/, files/ and regions/.",
 	}}
 }
@@ -539,7 +557,7 @@ func (s *Stack) decodeFile(p string, src []byte, file *hcl.File) hcl.Diagnostics
 	case "metadata.hcl":
 		return s.decodeMetadata(file)
 	default:
-		return append(diags, unknownStackFile(p)...)
+		return append(diags, s.decodePlain(p, file)...)
 	}
 }
 

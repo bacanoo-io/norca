@@ -115,6 +115,9 @@ type Release struct {
 	Result    *Result  `json:"result,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
 	Pending   bool     `json:"pending,omitempty"`
+	// Plain is set for the release of the plain files of the stack, or of
+	// the part, which has no block.
+	Plain bool `json:"plain,omitempty"`
 }
 
 // Secret is a secret of secrets.hcl, of the namespace of the stack or of

@@ -97,6 +97,9 @@ type stackRun struct {
 	twice hcl.Diagnostics
 	// prefix goes before the names of the releases: <part>- for a part.
 	prefix string
+	// plain is the name of the release of the plain files of the stack
+	// (StackPlainRelease); empty for a stack without plain files.
+	plain string
 	// partReleases are the names of the releases of each part evaluated.
 	partReleases map[string][]string
 	// all are the locals, releases and parts of the stack by key.
@@ -125,7 +128,8 @@ func EvaluateStack(ctx context.Context, s *lang.Stack, vars cty.Value, generated
 
 // StackReleaseOrder returns the names of the releases of a stack in the
 // order an apply installs them, each after those it reads or names in
-// depends_on, the releases of a part (<part>-<name>) where the part is. It
+// depends_on, the releases of a part (<part>-<name>) where the part is. The
+// release of the plain files of a stack or a part comes first in it. It
 // evaluates nothing: the order comes from the references of the blocks, as
 // EvaluateStack takes it. A part whose stack was not fetched contributes
 // nothing.
@@ -134,7 +138,7 @@ func StackReleaseOrder(s *lang.Stack) ([]string, hcl.Diagnostics) {
 }
 
 func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics) {
-	r := &stackRun{stack: s, prefix: prefix}
+	r := &stackRun{stack: s, prefix: prefix, plain: plainName(s)}
 
 	nodes, diags := r.nodes()
 	if diags.HasErrors() {
@@ -148,6 +152,10 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 
 	var out []string
 
+	if r.plain != "" {
+		out = append(out, r.plain)
+	}
+
 	for _, key := range order {
 		n := nodes[key]
 
@@ -155,7 +163,7 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 		case n.release != nil:
 			out = append(out, prefix+n.release.Name)
 		case n.part != nil && n.part.Stack != nil:
-			inner, moreDiags := stackReleaseOrder(n.part.Stack, prefix+n.part.Name+"-")
+			inner, moreDiags := stackReleaseOrder(partView(n.part), prefix+n.part.Name+"-")
 			if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 				return nil, diags
 			}
@@ -167,10 +175,37 @@ func stackReleaseOrder(s *lang.Stack, prefix string) ([]string, hcl.Diagnostics)
 	return out, diags
 }
 
+// StackPlainRelease is the name of the release of the plain files of a
+// stack (lang.Stack.Files): the name of the stack, or the label of the part
+// a view of the stack is evaluated as (lang.Stack.PartName).
+func StackPlainRelease(s *lang.Stack) string {
+	return or(s.PartName, s.Rigger.Name)
+}
+
+// plainName is the name of the release of the plain files of a stack;
+// empty for a stack without plain files.
+func plainName(s *lang.Stack) string {
+	if s.Plain == nil {
+		return ""
+	}
+
+	return StackPlainRelease(s)
+}
+
+// partView is the stack of a part as the part: its plain files form the
+// release named after the part. The stack itself may be that of another
+// part of the same source too.
+func partView(p *lang.StackPart) *lang.Stack {
+	view := *p.Stack
+	view.PartName = p.Name
+
+	return &view
+}
+
 func newStackRun(b *budget, s *lang.Stack, vars cty.Value, generated Generated, cfg Config, prefix string) *stackRun {
 	return &stackRun{
 		budget: b, stack: s, cfg: cfg, generated: generated, res: &StackResult{Namespaces: map[string]string{}}, used: map[string]generatedUse{},
-		prefix: prefix, partReleases: map[string][]string{},
+		prefix: prefix, plain: plainName(s), partReleases: map[string][]string{},
 		base: &hcl.EvalContext{
 			Variables: map[string]cty.Value{
 				varRoot:    vars,
@@ -309,24 +344,73 @@ func (r *stackRun) nodes() (map[string]*node, hcl.Diagnostics) {
 	}
 
 	for _, rel := range r.stack.Releases {
-		diags = append(diags, unknownDependencies(nodes, rel.DependsOn, rel.DependsOnParts, rel.Block.DefRange)...)
+		diags = append(diags, unknownDependencies(nodes, rel.DependsOn, rel.DependsOnParts, rel.Block.DefRange, r.plain)...)
 	}
 
 	for _, p := range r.stack.Parts {
-		diags = append(diags, unknownDependencies(nodes, p.DependsOn, p.DependsOnParts, p.Block.DefRange)...)
+		diags = append(diags, unknownDependencies(nodes, p.DependsOn, p.DependsOnParts, p.Block.DefRange, r.plain)...)
 	}
 
-	return nodes, diags
+	return nodes, append(diags, r.plainTaken()...)
+}
+
+// plainTaken are the errors of a module or a part named like the release of
+// the plain files of the stack, and of a module named like that of a part:
+// the two would be one release (ruling R-a of the fleet plan).
+func (r *stackRun) plainTaken() hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	taken := func(what, name, whose, release string, rng hcl.Range) {
+		diags = append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError, Summary: "Release name taken",
+			Detail:  fmt.Sprintf("%s %q: the plain files of the %s form the release %q; rename the %s", what, name, whose, release, what),
+			Subject: rng.Ptr(),
+		})
+	}
+
+	for _, rel := range r.stack.Releases {
+		if r.plain != "" && r.prefix+rel.Name == r.plain {
+			taken(moduleRoot, rel.Name, "stack", r.plain, rel.Block.LabelRanges[0])
+		}
+
+		for _, p := range r.stack.Parts {
+			if p.Stack != nil && p.Stack.Plain != nil && r.prefix+rel.Name == p.Name {
+				taken(moduleRoot, rel.Name, "part", p.Name, rel.Block.LabelRanges[0])
+			}
+		}
+	}
+
+	for _, p := range r.stack.Parts {
+		if r.plain != "" && p.Name == r.plain {
+			taken("part", p.Name, "stack", r.plain, p.Block.LabelRanges[0])
+		}
+	}
+
+	return diags
+}
+
+// dependsOn are the names of the releases a release or a part names in
+// depends_on.
+func (n *node) dependsOn() []string {
+	switch {
+	case n.release != nil:
+		return n.release.DependsOn
+	case n.part != nil:
+		return n.part.DependsOn
+	}
+
+	return nil
 }
 
 // unknownDependencies are the errors of the names in a depends_on that the
-// stack does not have.
-func unknownDependencies(nodes map[string]*node, releases, parts []string, rng hcl.Range) hcl.Diagnostics {
+// stack does not have. plain is the name of the release of the plain files
+// of the stack, which depends_on may name as a module.
+func unknownDependencies(nodes map[string]*node, releases, parts []string, rng hcl.Range, plain string) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	unknown := func(root, summary string, names []string) {
 		for _, name := range names {
-			if _, ok := nodes[root+"."+name]; ok {
+			if _, ok := nodes[root+"."+name]; ok || (root == moduleRoot && plain != "" && name == plain) {
 				continue
 			}
 
@@ -359,6 +443,9 @@ func (r *stackRun) values() hcl.Diagnostics {
 	}
 
 	r.all = nodes
+
+	// The plain files read nothing of the stack: their release comes first.
+	diags = append(diags, r.plainRelease()...)
 
 	locals, modules, parts := newLocalScope(), map[string]cty.Value{}, map[string]cty.Value{}
 
@@ -465,6 +552,11 @@ func (r *stackRun) dependencies(n *node) []string {
 
 	walk(n.key)
 
+	// The release of the plain files is no node: a depends_on names it.
+	if _, isNode := r.all[moduleRoot+"."+r.plain]; r.plain != "" && !isNode && slices.Contains(n.dependsOn(), r.plain) {
+		deps = append(deps, r.plain)
+	}
+
 	slices.Sort(deps)
 
 	return slices.Compact(deps)
@@ -516,11 +608,11 @@ func (r *stackRun) part(n *node) (cty.Value, hcl.Diagnostics) {
 		return cty.DynamicVal, diags
 	}
 
-	view := *p.Stack
+	view := partView(p)
 	view.Rigger.Name, view.Rigger.Region = r.stack.Rigger.Name, StackRegion(r.stack)
 	view.Rigger.Namespace = partNamespace(r.stack, p)
 
-	sub := newStackRun(r.budget, &view, vars, func(namespace, name string) (string, bool) {
+	sub := newStackRun(r.budget, view, vars, func(namespace, name string) (string, bool) {
 		return r.generated(namespace, p.Name+"-"+name)
 	}, r.cfg, r.prefix+p.Name+"-")
 
@@ -585,6 +677,37 @@ func (r *stackRun) use(name string, u generatedUse) {
 	}
 
 	r.twice = append(r.twice, d)
+}
+
+// plainRelease evaluates the release of the plain files of the stack
+// (lang.Stack.Plain), named StackPlainRelease: its module, without
+// variables, in the namespace of the stack and its region.
+func (r *stackRun) plainRelease() hcl.Diagnostics {
+	rel := r.stack.Plain
+	if rel == nil {
+		return nil
+	}
+
+	if over, stop := r.budget.stopped(nil, rel.Block.DefRange.Ptr()); stop {
+		return over
+	}
+
+	rr := &ReleaseResult{Release: rel, Name: r.plain, Enabled: true, Namespace: StackNamespace(r.stack), Values: cty.EmptyObjectVal}
+	r.res.Releases = append(r.res.Releases, rr)
+
+	vars, diags := variables(r.budget, rel.Module, map[string]Input{})
+	rr.Vars = vars
+
+	if diags.HasErrors() {
+		return diags
+	}
+
+	facts := Facts{Release: rr.Name, Namespace: rr.Namespace, Region: StackRegion(r.stack), ModuleName: rel.Module.Metadata.Name}
+
+	res, moreDiags := evaluate(r.budget, rel.Module, vars, facts, r.cfg)
+	rr.Result = res
+
+	return append(diags, moreDiags...)
 }
 
 // release evaluates a release of the stack, its module with the values the
