@@ -135,8 +135,8 @@ func TestRun_StackValidate_EnvVar(t *testing.T) {
 
 // A plan shows what the servers say of a release: their warnings, the
 // namespace of a resource outside that of the release, the release a
-// resource is taken from, what the apply takes over, and why they would
-// refuse a change.
+// resource is taken from, a resource no release owns, what the apply takes
+// over, and why they would refuse a change.
 func TestWritePlan_ServerNotes(t *testing.T) {
 	t.Parallel()
 
@@ -148,6 +148,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 			{Kind: resource.KindJob, Namespace: "data", Name: "db", Action: host.ActionUpdate, Owner: "data/old-db"},
 			{Kind: resource.KindJob, Namespace: appsNamespace, Name: riggerRelease, Action: host.ActionCreate, Error: permissionDenied},
 			{Kind: resource.KindACLPolicy, Name: "db-read", Action: host.ActionCreate, NotChecked: "the token may not write acl-policy"},
+			{Kind: resource.KindACLPolicy, Name: "reader", Action: host.ActionUpdate, Owner: host.Unowned},
 		},
 	}}}
 
@@ -163,6 +164,7 @@ func TestWritePlan_ServerNotes(t *testing.T) {
 		"job web: create",
 		"refused: Permission denied",
 		"not checked: the token may not write acl-policy",
+		"reader: update (exists and no release owns it: taken over with --adopt)",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("the plan does not say %q:\n%s", want, out.String())

@@ -405,6 +405,24 @@ export function stackOfSource(registries, source) {
   return null;
 }
 
+// The owner the servers give a resource that exists and that no release
+// owns (host.Unowned of Rigger).
+export const RIGGER_UNOWNED = '(no release)';
+
+// What the plan of a release takes over that is not the release's: the
+// resources of another release and those that exist and no release owns,
+// each taken over only with adopt.
+export function riggerTakenResources(plan) {
+  const release = `${plan?.release?.namespace}/${plan?.release?.name}`;
+  return (plan?.changes || [])
+    .filter((c) => c.owner)
+    .map((c) =>
+      c.owner === RIGGER_UNOWNED
+        ? `${c.kind} ${c.name} of ${release} exists and no release owns it: the apply takes it over only with adopt`
+        : `${c.kind} ${c.name} of ${release} belongs to release ${c.owner}: the apply takes it over only with adopt`
+    );
+}
+
 /**
  * The backend of the form of a published stack of a registry: the form of
  * its variables, a plan of its releases, and an apply that starts an
@@ -466,6 +484,7 @@ export function riggerStackBackend({ token, registry, stack }) {
               (p) =>
                 `${p.release?.namespace}/${p.release?.name} belongs to ${p.takes_over}: the apply takes it over only with adopt`
             ),
+          ...releases.flatMap((p) => riggerTakenResources(p)),
         ],
       };
     },

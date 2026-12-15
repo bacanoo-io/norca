@@ -31,8 +31,9 @@ type ApplyOptions struct {
 	// (ReleasePlan.TakesOver): those another package manager applied or
 	// another stack owns, and the resources of a release that the plan shows
 	// as another release's (host.Change.Owner), as after a release renamed
-	// in a stack (host.ApplyRequest.Adopt). A release whose plan shows
-	// neither is applied without it.
+	// in a stack (host.ApplyRequest.Adopt), or as no release's
+	// (host.Unowned), as an object made by hand. A release whose plan shows
+	// none of these is applied without it.
 	Adopt bool
 }
 
@@ -76,8 +77,8 @@ func (p *StackPlan) CheckRefused() error {
 	return nil
 }
 
-// ErrAdoptNeeded is the error of an apply that would take over a release
-// and was not asked to.
+// ErrAdoptNeeded is the error of an apply that would take over a release,
+// or a resource of another release or of no release, and was not asked to.
 var ErrAdoptNeeded = errors.New("it is taken over only when asked to (adopt; the flag --adopt)")
 
 // CheckAdopt returns the error of an apply of the plan without Adopt
@@ -108,12 +109,18 @@ func (rp *ReleasePlan) checkAdopt(adopt bool) error {
 }
 
 // takenResources are the resources of the plan another release owns, as
-// "<kind> <name> of release <owner>": an apply takes them over (Adopt).
+// "<kind> <name> of release <owner>", and those that exist and no release
+// owns (host.Unowned), as "<kind> <name>, which exists and no release owns":
+// an apply takes them over (Adopt).
 func (rp *ReleasePlan) takenResources() []string {
 	var out []string
 
 	for _, c := range rp.Changes {
-		if c.Owner != "" {
+		switch c.Owner {
+		case "":
+		case host.Unowned:
+			out = append(out, fmt.Sprintf("%s %s, which exists and no release owns", c.Kind, c.Name))
+		default:
 			out = append(out, fmt.Sprintf("%s %s of release %s", c.Kind, c.Name, c.Owner))
 		}
 	}

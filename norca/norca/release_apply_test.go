@@ -180,8 +180,9 @@ func TestRelease_NamespaceWrittenWithItsQuota(t *testing.T) {
 			watch.see(c.srv)
 			_, existed := watch.seen()
 
+			// Some cases take over what was made by hand.
 			_, err := c.apply("default", "aw", &structs.ReleaseApplyRequest{
-				Pack: &structs.ReleasePack{Name: "aw"}, Atomic: pointer.Of(false),
+				Pack: &structs.ReleasePack{Name: "aw"}, Atomic: pointer.Of(false), TakeOwnership: true,
 				Resources: append(slices.Clone(tc.resources), releaseVariable("aw/after", "v1")),
 			})
 			must.NoError(t, err)

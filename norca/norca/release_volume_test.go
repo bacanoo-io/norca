@@ -231,8 +231,9 @@ func TestRelease_VolumeSecrets(t *testing.T) {
 	must.ErrorContains(t, err, "not a volume of the module")
 }
 
-// A volume registered already becomes the release's, updated in place; one
-// another release owns is not taken unless the request takes it over.
+// A volume registered already becomes the release's when the request takes
+// it over, updated in place, and the apply is refused without; one another
+// release owns is not taken unless the request takes it over either.
 func TestRelease_VolumeAdoptedAndOwned(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
@@ -243,8 +244,13 @@ func TestRelease_VolumeAdoptedAndOwned(t *testing.T) {
 	c.registerVolume(byHand)
 	created := c.volume("data").CreateIndex
 
+	_, err := c.apply("default", "first", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "vol"}, Resources: []*structs.ReleaseResource{testReleaseVolume("data", "/a")},
+	})
+	must.ErrorContains(t, err, "volume data in namespace default exists and no release owns it")
 	resp, err := c.apply("default", "first", &structs.ReleaseApplyRequest{
 		Pack: &structs.ReleasePack{Name: "vol"}, Resources: []*structs.ReleaseResource{testReleaseVolume("data", "/a")},
+		TakeOwnership: true,
 	})
 	must.NoError(t, err)
 	must.Eq(t, map[string]string{"volume data": structs.ReleaseChangeUpdate}, changeActions(resp))

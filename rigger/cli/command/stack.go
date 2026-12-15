@@ -687,7 +687,12 @@ func writeChanges(w io.Writer, r rigger.ReleasePlan) {
 		}
 
 		action := string(c.Action)
-		if c.Owner != "" {
+
+		switch c.Owner {
+		case "":
+		case host.Unowned:
+			action += " (exists and no release owns it: taken over with --adopt)"
+		default:
 			action += " (taken over from release " + c.Owner + ", with --adopt)"
 		}
 

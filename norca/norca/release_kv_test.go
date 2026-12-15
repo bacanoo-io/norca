@@ -255,11 +255,17 @@ func TestRelease_KVEntry(t *testing.T) {
 			must.SliceEmpty(t, c.drift("default", "kv").Resources)
 
 			// Created only: a key that exists keeps its value and becomes the
-			// release's; its changes and its deletion are no drift.
+			// release's when it takes the key over; its changes and its
+			// deletion are no drift.
 			c.kvSet(backend, "feature/flag", "off")
 			flag := testKVEntry("feature/flag", "on")
 			flag.KVEntry.CreateOnly = true
-			resp, err = c.kvApply(c.token, "kv", false, testKVEntry("app/config.json", "v2"), flag)
+			_, err = c.kvApply(c.token, "kv", false, testKVEntry("app/config.json", "v2"), flag)
+			must.ErrorContains(t, err, "no release owns it")
+			resp, err = c.applyAs(c.token, "default", "kv", &structs.ReleaseApplyRequest{
+				Pack: &structs.ReleasePack{Name: "kv"}, TakeOwnership: true,
+				Resources: []*structs.ReleaseResource{testKVEntry("app/config.json", "v2"), flag},
+			})
 			must.NoError(t, err)
 			must.Eq(t, structs.ReleaseChangeUnchanged, changeActions(resp)["kv-entry consul/kv/feature/flag"])
 			must.Eq(t, "off", c.kvValues()["feature/flag"])

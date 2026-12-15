@@ -588,9 +588,10 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	}
 	op.warnings = append(op.warnings, warnings...)
 
-	// Ownership: resources of other releases can only be taken over
-	// explicitly, resources of tenants never, and resources another
-	// release operation or a pass over a tenant is writing now not at all.
+	// Ownership: resources of other releases and resources that exist and
+	// no release owns can only be taken over explicitly, resources of
+	// tenants never, and resources another release operation or a pass over
+	// a tenant is writing now not at all.
 	// The operation claims the resources it writes first and reads their
 	// owners from the state as it is after that, not from the snapshot of
 	// its start: an owner that recorded its resources since then held their
@@ -660,6 +661,17 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	if err := m.checkKVEntries(ownerSnap, aclObj, rel, resources); err != nil {
 		return err
 	}
+	// Resources that exist and no release owns, after the keys of the
+	// Consul KV are checked: a key kept in Variables and its Variable are
+	// one object, which checkKVEntries says of. A record-only apply adopts
+	// what exists: that is what it is asked for.
+	unowned, err := m.unownedResources(ownerSnap, aclObj, rel, resources, owners, tenants)
+	if err != nil {
+		return err
+	}
+	if len(unowned) > 0 && !in.takeOwnership && !in.recordOnly {
+		return unownedConflict(unowned)
+	}
 	op.taken = taken
 
 	// Resources of the deployed revision that are no longer in the pack are
@@ -680,7 +692,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	sortRefsForDeletion(removed)
 
 	if in.dryRun {
-		changes, err := op.plan(snap, resources, removed, taken, ownedKeys, in.writeOnly)
+		changes, err := op.plan(snap, resources, removed, planOwners(taken, unowned), ownedKeys, in.writeOnly)
 		if err != nil {
 			return err
 		}
@@ -885,6 +897,7 @@ func (m *releaseManager) runApply(op *releaseOp, in *applyInput, reply *structs.
 	if len(taken) > 0 {
 		m.releaseTakenResources(op, taken)
 	}
+	m.recordAdoption(op, taken, unowned)
 	m.pruneRevisions(op, rel)
 
 	m.recordEvent(op.namespace, op.name, structs.ObjectEventTypeNormal, "Deployed",
@@ -1467,7 +1480,8 @@ func namespaceComesWithRelease(snap *state.StateSnapshot, resources []*structs.R
 
 // plan computes the changes an apply would make, without writing. An auth
 // method and a volume are compared with the secrets of the request
-// (writeOnly).
+// (writeOnly). taken are the owners of the resources the apply takes over
+// (planOwners).
 func (op *releaseOp) plan(snap *state.StateSnapshot, resources []*structs.ReleaseResource,
 	removed []*structs.ReleaseResourceRef, taken map[string]string, owned map[string]bool,
 	writeOnly *writeOnlySecrets) ([]*structs.ReleaseResourceChange, error) {

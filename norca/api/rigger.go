@@ -307,7 +307,15 @@ type RiggerChange struct {
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
 	Action    string `json:"action"`
+	// Owner is the release ("<namespace>/<name>") the apply takes the
+	// resource over from, or RiggerUnowned for a resource that exists and
+	// that no release owns: either is taken over only with Adopt.
+	Owner string `json:"owner,omitempty"`
 }
+
+// RiggerUnowned is the Owner of a change of a resource that exists and that
+// no release owns.
+const RiggerUnowned = "(no release)"
 
 // RiggerModuleOrigin is where a module of a registry came from and what
 // verified it.

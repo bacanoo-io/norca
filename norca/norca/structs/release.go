@@ -1512,6 +1512,13 @@ const (
 	ReleaseChangeAdopt     = "adopt"
 )
 
+// ReleaseOwnerNone is the owner of a planned change
+// (ReleaseResourceChange.Owner) of a resource that exists and that no
+// release and no tenant owns, and that Norca did not make itself: an apply
+// takes it over only when asked to (TakeOwnership), as one of another
+// release.
+const ReleaseOwnerNone = "(no release)"
+
 // ReleaseResourceChange is a planned or performed change of a resource.
 type ReleaseResourceChange struct {
 	Type      string
@@ -1521,7 +1528,8 @@ type ReleaseResourceChange struct {
 	Hook      string
 
 	// Owner is the release that owns the resource now ("namespace/name"),
-	// if another one.
+	// if another one, or ReleaseOwnerNone for a resource that exists and
+	// that no release owns.
 	Owner string
 
 	// JobDiff is the diff of a job, for dry runs.

@@ -315,6 +315,15 @@ func TestTenant_Releases(t *testing.T) {
 		TakeOwnership: true,
 	})
 	must.ErrorContains(t, err, `belongs to the tenant "t-own"`)
+	// Without a take-over too: a tenant's namespace is no unowned one.
+	_, err = rc.apply("default", "grab", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "grab"},
+		Resources: []*structs.ReleaseResource{
+			{Type: structs.ReleaseResourceNamespace, Namespace: &structs.Namespace{Name: "own-ns"}},
+		},
+	})
+	must.ErrorContains(t, err, `belongs to the tenant "t-own"`)
+	must.StrNotContains(t, err.Error(), "no release owns it")
 }
 
 func TestTenant_WriteChecks(t *testing.T) {

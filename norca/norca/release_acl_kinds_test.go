@@ -525,8 +525,9 @@ func TestRelease_ACLAuthMethodSecretWithoutMethod(t *testing.T) {
 	must.Nil(t, c.aclAuthMethod("sso-jwt"))
 }
 
-// A role and a binding rule that exist already become the release's, as a
-// namespace or a policy does: the release updates them in place.
+// A role and a binding rule that exist already become the release's when
+// it takes them over, as a namespace or a policy does: the release updates
+// them in place. Without the take-over the apply is refused.
 func TestRelease_ACLKindsAdopted(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
@@ -543,8 +544,12 @@ func TestRelease_ACLKindsAdopted(t *testing.T) {
 		Description: "by hand", AuthMethod: "sso-jwt", Selector: testACLSelector, BindType: "role", BindName: "sso-ops",
 	})
 
-	resp, err := c.apply("default", "sso", &structs.ReleaseApplyRequest{
+	_, err := c.apply("default", "sso", &structs.ReleaseApplyRequest{
 		Pack: &structs.ReleasePack{Name: "sso"}, Resources: testACLPack("v1", testACLSelector),
+	})
+	must.ErrorContains(t, err, "acl role sso-ops exists and no release owns it")
+	resp, err := c.apply("default", "sso", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "sso"}, Resources: testACLPack("v1", testACLSelector), TakeOwnership: true,
 	})
 	must.NoError(t, err)
 	ruleName := testBindingRuleName("sso-jwt", "role", "sso-ops", testACLSelector)

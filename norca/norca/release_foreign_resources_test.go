@@ -182,9 +182,10 @@ func TestRelease_ForeignResourcesAreNotRecorded(t *testing.T) {
 		must.Eq(t, before, f.index(t, res), must.Sprint(name))
 	}
 
-	// The resources are still free for a release that may write them.
+	// The resources are still free for a release that may write them and
+	// takes them over.
 	_, err := c.apply("b", "legit", &structs.ReleaseApplyRequest{
-		Pack: &structs.ReleasePack{Name: "legit"}, Resources: []*structs.ReleaseResource{f.job("victim")},
+		Pack: &structs.ReleasePack{Name: "legit"}, Resources: []*structs.ReleaseResource{f.job("victim")}, TakeOwnership: true,
 	})
 	must.NoError(t, err)
 	must.Eq(t, []string{`job "victim" (namespace "b")`}, recorded(c.get("b", "legit")))
@@ -229,9 +230,11 @@ func TestRelease_UnchangedNeedsTheCallersRights(t *testing.T) {
 	store := c.srv.State()
 	team := mock.CreatePolicyAndToken(t, store, 1000, "team-a", releaseTenantA)
 
+	// Every apply takes over what exists: what is checked is the right of
+	// the caller.
 	apply := func(token, release string, resources ...*structs.ReleaseResource) (*structs.ReleaseApplyResponse, error) {
 		return c.applyAs(token, "a", release, &structs.ReleaseApplyRequest{
-			Pack: &structs.ReleasePack{Name: "p"}, Atomic: pointer.Of(false), Resources: resources,
+			Pack: &structs.ReleasePack{Name: "p"}, Atomic: pointer.Of(false), Resources: resources, TakeOwnership: true,
 		})
 	}
 
@@ -303,7 +306,7 @@ func TestRelease_FailedApplyRecordsWhatItApplied(t *testing.T) {
 	team := mock.CreatePolicyAndToken(t, store, 1000, "team-a", releaseTenantA)
 
 	// The team's own jobs "h2-bad" and "h3-never" exist already, of no
-	// release.
+	// release: the apply takes them over.
 	// They are registered through Raft: a create index ahead of the Raft
 	// index would read as a job created after the release recorded it.
 	for _, id := range []string{"h2-bad", "h3-never"} {
@@ -330,7 +333,7 @@ func TestRelease_FailedApplyRecordsWhatItApplied(t *testing.T) {
 	}
 	apply := func(resources []*structs.ReleaseResource) (*structs.ReleaseApplyResponse, error) {
 		return c.applyAs(team.SecretID, "a", "half", &structs.ReleaseApplyRequest{
-			Pack: &structs.ReleasePack{Name: "half"}, Atomic: pointer.Of(false), Resources: resources,
+			Pack: &structs.ReleasePack{Name: "half"}, Atomic: pointer.Of(false), Resources: resources, TakeOwnership: true,
 		})
 	}
 

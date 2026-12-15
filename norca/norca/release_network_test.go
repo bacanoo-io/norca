@@ -198,8 +198,9 @@ func TestRelease_ServiceIntentionKeyChange(t *testing.T) {
 	must.NotNil(t, c.intention("api"))
 }
 
-// What exists already becomes the release's, updated in place; what
-// another release owns is not taken unless the request takes it over.
+// What exists already becomes the release's when the request takes it
+// over, updated in place, and the apply is refused without; what another
+// release owns is not taken unless the request takes it over either.
 func TestRelease_NetworkKindsAdoptedAndOwned(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
@@ -218,7 +219,9 @@ func TestRelease_NetworkKindsAdoptedAndOwned(t *testing.T) {
 	})
 	created := c.networkPolicy("db-from-web").CreateIndex
 
-	resp, err := c.apply("default", "first", &structs.ReleaseApplyRequest{Pack: &structs.ReleasePack{Name: "net"}, Resources: pack})
+	_, err := c.apply("default", "first", &structs.ReleaseApplyRequest{Pack: &structs.ReleasePack{Name: "net"}, Resources: pack})
+	must.ErrorContains(t, err, "no release owns it")
+	resp, err := c.apply("default", "first", &structs.ReleaseApplyRequest{Pack: &structs.ReleasePack{Name: "net"}, Resources: pack, TakeOwnership: true})
 	must.NoError(t, err)
 	for key, action := range changeActions(resp) {
 		must.Eq(t, structs.ReleaseChangeUpdate, action, must.Sprint(key))

@@ -137,7 +137,8 @@ type ApplyRequest struct {
 	// show what a take-over would change.
 	Adopt bool `json:"-"`
 	// TakeOwnership takes over the resources of the release that another
-	// release owns (Change.Owner); without it the server refuses the apply.
+	// release owns, or that exist and no release owns (Change.Owner);
+	// without it the server refuses the apply.
 	// As Adopt, a choice of one run that a plan asks with.
 	TakeOwnership bool `json:"-"`
 }
@@ -159,6 +160,13 @@ const (
 	ActionDelete Action = "delete"
 )
 
+// Unowned is the Owner of a change of a resource that exists and that no
+// release owns (made by hand, or orphaned by an uninstall): an apply takes
+// it over only when asked to, as one of another release. The objects Norca
+// makes itself (the namespace default, the scheduler configuration) are not
+// unowned. It is the value the servers answer (ReleaseOwnerNone of Norca).
+const Unowned = "(no release)"
+
 // Change is one change of a plan.
 type Change struct {
 	Kind resource.Kind `json:"kind"`
@@ -168,8 +176,9 @@ type Change struct {
 	Name      string `json:"name"`
 	Action    Action `json:"action"`
 	// Owner is the release ("<namespace>/<name>") that owns the resource
-	// now, when that is another one: an apply takes the resource over from
-	// it, which it does only when asked to (ApplyRequest.Adopt).
+	// now, when that is another one, or Unowned for a resource that exists
+	// and that no release owns: an apply takes the resource over, which it
+	// does only when asked to (ApplyRequest.TakeOwnership).
 	Owner string `json:"owner,omitempty"`
 	// Error is why the server would refuse the change, as its dry run
 	// says: a job with policies the token does not hold, a resource it
