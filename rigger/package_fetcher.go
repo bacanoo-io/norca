@@ -27,7 +27,8 @@ type PackageTrust interface {
 	PackageTrust(ctx context.Context, req source.Request) (SourceTrust, error)
 }
 
-// SourceTrust is what a host asks of a source of a package.
+// SourceTrust is what a host asks of a source of a package, and what it
+// knows of it.
 type SourceTrust struct {
 	// TrustedKeys are the rules of the host for the source, as
 	// source.Fetched.TrustedKeys: a signature by a key of each.
@@ -35,16 +36,27 @@ type SourceTrust struct {
 	// Listing is what an index of the host lists of the version, as
 	// source.Fetched.Listing; nil when none lists it.
 	Listing *source.Listing
+	// Registry is set for a source of a registry the host knows: the
+	// global registry, or a repository the host has as a registry. Only
+	// such a source is of a registry (SourceRegistry, SourcePublished for a
+	// part) in Stack.CheckedSources; another one of a git repository is of
+	// SourceGit, whatever registry block of the stack names it.
+	Registry bool
 }
 
 // packageFetcher fetches the modules and parts of a package from the files
 // of the package: a source by its source and version, from the directory
 // the manifest records for it. It never reaches a network or a disk.
+//
+// A packageFetcher serves one load, which fetches one source at a time.
 type packageFetcher struct {
 	files   fstest.MapFS
 	sources map[packageKey]PackageSource
 	// trust is the host's, nil without rules of a host.
 	trust PackageTrust
+	// registered are the sources fetched that the host has as of a
+	// registry it knows (SourceTrust.Registry).
+	registered map[packageKey]bool
 }
 
 var _ source.Fetcher = (*packageFetcher)(nil)
@@ -52,7 +64,7 @@ var _ source.Fetcher = (*packageFetcher)(nil)
 // newPackageFetcher is the fetcher of the sources of the manifest m, whose
 // files are files, with the rules of the host trust (nil for none).
 func newPackageFetcher(files fstest.MapFS, m *PackageManifest, trust PackageTrust) *packageFetcher {
-	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}, trust: trust}
+	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}, trust: trust, registered: map[packageKey]bool{}}
 
 	for _, ps := range m.Sources {
 		key := packageKey{source: ps.Source, version: ps.Version}
@@ -160,9 +172,36 @@ func (f *packageFetcher) Fetch(ctx context.Context, req source.Request) (source.
 		}
 
 		fetched.TrustedKeys, fetched.Listing = t.TrustedKeys, t.Listing
+		f.registered[packageKey{source: req.Source, version: req.Version}] = t.Registry
 	}
 
 	return fetched, nil
+}
+
+// kind is the kind of the source ps of the loaded stack as the host has
+// it. Without a host it is the kind of its address. With one, a source of
+// a git repository or of a registry is of a registry (SourceRegistry, a part
+// SourcePublished) only when the host knows the registry, else of
+// SourceGit: a registry block of a stack may name any repository.
+func (f *packageFetcher) kind(ps PackageSource) string {
+	if f.trust == nil {
+		return ps.Kind
+	}
+
+	switch ps.Kind {
+	case SourceRegistry, SourcePublished, SourceGit:
+	default:
+		return ps.Kind
+	}
+
+	switch {
+	case !f.registered[packageKey{source: ps.Source, version: ps.Version}]:
+		return SourceGit
+	case isPartSource(ps):
+		return SourcePublished
+	default:
+		return SourceRegistry
+	}
 }
 
 // checkDigest checks the tree digest of what was fetched for req, as the

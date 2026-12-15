@@ -78,6 +78,55 @@ func (f *Fetcher) Checkout(ctx context.Context, repository, commit string) (stri
 	return tree, nil
 }
 
+// CachedCheckout returns the directory of the tree of a commit of a
+// repository as this fetcher already has it, without fetching anything: the
+// tree extracted earlier, else extracted now from the mirror of the
+// repository, or from a repository on the local file system in place, when
+// it has the commit. ok is false when none has it, and for an address no
+// fetch takes.
+func (f *Fetcher) CachedCheckout(repository, commit string) (dir string, ok bool, err error) {
+	if _, err := commitHash(commit); err != nil {
+		return "", false, fmt.Errorf("%s: %w", source.Redact(repository), err)
+	}
+
+	tree := f.TreeDir(repository, commit)
+	if _, ok := f.cachedFS(tree); ok {
+		return tree, true, nil
+	}
+
+	r, ok := f.openWith(repository, commit)
+	if !ok {
+		return "", false, nil
+	}
+
+	if err := f.extract(r, commit, tree); err != nil {
+		return "", false, fmt.Errorf("%s %s: %w", source.Redact(repository), commit, err)
+	}
+
+	return tree, true, nil
+}
+
+// openWith opens a repository that has the commit without fetching it: in
+// place on the local file system, else its mirror. ok is false when neither
+// is there or has the commit, and for an address no fetch takes.
+func (f *Fetcher) openWith(repository, commit string) (*git.Repository, bool) {
+	dir, ok := localPath(repository)
+	if !ok {
+		if _, err := remoteURL(repository); err != nil {
+			return nil, false
+		}
+
+		dir = f.mirrorDir(repository)
+	}
+
+	r, err := git.PlainOpen(dir)
+	if err != nil || !hasCommit(r, commit) {
+		return nil, false
+	}
+
+	return r, true
+}
+
 // TagsAt lists the tags that start with prefix and name the commit or one
 // before it in its history: the versions a registry repository had when
 // it was synced at that commit. A tag made later on a later commit is not

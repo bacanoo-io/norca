@@ -238,7 +238,7 @@ func TestVendorStack_Part(t *testing.T) {
 	}
 
 	want := []rigger.VendoredSource{
-		{Release: partName, Part: true, Source: "acme/data", Version: publishedVersion, Dir: "./" + partDir, Kind: rigger.SourcePublished},
+		{Release: partName, Part: true, Source: dataSource, Version: publishedVersion, Dir: "./" + partDir, Kind: rigger.SourcePublished},
 		{Release: "data-web", Source: webSource, Version: publishedVersion, Dir: "./" + moduleDir, Kind: rigger.SourceGit},
 	}
 	sameVendored(t, v.Vendored, want)

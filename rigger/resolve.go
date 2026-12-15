@@ -198,21 +198,28 @@ func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetched
 	// carries is not looked at, and a rule that requires a signature refuses
 	// it when the package is checked (checkPackage).
 	if e.pkg != nil && sourceKind(r.Address, false) == SourceLocal {
-		r.Signatures, r.Signers = nil, nil
+		r.Signatures, r.Signers, r.HostSigners = nil, nil, nil
 
 		return nil
 	}
 
-	signers, err := verifyTrust(trustRule(rules, r.Address.Registry), signedContent{
+	content := signedContent{
 		source: r.Source, version: fm.origin.Version, digest: fm.origin.Digest,
 		signatures: fm.signatures, keys: fm.keys, listed: fm.listed,
 		unindexed: r.Address.Kind == source.KindGlobal && !fm.listed,
-	}, locked)
+	}
+
+	signers, err := verifyTrust(trustRule(rules, r.Address.Registry), content, locked)
 	if err != nil {
 		return err
 	}
 
-	r.Signatures, r.Signers = fm.signatures, joinSigners(signers, fm.hostSigners)
+	held, err := heldSigners(content, fm.hostSigners)
+	if err != nil {
+		return err
+	}
+
+	r.Signatures, r.Signers, r.HostSigners = fm.signatures, joinSigners(signers, fm.hostSigners), held
 
 	return nil
 }
@@ -294,6 +301,22 @@ func verifyHostTrust(rules [][]string, c signedContent) ([]string, error) {
 	}
 
 	return signers, nil
+}
+
+// heldSigners are the keys that sign content of those the host holds, not
+// the stack: the keys of the namespace of an index that lists it, and
+// host, the keys of the rules of the host that sign it (verifyHostTrust).
+// A key of the trust of the stack is not among them: the stack is what a
+// client sends.
+func heldSigners(c signedContent, host []string) ([]string, error) {
+	c.listed = false
+
+	signers, err := verifyTrust(eval.TrustRule{}, c, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return joinSigners(signers, host), nil
 }
 
 // joinSigners adds the key IDs of more to signers, each once.

@@ -119,9 +119,13 @@ type StackRelease struct {
 	Address *source.Request
 	Locked  *LockedModule
 	// Signatures are the signatures of the module of a source, Signers the
-	// keys of them the trust of the stack took.
-	Signatures []sign.Signature
-	Signers    []string
+	// keys of them the trust of the stack took. HostSigners are those of
+	// Signers the host holds, not the stack: the keys of the namespace of
+	// the index that lists the version and of the rules of the host; set
+	// when the stack is loaded from its lock file.
+	Signatures  []sign.Signature
+	Signers     []string
+	HostSigners []string
 	// Plain is set for the release of the plain files of a stack
 	// (Stack.Plain): it has no block of stack.hcl, Block is that of its
 	// first file, and its name is the evaluation's, not Name.
@@ -157,9 +161,11 @@ type StackPart struct {
 	// both set by the engine.
 	Stack  *Stack
 	Locked *LockedModule
-	// Signatures and Signers are those of the published stack.
-	Signatures []sign.Signature
-	Signers    []string
+	// Signatures, Signers and HostSigners are those of the published stack,
+	// as of a release.
+	Signatures  []sign.Signature
+	Signers     []string
+	HostSigners []string
 }
 
 // blockStack is the root of the references to the outputs of a part

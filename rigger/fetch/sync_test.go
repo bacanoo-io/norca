@@ -191,6 +191,84 @@ func TestSync_Mirror(t *testing.T) {
 	}
 }
 
+// CachedCheckout reads only what the fetcher has: a tree extracted
+// earlier, the mirror of a repository on a URL. It fetches nothing, not a
+// repository without a mirror and not a commit the mirror lacks.
+func TestFetcher_CachedCheckout(t *testing.T) {
+	t.Parallel()
+
+	src, first, _ := testRepo(t)
+	f := New(t.TempDir())
+
+	const remote = "registry.invalid/acme/modules"
+
+	tree := checkCachedMirror(t, f, src, remote, first)
+
+	// The tree extracted is served without the mirror.
+	if err := os.RemoveAll(f.mirrorDir(remote)); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok, err := f.CachedCheckout(remote, first); !ok || err != nil || got != tree {
+		t.Errorf("CachedCheckout() of the tree extracted = %q, %v, %v; want %q", got, ok, err, tree)
+	}
+}
+
+// checkCachedMirror checks CachedCheckout of a repository on a URL before
+// and after its mirror is made from src, and returns the tree of first.
+func checkCachedMirror(t *testing.T, f *Fetcher, src, remote, first string) string {
+	t.Helper()
+
+	if dir, ok, err := f.CachedCheckout(remote, first); ok || err != nil {
+		t.Fatalf("CachedCheckout() without a mirror = %q, %v, %v; want nothing", dir, ok, err)
+	}
+
+	if _, err := os.Stat(f.mirrorDir(remote)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("CachedCheckout() made a mirror: %v", err)
+	}
+
+	if _, err := f.updateMirror(t.Context(), src, f.mirrorDir(remote), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, ok, err := f.CachedCheckout(remote, first)
+	if !ok || err != nil {
+		t.Fatalf("CachedCheckout() of a commit of the mirror = %v, %v", ok, err)
+	}
+
+	if data, err := os.ReadFile(filepath.Join(tree, "modules", "web", "metadata.hcl")); err != nil || !strings.Contains(string(data), `"1.0.0"`) {
+		t.Errorf("the tree of the first commit has %q (%v), want version 1.0.0", data, err)
+	}
+
+	later := commitTo(t, src, "1.2.0", "web/v1.2.0")
+	if _, ok, err := f.CachedCheckout(remote, later); ok || err != nil {
+		t.Errorf("CachedCheckout() of a commit the mirror lacks = %v, %v; want nothing", ok, err)
+	}
+
+	mirror, err := git.PlainOpen(f.mirrorDir(remote))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if hasCommit(mirror, later) {
+		t.Error("CachedCheckout() fetched the commit the mirror lacked")
+	}
+
+	return tree
+}
+
+// CachedCheckout reads a repository on the local file system in place.
+func TestFetcher_CachedCheckoutLocal(t *testing.T) {
+	t.Parallel()
+
+	src, _, second := testRepo(t)
+	f := New(t.TempDir())
+
+	if _, ok, err := f.CachedCheckout(src, second); !ok || err != nil {
+		t.Errorf("CachedCheckout() of a repository on the local file system = %v, %v", ok, err)
+	}
+}
+
 // commitTo commits a new version of modules/web to the repository in dir
 // and tags it when tag is not empty; it returns the commit.
 func commitTo(t *testing.T, dir, version, tag string) string {

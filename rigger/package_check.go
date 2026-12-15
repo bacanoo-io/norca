@@ -19,25 +19,29 @@ import (
 // CheckedSource is a module or a part of a stack loaded from a package
 // (LoadPackage, FetchPackage), as the engine checked it: what a host may
 // decide by, an admission policy for one. Nothing of it is taken from the
-// manifest of the package: the kind is that of the address the stack
-// writes, the version the one its lock file pins, and Signed is set only
-// for a signature the engine verified with a key it trusts (of the trust
-// of the stack, of an index or of the host).
+// manifest of the package, nor from what the stack says of itself: the
+// kind is that of the address the stack writes as the host has it
+// (SourceTrust.Registry), the version the one its lock file pins, and
+// Signed is set only for a signature the engine verified with a key the
+// host holds: of the index that lists the version, or of the rules of the
+// host. A key of the trust of the stack lets a source load where the trust
+// requires a signature, and does not make it signed.
 type CheckedSource struct {
 	// Release is the release the source makes, as PackageSource.Release
 	// names it; Part the part it belongs to, empty for the stack's own.
 	Release string `json:"release"`
 	Part    string `json:"part,omitempty"`
 	// Kind is one of SourceRegistry, SourcePublished, SourceGit, SourceOCI
-	// and SourceLocal.
+	// and SourceLocal. A source of a registry block of the stack whose
+	// repository the host does not have as a registry is of SourceGit.
 	Kind string `json:"kind"`
 	// Source is the address of the block, without credentials
 	// (source.Redact).
 	Source  string `json:"source"`
 	Version string `json:"version,omitempty"`
-	// Signed is set for a source a trusted key signed. A local source is
-	// signed by what holds it: the published stack it is a file of, else
-	// by nothing.
+	// Signed is set for a source a key the host holds signed. A local
+	// source is signed by what holds it: the published stack it is a file
+	// of, else by nothing.
 	Signed bool `json:"signed"`
 }
 
@@ -70,8 +74,8 @@ func IsNotPackage(diags hcl.Diagnostics) bool {
 // stack they are files of, else nothing, and then the trust rule of the
 // stack, whose required signature refuses them.
 type cover struct {
-	// published is set for files of a published stack, signed when a
-	// trusted key signed it.
+	// published is set for files of a published stack, signed when a key
+	// the host holds signed it.
 	published, signed bool
 	// rule is the default trust rule of the stack, named what.
 	rule eval.TrustRule
@@ -91,6 +95,9 @@ func (c cover) allow(release string) error {
 // packageCheck matches the sources a manifest records with the modules and
 // parts of the loaded stack.
 type packageCheck struct {
+	// pkg is the fetcher of the package, which says the kind of a source
+	// as the host has it.
+	pkg *packageFetcher
 	// recorded are the sources of the manifest by part and release.
 	recorded map[[2]string]PackageSource
 	out      []CheckedSource
@@ -106,7 +113,7 @@ type packageCheck struct {
 // package that was sent), or a published part. It returns the sources as
 // checked.
 func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageManifest, origin *StackOrigin) ([]CheckedSource, error) {
-	c := &packageCheck{recorded: map[[2]string]PackageSource{}}
+	c := &packageCheck{pkg: e.pkg, recorded: map[[2]string]PackageSource{}}
 
 	for _, ps := range m.Sources {
 		key := [2]string{ps.Part, ps.Release}
@@ -117,6 +124,8 @@ func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageMani
 		c.recorded[key] = ps
 	}
 
+	// The signers of a published stack fetched are keys the host holds: no
+	// trust of a stack takes part in its fetch (fetchStack).
 	top := cover{published: origin != nil, signed: origin != nil && len(origin.Signers) > 0}
 
 	if origin != nil {
@@ -167,7 +176,7 @@ func (e *Engine) checkPart(ctx context.Context, c *packageCheck, p *lang.StackPa
 
 	// A published part vouches for its own files; a local one is files of
 	// the stack, under the trust of the stack and then of its own.
-	inner := cover{published: true, signed: len(p.Signers) > 0}
+	inner := cover{published: true, signed: len(p.HostSigners) > 0}
 	signed := inner.signed
 
 	if want.Kind == SourceLocal {
@@ -212,7 +221,7 @@ func (c *packageCheck) releases(s *lang.Stack, prefix, part string, cv cover) er
 			return err
 		}
 
-		signed := len(r.Signers) > 0
+		signed := len(r.HostSigners) > 0
 
 		if want.Kind == SourceLocal {
 			if err := cv.allow(want.Release); err != nil {
@@ -250,7 +259,7 @@ func (c *packageCheck) add(want PackageSource, signed bool) error {
 	}
 
 	c.out = append(c.out, CheckedSource{
-		Release: want.Release, Part: want.Part, Kind: want.Kind, Source: source.Redact(want.Source), Version: want.Version, Signed: signed,
+		Release: want.Release, Part: want.Part, Kind: c.pkg.kind(want), Source: source.Redact(want.Source), Version: want.Version, Signed: signed,
 	})
 
 	return nil

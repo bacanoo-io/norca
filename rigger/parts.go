@@ -49,10 +49,7 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 
 		fs, err := e.fetchLockedStack(ctx, p, entry)
 		if err == nil {
-			content := fs.signed()
-			content.unindexed = p.Address.Kind == source.KindGlobal && fs.listing == nil
-
-			p.Signers, err = verifyTrust(trustRule(rules, p.Address.Registry), content, entry.Signers)
+			err = trustPart(p, rules, fs, entry)
 		}
 
 		if err != nil {
@@ -60,8 +57,6 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 
 			continue
 		}
-
-		p.Signers = joinSigners(p.Signers, fs.hostSigners)
 
 		diags = append(diags, e.resolveCounted(ctx, fs.stack, total)...)
 		if *total > e.limits.Modules {
@@ -73,6 +68,28 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 	}
 
 	return diags
+}
+
+// trustPart checks the signatures of the published stack fs of the part p
+// against the trust of the stack, as trust does those of a module; entry
+// is its lock entry. It sets the signers of the part.
+func trustPart(p *lang.StackPart, rules []eval.TrustRule, fs *fetchedStack, entry *lang.LockedModule) error {
+	content := fs.signed()
+	content.unindexed = p.Address.Kind == source.KindGlobal && fs.listing == nil
+
+	signers, err := verifyTrust(trustRule(rules, p.Address.Registry), content, entry.Signers)
+	if err != nil {
+		return err
+	}
+
+	held, err := heldSigners(content, fs.hostSigners)
+	if err != nil {
+		return err
+	}
+
+	p.Signers, p.HostSigners = joinSigners(signers, fs.hostSigners), held
+
+	return nil
 }
 
 // fetchLockedStack fetches the version of a part its lock entry records,

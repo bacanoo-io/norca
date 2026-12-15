@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"path"
 	"reflect"
 	"slices"
@@ -30,6 +31,8 @@ const (
 	dbSource      = "./modules/db"
 	dataPart      = "data"
 	dataDBRelease = "data-db"
+	// dataSource is the address of the published stack data.
+	dataSource = "acme/data"
 )
 
 // testKey is a signing key and the PEM of its public key.
@@ -134,7 +137,15 @@ func apiTree(t *testing.T, k testKey) fstest.MapFS {
 func withFile(t *testing.T, entries []archiveEntry, name string, data []byte) []byte {
 	t.Helper()
 
-	var manifest string
+	return rewritten(t, entries, name, data, func(*rigger.PackageManifest) {})
+}
+
+// rewritten is the entries of a package with the file name replaced by
+// data and the manifest changed by change.
+func rewritten(t *testing.T, entries []archiveEntry, name string, data []byte, change func(m *rigger.PackageManifest)) []byte {
+	t.Helper()
+
+	var m rigger.PackageManifest
 
 	out := slices.Clone(entries)
 	found := false
@@ -142,7 +153,9 @@ func withFile(t *testing.T, entries []archiveEntry, name string, data []byte) []
 	for i, e := range out {
 		switch e.header.Name {
 		case rigger.PackageManifestFile:
-			manifest = string(e.data)
+			if err := json.Unmarshal(e.data, &m); err != nil {
+				t.Fatal(err)
+			}
 		case name:
 			out[i].data, found = data, true
 		}
@@ -152,7 +165,14 @@ func withFile(t *testing.T, entries []archiveEntry, name string, data []byte) []
 		t.Fatalf("the package has no file %s", name)
 	}
 
-	return repack(t, out, manifest)
+	change(&m)
+
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return repack(t, out, string(manifest))
 }
 
 // An archive without the manifest of a package is refused by LoadPackage,
@@ -237,6 +257,70 @@ func TestEngine_LoadPackage_DigestMismatch(t *testing.T) {
 
 		_, diags := engine(t).LoadPackage(t.Context(), withFile(t, entries, name, data))
 		if !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %v, want %q", diags, want)
+		}
+	})
+}
+
+// Files of a source changed together with the digest the manifest records
+// of them pass the digest of the package, and are refused by the lock file
+// of the stack, which pins the digest of every source it takes.
+func TestEngine_LoadPackage_LockMismatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a module", func(t *testing.T) {
+		t.Parallel()
+
+		tree, _ := threeTree(t)
+		e := newSyncEngine(t, tree)
+		entries := readPackage(t, packed(t, e, syncedFiles(t, e, stackFiles(threeStack))).Archive)
+
+		file := "modules/web/" + metadataFile
+		changed := maps.Clone(tree)
+		changed[file] = &fstest.MapFile{Data: append(slices.Clone(tree[file].Data), '\n')}
+
+		digest, err := engine(t).ModuleDigest(t.Context(), changed, "modules/web")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		archive := rewritten(t, entries, packedModules+webSlug+"/"+file, changed[file].Data, func(m *rigger.PackageManifest) {
+			setSource(m, webName, func(ps *rigger.PackageSource) { ps.Digest = digest })
+		})
+
+		want := "the content of " + webSource + " 1.0.0 is not what the lock file records"
+		if _, diags := engine(t).LoadPackage(t.Context(), archive); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %v, want %q", diags, want)
+		}
+	})
+
+	t.Run("a part", func(t *testing.T) {
+		t.Parallel()
+
+		tree := dataWithWeb(t)
+		e := newSyncEngine(t, tree)
+		entries := readPackage(t, packed(t, e, syncedFiles(t, e, stackFiles(siteStack))).Archive)
+
+		file := "stacks/data/variables.hcl"
+		changed := maps.Clone(tree)
+		changed[file] = &fstest.MapFile{Data: append(slices.Clone(tree[file].Data), '\n')}
+
+		s, diags := engine(t).ReadStack(t.Context(), changed, "stacks/data")
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		digest, err := s.Digest()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		archive := rewritten(t, entries, packedParts+dataSlug+"/"+file, changed[file].Data, func(m *rigger.PackageManifest) {
+			setSource(m, dataPart, func(ps *rigger.PackageSource) { ps.Digest = digest })
+		})
+
+		want := "the content of " + dataSource + " 1.0.0 is not what the lock file records"
+		if _, diags := engine(t).LoadPackage(t.Context(), archive); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
 			t.Errorf("diagnostics = %v, want %q", diags, want)
 		}
 	})
@@ -356,8 +440,10 @@ module "db" {
 			t.Fatal(diags)
 		}
 
+		// The key of api is one of the trust of the stack, which no host
+		// holds: api is not signed.
 		want := []rigger.CheckedSource{
-			{Release: apiRelease, Kind: rigger.SourceRegistry, Source: apiSource, Version: publishedVersion, Signed: true},
+			{Release: apiRelease, Kind: rigger.SourceRegistry, Source: apiSource, Version: publishedVersion},
 			{Release: "db", Kind: rigger.SourceLocal, Source: dbSource, Version: publishedVersion},
 		}
 
@@ -368,7 +454,9 @@ module "db" {
 }
 
 // The local files of a published part are vouched for by the signature of
-// the part: a trust that requires a signature takes them.
+// the part: a trust that requires a signature takes them. They are signed
+// as the part is, by a key the host holds, not by one of the trust of the
+// stack.
 func TestEngine_LoadPackage_LocalFilesOfAPublishedPart(t *testing.T) {
 	t.Parallel()
 
@@ -378,20 +466,39 @@ func TestEngine_LoadPackage_LocalFilesOfAPublishedPart(t *testing.T) {
 
 	partOnly, _, _ := strings.Cut(siteStack, "module \"app\"")
 	e := newSyncEngine(t, tree)
+	archive := packed(t, e, syncedFiles(t, e, stackFiles(trusting(partOnly, k, true)))).Archive
 
-	s, diags := engine(t).LoadPackage(t.Context(), packed(t, e, syncedFiles(t, e, stackFiles(trusting(partOnly, k, true)))).Archive)
+	s, diags := engine(t).LoadPackage(t.Context(), archive)
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
 
 	want := []rigger.CheckedSource{
-		{Release: dataPart, Part: dataPart, Kind: rigger.SourcePublished, Source: "acme/data", Version: publishedVersion, Signed: true},
-		{Release: dataDBRelease, Part: dataPart, Kind: rigger.SourceLocal, Source: dbSource, Version: publishedVersion, Signed: true},
+		{Release: dataPart, Part: dataPart, Kind: rigger.SourcePublished, Source: dataSource, Version: publishedVersion},
+		{Release: dataDBRelease, Part: dataPart, Kind: rigger.SourceLocal, Source: dbSource, Version: publishedVersion},
 		{Release: "data-web", Part: dataPart, Kind: rigger.SourceGit, Source: webSource, Version: publishedVersion},
 	}
 
 	if got := s.CheckedSources(); !reflect.DeepEqual(got, want) {
 		t.Errorf("CheckedSources() = %+v, want %+v", got, want)
+	}
+
+	// A host whose rules hold the key, and that has acme as a registry.
+	s, err := loadOnHost(t, archive, func(req source.Request) (rigger.SourceTrust, error) {
+		if req.Source != dataSource {
+			return rigger.SourceTrust{}, nil
+		}
+
+		return rigger.SourceTrust{TrustedKeys: [][]string{{k.pem}}, Registry: true}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want[0].Signed, want[1].Signed = true, true
+
+	if got := s.CheckedSources(); !reflect.DeepEqual(got, want) {
+		t.Errorf("CheckedSources() on the host = %+v, want %+v", got, want)
 	}
 }
 
@@ -514,6 +621,143 @@ func TestEngine_LoadPackage_HostTrust(t *testing.T) {
 	})
 }
 
+// The trust of a stack is what the client sends: a key of it lets a
+// source load where the trust requires a signature, and refuses one it
+// does not sign, but it does not make the source signed. A key the host
+// holds does.
+func TestEngine_LoadPackage_TrustOfTheStack(t *testing.T) {
+	t.Parallel()
+
+	const stack = acmeRegistry + `
+module "api" {
+  source  = "` + apiSource + `"
+  version = "~> 1.0"
+}
+`
+
+	k := newTestKey(t)
+	tree := apiTree(t, k)
+	e := newSyncEngine(t, tree)
+	archive := packed(t, e, syncedFiles(t, e, stackFiles(trusting(stack, k, true)))).Archive
+
+	apiOf := func(t *testing.T, s *rigger.Stack) rigger.CheckedSource {
+		t.Helper()
+
+		checked := s.CheckedSources()
+		if len(checked) != 1 || checked[0].Release != apiRelease {
+			t.Fatalf("CheckedSources() = %+v, want api alone", checked)
+		}
+
+		return checked[0]
+	}
+
+	t.Run("a key of the stack", func(t *testing.T) {
+		t.Parallel()
+
+		s, diags := engine(t).LoadPackage(t.Context(), archive)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		if api := apiOf(t, s); api.Signed {
+			t.Errorf("api = %+v, want it not signed", api)
+		}
+	})
+
+	t.Run("a key of the host", func(t *testing.T) {
+		t.Parallel()
+
+		s, err := loadOnHost(t, archive, keyRules(k, apiSource))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if api := apiOf(t, s); !api.Signed {
+			t.Errorf("api = %+v, want it signed", api)
+		}
+	})
+
+	t.Run("another key of the stack", func(t *testing.T) {
+		t.Parallel()
+
+		other := newTestKey(t)
+		changed := withFile(t, readPackage(t, archive), "stack.hcl", []byte(trusting(stack, other, true)))
+
+		if _, diags := engine(t).LoadPackage(t.Context(), changed); !diags.HasErrors() || !strings.Contains(diags.Error(), rigger.ErrNotTrusted.Error()) {
+			t.Errorf("diagnostics = %v, want %v", diags, rigger.ErrNotTrusted)
+		}
+	})
+}
+
+// The kind of a source is the host's to say: a source of a registry block
+// of the stack, or a part, is of a registry only when the host has its
+// repository as one, and of git otherwise; a git address of a repository
+// the host has as a registry is of a registry. Without a host the kind is
+// that of the address.
+func TestEngine_LoadPackage_HostKind(t *testing.T) {
+	t.Parallel()
+
+	tree, _ := threeTree(t)
+	e := newSyncEngine(t, tree)
+	three := packed(t, e, syncedFiles(t, e, stackFiles(threeStack))).Archive
+
+	site := newSyncEngine(t, dataWithWeb(t))
+	parts := packed(t, site, syncedFiles(t, site, stackFiles(siteStack))).Archive
+
+	knows := func(sources ...string) func(req source.Request) (rigger.SourceTrust, error) {
+		return func(req source.Request) (rigger.SourceTrust, error) {
+			return rigger.SourceTrust{Registry: slices.Contains(sources, req.Source)}, nil
+		}
+	}
+
+	tests := []struct {
+		name     string
+		archive  []byte
+		trust    func(req source.Request) (rigger.SourceTrust, error)
+		expected map[string]string
+	}{
+		{
+			name: "a host that has no registry", archive: three, trust: knows(),
+			expected: map[string]string{apiRelease: rigger.SourceGit, webName: rigger.SourceGit, "db": rigger.SourceLocal},
+		},
+		{
+			name: "a host that has the registries", archive: three, trust: knows(apiSource, webSource),
+			expected: map[string]string{apiRelease: rigger.SourceRegistry, webName: rigger.SourceRegistry, "db": rigger.SourceLocal},
+		},
+		{
+			name: "a part of a registry the host does not have", archive: parts, trust: knows(),
+			expected: map[string]string{dataPart: rigger.SourceGit},
+		},
+		{
+			name: "a part of a registry the host has", archive: parts, trust: knows(dataSource),
+			expected: map[string]string{dataPart: rigger.SourcePublished},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s, err := loadOnHost(t, tt.archive, tt.trust)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := map[string]string{}
+
+			for _, c := range s.CheckedSources() {
+				if _, ok := tt.expected[c.Release]; ok {
+					got[c.Release] = c.Kind
+				}
+			}
+
+			if !maps.Equal(got, tt.expected) {
+				t.Errorf("kinds = %v, want %v", got, tt.expected)
+			}
+		})
+	}
+}
+
 // A published stack fetched as a package is the stack the package by its
 // name loads: its origin is kept, its own files are vouched for by it, and
 // after the package by name is applied its plan changes nothing.
@@ -522,7 +766,7 @@ func TestEngine_FetchPackage(t *testing.T) {
 
 	tree := dataWithWeb(t)
 
-	byName, diags := newSyncEngine(t, tree).PackageByName(t.Context(), "acme/data", "~> 1.0")
+	byName, diags := newSyncEngine(t, tree).PackageByName(t.Context(), dataSource, "~> 1.0")
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
@@ -542,12 +786,12 @@ func TestEngine_FetchPackage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, diags := e.FetchPackage(t.Context(), "acme/data", "~> 1.0")
+	s, diags := e.FetchPackage(t.Context(), dataSource, "~> 1.0")
 	if diags.HasErrors() {
 		t.Fatal(diags)
 	}
 
-	if o := s.Origin(); o == nil || o.Source != "acme/data" || o.Version != publishedVersion {
+	if o := s.Origin(); o == nil || o.Source != dataSource || o.Version != publishedVersion {
 		t.Errorf("Origin() = %+v, want acme/data %s", o, publishedVersion)
 	}
 
