@@ -28,7 +28,7 @@ func TestTasksUpdated_MTLSProxy(t *testing.T) {
 	must.False(t, tasksUpdated(j1, j2, name).modified)
 
 	// the upstreams are written into the Envoy configuration at start
-	j2.TaskGroups[0].Services[0].MTLS.Upstreams[0].Region = "eu"
+	j2.TaskGroups[0].Services[0].MTLS.Upstreams[0].LocalPort = 5433
 	must.True(t, tasksUpdated(j1, j2, name).modified)
 
 	// tags of the service are an in-place update
