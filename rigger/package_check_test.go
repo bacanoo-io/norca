@@ -461,6 +461,7 @@ func TestEngine_LoadPackage_PlainFiles(t *testing.T) {
 	t.Parallel()
 
 	k := newTestKey(t)
+
 	const site = "rigger {\n  name = \"site\"\n}\n"
 
 	plainStack := func(stack string) fstest.MapFS {
@@ -966,7 +967,7 @@ func TestEngine_FetchPackage_PlainFiles(t *testing.T) {
 	}
 
 	want := []rigger.CheckedSource{
-		{Release: "data", Kind: rigger.SourceLocal, Source: ".", Version: publishedVersion},
+		{Release: dataPart, Kind: rigger.SourceLocal, Source: ".", Version: publishedVersion},
 		{Release: "db", Kind: rigger.SourceLocal, Source: dbSource, Version: publishedVersion},
 	}
 

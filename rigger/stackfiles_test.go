@@ -312,6 +312,7 @@ func TestLoadStackFiles_Invalid(t *testing.T) {
 	}
 
 	const under = `the entry "s/files/x/extra" is under "s/files/x", which is a file`
+
 	underFile := tarGz(t, manifest, stack, [2]string{"s/files/x", "a"}, [2]string{"s/files/x/extra", "b"})
 	if _, diags := e.LoadStackFiles(t.Context(), underFile); !strings.Contains(diags.Error(), under) {
 		t.Errorf("an entry under a file: %v, want %q", diags, under)
