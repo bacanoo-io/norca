@@ -458,6 +458,25 @@ func TestPackage_SizeLimit(t *testing.T) {
 		}
 	})
 
+	t.Run("the files of the stack", func(t *testing.T) {
+		t.Parallel()
+
+		// One file of the stack alone is over the bound: the files are
+		// refused as they are read, with the largest of them.
+		files := stackFiles("rigger {\n  name = \"big\"\n}\n")
+		files["s/files/big.bin"] = &fstest.MapFile{Data: make([]byte, 70<<20)}
+
+		_, diags := engine(t).Package(t.Context(), files, "s")
+		if !diags.HasErrors() {
+			t.Fatal("a package over the limit is packed")
+		}
+
+		const want = "the files are more than 64 MiB, over the limit; the largest files: s/files/big.bin (70.0 MiB)"
+		if detail := diags[0].Detail; !strings.HasPrefix(detail, want) {
+			t.Errorf("the refusal is %q, want it to start with %q", detail, want)
+		}
+	})
+
 	t.Run("uncompressed", func(t *testing.T) {
 		t.Parallel()
 

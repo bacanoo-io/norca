@@ -153,6 +153,8 @@ func writeArchiveFiles(tw *tar.Writer, manifest []byte, files map[string][]byte)
 // stackFiles reads the regular files under dirs of root, by their paths,
 // without the files and directories whose name starts with a dot. The
 // manifest of an archive has such a name, so no file can have its name.
+// It stops at the first file past the bounds of a package in number or
+// size, and names the largest files read.
 func stackFiles(root fs.FS, dirs []string) (map[string][]byte, error) {
 	files := map[string][]byte{}
 
@@ -182,11 +184,15 @@ func stackFiles(root fs.FS, dirs []string) (map[string][]byte, error) {
 			}
 
 			total += int64(len(data))
-			if total > maxStackFilesBytes || len(files) >= maxStackFiles {
-				return fmt.Errorf("the stack has more than %d files or %d bytes", maxStackFiles, maxStackFilesBytes)
-			}
-
 			files[p] = data
+
+			switch {
+			case len(files) > maxStackFiles:
+				return fmt.Errorf("the files are more than %d, over the limit; the largest files: %s", maxStackFiles, largestFiles(files))
+			case total > maxStackFilesBytes:
+				return fmt.Errorf("the files are more than %d MiB, over the limit; the largest files: %s",
+					maxStackFilesBytes>>20, largestFiles(files))
+			}
 
 			return nil
 		})

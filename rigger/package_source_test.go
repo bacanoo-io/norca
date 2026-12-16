@@ -461,8 +461,10 @@ func TestPackage_FileLimit(t *testing.T) {
 	}
 
 	files["a/files/one-more.txt"] = &fstest.MapFile{Data: []byte("x\n")}
-	if _, diags := e.Package(t.Context(), files, "a"); !diags.HasErrors() {
-		t.Errorf("a package of %d files is packed", rigger.MaxStackFiles+1)
+
+	want := fmt.Sprintf("the files are more than %d, over the limit; the largest files: ", rigger.MaxStackFiles)
+	if _, diags := e.Package(t.Context(), files, "a"); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+		t.Errorf("a package of %d files: %v, want %q", rigger.MaxStackFiles+1, diags, want)
 	}
 }
 
