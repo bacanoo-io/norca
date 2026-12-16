@@ -453,6 +453,95 @@ module "db" {
 	})
 }
 
+// The plain files of a stack and of a local part are local files: a trust
+// that requires a signature refuses them as it refuses a local module, and
+// the plain release of the stack is a local source no key signed, so that
+// an admission rule on release.sources sees it.
+func TestEngine_LoadPackage_PlainFiles(t *testing.T) {
+	t.Parallel()
+
+	k := newTestKey(t)
+	const site = "rigger {\n  name = \"site\"\n}\n"
+
+	plainStack := func(stack string) fstest.MapFS {
+		return fstest.MapFS{
+			stackPath:         {Data: []byte(stack)},
+			"s/" + workerFile: {Data: []byte(workerJob)},
+		}
+	}
+
+	t.Run("required by the stack", func(t *testing.T) {
+		t.Parallel()
+
+		e := engine(t)
+
+		want := "site (the plain files of the stack): a local source cannot be signed, and the trust of the stack site requires a signature"
+		if _, diags := e.LoadPackage(t.Context(), packed(t, e, plainStack(trusting(site, k, true))).Archive); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %v, want %q", diags, want)
+		}
+	})
+
+	t.Run("not required", func(t *testing.T) {
+		t.Parallel()
+
+		e := engine(t)
+
+		s, diags := e.LoadPackage(t.Context(), packed(t, e, plainStack(trusting(site, k, false))).Archive)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		want := []rigger.CheckedSource{{Release: "site", Kind: rigger.SourceLocal, Source: "."}}
+		if got := s.CheckedSources(); !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckedSources() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("beside a module of a registry", func(t *testing.T) {
+		t.Parallel()
+
+		stack := acmeRegistry + "\nmodule \"api\" {\n  source  = \"" + apiSource + "\"\n  version = \"~> 1.0\"\n}\n"
+		e := newSyncEngine(t, apiTree(t, k))
+		files := syncedFiles(t, e, plainStack(stack))
+
+		// A host that has acme as a registry and holds the key of api.
+		s, err := loadOnHost(t, packed(t, e, files).Archive, func(req source.Request) (rigger.SourceTrust, error) {
+			if req.Source != apiSource {
+				return rigger.SourceTrust{}, nil
+			}
+
+			return rigger.SourceTrust{TrustedKeys: [][]string{{k.pem}}, Registry: true}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := []rigger.CheckedSource{
+			{Release: "site", Kind: rigger.SourceLocal, Source: "."},
+			{Release: apiRelease, Kind: rigger.SourceRegistry, Source: apiSource, Version: publishedVersion, Signed: true},
+		}
+		if got := s.CheckedSources(); !reflect.DeepEqual(got, want) {
+			t.Errorf("CheckedSources() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("required by a local part", func(t *testing.T) {
+		t.Parallel()
+
+		files := fstest.MapFS{
+			stackPath:                     {Data: []byte(site + "\npart \"fleet\" {\n  source = \"./parts/fleet\"\n}\n")},
+			"s/" + fleetStack:             {Data: []byte(trusting(fleetRigger, k, true))},
+			"s/parts/fleet/" + workerFile: {Data: []byte(workerJob)},
+		}
+		e := engine(t)
+
+		want := "fleet (the plain files of the part): a local source cannot be signed, and the trust of the part fleet requires a signature"
+		if _, diags := e.LoadPackage(t.Context(), packed(t, e, files).Archive); !diags.HasErrors() || !strings.Contains(diags.Error(), want) {
+			t.Errorf("diagnostics = %v, want %q", diags, want)
+		}
+	})
+}
+
 // The local files of a published part are vouched for by the signature of
 // the part: a trust that requires a signature takes them. They are signed
 // as the part is, by a key the host holds, not by one of the trust of the
@@ -859,6 +948,31 @@ func TestEngine_FetchPackage(t *testing.T) {
 	}
 
 	checkUnchanged(t, fetched)
+}
+
+// The plain files of a published stack fetched as a package are a local
+// source of the stack, as its local modules are: signed as the stack is.
+func TestEngine_FetchPackage_PlainFiles(t *testing.T) {
+	t.Parallel()
+
+	tree := publishedData()
+	tree["stacks/data/"+readerFile] = &fstest.MapFile{Data: []byte(readerPolicy)}
+
+	e := newSyncEngine(t, tree)
+
+	s, diags := e.FetchPackage(t.Context(), dataSource, "~> 1.0")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	want := []rigger.CheckedSource{
+		{Release: "data", Kind: rigger.SourceLocal, Source: ".", Version: publishedVersion},
+		{Release: "db", Kind: rigger.SourceLocal, Source: dbSource, Version: publishedVersion},
+	}
+
+	if got := s.CheckedSources(); !reflect.DeepEqual(got, want) {
+		t.Errorf("CheckedSources() = %+v, want %+v", got, want)
+	}
 }
 
 // withoutCommit is p without the commits of the modules.

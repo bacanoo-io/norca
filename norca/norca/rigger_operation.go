@@ -511,8 +511,9 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 		return nil, nil, nil, nil, err
 	}
 
-	// Never nil: a stack the server rendered has its sources, none for one
-	// of plain files only.
+	// Never nil: a stack the server rendered has its sources, its plain
+	// files a local one (CheckedSources), so that a rule on release.sources
+	// sees every file the servers did not take from a registry.
 	h.sources = append([]rigger.CheckedSource{}, st.CheckedSources()...)
 
 	return eng, st, values, src.sourceWarnings(), nil

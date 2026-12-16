@@ -91,6 +91,42 @@ func TestRiggerPackage_ServerRendered(t *testing.T) {
 	must.Error(t, err, must.Sprint("a release a client renders has no sources a rule could admit"))
 }
 
+// The plain files of a stack are a local source of its releases: a rule
+// that takes only signed sources of registries refuses a stack of plain
+// files only and one of plain files beside a signed module of the global
+// registry, and a trust of the stack that requires a signature refuses
+// them as it refuses a local module.
+func TestRiggerPackage_PlainFiles(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newRiggerPackageTest(t)
+
+	const site = "rigger {\n  name      = \"site\"\n  region    = \"global\"\n  namespace = \"default\"\n}\n"
+	plain := fstest.MapFS{"s/cache.var.hcl": {Data: []byte(redisVariable)}}
+
+	plainOnly := p.pack(site, plain)
+	withRedis := p.pack(redisStack, plain)
+
+	p.planReady(RiggerStackRequest{Files: plainOnly})
+	p.upsertAdmission("signed-registries", `release.sources.all(s, s.kind == "registry" && s.signed)`,
+		"only signed sources of registries are allowed")
+
+	for name, archive := range map[string][]byte{"plain files only": plainOnly, "beside a signed module": withRedis} {
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		if err == nil {
+			err = plan.Plan.CheckRefused()
+		}
+
+		must.ErrorContains(t, err, "only signed sources of registries are allowed", must.Sprint(name))
+	}
+
+	trust := "  trust {\n    require_signature = true\n    public_keys = [<<EOT\n" + publicKey(t, p.key) + "EOT\n    ]\n  }\n"
+	required := p.pack(strings.Replace(site, "rigger {\n", "rigger {\n"+trust, 1), plain)
+
+	_, err := p.plan(RiggerStackRequest{Files: required})
+	must.ErrorContains(t, err, "a local source cannot be signed")
+}
+
 // The kind of a source is the servers' to say: a module of a registry
 // block of the stack is of a registry only when its repository is a
 // registry the servers have, and of git otherwise, whatever the stack

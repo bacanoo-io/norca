@@ -16,7 +16,8 @@ import (
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
-// CheckedSource is a module or a part of a stack loaded from a package
+// CheckedSource is a module, a part or the plain files of a stack loaded
+// from a package
 // (LoadPackage, FetchPackage), as the engine checked it: what a host may
 // decide by, an admission policy for one. Nothing of it is taken from the
 // manifest of the package, nor from what the stack says of itself: the
@@ -46,8 +47,11 @@ type CheckedSource struct {
 }
 
 // CheckedSources are the sources of a stack loaded from a package, in the
-// order of the stack: its modules, then each part followed by the modules
-// of its own stack. It is nil for a stack loaded otherwise.
+// order of the stack: the release of its plain files, its modules, then
+// each part followed by the modules of its own stack. The plain files of a
+// part have no entry of their own: their release is named like the part,
+// and the entry of the part, whose files they are, is theirs. It is nil
+// for a stack loaded otherwise.
 func (s *Stack) CheckedSources() []CheckedSource {
 	return slices.Clone(s.checked)
 }
@@ -146,6 +150,10 @@ func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageMani
 
 	top.what = "the trust of the stack " + s.Rigger.Name
 
+	if err := c.plain(s, top); err != nil {
+		return nil, err
+	}
+
 	if err := c.releases(s, "", "", top); err != nil {
 		return nil, err
 	}
@@ -194,6 +202,15 @@ func (e *Engine) checkPart(ctx context.Context, c *packageCheck, p *lang.StackPa
 		inner.what = "the trust of the part " + p.Name
 	}
 
+	// The plain files of the part are files of its stack: the entry of the
+	// part is theirs (CheckedSources), and the trust of the part refuses
+	// them as it does a local module of the part.
+	if p.Stack.Plain != nil {
+		if err := inner.allow(eval.PartPlainRelease(p) + " (the plain files of the part)"); err != nil {
+			return err
+		}
+	}
+
 	if err := c.add(want, signed); err != nil {
 		return err
 	}
@@ -210,6 +227,30 @@ func (e *Engine) defaultTrust(ctx context.Context, s *lang.Stack) (eval.TrustRul
 	}
 
 	return trustRule(rules, ""), nil
+}
+
+// plain adds the source of the release of the plain files of the stack s,
+// when it has some. They are files of the stack, which no manifest records
+// apart (the package holds them): a local source, as a module of the
+// stack's own modules/ is, which cv vouches for or refuses.
+func (c *packageCheck) plain(s *lang.Stack, cv cover) error {
+	if s.Plain == nil {
+		return nil
+	}
+
+	release := eval.StackPlainRelease(s)
+	if err := cv.allow(release + " (the plain files of the stack)"); err != nil {
+		return err
+	}
+
+	checked := CheckedSource{Release: release, Kind: SourceLocal, Source: s.Plain.Source, Signed: cv.signed}
+	if s.Metadata != nil {
+		checked.Version = s.Metadata.Version
+	}
+
+	c.out = append(c.out, checked)
+
+	return nil
 }
 
 // releases checks the modules of the releases of the stack s, named
