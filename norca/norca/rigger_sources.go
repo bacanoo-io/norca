@@ -566,7 +566,9 @@ func (src *riggerSources) fromBundle(req source.Request) (source.Fetched, bool) 
 // git repository is signed by a key of each registry of the repository that
 // has trusted keys; a version the global registry lists at its last sync
 // has the digest it lists and a signature of a key of its namespace, and
-// one it blocks is refused. Any other source has no rules of the servers.
+// one it blocks is refused; while this server has no index of the global
+// registry, every source of it is. Any other source has no rules of the
+// servers.
 // A source is of a registry (rigger.SourceTrust.Registry) when it is of the
 // global registry or of a repository registered as a registry: a registry
 // block of a stack may name any repository.
@@ -600,17 +602,17 @@ func (src *riggerSources) PackageTrust(_ context.Context, req source.Request) (r
 // namespace the engine checks with an error that names only the source and
 // version.
 func (src *riggerSources) packageListing(req source.Request) (*source.Listing, error) {
-	listing, blocked, err := src.globalListing(req)
+	listing, refusal, err := src.globalListing(req)
 
 	if src.mayReadRegistries() {
-		if blocked != nil {
-			return nil, src.refuse(blocked)
+		if refusal != nil {
+			return nil, src.refuse(refusal)
 		}
 
 		return listing, err
 	}
 
-	refused := err != nil || blocked != nil
+	refused := err != nil || refusal != nil
 	if listing != nil && !refused {
 		refused = listing.Name != req.Name || listing.Digest != req.Digest || checkListingKeys(listing) != nil
 	}
@@ -641,15 +643,19 @@ func checkListingKeys(l *source.Listing) error {
 }
 
 // globalListing is what the global registry lists of the version of req at
-// its last sync, nil when it lists nothing of it, was never synced or this
-// server does not have the index of its last sync. The servers read the
+// its last sync, nil when it lists nothing of it. The servers read the
 // index to check a package whatever the caller may read: the listing only
-// refuses more. blocked is the refusal of a version the index blocks, with
-// the reason of the index.
-func (src *riggerSources) globalListing(req source.Request) (listing *source.Listing, blocked, err error) {
+// refuses more. refusal is the refusal of a version the index blocks, with
+// the reason of the index, and of any version while this server does not
+// have the index: what it can't check, it does not take.
+func (src *riggerSources) globalListing(req source.Request) (listing *source.Listing, refusal, err error) {
 	dir, err := src.readIndex()
-	if err != nil || dir == "" {
+	if err != nil {
 		return nil, nil, err
+	}
+
+	if dir == "" {
+		return nil, errRiggerIndexNotSynced, nil
 	}
 
 	idx := os.DirFS(dir)
@@ -701,10 +707,16 @@ func (src *riggerSources) globalListing(req source.Request) (listing *source.Lis
 	return listing, nil, nil
 }
 
+// errRiggerIndexNotSynced refuses a source of the global registry in a
+// package while this server has no index of the global registry: a version
+// it blocks would pass unchecked.
+var errRiggerIndexNotSynced = structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+	"the index of the global registry is not synced on this server yet; run norca rigger registry sync global, or retry")
+
 // readIndex returns the index of the global registry at the commit of its
 // last good sync as this server has it, empty without one: the tree in its
 // cache, or extracted from the mirror its sync fetched. A package never
-// makes the servers fetch: what they don't have, they don't list.
+// makes the servers fetch.
 func (src *riggerSources) readIndex() (string, error) {
 	src.mu.Lock()
 	dir := src.indexDir

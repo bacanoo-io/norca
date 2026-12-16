@@ -57,6 +57,19 @@ const (
 func newRiggerPackageTest(t *testing.T) *riggerPackageTest {
 	t.Helper()
 
+	p := newRiggerPackageTestUnsynced(t)
+
+	_, err := p.r.sync(structs.RiggerGlobalRegistry)
+	must.NoError(t, err)
+
+	return p
+}
+
+// newRiggerPackageTestUnsynced is newRiggerPackageTest with the global
+// registry registered on the server and never synced.
+func newRiggerPackageTestUnsynced(t *testing.T) *riggerPackageTest {
+	t.Helper()
+
 	p := &riggerPackageTest{t: t, modules: newGitRepo(t), idx: newGitRepo(t)}
 
 	p.commit = p.modules.commit(map[string]string{
@@ -84,9 +97,6 @@ func newRiggerPackageTest(t *testing.T) *riggerPackageTest {
 
 	p.r = newRegistryTestWith(t, func(c *Config) { c.ReleaseFromRendered = releaseFromRenderedJSON })
 	must.NoError(t, p.r.apply(structs.RiggerGlobalRegistry, map[string]any{"type": "global", "source": p.idx.url()}))
-
-	_, err = p.r.sync(structs.RiggerGlobalRegistry)
-	must.NoError(t, err)
 
 	return p
 }

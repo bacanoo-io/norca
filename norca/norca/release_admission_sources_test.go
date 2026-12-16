@@ -6,9 +6,11 @@ package norca
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -199,4 +201,39 @@ func TestRelease_RollbackSources(t *testing.T) {
 	_, err = c.apply("default", "app", request(3))
 	must.ErrorContains(t, err, "release denied by admission control")
 	must.ErrorContains(t, err, "no such key: sources")
+}
+
+// A server that has no index of the global registry can't tell a version
+// it blocks: it refuses a package with a source of the global registry
+// until the registry is synced, and says so to a caller that may read the
+// registries; another caller gets the refusal that names only the source.
+func TestRiggerPackage_IndexNotSynced(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newRiggerPackageTestUnsynced(t)
+	archive := p.pack(redisStack, nil)
+
+	must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(p.r.s.releases.ensureKinds),
+		wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+	_, err := p.plan(RiggerStackRequest{Files: archive})
+	must.ErrorContains(t, err, "the index of the global registry is not synced on this server yet; run norca rigger registry sync global, or retry")
+
+	planner := mock.CreatePolicyAndToken(t, p.r.s.State(), 1001, "planner",
+		`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read"] } }`)
+	root := p.r
+	p.r = root.as(planner.SecretID)
+
+	_, err = p.plan(RiggerStackRequest{Files: archive})
+	must.ErrorContains(t, err, "norca/redis 0.4.3: the global registry refuses the version")
+	must.StrNotContains(t, err.Error(), "not synced")
+
+	p.r = root
+
+	_, err = p.r.sync(structs.RiggerGlobalRegistry)
+	must.NoError(t, err)
+
+	plan, err := p.plan(RiggerStackRequest{Files: archive})
+	must.NoError(t, err)
+	must.NoError(t, plan.Plan.CheckRefused())
 }
