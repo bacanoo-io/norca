@@ -13,7 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/bacanoo-io/norca/rigger/cli/internal/credstore"
+	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/oci"
 )

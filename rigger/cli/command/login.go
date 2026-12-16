@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"github.com/bacanoo-io/norca/rigger/cli/internal/credstore"
+	"github.com/bacanoo-io/norca/rigger/credstore"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 )
 

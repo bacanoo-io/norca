@@ -21,9 +21,9 @@ import (
 	"strings"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/cli/internal/atomicfile"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/index"
+	"github.com/bacanoo-io/norca/rigger/internal/atomicfile"
 	"github.com/bacanoo-io/norca/rigger/module"
 	"github.com/bacanoo-io/norca/rigger/sign"
 	"github.com/bacanoo-io/norca/rigger/source"

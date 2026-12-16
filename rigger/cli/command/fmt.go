@@ -19,7 +19,7 @@ import (
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/spf13/cobra"
 
-	"github.com/bacanoo-io/norca/rigger/cli/internal/atomicfile"
+	"github.com/bacanoo-io/norca/rigger/internal/atomicfile"
 )
 
 // errUnformatted is the error of rigger fmt -check when a file is not

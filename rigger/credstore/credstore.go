@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 // Package credstore keeps the credentials of the rigger program by host
-// (review of 2026-11-22, RIG-44 and RIG-46). A credential goes to the one
+// (review of 2026-11-22, RIG-44 and RIG-46), which rigger login writes and
+// other programs that pack stacks read (Default, Store.Lookup). A credential goes to the one
 // host it is for, over https (http on localhost only): a source that a
 // stack, a lock file or an entry of an index names is chosen by others, so
 // a credential for "whoever asks" would reach them.
@@ -23,7 +24,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/bacanoo-io/norca/rigger/cli/internal/atomicfile"
+	"github.com/bacanoo-io/norca/rigger/internal/atomicfile"
 )
 
 // Kind is the kind of a source: what the variables of the environment are

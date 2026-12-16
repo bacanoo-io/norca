@@ -24,8 +24,8 @@ import (
 	"github.com/spf13/cobra"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/cli/internal/atomicfile"
 	"github.com/bacanoo-io/norca/rigger/host"
+	"github.com/bacanoo-io/norca/rigger/internal/atomicfile"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
