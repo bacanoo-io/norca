@@ -97,7 +97,7 @@ func (s *StateStore) ApplyRiggerOperation(msgType structs.MessageType, index uin
 	}
 
 	if req.Record != nil {
-		if err := writeRiggerStackRecordTxn(txn, index, req.Record, req.DeleteRecord); err != nil {
+		if err := writeRiggerStackRecordTxn(txn, index, req.Record, req.DeleteRecord, req.RecordAtEnd); err != nil {
 			return err
 		}
 	}
@@ -106,10 +106,12 @@ func (s *StateStore) ApplyRiggerOperation(msgType structs.MessageType, index uin
 }
 
 // writeRiggerStackRecordTxn writes the record of a stack, or deletes the
-// record of the stack it names (remove). A record that succeeded is written
-// only over the record its own operation wrote as it started, not yet
-// succeeded; otherwise nothing is written.
-func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackRecord, remove bool) error {
+// record of the stack it names (remove). The change at the end of an
+// operation (atEnd) is made only while there is no record or the record is
+// of that operation; a record that succeeded is written only over the
+// record its own operation wrote as it started, not yet succeeded.
+// Otherwise nothing is written.
+func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackRecord, remove, atEnd bool) error {
 	if rec.Namespace == "" || rec.Stack == "" {
 		return errors.New("a stack record names no namespace or no stack")
 	}
@@ -117,6 +119,13 @@ func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackR
 	existing, err := riggerStackRecordTxn(txn, nil, rec.Namespace, rec.Stack)
 	if err != nil {
 		return err
+	}
+
+	// The end of an operation after another started (on the next leader,
+	// which also marks the older one interrupted) leaves the record of the
+	// newer one.
+	if atEnd && existing != nil && existing.Operation != rec.Operation {
+		return nil
 	}
 
 	if remove {

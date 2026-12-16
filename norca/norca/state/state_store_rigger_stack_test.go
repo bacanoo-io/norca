@@ -148,3 +148,55 @@ func TestStateStore_RiggerStackRecordOfAFullApply(t *testing.T) {
 	write("op-3", false)
 	must.Eq(t, "op-3", record().Operation)
 }
+
+// The end of an operation changes the record only while it is none or the
+// operation's: the operator's mark of an older operation as interrupted,
+// or its late end, leaves the record of the operation a new leader started
+// since, whose end is then written. A start is written over any record.
+func TestStateStore_RiggerStackRecordAtEnd(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	index := uint64(10)
+
+	write := func(operation string, succeeded, remove, atEnd bool) {
+		t.Helper()
+
+		index++
+		must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, index, &structs.RiggerOperationWriteRequest{
+			Record:       &structs.RiggerStackRecord{Namespace: structs.DefaultNamespace, Stack: "shop", Operation: operation, Succeeded: succeeded},
+			DeleteRecord: remove, RecordAtEnd: atEnd,
+		}))
+	}
+
+	record := func() *structs.RiggerStackRecord {
+		t.Helper()
+
+		rec, err := store.RiggerStackRecord(nil, structs.DefaultNamespace, "shop")
+		must.NoError(t, err)
+
+		return rec
+	}
+
+	write("op-a", false, false, false)
+	write("op-b", false, false, false)
+
+	write("op-a", false, false, true)
+	must.Eq(t, "op-b", record().Operation, must.Sprint("the end of an older operation"))
+
+	write("op-a", false, true, true)
+	must.NotNil(t, record(), must.Sprint("the end of an older destroy"))
+
+	write("op-b", true, false, true)
+	must.Eq(t, "op-b", record().Operation)
+	must.True(t, record().Succeeded, must.Sprint("the end of the newer operation"))
+
+	write("op-b", false, false, true)
+	must.False(t, record().Succeeded, must.Sprint("the end of the operation of the record"))
+
+	write("op-c", false, true, false)
+	must.Nil(t, record(), must.Sprint("the start of a destroy"))
+
+	write("op-b", false, false, true)
+	must.Eq(t, "op-b", record().Operation, must.Sprint("an end over no record"))
+}

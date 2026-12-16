@@ -257,7 +257,7 @@ func (c *checkTest) failApply() {
 	run.name = op.Name
 	c.r.s.riggerOps.mu.Unlock()
 
-	obj, err := c.r.s.writeRiggerOperationWith(nil, op, riggerRecordNotApplied(op))
+	obj, err := c.r.s.writeRiggerOperationWith(nil, op, riggerRecordAtStart(op))
 	must.NoError(c.t, err)
 	must.Eq(c.t, "send/failed", c.answer(""), must.Sprint("an apply that runs is not a full apply"))
 

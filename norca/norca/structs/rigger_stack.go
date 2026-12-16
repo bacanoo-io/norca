@@ -95,12 +95,19 @@ func (r *RiggerStackRecord) Copy() *RiggerStackRecord {
 // record of the stack as it is after the write, or with DeleteRecord the
 // stack (Namespace, Stack) whose record is deleted; nil leaves the records
 // as they are. A conflict of the check-and-set writes neither.
+//
+// RecordAtEnd marks the change of the record by the end of its operation
+// (Record.Operation), which is made only while the record is none or that
+// operation's: the end of an older operation, written late or by the
+// operator that marks it interrupted, leaves the record of a newer one as
+// it is. The start of an operation changes the record whatever it is.
 type RiggerOperationWriteRequest struct {
 	Object              *CustomObject
 	ExpectedModifyIndex uint64
 
 	Record       *RiggerStackRecord
 	DeleteRecord bool
+	RecordAtEnd  bool
 
 	WriteRequest
 }

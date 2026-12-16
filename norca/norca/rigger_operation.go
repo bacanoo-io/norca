@@ -694,7 +694,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 
 	// The record of the stack says from now on that its last apply did not
 	// succeed in full (an apply), or is gone (a destroy).
-	obj, err := s.writeRiggerOperationWith(nil, op, riggerRecordNotApplied(op))
+	obj, err := s.writeRiggerOperationWith(nil, op, riggerRecordAtStart(op))
 	if err != nil {
 		cancel()
 
@@ -1078,7 +1078,7 @@ func (s *Server) writeRiggerOperationWith(stored *structs.CustomObject, op *Rigg
 	return s.writeOperatorObjectBy(obj, func(req *structs.CustomObjectUpsertStateRequest) (uint64, error) {
 		_, index, err := s.raftApply(structs.RiggerOperationWriteRequestType|structs.IgnoreUnknownTypeFlag, &structs.RiggerOperationWriteRequest{
 			Object: req.Object, ExpectedModifyIndex: req.ExpectedModifyIndex,
-			Record: record.record, DeleteRecord: record.remove,
+			Record: record.record, DeleteRecord: record.remove, RecordAtEnd: record.atEnd,
 			WriteRequest: req.WriteRequest,
 		})
 

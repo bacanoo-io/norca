@@ -396,20 +396,32 @@ func (s *Server) riggerEvaluationDigest(snap *state.StateSnapshot) (string, erro
 
 // riggerRecordChange is what a write of an operation does to the record of
 // its stack: writes record, or with remove deletes the record of the stack
-// record names.
+// record names. atEnd marks the change by the end of the operation, which
+// leaves the record of a newer operation as it is
+// (structs.RiggerOperationWriteRequest.RecordAtEnd).
 type riggerRecordChange struct {
 	record *structs.RiggerStackRecord
 	remove bool
+	atEnd  bool
 }
 
-// riggerRecordNotApplied is the change of the record of a stack by an
-// operation that is not (yet) an apply succeeded in full, as when it
-// starts: an apply leaves a record that did not succeed, a destroy deletes
-// the record.
-func riggerRecordNotApplied(op *RiggerOperation) *riggerRecordChange {
+// riggerRecordAtStart is the change of the record of a stack by an
+// operation as it starts: an apply leaves a record that did not succeed, a
+// destroy deletes the record.
+func riggerRecordAtStart(op *RiggerOperation) *riggerRecordChange {
 	rec := &structs.RiggerStackRecord{Namespace: op.Namespace, Stack: op.Spec.Stack, Operation: op.Name}
 
 	return &riggerRecordChange{record: rec, remove: op.Spec.Action == riggerOperationDestroy}
+}
+
+// riggerRecordNotApplied is the change of the record of a stack by the end
+// of an operation that is not an apply succeeded in full: as at its start,
+// unless a newer operation of the stack wrote the record since.
+func riggerRecordNotApplied(op *RiggerOperation) *riggerRecordChange {
+	c := riggerRecordAtStart(op)
+	c.atEnd = true
+
+	return c
 }
 
 // riggerRecordAtEnd is the change of the record of a stack at the end of
@@ -446,5 +458,5 @@ func riggerRecordAtEnd(op *RiggerOperation, applied *structs.RiggerStackRecord, 
 		}
 	}
 
-	return &riggerRecordChange{record: rec}
+	return &riggerRecordChange{record: rec, atEnd: true}
 }
