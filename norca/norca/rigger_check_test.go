@@ -119,6 +119,16 @@ func (c *checkTest) answer(values string) string {
 func (c *checkTest) run(method, values string) *RiggerOperation {
 	c.t.Helper()
 
+	op := c.runToEnd(method, values)
+	must.Eq(c.t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
+
+	return op
+}
+
+// runToEnd runs an operation of the stack shop and returns it as it ended.
+func (c *checkTest) runToEnd(method, values string) *RiggerOperation {
+	c.t.Helper()
+
 	req := &RiggerStackRequest{
 		Files: c.files, Values: values,
 		WriteRequest: structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: c.r.token},
@@ -142,8 +152,6 @@ func (c *checkTest) run(method, values string) *RiggerOperation {
 
 		return nil
 	}), wait.Timeout(60*time.Second), wait.Gap(100*time.Millisecond)))
-
-	must.Eq(c.t, riggerOpSucceeded, op.Status.Phase, must.Sprint(op.Status.Error))
 
 	return op
 }

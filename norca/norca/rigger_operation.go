@@ -149,6 +149,9 @@ type riggerRunning struct {
 	name      string
 	cancel    context.CancelFunc
 	cancelled bool
+	// term is the leadership term of the releases the operation started
+	// in (releaseManager.leadershipTerm); nil when there was none.
+	term context.Context
 }
 
 func riggerStackKey(namespace, stack string) string { return namespace + "/" + stack }
@@ -676,7 +679,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 	// Named before the operation is written: the operator of the leader
 	// takes a Running operation it does not run as Interrupted.
 	s.riggerOps.mu.Lock()
-	run.name, run.cancel = op.Name, cancel
+	run.name, run.cancel, run.term = op.Name, cancel, s.releases.leadershipTerm()
 	s.riggerOps.mu.Unlock()
 
 	// The record of the stack says from now on that its last apply did not
@@ -803,34 +806,60 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	logClosed = true
 	dropped := w.close()
 
+	s.riggerOps.mu.Lock()
+	cancelled, term := run.cancelled, run.term
+	s.riggerOps.mu.Unlock()
+
+	// A leader change cut the operation short: this server saw that it is
+	// no longer the leader; or the leadership term of the releases it
+	// started in ended, which stops the writes of its releases (503) even
+	// when the server is the leader again by now; or a release write was
+	// stopped by the leader change all the same (its release was changed by
+	// a new leader). The operation ends Interrupted, which the deployer and
+	// the UI apply again; Failed would be final. This server writes it when
+	// it can: a server that is the leader again would otherwise leave the
+	// operation Running, as its operator found it running when the term
+	// began. A server that is not the leader writes nothing, and the new
+	// leader marks the operation Interrupted.
+	interrupted := false
+
 	select {
 	case <-lost:
-		// The new leader marks the operation Interrupted.
-		return
+		interrupted = true
 	default:
 	}
 
-	s.riggerOps.mu.Lock()
-	cancelled := run.cancelled
-	s.riggerOps.mu.Unlock()
+	if term != nil && term.Err() != nil {
+		interrupted = true
+	}
+
+	if runErr != nil && strings.Contains(runErr.Error(), errReleaseInterrupted.Error()) {
+		interrupted = true
+	}
 
 	s.writeRiggerOperationEnd(op, obj, riggerOperationEnd{
-		outcomes: outcomes, runErr: runErr, cancelled: cancelled, logStored: w.stored.Load(), logDropped: dropped, applied: applied,
+		outcomes: outcomes, runErr: runErr, cancelled: cancelled, interrupted: interrupted,
+		logStored: w.stored.Load(), logDropped: dropped, applied: applied,
 	})
 }
 
 // riggerOperationEnd is how an operation the leader ran ended: what it did
-// to each release, its error, whether it was cancelled, what went of its
-// log to the bus, and the record of its apply should it have succeeded in
-// full.
+// to each release, its error, whether it was cancelled or interrupted by a
+// leader change, what went of its log to the bus, and the record of its
+// apply should it have succeeded in full.
 type riggerOperationEnd struct {
-	outcomes   []RiggerOperationRelease
-	runErr     error
-	cancelled  bool
-	logStored  bool
-	logDropped int64
-	applied    *structs.RiggerStackRecord
+	outcomes    []RiggerOperationRelease
+	runErr      error
+	cancelled   bool
+	interrupted bool
+	logStored   bool
+	logDropped  int64
+	applied     *structs.RiggerStackRecord
 }
+
+// riggerInterruptedError is the error of an operation that a leader change
+// cut short on the server that ran it.
+const riggerInterruptedError = "a leader change interrupted it: apply the stack again (the releases already done come back unchanged)"
 
 // writeRiggerOperationEnd writes the end of an operation this server ran,
 // and the record of its stack with it in the same apply, then the event of
@@ -841,6 +870,8 @@ func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.Custo
 	switch {
 	case end.runErr != nil && end.cancelled:
 		phase = riggerOpCancelled
+	case end.runErr != nil && end.interrupted:
+		phase = riggerOpInterrupted
 	case end.runErr != nil:
 		phase = riggerOpFailed
 	}
@@ -867,7 +898,10 @@ func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.Custo
 		st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		st.LogStored, st.LogDropped = end.logStored, end.logDropped
 
-		if end.runErr != nil {
+		switch {
+		case phase == riggerOpInterrupted:
+			st.Error = operatorMessage(riggerInterruptedError + "; " + end.runErr.Error())
+		case end.runErr != nil:
 			st.Error = operatorMessage(end.runErr.Error())
 		}
 	}, record)
