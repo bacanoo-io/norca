@@ -34,6 +34,10 @@ const (
 	riggerOpInterrupted = "Interrupted"
 )
 
+// riggerApplyAgain is what the error of an Interrupted operation tells to
+// do.
+const riggerApplyAgain = "apply the stack again (the releases already done come back unchanged)"
+
 // riggerOperationsKept is how many operations of a stack are kept: the
 // leader deletes older finished ones.
 const riggerOperationsKept = 10

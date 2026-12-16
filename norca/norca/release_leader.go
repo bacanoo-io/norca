@@ -47,6 +47,10 @@ var (
 	errReleaseTestInterrupted = errors.New("the test was interrupted by a leader change; no result was recorded")
 )
 
+// releaseNotLeaderMessage is the answer of a server that has no leadership
+// term of the releases: it is not the leader, or is not yet one in full.
+const releaseNotLeaderMessage = "this server is not the leader, and release operations run on the leader; retry the operation"
+
 // releaseTerm is a leadership term of the release manager.
 type releaseTerm struct {
 	ctx    context.Context
@@ -106,8 +110,7 @@ func (m *releaseManager) beginOp(timeout time.Duration) (context.Context, contex
 	}
 	m.lock.Unlock()
 	if t == nil {
-		return nil, nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
-			"this server is not the leader, and release operations run on the leader; retry the operation")
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "%s", releaseNotLeaderMessage)
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, timeout)
 	return ctx, sync.OnceFunc(func() {

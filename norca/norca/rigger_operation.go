@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -674,12 +675,20 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		op.Spec.Origin, _ = args.Origin.checked(true)
 	}
 
+	// The leadership term of the releases: none between the election and
+	// the start of the term (establishLeadership), when a release write
+	// would be refused all the same.
+	term := s.releases.leadershipTerm()
+	if term == nil {
+		return nil, structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "%s", releaseNotLeaderMessage)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 
 	// Named before the operation is written: the operator of the leader
 	// takes a Running operation it does not run as Interrupted.
 	s.riggerOps.mu.Lock()
-	run.name, run.cancel, run.term = op.Name, cancel, s.releases.leadershipTerm()
+	run.name, run.cancel, run.term = op.Name, cancel, term
 	s.riggerOps.mu.Unlock()
 
 	// The record of the stack says from now on that its last apply did not
@@ -780,10 +789,14 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	var (
 		outcomes []RiggerOperationRelease
 		runErr   error
+		// releaseStopped: a release write answered that a leader change
+		// interrupted it.
+		releaseStopped bool
 	)
 
 	if op.Spec.Action == riggerOperationApply {
 		out, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: op.Spec.Prune, Adopt: op.Spec.Adopt})
+		releaseStopped = riggerDiagsInterrupted(diags)
 		for _, o := range out {
 			outcomes = append(outcomes, RiggerOperationRelease{
 				Namespace: o.Release.Namespace, Release: o.Release.Name, Action: string(o.Action), Revision: o.Revision, Skipped: o.Skipped, Failed: o.Failed,
@@ -801,6 +814,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 		}
 
 		runErr = err
+		releaseStopped = err != nil && strings.Contains(err.Error(), errReleaseInterrupted.Error())
 	}
 
 	logClosed = true
@@ -821,21 +835,13 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	// operation Running, as its operator found it running when the term
 	// began. A server that is not the leader writes nothing, and the new
 	// leader marks the operation Interrupted.
-	interrupted := false
-
-	select {
-	case <-lost:
-		interrupted = true
-	default:
-	}
-
-	if term != nil && term.Err() != nil {
-		interrupted = true
-	}
-
-	if runErr != nil && strings.Contains(runErr.Error(), errReleaseInterrupted.Error()) {
-		interrupted = true
-	}
+	//
+	// An operation whose term ended and that then failed for another reason
+	// in the next term (a release refused after the term began again) ends
+	// Interrupted too: the stack is applied once more than it would be, and
+	// fails there again for its own reason. Telling the two apart is not
+	// worth that one apply.
+	interrupted := riggerOperationInterrupted(lost, term, releaseStopped)
 
 	s.writeRiggerOperationEnd(op, obj, riggerOperationEnd{
 		outcomes: outcomes, runErr: runErr, cancelled: cancelled, interrupted: interrupted,
@@ -859,7 +865,36 @@ type riggerOperationEnd struct {
 
 // riggerInterruptedError is the error of an operation that a leader change
 // cut short on the server that ran it.
-const riggerInterruptedError = "a leader change interrupted it: apply the stack again (the releases already done come back unchanged)"
+const riggerInterruptedError = "a leader change interrupted it: " + riggerApplyAgain
+
+// riggerOperationInterrupted reports whether a leader change cut an
+// operation short (runRiggerOperation): the server saw the loss of its
+// leadership (lost is closed), the leadership term of the releases the
+// operation started in ended (term), or a release write said so
+// (releaseStopped).
+func riggerOperationInterrupted(lost <-chan struct{}, term context.Context, releaseStopped bool) bool {
+	select {
+	case <-lost:
+		return true
+	default:
+	}
+
+	return (term != nil && term.Err() != nil) || releaseStopped
+}
+
+// riggerDiagsInterrupted reports whether a diagnostic of an apply, its
+// summary or its detail, says that a leader change interrupted a release
+// write. Each one is read: the text of the diagnostics keeps the first
+// error only (diagsText).
+func riggerDiagsInterrupted(diags hcl.Diagnostics) bool {
+	for _, d := range diags {
+		if d != nil && (strings.Contains(d.Summary, errReleaseInterrupted.Error()) || strings.Contains(d.Detail, errReleaseInterrupted.Error())) {
+			return true
+		}
+	}
+
+	return false
+}
 
 // writeRiggerOperationEnd writes the end of an operation this server ran,
 // and the record of its stack with it in the same apply, then the event of
@@ -894,6 +929,13 @@ func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.Custo
 	}
 
 	s.endRiggerOperation(op.Namespace, op.Name, func(st *RiggerOperationStatus) {
+		// Ended already: the new leader marked it Interrupted (or a write
+		// of this end that seemed to fail was applied). A late end does
+		// not overwrite that phase.
+		if st.Phase != riggerOpRunning {
+			return
+		}
+
 		st.Phase, st.Outcomes = phase, end.outcomes
 		st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 		st.LogStored, st.LogDropped = end.logStored, end.logDropped
@@ -938,7 +980,14 @@ func (s *Server) finishRiggerOperation(namespace, name string, change func(*Rigg
 		}
 
 		wasRunning := op.Status.Phase == riggerOpRunning
+		before := op.Status
 		change(&op.Status)
+
+		// A change that changed nothing (the operation ended already) is
+		// not written.
+		if reflect.DeepEqual(before, op.Status) {
+			return nil
+		}
 
 		ends := record
 		if !wasRunning || !isFinishedRiggerOperation(op.Status.Phase) {
@@ -1206,7 +1255,7 @@ func (o *riggerOperationOperator) reconcile(ws memdb.WatchSet) (time.Time, error
 				if st.Phase == riggerOpRunning {
 					st.Phase = riggerOpInterrupted
 					st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-					st.Error = "the server that ran it is no longer the leader, or could not write its end: apply the stack again (the releases already done come back unchanged)"
+					st.Error = "the server that ran it is no longer the leader, or could not write its end: " + riggerApplyAgain
 				}
 			}, riggerRecordNotApplied(op))
 			if err != nil {
