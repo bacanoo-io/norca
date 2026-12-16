@@ -629,3 +629,76 @@ func TestLocalPart_Vendored(t *testing.T) {
 		t.Errorf("the vendored stack does not load without a fetcher: %v", diags)
 	}
 }
+
+// The trust of the stack goes over a module of a registry of its local part
+// by the repository of the registry, not by the name the part gives it.
+func TestLocalPart_OuterTrustByRepository(t *testing.T) {
+	t.Parallel()
+
+	k, other := newTestKey(t), newTestKey(t)
+	tree := apiTree(t, k)
+
+	// region is the region stack with the registry name of repo and the
+	// trust blocks trust.
+	region := func(name, repo, trust string) string {
+		return "rigger {\n  name = \"eu\"\n\n  registry \"" + name + "\" {\n    source = \"" + repo + "\"\n  }\n\n" + trust + "}\n\n" +
+			"part \"fleet\" {\n  source = \"../../fleet\"\n}\n"
+	}
+	keyed := func(key testKey) string { return "    public_keys = [<<EOT\n" + key.pem + "EOT\n    ]\n" }
+	rule := func(registry string, require bool, key testKey) string {
+		block := "  trust {\n"
+		if registry != "" {
+			block += "    registry = \"" + registry + "\"\n"
+		}
+
+		if require {
+			block += "    require_signature = true\n"
+		}
+
+		return block + keyed(key) + "  }\n\n"
+	}
+
+	refused := `In the part "fleet": acme/api 1.0.0: ` + rigger.ErrNotTrusted.Error()
+
+	for _, tt := range []struct {
+		name, region string
+		refused      bool
+	}{
+		{
+			// The part calls its repository acme: the rule of acme of the
+			// stack, of another repository, takes no part; its default rule does.
+			name:    "a rule of another repository of the same name does not take it",
+			region:  region("acme", "github.com/other/rigger", rule("acme", false, k)+rule("", true, other)),
+			refused: true,
+		},
+		{
+			name:   "a rule of another repository of the same name does not refuse it",
+			region: region("acme", "github.com/other/rigger", rule("acme", true, other)),
+		},
+		{
+			name:    "the rule of the same repository under another name refuses it",
+			region:  region("corp", "https://github.com/acme/rigger/", rule("corp", true, other)),
+			refused: true,
+		},
+		{
+			name:   "the rule of the same repository under another name takes it",
+			region: region("corp", "https://github.com/acme/rigger/", rule("corp", true, k)+rule("", true, other)),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSyncEngine(t, tree)
+			files := syncedFleet(t, e, fleetFiles(tt.region))
+
+			_, diags := e.LoadStack(t.Context(), files, regionDir)
+
+			switch {
+			case tt.refused && !strings.Contains(diags.Error(), refused):
+				t.Errorf("LoadStack() = %v, want %q", diags, refused)
+			case !tt.refused && diags.HasErrors():
+				t.Errorf("LoadStack() = %v, want it loaded", diags)
+			}
+		})
+	}
+}

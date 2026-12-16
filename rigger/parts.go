@@ -7,6 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"path"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -28,7 +32,7 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 		rng := p.Block.DefRange
 
 		if p.Address == nil {
-			if diags = append(diags, e.resolveLocalPart(ctx, p, rules, total)...); *total > e.limits.Modules {
+			if diags = append(diags, e.resolveLocalPart(ctx, s, p, rules, total)...); *total > e.limits.Modules {
 				return diags
 			}
 
@@ -79,18 +83,75 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 type localPart struct {
 	part  *lang.StackPart
 	outer []eval.TrustRule
+	// registries are the repositories of the registries of the stack that
+	// takes the part, by name, as canonicalRepository spells them.
+	registries map[string]string
 }
 
-// resolveLocalPart loads the modules of sources of the local part p by its
-// own lock file, signed as its trust and outer, the trust of the stack,
-// ask, and counts its modules in total. Its local modules were loaded with
-// the stack.
-func (e *Engine) resolveLocalPart(ctx context.Context, p *lang.StackPart, outer []eval.TrustRule, total *int) hcl.Diagnostics {
+// resolveLocalPart loads the modules of sources of the local part p of the
+// stack s by its own lock file, signed as its trust and outer, the trust of
+// s, ask, and counts its modules in total. Its local modules were loaded
+// with the stack.
+func (e *Engine) resolveLocalPart(ctx context.Context, s *lang.Stack, p *lang.StackPart, outer []eval.TrustRule, total *int) hcl.Diagnostics {
 	if p.Stack == nil {
 		return nil
 	}
 
-	return e.resolveCounted(ctx, p.Stack, total, &localPart{part: p, outer: outer})
+	// The registries of s were read with its trust (stackTrust).
+	regs, _ := s.Registries()
+
+	lp := &localPart{part: p, outer: outer, registries: make(map[string]string, len(regs))}
+	for name, repo := range regs {
+		lp.registries[name] = canonicalRepository(repo)
+	}
+
+	return e.resolveCounted(ctx, p.Stack, total, lp)
+}
+
+// outerRule is the rule of the trust of the stack that takes the part for a
+// module of the part of the address a. A registry block of the part names
+// a repository, not a registry of the stack: the rule is that of the
+// registry of the stack of the same repository, whatever the part calls
+// it, else the default rule of the stack. So a part can't take a module of
+// another repository under a rule of the stack for one registry, nor be
+// refused by the rule of a registry of the stack that is not its own.
+func (lp *localPart) outerRule(a *source.Request) eval.TrustRule {
+	if a.Registry == "" {
+		return trustRule(lp.outer, "")
+	}
+
+	repo := canonicalRepository(a.Repository)
+
+	for _, name := range slices.Sorted(maps.Keys(lp.registries)) {
+		if lp.registries[name] != repo {
+			continue
+		}
+
+		if i := slices.IndexFunc(lp.outer, func(rule eval.TrustRule) bool { return rule.Registry == name }); i >= 0 {
+			return lp.outer[i]
+		}
+	}
+
+	return trustRule(lp.outer, "")
+}
+
+// canonicalRepository is a repository in one spelling, to compare two
+// registry blocks by: a host and a path is https, a path is file://, no
+// slash at the end.
+func canonicalRepository(repo string) string {
+	if p, ok := strings.CutPrefix(repo, "file://"); ok {
+		return "file://" + path.Clean(p)
+	}
+
+	if strings.HasPrefix(repo, "/") || filepath.IsAbs(repo) {
+		return "file://" + path.Clean(filepath.ToSlash(repo))
+	}
+
+	if !source.IsSCPAddress(repo) && !strings.Contains(repo, "://") {
+		repo = "https://" + repo
+	}
+
+	return strings.TrimRight(repo, "/")
 }
 
 // of is the detail of a diagnostic of the stack of lp: it names the part.
@@ -194,7 +255,7 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 		rng := p.Block.DefRange
 
 		if p.Address == nil {
-			if diags = append(diags, e.resolveLocalPart(ctx, p, rules, total)...); *total > e.limits.Modules {
+			if diags = append(diags, e.resolveLocalPart(ctx, s, p, rules, total)...); *total > e.limits.Modules {
 				return diags
 			}
 

@@ -104,7 +104,7 @@ func (e *Engine) resolveRelease(ctx context.Context, s *lang.Stack, r *lang.Stac
 	}
 
 	if err == nil && lp != nil {
-		err = e.trustOuter(lp.outer, r, fm)
+		err = e.trustOuter(lp, r, fm)
 	}
 
 	if err != nil {
@@ -229,17 +229,17 @@ func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetched
 	return nil
 }
 
-// trustOuter checks a module of a local part, which trust took by the trust
-// of the part, against outer, the trust of the stack that takes the part:
+// trustOuter checks a module of the local part lp, which trust took by the
+// trust of the part, against the trust of the stack that takes the part:
 // the files of the part are files of that stack, so its trust goes over
-// them as over its own modules. The keys of outer that sign the module join
-// its signers.
-func (e *Engine) trustOuter(outer []eval.TrustRule, r *lang.StackRelease, fm *fetchedModule) error {
+// them as over its own modules (lp.outerRule). The keys of that trust that
+// sign the module join its signers.
+func (e *Engine) trustOuter(lp *localPart, r *lang.StackRelease, fm *fetchedModule) error {
 	if e.pkg != nil && sourceKind(r.Address, false) == SourceLocal {
 		return nil
 	}
 
-	signers, err := verifyTrust(trustRule(outer, r.Address.Registry), moduleContent(r, fm), nil)
+	signers, err := verifyTrust(lp.outerRule(r.Address), moduleContent(r, fm), nil)
 	if err != nil {
 		return err
 	}
