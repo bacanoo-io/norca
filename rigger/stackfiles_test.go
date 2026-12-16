@@ -285,7 +285,9 @@ func repackModule(t *testing.T, root fs.FS) ([]byte, string, hcl.Diagnostics) {
 }
 
 // An archive that is not one of a stack is refused: without a manifest, with
-// an entry outside the root, with a file or the manifest twice.
+// an entry outside the root, with a file or the manifest twice, with an
+// entry under a file (which a walk would not see, and an open by its name
+// would).
 func TestLoadStackFiles_Invalid(t *testing.T) {
 	t.Parallel()
 
@@ -295,15 +297,24 @@ func TestLoadStackFiles_Invalid(t *testing.T) {
 	stack := [2]string{stackPath, "rigger {\n  name = \"s\"\n}\n"}
 
 	for name, archive := range map[string][]byte{
-		"not gzip":      []byte("plain"),
-		"no manifest":   tarGz(t, stack),
-		"outside root":  tarGz(t, manifest, [2]string{"../x", "y"}),
-		"a file twice":  tarGz(t, manifest, stack, stack),
-		"two manifests": tarGz(t, manifest, stack, manifest),
+		"not gzip":         []byte("plain"),
+		"no manifest":      tarGz(t, stack),
+		"outside root":     tarGz(t, manifest, [2]string{"../x", "y"}),
+		"a file twice":     tarGz(t, manifest, stack, stack),
+		"two manifests":    tarGz(t, manifest, stack, manifest),
+		"under a file":     tarGz(t, manifest, stack, [2]string{"s/files/x", "a"}, [2]string{"s/files/x/extra", "b"}),
+		"over a file":      tarGz(t, manifest, stack, [2]string{"s/files/x/extra", "b"}, [2]string{"s/files/x", "a"}),
+		"under a manifest": tarGz(t, manifest, stack, [2]string{rigger.PackageManifestFile + "/x", "a"}),
 	} {
 		if _, diags := e.LoadStackFiles(t.Context(), archive); !diags.HasErrors() {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+
+	const under = `the entry "s/files/x/extra" is under "s/files/x", which is a file`
+	underFile := tarGz(t, manifest, stack, [2]string{"s/files/x", "a"}, [2]string{"s/files/x/extra", "b"})
+	if _, diags := e.LoadStackFiles(t.Context(), underFile); !strings.Contains(diags.Error(), under) {
+		t.Errorf("an entry under a file: %v, want %q", diags, under)
 	}
 
 	// The archive the cases above differ from; the stack has the directory

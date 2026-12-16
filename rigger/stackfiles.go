@@ -419,7 +419,26 @@ func readStackArchive(archive []byte) (fstest.MapFS, string, *PackageManifest, e
 		return nil, "", nil, errors.New("the archive names no directory of a stack")
 	}
 
+	if err := checkArchiveTree(files); err != nil {
+		return nil, "", nil, err
+	}
+
 	return files, path.Clean(read.manifest.Dir), read.pkg, nil
+}
+
+// checkArchiveTree refuses an entry under a name that is a file (one of
+// files, or a manifest): files would have the name as a file, so a walk
+// would not see what is under it while an open by its name would.
+func checkArchiveTree(files fstest.MapFS) error {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if files[dir] != nil || dir == stackManifest || dir == PackageManifestFile {
+				return fmt.Errorf("the entry %q is under %q, which is a file", name, dir)
+			}
+		}
+	}
+
+	return nil
 }
 
 // readStackEntry reads one entry of an archive of a stack into files, or
