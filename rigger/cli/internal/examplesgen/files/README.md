@@ -221,7 +221,7 @@ norca rigger install webapp --registry <% .Owner %> --name web    # the servers 
 | `RIGGER_GLOBAL_REGISTRY` | the global registry: a git address or a directory (`index/` of step 8) |
 | `RIGGER_CACHE_DIR` | the cache of fetched modules and registries |
 | `RIGGER_CREDENTIALS_FILE` | the file `rigger login` writes the credentials of git and OCI hosts to |
-| `RIGGER_GIT_HOST`, `RIGGER_GIT_USERNAME`, `RIGGER_GIT_PASSWORD` | credentials for one git host, when `rigger login` has none for it |
+| `RIGGER_GIT_HOST`, `RIGGER_GIT_USERNAME`, `RIGGER_GIT_PASSWORD` | credentials for one git host, before those `rigger login` keeps for it |
 | `RIGGER_OCI_HOST`, `RIGGER_OCI_USERNAME`, `RIGGER_OCI_PASSWORD` | the same for an OCI registry |
 
 `rigger help environment` lists them; `rigger help <command>` shows every

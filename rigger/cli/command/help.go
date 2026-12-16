@@ -68,8 +68,8 @@ Credentials (a credential goes to its host only, over https):
                        rigger/credentials.json in the configuration directory
                        of the user).
   RIGGER_GIT_USERNAME, RIGGER_GIT_PASSWORD
-                       for the host RIGGER_GIT_HOST, when rigger login has
-                       none for it.
+                       for the host RIGGER_GIT_HOST, before those rigger
+                       login keeps for it.
   RIGGER_OCI_USERNAME, RIGGER_OCI_PASSWORD
                        for the host RIGGER_OCI_HOST, likewise.
   RIGGER_KEY_PASSWORD  the password of a private key (key generate, key sign,

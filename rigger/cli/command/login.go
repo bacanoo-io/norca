@@ -185,8 +185,8 @@ func (c credentials) oci(host string) (user, password string, ok bool, err error
 // gives the host and the port of an alias): an ssh URL and user@host:path
 // authenticate with the keys of the ssh agent and the known hosts of the
 // user; the core uses no agent it is not given. An https repository with the
-// credentials of its host (rigger login, else RIGGER_GIT_USERNAME and
-// RIGGER_GIT_PASSWORD for the host of RIGGER_GIT_HOST), else anonymously.
+// credentials of its host (RIGGER_GIT_USERNAME and RIGGER_GIT_PASSWORD for
+// the host of RIGGER_GIT_HOST, else rigger login), else anonymously.
 func gitCredentials(_ context.Context, repository string) (*fetch.Credentials, error) {
 	if fetch.SSHRepository(repository) {
 		return &fetch.Credentials{SSHAgent: true}, nil

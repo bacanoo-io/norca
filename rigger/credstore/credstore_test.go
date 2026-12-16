@@ -87,8 +87,9 @@ func TestStore_PasswordWithoutHost(t *testing.T) {
 	}
 }
 
-// A login keeps the credentials of a host in a file only its user reads;
-// they come before the environment, for both kinds; a logout forgets them.
+// A login keeps the credentials of a host in a file only its user reads,
+// for both kinds; the environment comes before them for the host it names,
+// as in the deployer; a logout forgets them.
 func TestStore_Login(t *testing.T) {
 	t.Parallel()
 
@@ -106,7 +107,7 @@ func TestStore_Login(t *testing.T) {
 	checkMode(t, file)
 
 	checkLookups(t, s, []lookup{
-		{kind: OCI, address: "https://" + registryHost, user: "robot", password: "file-fixture"},
+		{kind: OCI, address: "https://" + registryHost, user: "env", password: "env-fixture"},
 		{kind: Git, address: "https://" + gitHost + "/acme/modules", password: "token-fixture"},
 		{kind: Git, address: "https://" + registryHost + "/acme/modules", user: "robot", password: "file-fixture"},
 	})
@@ -115,8 +116,20 @@ func TestStore_Login(t *testing.T) {
 		t.Fatalf("Logout() = %v, %v", gone, err)
 	}
 
-	// The environment again.
+	// The environment still, for its host.
 	checkLookups(t, s, []lookup{{kind: OCI, address: "https://" + registryHost, user: "env", password: "env-fixture"}})
+
+	// Without the environment, the login.
+	if err := s.Login(registryHost, "robot", "file-fixture"); err != nil {
+		t.Fatal(err)
+	}
+
+	alone := New(file, envOf())
+	checkLookups(t, alone, []lookup{{kind: OCI, address: "https://" + registryHost, user: "robot", password: "file-fixture"}})
+
+	if gone, err := s.Logout(registryHost); err != nil || !gone {
+		t.Fatalf("Logout() = %v, %v", gone, err)
+	}
 
 	if gone, err := s.Logout(registryHost); err != nil || gone {
 		t.Errorf("a second Logout() = %v, %v", gone, err)

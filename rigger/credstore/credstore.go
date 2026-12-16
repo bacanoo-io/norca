@@ -8,9 +8,11 @@
 // stack, a lock file or an entry of an index names is chosen by others, so
 // a credential for "whoever asks" would reach them.
 //
-// Two places hold them: the file of rigger login, by host, for both kinds
-// of sources; and the environment, RIGGER_<KIND>_USERNAME, _PASSWORD and
-// _HOST, for the host it names. The file comes first.
+// Two places hold them: the environment, RIGGER_<KIND>_USERNAME, _PASSWORD
+// and _HOST, for the host it names; and the file of rigger login, by host,
+// for both kinds of sources. The environment comes first, so that the
+// credentials a run is given (a CI job, the deployer) are those it uses,
+// in every program that packs stacks.
 package credstore
 
 import (
@@ -101,9 +103,13 @@ func (s *Store) Lookup(kind Kind, address string) (user, password string, ok boo
 	return user, password, true, nil
 }
 
-// find returns the credentials of a host: of the file, else of the
-// environment when it names the host.
+// find returns the credentials of a host: of the environment when it
+// names the host, else of the file.
 func (s *Store) find(kind Kind, host string) (user, password string, ok bool, err error) {
+	if user, password, ok, err = s.fromEnv(kind, host); err != nil || ok {
+		return user, password, ok, err
+	}
+
 	f, err := s.read()
 	if err != nil {
 		return "", "", false, err
@@ -113,6 +119,13 @@ func (s *Store) find(kind Kind, host string) (user, password string, ok bool, er
 		return e.Username, e.Password, true, nil
 	}
 
+	return "", "", false, nil
+}
+
+// fromEnv returns the credentials of the environment for a host: those of
+// RIGGER_<kind>_USERNAME and _PASSWORD when _HOST names it. A password
+// without the host it is for is an error.
+func (s *Store) fromEnv(kind Kind, host string) (user, password string, ok bool, err error) {
 	prefix := "RIGGER_" + string(kind) + "_"
 
 	password = s.env(prefix + "PASSWORD")
