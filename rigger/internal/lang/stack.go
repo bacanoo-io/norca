@@ -910,8 +910,9 @@ func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, lim
 	for _, r := range ps.Releases {
 		if r.Address != nil {
 			diags = append(diags, errorAt(rng, "Remote module in a local part", fmt.Sprintf(
-				"The module %q of the part names the source %s: a local part takes only local modules; "+
-					"vendor the stack or copy the module into the part.", r.Name, r.Source)))
+				"The module %q of the part names the source %s: a local part takes only modules of its own modules/. "+
+					"Copy the module into modules/ of the part (a copy is a local source, which a trust rule that "+
+					"requires signatures refuses), or take it with a module block of the including stack.", r.Name, r.Source)))
 		}
 	}
 

@@ -102,7 +102,7 @@ func TestLocalPart_Refused(t *testing.T) {
 		{
 			name:     "RemoteModuleRefused",
 			stack:    localPartStack,
-			expected: "vendor",
+			expected: "a local part takes only modules of its own modules/. Copy the module into modules/ of the part",
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
 					"rigger {\n  name = \"data\"\n}\n\nmodule \"db\" {\n  source = \"example/postgres\"\n}\n")}
