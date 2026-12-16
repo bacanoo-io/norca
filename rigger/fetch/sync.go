@@ -112,47 +112,52 @@ func (f *Fetcher) CachedCheckout(ctx context.Context, repository, commit string)
 	return tree, true, nil
 }
 
-// TaggedFiles returns the files of the directory dir of a commit of a
-// repository as this fetcher already has the repository, without fetching
-// anything, when its tag names that commit: the commit a fetch of the
-// version by its tag takes (gitFetch). ok is false when the repository is
-// not there, has no such tag, or the tag names another commit.
+// TaggedFiles calls read with the files of a commit of a repository as
+// this fetcher already has the repository, without fetching anything, when
+// its tag names that commit: the commit a fetch of the version by its tag
+// takes (gitFetch). ok is false, and read is not called, when the
+// repository is not there, has no such tag, or the tag names another
+// commit or no commit.
 //
-// Only the files of dir are read, from the objects of git, as an extract
-// of the commit writes them (writeTree): regular files, within the limits
-// of the fetcher, without the names this machine can't hold, which a
-// directory that holds one fails on (TreeFS). Their names are those of the
-// repository, dir included.
-func (f *Fetcher) TaggedFiles(ctx context.Context, repository, tag, commit, dir string) (_ fs.FS, ok bool, err error) {
+// The files are those of the whole commit, as an extract of it has them
+// (writeTree, TreeFS): regular files, without the names this machine can't
+// hold, which a directory that holds one fails on. They are read of the
+// objects of git as read opens them, so only what it reads is read, and
+// counted against the limits of the fetcher; past them the error is that
+// of the limit. read has them under the lock of the mirror, and must not
+// keep them.
+func (f *Fetcher) TaggedFiles(ctx context.Context, repository, tag, commit string, read func(fs.FS) error) (ok bool, err error) {
 	if _, err := commitHash(commit); err != nil {
-		return nil, false, fmt.Errorf("%s: %w", source.Redact(repository), err)
-	}
-
-	if dir, err = treePath(dir); err != nil {
-		return nil, false, err
+		return false, fmt.Errorf("%s: %w", source.Redact(repository), err)
 	}
 
 	r, unlock, err := f.openCached(ctx, repository)
 	if err != nil || r == nil {
-		return nil, false, err
+		return false, err
 	}
 	defer unlock()
 
 	at, err := tagCommit(r, tag)
-	if errors.Is(err, errNoTag) || err == nil && at != commit {
-		return nil, false, nil
+
+	switch {
+	case errors.Is(err, errNoTag), errors.Is(err, errNotCommit), err == nil && at != commit:
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%s: the tag %s: %w", source.Redact(repository), tag, err)
 	}
 
+	files, err := newCommitFS(r, commit, f.limits, f.windowsNames)
 	if err != nil {
-		return nil, false, fmt.Errorf("%s: the tag %s: %w", source.Redact(repository), tag, err)
+		return false, fmt.Errorf("%s %s: %w", source.Redact(repository), tag, err)
+	}
+	defer files.close()
+
+	readErr := read(files)
+	if err := files.failure(); err != nil {
+		return false, fmt.Errorf("%s %s: %w", source.Redact(repository), tag, err)
 	}
 
-	files, err := readTreeDir(r, commit, dir, f.limits, &skippedNames{windows: f.windowsNames})
-	if err != nil {
-		return nil, false, fmt.Errorf("%s %s: %w", source.Redact(repository), tag, err)
-	}
-
-	return files, true, nil
+	return true, readErr
 }
 
 // openCached opens a repository as this fetcher has it, without fetching

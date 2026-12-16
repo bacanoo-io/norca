@@ -44,10 +44,19 @@ func TestTagCommit_OnlyTags(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	name := "../heads/" + head.Name().Short()
+	// A backslash is a separator of paths on Windows: the name is refused
+	// as such, wherever the test runs.
+	for _, name := range []string{"../heads/" + head.Name().Short(), `..\heads\` + head.Name().Short()} {
+		got, err := tagCommit(r, name)
+		if err == nil {
+			t.Errorf("tagCommit(%q) = %s, a branch was taken as a tag", name, got)
 
-	if got, err := tagCommit(r, name); err == nil {
-		t.Errorf("tagCommit(%q) = %s, a branch was taken as a tag", name, got)
+			continue
+		}
+
+		if !errors.Is(err, errNoTag) || !strings.Contains(err.Error(), "is no name of a tag") {
+			t.Errorf("tagCommit(%q) = %v, want the error of no name of a tag", name, err)
+		}
 	}
 }
 

@@ -15,8 +15,10 @@ import (
 	"time"
 
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 
+	"github.com/bacanoo-io/norca/rigger/internal/lang"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -271,8 +273,10 @@ func TestFetcher_CachedCheckoutLocal(t *testing.T) {
 	}
 }
 
-// TaggedFiles reads the files of a directory of a commit only when the tag
-// names that commit, and reads them as an extract of the commit has them.
+// TaggedFiles reads the files of a commit when the tag names that commit,
+// and reads them as an extract of the commit has them: every directory of
+// the commit, not that of a module only. They are not read once
+// TaggedFiles returns, which returns the error of the read.
 func TestFetcher_TaggedFiles(t *testing.T) {
 	t.Parallel()
 
@@ -280,37 +284,188 @@ func TestFetcher_TaggedFiles(t *testing.T) {
 	f := New(t.TempDir())
 	ctx := t.Context()
 
-	files, ok, err := f.TaggedFiles(ctx, dir, "web/v1.1.0", second, webPath)
-	if !ok || err != nil {
-		t.Fatalf("TaggedFiles() of the commit of the tag = %v, %v", ok, err)
-	}
-
 	tree, err := f.Checkout(ctx, dir, second)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if got, want := treeFiles(t, files, webPath), treeFiles(t, TreeFS(tree), webPath); !maps.Equal(got, want) {
+	var (
+		got  map[string]string
+		kept fs.FS
+	)
+
+	ok, err := f.TaggedFiles(ctx, dir, "web/v1.1.0", second, func(files fs.FS) error {
+		got, kept = treeFiles(t, files, "."), files
+
+		return nil
+	})
+	if !ok || err != nil {
+		t.Fatalf("TaggedFiles() of the commit of the tag = %v, %v", ok, err)
+	}
+
+	if want := treeFiles(t, TreeFS(tree), "."); !maps.Equal(got, want) {
 		t.Errorf("TaggedFiles() = %v, the extract of the commit has %v", got, want)
 	}
+
+	if _, err := kept.Open(webMetadata); !errors.Is(err, fs.ErrClosed) {
+		t.Errorf("Open() after TaggedFiles() returned = %v, want fs.ErrClosed", err)
+	}
+
+	readErr := errors.New("read failed")
+	if ok, err := f.TaggedFiles(ctx, dir, webTag, first, func(fs.FS) error { return readErr }); !ok || !errors.Is(err, readErr) {
+		t.Errorf("TaggedFiles() whose read fails = %v, %v; want true and the error of read", ok, err)
+	}
+}
+
+// TaggedFiles has nothing of a commit its tag does not name, of a tag the
+// repository does not have, and of a repository the fetcher does not have.
+func TestFetcher_TaggedFilesNothing(t *testing.T) {
+	t.Parallel()
+
+	dir, first, second := testRepo(t)
+	f := New(t.TempDir())
+	ctx := t.Context()
 
 	for _, tt := range []struct{ name, tag, commit string }{
 		{name: "another commit", tag: webTag, commit: second},
 		{name: "no such tag", tag: "web/v9.9.9", commit: first},
 	} {
-		if _, ok, err := f.TaggedFiles(ctx, dir, tt.tag, tt.commit, webPath); ok || err != nil {
+		if ok, err := f.TaggedFiles(ctx, dir, tt.tag, tt.commit, notCalled(t)); ok || err != nil {
 			t.Errorf("TaggedFiles() of %s = %v, %v; want nothing", tt.name, ok, err)
 		}
 	}
 
 	const remote = "registry.invalid/acme/modules"
 
-	if _, ok, err := f.TaggedFiles(ctx, remote, webTag, first, webPath); ok || err != nil {
+	if ok, err := f.TaggedFiles(ctx, remote, webTag, first, notCalled(t)); ok || err != nil {
 		t.Errorf("TaggedFiles() without a mirror = %v, %v; want nothing", ok, err)
 	}
 
 	if _, err := os.Stat(f.mirrorDir(remote)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("TaggedFiles() made a mirror: %v", err)
+	}
+}
+
+// A module that calls a local child outside its directory (../lib) loads
+// from the files TaggedFiles reads, with the digest it has in an extract of
+// the commit: the digest a fetch of the version by its name gives.
+func TestFetcher_TaggedFilesOutsideDir(t *testing.T) {
+	t.Parallel()
+
+	repo := repoOnDisk(t, map[string]string{
+		webMetadata:                     "module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n",
+		"modules/web/modules.hcl":       "module \"lib\" {\n  source = \"../lib\"\n}\n",
+		"modules/lib/metadata.hcl":      "module {\n  name    = \"lib\"\n  version = \"0.1.0\"\n}\n",
+		"modules/lib/files/notes.txt":   "lib a\n",
+		"modules/other/files/notes.txt": "not of the module\n",
+	}, webTag)
+
+	commit := tagged(t, repo, webTag)
+	f := New(t.TempDir())
+
+	tree, err := f.Checkout(t.Context(), repo, commit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := moduleDigest(t, TreeFS(tree), webPath)
+
+	var got string
+
+	ok, err := f.TaggedFiles(t.Context(), repo, webTag, commit, func(files fs.FS) error {
+		got = moduleDigest(t, files, webPath)
+
+		return nil
+	})
+	if !ok || err != nil {
+		t.Fatalf("TaggedFiles() = %v, %v", ok, err)
+	}
+
+	if got != want {
+		t.Errorf("the digest of the module of TaggedFiles() = %s, of the extract %s", got, want)
+	}
+}
+
+// TaggedFiles reads no more than the limits of the fetcher let an extract
+// of the commit have: past them the error is that of the limit.
+func TestFetcher_TaggedFilesLimits(t *testing.T) {
+	t.Parallel()
+
+	repo := repoOnDisk(t, map[string]string{
+		webMetadata:         emptyModule,
+		"modules/web/a.hcl": "a\n",
+		"modules/web/b.hcl": "b\n",
+	}, webTag)
+
+	commit := tagged(t, repo, webTag)
+	f := New(t.TempDir())
+	f.SetLimits(Limits{TreeFiles: 2})
+
+	ok, err := f.TaggedFiles(t.Context(), repo, webTag, commit, func(files fs.FS) error {
+		for _, name := range []string{webMetadata, "modules/web/a.hcl"} {
+			if _, err := fs.ReadFile(files, name); err != nil {
+				t.Errorf("ReadFile(%s) within the limits = %v", name, err)
+			}
+		}
+
+		if _, err := fs.ReadFile(files, "modules/web/b.hcl"); !errors.Is(err, ErrTreeTooLarge) {
+			t.Errorf("ReadFile() past the limits = %v, want ErrTreeTooLarge", err)
+		}
+
+		if _, err := fs.ReadFile(files, webMetadata); !errors.Is(err, ErrTreeTooLarge) {
+			t.Errorf("ReadFile() after the limits were passed = %v, want ErrTreeTooLarge", err)
+		}
+
+		return nil
+	})
+	if ok || !errors.Is(err, ErrTreeTooLarge) {
+		t.Errorf("TaggedFiles() past the limits = %v, %v; want ErrTreeTooLarge", ok, err)
+	}
+}
+
+// A tag that names no commit is not a version: TaggedFiles has nothing for
+// it, as for a tag that is not there, and no error.
+func TestFetcher_TaggedFilesNoCommit(t *testing.T) {
+	t.Parallel()
+
+	dir, first, _ := testRepo(t)
+
+	r, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := r.CommitObject(plumbing.NewHash(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	inner, err := r.CreateTag("web/inner", c.Hash, &git.CreateTagOptions{Tagger: testAuthor(), Message: "inner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tagFile(t, dir, first, webMetadata, "blob/v1.0.0")
+
+	for _, tt := range []struct {
+		tag    string
+		target plumbing.Hash
+		opts   *git.CreateTagOptions
+	}{
+		{tag: "tag/v1.0.0", target: inner.Hash(), opts: &git.CreateTagOptions{Tagger: testAuthor(), Message: "a tag of a tag"}},
+		{tag: "tree/v1.0.0", target: c.TreeHash},
+		{tag: "tree/v1.0.1", target: c.TreeHash, opts: &git.CreateTagOptions{Tagger: testAuthor(), Message: "a tag of a tree"}},
+		{tag: "blob/v1.0.0"},
+	} {
+		if !tt.target.IsZero() {
+			if _, err := r.CreateTag(tt.tag, tt.target, tt.opts); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		if ok, err := New(t.TempDir()).TaggedFiles(t.Context(), dir, tt.tag, first, notCalled(t)); ok || err != nil {
+			t.Errorf("TaggedFiles() of %s = %v, %v; want nothing", tt.tag, ok, err)
+		}
 	}
 }
 
@@ -325,31 +480,72 @@ func TestFetcher_TaggedFilesSkipped(t *testing.T) {
 		"modules/web/files/app.ok": "a\n",
 	}, webTag)
 
-	r, err := git.PlainOpen(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	commit, err := tagCommit(r, webTag)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	f := New(t.TempDir())
 	f.windowsNames = true
 
-	files, ok, err := f.TaggedFiles(t.Context(), repo, webTag, commit, webPath)
+	ok, err := f.TaggedFiles(t.Context(), repo, webTag, tagged(t, repo, webTag), func(files fs.FS) error {
+		if _, err := fs.ReadDir(files, "modules/web/files"); !errors.Is(err, ErrNameNotHeld) {
+			t.Errorf("ReadDir() of the directory of the name = %v, want ErrNameNotHeld", err)
+		}
+
+		if _, err := fs.ReadFile(files, "modules/web/files/aux"); !errors.Is(err, ErrNameNotHeld) {
+			t.Errorf("ReadFile() of the name = %v, want ErrNameNotHeld", err)
+		}
+
+		if _, err := fs.ReadFile(files, webMetadata); err != nil {
+			t.Errorf("ReadFile() of the metadata = %v", err)
+		}
+
+		return nil
+	})
 	if !ok || err != nil {
 		t.Fatalf("TaggedFiles() = %v, %v", ok, err)
 	}
+}
 
-	if _, err := fs.ReadDir(files, "modules/web/files"); !errors.Is(err, ErrNameNotHeld) {
-		t.Errorf("ReadDir() of the directory of the name = %v, want ErrNameNotHeld", err)
+// tagged is the commit the tag names in the repository in dir.
+func tagged(t *testing.T, dir, tag string) string {
+	t.Helper()
+
+	r, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if _, err := fs.ReadFile(files, webMetadata); err != nil {
-		t.Errorf("ReadFile() of the metadata = %v", err)
+	commit, err := tagCommit(r, tag)
+	if err != nil {
+		t.Fatal(err)
 	}
+
+	return commit
+}
+
+// notCalled is a read of TaggedFiles that fails the test when it is called.
+func notCalled(t *testing.T) func(fs.FS) error {
+	t.Helper()
+
+	return func(fs.FS) error {
+		t.Error("TaggedFiles() read files it has nothing of")
+
+		return nil
+	}
+}
+
+// moduleDigest is the digest of the module in dir of fsys.
+func moduleDigest(t *testing.T, fsys fs.FS, dir string) string {
+	t.Helper()
+
+	m, diags := lang.LoadAt(t.Context(), fsys, dir, lang.Limits{ModuleBytes: 1 << 20, FileBytes: 1 << 20})
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	digest, err := lang.Digest(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return digest
 }
 
 // treeFiles are the files under dir of a tree and their content.

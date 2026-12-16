@@ -249,7 +249,7 @@ func (s skippedFS) check(op, name string) error {
 
 // Open opens a file; a directory that holds a name skipped can't be opened.
 func (s skippedFS) Open(name string) (fs.File, error) {
-	if err := s.check("open", name); err != nil {
+	if err := s.check(opOpen, name); err != nil {
 		return nil, err
 	}
 
@@ -288,5 +288,5 @@ type errFS struct{ err error }
 
 // Open fails.
 func (e errFS) Open(name string) (fs.File, error) {
-	return nil, &fs.PathError{Op: "open", Path: name, Err: e.err}
+	return nil, &fs.PathError{Op: opOpen, Path: name, Err: e.err}
 }

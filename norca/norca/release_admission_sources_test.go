@@ -17,6 +17,8 @@ import (
 	"time"
 
 	git "github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -307,6 +309,30 @@ func webOfAcme(repository string) string {
 		"module \"web\" {\n  source  = \"acme/web\"\n  version = \"1.0.0\"\n}\n"
 }
 
+// libNotes is a file of the module lib of webWithLibFiles.
+const libNotes = "modules/lib/files/notes.txt"
+
+// webWithLibFiles are the files of a module web that calls a local child
+// module lib outside its directory.
+var webWithLibFiles = map[string]string{
+	"modules/web/metadata.hcl": "module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n",
+	"modules/web/modules.hcl":  "module \"lib\" {\n  source = \"../lib\"\n}\n",
+	"modules/lib/metadata.hcl": "module {\n  name    = \"lib\"\n  version = \"0.1.0\"\n}\n",
+	libNotes:                   "lib a\n",
+}
+
+// webWithLib is a repository of webWithLibFiles whose tag of web 1.0.0
+// names their commit, which it returns.
+func webWithLib(t *testing.T) (*gitRepo, plumbing.Hash) {
+	t.Helper()
+
+	repo := newGitRepo(t)
+	commit := repo.commit(webWithLibFiles)
+	repo.tag("web/v1.0.0", commit)
+
+	return repo, commit
+}
+
 // packageFile is the content of the file of a package whose name ends in
 // suffix, and its name.
 func packageFile(t *testing.T, archive []byte, suffix string) (string, []byte) {
@@ -424,6 +450,18 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 
 			return archive
 		}},
+		{name: "a tag of a tag", change: func(t *testing.T, p *riggerPackageTest, archive []byte) []byte {
+			// A fetch of the version by its name takes no tag of a tag.
+			tagger := &object.Signature{Name: "t", Email: "t@example.com", When: time.Unix(1700000000, 0)}
+
+			must.NoError(t, p.modules.r.DeleteTag("web/v1.0.0"))
+			inner, err := p.modules.r.CreateTag("web/inner", p.commit, &git.CreateTagOptions{Tagger: tagger, Message: "inner"})
+			must.NoError(t, err)
+			_, err = p.modules.r.CreateTag("web/v1.0.0", inner.Hash(), &git.CreateTagOptions{Tagger: tagger, Message: "outer"})
+			must.NoError(t, err)
+
+			return archive
+		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ci.Parallel(t)
@@ -440,6 +478,65 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 			must.NoError(t, plan.Plan.CheckRefused())
 		})
 	}
+
+	// A module may call a local child outside its directory: the copy
+	// has every directory of the commit the module reads, as a fetch of
+	// the version by its name has them, and a byte of the child that
+	// differs from it is refused.
+	t.Run("a child outside the directory", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		lib, _ := webWithLib(t)
+		archive := p.pack(webOfAcme(lib.url()), nil)
+
+		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
+		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": lib.url()}))
+		only(p, rigger.SourceRegistry)
+
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		must.NoError(t, err)
+		must.NoError(t, plan.Plan.CheckRefused())
+	})
+
+	t.Run("a child of another digest", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		lib, commit := webWithLib(t)
+		archive := p.pack(webOfAcme(lib.url()), nil)
+
+		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
+		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": lib.url()}))
+
+		name, data := packageFile(t, archive, libNotes)
+		changed := bytes.Replace(data, []byte("a"), []byte("b"), 1)
+
+		old, err := p.eng.ModuleDigest(t.Context(), os.DirFS(lib.dir), "modules/web")
+		must.NoError(t, err)
+
+		files := fstest.MapFS{}
+		for file, content := range webWithLibFiles {
+			files[file] = &fstest.MapFile{Data: []byte(content)}
+		}
+
+		files[libNotes] = &fstest.MapFile{Data: changed}
+
+		now, err := p.eng.ModuleDigest(t.Context(), files, "modules/web")
+		must.NoError(t, err)
+		must.NotEq(t, old, now)
+
+		// The files, the manifest and the lock file agree; the copy of the
+		// servers does not.
+		archive = rewritePackage(t, archive, name, changed)
+		for _, file := range []string{rigger.PackageManifestFile, "rigger.lock.hcl"} {
+			_, data := packageFile(t, archive, file)
+			archive = rewritePackage(t, archive, file, []byte(strings.ReplaceAll(string(data), old, now)))
+		}
+
+		_, err = p.plan(RiggerStackRequest{Files: archive})
+		must.ErrorContains(t, err, "module web: the files of acme/web 1.0.0 differ from the registry's copy at "+commit.String())
+	})
 
 	t.Run("the copy lacks the commit", func(t *testing.T) {
 		ci.Parallel(t)

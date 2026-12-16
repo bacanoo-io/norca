@@ -647,9 +647,11 @@ func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Reques
 // commit): the mirror has every ref of the repository, and keeps objects
 // whose refs are gone, so a commit of it is not a version. A tag that is
 // not there, or names another commit, leaves the source of git, as the
-// servers fetch nothing for it. Only the directory of the source is read,
-// of the objects of git, as a fetch extracts it. A copy that does not load
-// as the module or stack has no digest: no files match it.
+// servers fetch nothing for it. The copy is the files of the whole commit,
+// as a fetch extracts it, read of the objects of git as the module or stack
+// is loaded: its directory and any other it reads (a local child module of
+// ../lib). A copy that does not load as the module or stack has no digest:
+// no files match it.
 func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) (*rigger.SourceCopy, error) {
 	if req.Commit == "" || req.Version == "" {
 		return nil, nil
@@ -659,21 +661,27 @@ func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) 
 		return nil, nil
 	}
 
-	files, ok, err := src.registries.fetcher.TaggedFiles(ctx, req.Repository, req.TagPrefix+req.Version, req.Commit, req.Path)
-	if err != nil || !ok {
-		return nil, err
-	}
-
 	if src.copyEngine == nil {
-		if src.copyEngine, err = src.registries.srv.riggerFetchEngine(src.registries.fetcher); err != nil {
+		eng, err := src.registries.srv.riggerFetchEngine(src.registries.fetcher)
+		if err != nil {
 			return nil, err
 		}
+
+		src.copyEngine = eng
 	}
 
 	c := &rigger.SourceCopy{Commit: req.Commit}
 
-	if digest, err := src.copyEngine.SourcedDigest(ctx, files, rigger.SourcedModule{Path: req.Path, Stack: req.Stack}); err == nil {
-		c.Digest = digest
+	ok, err := src.registries.fetcher.TaggedFiles(ctx, req.Repository, req.TagPrefix+req.Version, req.Commit, func(files fs.FS) error {
+		digest, err := src.copyEngine.SourcedDigest(ctx, files, rigger.SourcedModule{Path: req.Path, Stack: req.Stack})
+		if err == nil {
+			c.Digest = digest
+		}
+
+		return nil
+	})
+	if err != nil || !ok {
+		return nil, err
 	}
 
 	return c, nil
