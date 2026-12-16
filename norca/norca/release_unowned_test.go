@@ -173,6 +173,47 @@ func TestReleaseApply_BuiltinNotUnowned(t *testing.T) {
 	}
 }
 
+// A node pool the servers made for a client that registered in it holds
+// only its name: a release takes it without a take-over, and owns it after.
+// Once someone gave it a description it is taken over only when asked to.
+func TestReleaseApply_BareNodePoolNotUnowned(t *testing.T) {
+	ci.Parallel(t)
+	c, cleanup := newReleaseTestClient(t)
+	defer cleanup()
+	store := c.srv.State()
+
+	node := mock.Node()
+	node.NodePool = "gpu"
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 900, node, state.NodeUpsertWithNodePool))
+	pool, err := store.NodePoolByName(nil, "gpu")
+	must.NoError(t, err)
+	must.NotNil(t, pool, must.Sprint("registering the node makes its pool"))
+
+	gpu := func(description string) []*structs.ReleaseResource {
+		return []*structs.ReleaseResource{{Type: structs.ReleaseResourceNodePool,
+			NodePool: &structs.NodePool{Name: "gpu", Description: description}}}
+	}
+	_, err = c.apply("default", "pools", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "pools"}, Resources: gpu("the gpu nodes"),
+	})
+	must.NoError(t, err)
+	rel := c.get("default", "pools")
+	must.Len(t, 1, rel.Status.Resources)
+	must.Eq(t, "node-pool//gpu", rel.Status.Resources[0].Key())
+	pool, err = store.NodePoolByName(nil, "gpu")
+	must.NoError(t, err)
+	must.Eq(t, "the gpu nodes", pool.Description)
+
+	must.NoError(t, store.UpsertNodePools(structs.MsgTypeTestSetup, 1000,
+		[]*structs.NodePool{{Name: "tpu", Description: "made by hand"}}))
+	_, err = c.apply("default", "tpu", &structs.ReleaseApplyRequest{
+		Pack: &structs.ReleasePack{Name: "tpu"},
+		Resources: []*structs.ReleaseResource{{Type: structs.ReleaseResourceNodePool,
+			NodePool: &structs.NodePool{Name: "tpu", Description: "the tpu nodes"}}},
+	})
+	must.ErrorContains(t, err, "node pool tpu exists and no release owns it")
+}
+
 // The namespace norca-system, which the deployer makes without a release, is
 // built in too.
 func TestReleaseApply_NorcaSystemNotUnowned(t *testing.T) {

@@ -19,7 +19,8 @@ import (
 // taken over by a release only when asked to (TakeOwnership; adopt of a
 // Rigger run), as one of another release: a release never makes a hand-made
 // object its own unseen. The objects Norca makes itself are no one's to
-// take (builtinReleaseResource), and a tenant's are the tenant's.
+// take (builtinReleaseResource), nor is a node pool the servers made for a
+// client as they made it (bareNodePool), and a tenant's are the tenant's.
 
 // norcaSystemNamespace is the namespace of the cluster's own services. The
 // deployer makes it without a release, before any release can.
@@ -89,7 +90,7 @@ func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl
 		if err != nil {
 			return nil, err
 		}
-		if !live.exists() || attempt.made(key, live) {
+		if !live.exists() || attempt.made(key, live) || bareNodePool(live) {
 			continue
 		}
 		if o := live.res.Object; o != nil && len(o.Owners) > 0 && o.Owners[0] != nil {
@@ -103,6 +104,16 @@ func (m *releaseManager) unownedResources(snap *state.StateSnapshot, aclObj *acl
 		return nil, structs.NewReleaseConflictError("%s", strings.Join(controlled, "; "))
 	}
 	return out, nil
+}
+
+// bareNodePool reports a node pool as the servers make one for a client
+// that registers in a pool that does not exist (UpsertNode): a name and
+// nothing else. It holds nothing anyone wrote, so a release takes it without
+// a take-over; one with a description, meta or a scheduler configuration
+// is taken over only when asked to.
+func bareNodePool(live *liveResource) bool {
+	p := live.res.NodePool
+	return p != nil && p.Description == "" && len(p.Meta) == 0 && p.SchedulerConfiguration == nil
 }
 
 // releaseAttempt is what the last operation of a release attempted when a
