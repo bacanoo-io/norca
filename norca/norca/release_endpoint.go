@@ -348,7 +348,10 @@ func (r *Release) Rollback(args *structs.ReleaseRollbackRequest, reply *structs.
 		// then, of the sources it checked then; the revisions are written
 		// by the servers only.
 		in.serverRendered = p.ServerRendered
-		if p.ServerRendered {
+		// A revision without sources presents none, as a direct apply: a
+		// rule on release.sources fails for it rather than holding for an
+		// empty list.
+		if p.ServerRendered && rev.Spec.Sources != nil {
 			in.sources = append([]*structs.ReleaseSource{}, rev.Spec.Sources...)
 		}
 	}

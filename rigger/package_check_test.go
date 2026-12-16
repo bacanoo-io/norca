@@ -758,6 +758,49 @@ func TestEngine_LoadPackage_HostKind(t *testing.T) {
 	}
 }
 
+// A host may check a source by its own copy: files of the digest of the
+// copy load, files of another digest are refused with the commit of the
+// copy, and a source the host has no copy of loads as it is.
+func TestEngine_LoadPackage_HostCopy(t *testing.T) {
+	t.Parallel()
+
+	tree, _ := threeTree(t)
+	e := newSyncEngine(t, tree)
+	archive := packed(t, e, syncedFiles(t, e, stackFiles(threeStack))).Archive
+
+	digest, err := engine(t).ModuleDigest(t.Context(), tree, "modules/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+
+	copyOf := func(c *rigger.SourceCopy) func(req source.Request) (rigger.SourceTrust, error) {
+		return func(req source.Request) (rigger.SourceTrust, error) {
+			if req.Source != webSource {
+				return rigger.SourceTrust{}, nil
+			}
+
+			return rigger.SourceTrust{Registry: c != nil, Copy: c}, nil
+		}
+	}
+
+	if _, err := loadOnHost(t, archive, copyOf(&rigger.SourceCopy{Commit: commit, Digest: digest})); err != nil {
+		t.Errorf("a source of the digest of the copy: %v", err)
+	}
+
+	if _, err := loadOnHost(t, archive, copyOf(nil)); err != nil {
+		t.Errorf("a source without a copy: %v", err)
+	}
+
+	want := "module web: the files of " + webSource + " 1.0.0 differ from the registry's copy at " + commit
+
+	_, err = loadOnHost(t, archive, copyOf(&rigger.SourceCopy{Commit: commit, Digest: zeroDigest}))
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("a source of another digest = %v, want %q", err, want)
+	}
+}
+
 // A published stack fetched as a package is the stack the package by its
 // name loads: its origin is kept, its own files are vouched for by it, and
 // after the package by name is applied its plan changes nothing.

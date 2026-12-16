@@ -506,15 +506,27 @@ func (src *riggerSources) listed(req source.Request) (*index.Version, error) {
 
 	entry, err := index.ReadEntry(os.DirFS(src.globalDir), kind, req.Namespace, req.Name)
 	if err != nil {
-		return nil, fmt.Errorf("the global registry at its last sync lists no %s %s: %w", kind, req.Source, err)
+		return nil, fmt.Errorf("%s: %w", unlistedEntry(kind, req), err)
 	}
 
 	v := entry.Version(req.Version)
 	if v == nil {
-		return nil, fmt.Errorf("the global registry at its last sync lists no version %s of %s: %w", req.Version, req.Source, fs.ErrNotExist)
+		return nil, fmt.Errorf("%s: %w", unlistedVersion(req), fs.ErrNotExist)
 	}
 
 	return v, nil
+}
+
+// unlistedEntry says that the index of the global registry has no entry of
+// the module or stack of req.
+func unlistedEntry(kind index.Kind, req source.Request) string {
+	return fmt.Sprintf("the global registry at its last sync lists no %s %s", kind, req.Source)
+}
+
+// unlistedVersion says that the index of the global registry lists no
+// version of req.
+func unlistedVersion(req source.Request) string {
+	return fmt.Sprintf("the global registry at its last sync lists no version %s of %s", req.Version, req.Source)
 }
 
 // notSyncedGlobal is the error of a global registry without a sync; a
@@ -569,15 +581,15 @@ func (src *riggerSources) fromBundle(req source.Request) (source.Fetched, bool) 
 // one it blocks is refused; while this server has no index of the global
 // registry, every source of it is. Any other source has no rules of the
 // servers.
-// A source is of a registry (rigger.SourceTrust.Registry) when it is of the
-// global registry or of a repository registered as a registry: a registry
-// block of a stack may name any repository.
-func (src *riggerSources) PackageTrust(_ context.Context, req source.Request) (rigger.SourceTrust, error) {
+// A source is of a registry (rigger.SourceTrust.Registry) when the servers
+// vouch for its content: of the global registry, which lists it; of a
+// repository registered as a registry with trusted keys, which sign it; of
+// one without, when the copy of the servers has it (gitPackageTrust). A
+// registry block of a stack may name any repository.
+func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
 	switch req.Kind {
 	case source.KindGit:
-		registered := len(src.repos[fetch.CanonicalRepository(req.Repository)]) > 0
-
-		return rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository), Registry: registered}, nil
+		return src.gitPackageTrust(ctx, req)
 	case source.KindGlobal:
 		listing, err := src.packageListing(req)
 
@@ -585,6 +597,62 @@ func (src *riggerSources) PackageTrust(_ context.Context, req source.Request) (r
 	default:
 		return rigger.SourceTrust{}, nil
 	}
+}
+
+// gitPackageTrust is what the servers ask of a source of a package of a git
+// repository. One of a registered repository without trusted keys is of a
+// registry only by the copy of the servers: the tree of the commit the
+// lock file records, as their cache or mirror of the repository has it,
+// which the files of the package must match. They fetch nothing for it: a
+// commit they don't have leaves the source of git.
+func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
+	t := rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository)}
+
+	switch {
+	case len(src.repos[fetch.CanonicalRepository(req.Repository)]) == 0:
+		return t, nil
+	case len(t.TrustedKeys) > 0:
+		t.Registry = true
+
+		return t, nil
+	}
+
+	c, err := src.registryCopy(ctx, req)
+	if err != nil || c == nil {
+		return t, err
+	}
+
+	t.Registry, t.Copy = true, c
+
+	return t, nil
+}
+
+// registryCopy is the copy the servers have of a source of a git registry
+// at the commit the lock file records, nil when they don't have the
+// commit. A copy that does not load as the module or stack has no digest:
+// no files match it.
+func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) (*rigger.SourceCopy, error) {
+	if req.Commit == "" {
+		return nil, nil
+	}
+
+	dir, ok, err := src.registries.fetcher.CachedCheckout(req.Repository, req.Commit)
+	if err != nil || !ok {
+		return nil, err
+	}
+
+	eng, err := src.registries.srv.riggerFetchEngine(src.registries.fetcher)
+	if err != nil {
+		return nil, err
+	}
+
+	c := &rigger.SourceCopy{Commit: req.Commit}
+
+	if digest, err := eng.SourcedDigest(ctx, os.DirFS(dir), rigger.SourcedModule{Path: req.Path, Stack: req.Stack}); err == nil {
+		c.Digest = digest
+	}
+
+	return c, nil
 }
 
 // packageListing is the listing of the global registry for a source of a
@@ -643,11 +711,12 @@ func checkListingKeys(l *source.Listing) error {
 }
 
 // globalListing is what the global registry lists of the version of req at
-// its last sync, nil when it lists nothing of it. The servers read the
-// index to check a package whatever the caller may read: the listing only
-// refuses more. refusal is the refusal of a version the index blocks, with
-// the reason of the index, and of any version while this server does not
-// have the index: what it can't check, it does not take.
+// its last sync. The servers read the index to check a package whatever the
+// caller may read: the listing only refuses more. refusal is the refusal of
+// a version the index does not list, as a fetch by its name refuses it, of
+// one it blocks, with the reason of the index, and of any version while
+// this server does not have the index: what it can't check, it does not
+// take.
 func (src *riggerSources) globalListing(req source.Request) (listing *source.Listing, refusal, err error) {
 	dir, err := src.readIndex()
 	if err != nil {
@@ -667,7 +736,7 @@ func (src *riggerSources) globalListing(req source.Request) (listing *source.Lis
 
 	entry, err := index.ReadEntry(idx, kind, req.Namespace, req.Name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", unlistedEntry(kind, req)), nil
 	}
 
 	if err != nil {
@@ -676,7 +745,7 @@ func (src *riggerSources) globalListing(req source.Request) (listing *source.Lis
 
 	v := entry.Version(req.Version)
 	if v == nil {
-		return nil, nil, nil
+		return nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", unlistedVersion(req)), nil
 	}
 
 	advisories, err := index.ReadAdvisories(idx)

@@ -4,10 +4,19 @@
 package norca
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	git "github.com/go-git/go-git/v5"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
 	"github.com/shoenig/test/must"
 	"github.com/shoenig/test/wait"
@@ -17,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
 	"github.com/bacanoo-io/norca/rigger/index"
+	"github.com/bacanoo-io/norca/rigger/sign"
 )
 
 // upsertAdmission writes an admission policy of one rule on the releases
@@ -147,7 +157,8 @@ func TestRiggerPackage_RefusalWithoutRead(t *testing.T) {
 // The sources the servers checked are kept with the revision, and a
 // rollback to it is admitted by them: a rule on release.sources holds for
 // a rollback to a revision of signed sources of registries and not for
-// one to a revision of a git source.
+// one to a revision of a git source, nor for one to a revision without
+// sources, which presents none, as a direct apply.
 func TestRelease_RollbackSources(t *testing.T) {
 	ci.Parallel(t)
 	c, cleanup := newReleaseTestClient(t)
@@ -169,10 +180,12 @@ func TestRelease_RollbackSources(t *testing.T) {
 	git := []rigger.CheckedSource{{Release: "app", Kind: rigger.SourceGit, Source: "example.com/acme/modules//web", Version: "1.0.0"}}
 
 	endpoint := NewReleaseEndpoint(c.srv, nil)
-	for i, sources := range [][]rigger.CheckedSource{registry, git} {
+	for i, sources := range [][]rigger.CheckedSource{registry, git, nil} {
 		var resp structs.ReleaseApplyResponse
 		must.NoError(t, endpoint.applyInternal(request(i+1), &resp, true, sources, ""))
 	}
+
+	must.Nil(t, c.revision("default", "app", 3).Spec.Sources)
 
 	must.Eq(t, []*structs.ReleaseSource{{Kind: rigger.SourceRegistry, Source: "norca/redis", Version: "0.4.3", Signed: true}},
 		c.revision("default", "app", 1).Spec.Sources)
@@ -196,9 +209,12 @@ func TestRelease_RollbackSources(t *testing.T) {
 	_, err = c.rollback("default", "app", 2)
 	must.ErrorContains(t, err, "only signed sources of registries are allowed")
 
+	_, err = c.rollback("default", "app", 3)
+	must.ErrorContains(t, err, "no such key: sources")
+
 	// A client that applies a release has no sources: the rule fails, and
 	// the policy refuses it.
-	_, err = c.apply("default", "app", request(3))
+	_, err = c.apply("default", "app", request(4))
 	must.ErrorContains(t, err, "release denied by admission control")
 	must.ErrorContains(t, err, "no such key: sources")
 }
@@ -236,4 +252,176 @@ func TestRiggerPackage_IndexNotSynced(t *testing.T) {
 	plan, err := p.plan(RiggerStackRequest{Files: archive})
 	must.NoError(t, err)
 	must.NoError(t, plan.Plan.CheckRefused())
+}
+
+// A version of the global registry that the index of the servers does not
+// list is refused, as a fetch of it by its name is: with what the index
+// says to a caller that may read the registries, with the refusal that
+// names only the source to another.
+func TestRiggerPackage_Unlisted(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newRiggerPackageTest(t)
+	archive := p.pack(redisStack, nil)
+
+	p.planReady(RiggerStackRequest{Files: archive})
+
+	id, err := sign.KeyID(&p.key.PublicKey)
+	must.NoError(t, err)
+
+	sig, err := sign.Sign(p.key, p.digest, "redis", "0.4.2")
+	must.NoError(t, err)
+
+	// The index lists another version of the module only.
+	entry, err := index.Marshal(index.Entry{Namespace: "norca", Name: "redis", Versions: []index.Version{{
+		Version: "0.4.2", Repository: p.modules.url(), Path: "modules/redis", Tag: "redis/v0.4.3",
+		Commit: p.commit.String(), Digest: p.digest,
+		Signatures: []index.Signature{{KeyID: id, Signature: sig.Signature}}, Listed: "2026-12-15",
+	}}})
+	must.NoError(t, err)
+
+	p.idx.commit(map[string]string{index.EntryPath(index.KindModule, "norca", "redis"): string(entry)})
+
+	_, err = p.r.sync(structs.RiggerGlobalRegistry)
+	must.NoError(t, err)
+
+	_, err = p.plan(RiggerStackRequest{Files: archive})
+	must.ErrorContains(t, err, "the global registry at its last sync lists no version 0.4.3 of norca/redis")
+
+	planner := mock.CreatePolicyAndToken(t, p.r.s.State(), 1001, "planner",
+		`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read"] } }`)
+	p.r = p.r.as(planner.SecretID)
+
+	_, err = p.plan(RiggerStackRequest{Files: archive})
+	must.ErrorContains(t, err, "norca/redis 0.4.3: the global registry refuses the version")
+	must.StrNotContains(t, err.Error(), "lists no version")
+}
+
+// webOfAcme is a stack of the module web of the registry acme, a git
+// repository at the address repository.
+func webOfAcme(repository string) string {
+	return "rigger {\n  name      = \"site\"\n  region    = \"global\"\n  namespace = \"default\"\n\n" +
+		"  registry \"acme\" {\n    source = \"" + repository + "\"\n  }\n}\n\n" +
+		"module \"web\" {\n  source  = \"acme/web\"\n  version = \"1.0.0\"\n}\n"
+}
+
+// packageFile is the content of the file of a package whose name ends in
+// suffix, and its name.
+func packageFile(t *testing.T, archive []byte, suffix string) (string, []byte) {
+	t.Helper()
+
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	must.NoError(t, err)
+
+	tr := tar.NewReader(gz)
+
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+
+		must.NoError(t, err)
+
+		if strings.HasSuffix(h.Name, suffix) {
+			data, err := io.ReadAll(tr)
+			must.NoError(t, err)
+
+			return h.Name, data
+		}
+	}
+
+	t.Fatalf("the package has no file %s", suffix)
+
+	return "", nil
+}
+
+// A registered git repository without trusted keys vouches for a source of
+// a package only by the copy of the servers: the files of the commit the
+// lock file records as their copy has them are of a registry; files of
+// another digest are refused; a commit the copy does not have leaves the
+// source of git, and the package loads.
+func TestRiggerPackage_RegistryCopy(t *testing.T) {
+	ci.Parallel(t)
+
+	only := func(p *riggerPackageTest, kind string) {
+		p.upsertAdmission("kind", `release.sources.all(s, s.kind == "`+kind+`")`, "only sources of the kind "+kind+" are allowed")
+	}
+
+	t.Run("the copy has the commit", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		archive := p.pack(webOfAcme(p.modules.url()), nil)
+
+		p.planReady(RiggerStackRequest{Files: archive})
+		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+		only(p, rigger.SourceRegistry)
+
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		must.NoError(t, err)
+		must.NoError(t, plan.Plan.CheckRefused())
+	})
+
+	t.Run("files of another digest", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		archive := p.pack(webOfAcme(p.modules.url()), nil)
+
+		p.planReady(RiggerStackRequest{Files: archive})
+		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+
+		name, data := packageFile(t, archive, "modules/web/web.var.hcl")
+		changed := append(append([]byte{}, data...), []byte("\n# changed\n")...)
+
+		old, err := p.eng.ModuleDigest(t.Context(), os.DirFS(p.modules.dir), "modules/web")
+		must.NoError(t, err)
+
+		now, err := p.eng.ModuleDigest(t.Context(), fstest.MapFS{
+			"modules/web/metadata.hcl": {Data: []byte("module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n")},
+			"modules/web/web.var.hcl":  {Data: changed},
+		}, "modules/web")
+		must.NoError(t, err)
+
+		// The files, the manifest and the lock file agree; the copy of the
+		// servers does not.
+		archive = rewritePackage(t, archive, name, changed)
+		for _, file := range []string{rigger.PackageManifestFile, "rigger.lock.hcl"} {
+			_, data := packageFile(t, archive, file)
+			archive = rewritePackage(t, archive, file, []byte(strings.ReplaceAll(string(data), old, now)))
+		}
+
+		_, err = p.plan(RiggerStackRequest{Files: archive})
+		must.ErrorContains(t, err, "module web: the files of acme/web 1.0.0 differ from the registry's copy at "+p.commit.String())
+	})
+
+	t.Run("the copy lacks the commit", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		other := newGitRepo(t)
+		tagged := other.commit(map[string]string{
+			"modules/web/metadata.hcl": "module {\n  name    = \"web\"\n  version = \"1.0.0\"\n}\n",
+		})
+		other.tag("web/v1.0.0", tagged)
+
+		archive := p.pack(webOfAcme(other.url()), nil)
+
+		// The repository at the address now has another history: the
+		// commit the lock file records is not in it.
+		must.NoError(t, os.RemoveAll(other.dir))
+		r, err := git.PlainInit(other.dir, false)
+		must.NoError(t, err)
+		other.r = r
+		other.commit(map[string]string{"README.md": "another history\n"})
+
+		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
+		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": other.url()}))
+		only(p, rigger.SourceGit)
+
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		must.NoError(t, err)
+		must.NoError(t, plan.Plan.CheckRefused())
+	})
 }

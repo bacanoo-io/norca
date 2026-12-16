@@ -36,12 +36,24 @@ type SourceTrust struct {
 	// Listing is what an index of the host lists of the version, as
 	// source.Fetched.Listing; nil when none lists it.
 	Listing *source.Listing
-	// Registry is set for a source of a registry the host knows: the
-	// global registry, or a repository the host has as a registry. Only
+	// Registry is set for a source of a registry the host knows and
+	// vouches for: the global registry, or a repository the host has as a
+	// registry, whose content its keys or its own copy (Copy) check. Only
 	// such a source is of a registry (SourceRegistry, SourcePublished for a
 	// part) in Stack.CheckedSources; another one of a git repository is of
 	// SourceGit, whatever registry block of the stack names it.
 	Registry bool
+	// Copy is the content of the source as the host has it, at the commit
+	// the lock file records; nil when the host has no copy to check it by.
+	// Files of the package of another digest are refused.
+	Copy *SourceCopy
+}
+
+// SourceCopy is a copy of a source a host has: the commit it is of and its
+// tree digest.
+type SourceCopy struct {
+	Commit string
+	Digest string
 }
 
 // packageFetcher fetches the modules and parts of a package from the files
@@ -57,6 +69,9 @@ type packageFetcher struct {
 	// registered are the sources fetched that the host has as of a
 	// registry it knows (SourceTrust.Registry).
 	registered map[packageKey]bool
+	// copies are the copies the host has of the sources fetched
+	// (SourceTrust.Copy).
+	copies map[packageKey]*SourceCopy
 }
 
 var _ source.Fetcher = (*packageFetcher)(nil)
@@ -64,7 +79,7 @@ var _ source.Fetcher = (*packageFetcher)(nil)
 // newPackageFetcher is the fetcher of the sources of the manifest m, whose
 // files are files, with the rules of the host trust (nil for none).
 func newPackageFetcher(files fstest.MapFS, m *PackageManifest, trust PackageTrust) *packageFetcher {
-	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}, trust: trust, registered: map[packageKey]bool{}}
+	f := &packageFetcher{files: files, sources: map[packageKey]PackageSource{}, trust: trust, registered: map[packageKey]bool{}, copies: map[packageKey]*SourceCopy{}}
 
 	for _, ps := range m.Sources {
 		key := packageKey{source: ps.Source, version: ps.Version}
@@ -87,10 +102,16 @@ func (e *notInPackageError) Error() string {
 func (e *notInPackageError) Unwrap() error { return fs.ErrNotExist }
 
 // packageDigestError is the error of the files of a source of a package
-// whose tree digest is not the one its manifest records.
-type packageDigestError struct{ name, version string }
+// whose tree digest is not the one its manifest records, or, with copyAt,
+// not the one of the copy of the host at that commit (SourceTrust.Copy).
+// The load names the release or part with it.
+type packageDigestError struct{ name, version, copyAt string }
 
 func (e *packageDigestError) Error() string {
+	if e.copyAt != "" {
+		return fmt.Sprintf("the files of %s %s differ from the registry's copy at %s", e.name, e.version, e.copyAt)
+	}
+
 	return fmt.Sprintf("the files of %s %s do not match the digest the package records", e.name, e.version)
 }
 
@@ -172,7 +193,8 @@ func (f *packageFetcher) Fetch(ctx context.Context, req source.Request) (source.
 		}
 
 		fetched.TrustedKeys, fetched.Listing = t.TrustedKeys, t.Listing
-		f.registered[packageKey{source: req.Source, version: req.Version}] = t.Registry
+		key := packageKey{source: req.Source, version: req.Version}
+		f.registered[key], f.copies[key] = t.Registry, t.Copy
 	}
 
 	return fetched, nil
@@ -206,8 +228,8 @@ func (f *packageFetcher) kind(ps PackageSource) string {
 
 // checkDigest checks the tree digest of what was fetched for req, as the
 // engine computed it of the files, against the digest the manifest records
-// for the source. Any digest passes for a load that is not of a package (a
-// nil fetcher).
+// for the source, and against the copy of the host when it has one. Any
+// digest passes for a load that is not of a package (a nil fetcher).
 func (f *packageFetcher) checkDigest(req source.Request, digest string) error {
 	if f == nil {
 		return nil
@@ -220,6 +242,10 @@ func (f *packageFetcher) checkDigest(req source.Request, digest string) error {
 
 	if ps.Digest != digest {
 		return &packageDigestError{name: sourceName(req), version: req.Version}
+	}
+
+	if c := f.copies[packageKey{source: req.Source, version: req.Version}]; c != nil && c.Digest != digest {
+		return &packageDigestError{name: sourceName(req), version: req.Version, copyAt: c.Commit}
 	}
 
 	return nil
