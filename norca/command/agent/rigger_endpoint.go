@@ -216,9 +216,14 @@ func (s *HTTPServer) riggerRegistrySearch(resp http.ResponseWriter, req *http.Re
 // and status answer at once, apply and destroy start an operation and answer
 // with it. The body names a published stack (Source, Version) or sends one
 // as a package (Files); the namespace of the request is that of the stack.
+// .../check asks about many stacks at once (riggerStackCheck).
 func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
 	if req.Method != http.MethodPut && req.Method != http.MethodPost {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+
+	if req.URL.Path == "/v1/rigger/stack/check" {
+		return s.riggerStackCheck(resp, req)
 	}
 
 	var args norca.RiggerStackRequest
@@ -264,6 +269,29 @@ func (s *HTTPServer) RiggerStackRequest(resp http.ResponseWriter, req *http.Requ
 	default:
 		return nil, CodedError(http.StatusNotFound, "unknown Rigger stack path")
 	}
+}
+
+// riggerStackCheck answers /v1/rigger/stack/check: which of the stacks of
+// the body (Stacks, at most 1000) changed since their last apply. It reads
+// the state, as any query: with stale any server answers.
+func (s *HTTPServer) riggerStackCheck(resp http.ResponseWriter, req *http.Request) (any, error) {
+	var args norca.RiggerStackCheckRequest
+	if err := decodeBody(req, &args); err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+
+	if s.parse(resp, req, &args.Region, &args.QueryOptions) {
+		return nil, nil
+	}
+
+	var out norca.RiggerStackCheckResponse
+	if err := s.agent.RPC("Rigger.StackCheck", &args, &out); err != nil {
+		return nil, err
+	}
+
+	setMeta(resp, &out.QueryMeta)
+
+	return &out, nil
 }
 
 // RiggerOperationRequest handles /v1/rigger/operation/<name>/cancel (PUT or

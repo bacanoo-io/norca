@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package structs
+
+import "slices"
+
+// The record of a stack of Rigger: what the servers applied last of it. A
+// client that runs many stacks (GitOps, the workbook) asks the servers which
+// of them changed since (Rigger.StackCheck) and sends only those.
+
+// RiggerStackRecord is the record of a stack of Rigger (a namespace and a
+// stack name): the last apply of it, written with the end of that apply in
+// one Raft apply. The destroy of the stack deletes it.
+type RiggerStackRecord struct {
+	Namespace string
+	Stack     string
+
+	// Succeeded reports that the last apply succeeded in full: every release
+	// of the stack installed, upgraded or unchanged, none failed, skipped or
+	// stopped at an approval gate, and the apply was not cancelled. A record
+	// that is not is written when an apply starts and when one ends
+	// otherwise; then the other fields but Operation are empty.
+	Succeeded bool
+
+	// PackageDigest is the digest of the package of the stack that was
+	// applied (rigger.Package.Digest); empty for a published stack, which
+	// the servers fetched themselves.
+	PackageDigest string
+
+	// ValuesHash is the hash of the values of the apply (the api module's
+	// RiggerValuesHash).
+	ValuesHash string
+
+	// EvaluationDigest is the digest of what the servers add to the
+	// evaluation of a stack themselves: the version of their Rigger, their
+	// region and the settings the evaluation reads.
+	EvaluationDigest string
+
+	// Releases are the releases the stack owned after the apply.
+	Releases []RiggerStackRelease
+
+	// Operation is the operation that wrote the record.
+	Operation string
+
+	CreateIndex uint64
+	ModifyIndex uint64
+}
+
+// RiggerStackRelease names a release of a stack.
+type RiggerStackRelease struct {
+	Namespace string
+	Name      string
+}
+
+// Copy returns a copy of the record.
+func (r *RiggerStackRecord) Copy() *RiggerStackRecord {
+	if r == nil {
+		return nil
+	}
+
+	c := *r
+	c.Releases = slices.Clone(r.Releases)
+
+	return &c
+}
+
+// RiggerOperationWriteRequest is the Raft request of a write of an operation
+// of Rigger (rigger.norca.io/Operation) together with the record of its
+// stack: the start and the end of an apply or a destroy. Object is written
+// as CustomObjectUpsertStateRequest writes it, with its check-and-set on
+// ExpectedModifyIndex; nil leaves the operations as they are. Record is the
+// record of the stack as it is after the write, or with DeleteRecord the
+// stack (Namespace, Stack) whose record is deleted; nil leaves the records
+// as they are. A conflict of the check-and-set writes neither.
+type RiggerOperationWriteRequest struct {
+	Object              *CustomObject
+	ExpectedModifyIndex uint64
+
+	Record       *RiggerStackRecord
+	DeleteRecord bool
+
+	WriteRequest
+}
+
+// The event stream topic of the records of the stacks of Rigger.
+const (
+	// TopicRiggerStack is the event stream topic of the records of the
+	// stacks: an event is in the namespace of its stack, its key is the
+	// name of the stack, and a token sees it with read on the releases of
+	// the namespace (what a plan of the stack needs).
+	TopicRiggerStack Topic = "RiggerStack"
+
+	// TypeRiggerStackRecorded: the record of a stack is written (an apply
+	// starts or ends).
+	TypeRiggerStackRecorded = "RiggerStackRecorded"
+
+	// TypeRiggerStackRecordDeleted: the record of a stack is deleted (a
+	// destroy of the stack, the deletion of its namespace).
+	TypeRiggerStackRecordDeleted = "RiggerStackRecordDeleted"
+)
+
+// RiggerStackEvent is the payload of the events of the RiggerStack topic:
+// the record as it is written, or as it was when it is deleted.
+type RiggerStackEvent struct {
+	Record *RiggerStackRecord
+}

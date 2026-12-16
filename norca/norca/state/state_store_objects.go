@@ -406,6 +406,15 @@ func (s *StateStore) UpsertCustomObject(msgType structs.MessageType, index uint6
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
 
+	if err := upsertCustomObjectTxn(txn, index, obj, expectedModifyIndex); err != nil {
+		return err
+	}
+	return txn.Commit()
+}
+
+// upsertCustomObjectTxn is UpsertCustomObject in a transaction of the
+// caller, which commits it.
+func upsertCustomObjectTxn(txn *txn, index uint64, obj *structs.CustomObject, expectedModifyIndex uint64) error {
 	if obj == nil {
 		return errors.New("missing custom object")
 	}
@@ -443,7 +452,7 @@ func (s *StateStore) UpsertCustomObject(msgType structs.MessageType, index uint6
 	if err := txn.Insert(tableIndex, &IndexEntry{TableCustomObjects, index}); err != nil {
 		return fmt.Errorf("index update failed: %w", err)
 	}
-	return txn.Commit()
+	return nil
 }
 
 // DeleteCustomObject removes an object. A non-zero expectedModifyIndex must

@@ -6,8 +6,6 @@ package norca
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +24,7 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -537,6 +536,24 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 		return nil, err
 	}
 
+	// What the record of the stack says of this apply should it succeed in
+	// full. The servers' part is read before the stack is evaluated: a
+	// setting changed meanwhile makes the record older than the evaluation,
+	// and the stack is sent again, never the other way round.
+	snap, err := s.State().Snapshot()
+	if err != nil {
+		return nil, err
+	}
+
+	evaluation, err := s.riggerEvaluationDigest(snap)
+	if err != nil {
+		return nil, err
+	}
+
+	applied := &structs.RiggerStackRecord{
+		ValuesHash: api.RiggerValuesHash(args.Values, args.ValuesJSON), EvaluationDigest: evaluation,
+	}
+
 	opID := uuid.Generate()
 	subject := s.riggerLogSubject(opID)
 	w := s.newRiggerLogWriter(subject)
@@ -645,8 +662,8 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 	}
 
 	if len(args.Files) > 0 {
-		sum := sha256.Sum256(args.Files)
-		op.Spec.FilesDigest = "sha256:" + hex.EncodeToString(sum[:])
+		op.Spec.FilesDigest = rigger.PackageDigest(args.Files)
+		applied.PackageDigest = op.Spec.FilesDigest
 
 		// Checked when the stack was loaded (riggerStack).
 		op.Spec.Origin, _ = args.Origin.checked(true)
@@ -660,7 +677,9 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 	run.name, run.cancel = op.Name, cancel
 	s.riggerOps.mu.Unlock()
 
-	obj, err := s.writeRiggerOperation(nil, op)
+	// The record of the stack says from now on that its last apply did not
+	// succeed in full (an apply), or is gone (a destroy).
+	obj, err := s.writeRiggerOperationWith(nil, op, riggerRecordNotApplied(op))
 	if err != nil {
 		cancel()
 
@@ -669,7 +688,7 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 
 	started = true
 
-	go s.runRiggerOperation(ctx, cancel, run, release, w, eng, st, plan, op, obj)
+	go s.runRiggerOperation(ctx, cancel, run, release, w, eng, st, plan, op, obj, applied)
 
 	return op, nil
 }
@@ -693,9 +712,11 @@ func (s *Server) tokenAccessor(args structs.RequestWithIdentity) string {
 }
 
 // runRiggerOperation runs an operation until it ends, is cancelled, or this
-// server is no longer the leader, and writes its end.
+// server is no longer the leader, and writes its end, with the record of
+// its stack: applied (the digests of the apply) when it succeeded in full.
 func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFunc, run *riggerRunning, release func(),
-	w *riggerLogWriter, eng *rigger.Engine, st *rigger.Stack, plan *rigger.StackPlan, op *RiggerOperation, obj *structs.CustomObject) {
+	w *riggerLogWriter, eng *rigger.Engine, st *rigger.Stack, plan *rigger.StackPlan, op *RiggerOperation, obj *structs.CustomObject,
+	applied *structs.RiggerStackRecord) {
 	// Last, its process of the evaluations ends: the place of the stack is
 	// free once the end of the operation is written.
 	defer closeRiggerEngine(eng)
@@ -724,7 +745,7 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 				status.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 				status.Error = rigger.ErrInternal.Error()
 			}
-		})
+		}, riggerRecordNotApplied(op))
 	}()
 	defer s.recoverRigger("operation "+op.Name, &panicked)
 
@@ -791,24 +812,46 @@ func (s *Server) runRiggerOperation(ctx context.Context, cancel context.CancelFu
 	cancelled := run.cancelled
 	s.riggerOps.mu.Unlock()
 
+	s.writeRiggerOperationEnd(op, obj, riggerOperationEnd{
+		outcomes: outcomes, runErr: runErr, cancelled: cancelled, logStored: w.stored.Load(), logDropped: dropped, applied: applied,
+	})
+}
+
+// riggerOperationEnd is how an operation the leader ran ended: what it did
+// to each release, its error, whether it was cancelled, what went of its
+// log to the bus, and the record of its apply should it have succeeded in
+// full.
+type riggerOperationEnd struct {
+	outcomes   []RiggerOperationRelease
+	runErr     error
+	cancelled  bool
+	logStored  bool
+	logDropped int64
+	applied    *structs.RiggerStackRecord
+}
+
+// writeRiggerOperationEnd writes the end of an operation this server ran,
+// and the record of its stack with it in the same apply, then the event of
+// the end in the log of the operation.
+func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.CustomObject, end riggerOperationEnd) {
 	phase := riggerOpSucceeded
 
 	switch {
-	case runErr != nil && cancelled:
+	case end.runErr != nil && end.cancelled:
 		phase = riggerOpCancelled
-	case runErr != nil:
+	case end.runErr != nil:
 		phase = riggerOpFailed
 	}
 
 	s.endRiggerOperation(op.Namespace, op.Name, func(st *RiggerOperationStatus) {
-		st.Phase, st.Outcomes = phase, outcomes
+		st.Phase, st.Outcomes = phase, end.outcomes
 		st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
-		st.LogStored, st.LogDropped = w.stored.Load(), dropped
+		st.LogStored, st.LogDropped = end.logStored, end.logDropped
 
-		if runErr != nil {
-			st.Error = operatorMessage(runErr.Error())
+		if end.runErr != nil {
+			st.Error = operatorMessage(end.runErr.Error())
 		}
-	})
+	}, riggerRecordAtEnd(op, end.applied, phase, end.outcomes))
 
 	if o, err := s.State().CustomObjectByName(nil, obj.Group, obj.Kind, obj.Namespace, obj.Name); err == nil && o != nil {
 		s.operatorEvent(o, eventTypeOf(phase), phase, fmt.Sprintf("%s of the stack %s: %s", op.Spec.Action, op.Spec.Stack, phase))
@@ -825,7 +868,10 @@ func eventTypeOf(phase string) string {
 
 // finishRiggerOperation changes the status of an operation as it is stored,
 // with a check-and-set, trying again after a concurrent write (a cancel).
-func (s *Server) finishRiggerOperation(namespace, name string, change func(*RiggerOperationStatus)) error {
+// The write that ends the operation (its phase was Running and is no
+// longer) changes the record of its stack as record says, in the same
+// apply; nil leaves it.
+func (s *Server) finishRiggerOperation(namespace, name string, change func(*RiggerOperationStatus), record *riggerRecordChange) error {
 	var err error
 
 	for range 5 {
@@ -838,9 +884,15 @@ func (s *Server) finishRiggerOperation(namespace, name string, change func(*Rigg
 			break
 		}
 
+		wasRunning := op.Status.Phase == riggerOpRunning
 		change(&op.Status)
 
-		if _, err = s.writeRiggerOperation(obj, op); err == nil {
+		ends := record
+		if !wasRunning || !isFinishedRiggerOperation(op.Status.Phase) {
+			ends = nil
+		}
+
+		if _, err = s.writeRiggerOperationWith(obj, op, ends); err == nil {
 			return nil
 		}
 
@@ -858,12 +910,13 @@ func (s *Server) finishRiggerOperation(namespace, name string, change func(*Rigg
 // until it is written: nobody else knows this end. It gives up when the
 // operation is gone, with the leadership, and after riggerEndTimeout; then
 // the operator marks the operation Interrupted. The stack keeps its place
-// until it returns.
-func (s *Server) endRiggerOperation(namespace, name string, change func(*RiggerOperationStatus)) {
+// until it returns. The record of the stack changes with the end as record
+// says (finishRiggerOperation).
+func (s *Server) endRiggerOperation(namespace, name string, change func(*RiggerOperationStatus), record *riggerRecordChange) {
 	deadline := time.Now().Add(riggerEndTimeout)
 
 	for wait := riggerEndRetry; ; wait = min(2*wait, operatorsRetry) {
-		err := s.finishRiggerOperation(namespace, name, change)
+		err := s.finishRiggerOperation(namespace, name, change, record)
 		if err == nil || !s.IsLeader() || time.Now().After(deadline) {
 			return
 		}
@@ -887,6 +940,14 @@ func (s *Server) endRiggerOperation(namespace, name string, change func(*RiggerO
 // writeRiggerOperation writes an operation: a new one (stored nil) or a
 // change of the stored one, with a check-and-set on its modify index.
 func (s *Server) writeRiggerOperation(stored *structs.CustomObject, op *RiggerOperation) (*structs.CustomObject, error) {
+	return s.writeRiggerOperationWith(stored, op, nil)
+}
+
+// writeRiggerOperationWith is writeRiggerOperation that changes the record
+// of the stack of the operation in the same Raft apply, as record says; nil
+// leaves the record.
+func (s *Server) writeRiggerOperationWith(stored *structs.CustomObject, op *RiggerOperation,
+	record *riggerRecordChange) (*structs.CustomObject, error) {
 	spec, err := objectMap(op.Spec)
 	if err != nil {
 		return nil, err
@@ -907,7 +968,19 @@ func (s *Server) writeRiggerOperation(stored *structs.CustomObject, op *RiggerOp
 
 	obj.Spec, obj.Status = spec, status
 
-	return s.writeOperatorObject(obj)
+	if record == nil {
+		return s.writeOperatorObject(obj)
+	}
+
+	return s.writeOperatorObjectBy(obj, func(req *structs.CustomObjectUpsertStateRequest) (uint64, error) {
+		_, index, err := s.raftApply(structs.RiggerOperationWriteRequestType|structs.IgnoreUnknownTypeFlag, &structs.RiggerOperationWriteRequest{
+			Object: req.Object, ExpectedModifyIndex: req.ExpectedModifyIndex,
+			Record: record.record, DeleteRecord: record.remove,
+			WriteRequest: req.WriteRequest,
+		})
+
+		return index, err
+	})
 }
 
 // riggerOperation reads an operation.
@@ -1034,7 +1107,7 @@ func (s *Server) cancelRiggerOperation(namespace, name string) (*RiggerOperation
 		if st.Phase == riggerOpRunning {
 			st.CancelRequested = true
 		}
-	})
+	}, nil)
 
 	op, _, err = s.riggerOperation(namespace, name)
 
@@ -1082,7 +1155,7 @@ func (o *riggerOperationOperator) reconcile(ws memdb.WatchSet) (time.Time, error
 					st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
 					st.Error = "the server that ran it is no longer the leader, or could not write its end: apply the stack again (the releases already done come back unchanged)"
 				}
-			})
+			}, riggerRecordNotApplied(op))
 			if err != nil {
 				again = time.Now().Add(operatorsRetry)
 			}

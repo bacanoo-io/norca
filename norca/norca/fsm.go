@@ -467,6 +467,8 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 		return n.applyRestoreReconcile(msgType, buf[1:], log.Index)
 	case structs.NodeResyncRequestType:
 		return n.applyNodeResync(msgType, buf[1:], log.Index)
+	case structs.RiggerOperationWriteRequestType:
+		return n.applyRiggerOperationWrite(msgType, buf[1:], log.Index)
 	}
 
 	// Check enterprise only message types.
@@ -2131,6 +2133,11 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 				return err
 			}
 
+		case RiggerStackRecordSnapshot:
+			if err := restoreRiggerStackRecordSnapshot(restore, dec); err != nil {
+				return err
+			}
+
 		case NetworkPolicySnapshot, AdminNetworkPolicySnapshot:
 			if err := restoreNetworkPolicySnapshot(snapType, restore, dec); err != nil {
 				return err
@@ -2824,6 +2831,10 @@ func (s *nomadSnapshot) Persist(sink raft.SnapshotSink) error {
 		return err
 	}
 	if err := s.persistCertificateAuthorities(sink, encoder); err != nil {
+		sink.Cancel()
+		return err
+	}
+	if err := s.persistRiggerStackRecords(sink, encoder); err != nil {
 		sink.Cancel()
 		return err
 	}

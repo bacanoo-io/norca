@@ -54,7 +54,7 @@ func TestRiggerOperations_EndWrittenLater(t *testing.T) {
 		defer close(done)
 
 		// Without an engine the operation ends Failed.
-		r.s.runRiggerOperation(ctx, cancel, run, func() { r.s.riggerOps.release(key) }, w, nil, nil, nil, op, obj)
+		r.s.runRiggerOperation(ctx, cancel, run, func() { r.s.riggerOps.release(key) }, w, nil, nil, nil, op, obj, nil)
 	}()
 
 	time.Sleep(1500 * time.Millisecond)

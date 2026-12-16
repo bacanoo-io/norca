@@ -7090,6 +7090,10 @@ func (s *StateStore) DeleteNamespaces(index uint64, names []string) error {
 		if err := deleteNamespaceObjectsTxn(txn, index, name); err != nil {
 			return err
 		}
+		// Norca: and the records of its stacks of Rigger.
+		if err := deleteNamespaceRiggerStackRecordsTxn(txn, index, name); err != nil {
+			return err
+		}
 
 		// Delete the namespace
 		if err := txn.Delete(TableNamespaces, existing); err != nil {

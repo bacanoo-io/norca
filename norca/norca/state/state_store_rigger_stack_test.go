@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package state
+
+import (
+	"testing"
+	"time"
+
+	"github.com/shoenig/test/must"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// The records of the stacks of a namespace go with it, and are events of
+// the topic RiggerStack: written, then deleted.
+func TestStateStore_RiggerStackRecordsOfDeletedNamespace(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+
+	ns := mock.Namespace()
+	must.NoError(t, store.UpsertNamespaces(10, []*structs.Namespace{ns}))
+
+	for i, stack := range []string{"shop", "cart"} {
+		must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, uint64(11+i), &structs.RiggerOperationWriteRequest{
+			Record: &structs.RiggerStackRecord{Namespace: ns.Name, Stack: stack, Succeeded: true},
+		}))
+	}
+
+	must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, 13, &structs.RiggerOperationWriteRequest{
+		Record: &structs.RiggerStackRecord{Namespace: structs.DefaultNamespace, Stack: "shop"},
+	}))
+
+	rec, err := store.RiggerStackRecord(nil, ns.Name, "shop")
+	must.NoError(t, err)
+	must.NotNil(t, rec)
+	must.Eq(t, uint64(11), rec.CreateIndex)
+
+	must.NoError(t, store.DeleteNamespaces(14, []string{ns.Name}))
+
+	for _, stack := range []string{"shop", "cart"} {
+		rec, err := store.RiggerStackRecord(nil, ns.Name, stack)
+		must.NoError(t, err)
+		must.Nil(t, rec)
+	}
+
+	rec, err = store.RiggerStackRecord(nil, structs.DefaultNamespace, "shop")
+	must.NoError(t, err)
+	must.NotNil(t, rec, must.Sprint("the records of other namespaces stay"))
+
+	index, err := store.Index(TableRiggerStackRecords)
+	must.NoError(t, err)
+	must.Eq(t, uint64(14), index)
+}
+
+// A write of a record is an event of the topic RiggerStack in the
+// namespace of the stack, keyed by the stack; a deletion too. The write of
+// the operation with it is the event of the object, as any write of one.
+func TestStateStore_RiggerStackRecordEvents(t *testing.T) {
+	ci.Parallel(t)
+
+	store := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer store.StopEventBroker()
+
+	must.NoError(t, store.UpsertObjectKind(structs.MsgTypeTestSetup, 9,
+		testObjectKind(structs.RiggerObjectGroup, structs.RiggerOperationKind, true)))
+
+	rec := &structs.RiggerStackRecord{Namespace: structs.DefaultNamespace, Stack: "shop", Operation: "shop-1"}
+	op := testCustomObject(structs.RiggerObjectGroup, structs.RiggerOperationKind, structs.DefaultNamespace, "shop-1")
+
+	must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, 10, &structs.RiggerOperationWriteRequest{
+		Object: op, Record: rec,
+	}))
+	must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, 11, &structs.RiggerOperationWriteRequest{
+		Record: rec, DeleteRecord: true,
+	}))
+
+	events := WaitForEvents(t, store, 10, 3, 10*time.Second)
+	must.Len(t, 3, events)
+
+	must.Eq(t, structs.TopicCustomObject, events[0].Topic)
+	must.Eq(t, structs.TypeCustomObjectUpserted, events[0].Type)
+
+	for i, eventType := range []string{structs.TypeRiggerStackRecorded, structs.TypeRiggerStackRecordDeleted} {
+		e := events[i+1]
+		must.Eq(t, structs.TopicRiggerStack, e.Topic)
+		must.Eq(t, eventType, e.Type)
+		must.Eq(t, "shop", e.Key)
+		must.Eq(t, structs.DefaultNamespace, e.Namespace)
+
+		payload, ok := e.Payload.(*structs.RiggerStackEvent)
+		must.True(t, ok)
+		must.Eq(t, "shop-1", payload.Record.Operation)
+	}
+}

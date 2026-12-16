@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -344,6 +346,41 @@ func TestPackage_Deterministic(t *testing.T) {
 			t.Errorf("the entry %s: time %v, owner %d:%d (%q:%q), mode %o, type %c; want a plain file of 0644 at 0 of no owner",
 				h.Name, h.ModTime, h.Uid, h.Gid, h.Uname, h.Gname, h.Mode, h.Typeflag)
 		}
+	}
+}
+
+// The digest of a package is that of its archive: the same stack packed
+// twice has one digest, which the servers compare with what they applied
+// last; another stack has another.
+func TestPackage_Digest(t *testing.T) {
+	t.Parallel()
+
+	pack := func(stack string) *rigger.Package {
+		tree, _ := threeTree(t)
+		// The signature differs each time (a fresh key): leave it out.
+		for name := range tree {
+			if strings.Contains(name, sign.SignatureDir) {
+				delete(tree, name)
+			}
+		}
+
+		e := newSyncEngine(t, tree)
+
+		return packed(t, e, syncedFiles(t, e, stackFiles(stack)))
+	}
+
+	first, second := pack(threeStack), pack(threeStack)
+	if first.Digest() != second.Digest() {
+		t.Fatalf("the same stack packed twice has the digests %s and %s", first.Digest(), second.Digest())
+	}
+
+	sum := sha256.Sum256(first.Archive)
+	if want := "sha256:" + hex.EncodeToString(sum[:]); first.Digest() != want {
+		t.Errorf("the digest is %s, want %s", first.Digest(), want)
+	}
+
+	if other := pack(threeStack + "\n# another stack\n"); other.Digest() == first.Digest() {
+		t.Errorf("another stack has the same digest %s", other.Digest())
 	}
 }
 

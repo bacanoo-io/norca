@@ -4,6 +4,9 @@
 package api
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/url"
 	"strconv"
@@ -265,6 +268,114 @@ func (r *Rigger) stackOperation(action string, req *RiggerStackRequest, w *Write
 	}
 
 	return &out, wm, nil
+}
+
+// RiggerStackCheck asks the servers whether a stack changed since they
+// applied it last: its namespace (empty: that of the write options), its
+// name, the digest of its package (rigger.Package.Digest) and the hash of
+// its values (RiggerValuesHash).
+type RiggerStackCheck struct {
+	Namespace     string
+	Stack         string
+	PackageDigest string
+	ValuesHash    string
+}
+
+// RiggerStackCheckResult is the answer of the servers for a stack:
+// RiggerCheckUnchanged, or RiggerCheckSend with the reason (one of the
+// RiggerCheckReason values). A send without a reason is the answer for a
+// stack the token may not plan: it tells nothing of the stack, and the apply
+// that follows fails for the permission.
+type RiggerStackCheckResult struct {
+	Namespace string
+	Stack     string
+	Answer    string
+	Reason    string
+}
+
+// The answers of a check of a stack.
+const (
+	// RiggerCheckUnchanged: the last apply of the stack succeeded in full,
+	// with this package and these values, on servers that evaluate it as
+	// they did then, and every release it installed is still its own. An
+	// apply of the stack would find every release unchanged.
+	RiggerCheckUnchanged = "unchanged"
+	// RiggerCheckSend: the stack is to be sent (applied).
+	RiggerCheckSend = "send"
+)
+
+// The reasons of RiggerCheckSend.
+const (
+	// RiggerCheckReasonNew: the servers have no record of the stack: never
+	// applied, destroyed, or the record is lost.
+	RiggerCheckReasonNew = "new"
+	// RiggerCheckReasonPackage: the package differs from the one applied.
+	RiggerCheckReasonPackage = "package"
+	// RiggerCheckReasonValues: the values differ from those applied.
+	RiggerCheckReasonValues = "values"
+	// RiggerCheckReasonServers: the servers evaluate stacks otherwise
+	// since: another version of Rigger, or a setting the evaluation reads.
+	RiggerCheckReasonServers = "servers"
+	// RiggerCheckReasonFailed: the last apply did not succeed in full, or
+	// is still running.
+	RiggerCheckReasonFailed = "failed"
+	// RiggerCheckReasonMissing: a release the stack installed is gone, or
+	// is another's.
+	RiggerCheckReasonMissing = "missing"
+)
+
+// RiggerStackCheckMax is the most stacks one check holds; a run of more
+// sends several.
+const RiggerStackCheckMax = 1000
+
+// riggerStackCheckRequest and riggerStackCheckResponse are the body and the
+// answer of /v1/rigger/stack/check.
+type riggerStackCheckRequest struct {
+	Stacks []RiggerStackCheck
+}
+
+type riggerStackCheckResponse struct {
+	Results []RiggerStackCheckResult
+}
+
+// StackCheck asks the servers which of the stacks changed since their last
+// apply, in one request of at most RiggerStackCheckMax stacks. The results
+// are in the order of the stacks. The servers render nothing for it.
+func (r *Rigger) StackCheck(stacks []RiggerStackCheck, w *WriteOptions) ([]RiggerStackCheckResult, error) {
+	var out riggerStackCheckResponse
+
+	if _, err := r.client.post("/v1/rigger/stack/check", &riggerStackCheckRequest{Stacks: stacks}, &out, w); err != nil {
+		return nil, err
+	}
+
+	return out.Results, nil
+}
+
+// RiggerValuesHash is the hash of the values of a stack request as the
+// servers record it with an apply and compare it in a check: "sha256:" and
+// the hexadecimal SHA-256 of the values file (values, HCL), or when it is
+// empty of valuesJSON compacted; of nothing without values. A check sends
+// the hash of the values its apply would send, in the same form.
+func RiggerValuesHash(values string, valuesJSON json.RawMessage) string {
+	var data []byte
+
+	switch {
+	case values != "":
+		data = append([]byte("hcl\n"), values...)
+	case len(valuesJSON) > 0:
+		var buf bytes.Buffer
+		if err := json.Compact(&buf, valuesJSON); err != nil {
+			// Not JSON: the servers refuse the values of the apply anyway.
+			buf.Reset()
+			buf.Write(valuesJSON)
+		}
+
+		data = append([]byte("json\n"), buf.Bytes()...)
+	}
+
+	sum := sha256.Sum256(data)
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Operation reads an operation in the namespace of the query options.

@@ -52,7 +52,7 @@ func TestRiggerOperations_FollowWithoutLog(t *testing.T) {
 	must.NotEq(t, "", page.LogUnavailable)
 	must.GreaterEq(t, 1500*time.Millisecond, time.Since(start), must.Sprint("a read waits, or a follower spins"))
 
-	r.s.finishRiggerOperation(op.Namespace, name, func(st *RiggerOperationStatus) { st.Phase = riggerOpSucceeded })
+	r.s.finishRiggerOperation(op.Namespace, name, func(st *RiggerOperationStatus) { st.Phase = riggerOpSucceeded }, nil)
 	r.s.riggerOps.release(key)
 
 	page = read()

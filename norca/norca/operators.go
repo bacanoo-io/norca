@@ -333,6 +333,18 @@ func operatorCount(kind, what string) {
 // past it, no operator could write the status of the object or take its
 // finalizer off, and its deletion would never end.
 func (s *Server) writeOperatorObject(obj *structs.CustomObject) (*structs.CustomObject, error) {
+	return s.writeOperatorObjectBy(obj, func(req *structs.CustomObjectUpsertStateRequest) (uint64, error) {
+		_, index, err := s.raftApply(structs.CustomObjectUpsertRequestType|structs.IgnoreUnknownTypeFlag, req)
+		return index, err
+	})
+}
+
+// writeOperatorObjectBy is writeOperatorObject with the Raft apply of apply:
+// it writes the request of the object, and may write more with it in the
+// same apply (the record of a stack with an operation of Rigger). It returns
+// the index of the apply.
+func (s *Server) writeOperatorObjectBy(obj *structs.CustomObject,
+	apply func(*structs.CustomObjectUpsertStateRequest) (uint64, error)) (*structs.CustomObject, error) {
 	snap, err := s.State().Snapshot()
 	if err != nil {
 		return nil, err
@@ -376,7 +388,7 @@ func (s *Server) writeOperatorObject(obj *structs.CustomObject) (*structs.Custom
 		ExpectedModifyIndex: expected,
 		WriteRequest:        structs.WriteRequest{Region: s.Region()},
 	}
-	_, index, err := s.raftApply(structs.CustomObjectUpsertRequestType|structs.IgnoreUnknownTypeFlag, req)
+	index, err := apply(req)
 	if err != nil {
 		return nil, err
 	}

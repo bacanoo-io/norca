@@ -9,6 +9,8 @@ import (
 	"cmp"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -40,6 +42,21 @@ type Package struct {
 	// bytes.
 	Archive  []byte
 	Manifest PackageManifest
+}
+
+// Digest is the digest of the package: "sha256:" and the hexadecimal SHA-256
+// of its archive. The same stack has the same digest, so the servers tell
+// by it whether a stack differs from the one they applied last.
+func (p *Package) Digest() string {
+	return PackageDigest(p.Archive)
+}
+
+// PackageDigest is the digest of a package of the archive (Package.Digest),
+// for a host that has only the archive, as the servers have it.
+func PackageDigest(archive []byte) string {
+	sum := sha256.Sum256(archive)
+
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // packageEpoch is the time of every entry of the archive of a package.

@@ -211,6 +211,10 @@ const (
 	// Norca node resync (120): the mark that a client resyncs with this
 	// cluster. Sent with the IgnoreUnknownTypeFlag set.
 	NodeResyncRequestType MessageType = 120
+	// Norca stacks of Rigger (121): the write of an operation of a stack
+	// together with the record of the stack (RiggerOperationWriteRequest).
+	// Sent with the IgnoreUnknownTypeFlag set.
+	RiggerOperationWriteRequestType MessageType = 121
 )
 
 const (

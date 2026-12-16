@@ -142,7 +142,7 @@ func TestRigger_CancelOperation(t *testing.T) {
 	must.True(t, run.cancelled)
 
 	// Ended: no cancel.
-	r.s.finishRiggerOperation(structs.DefaultNamespace, "shop-1", func(st *RiggerOperationStatus) { st.Phase = riggerOpCancelled })
+	r.s.finishRiggerOperation(structs.DefaultNamespace, "shop-1", func(st *RiggerOperationStatus) { st.Phase = riggerOpCancelled }, nil)
 
 	err = r.s.RPC("Rigger.CancelOperation", &RiggerOperationNameRequest{
 		Name: "shop-1", WriteRequest: structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: r.token},
@@ -190,7 +190,7 @@ func TestRiggerOperations_PanicFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 
 	// Without an engine the operation panics.
-	r.s.runRiggerOperation(ctx, cancel, run, func() { r.s.riggerOps.release(key) }, w, nil, nil, nil, op, obj)
+	r.s.runRiggerOperation(ctx, cancel, run, func() { r.s.riggerOps.release(key) }, w, nil, nil, nil, op, obj, nil)
 
 	phase, ended := r.operationPhase(name)
 	must.Eq(t, riggerOpFailed, phase)

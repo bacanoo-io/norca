@@ -36,6 +36,20 @@ const (
 	NamespaceEventUpserted = "NamespaceUpserted"
 	NamespaceEventDeleted  = "NamespaceDeleted"
 
+	// TopicRiggerStack is the event stream topic of the records of the
+	// stacks of Rigger: what the servers applied last of each stack, which a
+	// check of the stacks compares (Rigger.StackCheck). The event of a
+	// record is in the namespace of the stack and its key is the name of
+	// the stack; a token sees the events of the namespaces whose releases it
+	// may read.
+	TopicRiggerStack Topic = "RiggerStack"
+
+	// The event types of the RiggerStack topic (payload: RiggerStackEvent):
+	// a record is written (an apply starts or ends) or deleted (a destroy of
+	// the stack, the deletion of its namespace).
+	RiggerStackEventRecorded      = "RiggerStackRecorded"
+	RiggerStackEventRecordDeleted = "RiggerStackRecordDeleted"
+
 	// The event types of the CSIVolume topic: the registrations and
 	// deregistrations of volumes (payload: CSIVolumeEvent) and the changes
 	// of their condition.
@@ -86,6 +100,46 @@ func (e *Event) ConsulKVChange() (*ConsulKVChange, error) {
 		return nil, err
 	}
 	return out.ConsulKV, nil
+}
+
+// RiggerStackEvent is the payload of the events of the RiggerStack topic:
+// the record as it is written, or as it was when it is deleted.
+type RiggerStackEvent struct {
+	Record *RiggerStackRecord
+}
+
+// RiggerStackRecord is what the servers keep of the last apply of a stack.
+// Succeeded reports that it succeeded in full; a record that did not has
+// no digests. PackageDigest is that of the package applied (empty for a
+// published stack), ValuesHash that of its values (RiggerValuesHash), and
+// EvaluationDigest that of what the servers add to the evaluation.
+type RiggerStackRecord struct {
+	Namespace        string
+	Stack            string
+	Succeeded        bool
+	PackageDigest    string
+	ValuesHash       string
+	EvaluationDigest string
+	Releases         []RiggerStackReleaseName
+	Operation        string
+	CreateIndex      uint64
+	ModifyIndex      uint64
+}
+
+// RiggerStackReleaseName names a release a stack owned after its apply.
+type RiggerStackReleaseName struct {
+	Namespace string
+	Name      string
+}
+
+// RiggerStackRecord returns the record of a RiggerStackRecorded or
+// RiggerStackRecordDeleted event, nil for the events of other topics.
+func (e *Event) RiggerStackRecord() (*RiggerStackRecord, error) {
+	var out RiggerStackEvent
+	if err := decodeEventPayload(e.Payload, &out); err != nil {
+		return nil, err
+	}
+	return out.Record, nil
 }
 
 // SchedulerConfigEvent is the payload of a SchedulerConfigUpdated event.
