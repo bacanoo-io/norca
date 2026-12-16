@@ -638,6 +638,7 @@ func TestFetcher_CheckoutMissesFetchOnce(t *testing.T) {
 	t.Parallel()
 
 	src, _, second := testRepo(t)
+
 	origin, err := url.Parse(servedOverHTTP(t, src))
 	if err != nil {
 		t.Fatal(err)

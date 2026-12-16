@@ -193,14 +193,15 @@ func (f *Fetcher) Reaches(ctx context.Context, repository, from, commit string) 
 	}
 	defer unlock()
 
+	// A commit that is not there reaches nothing and is reached by nothing.
 	head, err := r.CommitObject(fromHash)
 	if err != nil {
-		return false, nil //nolint:nilerr // a commit that is not there reaches nothing
+		return false, nil
 	}
 
 	c, err := r.CommitObject(wantHash)
 	if err != nil {
-		return false, nil //nolint:nilerr // a commit that is not there is reached by nothing
+		return false, nil
 	}
 
 	if c.Hash == head.Hash {
