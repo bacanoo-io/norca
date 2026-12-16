@@ -68,7 +68,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/cheggaaa/pb/v3](#go-github-com-cheggaaa-pb-v3-v3-0-5) | v3.0.5 | BSD-3-Clause | norca |
 | [github.com/cilium/ebpf](#go-github-com-cilium-ebpf-v0-17-3) | v0.17.3 | MIT | norca |
 | [github.com/clipperhouse/uax29/v2](#go-github-com-clipperhouse-uax29-v2-v2-7-0) | v2.7.0 | MIT | norca |
-| [github.com/cloudflare/circl](#go-github-com-cloudflare-circl-v1-6-1) | v1.6.1 | BSD-3-Clause | norca |
+| [github.com/cloudflare/circl](#go-github-com-cloudflare-circl-v1-6-3) | v1.6.3 | BSD-3-Clause | norca |
 | [github.com/cncf/xds/go](#go-github-com-cncf-xds-go-v0-0-0-20260202195803-dba9d589def2) | v0.0.0-20260202195803-dba9d589def2 | Apache-2.0 | norca |
 | [github.com/container-storage-interface/spec](#go-github-com-container-storage-interface-spec-v1-7-0) | v1.7.0 | Apache-2.0 | norca |
 | [github.com/containerd/console](#go-github-com-containerd-console-v1-0-5) | v1.0.5 | Apache-2.0 | norca |
@@ -107,8 +107,8 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/foxboron/go-tpm-keyfiles](#go-github-com-foxboron-go-tpm-keyfiles-v0-0-0-20260902202739-8c9c2d1005f4) | v0.0.0-20260902202739-8c9c2d1005f4 | MIT | norca |
 | [github.com/fsouza/go-dockerclient](#go-github-com-fsouza-go-dockerclient-v1-10-1) | v1.10.1 | BSD-2-Clause | norca |
 | [github.com/go-git/gcfg](#go-github-com-go-git-gcfg-v1-5-1-0-20230307220236-3a3c6141e376) | v1.5.1-0.20230307220236-3a3c6141e376 | BSD-3-Clause | norca |
-| [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-8-0) | v5.8.0 | Apache-2.0 | norca |
-| [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-17-0) | v5.17.0 | Apache-2.0 | norca |
+| [github.com/go-git/go-billy/v5](#go-github-com-go-git-go-billy-v5-v5-9-0) | v5.9.0 | Apache-2.0 | norca |
+| [github.com/go-git/go-git/v5](#go-github-com-go-git-go-git-v5-v5-19-2) | v5.19.2 | Apache-2.0 | norca |
 | [github.com/go-jose/go-jose/v4](#go-github-com-go-jose-go-jose-v4-v4-1-4) | v4.1.4 | Apache-2.0 AND BSD-3-Clause | norca |
 | [github.com/go-logr/logr](#go-github-com-go-logr-logr-v1-4-3) | v1.4.3 | Apache-2.0 | norca |
 | [github.com/go-logr/stdr](#go-github-com-go-logr-stdr-v1-2-2) | v1.2.2 | Apache-2.0 | norca |
@@ -262,7 +262,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [github.com/opencontainers/selinux](#go-github-com-opencontainers-selinux-v1-13-1) | v1.13.1 | Apache-2.0 | norca |
 | [github.com/packethost/packngo](#go-github-com-packethost-packngo-v0-1-1-0-20180711074735-b9cb5096f54c) | v0.1.1-0.20180711074735-b9cb5096f54c | BSD-3-Clause AND MIT | norca |
 | [github.com/philhofer/fwd](#go-github-com-philhofer-fwd-v1-2-0) | v1.2.0 | MIT | norca |
-| [github.com/pjbgf/sha1cd](#go-github-com-pjbgf-sha1cd-v0-3-2) | v0.3.2 | Apache-2.0 | norca |
+| [github.com/pjbgf/sha1cd](#go-github-com-pjbgf-sha1cd-v0-6-0) | v0.6.0 | Apache-2.0 | norca |
 | [github.com/pkg/errors](#go-github-com-pkg-errors-v0-9-1) | v0.9.1 | BSD-2-Clause | norca |
 | [github.com/posener/complete](#go-github-com-posener-complete-v1-2-3) | v1.2.3 | MIT | norca |
 | [github.com/prometheus/client\_golang](#go-github-com-prometheus-client-golang-v1-24-1) | v1.24.1 | Apache-2.0 AND BSD-3-Clause | norca |
@@ -327,7 +327,7 @@ The list covers the Go modules linked into the binaries on every release platfor
 | [go.opentelemetry.io/proto/otlp](#go-go-opentelemetry-io-proto-otlp-v1-10-0) | v1.10.0 | Apache-2.0 | norca |
 | [go.yaml.in/yaml/v3](#go-go-yaml-in-yaml-v3-v3-0-5) | v3.0.5 | Apache-2.0 AND MIT | norca |
 | [golang.org/x/crypto](#go-golang-org-x-crypto-v0-60-0) | v0.60.0 | BSD-3-Clause | norca |
-| [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20240823005443-9b4947da3948) | v0.0.0-20240823005443-9b4947da3948 | BSD-3-Clause | norca |
+| [golang.org/x/exp](#go-golang-org-x-exp-v0-0-0-20260410095643-746e56fc9e2f) | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause | norca |
 | [golang.org/x/net](#go-golang-org-x-net-v0-64-0) | v0.64.0 | BSD-3-Clause | norca |
 | [golang.org/x/oauth2](#go-golang-org-x-oauth2-v0-36-0) | v0.36.0 | BSD-3-Clause | norca |
 | [golang.org/x/sync](#go-golang-org-x-sync-v0-25-0) | v0.25.0 | BSD-3-Clause | norca |
@@ -1723,9 +1723,9 @@ Copyright 2014-2015 Stripe, Inc.
 - Used in: norca
 - `LICENSE`: [license text 34](#license-text-34)
 
-<a id="go-github-com-cloudflare-circl-v1-6-1"></a>
+<a id="go-github-com-cloudflare-circl-v1-6-3"></a>
 
-### github.com/cloudflare/circl v1.6.1
+### github.com/cloudflare/circl v1.6.3
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -2160,17 +2160,17 @@ See also https://www.apache.org/dev/crypto.html and/or seek legal counsel.
 - Used in: norca
 - `LICENSE`: [license text 61](#license-text-61)
 
-<a id="go-github-com-go-git-go-billy-v5-v5-8-0"></a>
+<a id="go-github-com-go-git-go-billy-v5-v5-9-0"></a>
 
-### github.com/go-git/go-billy/v5 v5.8.0
+### github.com/go-git/go-billy/v5 v5.9.0
 
 - License: Apache-2.0
 - Used in: norca
 - `LICENSE`: [license text 62](#license-text-62)
 
-<a id="go-github-com-go-git-go-git-v5-v5-17-0"></a>
+<a id="go-github-com-go-git-go-git-v5-v5-19-2"></a>
 
-### github.com/go-git/go-git/v5 v5.17.0
+### github.com/go-git/go-git/v5 v5.19.2
 
 - License: Apache-2.0
 - Used in: norca
@@ -3507,9 +3507,9 @@ See also http://www.apache.org/dev/crypto.html and/or seek legal counsel.
 - Used in: norca
 - `LICENSE.md`: [license text 137](#license-text-137)
 
-<a id="go-github-com-pjbgf-sha1cd-v0-3-2"></a>
+<a id="go-github-com-pjbgf-sha1cd-v0-6-0"></a>
 
-### github.com/pjbgf/sha1cd v0.3.2
+### github.com/pjbgf/sha1cd v0.6.0
 
 - License: Apache-2.0
 - Used in: norca
@@ -4148,9 +4148,9 @@ limitations under the License.
 - Used in: norca
 - `LICENSE`: [license text 1](#license-text-1)
 
-<a id="go-golang-org-x-exp-v0-0-0-20240823005443-9b4947da3948"></a>
+<a id="go-golang-org-x-exp-v0-0-0-20260410095643-746e56fc9e2f"></a>
 
-### golang.org/x/exp v0.0.0-20240823005443-9b4947da3948
+### golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f
 
 - License: BSD-3-Clause
 - Used in: norca
@@ -11929,7 +11929,7 @@ The Apache Software Foundation (https://www.apache.org/).
 
 ### License text 1
 
-Used by: Go standard library , filippo.io/hpke v0.4.0, golang.org/x/crypto v0.60.0, golang.org/x/exp v0.0.0-20240823005443-9b4947da3948, golang.org/x/net v0.64.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.25.0, golang.org/x/sys v0.50.0, golang.org/x/term v0.48.0, golang.org/x/text v0.44.0, golang.org/x/time v0.16.0
+Used by: Go standard library , filippo.io/hpke v0.4.0, golang.org/x/crypto v0.60.0, golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f, golang.org/x/net v0.64.0, golang.org/x/oauth2 v0.36.0, golang.org/x/sync v0.25.0, golang.org/x/sys v0.50.0, golang.org/x/term v0.48.0, golang.org/x/text v0.44.0, golang.org/x/time v0.16.0
 
 ```text
 Copyright 2009 The Go Authors.
@@ -13578,7 +13578,7 @@ SOFTWARE.
 
 ### License text 35
 
-Used by: github.com/cloudflare/circl v1.6.1
+Used by: github.com/cloudflare/circl v1.6.3
 
 ```text
 Copyright (c) 2019 Cloudflare. All rights reserved.
@@ -17046,7 +17046,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### License text 62
 
-Used by: github.com/go-git/go-billy/v5 v5.8.0
+Used by: github.com/go-git/go-billy/v5 v5.9.0
 
 ```text
                                  Apache License
@@ -17256,7 +17256,7 @@ Used by: github.com/go-git/go-billy/v5 v5.8.0
 
 ### License text 63
 
-Used by: github.com/go-git/go-git/v5 v5.17.0
+Used by: github.com/go-git/go-git/v5 v5.19.2
 
 ```text
                                  Apache License
@@ -26284,7 +26284,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### License text 138
 
-Used by: github.com/pjbgf/sha1cd v0.3.2
+Used by: github.com/pjbgf/sha1cd v0.6.0
 
 ```text
                                  Apache License
