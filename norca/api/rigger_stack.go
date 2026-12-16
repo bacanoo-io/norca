@@ -303,7 +303,8 @@ const (
 	// RiggerCheckUnchanged: the last apply of the stack succeeded in full,
 	// with this package and these values, on servers that evaluate it as
 	// they did then, and every release it installed is still its own. An
-	// apply of the stack would find every release unchanged.
+	// apply of the stack would render the same releases as the last apply;
+	// drift of the objects of a release is not considered.
 	RiggerCheckUnchanged = "unchanged"
 	// RiggerCheckSend: the stack is to be sent (applied).
 	RiggerCheckSend = "send"
