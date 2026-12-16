@@ -816,7 +816,7 @@ C10) the `rigger` program reads `RIGGER_VAR_<name>` from its environment
 `-var`, its value read as that of a `-var`. The environment is shared by
 every module and stack run in it, so a `RIGGER_VAR_<name>` that names no
 variable is **not an error**: it is not used, and a warning says so. For a
-published stack that the servers fetch (`-server` with an address) the
+published stack that the servers fetch (named by its address) the
 variables are not known to the program, and no variable of the environment
 is used.
 
@@ -954,6 +954,36 @@ module "worker" {
   another version or content of its module than the one installed (the
   values are not compared: a disabled release is not evaluated). It is
   uninstalled by removing its block and an apply with `--prune`.
+
+**Fleet layers, parts and plain files** (fleet plan, decided 2026-12-15):
+
+- **`part` blocks.** A part is taken with `part "<name>" { source, version,
+  values, depends_on, enabled }`; a `stack` block in `stack.hcl` is a
+  decode error that names `part`. References keep their form
+  (`stack.<part>.<output>`), and the lock file keeps `stack` entries for
+  parts. `enabled = false` leaves the whole part out: it is not evaluated,
+  `stack.<part>` reads as null, and an installed release of it stays
+  installed, as a disabled module's does.
+- **Local sources anywhere in the checkout.** A `./` or `../` source of a
+  stack (a module or a part) may lie anywhere below the root the CLI loads
+  from: the nearest directory with `.git` above the stack, else the stack
+  directory. A local part takes only local modules, of its own `modules/`
+  ("Remote module in a local part"), and has no parts ("Part of a part").
+  This is how a region stack takes a fleet layer (`part "fleet" { source =
+  "../../fleet" }`).
+- **Plain files (R-a).** Job and resource files at the top of a stack
+  directory, with the extensions of a module, lower-case names, one object
+  per file and the file named after the object (scheduler, autopilot and
+  KV exempt), form one release named after the stack, and of a part the
+  release `<part>`. It is installed first and destroyed last within its
+  stack or part, reads no variable, may be named in `depends_on` as
+  `module.<name>`, and reads `files/` with `file()` and `templatefile()`.
+  There is no `enabled` per file: a part's `enabled` switches its plain
+  files off with it.
+- **The values of a part (R-b)**, from the weakest: the part's defaults,
+  the part's `regions/<region>.vars.hcl`, the `values` of the part block.
+  The including stack: its defaults, its own region file, the values of the
+  run. The caller wins.
 
 ### 6.5 Dependencies
 
@@ -1233,12 +1263,13 @@ stacks/data-platform/
   `status`, drift and `--prune` work as for a local stack. The local
   directory holds only the values and the `.rigger/` data.
 - **Building on it:** a local stack may take a registry stack as a part,
-  `stack "data" { source = "example/data-platform", version = "~> 1.2",
-  values = { ... } }`, and wire its own modules to the outputs
+  `part "data" { source = "example/data-platform", version = "~> 1.2",
+  values = { ... } }` (the block was named `stack` until 2026-12-15, see
+  the fleet note in section 6.4), and wire its own modules to the outputs
   (`stack.data.<output>`). The releases of the part are named
   `<part>-<release>` unless the part sets names. **One level only**
-  (decided, question 13): a local stack over registry stacks; a registry
-  stack has no `stack` parts.
+  (decided, question 13): a local stack over registry stacks; a part has
+  no parts.
 - **Global registry:** stacks are listed next to modules (section 7.3) with their
   versions, digest, signatures, icon and the modules each version locks.
 
@@ -1325,6 +1356,22 @@ maintainer decides which stay (question 12):
   fetched and verified itself, and serves the install form. A client (the
   deployer, the UI, a thin `rigger`) then sends module, version and values, as
   the deployer does with packs today, and keeps nothing locally.
+
+**Since 2026-12-15 (fleet plan) only the servers evaluate for a cluster.**
+The standalone way no longer changes a cluster: the client (`norca rigger`,
+the deployer, the GitOps operator) resolves a stack in a directory, fetches
+every source with its own credentials and sends a package (a deterministic
+gzip tar with `rigger.package.json`, the sources under `.rigger-sources/`,
+at most 16 MiB compressed, 64 MiB of files and 4096 files). The servers
+fetch nothing for it: they recompute the digests, check the signatures
+against the keys they hold, check each source against their synced index
+of the global registry or their mirror of a registry of the cluster (503
+while the global index is not synced), evaluate it, and apply it as an
+operation. Every release a Rigger endpoint makes is
+`release.pack.serverRendered`, with `release.sources` (`{kind, source,
+version, signed}`) for admission; a module of local files is a `local`
+source and never signed for the servers. A published stack, or a module
+by name, is still fetched by the servers themselves.
 
 ### 9.2 Steps of `plan` / `apply` (the deployer's principles)
 
@@ -1452,30 +1499,43 @@ rigger module render <source>       the evaluated resources and outputs as JSON,
                                  (-f values, --var name=value, --release, --namespace, --region)
 rigger module publish               sign, commit the signature, tag (--to oci://: push)
 rigger registry list|status|sync|search|select|unselect
-                                 the registries of the servers of a cluster
+                                 the registries of the servers of a cluster (norca rigger only)
 rigger login|logout <host>          credentials of a host of git or OCI sources
 rigger key generate / sign / verify
-rigger bundle create|inspect|import
+rigger bundle create|inspect|import  (import into a cluster: norca rigger only)
 rigger cache clean [--all]          the trees and layers of the cache, or everything (12.6)
+rigger cache import <bundle>        a bundle into the cache of this machine
 
 rigger stack sync                   resolve versions, fill the cache, write the lock
-rigger stack plan                   what would change
-rigger stack apply [--prune]        make it so
-rigger stack status                 releases of the stack, readiness, drift
-rigger stack destroy                uninstall the releases of the stack
+norca rigger stack plan             what would change
+norca rigger stack apply [--prune]  make it so
+norca rigger stack status           releases of the stack, readiness, drift
+norca rigger stack destroy          uninstall the releases of the stack
 rigger stack validate [dir]         schemas, values of the examples, lock, icon
+rigger stack render [dir] --region  the resources of a region, without a cluster
+rigger stack vendor [dir]           every module and part local
 rigger stack publish                sign, commit the signature, tag; needs a matching lock
 rigger index update|check           list new versions in the global registry; check its files
 
 Every `rigger stack` command takes a directory (default: the current one) or a
 registry address with `--version`.
 
-rigger release list|status|history|rollback|test|uninstall    one release, without a stack
-rigger install <source> --name x -f values.hcl            a stack of one, for quick use
-rigger operation status|follow|cancel                     an apply or destroy of --server
+norca rigger release list|status|history|rollback|test|uninstall    one release, without a stack
+norca rigger install <dir|name> --name x -f values.hcl          a stack of one, for quick use
+norca rigger operation status|follow|cancel                     an apply or destroy on the servers
 rigger version
 rigger generate examples / rigger operator init           generators, in the rigger program only
 ```
+
+**Two programs** (fleet plan, 2026-12-15). The `rigger` program is the
+authoring tool: it validates, tests, renders, formats, vendors, signs and
+publishes, has the generators and `completion`, and changes no cluster. A
+command of a cluster given to it (`stack plan|apply|status|destroy`,
+`install`, `release`, `operation`, `registry`, `bundle import`) prints
+`rigger <cmd> talks to a cluster; run: norca rigger <cmd> <args>` and exits
+with 1 (`Program.Cluster` is false). `norca rigger` has every command but
+the generators and `completion`. `--server` and `RIGGER_SERVER` are gone:
+only the servers evaluate for a cluster (section 9.1).
 
 Not built (2026-12-01): `rigger init` (the generators `rigger generate
 examples` and `rigger operator init` write projects instead) and a user
@@ -1506,8 +1566,9 @@ commands are a tree of `spf13/cobra` commands with `spf13/pflag` flags
   (`-zzz` reaches pflag, which reports it). One letter after one dash is a
   shorthand: the only ones are `-f` (`--values`, a file of values: stack,
   install, module render), `-o` (`--output`, bundle create) and cobra's
-  `-h`. The deployer's `stack apply <dir> -f <file> -var n=v -prune
-  -server=false`, the lab and the documentation keep working unchanged.
+  `-h`. Arguments in the single-dash form (`stack apply <dir> -f <file>
+  -var n=v -prune`), as the lab and the documentation wrote them, keep
+  working unchanged.
 - **Completion.** `rigger completion bash|zsh|fish|powershell` (cobra's)
   completes the commands and the flags that take one of a fixed set:
   `--kind module|stack`, `--registry global` of search,
@@ -2636,8 +2697,8 @@ Phase 6 as built (2026-11-18), the global registry:
   waits for all its releases, and the releases of the part wait for what
   the part reads.
 - **Local parts** (2026-12-12): a part may also have a local source,
-  `stack "<part>" { source = "./parts/<part>" }`, read with the stack from
-  the same root and never fetched: it has no version (a version on a local
+  `part "<part>" { source = "./parts/<part>" }` (a `stack` block until
+  2026-12-15), read with the stack from the same root and never fetched: it has no version (a version on a local
   source is refused), lies inside the root, has no lock entry and is
   listed in no bundle. It follows the rules of a published stack but for
   its source: its own modules and their children lie in its `modules/`, it
