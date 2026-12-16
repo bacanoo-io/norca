@@ -327,6 +327,11 @@ func TestStack_PartGeneratedValuesOfBefore(t *testing.T) {
 		t.Errorf("the plan generates %v, want the values of before", plan.Generate)
 	}
 
+	// The values live in the namespace of the part: their secret is there.
+	if got, want := plan.GeneratedSecrets(), []rigger.SecretRef{{Namespace: dataNamespace, Path: "rigger/stacks/default/site/generated"}}; !slices.ContainsFunc(got, func(r rigger.SecretRef) bool { return r == want[0] }) {
+		t.Errorf("the secrets of the generated values are %v, want %v among them", got, want)
+	}
+
 	if _, diags := e.ApplyStack(t.Context(), plan, rigger.ApplyOptions{}); diags.HasErrors() {
 		t.Fatal(diags)
 	}

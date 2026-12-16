@@ -4,6 +4,7 @@
 package rigger
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -449,6 +450,30 @@ func generatedPath(stackNamespace, stack, namespace string) string {
 	}
 
 	return "rigger/stacks/" + stackNamespace + "/" + stack + "/generated"
+}
+
+// SecretRef names a secret of the secret store of the cluster.
+type SecretRef struct {
+	Namespace string `json:"namespace"`
+	Path      string `json:"path"`
+}
+
+// GeneratedSecrets are the secrets that hold the generated values the stack
+// uses: one in each namespace a value lives in (the stack's, or that of a
+// part that names its own), sorted. An apply writes into them only the
+// values missing; a value gone from them is generated again.
+func (p *StackPlan) GeneratedSecrets() []SecretRef {
+	namespaces := map[string]bool{}
+	for _, ns := range p.generatedIn {
+		namespaces[cmp.Or(ns, p.namespace)] = true
+	}
+
+	out := make([]SecretRef, 0, len(namespaces))
+	for _, ns := range slices.Sorted(maps.Keys(namespaces)) {
+		out = append(out, SecretRef{Namespace: ns, Path: generatedPath(p.namespace, p.Stack, ns)})
+	}
+
+	return out
 }
 
 // ErrNoCluster is the error of an operation on a cluster by an engine

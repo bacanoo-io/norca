@@ -6,6 +6,7 @@ package state
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
@@ -106,7 +107,9 @@ func (s *StateStore) ApplyRiggerOperation(msgType structs.MessageType, index uin
 }
 
 // writeRiggerStackRecordTxn writes the record of a stack, or deletes the
-// record of the stack it names (remove).
+// record of the stack it names (remove). A record that succeeded is written
+// only over the record its own operation wrote as it started, not yet
+// succeeded; otherwise nothing is written.
 func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackRecord, remove bool) error {
 	if rec.Namespace == "" || rec.Stack == "" {
 		return errors.New("a stack record names no namespace or no stack")
@@ -125,6 +128,14 @@ func writeRiggerStackRecordTxn(txn *txn, index uint64, rec *structs.RiggerStackR
 			return fmt.Errorf("stack record deletion failed: %w", err)
 		}
 		return touchRiggerStackRecordsTxn(txn, index)
+	}
+
+	// A record of a full apply follows only the start of its own apply:
+	// the end of an apply that a leader ran past the loss of its
+	// leadership, after the next leader marked it interrupted or started
+	// another, does not say that the stack is unchanged.
+	if rec.Succeeded && (existing == nil || existing.Operation != rec.Operation || existing.Succeeded) {
+		return nil
 	}
 
 	rec = rec.Copy()
@@ -199,6 +210,17 @@ func riggerStackEventFromChange(change memdb.Change) (structs.Event, bool) {
 		Type:      eventType,
 		Key:       rec.Stack,
 		Namespace: rec.Namespace,
-		Payload:   &structs.RiggerStackEvent{Record: rec},
+		Payload:   &structs.RiggerStackEvent{Record: riggerStackRecordIn(rec)},
 	}, true
+}
+
+// riggerStackRecordIn is the record with only the releases and secrets in
+// the namespace of its stack, for an event of the stack, which a token sees
+// with rights in that namespace alone.
+func riggerStackRecordIn(rec *structs.RiggerStackRecord) *structs.RiggerStackRecord {
+	out := rec.Copy()
+	out.Releases = slices.DeleteFunc(out.Releases, func(r structs.RiggerStackRelease) bool { return r.Namespace != rec.Namespace })
+	out.Secrets = slices.DeleteFunc(out.Secrets, func(s structs.RiggerStackSecret) bool { return s.Namespace != rec.Namespace })
+
+	return out
 }

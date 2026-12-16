@@ -26,7 +26,7 @@ func TestStateStore_RiggerStackRecordsOfDeletedNamespace(t *testing.T) {
 
 	for i, stack := range []string{"shop", "cart"} {
 		must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, uint64(11+i), &structs.RiggerOperationWriteRequest{
-			Record: &structs.RiggerStackRecord{Namespace: ns.Name, Stack: stack, Succeeded: true},
+			Record: &structs.RiggerStackRecord{Namespace: ns.Name, Stack: stack},
 		}))
 	}
 
@@ -95,4 +95,56 @@ func TestStateStore_RiggerStackRecordEvents(t *testing.T) {
 		must.True(t, ok)
 		must.Eq(t, "shop-1", payload.Record.Operation)
 	}
+}
+
+// A record of a full apply is written only over the record its own
+// operation wrote as it started: not over none, not over that of another
+// operation (one a new leader started after it marked this one
+// interrupted), not over a full one (the end written twice).
+func TestStateStore_RiggerStackRecordOfAFullApply(t *testing.T) {
+	ci.Parallel(t)
+
+	store := testStateStore(t)
+	index := uint64(10)
+
+	write := func(operation string, succeeded bool) {
+		t.Helper()
+
+		index++
+		must.NoError(t, store.ApplyRiggerOperation(structs.RiggerOperationWriteRequestType, index, &structs.RiggerOperationWriteRequest{
+			Record: &structs.RiggerStackRecord{
+				Namespace: structs.DefaultNamespace, Stack: "shop", Operation: operation, Succeeded: succeeded, ValuesHash: operation,
+			},
+		}))
+	}
+
+	record := func() *structs.RiggerStackRecord {
+		t.Helper()
+
+		rec, err := store.RiggerStackRecord(nil, structs.DefaultNamespace, "shop")
+		must.NoError(t, err)
+
+		return rec
+	}
+
+	write("op-1", true)
+	must.Nil(t, record(), must.Sprint("a full apply without its start"))
+
+	write("op-1", false)
+	write("op-2", false)
+	write("op-1", true)
+	must.Eq(t, "op-2", record().Operation, must.Sprint("the end of an apply after another started"))
+	must.False(t, record().Succeeded)
+
+	write("op-2", true)
+	must.True(t, record().Succeeded)
+	must.Eq(t, "op-2", record().ValuesHash)
+	written := record().ModifyIndex
+
+	write("op-2", true)
+	must.Eq(t, written, record().ModifyIndex, must.Sprint("the end of an apply written twice"))
+
+	// A record that did not succeed is written over any.
+	write("op-3", false)
+	must.Eq(t, "op-3", record().Operation)
 }

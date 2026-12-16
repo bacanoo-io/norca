@@ -290,7 +290,12 @@ type RiggerStackCheckResult struct {
 	Namespace string
 	Stack     string
 	Answer    string
-	Reason    string
+	// Reason says why a stack is to be sent: new, package, values,
+	// servers, failed or missing (the RiggerCheckReason values). failed is
+	// also the reason for a stack whose last apply skipped a release to
+	// remove because it ran without prune: it is sent until an apply with
+	// prune removes the release.
+	Reason string
 }
 
 // The answers of a check of a stack.
@@ -317,10 +322,15 @@ const (
 	// since: another version of Rigger, or a setting the evaluation reads.
 	RiggerCheckReasonServers = "servers"
 	// RiggerCheckReasonFailed: the last apply did not succeed in full, or
-	// is still running.
+	// is still running. An apply without prune that skipped a release to
+	// remove did not do all it planned, so it is failed too: safe, as an
+	// apply with prune afterwards removes the release and records the stack.
 	RiggerCheckReasonFailed = "failed"
-	// RiggerCheckReasonMissing: a release the stack installed is gone, or
-	// is another's.
+	// RiggerCheckReasonMissing: something the last apply put in place is
+	// not as it left it: a release of the stack is gone, is another's, or
+	// has another revision (a rollback, a write by another); a secret of
+	// the stack is gone or was written since; the secret of its generated
+	// values is gone. What the token may not read counts as unchanged.
 	RiggerCheckReasonMissing = "missing"
 )
 

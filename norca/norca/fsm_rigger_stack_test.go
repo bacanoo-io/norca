@@ -42,10 +42,16 @@ func TestStackRecord_Snapshot(t *testing.T) {
 	shop := &structs.RiggerStackRecord{
 		Namespace: structs.DefaultNamespace, Stack: "shop", Succeeded: true, Operation: "shop-1",
 		PackageDigest: "sha256:p", ValuesHash: "sha256:v", EvaluationDigest: "sha256:e",
-		Releases: []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "db"}},
+		Releases: []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "db", Revision: 2}},
+		Secrets: []structs.RiggerStackSecret{
+			{Namespace: structs.DefaultNamespace, Path: "shop/admin", ModifyIndex: 7},
+			{Namespace: structs.DefaultNamespace, Path: "rigger/stacks/shop/generated", Generated: true},
+		},
 	}
 	cart := &structs.RiggerStackRecord{Namespace: structs.DefaultNamespace, Stack: "cart", Operation: "cart-1"}
 
+	started := &structs.RiggerStackRecord{Namespace: structs.DefaultNamespace, Stack: "shop", Operation: "shop-1"}
+	must.Nil(t, apply(&structs.RiggerOperationWriteRequest{Record: started}))
 	must.Nil(t, apply(&structs.RiggerOperationWriteRequest{Object: op("shop-1"), Record: shop}))
 	must.Nil(t, apply(&structs.RiggerOperationWriteRequest{Record: cart}))
 
@@ -74,6 +80,7 @@ func TestStackRecord_Snapshot(t *testing.T) {
 		must.Eq(t, "sha256:v", got.ValuesHash)
 		must.Eq(t, "sha256:e", got.EvaluationDigest)
 		must.Eq(t, shop.Releases, got.Releases)
+		must.Eq(t, shop.Secrets, got.Secrets)
 		must.Positive(t, got.CreateIndex)
 
 		obj, err := fsm.State().CustomObjectByName(nil, structs.RiggerObjectGroup, structs.RiggerOperationKind, structs.DefaultNamespace, "shop-1")

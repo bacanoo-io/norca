@@ -6,6 +6,7 @@ package norca
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -21,8 +22,9 @@ import (
 	"github.com/bacanoo-io/norca/rigger"
 )
 
-// checkStackFiles is a local stack of two releases of Variables: db and
-// app, which reads the output of db.
+// checkStackFiles is a local stack of two releases of Variables, db and
+// app, which reads the output of db; and of the secret shop/admin, whose
+// token is a generated value (in rigger/stacks/shop/generated).
 var checkStackFiles = fstest.MapFS{
 	"s/stack.hcl": {Data: []byte(`rigger {
   name      = "shop"
@@ -41,6 +43,7 @@ module "db" {
 }
 `)},
 	"s/variables.hcl":             {Data: []byte("variable \"size\" {\n  default = 1\n}\n")},
+	"s/secrets.hcl":               {Data: []byte("secret \"shop/admin\" {\n  items = { token = \"!generate:token\" }\n}\n")},
 	"s/modules/db/metadata.hcl":   {Data: []byte("module {\n  name    = \"db\"\n  version = \"1.0.0\"\n}\n")},
 	"s/modules/db/variables.hcl":  {Data: []byte("variable \"size\" {}\n")},
 	"s/modules/db/db.var.hcl":     {Data: []byte("variable \"db\" {\n  path = \"shop/db\"\n\n  items {\n    size = var.size\n  }\n}\n")},
@@ -160,8 +163,47 @@ func (c *checkTest) record() *structs.RiggerStackRecord {
 func (c *checkTest) writeRecord(rec *structs.RiggerStackRecord) {
 	c.t.Helper()
 
-	_, _, err := c.r.s.raftApply(structs.RiggerOperationWriteRequestType, &structs.RiggerOperationWriteRequest{
-		Record: rec, WriteRequest: structs.WriteRequest{Region: "global"},
+	// A record of a full apply follows the start of its operation.
+	start := &structs.RiggerStackRecord{Namespace: rec.Namespace, Stack: rec.Stack, Operation: rec.Operation}
+
+	for _, r := range []*structs.RiggerStackRecord{start, rec} {
+		_, _, err := c.r.s.raftApply(structs.RiggerOperationWriteRequestType, &structs.RiggerOperationWriteRequest{
+			Record: r, WriteRequest: structs.WriteRequest{Region: "global"},
+		})
+		must.NoError(c.t, err)
+	}
+}
+
+// secret is the secret of the namespace default at path.
+func (c *checkTest) secret(path string) *structs.Secret {
+	c.t.Helper()
+
+	row, err := c.r.s.State().SecretByPath(nil, structs.DefaultNamespace, path)
+	must.NoError(c.t, err)
+	must.NotNil(c.t, row, must.Sprint(path))
+
+	return row
+}
+
+// writeSecret writes the items of the secret of the namespace default at
+// path, as a person does.
+func (c *checkTest) writeSecret(path string, items structs.SecretItems) {
+	c.t.Helper()
+
+	var resp structs.SecretWriteResponse
+	must.NoError(c.t, c.r.s.RPC("Secret.Upsert", &structs.SecretUpsertRequest{
+		Path: path, Items: items,
+		WriteRequest: structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: c.r.token},
+	}, &resp))
+}
+
+// purgeSecret removes the secret of the namespace default at path.
+func (c *checkTest) purgeSecret(path string) {
+	c.t.Helper()
+
+	_, _, err := c.r.s.secretPurge(&structs.SecretPurgeRequest{
+		Namespace: structs.DefaultNamespace, Path: path, ExpectedIndex: c.secret(path).ModifyIndex,
+		WriteRequest: structs.WriteRequest{Region: "global"},
 	})
 	must.NoError(c.t, err)
 }
@@ -252,8 +294,12 @@ func TestStackCheck_Answers(t *testing.T) {
 	must.Eq(t, rigger.PackageDigest(c.files), rec.PackageDigest)
 	must.Eq(t, op.Spec.FilesDigest, rec.PackageDigest)
 	must.SliceContainsAll(t, []structs.RiggerStackRelease{
-		{Namespace: structs.DefaultNamespace, Name: "db"}, {Namespace: structs.DefaultNamespace, Name: "app"},
+		{Namespace: structs.DefaultNamespace, Name: "db", Revision: 1}, {Namespace: structs.DefaultNamespace, Name: "app", Revision: 1},
 	}, rec.Releases)
+	must.SliceContainsAll(t, []structs.RiggerStackSecret{
+		{Namespace: structs.DefaultNamespace, Path: "shop/admin", ModifyIndex: c.secret("shop/admin").ModifyIndex},
+		{Namespace: structs.DefaultNamespace, Path: "rigger/stacks/shop/generated", Generated: true},
+	}, rec.Secrets)
 
 	t.Run("package", func(t *testing.T) {
 		other := c.stack("")
@@ -282,6 +328,53 @@ func TestStackCheck_Answers(t *testing.T) {
 		must.Eq(t, "unchanged", c.answer(""))
 	})
 
+	t.Run("release rolled back", func(t *testing.T) {
+		// db is at its third revision: size 1, 2, 1.
+		var resp structs.ReleaseApplyResponse
+		must.NoError(t, c.r.s.RPC("Release.Rollback", &structs.ReleaseRollbackRequest{
+			Name: "db", Revision: 2,
+			WriteRequest: structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: c.r.token},
+		}, &resp))
+
+		must.Eq(t, "send/missing", c.answer(""), must.Sprint("a rollback keeps the owner and changes the revision"))
+
+		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+	})
+
+	t.Run("secret of the stack edited", func(t *testing.T) {
+		c.writeSecret("shop/admin", structs.SecretItems{"token": "of a person"})
+		must.Eq(t, "send/missing", c.answer(""))
+
+		// The apply keeps the secret as it is now (it does not overwrite
+		// it), and records it so.
+		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+	})
+
+	t.Run("secret of the stack gone", func(t *testing.T) {
+		c.purgeSecret("shop/admin")
+		must.Eq(t, "send/missing", c.answer(""))
+
+		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+		c.secret("shop/admin")
+	})
+
+	t.Run("generated values edited", func(t *testing.T) {
+		c.writeSecret("rigger/stacks/shop/generated", structs.SecretItems{"token": "of a person"})
+		must.Eq(t, "unchanged", c.answer(""), must.Sprint("an apply sent for it would not undo it, and must not rotate the values"))
+	})
+
+	t.Run("generated values gone", func(t *testing.T) {
+		c.purgeSecret("rigger/stacks/shop/generated")
+		must.Eq(t, "send/missing", c.answer(""))
+
+		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+		c.secret("rigger/stacks/shop/generated")
+	})
+
 	t.Run("servers of another region", func(t *testing.T) {
 		snap, err := c.r.s.State().Snapshot()
 		must.NoError(t, err)
@@ -308,6 +401,29 @@ func TestStackCheck_Answers(t *testing.T) {
 		must.Eq(t, "send/servers", c.answer(""))
 
 		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+	})
+
+	t.Run("registry synced again", func(t *testing.T) {
+		repo := registryRepo(t)
+		must.NoError(t, c.r.apply("lib", map[string]any{"type": "git", "source": repo.dir}))
+
+		first, err := c.r.sync("lib")
+		must.NoError(t, err)
+		must.NotEq(t, "", first.Status.Commit)
+
+		// Its first good sync is a change: it now covers its repository.
+		must.Eq(t, "send/servers", c.answer(""))
+
+		c.run("Rigger.StackApply", "")
+		must.Eq(t, "unchanged", c.answer(""))
+
+		// A new commit, synced: the commit alone sends nothing again.
+		repo.tag("web/v1.2.0", repo.commit(map[string]string{"modules/web/README.md": "web\n"}))
+
+		again, err := c.r.sync("lib")
+		must.NoError(t, err)
+		must.NotEq(t, first.Status.Commit, again.Status.Commit)
 		must.Eq(t, "unchanged", c.answer(""))
 	})
 
@@ -439,15 +555,16 @@ func TestStackCheck_RecordAtEnd(t *testing.T) {
 }
 
 // The servers' part of the evaluation: the same state gives the same
-// digest; the region, the limits, a registry's trusted keys, source and
-// commit change it; the display of a registry does not.
+// digest; the version, the region, the limits, a registry's trusted keys,
+// sources and whether it has a sync change it. The commit of a sync is not
+// part of it.
 func TestStackCheck_EvaluationDigest(t *testing.T) {
 	ci.Parallel(t)
 
 	base := func() *riggerEvaluation {
 		return &riggerEvaluation{
 			Version: "0.3.0", Region: "global", Limits: rigger.DefaultLimits(),
-			Registries: []riggerEvaluationRegistry{{Name: "global", Type: "global", Source: "https://example.com/index", Commit: "c1"}},
+			Registries: []riggerEvaluationRegistry{{Name: "global", Type: "global", Source: "https://example.com/index", Synced: true}},
 		}
 	}
 
@@ -469,7 +586,8 @@ func TestStackCheck_EvaluationDigest(t *testing.T) {
 		"process":      func(ev *riggerEvaluation) { ev.Process.Memory = 1 },
 		"fetch":        func(ev *riggerEvaluation) { ev.Fetch.TreeFiles = 1 },
 		"trusted keys": func(ev *riggerEvaluation) { ev.Registries[0].TrustedKeys = []string{"key"} },
-		"commit":       func(ev *riggerEvaluation) { ev.Registries[0].Commit = "c2" },
+		"not synced":   func(ev *riggerEvaluation) { ev.Registries[0].Synced = false },
+		"synced from":  func(ev *riggerEvaluation) { ev.Registries[0].SyncedSource = "https://example.com/other" },
 		"registry": func(ev *riggerEvaluation) {
 			ev.Registries = append(ev.Registries, riggerEvaluationRegistry{Name: "acme"})
 		},
@@ -513,6 +631,61 @@ func TestStackCheck_ACL(t *testing.T) {
 
 	_, err = c.check("not-a-token", c.stack(""))
 	must.Error(t, err, must.Sprint("a token the servers do not know is refused"))
+
+	// A release of the stack in a namespace the token may not read counts
+	// as there and unchanged: the answer tells nothing of it. A token that
+	// may read there sees it gone.
+	rec := c.record().Copy()
+	rec.Releases = append(rec.Releases, structs.RiggerStackRelease{Namespace: "other", Name: "ghost", Revision: 1})
+	c.writeRecord(rec)
+
+	results, err = c.check(reader.SecretID, c.stack(""))
+	must.NoError(t, err)
+	must.Eq(t, api.RiggerCheckUnchanged, results[0].Answer)
+
+	results, err = c.check(c.r.token, c.stack(""))
+	must.NoError(t, err)
+	must.Eq(t, api.RiggerCheckReasonMissing, results[0].Reason)
+
+	// Likewise a secret the token may not read: the reader may read no
+	// secret, the root sees the secret of the stack written since.
+	rec = c.record().Copy()
+	rec.Releases = slices.DeleteFunc(rec.Releases, func(r structs.RiggerStackRelease) bool { return r.Namespace == "other" })
+	c.writeRecord(rec)
+	c.writeSecret("shop/admin", structs.SecretItems{"token": "of a person"})
+
+	results, err = c.check(reader.SecretID, c.stack(""))
+	must.NoError(t, err)
+	must.Eq(t, api.RiggerCheckUnchanged, results[0].Answer)
+
+	results, err = c.check(c.r.token, c.stack(""))
+	must.NoError(t, err)
+	must.Eq(t, api.RiggerCheckReasonMissing, results[0].Reason)
+}
+
+// A check names one namespace for each stack: a wildcard, in the entry or
+// in the request an entry without one takes, is refused.
+func TestStackCheck_Wildcard(t *testing.T) {
+	ci.Parallel(t)
+
+	r := newRegistryTest(t)
+
+	check := func(requestNamespace string, stacks ...RiggerStackCheck) error {
+		var resp RiggerStackCheckResponse
+
+		return r.s.RPC("Rigger.StackCheck", &RiggerStackCheckRequest{
+			Stacks:       stacks,
+			QueryOptions: structs.QueryOptions{Region: "global", Namespace: requestNamespace, AuthToken: r.token},
+		}, &resp)
+	}
+
+	for _, ns := range []string{"*", "prod-*"} {
+		err := check(structs.DefaultNamespace, RiggerStackCheck{Stack: "a"}, RiggerStackCheck{Namespace: ns, Stack: "b"})
+		must.ErrorContains(t, err, "stack 2 of the check names the namespace")
+	}
+
+	must.ErrorContains(t, check("*", RiggerStackCheck{Stack: "a"}), "stack 1 of the check names the namespace \"*\"")
+	must.NoError(t, check("*", RiggerStackCheck{Namespace: structs.DefaultNamespace, Stack: "a"}))
 }
 
 // A check holds at most 1000 stacks, each with a name.
@@ -629,4 +802,52 @@ func TestStackCheck_Events(t *testing.T) {
 	})
 	must.NoError(t, err)
 	readerSub.Unsubscribe()
+
+	// Subscribed to all namespaces, the reader gets the events of the
+	// namespace it may read the releases of, not those of others; and an
+	// event holds only the releases and secrets of its namespace.
+	allSub, _, err := broker.SubscribeWithACLCheck(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicRiggerStack: {"*"}},
+		Namespace: "*",
+		Token:     reader.SecretID,
+	})
+	must.NoError(t, err)
+	t.Cleanup(allSub.Unsubscribe)
+
+	c.writeRecord(&structs.RiggerStackRecord{Namespace: "other", Stack: "hidden", Operation: "o1", Succeeded: true})
+	c.writeRecord(&structs.RiggerStackRecord{
+		Namespace: structs.DefaultNamespace, Stack: "shown", Operation: "o2", Succeeded: true,
+		Releases: []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "a"}, {Namespace: "other", Name: "b"}},
+		Secrets:  []structs.RiggerStackSecret{{Namespace: "other", Path: "x"}},
+	})
+
+	var shown []*structs.RiggerStackRecord
+
+	deadline = time.Now().Add(10 * time.Second)
+
+	for len(shown) < 2 && time.Now().Before(deadline) {
+		events, err := allSub.NextNoBlock()
+		must.NoError(t, err)
+
+		if events == nil {
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+
+		for _, e := range events {
+			must.Eq(t, structs.DefaultNamespace, e.Namespace, must.Sprint("an event of a namespace the token may not read"))
+
+			if e.Key != "shown" {
+				continue // an event of the stack shop of before
+			}
+
+			payload, ok := e.Payload.(*structs.RiggerStackEvent)
+			must.True(t, ok)
+			shown = append(shown, payload.Record)
+		}
+	}
+
+	must.Len(t, 2, shown)
+	must.Eq(t, []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "a"}}, shown[1].Releases)
+	must.SliceEmpty(t, shown[1].Secrets)
 }

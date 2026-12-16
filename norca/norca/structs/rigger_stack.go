@@ -6,8 +6,8 @@ package structs
 import "slices"
 
 // The record of a stack of Rigger: what the servers applied last of it. A
-// client that runs many stacks (GitOps, the workbook) asks the servers which
-// of them changed since (Rigger.StackCheck) and sends only those.
+// client that runs many stacks (the GitOps of the deployer) asks the servers
+// which of them changed since (Rigger.StackCheck) and sends only those.
 
 // RiggerStackRecord is the record of a stack of Rigger (a namespace and a
 // stack name): the last apply of it, written with the end of that apply in
@@ -37,8 +37,14 @@ type RiggerStackRecord struct {
 	// region and the settings the evaluation reads.
 	EvaluationDigest string
 
-	// Releases are the releases the stack owned after the apply.
+	// Releases are the releases the stack owned after the apply, with the
+	// revision each had then.
 	Releases []RiggerStackRelease
+
+	// Secrets are the secrets of the stack after the apply: those it
+	// creates or overwrites, with their modify index then, and those of its
+	// generated values (Generated), whose existence alone counts.
+	Secrets []RiggerStackSecret
 
 	// Operation is the operation that wrote the record.
 	Operation string
@@ -47,10 +53,25 @@ type RiggerStackRecord struct {
 	ModifyIndex uint64
 }
 
-// RiggerStackRelease names a release of a stack.
+// RiggerStackRelease names a release of a stack, with the number of its
+// newest revision (ReleaseSpec.Revision) after the apply: a rollback or a
+// write of the release by another changes it.
 type RiggerStackRelease struct {
 	Namespace string
 	Name      string
+	Revision  uint64
+}
+
+// RiggerStackSecret is a secret of a stack in the secret store, with its
+// modify index after the apply. Generated marks the secret of the generated
+// values of the stack: an apply writes into it only the values missing, so
+// an edit of it changes nothing an apply would, and only its deletion
+// counts (the apply would generate the values again).
+type RiggerStackSecret struct {
+	Namespace   string
+	Path        string
+	ModifyIndex uint64
+	Generated   bool
 }
 
 // Copy returns a copy of the record.
@@ -61,6 +82,7 @@ func (r *RiggerStackRecord) Copy() *RiggerStackRecord {
 
 	c := *r
 	c.Releases = slices.Clone(r.Releases)
+	c.Secrets = slices.Clone(r.Secrets)
 
 	return &c
 }
@@ -101,7 +123,9 @@ const (
 )
 
 // RiggerStackEvent is the payload of the events of the RiggerStack topic:
-// the record as it is written, or as it was when it is deleted.
+// the record as it is written, or as it was when it is deleted, with only
+// the releases and secrets in the namespace of the event (that of the
+// stack): a token that sees the event may not read the others.
 type RiggerStackEvent struct {
 	Record *RiggerStackRecord
 }

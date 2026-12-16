@@ -51,7 +51,10 @@ type RiggerStackCheckResult struct {
 	Namespace string
 	Stack     string
 	Answer    string
-	Reason    string
+	// Reason is one of the api.RiggerCheckReason values; failed also for a
+	// last apply that skipped a release to remove, without prune, until an
+	// apply with prune removes it.
+	Reason string
 }
 
 // RiggerStackCheckRequest is a check of at most riggerCheckMaxStacks stacks.
@@ -86,9 +89,17 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", riggerCheckTooMany)
 	}
 
+	namespaces := make([]string, len(args.Stacks))
+
 	for i, c := range args.Stacks {
-		if c.Stack == "" {
+		namespaces[i] = cmp.Or(c.Namespace, args.RequestNamespace())
+
+		switch {
+		case c.Stack == "":
 			return structs.NewErrRPCCodedf(http.StatusBadRequest, "stack %d of the check has no name", i+1)
+		case strings.Contains(namespaces[i], "*"):
+			return structs.NewErrRPCCodedf(http.StatusBadRequest,
+				"stack %d of the check names the namespace %q: a check names one namespace for each stack", i+1, namespaces[i])
 		}
 	}
 
@@ -109,12 +120,12 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 
 	reply.Results = make([]RiggerStackCheckResult, 0, len(args.Stacks))
 
-	for _, c := range args.Stacks {
-		namespace := cmp.Or(c.Namespace, args.RequestNamespace())
+	for i, c := range args.Stacks {
+		namespace := namespaces[i]
 		res := RiggerStackCheckResult{Namespace: namespace, Stack: c.Stack, Answer: api.RiggerCheckSend}
 
 		if aclObj == nil || aclObj.AllowObjectOperation(namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
-			if res.Answer, res.Reason, err = checkRiggerStack(snap, namespace, c, evaluation); err != nil {
+			if res.Answer, res.Reason, err = checkRiggerStack(snap, aclObj, namespace, c, evaluation); err != nil {
 				return err
 			}
 		}
@@ -134,8 +145,9 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 }
 
 // checkRiggerStack compares a stack with its record: the answer and its
-// reason.
-func checkRiggerStack(snap *state.StateSnapshot, namespace string, c RiggerStackCheck, evaluation string) (string, string, error) {
+// reason, for a token of aclObj that may plan the stack.
+func checkRiggerStack(snap *state.StateSnapshot, aclObj *acl.ACL, namespace string, c RiggerStackCheck,
+	evaluation string) (string, string, error) {
 	rec, err := snap.RiggerStackRecord(nil, namespace, c.Stack)
 	if err != nil {
 		return "", "", err
@@ -145,6 +157,10 @@ func checkRiggerStack(snap *state.StateSnapshot, namespace string, c RiggerStack
 	case rec == nil:
 		return api.RiggerCheckSend, api.RiggerCheckReasonNew, nil
 	case !rec.Succeeded:
+		// An apply that runs, failed, was cancelled, or did not do all it
+		// planned: also one that skipped a release to remove because it ran
+		// without prune. That is safe: an apply with prune afterwards
+		// removes it, and records the stack.
 		return api.RiggerCheckSend, api.RiggerCheckReasonFailed, nil
 	case c.PackageDigest == "" || c.PackageDigest != rec.PackageDigest:
 		// A published stack has no digest of a package: it is always sent.
@@ -155,7 +171,7 @@ func checkRiggerStack(snap *state.StateSnapshot, namespace string, c RiggerStack
 		return api.RiggerCheckSend, api.RiggerCheckReasonServers, nil
 	}
 
-	missing, err := riggerStackMissing(snap, rec)
+	missing, err := riggerStackMissing(snap, aclObj, rec)
 	if err != nil {
 		return "", "", err
 	}
@@ -167,13 +183,28 @@ func checkRiggerStack(snap *state.StateSnapshot, namespace string, c RiggerStack
 	return api.RiggerCheckUnchanged, "", nil
 }
 
-// riggerStackMissing reports whether a release the record says the stack
-// owned is gone, is going (uninstalled), or is owned by another stack or by
-// none.
-func riggerStackMissing(snap *state.StateSnapshot, rec *structs.RiggerStackRecord) (bool, error) {
+// riggerStackMissing reports whether something an apply of the stack
+// would put back is not as the record says: a release the stack owned is
+// gone, is going (uninstalled), is owned by another stack or by none, or
+// has another newest revision (a rollback, a write by another); a secret of
+// the stack is gone or was written since (its modify index); a secret of
+// its generated values is gone (an edit of it is no change: an apply writes
+// only values missing, and one sent for an edit would not undo it).
+//
+// What the token may not read counts as there and unchanged, so that the
+// answer tells nothing of it: a release in a namespace other than the
+// stack's whose releases the token may not read, a secret it may not read.
+// A release or secret of the stack changed out of band in such a namespace
+// is therefore seen only by a token that may read there; the token that
+// applies the stacks normally may, as the apply writes there.
+func riggerStackMissing(snap *state.StateSnapshot, aclObj *acl.ACL, rec *structs.RiggerStackRecord) (bool, error) {
 	owner := &structs.ReleaseOwner{Kind: structs.ReleaseOwnerKindStack, Namespace: rec.Namespace, Name: rec.Stack}
 
 	for _, rel := range rec.Releases {
+		if aclObj != nil && !aclObj.AllowObjectOperation(rel.Namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
+			continue
+		}
+
 		obj, err := snap.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseKind, rel.Namespace, rel.Name)
 		if err != nil {
 			return false, err
@@ -183,7 +214,24 @@ func riggerStackMissing(snap *state.StateSnapshot, rec *structs.RiggerStackRecor
 			return true, nil
 		}
 
-		if !riggerReleaseOwner(obj).Same(owner) {
+		// A release whose spec does not read is not as the apply left it.
+		release, err := structs.ReleaseFromObject(obj)
+		if err != nil || !release.Spec.Owner.Same(owner) || (rel.Revision != 0 && release.Spec.Revision != rel.Revision) {
+			return true, nil //nolint:nilerr // answered missing: the apply writes it anew
+		}
+	}
+
+	for _, sec := range rec.Secrets {
+		if !aclObj.AllowSecretOperation(sec.Namespace, sec.Path, acl.NamespaceCapabilityReadSecret) {
+			continue
+		}
+
+		now, err := snap.SecretByPath(nil, sec.Namespace, sec.Path)
+		if err != nil {
+			return false, err
+		}
+
+		if now == nil || now.Deleted || now.Destroyed || (!sec.Generated && now.ModifyIndex != sec.ModifyIndex) {
 			return true, nil
 		}
 	}
@@ -191,25 +239,44 @@ func riggerStackMissing(snap *state.StateSnapshot, rec *structs.RiggerStackRecor
 	return false, nil
 }
 
-// riggerReleaseOwner is the owner of a release object (its spec.owner),
-// nil for none or one that does not read.
-func riggerReleaseOwner(obj *structs.CustomObject) *structs.ReleaseOwner {
-	raw, ok := obj.Spec["owner"]
-	if !ok || raw == nil {
-		return nil
+// riggerSecretIndexes sets the modify index of the secrets of a record that
+// are not of its generated values to what the state snap has: those after
+// the apply, which wrote them. A secret not there has none (0), which no
+// secret has: the check finds it changed.
+func riggerSecretIndexes(snap *state.StateSnapshot, rec *structs.RiggerStackRecord) error {
+	for i, sec := range rec.Secrets {
+		if sec.Generated {
+			continue
+		}
+
+		now, err := snap.SecretByPath(nil, sec.Namespace, sec.Path)
+		if err != nil {
+			return err
+		}
+
+		rec.Secrets[i].ModifyIndex = 0
+		if now != nil {
+			rec.Secrets[i].ModifyIndex = now.ModifyIndex
+		}
 	}
 
-	data, err := json.Marshal(raw)
-	if err != nil {
-		return nil
+	return nil
+}
+
+// riggerPlanSecrets are the secrets of the plan of a stack of a namespace:
+// those it creates or overwrites, and those of its generated values.
+func riggerPlanSecrets(namespace string, plan *rigger.StackPlan) []structs.RiggerStackSecret {
+	var out []structs.RiggerStackSecret
+
+	for _, sp := range plan.Secrets {
+		out = append(out, structs.RiggerStackSecret{Namespace: cmp.Or(sp.Namespace, namespace), Path: sp.Path})
 	}
 
-	var owner structs.ReleaseOwner
-	if err := json.Unmarshal(data, &owner); err != nil {
-		return nil
+	for _, ref := range plan.GeneratedSecrets() {
+		out = append(out, structs.RiggerStackSecret{Namespace: cmp.Or(ref.Namespace, namespace), Path: ref.Path, Generated: true})
 	}
 
-	return &owner
+	return out
 }
 
 // riggerEvaluation is what the servers add to the evaluation of a stack
@@ -220,7 +287,8 @@ func riggerReleaseOwner(obj *structs.CustomObject) *structs.ReleaseOwner {
 //
 // The admission policies are not part of it: they gate an apply, they do
 // not change what a stack renders. A changed admission policy therefore
-// does not make a stack be sent again.
+// does not make a stack be sent again. Nor is the commit of a registry's
+// last sync (see riggerEvaluationRegistry).
 type riggerEvaluation struct {
 	// Version is the version of Norca and of the commit it was built from:
 	// the library of Rigger is built with it.
@@ -232,23 +300,35 @@ type riggerEvaluation struct {
 	Limits  rigger.Limits
 	Process RiggerProcessLimits
 	Fetch   fetch.Limits
-	// Registries decide which sources of a package are of a registry and
-	// signed (the PackageTrust of the sources of a request): by name.
+	// Registries decide which sources of a package must be signed, and
+	// by which keys (the PackageTrust of the sources of a request): by name.
 	Registries []riggerEvaluationRegistry
 }
 
-// riggerEvaluationRegistry is what the evaluation reads of a registry: its
-// type and source, the keys its versions are signed with, and the source
-// and commit of its last good sync (the listing of the global registry, the
-// copies of a git registry). Its other fields (the credentials, the display,
-// the times of the syncs) change nothing of a stack.
+// riggerEvaluationRegistry is what of a registry can change whether the
+// servers take a package they took before, or what it renders. Nothing of a
+// registry changes the render: a package brings its sources. Its type, its
+// source and the source of its last good sync decide which repositories it
+// covers, and its trusted keys which of their sources must be signed and by
+// what keys (the sources of a git repository, gitPackageTrust); Synced, that
+// the global registry has an index at all, without which every source of it
+// is refused.
+//
+// The commit of the last sync is not part of it, so that a sync alone sends
+// no stack again: the copy of a git registry (registryCopy) and the listing
+// of the global registry only tell whether a source is of a registry and
+// signed, the kind the admission policies read, and those are not part of
+// the digest. A version the global registry lists differently or blocks
+// after a sync (a blocked version, other keys of its namespace) is checked
+// at the next apply of the stack that is sent for another reason. The
+// credentials, the display and the times of the syncs change nothing.
 type riggerEvaluationRegistry struct {
 	Name         string
 	Type         string
 	Source       string
 	TrustedKeys  []string
 	SyncedSource string
-	Commit       string
+	Synced       bool
 }
 
 // riggerEvaluationOf returns what the servers add to an evaluation as the
@@ -282,7 +362,7 @@ func (s *Server) riggerEvaluationOf(snap *state.StateSnapshot) (*riggerEvaluatio
 
 		ev.Registries = append(ev.Registries, riggerEvaluationRegistry{
 			Name: reg.Name, Type: reg.Spec.Type, Source: reg.Spec.Source, TrustedKeys: slices.Sorted(slices.Values(reg.Spec.TrustedKeys)),
-			SyncedSource: reg.Status.Source, Commit: reg.Status.Commit,
+			SyncedSource: reg.Status.Source, Synced: reg.Status.Commit != "",
 		})
 	}
 
@@ -337,7 +417,9 @@ func riggerRecordNotApplied(op *RiggerOperation) *riggerRecordChange {
 // the record of the apply should it succeed in full (its digests). An apply
 // succeeded in full when it ended Succeeded and every release of the stack
 // was installed, upgraded or unchanged, none failed, skipped or stopped at
-// an approval gate: then the record has the releases the stack owns.
+// an approval gate: then the record has the releases the stack owns with
+// their revision, and the secrets of applied (riggerSecretIndexes sets
+// their modify index).
 func riggerRecordAtEnd(op *RiggerOperation, applied *structs.RiggerStackRecord, phase string,
 	outcomes []RiggerOperationRelease) *riggerRecordChange {
 
@@ -356,7 +438,7 @@ func riggerRecordAtEnd(op *RiggerOperation, applied *structs.RiggerStackRecord, 
 
 		switch rigger.ReleaseAction(o.Action) {
 		case rigger.ActionInstall, rigger.ActionUpgrade, rigger.ActionUnchanged:
-			rec.Releases = append(rec.Releases, structs.RiggerStackRelease{Namespace: o.Namespace, Name: o.Release})
+			rec.Releases = append(rec.Releases, structs.RiggerStackRelease{Namespace: o.Namespace, Name: o.Release, Revision: o.Revision})
 		case rigger.ActionRemove, rigger.ActionDisabled:
 			// Pruned, or not installed by the stack: none of its own.
 		default:

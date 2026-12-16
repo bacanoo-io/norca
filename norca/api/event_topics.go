@@ -103,7 +103,8 @@ func (e *Event) ConsulKVChange() (*ConsulKVChange, error) {
 }
 
 // RiggerStackEvent is the payload of the events of the RiggerStack topic:
-// the record as it is written, or as it was when it is deleted.
+// the record as it is written, or as it was when it is deleted, with the
+// releases and secrets in the namespace of the stack only.
 type RiggerStackEvent struct {
 	Record *RiggerStackRecord
 }
@@ -121,15 +122,28 @@ type RiggerStackRecord struct {
 	ValuesHash       string
 	EvaluationDigest string
 	Releases         []RiggerStackReleaseName
+	Secrets          []RiggerStackSecret
 	Operation        string
 	CreateIndex      uint64
 	ModifyIndex      uint64
 }
 
-// RiggerStackReleaseName names a release a stack owned after its apply.
+// RiggerStackReleaseName names a release a stack owned after its apply,
+// with its newest revision then.
 type RiggerStackReleaseName struct {
 	Namespace string
 	Name      string
+	Revision  uint64
+}
+
+// RiggerStackSecret is a secret of a stack after its apply, with its modify
+// index then; Generated marks the secret of its generated values, of which
+// only the existence counts.
+type RiggerStackSecret struct {
+	Namespace   string
+	Path        string
+	ModifyIndex uint64
+	Generated   bool
 }
 
 // RiggerStackRecord returns the record of a RiggerStackRecorded or

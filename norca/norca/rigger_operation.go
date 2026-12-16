@@ -620,6 +620,8 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 			return nil, riggerDiagsError(diags)
 		}
 
+		applied.Secrets = riggerPlanSecrets(namespace, plan)
+
 		// A plan the servers would refuse a change of is not started: its
 		// apply would stop there after the releases before it (review of
 		// fix/rigger-review-2026-12-01, item B4). Engine.ApplyStack refuses
@@ -843,6 +845,23 @@ func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.Custo
 		phase = riggerOpFailed
 	}
 
+	record := riggerRecordAtEnd(op, end.applied, phase, end.outcomes)
+	if record.record.Succeeded {
+		// The secrets as the apply left them; a state that can't be read
+		// leaves the record of an apply that did not succeed in full.
+		snap, err := s.State().Snapshot()
+		if err == nil {
+			err = riggerSecretIndexes(snap, record.record)
+		}
+
+		if err != nil {
+			s.logger.Named("rigger").Warn("the secrets of a stack were not read; its record says its apply did not succeed in full",
+				"operation", op.Namespace+"/"+op.Name, "error", err)
+
+			record = riggerRecordNotApplied(op)
+		}
+	}
+
 	s.endRiggerOperation(op.Namespace, op.Name, func(st *RiggerOperationStatus) {
 		st.Phase, st.Outcomes = phase, end.outcomes
 		st.FinishedAt = time.Now().UTC().Format(time.RFC3339)
@@ -851,7 +870,7 @@ func (s *Server) writeRiggerOperationEnd(op *RiggerOperation, obj *structs.Custo
 		if end.runErr != nil {
 			st.Error = operatorMessage(end.runErr.Error())
 		}
-	}, riggerRecordAtEnd(op, end.applied, phase, end.outcomes))
+	}, record)
 
 	if o, err := s.State().CustomObjectByName(nil, obj.Group, obj.Kind, obj.Namespace, obj.Name); err == nil && o != nil {
 		s.operatorEvent(o, eventTypeOf(phase), phase, fmt.Sprintf("%s of the stack %s: %s", op.Spec.Action, op.Spec.Stack, phase))
