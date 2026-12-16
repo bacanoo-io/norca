@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -137,5 +138,53 @@ func TestHTTP_RiggerStackCheckRequest(t *testing.T) {
 		code, ok := err.(HTTPCodedError)
 		must.True(t, ok)
 		must.Eq(t, http.StatusBadRequest, code.Code())
+	})
+}
+
+// The answer of a check holds its results on the wire, through the HTTP
+// server and the RPC of the agent as they are in a release. Run with -tags
+// codegen_generated (the tag of the release builds and of the CI): there
+// the embedded structs.QueryMeta has a generated codec, which the response
+// inherited, and the answer held its index and nothing else.
+func TestHTTP_RiggerStackCheckResults(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		testutil.WaitForLeader(t, s.RPC)
+
+		body := `{"Stacks": [{"Stack": "shop"}, {"Namespace": "default", "Stack": "cart"}]}`
+
+		// The kinds of Rigger are registered by the leader after its
+		// election.
+		var resp *http.Response
+
+		must.Wait(t, wait.InitialSuccess(wait.ErrorFunc(func() error {
+			r, err := http.Post(s.HTTPAddr()+"/v1/rigger/stack/check", "application/json", strings.NewReader(body))
+			if err != nil {
+				return err
+			}
+
+			if r.StatusCode != http.StatusOK {
+				r.Body.Close()
+				return fmt.Errorf("the check answered %s", r.Status)
+			}
+
+			resp = r
+
+			return nil
+		}), wait.Timeout(30*time.Second), wait.Gap(100*time.Millisecond)))
+
+		defer resp.Body.Close()
+
+		var out struct {
+			Results []map[string]any
+		}
+
+		must.NoError(t, json.NewDecoder(resp.Body).Decode(&out))
+		must.Eq(t, []map[string]any{
+			{"Namespace": "default", "Stack": "shop", "Answer": "send", "Reason": "new"},
+			{"Namespace": "default", "Stack": "cart", "Answer": "send", "Reason": "new"},
+		}, out.Results)
+		must.NotEq(t, "", resp.Header.Get("X-Nomad-Index"))
 	})
 }

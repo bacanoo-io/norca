@@ -61,6 +61,10 @@ func (r *RiggerRegistrySearchRequest) CodecDecodeSelf(d *codec.Decoder)  { decod
 func (r *RiggerRegistrySearchResponse) CodecEncodeSelf(e *codec.Encoder) { encodeFields(e, r) }
 func (r *RiggerRegistrySearchResponse) CodecDecodeSelf(d *codec.Decoder) { decodeFields(d, r) }
 
+func (r *RiggerStackCheckRequest) CodecEncodeSelf(e *codec.Encoder)   { encodeFields(e, r) }
+func (r *RiggerStackCheckRequest) CodecDecodeSelf(d *codec.Decoder)   { decodeFields(d, r) }
+func (r *RiggerStackCheckResponse) CodecEncodeSelf(e *codec.Encoder)  { encodeFields(e, r) }
+func (r *RiggerStackCheckResponse) CodecDecodeSelf(d *codec.Decoder)  { decodeFields(d, r) }
 func (r *RiggerStackDetailResponse) CodecEncodeSelf(e *codec.Encoder) { encodeFields(e, r) }
 func (r *RiggerStackDetailResponse) CodecDecodeSelf(d *codec.Decoder) { decodeFields(d, r) }
 func (r *RiggerStackPlanResponse) CodecEncodeSelf(e *codec.Encoder)   { encodeFields(e, r) }

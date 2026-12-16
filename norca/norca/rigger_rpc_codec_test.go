@@ -34,6 +34,7 @@ func riggerRPCTypes() []any {
 		&RiggerOperationNameRequest{}, &RiggerOperationResponse{},
 		&RiggerRegistryNameRequest{}, &RiggerRegistryResponse{},
 		&RiggerRegistrySearchRequest{}, &RiggerRegistrySearchResponse{},
+		&RiggerStackCheckRequest{}, &RiggerStackCheckResponse{},
 		&RiggerStackDetailResponse{}, &RiggerStackPlanResponse{},
 		&RiggerStackRequest{}, &RiggerStackStatusResponse{},
 	}
