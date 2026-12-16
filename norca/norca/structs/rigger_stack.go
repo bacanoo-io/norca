@@ -123,9 +123,36 @@ const (
 )
 
 // RiggerStackEvent is the payload of the events of the RiggerStack topic:
-// the record as it is written, or as it was when it is deleted, with only
-// the releases and secrets in the namespace of the event (that of the
-// stack): a token that sees the event may not read the others.
+// the record as it is written, or as it was when it is deleted, as a token
+// that sees the event may see it (RiggerStackEventRecord).
 type RiggerStackEvent struct {
-	Record *RiggerStackRecord
+	Record *RiggerStackEventRecord
+}
+
+// RiggerStackEventRecord is a record of a stack as its events show it to a
+// token that may read the releases of its namespace. It holds only the
+// releases and secrets in that namespace (that of the stack): the token may
+// not read the others. It leaves out the hash of the values, which hold
+// resolved secrets and is compared only in the servers, and the modify
+// indexes of the secrets, which tell a token that may not read a secret
+// when it was written.
+type RiggerStackEventRecord struct {
+	Namespace        string
+	Stack            string
+	Succeeded        bool
+	PackageDigest    string
+	EvaluationDigest string
+	Releases         []RiggerStackRelease
+	Secrets          []RiggerStackEventSecret
+	Operation        string
+	CreateIndex      uint64
+	ModifyIndex      uint64
+}
+
+// RiggerStackEventSecret is a secret of a stack as its events show it:
+// without its modify index.
+type RiggerStackEventSecret struct {
+	Namespace string
+	Path      string
+	Generated bool
 }

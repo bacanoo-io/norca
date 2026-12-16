@@ -6,7 +6,6 @@ package state
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
@@ -214,13 +213,29 @@ func riggerStackEventFromChange(change memdb.Change) (structs.Event, bool) {
 	}, true
 }
 
-// riggerStackRecordIn is the record with only the releases and secrets in
-// the namespace of its stack, for an event of the stack, which a token sees
-// with rights in that namespace alone.
-func riggerStackRecordIn(rec *structs.RiggerStackRecord) *structs.RiggerStackRecord {
-	out := rec.Copy()
-	out.Releases = slices.DeleteFunc(out.Releases, func(r structs.RiggerStackRelease) bool { return r.Namespace != rec.Namespace })
-	out.Secrets = slices.DeleteFunc(out.Secrets, func(s structs.RiggerStackSecret) bool { return s.Namespace != rec.Namespace })
+// riggerStackRecordIn is the record as an event of its stack shows it
+// (structs.RiggerStackEventRecord), which a token sees with read on the
+// releases of the namespace of the stack alone: only the releases and
+// secrets in that namespace, without the hash of the values and the modify
+// indexes of the secrets.
+func riggerStackRecordIn(rec *structs.RiggerStackRecord) *structs.RiggerStackEventRecord {
+	out := &structs.RiggerStackEventRecord{
+		Namespace: rec.Namespace, Stack: rec.Stack, Succeeded: rec.Succeeded,
+		PackageDigest: rec.PackageDigest, EvaluationDigest: rec.EvaluationDigest,
+		Operation: rec.Operation, CreateIndex: rec.CreateIndex, ModifyIndex: rec.ModifyIndex,
+	}
+
+	for _, r := range rec.Releases {
+		if r.Namespace == rec.Namespace {
+			out.Releases = append(out.Releases, r)
+		}
+	}
+
+	for _, s := range rec.Secrets {
+		if s.Namespace == rec.Namespace {
+			out.Secrets = append(out.Secrets, structs.RiggerStackEventSecret{Namespace: s.Namespace, Path: s.Path, Generated: s.Generated})
+		}
+	}
 
 	return out
 }

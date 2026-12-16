@@ -109,17 +109,18 @@ type RiggerStackEvent struct {
 	Record *RiggerStackRecord
 }
 
-// RiggerStackRecord is what the servers keep of the last apply of a stack.
-// Succeeded reports that it succeeded in full; a record that did not has
-// no digests. PackageDigest is that of the package applied (empty for a
-// published stack), ValuesHash that of its values (RiggerValuesHash), and
-// EvaluationDigest that of what the servers add to the evaluation.
+// RiggerStackRecord is what the servers keep of the last apply of a stack,
+// as its events show it. Succeeded reports that it succeeded in full; a
+// record that did not has no digests. PackageDigest is that of the package
+// applied (empty for a published stack), and EvaluationDigest that of what
+// the servers add to the evaluation. The hash of the values, which hold
+// resolved secrets, never leaves the servers: a check compares it there
+// (Rigger.StackCheck).
 type RiggerStackRecord struct {
 	Namespace        string
 	Stack            string
 	Succeeded        bool
 	PackageDigest    string
-	ValuesHash       string
 	EvaluationDigest string
 	Releases         []RiggerStackReleaseName
 	Secrets          []RiggerStackSecret
@@ -136,14 +137,14 @@ type RiggerStackReleaseName struct {
 	Revision  uint64
 }
 
-// RiggerStackSecret is a secret of a stack after its apply, with its modify
-// index then; Generated marks the secret of its generated values, of which
-// only the existence counts.
+// RiggerStackSecret is a secret of a stack after its apply; Generated marks
+// the secret of its generated values, of which only the existence counts.
+// When a secret was written is not shown: a reader of the event may not
+// read the secret.
 type RiggerStackSecret struct {
-	Namespace   string
-	Path        string
-	ModifyIndex uint64
-	Generated   bool
+	Namespace string
+	Path      string
+	Generated bool
 }
 
 // RiggerStackRecord returns the record of a RiggerStackRecorded or

@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -825,11 +826,15 @@ func TestStackCheck_Events(t *testing.T) {
 	c.writeRecord(&structs.RiggerStackRecord{Namespace: "other", Stack: "hidden", Operation: "o1", Succeeded: true})
 	c.writeRecord(&structs.RiggerStackRecord{
 		Namespace: structs.DefaultNamespace, Stack: "shown", Operation: "o2", Succeeded: true,
+		PackageDigest: "sha256:package", ValuesHash: "sha256:values", EvaluationDigest: "sha256:evaluation",
 		Releases: []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "a"}, {Namespace: "other", Name: "b"}},
-		Secrets:  []structs.RiggerStackSecret{{Namespace: "other", Path: "x"}},
+		Secrets: []structs.RiggerStackSecret{
+			{Namespace: "other", Path: "x"},
+			{Namespace: structs.DefaultNamespace, Path: "shop/admin", ModifyIndex: 987654321, Generated: true},
+		},
 	})
 
-	var shown []*structs.RiggerStackRecord
+	var shown []*structs.RiggerStackEventRecord
 
 	deadline = time.Now().Add(10 * time.Second)
 
@@ -857,5 +862,15 @@ func TestStackCheck_Events(t *testing.T) {
 
 	must.Len(t, 2, shown)
 	must.Eq(t, []structs.RiggerStackRelease{{Namespace: structs.DefaultNamespace, Name: "a"}}, shown[1].Releases)
-	must.SliceEmpty(t, shown[1].Secrets)
+	must.Eq(t, "sha256:package", shown[1].PackageDigest)
+
+	// The hash of the values never leaves the servers, and a secret is
+	// shown without its modify index: neither is in the event as it is
+	// sent.
+	must.Eq(t, []structs.RiggerStackEventSecret{{Namespace: structs.DefaultNamespace, Path: "shop/admin", Generated: true}}, shown[1].Secrets)
+
+	sent, err := json.Marshal(shown[1])
+	must.NoError(t, err)
+	must.StrNotContains(t, string(sent), "sha256:values")
+	must.StrNotContains(t, string(sent), "987654321")
 }
