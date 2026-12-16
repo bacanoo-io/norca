@@ -648,22 +648,26 @@ func TestStackCheck_EvaluationDigest(t *testing.T) {
 	}
 }
 
-// A token that may not plan the stacks of a namespace gets send without a
-// reason for them, and the real answers where it may.
+// A token that may not apply the stacks of a namespace gets send without a
+// reason for them, and the real answers where it may. One that may only
+// read the releases gets no reason either: a reason, values among them,
+// would let it guess the values of a stack one check at a time.
 func TestStackCheck_ACL(t *testing.T) {
 	ci.Parallel(t)
 
 	c := newCheckTest(t)
 	c.run("Rigger.StackApply", "")
 
-	reader := mock.CreatePolicyAndToken(t, c.r.s.State(), 1001, "check-default",
-		`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read"] } }`)
+	applier := mock.CreatePolicyAndToken(t, c.r.s.State(), 1001, "check-default",
+		`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read", "write"] } }`)
 	none := mock.CreatePolicyAndToken(t, c.r.s.State(), 1002, "check-none", `namespace "default" { policy = "read" }`)
+	reader := mock.CreatePolicyAndToken(t, c.r.s.State(), 1003, "check-reader",
+		`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read"] } }`)
 
 	elsewhere := c.stack("")
 	elsewhere.Namespace = "other"
 
-	results, err := c.check(reader.SecretID, c.stack(""), elsewhere)
+	results, err := c.check(applier.SecretID, c.stack(""), elsewhere)
 	must.NoError(t, err)
 	must.Eq(t, []RiggerStackCheckResult{
 		{Namespace: structs.DefaultNamespace, Stack: "shop", Answer: api.RiggerCheckUnchanged},
@@ -673,6 +677,19 @@ func TestStackCheck_ACL(t *testing.T) {
 	results, err = c.check(none.SecretID, c.stack(""))
 	must.NoError(t, err)
 	must.Eq(t, []RiggerStackCheckResult{{Namespace: structs.DefaultNamespace, Stack: "shop", Answer: api.RiggerCheckSend}}, results)
+
+	otherValues := c.stack("size = 2\n")
+
+	for _, entry := range []RiggerStackCheck{c.stack(""), otherValues} {
+		results, err = c.check(reader.SecretID, entry)
+		must.NoError(t, err)
+		must.Eq(t, []RiggerStackCheckResult{{Namespace: structs.DefaultNamespace, Stack: "shop", Answer: api.RiggerCheckSend}}, results,
+			must.Sprint("a token that may only read the releases"))
+	}
+
+	results, err = c.check(applier.SecretID, otherValues)
+	must.NoError(t, err)
+	must.Eq(t, api.RiggerCheckReasonValues, results[0].Reason)
 
 	_, err = c.check("", c.stack(""))
 	must.NoError(t, err, must.Sprint("an anonymous check answers send"))
@@ -687,7 +704,7 @@ func TestStackCheck_ACL(t *testing.T) {
 	rec.Releases = append(rec.Releases, structs.RiggerStackRelease{Namespace: "other", Name: "ghost", Revision: 1})
 	c.writeRecord(rec)
 
-	results, err = c.check(reader.SecretID, c.stack(""))
+	results, err = c.check(applier.SecretID, c.stack(""))
 	must.NoError(t, err)
 	must.Eq(t, api.RiggerCheckUnchanged, results[0].Answer)
 
@@ -702,7 +719,7 @@ func TestStackCheck_ACL(t *testing.T) {
 	c.writeRecord(rec)
 	c.writeSecret("shop/admin", structs.SecretItems{"token": "of a person"})
 
-	results, err = c.check(reader.SecretID, c.stack(""))
+	results, err = c.check(applier.SecretID, c.stack(""))
 	must.NoError(t, err)
 	must.Eq(t, api.RiggerCheckUnchanged, results[0].Answer)
 

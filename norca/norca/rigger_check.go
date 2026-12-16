@@ -46,7 +46,7 @@ type RiggerStackCheck struct {
 
 // RiggerStackCheckResult is the answer for a stack: api.RiggerCheckUnchanged,
 // or api.RiggerCheckSend with a reason; without one for a stack the token
-// may not plan.
+// may not apply.
 type RiggerStackCheckResult struct {
 	Namespace string
 	Stack     string
@@ -70,9 +70,12 @@ type RiggerStackCheckResponse struct {
 }
 
 // StackCheck answers for each stack whether it changed since its last
-// apply. A stack needs what its plan needs (read on the releases of its
-// namespace); one the token may not plan is answered send without a
-// reason, which tells nothing of it. Any server answers a stale read.
+// apply. A stack needs what its apply needs (write on the releases of its
+// namespace); one the token may not apply is answered send without a
+// reason, which tells nothing of it. Read is not enough: the answers to a
+// token that may read the releases but not apply them would tell, one
+// check at a time, whether a guess of the values of a stack is right. Any
+// server answers a stale read.
 func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackCheckResponse) (retErr error) {
 	defer r.srv.recoverRigger("Rigger.StackCheck", &retErr)
 
@@ -125,7 +128,7 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 		namespace := namespaces[i]
 		res := RiggerStackCheckResult{Namespace: namespace, Stack: c.Stack, Answer: api.RiggerCheckSend}
 
-		if aclObj == nil || aclObj.AllowObjectOperation(namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
+		if aclObj == nil || aclObj.AllowObjectOperation(namespace, structs.ReleaseKindRef, acl.ObjectCapabilityWrite) {
 			if res.Answer, res.Reason, err = chk.check(namespace, c); err != nil {
 				return err
 			}
@@ -196,7 +199,7 @@ func newRiggerChecker(snap *state.StateSnapshot, aclObj *acl.ACL, evaluation str
 	}
 }
 
-// check answers the entry c of the namespace, which the token may plan.
+// check answers the entry c of the namespace, which the token may apply.
 func (k *riggerChecker) check(namespace string, c RiggerStackCheck) (string, string, error) {
 	key := riggerCheckKey{namespace: namespace, check: c}
 	key.check.Namespace = ""

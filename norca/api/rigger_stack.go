@@ -284,8 +284,11 @@ type RiggerStackCheck struct {
 // RiggerStackCheckResult is the answer of the servers for a stack:
 // RiggerCheckUnchanged, or RiggerCheckSend with the reason (one of the
 // RiggerCheckReason values). A send without a reason is the answer for a
-// stack the token may not plan: it tells nothing of the stack, and the apply
-// that follows fails for the permission.
+// stack the token may not apply (write on the releases of its namespace,
+// as a stack apply needs): it tells nothing of the stack, and the apply
+// that follows fails for the permission. A token that may only read the
+// releases gets it too, so that the answers do not let it guess the values
+// of a stack.
 type RiggerStackCheckResult struct {
 	Namespace string
 	Stack     string

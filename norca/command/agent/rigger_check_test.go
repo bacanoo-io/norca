@@ -86,10 +86,10 @@ func TestHTTP_RiggerStackCheck(t *testing.T) {
 			{Namespace: "default", Stack: "shop", Answer: api.RiggerCheckSend, Reason: api.RiggerCheckReasonValues},
 		}, check(shop, other, changed))
 
-		// A token that may plan in default only.
-		reader := mock.CreatePolicyAndToken(t, s.Agent.Server().State(), 1600, "check-reader",
-			`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read"] } }`)
-		client.SetSecretID(reader.SecretID)
+		// A token that may apply in default only.
+		applier := mock.CreatePolicyAndToken(t, s.Agent.Server().State(), 1600, "check-applier",
+			`namespace "default" { object "rigger.norca.io/Release" { capabilities = ["read", "write"] } }`)
+		client.SetSecretID(applier.SecretID)
 
 		elsewhere := shop
 		elsewhere.Namespace = "apps"
