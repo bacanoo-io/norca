@@ -4,11 +4,15 @@
 package rigger_test
 
 import (
+	"bytes"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // partHasNoParts is in the error of a part that takes a part of its own.
@@ -100,9 +104,10 @@ func TestLocalPart_Refused(t *testing.T) {
 			expected: "Source outside the root",
 		},
 		{
-			name:     "RemoteModuleRefused",
-			stack:    localPartStack,
-			expected: "a local part takes only modules of its own modules/. Copy the module into modules/ of the part",
+			name:  "RemoteModuleNotLockedRefused",
+			stack: localPartStack,
+			expected: `In the part "db": example/postgres has no entry in ./parts/db/rigger.lock.hcl, the lock file of the part; ` +
+				"run rigger stack sync in the part's directory (./parts/db), or copy a local module into its modules/.",
 			edit: func(files fstest.MapFS) {
 				files["s/parts/db/stack.hcl"] = &fstest.MapFile{Data: []byte(
 					"rigger {\n  name = \"data\"\n}\n\nmodule \"db\" {\n  source = \"example/postgres\"\n}\n")}
@@ -348,5 +353,279 @@ func TestLocalPart_RegionFileChecked(t *testing.T) {
 		if !strings.Contains(strings.Join(all, "\n"), want) {
 			t.Errorf("ValidateStack = %q, want an error that names %s", all, want)
 		}
+	}
+}
+
+// The layout of a fleet: the region stack r/eu takes the stack fleet, two
+// directories up, as a local part. The fleet takes api of the registry
+// acme, pinned by its own lock file.
+const (
+	regionDir  = "r/eu"
+	fleetDir   = "fleet"
+	fleetLock  = fleetDir + "/rigger.lock.hcl"
+	fleetAPI   = "fleet-api"
+	regionPart = "rigger {\n  name = \"eu\"\n}\n\npart \"fleet\" {\n  source = \"../../fleet\"\n}\n"
+)
+
+// fleetFiles are the region stack region and the fleet, not synced.
+func fleetFiles(region string) fstest.MapFS {
+	fleet := strings.Replace(acmeRegistry, `name = "site"`, `name = "fleet"`, 1) +
+		"\nmodule \"api\" {\n  source  = \"" + apiSource + "\"\n  version = \"~> 1.0\"\n}\n"
+
+	return fstest.MapFS{
+		regionDir + "/stack.hcl": {Data: []byte(region)},
+		fleetDir + "/stack.hcl":  {Data: []byte(fleet)},
+	}
+}
+
+// syncedFleet is files with the lock file of the fleet a sync in its
+// directory writes.
+func syncedFleet(t *testing.T, e *rigger.Engine, files fstest.MapFS) fstest.MapFS {
+	t.Helper()
+
+	_, lock, diags := e.SyncStack(t.Context(), files, fleetDir, false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files[fleetLock] = &fstest.MapFile{Data: lock}
+
+	return files
+}
+
+// acmeHost are the rules of a host that has acme as a registry and holds
+// the key k of api.
+func acmeHost(k testKey) func(req source.Request) (rigger.SourceTrust, error) {
+	return func(req source.Request) (rigger.SourceTrust, error) {
+		if req.Source != apiSource {
+			return rigger.SourceTrust{}, nil
+		}
+
+		return rigger.SourceTrust{TrustedKeys: [][]string{{k.pem}}, Registry: true}, nil
+	}
+}
+
+// A local part locks its own modules of registries: a sync in its directory
+// writes its lock file, a sync of the stack that takes it does not repeat
+// them, and the package of the stack carries them of their own kind,
+// signed, under a trust of the stack that requires a signature.
+func TestLocalPart_LocksItsOwnModules(t *testing.T) {
+	t.Parallel()
+
+	k := newTestKey(t)
+
+	for _, tt := range []struct {
+		name   string
+		region string
+	}{
+		{name: "no trust", region: regionPart},
+		{name: "a trust that requires a signature", region: trusting(regionPart, k, true)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			e := newSyncEngine(t, apiTree(t, k))
+			files := syncedFleet(t, e, fleetFiles(tt.region))
+
+			if !strings.Contains(string(files[fleetLock].Data), apiSource) {
+				t.Fatalf("the lock file of the fleet has no %s:\n%s", apiSource, files[fleetLock].Data)
+			}
+
+			_, lock, diags := e.SyncStack(t.Context(), files, regionDir, false)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if strings.Contains(string(lock), apiSource) {
+				t.Errorf("the lock file of the region repeats a module of the fleet:\n%s", lock)
+			}
+
+			pkg, diags := e.Package(t.Context(), files, regionDir)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			// The CLI packs the stack it loaded; the deployer packs the
+			// directory: the same bytes.
+			s, diags := e.LoadStack(t.Context(), files, regionDir)
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			loaded, diags := s.Package()
+			if diags.HasErrors() {
+				t.Fatal(diags)
+			}
+
+			if !bytes.Equal(loaded.Archive, pkg.Archive) {
+				t.Error("the package of the loaded stack is not the package of its directory")
+			}
+
+			if !slices.ContainsFunc(s.SourcedModules(), func(m rigger.SourcedModule) bool { return m.Source == apiSource }) {
+				t.Errorf("SourcedModules() = %v, want %s of the fleet", s.SourcedModules(), apiSource)
+			}
+
+			host, err := loadOnHost(t, pkg.Archive, acmeHost(k))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := []rigger.CheckedSource{
+				{Release: fleetAPI, Part: "fleet", Kind: rigger.SourceRegistry, Source: apiSource, Version: publishedVersion, Signed: true},
+			}
+			if got := host.CheckedSources(); !reflect.DeepEqual(got, want) {
+				t.Errorf("CheckedSources() = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+// The modules of a local part are refused without the lock file of the
+// part, with one whose digest was changed, and under a trust of the stack
+// whose key does not sign them.
+func TestLocalPart_LockRefused(t *testing.T) {
+	t.Parallel()
+
+	k, other := newTestKey(t), newTestKey(t)
+	tree := apiTree(t, k)
+
+	notLocked := `In the part "fleet": acme/api has no entry in ../../fleet/rigger.lock.hcl, the lock file of the part; ` +
+		"run rigger stack sync in the part's directory (../../fleet), or copy a local module into its modules/."
+
+	t.Run("not locked", func(t *testing.T) {
+		t.Parallel()
+
+		e := newSyncEngine(t, tree)
+		files := fleetFiles(regionPart)
+
+		if _, diags := e.LoadStack(t.Context(), files, regionDir); !strings.Contains(diags.Error(), notLocked) {
+			t.Errorf("LoadStack() = %v, want %q", diags, notLocked)
+		}
+
+		if _, _, diags := e.SyncStack(t.Context(), files, regionDir, false); !strings.Contains(diags.Error(), notLocked) {
+			t.Errorf("SyncStack() = %v, want %q", diags, notLocked)
+		}
+
+		if _, diags := e.Package(t.Context(), files, regionDir); !strings.Contains(diags.Error(), notLocked) {
+			t.Errorf("Package() = %v, want %q", diags, notLocked)
+		}
+	})
+
+	t.Run("a digest changed in the package", func(t *testing.T) {
+		t.Parallel()
+
+		e := newSyncEngine(t, tree)
+		files := syncedFleet(t, e, fleetFiles(regionPart))
+		lock := string(files[fleetLock].Data)
+
+		_, after, ok := strings.Cut(lock, `digest`)
+		if !ok {
+			t.Fatalf("the lock file has no digest:\n%s", lock)
+		}
+
+		_, after, _ = strings.Cut(after, `"`)
+		digest, _, _ := strings.Cut(after, `"`)
+		tampered := strings.Replace(lock, digest, "sha256:"+strings.Repeat("0", 64), 1)
+
+		pkg, diags := e.Package(t.Context(), files, regionDir)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		archive := withFile(t, readPackage(t, pkg.Archive), fleetLock, []byte(tampered))
+
+		_, err := loadOnHost(t, archive, acmeHost(k))
+		if err == nil || !strings.Contains(err.Error(), `In the part "fleet"`) || !strings.Contains(err.Error(), "the lock file records") {
+			t.Errorf("LoadPackage() = %v, want the digest of the lock file of the part refused", err)
+		}
+	})
+
+	t.Run("a trust of the stack of another key", func(t *testing.T) {
+		t.Parallel()
+
+		e := newSyncEngine(t, tree)
+		files := syncedFleet(t, e, fleetFiles(trusting(regionPart, other, true)))
+
+		want := `In the part "fleet": acme/api 1.0.0: ` + rigger.ErrNotTrusted.Error()
+		if _, diags := e.LoadStack(t.Context(), files, regionDir); !strings.Contains(diags.Error(), want) {
+			t.Errorf("LoadStack() = %v, want %q", diags, want)
+		}
+	})
+}
+
+// A stack whose local part has a module of a registry is planned in the
+// evaluation child as in this process: the child gets the module with the
+// files of the part.
+func TestLocalPart_ChildEvaluationOfItsModules(t *testing.T) {
+	t.Parallel()
+
+	k := newTestKey(t)
+	tree := apiTree(t, k)
+	files := syncedFleet(t, newSyncEngine(t, tree), fleetFiles(regionPart))
+	fetcher := rigger.WithFetcher(repoFetcher{tree: tree, version: publishedVersion})
+
+	planIn := func(e *rigger.Engine) string {
+		s, diags := e.LoadStack(t.Context(), files, regionDir)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		plan, diags := e.PlanStack(t.Context(), s, nil)
+		if diags.HasErrors() {
+			t.Fatal(diags)
+		}
+
+		return actions(plan)
+	}
+
+	here, child := planIn(newSyncEngine(t, tree)), planIn(childEngine(t, newFakeCluster(), nil, fetcher))
+	if !strings.Contains(here, fleetAPI) || child != here {
+		t.Errorf("plan in the child = %s, in this process = %s, want %s in both", child, here, fleetAPI)
+	}
+}
+
+// Vendoring a stack writes the modules of sources of its local part into
+// modules/vendor/ of the part and leaves out the lock file of the part: the
+// vendored stack loads without a fetcher.
+func TestLocalPart_Vendored(t *testing.T) {
+	t.Parallel()
+
+	k := newTestKey(t)
+	e := newSyncEngine(t, apiTree(t, k))
+
+	files := fstest.MapFS{}
+
+	for name, f := range fleetFiles(strings.Replace(regionPart, "../../fleet", "./parts/fleet", 1)) {
+		name = strings.Replace(name, regionDir+"/", "s/", 1)
+		files[strings.Replace(name, fleetDir+"/", "s/parts/fleet/", 1)] = f
+	}
+
+	_, lock, diags := e.SyncStack(t.Context(), files, "s/parts/fleet", false)
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	files["s/parts/fleet/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	v, diags := e.VendorStack(t.Context(), files, "s")
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	if _, ok := v.Files["parts/fleet/rigger.lock.hcl"]; ok {
+		t.Error("the vendored stack has the lock file of the part")
+	}
+
+	if len(v.Vendored) != 1 || v.Vendored[0].Release != fleetAPI || !strings.HasPrefix(v.Vendored[0].Dir, "./modules/vendor/") {
+		t.Errorf("Vendored = %+v, want %s in ./modules/vendor/ of the part", v.Vendored, fleetAPI)
+	}
+
+	vendored := fstest.MapFS{}
+	for name, data := range v.Files {
+		vendored["v/"+name] = &fstest.MapFile{Data: data}
+	}
+
+	if _, diags := engine(t).LoadStack(t.Context(), vendored, "v"); diags.HasErrors() {
+		t.Errorf("the vendored stack does not load without a fetcher: %v", diags)
 	}
 }

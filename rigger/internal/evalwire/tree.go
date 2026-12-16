@@ -28,8 +28,9 @@ type ModuleTree struct {
 }
 
 // StackTree is a stack as files: the directories of the stack and of its
-// local modules, the modules of its other sources by release, and its
-// parts.
+// local modules and local parts, the modules of its other sources by
+// release, and its parts. The tree of a local part has only the modules of
+// its other sources: its files are the stack's.
 type StackTree struct {
 	Files    map[string][]byte      `json:"files"`
 	Dir      string                 `json:"dir"`
@@ -105,22 +106,35 @@ func CollectStack(s *lang.Stack) (*StackTree, error) {
 		t.Releases[r.Name] = mt
 	}
 
+	if err := t.collectParts(s); err != nil {
+		return nil, err
+	}
+
+	return t, nil
+}
+
+// collectParts reads the files of the parts of s into t.
+func (t *StackTree) collectParts(s *lang.Stack) error {
 	for _, p := range s.Parts {
 		if p.Stack == nil {
-			return nil, fmt.Errorf("the stack of the part %s: %w", p.Name, ErrNotLoaded)
+			return fmt.Errorf("the stack of the part %s: %w", p.Name, ErrNotLoaded)
 		}
 
 		pt, err := CollectStack(p.Stack)
 		if err != nil {
-			return nil, fmt.Errorf("the part %s: %w", p.Name, err)
+			return fmt.Errorf("the part %s: %w", p.Name, err)
 		}
 
 		if p.Address == nil {
 			// A local part is loaded with the stack, from its root: its files
-			// are those of the stack.
+			// are those of the stack, its modules of sources are its own.
 			maps.Copy(t.Files, pt.Files)
 
-			continue
+			if len(pt.Releases) == 0 {
+				continue
+			}
+
+			pt = &StackTree{Dir: pt.Dir, Releases: pt.Releases}
 		}
 
 		if t.Parts == nil {
@@ -130,7 +144,7 @@ func CollectStack(s *lang.Stack) (*StackTree, error) {
 		t.Parts[p.Name] = pt
 	}
 
-	return t, nil
+	return nil
 }
 
 // collectDir reads the files below dir of root; a hidden path is no
@@ -191,36 +205,27 @@ func (t *StackTree) Load(ctx context.Context, limits lang.Limits) (*lang.Stack, 
 		return s, diags
 	}
 
-	for _, r := range s.Releases {
-		if r.Address == nil {
-			continue
-		}
-
-		mt, ok := t.Releases[r.Name]
-		if !ok {
-			return s, append(diags, &hcl.Diagnostic{
-				Severity: hcl.DiagError, Summary: "Module not sent",
-				Detail: "The module of the release " + r.Name + " is not in the files of the evaluation.",
-			})
-		}
-
-		m, moreDiags := mt.Load(ctx, limits)
-		diags = append(diags, moreDiags...)
-
-		if moreDiags.HasErrors() {
-			return s, diags
-		}
-
-		r.Module = m
+	if diags = append(diags, t.attach(ctx, s, limits)...); diags.HasErrors() {
+		return s, diags
 	}
 
 	for _, p := range s.Parts {
+		pt := t.Parts[p.Name]
+
 		if p.Address == nil {
-			continue // loaded with the stack
+			// Loaded with the stack, but for its modules of sources.
+			if pt == nil {
+				pt = &StackTree{}
+			}
+
+			if diags = append(diags, pt.attach(ctx, p.Stack, limits)...); diags.HasErrors() {
+				return s, diags
+			}
+
+			continue
 		}
 
-		pt, ok := t.Parts[p.Name]
-		if !ok {
+		if pt == nil {
 			return s, append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError, Summary: "Part not sent",
 				Detail: "The stack of the part " + p.Name + " is not in the files of the evaluation.",
@@ -238,4 +243,35 @@ func (t *StackTree) Load(ctx context.Context, limits lang.Limits) (*lang.Stack, 
 	}
 
 	return s, diags
+}
+
+// attach loads the modules of the other sources of the releases of the
+// stack s from the tree.
+func (t *StackTree) attach(ctx context.Context, s *lang.Stack, limits lang.Limits) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	for _, r := range s.Releases {
+		if r.Address == nil {
+			continue
+		}
+
+		mt, ok := t.Releases[r.Name]
+		if !ok {
+			return append(diags, &hcl.Diagnostic{
+				Severity: hcl.DiagError, Summary: "Module not sent",
+				Detail: "The module of the release " + r.Name + " is not in the files of the evaluation.",
+			})
+		}
+
+		m, moreDiags := mt.Load(ctx, limits)
+		diags = append(diags, moreDiags...)
+
+		if moreDiags.HasErrors() {
+			return diags
+		}
+
+		r.Module = m
+	}
+
+	return diags
 }

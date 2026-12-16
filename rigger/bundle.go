@@ -36,7 +36,7 @@ type SourcedModule struct {
 
 // SourcedModules returns the modules of the stack from git sources and
 // the global registry, each version once, with the published stacks of its
-// parts and their modules.
+// parts and the modules of its parts, local ones included.
 func (s *Stack) SourcedModules() []SourcedModule {
 	var out []SourcedModule
 
@@ -49,6 +49,13 @@ func (s *Stack) SourcedModules() []SourcedModule {
 	stacks := []*lang.Stack{s.s}
 
 	for _, p := range s.s.Parts {
+		if p.Stack != nil && p.Address == nil {
+			// A local part: its files are the stack's, its modules are not.
+			stacks = append(stacks, p.Stack)
+
+			continue
+		}
+
 		if p.Stack == nil || p.Locked == nil {
 			continue
 		}
@@ -65,7 +72,7 @@ func (s *Stack) SourcedModules() []SourcedModule {
 
 	for _, st := range stacks {
 		for _, r := range st.Releases {
-			if r.Address == nil || (r.Address.Kind != source.KindGit && r.Address.Kind != source.KindGlobal) || r.Locked == nil || r.Module == nil {
+			if !isSourced(r) {
 				continue
 			}
 
@@ -78,6 +85,16 @@ func (s *Stack) SourcedModules() []SourcedModule {
 	}
 
 	return out
+}
+
+// isSourced reports a release whose module was fetched from git or the
+// global registry by its lock entry.
+func isSourced(r *lang.StackRelease) bool {
+	if r.Address == nil || r.Locked == nil || r.Module == nil {
+		return false
+	}
+
+	return r.Address.Kind == source.KindGit || r.Address.Kind == source.KindGlobal
 }
 
 // Unbundled returns the releases of the stack, and of the published stacks

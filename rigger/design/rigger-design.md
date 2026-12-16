@@ -967,10 +967,22 @@ module "worker" {
 - **Local sources anywhere in the checkout.** A `./` or `../` source of a
   stack (a module or a part) may lie anywhere below the root the CLI loads
   from: the nearest directory with `.git` above the stack, else the stack
-  directory. A local part takes only local modules, of its own `modules/`
-  ("Remote module in a local part"), and has no parts ("Part of a part").
-  This is how a region stack takes a fleet layer (`part "fleet" { source =
-  "../../fleet" }`).
+  directory. A local part takes its local modules from its own `modules/`,
+  and has no parts ("Part of a part"). This is how a region stack takes a
+  fleet layer (`part "fleet" { source = "../../fleet" }`).
+- **A local part locks its own sources** (2026-12-16). A local part may
+  take modules of registries and git. Its own `rigger.lock.hcl`, next to
+  its `stack.hcl`, pins them; `rigger stack sync` in the part's directory
+  writes it, and a sync of the stack that takes the part does not repeat
+  them in its own lock file. A load of the stack resolves them from the
+  part's lock file: a missing or stale entry names the part and the
+  command to run. They are verified by the trust of the part and by the
+  trust of the stack that takes it. The package carries them in
+  `.rigger-sources/modules/`, and the servers check them as they check
+  the stack's own: digest, signatures, trust, and `release.sources`, where
+  they keep their kind (`registry`, `git`) and their signatures. A local
+  part without plain files is no source of its own in `release.sources`:
+  its `stack.hcl` is a file of the stack, as the stack's own is.
 - **Plain files (R-a).** Job and resource files at the top of a stack
   directory, with the extensions of a module, lower-case names, one object
   per file and the file named after the object (scheduler, autopilot and
@@ -2701,9 +2713,10 @@ Phase 6 as built (2026-11-18), the global registry:
   2026-12-15), read with the stack from the same root and never fetched: it has no version (a version on a local
   source is refused), lies inside the root, has no lock entry and is
   listed in no bundle. It follows the rules of a published stack but for
-  its source: its own modules and their children lie in its `modules/`, it
-  takes only local modules (a module of a source is refused, with the hint
-  to vendor it), and it has no parts of any source. Its modules count
+  its source: its own modules and their children lie in its `modules/`,
+  and it has no parts of any source. Until 2026-12-16 it took only local
+  modules; since then its own lock file pins its modules of sources, which
+  a bundle lists and vendoring copies into its `modules/vendor/`. Its modules count
   against the limits of the load of the stack. The archive of the stack
   carries the part and its modules, also a part outside the stack
   directory; the digest of the stack covers only the files of its

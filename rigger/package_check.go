@@ -50,8 +50,10 @@ type CheckedSource struct {
 // order of the stack: the release of its plain files, its modules, then
 // each part followed by the modules of its own stack. The plain files of a
 // part have no entry of their own: their release is named like the part,
-// and the entry of the part, whose files they are, is theirs. It is nil
-// for a stack loaded otherwise.
+// and the entry of the part, whose files they are, is theirs. A local part
+// without plain files has no entry: its stack.hcl is a file of the stack,
+// as the stack's own is, and its modules have theirs, of their own kind. It
+// is nil for a stack loaded otherwise.
 func (s *Stack) CheckedSources() []CheckedSource {
 	return slices.Clone(s.checked)
 }
@@ -84,12 +86,26 @@ type cover struct {
 	// rule is the default trust rule of the stack, named what.
 	rule eval.TrustRule
 	what string
+	// outer is the cover of the stack that takes a local part, whose
+	// files are its files too.
+	outer *cover
 }
 
 // allow refuses a local source of release under a rule that requires a
-// signature, unless a published stack holds it.
+// signature, of the stack or of one that takes it as a local part, unless
+// a published stack holds it.
 func (c cover) allow(release string) error {
-	if c.published || !c.rule.Require {
+	if c.published {
+		return nil
+	}
+
+	if c.outer != nil {
+		if err := c.outer.allow(release); err != nil {
+			return err
+		}
+	}
+
+	if !c.rule.Require {
 		return nil
 	}
 
@@ -117,15 +133,9 @@ type packageCheck struct {
 // package that was sent), or a published part. It returns the sources as
 // checked.
 func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageManifest, origin *StackOrigin) ([]CheckedSource, error) {
-	c := &packageCheck{pkg: e.pkg, recorded: map[[2]string]PackageSource{}}
-
-	for _, ps := range m.Sources {
-		key := [2]string{ps.Part, ps.Release}
-		if _, ok := c.recorded[key]; ok {
-			return nil, fmt.Errorf("%s records the release %s twice", PackageManifestFile, ps.Release)
-		}
-
-		c.recorded[key] = ps
+	c, err := newPackageCheck(e.pkg, m)
+	if err != nil {
+		return nil, err
 	}
 
 	// The signers of a published stack fetched are keys the host holds: no
@@ -143,7 +153,6 @@ func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageMani
 		}
 	}
 
-	var err error
 	if top.rule, err = e.defaultTrust(ctx, s); err != nil {
 		return nil, err
 	}
@@ -174,6 +183,23 @@ func (e *Engine) checkPackage(ctx context.Context, s *lang.Stack, m *PackageMani
 	return c.out, nil
 }
 
+// newPackageCheck is the check of the sources the manifest m records, with
+// the fetcher of the package pkg. A release recorded twice is refused.
+func newPackageCheck(pkg *packageFetcher, m *PackageManifest) (*packageCheck, error) {
+	c := &packageCheck{pkg: pkg, recorded: map[[2]string]PackageSource{}}
+
+	for _, ps := range m.Sources {
+		key := [2]string{ps.Part, ps.Release}
+		if _, ok := c.recorded[key]; ok {
+			return nil, fmt.Errorf("%s records the release %s twice", PackageManifestFile, ps.Release)
+		}
+
+		c.recorded[key] = ps
+	}
+
+	return c, nil
+}
+
 // checkPart checks the part p of a stack whose local sources top vouches
 // for, and the modules of its stack.
 func (e *Engine) checkPart(ctx context.Context, c *packageCheck, p *lang.StackPart, top cover) error {
@@ -182,37 +208,38 @@ func (e *Engine) checkPart(ctx context.Context, c *packageCheck, p *lang.StackPa
 		return err
 	}
 
-	// A published part vouches for its own files; a local one is files of
-	// the stack, under the trust of the stack and then of its own.
-	inner := cover{published: true, signed: len(p.HostSigners) > 0}
-	signed := inner.signed
+	// A published part vouches for its own files, its plain files among
+	// them: the entry of the part is theirs (CheckedSources).
+	if want.Kind != SourceLocal {
+		inner := cover{published: true, signed: len(p.HostSigners) > 0}
 
-	if want.Kind == SourceLocal {
-		if err := top.allow(want.Release); err != nil {
+		if err := c.add(want, inner.signed); err != nil {
 			return err
 		}
 
-		signed = top.signed
-		inner = top
-
-		if inner.rule, err = e.defaultTrust(ctx, p.Stack); err != nil {
-			return err
-		}
-
-		inner.what = "the trust of the part " + p.Name
+		return c.releases(p.Stack, p.Name+"-", p.Name, inner)
 	}
 
-	// The plain files of the part are files of its stack: the entry of the
-	// part is theirs (CheckedSources), and the trust of the part refuses
-	// them as it does a local module of the part.
+	// A local part is files of the stack, under the trust of the stack and
+	// then of its own. Its entry is that of its plain files, when it has
+	// some; its modules of sources are checked as those of the stack are.
+	rule, err := e.defaultTrust(ctx, p.Stack)
+	if err != nil {
+		return err
+	}
+
+	inner := cover{published: top.published, signed: top.signed, rule: rule, what: "the trust of the part " + p.Name, outer: &top}
+
+	if err := c.take(want); err != nil {
+		return err
+	}
+
 	if p.Stack.Plain != nil {
 		if err := inner.allow(eval.PartPlainRelease(p) + " (the plain files of the part)"); err != nil {
 			return err
 		}
-	}
 
-	if err := c.add(want, signed); err != nil {
-		return err
+		c.out = append(c.out, c.checked(want, top.signed))
 	}
 
 	return c.releases(p.Stack, p.Name+"-", p.Name, inner)
@@ -281,8 +308,22 @@ func (c *packageCheck) releases(s *lang.Stack, prefix, part string, cv cover) er
 }
 
 // add checks the source want of a release of the loaded stack against the
-// one the manifest records for the release.
+// one the manifest records for the release, and adds it to the sources
+// checked, signed or not.
 func (c *packageCheck) add(want PackageSource, signed bool) error {
+	if err := c.take(want); err != nil {
+		return err
+	}
+
+	c.out = append(c.out, c.checked(want, signed))
+
+	return nil
+}
+
+// take checks the source want of a release of the loaded stack against the
+// one the manifest records for the release, which it takes from the
+// sources the manifest records.
+func (c *packageCheck) take(want PackageSource) error {
 	key := [2]string{want.Part, want.Release}
 
 	got, ok := c.recorded[key]
@@ -299,9 +340,12 @@ func (c *packageCheck) add(want PackageSource, signed bool) error {
 			want.Kind, source.Redact(want.Source), want.Version, want.Digest)
 	}
 
-	c.out = append(c.out, CheckedSource{
-		Release: want.Release, Part: want.Part, Kind: c.pkg.kind(want), Source: source.Redact(want.Source), Version: want.Version, Signed: signed,
-	})
-
 	return nil
+}
+
+// checked is the source want as it was checked.
+func (c *packageCheck) checked(want PackageSource, signed bool) CheckedSource {
+	return CheckedSource{
+		Release: want.Release, Part: want.Part, Kind: c.pkg.kind(want), Source: source.Redact(want.Source), Version: want.Version, Signed: signed,
+	}
 }

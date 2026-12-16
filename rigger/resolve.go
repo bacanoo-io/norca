@@ -32,7 +32,7 @@ var ErrNoFetcher = errors.New("the engine has no fetcher of modules (rigger.With
 func (e *Engine) resolveLocked(ctx context.Context, s *lang.Stack) hcl.Diagnostics {
 	var total int
 
-	return e.resolveCounted(ctx, s, &total)
+	return e.resolveCounted(ctx, s, &total, nil)
 }
 
 // stackTrust evaluates the trust blocks of s, an evaluation of its own
@@ -45,8 +45,10 @@ func (e *Engine) stackTrust(ctx context.Context, s *lang.Stack) ([]eval.TrustRul
 }
 
 // resolveCounted is resolveLocked of a stack or of the stack of a part;
-// total counts the modules of them all against Limits.Modules.
-func (e *Engine) resolveCounted(ctx context.Context, s *lang.Stack, total *int) hcl.Diagnostics {
+// total counts the modules of them all against Limits.Modules. lp is set
+// for the stack of a local part: its lock file is its own, and the trust
+// of the stack that takes it goes over its own.
+func (e *Engine) resolveCounted(ctx context.Context, s *lang.Stack, total *int, lp *localPart) hcl.Diagnostics {
 	rules, diags := e.stackTrust(ctx, s)
 	if diags.HasErrors() {
 		return diags
@@ -67,44 +69,51 @@ func (e *Engine) resolveCounted(ctx context.Context, s *lang.Stack, total *int) 
 			continue
 		}
 
-		rng := r.Block.DefRange
-
-		entry := s.Lock.Module(r.Source)
-		if entry == nil {
-			diags = append(diags, diagAt(rng, "Not in the lock file",
-				fmt.Sprintf("%s has no entry in %s; run rigger stack sync.", r.Source, lang.LockFile)))
-
+		moreDiags := e.resolveRelease(ctx, s, r, rules, lp)
+		if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
 			continue
 		}
 
-		if err := meets(r.Version, entry.Version); err != nil {
-			diags = append(diags, diagAt(rng, "Lock file out of date", err.Error()+"; run rigger stack sync."))
-
-			continue
-		}
-
-		fm, err := e.fetchLocked(ctx, r, entry)
-		if err == nil {
-			err = e.trust(rules, r, fm, entry.Signers)
-		}
-
-		if err != nil {
-			diags = append(diags, diagAt(rng, "Module not loaded", err.Error()+"."))
-
-			continue
-		}
-
-		diags = append(diags, advisories(rng, r.Source, fm)...)
-
-		r.Module, r.Locked = fm.module, entry
-
-		*total += moduleCount(fm.module)
+		*total += moduleCount(r.Module)
 		if *total > e.limits.Modules {
-			return append(diags, e.tooManyModules(rng))
+			return append(diags, e.tooManyModules(r.Block.DefRange))
 		}
 	}
 
 	return append(diags, e.resolveLockedParts(ctx, s, rules, total)...)
+}
+
+// resolveRelease loads the module of the release r of a source of the
+// stack s as its lock file records it, signed as rules, the trust of s,
+// asks; lp is that of resolveCounted.
+func (e *Engine) resolveRelease(ctx context.Context, s *lang.Stack, r *lang.StackRelease, rules []eval.TrustRule, lp *localPart) hcl.Diagnostics {
+	rng := r.Block.DefRange
+
+	entry := s.Lock.Module(r.Source)
+	if entry == nil {
+		return hcl.Diagnostics{diagAt(rng, "Not in the lock file", lp.notLocked(r.Source))}
+	}
+
+	if err := meets(r.Version, entry.Version); err != nil {
+		return hcl.Diagnostics{diagAt(rng, "Lock file out of date", lp.of(err.Error()+"; "+lp.syncHint()+"."))}
+	}
+
+	fm, err := e.fetchLocked(ctx, r, entry)
+	if err == nil {
+		err = e.trust(rules, r, fm, entry.Signers)
+	}
+
+	if err == nil && lp != nil {
+		err = e.trustOuter(lp.outer, r, fm)
+	}
+
+	if err != nil {
+		return hcl.Diagnostics{diagAt(rng, "Module not loaded", lp.of(err.Error()+"."))}
+	}
+
+	r.Module, r.Locked = fm.module, entry
+
+	return advisories(rng, r.Source, fm)
 }
 
 // moduleCount is the number of modules of a tree, as often as each is
@@ -203,11 +212,7 @@ func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetched
 		return nil
 	}
 
-	content := signedContent{
-		source: r.Source, version: fm.origin.Version, digest: fm.origin.Digest,
-		signatures: fm.signatures, keys: fm.keys, listed: fm.listed,
-		unindexed: r.Address.Kind == source.KindGlobal && !fm.listed,
-	}
+	content := moduleContent(r, fm)
 
 	signers, err := verifyTrust(trustRule(rules, r.Address.Registry), content, locked)
 	if err != nil {
@@ -222,6 +227,35 @@ func (e *Engine) trust(rules []eval.TrustRule, r *lang.StackRelease, fm *fetched
 	r.Signatures, r.Signers, r.HostSigners = fm.signatures, joinSigners(signers, fm.hostSigners), held
 
 	return nil
+}
+
+// trustOuter checks a module of a local part, which trust took by the trust
+// of the part, against outer, the trust of the stack that takes the part:
+// the files of the part are files of that stack, so its trust goes over
+// them as over its own modules. The keys of outer that sign the module join
+// its signers.
+func (e *Engine) trustOuter(outer []eval.TrustRule, r *lang.StackRelease, fm *fetchedModule) error {
+	if e.pkg != nil && sourceKind(r.Address, false) == SourceLocal {
+		return nil
+	}
+
+	signers, err := verifyTrust(trustRule(outer, r.Address.Registry), moduleContent(r, fm), nil)
+	if err != nil {
+		return err
+	}
+
+	r.Signers = joinSigners(r.Signers, signers)
+
+	return nil
+}
+
+// moduleContent is a fetched module of a release and what signs it.
+func moduleContent(r *lang.StackRelease, fm *fetchedModule) signedContent {
+	return signedContent{
+		source: r.Source, version: fm.origin.Version, digest: fm.origin.Digest,
+		signatures: fm.signatures, keys: fm.keys, listed: fm.listed,
+		unindexed: r.Address.Kind == source.KindGlobal && !fm.listed,
+	}
 }
 
 // signedContent is a fetched module or stack and what signs it.

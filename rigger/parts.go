@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/hashicorp/hcl/v2"
 
@@ -18,7 +19,8 @@ import (
 // resolveLockedParts loads the parts of a stack (design 7.5) as its lock
 // file records them: the version and its digest, which must match, signed
 // as the trust of the stack asks; and the modules of each part as its own
-// lock file pins them.
+// lock file pins them. A local part has no entry: only its modules are
+// loaded, by its lock file (resolveLocalPart).
 func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []eval.TrustRule, total *int) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
@@ -26,8 +28,8 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 		rng := p.Block.DefRange
 
 		if p.Address == nil {
-			if !e.countLocalPart(p, total) {
-				return append(diags, e.tooManyModules(rng))
+			if diags = append(diags, e.resolveLocalPart(ctx, p, rules, total)...); *total > e.limits.Modules {
+				return diags
 			}
 
 			continue
@@ -58,7 +60,7 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 			continue
 		}
 
-		diags = append(diags, e.resolveCounted(ctx, fs.stack, total)...)
+		diags = append(diags, e.resolveCounted(ctx, fs.stack, total, nil)...)
 		if *total > e.limits.Modules {
 			return diags
 		}
@@ -68,6 +70,56 @@ func (e *Engine) resolveLockedParts(ctx context.Context, s *lang.Stack, rules []
 	}
 
 	return diags
+}
+
+// localPart is a part with a local source whose modules resolveCounted
+// loads: they come from the lock file of the part, which a sync in the
+// directory of the part writes, not the stack's; and outer, the trust of
+// the stack that takes the part, goes over the trust of the part.
+type localPart struct {
+	part  *lang.StackPart
+	outer []eval.TrustRule
+}
+
+// resolveLocalPart loads the modules of sources of the local part p by its
+// own lock file, signed as its trust and outer, the trust of the stack,
+// ask, and counts its modules in total. Its local modules were loaded with
+// the stack.
+func (e *Engine) resolveLocalPart(ctx context.Context, p *lang.StackPart, outer []eval.TrustRule, total *int) hcl.Diagnostics {
+	if p.Stack == nil {
+		return nil
+	}
+
+	return e.resolveCounted(ctx, p.Stack, total, &localPart{part: p, outer: outer})
+}
+
+// of is the detail of a diagnostic of the stack of lp: it names the part.
+func (lp *localPart) of(detail string) string {
+	if lp == nil {
+		return detail
+	}
+
+	return fmt.Sprintf("In the part %q: %s", lp.part.Name, detail)
+}
+
+// syncHint is the command that writes the lock file of the stack of lp.
+func (lp *localPart) syncHint() string {
+	if lp == nil {
+		return "run rigger stack sync"
+	}
+
+	return "run rigger stack sync in the part's directory (" + lp.part.Source + ")"
+}
+
+// notLocked is the detail of a source the lock file of the stack of lp has
+// no entry for.
+func (lp *localPart) notLocked(src string) string {
+	if lp == nil {
+		return fmt.Sprintf("%s has no entry in %s; run rigger stack sync.", src, lang.LockFile)
+	}
+
+	return lp.of(fmt.Sprintf("%s has no entry in %s, the lock file of the part; %s, or copy a local module into its modules/.",
+		src, strings.TrimSuffix(lp.part.Source, "/")+"/"+lang.LockFile, lp.syncHint()))
 }
 
 // trustPart checks the signatures of the published stack fs of the part p
@@ -126,7 +178,8 @@ func (e *Engine) fetchLockedStack(ctx context.Context, p *lang.StackPart, entry 
 
 // syncParts resolves the versions of the parts of a stack into the lock:
 // the locked version while it meets the constraint, unless upgrade, else
-// the newest that does. The modules of a part come from its own lock file.
+// the newest that does. The modules of a part come from its own lock file,
+// of a local part too: a sync of the stack does not write it.
 // A source is one entry of the lock file: the parts after the first that
 // names it take the published stack the first resolved. total counts the
 // modules of the stack and its parts against Limits.Modules, as
@@ -141,8 +194,8 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 		rng := p.Block.DefRange
 
 		if p.Address == nil {
-			if !e.countLocalPart(p, total) {
-				return append(diags, e.tooManyModules(rng))
+			if diags = append(diags, e.resolveLocalPart(ctx, p, rules, total)...); *total > e.limits.Modules {
+				return diags
 			}
 
 			continue
@@ -177,7 +230,7 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 		}
 
 		// It says so itself when the modules of the part take total over.
-		diags = append(diags, e.resolveCounted(ctx, fs.stack, total)...)
+		diags = append(diags, e.resolveCounted(ctx, fs.stack, total, nil)...)
 		if *total > e.limits.Modules {
 			return diags
 		}
@@ -191,18 +244,6 @@ func (e *Engine) syncParts(ctx context.Context, s *lang.Stack, lock *lang.Lock, 
 	}
 
 	return diags
-}
-
-// countLocalPart adds the modules of a part with a local source to total, and
-// reports whether total is still within Limits.Modules. A local part has no
-// lock entry and nothing to fetch: it was loaded with the stack, whose files
-// hold only local modules.
-func (e *Engine) countLocalPart(p *lang.StackPart, total *int) bool {
-	if p.Stack != nil {
-		*total += stackModules(p.Stack)
-	}
-
-	return *total <= e.limits.Modules
 }
 
 // stackModules is the number of the modules of the releases of a loaded

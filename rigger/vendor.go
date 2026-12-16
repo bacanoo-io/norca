@@ -80,7 +80,7 @@ const (
 // where <slug> is <source>@<version> with every rune outside [A-Za-z0-9._-]
 // replaced by _. The source of its block is rewritten to that directory and
 // its version removed. A source is copied once however many blocks name it.
-// The lock file of the stack and of each vendored part, and every file or
+// The lock file of the stack and of each part, and every file or
 // directory whose name starts with a dot, are left out. A local module or
 // part outside the stack directory is refused: the files of the directory
 // could not carry it. So is a stack with a metadata.hcl, a published stack:
@@ -237,6 +237,11 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 
 	for _, p := range s.Parts {
 		if p.Address == nil {
+			moreDiags := v.localPart(s, p)
+			if diags = append(diags, moreDiags...); moreDiags.HasErrors() {
+				return diags
+			}
+
 			continue
 		}
 
@@ -274,6 +279,26 @@ func (v *vendoring) vendor(s *lang.Stack) hcl.Diagnostics {
 	}
 
 	return append(diags, rewriteSources(v.files, ".", sources)...)
+}
+
+// localPart vendors the modules of sources of the local part p of the stack
+// s, whose files are written already, into modules/vendor/ of the part, and
+// rewrites its blocks. Its lock file is left out: every module of it is
+// local now.
+func (v *vendoring) localPart(s *lang.Stack, p *lang.StackPart) hcl.Diagnostics {
+	if p.Stack == nil {
+		return hcl.Diagnostics{diagAt(p.Block.DefRange, "Stack not vendored", fmt.Sprintf("The part %q is not loaded.", p.Name))}
+	}
+
+	into := relDir(s.Dir, p.Stack.Dir)
+	delete(v.files, path.Join(into, lang.LockFile))
+
+	sources, err := v.modules(p.Stack, into, partVendorDir, p.Name+"-", p.Name)
+	if err != nil {
+		return errorDiags("Stack not vendored", fmt.Errorf("the part %s: %w", p.Name, err))
+	}
+
+	return rewriteSources(v.files, into, sources)
 }
 
 // part writes the published stack of a part into the directory into of the

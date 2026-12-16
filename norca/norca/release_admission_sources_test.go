@@ -127,6 +127,75 @@ func TestRiggerPackage_PlainFiles(t *testing.T) {
 	must.ErrorContains(t, err, "a local source cannot be signed")
 }
 
+// packFleet packs the region stack region, which takes the stack of the
+// fleet two directories up as a local part. The fleet takes redis of the
+// global registry, pinned by its own lock file, written by a sync in its
+// directory.
+func (p *riggerPackageTest) packFleet(region string) []byte {
+	p.t.Helper()
+
+	files := fstest.MapFS{
+		"r/eu/stack.hcl": {Data: []byte(region)},
+		"fleet/stack.hcl": {Data: []byte("rigger {\n  name = \"fleet\"\n}\n\n" +
+			"module \"redis\" {\n  source  = \"norca/redis\"\n  version = \"0.4.3\"\n}\n")},
+	}
+
+	_, lock, diags := p.eng.SyncStack(p.t.Context(), files, "fleet", false)
+	must.False(p.t, diags.HasErrors(), must.Sprint(diags))
+
+	files["fleet/rigger.lock.hcl"] = &fstest.MapFile{Data: lock}
+
+	pkg, diags := p.eng.Package(p.t.Context(), files, "r/eu")
+	must.False(p.t, diags.HasErrors(), must.Sprint(diags))
+
+	return pkg.Archive
+}
+
+// A region stack whose fleet part, local, takes a signed module of the
+// global registry by its own lock file is taken where only signed sources
+// of registries are, and under a trust of the stack that requires a
+// signature: the module keeps its kind and its signature. Without the lock
+// file of the part, or with a digest of it changed, it is refused.
+func TestRiggerPackage_FleetPartLocksItsModules(t *testing.T) {
+	ci.Parallel(t)
+
+	p := newRiggerPackageTest(t)
+
+	const region = "rigger {\n  name      = \"eu\"\n  region    = \"global\"\n  namespace = \"default\"\n}\n\n" +
+		"part \"fleet\" {\n  source = \"../../fleet\"\n}\n"
+
+	archive := p.packFleet(region)
+
+	p.planReady(RiggerStackRequest{Files: archive})
+	p.upsertAdmission("signed-registries", `release.sources.all(s, s.kind == "registry" && s.signed)`,
+		"only signed sources of registries are allowed")
+
+	trust := "  trust {\n    require_signature = true\n    public_keys = [<<EOT\n" + publicKey(t, p.key) + "EOT\n    ]\n  }\n"
+
+	for name, archive := range map[string][]byte{
+		"no trust":                          archive,
+		"a trust that requires a signature": p.packFleet(strings.Replace(region, "rigger {\n", "rigger {\n"+trust, 1)),
+	} {
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		must.NoError(t, err, must.Sprint(name))
+		must.NoError(t, plan.Plan.CheckRefused(), must.Sprint(name))
+	}
+
+	_, err := p.plan(RiggerStackRequest{Files: rewritePackage(t, archive, "fleet/rigger.lock.hcl", nil)})
+	must.ErrorContains(t, err, `In the part "fleet": norca/redis has no entry in ../../fleet/rigger.lock.hcl`)
+	must.ErrorContains(t, err, "run rigger stack sync in the part's directory (../../fleet)")
+
+	_, data := packageFile(t, archive, "fleet/rigger.lock.hcl")
+	lock := string(data)
+	_, after, _ := strings.Cut(lock, "sha256:")
+	digest, _, _ := strings.Cut(after, `"`)
+	tampered := strings.Replace(lock, digest, strings.Repeat("0", len(digest)), 1)
+
+	_, err = p.plan(RiggerStackRequest{Files: rewritePackage(t, archive, "fleet/rigger.lock.hcl", []byte(tampered))})
+	must.ErrorContains(t, err, `In the part "fleet"`)
+	must.ErrorContains(t, err, "is not what the lock file records")
+}
+
 // The kind of a source is the servers' to say: a module of a registry
 // block of the stack is of a registry only when its repository is a
 // registry the servers have, and of git otherwise, whatever the stack

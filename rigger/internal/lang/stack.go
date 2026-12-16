@@ -137,7 +137,8 @@ type StackRelease struct {
 // are named <part>-<release>, that of its plain files <part>; the modules of
 // the stack read its outputs as stack.<part>.<output>. A part has no parts
 // of its own. A local part is loaded with the stack from the same root:
-// Address and Locked are nil, and it takes only local modules.
+// Address and Locked are nil; its modules of sources are pinned by its own
+// lock file.
 type StackPart struct {
 	// Name is the label.
 	Name    string
@@ -888,12 +889,12 @@ func (s *Stack) localDir(root fs.FS, rng hcl.Range, src, version string) (string
 
 // loadLocalPart loads the stack of a part with a local source from the same
 // root, with the limits of the load of the stack. A local part follows the
-// rules of a published one but for its source: it has no parts, and it takes
-// only local modules.
+// rules of a published one but for its source: it has no parts, and its
+// local modules lie in its own modules/. Its modules of registries and git
+// are pinned by its own lock file, which a sync in its directory writes:
+// the engine loads them from there, as it does those of the stack.
 func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, limits Limits) hcl.Diagnostics {
-	rng := p.Block.DefRange
-
-	dir, diags := s.localDir(root, rng, p.Source, p.Version)
+	dir, diags := s.localDir(root, p.Block.DefRange, p.Source, p.Version)
 	if diags.HasErrors() {
 		return diags
 	}
@@ -905,18 +906,7 @@ func (s *Stack) loadLocalPart(ctx context.Context, root fs.FS, p *StackPart, lim
 		return diags
 	}
 
-	diags = append(diags, ps.checkOwnModules()...)
-
-	for _, r := range ps.Releases {
-		if r.Address != nil {
-			diags = append(diags, errorAt(rng, "Remote module in a local part", fmt.Sprintf(
-				"The module %q of the part names the source %s: a local part takes only modules of its own modules/. "+
-					"Copy the module into modules/ of the part (a copy is a local source, which a trust rule that "+
-					"requires signatures refuses), or take it with a module block of the including stack.", r.Name, r.Source)))
-		}
-	}
-
-	return diags
+	return append(diags, ps.checkOwnModules()...)
 }
 
 // parsePart parses the source of a part: a local directory, loaded with the
