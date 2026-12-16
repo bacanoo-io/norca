@@ -62,7 +62,7 @@ func TestIntegration_NodePool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	code, _, stderr := riggerRunAll(t, "release", "uninstall", "poolit")
+	code, _, stderr := clusterRunAll(t, "release", "uninstall", "poolit")
 	if code != exitError || !strings.Contains(stderr, `node pool "poolit-gpu" has non-terminal jobs`) {
 		t.Fatalf("uninstall = %d, %s; want the refusal of the servers", code, stderr)
 	}
@@ -85,7 +85,7 @@ func TestIntegration_NodePool(t *testing.T) {
 		"default.pool.hcl": "node_pool \"default\" {\n  description = \"mine\"\n}\n",
 	})
 
-	code, _, stderr = riggerRunAll(t, cmdInstall, builtin, "-name", "poolit")
+	code, _, stderr = clusterRunAll(t, cmdInstall, builtin, "-name", "poolit")
 	if code != exitError || !strings.Contains(stderr, `the node pool "default" is built in`) {
 		t.Errorf("install of the pool default = %d, %s; want it refused", code, stderr)
 	}

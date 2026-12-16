@@ -114,6 +114,10 @@ type RiggerInstallResponse struct {
 	// NextSteps is the text of the output next_steps of the module after
 	// an apply (rigger.ReleasePlan.NextSteps); empty for a plan.
 	NextSteps string `json:",omitempty"`
+	// Gate says which deployments of the release an apply made wait for
+	// an operator's approval (rigger.ReleaseOutcome.Gate); empty for a
+	// plan and when none waits.
+	Gate string `json:",omitempty"`
 	structs.WriteMeta
 }
 
@@ -349,7 +353,7 @@ func (s *Server) riggerInstall(args *RiggerInstallRequest, reply *RiggerInstallR
 			return err
 		}
 
-		reply.Revision, reply.NextSteps = outcome.Revision, rp.NextSteps()
+		reply.Revision, reply.NextSteps, reply.Gate = outcome.Revision, rp.NextSteps(), outcome.Gate
 		reply.Warnings = append(reply.Warnings, outcome.Warnings...)
 	}
 
@@ -727,7 +731,10 @@ func diagText(d *hcl.Diagnostic) string {
 	}
 
 	if d.Subject != nil {
-		text = d.Subject.String() + ": " + text
+		// The file of a fetched module is named by its address.
+		subject := *d.Subject
+		subject.Filename = source.Redact(subject.Filename)
+		text = subject.String() + ": " + text
 	}
 
 	return text

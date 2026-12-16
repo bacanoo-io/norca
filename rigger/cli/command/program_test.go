@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -54,11 +55,15 @@ func TestRiggerProgram_ClusterCommandHint(t *testing.T) {
 		// command is the command the hint names, without its arguments.
 		command string
 		// line is the command line of the hint, when it is not args as
-		// they are.
-		line string
+		// they are; windowsLine is the line in PowerShell, when it is not
+		// line.
+		line        string
+		windowsLine string
 	}{
 		{args: []string{cmdStack, cmdApply, shopDir, "-f", "a.vars.hcl"}, command: "rigger stack apply"},
 		{args: []string{cmdStack, cmdPlan, shopDir, optAdoptLong}, command: "rigger stack plan"},
+		// A flag rigger hides (showOnly) is one norca rigger takes.
+		{args: []string{cmdStack, cmdPlan, shopDir, "--upgrade"}, command: "rigger stack plan"},
 		{args: []string{cmdStack, cmdStatus}, command: "rigger stack status"},
 		{args: []string{cmdStack, cmdDestroy, "acme/data-platform", "--namespace", "data"}, command: "rigger stack destroy"},
 		{args: []string{cmdInstall, "./modules/web", flagName, riggerRelease, flagVar, "count=2"}, command: "rigger install"},
@@ -81,9 +86,17 @@ func TestRiggerProgram_ClusterCommandHint(t *testing.T) {
 		{
 			// A flag of the program before the command, and words a shell
 			// would split or expand, come back as a shell reads them.
-			args:    []string{flagLogLevel, levelOfTheTests, cmdStack, cmdApply, "my shop", flagVar, "motto=it's on"},
-			command: "rigger stack apply",
-			line:    `-log-level error stack apply 'my shop' -var 'motto=it'\''s on'`,
+			args:        []string{flagLogLevel, levelOfTheTests, cmdStack, cmdApply, "my shop", flagVar, "motto=it's on"},
+			command:     "rigger stack apply",
+			line:        `-log-level error stack apply 'my shop' -var 'motto=it'\''s on'`,
+			windowsLine: `-log-level error stack apply 'my shop' -var 'motto=it''s on'`,
+		},
+		{
+			// The address of a source without its credentials.
+			args:        []string{cmdInstall, "https://bob:s3cret@git.example.com/acme/web.git", flagName, riggerRelease},
+			command:     "rigger install",
+			line:        "install https://xxxxx@git.example.com/acme/web.git -name " + riggerRelease,
+			windowsLine: "install 'https://xxxxx@git.example.com/acme/web.git' -name " + riggerRelease,
 		},
 	}
 
@@ -94,6 +107,10 @@ func TestRiggerProgram_ClusterCommandHint(t *testing.T) {
 			code := Run(t.Context(), tt.args, &stdout, &stderr)
 
 			line := cmp.Or(tt.line, strings.Join(tt.args, " "))
+			if runtime.GOOS == windowsOS {
+				line = cmp.Or(tt.windowsLine, line)
+			}
+
 			want := tt.command + " talks to a cluster; run: norca rigger " + line + "\n"
 
 			if code != exitError || stderr.String() != want || stdout.Len() != 0 {
@@ -437,6 +454,23 @@ func TestNorcaRigger_Diagnostics(t *testing.T) {
 	}
 }
 
+// The diagnostics of an install of a module by its address are written
+// under the address without its credentials and query.
+func TestWriteServerDiags_Address(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	diags := []api.RiggerDiagnostic{{Summary: "Module not found"}}
+	if err := writeServerDiags(&out, "oci://registry.example.com/acme/web?token=s3cret", diags); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "In oci://registry.example.com/acme/web?xxxxx:\nError: Module not found\n"; !strings.HasPrefix(out.String(), want) {
+		t.Errorf("output %q, want it to start with %q", out.String(), want)
+	}
+}
+
 // A diagnostic names as much of its place as it has.
 func TestDiagPlace(t *testing.T) {
 	t.Parallel()
@@ -469,24 +503,83 @@ func TestShellWords(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name     string
-		args     []string
-		expected string
+		name  string
+		args  []string
+		posix string
+		// powerShell is the line in PowerShell, when it is not posix.
+		powerShell string
 	}{
-		{name: "plain", args: []string{cmdStack, cmdApply, shopDir, "-f", "values/dev.vars.hcl", "--adopt"}, expected: "stack apply ./shop -f values/dev.vars.hcl --adopt"},
-		{name: "a space", args: []string{"my shop"}, expected: "'my shop'"},
-		{name: "a quote", args: []string{"it's"}, expected: `'it'\''s'`},
-		{name: "a constraint", args: []string{"~> 1.2"}, expected: "'~> 1.2'"},
-		{name: "a dollar", args: []string{"$HOME"}, expected: "'$HOME'"},
-		{name: "empty", args: []string{""}, expected: "''"},
+		{name: "plain", args: []string{cmdStack, cmdApply, shopDir, "-f", "values/dev.vars.hcl", "--adopt"}, posix: "stack apply ./shop -f values/dev.vars.hcl --adopt"},
+		{name: "a space", args: []string{"my shop"}, posix: "'my shop'"},
+		{name: "a quote", args: []string{"it's"}, posix: `'it'\''s'`, powerShell: "'it''s'"},
+		{name: "a constraint", args: []string{"~> 1.2"}, posix: "'~> 1.2'"},
+		{name: "a dollar", args: []string{"$HOME"}, posix: "'$HOME'"},
+		{name: "a backtick", args: []string{"a`b"}, posix: "'a`b'"},
+		{name: "a list", args: []string{"a,b"}, posix: "a,b", powerShell: "'a,b'"},
+		{name: "a splat", args: []string{"@vars"}, posix: "@vars", powerShell: "'@vars'"},
+		{name: "a windows path", args: []string{`C:\shop`}, posix: `'C:\shop'`, powerShell: `C:\shop`},
+		{name: "empty", args: []string{""}, posix: "''"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := shellWords(tt.args); got != tt.expected {
-				t.Errorf("shellWords(%q) = %q, want %q", tt.args, got, tt.expected)
+			if got := shellWords(tt.args, posixQuoting); got != tt.posix {
+				t.Errorf("shellWords(%q, posix) = %q, want %q", tt.args, got, tt.posix)
+			}
+
+			want := cmp.Or(tt.powerShell, tt.posix)
+			if got := shellWords(tt.args, powerShellQuoting); got != want {
+				t.Errorf("shellWords(%q, PowerShell) = %q, want %q", tt.args, got, want)
+			}
+		})
+	}
+}
+
+// The hint repeats the address of a source without its credentials and
+// query, also as the value of a flag; the value of a -var as typed.
+func TestHintWords(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		args     []string
+		expected []string
+	}{
+		{
+			name:     "an address",
+			args:     []string{cmdInstall, "https://bob:s3cret@git.example.com/acme/web.git", flagName, riggerRelease},
+			expected: []string{cmdInstall, "https://xxxxx@git.example.com/acme/web.git", flagName, riggerRelease},
+		},
+		{
+			name:     "a query",
+			args:     []string{cmdStack, cmdApply, "oci://registry.example.com/acme/shop?token=s3cret"},
+			expected: []string{cmdStack, cmdApply, "oci://registry.example.com/acme/shop?xxxxx"},
+		},
+		{
+			name:     "the value of a flag",
+			args:     []string{cmdInstall, "--source=https://bob:s3cret@git.example.com/acme/web.git"},
+			expected: []string{cmdInstall, "--source=https://xxxxx@git.example.com/acme/web.git"},
+		},
+		{
+			name:     "a var",
+			args:     []string{cmdInstall, shopDir, flagVar, "url=https://bob:s3cret@git.example.com/x", "--var=token=https://a:b@h/x?y"},
+			expected: []string{cmdInstall, shopDir, flagVar, "url=https://bob:s3cret@git.example.com/x", "--var=token=https://a:b@h/x?y"},
+		},
+		{
+			name:     "plain words",
+			args:     []string{cmdStack, cmdApply, shopDir, "-f", "values/dev.vars.hcl", "acme/data-platform"},
+			expected: []string{cmdStack, cmdApply, shopDir, "-f", "values/dev.vars.hcl", "acme/data-platform"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := hintWords(tt.args); !slices.Equal(got, tt.expected) {
+				t.Errorf("hintWords(%q) = %q, want %q", tt.args, got, tt.expected)
 			}
 		})
 	}

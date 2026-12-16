@@ -6,10 +6,12 @@ package command
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -20,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/rigger/cli/internal/credstore"
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 	"github.com/bacanoo-io/norca/rigger/fetch"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // clusterCommands are the commands that read or change a cluster, by their
@@ -74,6 +77,9 @@ func (a *app) hintCluster(c *cobra.Command) {
 	c.Annotations[clusterAnnotation] = "norca rigger" + path
 	c.Short += " (norca rigger)"
 	c.Long = c.CommandPath() + " talks to a cluster: run it as norca rigger" + path + ".\n\n" + c.Long
+	// No check of the command runs before the hint: a flag it refuses here
+	// (showOnly) may be one norca rigger takes.
+	c.PreRunE, c.PreRun = nil, nil
 	c.RunE = a.clusterHint
 }
 
@@ -81,25 +87,95 @@ func (a *app) hintCluster(c *cobra.Command) {
 // it writes the norca rigger command of the arguments given, asks nothing of
 // a cluster and fails.
 func (a *app) clusterHint(cmd *cobra.Command, _ []string) error {
-	if _, err := fmt.Fprintf(a.stderr, "%s talks to a cluster; run: norca rigger %s\n", cmd.CommandPath(), shellWords(a.args)); err != nil {
+	line := shellWords(hintWords(a.args), hostQuoting())
+	if _, err := fmt.Fprintf(a.stderr, "%s talks to a cluster; run: norca rigger %s\n", cmd.CommandPath(), line); err != nil {
 		return err
 	}
 
 	return errReported
 }
 
-// shellWords joins args into a command line a shell reads back as the
-// same words: a word of other characters than letters, digits and
-// _./=:,@%+- is put in single quotes, a single quote in it closed, escaped
-// and opened again.
-func shellWords(args []string) string {
+// hintWords returns args as the hint repeats them: a word that reads as the
+// address of a source without its credentials and query (redactAddress),
+// also as the value of a flag; the value of a -var as it was typed, in the
+// terminal of the user who typed it.
+func hintWords(args []string) []string {
+	words := make([]string, len(args))
+	value := false
+
+	for i, arg := range args {
+		name, flagValue, hasValue := strings.Cut(arg, "=")
+		isFlag := strings.HasPrefix(arg, "-") && arg != "-"
+		isVar := isFlag && strings.TrimLeft(name, "-") == varFlag
+
+		switch {
+		case value:
+			words[i], value = arg, false
+		case isVar:
+			words[i], value = arg, !hasValue
+		case isFlag && hasValue:
+			words[i] = name + "=" + redactAddress(flagValue)
+		default:
+			words[i] = redactAddress(arg)
+		}
+	}
+
+	return words
+}
+
+// redactAddress returns word as source.Redact does when it parses as the
+// address of a source, one with credentials too; else as it is.
+func redactAddress(word string) string {
+	if _, err := source.Parse(word, nil); err != nil && !errors.Is(err, source.ErrCredentials) {
+		return word
+	}
+
+	return source.Redact(word)
+}
+
+// quoting is how shellWords quotes a word for a shell.
+type quoting int
+
+const (
+	// posixQuoting puts a word in single quotes and writes a single
+	// quote in it as a quote closed, escaped and opened again.
+	posixQuoting quoting = iota
+	// powerShellQuoting puts a word in single quotes and doubles a single
+	// quote in it.
+	powerShellQuoting
+)
+
+// windowsOS is runtime.GOOS on Windows.
+const windowsOS = "windows"
+
+// hostQuoting is the quoting of the shell of the system: PowerShell on
+// Windows, a POSIX shell elsewhere.
+func hostQuoting() quoting {
+	if runtime.GOOS == windowsOS {
+		return powerShellQuoting
+	}
+
+	return posixQuoting
+}
+
+// shellWords joins args into a command line a shell reads back as the same
+// words: a word of other characters than letters, digits and the ones the
+// shell takes as they are is put in single quotes (quoting q).
+func shellWords(args []string, q quoting) string {
+	plainChars, quote := "_./=:,@%+-", `'\''`
+	if q == powerShellQuoting {
+		// In PowerShell a comma makes a list and @ a splat; a backslash is
+		// a character of a path.
+		plainChars, quote = `_./\=:+-`, "''"
+	}
+
 	words := make([]string, 0, len(args))
 
 	for _, arg := range args {
 		plain := arg != "" && strings.IndexFunc(arg, func(r rune) bool {
 			isWord := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
 
-			return !isWord && !strings.ContainsRune("_./=:,@%+-", r)
+			return !isWord && !strings.ContainsRune(plainChars, r)
 		}) < 0
 
 		if plain {
@@ -108,7 +184,7 @@ func shellWords(args []string) string {
 			continue
 		}
 
-		words = append(words, "'"+strings.ReplaceAll(arg, "'", `'\''`)+"'")
+		words = append(words, "'"+strings.ReplaceAll(arg, "'", quote)+"'")
 	}
 
 	return strings.Join(words, " ")

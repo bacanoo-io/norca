@@ -344,6 +344,9 @@ type RiggerInstallResponse struct {
 	// its user after an apply; empty for a plan, for a module without the
 	// output, and for a sensitive one.
 	NextSteps string `json:",omitempty"`
+	// Gate says which deployments of the release an apply made wait for
+	// an operator's approval; empty for a plan and when none waits.
+	Gate string `json:",omitempty"`
 }
 
 // RiggerModuleDetail is what an install form needs of a version of a module

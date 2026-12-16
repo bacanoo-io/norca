@@ -172,11 +172,12 @@ func serverFailed(w io.Writer, dir string, err error) error {
 // writeServerDiags writes diagnostics of the servers as writeDiags writes
 // those of the engine here: under "In <dir>:", each "Error: " or "Warning: ",
 // "<file>:<line>,<column>: " when it names a place, its summary and, after
-// an empty line, its detail.
+// an empty line, its detail. A dir that is the address of a source is
+// written without its credentials and query.
 func writeServerDiags(w io.Writer, dir string, diags []api.RiggerDiagnostic) error {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "In %s:\n", dir)
+	fmt.Fprintf(&b, "In %s:\n", redactAddress(dir))
 
 	for _, d := range diags {
 		severity := "Error"
@@ -629,18 +630,28 @@ func serverInstall(ctx context.Context, logger *slog.Logger, stdout, stderr io.W
 
 	serverWarnings(stderr, out.Warnings)
 
+	return writeInstalled(stdout, f.namespace+"/"+f.name, out)
+}
+
+// writeInstalled writes what an install of the release did: its action and
+// revision, the approval gate its deployments wait at, and the next steps
+// of its module.
+func writeInstalled(w io.Writer, release string, out *api.RiggerInstallResponse) error {
 	if out.Action == string(rigger.ActionUnchanged) {
-		_, err := fmt.Fprintf(stdout, "%s/%s is unchanged (revision %d)\n", f.namespace, f.name, out.Revision)
+		_, err := fmt.Fprintf(w, "%s is unchanged (revision %d)\n", release, out.Revision)
 
 		return err
 	}
 
-	_, err = fmt.Fprintf(stdout, "%s %s/%s: revision %d\n", out.Action, f.namespace, f.name, out.Revision)
-	if err != nil {
+	if _, err := fmt.Fprintf(w, "%s %s: revision %d\n", out.Action, release, out.Revision); err != nil {
 		return err
 	}
 
-	return writeNextSteps(stdout, out.NextSteps)
+	if err := writeGate(w, out.Gate); err != nil {
+		return err
+	}
+
+	return writeNextSteps(w, out.NextSteps)
 }
 
 // serverInstallFiles is the request of an install of the module in a

@@ -69,7 +69,7 @@ const bundledVersion = "1.0.0"
 
 // A bundle with a module whose content is not its digest is refused and
 // leaves nothing in the cache, not even the modules that were right.
-func TestRun_BundleImport_WrongDigest(t *testing.T) {
+func TestRun_CacheImport_WrongDigest(t *testing.T) {
 	cache := t.TempDir()
 	t.Setenv("RIGGER_CACHE_DIR", cache)
 

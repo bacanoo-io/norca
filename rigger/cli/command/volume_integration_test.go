@@ -143,7 +143,7 @@ func TestIntegration_VolumePluginMissing(t *testing.T) {
 
 	const secret = "volit-s3cret"
 
-	code, stdout, stderr := riggerRunAll(t, cmdInstall, dir, "-name", "volit", "-var", "key="+secret)
+	code, stdout, stderr := clusterRunAll(t, cmdInstall, dir, "-name", "volit", "-var", "key="+secret)
 	if code != exitError || !strings.Contains(stdout+stderr, `the CSI plugin "volit-plugin" of the volume "volit-data" is not registered`) {
 		t.Fatalf("install = %d\nstdout:\n%s\nstderr:\n%s\nwant the plugin refused", code, stdout, stderr)
 	}

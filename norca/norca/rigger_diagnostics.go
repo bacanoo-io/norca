@@ -11,11 +11,14 @@ import (
 	"github.com/hashicorp/hcl/v2"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // RiggerDiagnostic is a diagnostic of a request of Rigger that the servers
 // refused: of a file of the stack or module (Filename, Line and Column of
-// its start, as the package names it), or of the servers (no file).
+// its start, as the package names it), or of the servers (no file). The
+// file of a fetched module is named by its address (<source>@<version>/
+// <file>), which is written without a query (source.Redact).
 type RiggerDiagnostic struct {
 	// Severity is "error" or "warning".
 	Severity string
@@ -61,7 +64,7 @@ func riggerDiagnostics(diags hcl.Diagnostics) []RiggerDiagnostic {
 			}
 
 			if d.Subject != nil {
-				rd.Filename, rd.Line, rd.Column = d.Subject.Filename, d.Subject.Start.Line, d.Subject.Start.Column
+				rd.Filename, rd.Line, rd.Column = source.Redact(d.Subject.Filename), d.Subject.Start.Line, d.Subject.Start.Column
 			}
 
 			out = append(out, rd)

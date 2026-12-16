@@ -81,13 +81,39 @@ func clusterRun(t *testing.T, code int, wants []string, args ...string) string {
 	return programRun(t, clusterProgram, code, wants, args...)
 }
 
+// levelWarn is the log level the helpers run the programs with.
+const levelWarn = "warn"
+
+// clusterRunAll runs norca rigger and returns its exit code, standard
+// output and standard error.
+func clusterRunAll(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+
+	code := RunProgram(t.Context(), clusterProgram, append([]string{flagLogLevel, levelWarn}, args...), &stdout, &stderr)
+
+	return code, stdout.String(), stderr.String()
+}
+
+// clusterRunErr runs norca rigger and checks that it fails with want in
+// its standard error.
+func clusterRunErr(t *testing.T, want string, args ...string) {
+	t.Helper()
+
+	code, _, stderr := clusterRunAll(t, args...)
+	if code != exitError || !strings.Contains(stderr, want) {
+		t.Fatalf("norca rigger %s = %d, want an error with %q:\n%s", strings.Join(args, " "), code, want, stderr)
+	}
+}
+
 // programRun runs prog and checks its exit code and output.
 func programRun(t *testing.T, prog Program, code int, wants []string, args ...string) string {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
 
-	got := RunProgram(t.Context(), prog, append([]string{flagLogLevel, "warn"}, args...), &stdout, &stderr)
+	got := RunProgram(t.Context(), prog, append([]string{flagLogLevel, levelWarn}, args...), &stdout, &stderr)
 	if got != code {
 		t.Fatalf("%s %s = %d, want %d\nstdout:\n%s\nstderr:\n%s", prog.Name, strings.Join(args, " "), got, code, stdout.String(), stderr.String())
 	}

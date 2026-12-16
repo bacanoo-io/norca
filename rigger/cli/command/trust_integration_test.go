@@ -13,9 +13,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 )
 
-// TestIntegration_TrustedKeys installs a module signed with rigger key sign
-// into a namespace whose admission policy trusts the key: the server
-// verifies the signatures Rigger sends and records the signer (design 8.2).
+// TestIntegration_TrustedKeys installs a local module into a namespace
+// whose admission policy trusts a key. Local files cannot be signed: the
+// servers refuse the module as not signed, and a signature rigger key sign
+// wrote next to it changes nothing. A signed module reaches such a
+// namespace from a registry of the cluster.
 func TestIntegration_TrustedKeys(t *testing.T) {
 	const ns = "rigger-trust"
 
@@ -26,7 +28,7 @@ func TestIntegration_TrustedKeys(t *testing.T) {
 
 	keys := t.TempDir()
 	t.Setenv(passwordEnv, "")
-	clusterRun(t, exitOK, []string{wroteLock}, "key", "generate", "-out", filepath.Join(keys, "k"))
+	riggerRun(t, exitOK, []string{wroteLock}, "key", "generate", "-out", filepath.Join(keys, "k"))
 
 	pub, err := os.ReadFile(filepath.Join(keys, "k.pub"))
 	if err != nil {
@@ -57,17 +59,12 @@ func TestIntegration_TrustedKeys(t *testing.T) {
 	})
 	module := filepath.Join(dir, "m")
 
-	riggerRunErr(t, "not signed", "install", module, "-name", "signed", "-namespace", ns)
+	clusterRunErr(t, "not signed", "install", module, "-name", "signed", "-namespace", ns)
 
-	clusterRun(t, exitOK, []string{"signed note 1.0.0"}, "key", "sign", module, "-key", filepath.Join(keys, "k.key"))
-	clusterRun(t, exitOK, []string{"install " + ns + "/signed: revision"}, "install", module, "-name", "signed", "-namespace", ns)
+	riggerRun(t, exitOK, []string{"signed note 1.0.0"}, "key", "sign", module, "-key", filepath.Join(keys, "k.key"))
+	clusterRunErr(t, "not signed", "install", module, "-name", "signed", "-namespace", ns)
 
-	rel, _, err := client.Releases().Info("signed", &api.QueryOptions{Namespace: ns})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if rel.Spec.Pack == nil || rel.Spec.Pack.TrustedSigner == "" {
-		t.Errorf("the release has no trusted signer: %+v", rel.Spec.Pack)
+	if _, _, err := client.Releases().Info("signed", &api.QueryOptions{Namespace: ns}); err == nil {
+		t.Error("a refused install left the release signed")
 	}
 }
