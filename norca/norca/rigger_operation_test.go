@@ -60,7 +60,8 @@ func (r *registryTest) runningOperation(name string) *RiggerOperation {
 		Status: RiggerOperationStatus{Phase: riggerOpRunning, StartedAt: time.Now().UTC().Format(time.RFC3339)},
 	}
 
-	_, err := r.s.writeRiggerOperation(nil, op)
+	// With the record of the stack its start writes.
+	_, err := r.s.writeRiggerOperationWith(nil, op, riggerRecordAtStart(op))
 	must.NoError(r.t, err)
 
 	return op

@@ -198,5 +198,8 @@ func TestStateStore_RiggerStackRecordAtEnd(t *testing.T) {
 	must.Nil(t, record(), must.Sprint("the start of a destroy"))
 
 	write("op-b", false, false, true)
-	must.Eq(t, "op-b", record().Operation, must.Sprint("an end over no record"))
+	must.Nil(t, record(), must.Sprint("the end of an operation after a destroy started"))
+
+	write("op-b", true, false, true)
+	must.Nil(t, record(), must.Sprint("the full end of an operation after a destroy started"))
 }
