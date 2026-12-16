@@ -41,7 +41,9 @@ import (
 // is fetched from nothing: every source comes from the files of the
 // package, and the servers ask of each what they would ask of it fetched
 // (PackageTrust): the keys of the registries of its repository, and the
-// listing of the global registry at its last sync.
+// listing of the global registry at its last sync. For that they read
+// their own registries at the commit of their last sync, which a server
+// that did not run the sync fetches (readIndex, mirrorRegistry).
 
 // riggerSources is the fetcher of one request on a server.
 type riggerSources struct {
@@ -78,6 +80,9 @@ type riggerSources struct {
 	// copyChecks counts the copies the request checked, at most
 	// riggerMaxCopyChecks.
 	copyChecks int
+	// mirrored are the repositories of git registries whose mirror the
+	// request made hold the commit of their last sync (mirrorRegistry).
+	mirrored map[string]bool
 	// warnings are what the request is told of its sources.
 	warnings []string
 }
@@ -616,8 +621,9 @@ func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) 
 // repository. One of a registered repository without trusted keys is of a
 // registry only by the copy of the servers (registryCopy): the files of the
 // commit the tag of the version names, as their mirror of the repository
-// has them, which the files of the package must match. They fetch nothing
-// for it: a version they don't have so leaves the source of git.
+// has them, which the files of the package must match. They fetch only the
+// commit of the last sync of the registry (mirrorRegistry): a version they
+// don't have at it leaves the source of git.
 func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
 	t := rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository)}
 
@@ -640,6 +646,24 @@ func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Reques
 	return t, nil
 }
 
+// fetchIndex fetches the index of the global registry at the commit of its
+// last good sync, with the credentials of the registry. A failure is a
+// refusal of 503: the index may be there at the next try.
+func (src *riggerSources) fetchIndex(ctx context.Context, repository, commit string) (string, error) {
+	ctx, err := src.registries.srv.useRiggerRepository(ctx, nil, repository)
+	if err != nil {
+		return "", err
+	}
+
+	dir, err := src.registries.fetcher.Checkout(ctx, repository, commit)
+	if err != nil {
+		return "", structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"the index of the global registry at its last sync is not on this server, and fetching it failed: %v", err)
+	}
+
+	return dir, nil
+}
+
 // registryCopy is the copy the servers have of a source of a git registry
 // at the commit the lock file records, nil when they have none to check it
 // by. The commit is the version only when the tag of the version names it
@@ -647,7 +671,8 @@ func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Reques
 // commit): the mirror has every ref of the repository, and keeps objects
 // whose refs are gone, so a commit of it is not a version. A tag that is
 // not there, or names another commit, leaves the source of git, as the
-// servers fetch nothing for it. The copy is the files of the whole commit,
+// servers fetch nothing for it but the commit of the last sync of the
+// registry, when their mirror lacks it (mirrorRegistry). The copy is the files of the whole commit,
 // as a fetch extracts it, read of the objects of git as the module or stack
 // is loaded: its directory and any other it reads (a local child module of
 // ../lib). A copy that does not load as the module or stack has no digest:
@@ -671,20 +696,80 @@ func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) 
 	}
 
 	c := &rigger.SourceCopy{Commit: req.Commit}
-
-	ok, err := src.registries.fetcher.TaggedFiles(ctx, req.Repository, req.TagPrefix+req.Version, req.Commit, func(files fs.FS) error {
+	read := func(files fs.FS) error {
 		digest, err := src.copyEngine.SourcedDigest(ctx, files, rigger.SourcedModule{Path: req.Path, Stack: req.Stack})
 		if err == nil {
 			c.Digest = digest
 		}
 
 		return nil
-	})
-	if err != nil || !ok {
+	}
+
+	tag := req.TagPrefix + req.Version
+
+	ok, err := src.registries.fetcher.TaggedFiles(ctx, req.Repository, tag, req.Commit, read)
+	if err != nil {
 		return nil, err
 	}
 
+	if !ok && src.mirrorRegistry(ctx, req.Repository) {
+		if ok, err = src.registries.fetcher.TaggedFiles(ctx, req.Repository, tag, req.Commit, read); err != nil {
+			return nil, err
+		}
+	}
+
+	if !ok {
+		return nil, nil
+	}
+
 	return c, nil
+}
+
+// mirrorRegistry makes the mirror of this server hold the commit of the
+// last good sync of the git registry of repository, which the servers
+// recorded, once per repository in a request: a server that did not run
+// the sync (a leader elected after it) fetches it, as the sync did, with
+// the credentials of the registry. It reports whether the mirror may have
+// changed, so that the copy is looked for again. A failure leaves the
+// source of git, and the request is told.
+func (src *riggerSources) mirrorRegistry(ctx context.Context, repository string) bool {
+	key := fetch.CanonicalRepository(repository)
+
+	src.mu.Lock()
+	tried := src.mirrored[key]
+	if src.mirrored == nil {
+		src.mirrored = map[string]bool{}
+	}
+	src.mirrored[key] = true
+	src.mu.Unlock()
+
+	if tried {
+		return false
+	}
+
+	i := slices.IndexFunc(src.repos[key], func(reg *RiggerRegistry) bool {
+		return reg.Status.Commit != "" && fetch.CanonicalRepository(reg.Status.Source) == key
+	})
+	if i < 0 {
+		return false
+	}
+
+	ctx, err := src.registries.srv.useRiggerRepository(ctx, nil, repository)
+	if err == nil {
+		err = src.registries.fetcher.Mirror(ctx, repository, src.repos[key][i].Status.Commit)
+	}
+
+	if err != nil {
+		src.mu.Lock()
+		src.warnings = append(src.warnings, fmt.Sprintf(
+			"the copy of the registry %s at its last sync could not be fetched, so its sources are of the kind git: %v",
+			src.repos[key][i].Name, err))
+		src.mu.Unlock()
+
+		return false
+	}
+
+	return true
 }
 
 // takeCopyCheck counts a check of a copy; false past riggerMaxCopyChecks,
@@ -839,15 +924,19 @@ func (src *riggerSources) globalListing(ctx context.Context, req source.Request)
 }
 
 // errRiggerIndexNotSynced refuses a source of the global registry in a
-// package while this server has no index of the global registry: a version
-// it blocks would pass unchecked.
+// package while the global registry has no good sync: a version it blocks
+// would pass unchecked. Only a sync ends it.
 var errRiggerIndexNotSynced = structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
-	"the index of the global registry is not synced on this server yet; run norca rigger registry sync global, or retry")
+	"the global registry has no good sync yet; run norca rigger registry sync global")
 
 // readIndex returns the index of the global registry at the commit of its
-// last good sync as this server has it, empty without one: the tree in its
-// cache, or extracted from the mirror its sync fetched. A package never
-// makes the servers fetch.
+// last good sync, empty without one: the tree in the cache of this server,
+// extracted from the mirror a sync fetched, or else fetched now. A server
+// that did not run the sync (a leader elected after it) fetches that
+// commit, which the servers recorded, as it fetches the index for a
+// published stack (readGlobal): the servers' own registry, at a commit
+// they pinned, whatever the caller may read. A package makes the servers
+// fetch nothing else.
 func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
 	src.mu.Lock()
 	dir := src.indexDir
@@ -861,9 +950,17 @@ func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
 		return src.globalDir, nil
 	}
 
-	dir, ok, err := src.registries.fetcher.CachedCheckout(ctx, src.global.Status.Source, src.global.Status.Commit)
-	if err != nil || !ok {
+	reg := src.global.Status
+
+	dir, ok, err := src.registries.fetcher.CachedCheckout(ctx, reg.Source, reg.Commit)
+	if err != nil {
 		return "", err
+	}
+
+	if !ok {
+		if dir, err = src.fetchIndex(ctx, reg.Source, reg.Commit); err != nil {
+			return "", err
+		}
 	}
 
 	src.mu.Lock()

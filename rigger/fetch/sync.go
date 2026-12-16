@@ -60,6 +60,16 @@ func (f *Fetcher) Sync(ctx context.Context, repository string) (string, error) {
 	return commit, nil
 }
 
+// Mirror makes the mirror of a repository in the cache hold a commit:
+// fetched only when the mirror lacks it, like Checkout, without extracting
+// its tree. A repository on the local file system is read in place, and
+// must hold the commit.
+func (f *Fetcher) Mirror(ctx context.Context, repository, commit string) error {
+	_, err := f.repoWith(ctx, repository, commit)
+
+	return err
+}
+
 // Checkout returns the directory of the tree of a commit of a repository in
 // the cache, extracted from the mirror (fetched only when the mirror lacks
 // the commit). The directory is absolute and is not changed afterwards.
