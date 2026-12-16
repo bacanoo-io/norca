@@ -220,7 +220,7 @@ func TestRiggerPackage_SourceKind(t *testing.T) {
 
 	must.ErrorContains(t, err, "only sources of registries are allowed")
 
-	must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+	p.syncedRegistry("mods", p.modules.url())
 
 	plan, err = p.plan(RiggerStackRequest{Files: archive})
 	must.NoError(t, err)
@@ -489,12 +489,45 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		archive := p.pack(webOfAcme(p.modules.url()), nil)
 
 		p.planReady(RiggerStackRequest{Files: archive})
-		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+		p.syncedRegistry("mods", p.modules.url())
 		only(p, rigger.SourceRegistry)
 
 		plan, err := p.plan(RiggerStackRequest{Files: archive})
 		must.NoError(t, err)
 		must.NoError(t, plan.Plan.CheckRefused())
+	})
+
+	// A version tagged after the last sync of the registry is not of the
+	// copy, though the repository (read in place here, as a mirror that
+	// fetched it since would) has the tag: the server that synced would
+	// not take it.
+	t.Run("a tag made after the last sync", func(t *testing.T) {
+		ci.Parallel(t)
+
+		p := newRiggerPackageTest(t)
+		archive := p.pack(webOfAcme(p.modules.url()), nil)
+
+		p.planReady(RiggerStackRequest{Files: archive})
+		p.syncedRegistry("mods", p.modules.url())
+		only(p, rigger.SourceRegistry)
+
+		plan, err := p.plan(RiggerStackRequest{Files: archive})
+		must.NoError(t, err)
+		must.NoError(t, plan.Plan.CheckRefused(), must.Sprint("the version of the sync"))
+
+		later := p.modules.commit(map[string]string{"README.md": "after the sync\n"})
+		must.NoError(t, p.modules.r.DeleteTag("web/v1.0.0"))
+		p.modules.tag("web/v1.0.0", later)
+
+		_, lock := packageFile(t, archive, "rigger.lock.hcl")
+		archive = rewritePackage(t, archive, "rigger.lock.hcl", []byte(strings.ReplaceAll(string(lock), p.commit.String(), later.String())))
+
+		plan, err = p.plan(RiggerStackRequest{Files: archive})
+		if err == nil {
+			err = plan.Plan.CheckRefused()
+		}
+
+		must.ErrorContains(t, err, "only sources of the kind registry are allowed")
 	})
 
 	t.Run("files of another digest", func(t *testing.T) {
@@ -504,7 +537,7 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		archive := p.pack(webOfAcme(p.modules.url()), nil)
 
 		p.planReady(RiggerStackRequest{Files: archive})
-		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+		p.syncedRegistry("mods", p.modules.url())
 
 		name, data := packageFile(t, archive, "modules/web/web.var.hcl")
 		changed := append(append([]byte{}, data...), []byte("\n# changed\n")...)
@@ -576,7 +609,7 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 			archive := tt.change(t, p, p.pack(webOfAcme(p.modules.url()), nil))
 
 			p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
-			must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+			p.syncedRegistry("mods", p.modules.url())
 			only(p, rigger.SourceGit)
 
 			plan, err := p.plan(RiggerStackRequest{Files: archive})
@@ -597,7 +630,7 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		archive := p.pack(webOfAcme(lib.url()), nil)
 
 		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
-		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": lib.url()}))
+		p.syncedRegistry("mods", lib.url())
 		only(p, rigger.SourceRegistry)
 
 		plan, err := p.plan(RiggerStackRequest{Files: archive})
@@ -613,7 +646,7 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		archive := p.pack(webOfAcme(lib.url()), nil)
 
 		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
-		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": lib.url()}))
+		p.syncedRegistry("mods", lib.url())
 
 		name, data := packageFile(t, archive, libNotes)
 		changed := bytes.Replace(data, []byte("a"), []byte("b"), 1)
@@ -665,7 +698,7 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		other.commit(map[string]string{"README.md": "another history\n"})
 
 		p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
-		must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": other.url()}))
+		p.syncedRegistry("mods", other.url())
 		only(p, rigger.SourceGit)
 
 		plan, err := p.plan(RiggerStackRequest{Files: archive})

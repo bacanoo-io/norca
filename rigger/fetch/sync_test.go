@@ -718,3 +718,32 @@ func TestFetcher_CheckoutMissFailedKept(t *testing.T) {
 		t.Errorf("Checkout() after %s = %v, want it dialled again", missRetry, later)
 	}
 }
+
+// Reaches reads the history of a repository as the fetcher has it: a
+// commit reaches itself and the commits before it, not one after it nor
+// one that is not there.
+func TestFetcher_Reaches(t *testing.T) {
+	t.Parallel()
+
+	dir, first, second := testRepo(t)
+	f := New(t.TempDir())
+
+	for _, tt := range []struct {
+		name, from, commit string
+		expected           bool
+	}{
+		{name: "itself", from: first, commit: first, expected: true},
+		{name: "a commit before", from: second, commit: first, expected: true},
+		{name: "a commit after", from: first, commit: second},
+		{name: "a commit that is not there", from: second, commit: strings.Repeat("1", 40)},
+	} {
+		got, err := f.Reaches(t.Context(), dir, tt.from, tt.commit)
+		if err != nil || got != tt.expected {
+			t.Errorf("Reaches() of %s = %v, %v; want %v", tt.name, got, err, tt.expected)
+		}
+	}
+
+	if got, err := f.Reaches(t.Context(), "registry.invalid/acme/modules", second, first); got || err != nil {
+		t.Errorf("Reaches() without a mirror = %v, %v; want false", got, err)
+	}
+}

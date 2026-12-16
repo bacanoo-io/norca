@@ -672,7 +672,9 @@ func (src *riggerSources) fetchIndex(ctx context.Context, repository, commit str
 // whose refs are gone, so a commit of it is not a version. A tag that is
 // not there, or names another commit, leaves the source of git, as the
 // servers fetch nothing for it but the commit of the last sync of the
-// registry, when their mirror lacks it (mirrorRegistry). The copy is the files of the whole commit,
+// registry, when their mirror lacks it (mirrorRegistry). So does a commit
+// that the commit of that sync does not reach (synced): every server has
+// the same copy, whatever its mirror fetched since. The copy is the files of the whole commit,
 // as a fetch extracts it, read of the objects of git as the module or stack
 // is loaded: its directory and any other it reads (a local child module of
 // ../lib). A copy that does not load as the module or stack has no digest:
@@ -722,7 +724,38 @@ func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) 
 		return nil, nil
 	}
 
+	// What the mirror holds past the last good sync (a version tagged
+	// since, which a fetch of this server took) is no version of the copy:
+	// another server, which has only the sync, would not take it.
+	if synced, err := src.synced(ctx, req.Repository, req.Commit); err != nil || !synced {
+		return nil, err
+	}
+
 	return c, nil
+}
+
+// synced reports whether commit is the commit of the last good sync of a
+// git registry of repository, which the servers recorded, or one before
+// it. The mirror of this server holds that commit after mirrorRegistry.
+func (src *riggerSources) synced(ctx context.Context, repository, commit string) (bool, error) {
+	key := fetch.CanonicalRepository(repository)
+
+	for _, reg := range src.repos[key] {
+		if reg.Status.Commit == "" || fetch.CanonicalRepository(reg.Status.Source) != key {
+			continue
+		}
+
+		in, err := src.registries.fetcher.Reaches(ctx, repository, reg.Status.Commit, commit)
+		if err == nil && !in && src.mirrorRegistry(ctx, repository) {
+			in, err = src.registries.fetcher.Reaches(ctx, repository, reg.Status.Commit, commit)
+		}
+
+		if err != nil || in {
+			return in, err
+		}
+	}
+
+	return false, nil
 }
 
 // mirrorRegistry makes the mirror of this server hold the commit of the

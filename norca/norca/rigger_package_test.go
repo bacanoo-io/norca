@@ -186,6 +186,17 @@ func (p *riggerPackageTest) pack(stack string, more fstest.MapFS) []byte {
 	return pkg.Archive
 }
 
+// syncedRegistry makes the git registry name of the repository source and
+// syncs it: the copy of the servers is the registry at its last sync.
+func (p *riggerPackageTest) syncedRegistry(name, source string) {
+	p.t.Helper()
+
+	must.NoError(p.t, p.r.apply(name, map[string]any{"type": "git", "source": source}))
+
+	_, err := p.r.sync(name)
+	must.NoError(p.t, err)
+}
+
 // plan plans a stack request on the server.
 func (p *riggerPackageTest) plan(req RiggerStackRequest) (*RiggerStackPlanResponse, error) {
 	req.WriteRequest = structs.WriteRequest{Region: "global", Namespace: structs.DefaultNamespace, AuthToken: p.r.token}

@@ -171,6 +171,50 @@ func (f *Fetcher) TaggedFiles(ctx context.Context, repository, tag, commit strin
 	return true, readErr
 }
 
+// Reaches reports whether commit is the commit from or one before it, in a
+// repository as this fetcher already has it, without fetching anything: a
+// version a registry had at the commit of a sync is one whose commit the
+// sync reaches. It is false when the repository or either commit is not
+// there.
+func (f *Fetcher) Reaches(ctx context.Context, repository, from, commit string) (bool, error) {
+	fromHash, err := commitHash(from)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", source.Redact(repository), err)
+	}
+
+	wantHash, err := commitHash(commit)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", source.Redact(repository), err)
+	}
+
+	r, unlock, err := f.openCached(ctx, repository)
+	if err != nil || r == nil {
+		return false, err
+	}
+	defer unlock()
+
+	head, err := r.CommitObject(fromHash)
+	if err != nil {
+		return false, nil //nolint:nilerr // a commit that is not there reaches nothing
+	}
+
+	c, err := r.CommitObject(wantHash)
+	if err != nil {
+		return false, nil //nolint:nilerr // a commit that is not there is reached by nothing
+	}
+
+	if c.Hash == head.Hash {
+		return true, nil
+	}
+
+	in, err := c.IsAncestor(head)
+	if err != nil {
+		return false, fmt.Errorf("%s: the history of %s: %w", source.Redact(repository), from, err)
+	}
+
+	return in, nil
+}
+
 // openCached opens a repository as this fetcher has it, without fetching
 // it: in place on the local file system, else its mirror, under the lock of
 // the mirror, which unlock gives back. It is nil when it is not there, and
