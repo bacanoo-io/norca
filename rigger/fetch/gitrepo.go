@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"testing/fstest"
 	"time"
 
 	git "github.com/go-git/go-git/v5"
@@ -563,6 +565,84 @@ func headCommit(r *git.Repository) (string, error) {
 	}
 
 	return commit.String(), nil
+}
+
+// readTreeDir reads the regular files of the directory dir of the tree of a
+// commit, as writeTree writes them: within the limits given, without a
+// file whose name this machine can't hold, which skip records and a
+// directory that holds one fails on (TreeFS). A directory the tree does
+// not have has no files.
+func readTreeDir(r *git.Repository, commit, dir string, limits Limits, skip *skippedNames) (fs.FS, error) {
+	tree, err := commitDir(r, commit, dir)
+	if err != nil || tree == nil {
+		return fstest.MapFS{}, err
+	}
+
+	files := fstest.MapFS{}
+	budget := &treeBudget{limits: limits}
+
+	err = tree.Files().ForEach(func(file *object.File) error {
+		if file.Mode != filemode.Regular && file.Mode != filemode.Executable {
+			return nil
+		}
+
+		name := path.Join(dir, file.Name)
+
+		if err := budget.file(name, file.Size); err != nil {
+			return err
+		}
+
+		if skip.skip(name) {
+			return nil
+		}
+
+		rd, err := file.Reader()
+		if err != nil {
+			return err
+		}
+
+		data, err := io.ReadAll(budget.reader(name, rd))
+		closeErr := rd.Close()
+
+		if err := cmp.Or(err, closeErr); err != nil {
+			return err
+		}
+
+		files[path.Clean(name)] = &fstest.MapFile{Data: data, Mode: 0o644}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return withSkipped(files, skip.sorted()), nil
+}
+
+// commitDir is the tree of the directory dir of a commit, nil when the
+// commit has no such directory.
+func commitDir(r *git.Repository, commit, dir string) (*object.Tree, error) {
+	h, err := commitHash(commit)
+	if err != nil {
+		return nil, err
+	}
+
+	c, err := r.CommitObject(h)
+	if err != nil {
+		return nil, err
+	}
+
+	tree, err := c.Tree()
+	if err != nil || dir == "." {
+		return tree, err
+	}
+
+	tree, err = tree.Tree(dir)
+	if errors.Is(err, object.ErrDirectoryNotFound) {
+		return nil, nil
+	}
+
+	return tree, err
 }
 
 // writeTree writes the regular files of the tree of a commit into dir,

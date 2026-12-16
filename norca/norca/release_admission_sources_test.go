@@ -25,8 +25,10 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	rigger "github.com/bacanoo-io/norca/rigger"
+	"github.com/bacanoo-io/norca/rigger/fetch"
 	"github.com/bacanoo-io/norca/rigger/index"
 	"github.com/bacanoo-io/norca/rigger/sign"
+	"github.com/bacanoo-io/norca/rigger/source"
 )
 
 // upsertAdmission writes an admission policy of one rule on the releases
@@ -396,6 +398,49 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		must.ErrorContains(t, err, "module web: the files of acme/web 1.0.0 differ from the registry's copy at "+p.commit.String())
 	})
 
+	// The tag of the version names the commit of the copy, or the source
+	// is of git: the mirror has every ref and keeps objects, and a commit
+	// of it is not a version.
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, p *riggerPackageTest, archive []byte) []byte
+	}{
+		{name: "a commit of a branch", change: func(t *testing.T, p *riggerPackageTest, archive []byte) []byte {
+			// The same module at a commit no tag names.
+			branch := p.modules.commit(map[string]string{"README.md": "a branch\n"})
+			_, lock := packageFile(t, archive, "rigger.lock.hcl")
+
+			return rewritePackage(t, archive, "rigger.lock.hcl", []byte(strings.ReplaceAll(string(lock), p.commit.String(), branch.String())))
+		}},
+		{name: "a withdrawn tag", change: func(t *testing.T, p *riggerPackageTest, archive []byte) []byte {
+			must.NoError(t, p.modules.r.DeleteTag("web/v1.0.0"))
+
+			return archive
+		}},
+		{name: "a moved tag", change: func(t *testing.T, p *riggerPackageTest, archive []byte) []byte {
+			moved := p.modules.commit(map[string]string{"README.md": "moved\n"})
+			must.NoError(t, p.modules.r.DeleteTag("web/v1.0.0"))
+			p.modules.tag("web/v1.0.0", moved)
+
+			return archive
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ci.Parallel(t)
+
+			p := newRiggerPackageTest(t)
+			archive := tt.change(t, p, p.pack(webOfAcme(p.modules.url()), nil))
+
+			p.planReady(RiggerStackRequest{Files: p.pack(redisStack, nil)})
+			must.NoError(t, p.r.apply("mods", map[string]any{"type": "git", "source": p.modules.url()}))
+			only(p, rigger.SourceGit)
+
+			plan, err := p.plan(RiggerStackRequest{Files: archive})
+			must.NoError(t, err)
+			must.NoError(t, plan.Plan.CheckRefused())
+		})
+	}
+
 	t.Run("the copy lacks the commit", func(t *testing.T) {
 		ci.Parallel(t)
 
@@ -424,4 +469,34 @@ func TestRiggerPackage_RegistryCopy(t *testing.T) {
 		must.NoError(t, err)
 		must.NoError(t, plan.Plan.CheckRefused())
 	})
+}
+
+// A request checks at most riggerMaxCopyChecks sources by the copy of the
+// servers: a source past it is of git, and the request is told of the cap
+// once.
+func TestRiggerSources_CopyCheckCap(t *testing.T) {
+	ci.Parallel(t)
+
+	const repository = "example.com/acme/modules"
+
+	src := &riggerSources{
+		repos:      map[string][]*RiggerRegistry{fetch.CanonicalRepository(repository): {{}}},
+		copyChecks: riggerMaxCopyChecks,
+	}
+
+	req := source.Request{
+		Kind: source.KindGit, Source: "acme/web", Repository: repository, Path: "modules/web", TagPrefix: "web/v",
+		Version: "1.0.0", Commit: "0123456789abcdef0123456789abcdef01234567",
+	}
+
+	for range 2 {
+		trust, err := src.PackageTrust(t.Context(), req)
+		must.NoError(t, err)
+		must.False(t, trust.Registry)
+		must.Nil(t, trust.Copy)
+	}
+
+	warnings := src.sourceWarnings()
+	must.Len(t, 1, warnings)
+	must.StrContains(t, warnings[0], "at most 64 sources of git registries")
 }

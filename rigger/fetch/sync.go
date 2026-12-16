@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -84,7 +85,7 @@ func (f *Fetcher) Checkout(ctx context.Context, repository, commit string) (stri
 // repository, or from a repository on the local file system in place, when
 // it has the commit. ok is false when none has it, and for an address no
 // fetch takes.
-func (f *Fetcher) CachedCheckout(repository, commit string) (dir string, ok bool, err error) {
+func (f *Fetcher) CachedCheckout(ctx context.Context, repository, commit string) (dir string, ok bool, err error) {
 	if _, err := commitHash(commit); err != nil {
 		return "", false, fmt.Errorf("%s: %w", source.Redact(repository), err)
 	}
@@ -94,8 +95,13 @@ func (f *Fetcher) CachedCheckout(repository, commit string) (dir string, ok bool
 		return tree, true, nil
 	}
 
-	r, ok := f.openWith(repository, commit)
-	if !ok {
+	r, unlock, err := f.openCached(ctx, repository)
+	if err != nil || r == nil {
+		return "", false, err
+	}
+	defer unlock()
+
+	if !hasCommit(r, commit) {
 		return "", false, nil
 	}
 
@@ -106,25 +112,82 @@ func (f *Fetcher) CachedCheckout(repository, commit string) (dir string, ok bool
 	return tree, true, nil
 }
 
-// openWith opens a repository that has the commit without fetching it: in
-// place on the local file system, else its mirror. ok is false when neither
-// is there or has the commit, and for an address no fetch takes.
-func (f *Fetcher) openWith(repository, commit string) (*git.Repository, bool) {
-	dir, ok := localPath(repository)
-	if !ok {
-		if _, err := remoteURL(repository); err != nil {
-			return nil, false
+// TaggedFiles returns the files of the directory dir of a commit of a
+// repository as this fetcher already has the repository, without fetching
+// anything, when its tag names that commit: the commit a fetch of the
+// version by its tag takes (gitFetch). ok is false when the repository is
+// not there, has no such tag, or the tag names another commit.
+//
+// Only the files of dir are read, from the objects of git, as an extract
+// of the commit writes them (writeTree): regular files, within the limits
+// of the fetcher, without the names this machine can't hold, which a
+// directory that holds one fails on (TreeFS). Their names are those of the
+// repository, dir included.
+func (f *Fetcher) TaggedFiles(ctx context.Context, repository, tag, commit, dir string) (_ fs.FS, ok bool, err error) {
+	if _, err := commitHash(commit); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", source.Redact(repository), err)
+	}
+
+	if dir, err = treePath(dir); err != nil {
+		return nil, false, err
+	}
+
+	r, unlock, err := f.openCached(ctx, repository)
+	if err != nil || r == nil {
+		return nil, false, err
+	}
+	defer unlock()
+
+	at, err := tagCommit(r, tag)
+	if errors.Is(err, errNoTag) || err == nil && at != commit {
+		return nil, false, nil
+	}
+
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: the tag %s: %w", source.Redact(repository), tag, err)
+	}
+
+	files, err := readTreeDir(r, commit, dir, f.limits, &skippedNames{windows: f.windowsNames})
+	if err != nil {
+		return nil, false, fmt.Errorf("%s %s: %w", source.Redact(repository), tag, err)
+	}
+
+	return files, true, nil
+}
+
+// openCached opens a repository as this fetcher has it, without fetching
+// it: in place on the local file system, else its mirror, under the lock of
+// the mirror, which unlock gives back. It is nil when it is not there, and
+// for an address no fetch takes.
+func (f *Fetcher) openCached(ctx context.Context, repository string) (_ *git.Repository, unlock func(), err error) {
+	if dir, ok := localPath(repository); ok {
+		r, err := git.PlainOpen(dir)
+		if err != nil {
+			return nil, nil, nil //nolint:nilerr // a repository that is not there has nothing
 		}
 
-		dir = f.mirrorDir(repository)
+		return r, func() {}, nil
+	}
+
+	if _, err := remoteURL(repository); err != nil {
+		return nil, nil, nil //nolint:nilerr // an address no fetch takes has nothing
+	}
+
+	dir := f.mirrorDir(repository)
+
+	unlock, err = f.repos.lock(ctx, dir)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	r, err := git.PlainOpen(dir)
-	if err != nil || !hasCommit(r, commit) {
-		return nil, false
+	if err != nil {
+		unlock()
+
+		return nil, nil, nil //nolint:nilerr // a mirror that is not there has nothing
 	}
 
-	return r, true
+	return r, unlock, nil
 }
 
 // TagsAt lists the tags that start with prefix and name the commit or one

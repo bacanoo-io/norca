@@ -210,7 +210,7 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 	ctx, cancel := context.WithTimeout(context.Background(), riggerInstallTimeout)
 	defer cancel()
 
-	eng, s, values, err := r.srv.riggerStack(ctx, args, acl.ObjectCapabilityRead, r.ctx)
+	eng, s, values, warnings, err := r.srv.riggerStack(ctx, args, acl.ObjectCapabilityRead, r.ctx)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (r *Rigger) StackPlan(args *RiggerStackRequest, reply *RiggerStackPlanRespo
 		return riggerDiagsError(diags)
 	}
 
-	reply.Plan, reply.Warnings = plan, diagWarnings(diags)
+	reply.Plan, reply.Warnings = plan, append(warnings, diagWarnings(diags)...)
 	reply.Index = max(1, r.srv.raft.AppliedIndex())
 
 	return nil
@@ -245,7 +245,7 @@ func (r *Rigger) StackStatus(args *RiggerStackRequest, reply *RiggerStackStatusR
 	ctx, cancel := context.WithTimeout(context.Background(), riggerInstallTimeout)
 	defer cancel()
 
-	eng, s, _, err := r.srv.riggerStack(ctx, args, acl.ObjectCapabilityRead, r.ctx)
+	eng, s, _, _, err := r.srv.riggerStack(ctx, args, acl.ObjectCapabilityRead, r.ctx)
 	if err != nil {
 		return err
 	}
@@ -433,12 +433,13 @@ func (s *Server) authorizeRiggerStack(args *RiggerStackRequest, capability strin
 // records is checked (rigger.Engine.LoadPackage), and the sources as
 // checked go to the admission of the releases. The stack is in the
 // namespace of the request and of the region of these servers: one that
-// names no region is of it.
+// names no region is of it. warnings are what the servers tell of the
+// sources of the stack.
 func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capability string, rpcCtx *RPCContext,
-	opts ...rigger.Option) (*rigger.Engine, *rigger.Stack, rigger.Values, error) {
+	opts ...rigger.Option) (*rigger.Engine, *rigger.Stack, rigger.Values, []string, error) {
 
 	if err := s.authorizeRiggerStack(args, capability); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	namespace := args.RequestNamespace()
@@ -446,7 +447,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 	src, err := s.newRiggerSources(args)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	// A stack that names no region is of the region of these servers.
@@ -455,7 +456,7 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 	eng, err := s.riggerServerEngine(h, rpcCtx, src, opts...)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	var (
@@ -465,13 +466,13 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 	origin, err := args.Origin.checked(local)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	if local {
 		st, diags = eng.LoadPackage(ctx, args.Files)
 		if rigger.IsNotPackage(diags) {
-			return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", errRiggerNotPackage)
+			return nil, nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "%s", errRiggerNotPackage)
 		}
 
 		if st != nil && origin != nil {
@@ -484,14 +485,14 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 
 	if diags.HasErrors() {
 		if err := src.refusal(); err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 
-		return nil, nil, nil, riggerDiagsError(diags)
+		return nil, nil, nil, nil, riggerDiagsError(diags)
 	}
 
 	if st.Namespace() != namespace {
-		return nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
+		return nil, nil, nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest,
 			"the stack %s is of the namespace %q: send the request in that namespace", st.Name(), st.Namespace())
 	}
 
@@ -499,19 +500,19 @@ func (s *Server) riggerStack(ctx context.Context, args *RiggerStackRequest, capa
 	// the error of every request for another region: every region is its
 	// own cluster, and rigger.region would not be true here.
 	if st.Region() != s.Region() {
-		return nil, nil, nil, structs.NewErrRegionNotServed(st.Region())
+		return nil, nil, nil, nil, structs.NewErrRegionNotServed(st.Region())
 	}
 
 	var values rigger.Values
 	if values, err = riggerValues(args.Values, args.ValuesJSON); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 
 	// Never nil: a stack the server rendered has its sources, none for one
 	// of plain files only.
 	h.sources = append([]rigger.CheckedSource{}, st.CheckedSources()...)
 
-	return eng, st, values, nil
+	return eng, st, values, src.sourceWarnings(), nil
 }
 
 // errRiggerNotPackage is the refusal of a stack sent as files that are not
@@ -555,9 +556,13 @@ func (s *Server) startRiggerOperation(args *RiggerStackRequest, action string, r
 	planCtx, cancelPlan := context.WithTimeout(context.Background(), riggerInstallTimeout)
 	defer cancelPlan()
 
-	eng, st, values, err := s.riggerStack(planCtx, args, acl.ObjectCapabilityWrite, rpcCtx, rigger.WithLogger(logger))
+	eng, st, values, warnings, err := s.riggerStack(planCtx, args, acl.ObjectCapabilityWrite, rpcCtx, rigger.WithLogger(logger))
 	if err != nil {
 		return nil, err
+	}
+
+	for _, w := range warnings {
+		logger.Warn(w)
 	}
 
 	// The engine and its process of the evaluations go to the goroutine of

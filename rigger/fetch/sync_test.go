@@ -6,6 +6,8 @@ package fetch
 import (
 	"context"
 	"errors"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,7 +211,7 @@ func TestFetcher_CachedCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, ok, err := f.CachedCheckout(remote, first); !ok || err != nil || got != tree {
+	if got, ok, err := f.CachedCheckout(t.Context(), remote, first); !ok || err != nil || got != tree {
 		t.Errorf("CachedCheckout() of the tree extracted = %q, %v, %v; want %q", got, ok, err, tree)
 	}
 }
@@ -219,7 +221,7 @@ func TestFetcher_CachedCheckout(t *testing.T) {
 func checkCachedMirror(t *testing.T, f *Fetcher, src, remote, first string) string {
 	t.Helper()
 
-	if dir, ok, err := f.CachedCheckout(remote, first); ok || err != nil {
+	if dir, ok, err := f.CachedCheckout(t.Context(), remote, first); ok || err != nil {
 		t.Fatalf("CachedCheckout() without a mirror = %q, %v, %v; want nothing", dir, ok, err)
 	}
 
@@ -231,7 +233,7 @@ func checkCachedMirror(t *testing.T, f *Fetcher, src, remote, first string) stri
 		t.Fatal(err)
 	}
 
-	tree, ok, err := f.CachedCheckout(remote, first)
+	tree, ok, err := f.CachedCheckout(t.Context(), remote, first)
 	if !ok || err != nil {
 		t.Fatalf("CachedCheckout() of a commit of the mirror = %v, %v", ok, err)
 	}
@@ -241,7 +243,7 @@ func checkCachedMirror(t *testing.T, f *Fetcher, src, remote, first string) stri
 	}
 
 	later := commitTo(t, src, "1.2.0", "web/v1.2.0")
-	if _, ok, err := f.CachedCheckout(remote, later); ok || err != nil {
+	if _, ok, err := f.CachedCheckout(t.Context(), remote, later); ok || err != nil {
 		t.Errorf("CachedCheckout() of a commit the mirror lacks = %v, %v; want nothing", ok, err)
 	}
 
@@ -264,9 +266,113 @@ func TestFetcher_CachedCheckoutLocal(t *testing.T) {
 	src, _, second := testRepo(t)
 	f := New(t.TempDir())
 
-	if _, ok, err := f.CachedCheckout(src, second); !ok || err != nil {
+	if _, ok, err := f.CachedCheckout(t.Context(), src, second); !ok || err != nil {
 		t.Errorf("CachedCheckout() of a repository on the local file system = %v, %v", ok, err)
 	}
+}
+
+// TaggedFiles reads the files of a directory of a commit only when the tag
+// names that commit, and reads them as an extract of the commit has them.
+func TestFetcher_TaggedFiles(t *testing.T) {
+	t.Parallel()
+
+	dir, first, second := testRepo(t)
+	f := New(t.TempDir())
+	ctx := t.Context()
+
+	files, ok, err := f.TaggedFiles(ctx, dir, "web/v1.1.0", second, webPath)
+	if !ok || err != nil {
+		t.Fatalf("TaggedFiles() of the commit of the tag = %v, %v", ok, err)
+	}
+
+	tree, err := f.Checkout(ctx, dir, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := treeFiles(t, files, webPath), treeFiles(t, TreeFS(tree), webPath); !maps.Equal(got, want) {
+		t.Errorf("TaggedFiles() = %v, the extract of the commit has %v", got, want)
+	}
+
+	for _, tt := range []struct{ name, tag, commit string }{
+		{name: "another commit", tag: webTag, commit: second},
+		{name: "no such tag", tag: "web/v9.9.9", commit: first},
+	} {
+		if _, ok, err := f.TaggedFiles(ctx, dir, tt.tag, tt.commit, webPath); ok || err != nil {
+			t.Errorf("TaggedFiles() of %s = %v, %v; want nothing", tt.name, ok, err)
+		}
+	}
+
+	const remote = "registry.invalid/acme/modules"
+
+	if _, ok, err := f.TaggedFiles(ctx, remote, webTag, first, webPath); ok || err != nil {
+		t.Errorf("TaggedFiles() without a mirror = %v, %v; want nothing", ok, err)
+	}
+
+	if _, err := os.Stat(f.mirrorDir(remote)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("TaggedFiles() made a mirror: %v", err)
+	}
+}
+
+// TaggedFiles leaves out the names this machine can't hold, as an extract
+// does: the directory that holds one fails on it.
+func TestFetcher_TaggedFilesSkipped(t *testing.T) {
+	t.Parallel()
+
+	repo := repoOnDisk(t, map[string]string{
+		webMetadata:                emptyModule,
+		"modules/web/files/aux":    "device\n",
+		"modules/web/files/app.ok": "a\n",
+	}, webTag)
+
+	r, err := git.PlainOpen(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	commit, err := tagCommit(r, webTag)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := New(t.TempDir())
+	f.windowsNames = true
+
+	files, ok, err := f.TaggedFiles(t.Context(), repo, webTag, commit, webPath)
+	if !ok || err != nil {
+		t.Fatalf("TaggedFiles() = %v, %v", ok, err)
+	}
+
+	if _, err := fs.ReadDir(files, "modules/web/files"); !errors.Is(err, ErrNameNotHeld) {
+		t.Errorf("ReadDir() of the directory of the name = %v, want ErrNameNotHeld", err)
+	}
+
+	if _, err := fs.ReadFile(files, webMetadata); err != nil {
+		t.Errorf("ReadFile() of the metadata = %v", err)
+	}
+}
+
+// treeFiles are the files under dir of a tree and their content.
+func treeFiles(t *testing.T, fsys fs.FS, dir string) map[string]string {
+	t.Helper()
+
+	out := map[string]string{}
+
+	err := fs.WalkDir(fsys, dir, func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+
+		data, err := fs.ReadFile(fsys, name)
+		out[name] = string(data)
+
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return out
 }
 
 // commitTo commits a new version of modules/web to the repository in dir

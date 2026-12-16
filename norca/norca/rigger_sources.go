@@ -72,7 +72,20 @@ type riggerSources struct {
 	// whatever the caller may read; empty until read, and while this server
 	// does not have it.
 	indexDir string
+	// copyEngine computes the digests of the copies of the request
+	// (registryCopy); nil until the first.
+	copyEngine *rigger.Engine
+	// copyChecks counts the copies the request checked, at most
+	// riggerMaxCopyChecks.
+	copyChecks int
+	// warnings are what the request is told of its sources.
+	warnings []string
 }
+
+// riggerMaxCopyChecks bounds the sources of git registries without trusted
+// keys one request checks by the copy of the servers: a check reads the
+// files of a commit and digests them. A source past it is of git.
+const riggerMaxCopyChecks = 64
 
 var (
 	_ source.Fetcher      = (*riggerSources)(nil)
@@ -591,7 +604,7 @@ func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) 
 	case source.KindGit:
 		return src.gitPackageTrust(ctx, req)
 	case source.KindGlobal:
-		listing, err := src.packageListing(req)
+		listing, err := src.packageListing(ctx, req)
 
 		return rigger.SourceTrust{Listing: listing, Registry: true}, err
 	default:
@@ -601,10 +614,10 @@ func (src *riggerSources) PackageTrust(ctx context.Context, req source.Request) 
 
 // gitPackageTrust is what the servers ask of a source of a package of a git
 // repository. One of a registered repository without trusted keys is of a
-// registry only by the copy of the servers: the tree of the commit the
-// lock file records, as their cache or mirror of the repository has it,
-// which the files of the package must match. They fetch nothing for it: a
-// commit they don't have leaves the source of git.
+// registry only by the copy of the servers (registryCopy): the files of the
+// commit the tag of the version names, as their mirror of the repository
+// has them, which the files of the package must match. They fetch nothing
+// for it: a version they don't have so leaves the source of git.
 func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Request) (rigger.SourceTrust, error) {
 	t := rigger.SourceTrust{TrustedKeys: src.trustedKeys(req.Repository)}
 
@@ -628,31 +641,72 @@ func (src *riggerSources) gitPackageTrust(ctx context.Context, req source.Reques
 }
 
 // registryCopy is the copy the servers have of a source of a git registry
-// at the commit the lock file records, nil when they don't have the
-// commit. A copy that does not load as the module or stack has no digest:
-// no files match it.
+// at the commit the lock file records, nil when they have none to check it
+// by. The commit is the version only when the tag of the version names it
+// now, as a fetch of the version by its name takes it (and refuses another
+// commit): the mirror has every ref of the repository, and keeps objects
+// whose refs are gone, so a commit of it is not a version. A tag that is
+// not there, or names another commit, leaves the source of git, as the
+// servers fetch nothing for it. Only the directory of the source is read,
+// of the objects of git, as a fetch extracts it. A copy that does not load
+// as the module or stack has no digest: no files match it.
 func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) (*rigger.SourceCopy, error) {
-	if req.Commit == "" {
+	if req.Commit == "" || req.Version == "" {
 		return nil, nil
 	}
 
-	dir, ok, err := src.registries.fetcher.CachedCheckout(req.Repository, req.Commit)
+	if !src.takeCopyCheck() {
+		return nil, nil
+	}
+
+	files, ok, err := src.registries.fetcher.TaggedFiles(ctx, req.Repository, req.TagPrefix+req.Version, req.Commit, req.Path)
 	if err != nil || !ok {
 		return nil, err
 	}
 
-	eng, err := src.registries.srv.riggerFetchEngine(src.registries.fetcher)
-	if err != nil {
-		return nil, err
+	if src.copyEngine == nil {
+		if src.copyEngine, err = src.registries.srv.riggerFetchEngine(src.registries.fetcher); err != nil {
+			return nil, err
+		}
 	}
 
 	c := &rigger.SourceCopy{Commit: req.Commit}
 
-	if digest, err := eng.SourcedDigest(ctx, os.DirFS(dir), rigger.SourcedModule{Path: req.Path, Stack: req.Stack}); err == nil {
+	if digest, err := src.copyEngine.SourcedDigest(ctx, files, rigger.SourcedModule{Path: req.Path, Stack: req.Stack}); err == nil {
 		c.Digest = digest
 	}
 
 	return c, nil
+}
+
+// takeCopyCheck counts a check of a copy; false past riggerMaxCopyChecks,
+// which the request is told of once.
+func (src *riggerSources) takeCopyCheck() bool {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+
+	if src.copyChecks == riggerMaxCopyChecks {
+		src.copyChecks++
+		src.warnings = append(src.warnings, fmt.Sprintf(
+			"the servers check at most %d sources of git registries without trusted keys by their copy in one request: the others are of the kind git",
+			riggerMaxCopyChecks))
+	}
+
+	if src.copyChecks > riggerMaxCopyChecks {
+		return false
+	}
+
+	src.copyChecks++
+
+	return true
+}
+
+// sourceWarnings are what the request is told of its sources.
+func (src *riggerSources) sourceWarnings() []string {
+	src.mu.Lock()
+	defer src.mu.Unlock()
+
+	return slices.Clone(src.warnings)
 }
 
 // packageListing is the listing of the global registry for a source of a
@@ -669,8 +723,8 @@ func (src *riggerSources) registryCopy(ctx context.Context, req source.Request) 
 // namespace) is checked here for such a caller; a signature of a key of the
 // namespace the engine checks with an error that names only the source and
 // version.
-func (src *riggerSources) packageListing(req source.Request) (*source.Listing, error) {
-	listing, refusal, err := src.globalListing(req)
+func (src *riggerSources) packageListing(ctx context.Context, req source.Request) (*source.Listing, error) {
+	listing, refusal, err := src.globalListing(ctx, req)
 
 	if src.mayReadRegistries() {
 		if refusal != nil {
@@ -717,8 +771,8 @@ func checkListingKeys(l *source.Listing) error {
 // one it blocks, with the reason of the index, and of any version while
 // this server does not have the index: what it can't check, it does not
 // take.
-func (src *riggerSources) globalListing(req source.Request) (listing *source.Listing, refusal, err error) {
-	dir, err := src.readIndex()
+func (src *riggerSources) globalListing(ctx context.Context, req source.Request) (listing *source.Listing, refusal, err error) {
+	dir, err := src.readIndex(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -786,7 +840,7 @@ var errRiggerIndexNotSynced = structs.NewErrRPCCodedf(http.StatusServiceUnavaila
 // last good sync as this server has it, empty without one: the tree in its
 // cache, or extracted from the mirror its sync fetched. A package never
 // makes the servers fetch.
-func (src *riggerSources) readIndex() (string, error) {
+func (src *riggerSources) readIndex(ctx context.Context) (string, error) {
 	src.mu.Lock()
 	dir := src.indexDir
 	src.mu.Unlock()
@@ -799,7 +853,7 @@ func (src *riggerSources) readIndex() (string, error) {
 		return src.globalDir, nil
 	}
 
-	dir, ok, err := src.registries.fetcher.CachedCheckout(src.global.Status.Source, src.global.Status.Commit)
+	dir, ok, err := src.registries.fetcher.CachedCheckout(ctx, src.global.Status.Source, src.global.Status.Commit)
 	if err != nil || !ok {
 		return "", err
 	}

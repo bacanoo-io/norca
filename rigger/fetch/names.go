@@ -202,13 +202,19 @@ func TreeFS(dir string) fs.FS {
 
 // treeFS returns the files of the tree in dir with its record.
 func treeFS(dir string, rec treeRecord) fs.FS {
-	if len(rec.Skipped) == 0 {
-		return os.DirFS(dir)
+	return withSkipped(os.DirFS(dir), rec.Skipped)
+}
+
+// withSkipped returns the files of a tree written without the names
+// skipped (treeRecord.Skipped).
+func withSkipped(fsys fs.FS, skipped []string) fs.FS {
+	if len(skipped) == 0 {
+		return fsys
 	}
 
-	s := skippedFS{FS: os.DirFS(dir), names: map[string]bool{}, dirs: map[string]string{}}
+	s := skippedFS{FS: fsys, names: map[string]bool{}, dirs: map[string]string{}}
 
-	for _, name := range rec.Skipped {
+	for _, name := range skipped {
 		s.names[name] = true
 		if _, ok := s.dirs[path.Dir(name)]; !ok {
 			s.dirs[path.Dir(name)] = name
