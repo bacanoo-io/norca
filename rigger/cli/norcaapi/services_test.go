@@ -4,6 +4,7 @@
 package norcaapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,46 @@ import (
 
 	"github.com/bacanoo-io/norca/rigger/host"
 )
+
+// apiServiceSource is a ServiceSource over the HTTP API, as a server reads
+// its own endpoints: the tests serve the cluster with httptest.
+type apiServiceSource struct {
+	client *api.Client
+}
+
+func (s apiServiceSource) ServiceJobIDs(ctx context.Context, namespace, name string) ([]string, error) {
+	regs, _, err := s.client.Services().Get(name, query(ctx, namespace))
+	if err != nil {
+		return nil, notFound(err)
+	}
+
+	ids := make([]string, 0, len(regs))
+
+	for _, reg := range regs {
+		if reg != nil {
+			ids = append(ids, reg.JobID)
+		}
+	}
+
+	return ids, nil
+}
+
+func (s apiServiceSource) Releases(ctx context.Context, namespace string) ([]*api.Release, error) {
+	rels, _, err := s.client.Releases().List(query(ctx, namespace))
+
+	return rels, notFound(err)
+}
+
+func (s apiServiceSource) Revision(ctx context.Context, namespace, name string, n uint64) (*api.ReleaseRevision, error) {
+	rev, _, err := s.client.Releases().Revision(name, n, query(ctx, namespace))
+
+	return rev, notFound(err)
+}
+
+// newServiceInspector returns an inspector over the cluster of client.
+func newServiceInspector(client *api.Client) *ServiceInspector {
+	return NewServiceInspectorFrom(apiServiceSource{client: client})
+}
 
 // cacheName is the release and the job of the tests.
 const cacheName = "cache"
@@ -121,7 +162,7 @@ func TestServiceInspector_ServiceOwners(t *testing.T) {
 		}
 	})
 
-	insp := NewServiceInspector(client)
+	insp := newServiceInspector(client)
 
 	for range 2 {
 		got, err := insp.ServiceOwners(t.Context(), "shop", "b")
@@ -161,7 +202,7 @@ func TestServiceInspector_ServiceOwnersErrors(t *testing.T) {
 		http.NotFound(w, r)
 	})
 
-	insp := NewServiceInspector(client)
+	insp := newServiceInspector(client)
 
 	owners, err := insp.ServiceOwners(t.Context(), "shop", "none")
 	if err != nil || len(owners) != 0 {
@@ -190,7 +231,7 @@ func TestServiceInspector_ServiceOwnersEmptyCatalog(t *testing.T) {
 		http.NotFound(w, r)
 	})
 
-	owners, err := NewServiceInspector(client).ServiceOwners(t.Context(), "shop", "new")
+	owners, err := newServiceInspector(client).ServiceOwners(t.Context(), "shop", "new")
 	if err != nil || len(owners) != 0 {
 		t.Errorf("owners %v, error %v, want none and nil", owners, err)
 	}

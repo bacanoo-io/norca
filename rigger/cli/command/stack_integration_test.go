@@ -99,22 +99,22 @@ func TestIntegration_Stack(t *testing.T) {
 	})
 
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
-	riggerRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
-	riggerRun(t, exitChanges, []string{"+ config", "+ worker", "+ cache", "redis 0.4.3", "install", "secret riggerit/app", "create", "generate cache, config-token"}, "stack", "plan", dir)
-	riggerRun(t, exitOK, []string{"install default/config: done", "install default/worker: done", "install default/cache: done"}, "stack", "apply", dir)
-	riggerRun(t, exitOK, []string{"= config", "= worker", "= cache", "nothing to do"}, "stack", "plan", dir)
+	clusterRun(t, exitOK, []string{wroteLock}, "stack", "sync", dir)
+	clusterRun(t, exitChanges, []string{"+ config", "+ worker", "+ cache", "redis 0.4.3", "install", "secret riggerit/app", "create", "generate cache, config-token"}, "stack", "plan", dir)
+	clusterRun(t, exitOK, []string{"install default/config: done", "install default/worker: done", "install default/cache: done"}, "stack", "apply", dir)
+	clusterRun(t, exitOK, []string{"= config", "= worker", "= cache", "nothing to do"}, "stack", "plan", dir)
 	checkCluster(t, client)
-	riggerRun(t, exitChanges, []string{"~ config", "upgrade", "= worker"}, "stack", "plan", dir, "-var", "greeting=hi")
-	riggerRun(t, exitOK, []string{"config", "worker", "in sync"}, "stack", "status", dir)
+	clusterRun(t, exitChanges, []string{"~ config", "upgrade", "= worker"}, "stack", "plan", dir, "-var", "greeting=hi")
+	clusterRun(t, exitOK, []string{"config", "worker", "in sync"}, "stack", "status", dir)
 	prune(t, dir)
 
 	// One release without a stack.
 	module := filepath.Join(dir, "modules", "config")
-	riggerRun(t, exitOK, []string{"install default/solo: revision 1"}, "install", module, "-name", "solo", "-var", "greeting=x", "-var", "token=y")
-	riggerRun(t, exitOK, []string{"default/solo is unchanged"}, "install", module, "-name", "solo", "-var", "greeting=x", "-var", "token=y")
-	riggerRun(t, exitOK, []string{"solo", "config 1.0.0", "-"}, "release", "list")
-	riggerRun(t, exitOK, []string{"solo"}, "release", "history", "solo")
-	riggerRun(t, exitOK, []string{"uninstalled default/solo"}, "release", "uninstall", "solo")
+	clusterRun(t, exitOK, []string{"install default/solo: revision 1"}, "install", module, "-name", "solo", "-var", "greeting=x", "-var", "token=y")
+	clusterRun(t, exitOK, []string{"default/solo is unchanged"}, "install", module, "-name", "solo", "-var", "greeting=x", "-var", "token=y")
+	clusterRun(t, exitOK, []string{"solo", "config 1.0.0", "-"}, "release", "list")
+	clusterRun(t, exitOK, []string{"solo"}, "release", "history", "solo")
+	clusterRun(t, exitOK, []string{"uninstalled default/solo"}, "release", "uninstall", "solo")
 }
 
 // ownedByStack says whether the owner of a revision is the stack of that
@@ -180,7 +180,7 @@ func prune(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 
-	riggerRun(t, exitChanges, []string{"- worker", "remove (with --prune)", "+ worker2"}, "stack", "plan", dir)
-	riggerRun(t, exitOK, []string{"remove default/worker: done"}, "stack", "apply", dir, "-prune")
-	riggerRun(t, exitOK, []string{"remove default/"}, "stack", "destroy", dir)
+	clusterRun(t, exitChanges, []string{"- worker", "remove (with --prune)", "+ worker2"}, "stack", "plan", dir)
+	clusterRun(t, exitOK, []string{"remove default/worker: done"}, "stack", "apply", dir, "-prune")
+	clusterRun(t, exitOK, []string{"remove default/"}, "stack", "destroy", dir)
 }

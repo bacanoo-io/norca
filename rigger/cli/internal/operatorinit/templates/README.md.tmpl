@@ -50,7 +50,7 @@ servers reject a change that would make stored objects invalid.
 ```shell
 go build -o /usr/local/bin/<% .Name %> .       # on every node, or build an image
 rigger module validate ./module/<% .Name %>
-rigger install ./module/<% .Name %> -name <% .Name %>
+norca rigger install ./module/<% .Name %> -name <% .Name %>
 ```
 
 `norca rigger` runs the same commands as `rigger`.

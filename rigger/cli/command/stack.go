@@ -5,7 +5,6 @@ package command
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,9 +44,8 @@ type stackFlags struct {
 	adopt   bool
 	upgrade bool
 	region  string
-	// server sends the command to the servers; namespace is the namespace
-	// of a published stack there (a stack in a directory names its own).
-	server    bool
+	// namespace is the namespace of a published stack on the servers (a
+	// stack in a directory names its own).
 	namespace string
 }
 
@@ -69,7 +67,6 @@ const (
 	regionFlag    = "region"
 	namespaceFlag = "namespace"
 	versionFlag   = "version"
-	serverFlag    = "server"
 	adoptFlag     = "adopt"
 	keyFlag       = "key"
 	pruneFlag     = "prune"
@@ -145,53 +142,54 @@ known here, and a generated value is a random one, so a plan can differ.`,
 	{
 		use:   "plan [dir|source]",
 		short: "Show what an apply would change",
-		long: `Plan a stack against its cluster: the releases an apply installs, upgrades,
-keeps or removes, with the changes of their resources. The command exits
-with 2 when the plan has changes, with 0 when it has none; a release to
-remove is a change only with --prune.
+		long: `Send a stack to the servers of its cluster, which plan it: the releases an
+apply installs, upgrades, keeps or removes, with the changes of their
+resources. A stack in a directory is packed with every source it uses, as
+stack render packs it; a published stack the servers fetch from the
+registries they synced. The command exits with 2 when the plan has changes,
+with 0 when it has none; a release to remove is a change only with --prune.
 
 The stack is of the region its rigger block names, else of the region the
 command talks to: --region, else NORCA_REGION, else the region of the agent.
 The values of regions/<region>.vars.hcl of the stack go under those of
 --values and --var; the plan names the file (Region values:).`,
-		example: `  rigger stack plan --values values/prod.vars.hcl
-  rigger stack plan acme/data-platform --version "~> 1.2" --values my.vars.hcl --json
-  rigger stack plan --server`,
-		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, serverFlag, namespaceFlag},
+		example: `  norca rigger stack plan --values values/prod.vars.hcl
+  norca rigger stack plan acme/data-platform --version "~> 1.2" --values my.vars.hcl --json`,
+		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "apply [dir|source]",
 		short: "Plan a stack and apply it, release after release",
-		long: `Plan a stack and apply the plan, release after release. --prune uninstalls
-the releases the stack owns and no longer has; --adopt takes over releases
-another package manager applied or another stack owns.
-
-With --server the servers apply it as an operation, whose log the command
-follows: Ctrl-C cancels the operation before its next release; a second
-Ctrl-C leaves it running (rigger operation follow).`,
-		example: `  rigger stack apply --values values/prod.vars.hcl
-  rigger stack apply stacks/platform -f values/prod.vars.hcl --var replicas=3 --prune
-  rigger stack apply acme/data-platform --version "~> 1.2" --server --namespace data`,
-		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, serverFlag, namespaceFlag},
+		long: `Send a stack to the servers of its cluster, which plan it and apply the plan,
+release after release, as an operation whose log the command follows:
+Ctrl-C cancels the operation before its next release; a second Ctrl-C
+leaves it running (norca rigger operation follow). A stack in a directory is
+packed with every source it uses. --prune uninstalls the releases the stack
+owns and no longer has; --adopt takes over releases another package manager
+applied or another stack owns.`,
+		example: `  norca rigger stack apply --values values/prod.vars.hcl
+  norca rigger stack apply stacks/platform -f values/prod.vars.hcl --var replicas=3 --prune
+  norca rigger stack apply acme/data-platform --version "~> 1.2" --namespace data`,
+		flags: []string{valuesFlag, varFlag, jsonFlag, pruneFlag, adoptFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "status [dir|source]",
 		short: "Show the releases of a stack, their revision and drift",
-		long: `Show the releases the stack owns in its cluster: their revision, their
-status, the module and version they run, and whether their resources drifted
-from what was applied.`,
-		example: `  rigger stack status
-  rigger stack status stacks/platform --json`,
-		flags: []string{jsonFlag, regionFlag, versionFlag, serverFlag, namespaceFlag},
+		long: `Show the releases the stack owns in its cluster, as its servers read them:
+their revision, their status, the module and version they run, and whether
+their resources drifted from what was applied.`,
+		example: `  norca rigger stack status
+  norca rigger stack status stacks/platform --json`,
+		flags: []string{jsonFlag, regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "destroy [dir|source]",
 		short: "Uninstall the releases of a stack",
-		long: `Uninstall the releases the stack owns in its cluster. With --server the
-servers do it, as an operation whose log the command follows.`,
-		example: `  rigger stack destroy
-  rigger stack destroy acme/data-platform --server --namespace data`,
-		flags: []string{regionFlag, versionFlag, serverFlag, namespaceFlag},
+		long: `Uninstall the releases the stack owns in its cluster: its servers do it, as
+an operation whose log the command follows.`,
+		example: `  norca rigger stack destroy
+  norca rigger stack destroy acme/data-platform --namespace data`,
+		flags: []string{regionFlag, versionFlag, namespaceFlag},
 	},
 	{
 		use:   "publish [dir]",
@@ -231,8 +229,9 @@ with ./, ../ or /; else one that reads as a source is a source. Nothing records 
 the pin (an exact version, "1.2.3", runs that version each time). A version
 of a git repository that no key signed is taken with a warning.
 
-With --server (or RIGGER_SERVER=1), plan, apply, status and destroy go to the
-servers of the cluster, which fetch and evaluate; an apply or a destroy runs
+Plan, apply, status and destroy talk to a cluster and run as norca rigger:
+the stack goes to the servers of the cluster, which evaluate it, a stack in
+a directory packed with every source it uses; an apply or a destroy runs
 there as an operation whose log the command follows.`,
 	}, sub...)
 }
@@ -247,10 +246,6 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := f.setDir(args); err != nil {
 				return err
-			}
-
-			if f.server && isLocalStackCommand(name) {
-				return errServerOnly
 			}
 
 			if f.address != "" && (name == cmdSync || name == cmdPublish || name == cmdVendor || name == cmdRender) {
@@ -275,8 +270,7 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	flags.StringVar(&f.region, regionFlag, "", "the region to talk to, for a stack that names none (default: NORCA_REGION, else the region of the agent)")
 	flags.BoolVar(&f.upgrade, "upgrade", false, "take the newest version that meets each constraint, not the locked one")
 	flags.StringVar(&f.version, versionFlag, "", `a published stack: the version `+"`constraint`"+` ("~> 1.2"); none takes the newest`)
-	flags.BoolVar(&f.server, serverFlag, serverDefault() && !isLocalStackCommand(name), serverUsage)
-	flags.StringVar(&f.namespace, namespaceFlag, "", "with --server, a published stack: the namespace of the stack (default: NORCA_NAMESPACE)")
+	flags.StringVar(&f.namespace, namespaceFlag, "", "a published stack: the namespace of the stack on the servers (default: NORCA_NAMESPACE)")
 	flags.StringVar(&f.key, keyFlag, "", "the private `key` the version is signed with (password in RIGGER_KEY_PASSWORD)")
 
 	if name == cmdRender {
@@ -288,39 +282,21 @@ func (a *app) newStackSubcommand(doc stackDoc) *cobra.Command {
 	return cmd
 }
 
-// isLocalStackCommand reports whether a stack command works here alone:
-// --server is an error for it, and RIGGER_SERVER doesn't apply to it.
-func isLocalStackCommand(cmd string) bool {
-	return cmd == cmdSync || cmd == cmdPublish || cmd == cmdValidate || cmd == cmdVendor || cmd == cmdRender
-}
-
-// stackCommand is the function of rigger stack <cmd>: here, or with
-// --server on the servers; nil for an unknown command.
+// stackCommand is the function of rigger stack <cmd>: the commands of a
+// cluster (plan, apply, status, destroy) on its servers, the others here;
+// nil for an unknown command.
 func stackCommand(logger *slog.Logger, stdout, stderr io.Writer, cmd string, f *stackFlags) func(context.Context) error {
-	local := map[string]func(context.Context) error{
+	return map[string]func(context.Context) error{
 		cmdPublish:  func(ctx context.Context) error { return publishStack(ctx, logger, stdout, stderr, f) },
 		cmdValidate: func(ctx context.Context) error { return validateStack(ctx, logger, stdout, stderr, f) },
 		cmdSync:     func(ctx context.Context) error { return syncStack(ctx, logger, stdout, stderr, f) },
 		cmdVendor:   func(ctx context.Context) error { return vendorStack(ctx, logger, stdout, stderr, f) },
 		cmdRender:   func(ctx context.Context) error { return renderStack(ctx, logger, stdout, stderr, f) },
-		cmdPlan:     func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, false) },
-		cmdApply:    func(ctx context.Context) error { return planApplyStack(ctx, logger, stdout, stderr, f, true) },
-		cmdStatus:   func(ctx context.Context) error { return stackStatus(ctx, logger, stdout, stderr, f) },
-		cmdDestroy:  func(ctx context.Context) error { return destroyStack(ctx, logger, stdout, stderr, f) },
-	}
-
-	server := map[string]func(context.Context) error{
-		cmdPlan:    func(ctx context.Context) error { return serverPlan(ctx, logger, stdout, stderr, f) },
-		cmdApply:   func(ctx context.Context) error { return serverOperation(ctx, logger, stdout, stderr, f, false) },
-		cmdStatus:  func(ctx context.Context) error { return serverStatus(ctx, logger, stdout, stderr, f) },
-		cmdDestroy: func(ctx context.Context) error { return serverOperation(ctx, logger, stdout, stderr, f, true) },
-	}
-
-	if f.server {
-		return server[cmd]
-	}
-
-	return local[cmd]
+		cmdPlan:     func(ctx context.Context) error { return serverPlan(ctx, logger, stdout, stderr, f) },
+		cmdApply:    func(ctx context.Context) error { return serverOperation(ctx, logger, stdout, stderr, f, false) },
+		cmdStatus:   func(ctx context.Context) error { return serverStatus(ctx, logger, stdout, stderr, f) },
+		cmdDestroy:  func(ctx context.Context) error { return serverOperation(ctx, logger, stdout, stderr, f, true) },
+	}[cmd]
 }
 
 // setDir takes the one directory or source of a stack command, the current
@@ -395,46 +371,6 @@ func loadStack(ctx context.Context, eng *rigger.Engine, f *stackFlags) (*rigger.
 	values, moreDiags := readValues(&renderFlags{files: f.files, vars: f.vars}, s.FormSchema())
 
 	return s, values, append(diags, moreDiags...), nil
-}
-
-// stackClusterEngine connects to the cluster of a stack: to the region the
-// stack names, else to that of --region or NORCA_REGION, else to the agent
-// of NORCA_ADDR, which answers for its own region. The engine is of that
-// region (clusterRegion), so a stack that names none is evaluated as the
-// servers of the region evaluate it: rigger.region, its file of
-// regions/ and the digests of its releases are theirs.
-func stackClusterEngine(ctx context.Context, logger *slog.Logger, f *stackFlags) (*rigger.Engine, *rigger.Stack, rigger.Values, hcl.Diagnostics, error) {
-	offline, err := offlineEngine(logger)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	s, values, diags, err := loadStack(ctx, offline, f)
-	if err != nil || diags.HasErrors() {
-		return nil, s, values, diags, err
-	}
-
-	named := cmp.Or(s.NamedRegion(), f.region)
-
-	client, err := newClient(named)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	region, err := clusterRegion(ctx, client, named)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	eng, err := clusterEngine(logger, client, s.Namespace(), rigger.WithRegion(region))
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-
-	// Loaded again by the engine of the cluster, which evaluates it.
-	s, values, diags, err = loadStack(ctx, eng, f)
-
-	return eng, s, values, diags, err
 }
 
 // validateStack evaluates a stack without a cluster: with the values of
@@ -591,87 +527,13 @@ func quotedList(names []string) string {
 	return strings.Join(quoted, ", ")
 }
 
-// planApplyStack plans a stack and, with apply, applies the plan. A plan
-// with changes exits with 2, one the servers would refuse with 1, and is
-// not applied.
-func planApplyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags, apply bool) error {
-	eng, s, values, diags, err := stackClusterEngine(ctx, logger, f)
-	if err != nil {
-		return err
-	}
-
-	if diags.HasErrors() {
-		return reportDiags(stderr, f.dir, diags)
-	}
-
-	warnings := diags
-
-	plan, diags := eng.PlanStack(ctx, s, values)
-	if diags.HasErrors() {
-		return reportDiags(stderr, f.dir, append(warnings, diags...))
-	}
-
-	if err := writeWarnings(stderr, f.dir, append(warnings, diags...)); err != nil {
-		return err
-	}
-
-	if err := writeStackPlan(stdout, plan, f, apply); err != nil {
-		return err
-	}
-
-	if result := planResult(plan, f.prune); !apply || errors.Is(result, errRefused) {
-		return result
-	}
-
-	outcomes, diags := eng.ApplyStack(ctx, plan, rigger.ApplyOptions{Prune: f.prune, Adopt: f.adopt})
-
-	write := writeOutcomes
-	if f.json {
-		write = func(w io.Writer, outcomes []rigger.ReleaseOutcome) error { return writeApplied(w, plan, outcomes) }
-	}
-
-	if err := write(stdout, outcomes); err != nil {
-		return err
-	}
-
-	for _, o := range outcomes {
-		for _, s := range o.Warnings {
-			warn(stderr, "%s/%s: %s", o.Release.Namespace, o.Release.Name, s)
-		}
-	}
-
-	return checkDiags(stderr, f.dir, diags)
-}
-
-// appliedJSON is what stack apply --json writes, here and with --server:
-// one document with the plan and what the apply did, release by release.
-// With --server the plan is the releases of the operation, in the shape of
-// the outcomes.
+// appliedJSON is what stack apply --json writes: one document with the
+// operation, its plan and what the apply did, release by release; the plan
+// is the releases of the operation, in the shape of the outcomes.
 type appliedJSON struct {
 	Operation string                  `json:"operation,omitempty"`
 	Plan      any                     `json:"plan"`
 	Outcomes  []rigger.ReleaseOutcome `json:"outcomes"`
-}
-
-// writeStackPlan writes the plan of stack plan and stack apply. With --json
-// an apply writes the plan with its outcomes as one document after the
-// apply (writeApplied); an apply the servers would refuse a change of
-// writes that document here, with no outcomes, as nothing is applied.
-func writeStackPlan(w io.Writer, plan *rigger.StackPlan, f *stackFlags, apply bool) error {
-	switch {
-	case !apply || !f.json:
-		return writePlan(w, plan, f.json, f.prune)
-	case plan.Refused():
-		return writeApplied(w, plan, nil)
-	default:
-		return nil
-	}
-}
-
-// writeApplied writes the plan of a stack and the outcomes of its apply as
-// one JSON document.
-func writeApplied(w io.Writer, plan *rigger.StackPlan, outcomes []rigger.ReleaseOutcome) error {
-	return writeAppliedJSON(w, appliedJSON{Plan: plan, Outcomes: outcomes})
 }
 
 func writeAppliedJSON(w io.Writer, doc appliedJSON) error {
@@ -799,45 +661,6 @@ func writePlan(w io.Writer, plan *rigger.StackPlan, asJSON, prune bool) error {
 	return tw.Flush()
 }
 
-// writeOutcomes writes what an apply did.
-func writeOutcomes(w io.Writer, outcomes []rigger.ReleaseOutcome) error {
-	for _, o := range outcomes {
-		if !o.Skipped && (o.Action == rigger.ActionUnchanged || o.Action == rigger.ActionDisabled) {
-			continue
-		}
-
-		line := outcomeLine(string(o.Action), o.Release.Namespace, o.Release.Name, o.Revision, o.Skipped, o.Failed)
-		if _, err := fmt.Fprintln(w, line); err != nil {
-			return err
-		}
-
-		if err := writeGate(w, o.Gate); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// stackStatus writes the releases a stack owns, their revision and drift.
-func stackStatus(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
-	eng, s, _, diags, err := stackClusterEngine(ctx, logger, f)
-	if err != nil {
-		return err
-	}
-
-	if diags.HasErrors() {
-		return reportDiags(stderr, f.dir, diags)
-	}
-
-	status, err := eng.StackStatus(ctx, s)
-	if err != nil {
-		return err
-	}
-
-	return writeStatus(stdout, status, f.json)
-}
-
 // writeStatus writes the releases of a stack for a person, or as JSON.
 func writeStatus(stdout io.Writer, status []rigger.ReleaseStatus, asJSON bool) error {
 	if asJSON {
@@ -862,33 +685,6 @@ func writeStatus(stdout io.Writer, status []rigger.ReleaseStatus, asJSON bool) e
 	}
 
 	return tw.Flush()
-}
-
-// destroyStack uninstalls the releases a stack owns.
-func destroyStack(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *stackFlags) error {
-	eng, s, _, diags, err := stackClusterEngine(ctx, logger, f)
-	if err != nil {
-		return err
-	}
-
-	if diags.HasErrors() {
-		return reportDiags(stderr, f.dir, diags)
-	}
-
-	removed, err := eng.DestroyStack(ctx, s)
-	for _, ref := range removed {
-		if _, werr := fmt.Fprintln(stdout, destroyedLine(ref)); werr != nil {
-			return werr
-		}
-	}
-
-	return err
-}
-
-// destroyedLine is the line of a release a destroy uninstalled, in the
-// words of an apply and of a destroy on the servers.
-func destroyedLine(ref host.ReleaseRef) string {
-	return outcomeLine(string(rigger.ActionRemove), ref.Namespace, ref.Name, 0, false, false)
 }
 
 // syncStack resolves the versions of the modules of a stack, fetches and

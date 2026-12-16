@@ -3,7 +3,7 @@
 # file of examples/ and checks the jobs it gives.
 #
 #   rigger module render modules/webapp -f modules/webapp/examples/public.vars.hcl --release shop
-#   rigger install modules/webapp --name shop -f modules/webapp/examples/public.vars.hcl
+#   norca rigger install modules/webapp --name shop -f modules/webapp/examples/public.vars.hcl
 
 count = 3
 size  = "medium"

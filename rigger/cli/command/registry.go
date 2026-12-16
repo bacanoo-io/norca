@@ -60,29 +60,29 @@ var registryDocs = []registryDoc{
 		long: `List the registries of the cluster: their type, what they show in the UI,
 the phase and commit of their last sync, how many modules and stacks they
 hold, and their source.`,
-		example: `  rigger registry list`,
+		example: `  norca rigger registry list`,
 	},
 	{
 		use:   "status <name>",
 		short: "Show a registry of the cluster and its last sync",
 		long: `Show a registry of the cluster: its source, what it shows in the UI, its
 last sync and last good sync, and the modules and stacks it shows.`,
-		example: `  rigger registry status global`,
+		example: `  norca rigger registry status global`,
 	},
 	{
 		use:   "sync <name>",
 		short: "Fetch the index of a registry of the cluster now",
 		long: `Have the servers fetch the index of a registry now. A registry is never
 synced on its own; the UI shows what the last sync read.`,
-		example: `  rigger registry sync global`,
+		example: `  norca rigger registry sync global`,
 	},
 	{
 		use:   "search <name> [text...]",
 		short: "Search a registry of the cluster at its last sync",
 		long: `List the modules and stacks of a registry of the cluster that match the
 text, as its last sync read them. Without a cluster: rigger search.`,
-		example: `  rigger registry search global redis
-  rigger registry search acme --kind stack --category database`,
+		example: `  norca rigger registry search global redis
+  norca rigger registry search acme --kind stack --category database`,
 	},
 	{
 		use:   "select <name> module|stack <ref>",
@@ -90,16 +90,16 @@ text, as its last sync read them. Without a cluster: rigger search.`,
 		long: `Select a module or stack of a registry for the UI: a registry with the
 display "selected" shows only what is selected. The ref is <namespace>/<name>
 in the global registry, <name> in a registry repository. The UI changes with
-the next sync (rigger registry sync).`,
-		example: `  rigger registry select global module norca/redis`,
+the next sync (norca rigger registry sync).`,
+		example: `  norca rigger registry select global module norca/redis`,
 	},
 	{
 		use:   "unselect <name> module|stack <ref>",
 		short: "Stop showing a module or stack of a registry in the UI",
 		long: `Take a module or stack out of what a registry selects for the UI. The ref
 is <namespace>/<name> in the global registry, <name> in a registry
-repository. The UI changes with the next sync (rigger registry sync).`,
-		example: `  rigger registry unselect global module norca/redis`,
+repository. The UI changes with the next sync (norca rigger registry sync).`,
+		example: `  norca rigger registry unselect global module norca/redis`,
 	},
 }
 
@@ -115,7 +115,7 @@ func (a *app) newRegistryCommand() *cobra.Command {
 		Short: "The registries of the cluster: list, status, sync, search, select, unselect",
 		Long: `The registries of the cluster (objects of the kind rigger.norca.io/Registry),
 which the servers install modules from and the UI shows. A registry is
-synced when someone asks for it (rigger registry sync).`,
+synced when someone asks for it (norca rigger registry sync).`,
 	}, sub...)
 }
 
@@ -250,7 +250,7 @@ func registrySelect(ctx context.Context, w io.Writer, rigger *api.Rigger, name s
 		note = "; the registry shows everything in the UI until its display is selected"
 	}
 
-	_, err = fmt.Fprintf(w, "%s %s in %s; the UI changes with the next sync (rigger registry sync %s)%s\n", verb, ref, name, name, note)
+	_, err = fmt.Fprintf(w, "%s %s in %s; the UI changes with the next sync (norca rigger registry sync %s)%s\n", verb, ref, name, name, note)
 
 	return err
 }
@@ -278,7 +278,7 @@ func writeRegistryStatus(w io.Writer, reg *api.RiggerRegistry) error {
 
 	st := reg.Status
 	if st.Phase == "" {
-		fmt.Fprintf(&b, "  not synced: rigger registry sync %s\n", reg.Name)
+		fmt.Fprintf(&b, "  not synced: norca rigger registry sync %s\n", reg.Name)
 	} else {
 		fmt.Fprintf(&b, "  %s, last sync %s, last good sync %s\n", st.Phase, orDash(st.LastSyncedAt), orDash(st.LastGoodSyncAt))
 	}

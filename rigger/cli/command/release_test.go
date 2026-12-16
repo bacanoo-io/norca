@@ -115,7 +115,7 @@ func TestReleaseTest(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 
-			code := Run(t.Context(), append([]string{cmdRelease, cmdTest}, tt.args...), &stdout, &stderr)
+			code := RunProgram(t.Context(), clusterProgram, append([]string{cmdRelease, cmdTest}, tt.args...), &stdout, &stderr)
 			if code != tt.wantCode || stdout.String() != tt.wantStdout || !strings.Contains(stderr.String(), tt.wantStderr) {
 				t.Errorf("release test %v = %d, stdout %q, stderr %q", tt.args, code, stdout.String(), stderr.String())
 			}
@@ -147,7 +147,7 @@ func TestReleaseTest_Help(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	code := Run(t.Context(), []string{cmdRelease, cmdTest, "--help"}, &stdout, &stderr)
+	code := RunProgram(t.Context(), clusterProgram, []string{cmdRelease, cmdTest, "--help"}, &stdout, &stderr)
 	if code != exitOK || !strings.Contains(stdout.String(), "--timeout") || strings.Contains(stdout.String(), "--adopt") {
 		t.Errorf("help = %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
 	}
@@ -178,13 +178,12 @@ func TestNamespaceFlag_Environment(t *testing.T) {
 
 	t.Setenv("NORCA_ADDR", srv.URL)
 	t.Setenv("NORCA_NAMESPACE", appsNamespace)
-	t.Setenv(serverEnv, "")
 
 	for _, args := range [][]string{
 		{cmdRelease, "uninstall", riggerRelease},
 		{cmdRelease, cmdTest, riggerRelease},
 		{"operation", cmdStatus, "op1"},
-		{cmdInstall, riggerRelease, "--registry", "acme", flagName, riggerRelease, flagServer},
+		{cmdInstall, riggerRelease, "--registry", "acme", flagName, riggerRelease},
 	} {
 		fake.mu.Lock()
 		fake.uris = nil
@@ -192,7 +191,7 @@ func TestNamespaceFlag_Environment(t *testing.T) {
 
 		var stdout, stderr bytes.Buffer
 
-		_ = Run(t.Context(), args, &stdout, &stderr)
+		_ = RunProgram(t.Context(), clusterProgram, args, &stdout, &stderr)
 
 		fake.mu.Lock()
 		uris := strings.Join(fake.uris, ", ")

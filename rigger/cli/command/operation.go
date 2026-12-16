@@ -24,19 +24,19 @@ func (a *app) newOperationCommand() *cobra.Command {
 	return newGroup(&cobra.Command{
 		Use:   "operation",
 		Short: "An apply or a destroy the servers run: follow, cancel, status",
-		Long: `An apply or a destroy of a stack the servers run, as rigger stack apply
---server and rigger stack destroy --server start it.`,
+		Long: `An apply or a destroy of a stack the servers run, as norca rigger stack
+apply and norca rigger stack destroy start it.`,
 	},
 		a.newOperationSubcommand("follow", "Follow the log of an operation until it ends",
 			`Follow the log of an operation until it ends: Ctrl-C cancels it before its
 next release; a second Ctrl-C leaves it running.`,
-			`  rigger operation follow platform-apply-3 --namespace data`),
+			`  norca rigger operation follow platform-apply-3 --namespace data`),
 		a.newOperationSubcommand("cancel", "Cancel an operation before its next release",
 			`Cancel an operation: it stops before its next release.`,
-			`  rigger operation cancel platform-apply-3 --namespace data`),
+			`  norca rigger operation cancel platform-apply-3 --namespace data`),
 		a.newOperationSubcommand(cmdStatus, "Show the phase of an operation",
 			`Show an operation: its action, its stack, its phase and its error.`,
-			`  rigger operation status platform-apply-3 --namespace data --json`),
+			`  norca rigger operation status platform-apply-3 --namespace data --json`),
 	)
 }
 

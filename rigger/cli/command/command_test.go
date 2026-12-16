@@ -173,8 +173,10 @@ func TestRun_ErrorsNameFlagsWithTwoDashes(t *testing.T) {
 		name string
 		args []string
 		want string
+		// cluster runs the command as norca rigger, which has it.
+		cluster bool
 	}{
-		{name: "install without a name", args: []string{cmdInstall, globalModule}, want: "install needs --name,"},
+		{name: "install without a name", args: []string{cmdInstall, globalModule}, want: "install needs --name,", cluster: true},
 		{name: "show of a negative width", args: []string{cmdShow, registryRedis, optMaxWidth, "-1"}, want: "--max-width is 0 (no limit) or more"},
 		{name: "show of an unknown kind", args: []string{cmdShow, registryRedis, "--kind", "job"}, want: "--kind is module or stack"},
 	}
@@ -183,7 +185,16 @@ func TestRun_ErrorsNameFlagsWithTwoDashes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			riggerRunErr(t, tt.want, tt.args...)
+			if !tt.cluster {
+				riggerRunErr(t, tt.want, tt.args...)
+
+				return
+			}
+
+			code, _, stderr := runProgram(t, clusterProgram, tt.args...)
+			if code != exitError || !strings.Contains(stderr, tt.want) {
+				t.Errorf("norca rigger %s = %d, stderr %q; want an error with %q", strings.Join(tt.args, " "), code, stderr, tt.want)
+			}
 		})
 	}
 }

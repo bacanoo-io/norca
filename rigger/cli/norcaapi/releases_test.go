@@ -4,9 +4,6 @@
 package norcaapi
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
@@ -191,39 +188,6 @@ func TestPlanOf_WarningsAndOwners(t *testing.T) {
 		if w := want[i]; c.Kind != w.Kind || c.Namespace != w.Namespace || c.Name != w.Name || c.Owner != w.Owner {
 			t.Errorf("change %d = %+v, want %+v", i, c, w)
 		}
-	}
-}
-
-// The warnings of an apply come back with the revision it made.
-func TestReleases_ApplyWarnings(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPut {
-			http.Error(w, "not here", http.StatusMethodNotAllowed)
-
-			return
-		}
-
-		body := &api.ReleaseApplyResponse{Revision: 2, Warnings: []string{`quota "q" is in use`}}
-		if err := json.NewEncoder(w).Encode(body); err != nil {
-			t.Error(err)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	client, err := api.NewClient(&api.Config{Address: srv.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	rev, err := NewReleases(client).Apply(t.Context(), host.ApplyRequest{Release: host.ReleaseRef{Namespace: stackNamespace, Name: shop}})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if rev.Number != 2 || len(rev.Warnings) != 1 || rev.Warnings[0] != `quota "q" is in use` {
-		t.Errorf("revision %d with warnings %q, want 2 with the warning of the servers", rev.Number, rev.Warnings)
 	}
 }
 

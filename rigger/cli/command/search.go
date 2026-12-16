@@ -62,7 +62,7 @@ the cache.
 
 The table shows the kind, the name, the newest version and the description,
 cut to --max-width characters; --json adds the source of each match, by
-which rigger show and rigger install take it.`,
+which rigger show and norca rigger install take it.`,
 		Example: `  rigger search redis
   rigger search --kind stack --category database
   rigger search --registry https://git.example.com/acme/registry.git --json`,

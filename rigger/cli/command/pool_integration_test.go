@@ -47,9 +47,9 @@ func TestIntegration_NodePool(t *testing.T) {
 
 	dir := writeTree(t, poolModule)
 
-	riggerRun(t, exitOK, []string{"install default/poolit: revision 1"}, cmdInstall, dir, "-name", "poolit")
+	clusterRun(t, exitOK, []string{"install default/poolit: revision 1"}, cmdInstall, dir, "-name", "poolit")
 	checkPool(t, client, "first")
-	riggerRun(t, exitOK, []string{"upgrade default/poolit: revision 2"}, cmdInstall, dir, "-name", "poolit", "-var", "description=second")
+	clusterRun(t, exitOK, []string{"upgrade default/poolit: revision 2"}, cmdInstall, dir, "-name", "poolit", "-var", "description=second")
 	checkPool(t, client, "second")
 
 	// A job of somebody else in the pool: the pool can't go, and the
@@ -73,7 +73,7 @@ func TestIntegration_NodePool(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	riggerRun(t, exitOK, []string{"uninstalled default/poolit"}, "release", "uninstall", "poolit")
+	clusterRun(t, exitOK, []string{"uninstalled default/poolit"}, "release", "uninstall", "poolit")
 
 	if _, _, err := client.NodePools().Info("poolit-gpu", nil); err == nil {
 		t.Error("the node pool is left after the uninstall")

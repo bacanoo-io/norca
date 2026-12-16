@@ -418,7 +418,7 @@ func (r *riggerRegistries) read(ctx context.Context, registryType, source, commi
 // sync: it offers nothing.
 func errRiggerRegistryNotSynced(name string) error {
 	return structs.NewErrRPCCodedf(http.StatusConflict,
-		"the registry %q has not been synced: sync it first (rigger registry sync %s)", name, name)
+		"the registry %q has not been synced: sync it first (norca rigger registry sync %s)", name, name)
 }
 
 // searchRiggerRegistry searches the index of a registry at the commit of its
@@ -504,7 +504,7 @@ func (o *riggerRegistryOperator) reconcile(ws memdb.WatchSet) (time.Time, error)
 	}
 
 	operatorCount(structs.RiggerRegistryKind, "creates")
-	o.srv.operatorEvent(created, "Normal", "Created", "the global registry of Rigger, not synced yet (rigger registry sync global)")
+	o.srv.operatorEvent(created, "Normal", "Created", "the global registry of Rigger, not synced yet (norca rigger registry sync global)")
 
 	return time.Time{}, nil
 }

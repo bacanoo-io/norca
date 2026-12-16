@@ -116,7 +116,7 @@ func TestIntegration_ACLKinds(t *testing.T) {
 			args = append(args, "-var", v)
 		}
 
-		riggerRun(t, code, wants, args...)
+		clusterRun(t, code, wants, args...)
 	}
 
 	install(exitOK, []string{"install default/aclit: revision 1"}, "client_secret=first-oidc-s3cret")
@@ -142,7 +142,7 @@ func TestIntegration_ACLKinds(t *testing.T) {
 
 	checkSecret(t, client, "second-oidc-s3cret")
 
-	riggerRun(t, exitOK, []string{"uninstalled default/aclit"}, "release", "uninstall", "aclit")
+	clusterRun(t, exitOK, []string{"uninstalled default/aclit"}, "release", "uninstall", "aclit")
 
 	if _, _, err := client.ACLAuthMethods().Get("aclit-sso", nil); err == nil {
 		t.Error("the OIDC auth method is left after the uninstall")

@@ -5,8 +5,6 @@ package command
 
 import (
 	"bytes"
-	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -218,73 +216,17 @@ func TestPlanResult(t *testing.T) {
 	}
 }
 
-// stack apply --json writes one document, also when the servers would
-// refuse a change and nothing is applied: the plan, with the lines that
-// are refused, and no outcomes. Otherwise the document comes after the
-// apply, and the plan is written before it only as text or by stack plan.
-func TestWriteStackPlan(t *testing.T) {
-	t.Parallel()
-
-	refused := &rigger.StackPlan{Stack: siteStack, Region: "eu", Releases: []rigger.ReleasePlan{{
-		Release: host.ReleaseRef{Namespace: appsNamespace, Name: "db"}, Action: rigger.ActionInstall,
-		Changes: []host.Change{{Kind: resource.KindJob, Name: "db", Action: host.ActionCreate, Error: permissionDenied}},
-	}}}
-	accepted := &rigger.StackPlan{Stack: siteStack, Region: "eu"}
-
-	tests := []struct {
-		name     string
-		plan     *rigger.StackPlan
-		json     bool
-		apply    bool
-		expected []string
-	}{
-		{name: "apply --json refused", plan: refused, json: true, apply: true, expected: []string{`"plan"`, `"outcomes": []`, permissionDenied}},
-		{name: "apply --json accepted", plan: accepted, json: true, apply: true},
-		{name: "plan --json", plan: refused, json: true, expected: []string{`"stack": "site"`, permissionDenied}},
-		{name: "apply", plan: refused, apply: true, expected: []string{"stack site, region eu", "refused: Permission denied"}},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			var out bytes.Buffer
-			if err := writeStackPlan(&out, tt.plan, &stackFlags{json: tt.json}, tt.apply); err != nil {
-				t.Fatal(err)
-			}
-
-			if len(tt.expected) == 0 && out.Len() != 0 {
-				t.Errorf("wrote %q, want nothing before the apply", out.String())
-			}
-
-			for _, want := range tt.expected {
-				if !strings.Contains(out.String(), want) {
-					t.Errorf("the output does not have %q:\n%s", want, out.String())
-				}
-			}
-
-			if tt.json && out.Len() > 0 {
-				dec := json.NewDecoder(&out)
-
-				var doc map[string]any
-				if err := dec.Decode(&doc); err != nil || dec.More() {
-					t.Errorf("not one JSON document (%v)", err)
-				}
-			}
-		})
-	}
-}
-
 // An argument is a path when it exists, starts with ./, ../ or /, or is
 // absolute; else one that reads as an address is an address, also when its
-// first part is a directory here (rigger install norca/redis beside a
+// first part is a directory here (norca rigger install norca/redis beside a
 // directory norca/, review 2026-12-01 round 2 C2); a path that is not there
-// and no address is a missing directory, and nothing is fetched.
+// and no address is a missing directory, and nothing is fetched or sent.
+// An install of an address goes to the servers, which fetch it: the
+// cluster of NORCA_ADDR is asked, not the global registry.
 func TestPathOrAddress(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	t.Setenv("RIGGER_GLOBAL_REGISTRY", "https://registry.invalid/never-fetched")
 	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
-	t.Setenv(serverEnv, "")
 	t.Chdir(writeTree(t, map[string]string{
 		"stacks/platform/stack.hcl": "rigger {\n  name = \"p\"\n}\n",
 		"norca/README.md":           "a directory named as a namespace\n",
@@ -296,7 +238,7 @@ func TestPathOrAddress(t *testing.T) {
 	tests := []struct {
 		args []string
 		// fetched is set for an argument taken as an address: the global
-		// registry is asked for it.
+		// registry is asked for it, or the servers are.
 		fetched bool
 		// missing is what the error names, of a directory that is not there.
 		missing string
@@ -313,8 +255,16 @@ func TestPathOrAddress(t *testing.T) {
 	//nolint:paralleltest // the subtests share the environment and the working directory (t.Setenv, t.Chdir)
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
-			code, stdout, stderr := riggerRunAll(t, tt.args...)
-			fetched := strings.Contains(stderr, "registry.invalid")
+			prog := Program{Name: "rigger"}
+			if tt.args[0] == cmdInstall {
+				prog = clusterProgram
+			}
+
+			var out, errOut bytes.Buffer
+
+			code := RunProgram(t.Context(), prog, append([]string{flagLogLevel, levelOfTheTests}, tt.args...), &out, &errOut)
+			stdout, stderr := out.String(), errOut.String()
+			fetched := strings.Contains(stderr, "registry.invalid") || strings.Contains(stderr, "127.0.0.1:1")
 
 			switch {
 			case code != exitError:
@@ -441,7 +391,6 @@ func startRegionAPI(t *testing.T, agent, env string) *regionAPI {
 	t.Setenv("NORCA_REGION", env)
 	t.Setenv("NORCA_NAMESPACE", "")
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
-	t.Setenv(serverEnv, "")
 
 	return fake
 }
@@ -449,9 +398,7 @@ func startRegionAPI(t *testing.T, agent, env string) *regionAPI {
 // A stack command talks to the region the stack names, else to that of
 // --region, else of NORCA_REGION, else to none: the agent the command talks
 // to answers for its own region; never to global, unless one of them names
-// it. On the servers that is the region of the request; here, the engine
-// evaluates the stack in that region, the agent's when nothing names one,
-// as the servers of the region evaluate it.
+// it. That is the region of the request, whose servers evaluate the stack.
 //
 //nolint:paralleltest // the API and the region are of the environment (t.Setenv)
 func TestStackCommand_RegionRouting(t *testing.T) {
@@ -459,8 +406,7 @@ func TestStackCommand_RegionRouting(t *testing.T) {
 
 	tests := []struct {
 		name, named, flag, env string
-		// want is the region the requests name; the engine here is of it,
-		// of the agent when it is empty.
+		// want is the region the requests name.
 		want string
 	}{
 		{name: "the stack names eu", named: "eu", flag: "us", env: "ap", want: "eu"},
@@ -472,7 +418,7 @@ func TestStackCommand_RegionRouting(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 
 	for _, tt := range tests {
-		t.Run(tt.name+"/server", func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			fake := startRegionAPI(t, agent, tt.env)
 			dir := writeTree(t, regionalFiles(tt.named))
 
@@ -489,92 +435,7 @@ func TestStackCommand_RegionRouting(t *testing.T) {
 				t.Errorf("the plan of the servers does not name their region file:\n%s", stdout.String())
 			}
 		})
-
-		t.Run(tt.name+"/here", func(t *testing.T) {
-			fake := startRegionAPI(t, agent, tt.env)
-			dir := writeTree(t, regionalFiles(tt.named))
-
-			eng, s, values, diags, err := stackClusterEngine(t.Context(), logger, &stackFlags{dir: dir, region: tt.flag})
-			if err != nil || diags.HasErrors() {
-				t.Fatalf("stackClusterEngine() = %v, %v", err, diags)
-			}
-
-			plan, diags := eng.PlanStack(t.Context(), s, values)
-			if diags.HasErrors() {
-				t.Fatal(diags)
-			}
-
-			if want := cmp.Or(tt.want, agent); s.Region() != want || plan.Region != want {
-				t.Errorf("the stack is of %q, its plan of %q, want %q", s.Region(), plan.Region, want)
-			}
-
-			if got := fake.requested(); !slices.Equal(got, []string{tt.want}) {
-				t.Errorf("the requests went to the regions %q, want %q", got, tt.want)
-			}
-		})
 	}
-}
-
-// A plan here of a stack that names no region is the plan of the servers of
-// the region of the agent: its region and the digest of its release are
-// those of an engine of that region, which the servers build, and not those
-// of global.
-//
-//nolint:paralleltest // the API and the region are of the environment (t.Setenv)
-func TestStackCommand_ClientRegionDigests(t *testing.T) {
-	startRegionAPI(t, "eu", "")
-
-	logger := slog.New(slog.DiscardHandler)
-	f := &stackFlags{dir: writeTree(t, regionalFiles(""))}
-
-	eng, _, _, diags, err := stackClusterEngine(t.Context(), logger, f)
-	if err != nil || diags.HasErrors() {
-		t.Fatalf("stackClusterEngine() = %v, %v", err, diags)
-	}
-
-	plan, here := planDigests(t, eng, f)
-	if plan.Region != "eu" || plan.RegionFile != "regions/eu.vars.hcl" || len(here) != 1 {
-		t.Fatalf("the plan here is of %q with %q and the releases %q, want eu, regions/eu.vars.hcl and web", plan.Region, plan.RegionFile, here)
-	}
-
-	client, err := newClient("")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	for region, same := range map[string]bool{"eu": true, globalRegion: false} {
-		servers, err := clusterEngine(logger, client, "apps", rigger.WithRegion(region))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		if _, theirs := planDigests(t, servers, f); slices.Equal(here, theirs) != same {
-			t.Errorf("the digests here %q and of an engine of %s %q: equal is %t, want %t", here, region, theirs, !same, same)
-		}
-	}
-}
-
-// planDigests plans the stack of the flags with the engine; it returns the
-// plan and the digests of its releases, as <release>=<digest>.
-func planDigests(t *testing.T, eng *rigger.Engine, f *stackFlags) (*rigger.StackPlan, []string) {
-	t.Helper()
-
-	s, values, diags, err := loadStack(t.Context(), eng, f)
-	if err != nil || diags.HasErrors() {
-		t.Fatalf("loadStack() = %v, %v", err, diags)
-	}
-
-	plan, diags := eng.PlanStack(t.Context(), s, values)
-	if diags.HasErrors() {
-		t.Fatal(diags)
-	}
-
-	out := make([]string, 0, len(plan.Releases))
-	for _, r := range plan.Releases {
-		out = append(out, r.Release.Name+"="+r.Digest)
-	}
-
-	return plan, out
 }
 
 // stack vendor writes the modules of sources of a synced stack into it,

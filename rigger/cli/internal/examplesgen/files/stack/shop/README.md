@@ -49,10 +49,10 @@ rigger stack validate -f values/dev.vars.hcl    # evaluate, without a cluster
 rigger stack validate -f values/prod.vars.hcl
 
 # with a cluster: NORCA_ADDR, NORCA_TOKEN
-rigger stack plan  -f values/dev.vars.hcl       # exit code 2: there are changes
-rigger stack apply -f values/dev.vars.hcl
-rigger stack status
-rigger stack destroy                            # uninstall every release of the stack
+norca rigger stack plan  -f values/dev.vars.hcl       # exit code 2: there are changes
+norca rigger stack apply -f values/dev.vars.hcl
+norca rigger stack status
+norca rigger stack destroy                            # uninstall every release of the stack
 ```
 
 **`rigger stack validate` needs the lock file**: the modules of the

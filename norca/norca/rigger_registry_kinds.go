@@ -359,5 +359,5 @@ func checkCredentialsFit(source string, c *fetch.Credentials) error {
 // registry through the object API.
 func checkRiggerRegistryStatusWrite() error {
 	return structs.NewErrRPCCodedf(http.StatusForbidden,
-		"the status of a Rigger registry is written by the servers, at a sync (rigger registry sync)")
+		"the status of a Rigger registry is written by the servers, at a sync (norca rigger registry sync)")
 }

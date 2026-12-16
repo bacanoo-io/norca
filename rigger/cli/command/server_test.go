@@ -22,7 +22,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // The paths of the operation op1 the fakes of the servers answer.
@@ -164,48 +163,6 @@ func TestWriteOperation(t *testing.T) {
 				t.Errorf("writeOperation() = %v, want %q", err, tt.wantErr)
 			}
 		})
-	}
-}
-
-// -server is refused on the commands the servers don't run, and
-// RIGGER_SERVER turns it on.
-func TestServerFlag(t *testing.T) {
-	for _, args := range [][]string{
-		{cmdStack, "validate", "-server"},
-		{cmdStack, "sync", "-server"},
-		{"bundle", "create", "-server", "-o", "x.riggerbundle"},
-	} {
-		var stderr bytes.Buffer
-		if code := Run(context.Background(), args, &bytes.Buffer{}, &stderr); code != exitError || !strings.Contains(stderr.String(), "-server works with") {
-			t.Errorf("%v: exit %d, %q", args, code, stderr.String())
-		}
-	}
-
-	if serverDefault() {
-		t.Fatal("the server mode is on without RIGGER_SERVER")
-	}
-
-	t.Setenv(serverEnv, "1")
-
-	if !serverDefault() {
-		t.Error("RIGGER_SERVER=1 does not turn the server mode on")
-	}
-
-	// The variable turns it on where it works: the local commands stay.
-	for _, args := range [][]string{
-		{cmdStack, "validate", t.TempDir()},
-		{cmdStack, "sync", t.TempDir()},
-		{cmdStack, "publish", t.TempDir()},
-		{"bundle", "create", t.TempDir()},
-		{"bundle", "inspect", t.TempDir()},
-	} {
-		var stderr bytes.Buffer
-
-		Run(t.Context(), args, &bytes.Buffer{}, &stderr)
-
-		if strings.Contains(stderr.String(), "-server works with") {
-			t.Errorf("%v with %s=1: %q", args, serverEnv, stderr.String())
-		}
 	}
 }
 
@@ -415,7 +372,7 @@ func TestFollowOperation_GivesUp(t *testing.T) {
 			retry := pollRetry{first: time.Millisecond, most: 2 * time.Millisecond, giveUp: 50 * time.Millisecond}
 
 			_, err := followOperationWith(t.Context(), slog.New(slog.DiscardHandler), &stderr, client, cart, "op1", retry)
-			if err == nil || !strings.Contains(stderr.String(), "rigger operation follow op1 --namespace cart") {
+			if err == nil || !strings.Contains(stderr.String(), "norca rigger operation follow op1 --namespace cart") {
 				t.Errorf("followOperation() = %v, stderr %q; want an error and the way to follow it again", err, stderr.String())
 			}
 
@@ -521,46 +478,13 @@ func applyServer(t *testing.T) string {
 	return srv.URL
 }
 
-// The outcomes of a local apply with --json are one JSON document with the
-// plan (review 2026-11-28 R71).
-func TestWriteApplied_JSON(t *testing.T) {
-	t.Parallel()
-
-	plan := &rigger.StackPlan{Stack: cart, Region: "eu"}
-	outcomes := []rigger.ReleaseOutcome{{Release: host.ReleaseRef{Namespace: cart, Name: "db"}, Action: rigger.ActionInstall, Revision: 1}}
-
-	var out bytes.Buffer
-
-	if err := writeApplied(&out, plan, outcomes); err != nil {
-		t.Fatal(err)
-	}
-
-	var got struct {
-		Plan     rigger.StackPlan        `json:"plan"`
-		Outcomes []rigger.ReleaseOutcome `json:"outcomes"`
-	}
-
-	dec := json.NewDecoder(&out)
-	if err := dec.Decode(&got); err != nil || dec.More() {
-		t.Fatalf("not one JSON document (%v): %s", err, out.String())
-	}
-
-	if got.Plan.Stack != cart || len(got.Outcomes) != 1 || got.Outcomes[0].Revision != 1 {
-		t.Errorf("the document %+v", got)
-	}
-}
-
-// A destroy reports its releases in the words of an apply, here and on the
-// servers: "remove <namespace>/<name>: done", without a revision it has
-// not (review 2026-11-28 R71).
+// A destroy reports its releases in the words of an apply: "remove
+// <namespace>/<name>: done", without a revision it has not (review
+// 2026-11-28 R71).
 func TestOutcomeLine_Remove(t *testing.T) {
 	t.Parallel()
 
 	if got := outcomeLine(string(rigger.ActionRemove), cart, "db", 0, false, false); got != "remove cart/db: done" {
 		t.Errorf("outcomeLine() = %q", got)
-	}
-
-	if got := destroyedLine(host.ReleaseRef{Namespace: cart, Name: "db"}); got != "remove cart/db: done" {
-		t.Errorf("destroyedLine() = %q", got)
 	}
 }

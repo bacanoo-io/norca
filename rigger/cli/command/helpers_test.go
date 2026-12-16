@@ -67,16 +67,34 @@ func replaced(t *testing.T, p string) func() bool {
 func riggerRun(t *testing.T, code int, wants []string, args ...string) string {
 	t.Helper()
 
+	return programRun(t, Program{Name: "rigger", Completion: true}, code, wants, args...)
+}
+
+// clusterProgram is the program that talks to a cluster, as norca runs it.
+var clusterProgram = Program{Name: "norca rigger", Version: "(built into Norca v9.9.9)", Cluster: true}
+
+// clusterRun runs norca rigger, the program that talks to a cluster, and
+// checks its exit code and output.
+func clusterRun(t *testing.T, code int, wants []string, args ...string) string {
+	t.Helper()
+
+	return programRun(t, clusterProgram, code, wants, args...)
+}
+
+// programRun runs prog and checks its exit code and output.
+func programRun(t *testing.T, prog Program, code int, wants []string, args ...string) string {
+	t.Helper()
+
 	var stdout, stderr bytes.Buffer
 
-	got := Run(t.Context(), append([]string{flagLogLevel, "warn"}, args...), &stdout, &stderr)
+	got := RunProgram(t.Context(), prog, append([]string{flagLogLevel, "warn"}, args...), &stdout, &stderr)
 	if got != code {
-		t.Fatalf("rigger %s = %d, want %d\nstdout:\n%s\nstderr:\n%s", strings.Join(args, " "), got, code, stdout.String(), stderr.String())
+		t.Fatalf("%s %s = %d, want %d\nstdout:\n%s\nstderr:\n%s", prog.Name, strings.Join(args, " "), got, code, stdout.String(), stderr.String())
 	}
 
 	for _, want := range wants {
 		if !strings.Contains(stdout.String(), want) {
-			t.Fatalf("rigger %s: stdout does not contain %q:\n%s", strings.Join(args, " "), want, stdout.String())
+			t.Fatalf("%s %s: stdout does not contain %q:\n%s", prog.Name, strings.Join(args, " "), want, stdout.String())
 		}
 	}
 

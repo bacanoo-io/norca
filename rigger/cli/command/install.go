@@ -4,23 +4,19 @@
 package command
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/hashicorp/hcl/v2"
 	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/host"
 	"github.com/bacanoo-io/norca/rigger/source"
 )
 
@@ -39,38 +35,35 @@ type installFlags struct {
 	name     string
 	timeout  time.Duration
 	adopt    bool
-	server   bool
 }
 
 var (
 	errInstallName           = errors.New("install needs --name, the name of the release")
 	errInstallVersionDir     = errors.New("--version picks a version of a module by its address; a module in a directory is of the version it has")
-	errInstallRegistryServer = errors.New("--registry names a registry of the cluster, which its servers install from: it works with --server")
-	errInstallRegistryModule = errors.New("--registry needs the module, as the registry lists it: rigger install <name> --registry <registry> --server")
+	errInstallRegistryModule = errors.New("--registry needs the module, as the registry lists it: norca rigger install <name> --registry <registry>")
 )
 
 // newInstallCommand is rigger install <dir|source> --name x: one release of
-// a module, a stack of one owned by no stack (design 10).
+// a module, a stack of one owned by no stack (design 10), installed by the
+// servers of the cluster.
 func (a *app) newInstallCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install [dir|source] --name release",
 		Short: "Install or upgrade one release of a module",
-		Long: `Install or upgrade one release of a module, owned by no stack: the module in
-the directory dir (default: the current one), or the module of a source:
-<namespace>/<name> of the global registry, a git address or
-oci://<host>/<repository>, at the newest version that meets --version. An
-argument is a directory when it is there or starts with ./, ../ or /; else one
-that reads as a source is a source (./norca/redis is the directory,
-norca/redis the module).
-
-With --server (or RIGGER_SERVER=1) the servers of the cluster fetch the
-module from a registry they have synced (rigger registry sync):
-<namespace>/<name> from the global one, or <name> --registry <registry>
-from another; they take no git or oci:// address.`,
-		Example: `  rigger install modules/web --name web --values values/dev.vars.hcl
-  rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
-  rigger install norca/redis --name cache --var memory=512
-  rigger install web --registry acme --name web --server`,
+		Long: `Install or upgrade one release of a module, owned by no stack, through the
+servers of the cluster: the module in the directory dir (default: the
+current one), which is sent to them, or a module they fetch from a registry
+they have synced (norca rigger registry sync): <namespace>/<name> of the
+global registry, at the newest version that meets --version, or <name>
+--registry <registry> from another. An argument is a directory when it is
+there or starts with ./, ../ or /; else one that reads as a source is a
+source (./norca/redis is the directory, norca/redis the module). The servers
+take no git or oci:// address: use such a module in a stack, which goes to
+them with every source it uses.`,
+		Example: `  norca rigger install modules/web --name web --values values/dev.vars.hcl
+  norca rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
+  norca rigger install norca/redis --name cache --var memory=512
+  norca rigger install web --registry acme --name web`,
 	}
 
 	f := addInstallFlags(cmd)
@@ -80,11 +73,7 @@ from another; they take no git or oci:// address.`,
 			return err
 		}
 
-		if f.server {
-			return serverInstall(cmd.Context(), a.logger, a.stdout, a.stderr, f)
-		}
-
-		return install(cmd.Context(), a.logger, a.stdout, a.stderr, f)
+		return serverInstall(cmd.Context(), a.logger, a.stdout, a.stderr, f)
 	}
 
 	return cmd
@@ -102,10 +91,9 @@ func addInstallFlags(cmd *cobra.Command) *installFlags {
 	flags.StringVar(&f.namespace, namespaceFlag, defaultNamespace(), "namespace of the release (NORCA_NAMESPACE sets the default)")
 	flags.StringVar(&f.region, regionFlag, "", "region of the release (default: the region of the cluster)")
 	flags.StringVar(&f.version, versionFlag, "", `a module by its address: the version `+"`constraint`"+` ("~> 1.2"); none takes the newest`)
-	flags.StringVar(&f.registry, "registry", "", "with --server: a registry of the cluster to install from; the argument is the module as it lists it")
+	flags.StringVar(&f.registry, "registry", "", "a registry of the cluster to install from; the argument is the module as it lists it")
 	flags.DurationVar(&f.timeout, timeoutFlag, 0, "how long to wait until the release is ready (default: the server's)")
 	flags.BoolVar(&f.adopt, adoptFlag, false, "take over a release another package manager applied or a stack owns")
-	flags.BoolVar(&f.server, serverFlag, serverDefault(), serverUsage)
 
 	return f
 }
@@ -130,10 +118,6 @@ func (f *installFlags) setArg(args []string) error {
 
 	switch {
 	case f.registry != "":
-		if !f.server {
-			return errInstallRegistryServer
-		}
-
 		if arg == "" {
 			return errInstallRegistryModule
 		}
@@ -194,82 +178,6 @@ func (f *installFlags) target() string {
 	return f.dir
 }
 
-func install(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writer, f *installFlags) error {
-	client, err := newClient(f.region)
-	if err != nil {
-		return err
-	}
-
-	eng, err := clusterEngine(logger, client, f.namespace)
-	if err != nil {
-		return err
-	}
-
-	m, diags, err := installModule(ctx, eng, f)
-	if err != nil {
-		return err
-	}
-
-	if diags.HasErrors() {
-		return reportDiags(stderr, f.target(), diags)
-	}
-
-	// The warnings too: of the version fetched (an advisory, no
-	// signature), of a variable of the environment that is not used.
-	values, moreDiags := readValues(&f.renderFlags, m.FormSchema())
-	if err := checkDiags(stderr, f.target(), append(diags, moreDiags...)); err != nil {
-		return err
-	}
-
-	region, err := clusterRegion(ctx, client, f.region)
-	if err != nil {
-		return err
-	}
-
-	rp, diags := eng.PlanInstall(ctx, m, rigger.Install{Release: f.name, Namespace: f.namespace, Region: region, Values: values},
-		host.Settings{Wait: true, Timeout: f.timeout})
-	if err := checkDiags(stderr, f.target(), diags); err != nil {
-		return err
-	}
-
-	if rp.Action == rigger.ActionUnchanged {
-		_, err := fmt.Fprintf(stdout, "%s/%s is unchanged (revision %d)\n", rp.Release.Namespace, rp.Release.Name, rp.Revision)
-
-		return err
-	}
-
-	outcome, err := eng.ApplyInstall(ctx, rp, rigger.ApplyOptions{Adopt: f.adopt})
-	if err != nil {
-		return err
-	}
-
-	serverWarnings(stderr, outcome.Warnings)
-
-	_, err = fmt.Fprintf(stdout, "%s %s/%s: revision %d\n", outcome.Action, rp.Release.Namespace, rp.Release.Name, outcome.Revision)
-	if err != nil {
-		return err
-	}
-
-	if err := writeGate(stdout, outcome.Gate); err != nil {
-		return err
-	}
-
-	return writeNextSteps(stdout, rp.NextSteps())
-}
-
-// writeGate writes that an apply ended at the approval gate of a job: the
-// release is applied, and its deployments wait for an operator's approval
-// (norca deployment run); nothing when no gate held it.
-func writeGate(w io.Writer, gate string) error {
-	if gate == "" {
-		return nil
-	}
-
-	_, err := fmt.Fprintf(w, "  approval gate: %s\n", gate)
-
-	return err
-}
-
 // writeNextSteps writes the text of the output next_steps of a module after
 // its install, below an empty line; nothing when it has none, or when it is
 // sensitive (the engine and the servers leave it out then).
@@ -284,35 +192,15 @@ func writeNextSteps(w io.Writer, text string) error {
 	return err
 }
 
-// installModule loads the module of an install: the newest version of the
-// address that meets -version, with the warnings of that version (an
-// advisory of the global registry, no signature), else the module in the
-// directory. Of a directory only the errors count: its warnings are for
-// its author, whom rigger module validate shows them.
-func installModule(ctx context.Context, eng *rigger.Engine, f *installFlags) (*rigger.Module, hcl.Diagnostics, error) {
-	if f.address != "" {
-		m, diags := eng.FetchNewestModule(ctx, f.address, f.version)
-
-		return m, diags, nil
-	}
-
-	m, diags, err := loadModule(ctx, eng, f.dir)
-	if err != nil || diags.HasErrors() {
-		return m, diags, err
-	}
-
-	return m, nil, nil
-}
-
-// errServerSource is the error of -server with an address the servers do
+// errServerSource is the error of an install of an address the servers do
 // not fetch from: they read only the registries they synced.
-var errServerSource = errors.New("the servers fetch modules only from the registries of the cluster they have synced (rigger registry sync <name>): " +
-	"install a module of a registered repository with --registry <name>, or install without --server")
+var errServerSource = errors.New("the servers fetch modules only from the registries of the cluster they have synced (norca rigger registry sync <name>): " +
+	"install a module of a registered repository with --registry <name>, or use the module in a stack, which goes to them with its sources")
 
-// moduleInstallRequest is the request of rigger install -server for a
-// module the servers fetch: a module of a registry of the cluster
-// (-registry), or of the global registry by its address <namespace>/<name>.
-// The values are the caller's to add.
+// moduleInstallRequest is the request of an install of a module the servers
+// fetch: a module of a registry of the cluster (-registry), or of the
+// global registry by its address <namespace>/<name>. The values are the
+// caller's to add.
 func moduleInstallRequest(f *installFlags) (*api.RiggerInstallRequest, error) {
 	req := &api.RiggerInstallRequest{Release: f.name, Version: f.version, Adopt: f.adopt, Timeout: f.timeout}
 

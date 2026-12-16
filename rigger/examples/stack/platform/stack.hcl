@@ -2,8 +2,8 @@
 # registry, and the shop's own modules from this directory, wired together.
 #
 #   rigger stack sync    resolve versions, verify, write rigger.lock.hcl
-#   rigger stack plan    what would change
-#   rigger stack apply   make it so, in the order of the dependencies
+#   norca rigger stack plan    what would change
+#   norca rigger stack apply   make it so, in the order of the dependencies
 
 rigger {
   required_version = ">= 0.1.0"

@@ -1,4 +1,4 @@
-# Shown after an apply and by rigger stack status.
+# Shown after an apply and by norca rigger stack status.
 
 output "url" {
   value       = module.web.url

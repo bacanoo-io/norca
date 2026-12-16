@@ -155,7 +155,7 @@ func TestRun_Registry(t *testing.T) {
 				"shown module norca/nats 1.1.0 1.0.0", "missing module acme/gone: selected, not in the registry",
 			},
 		},
-		{name: "status not synced", args: []string{cmdStatus, fakeAcme}, stdout: []string{"not synced: rigger registry sync acme"}},
+		{name: "status not synced", args: []string{cmdStatus, fakeAcme}, stdout: []string{"not synced: norca rigger registry sync acme"}},
 		{name: "sync", args: []string{cmdRegistrySync, fakeAcme}, stdout: []string{"synced acme: commit fedcba987654, 3 modules, 1 stacks"}},
 		{name: "failed sync", args: []string{cmdRegistrySync, fakeGlobal}, code: exitError, stderr: "git fetch: no network"},
 		{
@@ -172,7 +172,7 @@ func TestRun_Registry(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
-			code := Run(t.Context(), append([]string{"-log-level", "error", "registry"}, tt.args...), &stdout, &stderr)
+			code := RunProgram(t.Context(), clusterProgram, append([]string{"-log-level", "error", "registry"}, tt.args...), &stdout, &stderr)
 			if code != tt.code {
 				t.Fatalf("Run() = %d, want %d (stderr %q)", code, tt.code, stderr.String())
 			}
@@ -193,15 +193,15 @@ func TestRun_Registry(t *testing.T) {
 	// check-and-set of the registry as it was read.
 	var stdout, stderr bytes.Buffer
 
-	if code := Run(t.Context(), []string{cmdRegistry, cmdRegistrySelect, fakeGlobal, "stack", "norca/site"}, &stdout, &stderr); code != exitOK {
+	if code := RunProgram(t.Context(), clusterProgram, []string{cmdRegistry, cmdRegistrySelect, fakeGlobal, "stack", "norca/site"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("select = %d: %s", code, stderr.String())
 	}
 
-	if !strings.Contains(stdout.String(), "selected stack norca/site in global; the UI changes with the next sync (rigger registry sync global)") {
+	if !strings.Contains(stdout.String(), "selected stack norca/site in global; the UI changes with the next sync (norca rigger registry sync global)") {
 		t.Errorf("select wrote %q", stdout.String())
 	}
 
-	if code := Run(t.Context(), []string{cmdRegistry, cmdRegistryUnselect, fakeGlobal, fakeModule, "norca/nats"}, &stdout, &stderr); code != exitOK {
+	if code := RunProgram(t.Context(), clusterProgram, []string{cmdRegistry, cmdRegistryUnselect, fakeGlobal, fakeModule, "norca/nats"}, &stdout, &stderr); code != exitOK {
 		t.Fatalf("unselect = %d: %s", code, stderr.String())
 	}
 
@@ -339,7 +339,7 @@ func TestRun_Registry_Cancelled(t *testing.T) {
 			done := make(chan int, 1)
 
 			go func() {
-				done <- Run(ctx, append([]string{flagLogLevel, "error", cmdRegistry}, tt.args...), &stdout, &stderr)
+				done <- RunProgram(ctx, clusterProgram, append([]string{flagLogLevel, "error", cmdRegistry}, tt.args...), &stdout, &stderr)
 			}()
 
 			if code := cancelWhenHung(t, hung, cancel, done); code != exitError || !strings.Contains(stderr.String(), context.Canceled.Error()) {

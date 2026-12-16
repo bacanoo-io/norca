@@ -17,12 +17,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/hashicorp/hcl/v2/hclwrite"
-	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
@@ -30,44 +29,12 @@ import (
 	"github.com/bacanoo-io/norca/rigger/host"
 )
 
-// The server mode (design/rig-integration.md 4.6c): with -server, or
-// RIGGER_SERVER=1, the stack commands, install and bundle import are sent
-// to the servers of the cluster, which fetch and evaluate; an apply or a
-// destroy runs there as an operation whose log the command follows. Without
-// it, rigger evaluates here and talks to the cluster through its API.
-
-// serverEnv turns the server mode on by default.
-const serverEnv = "RIGGER_SERVER"
-
-// serverDefault is the default of -server where it works: RIGGER_SERVER
-// set to a true value (1, true). A value that is neither true nor false is
-// refused by checkServerEnv.
-func serverDefault() bool {
-	on, err := strconv.ParseBool(os.Getenv(serverEnv))
-
-	return err == nil && on
-}
-
-// checkServerEnv refuses a RIGGER_SERVER that is neither true nor false
-// for a command whose --server it would set, rather than taking it as off
-// without a word (review 2026-11-28 R74).
-func checkServerEnv(cmd *cobra.Command) error {
-	v := os.Getenv(serverEnv)
-	if v == "" || cmd.Flags().Lookup(serverFlag) == nil || cmd.Flags().Changed(serverFlag) {
-		return nil
-	}
-
-	if _, err := strconv.ParseBool(v); err != nil {
-		return fmt.Errorf("%s is %q, which is neither true nor false (1, true, 0, false)", serverEnv, v)
-	}
-
-	return nil
-}
-
-const serverUsage = "send the command to the servers of the cluster, which evaluate it (default: RIGGER_SERVER)"
-
-// errServerOnly is the error of -server on a command the servers don't run.
-var errServerOnly = errors.New("--server works with stack plan, apply, status and destroy, install and bundle import")
+// The commands of a cluster (clusterCommands) run on the servers: the stack
+// commands and install send what they name, a stack in a directory packed
+// with every source it uses (localStack), and the servers evaluate it; an
+// apply or a destroy runs there as an operation whose log the command
+// follows. A refusal of the servers comes with diagnostics that name the
+// file, line and column of the package (serverFailed).
 
 // errDetached is the result of a command that stopped following an
 // operation that goes on.
@@ -184,6 +151,68 @@ func localStack(ctx context.Context, logger *slog.Logger, stderr io.Writer, f *s
 	return s, pkg, nil
 }
 
+// serverFailed is the error of a request the servers refused: with the
+// diagnostics they returned (an api.RiggerError, which the client of the
+// API asks for), those are written for a person under the stack or module
+// of dir, each with the file, line and column of the package it names, and
+// the command ends (errReported); any other error is err.
+func serverFailed(w io.Writer, dir string, err error) error {
+	var refused *api.RiggerError
+	if !errors.As(err, &refused) || len(refused.Diagnostics) == 0 {
+		return err
+	}
+
+	if werr := writeServerDiags(w, dir, refused.Diagnostics); werr != nil {
+		return werr
+	}
+
+	return errReported
+}
+
+// writeServerDiags writes diagnostics of the servers as writeDiags writes
+// those of the engine here: under "In <dir>:", each "Error: " or "Warning: ",
+// "<file>:<line>,<column>: " when it names a place, its summary and, after
+// an empty line, its detail.
+func writeServerDiags(w io.Writer, dir string, diags []api.RiggerDiagnostic) error {
+	var b strings.Builder
+
+	fmt.Fprintf(&b, "In %s:\n", dir)
+
+	for _, d := range diags {
+		severity := "Error"
+		if d.Severity == "warning" {
+			severity = "Warning"
+		}
+
+		fmt.Fprintf(&b, "%s: %s%s\n", severity, diagPlace(d), d.Summary)
+
+		if detail := strings.TrimSpace(d.Detail); detail != "" {
+			fmt.Fprintf(&b, "\n%s\n", detail)
+		}
+
+		b.WriteString("\n")
+	}
+
+	_, err := io.WriteString(w, b.String())
+
+	return err
+}
+
+// diagPlace is where a diagnostic of the servers points, as a prefix of its
+// summary: "<file>:<line>,<column>: ", without what it does not name.
+func diagPlace(d api.RiggerDiagnostic) string {
+	switch {
+	case d.Filename == "":
+		return ""
+	case d.Line == 0:
+		return d.Filename + ": "
+	case d.Column == 0:
+		return fmt.Sprintf("%s:%d: ", d.Filename, d.Line)
+	default:
+		return fmt.Sprintf("%s:%d,%d: ", d.Filename, d.Line, d.Column)
+	}
+}
+
 // serverWarnings writes the warnings the servers return.
 func serverWarnings(w io.Writer, warnings []string) {
 	for _, s := range warnings {
@@ -201,7 +230,7 @@ func serverPlan(ctx context.Context, logger *slog.Logger, stdout, stderr io.Writ
 
 	out, _, err := client.Rigger().StackPlan(req, (&api.WriteOptions{}).WithContext(ctx))
 	if err != nil {
-		return err
+		return serverFailed(stderr, f.dir, err)
 	}
 
 	serverWarnings(stderr, out.Warnings)
@@ -227,7 +256,7 @@ func serverStatus(ctx context.Context, logger *slog.Logger, stdout, stderr io.Wr
 
 	out, _, err := client.Rigger().StackStatus(req, (&api.WriteOptions{}).WithContext(ctx))
 	if err != nil {
-		return err
+		return serverFailed(stderr, f.dir, err)
 	}
 
 	var status []rigger.ReleaseStatus
@@ -253,7 +282,7 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 
 	op, _, err := start(req, (&api.WriteOptions{}).WithContext(ctx))
 	if err != nil {
-		return err
+		return serverFailed(stderr, f.dir, err)
 	}
 
 	if _, err := fmt.Fprintf(stderr, "operation %s of the stack %s in %s\n", op.Name, op.Spec.Stack, op.Namespace); err != nil {
@@ -274,8 +303,7 @@ func serverOperation(ctx context.Context, logger *slog.Logger, stdout, stderr io
 		}
 	}
 
-	// What the servers said of the plan and the apply of each release, as
-	// a local apply shows it.
+	// What the servers said of the plan and the apply of each release.
 	operationWarnings(stderr, op.Status.Plan)
 
 	done, err := followOperationWith(ctx, logger, stderr, client, op.Namespace, op.Name, operationPollRetry)
@@ -427,13 +455,13 @@ func followOperationWith(ctx context.Context, logger *slog.Logger, stderr io.Wri
 		page, _, err := client.Rigger().OperationLog(name, after, 0, operationLogWait, (&api.QueryOptions{}).WithContext(follow))
 		if err != nil {
 			if follow.Err() != nil {
-				warn(stderr, "left the operation %s running: rigger operation follow %s --namespace %s", name, name, namespace)
+				warn(stderr, "left the operation %s running: norca rigger operation follow %s --namespace %s", name, name, namespace)
 
 				return nil, errDetached
 			}
 
 			if !reads.again(follow, err) {
-				warn(stderr, "the operation %s may still run: rigger operation follow %s --namespace %s", name, name, namespace)
+				warn(stderr, "the operation %s may still run: norca rigger operation follow %s --namespace %s", name, name, namespace)
 
 				return nil, fmt.Errorf("%w %s: %w", errLostOperation, name, err)
 			}
@@ -516,8 +544,9 @@ func logAttr(key string, v any) slog.Attr {
 	return slog.Any(key, v)
 }
 
-// writeOperation writes what an operation did, and returns its error when
-// it did not succeed.
+// writeOperation writes what an operation did, each release with the
+// approval gate its apply ended at, and returns its error when it did not
+// succeed.
 func writeOperation(w io.Writer, op *api.RiggerOperation) error {
 	for _, o := range op.Status.Outcomes {
 		if o.Action == string(rigger.ActionUnchanged) || o.Action == string(rigger.ActionDisabled) {
@@ -528,9 +557,26 @@ func writeOperation(w io.Writer, op *api.RiggerOperation) error {
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
+
+		if err := writeGate(w, o.Gate); err != nil {
+			return err
+		}
 	}
 
 	return operationErr(op)
+}
+
+// writeGate writes that an apply ended at the approval gate of a job: the
+// release is applied, and its deployments wait for an operator's approval
+// (norca deployment run); nothing when no gate held it.
+func writeGate(w io.Writer, gate string) error {
+	if gate == "" {
+		return nil
+	}
+
+	_, err := fmt.Fprintf(w, "  approval gate: %s\n", gate)
+
+	return err
 }
 
 // operationErr is the error of an operation that did not succeed.
@@ -578,7 +624,7 @@ func serverInstall(ctx context.Context, logger *slog.Logger, stdout, stderr io.W
 
 	out, _, err := client.Rigger().Install(req, false, (&api.WriteOptions{}).WithContext(ctx))
 	if err != nil {
-		return err
+		return serverFailed(stderr, f.target(), err)
 	}
 
 	serverWarnings(stderr, out.Warnings)

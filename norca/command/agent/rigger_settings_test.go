@@ -15,13 +15,11 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
-	"github.com/bacanoo-io/norca/rigger/host"
 )
 
-// An install by the servers and one by the rigger program are one: it
-// waits until the release is ready, for the timeout given, so either finds
-// the release of the other unchanged.
+// An install records the settings it was made with: it waits until the
+// release is ready, for the timeout given, so the plan of the same install
+// with the same settings finds the release unchanged.
 func TestHTTP_RiggerInstallSettings(t *testing.T) {
 	ci.Parallel(t)
 
@@ -53,13 +51,8 @@ func TestHTTP_RiggerInstallSettings(t *testing.T) {
 			return err
 		}), wait.Timeout(30*time.Second), wait.Gap(200*time.Millisecond)))
 
-		program, err := rigger.New(rigger.WithReleases(norcaapi.NewReleases(client)))
+		plan, _, err := client.Rigger().Install(req, true, nil)
 		must.NoError(t, err)
-
-		rp, diags := program.PlanInstall(t.Context(), m,
-			rigger.Install{Release: "one", Namespace: "default", Region: s.Config.Region},
-			host.Settings{Wait: true, Timeout: timeout})
-		must.False(t, diags.HasErrors(), must.Sprint(diags))
-		must.Eq(t, rigger.ActionUnchanged, rp.Action)
+		must.Eq(t, string(rigger.ActionUnchanged), plan.Action)
 	})
 }

@@ -144,9 +144,9 @@ each region gets its own release of test-app, with the values of
 [03](../03-three-node/README.md) (`test-app.hcl`):
 
 ```shell
-eu1 rigger install ../modules/test-app -name test-app -namespace apps -f ../03-three-node/test-app.hcl
-eu2 rigger install ../modules/test-app -name test-app -namespace apps -f ../03-three-node/test-app.hcl
-eu2 rigger release status test-app -namespace apps
+eu1 norca rigger install ../modules/test-app -name test-app -namespace apps -f ../03-three-node/test-app.hcl
+eu2 norca rigger install ../modules/test-app -name test-app -namespace apps -f ../03-three-node/test-app.hcl
+eu2 norca rigger release status test-app -namespace apps
 ```
 
 The two jobs are independent: each region schedules and deploys its own,
@@ -193,11 +193,11 @@ intentions of the region decide. Run step 6 of
 in each region:
 
 ```shell
-eu1 rigger install ../modules/test-app -name test-api -namespace apps -f ../03-three-node/test-api.hcl
+eu1 norca rigger install ../modules/test-app -name test-api -namespace apps -f ../03-three-node/test-api.hcl
 eu1 job run ../03-three-node/probe.norca.hcl
 eu1 service intention create -namespace apps probe test-api
 
-eu2 rigger install ../modules/test-app -name test-api -namespace apps -f ../03-three-node/test-api.hcl
+eu2 norca rigger install ../modules/test-app -name test-api -namespace apps -f ../03-three-node/test-api.hcl
 eu2 job run ../03-three-node/probe.norca.hcl
 eu2 service intention create -namespace apps probe test-api
 eu2 alloc logs -namespace apps -task probe <probe alloc ID>    # "<h1>test-api</h1>"
@@ -234,11 +234,11 @@ the collectors scrape.
 
 ```shell
 eu1 job stop -namespace apps -purge probe
-eu1 rigger release uninstall test-api -namespace apps
-eu1 rigger release uninstall test-app -namespace apps
+eu1 norca rigger release uninstall test-api -namespace apps
+eu1 norca rigger release uninstall test-app -namespace apps
 eu2 job stop -namespace apps -purge probe
-eu2 rigger release uninstall test-api -namespace apps
-eu2 rigger release uninstall test-app -namespace apps
+eu2 norca rigger release uninstall test-api -namespace apps
+eu2 norca rigger release uninstall test-app -namespace apps
 ```
 
 Then stop the agents of eu-2 and eu-1 as in 03.

@@ -253,7 +253,7 @@ func (src *riggerSources) refuseKind(req source.Request) error {
 // refuseRepository refuses a repository that is not registered.
 func (src *riggerSources) refuseRepository(req source.Request) error {
 	return src.refuse(structs.NewErrRPCCodedf(http.StatusBadRequest,
-		"%s: the servers fetch only from registered sources, and %s is none: register it (norca object apply of a %s of the type git with that source) and sync it (rigger registry sync <name>), or import a bundle of the stack",
+		"%s: the servers fetch only from registered sources, and %s is none: register it (norca object apply of a %s of the type git with that source) and sync it (norca rigger registry sync <name>), or import a bundle of the stack",
 		req.Source, req.Repository, structs.RiggerRegistryKindRef))
 }
 
@@ -353,7 +353,7 @@ func (src *riggerSources) gitFetch(ctx context.Context, req source.Request) (sou
 
 	i := slices.IndexFunc(tags, func(tag fetch.Tag) bool { return tag.Name == name })
 	if i < 0 {
-		return source.Fetched{}, fmt.Errorf("%s has no tag %s at the last sync of its registry (rigger registry sync fetches newer ones): %w",
+		return source.Fetched{}, fmt.Errorf("%s has no tag %s at the last sync of its registry (norca rigger registry sync fetches newer ones): %w",
 			req.Repository, name, fs.ErrNotExist)
 	}
 

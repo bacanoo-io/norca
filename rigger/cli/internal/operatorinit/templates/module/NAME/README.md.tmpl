@@ -12,9 +12,9 @@ order).
 ```shell
 rigger module validate ./module/<% .Name %>
 rigger module render ./module/<% .Name %> -f ./module/<% .Name %>/examples/dev.vars.hcl
-rigger install ./module/<% .Name %> -name <% .Name %>
-rigger release status <% .Name %>
-rigger release uninstall <% .Name %>
+norca rigger install ./module/<% .Name %> -name <% .Name %>
+norca rigger release status <% .Name %>
+norca rigger release uninstall <% .Name %>
 ```
 
 Keep `files/<% .KindLower %>.schema.json` in line with the one of the project: a

@@ -22,7 +22,7 @@ const (
 	optHelpOneDash  = "-help"
 	optMaxWidth     = "--max-width"
 	optVersionLong  = "--version"
-	optServerLong   = "--server"
+	optAdoptLong    = "--adopt"
 	levelOfTheTests = "error"
 )
 
@@ -37,7 +37,7 @@ func newTestRoot() *cobra.Command {
 // riggerApplyArgs): one dash, the values of the flags as they come.
 var deployerArgs = []string{
 	cmdStack, cmdApply, "/srv/deploy/stack", "-f", "values/base.vars.hcl", "-f", "values/prod.vars.hcl",
-	flagVar, "domain=example.com", flagVar, "offset=-2", "-prune", "-server=false",
+	flagVar, "domain=example.com", flagVar, "offset=-2", "-prune",
 }
 
 // The one-dash form of a long flag is read as the two-dash one, with the
@@ -55,12 +55,12 @@ func TestNormalizeArgs(t *testing.T) {
 			args: deployerArgs,
 			expected: []string{
 				cmdStack, cmdApply, "/srv/deploy/stack", "-f", "values/base.vars.hcl", "-f", "values/prod.vars.hcl",
-				"--var", "domain=example.com", "--var", "offset=-2", "--prune", "--server=false",
+				"--var", "domain=example.com", "--var", "offset=-2", "--prune",
 			},
 		},
-		{name: "a bool flag with a value", args: []string{cmdInstall, "-server=false", "-adopt=true"}, expected: []string{cmdInstall, "--server=false", "--adopt=true"}},
+		{name: "a bool flag with a value", args: []string{cmdStack, cmdApply, "-prune=false", "-adopt=true"}, expected: []string{cmdStack, cmdApply, "--prune=false", "--adopt=true"}},
 		{name: "a value after =", args: []string{cmdInstall, "-name=web"}, expected: []string{cmdInstall, "--name=web"}},
-		{name: "two dashes already", args: []string{cmdInstall, "--name", riggerRelease, optServerLong}, expected: []string{cmdInstall, "--name", riggerRelease, optServerLong}},
+		{name: "two dashes already", args: []string{cmdInstall, "--name", riggerRelease, optAdoptLong}, expected: []string{cmdInstall, "--name", riggerRelease, optAdoptLong}},
 		{name: "a flag of the program before the command", args: []string{flagLogLevel, levelOfTheTests, cmdStack, cmdPlan}, expected: []string{"--log-level", levelOfTheTests, cmdStack, cmdPlan}},
 		{name: "a flag of the program with =", args: []string{"-log-format=json", cmdVersion}, expected: []string{"--log-format=json", cmdVersion}},
 		{name: "a flag of the program after the command", args: []string{cmdSearch, searchText, flagLogLevel, levelOfTheTests}, expected: []string{cmdSearch, searchText, "--log-level", levelOfTheTests}},
@@ -87,7 +87,7 @@ func TestNormalizeArgs(t *testing.T) {
 			args:     []string{cmdStack, cmdPlan, cmdApply, "-prune"},
 			expected: []string{cmdStack, cmdPlan, cmdApply, "--prune"},
 		},
-		{name: "a flag the command hides", args: []string{cmdStack, cmdSync, flagServer}, expected: []string{cmdStack, cmdSync, optServerLong}},
+		{name: "a flag the command hides", args: []string{cmdStack, cmdSync, "-adopt"}, expected: []string{cmdStack, cmdSync, optAdoptLong}},
 		{name: "the output of bundle create", args: []string{cmdBundle, cmdCreate, "-o", "x.riggerbundle"}, expected: []string{cmdBundle, cmdCreate, "-o", "x.riggerbundle"}},
 		{name: "nothing", args: []string{}, expected: []string{}},
 	}
@@ -105,10 +105,9 @@ func TestNormalizeArgs(t *testing.T) {
 }
 
 // The command line of the deployer parses as it did with the flag package:
-// the files in order, the values, -prune, and -server=false over
-// RIGGER_SERVER.
+// the files in order, the values and -prune.
 func TestNormalizeArgs_DeployerParses(t *testing.T) {
-	t.Setenv(serverEnv, "1")
+	t.Parallel()
 
 	root := newTestRoot()
 	args := normalizeArgs(root, deployerArgs)
@@ -131,7 +130,6 @@ func TestNormalizeArgs_DeployerParses(t *testing.T) {
 	files, _ := flags.GetStringArray(valuesFlag)
 	vars, _ := flags.GetStringArray(varFlag)
 	prune, _ := flags.GetBool(pruneFlag)
-	server, _ := flags.GetBool(serverFlag)
 
 	if !slices.Equal(files, []string{"values/base.vars.hcl", "values/prod.vars.hcl"}) {
 		t.Errorf("files %q", files)
@@ -141,8 +139,8 @@ func TestNormalizeArgs_DeployerParses(t *testing.T) {
 		t.Errorf("vars %q", vars)
 	}
 
-	if !prune || server {
-		t.Errorf("prune %v, server %v; want true, false", prune, server)
+	if !prune {
+		t.Error("prune is off, want on")
 	}
 }
 

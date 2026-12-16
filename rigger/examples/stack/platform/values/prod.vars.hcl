@@ -1,4 +1,4 @@
-# rigger stack apply -f values/prod.vars.hcl
+# norca rigger stack apply -f values/prod.vars.hcl
 
 node      = "worker-1"
 api_count = 4

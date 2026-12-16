@@ -14,6 +14,16 @@ the language.
 
 ## Use
 
+Two programs run the commands, each with one purpose. `rigger` is the tool
+of an author: it writes, checks, tests, renders, signs and publishes modules
+and stacks, and changes no cluster. `norca rigger`, built into norca, talks
+to a cluster: plan, apply, status and destroy of a stack, install, releases,
+operations, the registries of the cluster and bundle import. It packs a
+stack in a directory with every source it uses and sends it to the servers,
+which evaluate and apply it; nothing is applied from the machine of the
+user. A command of a cluster typed to `rigger` asks the cluster nothing:
+it prints the `norca rigger` command to run instead and exits with 1.
+
 ```shell
 rigger module validate examples/registry/modules/redis
 rigger module render examples/registry/modules/redis \
@@ -31,8 +41,8 @@ the commands read is a help topic; the shell completes commands and flag
 values:
 
 ```shell
-rigger help stack apply                 # or: rigger stack apply --help
-rigger help environment                 # RIGGER_SERVER, RIGGER_VAR_<name>, ...
+rigger help stack validate              # or: rigger stack validate --help
+rigger help environment                 # RIGGER_VAR_<name>, RIGGER_CACHE_DIR, ...
 rigger version                          # version, commit, date, Go, platform (--json)
 source <(rigger completion bash)        # also zsh, fish, powershell
 ```
@@ -43,9 +53,9 @@ the namespace `norca` of the global registry
 
 ```shell
 rigger stack sync my-stack          # resolve, fetch, verify, write rigger.lock.hcl
-rigger stack plan my-stack -f values/dev.vars.hcl
-rigger stack apply my-stack -f values/dev.vars.hcl
-rigger stack plan acme/data-platform --version "~> 1.2" -f my.vars.hcl
+norca rigger stack plan my-stack -f values/dev.vars.hcl
+norca rigger stack apply my-stack -f values/dev.vars.hcl
+norca rigger stack plan acme/data-platform --version "~> 1.2" -f my.vars.hcl
 ```
 
 A published stack run by its address has no lock on the side of the user:
@@ -78,18 +88,18 @@ registry). An argument is a directory when it is there or starts with
 `./`, `../` or `/`; else one that reads as a source is a source:
 
 ```shell
-rigger install ./modules/web --name shop -f values.vars.hcl
-rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
-rigger install norca/redis --name cache --var memory=512
-rigger install norca/nats --name nats --server              # the servers fetch from the global registry
-rigger install web --registry acme --name shop --server      # a registry of the cluster, by the module's name
+norca rigger install ./modules/web --name shop -f values.vars.hcl
+norca rigger install norca/nats --version "~> 1.2" --name nats --namespace apps
+norca rigger install norca/redis --name cache --var memory=512
+norca rigger install web --registry acme --name shop     # a registry of the cluster, by the module's name
 ```
 
-With `--server` the servers fetch only from what they have: a registry of
-the cluster they synced (`rigger registry sync <name>`; the global one is
-`global`). A git or `oci://` address is refused there; register its
-repository as a registry, or install without `--server`. A directory is
-sent as files.
+The servers install it: a directory is sent as files, and a module by its
+source they fetch only from what they have, a registry of the cluster they
+synced (`norca rigger registry sync <name>`; the global one is `global`). A
+git or `oci://` address is refused there; register its repository as a
+registry, or use the module in a stack, which goes to the servers packed
+with every source it uses.
 
 What the program fetches is kept in its cache (`RIGGER_CACHE_DIR`, else
 the cache directory of the user): mirrors of repositories, the trees of
@@ -101,6 +111,7 @@ trees and layers too (they are extracted again), `--all` everything:
 ```shell
 rigger cache clean          # keeps the mirrors and the bundles
 rigger cache clean --all    # every repository is cloned again
+rigger cache import platform.riggerbundle   # the modules of a bundle, for a machine without a network
 ```
 
 Git repositories are read with go-git, not with the git program, so the
@@ -132,8 +143,8 @@ logout holds the lock of `credentials.json.lock` beside it, so two at once
 keep both changes. A password in the environment without its `_HOST` is an
 error.
 
-`rigger stack apply --adopt`, `rigger install --adopt` and
-`rigger release rollback --adopt` take over a release the pack manager
+`norca rigger stack apply --adopt`, `norca rigger install --adopt` and
+`norca rigger release rollback --adopt` take over a release the pack manager
 applied or another stack owns (a stack is its namespace and name); without
 the flag it is refused. `stack apply` and `install` take over with it the
 resources another release owns too, as the job of a release renamed in a

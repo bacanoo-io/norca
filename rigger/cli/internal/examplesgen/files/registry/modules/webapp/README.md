@@ -28,7 +28,7 @@ The module shows every kind of file a module may have:
 rigger module validate .
 rigger module test .
 rigger module render . --release shop -f examples/public.vars.hcl
-rigger install . --name shop -f examples/public.vars.hcl   # needs a cluster
+norca rigger install . --name shop -f examples/public.vars.hcl   # needs a cluster
 ```
 
 | Variable | Default | |

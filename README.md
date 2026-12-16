@@ -116,7 +116,7 @@ The CLI and the API client read their settings from `NORCA_*` environment variab
 
 Command-line flags take precedence. The variables injected into workloads (`NORCA_ALLOC_ID`, `NORCA_TASK_DIR`, ...) and the jobspec variable prefix `NORCA_VAR_` use the same prefix.
 
-`norca rigger` talks to the cluster of `NORCA_ADDR` and `NORCA_TOKEN` and reads its own settings from `RIGGER_*` variables: `RIGGER_VAR_<name>` (the value of a variable), `RIGGER_SERVER` (the servers evaluate), and `RIGGER_GIT_*` and `RIGGER_OCI_*` (the credentials of git and OCI sources). See `norca rigger help` and [rigger/README.md](rigger/README.md).
+`norca rigger` talks to the cluster of `NORCA_ADDR` and `NORCA_TOKEN` and reads its own settings from `RIGGER_*` variables: `RIGGER_VAR_<name>` (the value of a variable) and `RIGGER_GIT_*` and `RIGGER_OCI_*` (the credentials of git and OCI sources). See `norca rigger help` and [rigger/README.md](rigger/README.md).
 
 ## Feature status
 

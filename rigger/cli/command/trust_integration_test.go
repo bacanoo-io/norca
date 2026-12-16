@@ -26,7 +26,7 @@ func TestIntegration_TrustedKeys(t *testing.T) {
 
 	keys := t.TempDir()
 	t.Setenv(passwordEnv, "")
-	riggerRun(t, exitOK, []string{wroteLock}, "key", "generate", "-out", filepath.Join(keys, "k"))
+	clusterRun(t, exitOK, []string{wroteLock}, "key", "generate", "-out", filepath.Join(keys, "k"))
 
 	pub, err := os.ReadFile(filepath.Join(keys, "k.pub"))
 	if err != nil {
@@ -59,8 +59,8 @@ func TestIntegration_TrustedKeys(t *testing.T) {
 
 	riggerRunErr(t, "not signed", "install", module, "-name", "signed", "-namespace", ns)
 
-	riggerRun(t, exitOK, []string{"signed note 1.0.0"}, "key", "sign", module, "-key", filepath.Join(keys, "k.key"))
-	riggerRun(t, exitOK, []string{"install " + ns + "/signed: revision"}, "install", module, "-name", "signed", "-namespace", ns)
+	clusterRun(t, exitOK, []string{"signed note 1.0.0"}, "key", "sign", module, "-key", filepath.Join(keys, "k.key"))
+	clusterRun(t, exitOK, []string{"install " + ns + "/signed: revision"}, "install", module, "-name", "signed", "-namespace", ns)
 
 	rel, _, err := client.Releases().Info("signed", &api.QueryOptions{Namespace: ns})
 	if err != nil {

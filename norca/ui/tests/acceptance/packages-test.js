@@ -211,6 +211,8 @@ module('Acceptance | packages', function (hooks) {
     useToken(null, 'management');
     server.db.norcaReleases.remove();
     await visit('/packages');
-    assert.dom('[data-test-ui-table-empty]').includesText('rigger install');
+    assert
+      .dom('[data-test-ui-table-empty]')
+      .includesText('norca rigger install');
   });
 });

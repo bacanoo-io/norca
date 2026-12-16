@@ -175,8 +175,9 @@ function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
-// The same install through the HTTP API (the rigger program installs a
-// module of a directory, not one of a registry by its name).
+// The same install through the HTTP API, with the values of the form as
+// JSON (norca rigger install <module> --registry <registry> takes values as
+// --var and files of values).
 export function riggerInstallCommand({
   registry,
   module,

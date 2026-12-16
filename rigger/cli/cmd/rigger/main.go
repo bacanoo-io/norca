@@ -1,8 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
-// Command rigger is the package manager of Norca: it installs modules and
-// stacks into a Norca cluster.
+// Command rigger is the tool of an author of Norca modules and stacks: it
+// writes, checks, tests, renders, signs and publishes them, and changes no
+// cluster. The commands that talk to a cluster run as "norca rigger"; typed
+// here, each prints that command and exits with 1.
 package main
 
 import (

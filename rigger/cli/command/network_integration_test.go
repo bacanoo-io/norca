@@ -75,15 +75,15 @@ func TestIntegration_NetworkKinds(t *testing.T) {
 
 	dir := writeTree(t, networkModule)
 
-	riggerRun(t, exitOK, []string{"install default/netit: revision 1"}, cmdInstall, dir, "-name", "netit")
+	clusterRun(t, exitOK, []string{"install default/netit: revision 1"}, cmdInstall, dir, "-name", "netit")
 	checkNetwork(t, client, "web", "first")
 
 	// A new description changes each in place.
-	riggerRun(t, exitOK, []string{"upgrade default/netit: revision 2"}, cmdInstall, dir, "-name", "netit", "-var", "description=second")
+	clusterRun(t, exitOK, []string{"upgrade default/netit: revision 2"}, cmdInstall, dir, "-name", "netit", "-var", "description=second")
 	checkNetwork(t, client, "web", "second")
 
 	// A new source is a new intention: the old one is gone.
-	riggerRun(t, exitOK, []string{"upgrade default/netit: revision 3"}, cmdInstall, dir, "-name", "netit",
+	clusterRun(t, exitOK, []string{"upgrade default/netit: revision 3"}, cmdInstall, dir, "-name", "netit",
 		"-var", "description=second", "-var", "source=api")
 	checkNetwork(t, client, "api", "second")
 
@@ -91,7 +91,7 @@ func TestIntegration_NetworkKinds(t *testing.T) {
 		t.Error("the intention of the old source is left")
 	}
 
-	riggerRun(t, exitOK, []string{"uninstalled default/netit"}, "release", "uninstall", "netit")
+	clusterRun(t, exitOK, []string{"uninstalled default/netit"}, "release", "uninstall", "netit")
 
 	if _, _, err := client.NetworkPolicies().Info("netit-db", nil); err == nil {
 		t.Error("the network policy is left after the uninstall")

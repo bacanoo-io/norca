@@ -203,7 +203,7 @@ Only available features are used; see the [feature table](../README.md#feature-s
 | Modules of the [global registry](#the-module-registry): `rustfs`, `loadbalancer-operator`, `openobserve`, `otel-collector` | | ✓ | ✓ | ✓ |
 | System bus (`norca operator bus status`), usage history in the metrics store | ✓ | ✓ | ✓ | ✓ (per region) |
 | Regions side by side, each its own cluster, one job per region | | | | ✓ |
-| Releases of Rigger (`rigger install`, `rigger release status/history/uninstall`), variable `validation` and `rule` blocks | ✓ | ✓ | ✓ | ✓ (per region) |
+| Releases of Rigger (`norca rigger install`, `norca rigger release status/history/uninstall`), variable `validation` and `rule` blocks | ✓ | ✓ | ✓ | ✓ (per region) |
 | Registries of the cluster, catalog and install form in the web UI | ✓ | ✓ | ✓ | ✓ (per region) |
 | Observability: `openobserve`, `otel-collector` modules (metrics of the nodes and the platform, OTLP), agent `telemetry` | | ✓ (no TLS) | ✓ (Norca's certificates) | ✓ (per region) |
 

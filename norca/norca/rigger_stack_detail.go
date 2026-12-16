@@ -95,7 +95,7 @@ func (s *Server) riggerStackDetail(args *RiggerDetailRequest, reply *RiggerStack
 
 	v, err := newestMeeting(versions, args.Version)
 	if err != nil {
-		return structs.NewErrRPCCodedf(http.StatusNotFound, "%s of the registry %q at its last sync: %v (rigger registry sync %s fetches newer versions)", ref, reg.Name, err, reg.Name)
+		return structs.NewErrRPCCodedf(http.StatusNotFound, "%s of the registry %q at its last sync: %v (norca rigger registry sync %s fetches newer versions)", ref, reg.Name, err, reg.Name)
 	}
 
 	eng, err := s.riggerFetchEngine(src)

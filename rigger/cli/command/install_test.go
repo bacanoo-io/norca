@@ -25,7 +25,6 @@ import (
 // The flags and modules of the tests of install.
 const (
 	flagName       = "-name"
-	flagServer     = "-server"
 	flagVersion    = "-version"
 	flagRegistry   = "-registry"
 	globalModule   = "acme/web"
@@ -73,10 +72,9 @@ func TestParseInstallFlags(t *testing.T) {
 		{name: "builtin", args: []string{builtinRedis, flagName, "x", flagVersion, ">= 0.4"}, address: builtinRedis, version: ">= 0.4"},
 		{name: "a git address", args: []string{gitModule, flagName, "x"}, address: gitModule},
 		{name: "an oci address", args: []string{ociModule, flagName, "x"}, address: ociModule},
-		{name: "a registry of the cluster", args: []string{riggerRelease, flagName, "x", flagRegistry, fakeAcme, flagServer}, address: riggerRelease, registry: fakeAcme},
+		{name: "a registry of the cluster", args: []string{riggerRelease, flagName, "x", flagRegistry, fakeAcme}, address: riggerRelease, registry: fakeAcme},
 		{name: "a version of a directory", args: []string{dir, flagName, "x", flagVersion, "1.4.0"}, err: errInstallVersionDir.Error()},
-		{name: "a registry without -server", args: []string{riggerRelease, flagName, "x", flagRegistry, fakeAcme, "-server=false"}, err: errInstallRegistryServer.Error()},
-		{name: "a registry without a module", args: []string{flagName, "x", flagRegistry, fakeAcme, flagServer}, err: errInstallRegistryModule.Error()},
+		{name: "a registry without a module", args: []string{flagName, "x", flagRegistry, fakeAcme}, err: errInstallRegistryModule.Error()},
 		{name: "no name", args: []string{globalModule}, err: errInstallName.Error()},
 	}
 
@@ -221,19 +219,19 @@ func (s *installServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		`"NextSteps":"The service web runs.\n  norca service info web\n"}`))
 }
 
-// runInstallCommand runs rigger install with args: its exit code, its
+// runInstallCommand runs norca rigger install with args: its exit code, its
 // standard output and its standard error.
 func runInstallCommand(t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
 
 	var stdout, stderr bytes.Buffer
 
-	code := Run(t.Context(), append([]string{cmdInstall}, args...), &stdout, &stderr)
+	code := RunProgram(t.Context(), clusterProgram, append([]string{cmdInstall}, args...), &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
 }
 
-// install -server of a module by its address sends the request of the
+// install of a module by its address sends the request of the
 // address with the values of the flags, and writes the warnings, the
 // revision and the next steps of the answer; the answer of servers that have not synced the
 // registry reaches the user as they wrote it, and nothing syncs it. A git
@@ -246,11 +244,10 @@ func TestServerInstall_ByAddress(t *testing.T) {
 
 	t.Setenv("NORCA_ADDR", srv.URL)
 	t.Setenv("NORCA_NAMESPACE", "")
-	t.Setenv(serverEnv, "")
 
 	wantStdout := "install store/web: revision 3\n\nThe service web runs.\n  norca service info web\n"
 
-	code, stdout, stderr := runInstallCommand(t, globalModule, flagName, riggerRelease, "-namespace", "store", flagServer, flagVersion, someConstraint, "-var", "count=2")
+	code, stdout, stderr := runInstallCommand(t, globalModule, flagName, riggerRelease, "-namespace", "store", flagVersion, someConstraint, "-var", "count=2")
 	if code != exitOK || stdout != wantStdout || !strings.Contains(stderr, "an advisory") {
 		t.Errorf("install = %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -262,13 +259,13 @@ func TestServerInstall_ByAddress(t *testing.T) {
 		t.Errorf("the request %+v, want %+v", got, want)
 	}
 
-	code, _, stderr = runInstallCommand(t, "acme/unsynced", flagName, riggerRelease, flagServer)
+	code, _, stderr = runInstallCommand(t, "acme/unsynced", flagName, riggerRelease)
 	if code != exitError || !strings.Contains(stderr, notSynced) {
 		t.Errorf("install of a registry not synced = %d, stderr %q", code, stderr)
 	}
 
-	code, _, stderr = runInstallCommand(t, gitModule, flagName, riggerRelease, flagServer)
-	if code != exitError || !strings.Contains(stderr, "rigger registry sync") {
+	code, _, stderr = runInstallCommand(t, gitModule, flagName, riggerRelease)
+	if code != exitError || !strings.Contains(stderr, "norca rigger registry sync") {
 		t.Errorf("install of a git address = %d, stderr %q", code, stderr)
 	}
 
@@ -281,19 +278,16 @@ func TestServerInstall_ByAddress(t *testing.T) {
 }
 
 // Rigger has no built-in modules (the decision of 2026-12-01): an install
-// of builtin/<name>, here or by the servers, is refused before the cluster
-// is asked anything, and the error names the module of the global registry
-// to install instead; it is not read as a directory.
+// of builtin/<name> is refused before the cluster is asked anything, and
+// the error names the module of the global registry to install instead; it
+// is not read as a directory.
 func TestInstall_Builtin(t *testing.T) {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
-	t.Setenv(serverEnv, "")
 
-	for _, args := range [][]string{{builtinRedis, flagName, "kv"}, {builtinRedis, flagName, "kv", flagServer}} {
-		code, _, stderr := runInstallCommand(t, args...)
-		if code != exitError || !strings.Contains(stderr, "rigger has no built-in modules") || !strings.Contains(stderr, "norca/redis of the global registry") {
-			t.Errorf("install %s = %d, stderr %q; want the error of a built-in module", strings.Join(args, " "), code, stderr)
-		}
+	code, _, stderr := runInstallCommand(t, builtinRedis, flagName, "kv")
+	if code != exitError || !strings.Contains(stderr, "rigger has no built-in modules") || !strings.Contains(stderr, "norca/redis of the global registry") {
+		t.Errorf("install %s = %d, stderr %q; want the error of a built-in module", builtinRedis, code, stderr)
 	}
 }
 
@@ -327,58 +321,13 @@ func TestWriteNextSteps(t *testing.T) {
 	}
 }
 
-// Without --region or NORCA_REGION an install asks the cluster for its
-// region; when that fails it stops, rather than evaluate the module with
-// the region global (review 2026-11-28 R28). With --region, or with
-// NORCA_REGION, the region the command talks to, the cluster is not asked.
-func TestInstall_RegionOfCluster(t *testing.T) {
-	fake := &installServer{}
-
-	srv := httptest.NewServer(fake)
-	defer srv.Close()
-
-	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
-	t.Setenv("NORCA_ADDR", srv.URL)
-	t.Setenv("NORCA_NAMESPACE", "")
-	t.Setenv("NORCA_REGION", "")
-	t.Setenv(serverEnv, "")
-
-	dir := writeTree(t, map[string]string{metadataFile: "module {\n  name    = \"kv\"\n  version = \"1.0.0\"\n}\n"})
-
-	code, _, stderr := runInstallCommand(t, dir, flagName, "kv")
-	if code != exitError || !strings.Contains(stderr, "the region of the cluster") || !strings.Contains(stderr, "--region") {
-		t.Errorf("install without --region = %d, stderr %q; want the error of the region and --region", code, stderr)
-	}
-
-	_, _, stderr = runInstallCommand(t, dir, flagName, "kv", "--region", "eu")
-	if strings.Contains(stderr, "the region of the cluster") {
-		t.Errorf("install with --region: stderr %q", stderr)
-	}
-
-	t.Setenv("NORCA_REGION", "eu")
-
-	_, _, stderr = runInstallCommand(t, dir, flagName, "kv")
-	if strings.Contains(stderr, "the region of the cluster") {
-		t.Errorf("install with NORCA_REGION: stderr %q", stderr)
-	}
-}
-
-// install with an argument too many says so, not that --name is missing;
-// a RIGGER_SERVER that is no true or false value is an error, not off
+// install with an argument too many says so, not that --name is missing
 // (review 2026-11-28 R74).
-func TestInstall_ArgumentsAndServerEnv(t *testing.T) {
+func TestInstall_Arguments(t *testing.T) {
 	t.Setenv("NORCA_ADDR", "http://127.0.0.1:1")
-	t.Setenv(serverEnv, "")
 
 	code, _, stderr := runInstallCommand(t, "a", "b", flagName, "x")
 	if code != exitError || strings.Contains(stderr, "--name") || !strings.Contains(stderr, `"b"`) {
 		t.Errorf("install a b = %d, stderr %q; want the argument too many", code, stderr)
-	}
-
-	t.Setenv(serverEnv, "yes")
-
-	code, _, stderr = runInstallCommand(t, globalModule, flagName, "x")
-	if code != exitError || !strings.Contains(stderr, serverEnv) || !strings.Contains(stderr, `"yes"`) {
-		t.Errorf("install with %s=yes = %d, stderr %q; want an error of the variable", serverEnv, code, stderr)
 	}
 }

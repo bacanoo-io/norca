@@ -28,7 +28,7 @@ func runProgram(t *testing.T, prog Program, args ...string) (int, string, string
 // The rigger program and norca rigger, as norca names itself.
 var (
 	riggerProgram = Program{Name: "rigger", Version: "v9.9.9", Completion: true}
-	norcaProgram  = Program{Name: "norca rigger", Version: "(built into Norca v1.2.3)", Build: Build{Commit: "abc123", Date: commitDate}}
+	norcaProgram  = Program{Name: "norca rigger", Version: "(built into Norca v1.2.3)", Build: Build{Commit: "abc123", Date: commitDate}, Cluster: true}
 )
 
 // The values of the tests of the help.
@@ -53,7 +53,7 @@ func TestRun_RootHelp(t *testing.T) {
 		{
 			name: "help", prog: riggerProgram, args: []string{cmdHelp},
 			expected: []string{
-				"Norca Rigger v9.9.9\nThe package manager of Norca: ",
+				"Norca Rigger v9.9.9\nThe package manager of Norca. This program writes",
 				"Usage:\n  rigger [flags]\n  rigger [command]",
 				"  stack       Work with a stack: sync, vendor, validate, render, plan, apply, status, destroy, publish",
 				"  completion  ",
@@ -134,9 +134,10 @@ func TestRun_CommandHelp(t *testing.T) {
 	t.Parallel()
 
 	want := []string{
-		"Plan a stack and apply the plan, release after release.",
+		"rigger stack apply talks to a cluster: run it as norca rigger stack apply.",
+		"Send a stack to the servers of its cluster, which plan it and apply the plan,",
 		"Usage:\n  rigger stack apply [dir|source] [flags]",
-		"Examples:\n  rigger stack apply --values values/prod.vars.hcl",
+		"Examples:\n  norca rigger stack apply --values values/prod.vars.hcl",
 		"  -f, --values file ",
 		"      --var name=value ",
 		// A bool flag reads as it is written (pflag 1.0.10; 1.1.0 would add
@@ -216,7 +217,11 @@ func TestRun_HiddenFlagsAndEnvironment(t *testing.T) {
 	}
 
 	_, env, _ := runProgram(t, riggerProgram, cmdHelp, "environment")
-	for _, w := range []string{"RIGGER_SERVER", "RIGGER_GLOBAL_REGISTRY", "RIGGER_VAR_<name>", "RIGGER_CACHE_DIR", "RIGGER_KEY_PASSWORD", "NORCA_ADDR"} {
+	if strings.Contains(env, "RIGGER_SERVER") {
+		t.Errorf("help environment names RIGGER_SERVER, which nothing reads:\n%s", env)
+	}
+
+	for _, w := range []string{"RIGGER_GLOBAL_REGISTRY", "RIGGER_VAR_<name>", "RIGGER_CACHE_DIR", "RIGGER_KEY_PASSWORD", "NORCA_ADDR"} {
 		if !strings.Contains(env, w) {
 			t.Errorf("help environment does not name %s:\n%s", w, env)
 		}

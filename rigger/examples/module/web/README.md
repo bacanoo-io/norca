@@ -7,7 +7,7 @@ liveness checks, optional connections to a PostgreSQL and a NATS.
 rigger module validate .
 rigger module test .
 rigger module render . --release shop -f examples/with-database.vars.hcl
-rigger install . --name shop -f examples/with-database.vars.hcl
+norca rigger install . --name shop -f examples/with-database.vars.hcl
 ```
 
 | Variable | Default | |

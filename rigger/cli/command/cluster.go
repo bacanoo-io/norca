@@ -10,6 +10,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
 
 	"github.com/bacanoo-io/norca/norca/api"
 
@@ -18,6 +21,98 @@ import (
 	"github.com/bacanoo-io/norca/rigger/cli/norcaapi"
 	"github.com/bacanoo-io/norca/rigger/fetch"
 )
+
+// clusterCommands are the commands that read or change a cluster, by their
+// path under the root; a group stands for every command in it. Only norca
+// rigger runs them (Program.Cluster): the rigger program writes, checks and
+// publishes, and each of these prints the norca rigger command instead.
+var clusterCommands = [][]string{
+	{cmdStack, cmdPlan},
+	{cmdStack, cmdApply},
+	{cmdStack, cmdStatus},
+	{cmdStack, cmdDestroy},
+	{cmdInstall},
+	{cmdRelease},
+	{cmdOperation},
+	{cmdRegistry},
+	{cmdBundle, cmdImport},
+}
+
+// clusterAnnotation marks a command of the rigger program that runs as
+// norca rigger only; its value is that command.
+const clusterAnnotation = "rigger.norca.io/cluster"
+
+// hintClusterCommands makes each command of clusterCommands under root one
+// that runs nothing: it parses its flags and arguments as norca rigger does,
+// so that the command it names is one that runs there, and then writes it
+// (clusterHint).
+func (a *app) hintClusterCommands(root *cobra.Command) {
+	for _, path := range clusterCommands {
+		if c, rest, err := root.Find(path); err == nil && c != root && len(rest) == 0 {
+			a.hintCluster(c)
+		}
+	}
+}
+
+// hintCluster makes c, and each command in it, one that writes the norca
+// rigger command to run instead.
+func (a *app) hintCluster(c *cobra.Command) {
+	if c.HasSubCommands() {
+		for _, sub := range c.Commands() {
+			a.hintCluster(sub)
+		}
+
+		return
+	}
+
+	path := strings.TrimPrefix(c.CommandPath(), c.Root().CommandPath())
+
+	if c.Annotations == nil {
+		c.Annotations = map[string]string{}
+	}
+
+	c.Annotations[clusterAnnotation] = "norca rigger" + path
+	c.Short += " (norca rigger)"
+	c.Long = c.CommandPath() + " talks to a cluster: run it as norca rigger" + path + ".\n\n" + c.Long
+	c.RunE = a.clusterHint
+}
+
+// clusterHint is the run of a command of a cluster in the rigger program:
+// it writes the norca rigger command of the arguments given, asks nothing of
+// a cluster and fails.
+func (a *app) clusterHint(cmd *cobra.Command, _ []string) error {
+	if _, err := fmt.Fprintf(a.stderr, "%s talks to a cluster; run: norca rigger %s\n", cmd.CommandPath(), shellWords(a.args)); err != nil {
+		return err
+	}
+
+	return errReported
+}
+
+// shellWords joins args into a command line a shell reads back as the
+// same words: a word of other characters than letters, digits and
+// _./=:,@%+- is put in single quotes, a single quote in it closed, escaped
+// and opened again.
+func shellWords(args []string) string {
+	words := make([]string, 0, len(args))
+
+	for _, arg := range args {
+		plain := arg != "" && strings.IndexFunc(arg, func(r rune) bool {
+			isWord := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+
+			return !isWord && !strings.ContainsRune("_./=:,@%+-", r)
+		}) < 0
+
+		if plain {
+			words = append(words, arg)
+
+			continue
+		}
+
+		words = append(words, "'"+strings.ReplaceAll(arg, "'", `'\''`)+"'")
+	}
+
+	return strings.Join(words, " ")
+}
 
 // newClient returns a client of the Norca API configured as the norca
 // command is: NORCA_ADDR, NORCA_TOKEN, NORCA_REGION and the TLS settings
@@ -46,52 +141,6 @@ func queryOptions(ctx context.Context) *api.QueryOptions {
 
 func writeOptions(ctx context.Context) *api.WriteOptions {
 	return (&api.WriteOptions{}).WithContext(ctx)
-}
-
-// clusterRegion is the region a command evaluates in, the one its client
-// talks to: region, which the command names (the region of a stack, or
-// --region), else NORCA_REGION, else the region of the servers the client
-// talks to (/v1/regions, which needs no token).
-// A cluster that can't be asked is an error: the region is in the digest of
-// a release, so a guess now and then would be an upgrade now and then. A
-// cluster without a region is global.
-func clusterRegion(ctx context.Context, client *api.Client, region string) (string, error) {
-	if region = cmp.Or(region, api.DefaultConfig().Region); region != "" {
-		return region, nil
-	}
-
-	region, err := norcaapi.NewCluster(client).Region(ctx)
-	if err != nil {
-		return "", fmt.Errorf("the region of the cluster (or give --region): %w", err)
-	}
-
-	return cmp.Or(region, globalRegion), nil
-}
-
-// globalRegion is the region of a cluster that names none.
-const globalRegion = "global"
-
-// clusterEngine returns an engine with the ports over the cluster of the
-// client and the options opts; secrets live in namespace.
-func clusterEngine(logger *slog.Logger, client *api.Client, namespace string, opts ...rigger.Option) (*rigger.Engine, error) {
-	fetcher, err := newFetcher()
-	if err != nil {
-		return nil, err
-	}
-
-	return rigger.New(append([]rigger.Option{
-		rigger.WithLogger(logger),
-		rigger.WithFetcher(fetcher),
-		rigger.WithJobDecoder(norcaapi.JobDecoder{}),
-		rigger.WithResourceDecoder(norcaapi.ResourceDecoder{}),
-		rigger.WithResourceChecker(norcaapi.ResourceChecker{}),
-		rigger.WithKinds(norcaapi.Kinds()...),
-		rigger.WithCluster(norcaapi.NewCluster(client)),
-		rigger.WithReleases(norcaapi.NewReleases(client)),
-		// One inspector per engine: an engine is made for one run of a command.
-		rigger.WithServiceInspector(norcaapi.NewServiceInspector(client)),
-		rigger.WithSecrets(norcaapi.NewSecrets(client, namespace)),
-	}, opts...)...)
 }
 
 // cacheDir is the cache of the rigger program: RIGGER_CACHE_DIR, else
@@ -131,7 +180,8 @@ func newFetcher() (*fetch.Fetcher, error) {
 }
 
 // offlineEngine is an engine without a cluster: it loads, fetches and
-// evaluates.
+// evaluates. It is the only engine of the program: what a cluster runs,
+// the servers evaluate.
 func offlineEngine(logger *slog.Logger) (*rigger.Engine, error) {
 	fetcher, err := newFetcher()
 	if err != nil {

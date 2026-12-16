@@ -502,7 +502,7 @@ func (s *Server) riggerRegistryModule(ctx context.Context, eng *rigger.Engine, s
 
 	v, err := newestMeeting(versions, req.Version)
 	if err != nil {
-		return nil, nil, structs.NewErrRPCCodedf(http.StatusNotFound, "%s of the registry %q at its last sync: %v (rigger registry sync %s fetches newer versions)", ref, reg.Name, err, reg.Name)
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusNotFound, "%s of the registry %q at its last sync: %v (norca rigger registry sync %s fetches newer versions)", ref, reg.Name, err, reg.Name)
 	}
 
 	// The request names its registry: the rules are that one's.

@@ -4,8 +4,8 @@
 #
 #   rigger stack sync                            resolve versions, verify signatures, write rigger.lock.hcl
 #   rigger stack validate -f values/dev.vars.hcl evaluate it, without a cluster
-#   rigger stack plan  -f values/prod.vars.hcl   what an apply would change
-#   rigger stack apply -f values/prod.vars.hcl   install or upgrade, in the order of the dependencies
+#   norca rigger stack plan  -f values/prod.vars.hcl   what an apply would change
+#   norca rigger stack apply -f values/prod.vars.hcl   install or upgrade, in the order of the dependencies
 
 rigger {
   # A version constraint on Norca: a plan checks it against the version

@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -71,10 +72,11 @@ const (
 )
 
 // Program is the program that runs the commands: the name its help shows,
-// the version and build it prints and the commands only it has. The rigger
-// program is "rigger" with the version of its build; norca runs the same
-// commands as "norca rigger" with its own version, the commit Rigger was
-// built from (design/rig-integration.md 4.7).
+// the version and build it prints, the commands only it has and whether it
+// talks to a cluster. The rigger program is "rigger" with the version of
+// its build, the tool of an author; norca runs the same commands as "norca
+// rigger" with its own version, the commit Rigger was built from, and it is
+// the one that talks to a cluster.
 type Program struct {
 	// Name is the command line that runs the commands: "rigger", or "norca
 	// rigger" for a program that runs them as one of its own commands.
@@ -94,6 +96,13 @@ type Program struct {
 	// the program in a shell. A program that runs the commands as one of its
 	// own (norca) completes its own command line and leaves it out.
 	Completion bool
+	// Cluster is true for the program that talks to a cluster (norca
+	// rigger). Its commands that read or change one (clusterCommands) send
+	// their request to the servers, which evaluate it: a stack in a
+	// directory goes as a package of every source it uses. Without it
+	// (rigger) each of those commands prints the norca rigger command to
+	// run instead and exits with 1, and asks the cluster nothing.
+	Cluster bool
 }
 
 // Command makes a command of one program only (Program.Commands): a tree
@@ -109,7 +118,8 @@ type Command func() *cobra.Command
 var ErrReported = errReported
 
 // Run runs the rigger program with its arguments, without the program name,
-// and the commands only it has, and returns the exit code.
+// and the commands only it has, and returns the exit code. It talks to no
+// cluster: its commands of a cluster print the norca rigger command to run.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer, cmds ...Command) int {
 	ver, build := programBuild()
 
@@ -119,7 +129,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, cmds ...C
 // RunProgram runs the commands as prog, with the arguments that follow its
 // name, and returns the exit code.
 func RunProgram(ctx context.Context, prog Program, args []string, stdout, stderr io.Writer) int {
-	a := &app{prog: prog, stdout: stdout, stderr: stderr, logger: slog.New(slog.DiscardHandler)}
+	a := &app{prog: prog, stdout: stdout, stderr: stderr, logger: slog.New(slog.DiscardHandler), args: slices.Clone(args)}
 	root := a.newRoot()
 
 	if isCompletion(args) {
@@ -145,6 +155,9 @@ type app struct {
 	prog           Program
 	stdout, stderr io.Writer
 	logger         *slog.Logger
+	// args are the arguments of the run as they were given, for the
+	// norca rigger command a command of a cluster names (clusterHint).
+	args []string
 }
 
 // newRoot returns the command tree of the program.
@@ -163,11 +176,7 @@ func (a *app) newRoot() *cobra.Command {
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: !a.prog.Completion},
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
-			if err := checkServerEnv(cmd); err != nil {
-				return err
-			}
-
+		PersistentPreRunE: func(*cobra.Command, []string) error {
 			logger, err := newLogger(a.stderr, logFormat, logLevel)
 			if err != nil {
 				return err
@@ -204,9 +213,14 @@ func (a *app) newRoot() *cobra.Command {
 	root.PersistentFlags().StringVar(&logLevel, logLevelFlag, "info", "lowest `level` logged: debug, info, warn or error")
 	root.Flags().BoolVar(&showVersion, cmdVersion, false, "print the version and the build of the program (as rigger version)")
 
+	deployTitle := "Install into a cluster:"
+	if !a.prog.Cluster {
+		deployTitle = "Talk to a cluster (run them as norca rigger):"
+	}
+
 	root.AddGroup(
 		&cobra.Group{ID: groupFind, Title: "Find modules and stacks (no cluster needed):"},
-		&cobra.Group{ID: groupDeploy, Title: "Install into a cluster:"},
+		&cobra.Group{ID: groupDeploy, Title: deployTitle},
 		&cobra.Group{ID: groupDevelop, Title: "Write and check modules and stacks:"},
 		&cobra.Group{ID: groupPublish, Title: "Sign, publish and log in:"},
 		&cobra.Group{ID: groupProgram, Title: "The program:"},
@@ -214,12 +228,24 @@ func (a *app) newRoot() *cobra.Command {
 	root.SetHelpCommandGroupID(groupProgram)
 	root.SetCompletionCommandGroupID(groupProgram)
 
+	// The stack and bundle commands of a cluster are a few of their group:
+	// rigger lists the groups with those it writes and checks with.
+	stackGroup := groupDevelop
+	if a.prog.Cluster {
+		stackGroup = groupDeploy
+	}
+
 	addToGroup(root, groupFind, a.newSearchCommand(), a.newShowCommand())
-	addToGroup(root, groupDeploy, a.newStackCommand(), a.newInstallCommand(), a.newReleaseCommand(),
-		a.newOperationCommand(), a.newRegistryCommand(), a.newBundleCommand())
+	addToGroup(root, stackGroup, a.newStackCommand())
+	addToGroup(root, groupDeploy, a.newInstallCommand(), a.newReleaseCommand(), a.newOperationCommand(), a.newRegistryCommand())
+	addToGroup(root, stackGroup, a.newBundleCommand())
 	addToGroup(root, groupDevelop, a.newModuleCommand(), a.newFmtCommand())
 	addToGroup(root, groupPublish, a.newKeyCommand(), a.newIndexCommand(), a.newLoginCommand(), a.newLogoutCommand())
 	addToGroup(root, groupProgram, a.newVersionCommand(), a.newCacheCommand())
+
+	if !a.prog.Cluster {
+		a.hintClusterCommands(root)
+	}
 
 	for _, cmd := range a.prog.Commands {
 		c := cmd()

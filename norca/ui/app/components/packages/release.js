@@ -104,7 +104,7 @@ export default class PackagesRelease extends Component {
   // The registry of Rigger and the module to upgrade a release of Rigger
   // from: the registry of the cluster an install recorded (Pack.Registry).
   // A release of a stack is upgraded by its stack, one of a directory with
-  // the rigger program.
+  // norca rigger install of the directory.
   get riggerTarget() {
     const pack = this.deployedPack;
     if (!this.isRigger || this.owner || !pack?.Registry) return null;

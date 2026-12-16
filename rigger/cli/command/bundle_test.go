@@ -60,7 +60,7 @@ module "hello" {
 	t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
 	riggerRunErr(t, "Module not loaded", "stack", "validate", dir)
 
-	riggerRun(t, exitOK, []string{"imported local/greeter 1.1.0"}, "bundle", "import", first)
+	riggerRun(t, exitOK, []string{"imported local/greeter 1.1.0"}, "cache", cmdImport, first)
 	riggerRun(t, exitOK, []string{isValid}, "stack", "validate", dir)
 }
 
@@ -102,7 +102,7 @@ func TestRun_BundleImport_WrongDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	riggerRunErr(t, "a/bad "+bundledVersion+": the bundle holds content of the digest", "bundle", "import", p)
+	riggerRunErr(t, "a/bad "+bundledVersion+": the bundle holds content of the digest", "cache", cmdImport, p)
 
 	_ = filepath.WalkDir(cache, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {

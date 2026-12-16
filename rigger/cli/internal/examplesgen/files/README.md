@@ -173,21 +173,21 @@ The commands talk to the cluster of `NORCA_ADDR` with the token of
 export NORCA_ADDR=https://norca.example.com:4646
 export NORCA_TOKEN=<a token that may write releases in the namespaces>
 
-# One module, without a stack: from its directory, or by its address.
-rigger install registry/modules/webapp --name web --namespace default -f registry/modules/webapp/examples/public.vars.hcl
-rigger install '<% .RegistryPath %>//modules/webapp' --version "~> 0.1" --name web
-rigger release status web
-rigger release list
+# One module, without a stack, from its directory (by its name from a
+# registry of the cluster: below).
+norca rigger install registry/modules/webapp --name web --namespace default -f registry/modules/webapp/examples/public.vars.hcl
+norca rigger release status web
+norca rigger release list
 
 # The stack of your own.
 cd stack/shop
-rigger stack plan  -f values/dev.vars.hcl                   # exit code 2: there are changes
-rigger stack apply -f values/dev.vars.hcl
-rigger stack status
+norca rigger stack plan  -f values/dev.vars.hcl                   # exit code 2: there are changes
+norca rigger stack apply -f values/dev.vars.hcl
+norca rigger stack status
 cd ../..
 
 # The published stack, by its address, with values of your own.
-rigger stack apply '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
+norca rigger stack apply '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
 ```
 
 The secrets the modules read are created by the `secrets.hcl` of a stack
@@ -204,10 +204,10 @@ git address into the file first.
 ```shell
 norca object apply -dry-run cluster/registry.hcl
 norca object apply cluster/registry.hcl
-rigger registry sync <% .Owner %>
-rigger registry status <% .Owner %>
-rigger registry search <% .Owner %> webapp
-rigger install webapp --registry <% .Owner %> --name web --server    # the servers fetch and evaluate
+norca rigger registry sync <% .Owner %>
+norca rigger registry status <% .Owner %>
+norca rigger registry search <% .Owner %> webapp
+norca rigger install webapp --registry <% .Owner %> --name web    # the servers fetch and evaluate
 ```
 
 ## The environment
@@ -217,7 +217,6 @@ rigger install webapp --registry <% .Owner %> --name web --server    # the serve
 | `RIGGER_KEY_PASSWORD` | the password of the private key: `key generate`, `key sign`, `module publish`, `stack publish`; empty for a key without one |
 | `NORCA_ADDR`, `NORCA_TOKEN` | the cluster and the token (plan, apply, install, release, registry) |
 | `NORCA_REGION`, `NORCA_NAMESPACE` | the region and the namespace to talk to; `NORCA_CACERT` and the other TLS settings of the norca command |
-| `RIGGER_SERVER=1` | plan, apply, status, destroy and install go to the servers of the cluster, as `--server` |
 | `RIGGER_VAR_<name>` | the value of the variable `<name>`, over the files of `-f`, under `--var` |
 | `RIGGER_GLOBAL_REGISTRY` | the global registry: a git address or a directory (`index/` of step 8) |
 | `RIGGER_CACHE_DIR` | the cache of fetched modules and registries |

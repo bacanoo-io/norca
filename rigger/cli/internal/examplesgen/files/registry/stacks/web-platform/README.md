@@ -30,8 +30,8 @@ defaults of its variables), signs it, commits the signature and tags
 Applying it by its address, with values of one's own (needs a cluster):
 
 ```shell
-rigger stack plan  '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
-rigger stack apply '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
+norca rigger stack plan  '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
+norca rigger stack apply '<% .RegistryPath %>//stacks/web-platform' --version "~> 1.0" -f my.vars.hcl
 ```
 
 A stack of one's own takes it as a part, and its modules read the outputs

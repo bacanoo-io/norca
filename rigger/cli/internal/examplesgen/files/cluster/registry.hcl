@@ -1,13 +1,13 @@
 # The registry of this project as a registry of a cluster: an object of the
 # built-in kind rigger.norca.io/Registry. The servers install modules from
-# it (rigger install webapp --registry <% .Owner %> --server) and the web UI
+# it (norca rigger install webapp --registry <% .Owner %>) and the web UI
 # shows its modules and stacks in its catalog.
 #
 #   norca object apply -dry-run cluster/registry.hcl   check it, write nothing
 #   norca object apply cluster/registry.hcl            create or update it
-#   rigger registry sync <% .Owner %>                      fetch its index now
-#   rigger registry status <% .Owner %>
-#   rigger registry search <% .Owner %> webapp
+#   norca rigger registry sync <% .Owner %>                      fetch its index now
+#   norca rigger registry status <% .Owner %>
+#   norca rigger registry search <% .Owner %> webapp
 #
 # A registry is synced only when someone asks for it: searches and installs
 # read it at the commit of its last good sync. The object needs the write

@@ -280,7 +280,7 @@ func TestRiggerRegistry_Global(t *testing.T) {
 	must.Eq(t, "", reg.Status.Commit)
 
 	_, err := r.search(structs.RiggerGlobalRegistry, RiggerRegistrySearchRequest{})
-	must.ErrorContains(t, err, "has not been synced: sync it first (rigger registry sync global)")
+	must.ErrorContains(t, err, "has not been synced: sync it first (norca rigger registry sync global)")
 }
 
 // A registry repository: a sync reads its modules and stacks with the

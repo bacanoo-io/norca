@@ -66,15 +66,15 @@ func TestIntegration_OperatorConfigs(t *testing.T) {
 
 	dir := writeTree(t, operatorModule)
 
-	riggerRun(t, exitOK, []string{"install default/opsit: revision 1"}, cmdInstall, dir, "-name", "opsit")
+	clusterRun(t, exitOK, []string{"install default/opsit: revision 1"}, cmdInstall, dir, "-name", "opsit")
 	checkOperatorConfigs(t, client, true, 300*time.Millisecond)
 
-	riggerRun(t, exitOK, []string{"upgrade default/opsit: revision 2"}, cmdInstall, dir, "-name", "opsit",
+	clusterRun(t, exitOK, []string{"upgrade default/opsit: revision 2"}, cmdInstall, dir, "-name", "opsit",
 		"-var", "oversubscription=false", "-var", "threshold=1s")
 	checkOperatorConfigs(t, client, false, time.Second)
 
 	// Uninstalled: the values stay.
-	riggerRun(t, exitOK, []string{"uninstalled default/opsit"}, "release", "uninstall", "opsit")
+	clusterRun(t, exitOK, []string{"uninstalled default/opsit"}, "release", "uninstall", "opsit")
 	checkOperatorConfigs(t, client, false, time.Second)
 }
 

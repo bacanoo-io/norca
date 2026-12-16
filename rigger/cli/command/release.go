@@ -32,27 +32,27 @@ var releaseDocs = [][4]string{
 		`List the current revision of each release of a namespace (--namespace "*":
 of every namespace): its status, its module and version, and the stack or
 package manager that owns it.`,
-		`  rigger release list
-  rigger release list --namespace "*"`,
+		`  norca rigger release list
+  norca rigger release list --namespace "*"`,
 	},
 	{
 		"status <name>", "Show the current revision of a release and its drift",
 		`Show the current revision of a release and each of its resources that
 drifted from what was applied.`,
-		`  rigger release status web --namespace apps`,
+		`  norca rigger release status web --namespace apps`,
 	},
 	{
 		"history <name>", "List the revisions of a release",
 		`List the revisions of a release, the current one among them.`,
-		`  rigger release history web --namespace apps`,
+		`  norca rigger release history web --namespace apps`,
 	},
 	{
 		"rollback <name> [revision]", "Make a revision of a release current again",
 		`Make a revision of a release current again: the one given, else the
 previous one. --adopt restores a revision another package manager or stack
 applied.`,
-		`  rigger release rollback web
-  rigger release rollback web 3 --namespace apps`,
+		`  norca rigger release rollback web
+  norca rigger release rollback web 3 --namespace apps`,
 	},
 	{
 		"test <name>", "Run the tests of a release",
@@ -61,13 +61,13 @@ modules with hook { on = "test" }. The command waits for them, prints each
 hook job with its status, and ends with exit code 1 when a test failed. A
 release without such hooks passes. The servers keep the result as the last
 test of the release. --timeout bounds the wait (by default the servers').`,
-		`  rigger release test web --namespace apps
-  rigger release test web --timeout 10m`,
+		`  norca rigger release test web --namespace apps
+  norca rigger release test web --timeout 10m`,
 	},
 	{
 		"uninstall <name>", "Uninstall a release",
 		`Uninstall a release of the namespace.`,
-		`  rigger release uninstall web --namespace apps`,
+		`  norca rigger release uninstall web --namespace apps`,
 	},
 }
 

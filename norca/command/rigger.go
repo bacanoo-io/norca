@@ -18,11 +18,11 @@ import (
 )
 
 // RiggerCommand runs the commands of Rigger, the package manager of Norca, as
-// "norca rigger": the same command package as the rigger program, with the
-// same hosts (rigger/cli/norcaapi), so "norca rigger stack apply" and
-// "rigger stack apply" are one command (design/rig-integration.md 4.7).
-// Rigger evaluates locally and sends resources to the cluster of NORCA_ADDR
-// and NORCA_TOKEN; evaluation on the server comes with step 4.6.
+// "norca rigger": the same command package as the rigger program, and the
+// one of the two that talks to a cluster (riggercmd.Program.Cluster). It
+// sends a stack, packed with every source it uses, or a module to the
+// servers of the cluster of NORCA_ADDR and NORCA_TOKEN, which evaluate and
+// apply it.
 type RiggerCommand struct {
 	// Stdout and Stderr default to the standard streams; tests set them.
 	Stdout, Stderr io.Writer
@@ -43,6 +43,7 @@ func (c *RiggerCommand) program() riggercmd.Program {
 		Name:    "norca rigger",
 		Version: "(built into Norca v" + version.NorcaVersion + ")",
 		Build:   build,
+		Cluster: true,
 	}
 }
 

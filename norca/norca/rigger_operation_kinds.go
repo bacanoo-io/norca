@@ -223,7 +223,7 @@ func riggerOperationFromObject(obj *structs.CustomObject) (*RiggerOperation, err
 // Rigger.StackDestroy, Rigger.CancelOperation).
 func checkRiggerOperationWrite() error {
 	return structs.NewErrRPCCodedf(http.StatusForbidden,
-		"operations of Rigger are written by the servers (rigger stack apply|destroy, the cancel of an operation)")
+		"operations of Rigger are written by the servers (norca rigger stack apply|destroy, the cancel of an operation)")
 }
 
 // isFinishedRiggerOperation reports whether an operation has ended.

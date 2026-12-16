@@ -23,7 +23,7 @@ import (
 //
 // It caches what it reads from the cluster, the jobs of the releases of a
 // namespace and the owners of a name, for its own lifetime: make one for each
-// plan run (NewServiceInspector), as the cluster may change between runs.
+// plan run (NewServiceInspectorFrom), as the cluster may change between runs.
 type ServiceInspector struct {
 	source ServiceSource
 
@@ -34,9 +34,8 @@ type ServiceInspector struct {
 
 var _ host.ServiceInspector = (*ServiceInspector)(nil)
 
-// ServiceSource is what a ServiceInspector reads from a cluster: the HTTP API
-// of Norca (NewServiceInspector) or, in a server, its own endpoints. An error
-// that means "not found" wraps host.ErrNotFound.
+// ServiceSource is what a ServiceInspector reads from a cluster: in a server,
+// its own endpoints. An error that means "not found" wraps host.ErrNotFound.
 type ServiceSource interface {
 	// ServiceJobIDs returns the job IDs of the registrations of the service
 	// name in namespace, in any order and with repeats.
@@ -47,49 +46,10 @@ type ServiceSource interface {
 	Revision(ctx context.Context, namespace, name string, n uint64) (*api.ReleaseRevision, error)
 }
 
-// NewServiceInspector returns an inspector over the cluster of client.
-func NewServiceInspector(client *api.Client) *ServiceInspector {
-	return NewServiceInspectorFrom(apiServiceSource{client: client})
-}
-
 // NewServiceInspectorFrom returns an inspector that reads the cluster through
 // source.
 func NewServiceInspectorFrom(source ServiceSource) *ServiceInspector {
 	return &ServiceInspector{source: source}
-}
-
-// apiServiceSource is a ServiceSource over the HTTP API.
-type apiServiceSource struct {
-	client *api.Client
-}
-
-func (s apiServiceSource) ServiceJobIDs(ctx context.Context, namespace, name string) ([]string, error) {
-	regs, _, err := s.client.Services().Get(name, query(ctx, namespace))
-	if err != nil {
-		return nil, notFound(err)
-	}
-
-	ids := make([]string, 0, len(regs))
-
-	for _, reg := range regs {
-		if reg != nil {
-			ids = append(ids, reg.JobID)
-		}
-	}
-
-	return ids, nil
-}
-
-func (s apiServiceSource) Releases(ctx context.Context, namespace string) ([]*api.Release, error) {
-	rels, _, err := s.client.Releases().List(query(ctx, namespace))
-
-	return rels, notFound(err)
-}
-
-func (s apiServiceSource) Revision(ctx context.Context, namespace, name string, n uint64) (*api.ReleaseRevision, error) {
-	rev, _, err := s.client.Releases().Revision(name, n, query(ctx, namespace))
-
-	return rev, notFound(err)
 }
 
 // JobServices decodes the job as the release API takes it and returns its

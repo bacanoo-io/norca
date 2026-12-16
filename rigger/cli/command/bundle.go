@@ -28,8 +28,12 @@ var (
 		"not those of an OCI registry; no bundle is written for the releases")
 )
 
-// cmdCreate is rigger bundle create.
-const cmdCreate = "create"
+// cmdCreate is rigger bundle create, cmdImport rigger bundle import and
+// rigger cache import.
+const (
+	cmdCreate = "create"
+	cmdImport = "import"
+)
 
 // newBundleCommand is rigger bundle create|inspect|import (design 7.1, 10).
 func (a *app) newBundleCommand() *cobra.Command {
@@ -38,7 +42,8 @@ func (a *app) newBundleCommand() *cobra.Command {
 		Short: "Bundles for a cluster without a network: create, inspect, import",
 		Long: `A bundle holds the modules of a stack in one file, for an install without a
 network: created where the sources are reachable, imported where they are
-not.`,
+not, into a cluster (norca rigger bundle import) or into the cache of a
+machine (rigger cache import).`,
 	},
 		a.newBundleSubcommand("create [stack]", "Write the modules of a stack into a bundle",
 			`Write the modules of the stack in the directory stack (default: the current
@@ -50,23 +55,19 @@ them, into the bundle of --output. A stack with a module of an OCI registry
 			`Show the stack a bundle was made of and the modules it holds, with their
 versions and digests.`,
 			`  rigger bundle inspect platform.riggerbundle`),
-		a.newBundleSubcommand("import <file>", "Put the modules of a bundle into the cache, or the cluster",
-			`Check each module of a bundle against the digest its manifest names and put
-them into the cache, all or none, for an install without a network. With
---server (or RIGGER_SERVER=1) the bundle goes into the cluster, for its
-servers.`,
-			`  rigger bundle import platform.riggerbundle
-  rigger bundle import platform.riggerbundle --server`),
+		a.newBundleSubcommand("import <file>", "Put the modules of a bundle into the cluster",
+			`Send a bundle to the servers of the cluster, which check each module against
+the digest its manifest names and keep the bundle for the whole cluster: its
+servers install from it without a network. Into the cache of this machine:
+rigger cache import.`,
+			`  norca rigger bundle import platform.riggerbundle`),
 	)
 }
 
 // newBundleSubcommand is one command of rigger bundle. Each parses the
 // flags they all took before and shows its own.
 func (a *app) newBundleSubcommand(use, short, long, example string) *cobra.Command {
-	var (
-		out    string
-		server bool
-	)
+	var out string
 
 	name, _, _ := strings.Cut(use, " ")
 
@@ -74,10 +75,6 @@ func (a *app) newBundleSubcommand(use, short, long, example string) *cobra.Comma
 		Use: use, Short: short, Long: long, Example: example,
 		Args: usageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if server && name != "import" {
-				return errServerOnly
-			}
-
 			arg := "."
 			if len(args) > 0 {
 				arg = args[0]
@@ -89,24 +86,16 @@ func (a *app) newBundleSubcommand(use, short, long, example string) *cobra.Comma
 			case "inspect":
 				return inspectBundle(a.stdout, arg)
 			default:
-				if server {
-					return serverImportBundle(cmd.Context(), a.stdout, arg)
-				}
-
-				return importBundle(cmd.Context(), a.logger, a.stdout, arg)
+				return serverImportBundle(cmd.Context(), a.stdout, arg)
 			}
 		},
 	}
 
 	cmd.Flags().StringVarP(&out, "output", "o", "", "the bundle to write (`platform.riggerbundle`)")
-	cmd.Flags().BoolVar(&server, serverFlag, serverDefault() && name == "import", serverUsage)
 
-	switch name {
-	case cmdCreate:
+	if name == cmdCreate {
 		showOnly(cmd, "output")
-	case "import":
-		showOnly(cmd, serverFlag)
-	default:
+	} else {
 		showOnly(cmd)
 	}
 
@@ -185,7 +174,8 @@ func inspectBundle(w io.Writer, p string) error {
 }
 
 // importBundle checks each module of a bundle against the digest of the
-// manifest, then puts the modules into the cache: all of them, or none. The
+// manifest, then puts the modules into the cache (rigger cache import): all
+// of them, or none. The
 // bundle is unpacked into the staging directory as it is read, not held in
 // memory.
 func importBundle(ctx context.Context, logger *slog.Logger, w io.Writer, p string) error {

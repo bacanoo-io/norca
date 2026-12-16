@@ -21,9 +21,19 @@ import (
 // rootLong is the help of the program: a header with the version, what it
 // is, and how its command lines are written.
 func (a *app) rootLong() string {
-	return "Norca Rigger " + a.prog.Version + `
-The package manager of Norca: it installs modules and stacks into a Norca
-cluster, and writes, tests, signs and publishes them.
+	what := `The package manager of Norca: it installs modules and stacks into a Norca
+cluster, and writes, tests, signs and publishes them. A stack in a directory
+is packed with every source it uses and sent to the servers of the cluster,
+which evaluate and apply it.`
+
+	if !a.prog.Cluster {
+		what = `The package manager of Norca. This program writes, tests, renders, signs and
+publishes modules and stacks, and changes no cluster: the commands that talk
+to a cluster run as norca rigger, which packs a stack with every source it
+uses and sends it to the servers of the cluster.`
+	}
+
+	return "Norca Rigger " + a.prog.Version + "\n" + what + `
 
 A flag is written --name; the one-dash form -name is read the same. Flags
 may come before or after the arguments of a command. The environment the
@@ -33,13 +43,10 @@ commands read: ` + a.prog.Name + ` help environment.`
 // environmentHelp is the help topic "environment".
 const environmentHelp = `The commands read these variables of the environment.
 
-The cluster:
+The cluster (the commands of norca rigger that talk to one):
   NORCA_ADDR, NORCA_TOKEN, NORCA_REGION, NORCA_NAMESPACE and the TLS
   settings of the norca command (NORCA_CACERT, ...): the cluster the
   commands talk to. NORCA_NAMESPACE is the default of --namespace.
-  RIGGER_SERVER=1      the stack commands plan, apply, status and destroy,
-                       install and bundle import go to the servers of the
-                       cluster, as with --server.
 
 Values:
   RIGGER_VAR_<name>    the value of the variable <name> of a module or a
@@ -137,11 +144,7 @@ func showOnly(cmd *cobra.Command, names ...string) {
 	next := cmd.PreRunE
 	cmd.PreRunE = func(c *cobra.Command, args []string) error {
 		for _, name := range hidden {
-			switch {
-			case !c.Flags().Changed(name):
-			case name == serverFlag:
-				return errServerOnly
-			default:
+			if c.Flags().Changed(name) {
 				return fmt.Errorf("--%s does nothing for %s", name, c.CommandPath())
 			}
 		}

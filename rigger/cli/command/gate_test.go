@@ -8,25 +8,30 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/api"
+
 	rigger "github.com/bacanoo-io/norca/rigger"
-	"github.com/bacanoo-io/norca/rigger/host"
 )
 
 // An apply that ended at the approval gate of a job says that its
 // deployments wait for approval, below the line of the release.
-func TestWriteOutcomes_Gate(t *testing.T) {
+func TestWriteOperation_Gate(t *testing.T) {
 	t.Parallel()
 
 	var out bytes.Buffer
 
-	err := writeOutcomes(&out, []rigger.ReleaseOutcome{
-		{
-			Release: host.ReleaseRef{Namespace: "apps", Name: riggerRelease}, Action: rigger.ActionUpgrade, Revision: 2,
-			Gate: "waits for approval: deployment d1 of job default/web waits for approval (norca deployment run d1)",
+	op := &api.RiggerOperation{Name: "apps-apply-1", Status: api.RiggerOperationStatus{
+		Phase: "Succeeded",
+		Outcomes: []api.RiggerOperationRelease{
+			{
+				Namespace: appsNamespace, Release: riggerRelease, Action: string(rigger.ActionUpgrade), Revision: 2,
+				Gate: "waits for approval: deployment d1 of job default/web waits for approval (norca deployment run d1)",
+			},
+			{Namespace: appsNamespace, Release: "db", Action: string(rigger.ActionInstall), Revision: 1},
 		},
-		{Release: host.ReleaseRef{Namespace: "apps", Name: "db"}, Action: rigger.ActionInstall, Revision: 1},
-	})
-	if err != nil {
+	}}
+
+	if err := writeOperation(&out, op); err != nil {
 		t.Fatal(err)
 	}
 

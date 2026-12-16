@@ -44,7 +44,7 @@ nats ──────┤              │
 
 Nothing states the order: it follows from the outputs one module takes from
 another (`module.postgres.databases["shop"]`, `module.nats.service`,
-`module.shop-api.order_subjects`). `rigger stack apply` installs `postgres` and
+`module.shop-api.order_subjects`). `norca rigger stack apply` installs `postgres` and
 `nats` first, waits until each is ready, then `shop-api`, then the rest.
 
 ## What the own modules show
@@ -61,9 +61,9 @@ another (`module.postgres.databases["shop"]`, `module.nats.service`,
 
 ```shell
 rigger stack sync                      # versions, signatures, lock file
-rigger stack plan  -f values/prod.vars.hcl   # what would change, per release and resource
-rigger stack apply -f values/prod.vars.hcl
-rigger stack status
+norca rigger stack plan  -f values/prod.vars.hcl   # what would change, per release and resource
+norca rigger stack apply -f values/prod.vars.hcl
+norca rigger stack status
 ```
 
 The secrets (`secret` blocks) are created once with generated values; a

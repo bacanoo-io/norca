@@ -96,7 +96,7 @@ the token.
    as a leaf node and the changes arrive in the account `AUDIT`.
 
    ```shell
-   rigger stack apply -f values/prod.vars.hcl
+   norca rigger stack apply -f values/prod.vars.hcl
    norca operator bus status        # Leaf nodes = 1
    ```
 

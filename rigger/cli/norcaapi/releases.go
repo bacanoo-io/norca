@@ -39,12 +39,13 @@ func ownerOf(owner *api.ReleaseOwner) string {
 
 var errOwner = errors.New("the owner of a release is <namespace>/<stack>")
 
-// Releases is the release API of Norca (host.Releases).
+// Releases is the release API of Norca as norca rigger reads and changes a
+// release by hand: list, status, history, drift, rollback, test and
+// uninstall. What an apply changes the servers decide (host.Releases is
+// theirs).
 type Releases struct {
 	client *api.Client
 }
-
-var _ host.Releases = (*Releases)(nil)
 
 // NewReleases returns the release API of the cluster of client.
 func NewReleases(client *api.Client) *Releases {
@@ -111,17 +112,6 @@ func (r *Releases) History(ctx context.Context, ref host.ReleaseRef) ([]host.Rev
 	return out, nil
 }
 
-// Owned returns the current revisions of the releases of every namespace
-// the stack owns (ownerOf).
-func (r *Releases) Owned(ctx context.Context, owner string) ([]host.Revision, error) {
-	rels, _, err := r.client.Releases().List(query(ctx, "*"))
-	if err != nil {
-		return nil, err
-	}
-
-	return OwnedOf(rels, owner), nil
-}
-
 // OwnedOf returns the current revisions of the releases of the list that
 // the stack owns.
 func OwnedOf(rels []*api.Release, owner string) []host.Revision {
@@ -176,21 +166,6 @@ func CurrentOf(rel *api.Release) host.Revision {
 	return rev
 }
 
-// Plan returns what the server would change for the request.
-func (r *Releases) Plan(ctx context.Context, req host.ApplyRequest) (host.Plan, error) {
-	areq, err := applyRequest(req)
-	if err != nil {
-		return host.Plan{}, err
-	}
-
-	resp, _, err := r.client.Releases().Plan(req.Release.Name, areq, write(ctx, req.Release.Namespace))
-	if err != nil {
-		return host.Plan{}, err
-	}
-
-	return PlanOf(req.Release, resp), nil
-}
-
 // PlanOf is the plan of a release from the answer of a dry run: the
 // resources it would change, each with its namespace, the release that
 // owns it now when that is another, the reason the server would refuse it
@@ -242,31 +217,6 @@ func DriftOf(ref host.ReleaseRef, resp *api.ReleaseDriftResponse) host.Drift {
 	return d
 }
 
-// Apply applies the request as a new revision.
-func (r *Releases) Apply(ctx context.Context, req host.ApplyRequest) (host.Revision, error) {
-	areq, err := applyRequest(req)
-	if err != nil {
-		return host.Revision{}, err
-	}
-
-	resp, _, err := r.client.Releases().Apply(req.Release.Name, areq, write(ctx, req.Release.Namespace))
-	if err != nil {
-		return host.Revision{}, err
-	}
-
-	rev := host.Revision{
-		Release: req.Release, Number: resp.Revision, Module: req.Module, Digest: req.Digest, Owner: req.Owner,
-		Warnings: slices.Clone(resp.Warnings),
-	}
-
-	if resp.Release != nil && resp.Release.Status != nil {
-		rev.Status = resp.Release.Status.Phase
-		rev.Gate = GateState(resp.Release.Status)
-	}
-
-	return rev, nil
-}
-
 // GateState is the state of the approval gates a release operation ended
 // at, from the Ready condition of the release (host.Revision.Gate): empty
 // unless the condition has one of the reasons of a gate.
@@ -290,14 +240,9 @@ func GateState(status *api.ReleaseStatus) string {
 	}
 }
 
-// Rollback makes an earlier revision current again, when that is of the
-// same manager and owner.
-func (r *Releases) Rollback(ctx context.Context, ref host.ReleaseRef, number uint64) (host.Revision, error) {
-	return r.RollbackRevision(ctx, ref, number, false)
-}
-
-// RollbackRevision is Rollback; with adopt it restores a revision of
-// another manager or owner too.
+// RollbackRevision makes an earlier revision current again, when that is of
+// the same manager and owner; with adopt it restores a revision of another
+// manager or owner too.
 func (r *Releases) RollbackRevision(ctx context.Context, ref host.ReleaseRef, number uint64, adopt bool) (host.Revision, error) {
 	req := &api.ReleaseRollbackRequest{Revision: number, Wait: true, Adopt: adopt}
 

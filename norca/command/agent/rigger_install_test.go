@@ -264,10 +264,10 @@ func TestHTTP_RiggerInstallBuiltin(t *testing.T) {
 	})
 }
 
-// rigger install -server, the command of the program against an agent:
-// a module of a registry of the cluster by its name (-registry), and a
-// module of the global registry, which the servers have not synced, with
-// the answer of the servers as they wrote it.
+// norca rigger install, the command against an agent: a module of a
+// registry of the cluster by its name (-registry), and a module of the
+// global registry, which the servers have not synced, with the answer of the
+// servers as they wrote it.
 func TestHTTP_RiggerInstallCommand(t *testing.T) {
 	// The command reads the cluster from the environment: no parallel test
 	// runs beside this one.
@@ -304,11 +304,12 @@ func TestHTTP_RiggerInstallCommand(t *testing.T) {
 		t.Setenv("NORCA_NAMESPACE", "")
 		t.Setenv("NORCA_REGION", "")
 		t.Setenv("RIGGER_CACHE_DIR", t.TempDir())
-		t.Setenv("RIGGER_SERVER", "")
+
+		prog := riggercmd.Program{Name: "norca rigger", Cluster: true}
 
 		var stdout, stderr bytes.Buffer
 
-		code := riggercmd.Run(t.Context(), []string{"install", "web", "-registry", "acme", "-name", "web-cli", "-server", "-var", "count=2"}, &stdout, &stderr)
+		code := riggercmd.RunProgram(t.Context(), prog, []string{"install", "web", "-registry", "acme", "-name", "web-cli", "-var", "count=2"}, &stdout, &stderr)
 		must.Eq(t, 0, code, must.Sprintf("stderr %s", stderr.String()))
 		must.Eq(t, "install default/web-cli: revision 1\n", stdout.String())
 		must.StrContains(t, stderr.String(), "is not signed")
@@ -324,8 +325,8 @@ func TestHTTP_RiggerInstallCommand(t *testing.T) {
 		stdout.Reset()
 		stderr.Reset()
 
-		code = riggercmd.Run(t.Context(), []string{"install", "acme/web", "-name", "web-global", "-server"}, &stdout, &stderr)
+		code = riggercmd.RunProgram(t.Context(), prog, []string{"install", "acme/web", "-name", "web-global"}, &stdout, &stderr)
 		must.Eq(t, 1, code)
-		must.StrContains(t, stderr.String(), `the registry "global" has not been synced: sync it first (rigger registry sync global)`)
+		must.StrContains(t, stderr.String(), `the registry "global" has not been synced: sync it first (norca rigger registry sync global)`)
 	})
 }
