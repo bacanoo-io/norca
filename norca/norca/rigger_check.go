@@ -119,13 +119,14 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 	}
 
 	reply.Results = make([]RiggerStackCheckResult, 0, len(args.Stacks))
+	chk := newRiggerChecker(snap, aclObj, evaluation)
 
 	for i, c := range args.Stacks {
 		namespace := namespaces[i]
 		res := RiggerStackCheckResult{Namespace: namespace, Stack: c.Stack, Answer: api.RiggerCheckSend}
 
 		if aclObj == nil || aclObj.AllowObjectOperation(namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
-			if res.Answer, res.Reason, err = checkRiggerStack(snap, aclObj, namespace, c, evaluation); err != nil {
+			if res.Answer, res.Reason, err = chk.check(namespace, c); err != nil {
 				return err
 			}
 		}
@@ -144,11 +145,79 @@ func (r *Rigger) StackCheck(args *RiggerStackCheckRequest, reply *RiggerStackChe
 	return nil
 }
 
-// checkRiggerStack compares a stack with its record: the answer and its
-// reason, for a token of aclObj that may plan the stack.
-func checkRiggerStack(snap *state.StateSnapshot, aclObj *acl.ACL, namespace string, c RiggerStackCheck,
-	evaluation string) (string, string, error) {
-	rec, err := snap.RiggerStackRecord(nil, namespace, c.Stack)
+// riggerChecker answers the stacks of one check from one state snapshot,
+// for a token of aclObj: a stack asked twice alike is answered once, and
+// each release the records name is read once, of its spec alone. A check
+// of 1000 entries that each name the same stack of 1000 releases so reads
+// 1000 releases, not a million.
+type riggerChecker struct {
+	snap       *state.StateSnapshot
+	aclObj     *acl.ACL
+	evaluation string
+
+	// answers are the answers given, by the namespace and the entry.
+	answers map[riggerCheckKey]riggerCheckAnswer
+	// releases are the releases read, by namespace and name.
+	releases map[[2]string]riggerCheckRelease
+}
+
+// riggerCheckKey is an entry of a check in its namespace.
+type riggerCheckKey struct {
+	namespace string
+	check     RiggerStackCheck
+}
+
+// riggerCheckAnswer is the answer for an entry and its reason.
+type riggerCheckAnswer struct {
+	answer, reason string
+}
+
+// riggerCheckRelease is what the check reads of a release: whether it is
+// there and not going, and of its spec its owner and the number of its
+// newest revision; unreadable for a spec that does not decode.
+type riggerCheckRelease struct {
+	there      bool
+	unreadable bool
+	head       riggerReleaseHead
+}
+
+// riggerReleaseHead is the owner and the newest revision of a release, as
+// its spec has them (structs.ReleaseSpec).
+type riggerReleaseHead struct {
+	Revision uint64                `json:"revision"`
+	Owner    *structs.ReleaseOwner `json:"owner,omitempty"`
+}
+
+func newRiggerChecker(snap *state.StateSnapshot, aclObj *acl.ACL, evaluation string) *riggerChecker {
+	return &riggerChecker{
+		snap: snap, aclObj: aclObj, evaluation: evaluation,
+		answers:  map[riggerCheckKey]riggerCheckAnswer{},
+		releases: map[[2]string]riggerCheckRelease{},
+	}
+}
+
+// check answers the entry c of the namespace, which the token may plan.
+func (k *riggerChecker) check(namespace string, c RiggerStackCheck) (string, string, error) {
+	key := riggerCheckKey{namespace: namespace, check: c}
+	key.check.Namespace = ""
+
+	if a, ok := k.answers[key]; ok {
+		return a.answer, a.reason, nil
+	}
+
+	answer, reason, err := k.checkStack(namespace, c)
+	if err != nil {
+		return "", "", err
+	}
+
+	k.answers[key] = riggerCheckAnswer{answer: answer, reason: reason}
+
+	return answer, reason, nil
+}
+
+// checkStack compares a stack with its record: the answer and its reason.
+func (k *riggerChecker) checkStack(namespace string, c RiggerStackCheck) (string, string, error) {
+	rec, err := k.snap.RiggerStackRecord(nil, namespace, c.Stack)
 	if err != nil {
 		return "", "", err
 	}
@@ -167,11 +236,11 @@ func checkRiggerStack(snap *state.StateSnapshot, aclObj *acl.ACL, namespace stri
 		return api.RiggerCheckSend, api.RiggerCheckReasonPackage, nil
 	case c.ValuesHash != rec.ValuesHash:
 		return api.RiggerCheckSend, api.RiggerCheckReasonValues, nil
-	case rec.EvaluationDigest != evaluation:
+	case rec.EvaluationDigest != k.evaluation:
 		return api.RiggerCheckSend, api.RiggerCheckReasonServers, nil
 	}
 
-	missing, err := riggerStackMissing(snap, aclObj, rec)
+	missing, err := k.missing(rec)
 	if err != nil {
 		return "", "", err
 	}
@@ -183,7 +252,7 @@ func checkRiggerStack(snap *state.StateSnapshot, aclObj *acl.ACL, namespace stri
 	return api.RiggerCheckUnchanged, "", nil
 }
 
-// riggerStackMissing reports whether something an apply of the stack
+// missing reports whether something an apply of the stack
 // would put back is not as the record says: a release the stack owned is
 // gone, is going (uninstalled), is owned by another stack or by none, or
 // has another newest revision (a rollback, a write by another); a secret of
@@ -197,36 +266,31 @@ func checkRiggerStack(snap *state.StateSnapshot, aclObj *acl.ACL, namespace stri
 // A release or secret of the stack changed out of band in such a namespace
 // is therefore seen only by a token that may read there; the token that
 // applies the stacks normally may, as the apply writes there.
-func riggerStackMissing(snap *state.StateSnapshot, aclObj *acl.ACL, rec *structs.RiggerStackRecord) (bool, error) {
+func (k *riggerChecker) missing(rec *structs.RiggerStackRecord) (bool, error) {
 	owner := &structs.ReleaseOwner{Kind: structs.ReleaseOwnerKindStack, Namespace: rec.Namespace, Name: rec.Stack}
 
 	for _, rel := range rec.Releases {
-		if aclObj != nil && !aclObj.AllowObjectOperation(rel.Namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
+		if k.aclObj != nil && !k.aclObj.AllowObjectOperation(rel.Namespace, structs.ReleaseKindRef, acl.ObjectCapabilityRead) {
 			continue
 		}
 
-		obj, err := snap.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseKind, rel.Namespace, rel.Name)
+		now, err := k.release(rel.Namespace, rel.Name)
 		if err != nil {
 			return false, err
 		}
 
-		if obj == nil || obj.Deleting() || obj.Status["phase"] == structs.ReleasePhaseUninstalling {
-			return true, nil
-		}
-
 		// A release whose spec does not read is not as the apply left it.
-		release, err := structs.ReleaseFromObject(obj)
-		if err != nil || !release.Spec.Owner.Same(owner) || (rel.Revision != 0 && release.Spec.Revision != rel.Revision) {
-			return true, nil //nolint:nilerr // answered missing: the apply writes it anew
+		if !now.there || now.unreadable || !now.head.Owner.Same(owner) || (rel.Revision != 0 && now.head.Revision != rel.Revision) {
+			return true, nil
 		}
 	}
 
 	for _, sec := range rec.Secrets {
-		if !aclObj.AllowSecretOperation(sec.Namespace, sec.Path, acl.NamespaceCapabilityReadSecret) {
+		if !k.aclObj.AllowSecretOperation(sec.Namespace, sec.Path, acl.NamespaceCapabilityReadSecret) {
 			continue
 		}
 
-		now, err := snap.SecretByPath(nil, sec.Namespace, sec.Path)
+		now, err := k.snap.SecretByPath(nil, sec.Namespace, sec.Path)
 		if err != nil {
 			return false, err
 		}
@@ -237,6 +301,45 @@ func riggerStackMissing(snap *state.StateSnapshot, aclObj *acl.ACL, rec *structs
 	}
 
 	return false, nil
+}
+
+// release reads a release of the namespace once in a check.
+func (k *riggerChecker) release(namespace, name string) (riggerCheckRelease, error) {
+	key := [2]string{namespace, name}
+	if r, ok := k.releases[key]; ok {
+		return r, nil
+	}
+
+	obj, err := k.snap.CustomObjectByName(nil, structs.ReleaseObjectGroup, structs.ReleaseKind, namespace, name)
+	if err != nil {
+		return riggerCheckRelease{}, err
+	}
+
+	var r riggerCheckRelease
+
+	if obj != nil && !obj.Deleting() && obj.Status["phase"] != structs.ReleasePhaseUninstalling {
+		h, err := riggerReleaseHeadOf(obj)
+		r.there, r.head, r.unreadable = true, h, err != nil
+	}
+
+	k.releases[key] = r
+
+	return r, nil
+}
+
+// riggerReleaseHeadOf decodes the owner and the newest revision of the spec
+// of a release object, and nothing else of it.
+func riggerReleaseHeadOf(obj *structs.CustomObject) (riggerReleaseHead, error) {
+	var h riggerReleaseHead
+
+	data, err := json.Marshal(map[string]any{"revision": obj.Spec["revision"], "owner": obj.Spec["owner"]})
+	if err != nil {
+		return h, err
+	}
+
+	err = json.Unmarshal(data, &h)
+
+	return h, err
 }
 
 // riggerSecretIndexes sets the modify index of the secrets of a record that

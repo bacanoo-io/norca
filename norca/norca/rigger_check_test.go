@@ -310,6 +310,45 @@ func TestStackCheck_Answers(t *testing.T) {
 		{Namespace: structs.DefaultNamespace, Path: "rigger/stacks/shop/generated", Generated: true},
 	}, rec.Secrets)
 
+	t.Run("asked again", func(t *testing.T) {
+		named := c.stack("")
+		named.Namespace = structs.DefaultNamespace
+
+		results, err := c.check(c.r.token, c.stack(""), c.stack("size = 2\n"), c.stack(""), named)
+		must.NoError(t, err)
+
+		answers := make([]string, 0, len(results))
+		for _, res := range results {
+			answers = append(answers, res.Answer+"/"+res.Reason)
+		}
+
+		must.Eq(t, []string{"unchanged/", "send/values", "unchanged/", "unchanged/"}, answers)
+
+		// One answer for the three entries alike, and each release of the
+		// record read once, of its spec.
+		snap, err := c.r.s.State().Snapshot()
+		must.NoError(t, err)
+
+		evaluation, err := c.r.s.riggerEvaluationDigest(snap)
+		must.NoError(t, err)
+
+		chk := newRiggerChecker(snap, nil, evaluation)
+		for _, entry := range []RiggerStackCheck{c.stack(""), named, c.stack("")} {
+			answer, _, err := chk.check(structs.DefaultNamespace, entry)
+			must.NoError(t, err)
+			must.Eq(t, api.RiggerCheckUnchanged, answer)
+		}
+
+		must.MapLen(t, 1, chk.answers)
+		must.MapLen(t, 2, chk.releases)
+
+		for _, rel := range chk.releases {
+			must.True(t, rel.there && !rel.unreadable)
+			must.Eq(t, 1, rel.head.Revision)
+			must.Eq(t, "shop", rel.head.Owner.Name)
+		}
+	})
+
 	t.Run("package", func(t *testing.T) {
 		other := c.stack("")
 		other.PackageDigest = rigger.PackageDigest([]byte("another package"))
