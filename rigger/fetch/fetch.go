@@ -50,12 +50,15 @@ type Fetcher struct {
 
 	// A run is the life of a fetcher; of a host that serves requests, a
 	// request (WithGlobalRegistry).
-	mu       sync.Mutex      // guards updated, verified and away, never held over the network
+	mu       sync.Mutex      // guards updated, verified, away and missed, never held over the network
 	updated  map[string]bool // mirrors fetched in this run
 	verified map[string]bool // trees of the cache checked or extracted in this run
 	// away are the mirrors whose repositories could not be reached in this
 	// run, and the error of the dial (fetchMirror).
 	away map[string]error
+	// missed are the fetches of what a mirror lacked that failed lately
+	// (fetchUnless), by the directory of the mirror.
+	missed map[string]missedFetch
 }
 
 // shared is what the fetchers of one cache share (WithGlobalRegistry).
@@ -354,7 +357,11 @@ func (f *Fetcher) tagOf(ctx context.Context, r *git.Repository, repository, tag 
 	commit, err := tagCommit(r, tag)
 
 	if _, local := localPath(repository); !local && errors.Is(err, errNoTag) {
-		fresh, ferr := f.refresh(ctx, repository)
+		fresh, ferr := f.fetchUnless(ctx, repository, func(r *git.Repository) bool {
+			_, err := tagCommit(r, tag)
+
+			return err == nil
+		})
 		if ferr != nil {
 			return nil, "", fmt.Errorf("%s: the tag %s is not in the mirror, and fetching it once more failed: %w", source.Redact(repository), tag, ferr)
 		}

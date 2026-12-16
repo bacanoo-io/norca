@@ -8,9 +8,15 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -623,5 +629,92 @@ func checkTagsAt(t *testing.T, f *Fetcher, repository, commit, want string) {
 
 	if got := strings.Join(names, " "); got != want {
 		t.Errorf("TagsAt(%s) = %q, want %q", commit[:8], got, want)
+	}
+}
+
+// Requests that miss the same commit at once fetch the mirror once: each
+// waits for the fetch before it and finds the commit there.
+func TestFetcher_CheckoutMissesFetchOnce(t *testing.T) {
+	t.Parallel()
+
+	src, _, second := testRepo(t)
+	origin, err := url.Parse(servedOverHTTP(t, src))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var fetches atomic.Int32
+
+	proxy := httputil.NewSingleHostReverseProxy(&url.URL{Scheme: origin.Scheme, Host: origin.Host})
+	counting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/info/refs") {
+			fetches.Add(1)
+		}
+
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(counting.Close)
+
+	remote := counting.URL + origin.Path
+	f := New(t.TempDir())
+
+	const requests = 8
+
+	var wg sync.WaitGroup
+
+	errs := make(chan error, requests)
+
+	for range requests {
+		wg.Go(func() {
+			_, err := f.Checkout(t.Context(), remote, second)
+			errs <- err
+		})
+	}
+
+	wg.Wait()
+	close(errs)
+
+	for err := range errs {
+		if err != nil {
+			t.Errorf("Checkout() = %v", err)
+		}
+	}
+
+	if n := fetches.Load(); n != 1 {
+		t.Errorf("%d requests that missed the commit fetched %d times, want once", requests, n)
+	}
+}
+
+// A fetch of a missing commit that failed is the answer for missRetry: the
+// requests after it are not dialled again; then it is.
+func TestFetcher_CheckoutMissFailedKept(t *testing.T) {
+	t.Parallel()
+
+	const again = "not fetched again"
+
+	f := New(t.TempDir())
+	remote := "http://127.0.0.1:1/acme/modules"
+	commit := strings.Repeat("1", 40)
+
+	_, first := f.Checkout(t.Context(), remote, commit)
+	if !unreachable(t.Context(), first) || strings.Contains(first.Error(), again) {
+		t.Fatalf("Checkout() = %v, want the dial that failed", first)
+	}
+
+	_, second := f.Checkout(t.Context(), remote, commit)
+	if !unreachable(t.Context(), second) || !strings.Contains(second.Error(), again) {
+		t.Errorf("Checkout() once more = %v, want the error of the first fetch, not dialled again", second)
+	}
+
+	dir := f.mirrorDir(remote)
+
+	f.mu.Lock()
+	missed := f.missed[dir]
+	missed.at = missed.at.Add(-missRetry)
+	f.missed[dir] = missed
+	f.mu.Unlock()
+
+	if _, later := f.Checkout(t.Context(), remote, commit); later == nil || strings.Contains(later.Error(), again) {
+		t.Errorf("Checkout() after %s = %v, want it dialled again", missRetry, later)
 	}
 }

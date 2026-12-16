@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	git "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -273,6 +274,80 @@ func (f *Fetcher) refresh(ctx context.Context, repository string) (*git.Reposito
 	return r, nil
 }
 
+// missRetry is how long the error of a fetch of what a mirror lacks
+// (fetchUnless) is the answer to the next ones of the repository, without
+// a dial: on a server, every request of a version of a registry that can't
+// be reached would wait for its own dial.
+const missRetry = 30 * time.Second
+
+// missedFetch is a fetch of fetchUnless that failed, and when.
+type missedFetch struct {
+	err error
+	at  time.Time
+}
+
+// fetchUnless returns the mirror of a repository on a URL fetched now,
+// unless it has what has looks for: the fetches of one mirror take turns,
+// and a caller that waited for another one's fetch finds what it looks for
+// without one of its own. A fetch that failed less than missRetry ago is
+// the answer, not dialled again.
+func (f *Fetcher) fetchUnless(ctx context.Context, repository string, has func(*git.Repository) bool) (*git.Repository, error) {
+	url, err := remoteURL(repository)
+	if err != nil {
+		return nil, err
+	}
+
+	dir := f.mirrorDir(repository)
+
+	unlock, err := f.repos.lock(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	if r, err := git.PlainOpen(dir); err == nil && has(r) {
+		return r, nil
+	}
+
+	f.mu.Lock()
+	missed, ok := f.missed[dir]
+	f.mu.Unlock()
+
+	if ok && time.Since(missed.at) < missRetry {
+		return nil, fmt.Errorf("%w (not fetched again for %s)", missed.err, missRetry)
+	}
+
+	auth, err := f.auth(ctx, repository, url)
+	if err != nil {
+		return nil, err
+	}
+
+	r, err := f.updateMirror(ctx, url, dir, auth)
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	switch {
+	case err == nil:
+		delete(f.missed, dir)
+	case ctx.Err() == nil:
+		// Not of the caller, who gave up: of the repository.
+		if f.missed == nil {
+			f.missed = map[string]missedFetch{}
+		}
+
+		f.missed[dir] = missedFetch{err: err, at: time.Now()}
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	f.updated[dir] = true
+
+	return r, nil
+}
+
 // repoWith opens a repository that has the commit: in place on the local
 // file system, else its mirror as it is, fetched once when it is missing or
 // lacks the commit. What is not the full hash of a commit is refused
@@ -306,7 +381,7 @@ func (f *Fetcher) repoWith(ctx context.Context, repository, commit string) (*git
 			return nil, fmt.Errorf("%s %s: %w", repository, commit, ErrNoCommit)
 		}
 
-		fetched, err := f.refresh(ctx, repository)
+		fetched, err := f.fetchUnless(ctx, repository, func(r *git.Repository) bool { return hasCommit(r, commit) })
 		if err != nil {
 			return nil, err
 		}
