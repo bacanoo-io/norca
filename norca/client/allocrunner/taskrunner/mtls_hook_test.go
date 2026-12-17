@@ -413,6 +413,36 @@ func TestMTLSHook_Update_BeforeRestoredPrestart(t *testing.T) {
 	again.lock.Unlock()
 }
 
+// TestMTLSHook_Update_DoesNotWaitForRequests checks that Update returns
+// while a prestart or a renewal holds the lock of the hook during its
+// requests (a prestart waits there until the CA of the region exists): the
+// update hooks of a task run one after the other, and the later ones must not
+// wait for the servers. The renewal loop picks up the new names.
+func TestMTLSHook_Update_DoesNotWaitForRequests(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, _ := startMTLSHook(t, rpc, nil)
+	alloc := h.alloc.Copy()
+	alloc.Job.TaskGroups[0].Services[0].Name = "web-v2"
+
+	h.lock.Lock()
+	done := make(chan error, 1)
+	go func() {
+		done <- h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil)
+	}()
+	select {
+	case err := <-done:
+		h.lock.Unlock()
+		must.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		h.lock.Unlock()
+		t.Fatal("Update waited for the lock of the hook")
+	}
+
+	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() == 2 })
+}
+
 // TestMTLSHook_Update_SameNamesNoReissue checks that an in-place update that
 // keeps the DNS names of the group requests no certificate: other fields of
 // the job, a service without an mtls block and an mtls service whose name is

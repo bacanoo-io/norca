@@ -580,9 +580,9 @@ func MTLSServiceDNSNames(service, namespace, region string) []string {
 	return names
 }
 
-// MTLSGroupDNSNames returns the DNS names of the certificate of a task group
-// with the mtls services services (TaskGroup.MTLSServices), sorted and
-// without duplicates. Services whose name is interpolated at runtime are left
+// MTLSGroupDNSNames returns the DNS names of the certificate of a task group,
+// given its mtls services (TaskGroup.MTLSServices), sorted and without
+// duplicates. Services whose name is interpolated at runtime are left
 // out. The servers sign certificates with these names, and clients compare
 // them to see when an in-place update needs a new certificate.
 func MTLSGroupDNSNames(services []*Service, namespace, region string) []string {

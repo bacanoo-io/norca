@@ -126,10 +126,14 @@ type mtlsHook struct {
 	activeRoot string
 
 	// names are the DNS names of the certificate of the task group of the
-	// latest allocation (structs.MTLSGroupDNSNames). When an update changes
-	// them, Update wakes up the renewal loop through renameCh.
-	names    []string
-	renameCh chan struct{}
+	// latest allocation (structs.MTLSGroupDNSNames). They have their own
+	// lock: Update must not wait for the lock above, which a prestart or a
+	// renewal holds during its requests. When an update changes them,
+	// Update wakes up the renewal loop through renameCh. The lock order is
+	// lock, then namesLock.
+	namesLock sync.Mutex
+	names     []string
+	renameCh  chan struct{}
 
 	// changeLock guards the change mode state: the actions for a new
 	// certificate and a new CA (updated with the allocation), and the
@@ -265,11 +269,13 @@ func (h *mtlsHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartReq
 		h.activeRoot = roots.ActiveRootID
 
 		// After a client restart, keep the certificate the task uses
-		// while it is valid and signed by the active CA.
+		// while it is valid, signed by the active CA and requested for
+		// the DNS names of the group.
 		if h.cert == nil {
 			h.cert = h.loadCert(roots)
 		}
-		if h.cert == nil || !time.Now().Before(h.renewAt(h.cert)) || h.cert.rootID != roots.ActiveRootID || h.namesStale() {
+		if h.cert == nil || !time.Now().Before(h.renewAt(h.cert)) ||
+			h.cert.rootID != roots.ActiveRootID || h.namesStale() {
 			if err := h.issueWithRetry(ctx); err != nil {
 				return err
 			}
@@ -323,12 +329,15 @@ func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, 
 	h.setChangeActions(req.Alloc)
 
 	names := mtlsAllocDNSNames(req.Alloc, h.region)
-	h.lock.Lock()
+	h.namesLock.Lock()
+	changed := len(names) > 0 && !slices.Equal(h.names, names)
 	h.names = names
-	stale := h.namesStale()
-	h.lock.Unlock()
+	h.namesLock.Unlock()
 
-	if stale {
+	// The renewal loop compares the names with those of the current
+	// certificate. Before the loop runs, the prestart does: the wake-up
+	// waits in the channel and finds nothing left to do.
+	if changed {
 		h.logger.Info("the DNS names of the task group changed, re-issuing the mTLS certificate")
 		select {
 		case h.renameCh <- struct{}{}:
@@ -338,12 +347,24 @@ func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, 
 	return nil
 }
 
+// groupNames returns the DNS names of the certificate of the task group of
+// the latest allocation.
+func (h *mtlsHook) groupNames() []string {
+	h.namesLock.Lock()
+	defer h.namesLock.Unlock()
+	return h.names
+}
+
 // namesStale returns whether the current certificate was requested for other
 // DNS names than the group of the latest allocation has. A group left without
 // a valid mtls service name gets no certificate from the servers; its current
 // one stays until it expires. The caller holds the lock.
 func (h *mtlsHook) namesStale() bool {
-	return h.cert != nil && len(h.names) > 0 && !slices.Equal(h.cert.dnsNames, h.names)
+	if h.cert == nil {
+		return false
+	}
+	names := h.groupNames()
+	return len(names) > 0 && !slices.Equal(h.cert.dnsNames, names)
 }
 
 func (h *mtlsHook) stop() {
@@ -596,7 +617,7 @@ func (h *mtlsHook) issue() error {
 	}
 	// The servers choose the names from the allocation in their state,
 	// which an update reaches before it reaches the client.
-	names := h.names
+	names := h.groupNames()
 	args := &structs.MTLSSignRequest{
 		AllocID:       h.alloc.ID,
 		TaskName:      h.taskName,
