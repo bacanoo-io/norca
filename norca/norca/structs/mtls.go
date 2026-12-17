@@ -62,7 +62,9 @@ const (
 	// MTLSEnvoyImageMeta is the node meta key naming the Envoy image of the
 	// injected tasks. When it is not set, the client builds the image from
 	// the registry, repository, tag and digest meta keys below, each with a
-	// default (docker.io/envoyproxy/envoy at a pinned release).
+	// default (docker.io/envoyproxy/envoy at a pinned release). The client
+	// interpolates ${meta.norca.mtls.envoy_image} to the same value in every
+	// task, not only in the injected ones (see client/taskenv).
 	MTLSEnvoyImageMeta      = "norca.mtls.envoy_image"
 	MTLSEnvoyRegistryMeta   = "norca.mtls.envoy_registry"
 	MTLSEnvoyRepositoryMeta = "norca.mtls.envoy_repository"
@@ -70,7 +72,7 @@ const (
 	MTLSEnvoyDigestMeta     = "norca.mtls.envoy_digest"
 
 	// MTLSEnvoyLogLevelMeta is the node meta key of the Envoy log level
-	// (default "info").
+	// (default "info", also in the interpolation of every task).
 	MTLSEnvoyLogLevelMeta = "norca.mtls.envoy_log_level"
 )
 

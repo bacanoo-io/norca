@@ -21,20 +21,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-const (
-	// mtlsEnvoyDir is the directory of the Envoy configuration in the
-	// secrets directory of an injected Envoy task.
-	mtlsEnvoyDir = "envoy"
-
-	// The defaults of the Envoy image of the injected tasks: the official
-	// image, at a pinned release. Node meta (see structs.MTLSEnvoy*Meta)
-	// overrides every part, so air-gapped clusters can use a mirror and
-	// pin a digest.
-	defaultEnvoyRegistry   = "docker.io"
-	defaultEnvoyRepository = "envoyproxy/envoy"
-	defaultEnvoyTag        = "v1.40.1"
-	defaultEnvoyLogLevel   = "info"
-)
+// mtlsEnvoyDir is the directory of the Envoy configuration in the secrets
+// directory of an injected Envoy task.
+const mtlsEnvoyDir = "envoy"
 
 // mtlsEnvoyHook configures the Envoy task injected for a native mTLS
 // sidecar mode service: it resolves the image, writes the Envoy
@@ -232,43 +221,15 @@ func (h *mtlsEnvoyHook) stop() {
 	}
 }
 
-// mtlsEnvoyImage returns the Envoy image from node meta: the image meta if
-// set, otherwise the image built from the registry, repository, tag and
-// digest meta with their defaults.
-func mtlsEnvoyImage(attrs map[string]string) string {
-	meta := func(key, def string) string {
-		if v, ok := attrs["meta."+key]; ok {
-			return v
-		}
-		return def
-	}
-	if image := meta(structs.MTLSEnvoyImageMeta, ""); image != "" {
-		return image
-	}
-	image := meta(structs.MTLSEnvoyRepositoryMeta, defaultEnvoyRepository)
-	if registry := meta(structs.MTLSEnvoyRegistryMeta, defaultEnvoyRegistry); registry != "" {
-		image = strings.TrimSuffix(registry, "/") + "/" + image
-	}
-	if tag := meta(structs.MTLSEnvoyTagMeta, defaultEnvoyTag); tag != "" {
-		image += ":" + tag
-	}
-	if digest := meta(structs.MTLSEnvoyDigestMeta, ""); digest != "" {
-		image += "@" + digest
-	}
-	return image
-}
-
 // resolveMTLSEnvoyConfig replaces the node meta references of the injected
 // task configuration that have client-side defaults (the image and the log
-// level), before the task configuration is interpolated.
+// level), before the task configuration is interpolated. The task
+// environment builder fills the same defaults into the node meta of every
+// task (taskenv.MTLSEnvoyImage, taskenv.MTLSEnvoyLogLevel).
 func resolveMTLSEnvoyConfig(cfg map[string]interface{}, attrs map[string]string) {
-	logLevel := defaultEnvoyLogLevel
-	if v, ok := attrs["meta."+structs.MTLSEnvoyLogLevelMeta]; ok && v != "" {
-		logLevel = v
-	}
 	replacer := strings.NewReplacer(
-		"${meta."+structs.MTLSEnvoyImageMeta+"}", mtlsEnvoyImage(attrs),
-		"${meta."+structs.MTLSEnvoyLogLevelMeta+"}", logLevel,
+		"${meta."+structs.MTLSEnvoyImageMeta+"}", taskenv.MTLSEnvoyImage(attrs),
+		"${meta."+structs.MTLSEnvoyLogLevelMeta+"}", taskenv.MTLSEnvoyLogLevel(attrs),
 	)
 	if image, ok := cfg["image"].(string); ok {
 		cfg["image"] = replacer.Replace(image)

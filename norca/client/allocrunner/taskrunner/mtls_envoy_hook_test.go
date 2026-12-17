@@ -23,25 +23,8 @@ import (
 	"github.com/shoenig/test/must"
 )
 
-func TestMTLSEnvoyImage(t *testing.T) {
+func TestResolveMTLSEnvoyConfig(t *testing.T) {
 	ci.Parallel(t)
-
-	must.Eq(t, "docker.io/envoyproxy/envoy:"+defaultEnvoyTag, mtlsEnvoyImage(nil))
-	must.Eq(t, "mirror.local:5000/envoyproxy/envoy:v1.39.5@sha256:abc", mtlsEnvoyImage(map[string]string{
-		"meta." + structs.MTLSEnvoyRegistryMeta: "mirror.local:5000/",
-		"meta." + structs.MTLSEnvoyTagMeta:      "v1.39.5",
-		"meta." + structs.MTLSEnvoyDigestMeta:   "sha256:abc",
-	}))
-	must.Eq(t, "envoy@sha256:abc", mtlsEnvoyImage(map[string]string{
-		"meta." + structs.MTLSEnvoyRegistryMeta:   "",
-		"meta." + structs.MTLSEnvoyRepositoryMeta: "envoy",
-		"meta." + structs.MTLSEnvoyTagMeta:        "",
-		"meta." + structs.MTLSEnvoyDigestMeta:     "sha256:abc",
-	}))
-	must.Eq(t, "custom/envoy:1", mtlsEnvoyImage(map[string]string{
-		"meta." + structs.MTLSEnvoyImageMeta:    "custom/envoy:1",
-		"meta." + structs.MTLSEnvoyRegistryMeta: "ignored",
-	}))
 
 	cfg := map[string]interface{}{
 		"image": "${meta." + structs.MTLSEnvoyImageMeta + "}",

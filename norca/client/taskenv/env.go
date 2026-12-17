@@ -841,7 +841,7 @@ func (b *Builder) setAlloc(alloc *structs.Allocation) *Builder {
 
 // setNode is called from NewBuilder to populate node attributes.
 func (b *Builder) setNode(n *structs.Node) *Builder {
-	b.nodeAttrs = make(map[string]string, 4+len(n.Attributes)+len(n.Meta))
+	b.nodeAttrs = make(map[string]string, 6+len(n.Attributes)+len(n.Meta))
 	b.nodeAttrs[nodeIdKey] = n.ID
 	b.nodeAttrs[nodeNameKey] = n.Name
 	b.nodeAttrs[nodeClassKey] = n.NodeClass
@@ -858,6 +858,7 @@ func (b *Builder) setNode(n *structs.Node) *Builder {
 	for k, v := range n.Meta {
 		b.nodeAttrs[fmt.Sprintf("%s%s", nodeMetaPrefix, k)] = v
 	}
+	setMTLSEnvoyDefaults(b.nodeAttrs)
 	return b
 }
 
