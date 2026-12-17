@@ -49,15 +49,15 @@ observations:
 
 ## Decisions
 
-### 1. Names: `fleet`, `regions/<region>`, `cluster`
+### 1. Names: `fleet`, `regions/<region>`, `shared`
 
 - `fleet` is the layer that applies to every region, in the workbook and in stacks. The maintainer chose
   `fleet` over `common` and `federation`:
   - `federation` was just removed, and it suggests coupling;
   - `global` is the default region name and a registry name.
 - `regions/<region>/` holds what is specific to one region.
-- The workbook's inner `global/` directory (cluster-wide objects of one region) is renamed `cluster/`, and
-  its generated stack `workbook-global` becomes `workbook-cluster`. There are no released versions, so
+- The workbook's inner `global/` directory (cluster-wide objects of one region) is renamed `shared/` (first `cluster/`; the maintainer chose
+  `shared/` on 2026-12-16), and its generated stack `workbook-global` becomes `workbook-shared`. There are no released versions, so
   there is no migration.
 
 Layout of one GitOps repository for every region:
@@ -66,13 +66,13 @@ Layout of one GitOps repository for every region:
 platform/
 ├── workbook/
 │   ├── fleet/                          every region
-│   │   ├── cluster/acl/policies/developer.acl.hcl
-│   │   ├── cluster/namespaces/apps.namespace.hcl
+│   │   ├── shared/acl/policies/developer.acl.hcl
+│   │   ├── shared/namespaces/apps.namespace.hcl
 │   │   └── namespaces/apps/jobs/api.norca.hcl
 │   └── regions/
 │       ├── eu/
 │       │   ├── workbook.hcl            layers = ["../../fleet", "."]
-│       │   └── cluster/quotas/apps.quota.hcl
+│       │   └── shared/quotas/apps.quota.hcl
 │       └── us/workbook.hcl             layers = ["../../fleet", "."]
 └── stacks/
     ├── fleet/                          a part: every region
@@ -112,6 +112,12 @@ platform/
   `part "fleet" { source = "../../fleet" }`. It may override the part's variables (the part block's
   `values`, or `regions/<region>.vars.hcl`) and switch an element off (`enabled`).
   - **Call:** parts stay one level deep. A part cannot include a part.
+  - **A local part locks its own sources (maintainer, 2026-12-16).** A local part may use registry and git
+    modules. It keeps them in its own `rigger.lock.hcl`, next to its `stack.hcl`; `rigger stack sync` in
+    the part's directory writes it. The including stack takes the part's locked versions; its own lock
+    does not repeat them. The modules keep their source kind (`registry`, `git`) and their signatures, so
+    a namespace that requires signed registry sources accepts a fleet part built from them. Without this,
+    a registry module copied into the part would be `local` and refused there.
 - **Region values.** The existing per-region values stay. They apply to the stack and its parts:
   default < region file < run values.
 - **Bindings.** A GitOps binding of region `eu` points to `stacks/regions/${region}` (the `${region}`
@@ -152,18 +158,55 @@ platform/
     workbook, GitOps and `norca rigger`).
   - Today the takeover is silent. Changing that is a decision of this design.
 
+### 6. Change handling: a stack that has not changed is not sent (added 2026-12-16)
+
+A region can hold thousands of jobs in hundreds of stacks. Before this decision, every GitOps or workbook
+run uploaded every stack, and the servers rendered each one only to find most of them unchanged. Now only
+a changed stack travels. The maintainer chose this over two alternatives:
+- a content-addressed blob store on the servers, which would need replication, garbage collection and quotas;
+- servers that fetch from git, which contradicts decision 4.
+
+- **The servers remember what they applied.** Per stack (namespace and stack name) they keep the record of
+  the last apply that succeeded in full:
+  - the package digest: the SHA-256 of `Package.Archive`, which is the same bytes for the same stack;
+  - the values hash;
+  - an evaluation digest of what the servers add themselves: the server's Rigger version, its region,
+    and the settings the evaluation reads.
+
+  The record is small, lives in the replicated state, and goes when the stack is destroyed.
+- **One check per run.** Before uploading, the deployer and the GitOps operator send one batched check:
+  - the request carries a list of {namespace, stack, package digest, values hash}, with at most 1000
+    entries per request; a larger run sends several requests;
+  - the servers answer each entry `unchanged` or `send`, and `send` comes with a reason: `new`, `package`,
+    `values`, `servers`, `failed` (the last apply did not succeed in full) or `missing` (a release of
+    the stack is gone).
+- **Only `send` entries upload a package.** An `unchanged` stack is reported as unchanged in the run's
+  outcome and plan. Nothing is rendered for it. This matches what an upload of the same content
+  gives today: the servers do not apply a drifted release of unchanged content again.
+- **Drift handling stays as it is.** It works from the stored revisions, not from uploads.
+- **The first run, or a run after the servers lost the record, sends everything.** `--full` on the
+  deployer's workbook and stack commands, and a binding option of the same name, send everything
+  on purpose.
+- **Permissions.** An entry needs the same permission as a plan of that stack. An entry in a namespace the
+  token cannot plan is answered `send` with no reason, which tells nothing about the stack. The upload
+  that follows fails with the usual permission error.
+- **`norca rigger stack apply`** of one stack keeps sending its package. Skipping is for runs of many
+  stacks.
+
 ## Calls made after the builder check (2026-12-15)
 
 The maintainer may correct any of these.
 
 1. **Layering happens before the loader.** The workbook loader sees one merged virtual tree: the files of the
    layers, a later layer winning per path. Only the root directory's `workbook.hcl` counts: `requires`,
-   `stack_order`, the namespace of `workbook-cluster`, and `layers` itself. A `workbook.hcl` inside a layer
+   `stack_order`, the namespace of `workbook-shared`, and `layers` itself. A `workbook.hcl` inside a layer
    is a validate error. A layer only contributes files.
 2. **Releases of plain files.**
    - The plain files of a stack form the release `<stack>`.
-   - The plain files of a part form their own release `<stack>-<part>`, for example `eu-fleet`. A region
-     stack's own objects and the fleet's objects therefore stay separate releases.
+   - The plain files of a part form their own release `<part>`, for example `fleet` (plan ruling R-a: the
+     existing `<part>-<module>` prefix rule, and each region is its own cluster). A region stack's own
+     objects and the fleet's objects therefore stay separate releases. Two stacks of one namespace that
+     include the same part would both claim that release; the second is refused as owned by another stack.
    - A module whose name collides with one of these names is a validate error.
    - A plain file that moves into a module is a delete in one release and a create in another. `--adopt`
      moves it in one run; without it, the plan refuses the create while the old release still owns the
@@ -217,7 +260,7 @@ The maintainer may correct any of these.
    - An object owned by another release stays refused unless the release takeover (`-adopt` of a release
      today) is given; that rule is unchanged.
    - A GitOps binding cannot carry adopt persistently. `gitops run --adopt` stays one run.
-10. **Renames.** `global/` → `cluster/` and `workbook-global` → `workbook-cluster` cover code, tests, the
+10. **Renames.** `global/` → `shared/` and `workbook-global` → `workbook-shared` cover code, tests, the
     deployer examples, the lab cases and the docs. The builder lists the places in the plan. There is no
     migration of existing clusters (no released versions).
 
@@ -238,7 +281,7 @@ The maintainer may correct any of these.
   writes. The size limits and the de-duplication of unchanged files are the builder's choice.
 - How `norca rigger` shows the server's diagnostics with file and line, as rich as the local output today.
 - The order of the work across norca, the deployer, the registry, the lab and the docs, and the renames
-  (`global/` → `cluster/`, `workbook-global` → `workbook-cluster`).
+  (`global/` → `shared/`, `workbook-global` → `workbook-shared`).
 - Tests:
   - the same stack gives the same plan from the CLI, GitOps and the UI;
   - a fleet part with a region override;
