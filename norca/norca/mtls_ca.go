@@ -393,8 +393,14 @@ func signWorkloadCert(signer *mtlsSigner, csr *x509.CertificateRequest, spiffeID
 // CA of the region, rotates it when needed, re-encrypts its key after a root
 // key rotation and removes the roots that are no longer trusted.
 func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
-	if !s.mtlsConfig().IsEnabled() {
+	conf := s.mtlsConfig()
+	if !conf.IsEnabled() {
 		return
+	}
+	if limit, ok := mtlsActivationDelayCut(conf); ok {
+		s.mtls.logger.Warn("ca_activation_delay is longer than the time left of the CA after the preparation of the next one: the next CA is activated earlier, once less than leaf_cert_ttl is left of the active one",
+			"ca_activation_delay", conf.ActivationDelay(), "longest_delay", limit,
+			"ca_cert_ttl", conf.CACertTTL, "leaf_cert_ttl", conf.LeafCertTTL)
 	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -529,6 +535,12 @@ func (m *mtlsCA) reconcile() error {
 			}
 
 		case prepared == nil || mtlsActivationDue(active, prepared, delay, conf.LeafCertTTL, now):
+			if prepared != nil && mtlsActivationEarly(prepared, delay, now) {
+				m.logger.Warn("activating the prepared certificate authority before ca_activation_delay has passed: less than leaf_cert_ttl is left of the active one",
+					"root_id", prepared.ID, "previous_root_id", active.ID,
+					"activate_after", prepared.PreparedAt.Add(delay).Format(time.RFC3339),
+					"ca_not_after", active.NotAfter.Format(time.RFC3339))
+			}
 			if next, err = m.nextRoot(conf, prepared); err != nil {
 				return err
 			}
@@ -642,6 +654,22 @@ func setMTLSPreparedGauge(prepared bool) {
 // root, so the region never runs on an expired CA.
 func mtlsActivationDue(active, prepared *structs.MTLSRoot, delay, leafTTL time.Duration, now time.Time) bool {
 	return !now.Before(prepared.PreparedAt.Add(delay)) || !now.Before(active.NotAfter.Add(-leafTTL))
+}
+
+// mtlsActivationEarly reports whether an activation of the prepared root
+// now comes before ca_activation_delay has passed: the deadline of
+// mtlsActivationDue cut the delay short.
+func mtlsActivationEarly(prepared *structs.MTLSRoot, delay time.Duration, now time.Time) bool {
+	return now.Before(prepared.PreparedAt.Add(delay))
+}
+
+// mtlsActivationDelayCut returns the longest ca_activation_delay the
+// automatic rotation can wait for, and whether the configured delay is
+// longer: the next CA is prepared with a third of the life of the active one
+// left, and activated once less than leaf_cert_ttl is left of it.
+func mtlsActivationDelayCut(conf *config.MTLSConfig) (time.Duration, bool) {
+	limit := conf.CACertTTL/3 - conf.LeafCertTTL
+	return limit, conf.ActivationDelay() > limit
 }
 
 // mtlsRootNeedsRotation returns whether two thirds of the lifetime of the CA
@@ -801,6 +829,20 @@ func (m *mtlsCA) activate(rootID string) (*structs.MTLSRoot, uint64, error) {
 	}
 	if rootID != "" && rootID != prepared.ID {
 		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict, "the prepared certificate authority is %s, not %s", prepared.ID, rootID)
+	}
+	// A prepared root of another trust domain is never activated, as in
+	// rotate and reconcile: it is dropped.
+	if td := m.srv.mtlsConfig().TrustDomain; prepared.TrustDomain != td {
+		drop := &structs.MTLSRootsUpsertRequest{DeleteIDs: []string{prepared.ID}}
+		if _, _, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, drop); err != nil {
+			return nil, 0, err
+		}
+		m.forgetSigners(mtlsRootIDs(active)...)
+		setMTLSPreparedGauge(false)
+		m.logger.Info("dropped the prepared certificate authority of another trust domain",
+			"root_id", prepared.ID, "trust_domain", prepared.TrustDomain)
+		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the prepared certificate authority belongs to trust domain %s, not %s", prepared.TrustDomain, td)
 	}
 	root := activateMTLSRoot(prepared)
 	req := &structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{root}}

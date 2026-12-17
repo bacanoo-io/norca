@@ -5,6 +5,7 @@ package norca
 
 import (
 	"crypto/x509"
+	"net/http"
 	"testing"
 	"time"
 
@@ -268,6 +269,8 @@ func TestMTLSCA_AutoRotationPreparesThenActivates(t *testing.T) {
 		must.NotNil(t, prepared)
 		active, _, _ := mtlsRegionRoots(t, srv)
 		mtlsAgeRoot(t, srv, active, time.Hour)
+		// The activation comes before the delay: reconcile warns.
+		must.True(t, mtlsActivationEarly(prepared, 720*time.Hour, time.Now().UTC()))
 		must.NoError(t, srv.mtls.reconcile())
 		active, none, _ := mtlsRegionRoots(t, srv)
 		must.Nil(t, none)
@@ -293,6 +296,70 @@ func TestMTLSCA_AutoRotationPreparesThenActivates(t *testing.T) {
 		must.Eq(t, active.ID, reply.RootID)
 		mustChainTo(t, cert, active, first)
 	})
+}
+
+// TestMTLSCA_ActivationDelayCut checks when the deadline cuts the delay
+// short: the activation of a root prepared within ca_activation_delay is
+// early, and a delay longer than ca_cert_ttl/3 - leaf_cert_ttl is reported
+// at the start of the CA loop.
+func TestMTLSCA_ActivationDelayCut(t *testing.T) {
+	ci.Parallel(t)
+
+	now := time.Now().UTC()
+	prepared := &structs.MTLSRoot{PreparedAt: now.Add(-time.Hour)}
+	must.True(t, mtlsActivationEarly(prepared, 2*time.Hour, now))
+	must.False(t, mtlsActivationEarly(prepared, time.Hour, now))
+	must.False(t, mtlsActivationEarly(prepared, 0, now))
+
+	conf := config.DefaultMTLSConfig()
+	limit, cut := mtlsActivationDelayCut(conf)
+	must.False(t, cut)
+	must.Eq(t, config.DefaultMTLSCACertTTL/3-config.DefaultMTLSLeafCertTTL, limit)
+
+	small := &config.MTLSConfig{CACertTTLHCL: "240h"}
+	must.NoError(t, small.Finalize())
+	limit, cut = mtlsActivationDelayCut(small)
+	must.True(t, cut)
+	must.Eq(t, 56*time.Hour, limit)
+	small.CAActivationDelay = pointer.Of(56 * time.Hour)
+	_, cut = mtlsActivationDelayCut(small)
+	must.False(t, cut)
+}
+
+// TestMTLSCA_ActivateRefusesOtherTrustDomain checks that activate does not
+// make a prepared root of another trust domain active: it drops it and
+// answers 409, and the active root stays.
+func TestMTLSCA_ActivateRefusesOtherTrustDomain(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+	other := prepared.Copy()
+	other.TrustDomain = "before.norca"
+	mtlsUpsertRoots(t, srv, other)
+
+	var reply structs.MTLSRotateResponse
+	err = srv.RPC("MTLS.ActivateCA", &structs.MTLSActivateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &reply)
+	code, msg, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok, must.Sprint(err))
+	must.Eq(t, http.StatusConflict, code)
+	must.Eq(t, "the prepared certificate authority belongs to trust domain before.norca, not global.norca", msg)
+
+	active, none, count := mtlsRegionRoots(t, srv)
+	must.Nil(t, none)
+	must.Eq(t, 1, count)
+	must.Eq(t, first.ID, active.ID)
+	dropped, err := srv.State().MTLSRootByID(nil, prepared.ID)
+	must.NoError(t, err)
+	must.Nil(t, dropped)
+
+	// Nothing is prepared any more.
+	err = srv.RPC("MTLS.ActivateCA", &structs.MTLSActivateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &reply)
+	code, _, _ = structs.CodeFromRPCCodedErr(err)
+	must.Eq(t, http.StatusBadRequest, code)
 }
 
 func TestMTLSCA_RotateIsPrepareAndActivate(t *testing.T) {

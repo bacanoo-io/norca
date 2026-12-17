@@ -4,11 +4,14 @@
 package state
 
 import (
+	"context"
 	"encoding/base64"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	memdb "github.com/hashicorp/go-memdb"
 	"github.com/shoenig/test/must"
@@ -188,4 +191,54 @@ func TestStateStore_MTLSRootEvents(t *testing.T) {
 	for _, e := range events {
 		mustNotContain(t, e, "secret-key", "key-id", base64.StdEncoding.EncodeToString([]byte("secret-key-2")))
 	}
+}
+
+// TestStateStore_MTLSRootEventsACL checks the MTLSRoot topic through the
+// event broker of the state store, with the ACL check of a real
+// subscription: a token that is not a management token (namespace read) may
+// subscribe, an unknown token may not, and the events it gets carry no key.
+func TestStateStore_MTLSRootEventsACL(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+
+	policy := &structs.ACLPolicy{Name: "read-only", Rules: `namespace "default" { policy = "read" }`}
+	policy.SetHash()
+	must.NoError(t, s.UpsertACLPolicies(structs.MsgTypeTestSetup, 10, []*structs.ACLPolicy{policy}))
+	token := &structs.ACLToken{AccessorID: uuid.Generate(), SecretID: uuid.Generate(), Type: structs.ACLClientToken,
+		Policies: []string{policy.Name}}
+	token.SetHash()
+	must.NoError(t, s.UpsertACLTokens(structs.MsgTypeTestSetup, 11, []*structs.ACLToken{token}))
+
+	broker, err := s.EventBroker()
+	must.NoError(t, err)
+	request := func(secret string) *stream.SubscribeRequest {
+		return &stream.SubscribeRequest{
+			Topics:    map[structs.Topic][]string{structs.TopicMTLSRoot: {"*"}},
+			Namespace: structs.DefaultNamespace,
+			Token:     secret,
+		}
+	}
+	_, _, err = broker.SubscribeWithACLCheck(request(uuid.Generate()))
+	must.Error(t, err)
+	sub, _, err := broker.SubscribeWithACLCheck(request(token.SecretID))
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	root := &structs.MTLSRoot{ID: "r1", Region: "global", PreparedAt: time.Now().UTC(),
+		SigningKey: []byte("secret-key"), SigningKeyID: "key-id"}
+	must.NoError(t, s.UpsertMTLSRoots(structs.MTLSRootsUpsertRequestType, 20, []*structs.MTLSRoot{root}, nil))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, err := sub.Next(ctx)
+	must.NoError(t, err)
+	must.Len(t, 1, events.Events)
+	e := events.Events[0]
+	must.Eq(t, structs.TopicMTLSRoot, e.Topic)
+	got := e.Payload.(*structs.MTLSRootEvent).Root
+	must.Eq(t, "r1", got.ID)
+	must.Nil(t, got.SigningKey)
+	must.Eq(t, "", got.SigningKeyID)
+	mustNotContain(t, e, "key-id", base64.StdEncoding.EncodeToString([]byte("secret-key")))
 }
