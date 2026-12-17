@@ -224,3 +224,50 @@ func TestMTLSEnvoyHook_Configure(t *testing.T) {
 	task.Kind = structs.NewTaskKind(structs.MTLSProxyPrefix, "other")
 	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar mode mtls service")
 }
+
+// TestMTLSEnvoyHook_NumericAppPort checks the sidecars of a group whose
+// sidecar mode services name their port by number (the outbound group of
+// the region-link registry module): each sidecar forwards to its own number
+// on the loopback address of the group's network namespace.
+func TestMTLSEnvoyHook_NumericAppPort(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Networks = structs.Networks{{Mode: "bridge"}}
+	tg.Services = []*structs.Service{
+		{Name: "region-link-out", PortLabel: "21090", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp}},
+		{Name: "us-db", PortLabel: "21100", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar}},
+		{Name: "us-cache", PortLabel: "21101", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar}},
+	}
+	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{
+		{Label: structs.MTLSProxyPortLabel("us-db"), Value: 25000, To: -1},
+		{Label: structs.MTLSProxyPortLabel("us-cache"), Value: 25001, To: -1},
+	}
+
+	cases := []struct {
+		service string
+		inbound int
+		app     int
+	}{
+		{service: "us-db", inbound: 25000, app: 21100},
+		{service: "us-cache", inbound: 25001, app: 21101},
+	}
+	for _, tc := range cases {
+		t.Run(tc.service, func(t *testing.T) {
+			task := &structs.Task{Name: "mtls-proxy-" + tc.service, Kind: structs.NewTaskKind(structs.MTLSProxyPrefix, tc.service)}
+			h := newMTLSEnvoyHook(&mtlsEnvoyHookConfig{alloc: alloc, task: task, region: "eu", logger: testlog.HCLogger(t)})
+			rc := &mtlsproxy.RunnerConfig{}
+			must.NoError(t, h.configure(rc, "/secrets/envoy"))
+			must.NotNil(t, rc.Sidecar)
+			must.Eq(t, tc.service, rc.Sidecar.Service)
+			must.Eq(t, "127.0.0.1", rc.Sidecar.AppAddress)
+			must.Eq(t, tc.app, rc.Sidecar.AppPort)
+			must.Eq(t, tc.inbound, rc.Sidecar.InboundPort)
+			must.SliceEmpty(t, rc.Sidecar.Upstreams)
+		})
+	}
+}

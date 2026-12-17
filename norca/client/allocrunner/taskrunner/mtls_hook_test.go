@@ -296,3 +296,86 @@ func TestMTLSRenewTime(t *testing.T) {
 		must.Eq(t, at, mtlsRenewTime(start, end, seed))
 	}
 }
+
+// TestMTLSHook_AppTaskInSidecarGroup checks a task that is not an injected
+// proxy, in a group with an app mode and a sidecar mode service (the inbound
+// group of the region-link registry module): it gets the workload
+// certificate, its key, the trust bundle and the NORCA_MTLS_* variables, and
+// no Envoy configuration of the client. The DNS names of the certificate are
+// chosen by the servers (TestMTLS_SignAppTaskInSidecarGroup).
+func TestMTLSHook_AppTaskInSidecarGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Networks = structs.Networks{{Mode: "bridge", ReservedPorts: []structs.Port{{Label: "link", Value: 8443}}}}
+	tg.Services = []*structs.Service{
+		{
+			Name: "region-link", PortLabel: "link", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp},
+		},
+		{
+			Name: "region-link-in", PortLabel: "21000", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+				{Name: "export-db", Service: "db", LocalPort: 21001},
+			}},
+		},
+	}
+	task := tg.Tasks[0]
+	task.Kind = structs.NewTaskKind("region-link", "inbound")
+	task.Services = nil
+	task.Config = map[string]any{"run_for": "30s"}
+	proxy := &structs.Task{
+		Name: "mtls-proxy-region-link-in", Driver: "mock_driver",
+		Kind:      structs.NewTaskKind(structs.MTLSProxyPrefix, "region-link-in"),
+		Lifecycle: &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart, Sidecar: true},
+	}
+	tg.Tasks = append(tg.Tasks, proxy)
+	alloc.SignedIdentities = map[string]string{task.Name: "jwt", proxy.Name: "jwt"}
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+	defer cleanup()
+	conf.RPCClient = rpc
+	conf.ClientConfig.Node.SecretID = "node-secret"
+
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+	defer tr.Kill(context.Background(), structs.NewTaskEvent("cleanup"))
+
+	var certHooks, envoyHooks int
+	for _, h := range tr.runnerHooks {
+		switch h.(type) {
+		case *mtlsHook:
+			certHooks++
+		case *mtlsEnvoyHook:
+			envoyHooks++
+		}
+	}
+	must.Eq(t, 1, certHooks)
+	must.Eq(t, 0, envoyHooks)
+
+	go tr.Run()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return tr.TaskState().State == structs.TaskStateRunning }),
+		wait.Timeout(15*time.Second), wait.Gap(100*time.Millisecond)))
+
+	dir := filepath.Join(conf.TaskDir.SecretsDir, mtlsDir)
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, mtlsCertFile), filepath.Join(dir, mtlsKeyFile))
+	must.NoError(t, err)
+	bundle, err := os.ReadFile(filepath.Join(dir, mtlsCAFile))
+	must.NoError(t, err)
+	pool := x509.NewCertPool()
+	must.True(t, pool.AppendCertsFromPEM(bundle))
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	must.NoError(t, err)
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: pool, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	must.NoError(t, err)
+
+	env := tr.envBuilder.Build().Map()
+	inTask := filepath.Join(env[taskenv.SecretsDir], mtlsDir)
+	must.Eq(t, filepath.Join(inTask, mtlsCertFile), env[envMTLSCertFile])
+	must.Eq(t, filepath.Join(inTask, mtlsKeyFile), env[envMTLSKeyFile])
+	must.Eq(t, filepath.Join(inTask, mtlsCAFile), env[envMTLSCAFile])
+	must.Eq(t, "spiffe://global.norca/ns/default/job/example/group/web", env[envMTLSSPIFFEID])
+}

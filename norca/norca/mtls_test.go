@@ -647,3 +647,75 @@ func TestMTLS_JobProxyInjection(t *testing.T) {
 	must.Len(t, 2, stored.TaskGroups[0].Tasks)
 	must.Nil(t, stored.TaskGroups[0].LookupTask("mtls-proxy-api"))
 }
+
+// TestMTLS_SignAppTaskInSidecarGroup checks the certificate of a task that is
+// not an injected proxy, in a group with an app mode and a sidecar mode
+// service (the inbound group of the region-link registry module): it gets
+// the identity of the group and the DNS names of every mtls service of the
+// group, like the injected Envoy task of the same group.
+func TestMTLS_SignAppTaskInSidecarGroup(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForMTLSRoot(t, srv)
+
+	const proxyTask = "mtls-proxy-region-link-in"
+	alloc, token := mtlsTestAlloc(t, srv, func(job *structs.Job) {
+		tg := job.TaskGroups[0]
+		tg.Networks = structs.Networks{{Mode: "bridge", ReservedPorts: []structs.Port{{Label: "link", Value: 8443}}}}
+		tg.Services = []*structs.Service{
+			{
+				Name: "region-link", PortLabel: "link", Provider: structs.ServiceProviderNomad,
+				MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp},
+			},
+			{
+				Name: "region-link-in", PortLabel: "21000", Provider: structs.ServiceProviderNomad,
+				MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+					{Name: "export-db", Service: "db", LocalPort: 21001},
+				}},
+			},
+		}
+		tg.Tasks[0].Kind = structs.NewTaskKind("region-link", "inbound")
+		tg.Tasks[0].Services = nil
+		tg.Tasks = append(tg.Tasks, &structs.Task{
+			Name: proxyTask, Driver: "docker", Kind: structs.NewTaskKind(structs.MTLSProxyPrefix, "region-link-in"),
+			Lifecycle: &structs.TaskLifecycleConfig{Hook: structs.TaskLifecycleHookPrestart, Sidecar: true},
+		})
+	})
+	proxyToken, _, err := srv.encrypter.SignClaims(alloc.ToTaskIdentityClaims(alloc.Job, proxyTask))
+	must.NoError(t, err)
+
+	sign := func(task, token string) *x509.Certificate {
+		t.Helper()
+		var reply structs.MTLSSignResponse
+		must.NoError(t, srv.RPC("MTLS.SignCertificate", &structs.MTLSSignRequest{
+			AllocID: alloc.ID, TaskName: task, IdentityToken: token, CSR: newTestCSR(t),
+			WriteRequest: structs.WriteRequest{Region: "global"},
+		}, &reply))
+		return parsePEMCert(t, reply.CertPEM)
+	}
+	link := sign("web", token)
+	proxy := sign(proxyTask, proxyToken)
+
+	wantNames := []string{
+		"region-link.service.default.norca",
+		"region-link.service.default.global.norca",
+		"region-link.service.norca",
+		"region-link-in.service.default.norca",
+		"region-link-in.service.default.global.norca",
+		"region-link-in.service.norca",
+	}
+	must.SliceContainsAll(t, wantNames, link.DNSNames)
+	must.SliceContainsAll(t, wantNames, proxy.DNSNames)
+	wantID := "spiffe://global.norca/ns/default/job/" + alloc.JobID + "/group/web"
+	must.Eq(t, wantID, link.URIs[0].String())
+	must.Eq(t, wantID, proxy.URIs[0].String())
+
+	peer, err := mtlsBundle(t, mtlsRoots(t, srv)).Verify([]*x509.Certificate{link})
+	must.NoError(t, err)
+	must.SliceContainsAll(t, []string{"region-link", "region-link-in"}, peer.Services)
+}
