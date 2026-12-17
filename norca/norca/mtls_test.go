@@ -711,6 +711,11 @@ func TestMTLS_SignAppTaskInSidecarGroup(t *testing.T) {
 	}
 	must.SliceContainsAll(t, wantNames, link.DNSNames)
 	must.SliceContainsAll(t, wantNames, proxy.DNSNames)
+	// The client computes the same list to see when an in-place update
+	// changes the names of the certificate (mtlsHook.Update).
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	must.Eq(t, structs.MTLSGroupDNSNames(tg.MTLSServices(), alloc.Namespace, "global"), link.DNSNames)
+	must.Eq(t, link.DNSNames, proxy.DNSNames)
 	wantID := "spiffe://global.norca/ns/default/job/" + alloc.JobID + "/group/web"
 	must.Eq(t, wantID, link.URIs[0].String())
 	must.Eq(t, wantID, proxy.URIs[0].String())

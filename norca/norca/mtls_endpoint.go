@@ -182,7 +182,7 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 		}
 	}
 	spiffeID := structs.MTLSWorkloadSPIFFEID(active.TrustDomain, alloc.Namespace, jobID, tg.Name)
-	dnsNames := mtlsDNSNames(services, alloc.Namespace, m.srv.Region())
+	dnsNames := structs.MTLSGroupDNSNames(services, alloc.Namespace, m.srv.Region())
 
 	signer, err := m.srv.mtls.signer(active)
 	if err != nil {
@@ -213,23 +213,6 @@ func mtlsWorkloadJobID(job *structs.Job) string {
 		return job.ParentID
 	}
 	return job.ID
-}
-
-// mtlsDNSNames returns the DNS names of the mtls services of a task group.
-// Services whose name is interpolated at runtime are left out.
-func mtlsDNSNames(services []*structs.Service, namespace, region string) []string {
-	var names []string
-	for _, service := range services {
-		if !structs.IsValidMTLSServiceName(service.Name) {
-			continue
-		}
-		for _, name := range structs.MTLSServiceDNSNames(service.Name, namespace, region) {
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-		}
-	}
-	return names
 }
 
 // RotateCA replaces the active CA of the region: it activates the prepared

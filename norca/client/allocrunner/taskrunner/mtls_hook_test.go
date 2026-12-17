@@ -338,6 +338,115 @@ func TestMTLSHook_PermanentError(t *testing.T) {
 	must.ErrorIs(t, err, context.DeadlineExceeded)
 }
 
+// TestMTLSHook_Update_NewDNSNamesReissue checks that an in-place update that
+// adds an app mode service to the group, and so a DNS name to its
+// certificate, gets a new certificate at once and applies the change mode.
+func TestMTLSHook_Update_NewDNSNamesReissue(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, ChangeMode: structs.MTLSChangeModeRestart})
+	must.Eq(t, 1, rpc.signCount())
+	certPath := filepath.Join(h.dir, mtlsCertFile)
+	before, err := os.ReadFile(certPath)
+	must.NoError(t, err)
+
+	alloc := h.alloc.Copy()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Services = append(tg.Services, &structs.Service{
+		Name: "region-link", Provider: structs.ServiceProviderNomad,
+		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp},
+	})
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+
+	waitFor(t, 10*time.Second, func() bool {
+		restarts, _ := lc.actions()
+		return rpc.signCount() == 2 && len(restarts) == 1
+	})
+	restarts, _ := lc.actions()
+	must.Eq(t, []string{"mTLS certificate renewed"}, restarts)
+	after, err := os.ReadFile(certPath)
+	must.NoError(t, err)
+	must.NotEq(t, string(before), string(after))
+
+	// One new certificate, and the same update again requests none.
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc.Copy()}, nil))
+	time.Sleep(500 * time.Millisecond)
+	must.Eq(t, 2, rpc.signCount())
+	restarts, _ = lc.actions()
+	must.Len(t, 1, restarts)
+}
+
+// TestMTLSHook_Update_BeforeRestoredPrestart checks that an update with new
+// DNS names that reaches the hook of a restored task before its prestart
+// replaces the certificate of the restored allocation in the prestart.
+func TestMTLSHook_Update_BeforeRestoredPrestart(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHook(t, rpc)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	h.Shutdown()
+	must.Eq(t, 1, rpc.signCount())
+
+	// A new hook, as after a client restart, with the same files.
+	newHook := func() *mtlsHook {
+		return newMTLSHook(&mtlsHookConfig{
+			alloc: h.alloc, task: h.alloc.Job.TaskGroups[0].Tasks[0], rpc: rpc, region: "global",
+			nodeKey: "node-secret", events: &mockEmitter{}, logger: h.logger,
+		})
+	}
+	restored := newHook()
+	must.NoError(t, restored.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	restored.Shutdown()
+	must.Eq(t, 1, rpc.signCount())
+
+	alloc := h.alloc.Copy()
+	alloc.Job.TaskGroups[0].Services[0].Name = "web-v2"
+	again := newHook()
+	must.NoError(t, again.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+	must.NoError(t, again.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer again.Stop(context.Background(), nil, nil)
+	must.Eq(t, 2, rpc.signCount())
+	again.lock.Lock()
+	must.SliceContains(t, again.cert.dnsNames, "web-v2.service.default.global.norca")
+	again.lock.Unlock()
+}
+
+// TestMTLSHook_Update_SameNamesNoReissue checks that an in-place update that
+// keeps the DNS names of the group requests no certificate: other fields of
+// the job, a service without an mtls block and an mtls service whose name is
+// interpolated at runtime (left out of certificates) change no name.
+func TestMTLSHook_Update_SameNamesNoReissue(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, ChangeMode: structs.MTLSChangeModeRestart})
+	must.Eq(t, 1, rpc.signCount())
+
+	alloc := h.alloc.Copy()
+	alloc.Job.Meta = map[string]string{"version": "2"}
+	tg := alloc.Job.TaskGroups[0]
+	tg.Meta = map[string]string{"release": "b"}
+	tg.Services[0].Tags = []string{"v2"}
+	tg.Services[0].MTLS = &structs.ServiceMTLS{
+		Mode: structs.MTLSModeApp, ChangeMode: structs.MTLSChangeModeRestart,
+		Upstreams: []*structs.ServiceMTLSUpstream{{Name: "db", Service: "db", LocalPort: 21001}},
+	}
+	tg.Services = append(tg.Services,
+		&structs.Service{Name: "metrics", Provider: structs.ServiceProviderNomad},
+		&structs.Service{Name: "${NORCA_JOB_NAME}-api", Provider: structs.ServiceProviderNomad,
+			MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp}},
+	)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+
+	time.Sleep(500 * time.Millisecond)
+	must.Eq(t, 1, rpc.signCount())
+	restarts, signals := lc.actions()
+	must.SliceEmpty(t, restarts)
+	must.SliceEmpty(t, signals)
+}
+
 func TestMTLSRenewTime(t *testing.T) {
 	ci.Parallel(t)
 

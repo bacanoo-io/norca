@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -101,7 +102,8 @@ func (c mtlsChange) String() string {
 // mtlsHook gets a short-lived workload certificate for tasks of task groups
 // with an mtls service, writes it with its key and the trust bundle into the
 // secrets directory, renews it after two thirds of its lifetime, and
-// re-issues it when the CA of the region rotates. The key pair is generated
+// re-issues it when the CA of the region rotates or an in-place update
+// changes the DNS names of the group's certificate. The key pair is generated
 // here; only the CSR is sent to the servers. After writing a new certificate
 // or a bundle with a new CA, it applies the change mode of the app mode mtls
 // services of the task (noop, signal or restart) to the running task.
@@ -122,6 +124,12 @@ type mtlsHook struct {
 	cert       *mtlsIssued
 	rootIdx    uint64
 	activeRoot string
+
+	// names are the DNS names of the certificate of the task group of the
+	// latest allocation (structs.MTLSGroupDNSNames). When an update changes
+	// them, Update wakes up the renewal loop through renameCh.
+	names    []string
+	renameCh chan struct{}
 
 	// changeLock guards the change mode state: the actions for a new
 	// certificate and a new CA (updated with the allocation), and the
@@ -151,6 +159,10 @@ type mtlsIssued struct {
 	spiffeID  string
 	notBefore time.Time
 	notAfter  time.Time
+
+	// dnsNames are the DNS names of the group when the certificate was
+	// requested.
+	dnsNames []string
 }
 
 type mtlsHookConfig struct {
@@ -177,6 +189,8 @@ func newMTLSHook(c *mtlsHookConfig) *mtlsHook {
 		nodeKey:   c.nodeKey,
 		events:    c.events,
 		lifecycle: c.lifecycle,
+		names:     mtlsAllocDNSNames(c.alloc, c.region),
+		renameCh:  make(chan struct{}, 1),
 		changeCh:  make(chan struct{}, 1),
 
 		changeCoalesce: mtlsChangeCoalesce,
@@ -185,6 +199,19 @@ func newMTLSHook(c *mtlsHookConfig) *mtlsHook {
 	h.logger = c.logger.Named(h.Name())
 	h.setChangeActions(c.alloc)
 	return h
+}
+
+// mtlsAllocDNSNames returns the DNS names the servers write into the
+// certificate of the task group of an allocation (MTLS.SignCertificate).
+func mtlsAllocDNSNames(alloc *structs.Allocation, region string) []string {
+	if alloc == nil || alloc.Job == nil {
+		return nil
+	}
+	tg := alloc.Job.LookupTaskGroup(alloc.TaskGroup)
+	if tg == nil {
+		return nil
+	}
+	return structs.MTLSGroupDNSNames(tg.MTLSServices(), alloc.Namespace, region)
 }
 
 // setChangeActions reads the change modes of the task from the job of the
@@ -242,7 +269,7 @@ func (h *mtlsHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartReq
 		if h.cert == nil {
 			h.cert = h.loadCert(roots)
 		}
-		if h.cert == nil || !time.Now().Before(h.renewAt(h.cert)) || h.cert.rootID != roots.ActiveRootID {
+		if h.cert == nil || !time.Now().Before(h.renewAt(h.cert)) || h.cert.rootID != roots.ActiveRootID || h.namesStale() {
 			if err := h.issueWithRetry(ctx); err != nil {
 				return err
 			}
@@ -288,10 +315,35 @@ func (h *mtlsHook) Shutdown() {
 	h.stop()
 }
 
-// Update picks up changed change modes of an in-place job update.
+// Update picks up changed change modes of an in-place job update. When the
+// update changes the DNS names of the group's certificate (a service was
+// added or renamed), the renewal loop gets a new certificate at once instead
+// of at the next renewal: peers that dial a new name refuse the current one.
 func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, _ *interfaces.TaskUpdateResponse) error {
 	h.setChangeActions(req.Alloc)
+
+	names := mtlsAllocDNSNames(req.Alloc, h.region)
+	h.lock.Lock()
+	h.names = names
+	stale := h.namesStale()
+	h.lock.Unlock()
+
+	if stale {
+		h.logger.Info("the DNS names of the task group changed, re-issuing the mTLS certificate")
+		select {
+		case h.renameCh <- struct{}{}:
+		default:
+		}
+	}
 	return nil
+}
+
+// namesStale returns whether the current certificate was requested for other
+// DNS names than the group of the latest allocation has. A group left without
+// a valid mtls service name gets no certificate from the servers; its current
+// one stays until it expires. The caller holds the lock.
+func (h *mtlsHook) namesStale() bool {
+	return h.cert != nil && len(h.names) > 0 && !slices.Equal(h.cert.dnsNames, h.names)
 }
 
 func (h *mtlsHook) stop() {
@@ -322,7 +374,9 @@ func mtlsRenewTime(notBefore, notAfter time.Time, seed string) time.Time {
 	return notBefore.Add(lifetime*2/3 - jitter)
 }
 
-// run renews the certificate and follows the trust bundle until stopped.
+// run renews the certificate and follows the trust bundle until stopped. A
+// certificate whose DNS names are stale is renewed at once, and again after a
+// failure, like one whose renewal is due.
 func (h *mtlsHook) run(ctx context.Context) {
 	rotated := make(chan struct{}, 1)
 	go h.watchRoots(ctx, rotated)
@@ -330,6 +384,9 @@ func (h *mtlsHook) run(ctx context.Context) {
 	for {
 		h.lock.Lock()
 		wait := time.Until(h.renewAt(h.cert))
+		if h.namesStale() {
+			wait = 0
+		}
 		h.lock.Unlock()
 
 		timer := time.NewTimer(max(wait, 0))
@@ -337,6 +394,10 @@ func (h *mtlsHook) run(ctx context.Context) {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-h.renameCh:
+			// Update changed the names: compute the wait again.
+			timer.Stop()
+			continue
 		case <-timer.C:
 		case <-rotated:
 			timer.Stop()
@@ -533,6 +594,9 @@ func (h *mtlsHook) issue() error {
 	if err != nil {
 		return err
 	}
+	// The servers choose the names from the allocation in their state,
+	// which an update reaches before it reaches the client.
+	names := h.names
 	args := &structs.MTLSSignRequest{
 		AllocID:       h.alloc.ID,
 		TaskName:      h.taskName,
@@ -564,6 +628,7 @@ func (h *mtlsHook) issue() error {
 		spiffeID:  reply.SPIFFEID,
 		notBefore: reply.NotBefore,
 		notAfter:  reply.NotAfter,
+		dnsNames:  names,
 	}
 	h.logger.Debug("issued mTLS certificate", "spiffe_id", reply.SPIFFEID, "not_after", reply.NotAfter,
 		"renew_at", h.renewAt(h.cert).Format(time.RFC3339))
@@ -650,11 +715,15 @@ func (h *mtlsHook) loadCert(roots *structs.MTLSRootsResponse) *mtlsIssued {
 		if err != nil || leaf.CheckSignatureFrom(ca) != nil {
 			continue
 		}
+		// The certificate was requested for the allocation the task
+		// runner restored; an update received since then is compared
+		// with its names.
 		cert := &mtlsIssued{
 			rootID:    root.ID,
 			spiffeID:  leaf.URIs[0].String(),
 			notBefore: leaf.NotBefore,
 			notAfter:  leaf.NotAfter,
+			dnsNames:  mtlsAllocDNSNames(h.alloc, h.region),
 		}
 		h.logger.Debug("using the existing mTLS certificate", "spiffe_id", cert.spiffeID, "not_after", cert.notAfter)
 		return cert

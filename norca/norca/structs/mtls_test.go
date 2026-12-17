@@ -143,6 +143,33 @@ func TestMTLS_SPIFFEAndDNSNames(t *testing.T) {
 	must.False(t, IsValidMTLSServiceName("${NORCA_JOB_NAME}-api"))
 }
 
+func TestMTLSGroupDNSNames(t *testing.T) {
+	ci.Parallel(t)
+
+	services := []*Service{
+		{Name: "web", MTLS: &ServiceMTLS{Mode: MTLSModeApp}},
+		{Name: "${NORCA_JOB_NAME}-api", MTLS: &ServiceMTLS{Mode: MTLSModeApp}},
+		{Name: "API", MTLS: &ServiceMTLS{Mode: MTLSModeSidecar}},
+		// The same service at task level adds no name twice.
+		{Name: "web", MTLS: &ServiceMTLS{Mode: MTLSModeApp}},
+	}
+	must.Eq(t, []string{
+		"api.service.prod.eu.norca",
+		"api.service.prod.norca",
+		"web.service.prod.eu.norca",
+		"web.service.prod.norca",
+	}, MTLSGroupDNSNames(services, "prod", "eu"))
+
+	must.Eq(t, []string{
+		"web.service.default.eu.norca",
+		"web.service.default.norca",
+		"web.service.norca",
+	}, MTLSGroupDNSNames(services[:2], DefaultNamespace, "eu"))
+
+	must.SliceEmpty(t, MTLSGroupDNSNames(nil, "prod", "eu"))
+	must.SliceEmpty(t, MTLSGroupDNSNames(services[1:2], "prod", "eu"))
+}
+
 func TestServiceIntention_Validate(t *testing.T) {
 	ci.Parallel(t)
 
