@@ -397,6 +397,9 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 	if !conf.IsEnabled() {
 		return
 	}
+	// A former leader shows no prepared CA: the gauge of the region is the
+	// leader's.
+	defer setMTLSPreparedGauge(false)
 	if limit, ok := mtlsActivationDelayCut(conf); ok {
 		s.mtls.logger.Warn("ca_activation_delay is longer than the time left of the CA after the preparation of the next one: the next CA is activated earlier, once less than leaf_cert_ttl is left of the active one",
 			"ca_activation_delay", conf.ActivationDelay(), "longest_delay", limit,
@@ -472,7 +475,8 @@ func (m *mtlsCA) ready() error {
 // of the life of the active CA it prepares the next one, which enters the
 // trust bundle and signs nothing, and activates it ca_activation_delay later;
 // with a delay of zero it creates and activates the next CA in one step, as a
-// change of the trust domain always does.
+// change of the trust domain always does, and so does a pass that finds
+// nothing prepared and less than leaf_cert_ttl left of the active CA.
 func (m *mtlsCA) reconcile() error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -522,8 +526,9 @@ func (m *mtlsCA) reconcile() error {
 
 	case mtlsRootNeedsRotation(active, now):
 		delay := conf.ActivationDelay()
+		pastDeadline := mtlsActivationDeadlinePassed(active, conf.LeafCertTTL, now)
 		switch {
-		case prepared == nil && delay > 0:
+		case prepared == nil && delay > 0 && !pastDeadline:
 			if prepared, err = m.srv.generatePreparedMTLSRoot(conf.TrustDomain, conf.CACertTTL, now); err != nil {
 				return err
 			}
@@ -535,10 +540,17 @@ func (m *mtlsCA) reconcile() error {
 			}
 
 		case prepared == nil || mtlsActivationDue(active, prepared, delay, conf.LeafCertTTL, now):
-			if prepared != nil && mtlsActivationEarly(prepared, delay, now) {
+			switch {
+			case prepared != nil && mtlsActivationEarly(prepared, delay, now):
 				m.logger.Warn("activating the prepared certificate authority before ca_activation_delay has passed: less than leaf_cert_ttl is left of the active one",
 					"root_id", prepared.ID, "previous_root_id", active.ID,
 					"activate_after", prepared.PreparedAt.Add(delay).Format(time.RFC3339),
+					"ca_not_after", active.NotAfter.Format(time.RFC3339))
+			case prepared == nil && delay > 0:
+				// Too late to prepare and wait: the next CA is created and
+				// activated in one step.
+				m.logger.Warn("rotating the certificate authority in one step without ca_activation_delay: less than leaf_cert_ttl is left of the active one",
+					"previous_root_id", active.ID, "ca_activation_delay", delay,
 					"ca_not_after", active.NotAfter.Format(time.RFC3339))
 			}
 			if next, err = m.nextRoot(conf, prepared); err != nil {
@@ -653,7 +665,14 @@ func setMTLSPreparedGauge(prepared bool) {
 // less than the lifetime of a workload certificate is left of the active
 // root, so the region never runs on an expired CA.
 func mtlsActivationDue(active, prepared *structs.MTLSRoot, delay, leafTTL time.Duration, now time.Time) bool {
-	return !now.Before(prepared.PreparedAt.Add(delay)) || !now.Before(active.NotAfter.Add(-leafTTL))
+	return !now.Before(prepared.PreparedAt.Add(delay)) || mtlsActivationDeadlinePassed(active, leafTTL, now)
+}
+
+// mtlsActivationDeadlinePassed reports whether less than the lifetime of a
+// workload certificate is left of the active root, or it has expired: the
+// next root has to sign now, whatever ca_activation_delay says.
+func mtlsActivationDeadlinePassed(active *structs.MTLSRoot, leafTTL time.Duration, now time.Time) bool {
+	return !now.Before(active.NotAfter.Add(-leafTTL))
 }
 
 // mtlsActivationEarly reports whether an activation of the prepared root
@@ -842,7 +861,7 @@ func (m *mtlsCA) activate(rootID string) (*structs.MTLSRoot, uint64, error) {
 		m.logger.Info("dropped the prepared certificate authority of another trust domain",
 			"root_id", prepared.ID, "trust_domain", prepared.TrustDomain)
 		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict,
-			"the prepared certificate authority belongs to trust domain %s, not %s", prepared.TrustDomain, td)
+			"the prepared certificate authority belongs to trust domain %s, not %s; it was dropped, prepare again", prepared.TrustDomain, td)
 	}
 	root := activateMTLSRoot(prepared)
 	req := &structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{root}}

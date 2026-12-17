@@ -6,6 +6,8 @@ package norca
 import (
 	"crypto/x509"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/shoenig/test/must"
 )
 
@@ -277,6 +280,35 @@ func TestMTLSCA_AutoRotationPreparesThenActivates(t *testing.T) {
 		must.Eq(t, prepared.ID, active.ID)
 	})
 
+	// Nothing is prepared and less than a workload certificate lifetime is
+	// left of the active CA, or it has expired: one pass creates and
+	// activates the next one, as with a delay of zero.
+	for name, until := range map[string]time.Duration{
+		"past deadline": time.Hour,
+		"expired":       -time.Hour,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ci.Parallel(t)
+			srv, first := newMTLSCATestServer(t, pointer.Of(720*time.Hour))
+
+			mtlsAgeRoot(t, srv, first, until)
+			must.NoError(t, srv.mtls.reconcile())
+			active, prepared, count := mtlsRegionRoots(t, srv)
+			must.Nil(t, prepared)
+			must.Eq(t, 2, count)
+			must.NotEq(t, first.ID, active.ID)
+			must.True(t, active.Active)
+			old, err := srv.State().MTLSRootByID(nil, first.ID)
+			must.NoError(t, err)
+			must.False(t, old.RotatedOutAt.IsZero())
+			must.Nil(t, old.SigningKey)
+
+			reply, cert := mtlsSignTest(t, srv)
+			must.Eq(t, active.ID, reply.RootID)
+			mustChainTo(t, cert, active, first)
+		})
+	}
+
 	t.Run("zero", func(t *testing.T) {
 		ci.Parallel(t)
 		srv, first := newMTLSCATestServer(t, pointer.Of(time.Duration(0)))
@@ -345,7 +377,7 @@ func TestMTLSCA_ActivateRefusesOtherTrustDomain(t *testing.T) {
 	code, msg, ok := structs.CodeFromRPCCodedErr(err)
 	must.True(t, ok, must.Sprint(err))
 	must.Eq(t, http.StatusConflict, code)
-	must.Eq(t, "the prepared certificate authority belongs to trust domain before.norca, not global.norca", msg)
+	must.Eq(t, "the prepared certificate authority belongs to trust domain before.norca, not global.norca; it was dropped, prepare again", msg)
 
 	active, none, count := mtlsRegionRoots(t, srv)
 	must.Nil(t, none)
@@ -423,4 +455,61 @@ func TestMTLSCA_TrustDomainChangeIsOneStep(t *testing.T) {
 	reply, cert := mtlsSignTest(t, srv)
 	must.Eq(t, active.ID, reply.RootID)
 	must.StrHasPrefix(t, "spiffe://global.norca/", cert.URIs[0].String())
+}
+
+// gaugeSink keeps the last value of the gauges it is given.
+type gaugeSink struct {
+	metrics.BlackholeSink
+
+	l      sync.Mutex
+	gauges map[string]float32
+}
+
+func (g *gaugeSink) SetGauge(key []string, val float32) {
+	g.SetGaugeWithLabels(key, val, nil)
+}
+
+func (g *gaugeSink) SetGaugeWithLabels(key []string, val float32, _ []metrics.Label) {
+	g.l.Lock()
+	defer g.l.Unlock()
+	if g.gauges == nil {
+		g.gauges = map[string]float32{}
+	}
+	g.gauges[strings.Join(key, ".")] = val
+}
+
+func (g *gaugeSink) gauge(key string) (float32, bool) {
+	g.l.Lock()
+	defer g.l.Unlock()
+	v, ok := g.gauges[key]
+	return v, ok
+}
+
+// TestMTLSCA_PreparedGaugeClearedOnStop checks that the CA loop of a server
+// that loses the leadership sets server.mtls.ca.prepared to 0: only the
+// leader shows a prepared CA.
+func TestMTLSCA_PreparedGaugeClearedOnStop(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := &gaugeSink{}
+	conf := metrics.DefaultConfig("")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(metrics.Shutdown)
+
+	const key = "server.mtls.ca.prepared"
+	srv, _ := newMTLSCATestServer(t, nil)
+	_, _, err = srv.mtls.prepare()
+	must.NoError(t, err)
+	v, ok := sink.gauge(key)
+	must.True(t, ok)
+	must.Eq(t, 1, v)
+
+	// A stopped loop (the leadership was revoked) clears the gauge.
+	stopCh := make(chan struct{})
+	close(stopCh)
+	srv.runMTLSCA(stopCh)
+	v, _ = sink.gauge(key)
+	must.Eq(t, 0, v)
 }
