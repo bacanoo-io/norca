@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
@@ -161,9 +162,21 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
 	}
 
+	jobID := mtlsWorkloadJobID(alloc.Job)
+	for _, check := range []struct{ kind, value string }{
+		{"namespace", alloc.Namespace}, {"job", jobID}, {"group", tg.Name},
+	} {
+		if err := structs.ValidateSPIFFESegment(check.kind, check.value); err != nil {
+			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
+		}
+	}
+
 	snap, err := m.srv.State().Snapshot()
 	if err != nil {
 		return err
+	}
+	if args.Link {
+		return m.signLinkCertificate(snap, alloc.Namespace, jobID, tg, csr, reply)
 	}
 	roots, err := snap.MTLSRoots(nil)
 	if err != nil {
@@ -172,15 +185,6 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 	active := mtlsActiveRoot(m.srv.Region(), roots)
 	if active == nil {
 		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the certificate authority of the region is not initialized yet")
-	}
-
-	jobID := mtlsWorkloadJobID(alloc.Job)
-	for _, check := range []struct{ kind, value string }{
-		{"namespace", alloc.Namespace}, {"job", jobID}, {"group", tg.Name},
-	} {
-		if err := structs.ValidateSPIFFESegment(check.kind, check.value); err != nil {
-			return structs.NewErrRPCCodedf(http.StatusBadRequest, "%v", err)
-		}
 	}
 	spiffeID := structs.MTLSWorkloadSPIFFEID(active.TrustDomain, alloc.Namespace, jobID, tg.Name)
 	dnsNames := structs.MTLSGroupDNSNames(services, alloc.Namespace, m.srv.Region())
@@ -203,6 +207,61 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 	reply.NotBefore = cert.NotBefore
 	reply.NotAfter = cert.NotAfter
 	reply.Index = active.ModifyIndex
+	return nil
+}
+
+// signLinkCertificate signs the link certificate of a task of group tg for
+// the public key of csr: the group's SPIFFE ID under the link trust domain
+// of the region and no other name (the link intermediate constrains URI
+// names only), valid for leaf_cert_ttl and never past the intermediate. The
+// reply carries the chain of the leaf and the intermediate, and the link root
+// as the bundle. Without an installed link CA it answers 503, which the
+// clients retry.
+func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID string, tg *structs.TaskGroup,
+	csr *x509.CertificateRequest, reply *structs.MTLSSignResponse) error {
+	if !tg.MTLSLink() {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "task group %q has no app mode mtls service with link = true", tg.Name)
+	}
+	region := m.srv.Region()
+	trustDomain, err := mtlsLinkTrustDomain(region)
+	if err != nil {
+		return err
+	}
+	linkCA, err := snap.MTLSLinkCA(nil)
+	if err != nil {
+		return err
+	}
+	if err := mtlsLinkCAInstalledFor(linkCA, region); err != nil {
+		if errors.Is(err, errMTLSLinkCANotInstalled) {
+			return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed")
+		}
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed: %v", err)
+	}
+	signer, err := m.srv.mtls.linkSigner(linkCA)
+	if err != nil {
+		m.srv.mtls.logger.Error("failed to load the key of the link CA", "error", err)
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not available: %v", err)
+	}
+	if !time.Now().Before(signer.cert.NotAfter) {
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"the link CA intermediate of the region expired at %s: request and install a new one",
+			signer.cert.NotAfter.UTC().Format(time.RFC3339))
+	}
+
+	spiffeID := structs.MTLSWorkloadSPIFFEID(trustDomain, namespace, jobID, tg.Name)
+	certPEM, cert, err := signLinkCert(signer, csr, spiffeID, m.srv.mtlsConfig().LeafCertTTL)
+	if err != nil {
+		return err
+	}
+	metrics.IncrCounter([]string{"server", "mtls", "link_certificates_issued"}, 1)
+
+	reply.CertPEM = certPEM
+	reply.ChainPEM = certPEM + normalizeLinkPEM(linkCA.CertPEM)
+	reply.LinkBundlePEM = normalizeLinkPEM(linkCA.RootPEM)
+	reply.SPIFFEID = spiffeID
+	reply.NotBefore = cert.NotBefore
+	reply.NotAfter = cert.NotAfter
+	reply.Index = linkCA.ModifyIndex
 	return nil
 }
 

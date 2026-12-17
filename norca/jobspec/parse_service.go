@@ -1250,6 +1250,7 @@ func parseServiceMTLS(o *ast.ObjectItem) (*api.ServiceMTLS, error) {
 		"change_signal",
 		"change_on",
 		"envoy_rbac",
+		"link",
 	}
 	if err := checkHCLKeys(o.Val, valid); err != nil {
 		return nil, multierror.Prefix(err, "mtls ->")

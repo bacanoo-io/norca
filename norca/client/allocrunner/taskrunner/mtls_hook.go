@@ -46,6 +46,13 @@ const (
 	mtlsKeyFile  = "key.pem"
 	mtlsCAFile   = "bundle.pem"
 
+	// The link certificate of a task whose group has an mtls service with
+	// link: the leaf and the link CA intermediate, its key, and the link
+	// root (the trust bundle of region links).
+	mtlsLinkCertFile = "link-cert.pem"
+	mtlsLinkKeyFile  = "link-key.pem"
+	mtlsLinkCAFile   = "link-bundle.pem"
+
 	envMTLSCertFile = "NORCA_MTLS_CERT_FILE"
 	envMTLSKeyFile  = "NORCA_MTLS_KEY_FILE"
 	envMTLSCAFile   = "NORCA_MTLS_CA_FILE"
@@ -108,6 +115,14 @@ func (c mtlsChange) String() string {
 // here; only the CSR is sent to the servers. After writing a new certificate
 // or a bundle with a new CA, it applies the change mode of the app mode mtls
 // services of the task (noop, signal or restart) to the running task.
+//
+// A task whose group has an app mode mtls service with link also gets a link
+// certificate for region links (link-cert.pem with the chain, link-key.pem,
+// link-bundle.pem with the link root), renewed like the workload certificate
+// and written with the same change mode. The task doesn't start without it:
+// the prestart waits while the link CA of the region is not installed. A
+// failed renewal of the link certificate is retried with a backoff and never
+// holds up the workload certificate.
 type mtlsHook struct {
 	alloc     *structs.Allocation
 	taskName  string
@@ -126,15 +141,26 @@ type mtlsHook struct {
 	rootIdx    uint64
 	activeRoot string
 
+	// link is the current link certificate, nil while the task has none.
+	// After a failed request of the renewal loop, the next one waits until
+	// linkRetryAt, linkBackoff after the failure; linkFailing is set until a
+	// request succeeds, so a failure is reported once.
+	link        *mtlsIssued
+	linkRetryAt time.Time
+	linkBackoff time.Duration
+	linkFailing bool
+
 	// names are the DNS names of the certificate of the task group of the
-	// latest allocation (structs.MTLSGroupDNSNames). They have their own
-	// lock: Update must not wait for the lock above, which a prestart or a
-	// renewal holds during its requests. When an update changes them,
-	// Update wakes up the renewal loop through renameCh. The lock order is
-	// lock, then namesLock.
+	// latest allocation (structs.MTLSGroupDNSNames), and wantLink whether
+	// the group of the latest allocation gets a link certificate. They have
+	// their own lock: Update must not wait for the lock above, which a
+	// prestart or a renewal holds during its requests. When an update
+	// changes the names or adds the first link service, Update wakes up the
+	// renewal loop through wakeCh. The lock order is lock, then namesLock.
 	namesLock sync.Mutex
 	names     []string
-	renameCh  chan struct{}
+	wantLink  bool
+	wakeCh    chan struct{}
 
 	// changeLock guards the change mode state: the actions for a new
 	// certificate and a new CA (updated with the allocation), and the
@@ -210,7 +236,8 @@ func newMTLSHook(c *mtlsHookConfig) *mtlsHook {
 		events:    c.events,
 		lifecycle: c.lifecycle,
 		names:     mtlsAllocDNSNames(c.alloc, c.region),
-		renameCh:  make(chan struct{}, 1),
+		wantLink:  mtlsAllocLink(c.alloc),
+		wakeCh:    make(chan struct{}, 1),
 		changeCh:  make(chan struct{}, 1),
 
 		changeCoalesce: mtlsChangeCoalesce,
@@ -234,6 +261,15 @@ func mtlsAllocDNSNames(alloc *structs.Allocation, region string) []string {
 		return nil
 	}
 	return structs.MTLSGroupDNSNames(tg.MTLSServices(), alloc.Namespace, region)
+}
+
+// mtlsAllocLink returns whether the tasks of the task group of an allocation
+// get a link certificate (structs.TaskGroup.MTLSLink).
+func mtlsAllocLink(alloc *structs.Allocation) bool {
+	if alloc == nil || alloc.Job == nil {
+		return false
+	}
+	return alloc.Job.LookupTaskGroup(alloc.TaskGroup).MTLSLink()
 }
 
 // mtlsRBACServices returns the services of the Envoy RBAC file of the task
@@ -336,6 +372,12 @@ func (h *mtlsHook) prestartCertificate(ctx context.Context, req *interfaces.Task
 		}
 	}
 
+	linkChanges, err := h.prestartLink(ctx, restored)
+	if err != nil {
+		return err
+	}
+	changes |= linkChanges
+
 	if restored {
 		if changes != 0 {
 			h.changed(changes)
@@ -361,6 +403,63 @@ func (h *mtlsHook) prestartCertificate(ctx context.Context, req *interfaces.Task
 		envMTLSSPIFFEID: h.cert.spiffeID,
 	}
 	return nil
+}
+
+// prestartLink writes the link certificate of a task whose group has a link
+// service, waiting like for the workload certificate while the link CA of
+// the region is not installed: the task's Envoy can't load without the
+// files. A restored task keeps a valid link certificate on disk, and a task
+// that restarts keeps its current one. It returns the changed files. A task
+// whose group has no link service (any more) has no link certificate; when
+// it starts, the files of an earlier one are removed, while a restored task,
+// still running, keeps them. The caller holds the lock.
+func (h *mtlsHook) prestartLink(ctx context.Context, restored bool) (mtlsChange, error) {
+	if !h.wantsLink() {
+		h.link = nil
+		if !restored {
+			h.removeLinkFiles()
+		}
+		return 0, nil
+	}
+	if h.link == nil {
+		h.link = h.loadLink()
+	}
+	if h.link != nil && time.Now().Before(h.renewAt(h.link)) {
+		return 0, nil
+	}
+	var added bool
+	err := h.retryLocked(ctx, "an mTLS link certificate", func() error {
+		var err error
+		added, err = h.issueLink()
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	h.linkRetryAt, h.linkBackoff, h.linkFailing = time.Time{}, 0, false
+	changes := mtlsChangeCert
+	if added {
+		changes |= mtlsChangeBundle
+	}
+	return changes, nil
+}
+
+// removeLinkFiles removes the link files of an earlier link certificate.
+// The caller holds the lock.
+func (h *mtlsHook) removeLinkFiles() {
+	for _, name := range []string{mtlsLinkCertFile, mtlsLinkKeyFile, mtlsLinkCAFile} {
+		if err := os.Remove(filepath.Join(h.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			h.logger.Warn("failed to remove a file of the former link certificate", "file", name, "error", err)
+		}
+	}
+}
+
+// wantsLink returns whether the task group of the latest allocation gets a
+// link certificate.
+func (h *mtlsHook) wantsLink() bool {
+	h.namesLock.Lock()
+	defer h.namesLock.Unlock()
+	return h.wantLink
 }
 
 // startRBAC starts the writer of the Envoy RBAC file in dir when the group
@@ -459,27 +558,42 @@ func (h *mtlsHook) Shutdown() {
 // update changes the DNS names of the group's certificate (a service was
 // added or renamed), the renewal loop gets a new certificate at once instead
 // of at the next renewal: peers that dial a new name refuse the current one.
-// The envoy_rbac services of the update go to the Envoy RBAC file.
+// When it adds the first link service of the group, the renewal loop gets the
+// link certificate; when it removes the last one, the loop no longer renews
+// it and the files stay until the task starts again. The envoy_rbac services
+// of the update go to the Envoy RBAC file.
 func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, _ *interfaces.TaskUpdateResponse) error {
 	h.setChangeActions(req.Alloc)
 	var rbacErr error
-	if req.Alloc != nil && req.Alloc.Job != nil {
+	hasJob := req.Alloc != nil && req.Alloc.Job != nil
+	if hasJob {
 		rbacErr = h.updateRBAC(mtlsRBACServices(req.Alloc, h.region))
 	}
 
 	names := mtlsAllocDNSNames(req.Alloc, h.region)
+	link := mtlsAllocLink(req.Alloc)
 	h.namesLock.Lock()
 	changed := len(names) > 0 && !slices.Equal(h.names, names)
 	h.names = names
+	linkAdded := hasJob && link && !h.wantLink
+	if hasJob {
+		h.wantLink = link
+	}
 	h.namesLock.Unlock()
 
 	// The renewal loop compares the names with those of the current
-	// certificate. Before the loop runs, the prestart does: the wake-up
-	// waits in the channel and finds nothing left to do.
+	// certificate, and requests a link certificate the task lacks. Before
+	// the loop runs, the prestart does: the wake-up waits in the channel and
+	// finds nothing left to do.
 	if changed {
 		h.logger.Info("the DNS names of the task group changed, re-issuing the mTLS certificate")
+	}
+	if linkAdded {
+		h.logger.Info("the task group got a link service, requesting the mTLS link certificate")
+	}
+	if changed || linkAdded {
 		select {
-		case h.renameCh <- struct{}{}:
+		case h.wakeCh <- struct{}{}:
 		default:
 		}
 	}
@@ -545,28 +659,29 @@ func mtlsRenewTime(notBefore, notAfter time.Time, seed string) time.Time {
 	return notBefore.Add(lifetime*2/3 - jitter)
 }
 
-// run renews the certificate and follows the trust bundle until stopped. A
-// certificate whose DNS names are stale is renewed at once, and again after a
-// failure, like one whose renewal is due.
+// run renews the certificates and follows the trust bundle until stopped. A
+// workload certificate whose DNS names are stale is renewed at once, and
+// again after a failure, like one whose renewal is due. The link certificate
+// is requested when its renewal is due, or at once when the task lacks one;
+// a failed request is tried again with a backoff.
 func (h *mtlsHook) run(ctx context.Context) {
 	rotated := make(chan struct{}, 1)
 	go h.watchRoots(ctx, rotated)
 
 	for {
 		h.lock.Lock()
-		wait := time.Until(h.renewAt(h.cert))
-		if h.namesStale() {
-			wait = 0
-		}
+		wait := h.nextIssue(time.Now())
 		h.lock.Unlock()
 
-		timer := time.NewTimer(max(wait, 0))
+		timer := time.NewTimer(wait)
+		rotation := false
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
-		case <-h.renameCh:
-			// Update changed the names: compute the wait again.
+		case <-h.wakeCh:
+			// Update changed the names or added a link service: compute
+			// the wait again.
 			timer.Stop()
 			continue
 		case <-timer.C:
@@ -587,11 +702,27 @@ func (h *mtlsHook) run(ctx context.Context) {
 				h.reissuing.Store(false)
 				continue
 			}
+			rotation = true
 		}
 
 		h.lock.Lock()
-		err := h.issueWithRetry(ctx)
+		now := time.Now()
+		renewCert := rotation || h.certDue(now)
+		var err error
+		if renewCert {
+			err = h.issueWithRetry(ctx)
+		}
+		var linkChanges mtlsChange
+		if ctx.Err() == nil && h.linkDue(time.Now()) {
+			linkChanges = h.renewLink(time.Now())
+		}
 		h.lock.Unlock()
+		if linkChanges != 0 {
+			h.changed(linkChanges)
+		}
+		if !renewCert {
+			continue
+		}
 		if err == nil {
 			h.changed(mtlsChangeCert)
 		}
@@ -609,6 +740,81 @@ func (h *mtlsHook) run(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// nextIssue returns how long the renewal loop waits before it requests a
+// certificate: the workload certificate at its renewal time, or at once when
+// its DNS names are stale; the link certificate when linkAt says. The caller
+// holds the lock.
+func (h *mtlsHook) nextIssue(now time.Time) time.Duration {
+	wait := h.renewAt(h.cert).Sub(now)
+	if h.namesStale() {
+		wait = 0
+	}
+	if at, ok := h.linkAt(); ok {
+		wait = min(wait, at.Sub(now))
+	}
+	return max(wait, 0)
+}
+
+// certDue returns whether the workload certificate is to be renewed at now:
+// its renewal time has come or its DNS names are stale. The caller holds the
+// lock.
+func (h *mtlsHook) certDue(now time.Time) bool {
+	return !now.Before(h.renewAt(h.cert)) || h.namesStale()
+}
+
+// linkAt returns when the renewal loop requests the link certificate, and
+// false if the task gets none: at its renewal time, at once while the task
+// has none, and never before the retry time of a failed request. The caller
+// holds the lock.
+func (h *mtlsHook) linkAt() (time.Time, bool) {
+	if !h.wantsLink() {
+		return time.Time{}, false
+	}
+	var at time.Time
+	if h.link != nil {
+		at = h.renewAt(h.link)
+	}
+	if h.linkRetryAt.After(at) {
+		at = h.linkRetryAt
+	}
+	return at, true
+}
+
+// linkDue returns whether the link certificate is to be requested at now.
+// The caller holds the lock.
+func (h *mtlsHook) linkDue(now time.Time) bool {
+	at, ok := h.linkAt()
+	return ok && !now.Before(at)
+}
+
+// renewLink requests the link certificate once, for the renewal loop, and
+// returns the changed files. A failure is retried after a backoff instead of
+// in place, so the workload certificate keeps being renewed while, for
+// example, the link CA of the region is not installed; the first failure of
+// a series is reported with a task event. The caller holds the lock.
+func (h *mtlsHook) renewLink(now time.Time) mtlsChange {
+	added, err := h.issueLink()
+	if err != nil {
+		h.linkBackoff = min(max(2*h.linkBackoff, mtlsRetryMin), mtlsRetryMax)
+		h.linkRetryAt = now.Add(h.linkBackoff)
+		h.logger.Warn("failed to get the mTLS link certificate, retrying", "error", err, "retry_in", h.linkBackoff)
+		if !h.linkFailing {
+			h.linkFailing = true
+			h.events.EmitEvent(structs.NewTaskEvent(structs.TaskHookFailed).
+				SetDisplayMessage(fmt.Sprintf("Failed to get the mTLS link certificate: %s", mtlsErrorMessage(err))))
+		}
+		return 0
+	}
+	if h.linkFailing {
+		h.logger.Info("got the mTLS link certificate after failures")
+	}
+	h.linkRetryAt, h.linkBackoff, h.linkFailing = time.Time{}, 0, false
+	if added {
+		return mtlsChangeCert | mtlsChangeBundle
+	}
+	return mtlsChangeCert
 }
 
 // watchRoots follows the trust bundle with blocking queries. It rewrites the
@@ -708,24 +914,32 @@ func (h *mtlsHook) fetchRoots(ctx context.Context, index uint64, blocking bool) 
 	}
 }
 
-// issueWithRetry gets a new certificate, retrying temporary failures until
-// the context ends. The caller holds the lock.
+// issueWithRetry gets a new workload certificate, retrying temporary
+// failures until the context ends. The caller holds the lock.
 func (h *mtlsHook) issueWithRetry(ctx context.Context) error {
+	return h.retryLocked(ctx, "an mTLS certificate", h.issue)
+}
+
+// retryLocked runs issue until it succeeds, retrying temporary failures with
+// a backoff until the context ends; a permanent failure fails the task. The
+// first temporary failure is reported with a task event naming what, the
+// certificate. The caller holds the lock, which is released while waiting.
+func (h *mtlsHook) retryLocked(ctx context.Context, what string, issue func() error) error {
 	backoff := mtlsRetryMin
 	reported := false
 	for {
-		err := h.issue()
+		err := issue()
 		if err == nil {
 			return nil
 		}
 		if mtlsPermanentError(err) {
-			return structs.NewRecoverableError(fmt.Errorf("failed to get an mTLS certificate: %w", err), false)
+			return structs.NewRecoverableError(fmt.Errorf("failed to get %s: %w", what, err), false)
 		}
-		h.logger.Warn("failed to get an mTLS certificate, retrying", "error", err)
+		h.logger.Warn("failed to get "+what+", retrying", "error", err)
 		if !reported {
 			reported = true
 			h.events.EmitEvent(structs.NewTaskEvent(structs.TaskSetup).
-				SetMessage(fmt.Sprintf("Waiting for an mTLS certificate: %v", err)))
+				SetMessage(fmt.Sprintf("Waiting for %s: %s", what, mtlsErrorMessage(err))))
 		}
 		h.lock.Unlock()
 		select {
@@ -750,29 +964,37 @@ func mtlsPermanentError(err error) bool {
 	return false
 }
 
-// issue generates a key pair, has the servers sign a certificate for it and
-// writes both. The caller holds the lock.
-func (h *mtlsHook) issue() error {
+// mtlsErrorMessage returns the message of an error for a task event: the
+// message of a coded RPC error without its code.
+func mtlsErrorMessage(err error) string {
+	if _, msg, ok := structs.CodeFromRPCCodedErr(err); ok {
+		return msg
+	}
+	return err.Error()
+}
+
+// sign generates a key pair and has the servers sign a certificate for it,
+// the link certificate with link and else the workload certificate. It
+// returns the reply and the key in PEM. The caller holds the lock.
+func (h *mtlsHook) sign(link bool) (*structs.MTLSSignResponse, []byte, error) {
 	token := h.alloc.SignedIdentities[h.taskName]
 	if token == "" {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "the task has no workload identity")
+		return nil, nil, structs.NewErrRPCCodedf(http.StatusBadRequest, "the task has no workload identity")
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	// The servers choose the names from the allocation in their state,
-	// which an update reaches before it reaches the client.
-	names := h.groupNames()
 	args := &structs.MTLSSignRequest{
 		AllocID:       h.alloc.ID,
 		TaskName:      h.taskName,
 		IdentityToken: token,
 		CSR:           string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER})),
+		Link:          link,
 		WriteRequest: structs.WriteRequest{
 			Region:    h.region,
 			AuthToken: h.nodeKey,
@@ -780,15 +1002,28 @@ func (h *mtlsHook) issue() error {
 	}
 	var reply structs.MTLSSignResponse
 	if err := h.rpc.RPC("MTLS.SignCertificate", args, &reply); err != nil {
-		return err
+		return nil, nil, err
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &reply, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), nil
+}
+
+// issue generates a key pair, has the servers sign a workload certificate
+// for it and writes both. The caller holds the lock.
+func (h *mtlsHook) issue() error {
+	// The servers choose the names from the allocation in their state,
+	// which an update reaches before it reaches the client.
+	names := h.groupNames()
+	reply, keyPEM, err := h.sign(false)
 	if err != nil {
 		return err
 	}
 	// The key is written first: a reader that sees the new certificate
 	// finds its key.
-	if err := h.writeFile(mtlsKeyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})); err != nil {
+	if err := h.writeFile(mtlsKeyFile, keyPEM); err != nil {
 		return err
 	}
 	if err := h.writeFile(mtlsCertFile, []byte(reply.CertPEM)); err != nil {
@@ -806,6 +1041,41 @@ func (h *mtlsHook) issue() error {
 	return nil
 }
 
+// issueLink generates a key pair, has the servers sign a link certificate for
+// it, and writes the link bundle, the key and the chain. It returns whether
+// the link bundle got a root the previous file didn't have. The caller holds
+// the lock.
+func (h *mtlsHook) issueLink() (bool, error) {
+	reply, keyPEM, err := h.sign(true)
+	if err != nil {
+		return false, err
+	}
+	// A server without link certificates ignores the request and signs a
+	// workload certificate.
+	if reply.ChainPEM == "" || reply.LinkBundlePEM == "" {
+		return false, errors.New("the servers answered without a link certificate: all servers of the region must support region links")
+	}
+	added, err := h.replaceBundle(mtlsLinkCAFile, []byte(strings.TrimSpace(reply.LinkBundlePEM)+"\n"))
+	if err != nil {
+		return false, err
+	}
+	// The key is written first, as for the workload certificate.
+	if err := h.writeFile(mtlsLinkKeyFile, keyPEM); err != nil {
+		return false, err
+	}
+	if err := h.writeFile(mtlsLinkCertFile, []byte(reply.ChainPEM)); err != nil {
+		return false, err
+	}
+	h.link = &mtlsIssued{
+		spiffeID:  reply.SPIFFEID,
+		notBefore: reply.NotBefore,
+		notAfter:  reply.NotAfter,
+	}
+	h.logger.Debug("issued mTLS link certificate", "spiffe_id", reply.SPIFFEID, "not_after", reply.NotAfter,
+		"renew_at", h.renewAt(h.link).Format(time.RFC3339))
+	return added, nil
+}
+
 // writeBundle writes the trust bundle file when its contents changed, and
 // returns whether the new bundle has a CA the previous file didn't have. The
 // caller holds the lock.
@@ -821,12 +1091,18 @@ func (h *mtlsHook) writeBundle(roots *structs.MTLSRootsResponse) (bool, error) {
 	if b.Len() == 0 {
 		return false, errors.New("the trust bundle is empty")
 	}
-	bundle := []byte(b.String())
-	old, _ := os.ReadFile(filepath.Join(h.dir, mtlsCAFile))
+	return h.replaceBundle(mtlsCAFile, []byte(b.String()))
+}
+
+// replaceBundle writes the bundle file name when its contents changed, and
+// returns whether the new bundle has a certificate the previous file didn't
+// have. The caller holds the lock.
+func (h *mtlsHook) replaceBundle(name string, bundle []byte) (bool, error) {
+	old, _ := os.ReadFile(filepath.Join(h.dir, name))
 	if bytes.Equal(old, bundle) {
 		return false, nil
 	}
-	if err := h.writeFile(mtlsCAFile, bundle); err != nil {
+	if err := h.writeFile(name, bundle); err != nil {
 		return false, err
 	}
 	return mtlsBundleAdded(old, bundle), nil
@@ -901,6 +1177,60 @@ func (h *mtlsHook) loadCert(roots *structs.MTLSRootsResponse) *mtlsIssued {
 		return cert
 	}
 	return nil
+}
+
+// loadLink returns the link certificate a task restored after a client
+// restart uses: the link files of the mtls directory, if the key matches the
+// certificate, the certificate is valid and its chain leads to a root of the
+// link bundle. The identity is the one the certificate holds. The caller
+// holds the lock.
+func (h *mtlsHook) loadLink() *mtlsIssued {
+	chainPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCertFile))
+	if err != nil {
+		return nil
+	}
+	keyPEM, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkKeyFile))
+	if err != nil {
+		return nil
+	}
+	bundle, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCAFile))
+	if err != nil {
+		return nil
+	}
+	pair, err := tls.X509KeyPair(chainPEM, keyPEM)
+	if err != nil {
+		return nil
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || len(leaf.URIs) != 1 {
+		return nil
+	}
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(bundle) {
+		return nil
+	}
+	for _, der := range pair.Certificate[1:] {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil
+		}
+		intermediates.AddCert(cert)
+	}
+	// The validity of the whole chain and the name constraint of the
+	// intermediate are checked too.
+	if _, err := leaf.Verify(x509.VerifyOptions{
+		Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+	}); err != nil {
+		h.logger.Debug("not using the existing mTLS link certificate", "error", err)
+		return nil
+	}
+	link := &mtlsIssued{
+		spiffeID:  leaf.URIs[0].String(),
+		notBefore: leaf.NotBefore,
+		notAfter:  leaf.NotAfter,
+	}
+	h.logger.Debug("using the existing mTLS link certificate", "spiffe_id", link.spiffeID, "not_after", link.notAfter)
+	return link
 }
 
 // changed records new files for the change mode.

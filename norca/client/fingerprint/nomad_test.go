@@ -68,3 +68,18 @@ func TestNomadFingerprint(t *testing.T) {
 	serviceDisco := response.Attributes["nomad.service_discovery"]
 	require.Equal(t, "true", serviceDisco, "service_discovery attr incorrect")
 }
+
+// TestNomadFingerprint_MTLSLink checks the attribute of the clients that
+// write link certificates, which the region link module constrains on.
+func TestNomadFingerprint_MTLSLink(t *testing.T) {
+	ci.Parallel(t)
+
+	f := NewNomadFingerprint(testlog.HCLogger(t))
+	var resp FingerprintResponse
+	must.NoError(t, f.Fingerprint(&FingerprintRequest{
+		Config: &config.Config{Version: &version.VersionInfo{Version: "1.6.5"}},
+		Node:   &structs.Node{},
+	}, &resp))
+	must.Eq(t, "1", resp.Attributes[structs.MTLSLinkNodeAttr])
+	must.Eq(t, "norca.mtls.link", structs.MTLSLinkNodeAttr)
+}

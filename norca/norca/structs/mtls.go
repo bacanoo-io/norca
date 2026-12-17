@@ -74,6 +74,12 @@ const (
 	// MTLSEnvoyLogLevelMeta is the node meta key of the Envoy log level
 	// (default "info", also in the interpolation of every task).
 	MTLSEnvoyLogLevelMeta = "norca.mtls.envoy_log_level"
+
+	// MTLSLinkNodeAttr is the node attribute of the clients that write link
+	// certificates (ServiceMTLS.Link) and support the rest of region links
+	// 0.2.0 (in-place sidecar upstreams, a new certificate when the DNS names
+	// change, envoy_rbac); the region link module constrains on it.
+	MTLSLinkNodeAttr = "norca.mtls.link"
 )
 
 // ServiceMTLS is the mtls block of a service using the Nomad provider.
@@ -106,6 +112,12 @@ type ServiceMTLS struct {
 	// service into the Envoy RBAC file of the tasks of the group
 	// (secrets/mtls/rbac.json), for an Envoy the job runs itself.
 	EnvoyRBAC bool
+
+	// Link (app mode only) gives the tasks of the group a link certificate
+	// next to the workload certificate: the group's identity under the link
+	// trust domain of the region, signed by the link CA of the region, for
+	// the region links between regions (secrets/mtls/link-*.pem).
+	Link bool
 }
 
 // mtlsModeGateway is a mode the mtls block refuses with ErrMTLSModeGateway.
@@ -173,7 +185,7 @@ func (m *ServiceMTLS) Equal(o *ServiceMTLS) bool {
 		return m == o
 	}
 	if m.Mode != o.Mode || m.ChangeMode != o.ChangeMode || m.ChangeSignal != o.ChangeSignal || m.ChangeOn != o.ChangeOn ||
-		m.EnvoyRBAC != o.EnvoyRBAC {
+		m.EnvoyRBAC != o.EnvoyRBAC || m.Link != o.Link {
 		return false
 	}
 	return slices.EqualFunc(m.Upstreams, o.Upstreams, func(a, b *ServiceMTLSUpstream) bool {
@@ -244,6 +256,10 @@ func (m *ServiceMTLS) Validate() error {
 		// The sidecar enforces the intentions itself.
 		if m.EnvoyRBAC {
 			mErr.Errors = append(mErr.Errors, errors.New("mtls envoy_rbac needs mode app"))
+		}
+		// The link certificate is for an Envoy the job runs itself.
+		if m.Link {
+			mErr.Errors = append(mErr.Errors, errors.New("mtls link needs mode app"))
 		}
 	case mtlsModeGateway:
 		mErr.Errors = append(mErr.Errors, ErrMTLSModeGateway)
@@ -526,6 +542,18 @@ func (tg *TaskGroup) MTLSServices() []*Service {
 	return out
 }
 
+// MTLSLink returns whether the tasks of the task group get a link
+// certificate: a service of the group, group or task level, has an app mode
+// mtls block with link.
+func (tg *TaskGroup) MTLSLink() bool {
+	for _, s := range tg.MTLSServices() {
+		if s.MTLS.Link && !s.MTLS.IsSidecar() {
+			return true
+		}
+	}
+	return false
+}
+
 // UsesMTLS returns whether a service of the task group has an mtls block.
 func (tg *TaskGroup) UsesMTLS() bool {
 	return len(tg.MTLSServices()) > 0
@@ -724,18 +752,35 @@ type MTLSSignRequest struct {
 	// CSR is the PEM encoded certificate signing request.
 	CSR string
 
+	// Link asks for the link certificate of the task instead of its
+	// workload certificate: the group's SPIFFE ID under the link trust
+	// domain of the region, without DNS names, signed by the link CA of the
+	// region. The group must have an app mode mtls service with link.
+	Link bool
+
 	WriteRequest
 }
 
-// MTLSSignResponse holds a signed workload certificate.
+// MTLSSignResponse holds a signed workload or link certificate.
 type MTLSSignResponse struct {
 	// CertPEM is the PEM encoded certificate.
 	CertPEM string
 
+	// ChainPEM is the certificate followed by the link CA intermediate that
+	// signed it, the chain a link certificate is served with; empty for a
+	// workload certificate.
+	ChainPEM string
+
+	// LinkBundlePEM holds the link root the chain of a link certificate
+	// leads to, the trust bundle of region links; empty for a workload
+	// certificate.
+	LinkBundlePEM string
+
 	// SPIFFEID is the URI SAN of the certificate.
 	SPIFFEID string
 
-	// RootID is the ID of the CA that signed the certificate.
+	// RootID is the ID of the CA that signed the certificate; empty for a
+	// link certificate.
 	RootID string
 
 	NotBefore time.Time

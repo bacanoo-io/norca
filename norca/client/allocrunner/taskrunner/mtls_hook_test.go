@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
@@ -63,6 +64,84 @@ type fakeMTLSServer struct {
 	intentionsChanged chan struct{}
 	intentionsGate    chan struct{}
 	intentionReads    int
+
+	// link is the link CA of the region, nil until installLink; linkSigned
+	// counts the link certificates.
+	link       *fakeLinkCA
+	linkSigned int
+}
+
+// fakeLinkCA is a link root and the link intermediate of the region "global"
+// it signed, with the key of the intermediate.
+type fakeLinkCA struct {
+	rootPEM, intermediatePEM []byte
+	intermediate             *x509.Certificate
+	key                      *ecdsa.PrivateKey
+}
+
+// newFakeLinkCA creates a link root and the intermediate of region global.
+func newFakeLinkCA(t *testing.T) *fakeLinkCA {
+	t.Helper()
+	now := time.Now()
+	rootPEM, rootKeyPEM, err := linkca.CreateRoot(now)
+	must.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must.NoError(t, err)
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	must.NoError(t, err)
+	intermediatePEM, err := linkca.SignIntermediate(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csr}),
+		rootPEM, rootKeyPEM, "global", now)
+	must.NoError(t, err)
+	block, _ := pem.Decode(intermediatePEM)
+	intermediate, err := x509.ParseCertificate(block.Bytes)
+	must.NoError(t, err)
+	return &fakeLinkCA{rootPEM: rootPEM, intermediatePEM: intermediatePEM, intermediate: intermediate, key: key}
+}
+
+// installLink installs a link CA, a new one each time (a new root too).
+func (f *fakeMTLSServer) installLink() *fakeLinkCA {
+	link := newFakeLinkCA(f.t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.link = link
+	return link
+}
+
+func (f *fakeMTLSServer) linkSignCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.linkSigned
+}
+
+// signLink signs a link certificate like the servers: the SPIFFE ID of the
+// group under global.link, no DNS names, the chain and the link root. The
+// caller holds f.mu.
+func (f *fakeMTLSServer) signLink(req *structs.MTLSSignRequest, csr *x509.CertificateRequest, resp *structs.MTLSSignResponse) error {
+	if alloc := f.allocs[req.AllocID]; alloc != nil && !alloc.Job.LookupTaskGroup(alloc.TaskGroup).MTLSLink() {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "task group %q has no app mode mtls service with link = true", alloc.TaskGroup)
+	}
+	if f.link == nil {
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed")
+	}
+	id := "spiffe://global.link/ns/default/job/example/group/web"
+	u, _ := url.Parse(id)
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), URIs: []*url.URL{u},
+		NotBefore: now, NotAfter: now.Add(f.lifetime),
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, f.link.intermediate, csr.PublicKey, f.link.key)
+	if err != nil {
+		return err
+	}
+	f.linkSigned++
+	resp.CertPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	resp.ChainPEM = resp.CertPEM + string(f.link.intermediatePEM)
+	resp.LinkBundlePEM = string(f.link.rootPEM)
+	resp.SPIFFEID = id
+	resp.NotBefore, resp.NotAfter = tmpl.NotBefore, tmpl.NotAfter
+	return nil
 }
 
 // setIntentions replaces the service intentions of the state.
@@ -231,6 +310,9 @@ func (f *fakeMTLSServer) RPC(method string, args, reply any) error {
 			return err
 		}
 		f.lastCSR = csr
+		if req.Link {
+			return f.signLink(req, csr, reply.(*structs.MTLSSignResponse))
+		}
 		ca := f.cas[f.active]
 		id := "spiffe://global.norca/ns/default/job/example/group/web"
 		u, _ := url.Parse(id)
@@ -873,4 +955,330 @@ func TestMTLSHook_EnvoyRBAC_UpdateDoesNotWait(t *testing.T) {
 	waitForRBACFile(t, req, mtlsproxy.ServiceName("us-db", "default", "global"))
 	waitForRBACFile(t, req, "batch.service.default.norca")
 	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() == 2 })
+}
+
+// syncEmitter records task events; the renewal loop emits from its own
+// goroutine.
+type syncEmitter struct {
+	mu     sync.Mutex
+	events []*structs.TaskEvent
+}
+
+func (e *syncEmitter) EmitEvent(ev *structs.TaskEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.events = append(e.events, ev)
+}
+
+// has returns whether an event's message or display message contains substr.
+func (e *syncEmitter) has(substr string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, ev := range e.events {
+		if strings.Contains(ev.Message, substr) || strings.Contains(ev.DisplayMessage, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+// linkMTLS is the mtls block of an app mode service with link.
+func linkMTLS() *structs.ServiceMTLS {
+	return &structs.ServiceMTLS{Mode: structs.MTLSModeApp, Link: true}
+}
+
+// linkFileNames are the files of the link certificate.
+var linkFileNames = []string{mtlsLinkCertFile, mtlsLinkKeyFile, mtlsLinkCAFile}
+
+// checkLinkFiles checks the link files of the mtls directory dir: the key
+// matches the certificate, the chain is the leaf and the intermediate of the
+// link CA, and the leaf verifies against the link bundle with the SPIFFE ID
+// of the group under global.link and no DNS name. It returns the leaf.
+func checkLinkFiles(t *testing.T, dir string, link *fakeLinkCA) *x509.Certificate {
+	t.Helper()
+	pair, err := tls.LoadX509KeyPair(filepath.Join(dir, mtlsLinkCertFile), filepath.Join(dir, mtlsLinkKeyFile))
+	must.NoError(t, err)
+	must.Len(t, 2, pair.Certificate)
+	must.Eq(t, link.intermediate.Raw, pair.Certificate[1])
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	must.NoError(t, err)
+	must.Len(t, 1, leaf.URIs)
+	must.Eq(t, "spiffe://global.link/ns/default/job/example/group/web", leaf.URIs[0].String())
+	must.SliceEmpty(t, leaf.DNSNames)
+
+	bundle, err := os.ReadFile(filepath.Join(dir, mtlsLinkCAFile))
+	must.NoError(t, err)
+	must.Eq(t, string(link.rootPEM), string(bundle))
+	roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+	must.True(t, roots.AppendCertsFromPEM(bundle))
+	intermediates.AddCert(link.intermediate)
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, Intermediates: intermediates,
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny}})
+	must.NoError(t, err)
+	return leaf
+}
+
+// noLinkFiles checks that the mtls directory dir has no link file.
+func noLinkFiles(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range linkFileNames {
+		_, err := os.Stat(filepath.Join(dir, name))
+		must.True(t, os.IsNotExist(err), must.Sprintf("%s: %v", name, err))
+	}
+}
+
+// TestMTLSHook_LinkFiles checks that a task whose group has an mtls service
+// with link gets the link certificate, its key and the link bundle when its
+// prestart returns, renews them after two thirds of their lifetime, and keeps
+// a valid one when it restarts; a task without such a service gets none.
+func TestMTLSHook_LinkFiles(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	link := rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	resp := &interfaces.TaskPrestartResponse{}
+	must.NoError(t, h.Prestart(context.Background(), req, resp))
+	defer h.Stop(context.Background(), nil, nil)
+
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+	first := checkLinkFiles(t, dir, link)
+	must.Eq(t, 1, rpc.linkSignCount())
+	// The workload certificate is there too, and its variables are the
+	// same as without link.
+	must.Eq(t, 1, rpc.signCount())
+	must.Eq(t, "spiffe://global.norca/ns/default/job/example/group/web", resp.Env[envMTLSSPIFFEID])
+	h.lock.Lock()
+	must.Eq(t, "spiffe://global.link/ns/default/job/example/group/web", h.link.spiffeID)
+	h.lock.Unlock()
+
+	// Renewed after two thirds of the lifetime, with a new key.
+	keyBefore, err := os.ReadFile(filepath.Join(dir, mtlsLinkKeyFile))
+	must.NoError(t, err)
+	waitFor(t, 10*time.Second, func() bool { return rpc.linkSignCount() >= 2 })
+	waitFor(t, 5*time.Second, func() bool {
+		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, mtlsLinkCertFile), filepath.Join(dir, mtlsLinkKeyFile))
+		return err == nil && string(pair.Certificate[0]) != string(first.Raw)
+	})
+	renewed := checkLinkFiles(t, dir, link)
+	must.True(t, renewed.NotAfter.After(first.NotAfter))
+	keyAfter, err := os.ReadFile(filepath.Join(dir, mtlsLinkKeyFile))
+	must.NoError(t, err)
+	must.NotEq(t, string(keyBefore), string(keyAfter))
+
+	// A restart keeps the valid certificates.
+	rpc.mu.Lock()
+	rpc.lifetime = time.Hour
+	rpc.mu.Unlock()
+	waitFor(t, 10*time.Second, func() bool {
+		h.lock.Lock()
+		defer h.lock.Unlock()
+		return h.link.notAfter.Sub(h.link.notBefore) > time.Minute && h.cert.notAfter.Sub(h.cert.notBefore) > time.Minute
+	})
+	count, linkCount := rpc.signCount(), rpc.linkSignCount()
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	must.Eq(t, count, rpc.signCount())
+	must.Eq(t, linkCount, rpc.linkSignCount())
+
+	// A task without a link service gets no link file, even with a link CA.
+	plainRPC := newFakeMTLSServer(t, time.Hour)
+	plainRPC.installLink()
+	plain, plainReq := newTestMTLSHook(t, plainRPC)
+	must.NoError(t, plain.Prestart(context.Background(), plainReq, &interfaces.TaskPrestartResponse{}))
+	defer plain.Stop(context.Background(), nil, nil)
+	noLinkFiles(t, filepath.Join(plainReq.TaskDir.SecretsDir, "mtls"))
+	must.Eq(t, 0, plainRPC.linkSignCount())
+	must.Eq(t, 1, plainRPC.signCount())
+}
+
+// TestMTLSHook_LinkNotInstalled checks that the prestart of a task with a
+// link service waits, like for the workload certificate, while the link CA of
+// the region is not installed, with a task event that says so, and returns
+// once it is installed; the task never starts without its link files.
+func TestMTLSHook_LinkNotInstalled(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	events := &syncEmitter{}
+	h.events = events
+	prestart := make(chan error, 1)
+	go func() {
+		prestart <- h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{})
+	}()
+	defer h.Stop(context.Background(), nil, nil)
+
+	waitFor(t, 10*time.Second, func() bool {
+		return events.has("Waiting for an mTLS link certificate: the link CA of the region is not installed")
+	})
+	select {
+	case err := <-prestart:
+		t.Fatalf("the prestart returned without the link certificate: %v", err)
+	default:
+	}
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+	noLinkFiles(t, dir)
+
+	link := rpc.installLink()
+	select {
+	case err := <-prestart:
+		must.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the prestart did not return after the link CA was installed")
+	}
+	checkLinkFiles(t, dir, link)
+
+	// The prestart of a task whose context ends gives up.
+	other, otherReq := newTestMTLSHookWith(t, newFakeMTLSServer(t, time.Hour), linkMTLS(), nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	must.ErrorIs(t, other.Prestart(ctx, otherReq, &interfaces.TaskPrestartResponse{}), context.DeadlineExceeded)
+	other.Stop(context.Background(), nil, nil)
+}
+
+// TestMTLSHook_LinkRenewalFailure checks that a failing renewal of the link
+// certificate (the link CA was removed) neither stops the renewals of the
+// workload certificate nor goes unnoticed: it emits a task event, and the
+// renewal is tried again until it succeeds.
+func TestMTLSHook_LinkRenewalFailure(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	events := &syncEmitter{}
+	h.events = events
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	rpc.mu.Lock()
+	rpc.link = nil
+	rpc.mu.Unlock()
+	start := rpc.signCount()
+	waitFor(t, 15*time.Second, func() bool {
+		return events.has("Failed to get the mTLS link certificate: the link CA of the region is not installed")
+	})
+	waitFor(t, 15*time.Second, func() bool { return rpc.signCount() >= start+2 })
+
+	link := rpc.installLink()
+	linked := rpc.linkSignCount()
+	waitFor(t, 40*time.Second, func() bool { return rpc.linkSignCount() > linked })
+	waitFor(t, 5*time.Second, func() bool {
+		b, err := os.ReadFile(filepath.Join(req.TaskDir.SecretsDir, "mtls", mtlsLinkCAFile))
+		return err == nil && string(b) == string(link.rootPEM)
+	})
+}
+
+// TestMTLSHook_Update_Link checks an in-place update that adds the first link
+// service to the group of a running task: Update returns without waiting for
+// the servers, and the renewal loop writes the link files and applies the
+// change mode. An update that removes the last link service leaves the files
+// until the task restarts.
+func TestMTLSHook_Update_Link(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	link := rpc.installLink()
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, ChangeMode: structs.MTLSChangeModeRestart})
+	noLinkFiles(t, h.dir)
+
+	alloc := h.alloc.Copy()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Services = append(tg.Services, &structs.Service{Name: "link", Provider: structs.ServiceProviderNomad, MTLS: linkMTLS()})
+	rpc.setAlloc(alloc)
+
+	h.lock.Lock()
+	done := make(chan error, 1)
+	go func() {
+		done <- h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil)
+	}()
+	select {
+	case err := <-done:
+		h.lock.Unlock()
+		must.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		h.lock.Unlock()
+		t.Fatal("Update waited for the lock of the hook")
+	}
+
+	waitFor(t, 10*time.Second, func() bool {
+		restarts, _ := lc.actions()
+		return rpc.linkSignCount() == 1 && len(restarts) >= 1
+	})
+	checkLinkFiles(t, h.dir, link)
+	// The new service also changed the DNS names of the workload
+	// certificate.
+	must.Eq(t, 2, rpc.signCount())
+
+	// The same update again requests nothing.
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc.Copy()}, nil))
+	time.Sleep(300 * time.Millisecond)
+	must.Eq(t, 1, rpc.linkSignCount())
+	must.Eq(t, 2, rpc.signCount())
+
+	// Removing the link service leaves the files to the running task, and
+	// its next start removes them.
+	without := alloc.Copy()
+	without.Job.TaskGroups[0].Services = without.Job.TaskGroups[0].Services[:1]
+	rpc.setAlloc(without)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: without}, nil))
+	time.Sleep(300 * time.Millisecond)
+	checkLinkFiles(t, h.dir, link)
+	lc.setRunning(false)
+	must.NoError(t, h.Prestart(context.Background(), &interfaces.TaskPrestartRequest{
+		TaskDir: &allocdir.TaskDir{SecretsDir: filepath.Dir(h.dir)},
+		TaskEnv: &taskenv.TaskEnv{EnvMap: map[string]string{taskenv.SecretsDir: "/secrets"}},
+	}, &interfaces.TaskPrestartResponse{}))
+	noLinkFiles(t, h.dir)
+	h.lock.Lock()
+	must.Nil(t, h.link)
+	h.lock.Unlock()
+	must.Eq(t, 1, rpc.linkSignCount())
+}
+
+// TestMTLSHook_LinkRestored checks a task restored after a client restart: a
+// valid link certificate on disk is kept, its identity read from the
+// certificate itself, and a missing or broken one is requested again.
+func TestMTLSHook_LinkRestored(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	link := rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	h.Shutdown()
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+	leaf := checkLinkFiles(t, dir, link)
+
+	newHook := func() *mtlsHook {
+		return newMTLSHook(&mtlsHookConfig{
+			alloc: h.alloc, task: h.alloc.Job.TaskGroups[0].Tasks[0], rpc: rpc, region: "global",
+			nodeKey: "node-secret", events: &mockEmitter{}, logger: h.logger,
+			lifecycle: &testMTLSLifecycle{running: true},
+		})
+	}
+	restored := newHook()
+	must.NoError(t, restored.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	restored.Shutdown()
+	must.Eq(t, 1, rpc.linkSignCount())
+	must.Eq(t, 1, rpc.signCount())
+	restored.lock.Lock()
+	must.NotNil(t, restored.link)
+	must.Eq(t, leaf.URIs[0].String(), restored.link.spiffeID)
+	must.True(t, leaf.NotAfter.Equal(restored.link.notAfter))
+	restored.lock.Unlock()
+
+	// A link key that doesn't match the certificate is replaced.
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must.NoError(t, err)
+	otherDER, err := x509.MarshalPKCS8PrivateKey(other)
+	must.NoError(t, err)
+	must.NoError(t, os.WriteFile(filepath.Join(dir, mtlsLinkKeyFile),
+		pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: otherDER}), 0o600))
+	again := newHook()
+	must.NoError(t, again.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer again.Stop(context.Background(), nil, nil)
+	must.Eq(t, 2, rpc.linkSignCount())
+	must.Eq(t, 1, rpc.signCount())
+	checkLinkFiles(t, dir, link)
 }

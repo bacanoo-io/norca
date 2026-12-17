@@ -84,6 +84,11 @@ type ServiceMTLS struct {
 	// service as an Envoy RBAC filter into secrets/mtls/rbac.json of the
 	// tasks of the group, for an Envoy the job runs itself.
 	EnvoyRBAC bool `mapstructure:"envoy_rbac" hcl:"envoy_rbac,optional"`
+
+	// Link (app mode only) gives the tasks of the group a link certificate
+	// for region links, signed by the link CA of the region, in
+	// secrets/mtls/link-cert.pem, link-key.pem and link-bundle.pem.
+	Link bool `mapstructure:"link" hcl:"link,optional"`
 }
 
 // ErrMTLSUpstreamRegion and ErrMTLSUpstreamGateway refuse an mtls upstream

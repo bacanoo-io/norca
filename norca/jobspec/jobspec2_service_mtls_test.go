@@ -65,6 +65,16 @@ job "mtls" {
       }
     }
 
+    service {
+      name     = "link"
+      port     = "link"
+      provider = "nomad"
+
+      mtls {
+        link = true
+      }
+    }
+
     task "app" {
       driver = "docker"
 
@@ -103,6 +113,7 @@ func TestParse_ServiceMTLS(t *testing.T) {
 
 		must.Eq(t, &api.ServiceMTLS{ChangeMode: api.MTLSChangeModeRestart}, job.TaskGroups[0].Services[2].MTLS)
 		must.Eq(t, &api.ServiceMTLS{Mode: api.MTLSModeApp, EnvoyRBAC: true}, job.TaskGroups[0].Services[3].MTLS)
+		must.Eq(t, &api.ServiceMTLS{Link: true}, job.TaskGroups[0].Services[4].MTLS)
 		must.Eq(t, &api.ServiceMTLS{
 			Mode: api.MTLSModeApp, ChangeMode: api.MTLSChangeModeSignal, ChangeSignal: "SIGHUP", ChangeOn: api.MTLSChangeOnCertificate,
 		}, job.TaskGroups[0].Tasks[0].Services[0].MTLS)

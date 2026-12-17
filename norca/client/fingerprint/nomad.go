@@ -10,6 +10,7 @@ import (
 	log "github.com/hashicorp/go-hclog"
 
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/version"
 )
 
@@ -39,6 +40,9 @@ func (f *NomadFingerprint) Fingerprint(req *FingerprintRequest, resp *Fingerprin
 	if req.Config.VaultCompatEnabled() {
 		resp.AddAttribute(config.AttrVaultCompat, "true")
 	}
+	// The client writes link certificates and supports the other changes of
+	// region links 0.2.0; the region link module constrains on it.
+	resp.AddAttribute(structs.MTLSLinkNodeAttr, "1")
 	resp.Detected = true
 	return nil
 }

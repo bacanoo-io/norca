@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -101,6 +102,36 @@ func (m *mtlsCA) openLinkKey(ciphertext []byte, keyID string) ([]byte, error) {
 		return nil, fmt.Errorf("failed to decrypt a key of the link CA with root key %s: %w", keyID, err)
 	}
 	return keyDER, nil
+}
+
+// linkSigner returns the installed intermediate of linkCA with its decrypted
+// key, which signs link certificates. The caller checks that the
+// intermediate is installed for the region (mtlsLinkCAInstalledFor).
+func (m *mtlsCA) linkSigner(linkCA *structs.MTLSLinkCA) (*mtlsSigner, error) {
+	block, _ := pem.Decode([]byte(linkCA.CertPEM))
+	if block == nil {
+		return nil, errors.New("the installed link CA intermediate is not a PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("the installed link CA intermediate is invalid: %w", err)
+	}
+	keyDER, err := m.openLinkKey(linkCA.SigningKey, linkCA.KeyID)
+	if err != nil {
+		return nil, err
+	}
+	if keyDER == nil {
+		return nil, errors.New("the installed link CA intermediate has no key")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(keyDER)
+	if err != nil {
+		return nil, fmt.Errorf("invalid key of the link CA: %w", err)
+	}
+	key, ok := parsed.(crypto.Signer)
+	if !ok {
+		return nil, errors.New("invalid key type of the link CA")
+	}
+	return &mtlsSigner{cert: cert, key: key, keyID: linkCA.KeyID}, nil
 }
 
 // sealLinkCA encrypts the pending and the signing key of the link CA, either

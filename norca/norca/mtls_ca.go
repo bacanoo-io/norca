@@ -400,6 +400,14 @@ func signWorkloadCert(signer *mtlsSigner, csr *x509.CertificateRequest, spiffeID
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), cert, nil
 }
 
+// signLinkCert issues a link certificate with the link intermediate of the
+// region for the public key of the CSR: the SPIFFE ID and no other name, as
+// the intermediate's name constraint permits URI names only. Like a workload
+// certificate, it is valid for ttl and never past the intermediate.
+func signLinkCert(signer *mtlsSigner, csr *x509.CertificateRequest, spiffeID string, ttl time.Duration) (string, *x509.Certificate, error) {
+	return signWorkloadCert(signer, csr, spiffeID, nil, ttl)
+}
+
 // runMTLSCA is the leader loop of the certificate authority: it creates the
 // CA of the region, rotates it when needed, re-encrypts its key after a root
 // key rotation and removes the roots that are no longer trusted.

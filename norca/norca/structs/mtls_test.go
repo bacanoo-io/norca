@@ -133,6 +133,70 @@ func TestServiceMTLS_Validate_EnvoyRBAC(t *testing.T) {
 	must.Eq(t, "true", d.Fields[0].New)
 }
 
+func TestServiceMTLS_Validate_Link(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		mtls *ServiceMTLS
+		err  string
+	}{
+		{name: "app", mtls: &ServiceMTLS{Mode: MTLSModeApp, Link: true}},
+		{name: "default mode", mtls: &ServiceMTLS{Link: true}},
+		{name: "app with envoy_rbac", mtls: &ServiceMTLS{Mode: MTLSModeApp, Link: true, EnvoyRBAC: true}},
+		{name: "sidecar", mtls: &ServiceMTLS{Mode: MTLSModeSidecar, Link: true}, err: "mtls link needs mode app"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.mtls.Canonicalize()
+			err := tc.mtls.Validate()
+			if tc.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, tc.err)
+			}
+		})
+	}
+
+	// the field is copied and compared, so a change of it is a job change
+	m := &ServiceMTLS{Mode: MTLSModeApp, Link: true}
+	c := m.Copy()
+	must.True(t, c.Link)
+	must.True(t, c.Equal(m))
+	c.Link = false
+	must.False(t, c.Equal(m))
+
+	// and shown in the plan diff
+	d := serviceMTLSDiff(c, m, false)
+	must.NotNil(t, d)
+	must.Eq(t, DiffTypeEdited, d.Type)
+	must.Len(t, 1, d.Fields)
+	must.Eq(t, "Link", d.Fields[0].Name)
+	must.Eq(t, "true", d.Fields[0].New)
+}
+
+func TestTaskGroup_MTLSLink(t *testing.T) {
+	ci.Parallel(t)
+
+	var nilGroup *TaskGroup
+	must.False(t, nilGroup.MTLSLink())
+
+	tg := &TaskGroup{
+		Services: []*Service{{Name: "api", MTLS: &ServiceMTLS{Mode: MTLSModeApp}}},
+		Tasks:    []*Task{{Name: "envoy"}},
+	}
+	must.False(t, tg.MTLSLink())
+
+	// a task service counts like a group service
+	tg.Tasks[0].Services = []*Service{{Name: "link", MTLS: &ServiceMTLS{Mode: MTLSModeApp, Link: true}}}
+	must.True(t, tg.MTLSLink())
+
+	// a sidecar service never gets a link certificate
+	tg.Tasks[0].Services = nil
+	tg.Services = append(tg.Services, &Service{Name: "side", MTLS: &ServiceMTLS{Mode: MTLSModeSidecar, Link: true}})
+	must.False(t, tg.MTLSLink())
+}
+
 func TestService_MTLSProvider(t *testing.T) {
 	ci.Parallel(t)
 

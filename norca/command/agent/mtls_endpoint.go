@@ -21,6 +21,7 @@ func apiServiceMTLSToStructs(in *api.ServiceMTLS) *structs.ServiceMTLS {
 		ChangeSignal: in.ChangeSignal,
 		ChangeOn:     in.ChangeOn,
 		EnvoyRBAC:    in.EnvoyRBAC,
+		Link:         in.Link,
 	}
 	for _, u := range in.Upstreams {
 		if u == nil {
