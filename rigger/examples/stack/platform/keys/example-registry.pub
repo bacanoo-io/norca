@@ -1,8 +1,4 @@
-The public key the modules of the example registry (examples/registry) are
-signed with. The tests write it, with the signatures and the lock files
-(examples/README.md); its private key was thrown away.
-
 -----BEGIN PUBLIC KEY-----
-MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoz9kGywP8BOktaC4vncFyYIqCvVF
-RQDDGF3Bu9QILACpSYcMRXvZl3rL5JVym/93qhCZinWnz9n5iI/BBK1oDg==
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVVtcMmD7nS8zoUnU0ym0SWp72mlv
+Rb5W4/OPfRqec1yfxiXGsXyNqojtxAm/nfa15W+o73x1T5aVFB+T30njWw==
 -----END PUBLIC KEY-----

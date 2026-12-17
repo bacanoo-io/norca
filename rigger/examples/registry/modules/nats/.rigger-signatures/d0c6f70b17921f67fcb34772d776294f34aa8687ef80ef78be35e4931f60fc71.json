@@ -1,0 +1,4 @@
+{
+  "payload": "{\"critical\":{\"identity\":{\"docker-reference\":\"rigger/nats\"},\"image\":{\"docker-manifest-digest\":\"sha256:2e519c1c6cd614a4e817a60124cc84877d141e7a879e756a70fcedc5d80e653f\"},\"type\":\"cosign container image signature\"},\"optional\":{\"rigger.module\":\"nats\",\"rigger.version\":\"1.0.0\"}}",
+  "signature": "MEQCIBHHxeoglTJQv6DliX4/6L7Jref2cn9fbA/wnO2OD0DqAiB2q3jdg4mOoXEstXi4cdqsi4OHhilAS18hFoxHWKhrKg=="
+}

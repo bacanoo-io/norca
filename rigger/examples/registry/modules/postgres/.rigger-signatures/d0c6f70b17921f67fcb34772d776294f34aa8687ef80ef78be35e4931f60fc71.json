@@ -1,0 +1,4 @@
+{
+  "payload": "{\"critical\":{\"identity\":{\"docker-reference\":\"rigger/postgres\"},\"image\":{\"docker-manifest-digest\":\"sha256:488f98cb0898ef9fc79d08ec7ad5be5bee88567b45546ff983508fafadb4b9c7\"},\"type\":\"cosign container image signature\"},\"optional\":{\"rigger.module\":\"postgres\",\"rigger.version\":\"0.3.0\"}}",
+  "signature": "MEUCIQClWpc/GK3o4wawZRtTqiIXRz6F8Lb6nwJ2UJDO2neolgIgFHgiWYaeyit2zYQ27Ig2udbor4sERPqYuyQhK6I7kfc="
+}

@@ -7,8 +7,8 @@ module "example/nats" {
   repository = "github.com/example/rigger-registry"
   path       = "modules/nats"
   ref        = "nats/v1.0.0"
-  commit     = "ead13805423108f104d9254f635943f5e6b9274b"
-  digest     = "sha256:c8279660cc153e64dd6a277b1863df8c0dfd222bc6ddd4e89202e4f6592c2a60"
+  commit     = "6cee6b6eb0b89e4efbd582f57739e273db00f283"
+  digest     = "sha256:2e519c1c6cd614a4e817a60124cc84877d141e7a879e756a70fcedc5d80e653f"
 }
 
 module "example/postgres" {
@@ -17,6 +17,6 @@ module "example/postgres" {
   repository = "github.com/example/rigger-registry"
   path       = "modules/postgres"
   ref        = "postgres/v0.3.0"
-  commit     = "ead13805423108f104d9254f635943f5e6b9274b"
-  digest     = "sha256:b3c7a8489808ab819f0c726f8e37f4213a2fd4828df40bdee16e6d6a515d4a33"
+  commit     = "6cee6b6eb0b89e4efbd582f57739e273db00f283"
+  digest     = "sha256:488f98cb0898ef9fc79d08ec7ad5be5bee88567b45546ff983508fafadb4b9c7"
 }
