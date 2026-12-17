@@ -144,11 +144,14 @@ A stack in the GitOps repository installs the module in every region. The per-re
 ### Certificate rotation
 
 - The link Envoy re-reads its certificate and the bundle on renewal, through the mtls hook's change mode.
-- A peer CA rotation requires the peer's new root in `peer_ca_bundles` before the old root retires.
-  Norca keeps retired roots in `MTLS.Roots`, so a window exists. The module documents the order: add the
-  new root to every peer's values, then rotate.
-- The builder must document how to export a region's roots to a PEM file for git, using an existing
-  command or API (for example `MTLS.Roots`).
+- A CA rotation must not interrupt a link (maintainer, 2026-12-17). Norca gets a two-step rotation,
+  the one core change of phase a: **prepare** puts the new CA into the region's trust bundle without
+  signing with it; **activate** makes it sign and retires the old one. Between the two, the new root goes
+  into git and every peer applies it, so the peer already trusts the certificates issued after the
+  activation. The automatic rotation prepares at two thirds of the CA lifetime and activates after
+  `ca_activation_delay` (default 30 days; 0 keeps the one-step rotation). The one-step `rotate` stays and
+  interrupts the links; a trust domain change stays one step.
+- `norca mtls roots -pem` exports a region's roots (active, prepared, retired) to a PEM file for git.
 
 ### Observability
 
