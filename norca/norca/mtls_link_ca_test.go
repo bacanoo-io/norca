@@ -204,6 +204,7 @@ func TestMTLSLinkCA_RequestInstall(t *testing.T) {
 	must.Eq(t, "global.link", status.TrustDomain)
 	must.Eq(t, fingerprint, status.RootFingerprint)
 	must.True(t, cert.NotAfter.Equal(status.NotAfter), must.Sprintf("%s != %s", cert.NotAfter, status.NotAfter))
+	must.True(t, cert.NotBefore.Equal(status.NotBefore), must.Sprintf("%s != %s", cert.NotBefore, status.NotBefore))
 	row = linkCARow(t, srv)
 	must.Eq(t, "", row.PendingCSR)
 	must.Nil(t, row.PendingKey)
@@ -239,6 +240,7 @@ func TestMTLSLinkCA_RequestInstall(t *testing.T) {
 	status, err = linkCAStatus(srv, "")
 	must.NoError(t, err)
 	must.True(t, parsePEMCert(t, string(renewed)).NotAfter.Equal(status.NotAfter))
+	must.True(t, parsePEMCert(t, string(renewed)).NotBefore.Equal(status.NotBefore))
 }
 
 // TestMTLSLinkCA_InstallRefused checks that an install is refused, with a
@@ -731,6 +733,7 @@ func TestMTLSLinkCA_OtherTrustDomain(t *testing.T) {
 	must.Eq(t, "global.link", status.TrustDomain)
 	must.False(t, status.Installed)
 	must.Eq(t, time.Time{}, status.NotAfter)
+	must.Eq(t, time.Time{}, status.NotBefore)
 	must.Eq(t, "", status.RootFingerprint)
 
 	_, err = linkCAInstall(srv, "", other, root.cert)

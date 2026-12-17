@@ -207,6 +207,8 @@ func TestMTLSLinkCACommand_RequestInstallStatus(t *testing.T) {
 	must.Zero(t, code, must.Sprint(errOut))
 	must.StrContains(t, out, fingerprint)
 	must.StrContains(t, out, "true")
+	must.StrContains(t, out, "Not Before")
+	must.StrContains(t, out, "Not After")
 
 	ui = cli.NewMockUi()
 	code, out, errOut = run(&MTLSLinkCAStatusCommand{Meta: Meta{Ui: ui}}, ui, "-json")
@@ -217,6 +219,8 @@ func TestMTLSLinkCACommand_RequestInstallStatus(t *testing.T) {
 	must.False(t, status.Pending)
 	must.Eq(t, "global.link", status.TrustDomain)
 	must.Eq(t, fingerprint, status.RootFingerprint)
+	must.False(t, status.NotBefore.IsZero())
+	must.True(t, status.NotBefore.Before(status.NotAfter))
 
 	// Usage errors.
 	ui = cli.NewMockUi()

@@ -21,6 +21,7 @@ func TestMTLS_LinkCA(t *testing.T) {
 	testutil.Parallel(t)
 
 	notAfter := time.Date(2028, 12, 17, 10, 0, 0, 0, time.UTC)
+	notBefore := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	var (
 		lock    sync.Mutex
 		calls   []string
@@ -42,7 +43,7 @@ func TestMTLS_LinkCA(t *testing.T) {
 		case "/v1/mtls/link-ca/status":
 			w.Header().Set("X-Nomad-Index", "8")
 			_ = json.NewEncoder(w).Encode(&MTLSLinkCAStatus{
-				TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter,
+				TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter, NotBefore: notBefore,
 				RootFingerprint: "abcd", Pending: true,
 			})
 		default:
@@ -64,7 +65,7 @@ func TestMTLS_LinkCA(t *testing.T) {
 	status, err := m.LinkCAStatus(nil)
 	must.NoError(t, err)
 	must.Eq(t, MTLSLinkCAStatus{
-		TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter,
+		TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter, NotBefore: notBefore,
 		RootFingerprint: "abcd", Pending: true,
 	}, *status)
 

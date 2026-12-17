@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -170,6 +171,11 @@ func TestHTTP_MTLSLinkCA(t *testing.T) {
 		must.Eq(t, "global.link", status.TrustDomain)
 		must.Eq(t, fingerprint, status.RootFingerprint)
 		must.False(t, status.NotAfter.IsZero())
+		certBlock, _ := pem.Decode(intermediate)
+		must.NotNil(t, certBlock)
+		cert, err := x509.ParseCertificate(certBlock.Bytes)
+		must.NoError(t, err)
+		must.True(t, cert.NotBefore.Equal(status.NotBefore), must.Sprintf("%s != %s", cert.NotBefore, status.NotBefore))
 
 		for _, c := range []struct{ method, path string }{
 			{http.MethodGet, "/v1/mtls/link-ca/request"},

@@ -448,13 +448,19 @@ func fillMTLSLinkCAStatus(reply *structs.MTLSLinkCAStatusResponse, region string
 	reply.TrustDomain, _ = linkca.TrustDomain(region)
 	reply.Pending = linkCA.IsPending()
 	reply.Installed = false
-	reply.NotAfter, reply.RootFingerprint = time.Time{}, ""
+	reply.NotAfter, reply.NotBefore, reply.RootFingerprint = time.Time{}, time.Time{}, ""
 	err := mtlsLinkCAInstalledFor(linkCA, region)
 	switch {
 	case err == nil:
 		reply.Installed = true
 		reply.NotAfter = linkCA.NotAfter
 		reply.RootFingerprint = linkCA.RootFingerprint
+		// The row keeps no NotBefore: it is read from the intermediate.
+		if cert, err := parseLinkCACert(linkCA.CertPEM); err != nil {
+			logger.Debug("the status of the link CA has no start of validity", "error", err)
+		} else {
+			reply.NotBefore = cert.NotBefore.UTC()
+		}
 	case linkCA.IsInstalled():
 		logger.Debug("the status reports the link CA as not installed", "error", err)
 	}

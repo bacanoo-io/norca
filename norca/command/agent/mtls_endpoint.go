@@ -187,6 +187,7 @@ func (s *HTTPServer) MTLSLinkCAStatusRequest(resp http.ResponseWriter, req *http
 		TrustDomain:     out.TrustDomain,
 		Installed:       out.Installed,
 		NotAfter:        out.NotAfter,
+		NotBefore:       out.NotBefore,
 		RootFingerprint: out.RootFingerprint,
 		Pending:         out.Pending,
 	}, nil

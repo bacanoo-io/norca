@@ -495,8 +495,10 @@ func (c *MTLSLinkCAStatusCommand) Help() string {
 Usage: norca mtls link-ca status [options]
 
   Shows the link CA of the region: its link trust domain, whether an
-  intermediate is installed, when it expires, the SHA-256 fingerprint of the
-  link root it chains to, and whether a request waits for its intermediate.
+  intermediate is installed, when its validity starts and ends, the SHA-256
+  fingerprint of the link root it chains to, and whether a request waits for
+  its intermediate. Renew the intermediate once less than a third of its
+  validity is left.
 
   If ACLs are enabled, this command requires a token with operator read.
 
@@ -564,6 +566,7 @@ func (c *MTLSLinkCAStatusCommand) Run(args []string) int {
 	}
 	if status.Installed {
 		rows = append(rows,
+			fmt.Sprintf("Not Before|%s", formatTime(status.NotBefore)),
 			fmt.Sprintf("Not After|%s", formatTime(status.NotAfter)),
 			fmt.Sprintf("Root Fingerprint|%s", status.RootFingerprint))
 	}

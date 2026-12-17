@@ -247,11 +247,13 @@ type MTLSLinkCAStatus struct {
 	// <lowered region>.link; empty if the region name can't have one.
 	TrustDomain string
 
-	// Installed reports whether an intermediate is installed; NotAfter is
-	// the end of its validity and RootFingerprint the SHA-256 fingerprint
-	// of the link root it chains to.
+	// Installed reports whether an intermediate is installed; NotAfter and
+	// NotBefore are the end and the start of its validity (a third of the
+	// lifetime left is the time to renew it) and RootFingerprint the SHA-256
+	// fingerprint of the link root it chains to.
 	Installed       bool
 	NotAfter        time.Time
+	NotBefore       time.Time
 	RootFingerprint string
 
 	// Pending reports whether a request waits for its intermediate.
