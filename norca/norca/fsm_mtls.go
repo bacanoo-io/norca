@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -37,7 +38,14 @@ func (n *nomadFSM) applyMTLSLinkCAUpsert(msgType structs.MessageType, buf []byte
 	}
 
 	if err := n.state.UpsertMTLSLinkCA(msgType, index, req.LinkCA, req.CheckIndex); err != nil {
-		n.logger.Error("UpsertMTLSLinkCA failed", "error", err)
+		// A write based on an older row is refused on every server and
+		// answered with a 409 to the caller: expected, not an error of the
+		// server.
+		if errors.Is(err, structs.ErrMTLSLinkCAChanged) {
+			n.logger.Debug("UpsertMTLSLinkCA refused", "error", err)
+		} else {
+			n.logger.Error("UpsertMTLSLinkCA failed", "error", err)
+		}
 		return err
 	}
 	return nil

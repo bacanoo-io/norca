@@ -73,8 +73,15 @@ type mtlsCA struct {
 	lock sync.Mutex
 
 	// linkLock serializes changes of the link CA (request, install and the
-	// maintenance of the leader loop).
+	// maintenance of the leader loop) and guards linkWarnedAt.
 	linkLock sync.Mutex
+
+	// linkWarnedAt is when this leader last warned about the link CA (its
+	// expiry, or an intermediate of another trust domain); zero until the
+	// first warning after gaining the leadership. linkWarnInterval is the
+	// least time between two warnings, linkCAWarningInterval if zero.
+	linkWarnedAt     time.Time
+	linkWarnInterval time.Duration
 
 	signersLock sync.Mutex
 	signers     map[string]*mtlsSigner
@@ -404,6 +411,10 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 	// A former leader shows no prepared CA: the gauge of the region is the
 	// leader's.
 	defer setMTLSPreparedGauge(false)
+	// The same for the time left of the link CA, and a new leader warns
+	// about the link CA at its first pass.
+	defer resetMTLSLinkCAGauge()
+	s.mtls.resetLinkCAWarning()
 	if limit, ok := mtlsActivationDelayCut(conf); ok {
 		s.mtls.logger.Warn("ca_activation_delay is longer than the time left of the CA after the preparation of the next one: the next CA is activated earlier, once less than leaf_cert_ttl is left of the active one",
 			"ca_activation_delay", conf.ActivationDelay(), "longest_delay", limit,

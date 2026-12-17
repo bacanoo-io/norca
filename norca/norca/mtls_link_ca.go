@@ -19,6 +19,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 )
 
@@ -39,8 +40,13 @@ const (
 	// intermediate or the root; one PEM certificate is a few KiB.
 	maxLinkCAPEM = 64 * 1024
 
+	// linkCAWarningInterval is the least time between two warnings of a
+	// leader about the link CA; a new leader warns at its first pass.
+	linkCAWarningInterval = time.Hour
+
 	// linkCAExpiryWarning is the warning of the CA loop while less than a
-	// third of the lifetime of the installed intermediate is left.
+	// third of the lifetime of the installed intermediate is left, at most
+	// once per linkCAWarningInterval.
 	linkCAExpiryWarning = "less than a third of the lifetime of the link CA of the region is left: " +
 		"request a new intermediate (norca mtls link-ca request) and install it once the link root signed it"
 )
@@ -156,9 +162,18 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 	var signing []byte
 	if current != nil {
 		next, checkIndex = current.Copy(), current.ModifyIndex
+		if current.IsInstalled() && current.TrustDomain != trustDomain {
+			// An intermediate of another trust domain (a snapshot of
+			// another region was restored) can't sign for this region: the
+			// row holds one trust domain, the region's.
+			m.logger.Warn("a link CA request drops the installed intermediate of another trust domain",
+				"installed_trust_domain", current.TrustDomain, "trust_domain", trustDomain)
+			next.CertPEM, next.RootPEM, next.RootFingerprint = "", "", ""
+			next.NotAfter, next.SigningKey = time.Time{}, nil
+		}
 		// The installed key is encrypted again with the root key of the new
 		// one: the row has one KeyID.
-		if signing, err = m.openLinkKey(current.SigningKey, current.KeyID); err != nil {
+		if signing, err = m.openLinkKey(next.SigningKey, current.KeyID); err != nil {
 			return "", 0, err
 		}
 	}
@@ -202,7 +217,7 @@ func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if current.IsInstalled() && current.CertPEM == certPEM && current.RootPEM == rootPEM {
+	if mtlsLinkCAInstalledFor(current, region) == nil && current.CertPEM == certPEM && current.RootPEM == rootPEM {
 		return current.ModifyIndex, nil
 	}
 	if !current.IsPending() {
@@ -247,10 +262,13 @@ func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
 }
 
 // maintainLinkCA is the part of the link CA in a pass of the CA loop of the
-// leader: it sets the gauge of the time left of the installed intermediate,
-// warns once per pass while less than a third of its lifetime is left, and
-// encrypts the keys of the link CA with the active root key of the keyring
-// after a rotation, so the old root key can be removed.
+// leader: it sets the gauge of the time left of the installed intermediate
+// at every pass, warns while less than a third of its lifetime is left (or
+// while the installed intermediate is of another trust domain), at most once
+// per linkCAWarningInterval and at the first pass after gaining the
+// leadership, and encrypts the keys of the link CA with the active root key
+// of the keyring after a rotation, so the old root key can be removed. The
+// re-encryption runs even if the intermediate can't be checked.
 func (m *mtlsCA) maintainLinkCA(now time.Time) error {
 	m.linkLock.Lock()
 	defer m.linkLock.Unlock()
@@ -259,17 +277,56 @@ func (m *mtlsCA) maintainLinkCA(now time.Time) error {
 	if err != nil || current == nil {
 		return err
 	}
+	var checkErr error
 	if current.IsInstalled() {
-		if err := m.checkLinkCAExpiry(current, now); err != nil {
-			return err
-		}
+		checkErr = m.checkLinkCAExpiry(current, now)
 	}
-	return m.rewrapLinkCA(current)
+	return errors.Join(checkErr, m.rewrapLinkCA(current))
 }
 
+// resetLinkCAWarning makes the next pass warn about the link CA at once: the
+// CA loop calls it when the server gains the leadership.
+func (m *mtlsCA) resetLinkCAWarning() {
+	m.linkLock.Lock()
+	defer m.linkLock.Unlock()
+	m.linkWarnedAt = time.Time{}
+}
+
+// linkWarnDue reports whether a warning about the link CA is due at now and,
+// if so, records it. The caller holds linkLock.
+func (m *mtlsCA) linkWarnDue(now time.Time) bool {
+	interval := m.linkWarnInterval
+	if interval <= 0 {
+		interval = linkCAWarningInterval
+	}
+	if !m.linkWarnedAt.IsZero() && now.Sub(m.linkWarnedAt) < interval {
+		return false
+	}
+	m.linkWarnedAt = now
+	return true
+}
+
+// resetMTLSLinkCAGauge sets the time left of the link CA to 0 on a server
+// whose CA loop stopped: only the leader shows the time left, so the
+// maximum over the servers of the region is the leader's value.
+func resetMTLSLinkCAGauge() {
+	metrics.SetGauge(mtlsLinkCAExpiryGauge, 0)
+}
+
+// mtlsLinkCAExpiryGauge is norca.server.mtls.link_ca.expiry_seconds.
+var mtlsLinkCAExpiryGauge = []string{"server", "mtls", "link_ca", "expiry_seconds"}
+
 // checkLinkCAExpiry sets the gauge of the time left of the installed
-// intermediate and warns while less than a third of its lifetime is left.
+// intermediate and warns, rate limited, while less than a third of its
+// lifetime is left or while it is of another trust domain than the region's.
+// The caller holds linkLock.
 func (m *mtlsCA) checkLinkCAExpiry(current *structs.MTLSLinkCA, now time.Time) error {
+	if err := mtlsLinkCAInstalledFor(current, m.srv.Region()); err != nil {
+		if m.linkWarnDue(now) {
+			m.logger.Warn("the installed link CA intermediate is not used", "error", err)
+		}
+		return nil
+	}
 	block, _ := pem.Decode([]byte(current.CertPEM))
 	if block == nil {
 		return errors.New("the installed link CA intermediate is not a PEM certificate")
@@ -279,8 +336,8 @@ func (m *mtlsCA) checkLinkCAExpiry(current *structs.MTLSLinkCA, now time.Time) e
 		return fmt.Errorf("the installed link CA intermediate is invalid: %w", err)
 	}
 	left := cert.NotAfter.Sub(now)
-	metrics.SetGauge([]string{"server", "mtls", "link_ca", "expiry_seconds"}, float32(left.Seconds()))
-	if left < cert.NotAfter.Sub(cert.NotBefore)/3 {
+	metrics.SetGauge(mtlsLinkCAExpiryGauge, float32(left.Seconds()))
+	if left < cert.NotAfter.Sub(cert.NotBefore)/3 && m.linkWarnDue(now) {
 		m.logger.Warn(linkCAExpiryWarning, "trust_domain", current.TrustDomain,
 			"not_after", cert.NotAfter.Format(time.RFC3339), "pending_request", current.IsPending())
 	}
@@ -320,15 +377,48 @@ func (m *mtlsCA) rewrapLinkCA(current *structs.MTLSLinkCA) error {
 	return nil
 }
 
-// fillMTLSLinkCAStatus fills the status of the link CA of a region from its row,
-// which may be nil.
-func fillMTLSLinkCAStatus(reply *structs.MTLSLinkCAStatusResponse, region string, linkCA *structs.MTLSLinkCA) {
+// mtlsLinkCAInstalledFor returns nil if linkCA holds an installed
+// intermediate of the link trust domain of region, and else an error that
+// says why not: none is installed, the region can't have a link trust
+// domain, or the intermediate is of another trust domain (a snapshot of
+// another region was restored). Everything that uses the installed
+// intermediate (the status, the install, the CA loop, the issuing of link
+// certificates) checks it with this function; the validity period is the
+// caller's to check.
+func mtlsLinkCAInstalledFor(linkCA *structs.MTLSLinkCA, region string) error {
+	if !linkCA.IsInstalled() {
+		return errMTLSLinkCANotInstalled
+	}
+	trustDomain, err := linkca.TrustDomain(region)
+	if err != nil {
+		return fmt.Errorf("the region has no link trust domain: %w", err)
+	}
+	if linkCA.TrustDomain != trustDomain {
+		return fmt.Errorf("the installed link CA intermediate is of the trust domain %q, the region's is %q: request and install a new one",
+			linkCA.TrustDomain, trustDomain)
+	}
+	return nil
+}
+
+// errMTLSLinkCANotInstalled is returned while the region has no installed
+// link CA intermediate.
+var errMTLSLinkCANotInstalled = errors.New("no link CA intermediate is installed")
+
+// fillMTLSLinkCAStatus fills the status of the link CA of a region from its
+// row, which may be nil. An installed intermediate of another trust domain
+// is reported as not installed; logger says why.
+func fillMTLSLinkCAStatus(reply *structs.MTLSLinkCAStatusResponse, region string, linkCA *structs.MTLSLinkCA, logger hclog.Logger) {
 	reply.TrustDomain, _ = linkca.TrustDomain(region)
-	reply.Installed = linkCA.IsInstalled()
 	reply.Pending = linkCA.IsPending()
+	reply.Installed = false
 	reply.NotAfter, reply.RootFingerprint = time.Time{}, ""
-	if reply.Installed {
+	err := mtlsLinkCAInstalledFor(linkCA, region)
+	switch {
+	case err == nil:
+		reply.Installed = true
 		reply.NotAfter = linkCA.NotAfter
 		reply.RootFingerprint = linkCA.RootFingerprint
+	case linkCA.IsInstalled():
+		logger.Debug("the status reports the link CA as not installed", "error", err)
 	}
 }

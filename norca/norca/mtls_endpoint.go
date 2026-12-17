@@ -381,7 +381,7 @@ func (m *MTLS) LinkCAStatus(args *structs.MTLSLinkCAStatusRequest, reply *struct
 			if err != nil {
 				return err
 			}
-			fillMTLSLinkCAStatus(reply, region, linkCA)
+			fillMTLSLinkCAStatus(reply, region, linkCA, m.srv.mtls.logger)
 			index, err := store.Index(state.TableMTLSLinkCA)
 			if err != nil {
 				return err

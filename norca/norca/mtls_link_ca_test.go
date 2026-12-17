@@ -498,8 +498,11 @@ func TestMTLSLinkCA_RewrapOnRootKeyRotation(t *testing.T) {
 	}, &structs.KeyringDeleteRootKeyResponse{}))
 }
 
-// linkWarnings counts the log lines of the expiry warning of the link CA.
+// linkWarnings counts the log lines that contain match, by default the
+// expiry warning of the link CA.
 type linkWarnings struct {
+	match string
+
 	l     sync.Mutex
 	count int
 }
@@ -507,7 +510,11 @@ type linkWarnings struct {
 func (w *linkWarnings) Write(p []byte) (int, error) {
 	w.l.Lock()
 	defer w.l.Unlock()
-	w.count += strings.Count(string(p), "less than a third of the lifetime of the link CA")
+	match := w.match
+	if match == "" {
+		match = "less than a third of the lifetime of the link CA"
+	}
+	w.count += strings.Count(string(p), match)
 	return len(p), nil
 }
 
@@ -517,11 +524,25 @@ func (w *linkWarnings) n() int {
 	return w.count
 }
 
-// TestMTLSLinkCA_ExpiryWarning checks the maintenance of the link CA in the
-// CA loop: it sets the gauge of the time left of the intermediate, and while
-// less than a third of its lifetime is left it logs one warning per pass.
-func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
-	// Not parallel: the test replaces the global metrics sink.
+// newLinkCAMaintainer returns a CA of srv of its own that logs to w, for
+// the tests that drive the link CA maintenance with their own clock: the CA
+// loop of srv (which may still run its first pass) neither counts in w nor
+// shares its record of the last warning.
+func newLinkCAMaintainer(srv *Server, w *linkWarnings) *mtlsCA {
+	return newMTLSCA(srv, hclog.New(&hclog.LoggerOptions{Level: hclog.Warn, Output: w}))
+}
+
+// clearGauge removes a gauge from the sink, so the next check sees whether
+// it was set again.
+func clearGauge(g *gaugeSink, key string) {
+	g.l.Lock()
+	defer g.l.Unlock()
+	delete(g.gauges, key)
+}
+
+// useLinkGaugeSink replaces the global metrics sink for the test.
+func useLinkGaugeSink(t *testing.T) *gaugeSink {
+	t.Helper()
 	sink := &gaugeSink{}
 	conf := metrics.DefaultConfig("")
 	conf.EnableHostname = false
@@ -529,16 +550,36 @@ func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
 	_, err := metrics.NewGlobal(conf, sink)
 	must.NoError(t, err)
 	t.Cleanup(metrics.Shutdown)
-	const key = "server.mtls.link_ca.expiry_seconds"
+	return sink
+}
 
+const linkExpiryGaugeKey = "server.mtls.link_ca.expiry_seconds"
+
+// linkGaugeNear checks that the gauge of the link CA is within an hour of
+// left.
+func linkGaugeNear(t *testing.T, sink *gaugeSink, left time.Duration) {
+	t.Helper()
+	v, ok := sink.gauge(linkExpiryGaugeKey)
+	must.True(t, ok)
+	must.Less(t, float32(time.Hour.Seconds()), float32(left.Seconds())-v)
+	must.Less(t, float32(time.Hour.Seconds()), v-float32(left.Seconds()))
+}
+
+// TestMTLSLinkCA_ExpiryWarning checks the maintenance of the link CA in the
+// CA loop: it sets the gauge of the time left of the intermediate at every
+// pass, and while less than a third of its lifetime is left it warns at most
+// once an hour, and at the first pass after gaining the leadership. The
+// clock is the time the test passes to the maintenance.
+func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := useLinkGaugeSink(t)
 	warnings := &linkWarnings{}
-	srv := newLinkCATestServer(t, func(c *Config) {
-		c.Logger.RegisterSink(hclog.NewSinkAdapter(&hclog.LoggerOptions{Level: hclog.Warn, Output: warnings}))
-	})
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, warnings)
 
 	// Nothing installed: no gauge, no warning.
-	must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
-	_, ok := sink.gauge(key)
+	must.NoError(t, ca.maintainLinkCA(time.Now()))
+	_, ok := sink.gauge(linkExpiryGaugeKey)
 	must.False(t, ok)
 	must.Zero(t, warnings.n())
 
@@ -551,25 +592,211 @@ func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
 	old := root.sign(t, req.CSR, "global", now.AddDate(-1, -6, 0))
 	_, err = linkCAInstall(srv, "", old, root.cert)
 	must.NoError(t, err)
-	left := time.Until(parsePEMCert(t, string(old)).NotAfter)
+	notAfter := parsePEMCert(t, string(old)).NotAfter
 
-	for pass := 1; pass <= 2; pass++ {
-		must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
-		v, ok := sink.gauge(key)
-		must.True(t, ok)
-		must.Less(t, float32(time.Hour.Seconds()), float32(left.Seconds())-v)
-		must.Less(t, float32(time.Hour.Seconds()), v-float32(left.Seconds()))
-		must.Eq(t, pass, warnings.n())
+	passes := []struct {
+		name     string
+		at       time.Duration
+		newLead  bool
+		warnings int
+	}{
+		{name: "first pass warns", at: 0, warnings: 1},
+		{name: "a minute later", at: time.Minute, warnings: 1},
+		{name: "a retry two seconds later", at: time.Minute + 2*time.Second, warnings: 1},
+		{name: "just under an hour", at: 59 * time.Minute, warnings: 1},
+		{name: "an hour later warns again", at: time.Hour, warnings: 2},
+		{name: "a minute after that", at: time.Hour + time.Minute, warnings: 2},
+		{name: "a new leader warns at once", at: time.Hour + 2*time.Minute, newLead: true, warnings: 3},
+	}
+	for _, pass := range passes {
+		if pass.newLead {
+			ca.resetLinkCAWarning()
+		}
+		at := now.Add(pass.at)
+		clearGauge(sink, linkExpiryGaugeKey)
+		must.NoError(t, ca.maintainLinkCA(at), must.Sprint(pass.name))
+		linkGaugeNear(t, sink, notAfter.Sub(at))
+		must.Eq(t, pass.warnings, warnings.n(), must.Sprint(pass.name))
 	}
 
-	// A renewed intermediate: the gauge shows two years, no new warning.
+	// A renewed intermediate: the gauge shows two years, no new warning
+	// even when one would be due.
 	renewal, err := linkCARequest(srv, "")
 	must.NoError(t, err)
 	fresh := root.sign(t, renewal.CSR, "global", now)
 	_, err = linkCAInstall(srv, "", fresh, root.cert)
 	must.NoError(t, err)
-	must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
-	v, _ := sink.gauge(key)
+	must.NoError(t, ca.maintainLinkCA(now.Add(3*time.Hour)))
+	v, _ := sink.gauge(linkExpiryGaugeKey)
 	must.Greater(t, float32((365 * 24 * time.Hour).Seconds()), v)
-	must.Eq(t, 2, warnings.n())
+	must.Eq(t, 3, warnings.n())
+}
+
+// TestMTLSLinkCA_GaugeClearedOnStop checks that the CA loop of a server that
+// loses the leadership sets the time left of the link CA to 0: only the
+// leader shows it.
+func TestMTLSLinkCA_GaugeClearedOnStop(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := useLinkGaugeSink(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	must.NoError(t, srv.mtls.maintainLinkCA(now))
+	v, _ := sink.gauge(linkExpiryGaugeKey)
+	must.Positive(t, v)
+
+	stopCh := make(chan struct{})
+	close(stopCh)
+	srv.runMTLSCA(stopCh)
+	v, _ = sink.gauge(linkExpiryGaugeKey)
+	must.Zero(t, v)
+}
+
+// writeLinkCARow replaces the link CA row through Raft, for states the RPCs
+// never write (a broken certificate, another trust domain).
+func writeLinkCARow(t *testing.T, srv *Server, edit func(*structs.MTLSLinkCA)) {
+	t.Helper()
+	row := linkCARow(t, srv)
+	next := row.Copy()
+	edit(next)
+	_, _, err := srv.raftApply(structs.MTLSLinkCAInstallRequestType,
+		&structs.MTLSLinkCAUpsertRequest{LinkCA: next, CheckIndex: row.ModifyIndex})
+	must.NoError(t, err)
+}
+
+// TestMTLSLinkCA_RewrapDespiteBrokenIntermediate checks that the keys of the
+// link CA are encrypted with the new root key after a rotation even if the
+// installed intermediate can't be parsed, so the old root key can be
+// removed.
+func TestMTLSLinkCA_RewrapDespiteBrokenIntermediate(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) {
+		row.CertPEM = "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydGlmaWNhdGU=\n-----END CERTIFICATE-----\n"
+	})
+	before := linkCARow(t, srv)
+
+	var keyResp structs.KeyringRotateRootKeyResponse
+	must.NoError(t, srv.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}, &keyResp))
+	newKey := keyResp.Key.KeyID
+
+	err = srv.mtls.maintainLinkCA(time.Now())
+	must.ErrorContains(t, err, "the installed link CA intermediate is invalid")
+	// The CA loop, woken by the rotation, re-encrypts the key of the
+	// workload CA and (also failing its check) the keys of the link CA.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			inUse, err := srv.State().IsRootKeyMetaInUse(before.KeyID)
+			must.NoError(t, err)
+			return !inUse && linkCARow(t, srv).KeyID == newKey
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+}
+
+// TestMTLSLinkCA_OtherTrustDomain checks a row whose installed intermediate
+// is of another trust domain than the region's, as after the restore of a
+// snapshot of another region: the status reports it as not installed, the
+// install of the same intermediate is not taken as done, the CA loop warns
+// about it, and a new request drops it.
+func TestMTLSLinkCA_OtherTrustDomain(t *testing.T) {
+	ci.Parallel(t)
+	warnings := &linkWarnings{match: "the installed link CA intermediate is not used"}
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, warnings)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	other := root.sign(t, req.CSR, "global", now)
+	_, err = linkCAInstall(srv, "", other, root.cert)
+	must.NoError(t, err)
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.TrustDomain = "us-east.link" })
+
+	status, err := linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.Eq(t, "global.link", status.TrustDomain)
+	must.False(t, status.Installed)
+	must.Eq(t, time.Time{}, status.NotAfter)
+	must.Eq(t, "", status.RootFingerprint)
+
+	_, err = linkCAInstall(srv, "", other, root.cert)
+	code, msg := rpcCode(t, err)
+	must.Eq(t, http.StatusBadRequest, code)
+	must.StrContains(t, msg, "no link CA request is pending")
+
+	must.NoError(t, ca.maintainLinkCA(now))
+	must.NoError(t, ca.maintainLinkCA(now.Add(time.Minute)))
+	must.Eq(t, 1, warnings.n())
+
+	_, err = linkCARequest(srv, "")
+	must.NoError(t, err)
+	row := linkCARow(t, srv)
+	must.Eq(t, "global.link", row.TrustDomain)
+	must.False(t, row.IsInstalled())
+	must.Nil(t, row.SigningKey)
+	must.True(t, row.IsPending())
+}
+
+func TestMTLSLinkCAInstalledFor(t *testing.T) {
+	ci.Parallel(t)
+	installed := &structs.MTLSLinkCA{TrustDomain: "us-east.link", CertPEM: "cert"}
+	cases := []struct {
+		name   string
+		linkCA *structs.MTLSLinkCA
+		region string
+		err    string
+	}{
+		{name: "no row", region: "us-east", err: "no link CA intermediate is installed"},
+		{name: "only pending", linkCA: &structs.MTLSLinkCA{TrustDomain: "us-east.link", PendingCSR: "csr"},
+			region: "us-east", err: "no link CA intermediate is installed"},
+		{name: "region of the intermediate", linkCA: installed, region: "us-east"},
+		{name: "upper case region", linkCA: installed, region: "US-East"},
+		{name: "other region", linkCA: installed, region: "eu-west",
+			err: `the installed link CA intermediate is of the trust domain "us-east.link", the region's is "eu-west.link"`},
+		{name: "region without a trust domain", linkCA: installed, region: "us.east",
+			err: "the region has no link trust domain"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := mtlsLinkCAInstalledFor(tc.linkCA, tc.region)
+			if tc.err == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+// TestMTLSLinkCA_ConflictNotLoggedAsError checks that a write of the link CA
+// based on an older row, refused with a 409 on every server, is not logged
+// as an error of the server.
+func TestMTLSLinkCA_ConflictNotLoggedAsError(t *testing.T) {
+	ci.Parallel(t)
+	errorsLogged := &linkWarnings{match: "UpsertMTLSLinkCA"}
+	srv := newLinkCATestServer(t, func(c *Config) {
+		c.Logger.RegisterSink(hclog.NewSinkAdapter(&hclog.LoggerOptions{Level: hclog.Error, Output: errorsLogged}))
+	})
+	_, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	row := linkCARow(t, srv)
+
+	_, _, err = srv.raftApply(structs.MTLSLinkCAUpsertRequestType,
+		&structs.MTLSLinkCAUpsertRequest{LinkCA: row, CheckIndex: row.ModifyIndex - 1})
+	must.ErrorIs(t, err, structs.ErrMTLSLinkCAChanged)
+	must.Zero(t, errorsLogged.n())
 }
