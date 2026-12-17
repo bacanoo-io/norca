@@ -72,7 +72,8 @@ type RunnerConfig struct {
 
 	// Sidecar is the configuration to keep up to date; its intentions and
 	// the endpoints of its upstreams, the instances of the upstream services
-	// in the region, are filled in by the runner.
+	// in the region, are filled in by the runner. SetUpstreams replaces its
+	// upstreams.
 	Sidecar *Sidecar
 
 	// Interval overrides defaultInterval.
@@ -94,7 +95,10 @@ type Runner struct {
 	wg     sync.WaitGroup
 	notify chan struct{}
 
-	lock       sync.Mutex
+	lock sync.Mutex
+	// upstreams are the upstreams of the sidecar: those of cfg.Sidecar,
+	// replaced by SetUpstreams.
+	upstreams  []Upstream
 	intentions []*structs.ServiceIntention
 	intIndex   uint64
 	intReady   chan struct{}
@@ -120,8 +124,23 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		intReady:  make(chan struct{}),
 		endpoints: make(map[discovery.Key][]Endpoint),
 	}
+	if cfg.Sidecar != nil {
+		r.upstreams = slices.Clone(cfg.Sidecar.Upstreams)
+	}
 	r.cache = discovery.NewCache(cfg.Logger, cfg.RPC, cfg.CatalogToken)
 	return r
+}
+
+// SetUpstreams replaces the upstreams of the sidecar (an in-place update of
+// the job) and wakes the render loop, which renders the configuration at once
+// instead of at the next interval: the listeners and clusters of new
+// upstreams are added, those of removed upstreams go away, the others stay.
+// The runner keeps a copy of the list.
+func (r *Runner) SetUpstreams(upstreams []Upstream) {
+	r.lock.Lock()
+	r.upstreams = slices.Clone(upstreams)
+	r.lock.Unlock()
+	r.wake()
 }
 
 // Start starts the watches, writes the first configuration (waiting up to
@@ -207,9 +226,10 @@ func (r *Runner) render(ctx context.Context) error {
 	s := *r.cfg.Sidecar
 	r.lock.Lock()
 	s.Intentions = r.intentions
+	upstreams := r.upstreams
 	r.lock.Unlock()
-	s.Upstreams = make([]Upstream, len(r.cfg.Sidecar.Upstreams))
-	for i, u := range r.cfg.Sidecar.Upstreams {
+	s.Upstreams = make([]Upstream, len(upstreams))
+	for i, u := range upstreams {
 		u.Endpoints = r.lookup(ctx, discovery.Key{Region: r.cfg.Region, Namespace: u.Namespace, Name: u.Service})
 		s.Upstreams[i] = u
 	}

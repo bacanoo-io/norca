@@ -357,30 +357,102 @@ func TestTaskGroup_ValidateMTLSProxies(t *testing.T) {
 	must.ErrorContains(t, taskLevel.ValidateMTLSProxies(), "only supported on group services")
 }
 
-func TestMTLSProxiesChanged(t *testing.T) {
-	ci.Parallel(t)
-
-	a := &TaskGroup{Services: []*Service{
+// proxiesGroup returns a task group with a sidecar mode service "api" with
+// the upstreams db and cache, and a service without mtls.
+func proxiesGroup() *TaskGroup {
+	return &TaskGroup{Services: []*Service{
 		{Name: "api", PortLabel: "8080", MTLS: &ServiceMTLS{Mode: MTLSModeSidecar,
-			Upstreams: []*ServiceMTLSUpstream{{Name: "db", Service: "postgres", LocalPort: 5432}}}},
+			Upstreams: []*ServiceMTLSUpstream{
+				{Name: "db", Service: "postgres", LocalPort: 5432},
+				{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
+			}}},
 		{Name: "plain", PortLabel: "http"},
 	}}
-	b := a.Copy()
-	must.False(t, MTLSProxiesChanged(a, b))
+}
 
-	b.Services[1].Tags = []string{"x"}
-	must.False(t, MTLSProxiesChanged(a, b))
+// TestMTLSProxiesChanged_UpstreamsOnly checks that a change of only the
+// upstreams of a sidecar is not destructive: the running Envoy task takes the
+// new upstreams through its configuration files.
+func TestMTLSProxiesChanged_UpstreamsOnly(t *testing.T) {
+	ci.Parallel(t)
 
-	b.Services[0].MTLS.Upstreams[0].LocalPort = 5433
-	must.True(t, MTLSProxiesChanged(a, b))
+	a := proxiesGroup()
+	must.False(t, MTLSProxiesChanged(a, a.Copy()))
 
-	c := a.Copy()
-	c.Services[0].PortLabel = "9090"
-	must.True(t, MTLSProxiesChanged(a, c))
+	plain := a.Copy()
+	plain.Services[1].Tags = []string{"x"}
+	must.False(t, MTLSProxiesChanged(a, plain))
 
-	d := a.Copy()
-	d.Services[0].MTLS.Mode = MTLSModeApp
-	must.True(t, MTLSProxiesChanged(a, d))
+	cases := []struct {
+		name string
+		edit func(m *ServiceMTLS)
+	}{
+		{name: "upstream added", edit: func(m *ServiceMTLS) {
+			m.Upstreams = append(m.Upstreams, &ServiceMTLSUpstream{Name: "queue", Service: "nats", LocalPort: 4222})
+		}},
+		{name: "upstream removed", edit: func(m *ServiceMTLS) { m.Upstreams = m.Upstreams[:1] }},
+		{name: "local_port changed", edit: func(m *ServiceMTLS) { m.Upstreams[0].LocalPort = 5433 }},
+		{name: "all at once", edit: func(m *ServiceMTLS) {
+			m.Upstreams[1] = &ServiceMTLSUpstream{Name: "queue", Service: "nats", LocalPort: 4222}
+			m.Upstreams[0].LocalPort = 5433
+		}},
+		{name: "all removed", edit: func(m *ServiceMTLS) { m.Upstreams = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := a.Copy()
+			tc.edit(b.Services[0].MTLS)
+			must.False(t, MTLSProxiesChanged(a, b))
+			must.False(t, MTLSProxiesChanged(b, a))
+
+			// the plan diff still shows the upstream change, as an edit
+			d := serviceMTLSDiff(a.Services[0].MTLS, b.Services[0].MTLS, false)
+			must.NotNil(t, d)
+			must.Eq(t, DiffTypeEdited, d.Type)
+			must.SliceNotEmpty(t, d.Objects)
+			must.SliceEmpty(t, d.Fields)
+		})
+	}
+}
+
+// TestMTLSProxiesChanged_Destructive checks the changes of a sidecar the
+// running Envoy task cannot take: they replace the allocations.
+func TestMTLSProxiesChanged_Destructive(t *testing.T) {
+	ci.Parallel(t)
+
+	a := proxiesGroup()
+	cases := []struct {
+		name string
+		edit func(tg *TaskGroup)
+	}{
+		{name: "sidecar service added", edit: func(tg *TaskGroup) {
+			tg.Services = append(tg.Services, &Service{Name: "web", PortLabel: "8081",
+				MTLS: &ServiceMTLS{Mode: MTLSModeSidecar}})
+		}},
+		{name: "sidecar service removed", edit: func(tg *TaskGroup) { tg.Services = tg.Services[1:] }},
+		{name: "sidecar service renamed", edit: func(tg *TaskGroup) { tg.Services[0].Name = "api2" }},
+		{name: "port label changed", edit: func(tg *TaskGroup) { tg.Services[0].PortLabel = "9090" }},
+		{name: "mode changed", edit: func(tg *TaskGroup) { tg.Services[0].MTLS.Mode = MTLSModeApp }},
+		{name: "change_mode changed", edit: func(tg *TaskGroup) {
+			tg.Services[0].MTLS.ChangeMode = MTLSChangeModeRestart
+		}},
+		{name: "change_signal changed", edit: func(tg *TaskGroup) { tg.Services[0].MTLS.ChangeSignal = "SIGHUP" }},
+		{name: "change_on changed", edit: func(tg *TaskGroup) {
+			tg.Services[0].MTLS.ChangeOn = MTLSChangeOnBundle
+		}},
+		{name: "change_mode and upstreams changed", edit: func(tg *TaskGroup) {
+			tg.Services[0].MTLS.ChangeMode = MTLSChangeModeRestart
+			tg.Services[0].MTLS.Upstreams = nil
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := a.Copy()
+			tc.edit(b)
+			must.True(t, MTLSProxiesChanged(a, b))
+			must.True(t, MTLSProxiesChanged(b, a))
+		})
+	}
 }
 
 func TestTaskKind_MTLS(t *testing.T) {

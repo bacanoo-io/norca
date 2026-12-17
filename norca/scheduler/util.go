@@ -258,6 +258,8 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 	if a.UsesMTLS() != b.UsesMTLS() {
 		return difference("mtls", a.UsesMTLS(), b.UsesMTLS())
 	}
+	// A change of only the upstreams of a sidecar mode service is in place:
+	// the client renders the configuration of the running Envoy task again.
 	if structs.MTLSProxiesChanged(a, b) {
 		return difference("mtls proxy", a.Services, b.Services)
 	}

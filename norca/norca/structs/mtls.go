@@ -403,15 +403,20 @@ func (tg *TaskGroup) ValidateMTLSProxies() error {
 	return mErr.ErrorOrNil()
 }
 
-// MTLSProxiesChanged returns whether the configuration of the injected Envoy
-// tasks of two versions of a task group differs. The client configures them
-// when the task starts, so a change requires a destructive update.
+// MTLSProxiesChanged returns whether two versions of a task group differ in
+// what the injected Envoy tasks cannot take while they run: a sidecar mode
+// service added or removed, its port label, or a field of its mtls block
+// other than the upstreams. Such a change requires a destructive update. A
+// change of only the upstreams is an in-place update: the client renders the
+// configuration files of the running Envoy task again.
 func MTLSProxiesChanged(a, b *TaskGroup) bool {
-	proxies := func(tg *TaskGroup) map[string]*ServiceMTLS {
-		out := make(map[string]*ServiceMTLS)
+	proxies := func(tg *TaskGroup) map[string]ServiceMTLS {
+		out := make(map[string]ServiceMTLS)
 		for _, s := range tg.Services {
 			if s != nil && s.MTLS.IsSidecar() {
-				out[s.Name+"\x00"+s.PortLabel] = s.MTLS
+				m := *s.MTLS
+				m.Upstreams = nil
+				out[s.Name+"\x00"+s.PortLabel] = m
 			}
 		}
 		return out
@@ -420,15 +425,18 @@ func MTLSProxiesChanged(a, b *TaskGroup) bool {
 	if len(pa) != len(pb) {
 		return true
 	}
-	for k, m := range pa {
-		if !m.Equal(pb[k]) {
+	for k, ma := range pa {
+		mb, ok := pb[k]
+		if !ok || !ma.Equal(&mb) {
 			return true
 		}
 	}
 	return false
 }
 
-// serviceMTLSDiff returns the diff of two mtls blocks.
+// serviceMTLSDiff returns the diff of two mtls blocks. A change of the
+// upstreams of a sidecar is an edit of the block, with the upstreams as
+// objects; the scheduler updates it in place (see MTLSProxiesChanged).
 func serviceMTLSDiff(old, new *ServiceMTLS, contextual bool) *ObjectDiff {
 	if old.Equal(new) {
 		return nil

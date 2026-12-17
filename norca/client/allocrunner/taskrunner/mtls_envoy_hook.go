@@ -28,9 +28,9 @@ const mtlsEnvoyDir = "envoy"
 // mtlsEnvoyHook configures the Envoy task injected for a native mTLS
 // sidecar mode service: it resolves the image, writes the Envoy
 // configuration into the secrets directory of the task and keeps it up to
-// date (intentions, upstream instances, certificate renewals) while the task
-// runs. The workload certificate of the task comes from the mtls hook, which
-// runs before this hook.
+// date (intentions, upstream instances, certificate renewals, the upstreams
+// of in-place job updates) while the task runs. The workload certificate of
+// the task comes from the mtls hook, which runs before this hook.
 type mtlsEnvoyHook struct {
 	alloc        *structs.Allocation
 	task         *structs.Task
@@ -40,8 +40,17 @@ type mtlsEnvoyHook struct {
 	catalogToken func() string
 	logger       log.Logger
 
+	// lock guards alloc and runner: Update runs concurrently with the
+	// other hooks.
 	lock   sync.Mutex
-	runner *mtlsproxy.Runner
+	runner mtlsSidecarRunner
+}
+
+// mtlsSidecarRunner keeps the Envoy configuration of a sidecar up to date
+// (mtlsproxy.Runner).
+type mtlsSidecarRunner interface {
+	SetUpstreams(upstreams []mtlsproxy.Upstream)
+	Stop()
 }
 
 type mtlsEnvoyHookConfig struct {
@@ -108,22 +117,73 @@ func (h *mtlsEnvoyHook) Prestart(ctx context.Context, req *interfaces.TaskPresta
 	return nil
 }
 
-// configure fills in the sidecar configuration from the allocation.
-func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string) error {
+// Update passes the upstreams of the service of the task in an updated
+// allocation to the running sidecar, which renders its configuration again.
+// The scheduler replaces the allocation for every other change of the
+// sidecar (structs.MTLSProxiesChanged), so the upstreams are all an in-place
+// update can change.
+func (h *mtlsEnvoyHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, _ *interfaces.TaskUpdateResponse) error {
+	if req.Alloc == nil || req.Alloc.Job == nil {
+		return nil
+	}
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	h.alloc = req.Alloc
+	if h.runner == nil {
+		// not started yet, or stopped: Prestart configures the sidecar
+		// from the updated allocation
+		return nil
+	}
+	service, err := h.service()
+	if err != nil {
+		return err
+	}
+	h.runner.SetUpstreams(mtlsUpstreams(service, h.alloc.Namespace))
+	return nil
+}
+
+// service returns the sidecar mode service of the task in the allocation.
+func (h *mtlsEnvoyHook) service() (*structs.Service, error) {
 	tg := h.alloc.Job.LookupTaskGroup(h.alloc.TaskGroup)
 	if tg == nil {
-		return fmt.Errorf("task group %q not found", h.alloc.TaskGroup)
+		return nil, fmt.Errorf("task group %q not found", h.alloc.TaskGroup)
 	}
 	serviceName := h.task.Kind.Value()
-	var service *structs.Service
 	for _, s := range tg.Services {
 		if s != nil && s.Name == serviceName && s.MTLS.IsSidecar() {
-			service = s
-			break
+			return s, nil
 		}
 	}
-	if service == nil {
-		return fmt.Errorf("no sidecar mode mtls service %q in group %q", serviceName, tg.Name)
+	return nil, fmt.Errorf("no sidecar mode mtls service %q in group %q", serviceName, tg.Name)
+}
+
+// mtlsUpstreams returns the upstreams of a sidecar mode service; an upstream
+// without a namespace is in the namespace of the job.
+func mtlsUpstreams(service *structs.Service, namespace string) []mtlsproxy.Upstream {
+	var out []mtlsproxy.Upstream
+	for _, u := range service.MTLS.Upstreams {
+		if u == nil {
+			continue
+		}
+		up := mtlsproxy.Upstream{
+			Name:      u.Name,
+			LocalPort: u.LocalPort,
+			Namespace: u.Namespace,
+			Service:   u.Service,
+		}
+		if up.Namespace == "" {
+			up.Namespace = namespace
+		}
+		out = append(out, up)
+	}
+	return out
+}
+
+// configure fills in the sidecar configuration from the allocation.
+func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string) error {
+	service, err := h.service()
+	if err != nil {
+		return err
 	}
 	var ports structs.AllocatedPorts
 	if h.alloc.AllocatedResources != nil {
@@ -147,21 +207,7 @@ func (h *mtlsEnvoyHook) configure(cfg *mtlsproxy.RunnerConfig, configDir string)
 		InboundPort: netnsPort(inbound),
 		AppAddress:  "127.0.0.1",
 		AppPort:     appPort,
-	}
-	for _, u := range service.MTLS.Upstreams {
-		if u == nil {
-			continue
-		}
-		up := mtlsproxy.Upstream{
-			Name:      u.Name,
-			LocalPort: u.LocalPort,
-			Namespace: u.Namespace,
-			Service:   u.Service,
-		}
-		if up.Namespace == "" {
-			up.Namespace = h.alloc.Namespace
-		}
-		sidecar.Upstreams = append(sidecar.Upstreams, up)
+		Upstreams:   mtlsUpstreams(service, h.alloc.Namespace),
 	}
 	cfg.Sidecar = sidecar
 	return nil

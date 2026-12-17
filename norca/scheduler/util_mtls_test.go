@@ -27,12 +27,48 @@ func TestTasksUpdated_MTLSProxy(t *testing.T) {
 	j2 := j1.Copy()
 	must.False(t, tasksUpdated(j1, j2, name).modified)
 
-	// the upstreams are written into the Envoy configuration at start
-	j2.TaskGroups[0].Services[0].MTLS.Upstreams[0].LocalPort = 5433
+	// the port label is part of the Envoy configuration of the start
+	j2.TaskGroups[0].Services[0].PortLabel = "9090"
 	must.True(t, tasksUpdated(j1, j2, name).modified)
 
 	// tags of the service are an in-place update
 	j3 := j1.Copy()
 	j3.TaskGroups[0].Services[0].Tags = []string{"v2"}
 	must.False(t, tasksUpdated(j1, j3, name).modified)
+}
+
+// TestTasksUpdated_MTLSUpstreamsInPlace checks that a change of only the
+// upstreams of a sidecar mode mtls service is an in-place update, and that the
+// other changes of the sidecar stay destructive.
+func TestTasksUpdated_MTLSUpstreamsInPlace(t *testing.T) {
+	ci.Parallel(t)
+
+	jobWith := func(edit func(m *structs.ServiceMTLS)) *structs.Job {
+		j := mock.Job()
+		m := &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+			{Name: "db", Service: "postgres", LocalPort: 5432},
+		}}
+		if edit != nil {
+			edit(m)
+		}
+		j.TaskGroups[0].Services = []*structs.Service{{
+			Name: "api", PortLabel: "http", Provider: structs.ServiceProviderNomad, MTLS: m,
+		}}
+		return j
+	}
+	name := mock.Job().TaskGroups[0].Name
+	base := jobWith(nil)
+
+	inPlace := jobWith(func(m *structs.ServiceMTLS) {
+		m.Upstreams[0].LocalPort = 5433
+		m.Upstreams = append(m.Upstreams, &structs.ServiceMTLSUpstream{Name: "cache", Service: "redis", LocalPort: 6379})
+	})
+	c := tasksUpdated(base, inPlace, name)
+	must.False(t, c.modified, must.Sprint(c))
+	must.False(t, tasksUpdated(inPlace, base, name).modified)
+
+	mode := jobWith(func(m *structs.ServiceMTLS) { m.Mode = structs.MTLSModeApp; m.Upstreams = nil })
+	must.True(t, tasksUpdated(base, mode, name).modified)
+	changeOn := jobWith(func(m *structs.ServiceMTLS) { m.ChangeOn = structs.MTLSChangeOnBundle })
+	must.True(t, tasksUpdated(base, changeOn, name).modified)
 }

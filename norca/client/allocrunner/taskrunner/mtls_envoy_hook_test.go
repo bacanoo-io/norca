@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -206,6 +207,101 @@ func TestMTLSEnvoyHook_Configure(t *testing.T) {
 	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar mode mtls service")
 	task.Kind = structs.NewTaskKind(structs.MTLSProxyPrefix, "other")
 	must.ErrorContains(t, h.configure(&mtlsproxy.RunnerConfig{}, "/secrets/envoy"), "no sidecar mode mtls service")
+}
+
+var (
+	_ interfaces.TaskUpdateHook = (*mtlsEnvoyHook)(nil)
+	_ mtlsSidecarRunner         = (*mtlsproxy.Runner)(nil)
+	_ mtlsSidecarRunner         = (*fakeSidecarRunner)(nil)
+)
+
+// fakeSidecarRunner records the upstream lists of a sidecar.
+type fakeSidecarRunner struct {
+	lock      sync.Mutex
+	upstreams [][]mtlsproxy.Upstream
+	stopped   bool
+}
+
+func (f *fakeSidecarRunner) SetUpstreams(upstreams []mtlsproxy.Upstream) {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.upstreams = append(f.upstreams, upstreams)
+}
+
+func (f *fakeSidecarRunner) Stop() {
+	f.lock.Lock()
+	defer f.lock.Unlock()
+	f.stopped = true
+}
+
+// TestMTLSEnvoyHook_Update_Upstreams checks that an in-place update of the
+// allocation passes the new upstreams of the service to the running sidecar.
+func TestMTLSEnvoyHook_Update_Upstreams(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Networks = structs.Networks{{Mode: "bridge"}}
+	tg.Services = []*structs.Service{{
+		Name: "api", PortLabel: "8080", Provider: structs.ServiceProviderNomad,
+		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+			{Name: "db", Service: "postgres", LocalPort: 5432},
+		}},
+	}}
+	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{{Label: structs.MTLSProxyPortLabel("api"), Value: 25000, To: -1}}
+	task := &structs.Task{Name: "mtls-proxy-api", Kind: structs.NewTaskKind(structs.MTLSProxyPrefix, "api")}
+
+	h := newMTLSEnvoyHook(&mtlsEnvoyHookConfig{alloc: alloc, task: task, region: "eu", logger: testlog.HCLogger(t)})
+	fake := &fakeSidecarRunner{}
+	h.runner = fake
+
+	updated := alloc.Copy()
+	updated.Job = alloc.Job.Copy()
+	upstreams := updated.Job.TaskGroups[0].Services[0].MTLS.Upstreams
+	upstreams[0].LocalPort = 5433
+	updated.Job.TaskGroups[0].Services[0].MTLS.Upstreams = append(upstreams,
+		&structs.ServiceMTLSUpstream{Name: "cache", Service: "redis", Namespace: "cache", LocalPort: 6379},
+		&structs.ServiceMTLSUpstream{Name: "queue", Service: "nats", LocalPort: 4222},
+	)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: updated}, &interfaces.TaskUpdateResponse{}))
+
+	// the same translation as the first configuration: an upstream without
+	// a namespace is in the namespace of the job
+	want := []mtlsproxy.Upstream{
+		{Name: "db", LocalPort: 5433, Namespace: alloc.Namespace, Service: "postgres"},
+		{Name: "cache", LocalPort: 6379, Namespace: "cache", Service: "redis"},
+		{Name: "queue", LocalPort: 4222, Namespace: alloc.Namespace, Service: "nats"},
+	}
+	fake.lock.Lock()
+	must.Eq(t, [][]mtlsproxy.Upstream{want}, fake.upstreams)
+	fake.lock.Unlock()
+
+	// a sidecar configured again (the hook stopped and the task started
+	// again) uses the updated allocation
+	rc := &mtlsproxy.RunnerConfig{}
+	h.lock.Lock()
+	err := h.configure(rc, "/secrets/envoy")
+	h.lock.Unlock()
+	must.NoError(t, err)
+	must.Eq(t, want, rc.Sidecar.Upstreams)
+
+	// all upstreams removed
+	empty := updated.Copy()
+	empty.Job = updated.Job.Copy()
+	empty.Job.TaskGroups[0].Services[0].MTLS.Upstreams = nil
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: empty}, &interfaces.TaskUpdateResponse{}))
+	fake.lock.Lock()
+	must.Len(t, 2, fake.upstreams)
+	must.SliceEmpty(t, fake.upstreams[1])
+	fake.lock.Unlock()
+
+	// without a running sidecar, an update only keeps the allocation
+	must.NoError(t, h.Stop(context.Background(), nil, nil))
+	must.True(t, fake.stopped)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: updated}, &interfaces.TaskUpdateResponse{}))
+	fake.lock.Lock()
+	must.Len(t, 2, fake.upstreams)
+	fake.lock.Unlock()
 }
 
 // TestMTLSEnvoyHook_NumericAppPort checks the sidecars of a group whose

@@ -5,9 +5,11 @@ package mtlsproxy
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -224,6 +226,94 @@ func TestRunner_SidecarWithoutCertificate(t *testing.T) {
 		Sidecar:      &Sidecar{Namespace: "default", Service: "api", Region: "global"},
 	})
 	must.ErrorContains(t, r.Start(context.Background()), "workload certificate")
+}
+
+// listenerNames returns the names of the listeners of lds.json.
+func listenerNames(t *testing.T, dir string) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, ListenersFile))
+	if err != nil {
+		return nil
+	}
+	var lds struct {
+		Resources []struct {
+			Name string `json:"name"`
+		} `json:"resources"`
+	}
+	must.NoError(t, json.Unmarshal(b, &lds))
+	names := make([]string, 0, len(lds.Resources))
+	for _, l := range lds.Resources {
+		names = append(names, l.Name)
+	}
+	return names
+}
+
+// TestRunner_SetUpstreams checks that a new upstream list of a running
+// sidecar (an in-place job update) is rendered at once: the listener of an
+// added upstream appears, the one of a removed upstream goes away.
+func TestRunner_SetUpstreams(t *testing.T) {
+	ci.Parallel(t)
+
+	servers := newFakeServers()
+	servers.regs["global/default/a"] = []*structs.ServiceRegistration{instance("10.0.0.1", 24000, structs.MTLSModeSidecar)}
+	servers.regs["global/default/b"] = []*structs.ServiceRegistration{instance("10.0.0.2", 24001, structs.MTLSModeApp)}
+
+	tmp := t.TempDir()
+	certDir := filepath.Join(tmp, "mtls")
+	confDir := filepath.Join(tmp, "envoy")
+	must.NoError(t, os.MkdirAll(confDir, 0o755))
+	writeIdentity(t, certDir, "CERT-1")
+
+	upstreamA := Upstream{Name: "a", LocalPort: 7001, Namespace: "default", Service: "a"}
+	upstreamB := Upstream{Name: "b", LocalPort: 7002, Namespace: "default", Service: "b"}
+	r := NewRunner(RunnerConfig{
+		Logger:       hclog.NewNullLogger(),
+		RPC:          servers.RPC,
+		CatalogToken: func() string { return "" },
+		NodeSecret:   func() string { return "" },
+		Region:       "global",
+		CertDir:      certDir,
+		Writer:       &Writer{Dir: confDir},
+		// only a new upstream list renders again within the test
+		Interval: time.Hour,
+		Sidecar: &Sidecar{
+			NodeID: "n", Cluster: "api", ConfigDir: "/secrets/envoy",
+			Namespace: "default", Service: "api", Region: "global",
+			InboundPort: 25000, AppAddress: "127.0.0.1", AppPort: 8080,
+			Upstreams: []Upstream{upstreamA},
+		},
+	})
+	must.NoError(t, r.Start(context.Background()))
+	defer r.Stop()
+	must.Eq(t, []string{"inbound", "upstream_a"}, listenerNames(t, confDir))
+
+	waitForListeners := func(want []string) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(
+			wait.BoolFunc(func() bool { return slices.Equal(want, listenerNames(t, confDir)) }),
+			wait.Timeout(5*time.Second),
+			wait.Gap(10*time.Millisecond),
+		), must.Func(func() string { return fmt.Sprintf("listeners %v, want %v", listenerNames(t, confDir), want) }))
+	}
+
+	upstreams := []Upstream{upstreamA, upstreamB}
+	r.SetUpstreams(upstreams)
+	// the runner keeps its own copy of the list
+	upstreams[1].LocalPort = 1
+	waitForListeners([]string{"inbound", "upstream_a", "upstream_b"})
+	waitForFile(t, confDir, "eds-upstream_b.json", "10.0.0.2")
+	waitForFile(t, confDir, ListenersFile, `"port_value": 7002`)
+
+	r.SetUpstreams([]Upstream{upstreamB})
+	waitForListeners([]string{"inbound", "upstream_b"})
+	_, err := os.Stat(filepath.Join(confDir, "eds-upstream_a.json"))
+	must.True(t, os.IsNotExist(err), must.Sprint("the endpoints of the removed upstream are left"))
+	lds, err := os.ReadFile(filepath.Join(confDir, ListenersFile))
+	must.NoError(t, err)
+	must.StrNotContains(t, string(lds), `"port_value": 7001`)
+	cds, err := os.ReadFile(filepath.Join(confDir, ClustersFile))
+	must.NoError(t, err)
+	must.StrNotContains(t, string(cds), "upstream_a")
 }
 
 func TestWriter(t *testing.T) {
