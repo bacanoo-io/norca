@@ -1,0 +1,575 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
+)
+
+// newLinkCATestServer starts a server whose CA loop has created the
+// workload CA (so the keyring is ready) and then sleeps for an hour, so the
+// tests drive the link CA maintenance themselves.
+func newLinkCATestServer(t *testing.T, cb func(*Config)) *Server {
+	t.Helper()
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.mtlsCAInterval = time.Hour
+		if cb != nil {
+			cb(c)
+		}
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForMTLSRoot(t, srv)
+	return srv
+}
+
+// linkCATestRoot is a link root and its key.
+type linkCATestRoot struct {
+	cert, key []byte
+}
+
+// newLinkCATestRoot creates a link root valid from now.
+func newLinkCATestRoot(t *testing.T, now time.Time) *linkCATestRoot {
+	t.Helper()
+	cert, key, err := linkca.CreateRoot(now)
+	must.NoError(t, err)
+	return &linkCATestRoot{cert: cert, key: key}
+}
+
+// sign signs the intermediate of region for csr, valid from now.
+func (r *linkCATestRoot) sign(t *testing.T, csr, region string, now time.Time) []byte {
+	t.Helper()
+	cert, err := linkca.SignIntermediate([]byte(csr), r.cert, r.key, region, now)
+	must.NoError(t, err)
+	return cert
+}
+
+func linkCARequest(srv *Server, token string) (*structs.MTLSLinkCACSRResponse, error) {
+	var reply structs.MTLSLinkCACSRResponse
+	err := srv.RPC("MTLS.LinkCARequest", &structs.MTLSLinkCACSRRequest{
+		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: token}}, &reply)
+	return &reply, err
+}
+
+func linkCAInstall(srv *Server, token string, cert, root []byte) (*structs.GenericResponse, error) {
+	var reply structs.GenericResponse
+	err := srv.RPC("MTLS.LinkCAInstall", &structs.MTLSLinkCAInstallRequest{
+		CertPEM: string(cert), RootPEM: string(root),
+		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: token}}, &reply)
+	return &reply, err
+}
+
+func linkCAStatus(srv *Server, token string) (*structs.MTLSLinkCAStatusResponse, error) {
+	var reply structs.MTLSLinkCAStatusResponse
+	err := srv.RPC("MTLS.LinkCAStatus", &structs.MTLSLinkCAStatusRequest{
+		QueryOptions: structs.QueryOptions{Region: srv.Region(), AuthToken: token}}, &reply)
+	return &reply, err
+}
+
+// linkCARow returns the link CA row of the server's state.
+func linkCARow(t *testing.T, srv *Server) *structs.MTLSLinkCA {
+	t.Helper()
+	row, err := srv.State().MTLSLinkCA(nil)
+	must.NoError(t, err)
+	must.NotNil(t, row)
+	return row
+}
+
+func parseLinkCSR(t *testing.T, csrPEM string) *x509.CertificateRequest {
+	t.Helper()
+	block, _ := pem.Decode([]byte(csrPEM))
+	must.NotNil(t, block)
+	must.Eq(t, "CERTIFICATE REQUEST", block.Type)
+	csr, err := x509.ParseCertificateRequest(block.Bytes)
+	must.NoError(t, err)
+	must.NoError(t, csr.CheckSignature())
+	return csr
+}
+
+// decryptLinkKey decrypts a key of the link CA row with the keyring and
+// returns its public key.
+func decryptLinkKey(t *testing.T, srv *Server, ciphertext []byte, keyID string) crypto.PublicKey {
+	t.Helper()
+	keyDER, err := srv.encrypter.Decrypt(ciphertext, keyID)
+	must.NoError(t, err)
+	key, err := x509.ParsePKCS8PrivateKey(keyDER)
+	must.NoError(t, err)
+	signer, ok := key.(crypto.Signer)
+	must.True(t, ok)
+	// The key is stored encrypted, never in the clear.
+	must.False(t, bytes.Contains(ciphertext, keyDER))
+	return signer.Public()
+}
+
+func samePublicKey(t *testing.T, a, b crypto.PublicKey) bool {
+	t.Helper()
+	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	must.True(t, ok)
+	return eq.Equal(b)
+}
+
+// rpcCode returns the HTTP code and the message of a coded RPC error.
+func rpcCode(t *testing.T, err error) (int, string) {
+	t.Helper()
+	must.Error(t, err)
+	code, msg, ok := structs.CodeFromRPCCodedErr(err)
+	must.True(t, ok, must.Sprint(err))
+	return code, msg
+}
+
+// TestMTLSLinkCA_RequestInstall checks the life of the link CA of a region:
+// a request returns a CSR for <region>.link, a second request replaces the
+// pending key, the intermediate of the pending key installs, the same install
+// again changes nothing, and a renewal keeps the installed intermediate until
+// the new one is installed.
+func TestMTLSLinkCA_RequestInstall(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	fingerprint, err := linkca.RootFingerprint(root.cert)
+	must.NoError(t, err)
+
+	status, err := linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.Eq(t, "global.link", status.TrustDomain)
+	must.False(t, status.Installed)
+	must.False(t, status.Pending)
+
+	// A request: a CSR for global.link; the key stays in the state,
+	// encrypted with the active root key of the keyring.
+	first, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	must.Positive(t, first.Index)
+	firstCSR := parseLinkCSR(t, first.CSR)
+	must.Eq(t, "global.link", firstCSR.Subject.CommonName)
+	must.Len(t, 1, firstCSR.URIs)
+	must.Eq(t, "spiffe://global.link", firstCSR.URIs[0].String())
+	row := linkCARow(t, srv)
+	keyMeta, err := srv.State().GetActiveRootKeyMeta(nil)
+	must.NoError(t, err)
+	must.Eq(t, keyMeta.KeyID, row.KeyID)
+	must.Eq(t, first.CSR, row.PendingCSR)
+	must.True(t, samePublicKey(t, firstCSR.PublicKey, decryptLinkKey(t, srv, row.PendingKey, row.KeyID)))
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, status.Pending)
+	must.False(t, status.Installed)
+
+	// A second request replaces the pending key: the intermediate of the
+	// first one no longer installs.
+	second, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	secondCSR := parseLinkCSR(t, second.CSR)
+	must.False(t, samePublicKey(t, firstCSR.PublicKey, secondCSR.PublicKey))
+	must.Eq(t, second.CSR, linkCARow(t, srv).PendingCSR)
+	_, err = linkCAInstall(srv, "", root.sign(t, first.CSR, "global", now), root.cert)
+	code, msg := rpcCode(t, err)
+	must.Eq(t, http.StatusBadRequest, code)
+	must.StrContains(t, msg, "the public key of the intermediate is not the key of the request")
+
+	// The intermediate of the pending key installs.
+	intermediate := root.sign(t, second.CSR, "global", now)
+	installed, err := linkCAInstall(srv, "", intermediate, root.cert)
+	must.NoError(t, err)
+	must.Positive(t, installed.Index)
+	cert := parsePEMCert(t, string(intermediate))
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, status.Installed)
+	must.False(t, status.Pending)
+	must.Eq(t, "global.link", status.TrustDomain)
+	must.Eq(t, fingerprint, status.RootFingerprint)
+	must.True(t, cert.NotAfter.Equal(status.NotAfter), must.Sprintf("%s != %s", cert.NotAfter, status.NotAfter))
+	row = linkCARow(t, srv)
+	must.Eq(t, "", row.PendingCSR)
+	must.Nil(t, row.PendingKey)
+	must.Eq(t, fingerprint, row.RootFingerprint)
+	must.True(t, samePublicKey(t, cert.PublicKey, decryptLinkKey(t, srv, row.SigningKey, row.KeyID)))
+
+	// The same install again (the deployer runs it on every pass) changes
+	// nothing.
+	again, err := linkCAInstall(srv, "", intermediate, root.cert)
+	must.NoError(t, err)
+	must.Eq(t, row.ModifyIndex, again.Index)
+	must.Eq(t, row.ModifyIndex, linkCARow(t, srv).ModifyIndex)
+
+	// A renewal: the new request keeps the installed intermediate, which
+	// serves until the new one is installed.
+	renewal, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, status.Installed)
+	must.True(t, status.Pending)
+	row = linkCARow(t, srv)
+	must.Eq(t, string(intermediate), row.CertPEM)
+	must.True(t, samePublicKey(t, cert.PublicKey, decryptLinkKey(t, srv, row.SigningKey, row.KeyID)))
+
+	renewed := root.sign(t, renewal.CSR, "global", time.Now())
+	_, err = linkCAInstall(srv, "", renewed, root.cert)
+	must.NoError(t, err)
+	row = linkCARow(t, srv)
+	must.Eq(t, string(renewed), row.CertPEM)
+	must.Eq(t, "", row.PendingCSR)
+	must.True(t, samePublicKey(t, parseLinkCSR(t, renewal.CSR).PublicKey, decryptLinkKey(t, srv, row.SigningKey, row.KeyID)))
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, parsePEMCert(t, string(renewed)).NotAfter.Equal(status.NotAfter))
+}
+
+// TestMTLSLinkCA_InstallRefused checks that an install is refused, with a
+// message naming the check, when no request is pending, the intermediate
+// carries another key, chains to another root, or carries the constraint of
+// another region; the pending request stays.
+func TestMTLSLinkCA_InstallRefused(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	other := newLinkCATestRoot(t, now)
+
+	refused := func(cert, rootPEM []byte, want string) {
+		t.Helper()
+		_, err := linkCAInstall(srv, "", cert, rootPEM)
+		code, msg := rpcCode(t, err)
+		must.Eq(t, http.StatusBadRequest, code, must.Sprint(msg))
+		must.StrContains(t, msg, want)
+	}
+
+	// No request is pending.
+	refused(root.sign(t, newTestCSR(t), "global", now), root.cert, "no link CA request is pending")
+
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	refused(root.sign(t, newTestCSR(t), "global", now), root.cert,
+		"the public key of the intermediate is not the key of the request")
+	refused(other.sign(t, req.CSR, "global", now), root.cert,
+		"the intermediate does not chain to the link root")
+	refused(root.sign(t, req.CSR, "other", now), root.cert,
+		`name constraint: the intermediate must permit exactly the URI domain "global.link"`)
+	refused([]byte("not a certificate"), root.cert, "intermediate must be one PEM encoded CERTIFICATE")
+
+	status, err := linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.False(t, status.Installed)
+	must.True(t, status.Pending)
+	must.Eq(t, req.CSR, linkCARow(t, srv).PendingCSR)
+}
+
+// TestMTLSLinkCA_RegionNameRefused checks that a region whose name is not one
+// DNS label of letters, digits and "-" can't request a link CA.
+func TestMTLSLinkCA_RegionNameRefused(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, region := range []string{"eu.west", "us_east"} {
+		t.Run(region, func(t *testing.T) {
+			ci.Parallel(t)
+			srv := newLinkCATestServer(t, func(c *Config) { c.Region = region })
+
+			_, err := linkCARequest(srv, "")
+			code, msg := rpcCode(t, err)
+			must.Eq(t, http.StatusBadRequest, code)
+			must.StrContains(t, msg, `the region name must be one DNS label of letters, digits and "-" to use region links`)
+			must.StrContains(t, msg, region)
+
+			row, err := srv.State().MTLSLinkCA(nil)
+			must.NoError(t, err)
+			must.Nil(t, row)
+			status, err := linkCAStatus(srv, "")
+			must.NoError(t, err)
+			must.Eq(t, "", status.TrustDomain)
+			must.False(t, status.Installed)
+		})
+	}
+}
+
+// TestMTLSLinkCA_ACL checks that a request and an install need operator
+// write, and the status operator read.
+func TestMTLSLinkCA_ACL(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, mgmt, cleanup := TestACLServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.mtlsCAInterval = time.Hour
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForMTLSRoot(t, srv)
+	opRead := mock.CreatePolicyAndToken(t, srv.State(), 1001, "operator-read", `operator { policy = "read" }`)
+	opWrite := mock.CreatePolicyAndToken(t, srv.State(), 1002, "operator-write", `operator { policy = "write" }`)
+	nsWrite := mock.CreatePolicyAndToken(t, srv.State(), 1003, "ns-write", mock.NamespacePolicy("*", "write", nil))
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+
+	denied := func(err error) {
+		t.Helper()
+		must.EqError(t, err, structs.ErrPermissionDenied.Error())
+	}
+
+	for _, token := range []string{"", nsWrite.SecretID, opRead.SecretID} {
+		_, err := linkCARequest(srv, token)
+		denied(err)
+		_, err = linkCAInstall(srv, token, root.cert, root.cert)
+		denied(err)
+	}
+	for _, token := range []string{"", nsWrite.SecretID} {
+		_, err := linkCAStatus(srv, token)
+		denied(err)
+	}
+
+	req, err := linkCARequest(srv, opWrite.SecretID)
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, opWrite.SecretID, root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	for _, token := range []string{opRead.SecretID, opWrite.SecretID, mgmt.SecretID} {
+		status, err := linkCAStatus(srv, token)
+		must.NoError(t, err)
+		must.True(t, status.Installed)
+	}
+	_, err = linkCARequest(srv, mgmt.SecretID)
+	must.NoError(t, err)
+}
+
+// nextLinkCAEvent returns the next event of the MTLSLinkCA topic.
+func nextLinkCAEvent(t *testing.T, sub *stream.Subscription) structs.Event {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		for _, e := range events.Events {
+			if e.Topic == structs.TopicMTLSLinkCA {
+				return e
+			}
+		}
+	}
+}
+
+// TestMTLSLinkCA_Events checks that a request and an install each publish an
+// event on the MTLSLinkCA topic, and that no payload carries a key.
+func TestMTLSLinkCA_Events(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSLinkCA: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	noKey := func(e structs.Event) *structs.MTLSLinkCA {
+		t.Helper()
+		payload, ok := e.Payload.(*structs.MTLSLinkCAEvent)
+		must.True(t, ok, must.Sprintf("%T", e.Payload))
+		must.Nil(t, payload.LinkCA.PendingKey)
+		must.Nil(t, payload.LinkCA.SigningKey)
+		must.Eq(t, "", payload.LinkCA.KeyID)
+		buf, err := json.Marshal(e)
+		must.NoError(t, err)
+		must.StrNotContains(t, string(buf), "PRIVATE KEY")
+		row := linkCARow(t, srv)
+		for _, key := range [][]byte{row.PendingKey, row.SigningKey} {
+			if len(key) > 0 {
+				encoded, err := json.Marshal(key)
+				must.NoError(t, err)
+				must.StrNotContains(t, string(buf), strings.Trim(string(encoded), `"`))
+			}
+		}
+		return payload.LinkCA
+	}
+
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	e := nextLinkCAEvent(t, sub)
+	must.Eq(t, structs.TypeMTLSLinkCARequested, e.Type)
+	must.Eq(t, "global.link", e.Key)
+	must.Eq(t, req.Index, e.Index)
+	must.Eq(t, req.CSR, noKey(e).PendingCSR)
+
+	installed, err := linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	e = nextLinkCAEvent(t, sub)
+	must.Eq(t, structs.TypeMTLSLinkCAInstalled, e.Type)
+	must.Eq(t, installed.Index, e.Index)
+	got := noKey(e)
+	must.NotEq(t, "", got.CertPEM)
+	must.Eq(t, "", got.PendingCSR)
+}
+
+// TestMTLSLinkCA_Snapshot checks that a snapshot keeps the link CA row, with
+// its keys still encrypted.
+func TestMTLSLinkCA_Snapshot(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	_, err = linkCARequest(srv, "")
+	must.NoError(t, err)
+	want := linkCARow(t, srv)
+	must.SliceNotEmpty(t, want.PendingKey)
+	must.SliceNotEmpty(t, want.SigningKey)
+
+	restored, err := testSnapshotRestore(t, srv.fsm).State().MTLSLinkCA(nil)
+	must.NoError(t, err)
+	must.Eq(t, want, restored)
+	// The keys are restored encrypted, and decrypt with the keyring.
+	must.True(t, samePublicKey(t, parseLinkCSR(t, restored.PendingCSR).PublicKey,
+		decryptLinkKey(t, srv, restored.PendingKey, restored.KeyID)))
+	must.True(t, samePublicKey(t, parsePEMCert(t, restored.CertPEM).PublicKey,
+		decryptLinkKey(t, srv, restored.SigningKey, restored.KeyID)))
+}
+
+// TestMTLSLinkCA_RewrapOnRootKeyRotation checks that a rotation of the root
+// key of the keyring has the CA loop encrypt the keys of the link CA with the
+// new root key, so the old one can be removed.
+func TestMTLSLinkCA_RewrapOnRootKeyRotation(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	_, err = linkCARequest(srv, "")
+	must.NoError(t, err)
+	before := linkCARow(t, srv)
+
+	write := structs.WriteRequest{Region: "global"}
+	var keyResp structs.KeyringRotateRootKeyResponse
+	must.NoError(t, srv.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{WriteRequest: write}, &keyResp))
+	newKey := keyResp.Key.KeyID
+	must.NotEq(t, before.KeyID, newKey)
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			inUse, err := srv.State().IsRootKeyMetaInUse(before.KeyID)
+			must.NoError(t, err)
+			return !inUse && linkCARow(t, srv).KeyID == newKey
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(50*time.Millisecond),
+	))
+	after := linkCARow(t, srv)
+	must.Eq(t, before.CertPEM, after.CertPEM)
+	must.Eq(t, before.PendingCSR, after.PendingCSR)
+	must.True(t, samePublicKey(t, decryptLinkKey(t, srv, before.SigningKey, before.KeyID),
+		decryptLinkKey(t, srv, after.SigningKey, after.KeyID)))
+	must.True(t, samePublicKey(t, decryptLinkKey(t, srv, before.PendingKey, before.KeyID),
+		decryptLinkKey(t, srv, after.PendingKey, after.KeyID)))
+	must.NoError(t, srv.RPC("Keyring.Delete", &structs.KeyringDeleteRootKeyRequest{
+		KeyID: before.KeyID, WriteRequest: write,
+	}, &structs.KeyringDeleteRootKeyResponse{}))
+}
+
+// linkWarnings counts the log lines of the expiry warning of the link CA.
+type linkWarnings struct {
+	l     sync.Mutex
+	count int
+}
+
+func (w *linkWarnings) Write(p []byte) (int, error) {
+	w.l.Lock()
+	defer w.l.Unlock()
+	w.count += strings.Count(string(p), "less than a third of the lifetime of the link CA")
+	return len(p), nil
+}
+
+func (w *linkWarnings) n() int {
+	w.l.Lock()
+	defer w.l.Unlock()
+	return w.count
+}
+
+// TestMTLSLinkCA_ExpiryWarning checks the maintenance of the link CA in the
+// CA loop: it sets the gauge of the time left of the intermediate, and while
+// less than a third of its lifetime is left it logs one warning per pass.
+func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := &gaugeSink{}
+	conf := metrics.DefaultConfig("")
+	conf.EnableHostname = false
+	conf.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(conf, sink)
+	must.NoError(t, err)
+	t.Cleanup(metrics.Shutdown)
+	const key = "server.mtls.link_ca.expiry_seconds"
+
+	warnings := &linkWarnings{}
+	srv := newLinkCATestServer(t, func(c *Config) {
+		c.Logger.RegisterSink(hclog.NewSinkAdapter(&hclog.LoggerOptions{Level: hclog.Warn, Output: warnings}))
+	})
+
+	// Nothing installed: no gauge, no warning.
+	must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
+	_, ok := sink.gauge(key)
+	must.False(t, ok)
+	must.Zero(t, warnings.n())
+
+	// An intermediate signed a year and a half ago, valid for two years:
+	// a quarter of its lifetime is left.
+	now := time.Now()
+	root := newLinkCATestRoot(t, now.AddDate(-2, 0, 0))
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	old := root.sign(t, req.CSR, "global", now.AddDate(-1, -6, 0))
+	_, err = linkCAInstall(srv, "", old, root.cert)
+	must.NoError(t, err)
+	left := time.Until(parsePEMCert(t, string(old)).NotAfter)
+
+	for pass := 1; pass <= 2; pass++ {
+		must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
+		v, ok := sink.gauge(key)
+		must.True(t, ok)
+		must.Less(t, float32(time.Hour.Seconds()), float32(left.Seconds())-v)
+		must.Less(t, float32(time.Hour.Seconds()), v-float32(left.Seconds()))
+		must.Eq(t, pass, warnings.n())
+	}
+
+	// A renewed intermediate: the gauge shows two years, no new warning.
+	renewal, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	fresh := root.sign(t, renewal.CSR, "global", now)
+	_, err = linkCAInstall(srv, "", fresh, root.cert)
+	must.NoError(t, err)
+	must.NoError(t, srv.mtls.maintainLinkCA(time.Now()))
+	v, _ := sink.gauge(key)
+	must.Greater(t, float32((365 * 24 * time.Hour).Seconds()), v)
+	must.Eq(t, 2, warnings.n())
+}

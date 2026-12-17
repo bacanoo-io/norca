@@ -215,6 +215,13 @@ const (
 	// together with the record of the stack (RiggerOperationWriteRequest).
 	// Sent with the IgnoreUnknownTypeFlag set.
 	RiggerOperationWriteRequestType MessageType = 121
+	// Norca region links (122-123 assigned to the link CA): the link CA row
+	// as the leader writes it after a request or a re-encryption of its keys
+	// (MTLSLinkCAUpsertRequestType), and after an install
+	// (MTLSLinkCAInstallRequestType). Sent with the IgnoreUnknownTypeFlag
+	// set.
+	MTLSLinkCAUpsertRequestType  MessageType = 122
+	MTLSLinkCAInstallRequestType MessageType = 123
 )
 
 const (

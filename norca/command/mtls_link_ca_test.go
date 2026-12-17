@@ -9,17 +9,21 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 func TestMTLSLinkCACommand_Implements(t *testing.T) {
@@ -27,6 +31,9 @@ func TestMTLSLinkCACommand_Implements(t *testing.T) {
 	var _ cli.Command = &MTLSLinkCACommand{}
 	var _ cli.Command = &MTLSLinkCACreateRootCommand{}
 	var _ cli.Command = &MTLSLinkCASignCommand{}
+	var _ cli.Command = &MTLSLinkCARequestCommand{}
+	var _ cli.Command = &MTLSLinkCAInstallCommand{}
+	var _ cli.Command = &MTLSLinkCAStatusCommand{}
 }
 
 func TestMTLSLinkCACommand_CreateRootAndSign(t *testing.T) {
@@ -121,6 +128,105 @@ func TestMTLSLinkCACommand_SignRefused(t *testing.T) {
 			must.Eq(t, "", ui.OutputWriter.String())
 		})
 	}
+}
+
+// TestMTLSLinkCACommand_RequestInstallStatus runs the cluster side of the
+// link CA against a test server: request prints the CSR, sign (offline)
+// signs it, install installs the intermediate, status shows it, in text and
+// in JSON; a refused install prints the check that refused it.
+func TestMTLSLinkCACommand_RequestInstallStatus(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	// The keyring is ready once the workload CA exists.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			roots, _, err := client.MTLS().Roots(nil)
+			return err == nil && roots.ActiveRootID != ""
+		}),
+		wait.Timeout(20*time.Second), wait.Gap(100*time.Millisecond)))
+	dir := t.TempDir()
+
+	run := func(cmd cli.Command, ui *cli.MockUi, args ...string) (int, string, string) {
+		code := cmd.Run(append([]string{"-address=" + url}, args...))
+		return code, ui.OutputWriter.String(), ui.ErrorWriter.String()
+	}
+
+	ui := cli.NewMockUi()
+	code, out, errOut := run(&MTLSLinkCAStatusCommand{Meta: Meta{Ui: ui}}, ui)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "global.link")
+	must.StrContains(t, out, "Installed")
+
+	// request prints the CSR in PEM.
+	ui = cli.NewMockUi()
+	code, out, errOut = run(&MTLSLinkCARequestCommand{Meta: Meta{Ui: ui}}, ui)
+	must.Zero(t, code, must.Sprint(errOut))
+	block, rest := pem.Decode([]byte(out))
+	must.NotNil(t, block)
+	must.Eq(t, "CERTIFICATE REQUEST", block.Type)
+	must.Eq(t, "", strings.TrimSpace(string(rest)))
+	csrPath := filepath.Join(dir, "csr.pem")
+	must.NoError(t, os.WriteFile(csrPath, []byte(out), 0o600))
+
+	// The root and the intermediates, signed offline.
+	caDir := filepath.Join(dir, "link-ca")
+	ui = cli.NewMockUi()
+	must.Zero(t, (&MTLSLinkCACreateRootCommand{Meta: Meta{Ui: ui}}).Run([]string{"-out", caDir}))
+	rootPath := filepath.Join(caDir, "link-root.pem")
+	keyPath := filepath.Join(caDir, "link-root.key")
+	sign := func(region string) string {
+		t.Helper()
+		ui := cli.NewMockUi()
+		code := (&MTLSLinkCASignCommand{Meta: Meta{Ui: ui}}).Run([]string{
+			"-root-cert", rootPath, "-root-key", keyPath, "-region", region, csrPath,
+		})
+		must.Zero(t, code, must.Sprint(ui.ErrorWriter.String()))
+		path := filepath.Join(dir, region+".pem")
+		must.NoError(t, os.WriteFile(path, ui.OutputWriter.Bytes(), 0o600))
+		return path
+	}
+
+	// An intermediate for another region is refused, with the check.
+	ui = cli.NewMockUi()
+	code, _, errOut = run(&MTLSLinkCAInstallCommand{Meta: Meta{Ui: ui}}, ui, sign("other"), rootPath)
+	must.One(t, code)
+	must.StrContains(t, errOut, "name constraint")
+
+	ui = cli.NewMockUi()
+	code, out, errOut = run(&MTLSLinkCAInstallCommand{Meta: Meta{Ui: ui}}, ui, sign("global"), rootPath)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "Installed the link CA")
+
+	rootPEM, err := os.ReadFile(rootPath)
+	must.NoError(t, err)
+	fingerprint, err := linkca.RootFingerprint(rootPEM)
+	must.NoError(t, err)
+	ui = cli.NewMockUi()
+	code, out, errOut = run(&MTLSLinkCAStatusCommand{Meta: Meta{Ui: ui}}, ui)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, fingerprint)
+	must.StrContains(t, out, "true")
+
+	ui = cli.NewMockUi()
+	code, out, errOut = run(&MTLSLinkCAStatusCommand{Meta: Meta{Ui: ui}}, ui, "-json")
+	must.Zero(t, code, must.Sprint(errOut))
+	var status api.MTLSLinkCAStatus
+	must.NoError(t, json.Unmarshal([]byte(out), &status))
+	must.True(t, status.Installed)
+	must.False(t, status.Pending)
+	must.Eq(t, "global.link", status.TrustDomain)
+	must.Eq(t, fingerprint, status.RootFingerprint)
+
+	// Usage errors.
+	ui = cli.NewMockUi()
+	code, _, errOut = run(&MTLSLinkCAInstallCommand{Meta: Meta{Ui: ui}}, ui, rootPath)
+	must.One(t, code)
+	must.StrContains(t, errOut, "two arguments")
+	ui = cli.NewMockUi()
+	code, _, errOut = run(&MTLSLinkCARequestCommand{Meta: Meta{Ui: ui}}, ui, "extra")
+	must.One(t, code)
+	must.StrContains(t, errOut, "no arguments")
 }
 
 func TestMTLSLinkCACommand_CreateRootNeedsOut(t *testing.T) {

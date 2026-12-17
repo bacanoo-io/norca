@@ -573,6 +573,15 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 		"mtls link-ca sign": func() (cli.Command, error) {
 			return &MTLSLinkCASignCommand{Meta: meta}, nil
 		},
+		"mtls link-ca install": func() (cli.Command, error) {
+			return &MTLSLinkCAInstallCommand{Meta: meta}, nil
+		},
+		"mtls link-ca request": func() (cli.Command, error) {
+			return &MTLSLinkCARequestCommand{Meta: meta}, nil
+		},
+		"mtls link-ca status": func() (cli.Command, error) {
+			return &MTLSLinkCAStatusCommand{Meta: meta}, nil
+		},
 		"network-policy": func() (cli.Command, error) {
 			return &NetworkPolicyCommand{Meta: meta}, nil
 		},

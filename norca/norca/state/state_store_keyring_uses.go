@@ -19,6 +19,10 @@ type RootKeyUses struct {
 	// private key is encrypted with the key.
 	MTLSRoots int
 
+	// MTLSLinkCA is 1 if the key encrypts the keys of the link CA of the
+	// region (the pending one and the installed one).
+	MTLSLinkCA int
+
 	// CertificateAuthorities are the issuing CAs of the built-in
 	// certificate issuer whose private key is encrypted with the key.
 	CertificateAuthorities int
@@ -26,7 +30,7 @@ type RootKeyUses struct {
 
 // InUse reports whether anything of the state needs the key.
 func (u *RootKeyUses) InUse() bool {
-	return u.Allocations > 0 || u.Variables > 0 || u.MTLSRoots > 0 || u.CertificateAuthorities > 0
+	return u.Allocations > 0 || u.Variables > 0 || u.MTLSRoots > 0 || u.MTLSLinkCA > 0 || u.CertificateAuthorities > 0
 }
 
 // RootKeyMetaUses counts the uses of the root key keyID in the state.
@@ -54,6 +58,9 @@ func (s *StateStore) RootKeyMetaUses(keyID string) (*RootKeyUses, error) {
 		return nil, err
 	}
 	if uses.MTLSRoots, err = count(TableMTLSRoots, indexSigningKeyID, keyID); err != nil {
+		return nil, err
+	}
+	if uses.MTLSLinkCA, err = count(TableMTLSLinkCA, indexKeyID, keyID); err != nil {
 		return nil, err
 	}
 	if uses.CertificateAuthorities, err = count(TableCertificateAuthorities, indexSigningKeyID, keyID); err != nil {

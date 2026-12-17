@@ -4,12 +4,15 @@
 package agent
 
 import (
+	"encoding/pem"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
@@ -105,5 +108,77 @@ func TestHTTP_MTLSPrepareActivate(t *testing.T) {
 		roots, _, err = m.Roots(nil)
 		must.NoError(t, err)
 		must.Eq(t, rotated.RootID, roots.ActiveRootID)
+	})
+}
+
+// TestHTTP_MTLSLinkCA checks the link CA endpoints over HTTP: the status of
+// a region without a link CA, a request that returns the CSR, an install of
+// the intermediate signed for it (a refused one answers 400 with the check),
+// the status after it, and the methods each path takes.
+func TestHTTP_MTLSLinkCA(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		m := s.Client().MTLS()
+		// The keyring is ready once the workload CA exists.
+		must.Wait(t, wait.InitialSuccess(
+			wait.BoolFunc(func() bool {
+				roots, _, err := m.Roots(nil)
+				return err == nil && roots.ActiveRootID != ""
+			}),
+			wait.Timeout(20*time.Second), wait.Gap(100*time.Millisecond)))
+
+		status, err := m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.Eq(t, api.MTLSLinkCAStatus{TrustDomain: "global.link"}, *status)
+
+		csrPEM, err := m.LinkCARequest(nil)
+		must.NoError(t, err)
+		block, _ := pem.Decode([]byte(csrPEM))
+		must.NotNil(t, block)
+		must.Eq(t, "CERTIFICATE REQUEST", block.Type)
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.True(t, status.Pending)
+		must.False(t, status.Installed)
+
+		now := time.Now()
+		rootPEM, rootKey, err := linkca.CreateRoot(now)
+		must.NoError(t, err)
+		wrongRegion, err := linkca.SignIntermediate([]byte(csrPEM), rootPEM, rootKey, "other", now)
+		must.NoError(t, err)
+		err = m.LinkCAInstall(string(wrongRegion), string(rootPEM), nil)
+		var respErr api.UnexpectedResponseError
+		must.True(t, errors.As(err, &respErr), must.Sprint(err))
+		must.Eq(t, http.StatusBadRequest, respErr.StatusCode())
+		must.ErrorContains(t, err, "name constraint")
+
+		intermediate, err := linkca.SignIntermediate([]byte(csrPEM), rootPEM, rootKey, "global", now)
+		must.NoError(t, err)
+		must.NoError(t, m.LinkCAInstall(string(intermediate), string(rootPEM), nil))
+		// The deployer installs again on every pass.
+		must.NoError(t, m.LinkCAInstall(string(intermediate), string(rootPEM), nil))
+
+		fingerprint, err := linkca.RootFingerprint(rootPEM)
+		must.NoError(t, err)
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.True(t, status.Installed)
+		must.False(t, status.Pending)
+		must.Eq(t, "global.link", status.TrustDomain)
+		must.Eq(t, fingerprint, status.RootFingerprint)
+		must.False(t, status.NotAfter.IsZero())
+
+		for _, c := range []struct{ method, path string }{
+			{http.MethodGet, "/v1/mtls/link-ca/request"},
+			{http.MethodGet, "/v1/mtls/link-ca"},
+			{http.MethodPut, "/v1/mtls/link-ca/status"},
+		} {
+			req, err := http.NewRequest(c.method, c.path, nil)
+			must.NoError(t, err)
+			respW := httptest.NewRecorder()
+			s.Server.mux.ServeHTTP(respW, req)
+			must.Eq(t, http.StatusMethodNotAllowed, respW.Code, must.Sprintf("%s %s", c.method, c.path))
+		}
 	})
 }

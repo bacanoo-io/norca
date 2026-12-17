@@ -127,6 +127,70 @@ func (s *HTTPServer) MTLSActivateRequest(resp http.ResponseWriter, req *http.Req
 	return map[string]string{"RootID": out.RootID}, nil
 }
 
+// MTLSLinkCARequestRequest handles /v1/mtls/link-ca/request: the leader
+// generates a new key pair for the link CA and returns its CSR.
+func (s *HTTPServer) MTLSLinkCARequestRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodPut && req.Method != http.MethodPost {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	args := structs.MTLSLinkCACSRRequest{}
+	s.parseWriteRequest(req, &args.WriteRequest)
+	var out structs.MTLSLinkCACSRResponse
+	if err := s.agent.RPC("MTLS.LinkCARequest", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return map[string]string{"CSR": out.CSR}, nil
+}
+
+// MTLSLinkCAInstallRequest handles /v1/mtls/link-ca: it installs the
+// intermediate of the pending request, with the link root that signed it, in
+// the body (CertPEM and RootPEM).
+func (s *HTTPServer) MTLSLinkCAInstallRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodPut && req.Method != http.MethodPost {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	var body struct {
+		CertPEM string
+		RootPEM string
+	}
+	if err := decodeBody(req, &body); err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+	args := structs.MTLSLinkCAInstallRequest{CertPEM: body.CertPEM, RootPEM: body.RootPEM}
+	s.parseWriteRequest(req, &args.WriteRequest)
+	var out structs.GenericResponse
+	if err := s.agent.RPC("MTLS.LinkCAInstall", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return nil, nil
+}
+
+// MTLSLinkCAStatusRequest handles /v1/mtls/link-ca/status: the status of
+// the link CA of the region.
+func (s *HTTPServer) MTLSLinkCAStatusRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodGet {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	args := structs.MTLSLinkCAStatusRequest{}
+	if s.parse(resp, req, &args.Region, &args.QueryOptions) {
+		return nil, nil
+	}
+	var out structs.MTLSLinkCAStatusResponse
+	if err := s.agent.RPC("MTLS.LinkCAStatus", &args, &out); err != nil {
+		return nil, err
+	}
+	setMeta(resp, &out.QueryMeta)
+	return &api.MTLSLinkCAStatus{
+		TrustDomain:     out.TrustDomain,
+		Installed:       out.Installed,
+		NotAfter:        out.NotAfter,
+		RootFingerprint: out.RootFingerprint,
+		Pending:         out.Pending,
+	}, nil
+}
+
 // ServiceIntentionsRequest handles /v1/service-intentions.
 func (s *HTTPServer) ServiceIntentionsRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
 	switch req.Method {

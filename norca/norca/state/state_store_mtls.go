@@ -18,17 +18,27 @@ const (
 	// TableServiceIntentions holds the service intentions.
 	TableServiceIntentions = "service_intentions"
 
+	// TableMTLSLinkCA holds the link CA of the region, the intermediate of
+	// region links: one structs.MTLSLinkCA.
+	TableMTLSLinkCA = "mtls_link_ca"
+
 	indexSigningKeyID = "signing_key_id"
 )
 
 func init() {
-	RegisterSchemaFactories(mtlsRootsTableSchema, serviceIntentionsTableSchema)
+	RegisterSchemaFactories(mtlsRootsTableSchema, serviceIntentionsTableSchema, mtlsLinkCATableSchema)
 
 	// The clients watch the roots with blocking queries; the events of the
 	// trust bundle are for operators and tools that follow CA rotations
 	// (the preparation and the activation of the next CA).
 	MsgTypeEvents[structs.MTLSRootsUpsertRequestType] = structs.TypeMTLSRootUpserted
 	tableEventFuncs[TableMTLSRoots] = mtlsRootEventFromChange
+
+	// The events of the link CA carry their own type, taken from the change
+	// of the row (mtlsLinkCAEventFromChange).
+	MsgTypeEvents[structs.MTLSLinkCAUpsertRequestType] = structs.TypeMTLSLinkCAUpdated
+	MsgTypeEvents[structs.MTLSLinkCAInstallRequestType] = structs.TypeMTLSLinkCAInstalled
+	tableEventFuncs[TableMTLSLinkCA] = mtlsLinkCAEventFromChange
 
 	MsgTypeEvents[structs.ServiceIntentionUpsertRequestType] = structs.TypeServiceIntentionUpserted
 	MsgTypeEvents[structs.ServiceIntentionDeleteRequestType] = structs.TypeServiceIntentionDeleted
@@ -53,6 +63,30 @@ func mtlsRootsTableSchema() *memdb.TableSchema {
 				Unique:       false,
 				Indexer: &memdb.StringFieldIndex{
 					Field: "SigningKeyID",
+				},
+			},
+		},
+	}
+}
+
+// mtlsLinkCATableSchema returns the MemDB schema of the mtls_link_ca table:
+// one row, indexed by the keyring root key that encrypts its keys.
+func mtlsLinkCATableSchema() *memdb.TableSchema {
+	return &memdb.TableSchema{
+		Name: TableMTLSLinkCA,
+		Indexes: map[string]*memdb.IndexSchema{
+			indexID: {
+				Name:         indexID,
+				AllowMissing: true,
+				Unique:       true,
+				Indexer:      singletonRecord,
+			},
+			indexKeyID: {
+				Name:         indexKeyID,
+				AllowMissing: true,
+				Unique:       false,
+				Indexer: &memdb.StringFieldIndex{
+					Field: "KeyID",
 				},
 			},
 		},
@@ -175,13 +209,107 @@ func (r *StateRestore) MTLSRootRestore(root *structs.MTLSRoot) error {
 }
 
 // isRootKeyInUseByMTLS returns whether a root key of the keyring encrypts
-// the private key of a certificate authority.
+// the private key of a certificate authority, or a key of the link CA.
 func isRootKeyInUseByMTLS(txn ReadTxn, keyID string) (bool, error) {
 	raw, err := txn.First(TableMTLSRoots, indexSigningKeyID, keyID)
 	if err != nil {
 		return false, fmt.Errorf("mtls root lookup failed: %w", err)
 	}
+	if raw != nil {
+		return true, nil
+	}
+	raw, err = txn.First(TableMTLSLinkCA, indexKeyID, keyID)
+	if err != nil {
+		return false, fmt.Errorf("mtls link CA lookup failed: %w", err)
+	}
 	return raw != nil, nil
+}
+
+// MTLSLinkCA returns the link CA of the region, or nil if no request was ever
+// made. The returned value is the state store's own copy and must not be
+// modified.
+func (s *StateStore) MTLSLinkCA(ws memdb.WatchSet) (*structs.MTLSLinkCA, error) {
+	txn := s.db.ReadTxn()
+	watchCh, raw, err := txn.FirstWatch(TableMTLSLinkCA, indexID)
+	if err != nil {
+		return nil, fmt.Errorf("mtls link CA lookup failed: %w", err)
+	}
+	ws.Add(watchCh)
+	if raw == nil {
+		return nil, nil
+	}
+	return raw.(*structs.MTLSLinkCA), nil
+}
+
+// UpsertMTLSLinkCA writes the link CA of the region. checkIndex is the
+// ModifyIndex of the row the leader read, 0 if there was none: if the row
+// has changed since, the write is refused with structs.ErrMTLSLinkCAChanged,
+// so a write based on an old state never replaces a newer one.
+func (s *StateStore) UpsertMTLSLinkCA(msgType structs.MessageType, index uint64, linkCA *structs.MTLSLinkCA, checkIndex uint64) error {
+	if linkCA == nil {
+		return fmt.Errorf("missing mtls link CA")
+	}
+	txn := s.db.WriteTxnMsgT(msgType, index)
+	defer txn.Abort()
+
+	existing, err := txn.First(TableMTLSLinkCA, indexID)
+	if err != nil {
+		return fmt.Errorf("mtls link CA lookup failed: %w", err)
+	}
+	var existingIndex, createIndex uint64
+	if existing != nil {
+		row := existing.(*structs.MTLSLinkCA)
+		existingIndex, createIndex = row.ModifyIndex, row.CreateIndex
+	}
+	if existingIndex != checkIndex {
+		return fmt.Errorf("%w (read at index %d, now at %d)", structs.ErrMTLSLinkCAChanged, checkIndex, existingIndex)
+	}
+	linkCA = linkCA.Copy()
+	if existing == nil {
+		createIndex = index
+	}
+	linkCA.CreateIndex = createIndex
+	linkCA.ModifyIndex = index
+	if err := txn.Insert(TableMTLSLinkCA, linkCA); err != nil {
+		return fmt.Errorf("mtls link CA insert failed: %w", err)
+	}
+	if err := txn.Insert(tableIndex, &IndexEntry{TableMTLSLinkCA, index}); err != nil {
+		return fmt.Errorf("index update failed: %w", err)
+	}
+	return txn.Commit()
+}
+
+// MTLSLinkCARestore restores the link CA from a snapshot.
+func (r *StateRestore) MTLSLinkCARestore(linkCA *structs.MTLSLinkCA) error {
+	if err := r.txn.Insert(TableMTLSLinkCA, linkCA); err != nil {
+		return fmt.Errorf("mtls link CA insert failed: %w", err)
+	}
+	return nil
+}
+
+// mtlsLinkCAEventFromChange returns the event stream event of a change of the
+// link CA: its type says what changed (an install, a request, or else the
+// keys encrypted with another root key), and the payload never carries a
+// key.
+func mtlsLinkCAEventFromChange(change memdb.Change) (structs.Event, bool) {
+	after, ok := change.After.(*structs.MTLSLinkCA)
+	if !ok || after == nil {
+		return structs.Event{}, false
+	}
+	before, _ := change.Before.(*structs.MTLSLinkCA)
+	eventType := structs.TypeMTLSLinkCAUpdated
+	switch {
+	case after.CertPEM != "" && (before == nil || before.CertPEM != after.CertPEM):
+		eventType = structs.TypeMTLSLinkCAInstalled
+	case after.PendingCSR != "" && (before == nil || before.PendingCSR != after.PendingCSR):
+		eventType = structs.TypeMTLSLinkCARequested
+	}
+	return structs.Event{
+		Topic:   structs.TopicMTLSLinkCA,
+		Type:    eventType,
+		Key:     after.TrustDomain,
+		Payload: &structs.MTLSLinkCAEvent{LinkCA: after.Public()},
+	}, true
 }
 
 // ServiceIntentions returns the intentions of a namespace, or of every

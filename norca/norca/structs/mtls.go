@@ -789,6 +789,177 @@ type MTLSRootEvent struct {
 	Root *MTLSRoot
 }
 
+// MTLSLinkCA is the link CA of the region, the intermediate of region links:
+// one row in the state. The leader generates its key pair and returns a CSR
+// (a request); the operator or the deployer has the CSR signed by the link
+// root, kept outside the clusters, and installs the intermediate. The
+// installed intermediate stays until a new one is installed, so a renewal
+// (a new request) never leaves the region without a link CA.
+//
+// The keys are PKCS #8 private keys encrypted with the keyring root key KeyID,
+// like the keys of the workload CA. They never leave the servers: Public
+// drops them, for the API and the events.
+type MTLSLinkCA struct {
+	// TrustDomain is the link trust domain of the region,
+	// <lowered region>.link.
+	TrustDomain string
+
+	// PendingCSR is the PEM certificate signing request of the pending
+	// request, empty when no request is pending.
+	PendingCSR string
+
+	// PendingKey is the encrypted key of the pending request.
+	PendingKey []byte
+
+	// CertPEM is the installed intermediate in PEM, empty until the first
+	// install.
+	CertPEM string
+
+	// SigningKey is the encrypted key of the installed intermediate.
+	SigningKey []byte
+
+	// RootPEM is the link root the installed intermediate chains to, and
+	// RootFingerprint the SHA-256 fingerprint of its DER encoding in lower
+	// case hex.
+	RootPEM         string
+	RootFingerprint string
+
+	// NotAfter is the end of the validity of the installed intermediate.
+	NotAfter time.Time
+
+	// KeyID is the ID of the keyring root key that encrypts PendingKey and
+	// SigningKey.
+	KeyID string
+
+	CreateIndex uint64
+	ModifyIndex uint64
+}
+
+// IsInstalled reports whether an intermediate is installed.
+func (c *MTLSLinkCA) IsInstalled() bool {
+	return c != nil && c.CertPEM != ""
+}
+
+// IsPending reports whether a request waits for its intermediate.
+func (c *MTLSLinkCA) IsPending() bool {
+	return c != nil && c.PendingCSR != ""
+}
+
+// Copy returns a deep copy of c.
+func (c *MTLSLinkCA) Copy() *MTLSLinkCA {
+	if c == nil {
+		return nil
+	}
+	nc := *c
+	nc.PendingKey = slices.Clone(c.PendingKey)
+	nc.SigningKey = slices.Clone(c.SigningKey)
+	return &nc
+}
+
+// Public returns a copy of c without the encrypted keys and the ID of the
+// root key that encrypts them.
+func (c *MTLSLinkCA) Public() *MTLSLinkCA {
+	if c == nil {
+		return nil
+	}
+	nc := *c
+	nc.PendingKey = nil
+	nc.SigningKey = nil
+	nc.KeyID = ""
+	return &nc
+}
+
+// ErrMTLSLinkCAChanged refuses a write of the link CA whose row changed after
+// the leader read it: the write is based on an old state.
+var ErrMTLSLinkCAChanged = errors.New("the link CA of the region changed while the request ran: try again")
+
+// MTLSLinkCAUpsertRequest writes the link CA row as the leader computed it,
+// with MTLSLinkCAUpsertRequestType (a request, or the keys encrypted with a
+// new keyring root key) or MTLSLinkCAInstallRequestType (an install).
+type MTLSLinkCAUpsertRequest struct {
+	LinkCA *MTLSLinkCA
+
+	// CheckIndex is the ModifyIndex of the row the leader read, 0 if there
+	// was none; the write is refused with ErrMTLSLinkCAChanged if the row
+	// has another one now.
+	CheckIndex uint64
+
+	WriteRequest
+}
+
+// MTLSLinkCACSRRequest asks the leader for a new request of the link CA: a
+// key pair, kept in the state, and its CSR.
+type MTLSLinkCACSRRequest struct {
+	WriteRequest
+}
+
+// MTLSLinkCACSRResponse holds the CSR of a request of the link CA.
+type MTLSLinkCACSRResponse struct {
+	// CSR is the PEM certificate signing request for the link trust domain
+	// of the region.
+	CSR string
+
+	WriteMeta
+}
+
+// MTLSLinkCAInstallRequest installs the intermediate of the pending request
+// of the link CA.
+type MTLSLinkCAInstallRequest struct {
+	// CertPEM is the intermediate and RootPEM the link root that signed it,
+	// both one PEM certificate.
+	CertPEM string
+	RootPEM string
+
+	WriteRequest
+}
+
+// MTLSLinkCAStatusRequest asks for the status of the link CA of a region.
+type MTLSLinkCAStatusRequest struct {
+	QueryOptions
+}
+
+// MTLSLinkCAStatusResponse is the status of the link CA of a region; it
+// never carries a key.
+type MTLSLinkCAStatusResponse struct {
+	// TrustDomain is the link trust domain of the region, empty if the
+	// region name can't have one.
+	TrustDomain string
+
+	// Installed reports whether an intermediate is installed; NotAfter is
+	// the end of its validity and RootFingerprint the fingerprint of the
+	// link root it chains to.
+	Installed       bool
+	NotAfter        time.Time
+	RootFingerprint string
+
+	// Pending reports whether a request waits for its intermediate.
+	Pending bool
+
+	QueryMeta
+}
+
+const (
+	// TopicMTLSLinkCA is the event stream topic of the changes of the link
+	// CA of the region.
+	TopicMTLSLinkCA Topic = "MTLSLinkCA"
+
+	// TypeMTLSLinkCARequested: a request replaced the pending key.
+	TypeMTLSLinkCARequested = "MTLSLinkCARequested"
+
+	// TypeMTLSLinkCAInstalled: an intermediate was installed.
+	TypeMTLSLinkCAInstalled = "MTLSLinkCAInstalled"
+
+	// TypeMTLSLinkCAUpdated: the keys were encrypted with another keyring
+	// root key.
+	TypeMTLSLinkCAUpdated = "MTLSLinkCAUpdated"
+)
+
+// MTLSLinkCAEvent is the payload of MTLSLinkCA events: the link CA without
+// its keys.
+type MTLSLinkCAEvent struct {
+	LinkCA *MTLSLinkCA
+}
+
 // ServiceIntentionActionAllow and ServiceIntentionActionDeny are the actions
 // of a service intention.
 const (

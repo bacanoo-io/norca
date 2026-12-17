@@ -35,7 +35,7 @@ func (c *MTLSLinkCACommand) Name() string { return "mtls link-ca" }
 func (c *MTLSLinkCACommand) Run(_ []string) int { return cli.RunResultHelp }
 
 func (c *MTLSLinkCACommand) Synopsis() string {
-	return "Create the link root and sign the link CA of a region"
+	return "Manage the link CA of region links"
 }
 
 func (c *MTLSLinkCACommand) Help() string {
@@ -53,10 +53,23 @@ Usage: norca mtls link-ca <subcommand> [options]
 
       $ norca mtls link-ca create-root -out ./link-ca
 
+  Request the intermediate of the region: the servers generate its key,
+  which never leaves the region, and print its CSR:
+
+      $ norca mtls link-ca request > csr.pem
+
   Sign the intermediate of a region for its CSR (no cluster needed):
 
       $ norca mtls link-ca sign -root-cert ./link-ca/link-root.pem \
           -root-key ./link-ca/link-root.key -region us-east csr.pem > intermediate.pem
+
+  Install the intermediate in the region:
+
+      $ norca mtls link-ca install intermediate.pem ./link-ca/link-root.pem
+
+  Show the link CA of the region:
+
+      $ norca mtls link-ca status
 
   Please see the individual subcommand help for detailed usage information.
 `
@@ -319,5 +332,242 @@ func (c *MTLSLinkCASignCommand) Run(args []string) int {
 		return 1
 	}
 	c.Ui.Output(strings.TrimSuffix(string(certPEM), "\n"))
+	return 0
+}
+
+// MTLSLinkCARequestCommand requests the link intermediate of the region.
+type MTLSLinkCARequestCommand struct {
+	Meta
+}
+
+func (c *MTLSLinkCARequestCommand) Name() string { return "mtls link-ca request" }
+
+func (c *MTLSLinkCARequestCommand) Synopsis() string {
+	return "Request the link CA of the region and print its CSR"
+}
+
+func (c *MTLSLinkCARequestCommand) Help() string {
+	helpText := `
+Usage: norca mtls link-ca request [options]
+
+  Has the servers of the region generate a new key pair for the link CA of
+  the region and prints its certificate signing request in PEM, for the link
+  root to sign ("norca mtls link-ca sign"). The key never leaves the region:
+  it is stored encrypted in the state of the servers.
+
+  A new request replaces a pending one. An installed intermediate keeps
+  signing until the intermediate of the new request is installed, so a
+  renewal never leaves the region without a link CA.
+
+  The region name must be one DNS label of letters, digits and "-" to use
+  region links.
+
+  If ACLs are enabled, this command requires a token with operator write.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *MTLSLinkCARequestCommand) AutocompleteFlags() complete.Flags {
+	return c.Meta.AutocompleteFlags(FlagSetClient)
+}
+
+func (c *MTLSLinkCARequestCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+func (c *MTLSLinkCARequestCommand) Run(args []string) int {
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	if len(flags.Args()) != 0 {
+		c.Ui.Error("This command takes no arguments")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	csrPEM, err := client.MTLS().LinkCARequest(nil)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error requesting the link CA: %s", err))
+		return 1
+	}
+	c.Ui.Output(strings.TrimSuffix(csrPEM, "\n"))
+	return 0
+}
+
+// MTLSLinkCAInstallCommand installs the link intermediate of the region.
+type MTLSLinkCAInstallCommand struct {
+	Meta
+}
+
+func (c *MTLSLinkCAInstallCommand) Name() string { return "mtls link-ca install" }
+
+func (c *MTLSLinkCAInstallCommand) Synopsis() string {
+	return "Install the link CA of the region"
+}
+
+func (c *MTLSLinkCAInstallCommand) Help() string {
+	helpText := `
+Usage: norca mtls link-ca install [options] <intermediate-file> <root-file>
+
+  Installs the link intermediate of the region, signed by the link root for
+  the CSR of the pending request ("norca mtls link-ca request"). Both files
+  hold one certificate in PEM. The servers check that the intermediate
+  carries the key of the pending request, chains to the root and carries the
+  name constraint of the region, and refuse it otherwise, naming the check.
+
+  The installed intermediate replaces the previous one. Installing the
+  installed intermediate again changes nothing.
+
+  If ACLs are enabled, this command requires a token with operator write.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *MTLSLinkCAInstallCommand) AutocompleteFlags() complete.Flags {
+	return c.Meta.AutocompleteFlags(FlagSetClient)
+}
+
+func (c *MTLSLinkCAInstallCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictFiles("*")
+}
+
+func (c *MTLSLinkCAInstallCommand) Run(args []string) int {
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	if len(flags.Args()) != 2 {
+		c.Ui.Error("This command takes two arguments: <intermediate-file> <root-file>")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	certPEM, err := os.ReadFile(flags.Arg(0))
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error reading the intermediate: %s", err))
+		return 1
+	}
+	rootPEM, err := os.ReadFile(flags.Arg(1))
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error reading the root certificate: %s", err))
+		return 1
+	}
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	if err := client.MTLS().LinkCAInstall(string(certPEM), string(rootPEM), nil); err != nil {
+		c.Ui.Error(fmt.Sprintf("Error installing the link CA: %s", err))
+		return 1
+	}
+	c.Ui.Output("Installed the link CA intermediate of the region")
+	return 0
+}
+
+// MTLSLinkCAStatusCommand shows the link CA of the region.
+type MTLSLinkCAStatusCommand struct {
+	Meta
+}
+
+func (c *MTLSLinkCAStatusCommand) Name() string { return "mtls link-ca status" }
+
+func (c *MTLSLinkCAStatusCommand) Synopsis() string {
+	return "Show the link CA of the region"
+}
+
+func (c *MTLSLinkCAStatusCommand) Help() string {
+	helpText := `
+Usage: norca mtls link-ca status [options]
+
+  Shows the link CA of the region: its link trust domain, whether an
+  intermediate is installed, when it expires, the SHA-256 fingerprint of the
+  link root it chains to, and whether a request waits for its intermediate.
+
+  If ACLs are enabled, this command requires a token with operator read.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Status Options:
+
+  -json
+    Output the status in JSON format.
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *MTLSLinkCAStatusCommand) AutocompleteFlags() complete.Flags {
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{"-json": complete.PredictNothing})
+}
+
+func (c *MTLSLinkCAStatusCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictNothing
+}
+
+func (c *MTLSLinkCAStatusCommand) Run(args []string) int {
+	var jsonOutput bool
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&jsonOutput, "json", false, "")
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	if len(flags.Args()) != 0 {
+		c.Ui.Error("This command takes no arguments")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	status, err := client.MTLS().LinkCAStatus(nil)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error querying the link CA: %s", err))
+		return 1
+	}
+	if jsonOutput {
+		out, err := Format(true, "", status)
+		if err != nil {
+			c.Ui.Error(err.Error())
+			return 1
+		}
+		c.Ui.Output(out)
+		return 0
+	}
+
+	trustDomain := status.TrustDomain
+	if trustDomain == "" {
+		trustDomain = "<none: the region name must be one DNS label of letters, digits and \"-\" to use region links>"
+	}
+	rows := []string{
+		fmt.Sprintf("Trust Domain|%s", trustDomain),
+		fmt.Sprintf("Installed|%t", status.Installed),
+	}
+	if status.Installed {
+		rows = append(rows,
+			fmt.Sprintf("Not After|%s", formatTime(status.NotAfter)),
+			fmt.Sprintf("Root Fingerprint|%s", status.RootFingerprint))
+	}
+	rows = append(rows, fmt.Sprintf("Pending Request|%t", status.Pending))
+	c.Ui.Output(formatKV(rows))
 	return 0
 }

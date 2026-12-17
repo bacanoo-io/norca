@@ -20,7 +20,28 @@ import (
 const (
 	MTLSRootSnapshot         SnapshotType = 97
 	ServiceIntentionSnapshot SnapshotType = 98
+
+	// MTLSLinkCASnapshot is the link CA of the region (122, the number of
+	// MTLSLinkCAUpsertRequestType).
+	MTLSLinkCASnapshot SnapshotType = 122
 )
+
+// applyMTLSLinkCAUpsert writes the link CA of the region, for a request, a
+// re-encryption of its keys or an install (the message type tells them
+// apart for the event stream).
+func (n *nomadFSM) applyMTLSLinkCAUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
+	defer metrics.MeasureSince([]string{"server", "fsm", "apply_mtls_link_ca_upsert"}, time.Now())
+	var req structs.MTLSLinkCAUpsertRequest
+	if err := structs.Decode(buf, &req); err != nil {
+		panic(fmt.Errorf("failed to decode request: %v", err))
+	}
+
+	if err := n.state.UpsertMTLSLinkCA(msgType, index, req.LinkCA, req.CheckIndex); err != nil {
+		n.logger.Error("UpsertMTLSLinkCA failed", "error", err)
+		return err
+	}
+	return nil
+}
 
 func (n *nomadFSM) applyMTLSRootsUpsert(msgType structs.MessageType, buf []byte, index uint64) interface{} {
 	defer metrics.MeasureSince([]string{"server", "fsm", "apply_mtls_roots_upsert"}, time.Now())
@@ -64,9 +85,16 @@ func (n *nomadFSM) applyServiceIntentionDelete(msgType structs.MessageType, buf 
 	return nil
 }
 
-// restoreMTLSSnapshot restores a trust bundle root or a service intention.
+// restoreMTLSSnapshot restores a trust bundle root, a service intention or
+// the link CA.
 func restoreMTLSSnapshot(snapType SnapshotType, restore *state.StateRestore, dec *codec.Decoder) error {
 	switch snapType {
+	case MTLSLinkCASnapshot:
+		linkCA := new(structs.MTLSLinkCA)
+		if err := dec.Decode(linkCA); err != nil {
+			return err
+		}
+		return restore.MTLSLinkCARestore(linkCA)
 	case MTLSRootSnapshot:
 		root := new(structs.MTLSRoot)
 		if err := dec.Decode(root); err != nil {
@@ -84,9 +112,10 @@ func restoreMTLSSnapshot(snapType SnapshotType, restore *state.StateRestore, dec
 }
 
 // persistMTLS persists the trust bundle roots, with the encrypted CA keys,
-// and the service intentions. The roots are part of every Raft snapshot and
-// therefore of every backup; the root keys that decrypt the CA keys are in
-// the keyring object of the backup.
+// the service intentions and the link CA, with its encrypted keys. The roots
+// and the link CA are part of every Raft snapshot and therefore of every
+// backup; the root keys that decrypt their keys are in the keyring object of
+// the backup.
 func (s *nomadSnapshot) persistMTLS(sink raft.SnapshotSink, encoder *codec.Encoder) error {
 	ws := memdb.NewWatchSet()
 	roots, err := s.snap.MTLSRoots(ws)
@@ -107,6 +136,17 @@ func (s *nomadSnapshot) persistMTLS(sink raft.SnapshotSink, encoder *codec.Encod
 	for _, intention := range intentions {
 		sink.Write([]byte{byte(ServiceIntentionSnapshot)})
 		if err := encoder.Encode(intention); err != nil {
+			return err
+		}
+	}
+
+	linkCA, err := s.snap.MTLSLinkCA(ws)
+	if err != nil {
+		return err
+	}
+	if linkCA != nil {
+		sink.Write([]byte{byte(MTLSLinkCASnapshot)})
+		if err := encoder.Encode(linkCA); err != nil {
 			return err
 		}
 	}

@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -292,6 +293,132 @@ func (m *MTLS) ActivateCA(args *structs.MTLSActivateRequest, reply *structs.MTLS
 	reply.RootID = root.ID
 	reply.Index = index
 	return nil
+}
+
+// LinkCARequest generates a new key pair for the link CA of the region on
+// the leader and returns its CSR for the link trust domain of the region. The
+// key stays in the state, encrypted; it replaces a pending one, and an
+// installed intermediate keeps signing until the new one is installed. It
+// requires operator write.
+func (m *MTLS) LinkCARequest(args *structs.MTLSLinkCACSRRequest, reply *structs.MTLSLinkCACSRResponse) (retErr error) {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.LinkCARequest", args, args, reply); done {
+		return err
+	}
+	defer m.srv.auditCall("MTLS.LinkCARequest", args).done(&retErr)
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "link_ca_request"}, time.Now())
+
+	if err := m.allowLinkCAChange(args); err != nil {
+		return err
+	}
+	csr, index, err := m.srv.mtls.linkRequest()
+	if err != nil {
+		return linkCAError(err)
+	}
+	reply.CSR = csr
+	reply.Index = index
+	return nil
+}
+
+// LinkCAInstall installs the intermediate of the pending request of the
+// link CA: it must carry the pending key, chain to the given link root and
+// carry the name constraint of the region. The installed intermediate again
+// changes nothing. It requires operator write.
+func (m *MTLS) LinkCAInstall(args *structs.MTLSLinkCAInstallRequest, reply *structs.GenericResponse) (retErr error) {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.LinkCAInstall", args, args, reply); done {
+		return err
+	}
+	defer m.srv.auditCall("MTLS.LinkCAInstall", args).done(&retErr)
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "link_ca_install"}, time.Now())
+
+	if err := m.allowLinkCAChange(args); err != nil {
+		return err
+	}
+	index, err := m.srv.mtls.linkInstall(args.CertPEM, args.RootPEM)
+	if err != nil {
+		return linkCAError(err)
+	}
+	reply.Index = index
+	return nil
+}
+
+// LinkCAStatus returns the status of the link CA of the region: the
+// installed intermediate, its expiry, the fingerprint of its root and
+// whether a request is pending; never a key. It supports blocking queries
+// and requires operator read.
+func (m *MTLS) LinkCAStatus(args *structs.MTLSLinkCAStatusRequest, reply *structs.MTLSLinkCAStatusResponse) error {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.LinkCAStatus", args, args, reply); done {
+		return err
+	}
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricRead, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "link_ca_status"}, time.Now())
+
+	if aclObj, err := m.srv.ResolveACL(args); err != nil {
+		return err
+	} else if m.srv.config.ACLEnabled && (aclObj == nil || !aclObj.AllowOperatorRead()) {
+		return structs.ErrPermissionDenied
+	}
+
+	region := m.srv.Region()
+	opts := blockingOptions{
+		queryOpts: &args.QueryOptions,
+		queryMeta: &reply.QueryMeta,
+		run: func(ws memdb.WatchSet, store *state.StateStore) error {
+			linkCA, err := store.MTLSLinkCA(ws)
+			if err != nil {
+				return err
+			}
+			fillMTLSLinkCAStatus(reply, region, linkCA)
+			index, err := store.Index(state.TableMTLSLinkCA)
+			if err != nil {
+				return err
+			}
+			reply.Index = max(1, index)
+			m.srv.setQueryMeta(&reply.QueryMeta)
+			return nil
+		}}
+	return m.srv.blockingRPC(&opts)
+}
+
+// allowLinkCAChange checks that the caller may change the link CA of the
+// region: operator write is required (a client node's secret resolves to no
+// ACL object and is not enough), and native mTLS must be enabled.
+func (m *MTLS) allowLinkCAChange(args structs.RequestWithIdentity) error {
+	if aclObj, err := m.srv.ResolveACL(args); err != nil {
+		return err
+	} else if m.srv.config.ACLEnabled && (aclObj == nil || !aclObj.AllowOperatorWrite()) {
+		return structs.ErrPermissionDenied
+	}
+	if !m.srv.mtlsConfig().IsEnabled() {
+		return structs.NewErrRPCCodedf(http.StatusBadRequest, "native mTLS is disabled in the server configuration")
+	}
+	return nil
+}
+
+// linkCAError gives the errors of a change of the link CA the code the
+// caller acts on: 503 while the keyring is not ready (try later), 409 when
+// the link CA changed under the change (try again).
+func linkCAError(err error) error {
+	switch {
+	case errors.Is(err, errMTLSNotReady):
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "%v", err)
+	case errors.Is(err, structs.ErrMTLSLinkCAChanged):
+		return structs.NewErrRPCCodedf(http.StatusConflict, "%v", err)
+	}
+	return err
 }
 
 // allowCAChange checks that the caller may change the CA of the region: a

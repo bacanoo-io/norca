@@ -469,6 +469,8 @@ func (n *nomadFSM) apply(log *raft.Log) interface{} {
 		return n.applyNodeResync(msgType, buf[1:], log.Index)
 	case structs.RiggerOperationWriteRequestType:
 		return n.applyRiggerOperationWrite(msgType, buf[1:], log.Index)
+	case structs.MTLSLinkCAUpsertRequestType, structs.MTLSLinkCAInstallRequestType:
+		return n.applyMTLSLinkCAUpsert(msgType, buf[1:], log.Index)
 	}
 
 	// Check enterprise only message types.
@@ -2123,7 +2125,7 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 				return err
 			}
 
-		case MTLSRootSnapshot, ServiceIntentionSnapshot:
+		case MTLSRootSnapshot, ServiceIntentionSnapshot, MTLSLinkCASnapshot:
 			if err := restoreMTLSSnapshot(snapType, restore, dec); err != nil {
 				return err
 			}

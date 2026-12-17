@@ -15,4 +15,12 @@ func init() {
 	topicPolicies[structs.TopicMTLSRoot] = topicPolicy{
 		allowSubscribe: func(*acl.ACL, string, []string) bool { return true },
 	}
+
+	// The link CA of the region is for those who may read its status
+	// (operator read). Its events carry no key either.
+	topicPolicies[structs.TopicMTLSLinkCA] = topicPolicy{
+		allowSubscribe: func(aclObj *acl.ACL, _ string, _ []string) bool {
+			return aclObj.AllowOperatorRead()
+		},
+	}
 }

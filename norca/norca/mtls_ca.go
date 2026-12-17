@@ -72,6 +72,10 @@ type mtlsCA struct {
 	// lock serializes changes of the CA (leader loop and rotation RPC).
 	lock sync.Mutex
 
+	// linkLock serializes changes of the link CA (request, install and the
+	// maintenance of the leader loop).
+	linkLock sync.Mutex
+
 	signersLock sync.Mutex
 	signers     map[string]*mtlsSigner
 }
@@ -442,6 +446,16 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 					s.mtls.logger.Debug("certificate authority not ready", "error", err)
 				} else {
 					s.mtls.logger.Warn("certificate authority maintenance failed", "error", err)
+				}
+			}
+			// The link CA of region links: the gauge and the warning of its
+			// expiry, and its keys after a rotation of the root key.
+			if err := s.mtls.maintainLinkCA(time.Now()); err != nil {
+				interval = min(interval, mtlsCARetryInterval)
+				if errors.Is(err, errMTLSNotReady) {
+					s.mtls.logger.Debug("link CA not ready", "error", err)
+				} else {
+					s.mtls.logger.Warn("link CA maintenance failed", "error", err)
 				}
 			}
 		}

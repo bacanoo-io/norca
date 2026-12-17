@@ -40,6 +40,12 @@ const (
 	// the trust bundle of the region; the payload is an MTLSRootEvent.
 	TopicMTLSRoot Topic = "MTLSRoot"
 
+	// TopicMTLSLinkCA is the event stream topic of the changes of the link
+	// CA of the region; the payload is an MTLSLinkCAEvent. The event types
+	// are MTLSLinkCARequested, MTLSLinkCAInstalled and MTLSLinkCAUpdated
+	// (the keys encrypted with another keyring root key).
+	TopicMTLSLinkCA Topic = "MTLSLinkCA"
+
 	// ServiceIntentionActionAllow and ServiceIntentionActionDeny are the
 	// actions of a service intention.
 	ServiceIntentionActionAllow = "allow"
@@ -226,6 +232,82 @@ func (m *MTLS) changeCA(path string, w *WriteOptions) (*MTLSRotateResponse, erro
 		return nil, err
 	}
 	resp.WriteMeta = *wm
+	return &resp, nil
+}
+
+// MTLSLinkCAStatus is the status of the link CA of a region, the
+// intermediate of region links. It never carries a key.
+type MTLSLinkCAStatus struct {
+	// TrustDomain is the link trust domain of the region,
+	// <lowered region>.link; empty if the region name can't have one.
+	TrustDomain string
+
+	// Installed reports whether an intermediate is installed; NotAfter is
+	// the end of its validity and RootFingerprint the SHA-256 fingerprint
+	// of the link root it chains to.
+	Installed       bool
+	NotAfter        time.Time
+	RootFingerprint string
+
+	// Pending reports whether a request waits for its intermediate.
+	Pending bool
+}
+
+// MTLSLinkCA is the link CA of a region as its events show it: the pending
+// request and the installed intermediate, without keys.
+type MTLSLinkCA struct {
+	TrustDomain     string
+	PendingCSR      string
+	CertPEM         string
+	RootPEM         string
+	RootFingerprint string
+	NotAfter        time.Time
+	CreateIndex     uint64
+	ModifyIndex     uint64
+}
+
+// MTLSLinkCAEvent is the payload of MTLSLinkCA events.
+type MTLSLinkCAEvent struct {
+	LinkCA *MTLSLinkCA
+}
+
+// mtlsLinkCAInstall is the body of an install of the link CA.
+type mtlsLinkCAInstall struct {
+	CertPEM string
+	RootPEM string
+}
+
+// LinkCARequest has the leader of the region generate a new key pair for the
+// link CA and returns its CSR in PEM, for the link root to sign. The key
+// never leaves the region. A pending request is replaced; an installed
+// intermediate keeps signing until the new one is installed. It requires
+// operator write.
+func (m *MTLS) LinkCARequest(q *WriteOptions) (csrPEM string, err error) {
+	var resp struct{ CSR string }
+	if _, err := m.client.put("/v1/mtls/link-ca/request", nil, &resp, q); err != nil {
+		return "", err
+	}
+	return resp.CSR, nil
+}
+
+// LinkCAInstall installs the link CA intermediate of the pending request,
+// signed by the link root rootPEM, both in PEM. The servers check that it
+// carries the pending key, chains to the root and carries the name
+// constraint of the region. Installing the installed intermediate again
+// changes nothing. It requires operator write.
+func (m *MTLS) LinkCAInstall(certPEM, rootPEM string, q *WriteOptions) error {
+	body := &mtlsLinkCAInstall{CertPEM: certPEM, RootPEM: rootPEM}
+	_, err := m.client.put("/v1/mtls/link-ca", body, nil, q)
+	return err
+}
+
+// LinkCAStatus returns the status of the link CA of the region. It requires
+// operator read.
+func (m *MTLS) LinkCAStatus(q *QueryOptions) (*MTLSLinkCAStatus, error) {
+	var resp MTLSLinkCAStatus
+	if _, err := m.client.query("/v1/mtls/link-ca/status", &resp, q); err != nil {
+		return nil, err
+	}
 	return &resp, nil
 }
 

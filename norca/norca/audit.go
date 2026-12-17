@@ -172,6 +172,9 @@ var auditOperations = map[string]auditOperation{
 	"MTLS.ActivateCA": {params: auditParams(func(a *structs.MTLSActivateRequest) []any {
 		return []any{"root_id", a.RootID}
 	})},
+	// The link CA: the record of an install carries no certificate.
+	"MTLS.LinkCARequest": noAuditParams,
+	"MTLS.LinkCAInstall": noAuditParams,
 
 	// Nodes.
 	"Node.UpdateDrain": {params: auditParams(func(a *structs.NodeUpdateDrainRequest) []any {

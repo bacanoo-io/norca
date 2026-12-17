@@ -193,6 +193,111 @@ func TestStateStore_MTLSRootEvents(t *testing.T) {
 	}
 }
 
+// TestStateStore_MTLSLinkCA checks the one row of the link CA: a write must
+// name the index of the row it read (0 for none), the row keeps its create
+// index, and the keyring root key that encrypts its keys counts as in use.
+func TestStateStore_MTLSLinkCA(t *testing.T) {
+	ci.Parallel(t)
+	store := testStateStore(t)
+
+	got, err := store.MTLSLinkCA(nil)
+	must.NoError(t, err)
+	must.Nil(t, got)
+
+	pending := &structs.MTLSLinkCA{TrustDomain: "global.link", PendingCSR: "csr-1",
+		PendingKey: []byte("encrypted-1"), KeyID: "key-1"}
+	must.NoError(t, store.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 10, pending, 0))
+	got, err = store.MTLSLinkCA(nil)
+	must.NoError(t, err)
+	must.Eq(t, "csr-1", got.PendingCSR)
+	must.Eq(t, uint64(10), got.CreateIndex)
+	must.Eq(t, uint64(10), got.ModifyIndex)
+	index, err := store.Index(TableMTLSLinkCA)
+	must.NoError(t, err)
+	must.Eq(t, uint64(10), index)
+
+	// A write that read no row, or an older one, is refused: the row
+	// changed since.
+	err = store.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 11, pending, 0)
+	must.ErrorIs(t, err, structs.ErrMTLSLinkCAChanged)
+	err = store.UpsertMTLSLinkCA(structs.MTLSLinkCAInstallRequestType, 11, pending, 9)
+	must.ErrorIs(t, err, structs.ErrMTLSLinkCAChanged)
+
+	installed := got.Copy()
+	installed.PendingCSR, installed.PendingKey = "", nil
+	installed.CertPEM, installed.SigningKey = "cert", []byte("encrypted-1")
+	must.NoError(t, store.UpsertMTLSLinkCA(structs.MTLSLinkCAInstallRequestType, 12, installed, 10))
+	got, err = store.MTLSLinkCA(nil)
+	must.NoError(t, err)
+	must.Eq(t, "cert", got.CertPEM)
+	must.Eq(t, uint64(10), got.CreateIndex)
+	must.Eq(t, uint64(12), got.ModifyIndex)
+
+	// The root key that encrypts the keys of the link CA is in use.
+	uses, err := store.RootKeyMetaUses("key-1")
+	must.NoError(t, err)
+	must.Eq(t, 1, uses.MTLSLinkCA)
+	must.True(t, uses.InUse())
+	inUse, err := store.IsRootKeyMetaInUse("key-1")
+	must.NoError(t, err)
+	must.True(t, inUse)
+	inUse, err = store.IsRootKeyMetaInUse("key-2")
+	must.NoError(t, err)
+	must.False(t, inUse)
+}
+
+// TestStateStore_MTLSLinkCAEvents checks the events of the link CA: a
+// request, an install and a re-encryption of the keys each publish one event
+// of their type on the MTLSLinkCA topic, and no event carries a key.
+func TestStateStore_MTLSLinkCAEvents(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+
+	pending := &structs.MTLSLinkCA{TrustDomain: "global.link", PendingCSR: "csr-1",
+		PendingKey: []byte("secret-key-1"), KeyID: "key-id-1"}
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 100, pending, 0))
+
+	installed := pending.Copy()
+	installed.PendingCSR, installed.PendingKey = "", nil
+	installed.CertPEM, installed.SigningKey = "cert-1", []byte("secret-key-1")
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAInstallRequestType, 101, installed, 100))
+
+	rewrapped := installed.Copy()
+	rewrapped.SigningKey, rewrapped.KeyID = []byte("secret-key-2"), "key-id-2"
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 102, rewrapped, 101))
+
+	renewal := rewrapped.Copy()
+	renewal.PendingCSR, renewal.PendingKey = "csr-2", []byte("secret-key-3")
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 103, renewal, 102))
+
+	events := eventsFrom(t, s, "*", 100, 4)
+	for index, want := range map[uint64]string{
+		100: structs.TypeMTLSLinkCARequested,
+		101: structs.TypeMTLSLinkCAInstalled,
+		102: structs.TypeMTLSLinkCAUpdated,
+		103: structs.TypeMTLSLinkCARequested,
+	} {
+		at := eventsAt(events, index)
+		must.Len(t, 1, at, must.Sprintf("index %d", index))
+		must.Eq(t, structs.TopicMTLSLinkCA, at[0].Topic)
+		must.Eq(t, want, at[0].Type, must.Sprintf("index %d", index))
+		must.Eq(t, "global.link", at[0].Key)
+		payload := at[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA
+		must.Nil(t, payload.PendingKey)
+		must.Nil(t, payload.SigningKey)
+		must.Eq(t, "", payload.KeyID)
+	}
+	must.Eq(t, "cert-1", eventsAt(events, 101)[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA.CertPEM)
+	must.Eq(t, "csr-2", eventsAt(events, 103)[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA.PendingCSR)
+	for _, e := range events {
+		mustNotContain(t, e, "secret-key", "key-id",
+			base64.StdEncoding.EncodeToString([]byte("secret-key-1")),
+			base64.StdEncoding.EncodeToString([]byte("secret-key-2")),
+			base64.StdEncoding.EncodeToString([]byte("secret-key-3")))
+	}
+}
+
 // TestStateStore_MTLSRootEventsACL checks the MTLSRoot topic through the
 // event broker of the state store, with the ACL check of a real
 // subscription: a token that is not a management token (namespace read) may
