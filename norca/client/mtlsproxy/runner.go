@@ -82,9 +82,9 @@ type RunnerConfig struct {
 
 // Runner keeps the Envoy configuration of a sidecar up to date: it follows
 // the trust bundle and certificate files, the intentions of the namespace
-// (blocking queries) and the instances of the upstream services (the catalog
-// cache of the client discovery package), renders the configuration once
-// per interval and writes the files that changed.
+// (an IntentionWatcher) and the instances of the upstream services (the
+// catalog cache of the client discovery package), renders the configuration
+// once per interval and writes the files that changed.
 type Runner struct {
 	cfg    RunnerConfig
 	logger hclog.Logger
@@ -95,14 +95,14 @@ type Runner struct {
 	wg     sync.WaitGroup
 	notify chan struct{}
 
+	// intentions follows the intentions of the namespace of the sidecar.
+	intentions *IntentionWatcher
+
 	lock sync.Mutex
 	// upstreams are the upstreams of the sidecar: those of cfg.Sidecar,
 	// replaced by SetUpstreams.
-	upstreams  []Upstream
-	intentions []*structs.ServiceIntention
-	intIndex   uint64
-	intReady   chan struct{}
-	endpoints  map[discovery.Key][]Endpoint
+	upstreams []Upstream
+	endpoints map[discovery.Key][]Endpoint
 
 	identity    *Identity
 	identityRaw [3][]byte
@@ -121,11 +121,18 @@ func NewRunner(cfg RunnerConfig) *Runner {
 		ctx:       ctx,
 		cancel:    cancel,
 		notify:    make(chan struct{}, 1),
-		intReady:  make(chan struct{}),
 		endpoints: make(map[discovery.Key][]Endpoint),
 	}
 	if cfg.Sidecar != nil {
 		r.upstreams = slices.Clone(cfg.Sidecar.Upstreams)
+		r.intentions = NewIntentionWatcher(IntentionWatcherConfig{
+			Logger:     r.logger,
+			RPC:        cfg.RPC,
+			NodeSecret: cfg.NodeSecret,
+			Region:     cfg.Region,
+			Namespace:  cfg.Sidecar.Namespace,
+			OnChange:   r.wake,
+		})
 	}
 	r.cache = discovery.NewCache(cfg.Logger, cfg.RPC, cfg.CatalogToken)
 	return r
@@ -152,12 +159,12 @@ func (r *Runner) Start(ctx context.Context) error {
 	}
 	// The watch ends with the blocking query running when the runner is
 	// stopped; Stop doesn't wait for it.
-	go r.watchIntentions()
+	go r.intentions.Run(r.ctx)
 
 	waitCtx, cancel := context.WithTimeout(ctx, initialWait)
 	defer cancel()
 	select {
-	case <-r.intReady:
+	case <-r.intentions.Ready():
 	case <-waitCtx.Done():
 		r.logger.Warn("intentions not available yet, denying all inbound connections until they are")
 	}
@@ -224,8 +231,8 @@ func (r *Runner) render(ctx context.Context) error {
 		return err
 	}
 	s := *r.cfg.Sidecar
+	s.Intentions, _ = r.intentions.Intentions()
 	r.lock.Lock()
-	s.Intentions = r.intentions
 	upstreams := r.upstreams
 	r.lock.Unlock()
 	s.Upstreams = make([]Upstream, len(upstreams))
@@ -302,57 +309,4 @@ func (r *Runner) readIdentity() (*Identity, error) {
 	r.identity = &Identity{CertPEM: raw[0], KeyPEM: raw[1], Bundles: bundles}
 	r.identityRaw = raw
 	return r.identity, nil
-}
-
-// watchIntentions follows the intentions of the namespace of the sidecar.
-func (r *Runner) watchIntentions() {
-	ready := false
-	backoff := retryMin
-	for r.ctx.Err() == nil {
-		r.lock.Lock()
-		index := r.intIndex
-		r.lock.Unlock()
-
-		args := &structs.ServiceIntentionListRequest{QueryOptions: structs.QueryOptions{
-			Region:        r.cfg.Region,
-			Namespace:     r.cfg.Sidecar.Namespace,
-			AuthToken:     r.cfg.NodeSecret(),
-			AllowStale:    true,
-			MinQueryIndex: index,
-			MaxQueryTime:  blockingWait,
-		}}
-		var reply structs.ServiceIntentionListResponse
-		if err := r.cfg.RPC("ServiceIntention.List", args, &reply); err != nil {
-			if r.ctx.Err() != nil {
-				return
-			}
-			r.logger.Debug("failed to read the service intentions", "error", err)
-			select {
-			case <-r.ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(2*backoff, retryMax)
-			continue
-		}
-		backoff = retryMin
-
-		r.lock.Lock()
-		changed := reply.Index != r.intIndex || !ready
-		if reply.Index < r.intIndex {
-			// the servers were restored to an older state
-			r.intIndex = 0
-		} else {
-			r.intIndex = reply.Index
-		}
-		r.intentions = reply.Intentions
-		r.lock.Unlock()
-		if !ready {
-			ready = true
-			close(r.intReady)
-		}
-		if changed {
-			r.wake()
-		}
-	}
 }
