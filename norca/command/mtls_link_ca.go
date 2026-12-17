@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -160,6 +161,13 @@ func (c *MTLSLinkCACreateRootCommand) Run(args []string) int {
 		c.Ui.Error(fmt.Sprintf("Error writing the root certificate: %s", err))
 		return 1
 	}
+	// The entries of the two files are durable only once the directory is.
+	if err := syncDir(outDir); err != nil {
+		_ = os.Remove(certPath)
+		_ = os.Remove(keyPath)
+		c.Ui.Error(fmt.Sprintf("Error syncing %s: %s", outDir, err))
+		return 1
+	}
 	c.Ui.Output("==> Link root certificate saved to: " + certPath)
 	c.Ui.Output("==> Link root key saved to: " + keyPath)
 	c.Ui.Output("==> Link root fingerprint (SHA-256): " + fingerprint)
@@ -167,13 +175,16 @@ func (c *MTLSLinkCACreateRootCommand) Run(args []string) int {
 }
 
 // writeNewFile writes data to a file that must not exist yet, with the given
-// permissions. A file it could not finish is removed.
+// permissions, and syncs it to disk. A file it could not finish is removed.
 func writeNewFile(path string, data []byte, perm os.FileMode) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
 	}
 	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -182,6 +193,27 @@ func writeNewFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return nil
+}
+
+// syncDir syncs a directory, so the files created in it survive a crash.
+// Go can't sync a directory on Windows (the handle it opens is read-only):
+// there the error is ignored.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		return err
+	}
+	err = d.Sync()
+	if closeErr := d.Close(); err == nil {
+		err = closeErr
+	}
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	return err
 }
 
 // MTLSLinkCASignCommand signs the link intermediate of a region.

@@ -40,6 +40,11 @@ func TestTrustDomain(t *testing.T) {
 		{name: "trailing dash", region: "us-", errSubstr: `"-"`},
 		{name: "empty", region: "", errSubstr: "empty"},
 		{name: "non ascii letter", region: "zürich", errSubstr: `"ü"`},
+		// Unicode letters that lower to ASCII would give two regions one trust
+		// domain: the Kelvin sign lowers to "k", "İ" to "i" and a dot.
+		{name: "kelvin sign", region: "Kansas", errSubstr: "\"K\""},
+		{name: "dotted capital i", region: "İstanbul", errSubstr: `"İ"`},
+		{name: "invalid utf-8", region: "us\xffeast", errSubstr: "not allowed"},
 		{name: "too long", region: strings.Repeat("a", 64), errSubstr: "63"},
 	}
 	for _, tc := range cases {
@@ -284,8 +289,12 @@ func TestSignIntermediate_RootWithoutPathLength(t *testing.T) {
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
 	_, csrPEM := newCSR(t, "us-east.link")
-	if _, err := linkca.SignIntermediate(csrPEM, certPEM, keyPEM, "us-east", now); err == nil {
+	_, err = linkca.SignIntermediate(csrPEM, certPEM, keyPEM, "us-east", now)
+	if err == nil {
 		t.Fatal("a root with a path length of 0 signed an intermediate")
+	}
+	if !strings.Contains(err.Error(), "path length constraint of 0") {
+		t.Fatalf("error %q does not name the path length", err)
 	}
 }
 
@@ -344,7 +353,9 @@ func TestCheckIntermediate(t *testing.T) {
 	}
 }
 
-func TestCheckIntermediate_ExtraConstraint(t *testing.T) {
+// TestCheckIntermediate_Shape checks intermediates made by other tooling:
+// each case changes one field of an otherwise good intermediate.
+func TestCheckIntermediate_Shape(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	ca := newTestRoot(t, now)
@@ -352,27 +363,58 @@ func TestCheckIntermediate_ExtraConstraint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// An intermediate signed by other tooling that also permits a DNS domain.
-	tmpl := &x509.Certificate{
-		SerialNumber:                big.NewInt(7),
-		Subject:                     pkix.Name{CommonName: "wide"},
-		NotBefore:                   now.Add(-time.Hour),
-		NotAfter:                    now.Add(time.Hour),
-		KeyUsage:                    x509.KeyUsageCertSign,
-		BasicConstraintsValid:       true,
-		IsCA:                        true,
-		MaxPathLenZero:              true,
-		PermittedURIDomains:         []string{"us-east.link"},
-		PermittedDNSDomains:         []string{"example.com"},
-		PermittedDNSDomainsCritical: true,
+	good := func() *x509.Certificate {
+		return &x509.Certificate{
+			SerialNumber:                big.NewInt(7),
+			Subject:                     pkix.Name{CommonName: "other tooling"},
+			NotBefore:                   now.Add(-time.Hour),
+			NotAfter:                    now.Add(time.Hour),
+			KeyUsage:                    x509.KeyUsageCertSign,
+			BasicConstraintsValid:       true,
+			IsCA:                        true,
+			MaxPathLenZero:              true,
+			PermittedURIDomains:         []string{"us-east.link"},
+			PermittedDNSDomainsCritical: true,
+		}
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, interKey.Public(), ca.key)
-	if err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		name      string
+		change    func(*x509.Certificate)
+		errSubstr string
+	}{
+		{name: "good", change: func(*x509.Certificate) {}},
+		{name: "extra dns constraint", change: func(c *x509.Certificate) { c.PermittedDNSDomains = []string{"example.com"} }, errSubstr: "other constraints"},
+		{name: "extra exclusion", change: func(c *x509.Certificate) { c.ExcludedURIDomains = []string{"x.us-east.link"} }, errSubstr: "other constraints"},
+		{name: "constraint not critical", change: func(c *x509.Certificate) { c.PermittedDNSDomainsCritical = false }, errSubstr: "not critical"},
+		{name: "no path length constraint", change: func(c *x509.Certificate) { c.MaxPathLenZero = false }, errSubstr: "path length constraint of 0"},
+		{name: "path length 1", change: func(c *x509.Certificate) { c.MaxPathLen, c.MaxPathLenZero = 1, false }, errSubstr: "path length constraint of 0"},
+		{name: "not a ca", change: func(c *x509.Certificate) { c.IsCA, c.MaxPathLenZero = false, false }, errSubstr: "not a CA"},
+		{name: "no certSign", change: func(c *x509.Certificate) { c.KeyUsage = x509.KeyUsageDigitalSignature }, errSubstr: "certSign"},
 	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	if err := linkca.CheckIntermediate(certPEM, ca.certPEM, "us-east", interKey.Public()); err == nil {
-		t.Fatal("an intermediate with an extra DNS constraint was accepted")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpl := good()
+			tc.change(tmpl)
+			der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.cert, interKey.Public(), ca.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+			err = linkca.CheckIntermediate(certPEM, ca.certPEM, "us-east", interKey.Public())
+			if tc.errSubstr == "" {
+				if err != nil {
+					t.Fatalf("CheckIntermediate refused a good intermediate: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("CheckIntermediate accepted it, want an error")
+			}
+			if !strings.Contains(err.Error(), tc.errSubstr) {
+				t.Fatalf("error %q does not contain %q", err, tc.errSubstr)
+			}
+		})
 	}
 }
 

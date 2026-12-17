@@ -62,19 +62,22 @@ const (
 // The lowered name must be one DNS label of letters, digits and "-" that
 // neither starts nor ends with "-": Envoy refuses a "_" in a name under a
 // name constraint, and a "." would put one region's domain under another's
-// ("west.link" constrains "eu.west.link" too). The error names the character
-// or the rule that refuses the region.
+// ("west.link" constrains "eu.west.link" too). Only ASCII is allowed, and it
+// is checked before lowering: some other letters lower to ASCII (the Kelvin
+// sign to "k", "İ" to "i"), which would give two regions one trust domain.
+// The error names the character or the rule that refuses the region.
 func TrustDomain(region string) (string, error) {
-	label := strings.ToLower(region)
-	if label == "" {
+	if region == "" {
 		return "", errors.New("the region name is empty: a link trust domain needs one DNS label of letters, digits and \"-\"")
 	}
-	for _, r := range label {
-		if !isLabelRune(r) {
+	for _, r := range region {
+		if !isLabelRune(r) && (r < 'A' || r > 'Z') {
 			return "", fmt.Errorf("region %q: %q is not allowed in a link trust domain, the region name must be one DNS label of letters, digits and \"-\"",
 				region, string(r))
 		}
 	}
+	// Only ASCII is left, which lowers byte for byte.
+	label := strings.ToLower(region)
 	if strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") {
 		return "", fmt.Errorf("region %q: a link trust domain can't start or end with %q", region, "-")
 	}
@@ -223,6 +226,11 @@ func CheckIntermediate(certPEM, rootPEM []byte, region string, pub crypto.Public
 	}
 	if !cert.BasicConstraintsValid || !cert.IsCA {
 		return errors.New("the intermediate is not a CA certificate")
+	}
+	// Go's Verify ignores the key usage, Envoy (BoringSSL) refuses every
+	// leaf of a CA without certSign.
+	if cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return errors.New("the intermediate may not sign certificates (no certSign key usage)")
 	}
 	if cert.MaxPathLen != 0 || !cert.MaxPathLenZero {
 		return errors.New("the intermediate must have a path length constraint of 0: it signs no CA below it")
