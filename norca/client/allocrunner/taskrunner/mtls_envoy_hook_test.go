@@ -22,6 +22,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 func TestResolveMTLSEnvoyConfig(t *testing.T) {
@@ -302,6 +303,125 @@ func TestMTLSEnvoyHook_Update_Upstreams(t *testing.T) {
 	fake.lock.Lock()
 	must.Len(t, 2, fake.upstreams)
 	fake.lock.Unlock()
+}
+
+// blockingMeshServer holds the intention reads until release is closed, like
+// servers that are slow to answer while a sidecar starts.
+type blockingMeshServer struct {
+	*fakeMeshServer
+	reading     chan struct{} // closed when the first intention read arrives
+	readingOnce sync.Once
+	release     chan struct{}
+}
+
+func (f *blockingMeshServer) RPC(method string, args, reply any) error {
+	if method == "ServiceIntention.List" {
+		f.readingOnce.Do(func() { close(f.reading) })
+		<-f.release
+	}
+	return f.fakeMeshServer.RPC(method, args, reply)
+}
+
+// TestMTLSEnvoyHook_Update_DuringStart checks that Update does not wait for
+// a prestart that waits for the servers (the update hooks of a task run one
+// after the other), and that the update still reaches the sidecar once it
+// runs.
+func TestMTLSEnvoyHook_Update_DuringStart(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Networks = structs.Networks{{Mode: "bridge"}}
+	tg.Services = []*structs.Service{{
+		Name: "api", PortLabel: "8080", Provider: structs.ServiceProviderNomad,
+		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeSidecar, Upstreams: []*structs.ServiceMTLSUpstream{
+			{Name: "db", Service: "postgres", LocalPort: 5432},
+		}},
+	}}
+	proxy := &structs.Task{
+		Name:   "mtls-proxy-api",
+		Kind:   structs.NewTaskKind(structs.MTLSProxyPrefix, "api"),
+		Driver: "docker",
+		Config: map[string]interface{}{"image": "${meta." + structs.MTLSEnvoyImageMeta + "}"},
+	}
+	tg.Tasks = append(tg.Tasks, proxy)
+	alloc.AllocatedResources.Shared.Ports = structs.AllocatedPorts{
+		{Label: structs.MTLSProxyPortLabel("api"), Value: 25000, To: -1, HostIP: "10.0.0.1"},
+	}
+	alloc.SignedIdentities = map[string]string{proxy.Name: "jwt"}
+
+	rpc := &blockingMeshServer{
+		fakeMeshServer: &fakeMeshServer{newFakeMTLSServer(t, time.Hour)},
+		reading:        make(chan struct{}),
+		release:        make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(rpc.release) }) }
+	defer release()
+
+	secrets := t.TempDir()
+	req := &interfaces.TaskPrestartRequest{
+		Task:    proxy,
+		TaskDir: &allocdir.TaskDir{SecretsDir: secrets},
+		TaskEnv: &taskenv.TaskEnv{EnvMap: map[string]string{taskenv.SecretsDir: "/secrets"}},
+	}
+	certHook := newMTLSHook(&mtlsHookConfig{alloc: alloc, task: proxy, rpc: rpc, region: "global",
+		nodeKey: "node-secret", events: &mockEmitter{}, logger: testlog.HCLogger(t)})
+	must.NoError(t, certHook.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer certHook.Stop(context.Background(), nil, nil)
+
+	h := newMTLSEnvoyHook(&mtlsEnvoyHookConfig{
+		alloc: alloc, task: proxy, rpc: rpc, region: "global",
+		nodeSecret:   func() string { return "node-secret" },
+		catalogToken: func() string { return "node-secret" },
+		logger:       testlog.HCLogger(t),
+	})
+	defer h.Stop(context.Background(), nil, nil)
+	prestarted := make(chan error, 1)
+	go func() {
+		prestarted <- h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{})
+	}()
+	select {
+	case <-rpc.reading:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sidecar did not read the intentions")
+	}
+
+	// the prestart waits for the intentions: an update returns at once
+	updated := alloc.Copy()
+	updated.Job = alloc.Job.Copy()
+	service := updated.Job.TaskGroups[0].Services[0]
+	service.MTLS.Upstreams = append(service.MTLS.Upstreams,
+		&structs.ServiceMTLSUpstream{Name: "cache", Service: "redis", LocalPort: 6379})
+	updatedCh := make(chan error, 1)
+	go func() {
+		updatedCh <- h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: updated}, &interfaces.TaskUpdateResponse{})
+	}()
+	select {
+	case err := <-updatedCh:
+		must.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Update waited for the prestart")
+	}
+
+	release()
+	select {
+	case err := <-prestarted:
+		must.NoError(t, err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("the prestart did not return")
+	}
+
+	// the sidecar renders the upstream of the update
+	ldsPath := filepath.Join(secrets, mtlsEnvoyDir, "lds.json")
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			b, err := os.ReadFile(ldsPath)
+			return err == nil && strings.Contains(string(b), `"port_value": 6379`)
+		}),
+		wait.Timeout(5*time.Second),
+		wait.Gap(20*time.Millisecond),
+	), must.Sprint("the listener of the new upstream is missing"))
 }
 
 // TestMTLSEnvoyHook_NumericAppPort checks the sidecars of a group whose

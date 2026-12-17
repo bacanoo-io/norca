@@ -41,7 +41,7 @@ type mtlsEnvoyHook struct {
 	logger       log.Logger
 
 	// lock guards alloc and runner: Update runs concurrently with the
-	// other hooks.
+	// other hooks. It is not held while the runner waits for the servers.
 	lock   sync.Mutex
 	runner mtlsSidecarRunner
 }
@@ -83,16 +83,46 @@ func (*mtlsEnvoyHook) Name() string {
 func (h *mtlsEnvoyHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, _ *interfaces.TaskPrestartResponse) error {
 	resolveMTLSEnvoyConfig(req.Task.Config, req.TaskEnv.NodeAttrs)
 
+	runner, alloc, err := h.newRunner(req)
+	if err != nil || runner == nil {
+		return err
+	}
+
+	// Start waits for the servers, without the lock: an update must not
+	// wait for them (the update hooks of a task run one after the other).
+	// The task runner never runs Stop or Shutdown during a prestart.
+	if err := runner.Start(ctx); err != nil {
+		return structs.NewRecoverableError(fmt.Errorf("failed to write the Envoy configuration: %w", err), true)
+	}
+
+	h.lock.Lock()
+	defer h.lock.Unlock()
+	h.runner = runner
+	if h.alloc != alloc {
+		// an update arrived during the start
+		service, err := h.service()
+		if err != nil {
+			h.logger.Warn("failed to update the upstreams of the sidecar", "error", err)
+			return nil
+		}
+		runner.SetUpstreams(mtlsUpstreams(service, h.alloc.Namespace))
+	}
+	return nil
+}
+
+// newRunner returns the runner of the sidecar, configured from the current
+// allocation, and that allocation; no runner when one runs already (a
+// restarted task: its configuration is kept up to date).
+func (h *mtlsEnvoyHook) newRunner(req *interfaces.TaskPrestartRequest) (*mtlsproxy.Runner, *structs.Allocation, error) {
 	h.lock.Lock()
 	defer h.lock.Unlock()
 	if h.runner != nil {
-		// a restarted task: the configuration is kept up to date already
-		return nil
+		return nil, nil, nil
 	}
 
 	dir := filepath.Join(req.TaskDir.SecretsDir, mtlsEnvoyDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("failed to create the Envoy configuration directory: %w", err)
+		return nil, nil, fmt.Errorf("failed to create the Envoy configuration directory: %w", err)
 	}
 	inTask := filepath.ToSlash(filepath.Join(req.TaskEnv.EnvMap[taskenv.SecretsDir], mtlsEnvoyDir))
 
@@ -106,15 +136,9 @@ func (h *mtlsEnvoyHook) Prestart(ctx context.Context, req *interfaces.TaskPresta
 		Writer:       &mtlsproxy.Writer{Dir: dir, User: h.task.User},
 	}
 	if err := h.configure(&cfg, inTask); err != nil {
-		return structs.NewRecoverableError(err, false)
+		return nil, nil, structs.NewRecoverableError(err, false)
 	}
-
-	runner := mtlsproxy.NewRunner(cfg)
-	if err := runner.Start(ctx); err != nil {
-		return structs.NewRecoverableError(fmt.Errorf("failed to write the Envoy configuration: %w", err), true)
-	}
-	h.runner = runner
-	return nil
+	return mtlsproxy.NewRunner(cfg), h.alloc, nil
 }
 
 // Update passes the upstreams of the service of the task in an updated
@@ -136,7 +160,7 @@ func (h *mtlsEnvoyHook) Update(_ context.Context, req *interfaces.TaskUpdateRequ
 	}
 	service, err := h.service()
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to update the upstreams of the sidecar: %w", err)
 	}
 	h.runner.SetUpstreams(mtlsUpstreams(service, h.alloc.Namespace))
 	return nil
@@ -160,7 +184,7 @@ func (h *mtlsEnvoyHook) service() (*structs.Service, error) {
 // mtlsUpstreams returns the upstreams of a sidecar mode service; an upstream
 // without a namespace is in the namespace of the job.
 func mtlsUpstreams(service *structs.Service, namespace string) []mtlsproxy.Upstream {
-	var out []mtlsproxy.Upstream
+	out := make([]mtlsproxy.Upstream, 0, len(service.MTLS.Upstreams))
 	for _, u := range service.MTLS.Upstreams {
 		if u == nil {
 			continue
