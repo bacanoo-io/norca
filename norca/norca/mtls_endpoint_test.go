@@ -203,7 +203,8 @@ func TestMTLS_SignCertificate_Link(t *testing.T) {
 // TestMTLS_SignCertificate_LinkRefused checks the refusals of link
 // certificates: a group without an mtls service with link (400), a region
 // without an installed link CA (503, which the client retries), an installed
-// intermediate of another trust domain or an expired one (503).
+// intermediate of another trust domain, an expired one or one not valid yet
+// (503).
 func TestMTLS_SignCertificate_LinkRefused(t *testing.T) {
 	ci.Parallel(t)
 	srv := newLinkCATestServer(t, nil)
@@ -245,6 +246,27 @@ func TestMTLS_SignCertificate_LinkRefused(t *testing.T) {
 	code, msg = rpcCode(t, err)
 	must.Eq(t, http.StatusServiceUnavailable, code)
 	must.StrContains(t, msg, "the link CA intermediate of the region expired")
+
+	// The row says the intermediate expired: 503 before the certificate is
+	// even parsed (a broken one here).
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) {
+		row.CertPEM, row.NotAfter = "not a certificate", now.Add(-time.Minute)
+	})
+	_, err = signLink(t, srv, linked, linkedToken)
+	code, msg = rpcCode(t, err)
+	must.Eq(t, http.StatusServiceUnavailable, code)
+	must.StrContains(t, msg, "the link CA intermediate of the region expired")
+
+	// An intermediate not valid yet: 503 that says so.
+	future := root.sign(t, req.CSR, "global", now.Add(48*time.Hour))
+	must.True(t, parsePEMCert(t, string(future)).NotBefore.After(now))
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) {
+		row.CertPEM, row.NotAfter = string(future), parsePEMCert(t, string(future)).NotAfter
+	})
+	_, err = signLink(t, srv, linked, linkedToken)
+	code, msg = rpcCode(t, err)
+	must.Eq(t, http.StatusServiceUnavailable, code)
+	must.StrContains(t, msg, "the link CA intermediate of the region is not valid before")
 
 	// An intermediate of another trust domain (a snapshot of another region
 	// was restored): 503 with the reason.

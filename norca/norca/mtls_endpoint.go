@@ -237,15 +237,29 @@ func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID s
 		}
 		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed: %v", err)
 	}
-	signer, err := m.srv.mtls.linkSigner(linkCA)
+	// The validity is checked before the key is decrypted: the row first,
+	// then the certificate it holds.
+	now := time.Now()
+	if !linkCA.NotAfter.IsZero() && !now.Before(linkCA.NotAfter) {
+		return errLinkCAExpired(linkCA.NotAfter)
+	}
+	caCert, err := parseLinkCACert(linkCA.CertPEM)
+	if err != nil {
+		m.srv.mtls.logger.Error("failed to parse the link CA intermediate", "error", err)
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not available: %v", err)
+	}
+	if now.Before(caCert.NotBefore) {
+		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+			"the link CA intermediate of the region is not valid before %s: check the clocks or install another one",
+			caCert.NotBefore.UTC().Format(time.RFC3339))
+	}
+	if !now.Before(caCert.NotAfter) {
+		return errLinkCAExpired(caCert.NotAfter)
+	}
+	signer, err := m.srv.mtls.linkSigner(linkCA, caCert)
 	if err != nil {
 		m.srv.mtls.logger.Error("failed to load the key of the link CA", "error", err)
 		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not available: %v", err)
-	}
-	if !time.Now().Before(signer.cert.NotAfter) {
-		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
-			"the link CA intermediate of the region expired at %s: request and install a new one",
-			signer.cert.NotAfter.UTC().Format(time.RFC3339))
 	}
 
 	spiffeID := structs.MTLSWorkloadSPIFFEID(trustDomain, namespace, jobID, tg.Name)
@@ -263,6 +277,14 @@ func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID s
 	reply.NotAfter = cert.NotAfter
 	reply.Index = linkCA.ModifyIndex
 	return nil
+}
+
+// errLinkCAExpired is the 503 for a link CA intermediate that expired at
+// notAfter: link certificates wait for a new one.
+func errLinkCAExpired(notAfter time.Time) error {
+	return structs.NewErrRPCCodedf(http.StatusServiceUnavailable,
+		"the link CA intermediate of the region expired at %s: request and install a new one",
+		notAfter.UTC().Format(time.RFC3339))
 }
 
 // mtlsWorkloadJobID returns the job ID of the SPIFFE ID of a job's

@@ -104,11 +104,9 @@ func (m *mtlsCA) openLinkKey(ciphertext []byte, keyID string) ([]byte, error) {
 	return keyDER, nil
 }
 
-// linkSigner returns the installed intermediate of linkCA with its decrypted
-// key, which signs link certificates. The caller checks that the
-// intermediate is installed for the region (mtlsLinkCAInstalledFor).
-func (m *mtlsCA) linkSigner(linkCA *structs.MTLSLinkCA) (*mtlsSigner, error) {
-	block, _ := pem.Decode([]byte(linkCA.CertPEM))
+// parseLinkCACert parses the installed intermediate of the link CA.
+func parseLinkCACert(certPEM string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(certPEM))
 	if block == nil {
 		return nil, errors.New("the installed link CA intermediate is not a PEM certificate")
 	}
@@ -116,6 +114,14 @@ func (m *mtlsCA) linkSigner(linkCA *structs.MTLSLinkCA) (*mtlsSigner, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the installed link CA intermediate is invalid: %w", err)
 	}
+	return cert, nil
+}
+
+// linkSigner returns the installed intermediate cert of linkCA with its
+// decrypted key, which signs link certificates. The caller checks that the
+// intermediate is installed for the region (mtlsLinkCAInstalledFor) and
+// valid, before the key is decrypted.
+func (m *mtlsCA) linkSigner(linkCA *structs.MTLSLinkCA, cert *x509.Certificate) (*mtlsSigner, error) {
 	keyDER, err := m.openLinkKey(linkCA.SigningKey, linkCA.KeyID)
 	if err != nil {
 		return nil, err

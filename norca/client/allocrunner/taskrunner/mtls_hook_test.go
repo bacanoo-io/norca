@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1234,6 +1235,105 @@ func TestMTLSHook_Update_Link(t *testing.T) {
 	must.Nil(t, h.link)
 	h.lock.Unlock()
 	must.Eq(t, 1, rpc.linkSignCount())
+}
+
+// TestMTLSHook_Update_LinkOnly checks an in-place update that sets link on an
+// existing app mode service: the DNS names of the workload certificate stay
+// the same, so the restart comes from the new link certificate alone.
+func TestMTLSHook_Update_LinkOnly(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	link := rpc.installLink()
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, ChangeMode: structs.MTLSChangeModeRestart})
+	noLinkFiles(t, h.dir)
+	names := h.groupNames()
+
+	alloc := h.alloc.Copy()
+	alloc.Job.TaskGroups[0].Services[0].MTLS.Link = true
+	must.Eq(t, names, mtlsAllocDNSNames(alloc, "global"))
+	rpc.setAlloc(alloc)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+
+	waitFor(t, 10*time.Second, func() bool {
+		restarts, _ := lc.actions()
+		return rpc.linkSignCount() == 1 && len(restarts) >= 1
+	})
+	checkLinkFiles(t, h.dir, link)
+	// One restart, for the link certificate and its first link bundle; no
+	// new workload certificate.
+	restarts, signals := lc.actions()
+	must.Eq(t, []string{"mTLS certificate renewed and trust bundle rotated"}, restarts)
+	must.SliceEmpty(t, signals)
+	must.Eq(t, 1, rpc.signCount())
+}
+
+// TestMTLSHook_LinkBundleChange checks that a link certificate renewed under
+// a new link root writes the new link bundle and applies the change mode of
+// a rotated trust bundle; the workload roots don't change.
+func TestMTLSHook_LinkBundleChange(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	rpc.installLink()
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{
+		Mode: structs.MTLSModeApp, Link: true, ChangeMode: structs.MTLSChangeModeRestart})
+
+	link := rpc.installLink()
+	waitFor(t, 15*time.Second, func() bool {
+		restarts, _ := lc.actions()
+		return slices.ContainsFunc(restarts, func(msg string) bool {
+			return strings.Contains(msg, "trust bundle rotated")
+		})
+	})
+	waitFor(t, 5*time.Second, func() bool {
+		b, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCAFile))
+		return err == nil && string(b) == string(link.rootPEM)
+	})
+}
+
+// TestMTLSHook_LinkRemovedWhileWaiting checks that an in-place update that
+// removes the last link service while the prestart waits for the link CA
+// lets the task start without a link certificate instead of failing it: the
+// servers, whose state has the update, refuse the link request with a 400.
+func TestMTLSHook_LinkRemovedWhileWaiting(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	events := &syncEmitter{}
+	h.events = events
+	prestart := make(chan error, 1)
+	go func() {
+		prestart <- h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{})
+	}()
+	defer h.Stop(context.Background(), nil, nil)
+	waitFor(t, 10*time.Second, func() bool {
+		return events.has("Waiting for an mTLS link certificate: the link CA of the region is not installed")
+	})
+
+	// The servers get the update first, then the client. The lock keeps
+	// the waiting prestart from a request in between, which would see the
+	// 400 before the update reached the hook.
+	without := h.alloc.Copy()
+	without.Job.TaskGroups[0].Services[0].MTLS.Link = false
+	h.lock.Lock()
+	rpc.setAlloc(without)
+	err := h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: without}, nil)
+	h.lock.Unlock()
+	must.NoError(t, err)
+
+	select {
+	case err := <-prestart:
+		must.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the prestart did not return after the link service was removed")
+	}
+	noLinkFiles(t, filepath.Join(req.TaskDir.SecretsDir, "mtls"))
+	must.Eq(t, 0, rpc.linkSignCount())
+	h.lock.Lock()
+	must.Nil(t, h.link)
+	h.lock.Unlock()
 }
 
 // TestMTLSHook_LinkRestored checks a task restored after a client restart: a

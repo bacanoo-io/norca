@@ -415,10 +415,7 @@ func (h *mtlsHook) prestartCertificate(ctx context.Context, req *interfaces.Task
 // still running, keeps them. The caller holds the lock.
 func (h *mtlsHook) prestartLink(ctx context.Context, restored bool) (mtlsChange, error) {
 	if !h.wantsLink() {
-		h.link = nil
-		if !restored {
-			h.removeLinkFiles()
-		}
+		h.dropLink(restored)
 		return 0, nil
 	}
 	if h.link == nil {
@@ -427,14 +424,32 @@ func (h *mtlsHook) prestartLink(ctx context.Context, restored bool) (mtlsChange,
 	if h.link != nil && time.Now().Before(h.renewAt(h.link)) {
 		return 0, nil
 	}
-	var added bool
+	// An in-place update may remove the last link service while the
+	// prestart waits, for example for the link CA: the servers then refuse
+	// the request with a 400, which must not fail the task. Each attempt
+	// checks first, and a failed one again, whether the task still gets a
+	// link certificate; if not, the prestart goes on without one.
+	var added, dropped bool
 	err := h.retryLocked(ctx, "an mTLS link certificate", func() error {
+		if !h.wantsLink() {
+			dropped = true
+			return nil
+		}
 		var err error
 		added, err = h.issueLink()
+		if err != nil && !h.wantsLink() {
+			dropped = true
+			return nil
+		}
 		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	if dropped {
+		h.logger.Info("the task group no longer has a link service, starting without the mTLS link certificate")
+		h.dropLink(restored)
+		return 0, nil
 	}
 	h.linkRetryAt, h.linkBackoff, h.linkFailing = time.Time{}, 0, false
 	changes := mtlsChangeCert
@@ -442,6 +457,17 @@ func (h *mtlsHook) prestartLink(ctx context.Context, restored bool) (mtlsChange,
 		changes |= mtlsChangeBundle
 	}
 	return changes, nil
+}
+
+// dropLink forgets the link certificate of a task whose group has no link
+// service. A task that starts loses the files of an earlier one; a restored
+// task, still running, keeps them. The caller holds the lock.
+func (h *mtlsHook) dropLink(restored bool) {
+	h.link = nil
+	h.linkRetryAt, h.linkBackoff, h.linkFailing = time.Time{}, 0, false
+	if !restored {
+		h.removeLinkFiles()
+	}
 }
 
 // removeLinkFiles removes the link files of an earlier link certificate.
@@ -730,7 +756,7 @@ func (h *mtlsHook) run(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			h.logger.Error("failed to renew the mTLS certificate", "error", err)
 			h.events.EmitEvent(structs.NewTaskEvent(structs.TaskHookFailed).
-				SetDisplayMessage(fmt.Sprintf("Failed to renew the mTLS certificate: %v", err)))
+				SetDisplayMessage(fmt.Sprintf("Failed to renew the mTLS certificate: %s", mtlsErrorMessage(err))))
 			// Try again later: the current certificate stays valid
 			// for a third of its lifetime.
 			select {
