@@ -36,6 +36,10 @@ const (
 	// changes.
 	TopicServiceIntention Topic = "ServiceIntention"
 
+	// TopicMTLSRoot is the event stream topic of the changes of the CAs of
+	// the trust bundle of the region; the payload is an MTLSRootEvent.
+	TopicMTLSRoot Topic = "MTLSRoot"
+
 	// ServiceIntentionActionAllow and ServiceIntentionActionDeny are the
 	// actions of a service intention.
 	ServiceIntentionActionAllow = "allow"
@@ -119,7 +123,10 @@ func (m *ServiceMTLS) Canonicalize() {
 	}
 }
 
-// MTLSRoot is a certificate authority of the native mTLS trust bundle.
+// MTLSRoot is a certificate authority of the native mTLS trust bundle. The
+// active CA signs; a prepared one (PreparedAt set, not active, RotatedOutAt
+// zero) is in the bundle and signs nothing until it is activated; a retired
+// one (RotatedOutAt set) stays until the certificates it signed have expired.
 type MTLSRoot struct {
 	ID           string
 	Region       string
@@ -129,19 +136,34 @@ type MTLSRoot struct {
 	NotBefore    time.Time
 	NotAfter     time.Time
 	RotatedOutAt time.Time
+	PreparedAt   time.Time
 	CreateIndex  uint64
 	ModifyIndex  uint64
 }
 
-// MTLSRoots is the trust bundle of a region: its own CAs, the active one
-// and the retired ones whose certificates may still be valid.
+// IsPrepared reports whether r is a prepared CA: in the trust bundle, not
+// yet active and never retired.
+func (r *MTLSRoot) IsPrepared() bool {
+	return r != nil && !r.Active && !r.PreparedAt.IsZero() && r.RotatedOutAt.IsZero()
+}
+
+// MTLSRootEvent is the payload of MTLSRoot events.
+type MTLSRootEvent struct {
+	Root *MTLSRoot
+}
+
+// MTLSRoots is the trust bundle of a region: its own CAs, the active one,
+// the prepared one and the retired ones whose certificates may still be
+// valid.
 type MTLSRoots struct {
 	TrustDomain  string
 	ActiveRootID string
 	Roots        []*MTLSRoot
 }
 
-// MTLSRotateResponse is the result of a CA rotation.
+// MTLSRotateResponse is the result of a change of the CA: the ID of the new
+// active CA after a rotation or an activation, of the prepared CA after a
+// preparation.
 type MTLSRotateResponse struct {
 	RootID string
 	WriteMeta
@@ -168,11 +190,33 @@ func (m *MTLS) Roots(q *QueryOptions) (*MTLSRoots, *QueryMeta, error) {
 	return &resp, qm, nil
 }
 
-// RotateCA replaces the active CA of the region. It requires a management
-// token.
+// RotateCA replaces the active CA of the region: it activates the prepared
+// CA, or a new one if none is prepared. It requires a management token.
 func (m *MTLS) RotateCA(w *WriteOptions) (*MTLSRotateResponse, error) {
+	return m.changeCA("/v1/mtls/ca/rotate", w)
+}
+
+// PrepareCA prepares the next CA of the region: it enters the trust bundle
+// and signs nothing until it is activated. An already prepared CA is
+// returned. It requires a management token.
+func (m *MTLS) PrepareCA(w *WriteOptions) (*MTLSRotateResponse, error) {
+	return m.changeCA("/v1/mtls/ca/prepare", w)
+}
+
+// ActivateCA makes the prepared CA of the region the active one; the active
+// one retires. A rootID that is not empty must be the ID of the prepared CA.
+// It requires a management token.
+func (m *MTLS) ActivateCA(rootID string, w *WriteOptions) (*MTLSRotateResponse, error) {
+	path := "/v1/mtls/ca/activate"
+	if rootID != "" {
+		path += "?" + url.Values{"root_id": []string{rootID}}.Encode()
+	}
+	return m.changeCA(path, w)
+}
+
+func (m *MTLS) changeCA(path string, w *WriteOptions) (*MTLSRotateResponse, error) {
 	var resp MTLSRotateResponse
-	wm, err := m.client.put("/v1/mtls/ca/rotate", nil, &resp, w)
+	wm, err := m.client.put(path, nil, &resp, w)
 	if err != nil {
 		return nil, err
 	}

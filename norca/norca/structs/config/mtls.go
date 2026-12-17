@@ -20,6 +20,12 @@ const (
 	// passed.
 	DefaultMTLSCACertTTL = 5 * 365 * 24 * time.Hour
 
+	// DefaultMTLSCAActivationDelay is the default time between the
+	// preparation of the next CA by the leader's automatic rotation and its
+	// activation (30 days): the time peers have to take the new CA into
+	// their trust.
+	DefaultMTLSCAActivationDelay = 30 * 24 * time.Hour
+
 	// minMTLSLeafCertTTL bounds the lifetime of workload certificates from
 	// below, so renewals stay cheap.
 	minMTLSLeafCertTTL = 10 * time.Minute
@@ -44,6 +50,12 @@ type MTLSConfig struct {
 	CACertTTL    time.Duration `hcl:"-"`
 	CACertTTLHCL string        `hcl:"ca_cert_ttl" json:"-"`
 
+	// CAActivationDelay is the time between the preparation of the next CA
+	// by the leader's automatic rotation and its activation (default 30
+	// days). Zero activates the new CA at once, in the same step.
+	CAActivationDelay    *time.Duration `hcl:"-"`
+	CAActivationDelayHCL string         `hcl:"ca_activation_delay" json:"-"`
+
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
@@ -62,6 +74,7 @@ func (c *MTLSConfig) Copy() *MTLSConfig {
 	}
 	nc := *c
 	nc.Enabled = pointer.Copy(c.Enabled)
+	nc.CAActivationDelay = pointer.Copy(c.CAActivationDelay)
 	nc.ExtraKeysHCL = nil
 	return &nc
 }
@@ -93,6 +106,12 @@ func (c *MTLSConfig) Merge(o *MTLSConfig) *MTLSConfig {
 	if o.CACertTTLHCL != "" {
 		result.CACertTTLHCL = o.CACertTTLHCL
 	}
+	if o.CAActivationDelay != nil {
+		result.CAActivationDelay = pointer.Copy(o.CAActivationDelay)
+	}
+	if o.CAActivationDelayHCL != "" {
+		result.CAActivationDelayHCL = o.CAActivationDelayHCL
+	}
 	return result
 }
 
@@ -117,8 +136,21 @@ func (c *MTLSConfig) Finalize() error {
 		}
 		c.CACertTTL = d
 	}
+	if c.CAActivationDelayHCL != "" {
+		d, err := time.ParseDuration(c.CAActivationDelayHCL)
+		if err != nil {
+			return fmt.Errorf("invalid ca_activation_delay: %w", err)
+		}
+		c.CAActivationDelay = &d
+	}
 	if c.LeafCertTTL == 0 {
 		c.LeafCertTTL = DefaultMTLSLeafCertTTL
+	}
+	if c.CAActivationDelay == nil {
+		c.CAActivationDelay = pointer.Of(DefaultMTLSCAActivationDelay)
+	}
+	if *c.CAActivationDelay < 0 {
+		return fmt.Errorf("ca_activation_delay must not be negative")
 	}
 	if c.CACertTTL == 0 {
 		c.CACertTTL = DefaultMTLSCACertTTL
@@ -132,6 +164,16 @@ func (c *MTLSConfig) Finalize() error {
 		return fmt.Errorf("ca_cert_ttl must be at least ten times leaf_cert_ttl")
 	}
 	return nil
+}
+
+// ActivationDelay returns the time between the preparation of the next CA
+// by the automatic rotation and its activation: CAActivationDelay, or the
+// default if it is not set.
+func (c *MTLSConfig) ActivationDelay() time.Duration {
+	if c == nil || c.CAActivationDelay == nil {
+		return DefaultMTLSCAActivationDelay
+	}
+	return *c.CAActivationDelay
 }
 
 // IsEnabled returns whether the certificate authority runs.

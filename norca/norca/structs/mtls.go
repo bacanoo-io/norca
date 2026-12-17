@@ -607,8 +607,20 @@ type MTLSRoot struct {
 	// expired.
 	RotatedOutAt time.Time
 
+	// PreparedAt is the time the root was prepared: created with its key
+	// and put in the trust bundle before it signs anything, so peers that
+	// trust the bundle of the region can take it before it is activated. It
+	// is kept when the root is activated.
+	PreparedAt time.Time
+
 	CreateIndex uint64
 	ModifyIndex uint64
+}
+
+// IsPrepared reports whether r is a prepared root: in the trust bundle, not
+// yet active and never retired.
+func (r *MTLSRoot) IsPrepared() bool {
+	return r != nil && !r.Active && !r.PreparedAt.IsZero() && r.RotatedOutAt.IsZero()
 }
 
 // Copy returns a deep copy of r.
@@ -695,17 +707,49 @@ type MTLSSignResponse struct {
 	WriteMeta
 }
 
-// MTLSRotateRequest rotates the CA of a region.
+// MTLSRotateRequest rotates the CA of a region: it activates the prepared
+// CA, or a new one if none is prepared.
 type MTLSRotateRequest struct {
 	WriteRequest
 }
 
-// MTLSRotateResponse is the result of a CA rotation.
+// MTLSPrepareRequest prepares the next CA of a region: it enters the trust
+// bundle and signs nothing until it is activated.
+type MTLSPrepareRequest struct {
+	WriteRequest
+}
+
+// MTLSActivateRequest activates the prepared CA of a region.
+type MTLSActivateRequest struct {
+	// RootID, if set, must be the ID of the prepared CA.
+	RootID string
+
+	WriteRequest
+}
+
+// MTLSRotateResponse is the result of a change of the CA of a region: a
+// rotation, a preparation or an activation.
 type MTLSRotateResponse struct {
-	// RootID is the ID of the new active CA.
+	// RootID is the ID of the new active CA, or of the prepared one after a
+	// preparation.
 	RootID string
 
 	WriteMeta
+}
+
+const (
+	// TopicMTLSRoot is the event stream topic of the changes of the CAs of
+	// the region's trust bundle.
+	TopicMTLSRoot Topic = "MTLSRoot"
+
+	TypeMTLSRootUpserted = "MTLSRootUpserted"
+	TypeMTLSRootDeleted  = "MTLSRootDeleted"
+)
+
+// MTLSRootEvent is the payload of MTLSRoot events: the root without its
+// encrypted key.
+type MTLSRootEvent struct {
+	Root *MTLSRoot
 }
 
 // ServiceIntentionActionAllow and ServiceIntentionActionDeny are the actions

@@ -118,7 +118,7 @@ func (s *Server) secretOperatorClientCert() (*tls.Certificate, error) {
 	if err != nil {
 		return nil, err
 	}
-	active, _, _ := mtlsSplitRoots(s.Region(), roots)
+	active := mtlsActiveRoot(s.Region(), roots)
 	if active == nil {
 		return nil, errors.New("the CA of the region is not ready")
 	}
@@ -234,12 +234,15 @@ func (s *Server) secretOperatorTargets(engine *structs.SecretEngine) ([]secretOp
 	if err != nil {
 		return nil, nil, err
 	}
-	active, local, _ := mtlsSplitRoots(s.Region(), roots)
+	active, prepared, local, _ := mtlsSplitRoots(s.Region(), roots)
 	if active == nil {
 		return nil, nil, errors.New("the CA of the region is not ready")
 	}
 	var pool []*x509.Certificate
-	for _, root := range append([]*structs.MTLSRoot{active}, local...) {
+	for _, root := range append([]*structs.MTLSRoot{active, prepared}, local...) {
+		if root == nil {
+			continue
+		}
 		if cert, err := parseMTLSRootCert(root); err == nil {
 			pool = append(pool, cert)
 		}

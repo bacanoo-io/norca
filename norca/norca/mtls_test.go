@@ -36,7 +36,7 @@ func waitForMTLSRoot(t *testing.T, srv *Server) *structs.MTLSRoot {
 		wait.BoolFunc(func() bool {
 			roots, err := srv.State().MTLSRoots(nil)
 			must.NoError(t, err)
-			active, _, _ = mtlsSplitRoots(srv.Region(), roots)
+			active = mtlsActiveRoot(srv.Region(), roots)
 			return active != nil
 		}),
 		wait.Timeout(20*time.Second),

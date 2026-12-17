@@ -1,0 +1,359 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"crypto/x509"
+	"testing"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
+)
+
+// newMTLSCATestServer starts a server whose CA loop runs only until the CA of
+// the region exists (and on keyring changes), so the tests drive reconcile
+// themselves. activationDelay, if not nil, is the ca_activation_delay.
+func newMTLSCATestServer(t *testing.T, activationDelay *time.Duration) (*Server, *structs.MTLSRoot) {
+	t.Helper()
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.mtlsCAInterval = time.Hour
+		if activationDelay != nil {
+			c.MTLSConfig = &config.MTLSConfig{CAActivationDelay: activationDelay}
+		}
+	})
+	t.Cleanup(cleanup)
+	testutil.WaitForLeader(t, srv.RPC)
+	return srv, waitForMTLSRoot(t, srv)
+}
+
+// mtlsRegionRoots returns the active and the prepared root of the server's
+// region and the number of its roots.
+func mtlsRegionRoots(t *testing.T, srv *Server) (active, prepared *structs.MTLSRoot, count int) {
+	t.Helper()
+	roots, err := srv.State().MTLSRoots(nil)
+	must.NoError(t, err)
+	active, prepared, local, _ := mtlsSplitRoots(srv.Region(), roots)
+	count = len(local)
+	if active != nil {
+		count++
+	}
+	if prepared != nil {
+		count++
+	}
+	return active, prepared, count
+}
+
+// mtlsSignTest signs a workload certificate for a new allocation and returns
+// the reply and the certificate.
+func mtlsSignTest(t *testing.T, srv *Server) (*structs.MTLSSignResponse, *x509.Certificate) {
+	t.Helper()
+	alloc, token := mtlsTestAlloc(t, srv, nil)
+	var reply structs.MTLSSignResponse
+	must.NoError(t, srv.RPC("MTLS.SignCertificate", &structs.MTLSSignRequest{
+		AllocID: alloc.ID, TaskName: "web", IdentityToken: token, CSR: newTestCSR(t),
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}, &reply))
+	return &reply, parsePEMCert(t, reply.CertPEM)
+}
+
+// mustChainTo checks that cert is signed by the CA of root and not by the
+// CA of other.
+func mustChainTo(t *testing.T, cert *x509.Certificate, root, other *structs.MTLSRoot) {
+	t.Helper()
+	must.NoError(t, cert.CheckSignatureFrom(parsePEMCert(t, root.RootCert)))
+	must.Error(t, cert.CheckSignatureFrom(parsePEMCert(t, other.RootCert)))
+}
+
+// mtlsUpsertRoots writes roots through Raft, as the leader does.
+func mtlsUpsertRoots(t *testing.T, srv *Server, roots ...*structs.MTLSRoot) {
+	t.Helper()
+	_, _, err := srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.MTLSRootsUpsertRequest{Roots: roots})
+	must.NoError(t, err)
+}
+
+// mtlsAgeRoot makes the active root look old enough to be rotated: two thirds
+// of its life are behind it, and until is left of it.
+func mtlsAgeRoot(t *testing.T, srv *Server, root *structs.MTLSRoot, until time.Duration) {
+	t.Helper()
+	aged := root.Copy()
+	aged.NotBefore = time.Now().UTC().Add(-4 * 365 * 24 * time.Hour)
+	aged.NotAfter = time.Now().UTC().Add(until)
+	mtlsUpsertRoots(t, srv, aged)
+}
+
+func TestMTLSCA_PrepareKeepsActiveSigning(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	var prep structs.MTLSRotateResponse
+	must.NoError(t, srv.RPC("MTLS.PrepareCA", &structs.MTLSPrepareRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &prep))
+	must.NotEq(t, first.ID, prep.RootID)
+
+	active, prepared, count := mtlsRegionRoots(t, srv)
+	must.Eq(t, 2, count)
+	must.Eq(t, first.ID, active.ID)
+	must.NotNil(t, prepared)
+	must.Eq(t, prep.RootID, prepared.ID)
+	must.False(t, prepared.Active)
+	must.False(t, prepared.PreparedAt.IsZero())
+	must.True(t, prepared.RotatedOutAt.IsZero())
+	must.SliceNotEmpty(t, prepared.SigningKey)
+	must.Eq(t, first.TrustDomain, prepared.TrustDomain)
+
+	// The old CA still signs.
+	reply, cert := mtlsSignTest(t, srv)
+	must.Eq(t, first.ID, reply.RootID)
+	mustChainTo(t, cert, first, prepared)
+
+	// The trust bundle holds both, without keys; the active one is the old.
+	roots := mtlsRoots(t, srv)
+	must.Eq(t, first.ID, roots.ActiveRootID)
+	must.Len(t, 2, roots.Roots)
+	ids := map[string]*structs.MTLSRoot{}
+	for _, root := range roots.Roots {
+		must.Nil(t, root.SigningKey)
+		ids[root.ID] = root
+	}
+	must.True(t, ids[prepared.ID].IsPrepared())
+	must.Eq(t, prepared.RootCert, ids[prepared.ID].RootCert)
+	bundle := mtlsBundle(t, roots)
+	_, err := bundle.Verify([]*x509.Certificate{cert})
+	must.NoError(t, err)
+
+	// Preparing again returns the prepared CA.
+	var again structs.MTLSRotateResponse
+	must.NoError(t, srv.RPC("MTLS.PrepareCA", &structs.MTLSPrepareRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &again))
+	must.Eq(t, prep.RootID, again.RootID)
+	_, _, count = mtlsRegionRoots(t, srv)
+	must.Eq(t, 2, count)
+}
+
+func TestMTLSCA_ActivateRetiresOld(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+	var act structs.MTLSRotateResponse
+	must.NoError(t, srv.RPC("MTLS.ActivateCA", &structs.MTLSActivateRequest{
+		RootID: prepared.ID, WriteRequest: structs.WriteRequest{Region: "global"}}, &act))
+	must.Eq(t, prepared.ID, act.RootID)
+
+	active, stillPrepared, count := mtlsRegionRoots(t, srv)
+	must.Eq(t, 2, count)
+	must.Nil(t, stillPrepared)
+	must.Eq(t, prepared.ID, active.ID)
+	must.True(t, active.Active)
+	must.True(t, prepared.PreparedAt.Equal(active.PreparedAt))
+	old, err := srv.State().MTLSRootByID(nil, first.ID)
+	must.NoError(t, err)
+	must.False(t, old.Active)
+	must.False(t, old.RotatedOutAt.IsZero())
+	must.Nil(t, old.SigningKey)
+	must.Eq(t, "", old.SigningKeyID)
+
+	reply, cert := mtlsSignTest(t, srv)
+	must.Eq(t, prepared.ID, reply.RootID)
+	mustChainTo(t, cert, active, first)
+	must.Eq(t, prepared.ID, mtlsRoots(t, srv).ActiveRootID)
+}
+
+func TestMTLSCA_ReconcileKeepsPrepared(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+	for range 2 {
+		must.NoError(t, srv.mtls.reconcile())
+	}
+	active, got, count := mtlsRegionRoots(t, srv)
+	must.Eq(t, 2, count)
+	must.Eq(t, first.ID, active.ID)
+	must.NotNil(t, got)
+	must.Eq(t, prepared.ID, got.ID)
+	must.True(t, got.IsPrepared())
+	must.SliceNotEmpty(t, got.SigningKey)
+
+	// A second prepared root (prepared later) never signed anything and is
+	// removed; the first one stays.
+	extra, err := srv.generatePreparedMTLSRoot(first.TrustDomain, time.Hour*24*365, time.Now().UTC())
+	must.NoError(t, err)
+	mtlsUpsertRoots(t, srv, extra)
+	must.NoError(t, srv.mtls.reconcile())
+	_, got, count = mtlsRegionRoots(t, srv)
+	must.Eq(t, 2, count)
+	must.Eq(t, prepared.ID, got.ID)
+	gone, err := srv.State().MTLSRootByID(nil, extra.ID)
+	must.NoError(t, err)
+	must.Nil(t, gone)
+
+	// A root key rotation re-encrypts the key of the prepared CA too, so
+	// the old root key is free.
+	oldKey := got.SigningKeyID
+	var keyResp structs.KeyringRotateRootKeyResponse
+	must.NoError(t, srv.RPC("Keyring.Rotate", &structs.KeyringRotateRootKeyRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &keyResp))
+	must.NoError(t, srv.mtls.reconcile())
+	active, got, _ = mtlsRegionRoots(t, srv)
+	must.Eq(t, keyResp.Key.KeyID, active.SigningKeyID)
+	must.Eq(t, keyResp.Key.KeyID, got.SigningKeyID)
+	inUse, err := srv.State().IsRootKeyMetaInUse(oldKey)
+	must.NoError(t, err)
+	must.False(t, inUse)
+}
+
+func TestMTLSCA_AutoRotationPreparesThenActivates(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("delay", func(t *testing.T) {
+		ci.Parallel(t)
+		srv, first := newMTLSCATestServer(t, pointer.Of(time.Hour))
+
+		// Before two thirds of its life nothing happens.
+		must.NoError(t, srv.mtls.reconcile())
+		_, prepared, count := mtlsRegionRoots(t, srv)
+		must.Nil(t, prepared)
+		must.Eq(t, 1, count)
+
+		// At two thirds the next CA is prepared; the old one still signs.
+		mtlsAgeRoot(t, srv, first, 365*24*time.Hour)
+		must.NoError(t, srv.mtls.reconcile())
+		active, prepared, count := mtlsRegionRoots(t, srv)
+		must.Eq(t, 2, count)
+		must.Eq(t, first.ID, active.ID)
+		must.NotNil(t, prepared)
+		must.False(t, prepared.PreparedAt.IsZero())
+
+		// Within the delay it is not activated.
+		must.NoError(t, srv.mtls.reconcile())
+		active, again, _ := mtlsRegionRoots(t, srv)
+		must.Eq(t, first.ID, active.ID)
+		must.Eq(t, prepared.ID, again.ID)
+
+		// Once the delay has passed it is.
+		earlier := prepared.Copy()
+		earlier.PreparedAt = time.Now().UTC().Add(-time.Hour - time.Minute)
+		mtlsUpsertRoots(t, srv, earlier)
+		must.NoError(t, srv.mtls.reconcile())
+		active, none, count := mtlsRegionRoots(t, srv)
+		must.Nil(t, none)
+		must.Eq(t, 2, count)
+		must.Eq(t, prepared.ID, active.ID)
+		old, err := srv.State().MTLSRootByID(nil, first.ID)
+		must.NoError(t, err)
+		must.False(t, old.RotatedOutAt.IsZero())
+		must.Nil(t, old.SigningKey)
+	})
+
+	t.Run("deadline", func(t *testing.T) {
+		ci.Parallel(t)
+		srv, first := newMTLSCATestServer(t, pointer.Of(720*time.Hour))
+
+		// Less than a workload certificate lifetime is left of the active
+		// CA: the prepared one is activated before the delay has passed.
+		mtlsAgeRoot(t, srv, first, 365*24*time.Hour)
+		must.NoError(t, srv.mtls.reconcile())
+		_, prepared, _ := mtlsRegionRoots(t, srv)
+		must.NotNil(t, prepared)
+		active, _, _ := mtlsRegionRoots(t, srv)
+		mtlsAgeRoot(t, srv, active, time.Hour)
+		must.NoError(t, srv.mtls.reconcile())
+		active, none, _ := mtlsRegionRoots(t, srv)
+		must.Nil(t, none)
+		must.Eq(t, prepared.ID, active.ID)
+	})
+
+	t.Run("zero", func(t *testing.T) {
+		ci.Parallel(t)
+		srv, first := newMTLSCATestServer(t, pointer.Of(time.Duration(0)))
+
+		// One pass prepares and activates: today's one-step rotation.
+		mtlsAgeRoot(t, srv, first, 365*24*time.Hour)
+		must.NoError(t, srv.mtls.reconcile())
+		active, prepared, count := mtlsRegionRoots(t, srv)
+		must.Nil(t, prepared)
+		must.Eq(t, 2, count)
+		must.NotEq(t, first.ID, active.ID)
+		old, err := srv.State().MTLSRootByID(nil, first.ID)
+		must.NoError(t, err)
+		must.False(t, old.RotatedOutAt.IsZero())
+
+		reply, cert := mtlsSignTest(t, srv)
+		must.Eq(t, active.ID, reply.RootID)
+		mustChainTo(t, cert, active, first)
+	})
+}
+
+func TestMTLSCA_RotateIsPrepareAndActivate(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+	var rotate structs.MTLSRotateResponse
+	must.NoError(t, srv.RPC("MTLS.RotateCA", &structs.MTLSRotateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotate))
+	must.Eq(t, prepared.ID, rotate.RootID)
+
+	active, none, count := mtlsRegionRoots(t, srv)
+	must.Nil(t, none)
+	must.Eq(t, 2, count)
+	must.Eq(t, prepared.ID, active.ID)
+	old, err := srv.State().MTLSRootByID(nil, first.ID)
+	must.NoError(t, err)
+	must.False(t, old.RotatedOutAt.IsZero())
+
+	// Without a prepared CA, rotate creates and activates a new one.
+	must.NoError(t, srv.RPC("MTLS.RotateCA", &structs.MTLSRotateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotate))
+	must.NotEq(t, prepared.ID, rotate.RootID)
+	must.NotEq(t, first.ID, rotate.RootID)
+	active, none, count = mtlsRegionRoots(t, srv)
+	must.Nil(t, none)
+	must.Eq(t, 3, count)
+	must.Eq(t, rotate.RootID, active.ID)
+}
+
+func TestMTLSCA_TrustDomainChangeIsOneStep(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+
+	// The active and the prepared CA are of the trust domain before the
+	// change; the configuration names another one (global.norca).
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+	oldActive := first.Copy()
+	oldActive.TrustDomain = "before.norca"
+	oldPrepared := prepared.Copy()
+	oldPrepared.TrustDomain = "before.norca"
+	mtlsUpsertRoots(t, srv, oldActive, oldPrepared)
+
+	must.NoError(t, srv.mtls.reconcile())
+	active, none, count := mtlsRegionRoots(t, srv)
+	must.Nil(t, none)
+	must.Eq(t, 2, count)
+	must.NotEq(t, first.ID, active.ID)
+	must.NotEq(t, prepared.ID, active.ID)
+	must.Eq(t, "global.norca", active.TrustDomain)
+	old, err := srv.State().MTLSRootByID(nil, first.ID)
+	must.NoError(t, err)
+	must.False(t, old.RotatedOutAt.IsZero())
+	dropped, err := srv.State().MTLSRootByID(nil, prepared.ID)
+	must.NoError(t, err)
+	must.Nil(t, dropped)
+
+	reply, cert := mtlsSignTest(t, srv)
+	must.Eq(t, active.ID, reply.RootID)
+	must.StrHasPrefix(t, "spiffe://global.norca/", cert.URIs[0].String())
+}

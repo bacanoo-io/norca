@@ -168,7 +168,7 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 	if err != nil {
 		return err
 	}
-	active, _, _ := mtlsSplitRoots(m.srv.Region(), roots)
+	active := mtlsActiveRoot(m.srv.Region(), roots)
 	if active == nil {
 		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the certificate authority of the region is not initialized yet")
 	}
@@ -232,8 +232,8 @@ func mtlsDNSNames(services []*structs.Service, namespace, region string) []strin
 	return names
 }
 
-// RotateCA replaces the active CA of the region. It requires a management
-// token.
+// RotateCA replaces the active CA of the region: it activates the prepared
+// CA, or a new one if none is prepared. It requires a management token.
 func (m *MTLS) RotateCA(args *structs.MTLSRotateRequest, reply *structs.MTLSRotateResponse) (retErr error) {
 	authErr := m.srv.Authenticate(m.ctx, args)
 	if done, err := m.srv.forward("MTLS.RotateCA", args, args, reply); done {
@@ -246,8 +246,75 @@ func (m *MTLS) RotateCA(args *structs.MTLSRotateRequest, reply *structs.MTLSRota
 	}
 	defer metrics.MeasureSince([]string{"server", "mtls", "rotate_ca"}, time.Now())
 
-	// A management token is required; a client node's secret resolves to
-	// no ACL object and is not enough.
+	if err := m.allowCAChange(args); err != nil {
+		return err
+	}
+	root, index, err := m.srv.mtls.rotate()
+	if err != nil {
+		return err
+	}
+	reply.RootID = root.ID
+	reply.Index = index
+	return nil
+}
+
+// PrepareCA prepares the next CA of the region: it enters the trust bundle
+// and signs nothing until ActivateCA (or RotateCA). An already prepared CA is
+// returned. It requires a management token.
+func (m *MTLS) PrepareCA(args *structs.MTLSPrepareRequest, reply *structs.MTLSRotateResponse) (retErr error) {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.PrepareCA", args, args, reply); done {
+		return err
+	}
+	defer m.srv.auditCall("MTLS.PrepareCA", args).done(&retErr)
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "prepare_ca"}, time.Now())
+
+	if err := m.allowCAChange(args); err != nil {
+		return err
+	}
+	root, index, err := m.srv.mtls.prepare()
+	if err != nil {
+		return err
+	}
+	reply.RootID = root.ID
+	reply.Index = index
+	return nil
+}
+
+// ActivateCA makes the prepared CA of the region the active one; the active
+// one retires. It requires a management token.
+func (m *MTLS) ActivateCA(args *structs.MTLSActivateRequest, reply *structs.MTLSRotateResponse) (retErr error) {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.ActivateCA", args, args, reply); done {
+		return err
+	}
+	defer m.srv.auditCall("MTLS.ActivateCA", args).done(&retErr)
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "activate_ca"}, time.Now())
+
+	if err := m.allowCAChange(args); err != nil {
+		return err
+	}
+	root, index, err := m.srv.mtls.activate(args.RootID)
+	if err != nil {
+		return err
+	}
+	reply.RootID = root.ID
+	reply.Index = index
+	return nil
+}
+
+// allowCAChange checks that the caller may change the CA of the region: a
+// management token is required (a client node's secret resolves to no ACL
+// object and is not enough), and native mTLS must be enabled.
+func (m *MTLS) allowCAChange(args structs.RequestWithIdentity) error {
 	if aclObj, err := m.srv.ResolveACL(args); err != nil {
 		return err
 	} else if m.srv.config.ACLEnabled && (aclObj == nil || !aclObj.IsManagement()) {
@@ -256,12 +323,5 @@ func (m *MTLS) RotateCA(args *structs.MTLSRotateRequest, reply *structs.MTLSRota
 	if !m.srv.mtlsConfig().IsEnabled() {
 		return structs.NewErrRPCCodedf(http.StatusBadRequest, "native mTLS is disabled in the server configuration")
 	}
-
-	root, index, err := m.srv.mtls.rotate()
-	if err != nil {
-		return err
-	}
-	reply.RootID = root.ID
-	reply.Index = index
 	return nil
 }

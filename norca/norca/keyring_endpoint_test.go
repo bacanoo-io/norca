@@ -473,7 +473,7 @@ func TestKeyringEndpoint_DeleteKeyOfMTLSRoot(t *testing.T) {
 
 		roots, err := srv.State().MTLSRoots(nil)
 		must.NoError(t, err)
-		active, _, _ := mtlsSplitRoots(srv.Region(), roots)
+		active := mtlsActiveRoot(srv.Region(), roots)
 		must.NotNil(t, active)
 		must.Eq(t, second, active.SigningKeyID)
 	})

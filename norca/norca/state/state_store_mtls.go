@@ -24,8 +24,12 @@ const (
 func init() {
 	RegisterSchemaFactories(mtlsRootsTableSchema, serviceIntentionsTableSchema)
 
-	// Trust bundle changes are not published; the clients watch the roots
-	// with blocking queries.
+	// The clients watch the roots with blocking queries; the events of the
+	// trust bundle are for operators and tools that follow CA rotations
+	// (the preparation and the activation of the next CA).
+	MsgTypeEvents[structs.MTLSRootsUpsertRequestType] = structs.TypeMTLSRootUpserted
+	tableEventFuncs[TableMTLSRoots] = mtlsRootEventFromChange
+
 	MsgTypeEvents[structs.ServiceIntentionUpsertRequestType] = structs.TypeServiceIntentionUpserted
 	MsgTypeEvents[structs.ServiceIntentionDeleteRequestType] = structs.TypeServiceIntentionDeleted
 }
@@ -307,5 +311,27 @@ func serviceIntentionEventFromChange(change memdb.Change) (structs.Event, bool) 
 		Namespace:  intention.Namespace,
 		FilterKeys: []string{intention.Source},
 		Payload:    &structs.ServiceIntentionEvent{Intention: intention},
+	}, true
+}
+
+// mtlsRootEventFromChange returns the event stream event of a change of the
+// mtls roots table. The payload is the root without its encrypted key.
+func mtlsRootEventFromChange(change memdb.Change) (structs.Event, bool) {
+	eventType := structs.TypeMTLSRootUpserted
+	obj := change.After
+	if change.Deleted() {
+		eventType = structs.TypeMTLSRootDeleted
+		obj = change.Before
+	}
+	root, ok := obj.(*structs.MTLSRoot)
+	if !ok || root == nil {
+		return structs.Event{}, false
+	}
+	return structs.Event{
+		Topic:      structs.TopicMTLSRoot,
+		Type:       eventType,
+		Key:        root.ID,
+		FilterKeys: []string{root.Region},
+		Payload:    &structs.MTLSRootEvent{Root: root.Public()},
 	}, true
 }

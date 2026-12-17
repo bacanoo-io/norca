@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-memdb"
+	metrics "github.com/hashicorp/go-metrics"
 )
 
 // Native mTLS certificate authority.
@@ -133,20 +135,33 @@ func defaultMTLSTrustDomain(region string) string {
 }
 
 // mtlsSplitRoots splits the roots of the state into the active root of the
-// region, the other roots of the region and the roots of other regions; the
-// leader deletes the last ones.
-func mtlsSplitRoots(region string, roots []*structs.MTLSRoot) (active *structs.MTLSRoot, local, foreign []*structs.MTLSRoot) {
+// region, its prepared root (structs.MTLSRoot.IsPrepared), the other roots of
+// the region and the roots of other regions; the leader deletes the last
+// ones. Of several prepared roots, the one prepared first is returned and the
+// others are in local.
+func mtlsSplitRoots(region string, roots []*structs.MTLSRoot) (active, prepared *structs.MTLSRoot, local, foreign []*structs.MTLSRoot) {
 	for _, root := range roots {
 		switch {
 		case root.Region != region:
 			foreign = append(foreign, root)
 		case root.Active && active == nil:
 			active = root
+		case root.IsPrepared() && prepared == nil:
+			prepared = root
+		case root.IsPrepared() && root.PreparedAt.Before(prepared.PreparedAt):
+			local = append(local, prepared)
+			prepared = root
 		default:
 			local = append(local, root)
 		}
 	}
-	return active, local, foreign
+	return active, prepared, local, foreign
+}
+
+// mtlsActiveRoot returns the active root of the region among roots, or nil.
+func mtlsActiveRoot(region string, roots []*structs.MTLSRoot) *structs.MTLSRoot {
+	active, _, _, _ := mtlsSplitRoots(region, roots) //nolint:dogsled // only the active root is wanted
+	return active
 }
 
 // generateMTLSRoot creates a new CA for the region: an ECDSA P-256 key and a
@@ -217,6 +232,18 @@ func (s *Server) generateMTLSRoot(trustDomain string, ttl time.Duration) (*struc
 	return root, &mtlsSigner{cert: cert, key: key, keyID: keyID, ciphertext: ciphertext}, nil
 }
 
+// generatePreparedMTLSRoot creates the next CA of the region, prepared at
+// now: it is not active, so it signs nothing until it is activated.
+func (s *Server) generatePreparedMTLSRoot(trustDomain string, ttl time.Duration, now time.Time) (*structs.MTLSRoot, error) {
+	root, _, err := s.generateMTLSRoot(trustDomain, ttl)
+	if err != nil {
+		return nil, err
+	}
+	root.Active = false
+	root.PreparedAt = now
+	return root, nil
+}
+
 func randomSerial() (*big.Int, error) {
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	if err != nil {
@@ -277,12 +304,13 @@ func (m *mtlsCA) signer(root *structs.MTLSRoot) (*mtlsSigner, error) {
 	return signer, nil
 }
 
-// forgetSigners drops the cached keys of roots that are no longer active.
-func (m *mtlsCA) forgetSigners(keep string) {
+// forgetSigners drops the cached keys of the roots other than keep: the
+// roots that are no longer active or prepared.
+func (m *mtlsCA) forgetSigners(keep ...string) {
 	m.signersLock.Lock()
 	defer m.signersLock.Unlock()
 	for id := range m.signers {
-		if id != keep {
+		if !slices.Contains(keep, id) {
 			delete(m.signers, id)
 		}
 	}
@@ -434,7 +462,11 @@ func (m *mtlsCA) ready() error {
 	return nil
 }
 
-// reconcile brings the CA of the region to the wanted state.
+// reconcile brings the CA of the region to the wanted state. At two thirds
+// of the life of the active CA it prepares the next one, which enters the
+// trust bundle and signs nothing, and activates it ca_activation_delay later;
+// with a delay of zero it creates and activates the next CA in one step, as a
+// change of the trust domain always does.
 func (m *mtlsCA) reconcile() error {
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -447,45 +479,89 @@ func (m *mtlsCA) reconcile() error {
 	if err != nil {
 		return err
 	}
-	active, local, foreign := mtlsSplitRoots(m.srv.Region(), roots)
+	active, prepared, local, foreign := mtlsSplitRoots(m.srv.Region(), roots)
 	now := time.Now().UTC()
 
 	req := &structs.MTLSRootsUpsertRequest{}
-	switch {
-	case active == nil:
-		root, _, err := m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL)
-		if err != nil {
-			return err
-		}
-		req.Roots = append(req.Roots, root)
-		m.logger.Info("created the certificate authority of the region", "root_id", root.ID, "trust_domain", root.TrustDomain)
+	// A prepared root of another trust domain is never activated: a change
+	// of the trust domain is one step.
+	if prepared != nil && prepared.TrustDomain != conf.TrustDomain {
+		req.DeleteIDs = append(req.DeleteIDs, prepared.ID)
+		m.logger.Info("dropped the prepared certificate authority of another trust domain",
+			"root_id", prepared.ID, "trust_domain", prepared.TrustDomain)
+		prepared = nil
+	}
 
-	case active.TrustDomain != conf.TrustDomain || mtlsRootNeedsRotation(active, now):
-		root, _, err := m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL)
-		if err != nil {
+	// next is the root that becomes active in this pass, if any.
+	var next *structs.MTLSRoot
+	switch {
+	case active == nil && prepared != nil:
+		next = activateMTLSRoot(prepared)
+		prepared = nil
+		m.logger.Info("activated the prepared certificate authority of the region", "root_id", next.ID, "trust_domain", next.TrustDomain)
+
+	case active == nil:
+		if next, _, err = m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL); err != nil {
 			return err
 		}
-		req.Roots = append(req.Roots, root, retireMTLSRoot(active, now))
-		m.logger.Info("rotated the certificate authority of the region", "root_id", root.ID, "previous_root_id", active.ID, "trust_domain", root.TrustDomain)
+		m.logger.Info("created the certificate authority of the region", "root_id", next.ID, "trust_domain", next.TrustDomain)
+
+	case active.TrustDomain != conf.TrustDomain:
+		if next, err = m.nextRoot(conf, prepared); err != nil {
+			return err
+		}
+		prepared = nil
+		m.logger.Info("rotated the certificate authority of the region for a new trust domain",
+			"root_id", next.ID, "previous_root_id", active.ID, "trust_domain", next.TrustDomain)
+
+	case mtlsRootNeedsRotation(active, now):
+		delay := conf.ActivationDelay()
+		switch {
+		case prepared == nil && delay > 0:
+			if prepared, err = m.srv.generatePreparedMTLSRoot(conf.TrustDomain, conf.CACertTTL, now); err != nil {
+				return err
+			}
+			req.Roots = append(req.Roots, prepared)
+			m.logger.Info("prepared the next certificate authority of the region", "root_id", prepared.ID,
+				"active_root_id", active.ID, "activate_after", prepared.PreparedAt.Add(delay).Format(time.RFC3339))
+			if err := m.rewrapInto(req, active); err != nil {
+				return err
+			}
+
+		case prepared == nil || mtlsActivationDue(active, prepared, delay, conf.LeafCertTTL, now):
+			if next, err = m.nextRoot(conf, prepared); err != nil {
+				return err
+			}
+			prepared = nil
+			m.logger.Info("rotated the certificate authority of the region",
+				"root_id", next.ID, "previous_root_id", active.ID, "trust_domain", next.TrustDomain)
+
+		default:
+			if err := m.rewrapInto(req, active, prepared); err != nil {
+				return err
+			}
+		}
 
 	default:
-		rewrapped, err := m.rewrap(active)
-		if err != nil {
+		if err := m.rewrapInto(req, active, prepared); err != nil {
 			return err
 		}
-		if rewrapped != nil {
-			req.Roots = append(req.Roots, rewrapped)
-			m.logger.Info("re-encrypted the key of the certificate authority with the active root key", "root_id", active.ID, "key_id", rewrapped.SigningKeyID)
+	}
+	if next != nil {
+		req.Roots = append(req.Roots, next)
+		if active != nil {
+			req.Roots = append(req.Roots, retireMTLSRoot(active, now))
 		}
 	}
 
 	// Remove retired roots once no certificate they signed can be valid,
 	// and every root of another region: a region trusts only its own CAs. A
 	// retired root that still has a key (an older server retired it) loses
-	// it.
+	// it. A second prepared root never signed anything and goes at once.
 	for _, root := range local {
 		switch {
-		case !now.Before(root.NotAfter),
+		case root.IsPrepared(),
+			!now.Before(root.NotAfter),
 			!root.RotatedOutAt.IsZero() && now.After(root.RotatedOutAt.Add(conf.LeafCertTTL+mtlsRetiredRootGrace)):
 			req.DeleteIDs = append(req.DeleteIDs, root.ID)
 		case len(root.SigningKey) > 0 || root.RotatedOutAt.IsZero():
@@ -496,18 +572,76 @@ func (m *mtlsCA) reconcile() error {
 		req.DeleteIDs = append(req.DeleteIDs, root.ID)
 	}
 
-	if len(req.Roots) == 0 && len(req.DeleteIDs) == 0 {
-		return nil
+	if len(req.Roots) > 0 || len(req.DeleteIDs) > 0 {
+		if _, _, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req); err != nil {
+			return err
+		}
+		if next != nil {
+			active = next
+		}
+		m.forgetSigners(mtlsRootIDs(active, prepared)...)
 	}
-	if _, _, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req); err != nil {
-		return err
+	setMTLSPreparedGauge(prepared != nil)
+	return nil
+}
+
+// nextRoot returns the root that replaces the active one in one step: the
+// prepared root, activated, or a new one. The prepared root, if any, is of
+// the configured trust domain.
+func (m *mtlsCA) nextRoot(conf *config.MTLSConfig, prepared *structs.MTLSRoot) (*structs.MTLSRoot, error) {
+	if prepared != nil {
+		return activateMTLSRoot(prepared), nil
 	}
-	for _, root := range req.Roots {
-		if root.Active {
-			m.forgetSigners(root.ID)
+	root, _, err := m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL)
+	return root, err
+}
+
+// rewrapInto adds to req the roots whose key has to be encrypted with the
+// active root key of the keyring.
+func (m *mtlsCA) rewrapInto(req *structs.MTLSRootsUpsertRequest, roots ...*structs.MTLSRoot) error {
+	for _, root := range roots {
+		if root == nil {
+			continue
+		}
+		rewrapped, err := m.rewrap(root)
+		if err != nil {
+			return err
+		}
+		if rewrapped != nil {
+			req.Roots = append(req.Roots, rewrapped)
+			m.logger.Info("re-encrypted the key of the certificate authority with the active root key", "root_id", root.ID, "key_id", rewrapped.SigningKeyID)
 		}
 	}
 	return nil
+}
+
+// mtlsRootIDs returns the IDs of the roots that are not nil.
+func mtlsRootIDs(roots ...*structs.MTLSRoot) []string {
+	var ids []string
+	for _, root := range roots {
+		if root != nil {
+			ids = append(ids, root.ID)
+		}
+	}
+	return ids
+}
+
+// setMTLSPreparedGauge sets the gauge that shows whether the region has a
+// prepared CA, one that is in the trust bundle and not active yet.
+func setMTLSPreparedGauge(prepared bool) {
+	var v float32
+	if prepared {
+		v = 1
+	}
+	metrics.SetGauge([]string{"server", "mtls", "ca", "prepared"}, v)
+}
+
+// mtlsActivationDue reports whether the automatic rotation activates the
+// prepared root: ca_activation_delay after its preparation, or earlier once
+// less than the lifetime of a workload certificate is left of the active
+// root, so the region never runs on an expired CA.
+func mtlsActivationDue(active, prepared *structs.MTLSRoot, delay, leafTTL time.Duration, now time.Time) bool {
+	return !now.Before(prepared.PreparedAt.Add(delay)) || !now.Before(active.NotAfter.Add(-leafTTL))
 }
 
 // mtlsRootNeedsRotation returns whether two thirds of the lifetime of the CA
@@ -515,6 +649,14 @@ func (m *mtlsCA) reconcile() error {
 func mtlsRootNeedsRotation(root *structs.MTLSRoot, now time.Time) bool {
 	lifetime := root.NotAfter.Sub(root.NotBefore)
 	return now.After(root.NotBefore.Add(lifetime * 2 / 3))
+}
+
+// activateMTLSRoot returns a copy of a prepared root that signs: it keeps
+// PreparedAt.
+func activateMTLSRoot(prepared *structs.MTLSRoot) *structs.MTLSRoot {
+	activated := prepared.Copy()
+	activated.Active = true
+	return activated
 }
 
 // retireMTLSRoot returns a copy of a root that no longer signs: it keeps its
@@ -559,9 +701,10 @@ func (m *mtlsCA) rewrap(active *structs.MTLSRoot) (*structs.MTLSRoot, error) {
 	return rewrapped, nil
 }
 
-// rotate replaces the active CA of the region with a new one. The retired CA
-// stays in the trust bundle until the certificates it signed have expired,
-// and the clients re-issue their certificates with the new CA.
+// rotate replaces the active CA of the region: it activates the prepared CA,
+// or a new one if none is prepared (prepare and activate in one step). The
+// retired CA stays in the trust bundle until the certificates it signed have
+// expired, and the clients re-issue their certificates with the new CA.
 func (m *mtlsCA) rotate() (*structs.MTLSRoot, uint64, error) {
 	m.lock.Lock()
 	defer m.lock.Unlock()
@@ -574,11 +717,92 @@ func (m *mtlsCA) rotate() (*structs.MTLSRoot, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	active, _, _ := mtlsSplitRoots(m.srv.Region(), roots)
-	root, _, err := m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL)
+	active, prepared, _, _ := mtlsSplitRoots(m.srv.Region(), roots)
+	req := &structs.MTLSRootsUpsertRequest{}
+	if prepared != nil && prepared.TrustDomain != conf.TrustDomain {
+		req.DeleteIDs = append(req.DeleteIDs, prepared.ID)
+		prepared = nil
+	}
+	root, err := m.nextRoot(conf, prepared)
 	if err != nil {
 		return nil, 0, err
 	}
+	req.Roots = append(req.Roots, root)
+	if active != nil {
+		req.Roots = append(req.Roots, retireMTLSRoot(active, time.Now().UTC()))
+	}
+	_, index, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req)
+	if err != nil {
+		return nil, 0, err
+	}
+	m.forgetSigners(root.ID)
+	setMTLSPreparedGauge(false)
+	m.logger.Info("rotated the certificate authority of the region on request", "root_id", root.ID, "was_prepared", prepared != nil)
+	return root, index, nil
+}
+
+// prepare creates the next CA of the region: it enters the trust bundle and
+// signs nothing until it is activated, so peers that trust the bundle of the
+// region can take it first. A prepared CA of the configured trust domain is
+// returned as it is.
+func (m *mtlsCA) prepare() (*structs.MTLSRoot, uint64, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	if err := m.ready(); err != nil {
+		return nil, 0, err
+	}
+	conf := m.srv.mtlsConfig()
+	roots, err := m.srv.State().MTLSRoots(nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	active, prepared, _, _ := mtlsSplitRoots(m.srv.Region(), roots)
+	if active == nil {
+		return nil, 0, structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the certificate authority of the region is not initialized yet")
+	}
+	if prepared != nil && prepared.TrustDomain == conf.TrustDomain {
+		return prepared, prepared.ModifyIndex, nil
+	}
+	root, err := m.srv.generatePreparedMTLSRoot(conf.TrustDomain, conf.CACertTTL, time.Now().UTC())
+	if err != nil {
+		return nil, 0, err
+	}
+	req := &structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{root}}
+	if prepared != nil {
+		req.DeleteIDs = append(req.DeleteIDs, prepared.ID)
+	}
+	_, index, err := m.srv.raftApply(structs.MTLSRootsUpsertRequestType|structs.IgnoreUnknownTypeFlag, req)
+	if err != nil {
+		return nil, 0, err
+	}
+	m.forgetSigners(active.ID, root.ID)
+	setMTLSPreparedGauge(true)
+	m.logger.Info("prepared the next certificate authority of the region on request", "root_id", root.ID, "active_root_id", active.ID)
+	return root, index, nil
+}
+
+// activate makes the prepared CA of the region the active one and retires
+// the active one. A rootID that is not empty must name the prepared CA.
+func (m *mtlsCA) activate(rootID string) (*structs.MTLSRoot, uint64, error) {
+	m.lock.Lock()
+	defer m.lock.Unlock()
+
+	if err := m.ready(); err != nil {
+		return nil, 0, err
+	}
+	roots, err := m.srv.State().MTLSRoots(nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	active, prepared, _, _ := mtlsSplitRoots(m.srv.Region(), roots)
+	if prepared == nil {
+		return nil, 0, structs.NewErrRPCCodedf(http.StatusBadRequest, "no prepared certificate authority")
+	}
+	if rootID != "" && rootID != prepared.ID {
+		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict, "the prepared certificate authority is %s, not %s", prepared.ID, rootID)
+	}
+	root := activateMTLSRoot(prepared)
 	req := &structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{root}}
 	if active != nil {
 		req.Roots = append(req.Roots, retireMTLSRoot(active, time.Now().UTC()))
@@ -588,6 +812,7 @@ func (m *mtlsCA) rotate() (*structs.MTLSRoot, uint64, error) {
 		return nil, 0, err
 	}
 	m.forgetSigners(root.ID)
-	m.logger.Info("rotated the certificate authority of the region on request", "root_id", root.ID)
+	setMTLSPreparedGauge(false)
+	m.logger.Info("activated the prepared certificate authority of the region on request", "root_id", root.ID)
 	return root, index, nil
 }

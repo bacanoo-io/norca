@@ -4,7 +4,9 @@
 package state
 
 import (
+	"encoding/base64"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -117,11 +119,73 @@ func TestEventsFromChanges_ServiceIntention(t *testing.T) {
 	must.Len(t, 1, out.Events)
 	must.Eq(t, structs.TypeServiceIntentionDeleted, out.Events[0].Type)
 
-	// Trust bundle changes are not published.
+	// Trust bundle changes are published, without the key of a root.
 	out = eventsFromChanges(s.db.ReadTxn(), Changes{
 		Index:   102,
 		MsgType: structs.MTLSRootsUpsertRequestType,
-		Changes: memdb.Changes{{Table: TableMTLSRoots, After: &structs.MTLSRoot{ID: "r"}}},
+		Changes: memdb.Changes{
+			{Table: TableMTLSRoots, After: &structs.MTLSRoot{ID: "r", Region: "global", SigningKey: []byte("k"), SigningKeyID: "key1"}},
+			{Table: TableMTLSRoots, Before: &structs.MTLSRoot{ID: "old", Region: "global"}},
+		},
 	})
-	must.Nil(t, out)
+	must.Len(t, 2, out.Events)
+	must.Eq(t, structs.TopicMTLSRoot, out.Events[0].Topic)
+	must.Eq(t, structs.TypeMTLSRootUpserted, out.Events[0].Type)
+	must.Eq(t, "r", out.Events[0].Key)
+	payload := out.Events[0].Payload.(*structs.MTLSRootEvent)
+	must.Nil(t, payload.Root.SigningKey)
+	must.Eq(t, "", payload.Root.SigningKeyID)
+	must.Eq(t, structs.TypeMTLSRootDeleted, out.Events[1].Type)
+	must.Eq(t, "old", out.Events[1].Key)
+}
+
+// TestStateStore_MTLSRootEvents checks that a subscription to the MTLSRoot
+// topic sees the preparation of the next CA and its activation, and that no
+// event carries the encrypted key of a CA.
+func TestStateStore_MTLSRootEvents(t *testing.T) {
+	ci.Parallel(t)
+	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
+	defer s.StopEventBroker()
+
+	now := time.Now().UTC()
+	active := &structs.MTLSRoot{ID: "r1", Region: "global", Active: true,
+		SigningKey: []byte("secret-key-1"), SigningKeyID: "key-id-1"}
+	must.NoError(t, s.UpsertMTLSRoots(structs.MTLSRootsUpsertRequestType, 100, []*structs.MTLSRoot{active}, nil))
+
+	// prepare: a second root with its key, not active
+	prepared := &structs.MTLSRoot{ID: "r2", Region: "global", PreparedAt: now,
+		SigningKey: []byte("secret-key-2"), SigningKeyID: "key-id-2"}
+	must.NoError(t, s.UpsertMTLSRoots(structs.MTLSRootsUpsertRequestType, 101, []*structs.MTLSRoot{prepared}, nil))
+
+	// activate: the prepared root signs, the old one retires without its key
+	activated := prepared.Copy()
+	activated.Active = true
+	retired := active.Copy()
+	retired.Active, retired.SigningKey, retired.SigningKeyID, retired.RotatedOutAt = false, nil, "", now
+	must.NoError(t, s.UpsertMTLSRoots(structs.MTLSRootsUpsertRequestType, 102, []*structs.MTLSRoot{activated, retired}, nil))
+
+	events := eventsFrom(t, s, "*", 101, 3)
+	prepare := eventsAt(events, 101)
+	must.Len(t, 1, prepare)
+	must.Eq(t, structs.TopicMTLSRoot, prepare[0].Topic)
+	must.Eq(t, structs.TypeMTLSRootUpserted, prepare[0].Type)
+	root := prepare[0].Payload.(*structs.MTLSRootEvent).Root
+	must.Eq(t, "r2", root.ID)
+	must.True(t, root.IsPrepared())
+
+	activate := eventsAt(events, 102)
+	must.Len(t, 2, activate)
+	byID := map[string]*structs.MTLSRoot{}
+	for _, e := range activate {
+		must.Eq(t, structs.TopicMTLSRoot, e.Topic)
+		byID[e.Key] = e.Payload.(*structs.MTLSRootEvent).Root
+	}
+	must.True(t, byID["r2"].Active)
+	must.Eq(t, now, byID["r2"].PreparedAt)
+	must.False(t, byID["r1"].Active)
+	must.False(t, byID["r1"].RotatedOutAt.IsZero())
+
+	for _, e := range events {
+		mustNotContain(t, e, "secret-key", "key-id", base64.StdEncoding.EncodeToString([]byte("secret-key-2")))
+	}
 }

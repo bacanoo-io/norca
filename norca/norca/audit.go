@@ -167,7 +167,11 @@ var auditOperations = map[string]auditOperation{
 	"Certificate.Revoke": {params: auditParams(func(a *structs.CertificateRevokeRequest) []any {
 		return []any{"name", a.Name, "serial", a.Serial, "reason", a.Reason}
 	})},
-	"MTLS.RotateCA": noAuditParams,
+	"MTLS.RotateCA":  noAuditParams,
+	"MTLS.PrepareCA": noAuditParams,
+	"MTLS.ActivateCA": {params: auditParams(func(a *structs.MTLSActivateRequest) []any {
+		return []any{"root_id", a.RootID}
+	})},
 
 	// Nodes.
 	"Node.UpdateDrain": {params: auditParams(func(a *structs.NodeUpdateDrainRequest) []any {

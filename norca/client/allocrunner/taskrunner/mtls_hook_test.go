@@ -46,6 +46,9 @@ type fakeMTLSServer struct {
 	cas     map[string]*fakeCA
 	signed  int
 	lastCSR *x509.CertificateRequest
+
+	// prepared are the CAs added by prepare, with their preparation time.
+	prepared map[string]time.Time
 }
 
 type fakeCA struct {
@@ -90,6 +93,17 @@ func (f *fakeMTLSServer) addCA(id string, activate bool) {
 	f.changed = make(chan struct{})
 }
 
+// prepare adds a prepared CA: in the trust bundle, not active.
+func (f *fakeMTLSServer) prepare(id string) {
+	f.mu.Lock()
+	if f.prepared == nil {
+		f.prepared = map[string]time.Time{}
+	}
+	f.prepared[id] = time.Now()
+	f.mu.Unlock()
+	f.addCA(id, false)
+}
+
 func (f *fakeMTLSServer) signCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -117,7 +131,8 @@ func (f *fakeMTLSServer) RPC(method string, args, reply any) error {
 		resp.Index = f.index
 		resp.Roots = nil
 		for id, ca := range f.cas {
-			resp.Roots = append(resp.Roots, &structs.MTLSRoot{ID: id, Region: "global", RootCert: ca.pem, Active: id == f.active})
+			resp.Roots = append(resp.Roots, &structs.MTLSRoot{ID: id, Region: "global", RootCert: ca.pem, Active: id == f.active,
+				PreparedAt: f.prepared[id]})
 		}
 		return nil
 
@@ -263,6 +278,45 @@ func TestMTLSHook_IssueRenewRotate(t *testing.T) {
 	must.NoError(t, h.Stop(context.Background(), nil, nil))
 	h.lock.Lock()
 	must.Nil(t, h.cancel)
+	h.lock.Unlock()
+}
+
+// TestMTLSHook_PreparedRootInBundle checks that a prepared CA, which signs
+// nothing yet, enters the bundle.pem of a task without a change of the
+// task's certificate: no new certificate is signed and cert.pem stays.
+func TestMTLSHook_PreparedRootInBundle(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHook(t, rpc)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+	certBefore, err := os.ReadFile(filepath.Join(dir, "cert.pem"))
+	must.NoError(t, err)
+	must.Eq(t, 1, rpc.signCount())
+
+	rpc.prepare("root-2")
+	rpc.mu.Lock()
+	preparedPEM := rpc.cas["root-2"].pem
+	rpc.mu.Unlock()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			data, err := os.ReadFile(filepath.Join(dir, "bundle.pem"))
+			return err == nil && strings.Contains(string(data), strings.TrimSpace(preparedPEM)) &&
+				strings.Count(string(data), "BEGIN CERTIFICATE") == 2
+		}),
+		wait.Timeout(10*time.Second), wait.Gap(50*time.Millisecond)))
+
+	// Give a wrong re-issue the time to happen, then check there was none.
+	time.Sleep(300 * time.Millisecond)
+	must.Eq(t, 1, rpc.signCount())
+	certAfter, err := os.ReadFile(filepath.Join(dir, "cert.pem"))
+	must.NoError(t, err)
+	must.Eq(t, string(certBefore), string(certAfter))
+	h.lock.Lock()
+	must.Eq(t, "root-1", h.cert.rootID)
 	h.lock.Unlock()
 }
 

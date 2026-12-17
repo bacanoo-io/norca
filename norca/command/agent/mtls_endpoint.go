@@ -71,6 +71,7 @@ func mtlsRootsToAPI(roots []*structs.MTLSRoot) []*api.MTLSRoot {
 			NotBefore:    r.NotBefore,
 			NotAfter:     r.NotAfter,
 			RotatedOutAt: r.RotatedOutAt,
+			PreparedAt:   r.PreparedAt,
 			CreateIndex:  r.CreateIndex,
 			ModifyIndex:  r.ModifyIndex,
 		})
@@ -87,6 +88,38 @@ func (s *HTTPServer) MTLSRotateRequest(resp http.ResponseWriter, req *http.Reque
 	s.parseWriteRequest(req, &args.WriteRequest)
 	var out structs.MTLSRotateResponse
 	if err := s.agent.RPC("MTLS.RotateCA", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return map[string]string{"RootID": out.RootID}, nil
+}
+
+// MTLSPrepareRequest handles /v1/mtls/ca/prepare: the next CA enters the
+// trust bundle and signs nothing until it is activated.
+func (s *HTTPServer) MTLSPrepareRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodPut && req.Method != http.MethodPost {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	args := structs.MTLSPrepareRequest{}
+	s.parseWriteRequest(req, &args.WriteRequest)
+	var out structs.MTLSRotateResponse
+	if err := s.agent.RPC("MTLS.PrepareCA", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return map[string]string{"RootID": out.RootID}, nil
+}
+
+// MTLSActivateRequest handles /v1/mtls/ca/activate: the prepared CA becomes
+// the active one. The optional root_id parameter must name the prepared CA.
+func (s *HTTPServer) MTLSActivateRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodPut && req.Method != http.MethodPost {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	args := structs.MTLSActivateRequest{RootID: req.URL.Query().Get("root_id")}
+	s.parseWriteRequest(req, &args.WriteRequest)
+	var out structs.MTLSRotateResponse
+	if err := s.agent.RPC("MTLS.ActivateCA", &args, &out); err != nil {
 		return nil, err
 	}
 	setIndex(resp, out.Index)
