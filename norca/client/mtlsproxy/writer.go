@@ -17,15 +17,22 @@ import (
 
 // Writer writes configuration files into a directory. A file is only
 // replaced when its content changes, and always atomically (written next to
-// it and renamed into place), which is what makes Envoy reload it. EDS files
-// that are no longer part of the configuration are removed after the
-// clusters referring to them are gone.
+// it and renamed into place), which is what makes Envoy reload it. With
+// PruneEndpoints, EDS files that are no longer part of the configuration are
+// removed after the clusters referring to them are gone.
 type Writer struct {
 	// Dir is the configuration directory on the client.
 	Dir string
 
 	// User owns the files, like the other files of the secrets directory.
 	User string
+
+	// PruneEndpoints removes the EDS and upstream SDS files (IsEndpointsFile)
+	// that a write doesn't include. Only a directory the writer owns may be
+	// pruned: the sidecar runner sets it for the Envoy configuration
+	// directory; the RBAC file shares the mtls directory with files of the
+	// job and leaves them alone.
+	PruneEndpoints bool
 
 	written map[string][]byte
 }
@@ -85,6 +92,9 @@ func (w *Writer) Write(files map[string][]byte) (bool, error) {
 		changed = true
 	}
 
+	if !w.PruneEndpoints {
+		return changed, nil
+	}
 	// remove the endpoints of clusters that are gone
 	entries, err := os.ReadDir(w.Dir)
 	if err != nil {

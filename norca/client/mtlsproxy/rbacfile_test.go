@@ -346,6 +346,44 @@ func TestRBACWriter(t *testing.T) {
 	must.Eq(t, RBACFileName, entries[0].Name())
 }
 
+// TestRBACWriter_LeavesOtherFiles checks that the RBAC writer only writes its
+// file: the mtls directory also holds the files of the job's own Envoy, whose
+// names may look like the EDS and SDS files of a sidecar.
+func TestRBACWriter_LeavesOtherFiles(t *testing.T) {
+	ci.Parallel(t)
+
+	servers := newFakeServers()
+	dir := t.TempDir()
+	others := map[string]string{"eds-x.json": "eds", "sds-trust-x.json": "sds", "cert.pem": "cert"}
+	for name, content := range others {
+		must.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	w := NewRBACWriter(RBACWriterConfig{
+		Logger:     hclog.NewNullLogger(),
+		RPC:        servers.RPC,
+		NodeSecret: func() string { return "" },
+		Region:     "global",
+		Namespace:  "default",
+		Writer:     &Writer{Dir: dir},
+		Services:   []RBACService{rbacService("api")},
+	})
+	must.NoError(t, w.Start(context.Background()))
+	defer w.Stop()
+
+	// a rewrite after an intention change leaves them too
+	servers.update(func() {
+		servers.intentions = append(servers.intentions, &structs.ServiceIntention{
+			Namespace: "default", SourceNamespace: "default", Source: "web", Destination: "api", Action: "allow"})
+	})
+	waitForFile(t, dir, RBACFileName, "web.service.default.norca")
+
+	for name, content := range others {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		must.NoError(t, err, must.Sprintf("%s was removed", name))
+		must.Eq(t, content, string(b))
+	}
+}
+
 // TestRBACWriter_DeniesAllBeforeFirstFetch checks that a writer whose servers
 // don't answer in time writes a file that allows nothing, and the intentions
 // once they arrive.

@@ -67,7 +67,8 @@ type RunnerConfig struct {
 	// certificate, its key and the trust bundle.
 	CertDir string
 
-	// Writer writes the configuration files.
+	// Writer writes the configuration files. The runner owns its directory
+	// and sets PruneEndpoints.
 	Writer *Writer
 
 	// Sidecar is the configuration to keep up to date; its intentions and
@@ -113,6 +114,10 @@ type Runner struct {
 func NewRunner(cfg RunnerConfig) *Runner {
 	if cfg.Interval == 0 {
 		cfg.Interval = defaultInterval
+	}
+	if cfg.Writer != nil {
+		// the files of removed upstreams go away with them
+		cfg.Writer.PruneEndpoints = true
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runner{

@@ -320,7 +320,7 @@ func TestWriter(t *testing.T) {
 	ci.Parallel(t)
 
 	dir := t.TempDir()
-	w := &Writer{Dir: dir}
+	w := &Writer{Dir: dir, PruneEndpoints: true}
 	changed, err := w.Write(map[string][]byte{ListenersFile: []byte("l1"), "eds-a.json": []byte("a")})
 	must.NoError(t, err)
 	must.True(t, changed)
@@ -330,7 +330,7 @@ func TestWriter(t *testing.T) {
 	must.False(t, changed)
 
 	// a new writer (client restart) compares with the files on disk
-	w = &Writer{Dir: dir}
+	w = &Writer{Dir: dir, PruneEndpoints: true}
 	changed, err = w.Write(map[string][]byte{ListenersFile: []byte("l1"), "eds-a.json": []byte("a")})
 	must.NoError(t, err)
 	must.False(t, changed)
@@ -351,4 +351,13 @@ func TestWriter(t *testing.T) {
 	entries, err := os.ReadDir(dir)
 	must.NoError(t, err)
 	must.Len(t, 2, entries)
+
+	// without PruneEndpoints, the files a write doesn't include stay
+	keep := t.TempDir()
+	must.NoError(t, os.WriteFile(filepath.Join(keep, "eds-a.json"), []byte("a"), 0o600))
+	changed, err = (&Writer{Dir: keep}).Write(map[string][]byte{RBACFileName: []byte("r")})
+	must.NoError(t, err)
+	must.True(t, changed)
+	_, err = os.Stat(filepath.Join(keep, "eds-a.json"))
+	must.NoError(t, err)
 }
