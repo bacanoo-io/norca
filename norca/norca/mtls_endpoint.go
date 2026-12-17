@@ -217,10 +217,16 @@ func (m *MTLS) SignCertificate(args *structs.MTLSSignRequest, reply *structs.MTL
 // reply carries the chain of the leaf and the intermediate, and the link root
 // as the bundle. Without an installed link CA it answers 503, which the
 // clients retry.
+//
+// A group without a link service gets a 409, not a 400: the client asks for
+// a link certificate because its allocation has a link service, so the
+// state can only disagree while an in-place update that removed it hasn't
+// reached the client yet. The client retries, and stops asking once the
+// update arrives. A region that can't have a link trust domain stays a 400.
 func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID string, tg *structs.TaskGroup,
 	csr *x509.CertificateRequest, reply *structs.MTLSSignResponse) error {
 	if !tg.MTLSLink() {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "task group %q has no app mode mtls service with link = true", tg.Name)
+		return structs.NewErrRPCCodedf(http.StatusConflict, "task group %q has no app mode mtls service with link = true", tg.Name)
 	}
 	region := m.srv.Region()
 	trustDomain, err := mtlsLinkTrustDomain(region)

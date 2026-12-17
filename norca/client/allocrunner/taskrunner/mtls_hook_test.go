@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -119,7 +120,7 @@ func (f *fakeMTLSServer) linkSignCount() int {
 // caller holds f.mu.
 func (f *fakeMTLSServer) signLink(req *structs.MTLSSignRequest, csr *x509.CertificateRequest, resp *structs.MTLSSignResponse) error {
 	if alloc := f.allocs[req.AllocID]; alloc != nil && !alloc.Job.LookupTaskGroup(alloc.TaskGroup).MTLSLink() {
-		return structs.NewErrRPCCodedf(http.StatusBadRequest, "task group %q has no app mode mtls service with link = true", alloc.TaskGroup)
+		return structs.NewErrRPCCodedf(http.StatusConflict, "task group %q has no app mode mtls service with link = true", alloc.TaskGroup)
 	}
 	if f.link == nil {
 		return structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed")
@@ -1334,6 +1335,96 @@ func TestMTLSHook_LinkRemovedWhileWaiting(t *testing.T) {
 	h.lock.Lock()
 	must.Nil(t, h.link)
 	h.lock.Unlock()
+}
+
+// TestMTLSHook_LinkRemovedServerFirst checks the order of a real update: the
+// servers already refuse the link certificate of a group that has no link
+// service any more (409) while the hook's allocation still has one. The
+// prestart keeps waiting instead of failing the task, and once the update
+// reaches the hook the task starts without a link certificate.
+func TestMTLSHook_LinkRemovedServerFirst(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	events := &syncEmitter{}
+	h.events = events
+	without := h.alloc.Copy()
+	without.Job.TaskGroups[0].Services[0].MTLS.Link = false
+	rpc.setAlloc(without)
+
+	prestart := make(chan error, 1)
+	go func() {
+		prestart <- h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{})
+	}()
+	defer h.Stop(context.Background(), nil, nil)
+	waitFor(t, 10*time.Second, func() bool {
+		return events.has(`Waiting for an mTLS link certificate: task group "web" has no app mode mtls service with link = true`)
+	})
+	// Retried, not failed.
+	time.Sleep(1500 * time.Millisecond)
+	select {
+	case err := <-prestart:
+		t.Fatalf("the prestart returned before the update reached the hook: %v", err)
+	default:
+	}
+
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: without}, nil))
+	select {
+	case err := <-prestart:
+		must.NoError(t, err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the prestart did not return after the update")
+	}
+	noLinkFiles(t, filepath.Join(req.TaskDir.SecretsDir, "mtls"))
+	must.Eq(t, 0, rpc.linkSignCount())
+	must.Eq(t, 1, rpc.signCount())
+}
+
+// TestMTLSHook_RenewalFailureEvent checks that the event of a failed renewal
+// of the workload certificate shows the servers' message without the code
+// of the RPC error.
+func TestMTLSHook_RenewalFailureEvent(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	h, req := newTestMTLSHook(t, rpc)
+	events := &syncEmitter{}
+	h.events = events
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	rpc.mu.Lock()
+	rpc.signErr = structs.NewErrRPCCodedf(http.StatusForbidden, "the allocation is not running on this node")
+	rpc.mu.Unlock()
+	waitFor(t, 10*time.Second, func() bool {
+		return events.has("Failed to renew the mTLS certificate: failed to get an mTLS certificate: the allocation is not running on this node")
+	})
+	must.False(t, events.has("RPC Error::"))
+}
+
+func TestMTLSErrorMessage(t *testing.T) {
+	ci.Parallel(t)
+
+	coded := structs.NewErrRPCCodedf(http.StatusServiceUnavailable, "the link CA of the region is not installed")
+	tests := []struct {
+		name     string
+		err      error
+		expected string
+	}{
+		{name: "plain", err: errors.New("no servers"), expected: "no servers"},
+		{name: "coded", err: coded, expected: "the link CA of the region is not installed"},
+		{name: "wrapped", err: fmt.Errorf("failed to get an mTLS certificate: %w", coded),
+			expected: "failed to get an mTLS certificate: the link CA of the region is not installed"},
+		{name: "recoverable", err: structs.NewRecoverableError(fmt.Errorf("failed to get an mTLS certificate: %w", coded), false),
+			expected: "failed to get an mTLS certificate: the link CA of the region is not installed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			must.Eq(t, tt.expected, mtlsErrorMessage(tt.err))
+		})
+	}
 }
 
 // TestMTLSHook_LinkRestored checks a task restored after a client restart: a

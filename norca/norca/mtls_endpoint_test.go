@@ -201,7 +201,7 @@ func TestMTLS_SignCertificate_Link(t *testing.T) {
 }
 
 // TestMTLS_SignCertificate_LinkRefused checks the refusals of link
-// certificates: a group without an mtls service with link (400), a region
+// certificates: a group without an mtls service with link (409), a region
 // without an installed link CA (503, which the client retries), an installed
 // intermediate of another trust domain, an expired one or one not valid yet
 // (503).
@@ -229,13 +229,14 @@ func TestMTLS_SignCertificate_LinkRefused(t *testing.T) {
 	_, err = signLink(t, srv, linked, linkedToken)
 	must.NoError(t, err)
 
-	// A group without a link service: 400, whatever the link CA. An mtls
-	// service with link in sidecar mode doesn't count (validation refuses
-	// it).
+	// A group without a link service: 409, whatever the link CA; the
+	// client's allocation, which asked for one, is behind an update and the
+	// client retries. An mtls service with link in sidecar mode doesn't
+	// count (validation refuses it).
 	plain, plainToken := mtlsTestAlloc(t, srv, nil)
 	_, err = signLink(t, srv, plain, plainToken)
 	code, msg = rpcCode(t, err)
-	must.Eq(t, http.StatusBadRequest, code)
+	must.Eq(t, http.StatusConflict, code)
 	must.Eq(t, `task group "web" has no app mode mtls service with link = true`, msg)
 
 	// An expired intermediate: 503.

@@ -425,10 +425,11 @@ func (h *mtlsHook) prestartLink(ctx context.Context, restored bool) (mtlsChange,
 		return 0, nil
 	}
 	// An in-place update may remove the last link service while the
-	// prestart waits, for example for the link CA: the servers then refuse
-	// the request with a 400, which must not fail the task. Each attempt
-	// checks first, and a failed one again, whether the task still gets a
-	// link certificate; if not, the prestart goes on without one.
+	// prestart waits, for example for the link CA: the servers, which get
+	// the update before the hook, then refuse the request with a 409, which
+	// is retried. Each attempt checks first, and a failed one again, whether
+	// the task still gets a link certificate; if not, the prestart goes on
+	// without one.
 	var added, dropped bool
 	err := h.retryLocked(ctx, "an mTLS link certificate", func() error {
 		if !h.wantsLink() {
@@ -979,7 +980,10 @@ func (h *mtlsHook) retryLocked(ctx context.Context, what string, issue func() er
 	}
 }
 
-// mtlsPermanentError returns whether retrying a request can't help.
+// mtlsPermanentError returns whether retrying a request can't help. A 409
+// is not permanent: for a link certificate it means the servers already have
+// an update that removed the group's link service and the hook hasn't, and
+// the next attempt finds the update (prestartLink).
 func mtlsPermanentError(err error) bool {
 	if structs.IsErrPermissionDenied(err) {
 		return true
@@ -991,12 +995,16 @@ func mtlsPermanentError(err error) bool {
 }
 
 // mtlsErrorMessage returns the message of an error for a task event: the
-// message of a coded RPC error without its code.
+// text of err with the coded RPC error it wraps, if any, reduced to its
+// message without the code.
 func mtlsErrorMessage(err error) string {
-	if _, msg, ok := structs.CodeFromRPCCodedErr(err); ok {
-		return msg
+	full := err.Error()
+	for e := err; e != nil; e = errors.Unwrap(e) {
+		if _, msg, ok := structs.CodeFromRPCCodedErr(e); ok {
+			return strings.Replace(full, e.Error(), msg, 1)
+		}
 	}
-	return err.Error()
+	return full
 }
 
 // sign generates a key pair and has the servers sign a certificate for it,
