@@ -165,7 +165,8 @@ type mtlsIssued struct {
 	notAfter  time.Time
 
 	// dnsNames are the DNS names of the group when the certificate was
-	// requested.
+	// requested, or those a restored certificate holds. Recording the
+	// requested names keeps a lagging server from causing a re-issue loop.
 	dnsNames []string
 }
 
@@ -736,15 +737,16 @@ func (h *mtlsHook) loadCert(roots *structs.MTLSRootsResponse) *mtlsIssued {
 		if err != nil || leaf.CheckSignatureFrom(ca) != nil {
 			continue
 		}
-		// The certificate was requested for the allocation the task
-		// runner restored; an update received since then is compared
-		// with its names.
+		// The names are those the certificate holds (sorted, as the
+		// servers sign them): the restored allocation may already have
+		// new ones, as the client saves an update before its hooks run
+		// and the re-issue may not have finished before the restart.
 		cert := &mtlsIssued{
 			rootID:    root.ID,
 			spiffeID:  leaf.URIs[0].String(),
 			notBefore: leaf.NotBefore,
 			notAfter:  leaf.NotAfter,
-			dnsNames:  mtlsAllocDNSNames(h.alloc, h.region),
+			dnsNames:  slices.Sorted(slices.Values(leaf.DNSNames)),
 		}
 		h.logger.Debug("using the existing mTLS certificate", "spiffe_id", cert.spiffeID, "not_after", cert.notAfter)
 		return cert

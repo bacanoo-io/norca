@@ -49,6 +49,20 @@ type fakeMTLSServer struct {
 
 	// prepared are the CAs added by prepare, with their preparation time.
 	prepared map[string]time.Time
+
+	// allocs are the allocations of the state, by ID: a certificate for
+	// one of them gets the DNS names of its group, like the servers sign.
+	allocs map[string]*structs.Allocation
+}
+
+// setAlloc puts an allocation into the state of the fake servers.
+func (f *fakeMTLSServer) setAlloc(alloc *structs.Allocation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.allocs == nil {
+		f.allocs = map[string]*structs.Allocation{}
+	}
+	f.allocs[alloc.ID] = alloc
 }
 
 type fakeCA struct {
@@ -155,9 +169,13 @@ func (f *fakeMTLSServer) RPC(method string, args, reply any) error {
 		ca := f.cas[f.active]
 		id := "spiffe://global.norca/ns/default/job/example/group/web"
 		u, _ := url.Parse(id)
+		dnsNames := []string{"api.service.norca"}
+		if alloc := f.allocs[req.AllocID]; alloc != nil {
+			dnsNames = mtlsAllocDNSNames(alloc, "global")
+		}
 		now := time.Now()
 		tmpl := &x509.Certificate{
-			SerialNumber: big.NewInt(now.UnixNano()), URIs: []*url.URL{u}, DNSNames: []string{"api.service.norca"},
+			SerialNumber: big.NewInt(now.UnixNano()), URIs: []*url.URL{u}, DNSNames: dnsNames,
 			NotBefore: now, NotAfter: now.Add(f.lifetime),
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
 		}
@@ -190,6 +208,7 @@ func newTestMTLSHookWith(t *testing.T, rpc *fakeMTLSServer, m *structs.ServiceMT
 	}
 	tg := alloc.Job.TaskGroups[0]
 	tg.Services = []*structs.Service{{Name: "web", Provider: structs.ServiceProviderNomad, MTLS: m}}
+	rpc.setAlloc(alloc)
 	cfg := &mtlsHookConfig{
 		alloc:   alloc,
 		task:    tg.Tasks[0],
@@ -357,6 +376,7 @@ func TestMTLSHook_Update_NewDNSNamesReissue(t *testing.T) {
 		Name: "region-link", Provider: structs.ServiceProviderNomad,
 		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp},
 	})
+	rpc.setAlloc(alloc)
 	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
 
 	waitFor(t, 10*time.Second, func() bool {
@@ -368,6 +388,11 @@ func TestMTLSHook_Update_NewDNSNamesReissue(t *testing.T) {
 	after, err := os.ReadFile(certPath)
 	must.NoError(t, err)
 	must.NotEq(t, string(before), string(after))
+	block, _ := pem.Decode(after)
+	must.NotNil(t, block)
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	must.NoError(t, err)
+	must.SliceContains(t, leaf.DNSNames, "region-link.service.default.global.norca")
 
 	// One new certificate, and the same update again requests none.
 	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc.Copy()}, nil))
@@ -403,6 +428,7 @@ func TestMTLSHook_Update_BeforeRestoredPrestart(t *testing.T) {
 
 	alloc := h.alloc.Copy()
 	alloc.Job.TaskGroups[0].Services[0].Name = "web-v2"
+	rpc.setAlloc(alloc)
 	again := newHook()
 	must.NoError(t, again.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
 	must.NoError(t, again.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
@@ -411,6 +437,50 @@ func TestMTLSHook_Update_BeforeRestoredPrestart(t *testing.T) {
 	again.lock.Lock()
 	must.SliceContains(t, again.cert.dnsNames, "web-v2.service.default.global.norca")
 	again.lock.Unlock()
+}
+
+// TestMTLSHook_RestoredCertificateOldNames checks that a restored task whose
+// allocation was updated before the client restarted, with a new DNS name the
+// certificate on disk lacks (the client saves the updated allocation before
+// its update hooks run, and the re-issue had not finished), gets a new
+// certificate in its prestart: the names of a restored certificate are those
+// it holds, not those of the restored allocation.
+func TestMTLSHook_RestoredCertificateOldNames(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHook(t, rpc)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	h.Shutdown()
+	must.Eq(t, 1, rpc.signCount())
+
+	// The client restarts with the updated allocation; no Update follows.
+	alloc := h.alloc.Copy()
+	alloc.Job.TaskGroups[0].Services[0].Name = "web-v2"
+	rpc.setAlloc(alloc)
+	restored := newMTLSHook(&mtlsHookConfig{
+		alloc: alloc, task: alloc.Job.TaskGroups[0].Tasks[0], rpc: rpc, region: "global",
+		nodeKey: "node-secret", events: &mockEmitter{}, logger: h.logger,
+	})
+	must.NoError(t, restored.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer restored.Stop(context.Background(), nil, nil)
+	must.Eq(t, 2, rpc.signCount())
+
+	pair, err := tls.LoadX509KeyPair(filepath.Join(restored.dir, mtlsCertFile), filepath.Join(restored.dir, mtlsKeyFile))
+	must.NoError(t, err)
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	must.NoError(t, err)
+	must.SliceContains(t, leaf.DNSNames, "web-v2.service.default.global.norca")
+
+	// The same restart without a change keeps the certificate.
+	restored.Shutdown()
+	again := newMTLSHook(&mtlsHookConfig{
+		alloc: alloc, task: alloc.Job.TaskGroups[0].Tasks[0], rpc: rpc, region: "global",
+		nodeKey: "node-secret", events: &mockEmitter{}, logger: h.logger,
+	})
+	must.NoError(t, again.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer again.Stop(context.Background(), nil, nil)
+	must.Eq(t, 2, rpc.signCount())
 }
 
 // TestMTLSHook_Update_DoesNotWaitForRequests checks that Update returns
@@ -425,6 +495,7 @@ func TestMTLSHook_Update_DoesNotWaitForRequests(t *testing.T) {
 	h, _ := startMTLSHook(t, rpc, nil)
 	alloc := h.alloc.Copy()
 	alloc.Job.TaskGroups[0].Services[0].Name = "web-v2"
+	rpc.setAlloc(alloc)
 
 	h.lock.Lock()
 	done := make(chan error, 1)

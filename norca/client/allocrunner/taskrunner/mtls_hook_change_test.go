@@ -379,6 +379,7 @@ func TestTaskRunner_MTLSChangeMode(t *testing.T) {
 	alloc.SignedIdentities = map[string]string{task.Name: "jwt"}
 
 	rpc := newFakeMTLSServer(t, time.Hour)
+	rpc.setAlloc(alloc)
 	conf, cleanup := secretTestTaskRunnerConfig(t, alloc, task)
 	defer cleanup()
 	conf.RPCClient = rpc
