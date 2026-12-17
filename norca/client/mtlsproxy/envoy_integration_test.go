@@ -9,6 +9,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -285,4 +286,181 @@ func TestEnvoy_SidecarToSidecar(t *testing.T) {
 		wait.Timeout(20*time.Second),
 		wait.Gap(200*time.Millisecond),
 	), must.Sprint("a client certificate of an unknown CA was accepted"))
+}
+
+// rbacListenerBootstrap returns the bootstrap of an Envoy that a job runs
+// itself, like the region link module's: a TLS listener whose first network
+// filter is the RBAC filter of the RBAC file in dir (ECDS), then a TCP proxy
+// to the application.
+func rbacListenerBootstrap(dir string, port, appPort int, server *Identity, caPEM []byte) any {
+	inline := func(b []byte) any { return map[string]any{"inline_string": string(b)} }
+	return map[string]any{
+		"node": map[string]any{"id": "rbac", "cluster": "rbac"},
+		"static_resources": map[string]any{
+			"listeners": []any{map[string]any{
+				"name":    "imports",
+				"address": socketAddress("127.0.0.1", port),
+				"listener_filters": []any{map[string]any{
+					"name": "envoy.filters.listener.tls_inspector",
+					"typed_config": map[string]any{
+						"@type": "type.googleapis.com/envoy.extensions.filters.listener.tls_inspector.v3.TlsInspector",
+					},
+				}},
+				"filter_chains": []any{map[string]any{
+					"transport_socket": transportSocket(map[string]any{
+						"@type":                      typeDownstreamTLS,
+						"require_client_certificate": true,
+						"common_tls_context": map[string]any{
+							"tls_certificates": []any{map[string]any{
+								"certificate_chain": inline(server.CertPEM),
+								"private_key":       inline(server.KeyPEM),
+							}},
+							"validation_context": map[string]any{"trusted_ca": inline(caPEM)},
+						},
+					}),
+					"filters": []any{
+						map[string]any{
+							"name": RBACResourceName,
+							"config_discovery": map[string]any{
+								"config_source": map[string]any{
+									"path_config_source": map[string]any{
+										"path":              filepath.ToSlash(filepath.Join(dir, RBACFileName)),
+										"watched_directory": map[string]any{"path": filepath.ToSlash(dir)},
+									},
+								},
+								"type_urls": []any{typeRBAC},
+							},
+						},
+						tcpProxy("imports", localAppCluster),
+					},
+				}},
+			}},
+			"clusters": []any{map[string]any{
+				"name":            localAppCluster,
+				"type":            "STATIC",
+				"connect_timeout": connectTimeout,
+				"load_assignment": loadAssignment("", localAppCluster, []Endpoint{{Address: "127.0.0.1", Port: appPort}}),
+			}},
+		},
+	}
+}
+
+// tlsEcho sends a line over an established connection and returns an error
+// unless it comes back.
+func tlsEcho(conn net.Conn) error {
+	_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := conn.Write([]byte("hello\n")); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return fmt.Errorf("read %q: %w", line, err)
+	}
+	if line != "hello\n" {
+		return fmt.Errorf("unexpected answer %q", line)
+	}
+	return nil
+}
+
+// TestEnvoy_EnvoyRBAC runs an Envoy with the RBAC filter of an RBAC file, as
+// a job with envoy_rbac services does: an allowed caller connects, a caller
+// without an intention is closed, and after the intention is removed the
+// next connection is refused while an open one keeps working.
+func TestEnvoy_EnvoyRBAC(t *testing.T) {
+	ci.Parallel(t)
+	binary := envoyBinary(t)
+
+	caPEM, ca, caKey := testCA(t, "global.norca")
+	server := issueLeaf(t, ca, caKey, "default", "api")
+	web := issueLeaf(t, ca, caKey, "default", "web")
+	batch := issueLeaf(t, ca, caKey, "default", "batch")
+	pool := x509.NewCertPool()
+	must.True(t, pool.AppendCertsFromPEM(caPEM))
+
+	rbacDir, bootDir := t.TempDir(), t.TempDir()
+	api := RBACService{Namespace: "default", Service: "api", SNI: ServiceName("api", "default", "global")}
+	allow := []*structs.ServiceIntention{
+		{Namespace: "default", SourceNamespace: "default", Source: "web", Destination: "api", Action: "allow"},
+	}
+	writer := &Writer{Dir: rbacDir}
+	writeRBAC := func(intentions []*structs.ServiceIntention) {
+		t.Helper()
+		b, err := RBACFile([]RBACService{api}, intentions, true)
+		must.NoError(t, err)
+		_, err = writer.Write(map[string][]byte{RBACFileName: b})
+		must.NoError(t, err)
+	}
+	// the file exists before Envoy loads the listener
+	writeRBAC(allow)
+
+	port := freePort(t)
+	bootstrap, err := marshal(rbacListenerBootstrap(rbacDir, port, echoServer(t), server, caPEM))
+	must.NoError(t, err)
+	must.NoError(t, os.WriteFile(filepath.Join(bootDir, BootstrapFile), bootstrap, 0o600))
+
+	t.Run("validate", func(t *testing.T) {
+		out, err := exec.Command(binary, "--mode", "validate", "-c", filepath.Join(bootDir, BootstrapFile)).CombinedOutput()
+		must.NoError(t, err, must.Sprintf("%s", out))
+	})
+	runEnvoy(t, binary, bootDir)
+
+	dial := func(id *Identity) (net.Conn, error) {
+		pair, err := tls.X509KeyPair(id.CertPEM, id.KeyPEM)
+		if err != nil {
+			return nil, err
+		}
+		return tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp",
+			net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), &tls.Config{
+				Certificates: []tls.Certificate{pair},
+				RootCAs:      pool,
+				ServerName:   api.SNI,
+				MinVersion:   tls.VersionTLS12,
+			})
+	}
+	connect := func(id *Identity) error {
+		conn, err := dial(id)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return tlsEcho(conn)
+	}
+
+	// allowed by the intention
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error { return connect(web) }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(200*time.Millisecond),
+	), must.Sprint("the allowed caller could not connect"))
+
+	// a caller without an intention completes the handshake and is closed
+	// by the RBAC filter
+	must.Error(t, connect(batch), must.Sprint("a caller without an intention was allowed"))
+
+	// a connection opened under the intention
+	open, err := dial(web)
+	must.NoError(t, err)
+	defer open.Close()
+	must.NoError(t, tlsEcho(open))
+
+	// removing the intention refuses the next connection without
+	// restarting Envoy
+	writeRBAC(nil)
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return connect(web) != nil }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(200*time.Millisecond),
+	), must.Sprint("the removal of the intention was not applied"))
+
+	// the connection opened before keeps working
+	must.NoError(t, tlsEcho(open), must.Sprint("the open connection was closed"))
+
+	// and allowed again
+	writeRBAC(allow)
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error { return connect(web) }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(200*time.Millisecond),
+	), must.Sprint("the intention was not applied again"))
+	must.NoError(t, tlsEcho(open))
 }

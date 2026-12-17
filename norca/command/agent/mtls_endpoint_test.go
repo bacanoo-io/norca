@@ -25,6 +25,8 @@ func TestHTTP_ServiceMTLSConversion(t *testing.T) {
 	}, apiServiceMTLSToStructs(&api.ServiceMTLS{
 		Mode: api.MTLSModeApp, ChangeMode: api.MTLSChangeModeSignal, ChangeSignal: "SIGHUP", ChangeOn: api.MTLSChangeOnBundle,
 	}))
+	must.Eq(t, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, EnvoyRBAC: true},
+		apiServiceMTLSToStructs(&api.ServiceMTLS{Mode: api.MTLSModeApp, EnvoyRBAC: true}))
 	got := apiServiceMTLSToStructs(&api.ServiceMTLS{
 		Mode: api.MTLSModeSidecar,
 		Upstreams: []*api.ServiceMTLSUpstream{

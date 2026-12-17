@@ -1,0 +1,53 @@
+{
+  "resources": [
+    {
+      "@type": "type.googleapis.com/envoy.config.core.v3.TypedExtensionConfig",
+      "name": "norca-intentions",
+      "typed_config": {
+        "@type": "type.googleapis.com/envoy.extensions.filters.network.rbac.v3.RBAC",
+        "rules": {
+          "action": "ALLOW",
+          "policies": {
+            "default/api 000 default/web -> api": {
+              "permissions": [
+                {
+                  "requested_server_name": {
+                    "exact": "api.service.default.global.norca",
+                    "ignore_case": true
+                  }
+                }
+              ],
+              "principals": [
+                {
+                  "and_ids": {
+                    "ids": [
+                      {
+                        "authenticated": {
+                          "principal_name": {
+                            "safe_regex": {
+                              "regex": "^spiffe://[^/]+/ns/default/job/[^/]+/group/[^/]+$"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "authenticated": {
+                          "principal_name": {
+                            "exact": "web.service.default.norca",
+                            "ignore_case": true
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "stat_prefix": "norca_intentions"
+      }
+    }
+  ],
+  "version_info": "e2f8eaea06287e15"
+}

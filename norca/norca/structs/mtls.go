@@ -101,6 +101,11 @@ type ServiceMTLS struct {
 	// ChangeOn is MTLSChangeOnAny (empty means any), MTLSChangeOnCertificate
 	// or MTLSChangeOnBundle.
 	ChangeOn string
+
+	// EnvoyRBAC (app mode only) has the client write the intentions of the
+	// service into the Envoy RBAC file of the tasks of the group
+	// (secrets/mtls/rbac.json), for an Envoy the job runs itself.
+	EnvoyRBAC bool
 }
 
 // mtlsModeGateway is a mode the mtls block refuses with ErrMTLSModeGateway.
@@ -167,7 +172,8 @@ func (m *ServiceMTLS) Equal(o *ServiceMTLS) bool {
 	if m == nil || o == nil {
 		return m == o
 	}
-	if m.Mode != o.Mode || m.ChangeMode != o.ChangeMode || m.ChangeSignal != o.ChangeSignal || m.ChangeOn != o.ChangeOn {
+	if m.Mode != o.Mode || m.ChangeMode != o.ChangeMode || m.ChangeSignal != o.ChangeSignal || m.ChangeOn != o.ChangeOn ||
+		m.EnvoyRBAC != o.EnvoyRBAC {
 		return false
 	}
 	return slices.EqualFunc(m.Upstreams, o.Upstreams, func(a, b *ServiceMTLSUpstream) bool {
@@ -235,6 +241,10 @@ func (m *ServiceMTLS) Validate() error {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("mtls upstream blocks are only used in mode %q", MTLSModeSidecar))
 		}
 	case MTLSModeSidecar:
+		// The sidecar enforces the intentions itself.
+		if m.EnvoyRBAC {
+			mErr.Errors = append(mErr.Errors, errors.New("mtls envoy_rbac needs mode app"))
+		}
 	case mtlsModeGateway:
 		mErr.Errors = append(mErr.Errors, ErrMTLSModeGateway)
 	default:

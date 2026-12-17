@@ -73,6 +73,11 @@ type ServiceMTLS struct {
 	// ChangeOn selects the changes that trigger the change mode: "any"
 	// (default), "certificate" or "bundle".
 	ChangeOn string `mapstructure:"change_on" hcl:"change_on,optional"`
+
+	// EnvoyRBAC (app mode only) has the client write the intentions of the
+	// service as an Envoy RBAC filter into secrets/mtls/rbac.json of the
+	// tasks of the group, for an Envoy the job runs itself.
+	EnvoyRBAC bool `mapstructure:"envoy_rbac" hcl:"envoy_rbac,optional"`
 }
 
 // ErrMTLSUpstreamRegion and ErrMTLSUpstreamGateway refuse an mtls upstream

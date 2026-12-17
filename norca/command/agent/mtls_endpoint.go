@@ -20,6 +20,7 @@ func apiServiceMTLSToStructs(in *api.ServiceMTLS) *structs.ServiceMTLS {
 		ChangeMode:   in.ChangeMode,
 		ChangeSignal: in.ChangeSignal,
 		ChangeOn:     in.ChangeOn,
+		EnvoyRBAC:    in.EnvoyRBAC,
 	}
 	for _, u := range in.Upstreams {
 		if u == nil {

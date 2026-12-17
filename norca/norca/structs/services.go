@@ -906,6 +906,12 @@ func (s *Service) validateNomadService(mErr *multierror.Error) {
 	if err := s.MTLS.Validate(); err != nil {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Service %s invalid: %v", s.Name, err))
 	}
+	// The client writes the RBAC file before the task starts, with the SNI
+	// name of the service.
+	if s.MTLS != nil && s.MTLS.EnvoyRBAC && !IsValidMTLSServiceName(s.Name) {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf(
+			"Service %s invalid: mtls envoy_rbac requires a service name that is not interpolated at runtime", s.Name))
+	}
 }
 
 // ValidateName checks if the service Name is valid and should be called after

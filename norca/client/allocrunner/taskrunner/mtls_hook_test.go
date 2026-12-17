@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
+	"github.com/bacanoo-io/norca/norca/client/mtlsproxy"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
@@ -53,6 +54,70 @@ type fakeMTLSServer struct {
 	// allocs are the allocations of the state, by ID: a certificate for
 	// one of them gets the DNS names of its group, like the servers sign.
 	allocs map[string]*structs.Allocation
+
+	// intentions are the service intentions of the state, with their
+	// index; intentionsGate, when set, holds the intention reads until it
+	// is closed, and intentionReads counts the reads.
+	intentions        []*structs.ServiceIntention
+	intentionsIndex   uint64
+	intentionsChanged chan struct{}
+	intentionsGate    chan struct{}
+	intentionReads    int
+}
+
+// setIntentions replaces the service intentions of the state.
+func (f *fakeMTLSServer) setIntentions(intentions ...*structs.ServiceIntention) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.intentions = intentions
+	f.intentionsIndex++
+	if f.intentionsChanged != nil {
+		close(f.intentionsChanged)
+	}
+	f.intentionsChanged = make(chan struct{})
+}
+
+func (f *fakeMTLSServer) intentionReadCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.intentionReads
+}
+
+// listIntentions answers ServiceIntention.List with a blocking query.
+func (f *fakeMTLSServer) listIntentions(req *structs.ServiceIntentionListRequest, resp *structs.ServiceIntentionListResponse) error {
+	f.mu.Lock()
+	f.intentionReads++
+	gate := f.intentionsGate
+	f.mu.Unlock()
+	if gate != nil {
+		<-gate
+	}
+	if req.AuthToken != "node-secret" {
+		return errors.New("bad credentials")
+	}
+
+	f.mu.Lock()
+	if f.intentionsChanged == nil {
+		f.intentionsChanged = make(chan struct{})
+	}
+	if req.MinQueryIndex >= f.intentionsIndex {
+		ch := f.intentionsChanged
+		f.mu.Unlock()
+		select {
+		case <-ch:
+		case <-time.After(200 * time.Millisecond):
+		}
+		f.mu.Lock()
+	}
+	defer f.mu.Unlock()
+	resp.Intentions = nil
+	for _, i := range f.intentions {
+		if i.Namespace == req.Namespace {
+			resp.Intentions = append(resp.Intentions, i)
+		}
+	}
+	resp.Index = f.intentionsIndex
+	return nil
 }
 
 // setAlloc puts an allocation into the state of the fake servers.
@@ -190,6 +255,9 @@ func (f *fakeMTLSServer) RPC(method string, args, reply any) error {
 		resp.RootID = f.active
 		resp.NotBefore, resp.NotAfter = tmpl.NotBefore, tmpl.NotAfter
 		return nil
+
+	case "ServiceIntention.List":
+		return f.listIntentions(args.(*structs.ServiceIntentionListRequest), reply.(*structs.ServiceIntentionListResponse))
 	}
 	return errors.New("unknown method " + method)
 }
@@ -642,4 +710,167 @@ func TestMTLSHook_AppTaskInSidecarGroup(t *testing.T) {
 	must.Eq(t, filepath.Join(inTask, mtlsKeyFile), env[envMTLSKeyFile])
 	must.Eq(t, filepath.Join(inTask, mtlsCAFile), env[envMTLSCAFile])
 	must.Eq(t, "spiffe://global.norca/ns/default/job/example/group/web", env[envMTLSSPIFFEID])
+}
+
+// rbacFilePath returns the path of the Envoy RBAC file of a task.
+func rbacFilePath(req *interfaces.TaskPrestartRequest) string {
+	return filepath.Join(req.TaskDir.SecretsDir, mtlsDir, mtlsproxy.RBACFileName)
+}
+
+// waitForRBACFile waits until the RBAC file of a task contains substr.
+func waitForRBACFile(t *testing.T, req *interfaces.TaskPrestartRequest, substr string) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			b, err := os.ReadFile(rbacFilePath(req))
+			return err == nil && strings.Contains(string(b), substr)
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(20*time.Millisecond),
+	), must.Sprintf("the RBAC file does not contain %q", substr))
+}
+
+// withEnvoyRBACService returns a copy of an allocation whose group has one
+// more app mode service with envoy_rbac.
+func withEnvoyRBACService(alloc *structs.Allocation, name string) *structs.Allocation {
+	alloc = alloc.Copy()
+	tg := alloc.Job.TaskGroups[0]
+	tg.Services = append(tg.Services, &structs.Service{
+		Name: name, Provider: structs.ServiceProviderNomad,
+		MTLS: &structs.ServiceMTLS{Mode: structs.MTLSModeApp, EnvoyRBAC: true},
+	})
+	return alloc
+}
+
+// TestMTLSHook_EnvoyRBAC_WritesBeforeStart checks that a task whose group has
+// an envoy_rbac service finds the RBAC file of the intentions when its
+// prestart returns, and that intention changes and in-place updates of the
+// services rewrite it.
+func TestMTLSHook_EnvoyRBAC_WritesBeforeStart(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	rpc.setIntentions(
+		&structs.ServiceIntention{Namespace: "default", SourceNamespace: "default", Source: "batch", Destination: "web", Action: "allow"},
+		&structs.ServiceIntention{Namespace: "other", SourceNamespace: "other", Source: "spy", Destination: "web", Action: "allow"},
+	)
+	h, req := newTestMTLSHookWith(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, EnvoyRBAC: true}, nil)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	b, err := os.ReadFile(rbacFilePath(req))
+	must.NoError(t, err)
+	rbac := string(b)
+	must.StrContains(t, rbac, `"name": "norca-intentions"`)
+	must.StrContains(t, rbac, mtlsproxy.ServiceName("web", "default", "global"))
+	must.StrContains(t, rbac, "batch.service.default.norca")
+	must.StrNotContains(t, rbac, "spy")
+
+	// an intention change is written
+	rpc.setIntentions(
+		&structs.ServiceIntention{Namespace: "default", SourceNamespace: "default", Source: "batch", Destination: "web", Action: "allow"},
+		&structs.ServiceIntention{Namespace: "default", SourceNamespace: "default", Source: "admin", Destination: "*", Action: "allow"},
+	)
+	waitForRBACFile(t, req, "admin.service.default.norca")
+
+	// an in-place update adding an envoy_rbac service is written
+	alloc := withEnvoyRBACService(h.alloc, "us-db")
+	rpc.setAlloc(alloc)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+	waitForRBACFile(t, req, mtlsproxy.ServiceName("us-db", "default", "global"))
+
+	// the restart of the task keeps the writer, and the file
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	waitForRBACFile(t, req, mtlsproxy.ServiceName("us-db", "default", "global"))
+
+	// the new name also gets a new certificate (K2) before the test ends
+	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() == 2 })
+}
+
+// TestMTLSHook_EnvoyRBAC_NotUsed checks that a group without envoy_rbac
+// services gets no RBAC file and reads no intentions.
+func TestMTLSHook_EnvoyRBAC_NotUsed(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	h, req := newTestMTLSHook(t, rpc)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	alloc := h.alloc.Copy()
+	alloc.Job.Meta = map[string]string{"version": "2"}
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+
+	time.Sleep(300 * time.Millisecond)
+	_, err := os.Stat(rbacFilePath(req))
+	must.True(t, os.IsNotExist(err))
+	must.Eq(t, 0, rpc.intentionReadCount())
+}
+
+// TestMTLSHook_EnvoyRBAC_UpdateAddsFirst checks that an in-place update that
+// gives the group its first envoy_rbac service writes the RBAC file before
+// Update returns (the templates of the task, updated after this hook, may
+// refer to it), and the intentions once they are read.
+func TestMTLSHook_EnvoyRBAC_UpdateAddsFirst(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	rpc.setIntentions(
+		&structs.ServiceIntention{Namespace: "default", SourceNamespace: "default", Source: "batch", Destination: "us-db", Action: "allow"},
+	)
+	h, req := newTestMTLSHook(t, rpc)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer h.Stop(context.Background(), nil, nil)
+
+	alloc := withEnvoyRBACService(h.alloc, "us-db")
+	rpc.setAlloc(alloc)
+	must.NoError(t, h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil))
+	_, err := os.Stat(rbacFilePath(req))
+	must.NoError(t, err)
+	waitForRBACFile(t, req, "batch.service.default.norca")
+	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() == 2 })
+}
+
+// TestMTLSHook_EnvoyRBAC_UpdateDoesNotWait checks that Update returns while
+// the prestart waits for the first intentions, and that the services of the
+// update are in the file the prestart writes.
+func TestMTLSHook_EnvoyRBAC_UpdateDoesNotWait(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, time.Hour)
+	rpc.setIntentions(
+		&structs.ServiceIntention{Namespace: "default", SourceNamespace: "default", Source: "batch", Destination: "*", Action: "allow"},
+	)
+	gate := make(chan struct{})
+	rpc.mu.Lock()
+	rpc.intentionsGate = gate
+	rpc.mu.Unlock()
+
+	h, req := newTestMTLSHookWith(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp, EnvoyRBAC: true}, nil)
+	prestart := make(chan error, 1)
+	go func() {
+		prestart <- h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{})
+	}()
+	defer h.Stop(context.Background(), nil, nil)
+	waitFor(t, 10*time.Second, func() bool { return rpc.intentionReadCount() > 0 })
+
+	alloc := withEnvoyRBACService(h.alloc, "us-db")
+	rpc.setAlloc(alloc)
+	done := make(chan error, 1)
+	go func() {
+		done <- h.Update(context.Background(), &interfaces.TaskUpdateRequest{Alloc: alloc}, nil)
+	}()
+	select {
+	case err := <-done:
+		must.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("Update waited for the intentions of the prestart")
+	}
+
+	close(gate)
+	must.NoError(t, <-prestart)
+	waitForRBACFile(t, req, mtlsproxy.ServiceName("us-db", "default", "global"))
+	waitForRBACFile(t, req, "batch.service.default.norca")
+	waitFor(t, 10*time.Second, func() bool { return rpc.signCount() == 2 })
 }

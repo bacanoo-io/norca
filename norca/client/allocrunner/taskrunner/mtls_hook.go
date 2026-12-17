@@ -31,6 +31,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	ti "github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/client/mtlsproxy"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -150,6 +151,20 @@ type mtlsHook struct {
 	// rotation: the change mode waits for it, so the task is restarted or
 	// signaled once, with both new files.
 	reissuing atomic.Bool
+
+	// rbacLock guards the writer of the Envoy RBAC file of the envoy_rbac
+	// services of the group (secrets/mtls/rbac.json). It is never held
+	// together with lock, nor while waiting for the servers, so Update
+	// doesn't wait for the prestart.
+	rbacLock sync.Mutex
+	// rbacDir is the mtls directory, set by the prestart and cleared when
+	// the hook stops: only a started task gets the file.
+	rbacDir string
+	// rbacServices are the envoy_rbac services of the latest allocation.
+	rbacServices []mtlsproxy.RBACService
+	rbac         *mtlsproxy.RBACWriter
+	// rbacStarting is set while the prestart starts the writer.
+	rbacStarting bool
 }
 
 // eventEmitter is the part of the task runner the hook uses.
@@ -200,6 +215,8 @@ func newMTLSHook(c *mtlsHookConfig) *mtlsHook {
 
 		changeCoalesce: mtlsChangeCoalesce,
 		changeSplay:    mtlsChangeSplay,
+
+		rbacServices: mtlsRBACServices(c.alloc, c.region),
 	}
 	h.logger = c.logger.Named(h.Name())
 	h.setChangeActions(c.alloc)
@@ -217,6 +234,29 @@ func mtlsAllocDNSNames(alloc *structs.Allocation, region string) []string {
 		return nil
 	}
 	return structs.MTLSGroupDNSNames(tg.MTLSServices(), alloc.Namespace, region)
+}
+
+// mtlsRBACServices returns the services of the Envoy RBAC file of the task
+// group of an allocation: its app mode mtls services with envoy_rbac, sorted
+// and without duplicates. Services whose name is interpolated at runtime are
+// left out, like in the certificate.
+func mtlsRBACServices(alloc *structs.Allocation, region string) []mtlsproxy.RBACService {
+	if alloc == nil || alloc.Job == nil {
+		return nil
+	}
+	var out []mtlsproxy.RBACService
+	for _, s := range alloc.Job.LookupTaskGroup(alloc.TaskGroup).MTLSServices() {
+		if !s.MTLS.EnvoyRBAC || s.MTLS.IsSidecar() || !structs.IsValidMTLSServiceName(s.Name) {
+			continue
+		}
+		out = append(out, mtlsproxy.RBACService{
+			Namespace: alloc.Namespace,
+			Service:   s.Name,
+			SNI:       mtlsproxy.ServiceName(s.Name, alloc.Namespace, region),
+		})
+	}
+	slices.SortFunc(out, func(a, b mtlsproxy.RBACService) int { return strings.Compare(a.Service, b.Service) })
+	return slices.Compact(out)
 }
 
 // setChangeActions reads the change modes of the task from the job of the
@@ -237,7 +277,19 @@ func (*mtlsHook) Name() string {
 	return "mtls"
 }
 
+// Prestart writes the workload certificate, then the Envoy RBAC file when the
+// group has envoy_rbac services: the Envoy of the task needs it when it loads
+// its listener.
 func (h *mtlsHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
+	if err := h.prestartCertificate(ctx, req, resp); err != nil {
+		return err
+	}
+	return h.startRBAC(ctx, filepath.Join(req.TaskDir.SecretsDir, mtlsDir))
+}
+
+// prestartCertificate writes the workload certificate and the trust bundle,
+// and starts the renewal loop.
+func (h *mtlsHook) prestartCertificate(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
 	h.lock.Lock()
 	defer h.lock.Unlock()
 
@@ -311,6 +363,87 @@ func (h *mtlsHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartReq
 	return nil
 }
 
+// startRBAC starts the writer of the Envoy RBAC file in dir when the group
+// has envoy_rbac services and no writer runs (a restarted task keeps its
+// writer), and returns when the file is written. The writer waits for the
+// first intentions without the locks of the hook: an update arriving in the
+// meantime records its services, which are passed on here.
+func (h *mtlsHook) startRBAC(ctx context.Context, dir string) error {
+	h.rbacLock.Lock()
+	h.rbacDir = dir
+	if h.rbac != nil || h.rbacStarting || len(h.rbacServices) == 0 {
+		h.rbacLock.Unlock()
+		return nil
+	}
+	h.rbacStarting = true
+	services := h.rbacServices
+	w := h.newRBACWriter(dir, services)
+	h.rbacLock.Unlock()
+
+	err := w.Start(ctx)
+
+	h.rbacLock.Lock()
+	defer h.rbacLock.Unlock()
+	h.rbacStarting = false
+	if err != nil {
+		return structs.NewRecoverableError(fmt.Errorf("failed to write the Envoy RBAC file: %w", err), true)
+	}
+	if h.rbacDir == "" {
+		// the hook was stopped during the start
+		w.Stop()
+		return nil
+	}
+	h.rbac = w
+	if !slices.Equal(services, h.rbacServices) {
+		w.SetServices(h.rbacServices)
+	}
+	return nil
+}
+
+// updateRBAC passes the envoy_rbac services of an updated allocation to the
+// writer of the RBAC file. When the group of a started task gets its first
+// envoy_rbac service, it starts the writer and writes the file before it
+// returns, without waiting for the servers (the templates of the task,
+// updated after this hook, may refer to the file): the file denies every
+// connection until the intentions are read.
+func (h *mtlsHook) updateRBAC(services []mtlsproxy.RBACService) error {
+	h.rbacLock.Lock()
+	defer h.rbacLock.Unlock()
+	h.rbacServices = services
+	switch {
+	case h.rbac != nil:
+		h.rbac.SetServices(services)
+		return nil
+	case h.rbacStarting || h.rbacDir == "" || len(services) == 0:
+		// the prestart starts the writer, or passes the services to the
+		// writer it starts
+		return nil
+	}
+
+	w := h.newRBACWriter(h.rbacDir, services)
+	noWait, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := w.Start(noWait); err != nil {
+		return fmt.Errorf("failed to write the Envoy RBAC file: %w", err)
+	}
+	h.rbac = w
+	return nil
+}
+
+// newRBACWriter returns the writer of the RBAC file in dir. The intentions
+// are those of the namespace of the allocation, read with the node secret.
+func (h *mtlsHook) newRBACWriter(dir string, services []mtlsproxy.RBACService) *mtlsproxy.RBACWriter {
+	return mtlsproxy.NewRBACWriter(mtlsproxy.RBACWriterConfig{
+		Logger:     h.logger,
+		RPC:        h.rpc.RPC,
+		NodeSecret: func() string { return h.nodeKey },
+		Region:     h.region,
+		Namespace:  h.alloc.Namespace,
+		Writer:     &mtlsproxy.Writer{Dir: dir, User: h.user()},
+		Services:   services,
+	})
+}
+
 // Stop ends the renewal loop.
 func (h *mtlsHook) Stop(context.Context, *interfaces.TaskStopRequest, *interfaces.TaskStopResponse) error {
 	h.stop()
@@ -326,8 +459,13 @@ func (h *mtlsHook) Shutdown() {
 // update changes the DNS names of the group's certificate (a service was
 // added or renamed), the renewal loop gets a new certificate at once instead
 // of at the next renewal: peers that dial a new name refuse the current one.
+// The envoy_rbac services of the update go to the Envoy RBAC file.
 func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, _ *interfaces.TaskUpdateResponse) error {
 	h.setChangeActions(req.Alloc)
+	var rbacErr error
+	if req.Alloc != nil && req.Alloc.Job != nil {
+		rbacErr = h.updateRBAC(mtlsRBACServices(req.Alloc, h.region))
+	}
 
 	names := mtlsAllocDNSNames(req.Alloc, h.region)
 	h.namesLock.Lock()
@@ -345,7 +483,7 @@ func (h *mtlsHook) Update(_ context.Context, req *interfaces.TaskUpdateRequest, 
 		default:
 		}
 	}
-	return nil
+	return rbacErr
 }
 
 // groupNames returns the DNS names of the certificate of the task group of
@@ -368,12 +506,23 @@ func (h *mtlsHook) namesStale() bool {
 	return len(names) > 0 && !slices.Equal(h.cert.dnsNames, names)
 }
 
+// stop ends the renewal loop and the writer of the RBAC file; the files stay
+// in place.
 func (h *mtlsHook) stop() {
 	h.lock.Lock()
-	defer h.lock.Unlock()
 	if h.cancel != nil {
 		h.cancel()
 		h.cancel = nil
+	}
+	h.lock.Unlock()
+
+	h.rbacLock.Lock()
+	w := h.rbac
+	h.rbac = nil
+	h.rbacDir = ""
+	h.rbacLock.Unlock()
+	if w != nil {
+		w.Stop()
 	}
 }
 

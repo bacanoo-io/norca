@@ -84,6 +84,55 @@ func TestServiceMTLS_Validate(t *testing.T) {
 	}
 }
 
+func TestServiceMTLS_Validate_EnvoyRBAC(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		mtls *ServiceMTLS
+		err  string
+	}{
+		{name: "app", mtls: &ServiceMTLS{Mode: MTLSModeApp, EnvoyRBAC: true}},
+		{name: "default mode", mtls: &ServiceMTLS{EnvoyRBAC: true}},
+		{name: "sidecar", mtls: &ServiceMTLS{Mode: MTLSModeSidecar, EnvoyRBAC: true}, err: "envoy_rbac needs mode app"},
+		{name: "sidecar without", mtls: &ServiceMTLS{Mode: MTLSModeSidecar}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.mtls.Canonicalize()
+			err := tc.mtls.Validate()
+			if tc.err == "" {
+				must.NoError(t, err)
+			} else {
+				must.ErrorContains(t, err, tc.err)
+			}
+		})
+	}
+
+	// the SNI name of the service is known before the task starts
+	s := &Service{Name: "${NORCA_JOB_NAME}-db", Provider: ServiceProviderNomad, MTLS: &ServiceMTLS{EnvoyRBAC: true}}
+	s.Canonicalize("job", "group", "task", "default")
+	must.ErrorContains(t, s.Validate(), "envoy_rbac requires a service name that is not interpolated")
+	s.Name = "us-db"
+	must.NoError(t, s.Validate())
+
+	// the field is copied and compared, so a change of it is a job change
+	m := &ServiceMTLS{Mode: MTLSModeApp, EnvoyRBAC: true}
+	c := m.Copy()
+	must.True(t, c.EnvoyRBAC)
+	must.True(t, c.Equal(m))
+	c.EnvoyRBAC = false
+	must.False(t, c.Equal(m))
+
+	// and shown in the plan diff
+	d := serviceMTLSDiff(c, m, false)
+	must.NotNil(t, d)
+	must.Eq(t, DiffTypeEdited, d.Type)
+	must.Len(t, 1, d.Fields)
+	must.Eq(t, "EnvoyRBAC", d.Fields[0].Name)
+	must.Eq(t, "true", d.Fields[0].New)
+}
+
 func TestService_MTLSProvider(t *testing.T) {
 	ci.Parallel(t)
 
