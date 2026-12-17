@@ -47,6 +47,13 @@ Usage: norca mtls <subcommand> [options]
       $ norca mtls ca prepare
       $ norca mtls ca activate
 
+  Create the link root of region links and sign the link CA of a region,
+  offline:
+
+      $ norca mtls link-ca create-root -out ./link-ca
+      $ norca mtls link-ca sign -root-cert ./link-ca/link-root.pem \
+          -root-key ./link-ca/link-root.key -region us-east csr.pem
+
   Please see the individual subcommand help for detailed usage information.
 `
 	return strings.TrimSpace(helpText)
