@@ -546,6 +546,24 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 				Meta: meta,
 			}, nil
 		},
+		"mtls": func() (cli.Command, error) {
+			return &MTLSCommand{Meta: meta}, nil
+		},
+		"mtls roots": func() (cli.Command, error) {
+			return &MTLSRootsCommand{Meta: meta}, nil
+		},
+		"mtls ca": func() (cli.Command, error) {
+			return &MTLSCACommand{Meta: meta}, nil
+		},
+		"mtls ca prepare": func() (cli.Command, error) {
+			return &MTLSCAPrepareCommand{Meta: meta}, nil
+		},
+		"mtls ca activate": func() (cli.Command, error) {
+			return &MTLSCAActivateCommand{Meta: meta}, nil
+		},
+		"mtls ca rotate": func() (cli.Command, error) {
+			return &MTLSCARotateCommand{Meta: meta}, nil
+		},
 		"network-policy": func() (cli.Command, error) {
 			return &NetworkPolicyCommand{Meta: meta}, nil
 		},
