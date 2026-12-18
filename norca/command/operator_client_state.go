@@ -91,7 +91,7 @@ func (c *OperatorClientStateCommand) Run(args []string) int {
 			}
 
 			var ds interface{}
-			if ls.TaskHandle == nil {
+			if ls == nil || ls.TaskHandle == nil {
 				continue
 			}
 			err = ls.TaskHandle.GetDriverState(&ds)

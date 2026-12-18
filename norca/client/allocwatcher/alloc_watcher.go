@@ -342,6 +342,22 @@ func (p *remotePrevAlloc) IsMigrating() bool {
 }
 
 // Wait until the remote previous allocation has terminated.
+// remoteErrFinal reports whether the error of a server is an answer that
+// asking again does not change: the request was refused (permission, token,
+// a method the server lacks, a coded 4xx error). The watcher retried those
+// without end, and the allocation waited for good.
+func remoteErrFinal(err error) bool {
+	if err == nil {
+		return false
+	}
+	if code, _, ok := structs.CodeFromRPCCodedErr(err); ok {
+		return code >= 400 && code < 500
+	}
+	return structs.IsErrPermissionDenied(err) ||
+		structs.IsErrTokenNotFound(err) ||
+		structs.IsErrUnknownMethod(err)
+}
+
 func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 	p.waitingLock.Lock()
 	p.waiting = true
@@ -376,6 +392,9 @@ func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 	for !done() {
 		resp := structs.SingleAllocResponse{}
 		err := p.rpc.RPC("Alloc.GetAlloc", &req, &resp)
+		if remoteErrFinal(err) {
+			return fmt.Errorf("failed to query previous alloc %s: %w", p.prevAllocID, err)
+		}
 		if err != nil {
 			retry := getRemoteRetryIntv + helper.RandomStagger(getRemoteRetryIntv)
 			timer, stop := helper.NewSafeTimer(retry)
@@ -488,6 +507,9 @@ func (p *remotePrevAlloc) getNodeAddr(ctx context.Context, nodeID string) (strin
 	resp := structs.SingleNodeResponse{}
 	for {
 		err := p.rpc.RPC("Node.GetNode", &req, &resp)
+		if remoteErrFinal(err) {
+			return "", fmt.Errorf("failed to query node %s: %w", nodeID, err)
+		}
 		if err != nil {
 			p.logger.Error("failed to query node", "error", err, "node_id", nodeID)
 			retry := getRemoteRetryIntv + helper.RandomStagger(getRemoteRetryIntv)

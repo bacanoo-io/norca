@@ -384,10 +384,12 @@ func (s *BadgerStateDB) GetAllAllocations() ([]*structs.Allocation, map[string]e
 				errs[allocID] = fmt.Errorf("failed to decode alloc: %v", err)
 				continue
 			}
-			// Handle upgrade path
-			ae.Alloc.Canonicalize()
-			ae.Alloc.Job.Canonicalize()
-			allocs = append(allocs, ae.Alloc)
+			alloc, err := usableAllocEntry(&ae)
+			if err != nil {
+				errs[allocID] = err
+				continue
+			}
+			allocs = append(allocs, alloc)
 		}
 		return nil
 	})

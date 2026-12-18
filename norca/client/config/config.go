@@ -510,6 +510,58 @@ func (c *ClientTemplateConfig) Copy() *ClientTemplateConfig {
 	return nc
 }
 
+// Merge returns c with the fields b sets laid over it. A client.template
+// block that sets some fields keeps the defaults of the others: the
+// configuration merge replaced the whole block, and the default function
+// denylist went with it.
+func (c *ClientTemplateConfig) Merge(b *ClientTemplateConfig) *ClientTemplateConfig {
+	if c == nil {
+		return b.Copy()
+	}
+	result := c.Copy()
+	if b == nil {
+		return result
+	}
+
+	if b.FunctionDenylist != nil {
+		result.FunctionDenylist = append([]string{}, b.FunctionDenylist...)
+	}
+	if b.FunctionBlacklist != nil {
+		result.FunctionBlacklist = append([]string{}, b.FunctionBlacklist...)
+	}
+	if b.DisableSandbox {
+		result.DisableSandbox = true
+	}
+	if b.MaxStale != nil {
+		result.MaxStale = pointer.Of(*b.MaxStale)
+	}
+	if b.MaxStaleHCL != "" {
+		result.MaxStaleHCL = b.MaxStaleHCL
+	}
+	if b.BlockQueryWaitTime != nil {
+		result.BlockQueryWaitTime = pointer.Of(*b.BlockQueryWaitTime)
+	}
+	if b.BlockQueryWaitTimeHCL != "" {
+		result.BlockQueryWaitTimeHCL = b.BlockQueryWaitTimeHCL
+	}
+	if b.Wait != nil {
+		result.Wait = result.Wait.Merge(b.Wait)
+	}
+	if b.WaitBounds != nil {
+		result.WaitBounds = result.WaitBounds.Merge(b.WaitBounds)
+	}
+	if b.ConsulRetry != nil {
+		result.ConsulRetry = result.ConsulRetry.Merge(b.ConsulRetry)
+	}
+	if b.VaultRetry != nil {
+		result.VaultRetry = result.VaultRetry.Merge(b.VaultRetry)
+	}
+	if b.NomadRetry != nil {
+		result.NomadRetry = result.NomadRetry.Merge(b.NomadRetry)
+	}
+	return result
+}
+
 func (c *ClientTemplateConfig) IsEmpty() bool {
 	if c == nil {
 		return true

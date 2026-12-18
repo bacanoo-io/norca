@@ -18,12 +18,14 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
+	"github.com/bacanoo-io/norca/norca/client/config"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	hclog "github.com/hashicorp/go-hclog"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -277,5 +279,43 @@ func TestPrevAlloc_StreamAllocDir_Error(t *testing.T) {
 	}
 	if fi.Size() != fooHdr.Size {
 		t.Fatalf("expected foo.txt to be size 1 but found %d", fi.Size())
+	}
+}
+
+type refusingRPC struct {
+	err   error
+	calls int
+}
+
+func (r *refusingRPC) RPC(string, interface{}, interface{}) error {
+	r.calls++
+	return r.err
+}
+
+// TestPrevAlloc_RemotePrevAlloc_FinalError asserts that waiting for a
+// previous allocation on another node ends with the error when the servers
+// refuse the query, instead of asking again for good.
+func TestPrevAlloc_RemotePrevAlloc_FinalError(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, refusal := range []error{
+		structs.ErrPermissionDenied,
+		structs.NewErrRPCCoded(400, "bad request"),
+	} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			rpc := &refusingRPC{err: refusal}
+			p := newStreamTestPrevAlloc(t)
+			p.rpc = rpc
+			p.config = &config.Config{Region: "global", Node: mock.Node()}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			err := p.Wait(ctx)
+			must.ErrorContains(t, err, refusal.Error())
+			must.Eq(t, 1, rpc.calls)
+
+			_, err = p.getNodeAddr(ctx, "node")
+			must.ErrorContains(t, err, refusal.Error())
+		})
 	}
 }

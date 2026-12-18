@@ -2685,3 +2685,73 @@ func TestAllocRunner_GetUpdatePriority(t *testing.T) {
 	calloc = ar.clientAlloc(map[string]*structs.TaskState{})
 	must.Eq(t, cstructs.AllocUpdatePriorityUrgent, ar.GetUpdatePriority(calloc))
 }
+
+// TestAllocRunner_TaskGroup_ShutdownDelay_TasksExited asserts that the
+// shutdown delay of a group is not waited for once all its tasks exited.
+func TestAllocRunner_TaskGroup_ShutdownDelay_TasksExited(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	tg := alloc.Job.TaskGroups[0]
+	tg.RestartPolicy.Attempts = 0
+	tg.Tasks[0].RestartPolicy.Attempts = 0
+	tg.Services = []*structs.Service{{Name: "shutdown_service", Provider: structs.ServiceProviderConsul}}
+	tg.Tasks[0].Driver = "mock_driver"
+	tg.Tasks[0].Config = map[string]interface{}{"run_for": "100ms"}
+	shutdownDelay := 10 * time.Second
+	tg.ShutdownDelay = &shutdownDelay
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+	ar, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	defer destroy(ar)
+	go ar.Run()
+
+	select {
+	case <-ar.WaitCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the alloc runner did not finish")
+	}
+
+	// collecting the finished allocation does not wait the delay either
+	ar.Destroy()
+	select {
+	case <-ar.DestroyCh():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the alloc runner waited the shutdown delay after its tasks exited")
+	}
+}
+
+type recordingPostrunHook struct {
+	name string
+	err  error
+	ran  bool
+}
+
+func (h *recordingPostrunHook) Name() string { return h.name }
+func (h *recordingPostrunHook) Postrun() error {
+	h.ran = true
+	return h.err
+}
+
+// TestAllocRunner_Postrun_AllHooksRun asserts that a failing post-run hook
+// does not keep the later ones from running, and that its error is returned.
+func TestAllocRunner_Postrun_AllHooksRun(t *testing.T) {
+	ci.Parallel(t)
+
+	conf, cleanup := testAllocRunnerConfig(t, mock.Alloc())
+	defer cleanup()
+	runner, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	ar := runner.(*allocRunner)
+
+	failing := &recordingPostrunHook{name: "failing", err: errors.New("cleanup failed")}
+	later := &recordingPostrunHook{name: "later"}
+	ar.runnerHooks = []interfaces.RunnerHook{failing, later}
+
+	err = ar.postrun()
+	must.ErrorContains(t, err, `hook "failing" failed: cleanup failed`)
+	must.True(t, failing.ran)
+	must.True(t, later.ran)
+}

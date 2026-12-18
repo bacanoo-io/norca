@@ -35,6 +35,7 @@ import (
 	regMock "github.com/bacanoo-io/norca/norca/client/serviceregistration/mock"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/wrapper"
 	cstate "github.com/bacanoo-io/norca/norca/client/state"
+	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	ctestutil "github.com/bacanoo-io/norca/norca/client/testutil"
 	"github.com/bacanoo-io/norca/norca/client/vaultclient"
 	agentconsul "github.com/bacanoo-io/norca/norca/command/agent/consul"
@@ -2709,4 +2710,64 @@ func TestTaskRunner_IdentityHook_Disabled(t *testing.T) {
 	// Assert the token is built into the task env
 	taskEnv := tr.envBuilder.Build()
 	must.MapNotContainsKey(t, taskEnv.EnvMap, "NORCA_TOKEN")
+}
+
+// TestTaskRunner_RestartTask_ShutdownDelay asserts that a restart waits the
+// shutdown_delay of the task before it stops the task, as a kill does.
+func TestTaskRunner_RestartTask_ShutdownDelay(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]interface{}{"run_for": "10m"}
+	task.ShutdownDelay = 1 * time.Second
+
+	tr, _, cleanup := runTestTaskRunner(t, alloc, task.Name)
+	defer cleanup()
+	testWaitForTaskToStart(t, tr)
+
+	start := time.Now()
+	event := structs.NewTaskEvent(structs.TaskRestartSignal).SetRestartReason("test")
+	must.NoError(t, tr.Restart(context.Background(), event, false))
+	must.GreaterEq(t, task.ShutdownDelay, time.Since(start))
+
+	found := false
+	for _, e := range tr.TaskState().Events {
+		if e.Type == structs.TaskWaitingShuttingDownDelay {
+			found = true
+		}
+	}
+	must.True(t, found, must.Sprint("no shutdown delay event"))
+}
+
+// TestTaskRunner_LatestResourceUsage_NotRunning asserts that a task that is
+// no longer running reports no resource usage.
+func TestTaskRunner_LatestResourceUsage_NotRunning(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.Config = map[string]interface{}{"run_for": "1s"}
+
+	tr, _, cleanup := runTestTaskRunner(t, alloc, task.Name)
+	defer cleanup()
+	testWaitForTaskToStart(t, tr)
+
+	tr.UpdateStats(&cstructs.TaskResourceUsage{
+		ResourceUsage: &cstructs.ResourceUsage{MemoryStats: &cstructs.MemoryStats{RSS: 1024}, CpuStats: &cstructs.CpuStats{}},
+		Timestamp:     time.Now().UnixNano(),
+	})
+	must.NotNil(t, tr.LatestResourceUsage())
+
+	testutil.WaitForResult(func() (bool, error) {
+		if state := tr.TaskState().State; state != structs.TaskStateDead {
+			return false, fmt.Errorf("task is %s", state)
+		}
+		return true, nil
+	}, func(err error) {
+		t.Fatal(err)
+	})
+	must.Nil(t, tr.LatestResourceUsage())
 }

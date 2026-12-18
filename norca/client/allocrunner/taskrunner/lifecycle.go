@@ -122,6 +122,12 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 		return err
 	}
 
+	// A restart stops the task as a kill does: after its shutdown_delay,
+	// which gives the deregistration of its services time to spread.
+	if _, exited := tr.waitShutdownDelay(waitCh, tr.EmitEvent); exited {
+		return nil
+	}
+
 	// Kill the task using an exponential backoff in-case of failures.
 	if _, err := tr.killTask(handle, waitCh); err != nil {
 		// We couldn't successfully destroy the resource created.

@@ -1044,6 +1044,37 @@ func (tr *TaskRunner) initDriver() error {
 // handleKill is used to handle the a request to kill a task. It will return
 // the handle exit result if one is available and store any error in the task
 // runner killErr value.
+// waitShutdownDelay waits the shutdown_delay of the task, after its pre-kill
+// hooks ran, before the task is killed or restarted; report gets the event
+// that says so. It returns the exit result and true when the task exited
+// during the wait.
+func (tr *TaskRunner) waitShutdownDelay(resultCh <-chan *drivers.ExitResult, report func(*structs.TaskEvent)) (*drivers.ExitResult, bool) {
+	delay := tr.Task().ShutdownDelay
+	if delay == 0 {
+		return nil, false
+	}
+
+	var ev *structs.TaskEvent
+	if tr.alloc.DesiredTransition.ShouldIgnoreShutdownDelay() {
+		tr.logger.Debug("skipping shutdown_delay", "shutdown_delay", delay)
+		ev = structs.NewTaskEvent(structs.TaskSkippingShutdownDelay).
+			SetDisplayMessage(fmt.Sprintf("Skipping shutdown_delay of %s before killing the task.", delay))
+	} else {
+		tr.logger.Debug("waiting before killing task", "shutdown_delay", delay)
+		ev = structs.NewTaskEvent(structs.TaskWaitingShuttingDownDelay).
+			SetDisplayMessage(fmt.Sprintf("Waiting for shutdown_delay of %s before killing the task.", delay))
+	}
+	report(ev)
+
+	select {
+	case result := <-resultCh:
+		return result, true
+	case <-tr.shutdownDelayCtx.Done():
+	case <-time.After(delay):
+	}
+	return nil, false
+}
+
 func (tr *TaskRunner) handleKill(resultCh <-chan *drivers.ExitResult) *drivers.ExitResult {
 	// Run the pre killing hooks
 	tr.preKill()
@@ -1051,26 +1082,10 @@ func (tr *TaskRunner) handleKill(resultCh <-chan *drivers.ExitResult) *drivers.E
 	// Wait for task ShutdownDelay after running prekill hooks
 	// This allows for things like service de-registration to run
 	// before waiting to kill task
-	if delay := tr.Task().ShutdownDelay; delay != 0 {
-		var ev *structs.TaskEvent
-		if tr.alloc.DesiredTransition.ShouldIgnoreShutdownDelay() {
-			tr.logger.Debug("skipping shutdown_delay", "shutdown_delay", delay)
-			ev = structs.NewTaskEvent(structs.TaskSkippingShutdownDelay).
-				SetDisplayMessage(fmt.Sprintf("Skipping shutdown_delay of %s before killing the task.", delay))
-		} else {
-			tr.logger.Debug("waiting before killing task", "shutdown_delay", delay)
-			ev = structs.NewTaskEvent(structs.TaskWaitingShuttingDownDelay).
-				SetDisplayMessage(fmt.Sprintf("Waiting for shutdown_delay of %s before killing the task.", delay))
-		}
+	if result, exited := tr.waitShutdownDelay(resultCh, func(ev *structs.TaskEvent) {
 		tr.UpdateState(structs.TaskStatePending, ev)
-
-		select {
-		case result := <-resultCh:
-			return result
-		case <-tr.shutdownDelayCtx.Done():
-			break
-		case <-time.After(delay):
-		}
+	}); exited {
+		return result
 	}
 
 	// Tell the restart tracker that the task has been killed so it doesn't
@@ -1527,6 +1542,13 @@ func (tr *TaskRunner) Shutdown() {
 // collected. May return nil if the task is not running or no resource
 // utilization has been collected yet.
 func (tr *TaskRunner) LatestResourceUsage() *cstructs.TaskResourceUsage {
+	// The last datapoint of a task that stopped (a prestart task that
+	// finished, a task waiting to restart) is no usage: the resource usage
+	// of the allocation added it all the same.
+	if tr.TaskState().State != structs.TaskStateRunning {
+		return nil
+	}
+
 	tr.resourceUsageLock.Lock()
 	ru := tr.resourceUsage
 	tr.resourceUsageLock.Unlock()

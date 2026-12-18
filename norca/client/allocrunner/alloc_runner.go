@@ -626,6 +626,10 @@ func (ar *allocRunner) handleTaskStateUpdates() {
 			// run AR pre-kill hooks if this alloc is done, but not if it's because
 			// the agent is shutting down.
 			if !ar.isShuttingDown() && done {
+				// Every task has exited: a shutdown delay protects
+				// nothing any more, so the pre-kill hooks only
+				// deregister.
+				ar.shutdownDelayCancelFn()
 				ar.preKillHooks()
 			}
 

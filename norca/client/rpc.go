@@ -120,6 +120,14 @@ func (c *Client) rpc(method string, args any, reply any) error {
 		return conf.RPCHandler.RPC(method, args, reply)
 	}
 
+	// A retry shortens the time a blocking query blocks, in the request of
+	// the caller; the caller gets its own time back. A watcher reuses its
+	// request, and every later query of it blocked for the shortened time,
+	// down to not at all.
+	if info, ok := args.(structs.RPCInfo); ok {
+		defer info.SetTimeToBlock(info.TimeToBlock())
+	}
+
 	// We will try to automatically retry requests that fail due to things like server unavailability
 	// but instead of retrying forever, lets have a solid upper-bound
 	deadline := time.Now()
@@ -487,6 +495,11 @@ func (c *Client) handleStreamingConn(conn net.Conn) {
 // net.Addr or an error.
 func resolveServer(s string) (net.Addr, error) {
 	const defaultClientPort = "4647" // default client RPC port
+	// An IPv6 address without a port, bare or in brackets: SplitHostPort
+	// fails on the first and keeps the brackets of the second.
+	if ip := net.ParseIP(strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")); ip != nil && ip.To4() == nil {
+		return net.ResolveTCPAddr("tcp", net.JoinHostPort(ip.String(), defaultClientPort))
+	}
 	host, port, err := net.SplitHostPort(s)
 	if err != nil {
 		if strings.Contains(err.Error(), "missing port") {

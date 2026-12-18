@@ -138,6 +138,7 @@ const (
 	nodeRegionKey = "node.region"
 	nodeNameKey   = "node.unique.name"
 	nodeClassKey  = "node.class"
+	nodePoolKey   = "node.pool"
 
 	// Prefixes used for lookups.
 	nodeAttributePrefix = "attr."
@@ -841,10 +842,13 @@ func (b *Builder) setAlloc(alloc *structs.Allocation) *Builder {
 
 // setNode is called from NewBuilder to populate node attributes.
 func (b *Builder) setNode(n *structs.Node) *Builder {
-	b.nodeAttrs = make(map[string]string, 6+len(n.Attributes)+len(n.Meta))
+	b.nodeAttrs = make(map[string]string, 7+len(n.Attributes)+len(n.Meta))
 	b.nodeAttrs[nodeIdKey] = n.ID
 	b.nodeAttrs[nodeNameKey] = n.Name
 	b.nodeAttrs[nodeClassKey] = n.NodeClass
+	// The constraints and the scheduler know node.pool; a task could not
+	// interpolate it.
+	b.nodeAttrs[nodePoolKey] = n.NodePool
 	b.nodeAttrs[nodeDcKey] = n.Datacenter
 	b.datacenter = n.Datacenter
 	b.cgroupParent = n.CgroupParent

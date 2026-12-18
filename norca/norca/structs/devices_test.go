@@ -263,3 +263,26 @@ func TestDeviceAccounter_AddReserved_Collision(t *testing.T) {
 	res.DeviceIDs = []string{nvidiaDev0ID}
 	require.True(d.AddReserved(res))
 }
+
+// TestNodeDeviceResource_Equal_AttributeCopies asserts that a device whose
+// attributes are copies of another device's attributes is equal to it, so that
+// an unchanged device does not cause a node update.
+func TestNodeDeviceResource_Equal_AttributeCopies(t *testing.T) {
+	ci.Parallel(t)
+
+	a := &NodeDeviceResource{
+		Vendor: "nvidia",
+		Type:   "gpu",
+		Name:   "1080ti",
+		Attributes: map[string]*psstructs.Attribute{
+			"memory": psstructs.NewIntAttribute(11, psstructs.UnitGiB),
+		},
+		Instances: []*NodeDevice{{ID: "1", Healthy: true}},
+	}
+	b := a.Copy()
+	must.True(t, a.Equal(b))
+	must.True(t, DevicesEquals([]*NodeDeviceResource{a}, []*NodeDeviceResource{b}))
+
+	b.Attributes["memory"] = psstructs.NewIntAttribute(12, psstructs.UnitGiB)
+	must.False(t, a.Equal(b))
+}

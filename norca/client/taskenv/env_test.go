@@ -22,6 +22,7 @@ import (
 	"github.com/hashicorp/hcl/v2/gohcl"
 	"github.com/hashicorp/hcl/v2/hcldec"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/zclconf/go-cty/cty"
@@ -1017,4 +1018,20 @@ func TestBuilder_ServiceLookupValuesInText(t *testing.T) {
 	args := val.GetAttr("args").AsValueSlice()
 	require.Len(t, args, 2)
 	require.Equal(t, "redis://10.0.0.1:1/0 2", args[0].AsString())
+}
+
+// TestEnvironment_Interpolate_NodePool asserts that a task interpolates the
+// node pool of its node.
+func TestEnvironment_Interpolate_NodePool(t *testing.T) {
+	ci.Parallel(t)
+
+	n := mock.Node()
+	n.NodePool = "gpu"
+	a := mock.Alloc()
+	task := a.Job.TaskGroups[0].Tasks[0]
+	task.Env = map[string]string{"POOL": "${node.pool}"}
+	env := NewBuilder(n, a, task, "global").Build()
+
+	must.Eq(t, "gpu", env.Map()["POOL"])
+	must.Eq(t, "gpu", env.ReplaceEnv("${node.pool}"))
 }

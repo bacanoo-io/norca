@@ -195,6 +195,19 @@ func (a *Attribute) GetFloat() (value float64, ok bool) {
 	return *a.Float, true
 }
 
+// Equal reports whether two attributes hold the same value and unit. Two
+// copies of one attribute are equal, though their value pointers differ.
+func (a *Attribute) Equal(b *Attribute) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Unit == b.Unit &&
+		pointer.Eq(a.Float, b.Float) &&
+		pointer.Eq(a.Int, b.Int) &&
+		pointer.Eq(a.String, b.String) &&
+		pointer.Eq(a.Bool, b.Bool)
+}
+
 // Copy returns a copied version of the attribute
 func (a *Attribute) Copy() *Attribute {
 	if a == nil {

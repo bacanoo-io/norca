@@ -255,11 +255,13 @@ func (s *BoltStateDB) getAllAllocations(tx *boltdd.Tx) ([]*structs.Allocation, m
 			continue
 		}
 
-		// Handle upgrade path
-		ae.Alloc.Canonicalize()
-		ae.Alloc.Job.Canonicalize()
+		alloc, err := usableAllocEntry(&ae)
+		if err != nil {
+			errs[allocID] = err
+			continue
+		}
 
-		allocs = append(allocs, ae.Alloc)
+		allocs = append(allocs, alloc)
 	}
 
 	return allocs, errs

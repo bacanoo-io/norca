@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	sockaddr "github.com/hashicorp/go-sockaddr"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1568,4 +1569,25 @@ func TestParseMultipleIPTemplates(t *testing.T) {
 			require.Equal(t, tc.expectedOut, out)
 		})
 	}
+}
+
+// TestConfig_Merge_ClientTemplatePartial asserts that a client.template block
+// that sets some fields keeps the defaults of the others.
+func TestConfig_Merge_ClientTemplatePartial(t *testing.T) {
+	ci.Parallel(t)
+
+	base := DefaultConfig()
+	other := &Config{Client: &ClientConfig{
+		TemplateConfig: &client.ClientTemplateConfig{MaxStaleHCL: "5s"},
+	}}
+	merged := base.Merge(other)
+
+	must.Eq(t, client.DefaultTemplateFunctionDenylist, merged.Client.TemplateConfig.FunctionDenylist)
+	must.Eq(t, "5s", merged.Client.TemplateConfig.MaxStaleHCL)
+	must.False(t, merged.Client.TemplateConfig.DisableSandbox)
+
+	// an explicit empty denylist still replaces the default
+	other.Client.TemplateConfig.FunctionDenylist = []string{}
+	merged = base.Merge(other)
+	must.SliceEmpty(t, merged.Client.TemplateConfig.FunctionDenylist)
 }
