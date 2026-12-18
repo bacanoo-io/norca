@@ -6,10 +6,12 @@ package docker
 
 import (
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/hclutils"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+	docker "github.com/fsouza/go-dockerclient"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
@@ -778,4 +780,17 @@ func TestConfig_DriverConfig_AllowRuntimes(t *testing.T) {
 			require.Equal(t, c.expected, d.config.allowRuntimes)
 		})
 	}
+}
+
+// TestConfig_CoordinatorClientNoTimeout asserts that the client the driver
+// pulls images with has no timeout of its own, so that an image_pull_timeout
+// above five minutes holds.
+func TestConfig_CoordinatorClientNoTimeout(t *testing.T) {
+	ci.Parallel(t)
+
+	dh := dockerDriverHarness(t, nil)
+	d := dh.Impl().(*Driver)
+	client, ok := d.coordinator.client.(*docker.Client)
+	must.True(t, ok)
+	must.Eq(t, time.Duration(0), client.HTTPClient.Timeout)
 }

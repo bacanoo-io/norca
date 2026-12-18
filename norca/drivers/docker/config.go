@@ -766,13 +766,20 @@ func (d *Driver) SetConfig(c *base.Config) error {
 		d.clientConfig = c.AgentConfig.Driver
 	}
 
-	dockerClient, err := d.getDockerClient()
-	if err != nil {
+	// The client of the short calls is made here, before the goroutines
+	// below use it.
+	if _, err := d.getDockerClient(); err != nil {
 		return fmt.Errorf("failed to get docker client: %v", err)
+	}
+	// The coordinator pulls images: a pull ends at its image_pull_timeout,
+	// and the client of the short calls cut every pull at five minutes.
+	pullClient, err := d.getInfinityClient()
+	if err != nil {
+		return fmt.Errorf("failed to get docker long operations client: %v", err)
 	}
 	coordinatorConfig := &dockerCoordinatorConfig{
 		ctx:         d.ctx,
-		client:      dockerClient,
+		client:      pullClient,
 		cleanup:     d.config.GC.Image,
 		logger:      d.logger,
 		removeDelay: d.config.GC.imageDelayDuration,
