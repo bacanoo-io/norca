@@ -73,14 +73,18 @@ type mtlsCA struct {
 	lock sync.Mutex
 
 	// linkLock serializes changes of the link CA (request, install and the
-	// maintenance of the leader loop) and guards linkWarnedAt.
+	// maintenance of the leader loop) and guards linkWarnedAt and
+	// linkFailWarnedAt.
 	linkLock sync.Mutex
 
 	// linkWarnedAt is when this leader last warned about the link CA (its
-	// expiry, or an intermediate of another trust domain); zero until the
-	// first warning after gaining the leadership. linkWarnInterval is the
-	// least time between two warnings, linkCAWarningInterval if zero.
+	// expiry, or an intermediate of another trust domain), linkFailWarnedAt
+	// when it last warned that the maintenance of the link CA failed; each
+	// is zero until its first warning after gaining the leadership.
+	// linkWarnInterval is the least time between two warnings of one kind,
+	// linkCAWarningInterval if zero.
 	linkWarnedAt     time.Time
+	linkFailWarnedAt time.Time
 	linkWarnInterval time.Duration
 
 	signersLock sync.Mutex
@@ -471,11 +475,7 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 			// expiry, and its keys after a rotation of the root key.
 			if err := s.mtls.maintainLinkCA(time.Now()); err != nil {
 				interval = min(interval, mtlsCARetryInterval)
-				if errors.Is(err, errMTLSNotReady) {
-					s.mtls.logger.Debug("link CA not ready", "error", err)
-				} else {
-					s.mtls.logger.Warn("link CA maintenance failed", "error", err)
-				}
+				s.mtls.logLinkMaintenanceError(err, time.Now())
 			}
 		}
 		timer.Reset(interval)

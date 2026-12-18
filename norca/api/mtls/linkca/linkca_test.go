@@ -95,8 +95,10 @@ func TestCreateRoot(t *testing.T) {
 	if !root.NotAfter.Equal(wantNotAfter) {
 		t.Fatalf("NotAfter = %v, want %v", root.NotAfter, wantNotAfter)
 	}
-	if root.NotBefore.After(now) {
-		t.Fatalf("NotBefore = %v is after now %v", root.NotBefore, now)
+	// Backdated by 5 minutes, for servers whose clock is behind.
+	wantNotBefore := now.UTC().Truncate(time.Second).Add(-5 * time.Minute)
+	if !root.NotBefore.Equal(wantNotBefore) {
+		t.Fatalf("NotBefore = %v, want %v", root.NotBefore, wantNotBefore)
 	}
 
 	block, rest := pem.Decode(keyPEM)
@@ -148,6 +150,10 @@ func TestSignIntermediate_ConstraintIsRegion(t *testing.T) {
 	wantNotAfter := now.UTC().Truncate(time.Second).AddDate(2, 0, 0)
 	if !inter.NotAfter.Equal(wantNotAfter) {
 		t.Fatalf("NotAfter = %v, want %v", inter.NotAfter, wantNotAfter)
+	}
+	wantNotBefore := now.UTC().Truncate(time.Second).Add(-5 * time.Minute)
+	if !inter.NotBefore.Equal(wantNotBefore) {
+		t.Fatalf("NotBefore = %v, want %v", inter.NotBefore, wantNotBefore)
 	}
 	if !interKey.PublicKey.Equal(inter.PublicKey) {
 		t.Fatal("the intermediate does not carry the key of the CSR")
@@ -348,6 +354,54 @@ func TestCheckIntermediate(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.errSubstr) {
 				t.Fatalf("error %q does not contain %q", err, tc.errSubstr)
+			}
+		})
+	}
+}
+
+// TestCheckIntermediate_SignerClockAhead checks the clock of the signer
+// against the clock of the server that installs: 5 minutes of backdating
+// cover a signer up to 5 minutes ahead; a certificate that starts later is
+// refused as not yet valid, naming the certificate and the clocks.
+func TestCheckIntermediate_SignerClockAhead(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	ca := newTestRoot(t, now)
+	interKey, csrPEM := newCSR(t, "us-east.link")
+
+	cases := []struct {
+		name      string
+		root      testRoot
+		signedAt  time.Time
+		errSubstr string
+	}{
+		{name: "signer four minutes ahead", root: ca, signedAt: now.Add(4 * time.Minute)},
+		{name: "signer ten minutes ahead", root: ca, signedAt: now.Add(10 * time.Minute),
+			errSubstr: "the intermediate is not yet valid"},
+		{name: "root created ten minutes ahead", root: newTestRoot(t, now.Add(10*time.Minute)), signedAt: now,
+			errSubstr: "the link root is not yet valid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			interPEM, err := linkca.SignIntermediate(csrPEM, tc.root.certPEM, tc.root.keyPEM, "us-east", tc.signedAt)
+			if err != nil {
+				t.Fatalf("SignIntermediate: %v", err)
+			}
+			err = linkca.CheckIntermediate(interPEM, tc.root.certPEM, "us-east", interKey.Public())
+			if tc.errSubstr == "" {
+				if err != nil {
+					t.Fatalf("CheckIntermediate refused it: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("CheckIntermediate accepted it, want an error")
+			}
+			for _, want := range []string{tc.errSubstr, "clock of the signer is ahead"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not contain %q", err, want)
+				}
 			}
 		})
 	}

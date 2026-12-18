@@ -205,13 +205,25 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 			// row holds one trust domain, the region's.
 			m.logger.Warn("a link CA request drops the installed intermediate of another trust domain",
 				"installed_trust_domain", current.TrustDomain, "trust_domain", trustDomain)
-			next.CertPEM, next.RootPEM, next.RootFingerprint = "", "", ""
-			next.NotAfter, next.SigningKey = time.Time{}, nil
+			dropLinkCAIntermediate(next)
 		}
 		// The installed key is encrypted again with the root key of the new
 		// one: the row has one KeyID.
-		if signing, err = m.openLinkKey(next.SigningKey, current.KeyID); err != nil {
+		signing, err = m.openLinkKey(next.SigningKey, current.KeyID)
+		switch {
+		case errors.Is(err, structs.ErrSealed):
+			// The keyring is not loaded yet: the key may decrypt later.
 			return "", 0, err
+		case err != nil:
+			// The root key that encrypted the installed key is gone (a
+			// snapshot was restored without it): the intermediate can never
+			// sign again. It is dropped like one of another trust domain, so
+			// that the intermediate of the new key installs; the link root
+			// signs it, no new root is needed.
+			m.logger.Warn("a link CA request drops the installed intermediate whose key can't be decrypted",
+				"trust_domain", trustDomain, "key_id", current.KeyID, "error", err)
+			dropLinkCAIntermediate(next)
+			signing = nil
 		}
 	}
 	next.TrustDomain = trustDomain
@@ -225,8 +237,15 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 		return "", 0, err
 	}
 	m.logger.Info("requested a new link CA intermediate for the region", "trust_domain", trustDomain,
-		"replaced_pending", current.IsPending(), "installed", current.IsInstalled())
+		"replaced_pending", current.IsPending(), "installed", next.IsInstalled())
 	return csrPEM, index, nil
+}
+
+// dropLinkCAIntermediate removes the installed intermediate from linkCA: its
+// certificate, its root and its signing key. A pending request stays.
+func dropLinkCAIntermediate(linkCA *structs.MTLSLinkCA) {
+	linkCA.CertPEM, linkCA.RootPEM, linkCA.RootFingerprint = "", "", ""
+	linkCA.NotAfter, linkCA.SigningKey = time.Time{}, nil
 }
 
 // linkInstall installs the intermediate of the pending request: it must
@@ -300,19 +319,28 @@ func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
 
 // maintainLinkCA is the part of the link CA in a pass of the CA loop of the
 // leader: it sets the gauge of the time left of the installed intermediate
-// at every pass, warns while less than a third of its lifetime is left (or
-// while the installed intermediate is of another trust domain), at most once
-// per linkCAWarningInterval and at the first pass after gaining the
-// leadership, and encrypts the keys of the link CA with the active root key
-// of the keyring after a rotation, so the old root key can be removed. The
-// re-encryption runs even if the intermediate can't be checked.
+// at every pass (0 without a usable one), warns while less than a third of
+// its lifetime is left (or while the installed intermediate is of another
+// trust domain), at most once per linkCAWarningInterval and at the first
+// pass after gaining the leadership, and encrypts the keys of the link CA
+// with the active root key of the keyring after a rotation, so the old root
+// key can be removed. The re-encryption runs even if the intermediate can't
+// be checked.
 func (m *mtlsCA) maintainLinkCA(now time.Time) error {
 	m.linkLock.Lock()
 	defer m.linkLock.Unlock()
 
 	current, err := m.srv.State().MTLSLinkCA(nil)
-	if err != nil || current == nil {
+	if err != nil {
 		return err
+	}
+	if !current.IsInstalled() {
+		// No row, or only a request: no time left, also after a restore
+		// removed the intermediate this leader showed.
+		metrics.SetGauge(mtlsLinkCAExpiryGauge, 0)
+		if current == nil {
+			return nil
+		}
 	}
 	var checkErr error
 	if current.IsInstalled() {
@@ -327,20 +355,43 @@ func (m *mtlsCA) resetLinkCAWarning() {
 	m.linkLock.Lock()
 	defer m.linkLock.Unlock()
 	m.linkWarnedAt = time.Time{}
+	m.linkFailWarnedAt = time.Time{}
 }
 
-// linkWarnDue reports whether a warning about the link CA is due at now and,
-// if so, records it. The caller holds linkLock.
-func (m *mtlsCA) linkWarnDue(now time.Time) bool {
+// linkWarnDue reports whether a warning about the link CA whose last one is
+// recorded in last (linkWarnedAt or linkFailWarnedAt) is due at now and, if
+// so, records it. The caller holds linkLock.
+func (m *mtlsCA) linkWarnDue(last *time.Time, now time.Time) bool {
 	interval := m.linkWarnInterval
 	if interval <= 0 {
 		interval = linkCAWarningInterval
 	}
-	if !m.linkWarnedAt.IsZero() && now.Sub(m.linkWarnedAt) < interval {
+	if !last.IsZero() && now.Sub(*last) < interval {
 		return false
 	}
-	m.linkWarnedAt = now
+	*last = now
 	return true
+}
+
+// logLinkMaintenanceError logs a failed pass of the link CA maintenance of
+// the CA loop: at debug level while the CA is not ready, and else as a
+// warning at most once per linkCAWarningInterval and at the first failure
+// after gaining the leadership, at debug level in between. A failure that
+// lasts (a key of the link CA that can't be decrypted) fails every retry of
+// the loop, every few seconds.
+func (m *mtlsCA) logLinkMaintenanceError(err error, now time.Time) {
+	if errors.Is(err, errMTLSNotReady) {
+		m.logger.Debug("link CA not ready", "error", err)
+		return
+	}
+	m.linkLock.Lock()
+	due := m.linkWarnDue(&m.linkFailWarnedAt, now)
+	m.linkLock.Unlock()
+	if due {
+		m.logger.Warn("link CA maintenance failed", "error", err)
+		return
+	}
+	m.logger.Debug("link CA maintenance failed", "error", err)
 }
 
 // resetMTLSLinkCAGauge sets the time left of the link CA to 0 on a server
@@ -359,22 +410,21 @@ var mtlsLinkCAExpiryGauge = []string{"server", "mtls", "link_ca", "expiry_second
 // The caller holds linkLock.
 func (m *mtlsCA) checkLinkCAExpiry(current *structs.MTLSLinkCA, now time.Time) error {
 	if err := mtlsLinkCAInstalledFor(current, m.srv.Region()); err != nil {
-		if m.linkWarnDue(now) {
+		// The intermediate of another trust domain signs nothing here.
+		metrics.SetGauge(mtlsLinkCAExpiryGauge, 0)
+		if m.linkWarnDue(&m.linkWarnedAt, now) {
 			m.logger.Warn("the installed link CA intermediate is not used", "error", err)
 		}
 		return nil
 	}
-	block, _ := pem.Decode([]byte(current.CertPEM))
-	if block == nil {
-		return errors.New("the installed link CA intermediate is not a PEM certificate")
-	}
-	cert, err := x509.ParseCertificate(block.Bytes)
+	cert, err := parseLinkCACert(current.CertPEM)
 	if err != nil {
-		return fmt.Errorf("the installed link CA intermediate is invalid: %w", err)
+		metrics.SetGauge(mtlsLinkCAExpiryGauge, 0)
+		return err
 	}
 	left := cert.NotAfter.Sub(now)
 	metrics.SetGauge(mtlsLinkCAExpiryGauge, float32(left.Seconds()))
-	if left < cert.NotAfter.Sub(cert.NotBefore)/3 && m.linkWarnDue(now) {
+	if left < cert.NotAfter.Sub(cert.NotBefore)/3 && m.linkWarnDue(&m.linkWarnedAt, now) {
 		m.logger.Warn(linkCAExpiryWarning, "trust_domain", current.TrustDomain,
 			"not_after", cert.NotAfter.Format(time.RFC3339), "pending_request", current.IsPending())
 	}
@@ -393,11 +443,11 @@ func (m *mtlsCA) rewrapLinkCA(current *structs.MTLSLinkCA) error {
 	}
 	pending, err := m.openLinkKey(current.PendingKey, current.KeyID)
 	if err != nil {
-		return err
+		return linkKeyLostHint(err)
 	}
 	signing, err := m.openLinkKey(current.SigningKey, current.KeyID)
 	if err != nil {
-		return err
+		return linkKeyLostHint(err)
 	}
 	next := current.Copy()
 	if err := m.sealLinkCA(next, pending, signing); err != nil {
@@ -412,6 +462,16 @@ func (m *mtlsCA) rewrapLinkCA(current *structs.MTLSLinkCA) error {
 	}
 	m.logger.Info("re-encrypted the keys of the link CA with the active root key", "key_id", next.KeyID)
 	return nil
+}
+
+// linkKeyLostHint adds to an error decrypting a key of the link CA what
+// replaces the key, unless the keyring is only not loaded yet.
+func linkKeyLostHint(err error) error {
+	if errors.Is(err, structs.ErrSealed) {
+		return err
+	}
+	return fmt.Errorf("%w: if the root key is lost, request a new link CA intermediate (norca mtls link-ca request), "+
+		"which replaces the keys of the link CA, and install it", err)
 }
 
 // mtlsLinkCAInstalledFor returns nil if linkCA holds an installed

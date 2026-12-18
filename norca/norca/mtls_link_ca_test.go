@@ -10,6 +10,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -579,10 +581,13 @@ func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
 	srv := newLinkCATestServer(t, nil)
 	ca := newLinkCAMaintainer(srv, warnings)
 
-	// Nothing installed: no gauge, no warning.
+	// Nothing installed: the gauge is 0, also over a value a former
+	// intermediate left, and no warning.
+	metrics.SetGauge(mtlsLinkCAExpiryGauge, 42)
 	must.NoError(t, ca.maintainLinkCA(time.Now()))
-	_, ok := sink.gauge(linkExpiryGaugeKey)
-	must.False(t, ok)
+	v, ok := sink.gauge(linkExpiryGaugeKey)
+	must.True(t, ok)
+	must.Zero(t, v)
 	must.Zero(t, warnings.n())
 
 	// An intermediate signed a year and a half ago, valid for two years:
@@ -629,9 +634,157 @@ func TestMTLSLinkCA_ExpiryWarning(t *testing.T) {
 	_, err = linkCAInstall(srv, "", fresh, root.cert)
 	must.NoError(t, err)
 	must.NoError(t, ca.maintainLinkCA(now.Add(3*time.Hour)))
-	v, _ := sink.gauge(linkExpiryGaugeKey)
+	v, _ = sink.gauge(linkExpiryGaugeKey)
 	must.Greater(t, float32((365 * 24 * time.Hour).Seconds()), v)
 	must.Eq(t, 3, warnings.n())
+}
+
+// TestMTLSLinkCA_GaugeZeroWithoutUsableIntermediate checks that the gauge of
+// the time left drops to 0 once the installed intermediate is of another
+// trust domain (a snapshot of another region was restored), and again shows
+// the time left once a new intermediate of the region is installed.
+func TestMTLSLinkCA_GaugeZeroWithoutUsableIntermediate(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := useLinkGaugeSink(t)
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, &linkWarnings{})
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	must.NoError(t, ca.maintainLinkCA(now))
+	v, _ := sink.gauge(linkExpiryGaugeKey)
+	must.Positive(t, v)
+
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.TrustDomain = "us-east.link" })
+	must.NoError(t, ca.maintainLinkCA(now))
+	v, ok := sink.gauge(linkExpiryGaugeKey)
+	must.True(t, ok)
+	must.Zero(t, v)
+
+	renewal, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, renewal.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	must.NoError(t, ca.maintainLinkCA(now))
+	v, _ = sink.gauge(linkExpiryGaugeKey)
+	must.Positive(t, v)
+}
+
+// TestMTLSLinkCA_RequestDropsUndecryptableIntermediate checks a link CA whose
+// installed key can't be decrypted, as after the restore of a snapshot
+// without the root key that encrypted it: the CA loop fails and says what
+// replaces the key, a new request drops the installed intermediate (and
+// publishes it as a request), and the intermediate the same link root signs
+// for the new key installs.
+func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, &linkWarnings{})
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.KeyID = "lost-root-key" })
+
+	err = ca.maintainLinkCA(now)
+	must.ErrorContains(t, err, `no such key "lost-root-key" in keyring`)
+	must.ErrorContains(t, err, "request a new link CA intermediate (norca mtls link-ca request)")
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSLinkCA: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	renewal, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	// The subscription replays the buffered events of the setup first.
+	e := nextLinkCAEvent(t, sub)
+	for e.Index < renewal.Index {
+		e = nextLinkCAEvent(t, sub)
+	}
+	must.Eq(t, structs.TypeMTLSLinkCARequested, e.Type)
+	must.Eq(t, renewal.Index, e.Index)
+	payload, ok := e.Payload.(*structs.MTLSLinkCAEvent)
+	must.True(t, ok, must.Sprintf("%T", e.Payload))
+	must.Eq(t, "", payload.LinkCA.CertPEM)
+	must.Eq(t, renewal.CSR, payload.LinkCA.PendingCSR)
+
+	row := linkCARow(t, srv)
+	must.False(t, row.IsInstalled())
+	must.Nil(t, row.SigningKey)
+	must.Eq(t, "", row.RootPEM)
+	must.Eq(t, "", row.RootFingerprint)
+	must.True(t, row.IsPending())
+	keyMeta, err := srv.State().GetActiveRootKeyMeta(nil)
+	must.NoError(t, err)
+	must.Eq(t, keyMeta.KeyID, row.KeyID)
+	must.NoError(t, ca.maintainLinkCA(now))
+	status, err := linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.False(t, status.Installed)
+	must.True(t, status.Pending)
+
+	// The same link root signs the intermediate of the new key.
+	_, err = linkCAInstall(srv, "", root.sign(t, renewal.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, status.Installed)
+	row = linkCARow(t, srv)
+	must.True(t, samePublicKey(t, parseLinkCSR(t, renewal.CSR).PublicKey,
+		decryptLinkKey(t, srv, row.SigningKey, row.KeyID)))
+	must.NoError(t, ca.maintainLinkCA(now))
+}
+
+// TestMTLSLinkCA_MaintenanceFailureWarningRateLimited checks that a failure
+// of the link CA maintenance, which the CA loop retries every few seconds,
+// warns at most once an hour and at the first failure after gaining the
+// leadership, apart from the expiry warning; a CA that is not ready never
+// warns.
+func TestMTLSLinkCA_MaintenanceFailureWarningRateLimited(t *testing.T) {
+	ci.Parallel(t)
+	warnings := &linkWarnings{match: "link CA maintenance failed"}
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, warnings)
+	now := time.Now()
+	failed := errors.New("failed to decrypt a key of the link CA")
+
+	passes := []struct {
+		name     string
+		at       time.Duration
+		err      error
+		newLead  bool
+		warnings int
+	}{
+		{name: "first failure warns", at: 0, err: failed, warnings: 1},
+		{name: "a retry two seconds later", at: 2 * time.Second, err: failed, warnings: 1},
+		{name: "just under an hour", at: 59 * time.Minute, err: failed, warnings: 1},
+		{name: "an hour later warns again", at: time.Hour, err: failed, warnings: 2},
+		{name: "not ready never warns", at: time.Hour + time.Second, err: fmt.Errorf("%w: test", errMTLSNotReady), warnings: 2},
+		{name: "a retry after that", at: time.Hour + 2*time.Second, err: failed, warnings: 2},
+		{name: "a new leader warns at once", at: time.Hour + 4*time.Second, err: failed, newLead: true, warnings: 3},
+	}
+	for _, pass := range passes {
+		if pass.newLead {
+			ca.resetLinkCAWarning()
+		}
+		ca.logLinkMaintenanceError(pass.err, now.Add(pass.at))
+		must.Eq(t, pass.warnings, warnings.n(), must.Sprint(pass.name))
+	}
+
+	// The failures leave the expiry warning due.
+	ca.linkLock.Lock()
+	defer ca.linkLock.Unlock()
+	must.True(t, ca.linkWarnDue(&ca.linkWarnedAt, now.Add(time.Hour+5*time.Second)))
 }
 
 // TestMTLSLinkCA_GaugeClearedOnStop checks that the CA loop of a server that

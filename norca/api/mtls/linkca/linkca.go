@@ -45,9 +45,11 @@ const (
 	rootYears         = 10
 	intermediateYears = 2
 
-	// backdate is how far before now a certificate becomes valid, for clocks
-	// that are slightly behind.
-	backdate = time.Minute
+	// backdate is how far before now a certificate becomes valid, for the
+	// clocks of servers that are behind the clock of the signer (the deployer
+	// or the operator's machine): an install on a server whose clock is
+	// further behind is refused as not yet valid.
+	backdate = 5 * time.Minute
 
 	pemCertificate = "CERTIFICATE"
 	pemCSR         = "CERTIFICATE REQUEST"
@@ -92,7 +94,8 @@ func isLabelRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
 }
 
-// CreateRoot creates a new link root valid for 10 years from now: an ECDSA
+// CreateRoot creates a new link root valid for 10 years from now (backdated
+// by 5 minutes for clocks that are behind): an ECDSA
 // P-256 key and a self-signed CA certificate that may sign one level of CAs
 // (the intermediates of the regions). It returns the certificate and the
 // PKCS #8 key, both in PEM.
@@ -132,8 +135,9 @@ func CreateRoot(now time.Time) (certPEM, keyPEM []byte, err error) {
 }
 
 // SignIntermediate signs the link intermediate of a region for the public key
-// of a CSR with the link root. The intermediate is valid for 2 years from now
-// or until the root expires, whichever comes first; it is a CA that signs no
+// of a CSR with the link root. The intermediate is valid from 5 minutes
+// before now for 2 years from now or until the root expires, whichever comes
+// first; it is a CA that signs no
 // CA below it, and its critical name constraint permits only URI names under
 // the region's link trust domain.
 //
@@ -201,7 +205,9 @@ func SignIntermediate(csrPEM, rootCertPEM, rootKeyPEM []byte, region string, now
 // it must chain to the link root rootPEM, carry the public key pub (the key
 // the region generated for its request), be a CA that signs no CA below it,
 // and carry exactly the region's critical name constraint, which permits
-// only URI names under the region's link trust domain.
+// only URI names under the region's link trust domain. Both certificates
+// must be valid now: one that is not yet valid gets its own error, which
+// names the clocks.
 func CheckIntermediate(certPEM, rootPEM []byte, region string, pub crypto.PublicKey) error {
 	trustDomain, err := TrustDomain(region)
 	if err != nil {
@@ -236,6 +242,16 @@ func CheckIntermediate(certPEM, rootPEM []byte, region string, pub crypto.Public
 		return errors.New("the intermediate must have a path length constraint of 0: it signs no CA below it")
 	}
 	if err := checkRoot(root); err != nil {
+		return err
+	}
+	// A certificate that starts in the future is almost always a clock of the
+	// signer ahead of this one by more than the backdating: say so, instead
+	// of the bare chain error of Verify.
+	now := time.Now()
+	if err := checkStarted(cert, "intermediate", now); err != nil {
+		return err
+	}
+	if err := checkStarted(root, "link root", now); err != nil {
 		return err
 	}
 	roots := x509.NewCertPool()
@@ -278,6 +294,17 @@ func checkConstraint(cert *x509.Certificate, trustDomain string) error {
 		return fmt.Errorf("name constraint: the intermediate must carry only the URI domain %q, it has other constraints", trustDomain)
 	}
 	return nil
+}
+
+// checkStarted returns an error if cert is not yet valid at now. what names
+// the certificate in the error.
+func checkStarted(cert *x509.Certificate, what string, now time.Time) error {
+	if !now.Before(cert.NotBefore) {
+		return nil
+	}
+	return fmt.Errorf("the %s is not yet valid: it starts at %s, the clock here says %s; "+
+		"the clock of the signer is ahead of this one by more than %s, sync the clocks and sign again",
+		what, cert.NotBefore.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), backdate)
 }
 
 // checkRoot returns an error unless root is a CA certificate that may sign
