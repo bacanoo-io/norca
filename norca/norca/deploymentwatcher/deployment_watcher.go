@@ -593,6 +593,12 @@ FAIL:
 				w.logger.Debug("skipping deadline, the deployment waits for approval")
 				continue
 			}
+			// A paused deployment makes no progress by design; it gets its
+			// deadline again when it resumes.
+			if w.getDeployment().Status == structs.DeploymentStatusPaused {
+				w.logger.Debug("skipping deadline, the deployment is paused")
+				continue
+			}
 			deadlineHit = true
 			fail, rback, err := w.shouldFail()
 			if err != nil {

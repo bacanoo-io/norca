@@ -2082,3 +2082,42 @@ func watchersCount(w *Watcher) int {
 
 	return len(w.watchers)
 }
+
+// TestDeploymentWatcher_Watch_ProgressDeadline_Paused asserts that a paused
+// deployment does not fail when its progress deadline passes.
+func TestDeploymentWatcher_Watch_ProgressDeadline_Paused(t *testing.T) {
+	ci.Parallel(t)
+	w, m := testDeploymentWatcher(t, 1000.0, 1*time.Millisecond)
+
+	j := mock.Job()
+	j.TaskGroups[0].Update = structs.DefaultUpdateStrategy.Copy()
+	j.TaskGroups[0].Update.ProgressDeadline = 200 * time.Millisecond
+	j.Stable = true
+	d := mock.Deployment()
+	d.JobID = j.ID
+	d.Status = structs.DeploymentStatusPaused
+	d.TaskGroups["web"].ProgressDeadline = 200 * time.Millisecond
+	a := mock.Alloc()
+	now := time.Now()
+	a.CreateTime = now.UnixNano()
+	a.ModifyTime = now.UnixNano()
+	a.DeploymentID = d.ID
+	must.NoError(t, m.state.UpsertJob(structs.MsgTypeTestSetup, m.nextIndex(), nil, j))
+	must.NoError(t, m.state.UpsertDeployment(m.nextIndex(), d))
+	must.NoError(t, m.state.UpsertAllocs(structs.MsgTypeTestSetup, m.nextIndex(), []*structs.Allocation{a}))
+
+	m.On("UpdateDeploymentStatus", mocker.MatchedBy(func(*structs.DeploymentStatusUpdateRequest) bool {
+		return true
+	})).Return(nil).Maybe()
+
+	w.SetEnabled(true, m.state)
+	testutil.WaitForResult(func() (bool, error) { return 1 == watchersCount(w), nil },
+		func(err error) { t.Fatal("should have 1 deployment") })
+
+	// the deadline passes several times over while the deployment is paused
+	time.Sleep(time.Second)
+
+	out, err := m.state.DeploymentByID(nil, d.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.DeploymentStatusPaused, out.Status)
+}

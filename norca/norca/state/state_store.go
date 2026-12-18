@@ -4810,6 +4810,17 @@ func (s *StateStore) updateDeploymentStatusImpl(index uint64, u *structs.Deploym
 		copy.Gate = u.Gate.Copy()
 	}
 
+	// A deployment that resumes gets its whole progress deadline again: the
+	// time it was paused is no time to make progress in (a promotion resets
+	// it the same way).
+	if deployment.Status == structs.DeploymentStatusPaused && u.Status == structs.DeploymentStatusRunning {
+		for _, status := range copy.TaskGroups {
+			if status.ProgressDeadline > 0 && !status.RequireProgressBy.IsZero() {
+				status.RequireProgressBy = time.Now().Add(status.ProgressDeadline)
+			}
+		}
+	}
+
 	// (Norca) The approval consumes the mark of the version it approves,
 	// in the same write and without a new version: the version is not
 	// gated again once its deployment is collected (review finding I1).

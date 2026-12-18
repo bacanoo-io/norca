@@ -11045,3 +11045,35 @@ func nextIndex(s *StateStore) uint64 {
 	index++
 	return index
 }
+
+// TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline asserts
+// that a deployment that resumes from a pause gets its whole progress
+// deadline again.
+func TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	d := mock.Deployment()
+	d.Status = structs.DeploymentStatusPaused
+	for _, tg := range d.TaskGroups {
+		tg.ProgressDeadline = 10 * time.Minute
+		tg.RequireProgressBy = time.Now().Add(-time.Hour) // passed while paused
+	}
+	must.NoError(t, state.UpsertDeployment(1, d))
+
+	before := time.Now()
+	must.NoError(t, state.UpdateDeploymentStatus(structs.MsgTypeTestSetup, 2, &structs.DeploymentStatusUpdateRequest{
+		DeploymentUpdate: &structs.DeploymentStatusUpdate{
+			DeploymentID:      d.ID,
+			Status:            structs.DeploymentStatusRunning,
+			StatusDescription: structs.DeploymentStatusDescriptionRunning,
+		},
+	}))
+
+	out, err := state.DeploymentByID(nil, d.ID)
+	must.NoError(t, err)
+	for name, tg := range out.TaskGroups {
+		must.True(t, !tg.RequireProgressBy.Before(before.Add(10*time.Minute)),
+			must.Sprintf("group %s: progress deadline %v not reset", name, tg.RequireProgressBy))
+	}
+}
