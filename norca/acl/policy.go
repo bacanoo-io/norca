@@ -7,7 +7,9 @@ package acl
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/hcl"
 	"github.com/hashicorp/hcl/hcl/ast"
@@ -582,6 +584,9 @@ func hclDecode(p *Policy, rules string) (err error) {
 	if !ok {
 		return errors.New("error parsing: root should be an object")
 	}
+	if err := checkPolicyBlocks(list); err != nil {
+		return err
+	}
 
 	nsList := list.Filter("namespace")
 	for i, nsObj := range nsList.Items {
@@ -643,5 +648,48 @@ func hclDecode(p *Policy, rules string) (err error) {
 		}
 	}
 
+	return nil
+}
+
+// policyBlocks maps the top-level blocks of a policy to whether they take a
+// label, from the hcl tags of Policy.
+var policyBlocks = func() map[string]bool {
+	blocks := map[string]bool{}
+	t := reflect.TypeOf(Policy{})
+	for i := 0; i < t.NumField(); i++ {
+		name, opts, _ := strings.Cut(t.Field(i).Tag.Get("hcl"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		blocks[name] = opts == "expand"
+	}
+	return blocks
+}()
+
+// checkPolicyBlocks returns an error for a top-level block a policy does not
+// have, and for a block without a label (agent, node, ...) given twice. The
+// decoder dropped unknown blocks and kept one of two blocks without a label,
+// so a misspelled or repeated block granted something other than what was
+// written. Labeled blocks (namespace "x", host_volume "x", ...) may repeat a
+// label: each one is decoded, and the ACL adds up their rules.
+func checkPolicyBlocks(list *ast.ObjectList) error {
+	seen := map[string]bool{}
+	for _, item := range list.Items {
+		if len(item.Keys) == 0 {
+			continue
+		}
+		name := fmt.Sprint(item.Keys[0].Token.Value())
+		labeled, known := policyBlocks[name]
+		if !known {
+			return fmt.Errorf("invalid acl policy: unknown block %q", name)
+		}
+		if labeled {
+			continue
+		}
+		if seen[name] {
+			return fmt.Errorf("invalid acl policy: block %s is given more than once", name)
+		}
+		seen[name] = true
+	}
 	return nil
 }

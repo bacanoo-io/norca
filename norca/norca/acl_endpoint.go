@@ -196,23 +196,10 @@ func (a *ACL) ListPolicies(args *structs.ACLPolicyListRequest, reply *structs.AC
 	mgt := acl.IsManagement()
 	tokenPolicyNames := set.New[string](0)
 	if !mgt {
-		token, err := a.requestACLToken(args.AuthToken)
+		tokenPolicyNames, err = a.callerPolicyNames(args.GetIdentity(), args.AuthToken)
 		if err != nil {
 			return err
 		}
-		if token == nil {
-			return structs.ErrTokenNotFound
-		}
-
-		// Generate a set of policy names. This is initially generated from the
-		// ACL role links.
-		tokenPolicyNames, err = a.policyNamesFromRoleLinks(token.Roles)
-		if err != nil {
-			return err
-		}
-
-		// Add the token policies which are directly referenced into the set.
-		tokenPolicyNames.InsertSlice(token.Policies)
 	}
 
 	// Setup the blocking query
@@ -290,24 +277,10 @@ func (a *ACL) GetPolicy(args *structs.ACLPolicySpecificRequest, reply *structs.S
 	// If it is not a management token determine if it can get this policy
 	mgt := acl.IsManagement()
 	if !mgt && args.Name != "anonymous" {
-		token, err := a.requestACLToken(args.AuthToken)
+		tokenPolicyNames, err := a.callerPolicyNames(args.GetIdentity(), args.AuthToken)
 		if err != nil {
 			return err
 		}
-		if token == nil {
-			return structs.ErrTokenNotFound
-		}
-
-		// Generate a set of policy names. This is initially generated from the
-		// ACL role links.
-		tokenPolicyNames, err := a.policyNamesFromRoleLinks(token.Roles)
-		if err != nil {
-			return err
-		}
-
-		// Add the token policies which are directly referenced into the set.
-		tokenPolicyNames.InsertSlice(token.Policies)
-
 		if !tokenPolicyNames.Contains(args.Name) {
 			return structs.ErrPermissionDenied
 		}
@@ -350,6 +323,41 @@ func (a *ACL) GetPolicy(args *structs.ACLPolicySpecificRequest, reply *structs.S
 			return nil
 		}}
 	return a.srv.blockingRPC(&opts)
+}
+
+// callerPolicyNames returns the names of the policies of the caller: those
+// of its ACL token and the roles of the token, or for a workload identity
+// those bound to the job of its allocation. A workload identity has no ACL
+// token, and looking one up by its secret found none.
+func (a *ACL) callerPolicyNames(identity *structs.AuthenticatedIdentity, secretID string) (*set.Set[string], error) {
+	if claims := identity.GetClaims(); claims != nil {
+		policies, err := a.srv.resolvePoliciesForClaims(claims)
+		if err != nil {
+			return nil, err
+		}
+		names := set.New[string](len(policies))
+		for _, policy := range policies {
+			names.Insert(policy.Name)
+		}
+		return names, nil
+	}
+
+	token, err := a.requestACLToken(secretID)
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return nil, structs.ErrTokenNotFound
+	}
+
+	// The names of the policies of the roles of the token, and those the
+	// token references directly.
+	names, err := a.policyNamesFromRoleLinks(token.Roles)
+	if err != nil {
+		return nil, err
+	}
+	names.InsertSlice(token.Policies)
+	return names, nil
 }
 
 func (a *ACL) requestACLToken(secretID string) (*structs.ACLToken, error) {

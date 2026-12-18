@@ -798,3 +798,37 @@ func TestResolveClaims(t *testing.T) {
 	must.Len(t, 3, policies)
 	must.SliceContainsAll(t, policies, []*structs.ACLPolicy{policy1, policy2, policy3})
 }
+
+// TestServer_ResolveToken_WorkloadIdentity asserts that the token resolution
+// of the HTTP endpoints that check permissions themselves accepts a workload
+// identity, with the policies bound to its job.
+func TestServer_ResolveToken_WorkloadIdentity(t *testing.T) {
+	ci.Parallel(t)
+
+	s, _, cleanup := TestACLServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	store := s.fsm.State()
+	alloc := mock.Alloc()
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	must.NoError(t, store.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
+	idToken, _, err := s.encrypter.SignClaims(alloc.ToTaskIdentityClaims(nil, "web"))
+	must.NoError(t, err)
+
+	policy := mock.ACLPolicy()
+	policy.Name = "job-agent-read"
+	policy.Rules = `agent { policy = "read" }`
+	policy.JobACL = &structs.JobACL{Namespace: alloc.Namespace, JobID: alloc.JobID}
+	policy.SetHash()
+	must.NoError(t, store.UpsertACLPolicies(structs.MsgTypeTestSetup, 1001, []*structs.ACLPolicy{policy}))
+
+	aclObj, err := s.ResolveToken(idToken)
+	must.NoError(t, err)
+	must.NotNil(t, aclObj)
+	must.True(t, aclObj.AllowAgentRead())
+	must.False(t, aclObj.AllowAgentWrite())
+
+	_, err = s.ResolveToken("not-a-token")
+	must.Error(t, err)
+}

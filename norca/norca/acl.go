@@ -253,6 +253,17 @@ func (s *Server) ResolveToken(secretID string) (*acl.ACL, error) {
 		return acl.ManagementACL, nil
 	}
 
+	// A secret that is no ACL token secret may be a workload identity, as
+	// Authenticate accepts it for RPCs: the HTTP endpoints that resolve the
+	// token themselves (agent endpoints) refused it.
+	if secretID != "" && !helper.IsUUID(secretID) {
+		claims, err := s.VerifyClaim(secretID)
+		if err != nil {
+			return nil, err
+		}
+		return s.ResolveClaims(claims)
+	}
+
 	// Snapshot the state
 	snap, err := s.fsm.State().Snapshot()
 	if err != nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -599,7 +600,7 @@ func TestParse(t *testing.T) {
 				"Rules": "anything"
 			}
 			`,
-			"Invalid policy",
+			`unknown block "Name"`,
 			nil,
 		},
 		{
@@ -939,5 +940,87 @@ func TestParse_BadInput(t *testing.T) {
 			_, err := Parse(c)
 			assert.Error(t, err)
 		})
+	}
+}
+
+// TestParse_Blocks asserts that a policy with an unknown top-level block, or
+// with a block without a label given twice, is refused, and that labeled
+// blocks may repeat a label.
+func TestParse_Blocks(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name  string
+		rules string
+		err   string
+	}{
+		{
+			name:  "misspelled block",
+			rules: `agent { policy = "read" }` + "\n" + `opertor { policy = "write" }`,
+			err:   `unknown block "opertor"`,
+		},
+		{
+			name:  "block without a label twice",
+			rules: `node { policy = "read" }` + "\n" + `node { policy = "write" }`,
+			err:   "block node is given more than once",
+		},
+		{
+			name:  "agent block twice",
+			rules: `agent { policy = "read" }` + "\n" + `agent { policy = "write" }`,
+			err:   "block agent is given more than once",
+		},
+		{
+			name:  "labeled block twice with the same label",
+			rules: `namespace "default" { policy = "read" }` + "\n" + `namespace "default" { policy = "write" }`,
+		},
+		{
+			name:  "labeled blocks with different labels",
+			rules: `namespace "default" { policy = "read" }` + "\n" + `namespace "web" { policy = "write" }`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.rules)
+			if tc.err == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.err)
+		})
+	}
+}
+
+// TestParse_RepeatedLabelsAddUp asserts that two blocks with the same label
+// are both kept, and that the ACL built from the policy grants the
+// capabilities of both, not only those of the last one.
+func TestParse_RepeatedLabelsAddUp(t *testing.T) {
+	ci.Parallel(t)
+
+	policy, err := Parse(`
+namespace "default" {
+  capabilities = ["list-jobs"]
+}
+host_volume "data" {
+  capabilities = ["mount-readonly"]
+}
+namespace "default" {
+  capabilities = ["submit-job"]
+}
+host_volume "data" {
+  capabilities = ["mount-readwrite"]
+}
+`)
+	must.NoError(t, err)
+	must.Len(t, 2, policy.Namespaces)
+	must.Len(t, 2, policy.HostVolumes)
+
+	acl, err := NewACL(false, []*Policy{policy})
+	must.NoError(t, err)
+
+	for _, op := range []string{NamespaceCapabilityListJobs, NamespaceCapabilitySubmitJob} {
+		must.True(t, acl.AllowNamespaceOperation("default", op), must.Sprint(op))
+	}
+	must.False(t, acl.AllowNamespaceOperation("default", NamespaceCapabilityReadLogs))
+	for _, op := range []string{HostVolumeCapabilityMountReadOnly, HostVolumeCapabilityMountReadWrite} {
+		must.True(t, acl.AllowHostVolumeOperation("data", op), must.Sprint(op))
 	}
 }
