@@ -962,7 +962,7 @@ func (h *mtlsHook) retryLocked(ctx context.Context, what string, issue func() er
 		if mtlsPermanentError(err) {
 			return structs.NewRecoverableError(fmt.Errorf("failed to get %s: %w", what, err), false)
 		}
-		h.logger.Warn("failed to get "+what+", retrying", "error", err)
+		h.logger.Warn("failed to get an mTLS item, retrying", "item", what, "error", err)
 		if !reported {
 			reported = true
 			h.events.EmitEvent(structs.NewTaskEvent(structs.TaskSetup).

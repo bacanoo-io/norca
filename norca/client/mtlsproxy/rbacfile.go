@@ -193,7 +193,7 @@ func (w *RBACWriter) Start(ctx context.Context) error {
 	select {
 	case <-w.intentions.Ready():
 	case <-waitCtx.Done():
-		msg := "intentions not available yet, the Envoy RBAC file denies all connections until they are"
+		const msg = "intentions not available yet, the Envoy RBAC file denies all connections until they are"
 		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
 			w.logger.Warn(msg)
 		} else {
