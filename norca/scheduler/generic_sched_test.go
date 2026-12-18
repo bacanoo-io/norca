@@ -7430,3 +7430,112 @@ func TestServiceSched_JobModify_StickyNodePoolChange(t *testing.T) {
 		must.True(t, newNodes[alloc.NodeID], must.Sprintf("alloc %s placed on a node outside the new pool", alloc.ID))
 	}
 }
+
+// TestServiceSched_JobModify_PlacementPreferences checks that a change of the
+// affinities and spreads alone updates the allocations in place, that new
+// placements follow the new preferences, and that a destructive change next
+// to them still replaces the allocations.
+func TestServiceSched_JobModify_PlacementPreferences(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) (*Harness, *structs.Job, []*structs.Node) {
+		h := NewHarness(t)
+		var nodes []*structs.Node
+		for i := 0; i < 4; i++ {
+			node := mock.Node()
+			node.Meta["rack"] = fmt.Sprintf("r%d", i%2+1)
+			must.NoError(t, node.ComputeClass())
+			must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+			nodes = append(nodes, node)
+		}
+
+		job := mock.Job()
+		job.TaskGroups[0].Count = 2
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+		var allocs []*structs.Allocation
+		for i := 0; i < 2; i++ {
+			alloc := mock.AllocForNode(nodes[i*2]) // both on rack r1
+			alloc.Job = job
+			alloc.JobID = job.ID
+			alloc.Name = structs.AllocName(job.ID, "web", uint(i))
+			allocs = append(allocs, alloc)
+		}
+		must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+		return h, job, nodes
+	}
+
+	process := func(t *testing.T, h *Harness, job *structs.Job) *structs.Plan {
+		must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+		eval := &structs.Evaluation{
+			Namespace:   structs.DefaultNamespace,
+			ID:          uuid.Generate(),
+			Priority:    50,
+			TriggeredBy: structs.EvalTriggerJobRegister,
+			JobID:       job.ID,
+			Status:      structs.EvalStatusPending,
+		}
+		must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+		must.NoError(t, h.Process(NewServiceScheduler, eval))
+		must.Len(t, 1, h.Plans)
+		return h.Plans[0]
+	}
+
+	preferRackR2 := func(job *structs.Job) {
+		job.TaskGroups[0].Affinities = []*structs.Affinity{{
+			LTarget: "${meta.rack}", RTarget: "r2", Operand: "=", Weight: 100,
+		}}
+		job.TaskGroups[0].Spreads = []*structs.Spread{{
+			Attribute: "${meta.rack}", Weight: 50,
+		}}
+	}
+
+	t.Run("preferences alone are updated in place", func(t *testing.T) {
+		h, job, nodes := setup(t)
+		job2 := job.Copy()
+		preferRackR2(job2)
+		job2.TaskGroups[0].Count = 3
+		plan := process(t, h, job2)
+
+		var stopped int
+		for _, l := range plan.NodeUpdate {
+			stopped += len(l)
+		}
+		must.Zero(t, stopped, must.Sprint("no allocation is replaced"))
+
+		rack := map[string]string{}
+		for _, n := range nodes {
+			rack[n.ID] = n.Meta["rack"]
+		}
+		var inplace, placed []*structs.Allocation
+		for _, l := range plan.NodeAllocation {
+			for _, a := range l {
+				if a.Name == structs.AllocName(job2.ID, "web", 2) {
+					placed = append(placed, a)
+				} else {
+					inplace = append(inplace, a)
+				}
+			}
+		}
+		must.Len(t, 2, inplace)
+		for _, a := range inplace {
+			must.Eq(t, job2, a.Job)
+			must.Eq(t, "r1", rack[a.NodeID])
+		}
+		must.Len(t, 1, placed)
+		must.Eq(t, "r2", rack[placed[0].NodeID], must.Sprint("the new placement follows the new preferences"))
+	})
+
+	t.Run("destructive change next to them replaces", func(t *testing.T) {
+		h, job, _ := setup(t)
+		job2 := job.Copy()
+		preferRackR2(job2)
+		job2.TaskGroups[0].Tasks[0].Config["command"] = "/bin/other"
+		plan := process(t, h, job2)
+
+		var stopped int
+		for _, l := range plan.NodeUpdate {
+			stopped += len(l)
+		}
+		must.Eq(t, 2, stopped)
+	})
+}

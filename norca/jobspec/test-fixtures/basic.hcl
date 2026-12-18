@@ -265,7 +265,8 @@ job "binstore-storagelocker" {
         }
 
         device "nvidia/gpu" {
-          count = 10
+          count        = 10
+          mixed_models = true
 
           constraint {
             attribute = "${device.attr.memory}"

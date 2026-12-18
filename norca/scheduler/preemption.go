@@ -6,6 +6,7 @@ package scheduler
 
 import (
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -550,11 +551,59 @@ OUTER:
 		}
 	}
 
+	// A request with mixed_models that no single model can serve may be
+	// served by the free and preempted instances of several
+	if len(preemptionOptions) == 0 && ask.MixedModels {
+		if option := p.mixedModelsOption(ask, devAlloc, deviceToAllocs); option != nil {
+			preemptionOptions = append(preemptionOptions, option)
+		}
+	}
+
 	// Find the combination of allocs with lowest net priority
 	if len(preemptionOptions) > 0 {
 		return selectBestAllocs(preemptionOptions, int(neededCount))
 	}
 
+	return nil
+}
+
+// mixedModelsOption is the preemption option of a request with
+// mixed_models over all the models that match it: the allocations using
+// them, by priority, until their instances and the free instances of the
+// models are enough. It is nil if they are not.
+func (p *Preemptor) mixedModelsOption(ask *structs.RequestedDevice, devAlloc *deviceAllocator, deviceToAllocs map[structs.DeviceIdTuple]*deviceGroupAllocs) *deviceGroupAllocs {
+	free := 0
+	for _, devInst := range devAlloc.Devices {
+		if nodeDeviceMatches(p.ctx, devInst.Device, ask) {
+			free += devInst.FreeCount()
+		}
+	}
+
+	// the instances each allocation uses of all the matching models
+	instances := make(map[string]int)
+	var allocs []*structs.Allocation
+	for _, grp := range deviceToAllocs {
+		for id, n := range grp.deviceInstances {
+			instances[id] += n
+		}
+		for _, alloc := range grp.allocs {
+			if !slices.ContainsFunc(allocs, func(a *structs.Allocation) bool { return a.ID == alloc.ID }) {
+				allocs = append(allocs, alloc)
+			}
+		}
+	}
+
+	preempted := 0
+	var chosen []*structs.Allocation
+	for _, grpAllocs := range filterAndGroupPreemptibleAllocs(p.jobPriority, allocs) {
+		for _, alloc := range grpAllocs.allocs {
+			preempted += instances[alloc.ID]
+			chosen = append(chosen, alloc)
+			if preempted+free >= int(ask.Count) {
+				return &deviceGroupAllocs{allocs: chosen, deviceInstances: instances}
+			}
+		}
+	}
 	return nil
 }
 

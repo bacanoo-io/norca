@@ -421,8 +421,8 @@ OUTER:
 
 			// Check if we need to assign devices
 			for _, req := range task.Resources.Devices {
-				offer, sumAffinities, err := devAllocator.AssignDevice(req)
-				if offer == nil {
+				offers, sumAffinities, err := devAllocator.AssignDevices(req)
+				if offers == nil {
 					// If eviction is not enabled, mark this node as exhausted and continue
 					if !iter.evict {
 						iter.ctx.Metrics().ExhaustedNode(option.Node, fmt.Sprintf("devices: %s", err))
@@ -448,16 +448,18 @@ OUTER:
 					devAllocator.AddAllocs(proposed)
 
 					// Try offer again
-					offer, sumAffinities, err = devAllocator.AssignDevice(req)
-					if offer == nil {
+					offers, sumAffinities, err = devAllocator.AssignDevices(req)
+					if offers == nil {
 						iter.ctx.Logger().Named("binpack").Debug("unexpected error, unable to create device offer after considering preemption", "error", err)
 						continue OUTER
 					}
 				}
 
-				// Store the resource
-				devAllocator.AddReserved(offer)
-				taskResources.Devices = append(taskResources.Devices, offer)
+				// Store the resources: one per device model used
+				for _, offer := range offers {
+					devAllocator.AddReserved(offer)
+				}
+				taskResources.Devices = append(taskResources.Devices, offers...)
 
 				// Add the scores
 				if len(req.Affinities) != 0 {

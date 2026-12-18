@@ -233,15 +233,8 @@ func tasksUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
 		return c
 	}
 
-	// Check Affinities
-	if c := affinitiesUpdated(jobA, jobB, taskGroup); c.modified {
-		return c
-	}
-
-	// Check Spreads
-	if c := spreadsUpdated(jobA, jobB, taskGroup); c.modified {
-		return c
-	}
+	// Affinities and spreads are not compared here: they are soft placement
+	// preferences (see placementPreferencesUpdated).
 
 	// Check consul namespace updated
 	if c := consulNamespaceUpdated(a, b); c.modified {
@@ -540,6 +533,21 @@ func networkPortMap(n *structs.NetworkResource) structs.AllocatedPorts {
 		})
 	}
 	return m
+}
+
+// placementPreferencesUpdated compares the soft placement preferences of a
+// task group: its affinities (of the job, the group and its tasks) and its
+// spreads (of the job and the group). They only rank the nodes a new
+// allocation may go to; they never decide whether a running allocation may
+// stay where it is. So a change of them alone is not destructive, and
+// tasksUpdated leaves them out: the allocations are updated in place, and
+// the placements made from then on follow the new preferences. A change that
+// tasksUpdated finds next to them still replaces the allocations.
+func placementPreferencesUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
+	if c := affinitiesUpdated(jobA, jobB, taskGroup); c.modified {
+		return c
+	}
+	return spreadsUpdated(jobA, jobB, taskGroup)
 }
 
 func affinitiesUpdated(jobA, jobB *structs.Job, taskGroup string) comparison {
@@ -919,6 +927,10 @@ func genericAllocUpdateFn(ctx Context, stack Stack, evalID string) allocUpdateTy
 		// a destructive upgrade since that cannot be done in-place.
 		if c := tasksUpdated(newJob, existing.Job, newTG.Name); c.modified {
 			return false, true, nil
+		}
+		if c := placementPreferencesUpdated(newJob, existing.Job, newTG.Name); c.modified {
+			ctx.Logger().Trace("placement preferences changed, the allocation is updated in place",
+				"alloc_id", existing.ID, "change", c.label)
 		}
 
 		// Terminal batch allocations are not filtered when they are completed

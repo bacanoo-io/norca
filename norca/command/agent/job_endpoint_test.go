@@ -2650,8 +2650,9 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 							},
 							Devices: []*api.RequestedDevice{
 								{
-									Name:  "nvidia/gpu",
-									Count: pointer.Of(uint64(4)),
+									Name:        "nvidia/gpu",
+									Count:       pointer.Of(uint64(4)),
+									MixedModels: true,
 									Constraints: []*api.Constraint{
 										{
 											LTarget: "x",
@@ -3059,8 +3060,9 @@ func TestJobs_ApiJobToStructsJob(t *testing.T) {
 							},
 							Devices: []*structs.RequestedDevice{
 								{
-									Name:  "nvidia/gpu",
-									Count: 4,
+									Name:        "nvidia/gpu",
+									Count:       4,
+									MixedModels: true,
 									Constraints: []*structs.Constraint{
 										{
 											LTarget: "x",

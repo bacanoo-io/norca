@@ -679,6 +679,7 @@ func parseResources(result *api.Resources, list *ast.ObjectList) error {
 				"count",
 				"affinity",
 				"constraint",
+				"mixed_models",
 			}
 			if err := checkHCLKeys(do.Val, valid); err != nil {
 				return multierror.Prefix(err, fmt.Sprintf("resources, device[%d]->", idx))

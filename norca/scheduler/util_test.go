@@ -251,7 +251,8 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j2, name).modified)
+	must.False(t, tasksUpdated(j1, j2, name).modified)
 
 	// TaskGroup Task Affinity
 	j3 := mock.Job()
@@ -263,7 +264,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, tasksUpdated(j1, j3, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j3, name).modified)
 
 	j4 := mock.Job()
 	j4.TaskGroups[0].Tasks[0].Affinities = []*structs.Affinity{
@@ -274,7 +275,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.True(t, tasksUpdated(j1, j4, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j4, name).modified)
 
 	// check different level of same affinity
 	j5 := mock.Job()
@@ -297,7 +298,7 @@ func TestTaskUpdatedAffinity(t *testing.T) {
 			Weight:  100,
 		},
 	}
-	must.False(t, tasksUpdated(j5, j6, name).modified)
+	must.False(t, placementPreferencesUpdated(j5, j6, name).modified)
 }
 
 func TestTaskUpdatedSpread(t *testing.T) {
@@ -326,7 +327,8 @@ func TestTaskUpdatedSpread(t *testing.T) {
 			},
 		},
 	}
-	must.True(t, tasksUpdated(j1, j2, name).modified)
+	must.True(t, placementPreferencesUpdated(j1, j2, name).modified)
+	must.False(t, tasksUpdated(j1, j2, name).modified)
 
 	// check different level of same constraint
 	j5 := mock.Job()
@@ -365,7 +367,7 @@ func TestTaskUpdatedSpread(t *testing.T) {
 		},
 	}
 
-	must.False(t, tasksUpdated(j5, j6, name).modified)
+	must.False(t, placementPreferencesUpdated(j5, j6, name).modified)
 }
 
 func TestTasksUpdated(t *testing.T) {

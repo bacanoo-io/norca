@@ -1324,30 +1324,37 @@ func (c *DeviceChecker) SetTaskGroup(tg *structs.TaskGroup) {
 }
 
 func (c *DeviceChecker) Feasible(option *structs.Node) bool {
-	if c.hasDevices(option) {
+	ok, reason := c.hasDevices(option)
+	if ok {
 		return true
 	}
 
-	c.ctx.Metrics().FilterNode(option, FilterConstraintDevices)
+	if reason == "" {
+		reason = FilterConstraintDevices
+	}
+	c.ctx.Metrics().FilterNode(option, reason)
 	return false
 }
 
-func (c *DeviceChecker) hasDevices(option *structs.Node) bool {
+// hasDevices reports whether the node has the devices of the task group.
+// When it does not, the reason is set if the node lacks them only because a
+// request without mixed_models is larger than any one model.
+func (c *DeviceChecker) hasDevices(option *structs.Node) (bool, string) {
 	if !c.requiresDevices {
-		return true
+		return true, ""
 	}
 
 	// COMPAT(0.11): Remove in 0.11
 	// The node does not have the new resources object so it can not have any
 	// devices
 	if option.NodeResources == nil {
-		return false
+		return false, ""
 	}
 
 	// Check if the node has any devices
 	nodeDevs := option.NodeResources.Devices
 	if len(nodeDevs) == 0 {
-		return false
+		return false, ""
 	}
 
 	// Create a mapping of node devices to the remaining count
@@ -1393,11 +1400,51 @@ OUTER:
 			}
 		}
 
+		// No single model has enough: several may have together
+		if c.takeFromModels(available, nodeDevs, req) {
+			continue OUTER
+		}
+		if !req.MixedModels && c.modelsHave(available, req) >= desiredCount {
+			return false, fmt.Sprintf("%s: %q needs more instances than any one model has; %s",
+				FilterConstraintDevices, req.Name, mixedModelsHint)
+		}
+
 		// We couldn't match the request for the device
-		return false
+		return false, ""
 	}
 
 	// Only satisfied if there are no more devices to place
+	return true, ""
+}
+
+// modelsHave returns the healthy instances left for a request in all the
+// models that match it.
+func (c *DeviceChecker) modelsHave(available map[*structs.NodeDeviceResource]uint64, req *structs.RequestedDevice) uint64 {
+	var total uint64
+	for d, unused := range available {
+		if unused != 0 && nodeDeviceMatches(c.ctx, d, req) {
+			total += unused
+		}
+	}
+	return total
+}
+
+// takeFromModels takes the instances of a request with mixed_models from
+// several models, in the order of the node, if they have enough together.
+func (c *DeviceChecker) takeFromModels(available map[*structs.NodeDeviceResource]uint64, nodeDevs []*structs.NodeDeviceResource, req *structs.RequestedDevice) bool {
+	if !req.MixedModels || c.modelsHave(available, req) < req.Count {
+		return false
+	}
+	need := req.Count
+	for _, d := range nodeDevs {
+		unused := available[d]
+		if need == 0 || unused == 0 || !nodeDeviceMatches(c.ctx, d, req) {
+			continue
+		}
+		take := min(need, unused)
+		available[d] -= take
+		need -= take
+	}
 	return true
 }
 

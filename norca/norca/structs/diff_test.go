@@ -5706,6 +5706,12 @@ func TestTaskDiff(t *testing.T) {
 									},
 									{
 										Type: DiffTypeAdded,
+										Name: "MixedModels",
+										Old:  "",
+										New:  "false",
+									},
+									{
+										Type: DiffTypeAdded,
 										Name: "Name",
 										Old:  "",
 										New:  "bam",
@@ -5720,6 +5726,12 @@ func TestTaskDiff(t *testing.T) {
 										Type: DiffTypeDeleted,
 										Name: "Count",
 										Old:  "2",
+										New:  "",
+									},
+									{
+										Type: DiffTypeDeleted,
+										Name: "MixedModels",
+										Old:  "false",
 										New:  "",
 									},
 									{
@@ -5837,6 +5849,12 @@ func TestTaskDiff(t *testing.T) {
 									},
 									{
 										Type: DiffTypeNone,
+										Name: "MixedModels",
+										Old:  "false",
+										New:  "false",
+									},
+									{
+										Type: DiffTypeNone,
 										Name: "Name",
 										Old:  "bar",
 										New:  "bar",
@@ -5855,6 +5873,12 @@ func TestTaskDiff(t *testing.T) {
 									},
 									{
 										Type: DiffTypeAdded,
+										Name: "MixedModels",
+										Old:  "",
+										New:  "false",
+									},
+									{
+										Type: DiffTypeAdded,
 										Name: "Name",
 										Old:  "",
 										New:  "bam",
@@ -5869,6 +5893,12 @@ func TestTaskDiff(t *testing.T) {
 										Type: DiffTypeDeleted,
 										Name: "Count",
 										Old:  "2",
+										New:  "",
+									},
+									{
+										Type: DiffTypeDeleted,
+										Name: "MixedModels",
+										Old:  "false",
 										New:  "",
 									},
 									{
@@ -9208,4 +9238,23 @@ func TestConsulProxyDiff_Expose(t *testing.T) {
 
 	// the same paths make no diff
 	must.Nil(t, consulProxyDiff(next, &ConsulProxy{Expose: next.Expose.Copy()}, false))
+}
+
+// TestRequestedDeviceDiff_MixedModels checks that a change of mixed_models
+// shows in the diff of a device request.
+func TestRequestedDeviceDiff_MixedModels(t *testing.T) {
+	ci.Parallel(t)
+
+	old := &RequestedDevice{Name: "nvidia/gpu", Count: 3}
+	updated := &RequestedDevice{Name: "nvidia/gpu", Count: 3, MixedModels: true}
+
+	diff := old.Diff(updated, false)
+	must.NotNil(t, diff)
+	must.Eq(t, DiffTypeEdited, diff.Type)
+	must.Eq(t, []*FieldDiff{{
+		Type: DiffTypeEdited,
+		Name: "MixedModels",
+		Old:  "false",
+		New:  "true",
+	}}, diff.Fields)
 }

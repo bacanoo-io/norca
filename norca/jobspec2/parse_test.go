@@ -1139,3 +1139,32 @@ job "example" {
 	require.NoError(t, err)
 	require.Equal(t, "ipv6", out.TaskGroups[0].Services[0].AddressFamily)
 }
+
+// TestParse_DeviceMixedModels checks the mixed_models flag of a device
+// request: set, and off by default.
+func TestParse_DeviceMixedModels(t *testing.T) {
+	t.Parallel()
+
+	hcl := `
+job "example" {
+  group "g" {
+    task "t" {
+      driver = "docker"
+      resources {
+        device "nvidia/gpu" {
+          count        = 3
+          mixed_models = true
+        }
+        device "intel/fpga" {}
+      }
+    }
+  }
+}
+`
+	job, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Body: []byte(hcl), Strict: true})
+	must.NoError(t, err)
+	devices := job.TaskGroups[0].Tasks[0].Resources.Devices
+	must.Len(t, 2, devices)
+	must.True(t, devices[0].MixedModels)
+	must.False(t, devices[1].MixedModels)
+}

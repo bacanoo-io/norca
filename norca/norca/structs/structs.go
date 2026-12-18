@@ -3303,6 +3303,13 @@ type RequestedDevice struct {
 	// Affinities are a set of affinities to apply when selecting the device
 	// to use.
 	Affinities Affinities
+
+	// MixedModels lets the scheduler serve the request from several device
+	// models (groups of devices with the same vendor, type and name) of a
+	// node when no single model has enough healthy instances. The
+	// constraints apply to each model used, and the allocation holds one
+	// device entry per model. Off, a request is served by one model.
+	MixedModels bool
 }
 
 func (r *RequestedDevice) Equal(o *RequestedDevice) bool {
@@ -3315,7 +3322,8 @@ func (r *RequestedDevice) Equal(o *RequestedDevice) bool {
 	return r.Name == o.Name &&
 		r.Count == o.Count &&
 		r.Constraints.Equal(&o.Constraints) &&
-		r.Affinities.Equal(&o.Affinities)
+		r.Affinities.Equal(&o.Affinities) &&
+		r.MixedModels == o.MixedModels
 }
 
 func (r *RequestedDevice) Copy() *RequestedDevice {
@@ -3363,6 +3371,8 @@ func (r *RequestedDevice) Validate() error {
 	var mErr multierror.Error
 	if r.Name == "" {
 		_ = multierror.Append(&mErr, errors.New("device name must be given as one of the following: type, vendor/type, or vendor/type/name"))
+	} else if id := r.ID(); r.MixedModels && id.Name != "" {
+		_ = multierror.Append(&mErr, fmt.Errorf("mixed_models needs a device name of a type or vendor/type: %q names one model", r.Name))
 	}
 
 	for idx, constr := range r.Constraints {

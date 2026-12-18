@@ -8013,3 +8013,23 @@ func TestAllocatedResources_Comparable_Lifecycles(t *testing.T) {
 	must.Eq(t, 384, c.Flattened.Memory.MemoryMB)
 	must.SliceContainsAll(t, []uint16{0, 1, 2, 3}, c.Flattened.Cpu.ReservedCores)
 }
+
+// TestRequestedDevice_MixedModels checks the mixed_models flag of a device
+// request in its validation, equality and copy.
+func TestRequestedDevice_MixedModels(t *testing.T) {
+	ci.Parallel(t)
+
+	req := &RequestedDevice{Name: "nvidia/gpu", Count: 3, MixedModels: true}
+	must.NoError(t, req.Validate())
+
+	cp := req.Copy()
+	must.True(t, cp.MixedModels)
+	must.True(t, req.Equal(cp))
+	cp.MixedModels = false
+	must.False(t, req.Equal(cp))
+
+	model := &RequestedDevice{Name: "nvidia/gpu/1080ti", Count: 3, MixedModels: true}
+	must.ErrorContains(t, model.Validate(), "mixed_models needs a device name of a type or vendor/type")
+	model.MixedModels = false
+	must.NoError(t, model.Validate())
+}

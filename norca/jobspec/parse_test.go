@@ -324,8 +324,9 @@ func TestParse(t *testing.T) {
 									},
 									Devices: []*api.RequestedDevice{
 										{
-											Name:  "nvidia/gpu",
-											Count: uint64ToPtr(10),
+											Name:        "nvidia/gpu",
+											Count:       uint64ToPtr(10),
+											MixedModels: true,
 											Constraints: []*api.Constraint{
 												{
 													LTarget: "${device.attr.memory}",

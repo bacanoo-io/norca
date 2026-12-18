@@ -267,6 +267,10 @@ type RequestedDevice struct {
 	// Affinities are a set of affinites to apply when selecting the device
 	// to use.
 	Affinities []*Affinity `hcl:"affinity,block"`
+
+	// MixedModels lets the request be served from several device models of
+	// a node when no single model has enough healthy instances.
+	MixedModels bool `hcl:"mixed_models,optional" mapstructure:"mixed_models"`
 }
 
 func (d *RequestedDevice) Canonicalize() {

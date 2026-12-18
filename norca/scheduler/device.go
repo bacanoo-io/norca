@@ -69,32 +69,10 @@ func (d *deviceAllocator) AssignDevice(ask *structs.RequestedDevice) (out *struc
 			continue
 		}
 
-		// Score the choice
-		var choiceScore float64
-
-		// Track the sum of matched affinity weights in a separate variable
-		// We return this if this device had the best score compared to other devices considered
-		var sumMatchedWeights float64
-		if l := len(ask.Affinities); l != 0 {
-			totalWeight := 0.0
-			for _, a := range ask.Affinities {
-				// Resolve the targets
-				lVal, lOk := resolveDeviceTarget(a.LTarget, devInst.Device)
-				rVal, rOk := resolveDeviceTarget(a.RTarget, devInst.Device)
-
-				totalWeight += math.Abs(float64(a.Weight))
-
-				// Check if satisfied
-				if !checkAttributeAffinity(d.ctx, a.Operand, lVal, rVal, lOk, rOk) {
-					continue
-				}
-				choiceScore += float64(a.Weight)
-				sumMatchedWeights += float64(a.Weight)
-			}
-
-			// normalize
-			choiceScore /= totalWeight
-		}
+		// Score the choice. The sum of matched affinity weights is
+		// returned if this device had the best score compared to other
+		// devices considered.
+		choiceScore, sumMatchedWeights := d.affinityScore(ask, devInst.Device)
 
 		// Only use the device if it is a higher score than we have already seen
 		if offer != nil && choiceScore < offerScore {
@@ -134,6 +112,33 @@ func (d *deviceAllocator) AssignDevice(ask *structs.RequestedDevice) (out *struc
 	}
 
 	return offer, matchedWeights, nil
+}
+
+// affinityScore scores a device for the affinities of a request: the
+// normalized score, and the sum of the weights of the matched affinities.
+func (d *deviceAllocator) affinityScore(ask *structs.RequestedDevice, device *structs.NodeDeviceResource) (score, sumMatchedWeights float64) {
+	if len(ask.Affinities) == 0 {
+		return 0, 0
+	}
+
+	totalWeight := 0.0
+	for _, a := range ask.Affinities {
+		// Resolve the targets
+		lVal, lOk := resolveDeviceTarget(a.LTarget, device)
+		rVal, rOk := resolveDeviceTarget(a.RTarget, device)
+
+		totalWeight += math.Abs(float64(a.Weight))
+
+		// Check if satisfied
+		if !checkAttributeAffinity(d.ctx, a.Operand, lVal, rVal, lOk, rOk) {
+			continue
+		}
+		score += float64(a.Weight)
+		sumMatchedWeights += float64(a.Weight)
+	}
+
+	// normalize
+	return score / totalWeight, sumMatchedWeights
 }
 
 // deviceIDMatchesConstraint checks a device instance ID against the constraints
