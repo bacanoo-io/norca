@@ -8,9 +8,11 @@ import (
 	"sort"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2215,4 +2217,34 @@ func TestNodeAffinityIterator(t *testing.T) {
 		require.Equal(expectedScores[n.Node.ID], n.FinalScore)
 	}
 
+}
+
+// TestNodeAffinityIterator_NoMatchCounts asserts that a node that matches no
+// affinity ranks below a node that matches one, once the scores of other
+// iterators are averaged in.
+func TestNodeAffinityIterator_NoMatchCounts(t *testing.T) {
+	ci.Parallel(t)
+	_, ctx := testContext(t)
+
+	low := &RankedNode{Node: mock.Node(), Scores: []float64{0.5}}
+	none := &RankedNode{Node: mock.Node(), Scores: []float64{0.5}}
+	low.Node.NodeClass = "low"
+	none.Node.NodeClass = "other"
+
+	tg := mock.Job().TaskGroups[0]
+	tg.Affinities = []*structs.Affinity{
+		{Operand: "=", LTarget: "${node.class}", RTarget: "low", Weight: 10},
+		{Operand: "=", LTarget: "${node.class}", RTarget: "high", Weight: 90},
+	}
+
+	static := NewStaticRankIterator(ctx, []*RankedNode{low, none})
+	nodeAffinity := NewNodeAffinityIterator(ctx, static)
+	nodeAffinity.SetTaskGroup(tg)
+	out := collectRanked(NewScoreNormalizationIterator(ctx, nodeAffinity))
+
+	scores := map[string]float64{}
+	for _, n := range out {
+		scores[n.Node.NodeClass] = n.FinalScore
+	}
+	must.Greater(t, scores["other"], scores["low"])
 }

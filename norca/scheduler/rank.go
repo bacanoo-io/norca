@@ -751,11 +751,12 @@ func (iter *NodeAffinityIterator) Next() *RankedNode {
 			totalAffinityScore += float64(affinity.Weight)
 		}
 	}
+	// A node that matches no affinity scores 0 and the score counts: the
+	// final score is the mean of the node's scores, so leaving it out would
+	// rank the node above one that matches an affinity of a low weight.
 	normScore := totalAffinityScore / sumWeight
-	if totalAffinityScore != 0.0 {
-		option.Scores = append(option.Scores, normScore)
-		iter.ctx.Metrics().ScoreNode(option.Node, "node-affinity", normScore)
-	}
+	option.Scores = append(option.Scores, normScore)
+	iter.ctx.Metrics().ScoreNode(option.Node, "node-affinity", normScore)
 	return option
 }
 

@@ -7985,3 +7985,31 @@ func TestInternalRpcInfo_TraceParent(t *testing.T) {
 	// the names of the Raft message types (stringer)
 	must.Eq(t, "JobRegisterRequestType", JobRegisterRequestType.String())
 }
+
+// TestAllocatedResources_Comparable_Lifecycles asserts that the poststart
+// tasks count beside the main tasks, and that the reserved cores of every
+// lifecycle phase count.
+func TestAllocatedResources_Comparable_Lifecycles(t *testing.T) {
+	ci.Parallel(t)
+
+	ar := &AllocatedResources{
+		Tasks: map[string]*AllocatedTaskResources{
+			"init": {Cpu: AllocatedCpuResources{CpuShares: 100, ReservedCores: []uint16{0, 1}},
+				Memory: AllocatedMemoryResources{MemoryMB: 64}},
+			"main": {Cpu: AllocatedCpuResources{CpuShares: 300, ReservedCores: []uint16{2, 3}},
+				Memory: AllocatedMemoryResources{MemoryMB: 256}},
+			"after": {Cpu: AllocatedCpuResources{CpuShares: 200},
+				Memory: AllocatedMemoryResources{MemoryMB: 128}},
+		},
+		TaskLifecycles: map[string]*TaskLifecycleConfig{
+			"init":  {Hook: TaskLifecycleHookPrestart},
+			"main":  nil,
+			"after": {Hook: TaskLifecycleHookPoststart},
+		},
+	}
+
+	c := ar.Comparable()
+	must.Eq(t, 500, c.Flattened.Cpu.CpuShares)
+	must.Eq(t, 384, c.Flattened.Memory.MemoryMB)
+	must.SliceContainsAll(t, []uint16{0, 1, 2, 3}, c.Flattened.Cpu.ReservedCores)
+}

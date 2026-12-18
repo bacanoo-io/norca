@@ -7361,3 +7361,72 @@ func initNodeAndAllocs(t *testing.T, h *Harness, allocCount int,
 	require.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
 	return node, job, allocs
 }
+
+// TestServiceSched_JobModify_StickyNodePoolChange asserts that the
+// allocations of a job with a sticky ephemeral disk move to the nodes of the
+// job's new node pool, rather than stay on their previous nodes.
+func TestServiceSched_JobModify_StickyNodePoolChange(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewHarness(t)
+
+	pool := mock.NodePool()
+	must.NoError(t, h.State.UpsertNodePools(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.NodePool{pool}))
+
+	oldNodes := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		node := mock.Node()
+		oldNodes[node.ID] = true
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+	}
+	newNodes := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		node := mock.Node()
+		node.NodePool = pool.Name
+		node.ComputeClass()
+		newNodes[node.ID] = true
+		must.NoError(t, h.State.UpsertNode(structs.MsgTypeTestSetup, h.NextIndex(), node))
+	}
+
+	job := mock.Job()
+	job.TaskGroups[0].Count = 2
+	job.TaskGroups[0].EphemeralDisk.Sticky = true
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, job))
+
+	var allocs []*structs.Allocation
+	for nodeID := range oldNodes {
+		alloc := mock.Alloc()
+		alloc.Job = job
+		alloc.JobID = job.ID
+		alloc.NodeID = nodeID
+		alloc.Name = structs.AllocName(job.ID, job.TaskGroups[0].Name, uint(len(allocs)))
+		alloc.ClientStatus = structs.AllocClientStatusRunning
+		allocs = append(allocs, alloc)
+	}
+	must.NoError(t, h.State.UpsertAllocs(structs.MsgTypeTestSetup, h.NextIndex(), allocs))
+
+	updated := job.Copy()
+	updated.NodePool = pool.Name
+	must.NoError(t, h.State.UpsertJob(structs.MsgTypeTestSetup, h.NextIndex(), nil, updated))
+
+	eval := &structs.Evaluation{
+		Namespace:   structs.DefaultNamespace,
+		ID:          uuid.Generate(),
+		Priority:    job.Priority,
+		TriggeredBy: structs.EvalTriggerJobRegister,
+		JobID:       job.ID,
+		Status:      structs.EvalStatusPending,
+	}
+	must.NoError(t, h.State.UpsertEvals(structs.MsgTypeTestSetup, h.NextIndex(), []*structs.Evaluation{eval}))
+	must.NoError(t, h.Process(NewServiceScheduler, eval))
+
+	must.Len(t, 1, h.Plans)
+	var placed []*structs.Allocation
+	for _, list := range h.Plans[0].NodeAllocation {
+		placed = append(placed, list...)
+	}
+	must.Len(t, 2, placed)
+	for _, alloc := range placed {
+		must.True(t, newNodes[alloc.NodeID], must.Sprintf("alloc %s placed on a node outside the new pool", alloc.ID))
+	}
+}

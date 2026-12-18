@@ -4082,7 +4082,8 @@ func (a *AllocatedResources) Comparable() *ComparableResources {
 
 	for taskName, r := range a.Tasks {
 		lc := a.TaskLifecycles[taskName]
-		if lc == nil {
+		if lc == nil || lc.Hook == "" || lc.Hook == TaskLifecycleHookPoststart {
+			// poststart tasks run beside the main tasks
 			main.Add(r)
 		} else if lc.Hook == TaskLifecycleHookPrestart {
 			if lc.Sidecar {
@@ -4360,9 +4361,10 @@ func (a *AllocatedCpuResources) Max(other *AllocatedCpuResources) {
 		a.CpuShares = other.CpuShares
 	}
 
-	if len(other.ReservedCores) > len(a.ReservedCores) {
-		a.ReservedCores = other.ReservedCores
-	}
+	// Reserved cores are particular cores, given to the tasks for the whole
+	// life of the allocation: the cores of every lifecycle phase count, not
+	// those of the phase with the most cores.
+	a.ReservedCores = cpuset.New(a.ReservedCores...).Union(cpuset.New(other.ReservedCores...)).ToSlice()
 }
 
 // AllocatedMemoryResources captures the allocated memory resources.

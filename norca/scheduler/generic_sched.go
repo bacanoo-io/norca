@@ -944,11 +944,26 @@ func (s *GenericScheduler) findPreferredNode(place placementResult) (*structs.No
 			return nil, err
 		}
 
-		if preferredNode != nil && preferredNode.Ready() {
+		if preferredNode != nil && preferredNode.Ready() && nodeServesJob(preferredNode, s.job) {
 			return preferredNode, nil
 		}
 	}
 	return nil, nil
+}
+
+// nodeServesJob reports whether a node is in the node pool and one of the
+// datacenters of a job. The node of a previous allocation is preferred for
+// its data, but the job may have moved to another pool or datacenter since:
+// the preferred node skips the node list that holds only the nodes of the
+// job, so it must be checked here.
+func nodeServesJob(node *structs.Node, job *structs.Job) bool {
+	if job == nil {
+		return true
+	}
+	if job.NodePool != "" && !node.IsInPool(job.NodePool) {
+		return false
+	}
+	return node.IsInAnyDC(job.Datacenters)
 }
 
 // selectNextOption calls the stack to get a node for placement
