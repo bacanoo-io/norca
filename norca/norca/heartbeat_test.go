@@ -41,7 +41,7 @@ func TestHeartbeat_InitializeHeartbeatTimers(t *testing.T) {
 	}
 
 	// Check that we have a timer
-	_, ok := s1.heartbeatTimers[node.ID]
+	_, ok := heartbeatTimerOf(s1, node.ID)
 	if !ok {
 		t.Fatalf("missing heartbeat timer")
 	}
@@ -64,7 +64,7 @@ func TestHeartbeat_ResetHeartbeatTimer(t *testing.T) {
 	}
 
 	// Check that we have a timer
-	_, ok := s1.heartbeatTimers["test"]
+	_, ok := heartbeatTimerOf(s1, "test")
 	if !ok {
 		t.Fatalf("missing heartbeat timer")
 	}
@@ -98,13 +98,13 @@ func TestHeartbeat_ResetHeartbeatTimerLocked(t *testing.T) {
 	s1.resetHeartbeatTimerLocked("foo", 5*time.Millisecond)
 	s1.heartbeatTimersLock.Unlock()
 
-	if _, ok := s1.heartbeatTimers["foo"]; !ok {
+	if _, ok := heartbeatTimerOf(s1, "foo"); !ok {
 		t.Fatalf("missing timer")
 	}
 
 	time.Sleep(time.Duration(testutil.TestMultiplier()*10) * time.Millisecond)
 
-	if _, ok := s1.heartbeatTimers["foo"]; ok {
+	if _, ok := heartbeatTimerOf(s1, "foo"); ok {
 		t.Fatalf("timer should be gone")
 	}
 }
@@ -120,7 +120,7 @@ func TestHeartbeat_ResetHeartbeatTimerLocked_Renew(t *testing.T) {
 	s1.resetHeartbeatTimerLocked("foo", 30*time.Millisecond)
 	s1.heartbeatTimersLock.Unlock()
 
-	if _, ok := s1.heartbeatTimers["foo"]; !ok {
+	if _, ok := heartbeatTimerOf(s1, "foo"); !ok {
 		t.Fatalf("missing timer")
 	}
 
@@ -134,9 +134,7 @@ func TestHeartbeat_ResetHeartbeatTimerLocked_Renew(t *testing.T) {
 
 	// Watch for invalidation
 	for time.Now().Sub(renew) < time.Duration(testutil.TestMultiplier()*100)*time.Millisecond {
-		s1.heartbeatTimersLock.Lock()
-		_, ok := s1.heartbeatTimers["foo"]
-		s1.heartbeatTimersLock.Unlock()
+		_, ok := heartbeatTimerOf(s1, "foo")
 		if !ok {
 			end := time.Now()
 			if diff := end.Sub(renew); diff < 30*time.Millisecond {
@@ -210,7 +208,7 @@ func TestHeartbeat_ClearHeartbeatTimer(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
-	if _, ok := s1.heartbeatTimers["foo"]; ok {
+	if _, ok := heartbeatTimerOf(s1, "foo"); ok {
 		t.Fatalf("timer should be gone")
 	}
 }
@@ -275,7 +273,7 @@ func TestHeartbeat_Server_HeartbeatTTL_Failover(t *testing.T) {
 	}
 
 	// Check that heartbeatTimers has the heartbeat ID
-	if _, ok := leader.heartbeatTimers[node.ID]; !ok {
+	if _, ok := heartbeatTimerOf(leader, node.ID); !ok {
 		t.Fatalf("missing heartbeat timer")
 	}
 
@@ -284,7 +282,7 @@ func TestHeartbeat_Server_HeartbeatTTL_Failover(t *testing.T) {
 
 	// heartbeatTimers should be cleared on leader shutdown
 	testutil.WaitForResult(func() (bool, error) {
-		return len(leader.heartbeatTimers) == 0, nil
+		return heartbeatTimerCount(leader) == 0, nil
 	}, func(err error) {
 		t.Fatalf("heartbeat timers should be empty on the shutdown leader")
 	})
@@ -302,7 +300,7 @@ func TestHeartbeat_Server_HeartbeatTTL_Failover(t *testing.T) {
 		}
 
 		// Ensure heartbeat timer is restored
-		if _, ok := leader.heartbeatTimers[node.ID]; !ok {
+		if _, ok := heartbeatTimerOf(leader, node.ID); !ok {
 			return false, fmt.Errorf("missing heartbeat timer")
 		}
 
@@ -399,4 +397,20 @@ func TestHeartbeat_InvalidateHeartbeat_GCedNode(t *testing.T) {
 	out, err := store.NodeByID(nil, node.ID)
 	must.NoError(t, err)
 	must.Nil(t, out)
+}
+
+// heartbeatTimerOf reads the heartbeat timer of a node under the lock of the
+// timers: the timer's own goroutine deletes it when it fires.
+func heartbeatTimerOf(s *Server, id string) (*time.Timer, bool) {
+	s.heartbeatTimersLock.Lock()
+	defer s.heartbeatTimersLock.Unlock()
+	t, ok := s.heartbeatTimers[id]
+	return t, ok
+}
+
+// heartbeatTimerCount counts the heartbeat timers under their lock.
+func heartbeatTimerCount(s *Server) int {
+	s.heartbeatTimersLock.Lock()
+	defer s.heartbeatTimersLock.Unlock()
+	return len(s.heartbeatTimers)
 }

@@ -93,8 +93,11 @@ func (h *DriverHarness) setupCgroupV2(allocID, task string) {
 }
 
 func (h *DriverHarness) Kill() {
-	_ = h.client.Close()
-	h.server.Stop()
+	// Closing the client shuts the server down through its controller; a
+	// second Stop of the server raced with that one.
+	if err := h.client.Close(); err != nil {
+		h.server.Stop()
+	}
 	h.cleanupCgroup()
 }
 
