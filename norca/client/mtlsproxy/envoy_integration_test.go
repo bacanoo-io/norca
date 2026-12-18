@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -710,4 +711,381 @@ func TestEnvoy_LinkConstraint(t *testing.T) {
 
 	// and the peer still is
 	must.NoError(t, connect(peer))
+}
+
+// moveInto writes a file the way the mtls hook and the templates do: into a
+// temporary file of the same directory, then renamed over the old one, so
+// that Envoy's watched_directory sees one move.
+func moveInto(t *testing.T, dir, name string, contents []byte) {
+	t.Helper()
+	tmp := filepath.Join(dir, "."+name+".tmp")
+	must.NoError(t, os.WriteFile(tmp, contents, 0o600))
+	must.NoError(t, os.Rename(tmp, filepath.Join(dir, name)))
+}
+
+// linkSDSFiles writes the SDS files of the region-link module's link
+// Envoys into envoyDir: the link certificate and the link bundle as secrets
+// read from the files of the mtls directory, read again when a file is
+// moved into it.
+func linkSDSFiles(t *testing.T, envoyDir, mtlsDir string) {
+	t.Helper()
+	secret := func(s map[string]any) []byte {
+		b, err := marshal(map[string]any{"resources": []any{s}})
+		must.NoError(t, err)
+		return b
+	}
+	moveInto(t, envoyDir, "sds-link-cert.json", secret(map[string]any{
+		"@type": typeSecret,
+		"name":  "link",
+		"tls_certificate": map[string]any{
+			"certificate_chain": map[string]any{"filename": filepath.Join(mtlsDir, "link-cert.pem")},
+			"private_key":       map[string]any{"filename": filepath.Join(mtlsDir, "link-key.pem")},
+			"watched_directory": map[string]any{"path": mtlsDir},
+		},
+	}))
+	moveInto(t, envoyDir, "sds-link-bundle.json", secret(map[string]any{
+		"@type": typeSecret,
+		"name":  "link-bundle",
+		"validation_context": map[string]any{
+			"trusted_ca":        map[string]any{"filename": filepath.Join(mtlsDir, "link-bundle.pem")},
+			"watched_directory": map[string]any{"path": mtlsDir},
+		},
+	}))
+}
+
+// linkSDSListenerBootstrap is linkListenerBootstrap with the certificate and
+// the bundle read through the SDS files of linkSDSFiles, as the inbound link
+// Envoy of the region-link module reads them.
+func linkSDSListenerBootstrap(envoyDir string, port, adminPort, appPort int, peerID string) any {
+	sds := func(file string) any {
+		return map[string]any{
+			"path_config_source":   map[string]any{"path": filepath.Join(envoyDir, file)},
+			"resource_api_version": "V3",
+		}
+	}
+	return map[string]any{
+		"node":  map[string]any{"id": "link", "cluster": "link"},
+		"admin": map[string]any{"address": socketAddress("127.0.0.1", adminPort)},
+		"static_resources": map[string]any{
+			"listeners": []any{map[string]any{
+				"name":    "link_inbound",
+				"address": socketAddress("127.0.0.1", port),
+				"filter_chains": []any{map[string]any{
+					"transport_socket": transportSocket(map[string]any{
+						"@type":                      typeDownstreamTLS,
+						"require_client_certificate": true,
+						"common_tls_context": map[string]any{
+							"tls_certificate_sds_secret_configs": []any{map[string]any{
+								"name": "link", "sds_config": sds("sds-link-cert.json"),
+							}},
+							"combined_validation_context": map[string]any{
+								"default_validation_context": map[string]any{
+									"match_typed_subject_alt_names": []any{map[string]any{
+										"san_type": "URI",
+										"matcher":  map[string]any{"exact": peerID},
+									}},
+								},
+								"validation_context_sds_secret_config": map[string]any{
+									"name": "link-bundle", "sds_config": sds("sds-link-bundle.json"),
+								},
+							},
+						},
+					}),
+					"filters": []any{tcpProxy("link_inbound", localAppCluster)},
+				}},
+			}},
+			"clusters": []any{map[string]any{
+				"name":            localAppCluster,
+				"type":            "STATIC",
+				"connect_timeout": connectTimeout,
+				"load_assignment": loadAssignment("", localAppCluster, []Endpoint{{Address: "127.0.0.1", Port: appPort}}),
+			}},
+		},
+	}
+}
+
+// TestEnvoy_LinkSDSRenewal runs the inbound link Envoy of the region-link
+// module with its certificate and bundle read through SDS files, and
+// changes the files as the mtls hook does: a renewed link leaf (from a
+// renewed intermediate, key file first, then the certificate) is served to
+// new connections, and a second root added to link-bundle.pem admits a
+// peer of that root, both without a restart, while a connection opened
+// before keeps working.
+func TestEnvoy_LinkSDSRenewal(t *testing.T) {
+	ci.Parallel(t)
+	binary := envoyBinary(t)
+
+	rootPEM, rootKeyPEM, err := linkca.CreateRoot(time.Now())
+	must.NoError(t, err)
+	usEast := newLinkTestCA(t, rootPEM, rootKeyPEM, "us-east")
+	group := func(name string) string {
+		return structs.MTLSWorkloadSPIFFEID("us-east.link", "default", "region-link", name)
+	}
+	peerID := group("outbound")
+	server, peer := usEast.leaf(t, group("inbound")), usEast.leaf(t, peerID)
+
+	mtlsDir, envoyDir, bootDir := t.TempDir(), t.TempDir(), t.TempDir()
+	moveInto(t, mtlsDir, "link-bundle.pem", rootPEM)
+	moveInto(t, mtlsDir, "link-key.pem", server.KeyPEM)
+	moveInto(t, mtlsDir, "link-cert.pem", server.CertPEM)
+	linkSDSFiles(t, envoyDir, mtlsDir)
+
+	port, adminPort := freePort(t), freePort(t)
+	bootstrap, err := marshal(linkSDSListenerBootstrap(envoyDir, port, adminPort, echoServer(t), peerID))
+	must.NoError(t, err)
+	must.NoError(t, os.WriteFile(filepath.Join(bootDir, BootstrapFile), bootstrap, 0o600))
+	t.Run("validate", func(t *testing.T) {
+		out, err := exec.Command(binary, "--mode", "validate", "-c", filepath.Join(bootDir, BootstrapFile)).CombinedOutput()
+		must.NoError(t, err, must.Sprintf("%s", out))
+	})
+	runEnvoy(t, binary, bootDir)
+
+	// The client trusts both roots of the test: what is checked is what
+	// Envoy serves and admits.
+	secondRootPEM, secondRootKeyPEM, err := linkca.CreateRoot(time.Now())
+	must.NoError(t, err)
+	roots := x509.NewCertPool()
+	must.True(t, roots.AppendCertsFromPEM(rootPEM))
+	must.True(t, roots.AppendCertsFromPEM(secondRootPEM))
+	dial := func(id *Identity) (*tls.Conn, error) {
+		pair, err := tls.X509KeyPair(id.CertPEM, id.KeyPEM)
+		if err != nil {
+			return nil, err
+		}
+		return tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp",
+			net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), &tls.Config{
+				Certificates:       []tls.Certificate{pair},
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true, //nolint:gosec // verified in VerifyConnection
+				VerifyConnection: func(cs tls.ConnectionState) error {
+					pool := x509.NewCertPool()
+					for _, c := range cs.PeerCertificates[1:] {
+						pool.AddCert(c)
+					}
+					_, err := cs.PeerCertificates[0].Verify(x509.VerifyOptions{Roots: roots, Intermediates: pool})
+					return err
+				},
+			})
+	}
+	// served returns the serial number of the leaf Envoy serves to a new
+	// connection of id, after a round trip through the link.
+	served := func(id *Identity) (*big.Int, error) {
+		conn, err := dial(id)
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		if err := tlsEcho(conn); err != nil {
+			return nil, err
+		}
+		return conn.ConnectionState().PeerCertificates[0].SerialNumber, nil
+	}
+	serial := func(id *Identity) *big.Int {
+		t.Helper()
+		block, _ := pem.Decode(id.CertPEM)
+		cert, err := x509.ParseCertificate(block.Bytes)
+		must.NoError(t, err)
+		return cert.SerialNumber
+	}
+	waitServed := func(id, want *Identity, msg string) {
+		t.Helper()
+		must.Wait(t, wait.InitialSuccess(
+			wait.ErrorFunc(func() error {
+				got, err := served(id)
+				if err != nil {
+					return err
+				}
+				if got.Cmp(serial(want)) != 0 {
+					return fmt.Errorf("Envoy serves the leaf %v, not %v", got, serial(want))
+				}
+				return nil
+			}),
+			wait.Timeout(20*time.Second),
+			wait.Gap(200*time.Millisecond),
+		), must.Sprint(msg))
+	}
+
+	waitServed(peer, server, "the peer's link certificate was refused, or another leaf was served")
+
+	// a connection opened before the changes
+	open, err := dial(peer)
+	must.NoError(t, err)
+	defer open.Close()
+	must.NoError(t, tlsEcho(open))
+
+	// A renewal: a new intermediate of the same root and a new leaf, written
+	// in the hook's order. Between the two moves Envoy sees the new key with
+	// the old certificate, refuses that pair and keeps serving the old one.
+	renewed := newLinkTestCA(t, rootPEM, rootKeyPEM, "us-east").leaf(t, group("inbound"))
+	moveInto(t, mtlsDir, "link-key.pem", renewed.KeyPEM)
+	moveInto(t, mtlsDir, "link-cert.pem", renewed.CertPEM)
+	waitServed(peer, renewed, "Envoy does not serve the renewed link leaf")
+	must.NoError(t, tlsEcho(open), must.Sprint("the open connection was closed by the renewal"))
+
+	// A second root in the bundle: a peer whose intermediate it signed is
+	// refused before and admitted after, without a restart; the peer of the
+	// first root stays admitted.
+	second := newLinkTestCA(t, secondRootPEM, secondRootKeyPEM, "us-east").leaf(t, peerID)
+	_, err = served(second)
+	must.Error(t, err, must.Sprint("a peer of a root outside link-bundle.pem was admitted"))
+	moveInto(t, mtlsDir, "link-bundle.pem", append(append([]byte{}, rootPEM...), secondRootPEM...))
+	waitServed(second, renewed, "the root added to link-bundle.pem was not applied")
+	_, err = served(peer)
+	must.NoError(t, err, must.Sprint("the peer of the first root was refused after the bundle change"))
+	must.NoError(t, tlsEcho(open), must.Sprint("the open connection was closed by the bundle change"))
+}
+
+// countingEcho is echoServer that counts the connections it accepted.
+func countingEcho(t *testing.T) (int, *atomic.Int64) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must.NoError(t, err)
+	t.Cleanup(func() { l.Close() })
+	var accepted atomic.Int64
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			accepted.Add(1)
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}()
+		}
+	}()
+	return l.Addr().(*net.TCPAddr).Port, &accepted
+}
+
+// importCDS returns the CDS file of one import of the region-link module's
+// outbound Envoy: a DNS cluster (Envoy's cluster extension, an IP address
+// resolves to itself) with one endpoint per gateway address and the TCP
+// health check of the module.
+func importCDS(t *testing.T, ports ...int) []byte {
+	t.Helper()
+	endpoints := make([]any, 0, len(ports))
+	for _, p := range ports {
+		endpoints = append(endpoints, map[string]any{"endpoint": map[string]any{"address": socketAddress("127.0.0.1", p)}})
+	}
+	b, err := marshal(map[string]any{"resources": []any{map[string]any{
+		"@type": typeCluster,
+		"name":  "import_eu_kv",
+		"cluster_type": map[string]any{
+			"name": "envoy.cluster.dns",
+			"typed_config": map[string]any{
+				"@type":                            "type.googleapis.com/envoy.extensions.clusters.dns.v3.DnsCluster",
+				"dns_refresh_rate":                 "5s",
+				"dns_lookup_family":                "V4_ONLY",
+				"all_addresses_in_single_endpoint": false,
+			},
+		},
+		"connect_timeout": connectTimeout,
+		"load_assignment": map[string]any{
+			"cluster_name": "import_eu_kv",
+			"endpoints":    []any{map[string]any{"lb_endpoints": endpoints}},
+		},
+		"health_checks": []any{map[string]any{
+			"timeout":             "5s",
+			"interval":            "1s",
+			"unhealthy_threshold": 2,
+			"healthy_threshold":   1,
+			"tcp_health_check":    map[string]any{},
+		}},
+	}}})
+	must.NoError(t, err)
+	return b
+}
+
+// TestEnvoy_LinkGatewayRemovalKeepsConnection runs the import cluster of the
+// region-link module's outbound Envoy from a CDS file with two gateways,
+// holds a connection through one, and rewrites the file without that
+// gateway, as a change of the import's addresses does: the held connection
+// keeps working, and new connections reach the other gateway only.
+func TestEnvoy_LinkGatewayRemovalKeepsConnection(t *testing.T) {
+	ci.Parallel(t)
+	binary := envoyBinary(t)
+
+	portA, acceptedA := countingEcho(t)
+	portB, acceptedB := countingEcho(t)
+
+	xdsDir, bootDir := t.TempDir(), t.TempDir()
+	moveInto(t, xdsDir, "cds.json", importCDS(t, portA, portB))
+
+	port, adminPort := freePort(t), freePort(t)
+	bootstrap, err := marshal(map[string]any{
+		"node":  map[string]any{"id": "outbound", "cluster": "outbound"},
+		"admin": map[string]any{"address": socketAddress("127.0.0.1", adminPort)},
+		"dynamic_resources": map[string]any{
+			"cds_config": map[string]any{
+				"path_config_source": map[string]any{
+					"path":              filepath.Join(xdsDir, "cds.json"),
+					"watched_directory": map[string]any{"path": xdsDir},
+				},
+				"resource_api_version": "V3",
+			},
+		},
+		"static_resources": map[string]any{
+			"listeners": []any{map[string]any{
+				"name":          "imports",
+				"address":       socketAddress("127.0.0.1", port),
+				"filter_chains": []any{map[string]any{"filters": []any{tcpProxy("import_eu_kv", "import_eu_kv")}}},
+			}},
+		},
+	})
+	must.NoError(t, err)
+	must.NoError(t, os.WriteFile(filepath.Join(bootDir, BootstrapFile), bootstrap, 0o600))
+	t.Run("validate", func(t *testing.T) {
+		out, err := exec.Command(binary, "--mode", "validate", "-c", filepath.Join(bootDir, BootstrapFile)).CombinedOutput()
+		must.NoError(t, err, must.Sprintf("%s", out))
+	})
+	runEnvoy(t, binary, bootDir)
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error { _, err := roundTripErr(port); return err }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(200*time.Millisecond),
+	), must.Sprint("no connection reached a gateway"))
+
+	// Hold a connection and find the gateway that carries it: the one whose
+	// count of accepted connections grew.
+	beforeA, beforeB := acceptedA.Load(), acceptedB.Load()
+	held, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), time.Second)
+	must.NoError(t, err)
+	defer held.Close()
+	must.NoError(t, tlsEcho(held))
+	removedPort, kept, removed := portB, acceptedA, acceptedB
+	if acceptedA.Load() > beforeA {
+		removedPort, kept, removed = portA, acceptedB, acceptedA
+	}
+	must.Eq(t, beforeA+beforeB+1, acceptedA.Load()+acceptedB.Load(), must.Sprint("the held connection was not counted once"))
+	keptPort := portA + portB - removedPort
+
+	updates := func() int {
+		counters, err := envoyCounters(adminPort, "cluster_manager.cds.update_success")
+		must.NoError(t, err)
+		return counters["update_success"]
+	}
+	before := updates()
+	moveInto(t, xdsDir, "cds.json", importCDS(t, keptPort))
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return updates() > before }),
+		wait.Timeout(20*time.Second),
+		wait.Gap(100*time.Millisecond),
+	), must.Sprint("Envoy did not apply the CDS file without the gateway"))
+
+	// New connections reach the kept gateway only.
+	removedBefore, keptBefore := removed.Load(), kept.Load()
+	for range 5 {
+		must.Wait(t, wait.InitialSuccess(
+			wait.ErrorFunc(func() error { _, err := roundTripErr(port); return err }),
+			wait.Timeout(20*time.Second),
+			wait.Gap(200*time.Millisecond),
+		), must.Sprint("no new connection after the removal"))
+	}
+	must.Eq(t, removedBefore, removed.Load(), must.Sprint("a new connection reached the removed gateway"))
+	must.Greater(t, keptBefore, kept.Load())
+
+	// The connection through the removed gateway keeps working.
+	must.NoError(t, tlsEcho(held), must.Sprint("the held connection was closed by the removal of its gateway"))
 }
