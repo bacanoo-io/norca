@@ -24,6 +24,148 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* acl: A workload identity can list and read the policies bound to its job.
+
+* acl: Agent endpoints take workload identity tokens.
+
+* acl: An ACL policy with an unknown block, or a block without a label (such as `agent` or `node`) given twice, is refused. Labeled blocks with the same label, such as two `namespace "default"` blocks, are allowed; their rules add up.
+
+* agent: JSON log lines and `ERROR` lines get their syslog priority.
+
+* agent: The start banner shows the node ID of the running server.
+
+* agent: A negative `num_schedulers` is refused, and a value above the CPU count is logged as a warning.
+
+* api: A `lifecycle` block with only `sidecar` reaches validation and is refused there.
+
+* api: Host stats carry the disk statistics of the allocation directory.
+
+* api: An API client without a region connects to nodes with the region of its agent.
+
+* api: The event stream of the Go API ends after an error.
+
+* api: Client allocation endpoints answer 404 for an unknown node.
+
+* api: Paging by create index compares indexes as numbers.
+
+* api: Errors of file system streams keep their HTTP code, such as 403.
+
+* auth: An OIDC login works with a provider that has no user info endpoint.
+
+* cli: `norca job run` exits with 0 when a blocked evaluation is followed by a successful placement.
+
+* cli: `norca tls ca create -domain` works without other subject flags.
+
+* cli: `norca job restart` no longer crashes when the reply of the server lacks the job type.
+
+* cli: `norca operator debug` uses the region of the environment.
+
+* cli: `norca tls cert create` names only the region of the certificate, not `global` as well.
+
+* cli: The table output of a variable shows its create time.
+
+* cli: A variable item that ends in a backslash no longer makes the CLI panic.
+
+* cli: `norca operator root keyring remove` takes a unique prefix of a key ID.
+
+* cli: `norca plugin status -verbose` lists only the CSI capabilities of the plugin.
+
+* cli: Commands that look up plugins, scaling policies and volumes by prefix take an exact ID even when it is a prefix of another ID.
+
+* cli: `norca volume status` prints the namespace once.
+
+* client: A damaged allocation entry of the client state is skipped and reported at restore instead of making the client panic, and `norca operator client-state` no longer crashes on an allocation without task state.
+
+* client: Unchanged devices no longer cause node updates.
+
+* client: A server given as an IPv6 address without a port gets the default port.
+
+* client: An allocation whose tasks have exited is stopped without waiting for its `shutdown_delay`.
+
+* client: A task restart waits for the task's `shutdown_delay`.
+
+* client: Every postrun hook of an allocation runs, even after one fails.
+
+* client: Waiting for a previous allocation stops on a final error.
+
+* client: A retried RPC keeps the blocking time of its request.
+
+* client: Tasks can interpolate `${node.pool}`.
+
+* client: The resource usage of an allocation leaves out tasks that are not running.
+
+* client: A partial `client.template` block keeps the defaults of the fields it does not set, among them the function denylist.
+
+* cni: Tasks get the DNS settings of the CNI result when the network has no `dns` block.
+
+* connect: Upstreams on different socket paths no longer conflict.
+
+* connect: A native Connect service must name a port.
+
+* csi: The mount directory of a CSI plugin is checked by path, not by text prefix.
+
+* csi: Registering a volume unblocks the evaluations that wait for its plugin's nodes.
+
+* deployments: A paused deployment does not fail on its progress deadline, and a resumed one gets a new deadline.
+
+* dispatch: A dispatched job and its evaluation are written in one Raft entry.
+
+* dispatch: Concurrent dispatch requests with the same idempotency token create one job.
+
+* docker: An `image_pull_timeout` above five minutes takes effect.
+
+* drivers: The CPU share of a task is kept within the range of the kernel.
+
+* drivers: `exec` and `java` tasks run as another user get the `USER`, `LOGNAME` and `HOME` of that user.
+
+* drivers: A fingerprint error of a driver plugin reaches the client.
+
+* event stream: A client that stops reading the event stream is dropped after a write timeout.
+
+* jobs: The diff of a job orders list items by their index.
+
+* jobs: An artifact checksum read from a file URL is accepted.
+
+* jobs: The diff of a job shows changes of the `expose` block of a proxy.
+
+* jobs: The diff of a job shows changes of the `migrate` block.
+
+* jobs: A malformed constraint target is refused when the job is validated.
+
+* jobs: A negative `cores` value is refused.
+
+* jobs: A group without a main task is refused.
+
+* jobs: A job submitted again with another token is not a new version.
+
+* jobs: A `null` duration in a job file no longer makes the parser panic.
+
+* jobs: The implied constraints of a task no longer change a constraint other tasks share.
+
+* keyring: The old key of a full rotation becomes inactive once every variable is encrypted with the new key.
+
+* keyring: The follow-up evaluation of a rekey is created by the worker that runs it.
+
+* keyring: The periodic key rotation runs, and garbage collection thresholds above 72 hours take effect.
+
+* node pools: A node pool created by its first node wakes blocking queries.
+
+* scaling: Writing a scaling event no longer changes state snapshots.
+
+* scheduler: The resources of a group count poststart tasks and all reserved cores.
+
+* scheduler: A node that matches no affinity no longer ranks above one that matches a low-weight affinity.
+
+* scheduler: A sticky allocation is not placed on its previous node when that node no longer serves the job.
+
+* server: An expired heartbeat of a garbage-collected node no longer makes the server panic.
+
+* server: The submitted source of jobs is kept in Raft snapshots.
+
+* server: The job garbage collector purges jobs in smaller Raft entries.
+
+* server: A failed evaluation of a deleted job no longer makes a follow-up evaluation.
+
 * mtls: A renewed certificate and its key replace the previous pair in one move: `cert.pem`/`key.pem` and `link-cert.pem`/`link-key.pem` of `secrets/mtls` are now relative symlinks into a hidden directory of the current pair, which the client swaps with one rename. An Envoy that reads them through file-based SDS with `watched_directory` no longer reloads the new key with the old certificate between two moves and logs `KEY_VALUES_MISMATCH`. The paths and the environment variables stay the same; files of an older client are replaced without such a window. Windows clients, and clients where a symlink can't be created, still replace the two files one after the other.
 
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
