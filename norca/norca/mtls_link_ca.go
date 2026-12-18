@@ -210,16 +210,15 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 		// The installed key is encrypted again with the root key of the new
 		// one: the row has one KeyID.
 		signing, err = m.openLinkKey(next.SigningKey, current.KeyID)
-		switch {
-		case errors.Is(err, structs.ErrSealed):
-			// The keyring is not loaded yet: the key may decrypt later.
-			return "", 0, err
-		case err != nil:
+		if err != nil {
+			if waitErr := m.linkKeyNotLoaded(err, current.KeyID); waitErr != nil {
+				return "", 0, waitErr
+			}
 			// The root key that encrypted the installed key is gone (a
-			// snapshot was restored without it): the intermediate can never
-			// sign again. It is dropped like one of another trust domain, so
-			// that the intermediate of the new key installs; the link root
-			// signs it, no new root is needed.
+			// snapshot was restored without it) or doesn't open the key:
+			// the intermediate can never sign again. It is dropped like one
+			// of another trust domain, so that the intermediate of the new
+			// key installs; the link root signs it, no new root is needed.
 			m.logger.Warn("a link CA request drops the installed intermediate whose key can't be decrypted",
 				"trust_domain", trustDomain, "key_id", current.KeyID, "error", err)
 			dropLinkCAIntermediate(next)
@@ -246,6 +245,29 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 func dropLinkCAIntermediate(linkCA *structs.MTLSLinkCA) {
 	linkCA.CertPEM, linkCA.RootPEM, linkCA.RootFingerprint = "", "", ""
 	linkCA.NotAfter, linkCA.SigningKey = time.Time{}, nil
+}
+
+// linkKeyNotLoaded returns the error a link CA request fails with when err,
+// the failure to decrypt a key of the link CA with root key keyID, may pass:
+// the server is sealed, or the state still holds the root key but the keyring
+// of this server does not hold it yet (not replicated yet to a new leader, or
+// still wrapped by a seal). It returns nil when the key is lost for good (the
+// state has no such root key) or the root key doesn't open it.
+func (m *mtlsCA) linkKeyNotLoaded(err error, keyID string) error {
+	if errors.Is(err, structs.ErrSealed) {
+		return err
+	}
+	if !errors.Is(err, errKeyNotLoaded) {
+		return nil
+	}
+	meta, stateErr := m.srv.State().RootKeyMetaByID(nil, keyID)
+	switch {
+	case stateErr != nil:
+		return stateErr
+	case meta == nil:
+		return nil
+	}
+	return fmt.Errorf("%w: the root key %s of the link CA is not loaded on this server yet", errMTLSNotReady, keyID)
 }
 
 // linkInstall installs the intermediate of the pending request: it must
@@ -380,7 +402,7 @@ func (m *mtlsCA) linkWarnDue(last *time.Time, now time.Time) bool {
 // lasts (a key of the link CA that can't be decrypted) fails every retry of
 // the loop, every few seconds.
 func (m *mtlsCA) logLinkMaintenanceError(err error, now time.Time) {
-	if errors.Is(err, errMTLSNotReady) {
+	if onlyNotReady(err) {
 		m.logger.Debug("link CA not ready", "error", err)
 		return
 	}
@@ -392,6 +414,24 @@ func (m *mtlsCA) logLinkMaintenanceError(err error, now time.Time) {
 		return
 	}
 	m.logger.Debug("link CA maintenance failed", "error", err)
+}
+
+// onlyNotReady reports whether err only says that the CA is not ready: for
+// joined errors (maintainLinkCA joins the expiry check and the rewrap), every
+// one of them must wrap errMTLSNotReady, so that a real failure joined with a
+// not ready one is not logged as not ready.
+func onlyNotReady(err error) bool {
+	var joined interface{ Unwrap() []error }
+	if errors.As(err, &joined) {
+		errs := joined.Unwrap()
+		for _, e := range errs {
+			if !onlyNotReady(e) {
+				return false
+			}
+		}
+		return len(errs) > 0
+	}
+	return errors.Is(err, errMTLSNotReady)
 }
 
 // resetMTLSLinkCAGauge sets the time left of the link CA to 0 on a server

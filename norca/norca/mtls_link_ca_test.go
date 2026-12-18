@@ -745,11 +745,87 @@ func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
 	must.NoError(t, ca.maintainLinkCA(now))
 }
 
+// TestMTLSLinkCA_RequestWaitsForUnloadedRootKey checks a link CA whose keys
+// are encrypted with a root key the state holds but the keyring of this
+// server doesn't hold yet (not replicated yet to a new leader, or still
+// wrapped by a seal): a request fails as not ready (503, the deployer tries
+// again) and changes nothing, no event either. Once the state no longer holds
+// the root key, the key is lost and a request drops the intermediate.
+func TestMTLSLinkCA_RequestWaitsForUnloadedRootKey(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+
+	meta := structs.NewRootKeyMeta()
+	_, _, err = srv.raftApply(structs.RootKeyMetaUpsertRequestType, &structs.KeyringUpdateRootKeyMetaRequest{
+		RootKeyMeta: meta, WriteRequest: structs.WriteRequest{Region: "global"},
+	})
+	must.NoError(t, err)
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.KeyID = meta.KeyID })
+	before := linkCARow(t, srv)
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSLinkCA: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	notLoaded := fmt.Sprintf("the root key %s of the link CA is not loaded on this server yet", meta.KeyID)
+	requestWaits := func(name string) {
+		t.Helper()
+		_, err := linkCARequest(srv, "")
+		code, msg := rpcCode(t, err)
+		must.Eq(t, http.StatusServiceUnavailable, code, must.Sprint(name))
+		must.StrContains(t, msg, notLoaded, must.Sprint(name))
+		must.Eq(t, before, linkCARow(t, srv), must.Sprint(name))
+	}
+
+	// The key is still wrapped by a seal on this unsealed server.
+	srv.encrypter.lock.Lock()
+	srv.encrypter.sealedKeys[meta.KeyID] = &structs.KeyEncryptionKeyWrapper{Meta: meta}
+	srv.encrypter.lock.Unlock()
+	requestWaits("wrapped by a seal")
+
+	// The key is not replicated yet.
+	srv.encrypter.lock.Lock()
+	delete(srv.encrypter.sealedKeys, meta.KeyID)
+	srv.encrypter.lock.Unlock()
+	requestWaits("not replicated yet")
+
+	// The state no longer holds the root key: the key is lost.
+	_, _, err = srv.raftApply(structs.RootKeyMetaDeleteRequestType, &structs.KeyringDeleteRootKeyRequest{
+		KeyID: meta.KeyID, WriteRequest: structs.WriteRequest{Region: "global"},
+	})
+	must.NoError(t, err)
+	renewal, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	row := linkCARow(t, srv)
+	must.False(t, row.IsInstalled())
+	must.True(t, row.IsPending())
+
+	// The first event after the setup is the one of the request that
+	// dropped the intermediate: the requests that waited published none.
+	e := nextLinkCAEvent(t, sub)
+	for e.Index <= before.ModifyIndex {
+		e = nextLinkCAEvent(t, sub)
+	}
+	must.Eq(t, structs.TypeMTLSLinkCARequested, e.Type)
+	must.Eq(t, renewal.Index, e.Index)
+}
+
 // TestMTLSLinkCA_MaintenanceFailureWarningRateLimited checks that a failure
 // of the link CA maintenance, which the CA loop retries every few seconds,
 // warns at most once an hour and at the first failure after gaining the
 // leadership, apart from the expiry warning; a CA that is not ready never
-// warns.
+// warns, but a failure joined with a not ready error does.
 func TestMTLSLinkCA_MaintenanceFailureWarningRateLimited(t *testing.T) {
 	ci.Parallel(t)
 	warnings := &linkWarnings{match: "link CA maintenance failed"}
@@ -757,6 +833,7 @@ func TestMTLSLinkCA_MaintenanceFailureWarningRateLimited(t *testing.T) {
 	ca := newLinkCAMaintainer(srv, warnings)
 	now := time.Now()
 	failed := errors.New("failed to decrypt a key of the link CA")
+	notReady := fmt.Errorf("%w: test", errMTLSNotReady)
 
 	passes := []struct {
 		name     string
@@ -769,9 +846,14 @@ func TestMTLSLinkCA_MaintenanceFailureWarningRateLimited(t *testing.T) {
 		{name: "a retry two seconds later", at: 2 * time.Second, err: failed, warnings: 1},
 		{name: "just under an hour", at: 59 * time.Minute, err: failed, warnings: 1},
 		{name: "an hour later warns again", at: time.Hour, err: failed, warnings: 2},
-		{name: "not ready never warns", at: time.Hour + time.Second, err: fmt.Errorf("%w: test", errMTLSNotReady), warnings: 2},
+		{name: "not ready never warns", at: time.Hour + time.Second, err: notReady, warnings: 2},
+		{name: "joined not ready never warns", at: time.Hour + time.Second, err: errors.Join(notReady, notReady), warnings: 2},
 		{name: "a retry after that", at: time.Hour + 2*time.Second, err: failed, warnings: 2},
 		{name: "a new leader warns at once", at: time.Hour + 4*time.Second, err: failed, newLead: true, warnings: 3},
+		{name: "a failure joined with not ready warns", at: time.Hour + 4*time.Second, err: errors.Join(failed, notReady),
+			newLead: true, warnings: 4},
+		{name: "not ready joined with a failure warns", at: time.Hour + 4*time.Second, err: errors.Join(notReady, failed),
+			newLead: true, warnings: 5},
 	}
 	for _, pass := range passes {
 		if pass.newLead {

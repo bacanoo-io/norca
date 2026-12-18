@@ -391,12 +391,17 @@ func (e *Encrypter) activeKeySet() (*keyset, error) {
 	return e.keysetByIDLocked(keyMeta.KeyID)
 }
 
+// errKeyNotLoaded (Norca) is wrapped by the error of a key the keyring of
+// this server does not hold: one not replicated yet, one still wrapped by a
+// seal (in sealedKeys), or one that is lost.
+var errKeyNotLoaded = errors.New("no such key")
+
 // keysetByIDLocked returns the keyset for the specified keyID. The
 // caller must read-lock the keyring
 func (e *Encrypter) keysetByIDLocked(keyID string) (*keyset, error) {
 	keyset, ok := e.keyring[keyID]
 	if !ok {
-		return nil, fmt.Errorf("no such key %q in keyring", keyID)
+		return nil, fmt.Errorf("%w %q in keyring", errKeyNotLoaded, keyID)
 	}
 	return keyset, nil
 }
