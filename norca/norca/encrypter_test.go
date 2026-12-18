@@ -379,6 +379,10 @@ func TestEncrypter_EncryptDecrypt(t *testing.T) {
 	})
 	defer shutdown()
 	testutil.WaitForLeader(t, srv.RPC)
+	// The leader creates the first root key asynchronously
+	// (initializeKeyring): Encrypt before that fails with "keyring has not
+	// been initialized yet".
+	waitForKeyring(t, srv)
 
 	e := srv.encrypter
 
