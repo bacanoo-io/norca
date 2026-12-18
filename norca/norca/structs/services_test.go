@@ -1873,7 +1873,8 @@ func TestService_Validate(t *testing.T) {
 		{
 			name: "Native Connect without task name",
 			input: &Service{
-				Name: "testservice",
+				Name:      "testservice",
+				PortLabel: "9999",
 				Connect: &ConsulConnect{
 					Native: true,
 				},
@@ -1883,13 +1884,26 @@ func TestService_Validate(t *testing.T) {
 		{
 			name: "Native Connect with task name",
 			input: &Service{
+				Name:      "testservice",
+				TaskName:  "testtask",
+				PortLabel: "9999",
+				Connect: &ConsulConnect{
+					Native: true,
+				},
+			},
+			expErr: false,
+		},
+		{
+			name: "Native Connect without port",
+			input: &Service{
 				Name:     "testservice",
 				TaskName: "testtask",
 				Connect: &ConsulConnect{
 					Native: true,
 				},
 			},
-			expErr: false,
+			expErr:    true,
+			expErrStr: "is Connect Native and requires a port",
 		},
 		{
 			name: "Native Connect with Sidecar",

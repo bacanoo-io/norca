@@ -584,6 +584,48 @@ func TestJobEndpointConnect_groupConnectUpstreamsValidate(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("connect upstreams on different sockets", func(t *testing.T) {
+		err := groupConnectUpstreamsValidate("group",
+			[]*structs.Service{
+				{
+					Name: "s1",
+					Connect: &structs.ConsulConnect{
+						SidecarService: &structs.ConsulSidecarService{
+							Proxy: &structs.ConsulProxy{
+								Upstreams: []structs.ConsulUpstream{{
+									LocalBindSocketPath: "/alloc/tmp/up1.sock",
+								}, {
+									LocalBindSocketPath: "/alloc/tmp/up2.sock",
+								}},
+							},
+						},
+					},
+				},
+			})
+		require.NoError(t, err)
+	})
+
+	t.Run("connect upstreams on the same socket", func(t *testing.T) {
+		err := groupConnectUpstreamsValidate("group",
+			[]*structs.Service{
+				{
+					Name: "s1",
+					Connect: &structs.ConsulConnect{
+						SidecarService: &structs.ConsulSidecarService{
+							Proxy: &structs.ConsulProxy{
+								Upstreams: []structs.ConsulUpstream{{
+									LocalBindSocketPath: "/alloc/tmp/up.sock",
+								}, {
+									LocalBindSocketPath: "/alloc/tmp/up.sock",
+								}},
+							},
+						},
+					},
+				},
+			})
+		require.ErrorContains(t, err, "using same address for upstreams")
+	})
+
 	t.Run("connect services overlap port", func(t *testing.T) {
 		err := groupConnectUpstreamsValidate("group",
 			[]*structs.Service{

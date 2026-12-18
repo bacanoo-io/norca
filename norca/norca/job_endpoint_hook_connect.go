@@ -556,7 +556,7 @@ func groupConnectUpstreamsValidate(group string, services []*structs.Service) er
 	for _, service := range services {
 		if service.Connect.HasSidecar() && service.Connect.SidecarService.Proxy != nil {
 			for _, up := range service.Connect.SidecarService.Proxy.Upstreams {
-				listener := net.JoinHostPort(up.LocalBindAddress, strconv.Itoa(up.LocalBindPort))
+				listener := upstreamListener(up)
 				if s, exists := listeners[listener]; exists {
 					return fmt.Errorf(
 						"Consul Connect services %q and %q in group %q using same address for upstreams (%s)",
@@ -568,6 +568,16 @@ func groupConnectUpstreamsValidate(group string, services []*structs.Service) er
 		}
 	}
 	return nil
+}
+
+// upstreamListener names where the proxy listens for an upstream: its socket
+// file when it has one, else its address and port. Upstreams that listen on
+// different sockets have no address and port, and do not conflict.
+func upstreamListener(up structs.ConsulUpstream) string {
+	if up.LocalBindSocketPath != "" {
+		return "unix:" + up.LocalBindSocketPath
+	}
+	return net.JoinHostPort(up.LocalBindAddress, strconv.Itoa(up.LocalBindPort))
 }
 
 func groupConnectSidecarValidate(g *structs.TaskGroup, s *structs.Service) error {
