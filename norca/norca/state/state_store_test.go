@@ -11069,6 +11069,38 @@ func TestStateStore_UpsertNode_NodePoolIndex(t *testing.T) {
 	must.Greater(t, before, after)
 	must.Eq(t, uint64(1000), after)
 }
+
+// TestStateStore_UpsertScalingEvent_SnapshotUnchanged asserts that a new
+// scaling event does not change the scaling events that an earlier snapshot
+// holds.
+func TestStateStore_UpsertScalingEvent_SnapshotUnchanged(t *testing.T) {
+	ci.Parallel(t)
+
+	state := testStateStore(t)
+	job := mock.Job()
+	group := job.TaskGroups[0].Name
+	upsert := func(index uint64, msg string) {
+		must.NoError(t, state.UpsertScalingEvent(index, &structs.ScalingEventRequest{
+			Namespace:    job.Namespace,
+			JobID:        job.ID,
+			TaskGroup:    group,
+			ScalingEvent: structs.NewScalingEvent(msg),
+		}))
+	}
+
+	upsert(1000, "first")
+	snap, err := state.Snapshot()
+	must.NoError(t, err)
+
+	upsert(1001, "second")
+
+	events, index, err := snap.ScalingEventsByJob(nil, job.Namespace, job.ID)
+	must.NoError(t, err)
+	must.Eq(t, uint64(1000), index)
+	must.Len(t, 1, events[group])
+	must.Eq(t, "first", events[group][0].Message)
+}
+
 // TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline asserts
 // that a deployment that resumes from a pause gets its whole progress
 // deadline again.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -894,7 +895,18 @@ func (s *StateStore) upsertScalingEventImpl(index uint64, req *structs.ScalingEv
 
 	var jobEvents *structs.JobScalingEvents
 	if existing != nil {
-		jobEvents = existing.(*structs.JobScalingEvents)
+		// The stored object is shared with readers of earlier snapshots:
+		// change a copy of it.
+		stored := existing.(*structs.JobScalingEvents)
+		jobEvents = &structs.JobScalingEvents{
+			Namespace:     stored.Namespace,
+			JobID:         stored.JobID,
+			ScalingEvents: maps.Clone(stored.ScalingEvents),
+			ModifyIndex:   stored.ModifyIndex,
+		}
+		if jobEvents.ScalingEvents == nil {
+			jobEvents.ScalingEvents = make(map[string][]*structs.ScalingEvent)
+		}
 	} else {
 		jobEvents = &structs.JobScalingEvents{
 			Namespace:     req.Namespace,
