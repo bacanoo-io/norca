@@ -796,6 +796,12 @@ in snake case:
 - `check "<name>" { condition, error_message }` inside a module: a condition
   over evaluated values that stops the plan (for what a `rule` over variables
   can't say).
+- The `error_message` of a `rule`, a `check` and a test `assert` is an
+  expression evaluated with its condition, only when the condition is false,
+  so it can name the value that is wrong (`"${p} is not a DNS label"`): a
+  rule's reads `var.<name>` only. A message that reads a sensitive value is
+  not shown, and one that can't be evaluated is replaced by a text that says
+  so; a message that reads nothing is checked when the module is loaded.
 - A kind Rigger does not know is refused. New kinds come by registration
   (section 11), so that a kind added to the server (volumes, network policy)
   needs no new language.

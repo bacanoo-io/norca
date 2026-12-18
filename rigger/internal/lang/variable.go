@@ -11,6 +11,7 @@ import (
 
 	"github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 
@@ -48,10 +49,16 @@ type Secret struct {
 
 // Rule is a rule block: a condition over the variables (design 6.1).
 type Rule struct {
-	Name         string
-	Condition    hcl.Expression
-	ErrorMessage string
-	DeclRange    hcl.Range
+	Name      string
+	Condition hcl.Expression
+
+	// ErrorMessage is the message of a rule that is not met. Norca: it may
+	// read var.<name> and call functions, and is evaluated with the
+	// condition, only when the condition is false; a message that reads
+	// nothing is checked when the module is loaded.
+	ErrorMessage hcl.Expression
+
+	DeclRange hcl.Range
 }
 
 // variableName is the name of a variable, a rule or a local.
@@ -154,17 +161,82 @@ func decodeRule(block *hcl.Block) (*Rule, hcl.Diagnostics) {
 	}
 
 	if attr, ok := content.Attributes["error_message"]; ok {
-		v, moreDiags := attr.Expr.Value(nil)
-		diags = append(diags, moreDiags...)
-
-		if !moreDiags.HasErrors() {
-			s, moreDiags := asString(attr, v)
-			diags = append(diags, moreDiags...)
-			r.ErrorMessage = s
-		}
+		r.ErrorMessage = attr.Expr
+		diags = append(diags, CheckErrorMessage(attr, "rule", varRoot)...)
 	}
 
 	return r, diags
+}
+
+// varRoot is the root of the variables in an expression: var.<name>.
+const varRoot = "var"
+
+// CheckErrorMessage checks the error_message attribute of a block of kind
+// (a rule, a check, an assertion) when the module is loaded. A message that
+// reads nothing must be a string now; one that reads values or calls
+// functions is evaluated with the condition (Norca), and may read only the
+// roots given, when any are given.
+func CheckErrorMessage(attr *hcl.Attribute, kind string, roots ...string) hcl.Diagnostics {
+	var diags hcl.Diagnostics
+
+	if len(roots) > 0 {
+		for _, t := range attr.Expr.Variables() {
+			if !slices.Contains(roots, t.RootName()) {
+				diags = append(diags, errorAt(t.SourceRange(), "Invalid reference",
+					fmt.Sprintf("The error_message of a %s may read only %s: %s is not one of them.",
+						kind, strings.Join(withDots(roots), ", "), t.RootName())))
+			}
+		}
+	}
+
+	if diags.HasErrors() || readsValues(attr.Expr) {
+		return diags
+	}
+
+	v, moreDiags := attr.Expr.Value(nil)
+	diags = append(diags, moreDiags...)
+
+	if !moreDiags.HasErrors() {
+		_, moreDiags = asString(attr, v)
+		diags = append(diags, moreDiags...)
+	}
+
+	return diags
+}
+
+// withDots returns the roots written as they are read: var.<name>.
+func withDots(roots []string) []string {
+	out := make([]string, len(roots))
+	for i, r := range roots {
+		out[i] = r + ".<name>"
+	}
+
+	return out
+}
+
+// readsValues reports whether expr reads a value or calls a function, so
+// that its value is known only where its block is evaluated.
+func readsValues(expr hcl.Expression) bool {
+	if len(expr.Variables()) > 0 {
+		return true
+	}
+
+	node, ok := expr.(hclsyntax.Expression)
+	if !ok {
+		return false
+	}
+
+	calls := false
+
+	_ = hclsyntax.VisitAll(node, func(n hclsyntax.Node) hcl.Diagnostics {
+		if _, ok := n.(*hclsyntax.FunctionCallExpr); ok {
+			calls = true
+		}
+
+		return nil
+	})
+
+	return calls
 }
 
 func decodeVariable(block *hcl.Block) (*Variable, hcl.Diagnostics) {

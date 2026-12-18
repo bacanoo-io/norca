@@ -242,6 +242,31 @@ func TestRunTest_ExpectErrorOfSeveral(t *testing.T) {
 	}
 }
 
+// The error message of a failed assertion is evaluated with its condition,
+// so it can name what the module rendered.
+func TestRunTest_AssertMessageNamesValues(t *testing.T) {
+	t.Parallel()
+
+	m := load(t, module(map[string]string{
+		variablesHCL: "variable \"x\" {\n  type    = string\n  default = \"a\"\n}\n",
+		localsHCL:    "locals {\n  y = \"${var.x}-y\"\n}\n",
+		outputsHCL:   "output \"y\" {\n  value = local.y\n}\n",
+	}))
+
+	parsed, diags := eval.ParseTests("test.riggertest.hcl", []byte(
+		"test \"t\" {\n  assert {\n    condition     = output.y == \"b-y\"\n    error_message = \"y is ${output.y}, from x = ${var.x}\"\n  }\n}\n"))
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	out := eval.RunTest(t.Context(), m, parsed[0], eval.Config{FileBytes: 1 << 20, Resources: 20, Jobs: eval.GenericJobs})
+
+	want := "test.riggertest.hcl:3,21-38: y is a-y, from x = a"
+	if got := strings.Join(out.Failures, "; "); got != want {
+		t.Errorf("failures = %q (%v), want %q", got, out.Diagnostics, want)
+	}
+}
+
 // An assertion reads what the module rendered, where a runtime value is a
 // placeholder, a known string: it compares it and looks for an item beside
 // it, which the module itself may not (review of fix/rigger-review-2026-12-01,

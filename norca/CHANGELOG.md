@@ -14,6 +14,8 @@ IMPROVEMENTS:
 
 * mtls: A running task with a link certificate gets a changed link bundle (`link-bundle.pem`) at once, with the change mode of its services for a new root: the client follows the link root of the region with the blocking query of the trust bundle, instead of rewriting the file only when the task renews its link certificate. The index of `GET /v1/mtls/roots` also changes with the link CA of the region.
 
+* rigger: The `error_message` of a `rule`, a `check` and a test `assert` is an expression evaluated with its condition when the condition is false, so it can name the value that is wrong: `"${p} is not a DNS label"`, `format("count is %d", var.count)`. A rule's message reads `var.<name>` only. A message that reads a sensitive value is not shown, one that can't be evaluated is replaced by a text that says so, and a message that reads nothing is still checked when the module is loaded.
+
 BUG FIXES:
 
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.

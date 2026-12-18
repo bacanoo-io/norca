@@ -81,6 +81,56 @@ func TestLoad_DuplicateVariableBlocks(t *testing.T) {
 	}
 }
 
+// The error_message of a rule may read var.<name> and call functions; it is
+// evaluated with the condition. A message that reads nothing is still
+// checked when the module is loaded, and one that reads another root is
+// refused: a rule sees only the variables.
+func TestLoad_RuleErrorMessage(t *testing.T) {
+	t.Parallel()
+
+	const size = "variable \"size\" {\n  type    = number\n  default = 1\n}\n"
+
+	tests := []struct {
+		name     string
+		message  string
+		expected string
+	}{
+		{name: "a literal", message: `"too big"`},
+		{name: "a variable", message: `"size is ${var.size}"`},
+		{name: "a function", message: `format("size is %d", var.size)`},
+		{name: "a function of literals", message: `upper("too big")`},
+		{name: "not a string", message: `["too big"]`, expected: "Invalid value; error_message must be a string."},
+		{
+			name: "a local", message: `"size is ${local.size}"`,
+			expected: "Invalid reference; The error_message of a rule may read only var.<name>: local is not one of them.",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, diags := loadVariables(t, size+"rule \"small\" {\n  condition     = var.size < 10\n  error_message = "+tt.message+"\n}\n")
+
+			if tt.expected == "" {
+				if diags != "" {
+					t.Fatalf("Load() = %s, want no diagnostics", diags)
+				}
+
+				if len(m.Rules) != 1 || m.Rules[0].ErrorMessage == nil {
+					t.Fatalf("rules = %+v, want the rule with its message", m.Rules)
+				}
+
+				return
+			}
+
+			if !strings.Contains(diags, tt.expected) {
+				t.Errorf("diagnostics = %q, want them to contain %q", diags, tt.expected)
+			}
+		})
+	}
+}
+
 // The first block stays the block of the variable when a second is refused.
 func TestLoad_DuplicateVariableBlocks_FirstKept(t *testing.T) {
 	t.Parallel()

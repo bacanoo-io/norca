@@ -490,9 +490,11 @@ func evalChecks(blocks []*hcl.Block, ctx *hcl.EvalContext) hcl.Diagnostics {
 	var diags hcl.Diagnostics
 
 	for _, b := range blocks {
+		// Norca: the error message is an expression too, evaluated
+		// with the condition when it is false.
 		var c struct {
 			Condition    hcl.Expression `hcl:"condition"`
-			ErrorMessage string         `hcl:"error_message"`
+			ErrorMessage hcl.Expression `hcl:"error_message"`
 		}
 
 		if moreDiags := gohcl.DecodeBody(b.Body, nil, &c); moreDiags.HasErrors() {
@@ -520,7 +522,7 @@ func evalChecks(blocks []*hcl.Block, ctx *hcl.EvalContext) hcl.Diagnostics {
 		case v.False():
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError, Summary: "Check failed: " + b.Labels[0],
-				Detail: c.ErrorMessage, Subject: c.Condition.Range().Ptr(),
+				Detail: errorMessage(c.ErrorMessage, ctx), Subject: c.Condition.Range().Ptr(),
 			})
 		}
 	}

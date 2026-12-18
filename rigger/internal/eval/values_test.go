@@ -178,6 +178,95 @@ users = [{ name = "a", tags = ["ok", "NO"] }]`, expected: `var.users[0].tags[1] 
 	}
 }
 
+// The error message of a rule that is not met names the values: it is
+// evaluated with the condition. A message that reads a sensitive value is
+// not shown, and one that can't be evaluated says so, with the rule.
+func TestVariables_RuleErrorMessage(t *testing.T) {
+	t.Parallel()
+
+	m := load(t, fstest.MapFS{
+		metadataFile: {Data: []byte(metadata)},
+		variablesHCL: {Data: []byte(`
+variable "size" {
+  type    = number
+  default = 1
+}
+
+variable "peers" {
+  type    = list(string)
+  default = []
+}
+
+variable "token" {
+  type      = string
+  sensitive = true
+  default   = "abc"
+}
+
+rule "small" {
+  condition     = var.size < 10
+  error_message = format("size is %d, not below 10", var.size)
+}
+
+rule "labels" {
+  condition     = alltrue([for p in var.peers : can(regex("^[a-z]+$", p))])
+  error_message = "the peers ${join(", ", [for p in var.peers : p if !can(regex("^[a-z]+$", p))])} are not DNS labels"
+}
+
+rule "short" {
+  condition     = length(var.token) < 5
+  error_message = "the token ${var.token} is too long"
+}
+
+rule "broken" {
+  condition     = var.size < 100
+  error_message = "size ${var.size.nope}"
+}
+`)},
+	})
+
+	tests := []struct {
+		name     string
+		values   string
+		expected string
+	}{
+		{name: "a value", values: `size = 20`, expected: "Rule not met: small; size is 20, not below 10"},
+		{
+			name: "the offending items", values: `peers = ["eu", "US_East", "x.y"]`,
+			expected: "Rule not met: labels; the peers US_East, x.y are not DNS labels",
+		},
+		{
+			name: "a sensitive value", values: `token = "Secret-123"`,
+			expected: "Rule not met: short; (the error_message at variables.hcl:30,19-55 reads a sensitive value and is not shown)",
+		},
+		{
+			name: "a message that can't be evaluated", values: `size = 200`,
+			expected: "Rule not met: broken; (the error_message at variables.hcl:35,19-42 could not be evaluated: Unsupported attribute",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, diags := eval.Variables(t.Context(), m, values(t, tt.values), eval.StepLimit{})
+
+			var all strings.Builder
+			for _, d := range diags {
+				all.WriteString(d.Error() + "\n")
+			}
+
+			if !strings.Contains(all.String(), tt.expected) {
+				t.Errorf("diagnostics = %q, want them to contain %q", all.String(), tt.expected)
+			}
+
+			if strings.Contains(all.String(), "Secret-123") {
+				t.Error("a sensitive value is shown in a message")
+			}
+		})
+	}
+}
+
 // The value files of the examples are valid for their modules.
 func TestVariables_Examples(t *testing.T) {
 	t.Parallel()

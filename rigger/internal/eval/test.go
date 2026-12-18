@@ -37,8 +37,11 @@ type Test struct {
 
 // Assert is an assert block of a test.
 type Assert struct {
-	Condition    hcl.Expression
-	ErrorMessage string
+	Condition hcl.Expression
+
+	// ErrorMessage is the message of a failed assertion: an expression
+	// evaluated with the condition (Norca).
+	ErrorMessage hcl.Expression
 }
 
 // testFile is the schema of a test file.
@@ -59,7 +62,7 @@ type testBlock struct {
 
 type assertBlock struct {
 	Condition    hcl.Expression `hcl:"condition"`
-	ErrorMessage string         `hcl:"error_message"`
+	ErrorMessage hcl.Expression `hcl:"error_message"`
 }
 
 // ParseTests parses a test file. Its assertions read a runtime value as the
@@ -287,7 +290,7 @@ func checkAsserts(b *budget, m *lang.Module, t *Test, vars cty.Value, facts Fact
 		case v.IsNull() || !v.IsKnown() || v.Type() != cty.Bool:
 			out.Failures = append(out.Failures, fmt.Sprintf("%s: the condition is not true or false", a.Condition.Range()))
 		case v.False():
-			out.Failures = append(out.Failures, fmt.Sprintf("%s: %s", a.Condition.Range(), a.ErrorMessage))
+			out.Failures = append(out.Failures, fmt.Sprintf("%s: %s", a.Condition.Range(), errorMessage(a.ErrorMessage, ctx)))
 		}
 	}
 

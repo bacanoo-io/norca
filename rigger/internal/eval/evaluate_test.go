@@ -250,6 +250,17 @@ func evaluateCases() []evaluateCase {
 			expected: "Check failed: region; Only in us.",
 		},
 		{
+			name: "a failed check names the value",
+			files: map[string]string{localsHCL: "locals {\n  size = 20\n}\n\ncheck \"size\" {\n" +
+				"  condition     = local.size < 10\n  error_message = \"the size ${local.size} is not below 10 in ${rigger.region}\"\n}\n"},
+			expected: "Check failed: size; the size 20 is not below 10 in eu",
+		},
+		{
+			name:     "the message of a failed check can't be evaluated",
+			files:    map[string]string{localsHCL: "check \"x\" {\n  condition     = false\n  error_message = \"${local.nope}\"\n}\n"},
+			expected: "Check failed: x; (the error_message at locals.hcl:3,19-34 could not be evaluated",
+		},
+		{
 			name:  "disabled",
 			files: map[string]string{xACL: `policy "x" { enabled = false }`},
 		},

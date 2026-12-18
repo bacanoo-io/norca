@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/agext/levenshtein"
 	"github.com/hashicorp/hcl/v2"
@@ -369,12 +370,60 @@ func checkRules(b *budget, rules []*lang.Rule, vars cty.Value) hcl.Diagnostics {
 		if v.False() {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError, Summary: "Rule not met: " + r.Name,
-				Detail: r.ErrorMessage, Subject: r.Condition.Range().Ptr(),
+				Detail: errorMessage(r.ErrorMessage, ctx), Subject: r.Condition.Range().Ptr(),
 			})
 		}
 	}
 
 	return diags
+}
+
+// errorMessage evaluates the error_message of a rule, a check or an
+// assertion whose condition is false, in ctx, the context of the condition
+// (Norca): so a message can name the value that is wrong. A message that
+// can't be evaluated or is no string says so instead; one that reads a
+// sensitive value is not shown.
+func errorMessage(expr hcl.Expression, ctx *hcl.EvalContext) string {
+	if expr == nil {
+		return ""
+	}
+
+	v, diags := expr.Value(ctx)
+	if diags.HasErrors() {
+		return fmt.Sprintf("(the error_message at %s could not be evaluated: %s)", expr.Range(), diagSummaries(diags))
+	}
+
+	v, marks := v.UnmarkDeep()
+	if _, ok := marks[Sensitive]; ok {
+		return fmt.Sprintf("(the error_message at %s reads a sensitive value and is not shown)", expr.Range())
+	}
+
+	s, err := convert.Convert(v, cty.String)
+	if err != nil || s.IsNull() || !s.IsKnown() {
+		return fmt.Sprintf("(the error_message at %s is not a known string)", expr.Range())
+	}
+
+	return s.AsString()
+}
+
+// diagSummaries joins the errors of diags into one line: their summary and
+// detail.
+func diagSummaries(diags hcl.Diagnostics) string {
+	var parts []string
+
+	for _, d := range diags {
+		if d.Severity != hcl.DiagError {
+			continue
+		}
+
+		if d.Detail != "" {
+			parts = append(parts, d.Summary+": "+d.Detail)
+		} else {
+			parts = append(parts, d.Summary)
+		}
+	}
+
+	return strings.Join(parts, "; ")
 }
 
 // typeName is the name of the type of v for an error: the type of a service
