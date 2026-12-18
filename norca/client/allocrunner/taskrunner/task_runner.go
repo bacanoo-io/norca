@@ -280,6 +280,11 @@ type TaskRunner struct {
 	networkIsolationLock sync.Mutex
 	networkIsolationSpec *drivers.NetworkIsolationSpec
 
+	// networkDNS is the DNS configuration the network of the allocation
+	// came with (CNI plugins return one), for a group network without dns.
+	// Guarded by networkIsolationLock.
+	networkDNS *structs.DNSConfig
+
 	// dynamicUser is the anonymous user the task runs as when its driver
 	// supports dynamic users and the task names none (dynamic_user_hook.go)
 	dynamicUser dynamicUser
@@ -1206,6 +1211,13 @@ func (tr *TaskRunner) buildTaskConfig() *drivers.TaskConfig {
 			}
 		}
 	}
+	if dns == nil && tr.networkDNS != nil {
+		dns = &drivers.DNSConfig{
+			Servers:  append([]string(nil), tr.networkDNS.Servers...),
+			Searches: append([]string(nil), tr.networkDNS.Searches...),
+			Options:  append([]string(nil), tr.networkDNS.Options...),
+		}
+	}
 
 	memoryLimit := taskResources.Memory.MemoryMB
 	if max := taskResources.Memory.MemoryMaxMB; max > memoryLimit {
@@ -1500,6 +1512,16 @@ func (tr *TaskRunner) Update(update *structs.Allocation) {
 	if !update.TerminalStatus() {
 		tr.triggerUpdateHooks()
 	}
+}
+
+// SetNetworkDNS is called by the alloc runner with the DNS configuration the
+// network of the allocation came with, for the tasks of a group network
+// without a dns block: the drivers wrote the resolv.conf of the task without
+// the name servers of the network.
+func (tr *TaskRunner) SetNetworkDNS(dns *structs.DNSConfig) {
+	tr.networkIsolationLock.Lock()
+	tr.networkDNS = dns.Copy()
+	tr.networkIsolationLock.Unlock()
 }
 
 // SetNetworkIsolation is called by the PreRun allocation hook after configuring

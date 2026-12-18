@@ -921,8 +921,16 @@ func (ar *allocRunner) SetClientStatus(clientStatus string) {
 
 func (ar *allocRunner) SetNetworkStatus(s *structs.AllocNetworkStatus) {
 	ar.stateLock.Lock()
-	defer ar.stateLock.Unlock()
 	ar.state.NetworkStatus = s.Copy()
+	ar.stateLock.Unlock()
+
+	var dns *structs.DNSConfig
+	if s != nil {
+		dns = s.DNS
+	}
+	for _, tr := range ar.tasks {
+		tr.SetNetworkDNS(dns)
+	}
 }
 
 func (ar *allocRunner) NetworkStatus() *structs.AllocNetworkStatus {

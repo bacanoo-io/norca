@@ -2741,6 +2741,35 @@ func TestTaskRunner_RestartTask_ShutdownDelay(t *testing.T) {
 	must.True(t, found, must.Sprint("no shutdown delay event"))
 }
 
+// TestTaskRunner_BuildTaskConfig_NetworkDNS asserts that the DNS
+// configuration the network of the allocation came with reaches the driver
+// when the group network has no dns block, and that a dns block wins.
+func TestTaskRunner_BuildTaskConfig_NetworkDNS(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.BatchAlloc()
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	alloc.AllocatedResources.Shared.Networks = []*structs.NetworkResource{{Mode: "bridge"}}
+
+	conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+	defer cleanup()
+	tr, err := NewTaskRunner(conf)
+	must.NoError(t, err)
+
+	must.Nil(t, tr.buildTaskConfig().DNS)
+
+	tr.SetNetworkDNS(&structs.DNSConfig{Servers: []string{"10.0.0.53"}, Searches: []string{"cluster.local"}})
+	dns := tr.buildTaskConfig().DNS
+	must.NotNil(t, dns)
+	must.Eq(t, []string{"10.0.0.53"}, dns.Servers)
+	must.Eq(t, []string{"cluster.local"}, dns.Searches)
+
+	alloc.AllocatedResources.Shared.Networks[0].DNS = &structs.DNSConfig{Servers: []string{"1.1.1.1"}}
+	tr.Update(alloc)
+	must.Eq(t, []string{"1.1.1.1"}, tr.buildTaskConfig().DNS.Servers)
+}
+
 // TestTaskRunner_LatestResourceUsage_NotRunning asserts that a task that is
 // no longer running reports no resource usage.
 func TestTaskRunner_LatestResourceUsage_NotRunning(t *testing.T) {
