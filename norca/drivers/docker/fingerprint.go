@@ -188,6 +188,7 @@ func (d *Driver) buildFingerprint() *drivers.Fingerprint {
 			runtimeNames = append(runtimeNames, name)
 		}
 		sort.Strings(runtimeNames)
+		d.cgroupDriver.set(dockerInfo.CgroupDriver)
 
 		fp.Attributes["driver.docker.runtimes"] = pstructs.NewStringAttribute(
 			strings.Join(runtimeNames, ","))

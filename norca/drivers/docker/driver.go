@@ -155,6 +155,9 @@ type Driver struct {
 
 	danglingReconciler *containerReconciler
 	cpusetFixer        CpusetFixer
+
+	// cgroupDriver is the cgroup driver the Docker daemon reports
+	cgroupDriver cgroupDriverState
 }
 
 // NewDockerDriver returns a docker implementation of a driver plugin
@@ -1102,6 +1105,11 @@ func (d *Driver) createContainerConfig(task *drivers.TaskConfig, driverConfig *T
 		return c, fmt.Errorf(`Docker privileged mode is disabled on this Nomad agent`)
 	}
 	hostConfig.Privileged = driverConfig.Privileged
+
+	// sharing a namespace of the host is gated like privileged mode
+	if err := checkHostNamespaces(driverConfig, d.config.AllowPrivileged); err != nil {
+		return c, err
+	}
 
 	// set add/drop capabilities
 	if hostConfig.CapAdd, hostConfig.CapDrop, err = capabilities.Delta(

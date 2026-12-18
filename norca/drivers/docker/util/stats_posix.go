@@ -51,6 +51,20 @@ func DockerStatsToTaskResourceUsage(s *docker.Stats) *cstructs.TaskResourceUsage
 		Measured:         DockerMeasuredCPUStats,
 	}
 
+	// The CPU percentages are rates between this sample and the previous
+	// one; without a previous sample, or for a container that no longer runs
+	// (its counters are zero), there is no rate, and the sample reports none.
+	if !cpuStatsAdvanced(s) {
+		cs.Measured = dockerMeasuredCPUStatsNoRate
+		return &cstructs.TaskResourceUsage{
+			ResourceUsage: &cstructs.ResourceUsage{
+				MemoryStats: ms,
+				CpuStats:    cs,
+			},
+			Timestamp: s.Read.UTC().UnixNano(),
+		}
+	}
+
 	// Calculate percentage
 	cs.Percent = CalculateCPUPercent(
 		s.CPUStats.CPUUsage.TotalUsage, s.PreCPUStats.CPUUsage.TotalUsage,
@@ -70,4 +84,16 @@ func DockerStatsToTaskResourceUsage(s *docker.Stats) *cstructs.TaskResourceUsage
 		},
 		Timestamp: s.Read.UTC().UnixNano(),
 	}
+}
+
+// dockerMeasuredCPUStatsNoRate are the CPU stats of a sample without a rate.
+var dockerMeasuredCPUStatsNoRate = []string{"Throttled Periods", "Throttled Time"}
+
+// cpuStatsAdvanced reports whether the sample has a previous one and its CPU
+// counters advanced since then, so that rates can be computed from them.
+func cpuStatsAdvanced(s *docker.Stats) bool {
+	cur, pre := s.CPUStats, s.PreCPUStats
+	return pre.SystemCPUUsage != 0 &&
+		cur.SystemCPUUsage > pre.SystemCPUUsage &&
+		cur.CPUUsage.TotalUsage >= pre.CPUUsage.TotalUsage
 }
