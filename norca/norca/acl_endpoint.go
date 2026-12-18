@@ -2503,11 +2503,9 @@ func (a *ACL) OIDCCompleteAuth(
 		return fmt.Errorf("failed to retrieve the ID token claims: %v", err)
 	}
 
-	var userClaims map[string]interface{}
-	if userTokenSource := oidcToken.StaticTokenSource(); userTokenSource != nil {
-		if err := oidcProvider.UserInfo(ctx, userTokenSource, idTokenClaims["sub"].(string), &userClaims); err != nil {
-			return fmt.Errorf("failed to retrieve the user info claims: %v", err)
-		}
+	userClaims, err := oidcUserInfoClaims(ctx, oidcProvider, oidcToken, idTokenClaims)
+	if err != nil {
+		return err
 	}
 
 	// Generate the data used by the go-bexpr selector that is an internal
