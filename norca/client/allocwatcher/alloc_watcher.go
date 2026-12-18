@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -553,12 +555,51 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context, nodeAddr string) 
 	return prevAllocDir, nil
 }
 
+// maxSnapshotErrorSize bounds the error message a previous node may send in
+// place of a snapshot, so that a broken or hostile node cannot make this client
+// allocate an arbitrary amount of memory.
+const maxSnapshotErrorSize = 64 * 1024
+
+// snapshotEntryPath checks the name of an entry of an alloc dir snapshot and
+// returns it as a path relative to the destination. A snapshot holds only the
+// shared data dir (alloc/data) and the local dirs of the tasks
+// (<task>/local), the way AllocDir.Snapshot writes it, so any other name, an
+// absolute one, or one that leaves the destination is refused. The second
+// result reports whether the entry is the top of one of these dirs: AllocDir.Move
+// moves those into the new alloc dir, so they must be plain directories.
+func snapshotEntryPath(name string) (string, bool, error) {
+	clean := path.Clean(name)
+	if !filepath.IsLocal(filepath.FromSlash(clean)) {
+		return "", false, fmt.Errorf("snapshot entry %q is outside the alloc dir", name)
+	}
+
+	parts := strings.Split(clean, "/")
+	inData := len(parts) >= 2 && parts[0] == allocdir.SharedAllocName && parts[1] == allocdir.SharedDataDir
+	inLocal := len(parts) >= 2 && parts[1] == allocdir.TaskLocal
+	if !inData && !inLocal {
+		return "", false, fmt.Errorf("snapshot entry %q is neither in the data dir nor in a task's local dir", name)
+	}
+
+	return filepath.FromSlash(clean), len(parts) == 2, nil
+}
+
 // stream remote alloc to dir to a local path. Caller should cleanup dest on
 // error.
+//
+// The snapshot comes from another node and is not trusted: every entry is
+// checked by snapshotEntryPath, and every write goes through an os.Root opened
+// on dest, so neither a crafted name nor a symlink of the snapshot can make
+// this client write outside dest.
 func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser, dest string) error {
 	p.logger.Debug("streaming snapshot of previous alloc", "destination", dest)
 	tr := tar.NewReader(resp)
 	defer resp.Close()
+
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return fmt.Errorf("error opening alloc dir %q for previous alloc %q: %w", dest, p.prevAllocID, err)
+	}
+	defer root.Close()
 
 	// Cache effective uid as we only run Chown if we're root
 	euid := syscall.Geteuid()
@@ -594,8 +635,8 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 		if hdr.Name == errorFilename {
 			// Error snapshotting on the remote side, try to read
 			// the message out of the file and return it.
-			errBuf := make([]byte, int(hdr.Size))
-			if _, err := tr.Read(errBuf); err != nil && err != io.EOF {
+			errBuf, err := io.ReadAll(io.LimitReader(tr, maxSnapshotErrorSize))
+			if err != nil {
 				return fmt.Errorf("error streaming previous alloc %q for new alloc %q; failed reading error message: %v",
 					p.prevAllocID, p.allocID, err)
 			}
@@ -603,72 +644,93 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 				p.prevAllocID, p.allocID, string(errBuf))
 		}
 
-		// If the header is for a directory we create the directory
-		if hdr.Typeflag == tar.TypeDir {
-			name := filepath.Join(dest, hdr.Name)
-			os.MkdirAll(name, os.FileMode(hdr.Mode))
+		name, top, err := snapshotEntryPath(hdr.Name)
+		if err != nil {
+			return fmt.Errorf("error streaming previous alloc %q for new alloc %q: %w",
+				p.prevAllocID, p.allocID, err)
+		}
+		if top && hdr.Typeflag != tar.TypeDir {
+			return fmt.Errorf("error streaming previous alloc %q for new alloc %q: snapshot entry %q must be a directory",
+				p.prevAllocID, p.allocID, hdr.Name)
+		}
+
+		// Only the permission bits are kept: a snapshot never creates
+		// setuid, setgid or sticky files on this node.
+		perm := os.FileMode(hdr.Mode) & os.ModePerm
+
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			// If the header is for a directory we create the directory
+			if err := root.MkdirAll(name, perm); err != nil {
+				return fmt.Errorf("error creating directory: %w", err)
+			}
 
 			// Can't change owner if not root or on Windows.
 			if euid == 0 {
-				if err := os.Chown(name, hdr.Uid, hdr.Gid); err != nil {
+				if err := root.Lchown(name, hdr.Uid, hdr.Gid); err != nil {
 					return fmt.Errorf("error chowning directory %v", err)
 				}
 			}
-			continue
-		}
-		// If the header is for a symlink we create the symlink
-		if hdr.Typeflag == tar.TypeSymlink {
-			if err = os.Symlink(hdr.Linkname, filepath.Join(dest, hdr.Name)); err != nil {
+		case tar.TypeSymlink:
+			// If the header is for a symlink we create the symlink. Its
+			// target is not checked: the task can create any symlink in
+			// these dirs itself, and the writes below cannot follow a
+			// symlink out of dest.
+			if err := root.Symlink(hdr.Linkname, name); err != nil {
 				return fmt.Errorf("error creating symlink: %v", err)
 			}
-			continue
-		}
-		// If the header is a file, we write to a file
-		if hdr.Typeflag == tar.TypeReg {
-			f, err := os.Create(filepath.Join(dest, hdr.Name))
-			if err != nil {
-				return fmt.Errorf("error creating file: %v", err)
+		case tar.TypeReg:
+			// If the header is a file, we write to a file
+			if err := p.streamFile(root, name, perm, hdr, euid, tr, buf, canceled); err != nil {
+				return err
 			}
-
-			// Setting the permissions of the file as the origin.
-			if err := f.Chmod(os.FileMode(hdr.Mode)); err != nil {
-				f.Close()
-				return fmt.Errorf("error chmoding file %v", err)
-			}
-
-			// Can't change owner if not root or on Windows.
-			if euid == 0 {
-				if err := f.Chown(hdr.Uid, hdr.Gid); err != nil {
-					f.Close()
-					return fmt.Errorf("error chowning file %v", err)
-				}
-			}
-
-			// We write in chunks so that we can test if the client
-			// is still alive
-			for !canceled() {
-				n, err := tr.Read(buf)
-				if n > 0 && (err == nil || err == io.EOF) {
-					if _, err := f.Write(buf[:n]); err != nil {
-						f.Close()
-						return fmt.Errorf("error writing to file %q: %v", f.Name(), err)
-					}
-				}
-
-				if err != nil {
-					f.Close()
-					if err != io.EOF {
-						return fmt.Errorf("error reading snapshot: %v", err)
-					}
-					break
-				}
-			}
-
 		}
 	}
 
 	if canceled() {
 		return ctx.Err()
+	}
+
+	return nil
+}
+
+// streamFile writes the content of the current tar entry to name in root.
+func (p *remotePrevAlloc) streamFile(root *os.Root, name string, perm os.FileMode, hdr *tar.Header,
+	euid int, tr *tar.Reader, buf []byte, canceled func() bool) error {
+	f, err := root.Create(name)
+	if err != nil {
+		return fmt.Errorf("error creating file: %v", err)
+	}
+	defer f.Close()
+
+	// Setting the permissions of the file as the origin.
+	if err := f.Chmod(perm); err != nil {
+		return fmt.Errorf("error chmoding file %v", err)
+	}
+
+	// Can't change owner if not root or on Windows.
+	if euid == 0 {
+		if err := f.Chown(hdr.Uid, hdr.Gid); err != nil {
+			return fmt.Errorf("error chowning file %v", err)
+		}
+	}
+
+	// We write in chunks so that we can test if the client
+	// is still alive
+	for !canceled() {
+		n, err := tr.Read(buf)
+		if n > 0 && (err == nil || err == io.EOF) {
+			if _, err := f.Write(buf[:n]); err != nil {
+				return fmt.Errorf("error writing to file %q: %v", f.Name(), err)
+			}
+		}
+
+		if err != nil {
+			if err != io.EOF {
+				return fmt.Errorf("error reading snapshot: %v", err)
+			}
+			return nil
+		}
 	}
 
 	return nil

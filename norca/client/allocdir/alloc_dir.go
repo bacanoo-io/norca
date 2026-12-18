@@ -238,10 +238,15 @@ func (d *AllocDir) Move(other *AllocDir, tasks []*structs.Task) error {
 	// Moving is slow and only reads immutable fields, so unlock during heavy IO
 	d.mu.RUnlock()
 
-	// Move the data directory
+	// Move the data directory. Lstat, not Stat: a symlink in place of the
+	// directory is refused, so the new alloc dir never gets a data or local
+	// dir that points somewhere else on this node.
 	otherDataDir := filepath.Join(other.SharedDir, SharedDataDir)
 	dataDir := filepath.Join(d.SharedDir, SharedDataDir)
-	if fileInfo, err := os.Stat(otherDataDir); fileInfo != nil && err == nil {
+	if fileInfo, err := os.Lstat(otherDataDir); fileInfo != nil && err == nil {
+		if !fileInfo.IsDir() {
+			return fmt.Errorf("error moving data dir: %q is not a directory", otherDataDir)
+		}
 		os.Remove(dataDir) // remove an empty data dir if it exists
 		if err := os.Rename(otherDataDir, dataDir); err != nil {
 			return fmt.Errorf("error moving data dir: %v", err)
@@ -253,8 +258,11 @@ func (d *AllocDir) Move(other *AllocDir, tasks []*structs.Task) error {
 		otherTaskDir := filepath.Join(other.AllocDir, task.Name)
 		otherTaskLocal := filepath.Join(otherTaskDir, TaskLocal)
 
-		fileInfo, err := os.Stat(otherTaskLocal)
+		fileInfo, err := os.Lstat(otherTaskLocal)
 		if fileInfo != nil && err == nil {
+			if !fileInfo.IsDir() {
+				return fmt.Errorf("error moving task %q local dir: %q is not a directory", task.Name, otherTaskLocal)
+			}
 			// TaskDirs haven't been built yet, so create it
 			newTaskDir := filepath.Join(d.AllocDir, task.Name)
 			if err := os.MkdirAll(newTaskDir, 0777); err != nil {

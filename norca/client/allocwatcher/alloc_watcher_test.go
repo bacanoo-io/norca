@@ -212,7 +212,9 @@ func TestPrevAlloc_LocalPrevAlloc_Terminated(t *testing.T) {
 func TestPrevAlloc_StreamAllocDir_Error(t *testing.T) {
 	ci.Parallel(t)
 
+	// The destination is a built alloc dir, so its data dir exists
 	dest := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(dest, "alloc", "data"), 0o755))
 
 	// This test only unit tests streamAllocDir so we only need a partially
 	// complete remotePrevAlloc
@@ -226,7 +228,7 @@ func TestPrevAlloc_StreamAllocDir_Error(t *testing.T) {
 	tarBuf := bytes.NewBuffer(nil)
 	tw := tar.NewWriter(tarBuf)
 	fooHdr := tar.Header{
-		Name:     "foo.txt",
+		Name:     "alloc/data/foo.txt",
 		Mode:     0666,
 		Size:     1,
 		ModTime:  time.Now(),
@@ -269,7 +271,7 @@ func TestPrevAlloc_StreamAllocDir_Error(t *testing.T) {
 
 	// streamAllocDir leaves cleanup to the caller on error, so assert
 	// "foo.txt" was written
-	fi, err := os.Stat(filepath.Join(dest, "foo.txt"))
+	fi, err := os.Stat(filepath.Join(dest, "alloc", "data", "foo.txt"))
 	if err != nil {
 		t.Fatalf("error reading foo.txt: %v", err)
 	}

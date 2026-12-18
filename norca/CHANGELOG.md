@@ -1,5 +1,9 @@
 ## Unreleased
 
+SECURITY:
+
+* client: The client that receives the data of a previous allocation (`ephemeral_disk { migrate = true }`) writes it only into the data dir and the task local dirs of the new allocation: an entry with another name, an absolute name, or one that leaves the alloc dir fails the migration, writes go through an `os.Root` so a symlink of the snapshot cannot lead them out, setuid, setgid and sticky bits are dropped, and the error message of the previous node is read up to 64 KiB. Before, a node that sent a crafted snapshot could write files as root anywhere on the receiving node. A data or local dir that is a symlink is no longer moved into a new allocation either.
+
 FEATURES:
 
 * client: A client that survived a restore-bootstrap, or whose local state is otherwise of another cluster history than the servers' state, resyncs by itself (`client.auto_resync`, on by default when the client's RPC uses TLS, off without TLS): the servers mark its node `initializing` and its allocations lost, the client drops its local state and allocations, follows the new cluster and registers again. `norca node status` shows the open resync mark (the reason, when it was requested and the cluster history), the API returns it as `Node.Resync`, and the UI shows a `resyncing` badge on the client page. With `auto_resync = false` the node is only marked and the operator follows the manual procedure of the documentation.

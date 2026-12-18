@@ -96,8 +96,16 @@ func TestPrevAlloc_StreamAllocDir_Ok(t *testing.T) {
 		if err != nil {
 			return fmt.Errorf("error creating file header: %v", err)
 		}
-		hdr.Name = fileInfo.Name()
-		tw.WriteHeader(hdr)
+		// Names relative to the alloc dir, inside the data dir, as
+		// AllocDir.Snapshot writes them
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(filepath.Join("alloc", "data", rel))
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
 
 		// If it's a directory or symlink we just write the header into the tar
 		if fileInfo.IsDir() || (fileInfo.Mode()&os.ModeSymlink != 0) {
@@ -131,8 +139,10 @@ func TestPrevAlloc_StreamAllocDir_Ok(t *testing.T) {
 		t.Fatalf("err: %v", err)
 	}
 
+	dataDir := filepath.Join(dir1, "alloc", "data")
+
 	// Ensure foo is present
-	fi, err := os.Stat(filepath.Join(dir1, "foo"))
+	fi, err := os.Stat(filepath.Join(dataDir, "foo"))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -145,7 +155,7 @@ func TestPrevAlloc_StreamAllocDir_Ok(t *testing.T) {
 			uid, gid, stat.Uid, stat.Gid)
 	}
 
-	fi1, err := os.Stat(filepath.Join(dir1, "bar"))
+	fi1, err := os.Stat(filepath.Join(dataDir, "foo", "bar"))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -153,7 +163,7 @@ func TestPrevAlloc_StreamAllocDir_Ok(t *testing.T) {
 		t.Fatalf("mode: %v", fi1.Mode())
 	}
 
-	fi2, err := os.Lstat(filepath.Join(dir1, "baz"))
+	fi2, err := os.Lstat(filepath.Join(dataDir, "foo", "baz"))
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
