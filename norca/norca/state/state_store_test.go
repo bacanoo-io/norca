@@ -11046,6 +11046,29 @@ func nextIndex(s *StateStore) uint64 {
 	return index
 }
 
+// TestStateStore_UpsertNode_NodePoolIndex asserts that a node pool created
+// with the registration of its first node moves the index of the node pool
+// table, which blocking queries on node pools wait for.
+func TestStateStore_UpsertNode_NodePoolIndex(t *testing.T) {
+	ci.Parallel(t)
+	state := testStateStore(t)
+
+	before, err := state.Index(TableNodePools)
+	must.NoError(t, err)
+
+	node := mock.Node()
+	node.NodePool = "auto-created"
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node, NodeUpsertWithNodePool))
+
+	pool, err := state.NodePoolByName(nil, "auto-created")
+	must.NoError(t, err)
+	must.NotNil(t, pool)
+
+	after, err := state.Index(TableNodePools)
+	must.NoError(t, err)
+	must.Greater(t, before, after)
+	must.Eq(t, uint64(1000), after)
+}
 // TestStateStore_UpsertDeploymentStatusUpdate_ResumeResetsDeadline asserts
 // that a deployment that resumes from a pause gets its whole progress
 // deadline again.

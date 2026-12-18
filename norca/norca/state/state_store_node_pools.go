@@ -164,6 +164,11 @@ func (s *StateStore) fetchOrCreateNodePoolTxn(txn *txn, index uint64, name strin
 		if err != nil {
 			return nil, err
 		}
+		// The node pool table changed: its index moves too, so that blocking
+		// queries on node pools see the new pool.
+		if err := txn.Insert("index", &IndexEntry{TableNodePools, index}); err != nil {
+			return nil, fmt.Errorf("index update failed: %w", err)
+		}
 	}
 
 	return pool, nil
