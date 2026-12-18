@@ -265,6 +265,11 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 	conf.RaftConfig.CommitTimeout *= time.Duration(raftMultiplier)
 
 	if agentConfig.Server.NumSchedulers != nil {
+		if n := *agentConfig.Server.NumSchedulers; n < 0 {
+			// a negative count starts no worker, and every later reload
+			// of the worker pool is refused for it
+			return nil, fmt.Errorf("num_schedulers must not be negative, got %d", n)
+		}
 		conf.NumSchedulers = *agentConfig.Server.NumSchedulers
 	}
 	if len(agentConfig.Server.EnabledSchedulers) != 0 {
@@ -671,6 +676,16 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 
 // serverConfig is used to generate a new server configuration struct
 // for initializing a nomad server.
+// serverNodeID returns the node ID of the running server, "" without a
+// server. The ID is the one the server read from its data dir or created at
+// its setup: a configuration converted again would not have it.
+func (a *Agent) serverNodeID() string {
+	if a.server == nil {
+		return ""
+	}
+	return a.server.GetConfig().NodeID
+}
+
 func (a *Agent) serverConfig() (*norca.Config, error) {
 	c, err := convertServerConfig(a.config)
 	if err != nil {
@@ -1026,6 +1041,10 @@ func (a *Agent) setupServer() error {
 		return fmt.Errorf("server config setup failed: %s", err)
 	}
 	a.warnUnusedStoreBlocks(true)
+	if cpus := runtime.NumCPU(); conf.NumSchedulers > cpus {
+		a.logger.Warn("num_schedulers is above the number of CPUs; the extra workers only compete for them",
+			"num_schedulers", conf.NumSchedulers, "cpus", cpus)
+	}
 
 	// Generate a node ID and persist it if it is the first instance, otherwise
 	// read the persisted node ID.

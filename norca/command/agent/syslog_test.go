@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	gsyslog "github.com/hashicorp/go-syslog"
 	"github.com/hashicorp/logutils"
+	"github.com/shoenig/test/must"
 )
 
 func TestSyslogFilter(t *testing.T) {
@@ -61,4 +62,41 @@ func hasSyslogSocket() bool {
 		}
 	}
 	return false
+}
+
+type recordedSyslog struct {
+	priorities []gsyslog.Priority
+	lines      []string
+}
+
+func (r *recordedSyslog) WriteLevel(p gsyslog.Priority, b []byte) error {
+	r.priorities = append(r.priorities, p)
+	r.lines = append(r.lines, string(b))
+	return nil
+}
+func (r *recordedSyslog) Write(b []byte) (int, error) { return len(b), nil }
+func (r *recordedSyslog) Close() error                { return nil }
+
+// TestSyslogWrapper_Priorities asserts that error lines, in the text and in
+// the JSON log format, reach syslog with the error priority.
+func TestSyslogWrapper_Priorities(t *testing.T) {
+	ci.Parallel(t)
+
+	rec := &recordedSyslog{}
+	filt := LevelFilter()
+	filt.MinLevel = logutils.LogLevel("INFO")
+	s := &SyslogWrapper{rec, filt}
+
+	for _, line := range []string{
+		"[ERROR] agent: failed",
+		`{"@level":"error","@message":"failed","@module":"agent"}`,
+		"[WARN] agent: careful",
+		`{"@level":"info","@message":"started"}`,
+	} {
+		_, err := s.Write([]byte(line))
+		must.NoError(t, err)
+	}
+
+	must.Eq(t, []gsyslog.Priority{gsyslog.LOG_ERR, gsyslog.LOG_ERR, gsyslog.LOG_WARNING, gsyslog.LOG_NOTICE}, rec.priorities)
+	must.Eq(t, "agent: failed", rec.lines[0])
 }

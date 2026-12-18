@@ -1912,3 +1912,55 @@ func TestAgent_ServerConfig_AutoRevertBoundPolicies(t *testing.T) {
 		})
 	}
 }
+
+// TestAgent_ServerNodeID asserts that the node ID the banner shows is the
+// one of the running server. A configuration converted again from the agent
+// configuration, as the banner did, has a new random ID instead.
+func TestAgent_ServerNodeID(t *testing.T) {
+	ci.Parallel(t)
+
+	a := NewTestAgent(t, t.Name(), nil)
+	defer a.Shutdown()
+
+	id := a.Agent.server.GetConfig().NodeID
+	must.NotEq(t, "", id)
+	must.Eq(t, id, a.Agent.serverNodeID())
+
+	// the test agent hands its server configuration in; a real agent
+	// has none, and converts from its own configuration alone
+	agentConfig := a.Agent.config.Copy()
+	agentConfig.NomadConfig = nil
+	converted, err := convertServerConfig(agentConfig)
+	must.NoError(t, err)
+	must.NotEq(t, id, converted.NodeID)
+}
+
+// TestAgent_ServerConfig_NumSchedulers asserts that a negative
+// num_schedulers is refused when the agent starts.
+func TestAgent_ServerConfig_NumSchedulers(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		name string
+		num  int
+		err  string
+	}{
+		{name: "zero", num: 0},
+		{name: "positive", num: 4},
+		{name: "negative", num: -1, err: "num_schedulers must not be negative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := DevConfig(nil)
+			must.NoError(t, config.normalizeAddrs())
+			config.Server.NumSchedulers = pointer.Of(tc.num)
+
+			conf, err := convertServerConfig(config)
+			if tc.err != "" {
+				must.ErrorContains(t, err, tc.err)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, tc.num, conf.NumSchedulers)
+		})
+	}
+}
