@@ -449,6 +449,9 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	// Reap any duplicate blocked evaluations
 	go s.reapDupBlockedEvaluations(stopCh)
 
+	// Remove the service registrations no running allocation holds
+	go s.sweepServiceRegistrations(stopCh)
+
 	// Reap any cancelable evaluations
 	s.reapCancelableEvaluations(stopCh)
 

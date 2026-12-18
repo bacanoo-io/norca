@@ -2419,6 +2419,9 @@ func (c *Client) updateNodeStatus() error {
 				"req_latency", end.Sub(start), "heartbeat_ttl", oldTTL, "since_last_heartbeat", time.Since(last))
 		}
 	}
+	if heartbeatRestoredNode(resp.Index, haveHeartbeated) {
+		go c.reassertServices()
+	}
 
 	// Check heartbeat response for information about the server-side scheduling
 	// state of this node. If there are errors on the server side, this will come

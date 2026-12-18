@@ -12,10 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	"github.com/shoenig/test"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -669,4 +673,96 @@ func (mr *mockRPC) RPC(method string, _, _ interface{}) error {
 	default:
 		return fmt.Errorf("unexpected RPC method: %v", method)
 	}
+}
+
+// TestServiceRegistrationHandler_Reassert checks that the registrations of the
+// running workloads are sent again, and those of a removed workload are not.
+func TestServiceRegistrationHandler_Reassert(t *testing.T) {
+	ci.Parallel(t)
+
+	var mu sync.Mutex
+	upserted := map[string]int{}
+	rpc := func(method string, args, _ interface{}) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if req, ok := args.(*structs.ServiceRegistrationUpsertRequest); ok {
+			for _, reg := range req.Services {
+				upserted[reg.ID]++
+			}
+		}
+		return nil
+	}
+	count := func(id string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return upserted[id]
+	}
+
+	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1", RPCFn: rpc,
+	}).(*ServiceRegistrationHandler)
+	t.Cleanup(h.Shutdown)
+
+	// nothing registered, nothing sent
+	must.NoError(t, h.Reassert())
+
+	workload := mockWorkload()
+	must.NoError(t, h.RegisterWorkload(workload))
+	ids := make([]string, 0, len(workload.Services))
+	for _, svc := range workload.Services {
+		id := serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), svc)
+		ids = append(ids, id)
+		must.Eq(t, 1, count(id))
+	}
+
+	must.NoError(t, h.Reassert())
+	for _, id := range ids {
+		must.Eq(t, 2, count(id))
+	}
+
+	h.RemoveWorkload(workload)
+	must.NoError(t, h.Reassert())
+	for _, id := range ids {
+		must.Eq(t, 2, count(id), must.Sprint("a removed workload is not registered again"))
+	}
+}
+
+// TestServiceRegistrationHandler_RemoveWorkload_Retry checks that a deletion
+// the servers did not take is tried again.
+func TestServiceRegistrationHandler_RemoveWorkload_Retry(t *testing.T) {
+	ci.Parallel(t)
+
+	var mu sync.Mutex
+	deletes := 0
+	rpc := func(method string, _, _ interface{}) error {
+		if method != structs.ServiceRegistrationDeleteByIDRPCMethod {
+			return nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		deletes++
+		if deletes <= 2 {
+			return errors.New("no cluster leader")
+		}
+		return nil
+	}
+	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1", RPCFn: rpc,
+	}).(*ServiceRegistrationHandler)
+	h.deleteRetry = deleteRetrySchedule{base: time.Millisecond, limit: 4 * time.Millisecond, tries: 5}
+	t.Cleanup(h.Shutdown)
+
+	workload := mockWorkload()
+	workload.Services = workload.Services[:1]
+	h.RemoveWorkload(workload)
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return deletes == 3
+		}),
+		wait.Timeout(5*time.Second),
+		wait.Gap(5*time.Millisecond),
+	), must.Sprint("the deletion was not tried again"))
 }

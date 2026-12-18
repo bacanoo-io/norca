@@ -277,6 +277,23 @@ func (r *readinessTracker) track(workload *serviceregistration.WorkloadServices,
 	}
 }
 
+// hold locks the tracker, so no health update is sent meanwhile, and returns
+// a lookup of the registrations it follows, as last sent with their health,
+// and the function that unlocks it.
+func (r *readinessTracker) hold() (current func(id string) (*structs.ServiceRegistration, bool), release func()) {
+	if r == nil {
+		return func(string) (*structs.ServiceRegistration, bool) { return nil, false }, func() {}
+	}
+	r.lock.Lock()
+	return func(id string) (*structs.ServiceRegistration, bool) {
+		e, ok := r.entries[id]
+		if !ok || e.reg == nil {
+			return nil, false
+		}
+		return e.reg, true
+	}, r.lock.Unlock
+}
+
 // untrack stops following the registration of the given ID.
 func (r *readinessTracker) untrack(id string) {
 	if r == nil {

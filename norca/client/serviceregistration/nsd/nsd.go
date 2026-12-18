@@ -11,9 +11,11 @@ import (
 	"maps"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration"
 	"github.com/bacanoo-io/norca/norca/client/serviceregistration/checks/checkstore"
+	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-multierror"
@@ -41,6 +43,16 @@ type ServiceRegistrationHandler struct {
 	// readiness maintains the Ready state of the registrations according to
 	// their startup and readiness checks.
 	readiness *readinessTracker
+
+	// registered are the registrations of the running workloads, as sent to
+	// the servers, by ID; Reassert sends them again. regLock is held while
+	// they are sent, so a reassertion never overtakes a newer registration
+	// or a removal of a workload.
+	regLock    sync.Mutex
+	registered map[string]*structs.ServiceRegistration
+
+	// deleteRetry bounds the retries of a failed deletion
+	deleteRetry deleteRetrySchedule
 }
 
 // ServiceRegistrationHandlerCfg holds critical information used during the
@@ -87,6 +99,8 @@ func NewServiceRegistrationHandler(log hclog.Logger, cfg *ServiceRegistrationHan
 		registrationEnabled: cfg.Enabled,
 		checkWatcher:        cfg.CheckWatcher,
 		shutDownCh:          make(chan struct{}),
+		registered:          make(map[string]*structs.ServiceRegistration),
+		deleteRetry:         defaultDeleteRetry,
 	}
 	if cfg.CheckStore != nil {
 		s.readiness = newReadinessTracker(s.log, cfg.CheckStore, s.upsert)
@@ -135,13 +149,46 @@ func (s *ServiceRegistrationHandler) RegisterWorkload(workload *serviceregistrat
 		}
 	})
 
+	s.regLock.Lock()
+	defer s.regLock.Unlock()
+
 	// Set the Ready state of the registrations, and keep it up to date for
 	// those with startup or readiness checks.
 	done := s.readiness.track(workload, registrations)
 
 	err := s.upsert(registrations)
 	done(err)
+	if err == nil {
+		for _, reg := range registrations {
+			s.registered[reg.ID] = reg.Copy()
+		}
+	}
 	return err
+}
+
+// Reassert sends the registrations of the running workloads to the servers
+// again. The servers delete the registrations of a node they mark down; the
+// client calls this when its heartbeat brings the node back, so the services
+// of its running allocations are found again. A registration followed by the
+// readiness tracker is sent with its current health.
+func (s *ServiceRegistrationHandler) Reassert() error {
+	s.regLock.Lock()
+	defer s.regLock.Unlock()
+
+	if len(s.registered) == 0 {
+		return nil
+	}
+	current, release := s.readiness.hold()
+	defer release()
+
+	regs := make([]*structs.ServiceRegistration, 0, len(s.registered))
+	for id, reg := range s.registered {
+		if tracked, ok := current(id); ok {
+			reg = tracked
+		}
+		regs = append(regs, reg.Copy())
+	}
+	return s.upsert(regs)
 }
 
 // upsert sends the service registrations to the servers.
@@ -198,8 +245,12 @@ func (s *ServiceRegistrationHandler) removeWorkload(
 	// Generate the consistent ID for this service, so we know what to remove.
 	id := serviceregistration.MakeAllocServiceID(workload.AllocInfo.AllocID, workload.Name(), serviceSpec)
 
-	// Stop maintaining the Ready state of the registration
+	// Stop maintaining the Ready state of the registration, and leave it out
+	// of the reassertions
 	s.readiness.untrack(id)
+	s.regLock.Lock()
+	delete(s.registered, id)
+	s.regLock.Unlock()
 
 	deleteArgs := structs.ServiceRegistrationDeleteByIDRequest{
 		ID: id,
@@ -210,9 +261,7 @@ func (s *ServiceRegistrationHandler) removeWorkload(
 		},
 	}
 
-	var deleteResp structs.ServiceRegistrationDeleteByIDResponse
-
-	err := s.cfg.RPCFn(structs.ServiceRegistrationDeleteByIDRPCMethod, &deleteArgs, &deleteResp)
+	err := s.deleteRegistration(&deleteArgs)
 	if err == nil {
 		return
 	}
@@ -228,10 +277,50 @@ func (s *ServiceRegistrationHandler) removeWorkload(
 		return
 	}
 
-	// Log the error as there is nothing left to do, so the operator can see it
-	// and identify any problems.
-	s.log.Error("failed to delete service registration",
+	// Try again in the background, so the stop of the allocation does not
+	// wait for the servers. Should the tries run out, the leader removes the
+	// registration of the stopped allocation in its sweep.
+	s.log.Warn("failed to delete service registration, retrying",
 		"error", err, "service_id", id, "namespace", workload.ProviderNamespace)
+	go s.retryDeleteRegistration(&deleteArgs, s.deleteRetry)
+}
+
+// deleteRegistration deletes a registration on the servers.
+func (s *ServiceRegistrationHandler) deleteRegistration(args *structs.ServiceRegistrationDeleteByIDRequest) error {
+	var resp structs.ServiceRegistrationDeleteByIDResponse
+	return s.cfg.RPCFn(structs.ServiceRegistrationDeleteByIDRPCMethod, args, &resp)
+}
+
+// deleteRetrySchedule bounds the retries of a failed deletion.
+type deleteRetrySchedule struct {
+	base, limit time.Duration
+	tries       int
+}
+
+// defaultDeleteRetry retries 5 times, 1, 2, 4, 8 and 16 seconds apart.
+var defaultDeleteRetry = deleteRetrySchedule{base: time.Second, limit: 16 * time.Second, tries: 5}
+
+// retryDeleteRegistration retries a deletion with a backoff until it
+// succeeds, the registration is gone, the tries run out or the handler shuts
+// down.
+func (s *ServiceRegistrationHandler) retryDeleteRegistration(args *structs.ServiceRegistrationDeleteByIDRequest, sched deleteRetrySchedule) {
+	for attempt := 0; attempt < sched.tries; attempt++ {
+		timer := time.NewTimer(helper.Backoff(sched.base, sched.limit, uint64(attempt)))
+		select {
+		case <-s.shutDownCh:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		err := s.deleteRegistration(args)
+		if err == nil || strings.Contains(err.Error(), "service registration not found") {
+			return
+		}
+		s.log.Warn("failed to delete service registration",
+			"error", err, "service_id", args.ID, "namespace", args.Namespace, "attempt", attempt+1)
+	}
+	s.log.Error("failed to delete service registration, leaving it to the servers",
+		"service_id", args.ID, "namespace", args.Namespace)
 }
 
 func (s *ServiceRegistrationHandler) UpdateWorkload(old, new *serviceregistration.WorkloadServices) error {
