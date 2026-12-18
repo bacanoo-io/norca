@@ -23,6 +23,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/drivers/shared/capabilities"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	tu "github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/opencontainers/cgroups"
@@ -912,4 +913,37 @@ func TestSwapOnly(t *testing.T) {
 		SwapUsage:     cgroups.MemoryData{Usage: memsw},
 		SwapOnlyUsage: cgroups.MemoryData{Usage: memsw - memory},
 	}))
+}
+
+// TestConfigureCgroups_CPUSharesRange asserts that a task with a CPU below
+// or above the range of cpu.shares gets shares and a cgroup v2 weight in
+// range, instead of failing to start.
+func TestConfigureCgroups_CPUSharesRange(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, tc := range []struct {
+		mhz    int64
+		shares uint64
+	}{
+		{mhz: 1, shares: 2},
+		{mhz: 500, shares: 500},
+		{mhz: 400000, shares: 262144},
+	} {
+		t.Run(fmt.Sprint(tc.mhz), func(t *testing.T) {
+			cfg := &lconfigs.Config{Cgroups: &cgroups.Cgroup{Resources: &cgroups.Resources{}}}
+			command := &ExecCommand{
+				ResourceLimits: true,
+				Resources: &drivers.Resources{
+					NomadResources: &structs.AllocatedTaskResources{
+						Cpu:    structs.AllocatedCpuResources{CpuShares: tc.mhz},
+						Memory: structs.AllocatedMemoryResources{MemoryMB: 256},
+					},
+					LinuxResources: &drivers.LinuxResources{CpusetCgroupPath: "/sys/fs/cgroup/norca.slice/test.scope"},
+				},
+			}
+			must.NoError(t, configureCgroups(cfg, command))
+			must.Eq(t, tc.shares, cfg.Cgroups.Resources.CpuShares)
+			must.Between(t, 1, cfg.Cgroups.Resources.CpuWeight, 10000)
+		})
+	}
 }

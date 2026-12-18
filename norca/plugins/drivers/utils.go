@@ -746,3 +746,17 @@ func dnsConfigFromProto(pb *proto.DNSConfig) *DNSConfig {
 		Options:  pb.Options,
 	}
 }
+
+// The range of the Linux cpu.shares of a cgroup.
+const (
+	minLinuxCPUShares = 2
+	maxLinuxCPUShares = 262144
+)
+
+// LinuxCPUShares returns the cpu.shares for a task with the given CPU in MHz,
+// within the range Linux takes. A task below 2 MHz, or one above 262144 MHz
+// on a large host, failed to start: the kernel or the runtime refused the
+// value, or its conversion to a cgroup v2 cpu.weight fell outside 1..10000.
+func LinuxCPUShares(mhz int64) int64 {
+	return min(max(mhz, minLinuxCPUShares), maxLinuxCPUShares)
+}

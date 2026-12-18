@@ -7,6 +7,7 @@ package testutils
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
 	pstructs "github.com/bacanoo-io/norca/norca/plugins/shared/structs"
 	"github.com/hashicorp/go-msgpack/codec"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -294,4 +296,30 @@ func TestBaseDriver_Capabilities(t *testing.T) {
 	caps, err := harness.Capabilities()
 	require.NoError(t, err)
 	require.Equal(t, capabilities, caps)
+}
+
+// TestBaseDriver_Fingerprint_Err asserts that an error a driver sends with
+// its fingerprints reaches the client of the plugin.
+func TestBaseDriver_Fingerprint_Err(t *testing.T) {
+	ci.Parallel(t)
+
+	impl := &MockDriver{
+		FingerprintF: func(ctx context.Context) (<-chan *drivers.Fingerprint, error) {
+			ch := make(chan *drivers.Fingerprint, 1)
+			ch <- &drivers.Fingerprint{Err: errors.New("fingerprint failed")}
+			return ch, nil
+		},
+	}
+	harness := NewDriverHarness(t, impl)
+	defer harness.Kill()
+
+	ch, err := harness.Fingerprint(context.Background())
+	must.NoError(t, err)
+	select {
+	case f := <-ch:
+		must.NotNil(t, f)
+		must.ErrorContains(t, f.Err, "fingerprint failed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("no fingerprint error received")
+	}
 }

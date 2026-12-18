@@ -7,9 +7,11 @@ package drivers
 import (
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers/proto"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -144,4 +146,14 @@ func Test_networkCreateRequestFromProto(t *testing.T) {
 			assert.Equal(t, tc.expectedOutput, actualOutput, tc.name)
 		})
 	}
+}
+
+func TestLinuxCPUShares(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, 2, LinuxCPUShares(0))
+	must.Eq(t, 2, LinuxCPUShares(1))
+	must.Eq(t, 1000, LinuxCPUShares(1000))
+	must.Eq(t, 262144, LinuxCPUShares(262144))
+	must.Eq(t, 262144, LinuxCPUShares(1_000_000))
 }

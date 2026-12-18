@@ -8,6 +8,7 @@ package executor
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	securejoin "github.com/cyphar/filepath-securejoin"
 	"github.com/moby/sys/user"
@@ -43,7 +44,37 @@ func setProcessUser(process *libcontainer.Process, rootfs, userSpec string) erro
 	process.UID = execUser.Uid
 	process.GID = execUser.Gid
 	process.AdditionalGroups = execUser.Sgids
+
+	// The environment of the task came from the agent, which runs as
+	// another user: USER, LOGNAME and HOME named that user.
+	if userSpec != "" {
+		name, _, _ := strings.Cut(userSpec, ":")
+		if entries, err := user.ParsePasswdFileFilter(passwdPath, func(u user.User) bool {
+			return u.Uid == execUser.Uid
+		}); err == nil && len(entries) > 0 {
+			name = entries[0].Name
+		}
+		process.Env = withUserEnv(process.Env, name, execUser.Home)
+	}
 	return nil
+}
+
+// withUserEnv returns env with USER and LOGNAME set to name and HOME to
+// home, in place of the values env had.
+func withUserEnv(env []string, name, home string) []string {
+	set := map[string]string{"USER": name, "LOGNAME": name, "HOME": home}
+	out := make([]string, 0, len(env)+len(set))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if _, ok := set[key]; ok {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, key := range []string{"USER", "LOGNAME", "HOME"} {
+		out = append(out, key+"="+set[key])
+	}
+	return out
 }
 
 // recvFile receives a single file descriptor (and its name) sent over the

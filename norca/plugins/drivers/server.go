@@ -94,6 +94,12 @@ func (b *driverPluginServer) Fingerprint(req *proto.FingerprintRequest, srv prot
 			if !ok {
 				return nil
 			}
+			// A fingerprint with an error ends the stream with it: sent
+			// as a fingerprint, the error was dropped on the way to the
+			// client, which never learned that the driver failed.
+			if f.Err != nil {
+				return f.Err
+			}
 			resp := &proto.FingerprintResponse{
 				Attributes:        dstructs.ConvertStructAttributeMap(f.Attributes),
 				Health:            healthStateToProto(f.Health),

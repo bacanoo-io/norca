@@ -704,10 +704,7 @@ func configureCgroups(cfg *lconfigs.Config, command *ExecCommand) error {
 		cfg.Cgroups.Resources.MemorySwappiness = cgutil.MaybeDisableMemorySwappiness()
 	}
 
-	cpuShares := res.Cpu.CpuShares
-	if cpuShares < 2 {
-		return fmt.Errorf("resources.Cpu.CpuShares must be equal to or greater than 2: %v", cpuShares)
-	}
+	cpuShares := drivers.LinuxCPUShares(res.Cpu.CpuShares)
 
 	// Set the relative CPU shares for this cgroup, and convert for cgroupv2
 	cfg.Cgroups.Resources.CpuShares = uint64(cpuShares)

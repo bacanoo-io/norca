@@ -8,6 +8,7 @@ package executor
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -105,4 +106,32 @@ func TestRecvFile(t *testing.T) {
 	_, err = got.ReadAt(buf, 0)
 	must.NoError(t, err)
 	must.Eq(t, "hello", string(buf))
+}
+
+// TestSetProcessUser_Env asserts that a task run as a user gets the USER,
+// LOGNAME and HOME of that user, not those of the agent.
+func TestSetProcessUser_Env(t *testing.T) {
+	ci.Parallel(t)
+
+	rootfs := t.TempDir()
+	must.NoError(t, os.MkdirAll(filepath.Join(rootfs, "etc"), 0o755))
+	must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "passwd"), []byte(
+		"root:x:0:0:root:/root:/bin/sh\n"+
+			"alice:x:1001:1001:alice:/home/alice:/bin/sh\n"), 0o644))
+	must.NoError(t, os.WriteFile(filepath.Join(rootfs, "etc", "group"), []byte("alice:x:1001:\n"), 0o644))
+
+	agentEnv := []string{"PATH=/usr/bin", "USER=root", "LOGNAME=root", "HOME=/root"}
+	for _, spec := range []string{"alice", "1001"} {
+		t.Run(spec, func(t *testing.T) {
+			p := &libcontainer.Process{Env: slices.Clone(agentEnv)}
+			must.NoError(t, setProcessUser(p, rootfs, spec))
+			must.SliceContainsAll(t, []string{"PATH=/usr/bin", "USER=alice", "LOGNAME=alice", "HOME=/home/alice"}, p.Env)
+		})
+	}
+
+	t.Run("no user", func(t *testing.T) {
+		p := &libcontainer.Process{Env: slices.Clone(agentEnv)}
+		must.NoError(t, setProcessUser(p, rootfs, ""))
+		must.Eq(t, agentEnv, p.Env)
+	})
 }
