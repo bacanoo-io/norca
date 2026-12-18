@@ -21,7 +21,7 @@ the other.
 This shows: two independent regions run side by side, one job per region
 (the test application installed as a release in each region on its own),
 service discovery and native mTLS inside each region, per-region backups,
-and the region switcher of the web UI. Service discovery and mTLS are
+and the web UI of each region. Service discovery and mTLS are
 region-local: a lookup answers with the instances of one region, and a
 workload certificate is trusted only in the region that issued it.
 
@@ -247,9 +247,9 @@ Then stop the agents of eu-2 and eu-1 as in 03.
 
 The UI of a region shows that region only. Open each with its own token:
 
-- **Region switcher** (top bar): `ui { region_urls }` of `region-eu-*.hcl`
-  links each UI to the other; a link opens the UI of the other region in
-  the same tab, where you sign in with a token of that region.
+- **Region** (top bar): the name of the region the UI belongs to. The UI
+  has no link to the other region: open its address and sign in with a
+  token of that region.
 - **Servers**: the three servers of the region and its leader.
 - **Deployments**: the deployment of test-app of the region.
 - **Packages**: the releases of the region (`test-app` and `test-api`); the

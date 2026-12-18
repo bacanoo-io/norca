@@ -24,14 +24,9 @@
     {{/if}}
 
     <div class="d-flex gap-2 ms-auto align-items-center flex-wrap norca-topbar-end">
-      {{#if this.system.regionLinks.length}}
-        {{! Every region is its own cluster: a link opens the UI of the region. }}
-        <Ui::Dropdown @label={{this.region}} @icon="world" @triggerClass="btn-ghost-secondary" data-test-region-switcher as |dd|>
-          <dd.Header>Other regions</dd.Header>
-          {{#each this.system.regionLinks as |link|}}
-            <dd.Item @href={{link.url}} @icon="external-link" data-test-region-link={{link.region}}>{{link.region}}</dd.Item>
-          {{/each}}
-        </Ui::Dropdown>
+      {{#if this.system.ownRegion}}
+        {{! Every region is its own cluster: the UI manages its own region only. }}
+        <Ui::Badge @icon="world" title="Region" data-test-own-region>{{this.system.ownRegion}}</Ui::Badge>
       {{/if}}
       {{#if this.system.shouldShowNamespaces}}
         <Ui::Select

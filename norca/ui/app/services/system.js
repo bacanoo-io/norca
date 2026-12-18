@@ -54,7 +54,7 @@ export default class SystemService extends Service {
   }
 
   // The agent configuration is read with the token of the session: it is
-  // read again after a sign-in and a sign-out, for the region links.
+  // read again after a sign-in and a sign-out, for its ui block.
   reloadAgent() {
     this.notifyPropertyChange('agent');
   }
@@ -86,21 +86,6 @@ export default class SystemService extends Service {
           return agent;
         }),
     });
-  }
-
-  // The links of the region switcher: the web UIs of the other regions,
-  // from ui.region_urls of the agent configuration, sorted by region. Every
-  // region is its own cluster with its own tokens: a link opens the UI of
-  // the region, and this UI never asks another region. An entry of the own
-  // region is left out.
-  @computed('ownRegion', 'agent.config.{Region,UI.RegionURLs}')
-  get regionLinks() {
-    const urls = this.get('agent.config.UI.RegionURLs') || {};
-    const own = this.ownRegion || this.get('agent.config.Region');
-    return Object.keys(urls)
-      .filter((region) => region !== own && /^https?:\/\//i.test(urls[region]))
-      .sort()
-      .map((region) => ({ region, url: urls[region] }));
   }
 
   @computed

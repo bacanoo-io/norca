@@ -88,16 +88,7 @@ export default class FrameCommandPalette extends Component {
       },
     ];
 
-    // The UIs of the other regions (ui.region_urls), in the same tab.
-    const regions = (this.system.regionLinks || []).map(({ region, url }) => ({
-      id: `region-${region}`,
-      section: 'Regions',
-      label: `Open the UI of ${region}`,
-      icon: 'world',
-      run: () => window.location.assign(url),
-    }));
-
-    return [...pages, ...actions, ...regions];
+    return [...pages, ...actions];
   }
 
   get results() {

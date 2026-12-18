@@ -22,17 +22,10 @@ export default create({
   navbar: {
     scope: '[data-test-global-header]',
 
-    regionSwitcher: {
-      scope: '[data-test-region-switcher]',
+    ownRegion: {
+      scope: '[data-test-own-region]',
       isPresent: isPresent(),
-      label: text('[data-test-dropdown-trigger]'),
-      open: clickable('[data-test-dropdown-trigger]'),
-      links: collection('[data-test-region-link]', {
-        region: attribute('data-test-region-link'),
-        href: attribute('href'),
-        target: attribute('target'),
-        label: text(),
-      }),
+      label: text(),
     },
 
     namespaceSwitcher: {

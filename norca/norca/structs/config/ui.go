@@ -5,10 +5,7 @@
 package config
 
 import (
-	"errors"
 	"fmt"
-	"maps"
-	"net/url"
 	"strings"
 
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
@@ -35,14 +32,6 @@ type UIConfig struct {
 
 	// Label configures UI label styles
 	Label *LabelUIConfig `hcl:"label"`
-
-	// RegionURLs maps the name of another region to the address of its web
-	// UI, for the region switcher of the UI. Every region is its own
-	// cluster: the switcher links to the UI of the other region, which has
-	// its own tokens, and the UI never asks this region about another. An
-	// entry of the own region is ignored, so that every region can carry the
-	// same map.
-	RegionURLs map[string]string `hcl:"region_urls"`
 }
 
 // only covers the elements of
@@ -176,26 +165,7 @@ func (old *UIConfig) Copy() *UIConfig {
 	if old.Vault != nil {
 		nc.Vault = old.Vault.Copy()
 	}
-	nc.RegionURLs = maps.Clone(old.RegionURLs)
 	return nc
-}
-
-// Validate checks the UI configuration: every region URL must be an
-// absolute http or https URL, as the UI opens it in a link.
-func (c *UIConfig) Validate() error {
-	if c == nil {
-		return nil
-	}
-	for region, raw := range c.RegionURLs {
-		if region == "" {
-			return errors.New("ui.region_urls: a region name is empty")
-		}
-		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("ui.region_urls: the URL of region %q (%q) is not an absolute http or https URL", region, raw)
-		}
-	}
-	return nil
 }
 
 // Merge returns a new UI configuration by merging another UI
@@ -213,12 +183,6 @@ func (old *UIConfig) Merge(other *UIConfig) *UIConfig {
 	result.Vault = result.Vault.Merge(other.Vault)
 	result.Label = result.Label.Merge(other.Label)
 	result.ContentSecurityPolicy = result.ContentSecurityPolicy.Merge(other.ContentSecurityPolicy)
-	if len(other.RegionURLs) > 0 {
-		if result.RegionURLs == nil {
-			result.RegionURLs = make(map[string]string, len(other.RegionURLs))
-		}
-		maps.Copy(result.RegionURLs, other.RegionURLs)
-	}
 
 	return result
 }

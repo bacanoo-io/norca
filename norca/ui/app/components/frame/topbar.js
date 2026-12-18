@@ -9,20 +9,14 @@ import { action } from '@ember/object';
 import { htmlSafe } from '@ember/template';
 import { ALL_NAMESPACES } from 'nomad-ui/services/frame';
 
-// The top bar: command palette, the links to the UIs of the other regions,
-// namespace scope, notifications from the event stream, color theme, user
-// and token.
+// The top bar: command palette, the region of this UI, namespace scope,
+// notifications from the event stream, color theme, user and token.
 export default class FrameTopbar extends Component {
   @service frame;
   @service system;
   @service token;
   @service store;
   @service router;
-
-  // The region of this UI, shown on the region switcher.
-  get region() {
-    return this.system.ownRegion || 'Region';
-  }
 
   get namespaceOptions() {
     const namespaces = (this.system.namespaces || [])

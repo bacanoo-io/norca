@@ -37,12 +37,3 @@ server {
     default_overflow_fraction = 0.2
   }
 }
-
-ui {
-  # The web UIs of the other regions: the region switcher of the UI links
-  # to them. Each region has its own tokens, so a link opens the UI of the
-  # region, where you sign in with a token of that region.
-  region_urls = {
-    "eu-2" = "https://10.0.1.11:4646/ui" # CHANGE_ME
-  }
-}

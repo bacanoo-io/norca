@@ -42,10 +42,3 @@ client {
     token = "CHANGE_ME"
   }
 }
-
-ui {
-  # The web UI of eu-1, linked from the region switcher of the UI of eu-2.
-  region_urls = {
-    "eu-1" = "https://10.0.0.11:4646/ui" # CHANGE_ME
-  }
-}
