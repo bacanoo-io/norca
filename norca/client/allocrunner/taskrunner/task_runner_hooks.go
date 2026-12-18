@@ -232,6 +232,7 @@ func (tr *TaskRunner) initHooks() {
 				task:         task,
 				rpc:          tr.rpcClient,
 				region:       tr.clientConfig.Region,
+				datacenter:   tr.clientConfig.Node.Datacenter,
 				nodeSecret:   func() string { return tr.clientConfig.Node.SecretID },
 				catalogToken: tr.mtlsCatalogToken,
 				logger:       hookLogger,

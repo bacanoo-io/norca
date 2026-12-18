@@ -63,6 +63,11 @@ type RunnerConfig struct {
 	// Region is the region of the client.
 	Region string
 
+	// Datacenter is the datacenter of the client. An upstream service whose
+	// discovery block prefers the datacenter is reached at its instances in
+	// this datacenter first, as the DNS and the service lookups select them.
+	Datacenter string
+
 	// CertDir is the mtls directory of the task, with the workload
 	// certificate, its key and the trust bundle.
 	CertDir string
@@ -256,16 +261,17 @@ func (r *Runner) render(ctx context.Context) error {
 	return err
 }
 
-// lookup returns the healthy mTLS instances of a service. If the catalog
-// can't answer in time, the last known endpoints are kept.
+// lookup returns the healthy mTLS instances of a service, selected by the
+// topology preference of the service. If the catalog can't answer in time,
+// the last known endpoints are kept.
 func (r *Runner) lookup(ctx context.Context, key discovery.Key) []Endpoint {
-	regs, _, err := r.cache.Get(ctx, key)
+	regs, d, err := r.cache.Get(ctx, key)
 	if err != nil {
 		r.lock.Lock()
 		defer r.lock.Unlock()
 		return r.endpoints[key]
 	}
-	endpoints := FilterEndpoints(regs)
+	endpoints := SelectEndpoints(regs, d, structs.Topology{Region: r.cfg.Region, Datacenter: r.cfg.Datacenter})
 	r.lock.Lock()
 	r.endpoints[key] = endpoints
 	r.lock.Unlock()
@@ -276,15 +282,22 @@ func (r *Runner) lookup(ctx context.Context, key discovery.Key) []Endpoint {
 // to: the instances of services that accept mTLS.
 var upstreamModes = []string{structs.MTLSModeApp, structs.MTLSModeSidecar}
 
-// FilterEndpoints returns the addresses of the discoverable registrations of
-// services that accept mTLS (mtls mode meta app or sidecar).
-func FilterEndpoints(regs []*structs.ServiceRegistration) []Endpoint {
-	var out []Endpoint
+// SelectEndpoints returns the addresses of the discoverable registrations of
+// services that accept mTLS (mtls mode meta app or sidecar), selected by the
+// topology preference d of the service relative to near, the topology of the
+// client, as structs.SelectByTopology selects them. The preference counts
+// only the instances that accept mTLS.
+func SelectEndpoints(regs []*structs.ServiceRegistration, d *structs.ServiceDiscovery, near structs.Topology) []Endpoint {
+	var usable []*structs.ServiceRegistration
 	for _, reg := range discovery.Eligible(regs, discovery.Query{}) {
 		mode := reg.Meta[structs.MTLSServiceMetaKey]
 		if !slices.Contains(upstreamModes, mode) || reg.Address == "" || reg.Port <= 0 {
 			continue
 		}
+		usable = append(usable, reg)
+	}
+	var out []Endpoint
+	for _, reg := range structs.SelectByTopology(usable, near, d) {
 		out = append(out, Endpoint{Address: reg.Address, Port: reg.Port})
 	}
 	return out

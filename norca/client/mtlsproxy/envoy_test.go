@@ -211,7 +211,7 @@ func TestParseBundle(t *testing.T) {
 	must.Error(t, err)
 }
 
-func TestFilterEndpoints(t *testing.T) {
+func TestSelectEndpoints(t *testing.T) {
 	ci.Parallel(t)
 
 	reg := func(address string, port int, mode string, healthy bool) *structs.ServiceRegistration {
@@ -224,6 +224,7 @@ func TestFilterEndpoints(t *testing.T) {
 		}
 		return r
 	}
+	near := structs.Topology{Region: "eu", Datacenter: "dc-a"}
 	regs := []*structs.ServiceRegistration{
 		reg("10.0.0.1", 1, structs.MTLSModeSidecar, true),
 		reg("10.0.0.2", 2, structs.MTLSModeApp, true),
@@ -232,5 +233,42 @@ func TestFilterEndpoints(t *testing.T) {
 		reg("10.0.0.5", 5, "gateway", true),
 		reg("", 6, structs.MTLSModeSidecar, true),
 	}
-	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.0.2", 2}}, FilterEndpoints(regs))
+	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.0.2", 2}}, SelectEndpoints(regs, nil, near))
+
+	in := func(dc string, r *structs.ServiceRegistration) *structs.ServiceRegistration {
+		r.Datacenter = dc
+		return r
+	}
+	noFraction := 0.0
+	preferDC := &structs.ServiceDiscovery{Prefer: structs.DiscoveryPreferDatacenter, OverflowFraction: &noFraction}
+
+	// the instances of the client's datacenter only
+	regs = []*structs.ServiceRegistration{
+		in("dc-a", reg("10.0.0.1", 1, structs.MTLSModeSidecar, true)),
+		in("dc-b", reg("10.0.1.1", 1, structs.MTLSModeSidecar, true)),
+		in("dc-a", reg("10.0.0.2", 2, structs.MTLSModeApp, true)),
+	}
+	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.0.2", 2}}, SelectEndpoints(regs, preferDC, near))
+
+	// no preference: every datacenter of the region
+	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.1.1", 1}, {"10.0.0.2", 2}},
+		SelectEndpoints(regs, &structs.ServiceDiscovery{Prefer: structs.DiscoveryPreferNone}, near))
+
+	// an unhealthy or a non-mTLS instance doesn't keep the other datacenters
+	// out: only the instances an upstream can reach count
+	regs = []*structs.ServiceRegistration{
+		in("dc-a", reg("10.0.0.1", 1, structs.MTLSModeSidecar, false)),
+		in("dc-a", reg("10.0.0.4", 4, "", true)),
+		in("dc-b", reg("10.0.1.1", 1, structs.MTLSModeSidecar, true)),
+	}
+	must.Eq(t, []Endpoint{{"10.0.1.1", 1}}, SelectEndpoints(regs, preferDC, near))
+
+	// min_local: too few instances in the datacenter, the rest of the
+	// region joins them
+	minTwo := &structs.ServiceDiscovery{Prefer: structs.DiscoveryPreferDatacenter, MinLocal: 2, OverflowFraction: &noFraction}
+	regs = []*structs.ServiceRegistration{
+		in("dc-a", reg("10.0.0.1", 1, structs.MTLSModeSidecar, true)),
+		in("dc-b", reg("10.0.1.1", 1, structs.MTLSModeSidecar, true)),
+	}
+	must.Eq(t, []Endpoint{{"10.0.0.1", 1}, {"10.0.1.1", 1}}, SelectEndpoints(regs, minTwo, near))
 }

@@ -36,6 +36,7 @@ type mtlsEnvoyHook struct {
 	task         *structs.Task
 	rpc          config.RPCer
 	region       string
+	datacenter   string
 	nodeSecret   func() string
 	catalogToken func() string
 	logger       log.Logger
@@ -58,6 +59,7 @@ type mtlsEnvoyHookConfig struct {
 	task         *structs.Task
 	rpc          config.RPCer
 	region       string
+	datacenter   string
 	nodeSecret   func() string
 	catalogToken func() string
 	logger       log.Logger
@@ -69,6 +71,7 @@ func newMTLSEnvoyHook(c *mtlsEnvoyHookConfig) *mtlsEnvoyHook {
 		task:         c.task,
 		rpc:          c.rpc,
 		region:       c.region,
+		datacenter:   c.datacenter,
 		nodeSecret:   c.nodeSecret,
 		catalogToken: c.catalogToken,
 	}
@@ -132,6 +135,7 @@ func (h *mtlsEnvoyHook) newRunner(req *interfaces.TaskPrestartRequest) (*mtlspro
 		CatalogToken: h.catalogToken,
 		NodeSecret:   h.nodeSecret,
 		Region:       h.region,
+		Datacenter:   h.datacenter,
 		CertDir:      filepath.Join(req.TaskDir.SecretsDir, mtlsDir),
 		Writer:       &mtlsproxy.Writer{Dir: dir, User: h.task.User},
 	}

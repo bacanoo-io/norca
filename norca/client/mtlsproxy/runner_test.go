@@ -29,6 +29,7 @@ type fakeServers struct {
 	index      uint64
 	intentions []*structs.ServiceIntention
 	regs       map[string][]*structs.ServiceRegistration // region/namespace/name
+	discovery  map[string]*structs.ServiceDiscovery      // region/namespace/name
 	calls      map[string]int
 	tokens     map[string]string // method -> last token
 	regions    map[string]bool   // regions of the catalog reads
@@ -36,7 +37,8 @@ type fakeServers struct {
 
 func newFakeServers() *fakeServers {
 	return &fakeServers{index: 1, regs: make(map[string][]*structs.ServiceRegistration),
-		calls: make(map[string]int), tokens: make(map[string]string), regions: make(map[string]bool)}
+		discovery: make(map[string]*structs.ServiceDiscovery),
+		calls:     make(map[string]int), tokens: make(map[string]string), regions: make(map[string]bool)}
 }
 
 func (f *fakeServers) update(fn func()) {
@@ -85,6 +87,7 @@ func (f *fakeServers) RPC(method string, args, reply any) error {
 		f.regions[a.Region] = true
 		r := reply.(*structs.ServiceRegistrationByNameResponse)
 		r.Services = f.regs[a.Region+"/"+a.Namespace+"/"+a.ServiceName]
+		r.Discovery = f.discovery[a.Region+"/"+a.Namespace+"/"+a.ServiceName]
 		r.Index = f.index
 	default:
 		return fmt.Errorf("unexpected RPC %s", method)
@@ -314,6 +317,68 @@ func TestRunner_SetUpstreams(t *testing.T) {
 	cds, err := os.ReadFile(filepath.Join(confDir, ClustersFile))
 	must.NoError(t, err)
 	must.StrNotContains(t, string(cds), "upstream_a")
+}
+
+// TestRunner_Topology checks that the endpoints of an upstream follow the
+// topology preference of its service: with prefer = "datacenter" the
+// instances of the client's datacenter, and the rest of the region once none
+// is left there.
+func TestRunner_Topology(t *testing.T) {
+	ci.Parallel(t)
+
+	inDC := func(dc string, r *structs.ServiceRegistration) *structs.ServiceRegistration {
+		r.Datacenter = dc
+		return r
+	}
+	noFraction := 0.0
+	servers := newFakeServers()
+	servers.regs["eu/default/db"] = []*structs.ServiceRegistration{
+		inDC("dc-a", instance("10.0.0.1", 24000, structs.MTLSModeSidecar)),
+		inDC("dc-b", instance("10.0.1.1", 24000, structs.MTLSModeSidecar)),
+	}
+	servers.discovery["eu/default/db"] = &structs.ServiceDiscovery{
+		Prefer: structs.DiscoveryPreferDatacenter, OverflowFraction: &noFraction}
+
+	tmp := t.TempDir()
+	certDir := filepath.Join(tmp, "mtls")
+	confDir := filepath.Join(tmp, "envoy")
+	must.NoError(t, os.MkdirAll(confDir, 0o755))
+	writeIdentity(t, certDir, "CERT-1")
+
+	r := NewRunner(RunnerConfig{
+		Logger:       hclog.NewNullLogger(),
+		RPC:          servers.RPC,
+		CatalogToken: func() string { return "" },
+		NodeSecret:   func() string { return "" },
+		Region:       "eu",
+		Datacenter:   "dc-a",
+		CertDir:      certDir,
+		Writer:       &Writer{Dir: confDir},
+		Interval:     20 * time.Millisecond,
+		Sidecar: &Sidecar{
+			NodeID: "n", Cluster: "api", ConfigDir: "/secrets/envoy",
+			Namespace: "default", Service: "api", Region: "eu",
+			InboundPort: 25000, AppAddress: "127.0.0.1", AppPort: 8080,
+			Upstreams: []Upstream{{Name: "db", LocalPort: 5432, Namespace: "default", Service: "db"}},
+		},
+	})
+	must.NoError(t, r.Start(context.Background()))
+	defer r.Stop()
+
+	eds := func() string {
+		b, err := os.ReadFile(filepath.Join(confDir, "eds-upstream_db.json"))
+		must.NoError(t, err)
+		return string(b)
+	}
+	waitForFile(t, confDir, "eds-upstream_db.json", "10.0.0.1")
+	must.StrNotContains(t, eds(), "10.0.1.1")
+
+	// the instance of the datacenter goes away: the other datacenter serves
+	servers.update(func() {
+		servers.regs["eu/default/db"] = servers.regs["eu/default/db"][1:]
+	})
+	waitForFile(t, confDir, "eds-upstream_db.json", "10.0.1.1")
+	must.StrNotContains(t, eds(), "10.0.0.1")
 }
 
 func TestWriter(t *testing.T) {
