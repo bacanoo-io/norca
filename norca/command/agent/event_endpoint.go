@@ -7,6 +7,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/docker/docker/pkg/ioutils"
@@ -98,6 +100,7 @@ func (s *HTTPServer) EventStream(resp http.ResponseWriter, req *http.Request) (i
 
 	// Create an output that gets flushed on every write
 	output := ioutils.NewWriteFlusher(resp)
+	rc := http.NewResponseController(resp)
 
 	// send request and decode events
 	errs, errCtx := errgroup.WithContext(ctx)
@@ -129,13 +132,11 @@ func (s *HTTPServer) EventStream(resp http.ResponseWriter, req *http.Request) (i
 				}
 			}
 
-			// Flush json entry to response
-			if _, err := io.Copy(output, bytes.NewReader(res.Event.Data)); err != nil {
+			// Flush json entry to response; each entry is its own line
+			// according to ndjson.org
+			if err := writeStreamedEvent(rc, output, res.Event.Data, eventStreamWriteTimeout); err != nil {
 				return CodedError(500, err.Error())
 			}
-			// Each entry is its own new line according to ndjson.org
-			// append new line to each entry
-			fmt.Fprint(output, "\n")
 		}
 	})
 
@@ -149,6 +150,25 @@ func (s *HTTPServer) EventStream(resp http.ResponseWriter, req *http.Request) (i
 	}
 
 	return nil, codedErr
+}
+
+// eventStreamWriteTimeout is how long one event may take to reach the client
+// of an event stream. A client that stops reading, but keeps its connection,
+// would otherwise block the handler for good, and its subscription would
+// keep every event published since in memory.
+const eventStreamWriteTimeout = 30 * time.Second
+
+// writeStreamedEvent writes one event and its line end to the client of an
+// event stream, within timeout.
+func writeStreamedEvent(rc *http.ResponseController, w io.Writer, data []byte, timeout time.Duration) error {
+	if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
+		return err
+	}
+	_, err := io.WriteString(w, "\n")
+	return err
 }
 
 func parseEventTopics(query url.Values) (map[structs.Topic][]string, error) {
