@@ -149,6 +149,8 @@ func (h *templateHook) Poststart(ctx context.Context, req *interfaces.TaskPostst
 		h.driverHandle = req.DriverExec
 		h.templateManager.SetDriverHandle(h.driverHandle)
 	} else {
+		// scripts waiting for the handle fail: there is none
+		h.templateManager.SetDriverHandle(nil)
 		for _, tmpl := range h.config.templates {
 			if tmpl.ChangeMode == structs.TemplateChangeModeScript {
 				return fmt.Errorf("template has change mode set to 'script' but the driver it uses does not provide exec capability")

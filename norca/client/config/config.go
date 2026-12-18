@@ -730,6 +730,27 @@ type RetryConfig struct {
 	MaxBackoffHCL string         `hcl:"max_backoff,optional" json:"-"`
 }
 
+// The retry settings of the template runner for Consul, Vault and Norca when
+// consul_retry, vault_retry or nomad_retry is not set: a finite number of
+// attempts with a capped exponential backoff (250ms, 500ms, ... up to 1m), so
+// a template whose source stays unreachable fails after about five minutes
+// and its task restarts under its restart policy, instead of waiting forever.
+const (
+	DefaultTemplateRetryAttempts   = 12
+	DefaultTemplateRetryBackoff    = 250 * time.Millisecond
+	DefaultTemplateRetryMaxBackoff = time.Minute
+)
+
+// DefaultTemplateRetryConfig returns the default retry settings of the
+// template runner.
+func DefaultTemplateRetryConfig() *RetryConfig {
+	return &RetryConfig{
+		Attempts:   pointer.Of(DefaultTemplateRetryAttempts),
+		Backoff:    pointer.Of(DefaultTemplateRetryBackoff),
+		MaxBackoff: pointer.Of(DefaultTemplateRetryMaxBackoff),
+	}
+}
+
 func (rc *RetryConfig) Copy() *RetryConfig {
 	if rc == nil {
 		return nil
@@ -903,15 +924,9 @@ func DefaultConfig() *Config {
 				Min: pointer.Of(5 * time.Second),
 				Max: pointer.Of(4 * time.Minute),
 			},
-			ConsulRetry: &RetryConfig{
-				Attempts: pointer.Of(0), // unlimited
-			},
-			VaultRetry: &RetryConfig{
-				Attempts: pointer.Of(0), // unlimited
-			},
-			NomadRetry: &RetryConfig{
-				Attempts: pointer.Of(0), // unlimited
-			},
+			ConsulRetry: DefaultTemplateRetryConfig(),
+			VaultRetry:  DefaultTemplateRetryConfig(),
+			NomadRetry:  DefaultTemplateRetryConfig(),
 		},
 		RPCHoldTimeout:     5 * time.Second,
 		CNIPath:            "/opt/cni/bin",

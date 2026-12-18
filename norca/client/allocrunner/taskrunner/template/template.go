@@ -72,6 +72,11 @@ type TaskTemplateManager struct {
 	handle     interfaces.ScriptExecutor
 	handleLock sync.Mutex
 
+	// handleSet is closed when the template hook sets the handle, or knows
+	// there is none: scripts wait for it (handleLock).
+	handleSet   chan struct{}
+	handleIsSet bool
+
 	// signals is a lookup map from the string representation of a signal to its
 	// actual signal
 	signals map[string]os.Signal
@@ -164,6 +169,7 @@ func NewTaskTemplateManager(config *TaskTemplateManagerConfig) (*TaskTemplateMan
 	tm := &TaskTemplateManager{
 		config:     config,
 		shutdownCh: make(chan struct{}),
+		handleSet:  make(chan struct{}),
 	}
 
 	// Parse the signals that we need
@@ -222,12 +228,31 @@ func (tm *TaskTemplateManager) Stop() {
 	}
 }
 
-// SetDriverHandle sets the executor
+// SetDriverHandle sets the executor; nil when the driver of the task cannot
+// execute commands.
 func (tm *TaskTemplateManager) SetDriverHandle(executor interfaces.ScriptExecutor) {
 	tm.handleLock.Lock()
 	defer tm.handleLock.Unlock()
 	tm.handle = executor
+	if !tm.handleIsSet {
+		tm.handleIsSet = true
+		close(tm.handleSet)
+	}
+}
 
+// driverHandle waits until the template hook has set the handle of the task
+// and returns it. After a client restart the templates render before the
+// task runner hands the hook the handle of the restored task. It reports
+// false when the manager stops first.
+func (tm *TaskTemplateManager) driverHandle() (interfaces.ScriptExecutor, bool) {
+	select {
+	case <-tm.handleSet:
+	case <-tm.shutdownCh:
+		return nil, false
+	}
+	tm.handleLock.Lock()
+	defer tm.handleLock.Unlock()
+	return tm.handle, true
 }
 
 // run is the long lived loop that handles errors and templates being rendered
@@ -248,7 +273,7 @@ func (tm *TaskTemplateManager) run() {
 	}
 
 	// Block till all the templates have been rendered
-	tm.handleFirstRender()
+	changedWhileRunning := tm.handleFirstRender()
 
 	// Detect if there was a shutdown.
 	select {
@@ -271,6 +296,13 @@ func (tm *TaskTemplateManager) run() {
 	// Unblock the task
 	close(tm.config.UnblockCh)
 
+	// A task that runs already (restored after a client restart) gets the
+	// change mode of the templates that changed. It runs after the unblock:
+	// a script needs the handle of the task, which comes after the prestart.
+	if changedWhileRunning {
+		tm.onTemplateRendered(make(map[string]time.Time, len(tm.config.Templates)), time.Time{})
+	}
+
 	// If all our templates are change mode no-op, then we can exit here
 	if tm.allTemplatesNoop() {
 		return
@@ -280,8 +312,9 @@ func (tm *TaskTemplateManager) run() {
 	tm.handleTemplateRerenders(time.Now())
 }
 
-// handleFirstRender blocks till all templates have been rendered
-func (tm *TaskTemplateManager) handleFirstRender() {
+// handleFirstRender blocks till all templates have been rendered. It reports
+// whether a template changed for a task that runs already.
+func (tm *TaskTemplateManager) handleFirstRender() (changedWhileRunning bool) {
 	// missingDependencies is the set of missing dependencies.
 	var missingDependencies map[string]struct{}
 
@@ -333,10 +366,7 @@ WAIT:
 
 			// if there's a driver handle then the task is already running and
 			// that changes how we want to behave on first render
-			if dirty && tm.config.Lifecycle.IsRunning() {
-				handledRenders := make(map[string]time.Time, len(tm.config.Templates))
-				tm.onTemplateRendered(handledRenders, time.Time{})
-			}
+			changedWhileRunning = dirty && tm.config.Lifecycle.IsRunning()
 
 			break WAIT
 		case <-tm.runner.RenderEventCh():
@@ -402,6 +432,8 @@ WAIT:
 			tm.config.Events.EmitEvent(structs.NewTaskEvent(consulTemplateSourceName).SetDisplayMessage(fmt.Sprintf("Missing: %s", missingStr)))
 		}
 	}
+
+	return changedWhileRunning
 }
 
 // handleTemplateRerenders is used to handle template render events after they
@@ -593,7 +625,11 @@ func (tm *TaskTemplateManager) handleScriptError(script *structs.ChangeScript, m
 func (tm *TaskTemplateManager) processScript(script *structs.ChangeScript, wg *sync.WaitGroup) {
 	defer wg.Done()
 
-	if tm.handle == nil {
+	handle, ok := tm.driverHandle()
+	if !ok {
+		return
+	}
+	if handle == nil {
 		failureMsg := fmt.Sprintf(
 			"Template failed to run script %v with arguments %v because task driver doesn't support the exec operation",
 			script.Command,
@@ -602,7 +638,7 @@ func (tm *TaskTemplateManager) processScript(script *structs.ChangeScript, wg *s
 		tm.handleScriptError(script, failureMsg)
 		return
 	}
-	_, exitCode, err := tm.handle.Exec(script.Timeout, script.Command, script.Args)
+	_, exitCode, err := handle.Exec(script.Timeout, script.Command, script.Args)
 	if err != nil {
 		failureMsg := fmt.Sprintf(
 			"Template failed to run script %v with arguments %v on change: %v Exit code: %v",
@@ -924,17 +960,10 @@ func newRunnerConfig(config *TaskTemplateManagerConfig,
 			}
 		}
 
-		// Set the user-specified Consul RetryConfig
-		if cc.TemplateConfig.ConsulRetry != nil {
-			var err error
-			err = cc.TemplateConfig.ConsulRetry.Validate()
-			if err != nil {
-				return nil, err
-			}
-			conf.Consul.Retry, err = cc.TemplateConfig.ConsulRetry.ToConsulTemplate()
-			if err != nil {
-				return nil, err
-			}
+		// Set the user-specified Consul RetryConfig, or the default one
+		var err error
+		if conf.Consul.Retry, err = templateRetry(cc.TemplateConfig.ConsulRetry); err != nil {
+			return nil, err
 		}
 	}
 
@@ -986,16 +1015,10 @@ func newRunnerConfig(config *TaskTemplateManagerConfig,
 			}
 		}
 
-		// Set the user-specified Vault RetryConfig
-		if cc.TemplateConfig.VaultRetry != nil {
-			var err error
-			if err = cc.TemplateConfig.VaultRetry.Validate(); err != nil {
-				return nil, err
-			}
-			conf.Vault.Retry, err = cc.TemplateConfig.VaultRetry.ToConsulTemplate()
-			if err != nil {
-				return nil, err
-			}
+		// Set the user-specified Vault RetryConfig, or the default one
+		var err error
+		if conf.Vault.Retry, err = templateRetry(cc.TemplateConfig.VaultRetry); err != nil {
+			return nil, err
 		}
 	}
 
@@ -1003,20 +1026,36 @@ func newRunnerConfig(config *TaskTemplateManagerConfig,
 	conf.Nomad.Namespace = &config.NomadNamespace
 	conf.Nomad.Transport.CustomDialer = cc.TemplateDialer
 	conf.Nomad.Token = &config.NomadToken
-	if cc.TemplateConfig != nil && cc.TemplateConfig.NomadRetry != nil {
-		// Set the user-specified Nomad RetryConfig
-		var err error
-		if err = cc.TemplateConfig.NomadRetry.Validate(); err != nil {
-			return nil, err
-		}
-		conf.Nomad.Retry, err = cc.TemplateConfig.NomadRetry.ToConsulTemplate()
-		if err != nil {
-			return nil, err
-		}
+	// Set the user-specified Nomad RetryConfig, or the default one
+	var err error
+	if conf.Nomad.Retry, err = templateRetry(nomadRetryOf(cc.TemplateConfig)); err != nil {
+		return nil, err
 	}
 
 	conf.Finalize()
 	return conf, nil
+}
+
+// nomadRetryOf returns the nomad_retry block of a client template config
+// that may be nil.
+func nomadRetryOf(tc *config.ClientTemplateConfig) *config.RetryConfig {
+	if tc == nil {
+		return nil
+	}
+	return tc.NomadRetry
+}
+
+// templateRetry returns the consul-template retry settings of a retry block
+// of the client template config, or the default ones when the block is not
+// set, so they do not depend on the defaults of consul-template.
+func templateRetry(rc *config.RetryConfig) (*ctconf.RetryConfig, error) {
+	if rc.IsEmpty() {
+		rc = config.DefaultTemplateRetryConfig()
+	}
+	if err := rc.Validate(); err != nil {
+		return nil, err
+	}
+	return rc.ToConsulTemplate()
 }
 
 // loadTemplateEnv loads task environment variables from all templates.

@@ -2224,6 +2224,53 @@ WAIT_LOOP:
 // TestTaskTemplateManager_ClientTemplateConfig_Set asserts that all client level
 // configuration is accurately mapped from the client to the TaskTemplateManager
 // and that any operator defined boundaries are enforced.
+// TestTaskTemplateManager_ClientTemplateConfig_DefaultRetry checks that a
+// client template config without retry blocks gets the bounded default retry
+// settings for Consul, Vault and Norca, and a set block is kept.
+func TestTaskTemplateManager_ClientTemplateConfig_DefaultRetry(t *testing.T) {
+	ci.Parallel(t)
+
+	clientConfig := config.DefaultConfig()
+	clientConfig.Node = mock.Node()
+	clientConfig.VaultConfig = &sconfig.VaultConfig{Enabled: pointer.Of(true)}
+	clientConfig.ConsulConfig = &sconfig.ConsulConfig{}
+	clientConfig.TemplateConfig = &config.ClientTemplateConfig{
+		VaultRetry: &config.RetryConfig{Attempts: pointer.Of(3)},
+	}
+
+	alloc := mock.Alloc()
+	ttmConfig := &TaskTemplateManagerConfig{
+		ClientConfig: clientConfig,
+		VaultToken:   "token",
+		EnvBuilder:   taskenv.NewBuilder(clientConfig.Node, alloc, alloc.Job.TaskGroups[0].Tasks[0], clientConfig.Region),
+	}
+	templateMapping, err := parseTemplateConfigs(ttmConfig)
+	must.NoError(t, err)
+	runnerConfig, err := newRunnerConfig(ttmConfig, templateMapping)
+	must.NoError(t, err)
+
+	for name, retry := range map[string]*templateconfig.RetryConfig{
+		"consul": runnerConfig.Consul.Retry,
+		"nomad":  runnerConfig.Nomad.Retry,
+	} {
+		must.Eq(t, config.DefaultTemplateRetryAttempts, *retry.Attempts, must.Sprint(name))
+		must.Eq(t, config.DefaultTemplateRetryBackoff, *retry.Backoff, must.Sprint(name))
+		must.Eq(t, config.DefaultTemplateRetryMaxBackoff, *retry.MaxBackoff, must.Sprint(name))
+		must.True(t, *retry.Enabled, must.Sprint(name))
+	}
+	must.Eq(t, 3, *runnerConfig.Vault.Retry.Attempts)
+
+	// the defaults of the client config are bounded too
+	for _, rc := range []*config.RetryConfig{
+		config.DefaultConfig().TemplateConfig.ConsulRetry,
+		config.DefaultConfig().TemplateConfig.VaultRetry,
+		config.DefaultConfig().TemplateConfig.NomadRetry,
+	} {
+		must.Positive(t, *rc.Attempts)
+		must.Positive(t, *rc.MaxBackoff)
+	}
+}
+
 func TestTaskTemplateManager_ClientTemplateConfig_Set(t *testing.T) {
 	ci.Parallel(t)
 
@@ -2607,6 +2654,57 @@ func TestTaskTemplateManager_writeToFile(t *testing.T) {
 	r, err = os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(r))
+}
+
+// TestTaskTemplateManager_ScriptAfterClientRestart checks that a template
+// with change mode script, changed while the client was down, runs its
+// script on the task that runs already once the template hook has the handle
+// of the task, rather than failing for want of it during the first render.
+func TestTaskTemplateManager_ScriptAfterClientRestart(t *testing.T) {
+	ci.Parallel(t)
+
+	tmpl := &structs.Template{
+		EmbeddedTmpl: "new content",
+		DestPath:     "local/app.conf",
+		ChangeMode:   structs.TemplateChangeModeScript,
+		ChangeScript: &structs.ChangeScript{
+			Command:     "/bin/reload",
+			Timeout:     5 * time.Second,
+			FailOnError: true,
+		},
+	}
+	harness := newTestHarness(t, []*structs.Template{tmpl}, false, false)
+	harness.mockHooks.hasHandle = true // the restored task runs
+	dest := filepath.Join(harness.taskDir, "local", "app.conf")
+	must.NoError(t, os.MkdirAll(filepath.Dir(dest), 0o755))
+	must.NoError(t, os.WriteFile(dest, []byte("old content"), 0o644))
+
+	harness.start(t)
+	defer harness.stop()
+
+	select {
+	case <-harness.mockHooks.UnblockCh:
+	case <-time.After(time.Duration(5*testutil.TestMultiplier()) * time.Second):
+		t.Fatal("task unblock should have been called")
+	}
+
+	// the poststart of the template hook
+	harness.manager.SetDriverHandle(&mockExecutor{})
+
+	timeout := time.After(time.Duration(5*testutil.TestMultiplier()) * time.Second)
+	for {
+		select {
+		case ev := <-harness.mockHooks.EmitEventCh:
+			must.StrNotContains(t, ev.DisplayMessage, "doesn't support the exec operation")
+			if strings.Contains(ev.DisplayMessage, "successfully ran script") {
+				return
+			}
+		case <-harness.mockHooks.KillCh:
+			t.Fatal("the task was killed")
+		case <-timeout:
+			t.Fatal("the script did not run")
+		}
+	}
 }
 
 // TestTaskTemplateManager_SignalDuringRestart checks that a template
