@@ -4,7 +4,9 @@
 package paginator
 
 import (
+	"cmp"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +15,14 @@ import (
 type Tokenizer interface {
 	// GetToken returns the pagination token for the given element.
 	GetToken(interface{}) string
+}
+
+// TokenComparer is implemented by a Tokenizer whose tokens do not sort as
+// strings in the order of their elements.
+type TokenComparer interface {
+	// CompareTokens returns -1, 0 or +1 as token a orders before, with or
+	// after token b.
+	CompareTokens(a, b string) int
 }
 
 // IDGetter is the interface that must be implemented by structs that need to
@@ -106,4 +116,24 @@ func (it StructsTokenizer) GetToken(raw interface{}) string {
 	// `a-b` and job `c` into the same token `a-b-c`, since `-` is an allowed
 	// character in namespace.
 	return strings.Join(parts, ".")
+}
+
+// CompareTokens orders tokens with a create index by its number: as strings
+// "10.x" sorts before "9.y", and a page that started at index 10 or later
+// returned the elements of index 9 and less a second time.
+func (it StructsTokenizer) CompareTokens(a, b string) int {
+	if !it.opts.WithCreateIndex {
+		return strings.Compare(a, b)
+	}
+	aIndex, aRest, _ := strings.Cut(a, ".")
+	bIndex, bRest, _ := strings.Cut(b, ".")
+	aNum, aErr := strconv.ParseUint(aIndex, 10, 64)
+	bNum, bErr := strconv.ParseUint(bIndex, 10, 64)
+	if aErr != nil || bErr != nil {
+		return strings.Compare(a, b)
+	}
+	if c := cmp.Compare(aNum, bNum); c != 0 {
+		return c
+	}
+	return strings.Compare(aRest, bRest)
 }

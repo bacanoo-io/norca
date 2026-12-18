@@ -347,6 +347,13 @@ func TestTask_Canonicalize_TaskLifecycle(t *testing.T) {
 			},
 			expected: nil,
 		},
+		{
+			name: "sidecar without a hook stays for validation",
+			task: &Task{
+				Lifecycle: &TaskLifecycle{Sidecar: true},
+			},
+			expected: &TaskLifecycle{Sidecar: true},
+		},
 	}
 
 	for _, tc := range testCases {

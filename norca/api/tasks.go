@@ -706,8 +706,11 @@ type TaskLifecycle struct {
 }
 
 // Determine if lifecycle has user-input values
+// Empty reports whether the lifecycle block sets nothing. A block that sets
+// sidecar but no hook is not empty: it stays, so that the server refuses it
+// for its missing hook, rather than run the task as a main task.
 func (l *TaskLifecycle) Empty() bool {
-	return l == nil || (l.Hook == "")
+	return l == nil || (l.Hook == "" && !l.Sidecar)
 }
 
 // Task is a single process in a task group.

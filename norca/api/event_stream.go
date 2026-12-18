@@ -305,6 +305,11 @@ func (e *EventStream) stream(ctx context.Context, topics map[Topic][]string, ind
 				return
 			case eventsCh <- &events:
 			}
+			// A failed decode ends the stream: the body is broken or at its
+			// end, and every later decode would fail the same way.
+			if events.Err != nil {
+				return
+			}
 		}
 	}()
 

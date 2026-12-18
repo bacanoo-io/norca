@@ -6,6 +6,7 @@ package agent
 
 import (
 	"archive/tar"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/golang/snappy"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -1124,4 +1126,36 @@ func TestHTTP_ReadWsHandshake(t *testing.T) {
 			require.Equal(t, c.handshake, called)
 		})
 	}
+}
+
+// TestHTTP_ClientAlloc_UnknownNode asserts that the client endpoints of an
+// allocation whose node is gone answer 404.
+func TestHTTP_ClientAlloc_UnknownNode(t *testing.T) {
+	ci.Parallel(t)
+
+	httpTest(t, nil, func(s *TestAgent) {
+		c := s.client
+		s.client = nil
+		defer func() { s.client = c }()
+
+		alloc := mock.Alloc()
+		alloc.NodeID = uuid.Generate() // no such node
+		state := s.server.State()
+		must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 998, nil, alloc.Job))
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 999, []*structs.Allocation{alloc}))
+
+		for _, path := range []string{"stats", "restart", "signal", "gc"} {
+			method, body := http.MethodPost, strings.NewReader(`{"Signal":"SIGHUP"}`)
+			if path == "stats" || path == "gc" {
+				method, body = http.MethodGet, strings.NewReader("")
+			}
+			req, err := http.NewRequest(method, fmt.Sprintf("/v1/client/allocation/%s/%s", alloc.ID, path), body)
+			must.NoError(t, err)
+			_, err = s.Server.ClientAllocRequest(httptest.NewRecorder(), req)
+			must.Error(t, err)
+			var coded HTTPCodedError
+			must.True(t, errors.As(err, &coded), must.Sprintf("%s: %v is not coded", path, err))
+			must.Eq(t, http.StatusNotFound, coded.Code(), must.Sprintf("%s: %v", path, err))
+		}
+	})
 }

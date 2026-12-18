@@ -7,6 +7,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -86,7 +87,7 @@ func (s *HTTPServer) DirectoryListRequest(resp http.ResponseWriter, req *http.Re
 	}
 
 	if rpcErr != nil {
-		if structs.IsErrNoNodeConn(rpcErr) || structs.IsErrUnknownAllocation(rpcErr) || structs.IsErrNoSuchFileOrDirectory(rpcErr) {
+		if clientAllocRPCNotFound(rpcErr) || structs.IsErrNoSuchFileOrDirectory(rpcErr) {
 			rpcErr = CodedError(404, rpcErr.Error())
 		}
 
@@ -128,7 +129,7 @@ func (s *HTTPServer) FileStatRequest(resp http.ResponseWriter, req *http.Request
 	}
 
 	if rpcErr != nil {
-		if structs.IsErrNoNodeConn(rpcErr) || structs.IsErrUnknownAllocation(rpcErr) || structs.IsErrNoSuchFileOrDirectory(rpcErr) {
+		if clientAllocRPCNotFound(rpcErr) || structs.IsErrNoSuchFileOrDirectory(rpcErr) {
 			rpcErr = CodedError(404, rpcErr.Error())
 		}
 
@@ -355,6 +356,17 @@ func (s *HTTPServer) Logs(resp http.ResponseWriter, req *http.Request) (interfac
 // fsStreamImpl is used to make a streaming filesystem call that serializes the
 // args and then expects a stream of StreamErrWrapper results where the payload
 // is copied to the response body.
+// streamErrCoded returns the HTTP error for the error a stream ended with.
+// An error without a code gets the code an RPC error with its message gets,
+// as a refused permission 403: it was answered 500.
+func streamErrCoded(err *cstructs.RpcError) HTTPCodedError {
+	if err.Code != nil {
+		return CodedError(int(*err.Code), err.Error())
+	}
+	code, msg := errCodeFromHandler(errors.New(err.Error()))
+	return CodedError(code, msg)
+}
+
 func (s *HTTPServer) fsStreamImpl(resp http.ResponseWriter,
 	req *http.Request, method string, args interface{}, allocID string) (interface{}, error) {
 
@@ -416,12 +428,7 @@ func (s *HTTPServer) fsStreamImpl(resp http.ResponseWriter,
 			decoder.Reset(httpPipe)
 
 			if err := res.Error; err != nil {
-				code := 500
-				if err.Code != nil {
-					code = int(*err.Code)
-				}
-
-				errCh <- CodedError(code, err.Error())
+				errCh <- streamErrCoded(err)
 				return
 			}
 

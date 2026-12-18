@@ -7,6 +7,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -342,4 +344,37 @@ func TestEventStream_PayloadValueHelpers(t *testing.T) {
 			tc.expectFn(t, out)
 		})
 	}
+}
+
+// TestEvent_Stream_EndsAfterError asserts that the channel of a stream is
+// closed after the error that ends its body, instead of repeating the error.
+func TestEvent_Stream_EndsAfterError(t *testing.T) {
+	testutil.Parallel(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"Index":5,"Events":[{"Topic":"Job","Type":"JobRegistered","Index":5}]}` + "\n"))
+	}))
+	defer srv.Close()
+
+	conf := DefaultConfig()
+	conf.Address = srv.URL
+	c, err := NewClient(conf)
+	must.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ch, err := c.EventStream().Stream(ctx, map[Topic][]string{TopicJob: {"*"}}, 0, nil)
+	must.NoError(t, err)
+
+	var received, errs int
+	for events := range ch {
+		if events.Err != nil {
+			errs++
+			continue
+		}
+		received++
+	}
+	must.NoError(t, ctx.Err(), must.Sprint("the channel was not closed after the error"))
+	must.Eq(t, 1, received)
+	must.Eq(t, 1, errs)
 }

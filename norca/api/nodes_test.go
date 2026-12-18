@@ -6,6 +6,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"testing"
@@ -620,4 +621,25 @@ func TestNodeStatValueFormatting(t *testing.T) {
 			must.Eq(t, c.expected, formatted)
 		})
 	}
+}
+
+// TestHostStats_AllocDirStats asserts that the usage of the disk of the
+// allocation directories, which the client reports, is kept when its host
+// statistics are decoded.
+func TestHostStats_AllocDirStats(t *testing.T) {
+	testutil.Parallel(t)
+
+	in := `{"DiskStats":[],"AllocDirStats":{"Device":"/dev/sda1","Mountpoint":"/opt/norca","Size":100,"Used":40,"Available":60,"UsedPercent":40}}`
+	var stats HostStats
+	must.NoError(t, json.Unmarshal([]byte(in), &stats))
+
+	out, err := json.Marshal(&stats)
+	must.NoError(t, err)
+	var got map[string]any
+	must.NoError(t, json.Unmarshal(out, &got))
+	must.MapContainsKey(t, got, "AllocDirStats")
+	must.Eq(t, map[string]any{
+		"Device": "/dev/sda1", "Mountpoint": "/opt/norca", "Size": 100.0, "Used": 40.0,
+		"Available": 60.0, "UsedPercent": 40.0, "InodesUsedPercent": 0.0,
+	}, got["AllocDirStats"].(map[string]any))
 }

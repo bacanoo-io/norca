@@ -543,6 +543,18 @@ func (c *Client) GetNodeClientWithTimeout(
 // largely used to mock the lookup in tests.
 type nodeLookup func(nodeID string, q *QueryOptions) (*Node, *QueryMeta, error)
 
+// agentRegion returns the region of the agent the client talks to, for a
+// client configured without a region. The region names the TLS certificate
+// of the nodes: assuming GlobalRegion failed every direct connection to a
+// node of another region. GlobalRegion stays the answer when the agent
+// cannot be asked, as a token without agent:read cannot.
+func (c *Client) agentRegion() string {
+	if region, err := c.Agent().Region(); err == nil && region != "" {
+		return region
+	}
+	return GlobalRegion
+}
+
 // getNodeClientImpl is the implementation of creating a API client for
 // contacting a node. It takes a function to lookup the node such that it can be
 // mocked during tests.
@@ -567,8 +579,7 @@ func (c *Client) getNodeClientImpl(nodeID string, timeout time.Duration, q *Quer
 		// If the client is configured for a particular region use that
 		region = c.config.Region
 	default:
-		// No region information is given so use GlobalRegion as the default.
-		region = GlobalRegion
+		region = c.agentRegion()
 	}
 
 	// Get an API client for the node

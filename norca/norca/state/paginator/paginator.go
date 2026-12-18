@@ -6,6 +6,7 @@ package paginator
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-bexpr"
@@ -103,9 +104,9 @@ func (p *Paginator) next() (interface{}, paginatorState) {
 	var passedToken bool
 
 	if p.reverse {
-		passedToken = token > p.seekingToken
+		passedToken = p.compareTokens(token, p.seekingToken) > 0
 	} else {
-		passedToken = token < p.seekingToken
+		passedToken = p.compareTokens(token, p.seekingToken) < 0
 	}
 
 	if !p.nextTokenFound && passedToken {
@@ -133,6 +134,15 @@ func (p *Paginator) next() (interface{}, paginatorState) {
 	}
 
 	return raw, paginatorInclude
+}
+
+// compareTokens orders two tokens the way the iterator orders their
+// elements: by the tokenizer when it knows the order, as strings otherwise.
+func (p *Paginator) compareTokens(a, b string) int {
+	if c, ok := p.tokenizer.(TokenComparer); ok {
+		return c.CompareTokens(a, b)
+	}
+	return strings.Compare(a, b)
 }
 
 type paginatorState int

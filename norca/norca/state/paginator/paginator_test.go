@@ -6,10 +6,13 @@ package paginator
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -147,4 +150,55 @@ type testTokenizer struct{}
 
 func (t testTokenizer) GetToken(raw interface{}) string {
 	return raw.(*mockObject).id
+}
+
+type indexedObject struct {
+	id          string
+	createIndex uint64
+}
+
+func (o *indexedObject) GetID() string          { return o.id }
+func (o *indexedObject) GetCreateIndex() uint64 { return o.createIndex }
+
+type sliceIterator struct{ items []interface{} }
+
+func (s *sliceIterator) Next() interface{} {
+	if len(s.items) == 0 {
+		return nil
+	}
+	next := s.items[0]
+	s.items = s.items[1:]
+	return next
+}
+
+// TestPaginator_CreateIndexTokens asserts that paging through elements
+// ordered by create index returns each element once, also where the create
+// index gains a digit.
+func TestPaginator_CreateIndexTokens(t *testing.T) {
+	ci.Parallel(t)
+
+	var all []interface{}
+	for i := uint64(7); i <= 12; i++ {
+		all = append(all, &indexedObject{id: fmt.Sprintf("id-%d", i), createIndex: i})
+	}
+	tokenizer := NewStructsTokenizer(nil, StructsTokenizerOptions{WithCreateIndex: true, WithID: true})
+
+	var seen []string
+	token := ""
+	for page := 0; page < 10; page++ {
+		iter := &sliceIterator{items: slices.Clone(all)}
+		p, err := NewPaginator(iter, tokenizer, nil,
+			structs.QueryOptions{PerPage: 2, NextToken: token},
+			func(raw interface{}) error {
+				seen = append(seen, raw.(*indexedObject).id)
+				return nil
+			})
+		must.NoError(t, err)
+		token, err = p.Page()
+		must.NoError(t, err)
+		if token == "" {
+			break
+		}
+	}
+	must.Eq(t, []string{"id-7", "id-8", "id-9", "id-10", "id-11", "id-12"}, seen)
 }

@@ -6,6 +6,7 @@ package agent
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,10 +17,12 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -637,4 +640,19 @@ func TestHTTP_FS_Logs_PropagatesErrors(t *testing.T) {
 		_, ok := err.(HTTPCodedError)
 		require.Truef(t, ok, "expected a coded error but found: %#+v", err)
 	})
+}
+
+// TestStreamErrCoded asserts that a stream that ends refused for want of
+// permission answers 403, and that an error with a code keeps it.
+func TestStreamErrCoded(t *testing.T) {
+	ci.Parallel(t)
+
+	denied := streamErrCoded(cstructs.NewRpcError(structs.ErrPermissionDenied, nil))
+	must.Eq(t, http.StatusForbidden, denied.Code())
+
+	notFound := streamErrCoded(cstructs.NewRpcError(errors.New("no such file"), pointer.Of(int64(404))))
+	must.Eq(t, http.StatusNotFound, notFound.Code())
+
+	other := streamErrCoded(cstructs.NewRpcError(errors.New("boom"), nil))
+	must.Eq(t, http.StatusInternalServerError, other.Code())
 }

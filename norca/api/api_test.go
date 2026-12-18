@@ -606,3 +606,31 @@ func TestClient_autoUnzip(t *testing.T) {
 		Body:   io.NopCloser(&b),
 	}, nil)
 }
+
+// TestClient_getNodeClientImpl_AgentRegion asserts that a client configured
+// without a region connects to a node with the region of its agent.
+func TestClient_getNodeClientImpl_AgentRegion(t *testing.T) {
+	testutil.Parallel(t)
+
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/agent/self" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"config":{"Region":"eu"},"member":{"Name":"server-1"}}`))
+	}))
+	defer agent.Close()
+
+	conf := DefaultConfig()
+	conf.Address = agent.URL
+	client, err := NewClient(conf)
+	must.NoError(t, err)
+
+	tlsNode := func(string, *QueryOptions) (*Node, *QueryMeta, error) {
+		return &Node{ID: "testID", HTTPAddr: "127.0.0.1:4646", TLSEnabled: true}, nil, nil
+	}
+	nodeClient, err := client.getNodeClientImpl("testID", -1, &QueryOptions{}, tlsNode)
+	must.NoError(t, err)
+	must.Eq(t, "eu", nodeClient.config.Region)
+	must.Eq(t, "client.eu.norca", nodeClient.config.TLSConfig.TLSServerName)
+}
