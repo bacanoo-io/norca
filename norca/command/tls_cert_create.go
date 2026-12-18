@@ -318,12 +318,14 @@ func recordPreparation(certType string, regionName string, domain string, dnsNam
 	regionUrl = fmt.Sprintf("%s.%s.norca", certType, regionName)
 	name = fmt.Sprintf("%s.%s.%s", certType, regionName, domain)
 
+	// A certificate names its own region only: a name in the global region
+	// would let it act as a server or client of that region as well.
 	if regionName != "global" && domain != "norca" {
-		dnsNames = append(dnsNames, name, regionUrl, fmt.Sprintf("%s.global.norca", certType), "localhost")
+		dnsNames = append(dnsNames, name, regionUrl, "localhost")
 	}
 
 	if regionName != "global" && domain == "norca" {
-		dnsNames = append(dnsNames, regionUrl, fmt.Sprintf("%s.global.norca", certType), "localhost")
+		dnsNames = append(dnsNames, regionUrl, "localhost")
 	}
 
 	if regionName == "global" && domain != "norca" {

@@ -289,10 +289,10 @@ func (c *JobRestartCommand) Run(args []string) int {
 
 	// Verify job type can be rescheduled.
 	if c.reschedule {
-		switch *job.Type {
+		switch jobType := restartJobType(job); jobType {
 		case api.JobTypeBatch, api.JobTypeService, api.JobTypeSystem:
 		default:
-			c.Ui.Error(fmt.Sprintf("Jobs of type %q are not allowed to be rescheduled.", *job.Type))
+			c.Ui.Error(fmt.Sprintf("Jobs of type %q are not allowed to be rescheduled.", jobType))
 			return 1
 		}
 	}
@@ -906,6 +906,17 @@ func (c *JobRestartCommand) restartAlloc(alloc AllocationListStubWithJob) error 
 	return restarts.Wait().ErrorOrNil()
 }
 
+// restartJobType is the type of a job as the server sent it, or "" when the
+// job or its type is missing from the answer (a job version that was
+// garbage collected, or an older server), so that the command reports such a
+// job instead of dereferencing nil.
+func restartJobType(job *api.Job) string {
+	if job == nil || job.Type == nil {
+		return ""
+	}
+	return *job.Type
+}
+
 // stopAlloc stops an allocation and blocks until the replacement allocation is
 // running.
 func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
@@ -935,7 +946,7 @@ func (c *JobRestartCommand) stopAlloc(alloc AllocationListStubWithJob) error {
 
 	// Allocations for system jobs do not get replaced by the scheduler after
 	// being stopped, so an eval is needed to trigger the reconciler.
-	if *alloc.Job.Type == api.JobTypeSystem {
+	if restartJobType(alloc.Job) == api.JobTypeSystem {
 		opts := api.EvalOptions{
 			ForceReschedule: true,
 		}

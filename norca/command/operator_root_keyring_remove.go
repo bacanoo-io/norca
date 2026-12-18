@@ -75,6 +75,16 @@ func (c *OperatorRootKeyringRemoveCommand) Run(args []string) int {
 		c.Ui.Error(fmt.Sprintf("Error creating norca cli client: %s", err))
 		return 1
 	}
+	keys, _, err := client.Keyring().List(nil)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("error: %s", err))
+		return 1
+	}
+	removeKey, err = matchRootKeyID(keys, removeKey)
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("error: %s", err))
+		return 1
+	}
 	_, err = client.Keyring().Delete(&api.KeyringDeleteOptions{
 		KeyID: removeKey,
 	}, nil)
@@ -84,4 +94,30 @@ func (c *OperatorRootKeyringRemoveCommand) Run(args []string) int {
 	}
 	c.Ui.Output(fmt.Sprintf("Removed encryption key %s", removeKey))
 	return 0
+}
+
+// matchRootKeyID returns the ID of the one key whose ID is id or starts with
+// it, so that the short IDs that "operator root keyring list" shows can be
+// used. A prefix that fits several keys is refused with their IDs.
+func matchRootKeyID(keys []*api.RootKeyMeta, id string) (string, error) {
+	var found []string
+	for _, key := range keys {
+		if key == nil {
+			continue
+		}
+		if key.KeyID == id {
+			return id, nil
+		}
+		if strings.HasPrefix(key.KeyID, id) {
+			found = append(found, key.KeyID)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return "", fmt.Errorf("no key with ID or prefix %q", id)
+	case 1:
+		return found[0], nil
+	default:
+		return "", fmt.Errorf("key ID prefix %q matches several keys: %s", id, strings.Join(found, ", "))
+	}
 }

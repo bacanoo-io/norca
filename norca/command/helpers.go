@@ -665,6 +665,31 @@ func mergeAutocompleteFlags(flags ...complete.Flags) complete.Flags {
 // sanitizeUUIDPrefix is used to sanitize a UUID prefix. The returned result
 // will be a truncated version of the prefix if the prefix would not be
 // queryable.
+// pickPrefixMatch returns the index of the one item a prefix search for id
+// stands for: the item whose ID is id, or the only item found. It returns -1
+// when the search found several items and none, or more than one (in other
+// namespaces), has exactly that ID. The API sorts lists by create index, so
+// the exact match is not always the first item.
+func pickPrefixMatch[T any](items []T, id string, idOf func(T) string) int {
+	exact := -1
+	for i, item := range items {
+		if idOf(item) != id {
+			continue
+		}
+		if exact != -1 {
+			return -1
+		}
+		exact = i
+	}
+	if exact != -1 {
+		return exact
+	}
+	if len(items) == 1 {
+		return 0
+	}
+	return -1
+}
+
 func sanitizeUUIDPrefix(prefix string) string {
 	hyphens := strings.Count(prefix, "-")
 	length := len(prefix) - hyphens

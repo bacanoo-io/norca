@@ -67,6 +67,19 @@ func TestCACreateCommand(t *testing.T) {
 				require.Contains(t, cert.Issuer.CommonName, "CustomCA")
 			},
 		},
+		{"ca custom domain with the default subject",
+			[]string{
+				"-name-constraint=true",
+				"-domain=foo",
+			},
+			"foo-agent-ca.pem",
+			"foo-agent-ca-key.pem",
+			func(t *testing.T, cert *x509.Certificate) {
+				require.True(t, cert.PermittedDNSDomainsCritical)
+				require.ElementsMatch(t, cert.PermittedDNSDomains, []string{"norca", "foo", "localhost"})
+				require.Contains(t, cert.Subject.CommonName, "Norca Agent CA")
+			},
+		},
 		{"ca custom date",
 			[]string{
 				"-days=365",

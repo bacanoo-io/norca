@@ -1080,3 +1080,9 @@ func TestDebug_EventStream(t *testing.T) {
 
 	// TODO dmay: verify evenstream.json output file contains expected content
 }
+
+func TestDebug_operatorDebugRegion(t *testing.T) {
+	t.Setenv("NORCA_REGION", "west")
+	require.Equal(t, "west", operatorDebugRegion(""))
+	require.Equal(t, "east", operatorDebugRegion("east"))
+}

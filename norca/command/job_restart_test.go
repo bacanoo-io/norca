@@ -1806,3 +1806,11 @@ func getRestartBatches(allocs []*api.Allocation, groups []string, task string) [
 
 	return batches
 }
+
+func TestJobRestartCommand_restartJobType(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, "", restartJobType(nil))
+	must.Eq(t, "", restartJobType(&api.Job{}))
+	must.Eq(t, api.JobTypeSystem, restartJobType(&api.Job{Type: pointer.Of(api.JobTypeSystem)}))
+}

@@ -5,13 +5,16 @@
 package command
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,4 +63,15 @@ func TestCSIVolumeStatusCommand_AutocompleteArgs(t *testing.T) {
 	res := predictor.Predict(args)
 	require.Equal(t, 1, len(res))
 	require.Equal(t, vol.ID, res[0])
+}
+
+// TestCSIVolumeStatusCommand_formatBasic_Namespace asserts that the volume
+// status lists the namespace of the volume once.
+func TestCSIVolumeStatusCommand_formatBasic_Namespace(t *testing.T) {
+	ci.Parallel(t)
+
+	cmd := &VolumeStatusCommand{Meta: Meta{Ui: cli.NewMockUi()}, short: true}
+	out, err := cmd.formatBasic(&api.CSIVolume{ID: "vol", Namespace: "prod"})
+	must.NoError(t, err)
+	must.Eq(t, 1, strings.Count(out, "Namespace"))
 }

@@ -52,18 +52,17 @@ func (c *PluginStatusCommand) csiStatus(client *api.Client, id string) int {
 		c.Ui.Error(fmt.Sprintf("No plugins(s) with prefix or ID %q found", id))
 		return 1
 	}
-	if len(plugs) > 1 {
-		if id != plugs[0].ID {
-			out, err := c.csiFormatPlugins(plugs)
-			if err != nil {
-				c.Ui.Error(fmt.Sprintf("Error formatting: %s", err))
-				return 1
-			}
-			c.Ui.Error(fmt.Sprintf("Prefix matched multiple plugins\n\n%s", out))
+	match := pickPrefixMatch(plugs, id, func(p *api.CSIPluginListStub) string { return p.ID })
+	if match == -1 {
+		out, err := c.csiFormatPlugins(plugs)
+		if err != nil {
+			c.Ui.Error(fmt.Sprintf("Error formatting: %s", err))
 			return 1
 		}
+		c.Ui.Error(fmt.Sprintf("Prefix matched multiple plugins\n\n%s", out))
+		return 1
 	}
-	id = plugs[0].ID
+	id = plugs[match].ID
 
 	// Lookup matched a single plugin
 	plug, _, err := client.CSIPlugins().Info(id, nil)
@@ -167,48 +166,46 @@ func (c *PluginStatusCommand) csiFormatPlugin(plug *api.CSIPlugin) (string, erro
 	return strings.Join(full, "\n"), nil
 }
 
+// csiCapability is one capability a CSI plugin may report, and whether it
+// does.
+type csiCapability struct {
+	has  bool
+	name string
+}
+
+// supportedCSICapabilities returns the names of the capabilities a plugin
+// reports, and only those: each one is checked on its own.
+func supportedCSICapabilities(caps []csiCapability) []string {
+	names := []string{}
+	for _, cap := range caps {
+		if cap.has {
+			names = append(names, cap.name)
+		}
+	}
+	return names
+}
+
 func (c *PluginStatusCommand) formatControllerCaps(controllers map[string]*api.CSIInfo) string {
 	caps := []string{}
 	for _, controller := range controllers {
-		switch info := controller.ControllerInfo; {
-		case info.SupportsCreateDelete:
-			caps = append(caps, "CREATE_DELETE_VOLUME")
-			fallthrough
-		case info.SupportsAttachDetach:
-			caps = append(caps, "CONTROLLER_ATTACH_DETACH")
-			fallthrough
-		case info.SupportsListVolumes:
-			caps = append(caps, "LIST_VOLUMES")
-			fallthrough
-		case info.SupportsGetCapacity:
-			caps = append(caps, "GET_CAPACITY")
-			fallthrough
-		case info.SupportsCreateDeleteSnapshot:
-			caps = append(caps, "CREATE_DELETE_SNAPSHOT")
-			fallthrough
-		case info.SupportsListSnapshots:
-			caps = append(caps, "LIST_SNAPSHOTS")
-			fallthrough
-		case info.SupportsClone:
-			caps = append(caps, "CLONE_VOLUME")
-			fallthrough
-		case info.SupportsReadOnlyAttach:
-			caps = append(caps, "ATTACH_READONLY")
-			fallthrough
-		case info.SupportsExpand:
-			caps = append(caps, "EXPAND_VOLUME")
-			fallthrough
-		case info.SupportsListVolumesAttachedNodes:
-			caps = append(caps, "LIST_VOLUMES_PUBLISHED_NODES")
-			fallthrough
-		case info.SupportsCondition:
-			caps = append(caps, "VOLUME_CONDITION")
-			fallthrough
-		case info.SupportsGet:
-			caps = append(caps, "GET_VOLUME")
-			fallthrough
-		default:
+		info := controller.ControllerInfo
+		if info == nil {
+			continue
 		}
+		caps = supportedCSICapabilities([]csiCapability{
+			{info.SupportsCreateDelete, "CREATE_DELETE_VOLUME"},
+			{info.SupportsAttachDetach, "CONTROLLER_ATTACH_DETACH"},
+			{info.SupportsListVolumes, "LIST_VOLUMES"},
+			{info.SupportsGetCapacity, "GET_CAPACITY"},
+			{info.SupportsCreateDeleteSnapshot, "CREATE_DELETE_SNAPSHOT"},
+			{info.SupportsListSnapshots, "LIST_SNAPSHOTS"},
+			{info.SupportsClone, "CLONE_VOLUME"},
+			{info.SupportsReadOnlyAttach, "ATTACH_READONLY"},
+			{info.SupportsExpand, "EXPAND_VOLUME"},
+			{info.SupportsListVolumesAttachedNodes, "LIST_VOLUMES_PUBLISHED_NODES"},
+			{info.SupportsCondition, "VOLUME_CONDITION"},
+			{info.SupportsGet, "GET_VOLUME"},
+		})
 		break
 	}
 
@@ -223,24 +220,17 @@ func (c *PluginStatusCommand) formatControllerCaps(controllers map[string]*api.C
 func (c *PluginStatusCommand) formatNodeCaps(nodes map[string]*api.CSIInfo) string {
 	caps := []string{}
 	for _, node := range nodes {
-		if node.RequiresTopologies {
-			caps = append(caps, "VOLUME_ACCESSIBILITY_CONSTRAINTS")
+		info := node.NodeInfo
+		if info == nil {
+			continue
 		}
-		switch info := node.NodeInfo; {
-		case info.RequiresNodeStageVolume:
-			caps = append(caps, "STAGE_UNSTAGE_VOLUME")
-			fallthrough
-		case info.SupportsStats:
-			caps = append(caps, "GET_VOLUME_STATS")
-			fallthrough
-		case info.SupportsExpand:
-			caps = append(caps, "EXPAND_VOLUME")
-			fallthrough
-		case info.SupportsCondition:
-			caps = append(caps, "VOLUME_CONDITION")
-			fallthrough
-		default:
-		}
+		caps = supportedCSICapabilities([]csiCapability{
+			{node.RequiresTopologies, "VOLUME_ACCESSIBILITY_CONSTRAINTS"},
+			{info.RequiresNodeStageVolume, "STAGE_UNSTAGE_VOLUME"},
+			{info.SupportsStats, "GET_VOLUME_STATS"},
+			{info.SupportsExpand, "EXPAND_VOLUME"},
+			{info.SupportsCondition, "VOLUME_CONDITION"},
+		})
 		break
 	}
 

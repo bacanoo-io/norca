@@ -734,3 +734,31 @@ func Test_extractJobSpecEnvVars(t *testing.T) {
 		}, result)
 	})
 }
+
+func Test_pickPrefixMatch(t *testing.T) {
+	ci.Parallel(t)
+
+	type item struct{ id, ns string }
+	idOf := func(i item) string { return i.id }
+
+	cases := []struct {
+		name  string
+		items []item
+		id    string
+		want  int
+	}{
+		{name: "exact match listed after a longer ID",
+			items: []item{{id: "plugin-foo"}, {id: "plugin"}}, id: "plugin", want: 1},
+		{name: "only prefix match", items: []item{{id: "plugin-foo"}}, id: "plu", want: 0},
+		{name: "several prefix matches",
+			items: []item{{id: "plugin-foo"}, {id: "plugin-bar"}}, id: "plugin", want: -1},
+		{name: "same ID in two namespaces",
+			items: []item{{id: "vol", ns: "a"}, {id: "vol", ns: "b"}}, id: "vol", want: -1},
+		{name: "nothing found", items: nil, id: "vol", want: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, pickPrefixMatch(tc.items, tc.id, idOf))
+		})
+	}
+}

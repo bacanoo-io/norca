@@ -289,6 +289,7 @@ func (m *monitor) monitor(evalID string) int {
 	}
 
 	// Monitor the deployment if it exists
+	var deployStatus string
 	dID := m.state.deployment
 	if dID != "" {
 		m.ui.Info(fmt.Sprintf("%s: Monitoring deployment %q", formatTime(time.Now()), limit(dID, m.length)))
@@ -310,14 +311,21 @@ func (m *monitor) monitor(evalID string) int {
 		if err != nil || status != api.DeploymentStatusSuccessful && status != api.DeploymentStatusPending {
 			return 1
 		}
+		deployStatus = status
 	}
 
-	// Treat scheduling failures specially using a dedicated exit code.
-	// This makes it easier to detect failures from the CLI.
-	if schedFailure {
+	return monitorExitCode(schedFailure, deployStatus)
+}
+
+// monitorExitCode is the exit code of a monitor whose evaluations ended.
+// Scheduling failures get a dedicated exit code, which makes them easy to
+// detect from the CLI. A placement that failed at first but was made later,
+// from the blocked evaluation, is not a failure: the deployment that then
+// succeeded holds every allocation of the job.
+func monitorExitCode(schedFailure bool, deployStatus string) int {
+	if schedFailure && deployStatus != api.DeploymentStatusSuccessful {
 		return 2
 	}
-
 	return 0
 }
 

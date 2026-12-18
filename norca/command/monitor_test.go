@@ -13,6 +13,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/mitchellh/cli"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -278,4 +279,14 @@ node-3  0        0        0        4        3
 			require.Equal(t, strings.TrimSpace(tc.Expected), got)
 		})
 	}
+}
+
+func TestMonitor_monitorExitCode(t *testing.T) {
+	ci.Parallel(t)
+
+	must.Eq(t, 0, monitorExitCode(false, ""))
+	must.Eq(t, 2, monitorExitCode(true, ""))
+	must.Eq(t, 2, monitorExitCode(true, api.DeploymentStatusPending))
+	// the blocked evaluation placed the rest and the deployment succeeded
+	must.Eq(t, 0, monitorExitCode(true, api.DeploymentStatusSuccessful))
 }

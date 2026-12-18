@@ -170,8 +170,12 @@ func (c *TLSCACreateCommand) Run(args []string) int {
 		c.Ui.Error(commandErrorText(c))
 		return 1
 	}
-	if c.IsCustom() && c.days != 0 || c.IsCustom() {
-		c.domain = "norca"
+	if c.usesDefaultSubject() {
+		// The subject is the default one; the domain is still the caller's
+		// (-domain), and "norca" only when none was given.
+		if c.domain == "" {
+			c.domain = "norca"
+		}
 	} else {
 		if c.commonName == "" {
 			c.Ui.Error("Please provide the -common-name flag when customizing the CA")
@@ -259,9 +263,9 @@ func (c *TLSCACreateCommand) Run(args []string) int {
 	return 0
 }
 
-// IsCustom checks whether any of TLSCACreateCommand parameters have been populated with
-// non-default values.
-func (c *TLSCACreateCommand) IsCustom() bool {
+// usesDefaultSubject reports whether none of the subject flags of the CA
+// were given, so that the CA gets the default subject.
+func (c *TLSCACreateCommand) usesDefaultSubject() bool {
 	return c.commonName == "" &&
 		c.country == "" &&
 		c.postalCode == "" &&

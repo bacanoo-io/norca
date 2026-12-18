@@ -154,13 +154,14 @@ func (s *ScalingPolicyInfoCommand) Run(args []string) int {
 		s.Ui.Error(fmt.Sprintf("No scaling policies with prefix or id %q found", policyID))
 		return 1
 	}
-	if len(policies) > 1 {
+	match := pickPrefixMatch(policies, policyID, func(p *api.ScalingPolicyListStub) string { return p.ID })
+	if match == -1 {
 		out := formatScalingPolicies(policies, length)
 		s.Ui.Error(fmt.Sprintf("Prefix matched multiple scaling policies\n\n%s", out))
-		return 0
+		return 1
 	}
 
-	policy, _, err := client.Scaling().GetPolicy(policies[0].ID, nil)
+	policy, _, err := client.Scaling().GetPolicy(policies[match].ID, nil)
 	if err != nil {
 		s.Ui.Error(fmt.Sprintf("Error querying scaling policy: %s", err))
 		return 1

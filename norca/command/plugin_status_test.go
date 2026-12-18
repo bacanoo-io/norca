@@ -7,11 +7,13 @@ package command
 import (
 	"testing"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/hashicorp/go-memdb"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,4 +69,21 @@ func TestPluginStatusCommand_AutocompleteArgs(t *testing.T) {
 	res := predictor.Predict(args)
 	require.Equal(t, 1, len(res))
 	require.Equal(t, plug.ID, res[0])
+}
+
+func TestPluginStatusCommand_formatCaps(t *testing.T) {
+	ci.Parallel(t)
+	cmd := &PluginStatusCommand{}
+
+	controllers := map[string]*api.CSIInfo{
+		"n1": {ControllerInfo: &api.CSIControllerInfo{SupportsAttachDetach: true, SupportsGet: true}},
+	}
+	must.Eq(t, "  CONTROLLER_ATTACH_DETACH\n  GET_VOLUME", cmd.formatControllerCaps(controllers))
+
+	nodes := map[string]*api.CSIInfo{
+		"n1": {NodeInfo: &api.CSINodeInfo{SupportsStats: true}},
+	}
+	must.Eq(t, "  GET_VOLUME_STATS", cmd.formatNodeCaps(nodes))
+
+	must.Eq(t, "", cmd.formatNodeCaps(map[string]*api.CSIInfo{"n1": {}}))
 }

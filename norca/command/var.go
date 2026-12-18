@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"text/template"
-	"time"
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/api/contexts"
@@ -104,10 +103,10 @@ func renderSVAsUiTable(sv *api.Variable, c VarUI) {
 	meta := []string{
 		fmt.Sprintf("Namespace|%s", sv.Namespace),
 		fmt.Sprintf("Path|%s", sv.Path),
-		fmt.Sprintf("Create Time|%v", formatUnixNanoTime(sv.ModifyTime)),
+		fmt.Sprintf("Create Time|%v", formatUnixNanoTime(sv.CreateTime)),
 	}
 	if sv.CreateTime != sv.ModifyTime {
-		meta = append(meta, fmt.Sprintf("Modify Time|%v", time.Unix(0, sv.ModifyTime)))
+		meta = append(meta, fmt.Sprintf("Modify Time|%v", formatUnixNanoTime(sv.ModifyTime)))
 	}
 	meta = append(meta, fmt.Sprintf("Check Index|%v", sv.ModifyIndex))
 	ui := c.GetConcurrentUI()
@@ -243,7 +242,8 @@ func (b *KVBuilder) add(raw string) error {
 			}
 
 			value = string(contents)
-		} else if value[0] == '\\' && value[1] == '@' {
+		} else if strings.HasPrefix(value, `\@`) {
+			// An escaped leading @: the value starts with a literal @.
 			value = value[1:]
 		} else if value == "-" {
 			if b.Stdin == nil {

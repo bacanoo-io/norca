@@ -515,6 +515,10 @@ func (c *OperatorDebugCommand) Run(args []string) int {
 		return 1
 	}
 
+	// The region of the flag, else of the environment as the API client
+	// takes it: the server filter and the summary need it as well.
+	c.Meta.region = operatorDebugRegion(c.Meta.region)
+
 	c.opts = &api.QueryOptions{
 		Region:     c.Meta.region,
 		AllowStale: allowStale,
@@ -1673,6 +1677,15 @@ func TarCZF(archive string, src, target string) error {
 }
 
 // filterServerMembers returns a slice of server member names matching the search criteria
+// operatorDebugRegion is the region the debug command works in: the
+// -region flag, else NORCA_REGION.
+func operatorDebugRegion(flagRegion string) string {
+	if flagRegion != "" {
+		return flagRegion
+	}
+	return os.Getenv(api.EnvPrefix + "REGION")
+}
+
 func filterServerMembers(serverMembers *api.ServerMembers, serverIDs string, region string) (membersFound []string, err error) {
 	if serverMembers.Members == nil {
 		return nil, fmt.Errorf("Failed to parse server members, members==nil")
