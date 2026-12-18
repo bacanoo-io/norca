@@ -68,17 +68,34 @@ func (t *CSITopology) Equal(o *CSITopology) bool {
 	return maps.Equal(t.Segments, o.Segments)
 }
 
+// MatchFound reports whether the topology t of a node is in one of the
+// topologies o of a volume. A node is in a topology when it has each of its
+// segments with the same value; it may have more segments (a node reports
+// its rack beside the zone a volume is in).
 func (t *CSITopology) MatchFound(o []*CSITopology) bool {
 	if t == nil || o == nil || len(o) == 0 {
 		return false
 	}
 
 	for _, other := range o {
-		if t.Equal(other) {
+		if t.within(other) {
 			return true
 		}
 	}
 	return false
+}
+
+// within reports whether t has every segment of o.
+func (t *CSITopology) within(o *CSITopology) bool {
+	if o == nil {
+		return false
+	}
+	for k, v := range o.Segments {
+		if got, ok := t.Segments[k]; !ok || got != v {
+			return false
+		}
+	}
+	return true
 }
 
 // CSITopologyRequest are the topologies submitted as options to the

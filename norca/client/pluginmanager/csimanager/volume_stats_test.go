@@ -36,8 +36,8 @@ func TestVolumeManager_collectStats(t *testing.T) {
 		AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem,
 		AccessMode:     structs.CSIVolumeAccessModeSingleNodeWriter,
 	}
-	vm.usageTracker.Claim("alloc-1", "vol-1", usage)
-	vm.usageTracker.setRef("vol-1", usage, volumeRef{namespace: "prod", remoteID: "ext-1"})
+	vm.usageTracker.Claim("alloc-1", NewVolumeID("prod", "vol-1"), usage)
+	vm.usageTracker.setRef(NewVolumeID("prod", "vol-1"), usage, volumeRef{namespace: "prod", remoteID: "ext-1"})
 
 	fake.NextNodeGetVolumeStatsResponse = &csi.NodeGetVolumeStatsResponse{
 		Bytes:     &csi.VolumeUsage{Used: 10, Available: 90, Total: 100},
@@ -50,8 +50,8 @@ func TestVolumeManager_collectStats(t *testing.T) {
 
 	req := fake.LastNodeGetVolumeStatsRequest
 	must.Eq(t, "ext-1", req.ExternalVolumeID)
-	must.Eq(t, vm.targetForVolume("/csi", "vol-1", "alloc-1", usage), req.VolumePath)
-	must.Eq(t, vm.stagingDirForVolume("/csi", "vol-1", usage), req.StagingPath)
+	must.Eq(t, vm.targetForVolume("/csi", NewVolumeID("prod", "vol-1"), "alloc-1", usage), req.VolumePath)
+	must.Eq(t, vm.stagingDirForVolume("/csi", NewVolumeID("prod", "vol-1"), usage), req.StagingPath)
 
 	must.Eq(t, &structs.CSIVolumeNodeUsage{
 		Namespace: "prod", VolumeID: "vol-1", PluginID: "plug",
@@ -83,7 +83,7 @@ func TestVolumeManager_collectStats(t *testing.T) {
 	must.SliceEmpty(t, vm.collectStats(context.Background(), "plug", now))
 
 	// Freed: nothing to ask.
-	must.True(t, vm.usageTracker.Free("alloc-1", "vol-1", usage))
+	must.True(t, vm.usageTracker.Free("alloc-1", NewVolumeID("prod", "vol-1"), usage))
 	fake.NextNodeGetVolumeStatsErr = nil
 	calls := fake.NodeGetVolumeStatsCallCount
 	must.SliceEmpty(t, vm.collectStats(context.Background(), "plug", now))
@@ -101,8 +101,8 @@ func TestVolumeManager_collectStats_OneEntryPerVolume(t *testing.T) {
 	rw := &UsageOptions{AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter}
 	ro := &UsageOptions{ReadOnly: true, AttachmentMode: structs.CSIVolumeAttachmentModeFilesystem, AccessMode: structs.CSIVolumeAccessModeMultiNodeMultiWriter}
 	for _, u := range []*UsageOptions{rw, ro} {
-		vm.usageTracker.Claim("alloc-"+u.ToFS(), "vol-1", u)
-		vm.usageTracker.setRef("vol-1", u, volumeRef{namespace: "default", remoteID: "ext-1"})
+		vm.usageTracker.Claim("alloc-"+u.ToFS(), NewVolumeID("default", "vol-1"), u)
+		vm.usageTracker.setRef(NewVolumeID("default", "vol-1"), u, volumeRef{namespace: "default", remoteID: "ext-1"})
 	}
 
 	out := vm.collectStats(context.Background(), "plug", time.Now())

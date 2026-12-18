@@ -51,6 +51,9 @@ func (v *volumeUsageTracker) published() []publishedVolume {
 		out = append(out, publishedVolume{key: key, ref: v.refs[key], allocID: allocs[0]})
 	}
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].key.ns != out[j].key.ns {
+			return out[i].key.ns < out[j].key.ns
+		}
 		if out[i].key.id != out[j].key.id {
 			return out[i].key.id < out[j].key.id
 		}
@@ -60,10 +63,10 @@ func (v *volumeUsageTracker) published() []publishedVolume {
 }
 
 // setRef records the namespace and the external ID of a claimed volume.
-func (v *volumeUsageTracker) setRef(volID string, usage *UsageOptions, ref volumeRef) {
+func (v *volumeUsageTracker) setRef(vol VolumeID, usage *UsageOptions, ref volumeRef) {
 	v.stateMu.Lock()
 	defer v.stateMu.Unlock()
-	key := volumeUsageKey{id: volID, usageOpts: *usage}
+	key := newVolumeUsageKey(vol, usage)
 	if _, ok := v.state[key]; ok {
 		v.refs[key] = ref
 	}
@@ -79,13 +82,13 @@ func (v *volumeManager) collectStats(ctx context.Context, pluginID string, now t
 		usage := pv.key.usageOpts
 		req := &csi.NodeGetVolumeStatsRequest{
 			ExternalVolumeID: pv.ref.remoteID,
-			VolumePath:       v.targetForVolume(v.containerMountPoint, pv.key.id, pv.allocID, &usage),
+			VolumePath:       v.targetForVolume(v.containerMountPoint, pv.key.volume(), pv.allocID, &usage),
 		}
 		if req.ExternalVolumeID == "" {
 			req.ExternalVolumeID = pv.key.id
 		}
 		if v.requiresStaging {
-			req.StagingPath = v.stagingDirForVolume(v.containerMountPoint, pv.key.id, &usage)
+			req.StagingPath = v.stagingDirForVolume(v.containerMountPoint, pv.key.volume(), &usage)
 		}
 
 		callCtx, cancel := context.WithTimeout(ctx, volumeStatsTimeout)

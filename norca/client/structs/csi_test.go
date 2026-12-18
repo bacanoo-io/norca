@@ -436,6 +436,7 @@ func TestClientCSINodeExpandVolumeRequest_Validate(t *testing.T) {
 		return &ClientCSINodeExpandVolumeRequest{
 			PluginID:   "plug",
 			VolumeID:   "vol",
+			Namespace:  "default",
 			ExternalID: "ext-vol",
 			Capacity:   &csi.CapacityRange{RequiredBytes: 10},
 			Claim:      &structs.CSIVolumeClaim{AllocationID: "alloc"},
@@ -462,6 +463,11 @@ func TestClientCSINodeExpandVolumeRequest_Validate(t *testing.T) {
 			expectErr: []string{"VolumeID is required"},
 		},
 		{
+			name:      "missing namespace",
+			modify:    func(r *ClientCSINodeExpandVolumeRequest) { r.Namespace = "" },
+			expectErr: []string{"Namespace is required"},
+		},
+		{
 			name:      "missing external ID",
 			modify:    func(r *ClientCSINodeExpandVolumeRequest) { r.ExternalID = "" },
 			expectErr: []string{"ExternalID is required"},
@@ -486,6 +492,7 @@ func TestClientCSINodeExpandVolumeRequest_Validate(t *testing.T) {
 			expectErr: []string{
 				"PluginID is required",
 				"VolumeID is required",
+				"Namespace is required",
 				"ExternalID is required",
 				"Claim is required",
 			},

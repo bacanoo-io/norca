@@ -164,3 +164,33 @@ func TestNodeMeta_Validate(t *testing.T) {
 		})
 	}
 }
+
+// TestCSITopology_MatchFound checks that a node is in a volume topology when
+// it has the segments of that topology, also when it reports more segments.
+func TestCSITopology_MatchFound(t *testing.T) {
+	ci.Parallel(t)
+
+	node := &CSITopology{Segments: map[string]string{"zone": "a", "rack": "r1"}}
+	cases := []struct {
+		name string
+		vol  []*CSITopology
+		want bool
+	}{
+		{name: "same segments", vol: []*CSITopology{{Segments: map[string]string{"zone": "a", "rack": "r1"}}}, want: true},
+		{name: "fewer segments", vol: []*CSITopology{{Segments: map[string]string{"zone": "a"}}}, want: true},
+		{name: "any of the topologies", vol: []*CSITopology{
+			{Segments: map[string]string{"zone": "b"}},
+			{Segments: map[string]string{"zone": "a"}},
+		}, want: true},
+		{name: "other value", vol: []*CSITopology{{Segments: map[string]string{"zone": "b"}}}},
+		{name: "segment the node lacks", vol: []*CSITopology{{Segments: map[string]string{"zone": "a", "region": "eu"}}}},
+		{name: "no topologies", vol: nil},
+		{name: "nil topology", vol: []*CSITopology{nil}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, node.MatchFound(tc.vol))
+		})
+	}
+	must.False(t, (*CSITopology)(nil).MatchFound([]*CSITopology{{}}))
+}

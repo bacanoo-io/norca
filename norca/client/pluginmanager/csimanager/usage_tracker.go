@@ -27,8 +27,17 @@ func newVolumeUsageTracker() *volumeUsageTracker {
 }
 
 type volumeUsageKey struct {
+	ns        string
 	id        string
 	usageOpts UsageOptions
+}
+
+func newVolumeUsageKey(vol VolumeID, usage *UsageOptions) volumeUsageKey {
+	return volumeUsageKey{ns: vol.Namespace, id: vol.ID, usageOpts: *usage}
+}
+
+func (k volumeUsageKey) volume() VolumeID {
+	return NewVolumeID(k.ns, k.id)
 }
 
 func (v *volumeUsageTracker) allocsForKey(key volumeUsageKey) []string {
@@ -58,21 +67,21 @@ func (v *volumeUsageTracker) removeAlloc(key volumeUsageKey, needle string) {
 	}
 }
 
-func (v *volumeUsageTracker) Claim(allocID, volID string, usage *UsageOptions) {
+func (v *volumeUsageTracker) Claim(allocID string, vol VolumeID, usage *UsageOptions) {
 	v.stateMu.Lock()
 	defer v.stateMu.Unlock()
 
-	key := volumeUsageKey{id: volID, usageOpts: *usage}
+	key := newVolumeUsageKey(vol, usage)
 	v.appendAlloc(key, allocID)
 }
 
 // Free removes the allocation from the state list for the given alloc. If the
 // alloc is the last allocation for the volume then it returns true.
-func (v *volumeUsageTracker) Free(allocID, volID string, usage *UsageOptions) bool {
+func (v *volumeUsageTracker) Free(allocID string, vol VolumeID, usage *UsageOptions) bool {
 	v.stateMu.Lock()
 	defer v.stateMu.Unlock()
 
-	key := volumeUsageKey{id: volID, usageOpts: *usage}
+	key := newVolumeUsageKey(vol, usage)
 	v.removeAlloc(key, allocID)
 	allocs := v.allocsForKey(key)
 	return len(allocs) == 0

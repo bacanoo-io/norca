@@ -589,6 +589,9 @@ func (c *CSI) NodeDetachVolume(req *structs.ClientCSINodeDetachVolumeRequest, re
 	if req.AllocID == "" {
 		return errors.New("CSI.NodeDetachVolume: AllocID is required")
 	}
+	if req.Namespace == "" {
+		return errors.New("CSI.NodeDetachVolume: Namespace is required")
+	}
 
 	ctx, cancelFn := c.requestContext()
 	defer cancelFn()
@@ -604,7 +607,12 @@ func (c *CSI) NodeDetachVolume(req *structs.ClientCSINodeDetachVolumeRequest, re
 		AccessMode:     req.AccessMode,
 	}
 
-	err = manager.UnmountVolume(ctx, req.VolumeID, req.ExternalID, req.AllocID, usageOpts)
+	err = manager.UnmountVolume(ctx, &csimanager.UnmountRequest{
+		Volume:   csimanager.NewVolumeID(req.Namespace, req.VolumeID),
+		RemoteID: req.ExternalID,
+		AllocID:  req.AllocID,
+		Usage:    usageOpts,
+	})
 	if err != nil && !errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		// if the unmounting previously happened but the server failed to
 		// checkpoint, we'll get an error from Unmount but can safely
@@ -642,8 +650,13 @@ func (c *CSI) NodeExpandVolume(req *structs.ClientCSINodeExpandVolumeRequest, re
 		return err
 	}
 
-	newCapacity, err := manager.ExpandVolume(ctx,
-		req.VolumeID, req.ExternalID, req.Claim.AllocationID, usageOpts, req.Capacity)
+	newCapacity, err := manager.ExpandVolume(ctx, &csimanager.ExpandRequest{
+		Volume:   csimanager.NewVolumeID(req.Namespace, req.VolumeID),
+		RemoteID: req.ExternalID,
+		AllocID:  req.Claim.AllocationID,
+		Usage:    usageOpts,
+		Capacity: req.Capacity,
+	})
 
 	if err != nil && !errors.Is(err, nstructs.ErrCSIClientRPCIgnorable) {
 		return err

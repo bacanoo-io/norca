@@ -1005,6 +1005,7 @@ func TestCSINode_DetachVolume(t *testing.T) {
 			Request: &structs.ClientCSINodeDetachVolumeRequest{
 				PluginID:       "fake-plugin",
 				VolumeID:       "fake-vol",
+				Namespace:      "default",
 				AllocID:        "fake-alloc",
 				NodeID:         "fake-node",
 				AttachmentMode: nstructs.CSIVolumeAttachmentModeFilesystem,
@@ -1028,14 +1029,24 @@ func TestCSINode_DetachVolume(t *testing.T) {
 			ExpectedErr: errors.New("CSI.NodeDetachVolume: AllocID is required"),
 		},
 		{
+			Name: "validates namespace is not empty",
+			Request: &structs.ClientCSINodeDetachVolumeRequest{
+				PluginID: fakeNodePlugin.Name,
+				VolumeID: "1234-4321-1234-4321",
+				AllocID:  "4321-1234-4321-1234",
+			},
+			ExpectedErr: errors.New("CSI.NodeDetachVolume: Namespace is required"),
+		},
+		{
 			Name: "returns csi manager errors",
 			ModManager: func(m *csimanager.FakeManager) {
 				m.FailNext("ManagerForPlugin", errors.New("no plugin"))
 			},
 			Request: &structs.ClientCSINodeDetachVolumeRequest{
-				PluginID: fakeNodePlugin.Name,
-				VolumeID: "1234-4321-1234-4321",
-				AllocID:  "4321-1234-4321-1234",
+				PluginID:  fakeNodePlugin.Name,
+				VolumeID:  "1234-4321-1234-4321",
+				Namespace: "default",
+				AllocID:   "4321-1234-4321-1234",
 			},
 			ExpectedErr: errors.New("CSI.NodeDetachVolume: no plugin"),
 		},
@@ -1045,9 +1056,10 @@ func TestCSINode_DetachVolume(t *testing.T) {
 				m.Volumes.FailNext("UnmountVolume", errors.New("error unmounting"))
 			},
 			Request: &structs.ClientCSINodeDetachVolumeRequest{
-				PluginID: fakeNodePlugin.Name,
-				VolumeID: "1234-4321-1234-4321",
-				AllocID:  "4321-1234-4321-1234",
+				PluginID:  fakeNodePlugin.Name,
+				VolumeID:  "1234-4321-1234-4321",
+				Namespace: "default",
+				AllocID:   "4321-1234-4321-1234",
 			},
 			ExpectedErr: errors.New("CSI.NodeDetachVolume: error unmounting"),
 		},
@@ -1133,6 +1145,7 @@ func TestCSINode_ExpandVolume(t *testing.T) {
 			req := &structs.ClientCSINodeExpandVolumeRequest{
 				PluginID:   "fake-plug",
 				VolumeID:   "fake-vol",
+				Namespace:  "default",
 				ExternalID: "fake-external",
 				Capacity: &csi.CapacityRange{
 					RequiredBytes: 5,
@@ -1156,11 +1169,11 @@ func TestCSINode_ExpandVolume(t *testing.T) {
 			test.NoError(t, err)
 
 			expect := csimanager.ExpandRequest{
-				VolID:    req.VolumeID,
+				Volume:   csimanager.NewVolumeID(req.Namespace, req.VolumeID),
 				RemoteID: req.ExternalID,
 				AllocID:  req.Claim.AllocationID,
 				Capacity: req.Capacity,
-				UsageOpts: &csimanager.UsageOptions{
+				Usage: &csimanager.UsageOptions{
 					ReadOnly: true,
 				},
 			}

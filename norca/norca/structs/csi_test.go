@@ -1109,3 +1109,21 @@ func TestTaskCSIPluginConfig_Equal(t *testing.T) {
 		Apply: func(c *TaskCSIPluginConfig) { c.HealthTimeout = 1 * time.Second },
 	}})
 }
+
+// TestCSIVolume_Merge_Context checks that an update without a volume context
+// keeps the context the plugin returned, and an update with one replaces it.
+func TestCSIVolume_Merge_Context(t *testing.T) {
+	ci.Parallel(t)
+
+	stored := func() *CSIVolume {
+		return &CSIVolume{ID: "vol", Context: map[string]string{"share": "10.0.0.5:/exports/vol"}}
+	}
+
+	v := stored()
+	must.NoError(t, v.Merge(&CSIVolume{ID: "vol"}))
+	must.Eq(t, map[string]string{"share": "10.0.0.5:/exports/vol"}, v.Context)
+
+	v = stored()
+	must.NoError(t, v.Merge(&CSIVolume{ID: "vol", Context: map[string]string{"share": "10.0.0.6:/exports/vol"}}))
+	must.Eq(t, map[string]string{"share": "10.0.0.6:/exports/vol"}, v.Context)
+}

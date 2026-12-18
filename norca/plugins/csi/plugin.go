@@ -150,7 +150,7 @@ type NodePublishVolumeRequest struct {
 	// The path to which the volume will be published.
 	// It MUST be an absolute path in the root filesystem of the process serving this
 	// request.
-	// E.g {the plugins internal mount path}/per-alloc/allocid/volumeid/...
+	// E.g {the plugins internal mount path}/per-alloc/allocid/namespace/volumeid/...
 	//
 	// The CO SHALL ensure uniqueness of target_path per volume.
 	// The CO SHALL ensure that the parent directory of this path exists

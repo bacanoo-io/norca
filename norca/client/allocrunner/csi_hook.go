@@ -532,8 +532,13 @@ func (c *csiHook) unmountImpl(result *volumePublishResult) error {
 		MountOptions:   result.request.MountOptions,
 	}
 
-	return manager.UnmountVolume(c.shutdownCtx,
-		result.stub.VolumeID, result.stub.VolumeExternalID, c.alloc.ID, usageOpts)
+	return manager.UnmountVolume(c.shutdownCtx, &csimanager.UnmountRequest{
+		// the volumes of an allocation are in the namespace of its job
+		Volume:   csimanager.NewVolumeID(c.alloc.Namespace, result.stub.VolumeID),
+		RemoteID: result.stub.VolumeExternalID,
+		AllocID:  c.alloc.ID,
+		Usage:    usageOpts,
+	})
 }
 
 // Shutdown will get called when the client is gracefully

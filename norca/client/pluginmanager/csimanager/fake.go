@@ -11,7 +11,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/client/pluginmanager"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
-	"github.com/bacanoo-io/norca/norca/plugins/csi"
 )
 
 // Test fakes of Manager and VolumeManager for packages that drive the CSI
@@ -86,15 +85,6 @@ func (m *FakeManager) Shutdown() {}
 
 func (m *FakeManager) VolumeStats() []*structs.CSIVolumeNodeUsage { return nil }
 
-// ExpandRequest is one ExpandVolume call as the FakeVolumeManager saw it.
-type ExpandRequest struct {
-	VolID     string
-	RemoteID  string
-	AllocID   string
-	UsageOpts *UsageOptions
-	Capacity  *csi.CapacityRange
-}
-
 // FakeVolumeManager mounts volumes in memory. OnCall, if set, is told the
 // name of every MountVolume, UnmountVolume, HasMount and ExpandVolume call
 // (e.g. testutil.CallCounter.Inc); Faults can make any of them fail once.
@@ -124,7 +114,8 @@ func (v *FakeVolumeManager) MarkMounted(sources ...string) {
 	}
 }
 
-// Expansions returns the ExpandVolume calls seen so far, oldest first.
+// Expansions returns the requests of the ExpandVolume calls seen so far,
+// oldest first.
 func (v *FakeVolumeManager) Expansions() []ExpandRequest {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -154,13 +145,13 @@ func (v *FakeVolumeManager) MountVolume(_ context.Context, vol *structs.CSIVolum
 	return &MountInfo{Source: source}, nil
 }
 
-func (v *FakeVolumeManager) UnmountVolume(_ context.Context, volID, _, allocID string, usage *UsageOptions) error {
+func (v *FakeVolumeManager) UnmountVolume(_ context.Context, req *UnmountRequest) error {
 	if err := v.begin("UnmountVolume"); err != nil {
 		return err
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	delete(v.mounted, FakeMountSource(allocID, volID, usage))
+	delete(v.mounted, FakeMountSource(req.AllocID, req.Volume.ID, req.Usage))
 	return nil
 }
 
@@ -179,17 +170,14 @@ func (v *FakeVolumeManager) HasMount(_ context.Context, info *MountInfo) (bool, 
 
 // ExpandVolume grants the required capacity. The capacity is reported even
 // when a fault is armed, for callers that tolerate some errors.
-func (v *FakeVolumeManager) ExpandVolume(_ context.Context, volID, remoteID, allocID string, usage *UsageOptions, capacity *csi.CapacityRange) (int64, error) {
+func (v *FakeVolumeManager) ExpandVolume(_ context.Context, req *ExpandRequest) (int64, error) {
 	err := v.begin("ExpandVolume")
 	v.mu.Lock()
-	v.expansions = append(v.expansions, ExpandRequest{
-		VolID: volID, RemoteID: remoteID, AllocID: allocID,
-		UsageOpts: usage, Capacity: capacity,
-	})
+	v.expansions = append(v.expansions, *req)
 	v.mu.Unlock()
 	var granted int64
-	if capacity != nil {
-		granted = capacity.RequiredBytes
+	if req.Capacity != nil {
+		granted = req.Capacity.RequiredBytes
 	}
 	return granted, err
 }

@@ -43,6 +43,9 @@ type volumeManager struct {
 
 	usageTracker *volumeUsageTracker
 
+	// locks serializes the node operations on each volume
+	locks *volumeLocks
+
 	// mountRoot is the root of where plugin directories and mounts may be created
 	// e.g /opt/nomad.d/statedir/csi/my-csi-plugin/
 	mountRoot string
@@ -70,20 +73,24 @@ func newVolumeManager(logger hclog.Logger, eventer TriggerNodeEvent, plugin csi.
 		containerMountPoint: containerRootDir,
 		requiresStaging:     requiresStaging,
 		usageTracker:        newVolumeUsageTracker(),
+		locks:               newVolumeLocks(),
 		externalNodeID:      externalID,
 	}
 }
 
-func (v *volumeManager) stagingDirForVolume(root string, volID string, usage *UsageOptions) string {
-	return filepath.Join(root, StagingDirName, volID, usage.ToFS())
+// stagingDirForVolume returns <root>/staging/<namespace>/<volume ID>/<usage>.
+func (v *volumeManager) stagingDirForVolume(root string, vol VolumeID, usage *UsageOptions) string {
+	return filepath.Join(root, StagingDirName, vol.pathSegments(), usage.ToFS())
 }
 
-func (v *volumeManager) allocDirForVolume(root string, volID, allocID string) string {
-	return filepath.Join(root, AllocSpecificDirName, allocID, volID)
+// allocDirForVolume returns <root>/per-alloc/<alloc ID>/<namespace>/<volume ID>.
+func (v *volumeManager) allocDirForVolume(root string, vol VolumeID, allocID string) string {
+	return filepath.Join(root, AllocSpecificDirName, allocID, vol.pathSegments())
 }
 
-func (v *volumeManager) targetForVolume(root string, volID, allocID string, usage *UsageOptions) string {
-	return filepath.Join(root, AllocSpecificDirName, allocID, volID, usage.ToFS())
+// targetForVolume returns <root>/per-alloc/<alloc ID>/<namespace>/<volume ID>/<usage>.
+func (v *volumeManager) targetForVolume(root string, vol VolumeID, allocID string, usage *UsageOptions) string {
+	return filepath.Join(root, AllocSpecificDirName, allocID, vol.pathSegments(), usage.ToFS())
 }
 
 // ensureStagingDir attempts to create a directory for use when staging a volume
@@ -93,7 +100,7 @@ func (v *volumeManager) targetForVolume(root string, volID, allocID string, usag
 // Returns whether the directory is a pre-existing mountpoint, the staging path,
 // and any errors that occurred.
 func (v *volumeManager) ensureStagingDir(vol *structs.CSIVolume, usage *UsageOptions) (string, bool, error) {
-	stagingPath := v.stagingDirForVolume(v.mountRoot, vol.ID, usage)
+	stagingPath := v.stagingDirForVolume(v.mountRoot, NewVolumeID(vol.Namespace, vol.ID), usage)
 
 	// Make the staging path, owned by the Nomad User
 	if err := os.MkdirAll(stagingPath, 0700); err != nil && !os.IsExist(err) {
@@ -118,7 +125,8 @@ func (v *volumeManager) ensureStagingDir(vol *structs.CSIVolume, usage *UsageOpt
 // Returns whether the directory is a pre-existing mountpoint, the publish path,
 // and any errors that occurred.
 func (v *volumeManager) ensureAllocDir(vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions) (string, bool, error) {
-	allocPath := v.allocDirForVolume(v.mountRoot, vol.ID, alloc.ID)
+	volID := NewVolumeID(vol.Namespace, vol.ID)
+	allocPath := v.allocDirForVolume(v.mountRoot, volID, alloc.ID)
 
 	// Make the alloc path, owned by the Nomad User
 	if err := os.MkdirAll(allocPath, 0700); err != nil && !os.IsExist(err) {
@@ -126,7 +134,7 @@ func (v *volumeManager) ensureAllocDir(vol *structs.CSIVolume, alloc *structs.Al
 	}
 
 	// Validate that the target is not already a mount point
-	targetPath := v.targetForVolume(v.mountRoot, vol.ID, alloc.ID, usage)
+	targetPath := v.targetForVolume(v.mountRoot, volID, alloc.ID, usage)
 
 	m := mount.New()
 	isNotMount, err := m.IsNotAMountPoint(targetPath)
@@ -168,7 +176,7 @@ func (v *volumeManager) stageVolume(ctx context.Context, vol *structs.CSIVolume,
 	if err != nil {
 		return err
 	}
-	pluginStagingPath := v.stagingDirForVolume(v.containerMountPoint, vol.ID, usage)
+	pluginStagingPath := v.stagingDirForVolume(v.containerMountPoint, NewVolumeID(vol.Namespace, vol.ID), usage)
 
 	logger.Trace("volume staging environment", "pre_existing_mount", isMount, "host_staging_path", hostStagingPath, "plugin_staging_path", pluginStagingPath)
 
@@ -202,16 +210,17 @@ func (v *volumeManager) stageVolume(ctx context.Context, vol *structs.CSIVolume,
 
 func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (*MountInfo, error) {
 	logger := hclog.FromContext(ctx)
+	volID := NewVolumeID(vol.Namespace, vol.ID)
 	var pluginStagingPath string
 	if v.requiresStaging {
-		pluginStagingPath = v.stagingDirForVolume(v.containerMountPoint, vol.ID, usage)
+		pluginStagingPath = v.stagingDirForVolume(v.containerMountPoint, volID, usage)
 	}
 
 	hostTargetPath, isMount, err := v.ensureAllocDir(vol, alloc, usage)
 	if err != nil {
 		return nil, err
 	}
-	pluginTargetPath := v.targetForVolume(v.containerMountPoint, vol.ID, alloc.ID, usage)
+	pluginTargetPath := v.targetForVolume(v.containerMountPoint, volID, alloc.ID, usage)
 
 	if isMount {
 		logger.Debug("re-using existing published volume for allocation")
@@ -250,8 +259,11 @@ func (v *volumeManager) publishVolume(ctx context.Context, vol *structs.CSIVolum
 // It then uses this state to stage and publish the volume as required for use
 // by the given allocation.
 func (v *volumeManager) MountVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usage *UsageOptions, publishContext map[string]string) (mountInfo *MountInfo, err error) {
-	logger := v.logger.With("volume_id", vol.ID, "alloc_id", alloc.ID)
+	logger := v.logger.With("volume_id", vol.ID, "namespace", vol.Namespace, "alloc_id", alloc.ID)
 	ctx = hclog.WithContext(ctx, logger)
+
+	unlock := v.locks.lock(NewVolumeID(vol.Namespace, vol.ID))
+	defer unlock()
 
 	if v.requiresStaging {
 		err = v.stageVolume(ctx, vol, usage, publishContext)
@@ -262,8 +274,9 @@ func (v *volumeManager) MountVolume(ctx context.Context, vol *structs.CSIVolume,
 	}
 
 	if err == nil {
-		v.usageTracker.Claim(alloc.ID, vol.ID, usage)
-		v.usageTracker.setRef(vol.ID, usage, volumeRef{namespace: vol.Namespace, remoteID: vol.RemoteID()})
+		volID := NewVolumeID(vol.Namespace, vol.ID)
+		v.usageTracker.Claim(alloc.ID, volID, usage)
+		v.usageTracker.setRef(volID, usage, volumeRef{namespace: vol.Namespace, remoteID: vol.RemoteID()})
 	}
 
 	event := structs.NewNodeEvent().
@@ -286,7 +299,7 @@ func (v *volumeManager) MountVolume(ctx context.Context, vol *structs.CSIVolume,
 // once for each staging path that a volume has been staged under.
 // It is safe to call multiple times and a plugin is required to return OK if
 // the volume has been unstaged or was never staged on the node.
-func (v *volumeManager) unstageVolume(ctx context.Context, volID, remoteID string, usage *UsageOptions) error {
+func (v *volumeManager) unstageVolume(ctx context.Context, volID VolumeID, remoteID string, usage *UsageOptions) error {
 	logger := hclog.FromContext(ctx)
 	logger.Trace("unstaging volume")
 	stagingPath := v.stagingDirForVolume(v.containerMountPoint, volID, usage)
@@ -315,7 +328,7 @@ func combineErrors(maybeErrs ...error) error {
 	return result.ErrorOrNil()
 }
 
-func (v *volumeManager) unpublishVolume(ctx context.Context, volID, remoteID, allocID string, usage *UsageOptions) error {
+func (v *volumeManager) unpublishVolume(ctx context.Context, volID VolumeID, remoteID, allocID string, usage *UsageOptions) error {
 	pluginTargetPath := v.targetForVolume(v.containerMountPoint, volID, allocID, usage)
 
 	// CSI NodeUnpublishVolume errors for timeout, codes.Unavailable and
@@ -351,16 +364,19 @@ func (v *volumeManager) unpublishVolume(ctx context.Context, volID, remoteID, al
 	return fmt.Errorf("%w: %v", structs.ErrCSIClientRPCIgnorable, rpcErr)
 }
 
-func (v *volumeManager) UnmountVolume(ctx context.Context, volID, remoteID, allocID string, usage *UsageOptions) (err error) {
-	logger := v.logger.With("volume_id", volID, "alloc_id", allocID)
+func (v *volumeManager) UnmountVolume(ctx context.Context, req *UnmountRequest) (err error) {
+	logger := v.logger.With("volume_id", req.Volume.ID, "namespace", req.Volume.Namespace, "alloc_id", req.AllocID)
 	ctx = hclog.WithContext(ctx, logger)
 
-	err = v.unpublishVolume(ctx, volID, remoteID, allocID, usage)
+	unlock := v.locks.lock(req.Volume)
+	defer unlock()
+
+	err = v.unpublishVolume(ctx, req.Volume, req.RemoteID, req.AllocID, req.Usage)
 
 	if err == nil || errors.Is(err, structs.ErrCSIClientRPCIgnorable) {
-		canRelease := v.usageTracker.Free(allocID, volID, usage)
+		canRelease := v.usageTracker.Free(req.AllocID, req.Volume, req.Usage)
 		if v.requiresStaging && canRelease {
-			err = v.unstageVolume(ctx, volID, remoteID, usage)
+			err = v.unstageVolume(ctx, req.Volume, req.RemoteID, req.Usage)
 		}
 	}
 
@@ -372,7 +388,7 @@ func (v *volumeManager) UnmountVolume(ctx context.Context, volID, remoteID, allo
 	event := structs.NewNodeEvent().
 		SetSubsystem(structs.NodeEventSubsystemStorage).
 		SetMessage("Unmount volume").
-		AddDetail("volume_id", volID)
+		AddDetail("volume_id", req.Volume.ID)
 	if err == nil {
 		event.AddDetail("success", "true")
 	} else {
@@ -386,22 +402,26 @@ func (v *volumeManager) UnmountVolume(ctx context.Context, volID, remoteID, allo
 }
 
 // ExpandVolume sends a NodeExpandVolume request to the node plugin
-func (v *volumeManager) ExpandVolume(ctx context.Context, volID, remoteID, allocID string, usage *UsageOptions, capacity *csi.CapacityRange) (newCapacity int64, err error) {
+func (v *volumeManager) ExpandVolume(ctx context.Context, req *ExpandRequest) (newCapacity int64, err error) {
+	unlock := v.locks.lock(req.Volume)
+	defer unlock()
+
+	usage := req.Usage
 	capability, err := csi.VolumeCapabilityFromStructs(usage.AttachmentMode, usage.AccessMode, usage.MountOptions)
 	if err != nil {
 		// nil may be acceptable, so let the node plugin decide.
 		v.logger.Warn("ExpandVolume: unable to detect volume capability",
-			"volume_id", volID, "alloc_id", allocID, "error", err)
+			"volume_id", req.Volume, "alloc_id", req.AllocID, "error", err)
 	}
 
-	req := &csi.NodeExpandVolumeRequest{
-		ExternalVolumeID: remoteID,
-		CapacityRange:    capacity,
+	pluginReq := &csi.NodeExpandVolumeRequest{
+		ExternalVolumeID: req.RemoteID,
+		CapacityRange:    req.Capacity,
 		Capability:       capability,
-		TargetPath:       v.targetForVolume(v.containerMountPoint, volID, allocID, usage),
-		StagingPath:      v.stagingDirForVolume(v.containerMountPoint, volID, usage),
+		TargetPath:       v.targetForVolume(v.containerMountPoint, req.Volume, req.AllocID, usage),
+		StagingPath:      v.stagingDirForVolume(v.containerMountPoint, req.Volume, usage),
 	}
-	resp, err := v.plugin.NodeExpandVolume(ctx, req,
+	resp, err := v.plugin.NodeExpandVolume(ctx, pluginReq,
 		grpc_retry.WithPerRetryTimeout(DefaultMountActionTimeout),
 		grpc_retry.WithMax(3),
 		grpc_retry.WithBackoff(grpc_retry.BackoffExponential(100*time.Millisecond)),

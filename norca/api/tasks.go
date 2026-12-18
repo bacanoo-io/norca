@@ -1145,8 +1145,8 @@ type TaskCSIPluginConfig struct {
 
 	// StagePublishBaseDir is the base directory (within its container) in which the plugin
 	// mounts volumes being staged and bind mounts volumes being published.
-	// e.g. staging_target_path = {StagePublishBaseDir}/staging/{volume-id}/{usage-mode}
-	// e.g. target_path = {StagePublishBaseDir}/per-alloc/{alloc-id}/{volume-id}/{usage-mode}
+	// e.g. staging_target_path = {StagePublishBaseDir}/staging/{namespace}/{volume-id}/{usage-mode}
+	// e.g. target_path = {StagePublishBaseDir}/per-alloc/{alloc-id}/{namespace}/{volume-id}/{usage-mode}
 	// Default is /local/csi.
 	StagePublishBaseDir string `mapstructure:"stage_publish_base_dir" hcl:"stage_publish_base_dir,optional"`
 

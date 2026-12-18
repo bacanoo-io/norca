@@ -502,6 +502,7 @@ type ClientCSIControllerListSnapshotsResponse struct {
 type ClientCSINodeDetachVolumeRequest struct {
 	PluginID   string // ID of the plugin that manages the volume (required)
 	VolumeID   string // ID of the volume to be unpublished (required)
+	Namespace  string // Namespace of the volume (required)
 	AllocID    string // ID of the allocation we're unpublishing for (required)
 	NodeID     string // ID of the Nomad client targeted
 	ExternalID string // External ID of the volume to be unpublished (required)
@@ -521,6 +522,7 @@ type ClientCSINodeDetachVolumeResponse struct{}
 type ClientCSINodeExpandVolumeRequest struct {
 	PluginID   string // ID of the plugin that manages the volume (required)
 	VolumeID   string // ID of the volume to be expanded (required)
+	Namespace  string // Namespace of the volume (required)
 	ExternalID string // External ID of the volume to be expanded (required)
 
 	// Capacity range (required) to be sent to the node plugin
@@ -540,6 +542,9 @@ func (req *ClientCSINodeExpandVolumeRequest) Validate() error {
 	}
 	if req.VolumeID == "" {
 		err = errors.Join(err, errors.New("VolumeID is required"))
+	}
+	if req.Namespace == "" {
+		err = errors.Join(err, errors.New("Namespace is required"))
 	}
 	if req.ExternalID == "" {
 		err = errors.Join(err, errors.New("ExternalID is required"))

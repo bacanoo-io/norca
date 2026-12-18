@@ -866,6 +866,7 @@ func (v *CSIVolume) nodeUnpublishVolumeImpl(vol *structs.CSIVolume, claim *struc
 	req := &cstructs.ClientCSINodeDetachVolumeRequest{
 		PluginID:       vol.PluginID,
 		VolumeID:       vol.ID,
+		Namespace:      vol.Namespace,
 		ExternalID:     vol.RemoteID(),
 		AllocID:        claim.AllocationID,
 		NodeID:         claim.NodeID,
@@ -1319,6 +1320,7 @@ func (v *CSIVolume) nodeExpandVolume(vol *structs.CSIVolume, plugin *structs.CSI
 		req := &cstructs.ClientCSINodeExpandVolumeRequest{
 			PluginID:   plugin.ID,
 			VolumeID:   vol.ID,
+			Namespace:  vol.Namespace,
 			ExternalID: vol.ExternalID,
 			Capacity:   capacity,
 			Claim:      claim,

@@ -89,12 +89,12 @@ var _ interfaces.TaskStopHook = &csiPluginSupervisorHook{}
 //
 // {plugin-type}/{plugin-id}/
 //    staging/
-//       {volume-id}/{usage-mode}/
+//       {namespace}/{volume-id}/{usage-mode}/
 //          Intermediate mount point used by node plugins that support
 //          NODE_STAGE_UNSTAGE capability.
 //
 //    per-alloc/
-//       {alloc-id}/{volume-id}/{usage-mode}/
+//       {alloc-id}/{namespace}/{volume-id}/{usage-mode}/
 //          Mount point bound from the staging directory into tasks that use
 //          the mounted volumes
 
@@ -266,43 +266,24 @@ func (h *csiPluginSupervisorHook) ensureSupervisorLoop(ctx context.Context) {
 		"plugin_type", h.task.CSIPluginConfig.Type))
 	defer client.Close()
 
-	t := time.NewTimer(0)
-
-	// We're in Poststart at this point, so if we can't connect within
-	// this deadline, assume it's broken so we can restart the task
-	startCtx, startCancelFn := context.WithTimeout(ctx, h.task.CSIPluginConfig.HealthTimeout)
-	defer startCancelFn()
-
-	var err error
-	var pluginHealthy bool
-
-	// Step 1: Wait for the plugin to initially become available.
-WAITFORREADY:
+	// Step 1: Wait for the plugin to initially become available. We're in
+	// Poststart at this point: a plugin that does not become healthy in its
+	// health timeout is restarted under the restart policy of its task, and
+	// waited for again.
 	for {
-		select {
-		case <-startCtx.Done():
-			h.kill(ctx, fmt.Errorf("CSI plugin failed probe: %v", err))
+		healthy, err := h.waitForReady(ctx, client)
+		if healthy {
+			break
+		}
+		if ctx.Err() != nil {
 			return
-		case <-t.C:
-			pluginHealthy, err = h.supervisorLoopOnce(startCtx, client)
-			if err != nil || !pluginHealthy {
-				h.logger.Debug("CSI plugin not ready", "error", err)
-				// Use only a short delay here to optimize for quickly
-				// bringing up a plugin
-				t.Reset(5 * time.Second)
-				continue
-			}
-
-			// Mark the plugin as healthy in a task event
-			h.logger.Debug("CSI plugin is ready")
-			h.previousHealthState = pluginHealthy
-			event := structs.NewTaskEvent(structs.TaskPluginHealthy)
-			event.SetMessage(fmt.Sprintf("plugin: %s", h.task.CSIPluginConfig.ID))
-			h.eventEmitter.EmitEvent(event)
-
-			break WAITFORREADY
+		}
+		if !h.restart(ctx, fmt.Errorf("CSI plugin failed probe: %v", err)) {
+			return
 		}
 	}
+
+	t := time.NewTimer(0)
 
 	// Step 2: Register the plugin with the catalog.
 	deregisterPluginFn, err := h.registerPlugin(client, h.socketPath)
@@ -461,6 +442,64 @@ func (h *csiPluginSupervisorHook) Stop(_ context.Context, req *interfaces.TaskSt
 	}
 	h.shutdownCancelFn()
 	return nil
+}
+
+// waitForReady probes the plugin until it is healthy or its health timeout
+// passes, and returns the error of the last probe.
+func (h *csiPluginSupervisorHook) waitForReady(ctx context.Context, client csi.CSIPlugin) (bool, error) {
+	startCtx, startCancelFn := context.WithTimeout(ctx, h.task.CSIPluginConfig.HealthTimeout)
+	defer startCancelFn()
+
+	t := time.NewTimer(0)
+	defer t.Stop()
+
+	var err error
+	for {
+		select {
+		case <-startCtx.Done():
+			return false, err
+		case <-t.C:
+			var pluginHealthy bool
+			pluginHealthy, err = h.supervisorLoopOnce(startCtx, client)
+			if err != nil || !pluginHealthy {
+				h.logger.Debug("CSI plugin not ready", "error", err)
+				// Use only a short delay here to optimize for quickly
+				// bringing up a plugin
+				t.Reset(5 * time.Second)
+				continue
+			}
+
+			// Mark the plugin as healthy in a task event
+			h.logger.Debug("CSI plugin is ready")
+			h.previousHealthState = pluginHealthy
+			event := structs.NewTaskEvent(structs.TaskPluginHealthy)
+			event.SetMessage(fmt.Sprintf("plugin: %s", h.task.CSIPluginConfig.ID))
+			h.eventEmitter.EmitEvent(event)
+			return true, nil
+		}
+	}
+}
+
+// restart restarts the task of a plugin that did not become healthy in its
+// health timeout. The restart counts as a failure: the restart policy of the
+// task decides how many times, and after which delay, the plugin is tried
+// again, and fails the task when the attempts are used up. It reports
+// whether the task was restarted.
+func (h *csiPluginSupervisorHook) restart(ctx context.Context, reason error) bool {
+	h.logger.Error("restarting task because plugin failed", "error", reason)
+	event := structs.NewTaskEvent(structs.TaskPluginUnhealthy)
+	event.SetMessage(fmt.Sprintf("Error: %v", reason.Error()))
+	h.eventEmitter.EmitEvent(event)
+
+	err := h.lifecycle.Restart(ctx,
+		structs.NewTaskEvent(structs.TaskRestartSignal).
+			SetDisplayMessage(fmt.Sprintf("CSI plugin did not become healthy before configured %v health timeout", h.task.CSIPluginConfig.HealthTimeout.String())),
+		true)
+	if err != nil {
+		h.logger.Error("failed to restart task", "restart_reason", reason.Error(), "error", err)
+		return false
+	}
+	return true
 }
 
 func (h *csiPluginSupervisorHook) kill(ctx context.Context, reason error) {

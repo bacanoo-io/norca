@@ -75,8 +75,8 @@ type TaskCSIPluginConfig struct {
 
 	// StagePublishBaseDir is the base directory (within its container) in which the plugin
 	// mounts volumes being staged and bind mount volumes being published.
-	// e.g. staging_target_path = {StagePublishBaseDir}/staging/{volume-id}/{usage-mode}
-	// e.g. target_path = {StagePublishBaseDir}/per-alloc/{alloc-id}/{volume-id}/{usage-mode}
+	// e.g. staging_target_path = {StagePublishBaseDir}/staging/{namespace}/{volume-id}/{usage-mode}
+	// e.g. target_path = {StagePublishBaseDir}/per-alloc/{alloc-id}/{namespace}/{volume-id}/{usage-mode}
 	// Default is /local/csi.
 	StagePublishBaseDir string
 
@@ -935,8 +935,12 @@ func (v *CSIVolume) Merge(other *CSIVolume) error {
 	}
 
 	// Context is mutable and will be used during controller
-	// validation
-	v.Context = other.Context
+	// validation. An update without a context keeps the one the plugin
+	// returned when it created the volume: the node plugin needs it to
+	// stage and publish the volume.
+	if len(other.Context) != 0 {
+		v.Context = other.Context
+	}
 	return errs.ErrorOrNil()
 }
 

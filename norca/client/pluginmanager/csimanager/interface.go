@@ -55,11 +55,58 @@ func (u *UsageOptions) ToFS() string {
 	return sb.String()
 }
 
+// UnmountRequest names the mount of a volume that UnmountVolume removes:
+// the volume, as one allocation uses it.
+type UnmountRequest struct {
+	// Volume is the volume, by namespace and ID.
+	Volume VolumeID
+
+	// RemoteID is the ID of the volume at the storage provider, which the
+	// node plugin knows it by.
+	RemoteID string
+
+	// AllocID is the allocation that mounted the volume.
+	AllocID string
+
+	// Usage is how the allocation mounted the volume; with the volume and
+	// the allocation it locates the staging and target paths.
+	Usage *UsageOptions
+}
+
+// ExpandRequest asks the node plugin to grow a volume that an allocation
+// has mounted, to the given capacity.
+type ExpandRequest struct {
+	// Volume is the volume, by namespace and ID.
+	Volume VolumeID
+
+	// RemoteID is the ID of the volume at the storage provider, which the
+	// node plugin knows it by.
+	RemoteID string
+
+	// AllocID is the allocation that mounted the volume.
+	AllocID string
+
+	// Usage is how the allocation mounted the volume; with the volume and
+	// the allocation it locates the staging and target paths.
+	Usage *UsageOptions
+
+	// Capacity is the size the volume must reach, and may not pass.
+	Capacity *csi.CapacityRange
+}
+
 type VolumeManager interface {
 	MountVolume(ctx context.Context, vol *structs.CSIVolume, alloc *structs.Allocation, usageOpts *UsageOptions, publishContext map[string]string) (*MountInfo, error)
-	UnmountVolume(ctx context.Context, volID, remoteID, allocID string, usageOpts *UsageOptions) error
+
+	// UnmountVolume removes the mount of the volume for the allocation of
+	// req, and unstages the volume when no other allocation uses it.
+	UnmountVolume(ctx context.Context, req *UnmountRequest) error
+
 	HasMount(ctx context.Context, mountInfo *MountInfo) (bool, error)
-	ExpandVolume(ctx context.Context, volID, remoteID, allocID string, usageOpts *UsageOptions, capacity *csi.CapacityRange) (int64, error)
+
+	// ExpandVolume asks the node plugin to grow the volume of req, and
+	// returns the capacity the plugin reports.
+	ExpandVolume(ctx context.Context, req *ExpandRequest) (int64, error)
+
 	ExternalID() string
 }
 
