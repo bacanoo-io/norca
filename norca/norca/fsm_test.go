@@ -3996,3 +3996,43 @@ func TestFSM_DeleteNamespaces_Refused(t *testing.T) {
 		must.NotNil(t, out)
 	}
 }
+
+// TestFSM_CSIVolumeRegister_Unblocks asserts that registering a volume
+// unblocks the evaluations blocked on the classes of the nodes of its plugin.
+func TestFSM_CSIVolumeRegister_Unblocks(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	fsm.blockedEvals.SetEnabled(true)
+
+	plugin := mock.CSIPlugin()
+	node := mock.Node()
+	node.CSINodePlugins = map[string]*structs.CSIInfo{
+		plugin.ID: {PluginID: plugin.ID, Healthy: true, NodeInfo: &structs.CSINodeInfo{}},
+	}
+	node.ComputeClass()
+	must.NoError(t, fsm.State().UpsertNode(structs.MsgTypeTestSetup, 10, node))
+
+	eval := mock.Eval()
+	eval.ClassEligibility = map[string]bool{node.ComputedClass: true}
+	fsm.blockedEvals.Block(eval)
+	must.Eq(t, 1, fsm.blockedEvals.Stats().TotalBlocked)
+
+	vol := mock.CSIVolume(plugin)
+	buf, err := structs.Encode(structs.CSIVolumeRegisterRequestType, structs.CSIVolumeRegisterRequest{
+		Volumes:      []*structs.CSIVolume{vol},
+		WriteRequest: structs.WriteRequest{Namespace: vol.Namespace},
+	})
+	must.NoError(t, err)
+	log := makeLog(buf)
+	log.Index = 11
+	must.Nil(t, fsm.Apply(log))
+
+	testutil.WaitForResult(func() (bool, error) {
+		if blocked := fsm.blockedEvals.Stats().TotalBlocked; blocked != 0 {
+			return false, fmt.Errorf("%d evals still blocked", blocked)
+		}
+		return true, nil
+	}, func(err error) {
+		t.Fatal(err)
+	})
+}

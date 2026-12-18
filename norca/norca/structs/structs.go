@@ -21,6 +21,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"path"
 	"reflect"
 	"regexp"
 	"sort"
@@ -8184,7 +8185,7 @@ func (t *Task) Validate(jobType string, tg *TaskGroup) error {
 		}
 
 		if t.CSIPluginConfig.StagePublishBaseDir != "" && t.CSIPluginConfig.MountDir != "" &&
-			strings.HasPrefix(t.CSIPluginConfig.StagePublishBaseDir, t.CSIPluginConfig.MountDir) {
+			containerPathWithin(t.CSIPluginConfig.StagePublishBaseDir, t.CSIPluginConfig.MountDir) {
 			mErr.Errors = append(mErr.Errors, fmt.Errorf("CSIPluginConfig StagePublishBaseDir must not be a subdirectory of MountDir, got: StagePublishBaseDir=\"%s\" MountDir=\"%s\"", t.CSIPluginConfig.StagePublishBaseDir, t.CSIPluginConfig.MountDir))
 		}
 
@@ -9727,6 +9728,16 @@ func (ta *TaskArtifact) validateChecksum() error {
 	return nil
 }
 
+// containerPathWithin reports whether the container path dir is parent or
+// lies below it. Paths compare by their elements: "/csi-data" is not below
+// "/csi".
+func containerPathWithin(dir, parent string) bool {
+	dir, parent = path.Clean(dir), path.Clean(parent)
+	if dir == parent {
+		return true
+	}
+	return strings.HasPrefix(dir, strings.TrimSuffix(parent, "/")+"/")
+}
 const (
 	ConstraintDistinctProperty  = "distinct_property"
 	ConstraintDistinctHosts     = "distinct_hosts"

@@ -1566,7 +1566,42 @@ func (n *nomadFSM) applyCSIVolumeRegister(buf []byte, index uint64) interface{} 
 		return err
 	}
 
+	n.unblockForCSIVolumes(req.Volumes, index)
 	return nil
+}
+
+// unblockForCSIVolumes unblocks the evaluations that may wait for registered
+// volumes: a placement that asked for a volume that did not exist yet blocked
+// on the node classes it was otherwise eligible for, and only a change of a
+// node of such a class unblocked it. The nodes that can mount a volume are
+// those that run its plugin, so their classes are unblocked.
+func (n *nomadFSM) unblockForCSIVolumes(volumes []*structs.CSIVolume, index uint64) {
+	if !n.blockedEvals.Enabled() || len(volumes) == 0 {
+		return
+	}
+	plugins := make(map[string]struct{}, len(volumes))
+	for _, vol := range volumes {
+		plugins[vol.PluginID] = struct{}{}
+	}
+
+	iter, err := n.state.Nodes(nil)
+	if err != nil {
+		n.logger.Error("looking up the nodes of registered CSI volumes failed", "error", err)
+		return
+	}
+	classes := make(map[string]struct{})
+	for raw := iter.Next(); raw != nil; raw = iter.Next() {
+		node := raw.(*structs.Node)
+		for pluginID := range node.CSINodePlugins {
+			if _, ok := plugins[pluginID]; ok {
+				classes[node.ComputedClass] = struct{}{}
+				break
+			}
+		}
+	}
+	for class := range classes {
+		n.blockedEvals.Unblock(class, index)
+	}
 }
 
 func (n *nomadFSM) applyCSIVolumeDeregister(buf []byte, index uint64) interface{} {
