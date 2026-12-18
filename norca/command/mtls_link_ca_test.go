@@ -222,6 +222,18 @@ func TestMTLSLinkCACommand_RequestInstallStatus(t *testing.T) {
 	must.False(t, status.NotBefore.IsZero())
 	must.True(t, status.NotBefore.Before(status.NotAfter))
 
+	// -force keeps an intermediate whose key decrypts: no warning, and the
+	// intermediate stays installed next to the new request.
+	ui = cli.NewMockUi()
+	code, out, errOut = run(&MTLSLinkCARequestCommand{Meta: Meta{Ui: ui}}, ui, "-force")
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "CERTIFICATE REQUEST")
+	must.Eq(t, "", errOut)
+	forced, err := client.MTLS().LinkCAStatus(nil)
+	must.NoError(t, err)
+	must.True(t, forced.Installed)
+	must.True(t, forced.Pending)
+
 	// Usage errors.
 	ui = cli.NewMockUi()
 	code, _, errOut = run(&MTLSLinkCAInstallCommand{Meta: Meta{Ui: ui}}, ui, rootPath)

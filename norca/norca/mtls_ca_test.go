@@ -4,6 +4,7 @@
 package norca
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -423,6 +425,113 @@ func TestMTLSCA_RotateIsPrepareAndActivate(t *testing.T) {
 	must.Nil(t, none)
 	must.Eq(t, 3, count)
 	must.Eq(t, rotate.RootID, active.ID)
+}
+
+// addLostRootKey adds a root key to the state that no keyring holds, as a
+// restore leaves one that kept the meta of the key and lost the key on every
+// server.
+func addLostRootKey(t *testing.T, srv *Server) *structs.RootKeyMeta {
+	t.Helper()
+	meta := structs.NewRootKeyMeta()
+	_, _, err := srv.raftApply(structs.RootKeyMetaUpsertRequestType, &structs.KeyringUpdateRootKeyMetaRequest{
+		RootKeyMeta: meta, WriteRequest: structs.WriteRequest{Region: srv.Region()},
+	})
+	must.NoError(t, err)
+	_, err = srv.encrypter.GetKey(meta.KeyID)
+	must.ErrorIs(t, err, errKeyNotLoaded)
+	return meta
+}
+
+// deleteRootKey calls Keyring.Delete for keyID.
+func deleteRootKey(srv *Server, keyID string) error {
+	return srv.RPC("Keyring.Delete", &structs.KeyringDeleteRootKeyRequest{
+		KeyID: keyID, WriteRequest: structs.WriteRequest{Region: srv.Region()},
+	}, &structs.KeyringDeleteRootKeyResponse{})
+}
+
+// TestMTLSCA_RotateRecoversLostRootKey checks the recovery of a workload CA
+// whose key is encrypted with a root key the state lists but no keyring
+// holds (a restore kept the meta of the key and lost the key): reconcile
+// fails and names the recovery, the keyring refuses to remove the root key
+// and names the recovery too, and the prepared CA of the same root key can't
+// be activated. Rotate drops the prepared CA and activates a new one without
+// the lost key, publishes it as MTLSRoot events, the region signs again, and
+// the root key can be removed.
+func TestMTLSCA_RotateRecoversLostRootKey(t *testing.T) {
+	ci.Parallel(t)
+	srv, first := newMTLSCATestServer(t, nil)
+	prepared, _, err := srv.mtls.prepare()
+	must.NoError(t, err)
+
+	lost := addLostRootKey(t, srv)
+	withLostKey := func(root *structs.MTLSRoot) *structs.MTLSRoot {
+		c := root.Copy()
+		c.SigningKeyID = lost.KeyID
+		return c
+	}
+	mtlsUpsertRoots(t, srv, withLostKey(first), withLostKey(prepared))
+
+	err = srv.mtls.reconcile()
+	must.ErrorIs(t, err, errKeyNotLoaded)
+	must.ErrorContains(t, err, "norca mtls ca rotate")
+
+	code, msg := rpcCode(t, deleteRootKey(srv, lost.KeyID))
+	must.Eq(t, http.StatusConflict, code)
+	must.StrContains(t, msg, "norca mtls ca rotate")
+
+	err = srv.RPC("MTLS.ActivateCA", &structs.MTLSActivateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &structs.MTLSRotateResponse{})
+	code, msg = rpcCode(t, err)
+	must.Eq(t, http.StatusConflict, code)
+	must.StrContains(t, msg, "can't be activated")
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSRoot: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	var rotate structs.MTLSRotateResponse
+	must.NoError(t, srv.RPC("MTLS.RotateCA", &structs.MTLSRotateRequest{
+		WriteRequest: structs.WriteRequest{Region: "global"}}, &rotate))
+	must.NotEq(t, prepared.ID, rotate.RootID)
+	must.NotEq(t, first.ID, rotate.RootID)
+
+	// The rotation is published: the new CA, the retired one, the dropped
+	// prepared one.
+	seen := map[string]string{}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for len(seen) < 3 {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err)
+		for _, e := range events.Events {
+			if e.Index == rotate.Index {
+				seen[e.Key] = e.Type
+			}
+		}
+	}
+	must.Eq(t, map[string]string{
+		rotate.RootID: structs.TypeMTLSRootUpserted,
+		first.ID:      structs.TypeMTLSRootUpserted,
+		prepared.ID:   structs.TypeMTLSRootDeleted,
+	}, seen)
+
+	active, none, _ := mtlsRegionRoots(t, srv)
+	must.Nil(t, none)
+	must.Eq(t, rotate.RootID, active.ID)
+	keyMeta, err := srv.State().GetActiveRootKeyMeta(nil)
+	must.NoError(t, err)
+	must.Eq(t, keyMeta.KeyID, active.SigningKeyID)
+	must.NoError(t, srv.mtls.reconcile())
+	_, cert := mtlsSignTest(t, srv)
+	must.NoError(t, cert.CheckSignatureFrom(parsePEMCert(t, active.RootCert)))
+
+	// Nothing uses the lost root key any more.
+	must.NoError(t, deleteRootKey(srv, lost.KeyID))
 }
 
 func TestMTLSCA_TrustDomainChangeIsOneStep(t *testing.T) {

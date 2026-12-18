@@ -171,27 +171,45 @@ func (m *mtlsCA) sealLinkCA(linkCA *structs.MTLSLinkCA, pending, signing []byte)
 	return nil
 }
 
+// linkRequestResult is what a link CA request did.
+type linkRequestResult struct {
+	// CSR is the PEM request of the new key.
+	CSR string
+
+	// Index is the Raft index of the write.
+	Index uint64
+
+	// DroppedIntermediate reports that the installed intermediate was
+	// dropped because it could never sign again.
+	DroppedIntermediate bool
+}
+
 // linkRequest generates a new key pair for the link CA of the region and
 // returns its CSR. The key replaces a pending one; an installed intermediate
-// stays and signs until the intermediate of the new key is installed.
-func (m *mtlsCA) linkRequest() (string, uint64, error) {
+// stays and signs until the intermediate of the new key is installed. An
+// installed intermediate that can never sign again is dropped: one of
+// another trust domain, one whose root key is gone from the state, and, with
+// force, one whose root key the state holds but the keyring of the leader
+// does not (Norca: the recovery after a restore that lost the root key).
+func (m *mtlsCA) linkRequest(force bool) (linkRequestResult, error) {
+	var res linkRequestResult
 	trustDomain, err := mtlsLinkTrustDomain(m.srv.Region())
 	if err != nil {
-		return "", 0, err
+		return res, err
 	}
 	m.linkLock.Lock()
 	defer m.linkLock.Unlock()
 
 	if err := m.ready(); err != nil {
-		return "", 0, err
+		return res, err
 	}
 	current, err := m.srv.State().MTLSLinkCA(nil)
 	if err != nil {
-		return "", 0, err
+		return res, err
 	}
 	keyDER, csrPEM, err := newLinkCAKey(trustDomain)
 	if err != nil {
-		return "", 0, err
+		return res, err
 	}
 
 	next := &structs.MTLSLinkCA{}
@@ -205,46 +223,65 @@ func (m *mtlsCA) linkRequest() (string, uint64, error) {
 			// row holds one trust domain, the region's.
 			m.logger.Warn("a link CA request drops the installed intermediate of another trust domain",
 				"installed_trust_domain", current.TrustDomain, "trust_domain", trustDomain)
-			dropLinkCAIntermediate(next)
+			dropLinkCAIntermediate(next, false)
+			res.DroppedIntermediate = true
 		}
 		// The installed key is encrypted again with the root key of the new
 		// one: the row has one KeyID.
 		signing, err = m.openLinkKey(next.SigningKey, current.KeyID)
 		if err != nil {
-			if waitErr := m.linkKeyNotLoaded(err, current.KeyID); waitErr != nil {
-				return "", 0, waitErr
+			waitErr := m.linkKeyNotLoaded(err, current.KeyID)
+			switch {
+			case waitErr == nil:
+				// The root key that encrypted the installed key is gone (a
+				// snapshot was restored without it) or doesn't open the
+				// key: the intermediate can never sign again.
+				m.logger.Warn("a link CA request drops the installed intermediate whose key can't be decrypted",
+					"trust_domain", trustDomain, "key_id", current.KeyID, "error", err)
+			case force && !errors.Is(waitErr, structs.ErrSealed):
+				// The state still holds the root key, but the keyring of
+				// the leader does not: the operator says it is lost (a
+				// restore kept its meta and lost the key everywhere).
+				m.logger.Warn("a forced link CA request drops the installed intermediate whose key the leader can't decrypt",
+					"trust_domain", trustDomain, "key_id", current.KeyID, "error", err)
+			default:
+				return res, waitErr
 			}
-			// The root key that encrypted the installed key is gone (a
-			// snapshot was restored without it) or doesn't open the key:
-			// the intermediate can never sign again. It is dropped like one
-			// of another trust domain, so that the intermediate of the new
-			// key installs; the link root signs it, no new root is needed.
-			m.logger.Warn("a link CA request drops the installed intermediate whose key can't be decrypted",
-				"trust_domain", trustDomain, "key_id", current.KeyID, "error", err)
-			dropLinkCAIntermediate(next)
+			// The intermediate is dropped so that the intermediate of the
+			// new key installs; the link root of the region stays named in
+			// the row and signs it, no new root is needed.
+			dropLinkCAIntermediate(next, true)
+			res.DroppedIntermediate = true
 			signing = nil
 		}
 	}
 	next.TrustDomain = trustDomain
 	next.PendingCSR = csrPEM
 	if err := m.sealLinkCA(next, keyDER, signing); err != nil {
-		return "", 0, err
+		return res, err
 	}
 	_, index, err := m.srv.raftApply(structs.MTLSLinkCAUpsertRequestType|structs.IgnoreUnknownTypeFlag,
 		&structs.MTLSLinkCAUpsertRequest{LinkCA: next, CheckIndex: checkIndex})
 	if err != nil {
-		return "", 0, err
+		return res, err
 	}
 	m.logger.Info("requested a new link CA intermediate for the region", "trust_domain", trustDomain,
-		"replaced_pending", current.IsPending(), "installed", next.IsInstalled())
-	return csrPEM, index, nil
+		"replaced_pending", current.IsPending(), "installed", next.IsInstalled(), "forced", force)
+	res.CSR, res.Index = csrPEM, index
+	return res, nil
 }
 
 // dropLinkCAIntermediate removes the installed intermediate from linkCA: its
-// certificate, its root and its signing key. A pending request stays.
-func dropLinkCAIntermediate(linkCA *structs.MTLSLinkCA) {
-	linkCA.CertPEM, linkCA.RootPEM, linkCA.RootFingerprint = "", "", ""
-	linkCA.NotAfter, linkCA.SigningKey = time.Time{}, nil
+// certificate and its signing key, and with keepRoot false its root too. A
+// pending request stays. Norca: an intermediate of the region whose key was
+// lost keeps its root, so the status still names the link root of the
+// region and the deployer never makes a new one for it; one of another trust
+// domain came from another region and takes its root along.
+func dropLinkCAIntermediate(linkCA *structs.MTLSLinkCA, keepRoot bool) {
+	linkCA.CertPEM, linkCA.NotAfter, linkCA.SigningKey = "", time.Time{}, nil
+	if !keepRoot {
+		linkCA.RootPEM, linkCA.RootFingerprint = "", ""
+	}
 }
 
 // linkKeyNotLoaded returns the error a link CA request fails with when err,
@@ -267,7 +304,8 @@ func (m *mtlsCA) linkKeyNotLoaded(err error, keyID string) error {
 	case meta == nil:
 		return nil
 	}
-	return fmt.Errorf("%w: the root key %s of the link CA is not loaded on this server yet", errMTLSNotReady, keyID)
+	return fmt.Errorf("%w: the root key %s of the link CA is not loaded on this server yet; "+
+		"if it is lost on every server, norca mtls link-ca request -force drops the intermediate it encrypts", errMTLSNotReady, keyID)
 }
 
 // linkInstall installs the intermediate of the pending request: it must
@@ -510,8 +548,8 @@ func linkKeyLostHint(err error) error {
 	if errors.Is(err, structs.ErrSealed) {
 		return err
 	}
-	return fmt.Errorf("%w: if the root key is lost, request a new link CA intermediate (norca mtls link-ca request), "+
-		"which replaces the keys of the link CA, and install it", err)
+	return fmt.Errorf("%w: if the root key is lost, request a new link CA intermediate (norca mtls link-ca request, "+
+		"with -force while the keyring still lists the root key), which replaces the keys of the link CA, and install it", err)
 }
 
 // mtlsLinkCAInstalledFor returns nil if linkCA holds an installed
@@ -563,5 +601,9 @@ func fillMTLSLinkCAStatus(reply *structs.MTLSLinkCAStatusResponse, region string
 		}
 	case linkCA.IsInstalled():
 		logger.Debug("the status reports the link CA as not installed", "error", err)
+	case linkCA != nil && reply.TrustDomain != "" && linkCA.TrustDomain == reply.TrustDomain:
+		// Norca: an intermediate whose key was lost was dropped; the root
+		// it chained to is still the link root of the region.
+		reply.RootFingerprint = linkCA.RootFingerprint
 	}
 }

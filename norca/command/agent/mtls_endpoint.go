@@ -129,19 +129,29 @@ func (s *HTTPServer) MTLSActivateRequest(resp http.ResponseWriter, req *http.Req
 }
 
 // MTLSLinkCARequestRequest handles /v1/mtls/link-ca/request: the leader
-// generates a new key pair for the link CA and returns its CSR.
+// generates a new key pair for the link CA and returns its CSR. Norca:
+// ?force=true also drops an installed intermediate whose key the leader
+// can't decrypt (MTLSLinkCACSRRequest.Force); the reply says whether the
+// request dropped the installed intermediate.
 func (s *HTTPServer) MTLSLinkCARequestRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
 	if req.Method != http.MethodPut && req.Method != http.MethodPost {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}
 	args := structs.MTLSLinkCACSRRequest{}
 	s.parseWriteRequest(req, &args.WriteRequest)
+	force, err := parseBool(req, "force")
+	if err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+	if force != nil {
+		args.Force = *force
+	}
 	var out structs.MTLSLinkCACSRResponse
 	if err := s.agent.RPC("MTLS.LinkCARequest", &args, &out); err != nil {
 		return nil, err
 	}
 	setIndex(resp, out.Index)
-	return map[string]string{"CSR": out.CSR}, nil
+	return map[string]any{"CSR": out.CSR, "DroppedIntermediate": out.DroppedIntermediate}, nil
 }
 
 // MTLSLinkCAInstallRequest handles /v1/mtls/link-ca: it installs the

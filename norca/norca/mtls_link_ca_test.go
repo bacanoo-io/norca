@@ -70,8 +70,13 @@ func (r *linkCATestRoot) sign(t *testing.T, csr, region string, now time.Time) [
 }
 
 func linkCARequest(srv *Server, token string) (*structs.MTLSLinkCACSRResponse, error) {
+	return linkCARequestForce(srv, token, false)
+}
+
+func linkCARequestForce(srv *Server, token string, force bool) (*structs.MTLSLinkCACSRResponse, error) {
 	var reply structs.MTLSLinkCACSRResponse
 	err := srv.RPC("MTLS.LinkCARequest", &structs.MTLSLinkCACSRRequest{
+		Force:        force,
 		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: token}}, &reply)
 	return &reply, err
 }
@@ -691,9 +696,10 @@ func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
 	must.NoError(t, err)
 	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.KeyID = "lost-root-key" })
 
+	fingerprint := linkCARow(t, srv).RootFingerprint
 	err = ca.maintainLinkCA(now)
 	must.ErrorContains(t, err, `no such key "lost-root-key" in keyring`)
-	must.ErrorContains(t, err, "request a new link CA intermediate (norca mtls link-ca request)")
+	must.ErrorContains(t, err, "request a new link CA intermediate (norca mtls link-ca request")
 
 	broker, err := srv.State().EventBroker()
 	must.NoError(t, err)
@@ -706,6 +712,7 @@ func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
 
 	renewal, err := linkCARequest(srv, "")
 	must.NoError(t, err)
+	must.True(t, renewal.DroppedIntermediate)
 	// The subscription replays the buffered events of the setup first.
 	e := nextLinkCAEvent(t, sub)
 	for e.Index < renewal.Index {
@@ -718,11 +725,13 @@ func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
 	must.Eq(t, "", payload.LinkCA.CertPEM)
 	must.Eq(t, renewal.CSR, payload.LinkCA.PendingCSR)
 
+	// The link root of the region stays named, so the deployer never makes
+	// a new one for the region.
 	row := linkCARow(t, srv)
 	must.False(t, row.IsInstalled())
 	must.Nil(t, row.SigningKey)
-	must.Eq(t, "", row.RootPEM)
-	must.Eq(t, "", row.RootFingerprint)
+	must.Eq(t, normalizeLinkPEM(string(root.cert)), row.RootPEM)
+	must.Eq(t, fingerprint, row.RootFingerprint)
 	must.True(t, row.IsPending())
 	keyMeta, err := srv.State().GetActiveRootKeyMeta(nil)
 	must.NoError(t, err)
@@ -732,6 +741,7 @@ func TestMTLSLinkCA_RequestDropsUndecryptableIntermediate(t *testing.T) {
 	must.NoError(t, err)
 	must.False(t, status.Installed)
 	must.True(t, status.Pending)
+	must.Eq(t, fingerprint, status.RootFingerprint)
 
 	// The same link root signs the intermediate of the new key.
 	_, err = linkCAInstall(srv, "", root.sign(t, renewal.CSR, "global", now), root.cert)
@@ -819,6 +829,98 @@ func TestMTLSLinkCA_RequestWaitsForUnloadedRootKey(t *testing.T) {
 	}
 	must.Eq(t, structs.TypeMTLSLinkCARequested, e.Type)
 	must.Eq(t, renewal.Index, e.Index)
+}
+
+// TestMTLSLinkCA_ForcedRequestRecoversLostRootKey checks the recovery of a
+// link CA whose keys are encrypted with a root key the state lists but no
+// keyring holds (a restore kept the meta of the key and lost the key on
+// every server). A forced request keeps an intermediate whose key decrypts.
+// Once the key is lost, the CA loop fails and the keyring refuses to remove
+// the root key, both naming the forced request; a plain request waits
+// (503); a forced one drops the intermediate, keeps the link root of the
+// region and publishes the request. The intermediate the same link root
+// signs installs, and the root key can be removed.
+func TestMTLSLinkCA_ForcedRequestRecoversLostRootKey(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	ca := newLinkCAMaintainer(srv, &linkWarnings{})
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	_, err = linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	fingerprint := linkCARow(t, srv).RootFingerprint
+
+	healthy, err := linkCARequestForce(srv, "", true)
+	must.NoError(t, err)
+	must.False(t, healthy.DroppedIntermediate)
+	must.True(t, linkCARow(t, srv).IsInstalled())
+
+	lost := addLostRootKey(t, srv)
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.KeyID = lost.KeyID })
+
+	err = ca.maintainLinkCA(now)
+	must.ErrorIs(t, err, errKeyNotLoaded)
+	must.ErrorContains(t, err, "-force")
+
+	code, msg := rpcCode(t, deleteRootKey(srv, lost.KeyID))
+	must.Eq(t, http.StatusConflict, code)
+	must.StrContains(t, msg, "norca mtls link-ca request -force")
+
+	_, err = linkCARequest(srv, "")
+	code, msg = rpcCode(t, err)
+	must.Eq(t, http.StatusServiceUnavailable, code)
+	must.StrContains(t, msg, "norca mtls link-ca request -force")
+	must.True(t, linkCARow(t, srv).IsInstalled())
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSLinkCA: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	forced, err := linkCARequestForce(srv, "", true)
+	must.NoError(t, err)
+	must.True(t, forced.DroppedIntermediate)
+	// The subscription replays the buffered events of the setup first.
+	e := nextLinkCAEvent(t, sub)
+	for e.Index < forced.Index {
+		e = nextLinkCAEvent(t, sub)
+	}
+	must.Eq(t, structs.TypeMTLSLinkCARequested, e.Type)
+	must.Eq(t, forced.Index, e.Index)
+	payload, ok := e.Payload.(*structs.MTLSLinkCAEvent)
+	must.True(t, ok, must.Sprintf("%T", e.Payload))
+	must.Eq(t, "", payload.LinkCA.CertPEM)
+	must.Eq(t, fingerprint, payload.LinkCA.RootFingerprint)
+	must.Eq(t, forced.CSR, payload.LinkCA.PendingCSR)
+
+	row := linkCARow(t, srv)
+	must.False(t, row.IsInstalled())
+	must.True(t, row.IsPending())
+	must.Eq(t, fingerprint, row.RootFingerprint)
+	keyMeta, err := srv.State().GetActiveRootKeyMeta(nil)
+	must.NoError(t, err)
+	must.Eq(t, keyMeta.KeyID, row.KeyID)
+	must.NoError(t, ca.maintainLinkCA(now))
+	status, err := linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.False(t, status.Installed)
+	must.Eq(t, fingerprint, status.RootFingerprint)
+
+	_, err = linkCAInstall(srv, "", root.sign(t, forced.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	status, err = linkCAStatus(srv, "")
+	must.NoError(t, err)
+	must.True(t, status.Installed)
+	must.Eq(t, fingerprint, status.RootFingerprint)
+
+	// Nothing uses the lost root key any more.
+	must.NoError(t, deleteRootKey(srv, lost.KeyID))
 }
 
 // TestMTLSLinkCA_MaintenanceFailureWarningRateLimited checks that a failure

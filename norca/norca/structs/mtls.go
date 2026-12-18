@@ -865,7 +865,8 @@ type MTLSLinkCA struct {
 
 	// RootPEM is the link root the installed intermediate chains to, and
 	// RootFingerprint the SHA-256 fingerprint of its DER encoding in lower
-	// case hex.
+	// case hex. Norca: both stay when an intermediate whose key was lost is
+	// dropped, so the region still names the link root it uses.
 	RootPEM         string
 	RootFingerprint string
 
@@ -935,6 +936,14 @@ type MTLSLinkCAUpsertRequest struct {
 // MTLSLinkCACSRRequest asks the leader for a new request of the link CA: a
 // key pair, kept in the state, and its CSR.
 type MTLSLinkCACSRRequest struct {
+	// Force (Norca) also drops an installed intermediate whose key the
+	// leader can't decrypt while the state still holds the root key that
+	// encrypted it: the recovery after a restore that lost that root key.
+	// Without it such a request fails as not ready (503), since the key
+	// may only not be loaded on the leader yet. An intermediate whose key
+	// decrypts is kept either way.
+	Force bool
+
 	WriteRequest
 }
 
@@ -943,6 +952,13 @@ type MTLSLinkCACSRResponse struct {
 	// CSR is the PEM certificate signing request for the link trust domain
 	// of the region.
 	CSR string
+
+	// DroppedIntermediate (Norca) reports that the request dropped the
+	// installed intermediate because it could never sign again (its key
+	// can't be decrypted, or it is of another trust domain): the region
+	// issues no link certificate until the intermediate of the new request
+	// is installed.
+	DroppedIntermediate bool
 
 	WriteMeta
 }
@@ -972,7 +988,9 @@ type MTLSLinkCAStatusResponse struct {
 
 	// Installed reports whether an intermediate is installed; NotAfter and
 	// NotBefore are the end and the start of its validity and
-	// RootFingerprint the fingerprint of the link root it chains to.
+	// RootFingerprint the fingerprint of the link root it chains to. Norca:
+	// after an intermediate whose key was lost is dropped, RootFingerprint
+	// still names the link root of the region while Installed is false.
 	Installed       bool
 	NotAfter        time.Time
 	NotBefore       time.Time

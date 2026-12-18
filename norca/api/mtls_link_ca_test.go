@@ -35,7 +35,7 @@ func TestMTLS_LinkCA(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/mtls/link-ca/request":
 			w.Header().Set("X-Nomad-Index", "7")
-			_ = json.NewEncoder(w).Encode(map[string]string{"CSR": "csr-pem"})
+			_ = json.NewEncoder(w).Encode(map[string]any{"CSR": "csr-pem", "DroppedIntermediate": r.URL.Query().Get("force") == "true"})
 		case "/v1/mtls/link-ca":
 			must.NoError(t, json.NewDecoder(r.Body).Decode(&install))
 			w.Header().Set("X-Nomad-Index", "8")
@@ -60,6 +60,10 @@ func TestMTLS_LinkCA(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, "csr-pem", csr)
 
+	forced, err := m.LinkCARequestOpts(&LinkCARequestOptions{Force: true}, &WriteOptions{Region: "us-east"})
+	must.NoError(t, err)
+	must.Eq(t, LinkCARequestResponse{CSR: "csr-pem", DroppedIntermediate: true}, *forced)
+
 	must.NoError(t, m.LinkCAInstall("cert-pem", "root-pem", &WriteOptions{Region: "us-east"}))
 
 	status, err := m.LinkCAStatus(nil)
@@ -74,6 +78,7 @@ func TestMTLS_LinkCA(t *testing.T) {
 	must.Eq(t, map[string]string{"CertPEM": "cert-pem", "RootPEM": "root-pem"}, install)
 	must.Eq(t, []string{
 		"PUT /v1/mtls/link-ca/request",
+		"PUT /v1/mtls/link-ca/request?force=true&region=us-east",
 		"PUT /v1/mtls/link-ca?region=us-east",
 		"GET /v1/mtls/link-ca/status",
 	}, calls)

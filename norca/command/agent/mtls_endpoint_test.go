@@ -177,6 +177,23 @@ func TestHTTP_MTLSLinkCA(t *testing.T) {
 		must.NoError(t, err)
 		must.True(t, cert.NotBefore.Equal(status.NotBefore), must.Sprintf("%s != %s", cert.NotBefore, status.NotBefore))
 
+		// ?force=true keeps an intermediate whose key decrypts; a force that
+		// is not a bool is refused.
+		forced, err := m.LinkCARequestOpts(&api.LinkCARequestOptions{Force: true}, nil)
+		must.NoError(t, err)
+		must.False(t, forced.DroppedIntermediate)
+		must.StrContains(t, forced.CSR, "CERTIFICATE REQUEST")
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.True(t, status.Installed)
+		badReq, err := http.NewRequest(http.MethodPut, "/v1/mtls/link-ca/request?force=maybe", nil)
+		must.NoError(t, err)
+		badResp := httptest.NewRecorder()
+		_, err = s.Server.MTLSLinkCARequestRequest(badResp, badReq)
+		var coded HTTPCodedError
+		must.True(t, errors.As(err, &coded), must.Sprint(err))
+		must.Eq(t, http.StatusBadRequest, coded.Code())
+
 		for _, c := range []struct{ method, path string }{
 			{http.MethodGet, "/v1/mtls/link-ca/request"},
 			{http.MethodGet, "/v1/mtls/link-ca"},

@@ -173,7 +173,9 @@ var auditOperations = map[string]auditOperation{
 		return []any{"root_id", a.RootID}
 	})},
 	// The link CA: the record of an install carries no certificate.
-	"MTLS.LinkCARequest": noAuditParams,
+	"MTLS.LinkCARequest": {params: auditParams(func(a *structs.MTLSLinkCACSRRequest) []any {
+		return []any{"force", a.Force}
+	})},
 	"MTLS.LinkCAInstall": noAuditParams,
 
 	// Nodes.

@@ -402,12 +402,13 @@ func (m *MTLS) LinkCARequest(args *structs.MTLSLinkCACSRRequest, reply *structs.
 	if err := m.allowLinkCAChange(args); err != nil {
 		return err
 	}
-	csr, index, err := m.srv.mtls.linkRequest()
+	res, err := m.srv.mtls.linkRequest(args.Force)
 	if err != nil {
 		return linkCAError(err)
 	}
-	reply.CSR = csr
-	reply.Index = index
+	reply.CSR = res.CSR
+	reply.DroppedIntermediate = res.DroppedIntermediate
+	reply.Index = res.Index
 	return nil
 }
 

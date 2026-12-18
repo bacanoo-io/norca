@@ -712,6 +712,11 @@ func (m *mtlsCA) reconcile() error {
 // the configured trust domain.
 func (m *mtlsCA) nextRoot(conf *config.MTLSConfig, prepared *structs.MTLSRoot) (*structs.MTLSRoot, error) {
 	if prepared != nil {
+		// Norca: a prepared root whose key can't be decrypted would sign
+		// nothing once active; the active root keeps signing instead.
+		if _, err := m.signer(prepared); err != nil {
+			return nil, mtlsKeyLostHint(err)
+		}
 		return activateMTLSRoot(prepared), nil
 	}
 	root, _, err := m.srv.generateMTLSRoot(conf.TrustDomain, conf.CACertTTL)
@@ -827,7 +832,7 @@ func (m *mtlsCA) rewrap(active *structs.MTLSRoot) (*structs.MTLSRoot, error) {
 	}
 	signer, err := m.signer(active)
 	if err != nil {
-		return nil, err
+		return nil, mtlsKeyLostHint(err)
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(signer.key)
 	if err != nil {
@@ -844,6 +849,17 @@ func (m *mtlsCA) rewrap(active *structs.MTLSRoot) (*structs.MTLSRoot, error) {
 	rewrapped.SigningKey = ciphertext
 	rewrapped.SigningKeyID = keyID
 	return rewrapped, nil
+}
+
+// mtlsKeyLostHint adds to an error decrypting the key of a CA of the region
+// what replaces the CA if the root key that encrypted it is lost (Norca),
+// unless the server is only sealed.
+func mtlsKeyLostHint(err error) error {
+	if errors.Is(err, structs.ErrSealed) {
+		return err
+	}
+	return fmt.Errorf("%w: if the root key is lost, rotate the certificate authority (norca mtls ca rotate): "+
+		"it creates a new one without the lost key, and the clients re-issue their workload certificates", err)
 }
 
 // rotate replaces the active CA of the region: it activates the prepared CA,
@@ -867,6 +883,21 @@ func (m *mtlsCA) rotate() (*structs.MTLSRoot, uint64, error) {
 	if prepared != nil && prepared.TrustDomain != conf.TrustDomain {
 		req.DeleteIDs = append(req.DeleteIDs, prepared.ID)
 		prepared = nil
+	}
+	// Norca: a prepared root whose key can't be decrypted (its root key
+	// was lost in a restore) is dropped, and a new CA is created and
+	// activated in its place: rotate is the recovery of a CA whose key is
+	// lost, and it never needs the key of the active root either.
+	if prepared != nil {
+		if _, err := m.signer(prepared); err != nil {
+			if errors.Is(err, structs.ErrSealed) {
+				return nil, 0, err
+			}
+			m.logger.Warn("rotate drops the prepared certificate authority whose key can't be decrypted",
+				"root_id", prepared.ID, "key_id", prepared.SigningKeyID, "error", err)
+			req.DeleteIDs = append(req.DeleteIDs, prepared.ID)
+			prepared = nil
+		}
 	}
 	root, err := m.nextRoot(conf, prepared)
 	if err != nil {
@@ -960,6 +991,15 @@ func (m *mtlsCA) activate(rootID string) (*structs.MTLSRoot, uint64, error) {
 			"root_id", prepared.ID, "trust_domain", prepared.TrustDomain)
 		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict,
 			"the prepared certificate authority belongs to trust domain %s, not %s; it was dropped, prepare again", prepared.TrustDomain, td)
+	}
+	// Norca: a prepared root whose key can't be decrypted would sign
+	// nothing once active.
+	if _, err := m.signer(prepared); err != nil {
+		if errors.Is(err, structs.ErrSealed) {
+			return nil, 0, err
+		}
+		return nil, 0, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the prepared certificate authority %s can't be activated: %v", prepared.ID, mtlsKeyLostHint(err))
 	}
 	root := activateMTLSRoot(prepared)
 	req := &structs.MTLSRootsUpsertRequest{Roots: []*structs.MTLSRoot{root}}

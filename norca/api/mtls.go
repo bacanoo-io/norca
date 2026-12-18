@@ -290,11 +290,46 @@ type mtlsLinkCAInstall struct {
 // intermediate keeps signing until the new one is installed. It requires
 // operator write.
 func (m *MTLS) LinkCARequest(q *WriteOptions) (csrPEM string, err error) {
-	var resp struct{ CSR string }
-	if _, err := m.client.put("/v1/mtls/link-ca/request", nil, &resp, q); err != nil {
+	resp, err := m.LinkCARequestOpts(nil, q)
+	if err != nil {
 		return "", err
 	}
 	return resp.CSR, nil
+}
+
+// LinkCARequestOptions are the options of a link CA request.
+type LinkCARequestOptions struct {
+	// Force also drops an installed intermediate whose key the leader
+	// can't decrypt while the keyring still lists the root key that
+	// encrypted it: the recovery after a restore that lost that root key on
+	// every server. Without it such a request fails with 503, as the key may
+	// only not be loaded on the leader yet. An intermediate whose key
+	// decrypts is kept either way.
+	Force bool
+}
+
+// LinkCARequestResponse is the answer to a link CA request.
+type LinkCARequestResponse struct {
+	// CSR is the request in PEM, for the link root to sign.
+	CSR string
+
+	// DroppedIntermediate reports that the installed intermediate was
+	// dropped because it could never sign again: the region issues no link
+	// certificate until the intermediate of CSR is installed.
+	DroppedIntermediate bool
+}
+
+// LinkCARequestOpts is LinkCARequest with options; opts may be nil.
+func (m *MTLS) LinkCARequestOpts(opts *LinkCARequestOptions, q *WriteOptions) (*LinkCARequestResponse, error) {
+	path := "/v1/mtls/link-ca/request"
+	if opts != nil && opts.Force {
+		path += "?force=true"
+	}
+	var resp LinkCARequestResponse
+	if _, err := m.client.put(path, nil, &resp, q); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // LinkCAInstall installs the link CA intermediate of the pending request,

@@ -6,6 +6,7 @@ package norca
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -376,6 +377,10 @@ func (k *Keyring) Delete(args *structs.KeyringDeleteRootKeyRequest, reply *struc
 	if err != nil {
 		return err
 	}
+	// Norca: a key the keyring of the leader does not hold can't be
+	// re-encrypted by the CA loop; the refusal then names the recovery.
+	_, keyErr := k.srv.encrypter.GetKey(args.KeyID)
+	keyLost := errors.Is(keyErr, errKeyNotLoaded)
 	switch {
 	case uses.Variables > 0:
 		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s encrypts %d Variable(s) - "+
@@ -383,9 +388,17 @@ func (k *Keyring) Delete(args *structs.KeyringDeleteRootKeyRequest, reply *struc
 	case uses.Allocations > 0:
 		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s signed the workload identity of %d allocation(s) that have not ended - "+
 			"their tokens would no longer be accepted; remove the key when they have stopped", args.KeyID, uses.Allocations)
+	case uses.MTLSRoots > 0 && keyLost:
+		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s encrypts the private key of %d certificate authority(ies) of the native mTLS, "+
+			"and the keyring of the leader does not hold it - if it is lost, rotate the certificate authority (norca mtls ca rotate), "+
+			"which replaces it without the lost key, then remove the root key", args.KeyID, uses.MTLSRoots)
 	case uses.MTLSRoots > 0:
 		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s encrypts the private key of %d certificate authority(ies) of the native mTLS - "+
 			"the leader encrypts it with the active root key after a rotation; try again shortly", args.KeyID, uses.MTLSRoots)
+	case uses.MTLSLinkCA > 0 && keyLost:
+		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s encrypts the keys of the link CA of the region, "+
+			"and the keyring of the leader does not hold it - if it is lost, request a new link CA intermediate "+
+			"(norca mtls link-ca request -force), which replaces those keys, then remove the root key", args.KeyID)
 	case uses.MTLSLinkCA > 0:
 		return structs.NewErrRPCCodedf(http.StatusConflict, "root key %s encrypts the keys of the link CA of the region - "+
 			"the leader encrypts them with the active root key after a rotation; try again shortly", args.KeyID)

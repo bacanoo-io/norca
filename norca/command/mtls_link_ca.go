@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
@@ -359,6 +360,15 @@ Usage: norca mtls link-ca request [options]
   signing until the intermediate of the new request is installed, so a
   renewal never leaves the region without a link CA.
 
+  An installed intermediate that can never sign again is dropped by the
+  request: one of another region, or one whose key the keyring can't
+  decrypt because its root key is gone from the keyring. The region then
+  issues no link certificate until the intermediate of the new request is
+  installed; the certificates already issued stay valid until they expire,
+  and the tasks get new ones from the new intermediate when they renew
+  them. The link root stays the same: sign the new request with the link
+  root of the region.
+
   The region name must be one DNS label of letters, digits and "-" to use
   region links.
 
@@ -367,12 +377,26 @@ Usage: norca mtls link-ca request [options]
 General Options:
 
   ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Request Options:
+
+  -force
+    Also drop an installed intermediate whose key the leader can't decrypt
+    while the keyring still lists the root key that encrypted it. This is the
+    recovery after a restore that kept the root key in the keyring list but
+    lost the key on every server: without -force such a request fails with
+    "not loaded on this server yet", because the key may only not have
+    reached the leader yet. Use it only when the root key is lost on every
+    server. An intermediate whose key decrypts is kept either way.
 `
 	return strings.TrimSpace(helpText)
 }
 
 func (c *MTLSLinkCARequestCommand) AutocompleteFlags() complete.Flags {
-	return c.Meta.AutocompleteFlags(FlagSetClient)
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{
+			"-force": complete.PredictNothing,
+		})
 }
 
 func (c *MTLSLinkCARequestCommand) AutocompleteArgs() complete.Predictor {
@@ -380,8 +404,10 @@ func (c *MTLSLinkCARequestCommand) AutocompleteArgs() complete.Predictor {
 }
 
 func (c *MTLSLinkCARequestCommand) Run(args []string) int {
+	var force bool
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&force, "force", false, "")
 	if err := flags.Parse(args); err != nil {
 		return 1
 	}
@@ -395,12 +421,18 @@ func (c *MTLSLinkCARequestCommand) Run(args []string) int {
 		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
 		return 1
 	}
-	csrPEM, err := client.MTLS().LinkCARequest(nil)
+	resp, err := client.MTLS().LinkCARequestOpts(&api.LinkCARequestOptions{Force: force}, nil)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error requesting the link CA: %s", err))
 		return 1
 	}
-	c.Ui.Output(strings.TrimSuffix(csrPEM, "\n"))
+	if resp.DroppedIntermediate {
+		// On stderr: the CSR on stdout is often written to a file.
+		c.Ui.Warn("The installed link CA intermediate could never sign again and was dropped: the region " +
+			"issues no link certificate until the intermediate of this request is installed. Sign it with " +
+			"the link root of the region and install it (norca mtls link-ca install).")
+	}
+	c.Ui.Output(strings.TrimSuffix(resp.CSR, "\n"))
 	return 0
 }
 
