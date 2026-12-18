@@ -1588,6 +1588,7 @@ func (s *Server) setupRaft() error {
 		JobTrackedVersions: s.config.JobTrackedVersions,
 		Tracing:            s.config.Tracing,
 		IsLeader:           s.IsLeader,
+		TimeTableLimit:     gcTimeTableLimit(s.config),
 	}
 	var err error
 	s.fsm, err = NewFSM(fsmConfig)

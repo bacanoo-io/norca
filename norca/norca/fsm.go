@@ -182,6 +182,11 @@ type FSMConfig struct {
 	// alone traces its FSM applies (Norca).
 	Tracing  *telemetry.Tracing
 	IsLeader func() bool
+
+	// TimeTableLimit is how far back the time table reaches: at least
+	// timeTableLimit, and far enough for the thresholds of the server
+	// (gcTimeTableLimit).
+	TimeTableLimit time.Duration
 }
 
 // NewFSM is used to construct a new FSM with a blank state.
@@ -206,7 +211,7 @@ func NewFSM(config *FSMConfig) (*nomadFSM, error) {
 		logger:              config.Logger.Named("fsm"),
 		config:              config,
 		state:               state,
-		timetable:           NewTimeTable(timeTableGranularity, timeTableLimit),
+		timetable:           NewTimeTable(timeTableGranularity, max(timeTableLimit, config.TimeTableLimit)),
 		enterpriseAppliers:  make(map[structs.MessageType]LogApplier, 8),
 		enterpriseRestorers: make(map[SnapshotType]SnapshotRestorer, 8),
 	}

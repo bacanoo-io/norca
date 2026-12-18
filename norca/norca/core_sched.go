@@ -29,6 +29,25 @@ type CoreScheduler struct {
 	srv    *Server
 	snap   *state.StateSnapshot
 	logger log.Logger
+
+	// evals creates the evaluation that goes on with work the core job ran
+	// out of time for: the worker that holds the token of the evaluation in
+	// progress, which Eval.Create checks.
+	evals coreEvalCreator
+}
+
+// coreEvalCreator creates an evaluation as a child of the evaluation in
+// progress.
+type coreEvalCreator interface {
+	CreateEval(eval *structs.Evaluation) error
+}
+
+// newWorkerCoreScheduler returns a core scheduler that creates its follow-up
+// evaluations through the worker that runs it.
+func newWorkerCoreScheduler(srv *Server, snap *state.StateSnapshot, evals coreEvalCreator) scheduler.Scheduler {
+	s := NewCoreScheduler(srv, snap).(*CoreScheduler)
+	s.evals = evals
+	return s
 }
 
 // NewCoreScheduler is used to return a new system scheduler instance
@@ -1019,9 +1038,13 @@ func (c *CoreScheduler) variablesRekey(eval *structs.Evaluation) error {
 		if err != nil {
 			return err
 		}
-		err = c.rotateVariables(varIter, eval)
+		done, err := c.rotateVariables(varIter, eval)
 		if err != nil {
 			return err
+		}
+		if !done {
+			// a new evaluation goes on with the rest
+			return nil
 		}
 
 		// Norca: the values of the Consul KV bucket of the system bus
@@ -1035,15 +1058,39 @@ func (c *CoreScheduler) variablesRekey(eval *structs.Evaluation) error {
 		if rekeyed > 0 {
 			c.logger.Info("rekeyed the Consul KV of the system bus", "key_id", keyMeta.KeyID, "values", rekeyed)
 		}
+
+		if err := c.finishRekey(keyMeta, eval); err != nil {
+			return fmt.Errorf("marking key %s inactive after its rekey: %w", keyMeta.KeyID, err)
+		}
 	}
 
 	return nil
 }
 
+// finishRekey marks a key inactive once nothing is encrypted with it any
+// more. A key left in the rekeying state would be rekeyed again by every
+// later rekey, and the key GC never removes it.
+func (c *CoreScheduler) finishRekey(keyMeta *structs.RootKeyMeta, eval *structs.Evaluation) error {
+	key, err := c.srv.encrypter.GetKey(keyMeta.KeyID)
+	if err != nil {
+		return err
+	}
+	meta := keyMeta.Copy()
+	meta.SetInactive()
+	return c.srv.RPC("Keyring.Update", &structs.KeyringUpdateRootKeyRequest{
+		RootKey: &structs.RootKey{Meta: meta, Key: key},
+		WriteRequest: structs.WriteRequest{
+			Region:    c.srv.config.Region,
+			AuthToken: eval.LeaderACL,
+		},
+	}, &structs.KeyringUpdateRootKeyResponse{})
+}
+
 // rotateVariables runs over an iterator of variables and decrypts them, and
 // then sends them back to be re-encrypted with the currently active key,
-// checking for conflicts
-func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs.Evaluation) error {
+// checking for conflicts. It reports whether it rotated them all; when it ran
+// out of time it created an evaluation that goes on with the rest.
+func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs.Evaluation) (bool, error) {
 
 	args := &structs.VariablesApplyRequest{
 		Op: structs.VarOpCAS,
@@ -1084,15 +1131,14 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 				JobID:       eval.JobID,
 				Status:      structs.EvalStatusPending,
 				LeaderACL:   eval.LeaderACL,
+				// Eval.Create accepts a child of the evaluation in progress
+				// only, created with its token
+				PreviousEval: eval.ID,
 			}
-			return c.srv.RPC("Eval.Create", &structs.EvalUpdateRequest{
-				Evals:     []*structs.Evaluation{newEval},
-				EvalToken: uuid.Generate(),
-				WriteRequest: structs.WriteRequest{
-					Region:    c.srv.config.Region,
-					AuthToken: eval.LeaderACL,
-				},
-			}, &structs.GenericResponse{})
+			if c.evals == nil {
+				return false, fmt.Errorf("no worker to create the evaluation that goes on with the rekey")
+			}
+			return false, c.evals.CreateEval(newEval)
 
 		default:
 		}
@@ -1100,7 +1146,7 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 		ev := raw.(*structs.VariableEncrypted)
 		cleartext, err := c.srv.encrypter.Decrypt(ev.Data, ev.KeyID)
 		if err != nil {
-			return err
+			return false, err
 		}
 		dv := &structs.VariableDecrypted{
 			VariableMetadata: ev.VariableMetadata,
@@ -1108,18 +1154,18 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 		dv.Items = make(map[string]string)
 		err = json.Unmarshal(cleartext, &dv.Items)
 		if err != nil {
-			return err
+			return false, err
 		}
 		args.Var = dv
 		reply := &structs.VariablesApplyResponse{}
 
 		if err := limiter.Wait(ctx); err != nil {
-			return err
+			return false, err
 		}
 
 		err = c.srv.RPC("Variables.Apply", args, reply)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if reply.IsConflict() {
 			// we've already rotated the key by the time we took this
@@ -1129,7 +1175,7 @@ func (c *CoreScheduler) rotateVariables(iter memdb.ResultIterator, eval *structs
 		}
 	}
 
-	return nil
+	return true, nil
 }
 
 // getThreshold returns the index threshold for determining whether an

@@ -2849,3 +2849,86 @@ func TestCoreScheduler_ExpiredACLTokenGC_Force(t *testing.T) {
 	tokens = fromIteratorFunc(iter)
 	require.ElementsMatch(t, nonExpiredTokens, tokens)
 }
+
+// TestCoreScheduler_VariablesRekey_KeyInactive asserts that a full rotation
+// ends with the old key inactive once its variables are rekeyed.
+func TestCoreScheduler_VariablesRekey_KeyInactive(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	oldKey := waitForActiveRootKey(t, srv)
+
+	req := &structs.VariablesApplyRequest{
+		Op:           structs.VarOpSet,
+		Var:          mock.Variable(),
+		WriteRequest: structs.WriteRequest{Region: srv.config.Region},
+	}
+	must.NoError(t, srv.RPC("Variables.Apply", req, &structs.VariablesApplyResponse{}))
+
+	rotateReq := &structs.KeyringRotateRootKeyRequest{
+		Full:         true,
+		WriteRequest: structs.WriteRequest{Region: srv.config.Region},
+	}
+	must.NoError(t, srv.RPC("Keyring.Rotate", rotateReq, &structs.KeyringRotateRootKeyResponse{}))
+
+	store := srv.fsm.State()
+	testutil.WaitForResult(func() (bool, error) {
+		meta, err := store.RootKeyMetaByID(nil, oldKey.KeyID)
+		if err != nil {
+			return false, err
+		}
+		if meta.State != structs.RootKeyStateInactive {
+			return false, fmt.Errorf("old key state is %q", meta.State)
+		}
+		return true, nil
+	}, func(err error) {
+		t.Fatal(err)
+	})
+}
+
+type recordedCoreEvals struct{ evals []*structs.Evaluation }
+
+func (r *recordedCoreEvals) CreateEval(eval *structs.Evaluation) error {
+	r.evals = append(r.evals, eval)
+	return nil
+}
+
+// TestCoreScheduler_RotateVariables_FollowUp asserts that a rekey that runs
+// out of time creates its follow-up evaluation as a child of the evaluation
+// in progress, through the worker, which holds the evaluation's token.
+func TestCoreScheduler_RotateVariables_FollowUp(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, cleanup := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.EvalNackTimeout = time.Nanosecond // the rekey runs out of time at once
+	})
+	defer cleanup()
+	testutil.WaitForLeader(t, srv.RPC)
+	waitForActiveRootKey(t, srv)
+
+	req := &structs.VariablesApplyRequest{
+		Op:           structs.VarOpSet,
+		Var:          mock.Variable(),
+		WriteRequest: structs.WriteRequest{Region: srv.config.Region},
+	}
+	must.NoError(t, srv.RPC("Variables.Apply", req, &structs.VariablesApplyResponse{}))
+
+	snap, err := srv.fsm.State().Snapshot()
+	must.NoError(t, err)
+	iter, err := snap.Variables(nil)
+	must.NoError(t, err)
+
+	rec := &recordedCoreEvals{}
+	core := newWorkerCoreScheduler(srv, snap, rec).(*CoreScheduler)
+	eval := srv.coreJobEval(structs.CoreJobVariablesRekey, 100)
+
+	done, err := core.rotateVariables(iter, eval)
+	must.NoError(t, err)
+	must.False(t, done)
+	must.Len(t, 1, rec.evals)
+	must.Eq(t, eval.ID, rec.evals[0].PreviousEval)
+	must.Eq(t, structs.CoreJobVariablesRekey, rec.evals[0].JobID)
+}

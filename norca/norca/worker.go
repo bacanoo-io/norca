@@ -639,7 +639,7 @@ func (w *Worker) invokeScheduler(snap *state.StateSnapshot, eval *structs.Evalua
 	// Create the scheduler, or use the special core scheduler
 	var sched scheduler.Scheduler
 	if eval.Type == structs.JobTypeCore {
-		sched = NewCoreScheduler(w.srv, snap)
+		sched = newWorkerCoreScheduler(w.srv, snap, w)
 	} else {
 		sched, err = scheduler.NewScheduler(eval.Type, w.traceLogger(), w.srv.workersEventCh, snap, w)
 		if err != nil {
