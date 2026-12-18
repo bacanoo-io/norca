@@ -112,6 +112,10 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 		return nil
 	}
 
+	// Signals wait for the task that comes of the restart; the run loop
+	// clears the mark with the handle of the stopped task.
+	tr.setRestarting(true)
+
 	// Run the pre-kill hooks prior to restarting the task
 	tr.preKill()
 
@@ -119,6 +123,7 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 	// _before_ killing the task.
 	waitCh, err := handle.WaitCh(ctx)
 	if err != nil {
+		tr.setRestarting(false)
 		return err
 	}
 
@@ -137,6 +142,8 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 	select {
 	case <-waitCh:
 	case <-ctx.Done():
+		// the task may still run
+		tr.setRestarting(false)
 	}
 	return nil
 }
@@ -144,8 +151,8 @@ func (tr *TaskRunner) restartImpl(ctx context.Context, event *structs.TaskEvent,
 func (tr *TaskRunner) Signal(event *structs.TaskEvent, s string) error {
 	tr.logger.Trace("signal requested", "signal", s)
 
-	// Grab the handle
-	handle := tr.getDriverHandle()
+	// Grab the handle; there is none while a restart stops the task
+	handle := tr.signalHandle()
 
 	// Check it is running
 	if handle == nil {

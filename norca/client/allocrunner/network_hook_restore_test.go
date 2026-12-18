@@ -34,9 +34,17 @@ func (r *recordingConfigurator) Teardown(context.Context, *structs.Allocation, *
 	return nil
 }
 
-type recordingStatusSetter struct{ status *structs.AllocNetworkStatus }
+type recordingStatusSetter struct {
+	status *structs.AllocNetworkStatus
+	sets   int
+}
 
-func (r *recordingStatusSetter) SetNetworkStatus(s *structs.AllocNetworkStatus) { r.status = s }
+func (r *recordingStatusSetter) SetNetworkStatus(s *structs.AllocNetworkStatus) {
+	r.status = s
+	r.sets++
+}
+
+func (r *recordingStatusSetter) NetworkStatus() *structs.AllocNetworkStatus { return r.status }
 
 type noopIsolationSetter struct{}
 
@@ -91,6 +99,29 @@ func TestNetworkHook_Prerun_RestoredConfiguredNamespace(t *testing.T) {
 	must.NoError(t, hook.Prerun())
 	must.SliceEmpty(t, conf.calls)
 	must.Nil(t, status.status)
+}
+
+// A restored network whose namespace is still configured gives the tasks
+// that start again the hosts entry and the DNS of the status the client
+// restored, as the first start had them.
+func TestNetworkHook_Prerun_RestoredStatus(t *testing.T) {
+	ci.Parallel(t)
+	hook, conf, status := restoredHook(t, true)
+	restored := &structs.AllocNetworkStatus{
+		InterfaceName: "eth0",
+		Address:       "172.26.64.9",
+		DNS:           &structs.DNSConfig{Servers: []string{"10.0.0.53"}},
+	}
+	status.status = restored
+	status.sets = 0
+
+	must.NoError(t, hook.Prerun())
+	must.SliceEmpty(t, conf.calls)
+	must.NotNil(t, hook.spec.HostsConfig)
+	must.Eq(t, "172.26.64.9", hook.spec.HostsConfig.Address)
+	must.Eq(t, "0123456789ab", hook.spec.HostsConfig.Hostname)
+	must.Eq(t, 1, status.sets, must.Sprint("the restored status, with its DNS, was not handed to the tasks"))
+	must.Eq(t, restored, status.status)
 }
 
 // noneHook is the network hook of an alloc whose group has a network of the

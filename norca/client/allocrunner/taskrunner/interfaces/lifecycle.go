@@ -6,16 +6,22 @@ package interfaces
 
 import (
 	"context"
+	"errors"
 
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
+
+// ErrTaskNotRunning is the error of a lifecycle call on a task that does not
+// run: it has not started, it is dead, or a restart is stopping it.
+var ErrTaskNotRunning = errors.New("Task not running")
 
 type TaskLifecycle interface {
 	// Restart a task in place. If failure=false then the restart does not
 	// count as an attempt in the restart policy.
 	Restart(ctx context.Context, event *structs.TaskEvent, failure bool) error
 
-	// Sends a signal to a task.
+	// Sends a signal to a task. It fails with ErrTaskNotRunning while a
+	// restart stops the task.
 	Signal(event *structs.TaskEvent, signal string) error
 
 	// Kill a task permanently.

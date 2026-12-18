@@ -277,6 +277,7 @@ func (tr *TaskRunner) prestart() error {
 		tr.logger.Trace("skipping prestart hooks since allocation is terminal")
 		return nil
 	}
+	tr.secretsLost = false
 
 	if tr.logger.IsTrace() {
 		start := time.Now()
@@ -313,7 +314,10 @@ func (tr *TaskRunner) prestart() error {
 
 		origHookState := tr.hookState(name)
 		if origHookState != nil {
-			if origHookState.PrestartDone {
+			// A hook that is done is done in a task directory that still
+			// holds its work: after the secrets directory was lost, the
+			// hooks run again.
+			if origHookState.PrestartDone && !tr.secretsLost {
 				tr.logger.Trace("skipping done prestart hook", "hook", pre.Name())
 
 				// Always set env vars from hooks

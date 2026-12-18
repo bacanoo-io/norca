@@ -7,6 +7,7 @@ package template
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	clienttestutil "github.com/bacanoo-io/norca/norca/client/testutil"
@@ -2605,4 +2607,38 @@ func TestTaskTemplateManager_writeToFile(t *testing.T) {
 	r, err = os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, "hello", string(r))
+}
+
+// TestTaskTemplateManager_SignalDuringRestart checks that a template
+// re-rendered while a restart stops the task does not fail the task when the
+// signal finds no running task.
+func TestTaskTemplateManager_SignalDuringRestart(t *testing.T) {
+	ci.Parallel(t)
+
+	tmpl := &structs.Template{
+		EmbeddedTmpl: "content",
+		DestPath:     "local/app.conf",
+		ChangeMode:   structs.TemplateChangeModeSignal,
+		ChangeSignal: "SIGHUP",
+	}
+	harness := newTestHarness(t, []*structs.Template{tmpl}, false, false)
+	harness.mockHooks.SignalError = interfaces.ErrTaskNotRunning
+	harness.start(t)
+	defer harness.stop()
+
+	harness.manager.handleChangeModeSignal(map[string]struct{}{"SIGHUP": {}})
+	select {
+	case <-harness.mockHooks.KillCh:
+		t.Fatal("the task was killed")
+	default:
+	}
+
+	// another error still fails the task
+	harness.mockHooks.SignalError = errors.New("signal failed")
+	harness.manager.handleChangeModeSignal(map[string]struct{}{"SIGHUP": {}})
+	select {
+	case <-harness.mockHooks.KillCh:
+	default:
+		t.Fatal("the task was not killed")
+	}
 }

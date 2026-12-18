@@ -5,14 +5,20 @@
 package client
 
 import (
+	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
+	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,4 +82,79 @@ func (h *heartbeatStop) watching(allocID string) bool {
 	defer h.lock.RUnlock()
 	_, ok := h.allocInterval[allocID]
 	return ok
+}
+
+// destroyRecorder is an alloc runner that records its destruction.
+type destroyRecorder struct {
+	*emptyAllocRunner
+	destroyed func()
+}
+
+func (r *destroyRecorder) Destroy() { r.destroyed() }
+
+// TestHeartbeatStop_StopsEveryDueAlloc checks that the watch loop stops all
+// the allocations that are due, more than one at once, also while other
+// allocations keep registering.
+func TestHeartbeatStop_StopsEveryDueAlloc(t *testing.T) {
+	ci.Parallel(t)
+
+	var mu sync.Mutex
+	destroyed := map[string]bool{}
+	getRunner := func(id string) (interfaces.AllocRunner, error) {
+		if id == "gone" {
+			return nil, errors.New("alloc not found")
+		}
+		return &destroyRecorder{emptyAllocRunner: &emptyAllocRunner{}, destroyed: func() {
+			mu.Lock()
+			defer mu.Unlock()
+			destroyed[id] = true
+		}}, nil
+	}
+	shutdownCh := make(chan struct{})
+	defer close(shutdownCh)
+	h := newHeartbeatStop(getRunner, time.Hour, testlog.HCLogger(t), shutdownCh)
+	go h.watch()
+
+	alloc := func(id string, d time.Duration) *structs.Allocation {
+		return &structs.Allocation{ID: id, TaskGroup: "g", Job: &structs.Job{
+			TaskGroups: []*structs.TaskGroup{{Name: "g", StopAfterClientDisconnect: &d}},
+		}}
+	}
+	for _, id := range []string{"a", "b", "c", "gone"} {
+		h.allocHook(alloc(id, 100*time.Millisecond))
+	}
+
+	// another allocation registers again and again; it must not hold the
+	// checks back
+	busy := alloc("busy", time.Hour)
+	stopBusy := make(chan struct{})
+	busyDone := make(chan struct{})
+	go func() {
+		defer close(busyDone)
+		for {
+			select {
+			case <-stopBusy:
+				return
+			case <-time.After(10 * time.Millisecond):
+				h.allocHook(busy)
+			}
+		}
+	}()
+	defer func() { close(stopBusy); <-busyDone }()
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return destroyed["a"] && destroyed["b"] && destroyed["c"]
+		}),
+		wait.Timeout(3*time.Second),
+		wait.Gap(20*time.Millisecond),
+	), must.Sprint("not every due allocation was stopped"))
+
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool { return !h.watching("gone") && !h.watching("a") }),
+		wait.Timeout(3*time.Second),
+	), must.Sprint("a stopped allocation, or one without a runner, is still watched"))
+	must.True(t, h.watching("busy"))
 }

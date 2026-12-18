@@ -30,6 +30,13 @@ type FingerprintManager struct {
 
 	reloadableFps map[string]fingerprint.ReloadableFingerprint
 
+	// newFingerprint makes a fingerprinter by name; tests replace it.
+	newFingerprint func(string, log.Logger) (fingerprint.Fingerprint, error)
+
+	// envRetry is the schedule of the retries of an environment
+	// fingerprinter that did not detect its environment at start.
+	envRetry envRetrySchedule
+
 	logger log.Logger
 }
 
@@ -51,6 +58,8 @@ func NewFingerprintManager(
 		shutdownCh:           shutdownCh,
 		logger:               logger.Named("fingerprint_mgr"),
 		reloadableFps:        make(map[string]fingerprint.ReloadableFingerprint),
+		newFingerprint:       fingerprint.NewFingerprint,
+		envRetry:             defaultEnvRetrySchedule,
 	}
 }
 
@@ -129,7 +138,7 @@ func (fm *FingerprintManager) setupFingerprinters(fingerprints []string) error {
 	var appliedFingerprints []string
 
 	for _, name := range fingerprints {
-		f, err := fingerprint.NewFingerprint(name, fm.logger)
+		f, err := fm.newFingerprint(name, fm.logger)
 
 		if err != nil {
 			fm.logger.Error("error fingerprinting", "error", err, "fingerprinter", name)
@@ -137,6 +146,16 @@ func (fm *FingerprintManager) setupFingerprinters(fingerprints []string) error {
 		}
 
 		detected, err := fm.fingerprint(name, f)
+		if fingerprint.IsEnvironmentFingerprint(name) && (err != nil || !detected) {
+			// The metadata service of a cloud may not answer yet at boot.
+			// An environment fingerprinter is optional, so it does not stop
+			// the start; it is tried again in the background.
+			if err != nil {
+				fm.logger.Debug("environment fingerprint failed, will retry", "fingerprinter", name, "error", err)
+			}
+			go fm.retryEnvFingerprint(f, name)
+			continue
+		}
 		if err != nil {
 			return err
 		}

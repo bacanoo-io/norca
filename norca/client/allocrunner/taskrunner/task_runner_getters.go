@@ -113,6 +113,7 @@ func (tr *TaskRunner) setDriverHandle(handle *DriverHandle) {
 	tr.handleLock.Lock()
 	defer tr.handleLock.Unlock()
 	tr.handle = handle
+	tr.restarting = false
 
 	// Update the environment's driver network
 	tr.envBuilder.SetDriverNetwork(handle.net)
@@ -125,6 +126,26 @@ func (tr *TaskRunner) clearDriverHandle() {
 		tr.driver.DestroyTask(tr.handle.ID(), true)
 	}
 	tr.handle = nil
+	tr.restarting = false
+}
+
+// setRestarting marks that a restart is stopping the task, or that it no
+// longer is.
+func (tr *TaskRunner) setRestarting(restarting bool) {
+	tr.handleLock.Lock()
+	defer tr.handleLock.Unlock()
+	tr.restarting = restarting
+}
+
+// signalHandle returns the handle of the task, or nil while a restart is
+// stopping it.
+func (tr *TaskRunner) signalHandle() *DriverHandle {
+	tr.handleLock.Lock()
+	defer tr.handleLock.Unlock()
+	if tr.restarting {
+		return nil
+	}
+	return tr.handle
 }
 
 // setKillErr stores any error that arouse while killing the task

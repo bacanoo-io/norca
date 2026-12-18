@@ -74,6 +74,13 @@ func BuiltinFingerprints() []string {
 	return fingerprints
 }
 
+// IsEnvironmentFingerprint reports whether the named fingerprinter detects
+// the environment the node runs in (a cloud), rather than the host itself.
+func IsEnvironmentFingerprint(name string) bool {
+	_, ok := envFingerprinters[name]
+	return ok
+}
+
 // NewFingerprint is used to instantiate and return a new fingerprint
 // given the name and a logger
 func NewFingerprint(name string, logger log.Logger) (Fingerprint, error) {

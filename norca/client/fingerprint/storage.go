@@ -60,17 +60,41 @@ func (f *StorageFingerprint) Fingerprint(req *FingerprintRequest, resp *Fingerpr
 	resp.AddAttribute("unique.storage.bytestotal", strconv.FormatUint(total, 10))
 	resp.AddAttribute("unique.storage.bytesfree", strconv.FormatUint(free, 10))
 
-	// set the disk size for the response
+	capacityMB := storageCapacityMB(total)
+	if reserved := reservedDiskMB(req.Node); reserved >= capacityMB {
+		f.logger.Warn("reserved disk is not less than the size of the alloc dir volume; no disk is left for allocations",
+			"volume", volume, "size_mb", capacityMB, "reserved_mb", reserved)
+	}
+
 	// COMPAT(0.10): Remove in 0.10
 	resp.Resources = &structs.Resources{
-		DiskMB: int(free / bytesPerMegabyte),
+		DiskMB: int(capacityMB),
 	}
 	resp.NodeResources = &structs.NodeResources{
 		Disk: structs.NodeDiskResources{
-			DiskMB: int64(free / bytesPerMegabyte),
+			DiskMB: capacityMB,
 		},
 	}
 	resp.Detected = true
 
 	return nil
+}
+
+// storageCapacityMB is the disk a node advertises for allocations: the size
+// of the volume of the alloc dir. It is not the space free at fingerprint
+// time, because that already lacks the data of the allocations on the node,
+// which the scheduler counts as used a second time. The reserved disk of the
+// client config is subtracted from this capacity once, where the scheduler
+// and the client compare usage with it (structs.AllocsFit, the client's
+// unallocated disk metric and its garbage collector).
+func storageCapacityMB(totalBytes uint64) int64 {
+	return int64(totalBytes / bytesPerMegabyte)
+}
+
+// reservedDiskMB returns the disk the client config reserves on the node.
+func reservedDiskMB(node *structs.Node) int64 {
+	if node == nil || node.ReservedResources == nil {
+		return 0
+	}
+	return node.ReservedResources.Disk.DiskMB
 }

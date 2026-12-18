@@ -162,6 +162,11 @@ type TaskRunner struct {
 	// handle to the running driver
 	handle *DriverHandle
 
+	// restarting is set, under handleLock, while a restart stops the task:
+	// the handle is of a task that is going away, and Signal does not use
+	// it (a template re-rendered during the restart would fail the task).
+	restarting bool
+
 	// task is the task being run
 	task     *structs.Task
 	taskLock sync.RWMutex
@@ -284,6 +289,11 @@ type TaskRunner struct {
 	// came with (CNI plugins return one), for a group network without dns.
 	// Guarded by networkIsolationLock.
 	networkDNS *structs.DNSConfig
+
+	// secretsLost is set by the task dir hook in a prestart when the
+	// secrets directory was mounted anew: the hooks after it run again,
+	// also those that are done. Only the prestart goroutine uses it.
+	secretsLost bool
 
 	// dynamicUser is the anonymous user the task runs as when its driver
 	// supports dynamic users and the task names none (dynamic_user_hook.go)

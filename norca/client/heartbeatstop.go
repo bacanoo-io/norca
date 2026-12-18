@@ -75,62 +75,73 @@ func (h *heartbeatStop) shouldStopAfter(now time.Time, interval time.Duration) b
 
 // watch is a loop that checks for allocations that should be stopped. It also manages the
 // registration of allocs to be stopped in a single thread.
+//
+// The checks run on their own schedule: a registration does not push the
+// next check back, so the allocations are stopped in time also while other
+// allocations come and go. The loop stops the allocations that are due
+// itself, all of them in one check.
 func (h *heartbeatStop) watch() {
 	// If we never manage to successfully contact the server, we want to stop our allocs
 	// after duration + start time
 	h.setLastOk(time.Now())
-	stop := make(chan string, 1)
-	var now time.Time
-	var interval time.Duration
-	checkAllocs := false
+	next := time.Now().Add(h.checkInterval())
+	timer := time.NewTimer(time.Until(next))
+	defer timer.Stop()
 
 	for {
-		// minimize the interval
-		interval = 5 * time.Second
-		for _, t := range h.allocInterval {
-			if t < interval {
-				interval = t
-			}
-		}
-
-		checkAllocs = false
-		timeout := time.After(interval)
-
 		select {
-		case allocID := <-stop:
-			if err := h.stopAlloc(allocID); err != nil {
-				h.logger.Warn("error stopping on heartbeat timeout", "alloc_id", allocID, "error", err)
+		case alloc := <-h.allocHookCh:
+			tg := allocTaskGroup(alloc)
+			if tg.StopAfterClientDisconnect == nil {
 				continue
 			}
 			h.lock.Lock()
-			delete(h.allocInterval, allocID)
+			h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
 			h.lock.Unlock()
 
-		case alloc := <-h.allocHookCh:
-			tg := allocTaskGroup(alloc)
-			if tg.StopAfterClientDisconnect != nil {
-				h.lock.Lock()
-				h.allocInterval[alloc.ID] = *tg.StopAfterClientDisconnect
-				h.lock.Unlock()
+			// a shorter interval brings the next check forward
+			if sooner := time.Now().Add(h.checkInterval()); sooner.Before(next) {
+				next = sooner
+				timer.Reset(time.Until(next))
 			}
 
-		case <-timeout:
-			checkAllocs = true
+		case <-timer.C:
+			h.stopDue(time.Now())
+			next = time.Now().Add(h.checkInterval())
+			timer.Reset(time.Until(next))
 
 		case <-h.shutdownCh:
 			return
 		}
+	}
+}
 
-		if !checkAllocs {
+// checkInterval is the time between two checks: the shortest interval of
+// the allocations, at most 5 seconds.
+func (h *heartbeatStop) checkInterval() time.Duration {
+	interval := 5 * time.Second
+	for _, t := range h.allocInterval {
+		if t < interval {
+			interval = t
+		}
+	}
+	return interval
+}
+
+// stopDue stops the allocations whose interval has passed since the last
+// heartbeat, and stops watching them. An allocation whose runner is gone is
+// not watched any more either: there is nothing left to stop.
+func (h *heartbeatStop) stopDue(now time.Time) {
+	for allocID, d := range h.allocInterval {
+		if !h.shouldStopAfter(now, d) {
 			continue
 		}
-
-		now = time.Now()
-		for allocID, d := range h.allocInterval {
-			if h.shouldStopAfter(now, d) {
-				stop <- allocID
-			}
+		if err := h.stopAlloc(allocID); err != nil {
+			h.logger.Warn("error stopping on heartbeat timeout", "alloc_id", allocID, "error", err)
 		}
+		h.lock.Lock()
+		delete(h.allocInterval, allocID)
+		h.lock.Unlock()
 	}
 }
 

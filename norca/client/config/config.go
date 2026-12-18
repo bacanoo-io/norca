@@ -93,6 +93,12 @@ type Config struct {
 	// avoids persistent storage.
 	DevMode bool
 
+	// CgroupsOptional lets a root client outside dev mode start without the
+	// cgroups of its tasks, as a dev client does. Only the test clients set
+	// it, so that tests that turn dev mode off run where the cgroup file
+	// system is read-only, as in a container.
+	CgroupsOptional bool
+
 	// EnableDebug is used to enable debugging RPC endpoints
 	// in the absence of ACLs
 	EnableDebug bool

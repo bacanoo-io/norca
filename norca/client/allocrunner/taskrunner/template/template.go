@@ -540,7 +540,14 @@ func (tm *TaskTemplateManager) handleChangeModeSignal(signals map[string]struct{
 	for signal := range signals {
 		s := tm.signals[signal]
 		event := structs.NewTaskEvent(structs.TaskSignaling).SetTaskSignal(s).SetDisplayMessage("Template re-rendered")
-		if err := tm.config.Lifecycle.Signal(event, signal); err != nil {
+		err := tm.config.Lifecycle.Signal(event, signal)
+		if errors.Is(err, interfaces.ErrTaskNotRunning) {
+			// A restart is stopping the task, or it does not run: it
+			// starts with the rendered template, so there is nothing to
+			// signal, and no reason to fail it.
+			continue
+		}
+		if err != nil {
 			_ = multierror.Append(&mErr, err)
 		}
 	}

@@ -31,47 +31,56 @@ const (
 	ReservedCpusetCgroupName = "reserved"
 )
 
-// NewCpusetManagerV1 creates a  CpusetManager compatible with cgroups.v1
-func NewCpusetManagerV1(cgroupParent string, _ []uint16, logger hclog.Logger) CpusetManager {
+// NewCpusetManagerV1 creates a CpusetManager compatible with cgroups.v1. If
+// the cgroup parent cannot be set up it logs why and returns a manager that
+// does nothing; InitCPUSetManager reports the failure instead.
+func NewCpusetManagerV1(cgroupParent string, reservable []uint16, logger hclog.Logger) CpusetManager {
+	m, err := newCpusetManagerV1(cgroupParent, reservable, logger)
+	if err != nil {
+		logger.Warn("disabling cpuset management", "error", err)
+		return new(NoopCpusetManager)
+	}
+	return m
+}
+
+// newCpusetManagerV1 sets up the cgroup parent of the client in the cpuset
+// hierarchy of cgroups.v1 and returns its manager, or the step that failed.
+func newCpusetManagerV1(cgroupParent string, _ []uint16, logger hclog.Logger) (*cpusetManagerV1, error) {
 	if cgroupParent == "" {
 		cgroupParent = DefaultCgroupV1Parent
 	}
 
 	cgroupParentPath, err := GetCgroupPathHelperV1("cpuset", cgroupParent)
 	if err != nil {
-		logger.Warn("failed to get cgroup path; disable cpuset management", "error", err)
-		return new(NoopCpusetManager)
+		return nil, &CgroupInitError{Path: cgroupParent, Step: "find the cpuset hierarchy", Err: err}
 	}
 
 	// ensures that shared cpuset exists and that the cpuset values are copied from the parent if created
-	if err = cpusetEnsureParentV1(filepath.Join(cgroupParentPath, SharedCpusetCgroupName)); err != nil {
-		logger.Warn("failed to ensure cgroup parent exists; disable cpuset management", "error", err)
-		return new(NoopCpusetManager)
+	sharedPath := filepath.Join(cgroupParentPath, SharedCpusetCgroupName)
+	if err = cpusetEnsureParentV1(sharedPath); err != nil {
+		return nil, &CgroupInitError{Path: sharedPath, Step: "create the shared cpuset cgroup", Err: err}
 	}
 
 	parentCpus, parentMems, err := getCpusetSubsystemSettingsV1(cgroupParentPath)
 	if err != nil {
-		logger.Warn("failed to detect parent cpuset settings; disable cpuset management", "error", err)
-		return new(NoopCpusetManager)
+		return nil, &CgroupInitError{Path: cgroupParentPath, Step: "read the cpuset of the parent", Err: err}
 	}
 
 	parentCpuset, err := cpuset.Parse(parentCpus)
 	if err != nil {
-		logger.Warn("failed to parse parent cpuset.cpus setting; disable cpuset management", "error", err)
-		return new(NoopCpusetManager)
+		return nil, &CgroupInitError{Path: cgroupParentPath, Step: "parse cpuset.cpus of the parent", Err: err}
 	}
 
 	// ensure the reserved cpuset exists, but only copy the mems from the parent if creating the cgroup
-	if err = os.Mkdir(filepath.Join(cgroupParentPath, ReservedCpusetCgroupName), 0755); err != nil {
+	reservedPath := filepath.Join(cgroupParentPath, ReservedCpusetCgroupName)
+	if err = os.Mkdir(reservedPath, 0755); err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			logger.Warn("failed to ensure reserved cpuset.cpus interface exists; disable cpuset management", "error", err)
-			return new(NoopCpusetManager)
+			return nil, &CgroupInitError{Path: reservedPath, Step: "create the reserved cpuset cgroup", Err: err}
 		}
 	}
 
-	if err = cgroups.WriteFile(filepath.Join(cgroupParentPath, ReservedCpusetCgroupName), "cpuset.mems", parentMems); err != nil {
-		logger.Warn("failed to ensure reserved cpuset.mems interface exists; disable cpuset management", "error", err)
-		return new(NoopCpusetManager)
+	if err = cgroups.WriteFile(reservedPath, "cpuset.mems", parentMems); err != nil {
+		return nil, &CgroupInitError{Path: reservedPath, Step: "write cpuset.mems", Err: err}
 	}
 
 	return &cpusetManagerV1{
@@ -80,7 +89,7 @@ func NewCpusetManagerV1(cgroupParent string, _ []uint16, logger hclog.Logger) Cp
 		cgroupParentPath: cgroupParentPath,
 		cgroupInfo:       map[string]allocTaskCgroupInfo{},
 		logger:           logger,
-	}
+	}, nil
 }
 
 var (

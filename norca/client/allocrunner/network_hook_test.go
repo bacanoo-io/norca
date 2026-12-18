@@ -45,6 +45,8 @@ func (m *mockNetworkStatusSetter) SetNetworkStatus(status *structs.AllocNetworkS
 	test.Eq(m.t, m.expectedStatus, status)
 }
 
+func (m *mockNetworkStatusSetter) NetworkStatus() *structs.AllocNetworkStatus { return nil }
+
 // Test that the prerun and postrun hooks call the setter with the expected
 // NetworkIsolationSpec for group bridge network.
 func TestNetworkHook_Prerun_Postrun_group(t *testing.T) {

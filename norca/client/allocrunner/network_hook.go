@@ -48,6 +48,10 @@ func (a *allocNetworkIsolationSetter) SetNetworkIsolation(n *drivers.NetworkIsol
 
 type networkStatusSetter interface {
 	SetNetworkStatus(*structs.AllocNetworkStatus)
+
+	// NetworkStatus is the status set last, or the one restored from the
+	// client state after a client restart.
+	NetworkStatus() *structs.AllocNetworkStatus
 }
 
 // networkHook is an alloc lifecycle hook that manages the network namespace
@@ -189,33 +193,50 @@ func (h *networkHook) Prerun() error {
 			return nil
 		}
 
-		// If the driver set the sandbox hostname label, then we will use that
-		// to set the HostsConfig.Hostname. Otherwise, identify the sandbox
-		// container ID which will have been used to set the network namespace
-		// hostname.
-		if hostname, ok := spec.Labels[dockerNetSpecHostnameKey]; ok {
-			h.spec.HostsConfig = &drivers.HostsConfig{
-				Address:  status.Address,
-				Hostname: hostname,
-			}
-		} else if hostname, ok := spec.Labels[dockerNetSpecLabelKey]; ok {
-
-			// the docker_sandbox_container_id is the full ID of the pause
-			// container, whereas we want the shortened name that dockerd sets
-			// as the pause container's hostname.
-			if len(hostname) > 12 {
-				hostname = hostname[:12]
-			}
-
-			h.spec.HostsConfig = &drivers.HostsConfig{
-				Address:  status.Address,
-				Hostname: hostname,
-			}
-		}
-
+		h.setHostsConfig(spec, status)
 		h.networkStatusSetter.SetNetworkStatus(status)
+		return nil
+	}
+
+	// The network was there already: the client restarted. Its status is
+	// the one restored from the client state. The tasks that start again
+	// (a restart, or a task that was not running) need the hosts entry and
+	// the DNS of the network as the first start had them.
+	if spec != nil && isConfigurable {
+		if status := h.networkStatusSetter.NetworkStatus(); status != nil && status.Address != "" {
+			h.setHostsConfig(spec, status)
+			h.networkStatusSetter.SetNetworkStatus(status)
+		}
 	}
 	return nil
+}
+
+// setHostsConfig sets the hosts entry of the tasks of a Docker sandbox on
+// the spec: the address of the network and the hostname of the sandbox.
+func (h *networkHook) setHostsConfig(spec *drivers.NetworkIsolationSpec, status *structs.AllocNetworkStatus) {
+	// If the driver set the sandbox hostname label, then we will use that
+	// to set the HostsConfig.Hostname. Otherwise, identify the sandbox
+	// container ID which will have been used to set the network namespace
+	// hostname.
+	if hostname, ok := spec.Labels[dockerNetSpecHostnameKey]; ok {
+		h.spec.HostsConfig = &drivers.HostsConfig{
+			Address:  status.Address,
+			Hostname: hostname,
+		}
+	} else if hostname, ok := spec.Labels[dockerNetSpecLabelKey]; ok {
+
+		// the docker_sandbox_container_id is the full ID of the pause
+		// container, whereas we want the shortened name that dockerd sets
+		// as the pause container's hostname.
+		if len(hostname) > 12 {
+			hostname = hostname[:12]
+		}
+
+		h.spec.HostsConfig = &drivers.HostsConfig{
+			Address:  status.Address,
+			Hostname: hostname,
+		}
+	}
 }
 
 func (h *networkHook) Postrun() error {

@@ -155,6 +155,44 @@ func (t *TaskDir) Build(createChroot bool, chroot map[string]string) error {
 	return nil
 }
 
+// Remount mounts again what Build mounted in the task directory and is gone,
+// as after a restart of the host: the link of the shared alloc directory
+// for chroot isolation, and the tmpfs of the secrets and private
+// directories. It reports whether the secrets or private directory was
+// mounted anew: what was written to it before is lost.
+func (t *TaskDir) Remount(createChroot bool) (secretsLost bool, err error) {
+	if createChroot {
+		empty, _ := pathEmpty(t.SharedTaskDir)
+		if !pathExists(t.SharedTaskDir) || empty {
+			if err := linkDir(t.SharedAllocDir, t.SharedTaskDir); err != nil {
+				return false, fmt.Errorf("Failed to mount shared directory for task: %v", err)
+			}
+		}
+	}
+
+	return mountLostSecretDirs(t.SecretsDir, t.PrivateDir)
+}
+
+// mountLostSecretDirs mounts a new tmpfs on each of dirs, secrets or private
+// directories, whose tmpfs is gone, with the permissions Build gives it. It
+// reports whether any was gone; a directory still mounted is left as it is,
+// with what it holds.
+func mountLostSecretDirs(dirs ...string) (lost bool, err error) {
+	for _, dir := range dirs {
+		if secretDirMounted(dir) {
+			continue
+		}
+		lost = true
+		if err := createSecretDir(dir); err != nil {
+			return true, err
+		}
+		if err := dropDirPermissions(dir, os.ModePerm); err != nil {
+			return true, err
+		}
+	}
+	return lost, nil
+}
+
 // buildChroot takes a mapping of absolute directory or file paths on the host
 // to their intended, relative location within the task directory. This
 // attempts hardlink and then defaults to copying. If the path exists on the

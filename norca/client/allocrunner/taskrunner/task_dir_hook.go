@@ -49,6 +49,18 @@ func (h *taskDirHook) Name() string {
 func (h *taskDirHook) Prestart(ctx context.Context, req *interfaces.TaskPrestartRequest, resp *interfaces.TaskPrestartResponse) error {
 	fsi := h.runner.driverCapabilities.FSIsolation
 	if v, ok := req.PreviousState[TaskDirHookIsDoneDataKey]; ok && v == "true" {
+		// The task directory was built before; a restart of the host took
+		// its mounts. Mount them again, and have the hooks after this one
+		// write again what they wrote to the secrets directory (the Envoy
+		// bootstrap, tokens): it is lost with the tmpfs.
+		lost, err := h.runner.taskDir.Remount(fsi == drivers.FSIsolationChroot)
+		if err != nil {
+			return err
+		}
+		if lost {
+			h.logger.Info("task directory mounts were gone, mounted them again")
+			h.runner.secretsLost = true
+		}
 		setEnvvars(h.runner.envBuilder, fsi, h.runner.taskDir, h.runner.clientConfig)
 		resp.State = map[string]string{
 			TaskDirHookIsDoneDataKey: "true",

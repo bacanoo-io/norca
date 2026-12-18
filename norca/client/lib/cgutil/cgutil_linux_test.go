@@ -7,10 +7,12 @@
 package cgutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/testutil"
@@ -85,6 +87,31 @@ func TestUtil_CreateCPUSetManager(t *testing.T) {
 		must.True(t, ok)
 		must.NoError(t, cgroups.RemovePath(filepath.Join(CgroupRoot, parent)))
 	})
+}
+
+// TestUtil_InitCPUSetManager_Fails checks that a cgroup parent that cannot
+// be set up is reported, with its path, after the tries, and does not turn
+// into a manager that does nothing.
+func TestUtil_InitCPUSetManager_Fails(t *testing.T) {
+	ci.Parallel(t)
+	if _, err := FindCgroupMountpointDir(); err != nil {
+		t.Skipf("no cgroup mount: %v", err)
+	}
+
+	// cgroup.procs is a file in every cgroup, so no cgroup can be made
+	// under it, whatever the version and the rights.
+	parent := "cgroup.procs/" + uuid.Short()
+	if !UseV2 {
+		parent = "/" + parent
+	}
+	sched := cgroupInitSchedule{base: time.Millisecond, limit: 2 * time.Millisecond, attempts: 3}
+	m, err := initCPUSetManager(parent, []uint16{0}, testlog.HCLogger(t), sched)
+	must.Nil(t, m)
+	must.ErrorContains(t, err, "after 3 tries")
+	must.ErrorContains(t, err, "cgroup.procs/")
+	var initErr *CgroupInitError
+	must.True(t, errors.As(err, &initErr))
+	must.StrContains(t, initErr.Path, "cgroup.procs")
 }
 
 func TestUtil_GetCPUsFromCgroup(t *testing.T) {

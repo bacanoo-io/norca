@@ -74,6 +74,7 @@ func TestClientConfig(t testing.T) (*Config, func()) {
 	// Vault compatibility of the built-in secret store enable it (Norca).
 	conf.Secrets = &SecretsConfig{VaultCompat: &VaultCompatConfig{Enabled: pointer.Of(false)}}
 	conf.DevMode = true
+	conf.CgroupsOptional = true
 
 	// Loosen GC threshold
 	conf.GCDiskUsageThreshold = 98.0

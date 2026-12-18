@@ -5,17 +5,13 @@
 package taskrunner
 
 import (
-	"errors"
-
+	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
-const (
-	errTaskNotRunning = "Task not running"
-)
-
 var (
-	ErrTaskNotRunning = errors.New(errTaskNotRunning)
+	// ErrTaskNotRunning is the error the template manager knows too.
+	ErrTaskNotRunning = interfaces.ErrTaskNotRunning
 )
 
 // NewHookError contains an underlying err and a pre-formatted task event.

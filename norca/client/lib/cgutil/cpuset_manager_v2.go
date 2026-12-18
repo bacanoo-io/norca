@@ -58,16 +58,29 @@ type cpusetManagerV2 struct {
 	isolating map[identity]cpuset.CPUSet // isolating tasks using cores from the pool + reserved cores
 }
 
+// NewCpusetManagerV2 creates a CpusetManager compatible with cgroups.v2. If
+// the cgroup parent cannot be set up it logs why and returns a manager that
+// does nothing; InitCPUSetManager reports the failure instead.
 func NewCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger) CpusetManager {
-	if err := minimumRootControllers(); err != nil {
-		logger.Error("failed to enabled minimum set of cgroup controllers; disabling cpuset management", "error", err)
+	m, err := newCpusetManagerV2(parent, reservable, logger)
+	if err != nil {
+		logger.Error("disabling cpuset management", "error", err)
 		return new(NoopCpusetManager)
+	}
+	return m
+}
+
+// newCpusetManagerV2 sets up the cgroup parent of the client in the unified
+// hierarchy of cgroups.v2 and returns its manager, or the step that failed.
+func newCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger) (*cpusetManagerV2, error) {
+	if err := minimumRootControllers(); err != nil {
+		return nil, &CgroupInitError{Path: filepath.Join(CgroupRoot, "cgroup.subtree_control"),
+			Step: "enable the cpuset, cpu, io, memory and pids controllers", Err: err}
 	}
 
 	parentAbs := filepath.Join(CgroupRoot, parent)
 	if err := os.MkdirAll(parentAbs, 0o755); err != nil {
-		logger.Error("failed to ensure nomad parent cgroup exists; disabling cpuset management", "error", err)
-		return new(NoopCpusetManager)
+		return nil, &CgroupInitError{Path: parentAbs, Step: "create the parent cgroup", Err: err}
 	}
 
 	// Norca: the parent may exist without this agent being able to create
@@ -75,18 +88,16 @@ func NewCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger)
 	// run as a normal user). CgroupPathFor waits until the task's cgroup
 	// exists, so every task would then wait forever.
 	if err := unix.Access(parentAbs, unix.W_OK); err != nil {
-		logger.Error("nomad parent cgroup is not writable; disabling cpuset management", "path", parentAbs, "error", err)
-		return new(NoopCpusetManager)
+		return nil, &CgroupInitError{Path: parentAbs, Step: "check that the parent cgroup is writable", Err: err}
 	}
 
 	if len(reservable) == 0 {
 		// read from group
-		if cpus, err := GetCPUsFromCgroup(parent); err != nil {
-			logger.Error("failed to lookup cpus from parent cgroup; disabling cpuset management", "error", err)
-			return new(NoopCpusetManager)
-		} else {
-			reservable = cpus
+		cpus, err := GetCPUsFromCgroup(parent)
+		if err != nil {
+			return nil, &CgroupInitError{Path: parentAbs, Step: "read the cpus of the parent cgroup", Err: err}
 		}
+		reservable = cpus
 	}
 
 	return &cpusetManagerV2{
@@ -96,7 +107,7 @@ func NewCpusetManagerV2(parent string, reservable []uint16, logger hclog.Logger)
 		logger:    logger,
 		sharing:   make(map[identity]nothing),
 		isolating: make(map[identity]cpuset.CPUSet),
-	}
+	}, nil
 }
 
 // minimumControllers sets the minimum set of required controllers on the

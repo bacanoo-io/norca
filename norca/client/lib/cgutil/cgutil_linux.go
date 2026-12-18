@@ -63,6 +63,37 @@ func CreateCPUSetManager(parent string, reservable []uint16, logger hclog.Logger
 	}
 }
 
+// InitCPUSetManager sets up the cgroup parent of the client and returns its
+// V1 or V2 CpusetManager. A failed setup is tried again for a few seconds,
+// since at boot the hierarchy or the systemd slice may not be ready yet; the
+// error then names the cgroup path, the step and the cause. Unlike
+// CreateCPUSetManager it does not fall back to a manager that does nothing.
+func InitCPUSetManager(parent string, reservable []uint16, logger hclog.Logger) (CpusetManager, error) {
+	return initCPUSetManager(parent, reservable, logger, defaultCgroupInitSchedule)
+}
+
+func initCPUSetManager(parent string, reservable []uint16, logger hclog.Logger, sched cgroupInitSchedule) (CpusetManager, error) {
+	parent = GetCgroupParent(parent)
+	if UseV2 {
+		logger = logger.Named("cpuset.v2")
+		return retryCgroupInit(sched, logger, func() (CpusetManager, error) {
+			m, err := newCpusetManagerV2(parent, reservable, logger)
+			if err != nil {
+				return nil, err
+			}
+			return m, nil
+		})
+	}
+	logger = logger.Named("cpuset.v1")
+	return retryCgroupInit(sched, logger, func() (CpusetManager, error) {
+		m, err := newCpusetManagerV1(parent, reservable, logger)
+		if err != nil {
+			return nil, err
+		}
+		return m, nil
+	})
+}
+
 // GetCPUsFromCgroup gets the effective cpuset value for the given cgroup.
 func GetCPUsFromCgroup(group string) ([]uint16, error) {
 	group = GetCgroupParent(group)

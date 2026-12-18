@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 //go:build !linux
@@ -22,6 +23,12 @@ var UseV2 = false
 // CreateCPUSetManager creates a no-op CpusetManager for non-Linux operating systems.
 func CreateCPUSetManager(string, []uint16, hclog.Logger) CpusetManager {
 	return new(NoopCpusetManager)
+}
+
+// InitCPUSetManager returns a no-op CpusetManager for non-Linux operating
+// systems, which have no cgroups to set up.
+func InitCPUSetManager(string, []uint16, hclog.Logger) (CpusetManager, error) {
+	return new(NoopCpusetManager), nil
 }
 
 // FindCgroupMountpointDir returns nothing for non-Linux operating systems.
