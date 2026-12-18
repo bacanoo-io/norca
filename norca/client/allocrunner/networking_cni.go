@@ -197,6 +197,21 @@ func (c *cniNetworkConfigurator) cniToAllocNet(res *cni.Result) (*structs.AllocN
 	return netStatus, nil
 }
 
+// confListOfPlugin turns a single plugin configuration (a .conf or .json
+// file) into a config list with that plugin alone, the form the network is
+// set up from.
+func confListOfPlugin(conf *cnilibrary.PluginConfig) ([]byte, error) {
+	var plugin map[string]any
+	if err := json.Unmarshal(conf.Bytes, &plugin); err != nil {
+		return nil, fmt.Errorf("failed to read CNI plugin config of network %q: %v", conf.Network.Name, err)
+	}
+	return json.Marshal(map[string]any{
+		"cniVersion": conf.Network.CNIVersion,
+		"name":       conf.Network.Name,
+		"plugins":    []any{plugin},
+	})
+}
+
 func loadCNIConf(confDir, name string) ([]byte, error) {
 	files, err := cnilibrary.ConfFiles(confDir, []string{".conf", ".conflist", ".json"})
 	switch {
@@ -229,7 +244,8 @@ func loadCNIConf(confDir, name string) ([]byte, error) {
 				return nil, fmt.Errorf("failed to load CNI config file %s: %v", confFile, err)
 			}
 			if conf.Network.Name == name {
-				return conf.Bytes, nil
+				// the network is set up from a config list
+				return confListOfPlugin(conf)
 			}
 		}
 	}

@@ -9,11 +9,14 @@ package allocrunner
 import (
 	"errors"
 	"net"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/containerd/go-cni"
+	cnilibrary "github.com/containernetworking/cni/libcni"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -198,4 +201,35 @@ func TestCNI_cniToAllocNet_Invalid(t *testing.T) {
 	allocNet, err := c.cniToAllocNet(cniResult)
 	require.Error(t, err)
 	require.Nil(t, allocNet)
+}
+
+// TestLoadCNIConf_SinglePlugin checks that a network defined by a single
+// plugin configuration (.conf or .json) loads as a config list.
+func TestLoadCNIConf_SinglePlugin(t *testing.T) {
+	ci.Parallel(t)
+
+	dir := t.TempDir()
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "10-mynet.conf"), []byte(`{
+  "cniVersion": "1.0.0",
+  "name": "mynet",
+  "type": "bridge",
+  "bridge": "cni0",
+  "ipam": {"type": "host-local", "subnet": "10.22.0.0/16"}
+}`), 0o644))
+	must.NoError(t, os.WriteFile(filepath.Join(dir, "20-other.json"), []byte(`{
+  "cniVersion": "1.0.0",
+  "name": "other",
+  "type": "macvlan"
+}`), 0o644))
+
+	for name, typ := range map[string]string{"mynet": "bridge", "other": "macvlan"} {
+		b, err := loadCNIConf(dir, name)
+		must.NoError(t, err)
+		list, err := cnilibrary.ConfListFromBytes(b)
+		must.NoError(t, err)
+		must.Eq(t, name, list.Name)
+		must.Len(t, 1, list.Plugins)
+		must.Eq(t, typ, list.Plugins[0].Network.Type)
+		must.Eq(t, "1.0.0", list.CNIVersion)
+	}
 }
