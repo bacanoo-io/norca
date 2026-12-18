@@ -1,5 +1,17 @@
 ## Unreleased
 
+BREAKING CHANGES:
+
+* client: A Linux client that runs as root outside dev mode no longer starts when it cannot set up the cgroups in which it runs tasks. It tries for up to 10 seconds, then exits with `client cannot run tasks without its cgroups` and the path, step and cause of the failure. Before, it logged a warning and ran tasks without cpuset management.
+
+* client: The disk a node offers to allocations (`NodeResources.Disk.DiskMB`) is the size of the volume of the alloc dir, and `reserved.disk` is taken from it once. Before, it was the space that was free when the client started, which already lacked the data of the allocations on the node. Nodes with running allocations now offer more disk.
+
+* client: A template whose Consul, Vault or Norca source stays unreachable now fails the task after about five minutes, instead of waiting forever. Without `consul_retry`, `vault_retry` or `nomad_retry` in the `template` block of the client, the template runner tries 12 times, waiting from 250ms up to 1 minute between tries, and then fails the task, which follows its restart policy. To keep waiting, set the retry block of the source with unlimited attempts, for example `consul_retry { attempts = 0 }`.
+
+* csi: The staging and publish paths of a CSI volume on a client have the namespace of the volume in them (`<namespace>/<volume ID>`). Two volumes of the same ID in two namespaces no longer share a path or a usage count on one client. Volumes that were mounted before the upgrade are not found at their new paths: drain the node before the upgrade.
+
+* docker: A task with `ipc_mode`, `pid_mode`, `uts_mode` or `userns_mode` set to `host` is refused unless the docker plugin has `allow_privileged = true`.
+
 SECURITY:
 
 * client: The client that receives the data of a previous allocation (`ephemeral_disk { migrate = true }`) writes it only into the data dir and the task local dirs of the new allocation: an entry with another name, an absolute name, or one that leaves the alloc dir fails the migration, writes go through an `os.Root` so a symlink of the snapshot cannot lead them out, setuid, setgid and sticky bits are dropped, and the error message of the previous node is read up to 64 KiB. Before, a node that sent a crafted snapshot could write files as root anywhere on the receiving node. A data or local dir that is a symlink is no longer moved into a new allocation either.
@@ -11,6 +23,8 @@ FEATURES:
 * jobs: A job can ask for an approval gate (`gate { approval = true }`): the deployment of each submitted version waits in `pending`, with nothing of the version placed, until an operator approves it with `norca deployment run` or rejects it with `norca deployment fail`, which returns the job to the version that ran before. The decision, who made it and when are recorded in the deployment and its events. Reverts, scaling, automatic reverts and the registration of a spec that equals a stable version are not gated. A release operation of Rigger ends at the gate with the `Ready` condition `Unknown` / `AwaitingApproval`, and a pack with a gated job and a post-install or post-upgrade hook is refused.
 
 * mtls: The link root of region links can be rotated without an interruption. `norca mtls link-ca trust <next-root.pem>` (`PUT /v1/mtls/link-ca/trust`, `api.MTLS.LinkCATrust`) makes a region trust the next link root: it enters the link bundle of the region at once and signs nothing. An install of an intermediate the next root signed switches the region to it, and the old root stays in the link bundle as the previous root until `norca mtls link-ca trust -remove-previous` removes it; `-remove-next` gives up a rotation before the switch. An intermediate of a root that is neither the root nor the next root of the region is refused with a 409 that names both. For a compromised root, `norca mtls link-ca install -replace-root` (`ReplaceRoot`, `api.MTLS.LinkCAInstallOpts`) installs an intermediate of any root and drops every other root from the link bundle at once: the links with the regions that still use the old root fail until they move too. `norca mtls link-ca status` shows the next and the previous root, the changes publish `MTLSLinkCATrustUpdated` events on the `MTLSLinkCA` topic, and a link certificate now lasts at most 24 hours whatever `leaf_cert_ttl` says, so the leaves of an old root are known to be gone a day after the switch.
+
+* scheduler: A `device` request can take its instances from several device models with `mixed_models = true`, when no single model has enough free instances. The models with the best affinity score are used first, then the ones with more free instances. Without the option, a request that only several models together could meet is not placed, and the placement failure says that `mixed_models` would allow it. The option needs a device name of a type or of a vendor and type.
 
 IMPROVEMENTS:
 
@@ -96,15 +110,43 @@ BUG FIXES:
 
 * client: A partial `client.template` block keeps the defaults of the fields it does not set, among them the function denylist.
 
+* client: A task that restarts while a template change signals it is not killed for it; the signal is skipped while the task is not running.
+
+* client: A template with `change_mode = "script"` whose file changed while the client was down runs its script on the running task after the client restarts.
+
+* client: After a host restart, the secrets dir of a task is mounted again before the task restarts, and the hooks that write into it, such as the Envoy bootstrap of a Connect sidecar, run again.
+
+* client: A task with an allocation network keeps its hosts file entries after a client restart.
+
+* client: Every allocation due to stop by `stop_after_client_disconnect` is stopped. Before, a second due allocation could block the watcher.
+
+* client: A Norca service registration that could not be deleted is deleted again with a backoff, and the leader deletes the registrations of stopped allocations and of down nodes every 5 minutes.
+
+* client: The client sends the Norca service registrations of its running allocations again when its node comes back after the servers marked it down.
+
+* client: A CSI volume is mounted, unmounted and expanded by one operation at a time, so an unmount of one allocation does not unstage a volume that another allocation is mounting.
+
+* client: A CSI plugin task that stays unhealthy is restarted.
+
+* client: An environment (cloud) fingerprinter that found nothing at client start tries again for about 90 seconds.
+
+* client: A CNI network given as a single plugin config (a `.conf` or `.json` file) is set up.
+
 * cni: Tasks get the DNS settings of the CNI result when the network has no `dns` block.
 
 * connect: Upstreams on different socket paths no longer conflict.
 
 * connect: A native Connect service must name a port.
 
+* consul: A service can register the IPv4 or the IPv6 address of the allocation network with `address_family = "ipv4"` or `"ipv6"` and `address_mode = "alloc"`.
+
 * csi: The mount directory of a CSI plugin is checked by path, not by text prefix.
 
 * csi: Registering a volume unblocks the evaluations that wait for its plugin's nodes.
+
+* csi: A volume with a topology is placed on a node whose topology has every segment of one of the volume topologies; extra segments of the node do not matter.
+
+* csi: An update of a CSI volume without a context keeps the context of the volume.
 
 * deployments: A paused deployment does not fail on its progress deadline, and a resumed one gets a new deadline.
 
@@ -114,11 +156,31 @@ BUG FIXES:
 
 * docker: An `image_pull_timeout` above five minutes takes effect.
 
+* docker: A stats sample of a container without a previous sample, or of a container that stopped, reports no CPU percentages instead of wrong ones.
+
+* docker: The cpuset of a container is updated in the cgroup that the cgroup driver of the Docker daemon uses.
+
 * drivers: The CPU share of a task is kept within the range of the kernel.
 
 * drivers: `exec` and `java` tasks run as another user get the `USER`, `LOGNAME` and `HOME` of that user.
 
 * drivers: A fingerprint error of a driver plugin reaches the client.
+
+* drivers: `exec`, `raw_exec` and `qemu` report a task that the kernel OOM killed as `oom_killed`.
+
+* drivers: A task whose executor could not be waited for no longer exits with code 0.
+
+* drivers: On cgroups v2 the memory statistics of `exec`, `java` and `docker` tasks report RSS and the page cache.
+
+* drivers: A `raw_exec` task does not inherit the OOM score adjustment of the agent.
+
+* drivers: An `exec` or `java` task whose config fails before it starts leaves no executor process behind, and an executor plugin that fails to start is killed.
+
+* drivers: The executor ignores `SIGPIPE`, so a closed log pipe does not end it.
+
+* drivers: `qemu` waits for the guest to shut down after a graceful shutdown request, up to the kill timeout.
+
+* drivers: The devices that a task asks for with a `device` block, or that the plugin allows, can be opened in `raw_exec` tasks with cgroups and in `exec` tasks: the device filter of the cgroup allows them too.
 
 * event stream: A client that stops reading the event stream is dropped after a write timeout.
 
@@ -150,6 +212,8 @@ BUG FIXES:
 
 * node pools: A node pool created by its first node wakes blocking queries.
 
+* oidc: An OIDC login checks the `iss` parameter of the authorization response (RFC 9207) against the issuer of the provider. `norca login` and the UI pass it on.
+
 * scaling: Writing a scaling event no longer changes state snapshots.
 
 * scheduler: The resources of a group count poststart tasks and all reserved cores.
@@ -157,6 +221,8 @@ BUG FIXES:
 * scheduler: A node that matches no affinity no longer ranks above one that matches a low-weight affinity.
 
 * scheduler: A sticky allocation is not placed on its previous node when that node no longer serves the job.
+
+* scheduler: A change of only the affinities or spreads of a task group updates its allocations in place instead of replacing them.
 
 * server: An expired heartbeat of a garbage-collected node no longer makes the server panic.
 
