@@ -307,12 +307,15 @@ func SelectEndpoints(regs []*structs.ServiceRegistration, d *structs.ServiceDisc
 // when it changed.
 func (r *Runner) readIdentity() (*Identity, error) {
 	var raw [3][]byte
-	for i, name := range []string{certFile, keyFile, bundleFile} {
-		b, err := os.ReadFile(filepath.Join(r.cfg.CertDir, name))
-		if err != nil {
-			return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
-		}
-		raw[i] = b
+	// The certificate and its key are one set of files: read from the same
+	// version, so a renewal between the reads doesn't mix two pairs.
+	pair, err := ReadFileSet(r.cfg.CertDir, certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
+	}
+	raw[0], raw[1] = pair[0], pair[1]
+	if raw[2], err = os.ReadFile(filepath.Join(r.cfg.CertDir, bundleFile)); err != nil {
+		return nil, fmt.Errorf("failed to read the workload certificate: %w", err)
 	}
 	r.lock.Lock()
 	defer r.lock.Unlock()

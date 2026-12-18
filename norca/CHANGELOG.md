@@ -24,6 +24,8 @@ IMPROVEMENTS:
 
 BUG FIXES:
 
+* mtls: A renewed certificate and its key replace the previous pair in one move: `cert.pem`/`key.pem` and `link-cert.pem`/`link-key.pem` of `secrets/mtls` are now relative symlinks into a hidden directory of the current pair, which the client swaps with one rename. An Envoy that reads them through file-based SDS with `watched_directory` no longer reloads the new key with the old certificate between two moves and logs `KEY_VALUES_MISMATCH`. The paths and the environment variables stay the same; files of an older client are replaced without such a window. Windows clients, and clients where a symlink can't be created, still replace the two files one after the other.
+
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
 
 * backup: After a full restore or an operator snapshot restore, the clients of the cluster converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, the service registrations of the allocations that no longer run are removed, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore. After `operator backup restore-bootstrap` into a new cluster, the clients that survived the loss of the old servers resync by themselves (see the `client.auto_resync` entry under FEATURES); `norca node status` shows the open resync mark of such a node.

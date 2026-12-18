@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1047,13 +1048,138 @@ func checkLinkFiles(t *testing.T, dir string, link *fakeLinkCA) *x509.Certificat
 	return leaf
 }
 
-// noLinkFiles checks that the mtls directory dir has no link file.
+// noLinkFiles checks that the mtls directory dir has no link file, and no
+// link or version directory of the link certificate's set.
 func noLinkFiles(t *testing.T, dir string) {
 	t.Helper()
 	for _, name := range linkFileNames {
-		_, err := os.Stat(filepath.Join(dir, name))
+		_, err := os.Lstat(filepath.Join(dir, name))
 		must.True(t, os.IsNotExist(err), must.Sprintf("%s: %v", name, err))
 	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	must.NoError(t, err)
+	for _, e := range entries {
+		must.False(t, strings.HasPrefix(e.Name(), ".."+mtlsLinkSet), must.Sprintf("%s is left", e.Name()))
+	}
+}
+
+// checkPairLinks checks, where file sets use symlinks, that the files of
+// the set in the mtls directory dir are relative links into the set's
+// version directory, which holds them as files.
+func checkPairLinks(t *testing.T, dir, set string, names ...string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		for _, name := range names {
+			info, err := os.Lstat(filepath.Join(dir, name))
+			must.NoError(t, err)
+			must.True(t, info.Mode().IsRegular(), must.Sprint(name))
+		}
+		return
+	}
+	version, err := os.Readlink(filepath.Join(dir, ".."+set))
+	must.NoError(t, err)
+	must.StrHasPrefix(t, ".."+set+"-", version)
+	for _, name := range names {
+		target, err := os.Readlink(filepath.Join(dir, name))
+		must.NoError(t, err)
+		must.Eq(t, filepath.Join(".."+set, name), target)
+		info, err := os.Lstat(filepath.Join(dir, version, name))
+		must.NoError(t, err)
+		must.True(t, info.Mode().IsRegular(), must.Sprint(name))
+	}
+}
+
+// TestMTLSHook_PairLayout checks that the workload certificate and the link
+// certificate are written with their keys as sets of files, each replaced by
+// one move, while the bundles stay single files and the paths of the task
+// are the same.
+func TestMTLSHook_PairLayout(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	link := rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	resp := &interfaces.TaskPrestartResponse{}
+	must.NoError(t, h.Prestart(context.Background(), req, resp))
+	defer h.Stop(context.Background(), nil, nil)
+
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+	must.Eq(t, filepath.Join("/secrets", "mtls", mtlsCertFile), resp.Env[envMTLSCertFile])
+	must.Eq(t, filepath.Join("/secrets", "mtls", mtlsKeyFile), resp.Env[envMTLSKeyFile])
+	checkPairLinks(t, dir, mtlsCertSet, mtlsCertFile, mtlsKeyFile)
+	checkPairLinks(t, dir, mtlsLinkSet, mtlsLinkCertFile, mtlsLinkKeyFile)
+	for _, name := range []string{mtlsCAFile, mtlsLinkCAFile} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		must.NoError(t, err)
+		must.True(t, info.Mode().IsRegular(), must.Sprint(name))
+	}
+	first := checkLinkFiles(t, dir, link)
+
+	// After renewals, the files are still the links, to new versions.
+	waitFor(t, 10*time.Second, func() bool { return rpc.linkSignCount() >= 2 && rpc.signCount() >= 2 })
+	waitFor(t, 5*time.Second, func() bool {
+		pair, err := tls.LoadX509KeyPair(filepath.Join(dir, mtlsLinkCertFile), filepath.Join(dir, mtlsLinkKeyFile))
+		return err == nil && string(pair.Certificate[0]) != string(first.Raw)
+	})
+	h.lock.Lock()
+	checkPairLinks(t, dir, mtlsCertSet, mtlsCertFile, mtlsKeyFile)
+	checkPairLinks(t, dir, mtlsLinkSet, mtlsLinkCertFile, mtlsLinkKeyFile)
+	checkLinkFiles(t, dir, link)
+	_, err := tls.LoadX509KeyPair(filepath.Join(dir, mtlsCertFile), filepath.Join(dir, mtlsKeyFile))
+	must.NoError(t, err)
+	h.lock.Unlock()
+}
+
+// TestMTLSHook_PairUpgrade checks that the certificates a client wrote as
+// regular files, before the sets, are used by a restored task and replaced
+// by the sets at their renewal.
+func TestMTLSHook_PairUpgrade(t *testing.T) {
+	ci.Parallel(t)
+
+	rpc := newFakeMTLSServer(t, 3*time.Second)
+	link := rpc.installLink()
+	h, req := newTestMTLSHookWith(t, rpc, linkMTLS(), nil)
+	must.NoError(t, h.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	h.Shutdown()
+	dir := filepath.Join(req.TaskDir.SecretsDir, "mtls")
+
+	// the layout of an older client: the files themselves
+	for _, name := range []string{mtlsCertFile, mtlsKeyFile, mtlsLinkCertFile, mtlsLinkKeyFile} {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		must.NoError(t, err)
+		must.NoError(t, os.Remove(filepath.Join(dir, name)))
+		must.NoError(t, os.WriteFile(filepath.Join(dir, name), b, 0o600))
+	}
+	entries, err := os.ReadDir(dir)
+	must.NoError(t, err)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "..") {
+			must.NoError(t, os.RemoveAll(filepath.Join(dir, e.Name())))
+		}
+	}
+
+	restored := newMTLSHook(&mtlsHookConfig{
+		alloc: h.alloc, task: h.alloc.Job.TaskGroups[0].Tasks[0], rpc: rpc, region: "global",
+		nodeKey: "node-secret", events: &mockEmitter{}, logger: h.logger,
+		lifecycle: &testMTLSLifecycle{running: true},
+	})
+	must.NoError(t, restored.Prestart(context.Background(), req, &interfaces.TaskPrestartResponse{}))
+	defer restored.Stop(context.Background(), nil, nil)
+	// the valid certificates are kept
+	must.Eq(t, 1, rpc.signCount())
+	must.Eq(t, 1, rpc.linkSignCount())
+
+	waitFor(t, 10*time.Second, func() bool { return rpc.linkSignCount() >= 2 && rpc.signCount() >= 2 })
+	restored.lock.Lock()
+	defer restored.lock.Unlock()
+	checkPairLinks(t, dir, mtlsCertSet, mtlsCertFile, mtlsKeyFile)
+	checkPairLinks(t, dir, mtlsLinkSet, mtlsLinkCertFile, mtlsLinkKeyFile)
+	checkLinkFiles(t, dir, link)
+	_, err = tls.LoadX509KeyPair(filepath.Join(dir, mtlsCertFile), filepath.Join(dir, mtlsKeyFile))
+	must.NoError(t, err)
 }
 
 // TestMTLSHook_LinkFiles checks that a task whose group has an mtls service

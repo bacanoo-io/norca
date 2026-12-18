@@ -1,0 +1,391 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package mtlsproxy
+
+import (
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/hashicorp/go-hclog"
+
+	"github.com/bacanoo-io/norca/norca/helper/users"
+)
+
+// File is a file of a set written by a FileSetWriter.
+type File struct {
+	// Name is the name of the file in the directory.
+	Name string
+
+	// Contents are the bytes of the file.
+	Contents []byte
+}
+
+// fileSetLinks says whether file sets are written with symlinks. Windows
+// clients replace the files one by one: creating a symlink needs a
+// privilege there, and a symlink to a directory can't be renamed over
+// another one.
+var fileSetLinks = runtime.GOOS != "windows"
+
+// FileSetWriter replaces the files of a directory that Envoy watches
+// (watched_directory), such as a certificate and its key, so that each
+// replacement is one move into the directory: Envoy reloads the files on
+// every file moved into it, and a reload between the moves of two files
+// that belong together reads a pair that doesn't match.
+//
+// A set named "link" with the files link-cert.pem and link-key.pem is laid
+// out as the Kubernetes atomic writer does it:
+//
+//	link-cert.pem -> ..link/link-cert.pem
+//	link-key.pem  -> ..link/link-key.pem
+//	..link        -> ..link-123456789
+//	..link-123456789/link-cert.pem
+//	..link-123456789/link-key.pem
+//
+// A new version of the set is written into a new directory, then a new
+// ..link is renamed over the old one: one move, after which every path reads
+// the new files. The links are relative, so they resolve in a container or
+// a chroot that mounts the directory elsewhere. The directory of the previous
+// version stays until the next replacement, for a reader that is still
+// reading it; older ones are removed.
+//
+// Files that are regular files from an older client are replaced without a
+// mismatch: their current contents become a version of the set first, then
+// each file is replaced by its link, one move each that keeps the contents,
+// then the new version is swapped in.
+//
+// Where symlinks are not available (Windows, or creating one fails), the
+// files are replaced one by one in their order, each atomically, which is
+// logged once at debug level.
+//
+// The writer has no lock: its user serializes the writes of a directory.
+type FileSetWriter struct {
+	// Dir is the directory, for example the mtls directory of a task.
+	Dir string
+
+	// Logger logs the fallback to single files and failed clean-ups.
+	Logger hclog.Logger
+
+	// direct is set when sets are written as single files.
+	direct     atomic.Bool
+	directOnce sync.Once
+
+	// symlink creates a symlink; nil means os.Symlink. Tests make it fail.
+	symlink func(oldname, newname string) error
+
+	// moved is called after each rename into Dir, with the name moved to.
+	// Tests check what a reader sees at each move.
+	moved func(name string)
+}
+
+// symlinkError is a failure to create a symlink: the writer falls back to
+// single files.
+type symlinkError struct {
+	err error
+}
+
+func (e *symlinkError) Error() string { return e.err.Error() }
+func (e *symlinkError) Unwrap() error { return e.err }
+
+// Write replaces the files of the set name, owned by user like
+// users.WriteFileFor makes them. files are in the order in which they are
+// written one by one where symlinks are not available: a file whose reader
+// expects another one to match it comes last (the key before the
+// certificate).
+func (w *FileSetWriter) Write(name, user string, files []File) error {
+	if !fileSetLinks {
+		w.fallBack("symlinks are not used on Windows", nil)
+	}
+	if !w.direct.Load() {
+		err := w.writeLinked(name, user, files)
+		var linkErr *symlinkError
+		if !errors.As(err, &linkErr) {
+			return err
+		}
+		w.fallBack("creating a symlink failed", linkErr.err)
+	}
+	for _, f := range files {
+		if err := w.WriteFile(f.Name, user, f.Contents); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fallBack makes the writer replace sets file by file from now on, and logs
+// it the first time.
+func (w *FileSetWriter) fallBack(reason string, err error) {
+	w.direct.Store(true)
+	w.directOnce.Do(func() {
+		args := []any{"dir", w.Dir, "reason", reason}
+		if err != nil {
+			args = append(args, "error", err)
+		}
+		w.logger().Debug("replacing the files of a set one by one, not with one move", args...)
+	})
+}
+
+// writeLinked writes a version of the set and swaps it in, after turning
+// regular files of the set into links. A *symlinkError says that symlinks
+// can't be created.
+func (w *FileSetWriter) writeLinked(name, user string, files []File) error {
+	if !w.linked(name, files) {
+		current, ok := w.current(files)
+		if !ok {
+			// The first write, or a set with a file missing: there is no
+			// current set to keep.
+			if err := w.publish(name, user, files); err != nil {
+				return err
+			}
+			return w.link(name, files)
+		}
+		// Regular files of an older layout become links to a version with
+		// their current contents, one move each that keeps what a reader
+		// sees; then the new version is swapped in.
+		if err := w.publish(name, user, current); err != nil {
+			return err
+		}
+		if err := w.link(name, files); err != nil {
+			return err
+		}
+	}
+	return w.publish(name, user, files)
+}
+
+// linked returns whether every file of the set is the link into the stable
+// link of the set.
+func (w *FileSetWriter) linked(name string, files []File) bool {
+	for _, f := range files {
+		target, err := os.Readlink(filepath.Join(w.Dir, f.Name))
+		if err != nil || target != linkTarget(name, f.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// current returns the files of the set as they are now, and false if one of
+// them can't be read.
+func (w *FileSetWriter) current(files []File) ([]File, bool) {
+	out := make([]File, 0, len(files))
+	for _, f := range files {
+		b, err := os.ReadFile(filepath.Join(w.Dir, f.Name))
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, File{Name: f.Name, Contents: b})
+	}
+	return out, true
+}
+
+// publish writes files into a new version directory of the set and renames
+// a link to it over the stable link of the set. The version the stable link
+// pointed to stays; older versions are removed.
+func (w *FileSetWriter) publish(name, user string, files []File) error {
+	vdir, err := os.MkdirTemp(w.Dir, versionPrefix(name)+"*")
+	if err != nil {
+		return fmt.Errorf("failed to create a directory for %s: %w", name, err)
+	}
+	if err := w.fill(vdir, user, files); err != nil {
+		_ = os.RemoveAll(vdir)
+		return err
+	}
+	stable := filepath.Join(w.Dir, stableName(name))
+	prev, _ := os.Readlink(stable)
+	if err := w.replaceLink(name, filepath.Base(vdir), stable); err != nil {
+		_ = os.RemoveAll(vdir)
+		return err
+	}
+	w.prune(name, filepath.Base(vdir), prev)
+	return nil
+}
+
+// fill writes the files of a version into its directory vdir, which gets
+// the permissions of Dir: the version directory doesn't widen the access to
+// a file, whose owner and mode are those of users.WriteFileFor.
+func (w *FileSetWriter) fill(vdir, user string, files []File) error {
+	info, err := os.Stat(w.Dir)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(vdir, info.Mode().Perm()); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if err := users.WriteFileFor(filepath.Join(vdir, f.Name), f.Contents, user); err != nil {
+			return fmt.Errorf("failed to write %s: %w", f.Name, err)
+		}
+	}
+	return nil
+}
+
+// link makes each file of the set the link into the stable link of the
+// set, in the order of files. Each one is one move; a file that is already
+// the link stays.
+func (w *FileSetWriter) link(name string, files []File) error {
+	for _, f := range files {
+		path := filepath.Join(w.Dir, f.Name)
+		target := linkTarget(name, f.Name)
+		if cur, err := os.Readlink(path); err == nil && cur == target {
+			continue
+		}
+		if err := w.replaceLink(name, target, path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// replaceLink creates a symlink to target next to path and renames it over
+// path.
+func (w *FileSetWriter) replaceLink(name, target, path string) error {
+	tmp := filepath.Join(w.Dir, fmt.Sprintf("%s%d", tmpPrefix(name), rand.Uint32()))
+	symlink := w.symlink
+	if symlink == nil {
+		symlink = os.Symlink
+	}
+	if err := symlink(target, tmp); err != nil {
+		return &symlinkError{err: err}
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("failed to replace %s: %w", filepath.Base(path), err)
+	}
+	w.afterMove(filepath.Base(path))
+	return nil
+}
+
+// prune removes the version directories of the set but keep, and the
+// temporary links a crash left behind. A failure is logged: the new version
+// is in place.
+func (w *FileSetWriter) prune(name string, keep ...string) {
+	entries, err := os.ReadDir(w.Dir)
+	if err != nil {
+		w.logger().Warn("failed to list the old versions of a set of files", "dir", w.Dir, "set", name, "error", err)
+		return
+	}
+	for _, e := range entries {
+		n := e.Name()
+		if !isSetEntry(name, n) || n == stableName(name) || slices.Contains(keep, n) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(w.Dir, n)); err != nil {
+			w.logger().Warn("failed to remove an old version of a set of files", "dir", w.Dir, "entry", n, "error", err)
+		}
+	}
+}
+
+// Remove removes the files of the set name, its stable link and its version
+// directories.
+func (w *FileSetWriter) Remove(name string, files ...string) error {
+	var errs []error
+	remove := func(path string, all bool) {
+		var err error
+		if all {
+			err = os.RemoveAll(path)
+		} else {
+			err = os.Remove(path)
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	for _, f := range files {
+		remove(filepath.Join(w.Dir, f), false)
+	}
+	remove(filepath.Join(w.Dir, stableName(name)), false)
+	entries, err := os.ReadDir(w.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	for _, e := range entries {
+		if isSetEntry(name, e.Name()) {
+			remove(filepath.Join(w.Dir, e.Name()), true)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// WriteFile atomically replaces the single file name of Dir, owned by user
+// like users.WriteFileFor makes it: written next to it and renamed into
+// place, one move.
+func (w *FileSetWriter) WriteFile(name, user string, contents []byte) error {
+	path := filepath.Join(w.Dir, name)
+	tmp := fmt.Sprintf("%s.tmp%d", path, rand.Uint32())
+	if err := users.WriteFileFor(tmp, contents, user); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("failed to write %s: %w", name, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("failed to write %s: %w", name, err)
+	}
+	w.afterMove(name)
+	return nil
+}
+
+func (w *FileSetWriter) afterMove(name string) {
+	if w.moved != nil {
+		w.moved(name)
+	}
+}
+
+func (w *FileSetWriter) logger() hclog.Logger {
+	if w.Logger == nil {
+		return hclog.NewNullLogger()
+	}
+	return w.Logger
+}
+
+// ReadFileSet reads files of dir that a FileSetWriter wrote as a set, all of
+// the same version: they are read from the directory the first one resolves
+// to, so a swap in the meantime doesn't mix two versions. Files written one
+// by one (without symlinks) are read from dir.
+func ReadFileSet(dir string, names ...string) ([][]byte, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+	first, err := filepath.EvalSymlinks(filepath.Join(dir, names[0]))
+	if err != nil {
+		return nil, err
+	}
+	from := filepath.Dir(first)
+	out := make([][]byte, 0, len(names))
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(from, name))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+// The names of a set in its directory, all starting with "..": hidden from
+// the globs of a shell, and none ends in a file extension.
+
+// stableName is the link to the current version of the set.
+func stableName(set string) string { return ".." + set }
+
+// versionPrefix starts the names of the version directories of the set.
+func versionPrefix(set string) string { return ".." + set + "-" }
+
+// tmpPrefix starts the names of the temporary links of the set.
+func tmpPrefix(set string) string { return ".." + set + ".tmp-" }
+
+// linkTarget is the target of the link of file in the directory.
+func linkTarget(set, file string) string { return filepath.Join(stableName(set), file) }
+
+// isSetEntry returns whether entry is a version directory or a temporary
+// link of the set.
+func isSetEntry(set, entry string) bool {
+	return strings.HasPrefix(entry, versionPrefix(set)) || strings.HasPrefix(entry, tmpPrefix(set))
+}

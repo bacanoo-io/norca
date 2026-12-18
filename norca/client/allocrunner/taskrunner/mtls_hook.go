@@ -14,7 +14,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"math"
 	mrand "math/rand"
 	"net/http"
 	"os"
@@ -33,7 +32,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/client/mtlsproxy"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
-	"github.com/bacanoo-io/norca/norca/helper/users"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
 
@@ -52,6 +50,13 @@ const (
 	mtlsLinkCertFile = "link-cert.pem"
 	mtlsLinkKeyFile  = "link-key.pem"
 	mtlsLinkCAFile   = "link-bundle.pem"
+
+	// The certificates and their keys are written as sets of files
+	// (mtlsproxy.FileSetWriter), so a reader that reloads on every file
+	// moved into the directory, like Envoy's watched_directory, never reads
+	// a key with the certificate of another one.
+	mtlsCertSet = "cert"
+	mtlsLinkSet = "link"
 
 	envMTLSCertFile = "NORCA_MTLS_CERT_FILE"
 	envMTLSKeyFile  = "NORCA_MTLS_KEY_FILE"
@@ -134,8 +139,10 @@ type mtlsHook struct {
 	lifecycle ti.TaskLifecycle
 	logger    log.Logger
 
-	lock       sync.Mutex
-	dir        string
+	lock sync.Mutex
+	dir  string
+	// files writes the files of dir; see fileWriter.
+	files      *mtlsproxy.FileSetWriter
 	cancel     context.CancelFunc
 	cert       *mtlsIssued
 	rootIdx    uint64
@@ -471,13 +478,15 @@ func (h *mtlsHook) dropLink(restored bool) {
 	}
 }
 
-// removeLinkFiles removes the link files of an earlier link certificate.
-// The caller holds the lock.
+// removeLinkFiles removes the link files of an earlier link certificate,
+// with the versions of the link certificate and its key. The caller holds
+// the lock.
 func (h *mtlsHook) removeLinkFiles() {
-	for _, name := range []string{mtlsLinkCertFile, mtlsLinkKeyFile, mtlsLinkCAFile} {
-		if err := os.Remove(filepath.Join(h.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			h.logger.Warn("failed to remove a file of the former link certificate", "file", name, "error", err)
-		}
+	if err := h.fileWriter().Remove(mtlsLinkSet, mtlsLinkCertFile, mtlsLinkKeyFile); err != nil {
+		h.logger.Warn("failed to remove the files of the former link certificate", "error", err)
+	}
+	if err := os.Remove(filepath.Join(h.dir, mtlsLinkCAFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		h.logger.Warn("failed to remove a file of the former link certificate", "file", mtlsLinkCAFile, "error", err)
 	}
 }
 
@@ -1063,12 +1072,7 @@ func (h *mtlsHook) issue() error {
 	if err != nil {
 		return err
 	}
-	// The key is written first: a reader that sees the new certificate
-	// finds its key.
-	if err := h.writeFile(mtlsKeyFile, keyPEM); err != nil {
-		return err
-	}
-	if err := h.writeFile(mtlsCertFile, []byte(reply.CertPEM)); err != nil {
+	if err := h.writePair(mtlsCertSet, mtlsKeyFile, keyPEM, mtlsCertFile, []byte(reply.CertPEM)); err != nil {
 		return err
 	}
 	h.cert = &mtlsIssued{
@@ -1097,15 +1101,14 @@ func (h *mtlsHook) issueLink() (bool, error) {
 	if reply.ChainPEM == "" || reply.LinkBundlePEM == "" {
 		return false, errors.New("the servers answered without a link certificate: all servers of the region must support region links")
 	}
+	// The bundle is a secret of its own for Envoy and is written first: the
+	// root of the new chain is trusted before the chain is presented, and a
+	// restored client that finds the new chain finds its root (loadLink).
 	added, err := h.replaceBundle(mtlsLinkCAFile, []byte(strings.TrimSpace(reply.LinkBundlePEM)+"\n"))
 	if err != nil {
 		return false, err
 	}
-	// The key is written first, as for the workload certificate.
-	if err := h.writeFile(mtlsLinkKeyFile, keyPEM); err != nil {
-		return false, err
-	}
-	if err := h.writeFile(mtlsLinkCertFile, []byte(reply.ChainPEM)); err != nil {
+	if err := h.writePair(mtlsLinkSet, mtlsLinkKeyFile, keyPEM, mtlsLinkCertFile, []byte(reply.ChainPEM)); err != nil {
 		return false, err
 	}
 	h.link = &mtlsIssued{
@@ -1395,20 +1398,32 @@ func (h *mtlsHook) apply(ctx context.Context, changes mtlsChange, onCert, onBund
 	}
 }
 
-// writeFile atomically replaces a file of the mtls directory, owned by the
-// task user like the workload identity token.
+// writeFile atomically replaces a single file of the mtls directory, owned
+// by the task user like the workload identity token. The caller holds the
+// lock.
 func (h *mtlsHook) writeFile(name string, contents []byte) error {
-	path := filepath.Join(h.dir, name)
-	tmp := fmt.Sprintf("%s.tmp%d", path, mrand.Int63n(math.MaxInt32))
-	if err := users.WriteFileFor(tmp, contents, h.user()); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to write %s: %w", name, err)
+	return h.fileWriter().WriteFile(name, h.user(), contents)
+}
+
+// writePair replaces a certificate and its key of the mtls directory, owned
+// by the task user, with one move: the key file and the certificate file
+// are links into the current version of the set (mtlsproxy.FileSetWriter).
+// Where symlinks are not available, the key is written first, so a reader
+// that sees the new certificate finds its key. The caller holds the lock.
+func (h *mtlsHook) writePair(set, keyName string, keyPEM []byte, certName string, certPEM []byte) error {
+	return h.fileWriter().Write(set, h.user(), []mtlsproxy.File{
+		{Name: keyName, Contents: keyPEM},
+		{Name: certName, Contents: certPEM},
+	})
+}
+
+// fileWriter returns the writer of the files of the mtls directory. The
+// caller holds the lock.
+func (h *mtlsHook) fileWriter() *mtlsproxy.FileSetWriter {
+	if h.files == nil || h.files.Dir != h.dir {
+		h.files = &mtlsproxy.FileSetWriter{Dir: h.dir, Logger: h.logger}
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("failed to write %s: %w", name, err)
-	}
-	return nil
+	return h.files
 }
 
 // user is the user the task runs as, the owner of the written files.

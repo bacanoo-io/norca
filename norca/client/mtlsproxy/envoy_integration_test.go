@@ -101,7 +101,9 @@ func echoServer(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func runEnvoy(t *testing.T, binary, dir string) {
+// runEnvoy runs Envoy with the bootstrap file of dir until the test ends, and
+// returns the file of its log.
+func runEnvoy(t *testing.T, binary, dir string) string {
 	t.Helper()
 	level := os.Getenv("NORCA_TEST_ENVOY_LOG_LEVEL")
 	if level == "" {
@@ -128,6 +130,7 @@ func runEnvoy(t *testing.T, binary, dir string) {
 			t.Logf("envoy log of %s:\n%s", dir, b)
 		}
 	})
+	return logFile
 }
 
 // roundTrip sends a line through the upstream listener and returns whether
@@ -804,13 +807,42 @@ func linkSDSListenerBootstrap(envoyDir string, port, adminPort, appPort int, pee
 	}
 }
 
+// writeLinkPair writes a link certificate and its key into the mtls
+// directory with the writer of the mtls hook.
+func writeLinkPair(t *testing.T, w *FileSetWriter, id *Identity) {
+	t.Helper()
+	must.NoError(t, w.Write("link", "", []File{
+		{Name: "link-key.pem", Contents: id.KeyPEM},
+		{Name: "link-cert.pem", Contents: id.CertPEM},
+	}))
+}
+
+// failedReloads returns the lines of an Envoy log that report a certificate
+// reload Envoy refused, such as a key that doesn't match its certificate
+// (KEY_VALUES_MISMATCH), or a rejected configuration.
+func failedReloads(t *testing.T, logFile string) []string {
+	t.Helper()
+	b, err := os.ReadFile(logFile)
+	must.NoError(t, err)
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "KEY_VALUES_MISMATCH") || strings.Contains(line, "Failed to reload") ||
+			strings.Contains(line, "rejected") {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
 // TestEnvoy_LinkSDSRenewal runs the inbound link Envoy of the region-link
 // module with its certificate and bundle read through SDS files, and
-// changes the files as the mtls hook does: a renewed link leaf (from a
-// renewed intermediate, key file first, then the certificate) is served to
-// new connections, and a second root added to link-bundle.pem admits a
-// peer of that root, both without a restart, while a connection opened
-// before keeps working.
+// changes the files with the writer of the mtls hook: link files of an
+// older client (regular files), then renewed link leaves (each from a
+// renewed intermediate) are served to new connections, and a second root
+// added to link-bundle.pem admits a peer of that root, all without a
+// restart, while a connection opened before keeps working. Envoy refuses no
+// reload on the way: each renewal is one move into the directory, so Envoy
+// never reads the new key with the old certificate.
 func TestEnvoy_LinkSDSRenewal(t *testing.T) {
 	ci.Parallel(t)
 	binary := envoyBinary(t)
@@ -824,11 +856,13 @@ func TestEnvoy_LinkSDSRenewal(t *testing.T) {
 	peerID := group("outbound")
 	server, peer := usEast.leaf(t, group("inbound")), usEast.leaf(t, peerID)
 
+	// The files of an older client: regular files, the key first.
 	mtlsDir, envoyDir, bootDir := t.TempDir(), t.TempDir(), t.TempDir()
 	moveInto(t, mtlsDir, "link-bundle.pem", rootPEM)
 	moveInto(t, mtlsDir, "link-key.pem", server.KeyPEM)
 	moveInto(t, mtlsDir, "link-cert.pem", server.CertPEM)
 	linkSDSFiles(t, envoyDir, mtlsDir)
+	files := &FileSetWriter{Dir: mtlsDir}
 
 	port, adminPort := freePort(t), freePort(t)
 	bootstrap, err := marshal(linkSDSListenerBootstrap(envoyDir, port, adminPort, echoServer(t), peerID))
@@ -838,7 +872,7 @@ func TestEnvoy_LinkSDSRenewal(t *testing.T) {
 		out, err := exec.Command(binary, "--mode", "validate", "-c", filepath.Join(bootDir, BootstrapFile)).CombinedOutput()
 		must.NoError(t, err, must.Sprintf("%s", out))
 	})
-	runEnvoy(t, binary, bootDir)
+	logFile := runEnvoy(t, binary, bootDir)
 
 	// The client trusts both roots of the test: what is checked is what
 	// Envoy serves and admits.
@@ -913,14 +947,16 @@ func TestEnvoy_LinkSDSRenewal(t *testing.T) {
 	defer open.Close()
 	must.NoError(t, tlsEcho(open))
 
-	// A renewal: a new intermediate of the same root and a new leaf, written
-	// in the hook's order. Between the two moves Envoy sees the new key with
-	// the old certificate, refuses that pair and keeps serving the old one.
-	renewed := newLinkTestCA(t, rootPEM, rootKeyPEM, "us-east").leaf(t, group("inbound"))
-	moveInto(t, mtlsDir, "link-key.pem", renewed.KeyPEM)
-	moveInto(t, mtlsDir, "link-cert.pem", renewed.CertPEM)
-	waitServed(peer, renewed, "Envoy does not serve the renewed link leaf")
-	must.NoError(t, tlsEcho(open), must.Sprint("the open connection was closed by the renewal"))
+	// Renewals: each a new intermediate of the same root and a new leaf,
+	// written as the hook writes them. The first one replaces the regular
+	// files of the older client by the links first.
+	var renewed *Identity
+	for i := range 12 {
+		renewed = newLinkTestCA(t, rootPEM, rootKeyPEM, "us-east").leaf(t, group("inbound"))
+		writeLinkPair(t, files, renewed)
+		waitServed(peer, renewed, fmt.Sprintf("Envoy does not serve the link leaf of renewal %d", i+1))
+		must.NoError(t, tlsEcho(open), must.Sprintf("the open connection was closed by renewal %d", i+1))
+	}
 
 	// A second root in the bundle: a peer whose intermediate it signed is
 	// refused before and admitted after, without a restart; the peer of the
@@ -928,11 +964,21 @@ func TestEnvoy_LinkSDSRenewal(t *testing.T) {
 	second := newLinkTestCA(t, secondRootPEM, secondRootKeyPEM, "us-east").leaf(t, peerID)
 	_, err = served(second)
 	must.Error(t, err, must.Sprint("a peer of a root outside link-bundle.pem was admitted"))
-	moveInto(t, mtlsDir, "link-bundle.pem", append(append([]byte{}, rootPEM...), secondRootPEM...))
+	must.NoError(t, files.WriteFile("link-bundle.pem", "", append(append([]byte{}, rootPEM...), secondRootPEM...)))
 	waitServed(second, renewed, "the root added to link-bundle.pem was not applied")
 	_, err = served(peer)
 	must.NoError(t, err, must.Sprint("the peer of the first root was refused after the bundle change"))
 	must.NoError(t, tlsEcho(open), must.Sprint("the open connection was closed by the bundle change"))
+
+	// Envoy refused no reload: no KEY_VALUES_MISMATCH in its log, and its
+	// secrets counted no failed key rotation and no rejected update.
+	must.SliceEmpty(t, failedReloads(t, logFile), must.Sprint("Envoy refused a reload of the link files"))
+	counters, err := envoyCounters(adminPort, `^sds\.`)
+	must.NoError(t, err)
+	t.Logf("sds counters: %v", counters)
+	must.MapContainsKey(t, counters, "key_rotation_failed")
+	must.Zero(t, counters["key_rotation_failed"], must.Sprint("a reload of the link files failed"))
+	must.Zero(t, counters["update_rejected"], must.Sprint("an SDS update was rejected"))
 }
 
 // countingEcho is echoServer that counts the connections it accepted.
