@@ -5,6 +5,7 @@ package norca
 
 import (
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -512,4 +513,80 @@ func TestMTLSCA_PreparedGaugeClearedOnStop(t *testing.T) {
 	srv.runMTLSCA(stopCh)
 	v, _ = sink.gauge(key)
 	must.Eq(t, 0, v)
+}
+
+// runMTLSCASchedule drives sched for span from start, each pass at the time
+// the previous one asked for, and returns the times each part ran at.
+func runMTLSCASchedule(sched *mtlsCASchedule, start time.Time, span, interval time.Duration,
+	workloadErr, linkErr error) (workloadAt, linkAt []time.Duration) {
+	now := start
+	for now.Sub(start) <= span {
+		wait := sched.pass(now, interval,
+			func() error { workloadAt = append(workloadAt, now.Sub(start)); return workloadErr },
+			func() error { linkAt = append(linkAt, now.Sub(start)); return linkErr })
+		now = now.Add(wait)
+	}
+	return workloadAt, linkAt
+}
+
+// TestMTLSCASchedule_LinkFailureLeavesWorkload checks that a lasting failure
+// of the link CA does not put the workload CA into the retry of the CA loop:
+// the workload CA runs once per interval, and the link CA retries from
+// mtlsCARetryInterval on, doubling up to the interval.
+func TestMTLSCASchedule_LinkFailureLeavesWorkload(t *testing.T) {
+	ci.Parallel(t)
+	const interval = time.Minute
+	var sched mtlsCASchedule
+	start := time.Now()
+	workloadAt, linkAt := runMTLSCASchedule(&sched, start, 5*time.Minute, interval,
+		nil, errors.New("the root key of the link CA is lost"))
+
+	must.Eq(t, []time.Duration{0, time.Minute, 2 * time.Minute, 3 * time.Minute, 4 * time.Minute, 5 * time.Minute}, workloadAt)
+
+	// The link retries back off: each wait doubles, from the retry interval
+	// up to the interval.
+	must.Eq(t, 0, linkAt[0])
+	want := mtlsCARetryInterval
+	for i := 1; i < len(linkAt); i++ {
+		must.Eq(t, want, linkAt[i]-linkAt[i-1], must.Sprintf("wait before link pass %d", i))
+		want = min(interval, 2*want)
+	}
+	must.Eq(t, interval, linkAt[len(linkAt)-1]-linkAt[len(linkAt)-2])
+}
+
+// TestMTLSCASchedule_WorkloadFailureLeavesLink checks the other direction: a
+// failing workload CA retries every mtlsCARetryInterval, and the link CA
+// still runs once per interval.
+func TestMTLSCASchedule_WorkloadFailureLeavesLink(t *testing.T) {
+	ci.Parallel(t)
+	const interval = time.Minute
+	var sched mtlsCASchedule
+	start := time.Now()
+	workloadAt, linkAt := runMTLSCASchedule(&sched, start, 2*time.Minute, interval,
+		errMTLSNotReady, nil)
+
+	must.Eq(t, []time.Duration{0, time.Minute, 2 * time.Minute}, linkAt)
+	must.Eq(t, int(2*time.Minute/mtlsCARetryInterval)+1, len(workloadAt))
+}
+
+// TestMTLSCASchedule_WakeRunsBoth checks that a change of the keyring makes
+// both parts due at once and restarts the backoff of the link CA.
+func TestMTLSCASchedule_WakeRunsBoth(t *testing.T) {
+	ci.Parallel(t)
+	const interval = time.Minute
+	var sched mtlsCASchedule
+	start := time.Now()
+	linkFails := errors.New("the root key of the link CA is lost")
+	_, _ = runMTLSCASchedule(&sched, start, 30*time.Second, interval, nil, linkFails)
+	must.Positive(t, sched.linkRetry)
+
+	sched.wake()
+	var workloadRuns, linkRuns int
+	now := start.Add(31 * time.Second)
+	wait := sched.pass(now, interval,
+		func() error { workloadRuns++; return nil },
+		func() error { linkRuns++; return linkFails })
+	must.Eq(t, 1, workloadRuns)
+	must.Eq(t, 1, linkRuns)
+	must.Eq(t, mtlsCARetryInterval, wait)
 }

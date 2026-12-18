@@ -432,6 +432,29 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 			"ca_activation_delay", conf.ActivationDelay(), "longest_delay", limit,
 			"ca_cert_ttl", conf.CACertTTL, "leaf_cert_ttl", conf.LeafCertTTL)
 	}
+	// Norca: the workload CA and the link CA are scheduled apart, so a
+	// lasting failure of one does not put the other into the retry.
+	var sched mtlsCASchedule
+	workload := func() error {
+		err := s.mtls.reconcile()
+		if err != nil {
+			if errors.Is(err, errMTLSNotReady) {
+				s.mtls.logger.Debug("certificate authority not ready", "error", err)
+			} else {
+				s.mtls.logger.Warn("certificate authority maintenance failed", "error", err)
+			}
+		}
+		return err
+	}
+	// The link CA of region links: the gauge and the warning of its
+	// expiry, and its keys after a rotation of the root key.
+	link := func() error {
+		err := s.mtls.maintainLinkCA(time.Now())
+		if err != nil {
+			s.mtls.logLinkMaintenanceError(err, time.Now())
+		}
+		return err
+	}
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -456,30 +479,72 @@ func (s *Server) runMTLSCA(stopCh <-chan struct{}) {
 				default:
 				}
 			}
+			// Both CAs encrypt their keys with the active root key.
+			sched.wake()
 		}
 		cancelWatch()
 		interval := mtlsCAInterval
 		if s.config.mtlsCAInterval > 0 {
 			interval = s.config.mtlsCAInterval
 		}
-		if s.IsLeader() {
-			if err := s.mtls.reconcile(); err != nil {
-				interval = min(interval, mtlsCARetryInterval)
-				if errors.Is(err, errMTLSNotReady) {
-					s.mtls.logger.Debug("certificate authority not ready", "error", err)
-				} else {
-					s.mtls.logger.Warn("certificate authority maintenance failed", "error", err)
-				}
-			}
-			// The link CA of region links: the gauge and the warning of its
-			// expiry, and its keys after a rotation of the root key.
-			if err := s.mtls.maintainLinkCA(time.Now()); err != nil {
-				interval = min(interval, mtlsCARetryInterval)
-				s.mtls.logLinkMaintenanceError(err, time.Now())
-			}
+		if !s.IsLeader() {
+			timer.Reset(interval)
+			continue
 		}
-		timer.Reset(interval)
+		timer.Reset(sched.pass(time.Now(), interval, workload, link))
 	}
+}
+
+// mtlsCASchedule (Norca) schedules the two parts of a pass of the CA loop:
+// the workload CA (reconcile) and the link CA (maintainLinkCA). Each part
+// runs when it is due: after a success one interval later; after a failure
+// the workload CA retries every mtlsCARetryInterval (until the keyring is
+// initialized, for example), and the link CA from mtlsCARetryInterval on,
+// doubling up to the interval, since a failure of the link CA can last (a
+// key of the link CA that can't be decrypted until an operator acts). A
+// failure of one part never moves the other. The zero value runs both
+// parts at the first pass.
+type mtlsCASchedule struct {
+	workloadDue, linkDue time.Time
+
+	// linkRetry is the wait after the last failure of the link CA; 0 after
+	// a success.
+	linkRetry time.Duration
+}
+
+// wake makes both parts due at the next pass, as after a change of the
+// keyring, and restarts the backoff of the link CA: the change may be what
+// it waited for.
+func (sc *mtlsCASchedule) wake() {
+	sc.workloadDue = time.Time{}
+	sc.linkDue = time.Time{}
+	sc.linkRetry = 0
+}
+
+// pass runs the parts that are due at now and returns the wait until the
+// next part is due.
+func (sc *mtlsCASchedule) pass(now time.Time, interval time.Duration, workload, link func() error) time.Duration {
+	if !now.Before(sc.workloadDue) {
+		next := interval
+		if workload() != nil {
+			next = min(interval, mtlsCARetryInterval)
+		}
+		sc.workloadDue = now.Add(next)
+	}
+	if !now.Before(sc.linkDue) {
+		if link() != nil {
+			sc.linkRetry = min(interval, max(mtlsCARetryInterval, 2*sc.linkRetry))
+			sc.linkDue = now.Add(sc.linkRetry)
+		} else {
+			sc.linkRetry = 0
+			sc.linkDue = now.Add(interval)
+		}
+	}
+	next := sc.workloadDue
+	if sc.linkDue.Before(next) {
+		next = sc.linkDue
+	}
+	return max(0, next.Sub(now))
 }
 
 // errMTLSNotReady is returned while the CA can't be managed yet.

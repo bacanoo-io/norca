@@ -400,7 +400,7 @@ func (m *mtlsCA) linkWarnDue(last *time.Time, now time.Time) bool {
 // warning at most once per linkCAWarningInterval and at the first failure
 // after gaining the leadership, at debug level in between. A failure that
 // lasts (a key of the link CA that can't be decrypted) fails every retry of
-// the loop, every few seconds.
+// the link CA in the loop (mtlsCASchedule), up to once per interval.
 func (m *mtlsCA) logLinkMaintenanceError(err error, now time.Time) {
 	if onlyNotReady(err) {
 		m.logger.Debug("link CA not ready", "error", err)
