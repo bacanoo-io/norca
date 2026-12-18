@@ -1084,3 +1084,35 @@ func TestRestartRenderTemplates(t *testing.T) {
 	require.Nil(t, tg.Tasks[0].RestartPolicy)
 	require.False(t, *tg.Tasks[1].RestartPolicy.RenderTemplates)
 }
+
+// TestParse_NullDuration asserts that a duration given as a null string
+// leaves the duration unset instead of panicking.
+func TestParse_NullDuration(t *testing.T) {
+	t.Parallel()
+
+	hcl := `
+variable "delay" {
+  type    = string
+  default = null
+}
+job "example" {
+  group "web" {
+    restart {
+      delay = var.delay
+    }
+    task "app" {
+      driver = "docker"
+      kill_timeout = var.delay
+    }
+  }
+}
+`
+
+	out, err := ParseWithConfig(&ParseConfig{
+		Path: "input.hcl",
+		Body: []byte(hcl),
+	})
+	require.NoError(t, err)
+	require.Nil(t, out.TaskGroups[0].RestartPolicy.Delay)
+	require.Nil(t, out.TaskGroups[0].Tasks[0].KillTimeout)
+}

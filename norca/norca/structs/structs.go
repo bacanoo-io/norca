@@ -20,6 +20,7 @@ import (
 	"hash/crc32"
 	"math"
 	"net"
+	"net/url"
 	"os"
 	"path"
 	"reflect"
@@ -2757,6 +2758,12 @@ func (r *Resources) Validate() error {
 		mErr.Errors = append(mErr.Errors, errors.New("Task can only ask for 'cpu' or 'cores' resource, not both."))
 	}
 
+	// A negative core count would pass the CPU minimum below, which only
+	// applies when no cores are asked for, and reserve no CPU at all.
+	if r.Cores < 0 {
+		mErr.Errors = append(mErr.Errors, fmt.Errorf("Task can't ask for a negative number of cores; got %d", r.Cores))
+	}
+
 	if err := r.MeetsMinResources(); err != nil {
 		mErr.Errors = append(mErr.Errors, err)
 	}
@@ -5330,6 +5337,9 @@ func (j *Job) SpecChanged(new *Job) bool {
 	c.SubmitTime = j.SubmitTime
 	// The mark of the approval gate is the server's, not the spec's.
 	c.Gated = j.Gated
+	// The server records which token submitted the job; the same job sent
+	// with another token is the same spec (the job diff ignores it as well).
+	c.NomadTokenID = j.NomadTokenID
 
 	// cgbaker: FINISH: probably need some consideration of scaling policy ID here
 
@@ -7081,6 +7091,10 @@ func (tg *TaskGroup) Validate(j *Job) error {
 	if len(tg.Tasks) == 0 {
 		// could be a lone consul gateway inserted by the connect mutator
 		mErr.Errors = append(mErr.Errors, errors.New("Missing tasks for task group"))
+	} else if !hasMainTask(tg.Tasks) {
+		// The lifecycle of an allocation follows its main tasks: without one,
+		// prestart and poststart tasks have nothing to run around.
+		mErr.Errors = append(mErr.Errors, errors.New("Task group must have a main task, a task without a lifecycle hook"))
 	}
 
 	if tg.MaxClientDisconnect != nil && tg.StopAfterClientDisconnect != nil {
@@ -9695,18 +9709,26 @@ func (ta *TaskArtifact) validateChecksum() error {
 		return fmt.Errorf("checksum value cannot be empty")
 	}
 
-	parts := strings.Split(check, ":")
-	if l := len(parts); l != 2 {
+	checksumType, checksumVal, found := strings.Cut(check, ":")
+	if !found || checksumVal == "" {
 		return fmt.Errorf(`checksum must be given as "type:value"; got %q`, check)
 	}
 
-	checksumVal := parts[1]
+	// "file:<url>" names a file that holds the checksum, which the client
+	// fetches with the artifact.
+	if checksumType == "file" {
+		return validateChecksumFileURL(checksumVal)
+	}
+
+	if strings.Contains(checksumVal, ":") {
+		return fmt.Errorf(`checksum must be given as "type:value"; got %q`, check)
+	}
+
 	checksumBytes, err := hex.DecodeString(checksumVal)
 	if err != nil {
 		return fmt.Errorf("invalid checksum: %v", err)
 	}
 
-	checksumType := parts[0]
 	expectedLength := 0
 	switch checksumType {
 	case "md5":
@@ -9738,6 +9760,23 @@ func containerPathWithin(dir, parent string) bool {
 	}
 	return strings.HasPrefix(dir, strings.TrimSuffix(parent, "/")+"/")
 }
+
+// validateChecksumFileURL checks the location of a checksum file of an
+// artifact: an absolute URL with a host, or a path.
+func validateChecksumFileURL(location string) error {
+	u, err := url.Parse(location)
+	if err != nil {
+		return fmt.Errorf("invalid checksum file location %q: %v", location, err)
+	}
+	if u.Scheme != "" && u.Scheme != "file" && u.Host == "" {
+		return fmt.Errorf("invalid checksum file location %q: no host", location)
+	}
+	if u.Path == "" && u.Opaque == "" {
+		return fmt.Errorf("invalid checksum file location %q: no path", location)
+	}
+	return nil
+}
+
 const (
 	ConstraintDistinctProperty  = "distinct_property"
 	ConstraintDistinctHosts     = "distinct_hosts"
@@ -9838,7 +9877,56 @@ func (c *Constraint) Validate() error {
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("No LTarget provided but is required by constraint"))
 	}
 
+	for _, target := range []string{c.LTarget, c.RTarget} {
+		if err := validateConstraintTarget(target); err != nil {
+			mErr.Errors = append(mErr.Errors, err)
+		}
+	}
+
 	return mErr.ErrorOrNil()
+}
+
+// hasMainTask reports whether one of tasks has no lifecycle hook.
+func hasMainTask(tasks []*Task) bool {
+	for _, task := range tasks {
+		if task.IsMain() {
+			return true
+		}
+	}
+	return false
+}
+
+// constraintNodeTargets are the node fields a constraint can name.
+var constraintNodeTargets = map[string]bool{
+	"node.unique.id":   true,
+	"node.datacenter":  true,
+	"node.unique.name": true,
+	"node.class":       true,
+	"node.pool":        true,
+}
+
+// validateConstraintTarget checks a constraint target that names a value of
+// the node ("${...}"): it must be one name in one "${...}", and a name the
+// scheduler can resolve. Any other target is a literal value. Without this
+// check a malformed target never matches a node, and the job stays pending
+// with no hint why.
+func validateConstraintTarget(target string) error {
+	if !strings.HasPrefix(target, "${") {
+		return nil
+	}
+	name, ok := strings.CutSuffix(target[2:], "}")
+	if !ok || strings.ContainsAny(name, "${}") {
+		return fmt.Errorf("Constraint target %q must be one ${...} reference", target)
+	}
+	if constraintNodeTargets[name] {
+		return nil
+	}
+	for _, prefix := range []string{"attr.", "meta.", "device."} {
+		if rest, found := strings.CutPrefix(name, prefix); found && rest != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("Constraint target %q names no node attribute, metadata or field", target)
 }
 
 type Constraints []*Constraint

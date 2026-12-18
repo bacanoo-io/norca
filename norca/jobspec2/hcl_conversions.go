@@ -83,6 +83,24 @@ func refusingDecoder(refused map[string]error) gohcl.BodyDecoderFunc {
 
 func decodeDuration(expr hcl.Expression, ctx *hcl.EvalContext, val interface{}) hcl.Diagnostics {
 	srcVal, diags := expr.Value(ctx)
+	if diags.HasErrors() {
+		return diags
+	}
+
+	// A null duration (a variable whose default is null) is a duration that
+	// is not set: the field keeps its value, as any other null attribute.
+	if srcVal.IsNull() {
+		return diags
+	}
+	if !srcVal.IsWhollyKnown() {
+		return append(diags, &hcl.Diagnostic{
+			Severity: hcl.DiagError,
+			Summary:  "Unknown duration value",
+			Detail:   "The duration depends on a value that is not known.",
+			Subject:  expr.StartRange().Ptr(),
+			Context:  expr.Range().Ptr(),
+		})
+	}
 
 	if srcVal.Type() == cty.String {
 		dur, err := time.ParseDuration(srcVal.AsString())

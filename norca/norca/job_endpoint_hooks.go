@@ -273,9 +273,11 @@ func mutateConstraint(matcher constraintMatcher, taskGroup *structs.TaskGroup, c
 		}
 	}
 
-	// If we didn't find a suitable constraint match, add one.
+	// If we didn't find a suitable constraint match, add a copy of it: the
+	// implied constraints are shared values, and a job that later changes
+	// its own constraint must not change them for every other job.
 	if !found {
-		taskGroup.Constraints = append(taskGroup.Constraints, constraint)
+		taskGroup.Constraints = append(taskGroup.Constraints, constraint.Copy())
 	}
 }
 

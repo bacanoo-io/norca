@@ -6,11 +6,13 @@ package structs
 
 import (
 	"reflect"
+	"sort"
 	"testing"
 	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -9077,4 +9079,73 @@ func TestServicesDiff(t *testing.T) {
 			require.Equal(t, c.Expected, actual)
 		})
 	}
+}
+
+func TestFieldDiffs_IndexOrder(t *testing.T) {
+	ci.Parallel(t)
+
+	diffs := []*FieldDiff{
+		{Type: DiffTypeAdded, Name: "Args[10]", New: "k"},
+		{Type: DiffTypeAdded, Name: "Args[2]", New: "c"},
+		{Type: DiffTypeAdded, Name: "Args[1]", New: "b"},
+		{Type: DiffTypeAdded, Name: "Args", New: "a"},
+		{Type: DiffTypeAdded, Name: "Meta[x]", New: "m"},
+	}
+	sort.Sort(FieldDiffs(diffs))
+
+	names := make([]string, 0, len(diffs))
+	for _, d := range diffs {
+		names = append(names, d.Name)
+	}
+	must.Eq(t, []string{"Args", "Args[1]", "Args[2]", "Args[10]", "Meta[x]"}, names)
+}
+
+func TestTaskGroupDiff_Migrate(t *testing.T) {
+	ci.Parallel(t)
+
+	old := &TaskGroup{Name: "web", Migrate: DefaultMigrateStrategy()}
+	next := &TaskGroup{Name: "web", Migrate: DefaultMigrateStrategy()}
+	next.Migrate.MaxParallel = 3
+
+	diff, err := old.Diff(next, false)
+	must.NoError(t, err)
+	must.Eq(t, DiffTypeEdited, diff.Type)
+
+	var migrate *ObjectDiff
+	for _, o := range diff.Objects {
+		if o.Name == "Migrate" {
+			migrate = o
+		}
+	}
+	must.NotNil(t, migrate)
+	must.Eq(t, DiffTypeEdited, migrate.Type)
+	must.SliceContainsFunc(t, migrate.Fields, "MaxParallel", func(f *FieldDiff, name string) bool {
+		return f.Name == name && f.Old == "1" && f.New == "3"
+	})
+}
+
+func TestConsulProxyDiff_Expose(t *testing.T) {
+	ci.Parallel(t)
+
+	path := ConsulExposePath{Path: "/health", Protocol: "http", LocalPathPort: 8080, ListenerPort: "health"}
+	old := &ConsulProxy{}
+	next := &ConsulProxy{Expose: &ConsulExposeConfig{Paths: []ConsulExposePath{path}}}
+
+	diff := consulProxyDiff(old, next, false)
+	must.NotNil(t, diff)
+
+	var expose *ObjectDiff
+	for _, o := range diff.Objects {
+		if o.Name == "Expose" {
+			expose = o
+		}
+	}
+	must.NotNil(t, expose)
+	must.Eq(t, DiffTypeAdded, expose.Type)
+	must.Len(t, 1, expose.Objects)
+	must.Eq(t, "Paths", expose.Objects[0].Name)
+	must.Eq(t, DiffTypeAdded, expose.Objects[0].Type)
+
+	// the same paths make no diff
+	must.Nil(t, consulProxyDiff(next, &ConsulProxy{Expose: next.Expose.Copy()}, false))
 }

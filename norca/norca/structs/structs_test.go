@@ -578,6 +578,10 @@ func TestJob_SpecChanged(t *testing.T) {
 	change := base.Copy()
 	change.Priority = 99
 
+	// otherToken is the same job submitted with another token
+	otherToken := base.Copy()
+	otherToken.NomadTokenID = "another-accessor"
+
 	cases := []struct {
 		Name     string
 		Original *Job
@@ -589,6 +593,12 @@ func TestJob_SpecChanged(t *testing.T) {
 			Changed:  false,
 			Original: base,
 			New:      mutatedBase,
+		},
+		{
+			Name:     "Same job submitted with another token",
+			Changed:  false,
+			Original: base,
+			New:      otherToken,
 		},
 		{
 			Name:     "Different",
@@ -1291,6 +1301,18 @@ func TestTaskGroup_Validate(t *testing.T) {
 				"count can't be negative",
 				"Missing tasks",
 			},
+			jobType: JobTypeService,
+		},
+		{
+			name: "task group has only lifecycle tasks",
+			tg: &TaskGroup{
+				Name: "web",
+				Tasks: []*Task{
+					{Name: "init", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPrestart}},
+					{Name: "after", Lifecycle: &TaskLifecycleConfig{Hook: TaskLifecycleHookPoststart}},
+				},
+			},
+			expErr:  []string{"must have a main task"},
 			jobType: JobTypeService,
 		},
 		{
@@ -2062,6 +2084,14 @@ func TestTask_Validate_Resources(t *testing.T) {
 				MemoryMaxMB: 10,
 			},
 			err: "MemoryMaxMB value (10) should be larger than MemoryMB value (200",
+		},
+		{
+			name: "negative cores",
+			res: &Resources{
+				Cores:    -1,
+				MemoryMB: 200,
+			},
+			err: "negative number of cores",
 		},
 	}
 
@@ -3388,6 +3418,37 @@ func TestConstraint_Validate(t *testing.T) {
 	c.Operand = "foo"
 	err = c.Validate()
 	require.Error(t, err, "Unknown constraint type")
+}
+
+func TestConstraint_Validate_Targets(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name    string
+		target  string
+		wantErr string
+	}{
+		{name: "attribute", target: "${attr.kernel.name}"},
+		{name: "metadata", target: "${meta.rack}"},
+		{name: "node field", target: "${node.pool}"},
+		{name: "device attribute", target: "${device.attr.memory}"},
+		{name: "literal", target: "linux"},
+		{name: "unclosed", target: "${attr.kernel.name", wantErr: "must be one ${...} reference"},
+		{name: "two references", target: "${attr.a}${attr.b}", wantErr: "must be one ${...} reference"},
+		{name: "unknown node field", target: "${node.region}", wantErr: "names no node attribute"},
+		{name: "empty attribute", target: "${attr.}", wantErr: "names no node attribute"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &Constraint{LTarget: tc.target, RTarget: "x", Operand: "="}
+			err := c.Validate()
+			if tc.wantErr == "" {
+				must.NoError(t, err)
+				return
+			}
+			must.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestAffinity_Validate(t *testing.T) {
@@ -4882,6 +4943,42 @@ func TestTaskArtifact_Validate_Checksum(t *testing.T) {
 				},
 			},
 			false,
+		},
+		{
+			&TaskArtifact{
+				GetterSource: "foo.com",
+				GetterOptions: map[string]string{
+					"checksum": "file:https://example.com/foo.sha256",
+				},
+			},
+			false,
+		},
+		{
+			&TaskArtifact{
+				GetterSource: "foo.com",
+				GetterOptions: map[string]string{
+					"checksum": "file:./foo.sha256",
+				},
+			},
+			false,
+		},
+		{
+			&TaskArtifact{
+				GetterSource: "foo.com",
+				GetterOptions: map[string]string{
+					"checksum": "file:",
+				},
+			},
+			true,
+		},
+		{
+			&TaskArtifact{
+				GetterSource: "foo.com",
+				GetterOptions: map[string]string{
+					"checksum": "md5:aa:bb",
+				},
+			},
+			true,
 		},
 	}
 

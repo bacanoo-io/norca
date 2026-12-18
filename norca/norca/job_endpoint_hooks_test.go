@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
@@ -806,4 +807,35 @@ func TestJob_submissionController(t *testing.T) {
 		must.ErrorContains(t, err, "job source size of 33 B exceeds maximum of 1 B and will be discarded")
 		must.Nil(t, args.Submission)
 	})
+}
+
+// Test_jobImpliedConstraints_OwnCopy asserts that a job gets its own copy of
+// an implied constraint, so that changing it does not change the constraint
+// that the next job gets.
+func Test_jobImpliedConstraints_OwnCopy(t *testing.T) {
+	ci.Parallel(t)
+
+	newJob := func() *structs.Job {
+		job := mock.Job()
+		job.TaskGroups[0].Services = nil
+		job.TaskGroups[0].Tasks[0].Services = []*structs.Service{
+			{Name: "web", Provider: structs.ServiceProviderNomad},
+		}
+		return job
+	}
+	impliedTarget := nativeServiceDiscoveryConstraint.RTarget
+
+	first, _, err := jobImpliedConstraints{}.Mutate(newJob())
+	must.NoError(t, err)
+	for _, c := range first.TaskGroups[0].Constraints {
+		c.RTarget = "changed"
+	}
+
+	second, _, err := jobImpliedConstraints{}.Mutate(newJob())
+	must.NoError(t, err)
+	must.Eq(t, impliedTarget, nativeServiceDiscoveryConstraint.RTarget)
+	must.SliceContainsFunc(t, second.TaskGroups[0].Constraints, impliedTarget,
+		func(c *structs.Constraint, target string) bool {
+			return c.LTarget == nativeServiceDiscoveryConstraint.LTarget && c.RTarget == target
+		})
 }

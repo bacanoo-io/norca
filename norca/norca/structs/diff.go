@@ -333,6 +333,11 @@ func (tg *TaskGroup) Diff(other *TaskGroup, contextual bool) (*TaskGroupDiff, er
 		diff.Objects = append(diff.Objects, reschedDiff)
 	}
 
+	// Migrate strategy diff
+	if mDiff := primitiveObjectDiff(tg.Migrate, other.Migrate, nil, "Migrate", contextual); mDiff != nil {
+		diff.Objects = append(diff.Objects, mDiff)
+	}
+
 	// EphemeralDisk diff
 	diskDiff := primitiveObjectDiff(tg.EphemeralDisk, other.EphemeralDisk, nil, "EphemeralDisk", contextual)
 	if diskDiff != nil {
@@ -1652,6 +1657,35 @@ func consulProxyDiff(old, new *ConsulProxy, contextual bool) *ObjectDiff {
 		diff.Objects = append(diff.Objects, cDiff)
 	}
 
+	// diff the expose block: its paths are not primitive fields
+	if eDiff := consulExposeDiff(old.Expose, new.Expose, contextual); eDiff != nil {
+		diff.Objects = append(diff.Objects, eDiff)
+	}
+
+	return diff
+}
+
+// consulExposeDiff diffs the expose blocks of two proxies. Each path is an
+// object of the diff, so that an added, removed or changed path shows in a
+// plan.
+func consulExposeDiff(prev, next *ConsulExposeConfig, contextual bool) *ObjectDiff {
+	if reflect.DeepEqual(prev, next) {
+		return nil
+	}
+	diff := &ObjectDiff{Type: DiffTypeEdited, Name: "Expose"}
+	switch {
+	case prev == nil:
+		prev = &ConsulExposeConfig{}
+		diff.Type = DiffTypeAdded
+	case next == nil:
+		next = &ConsulExposeConfig{}
+		diff.Type = DiffTypeDeleted
+	}
+	diff.Objects = primitiveObjectSetDiff(
+		interfaceSlice(prev.Paths), interfaceSlice(next.Paths), nil, "Paths", contextual)
+	if len(diff.Objects) == 0 && diff.Type == DiffTypeEdited {
+		return nil
+	}
 	return diff
 }
 
@@ -2596,7 +2630,7 @@ func (f *FieldDiff) Less(other *FieldDiff) bool {
 	}
 
 	if f.Name != other.Name {
-		return f.Name < other.Name
+		return diffNameLess(f.Name, other.Name)
 	} else if f.Old != other.Old {
 		return f.Old < other.Old
 	}
@@ -2605,6 +2639,42 @@ func (f *FieldDiff) Less(other *FieldDiff) bool {
 }
 
 // For sorting FieldDiffs
+// diffNameLess orders field names of a diff. A list element is named by its
+// index in brackets ("Args[10]"); indexes compare as numbers, so that
+// "Args[2]" comes before "Args[10]". Everything else compares as text.
+func diffNameLess(a, b string) bool {
+	for a != "" && b != "" {
+		ia, ib := strings.IndexByte(a, '['), strings.IndexByte(b, '[')
+		if ia == -1 || ib == -1 || a[:ia] != b[:ib] {
+			break
+		}
+		na, restA, okA := bracketIndex(a[ia+1:])
+		nb, restB, okB := bracketIndex(b[ib+1:])
+		if !okA || !okB {
+			break
+		}
+		if na != nb {
+			return na < nb
+		}
+		a, b = restA, restB
+	}
+	return a < b
+}
+
+// bracketIndex parses the number at the start of s that a "]" closes, and
+// returns it with the text after the "]".
+func bracketIndex(s string) (uint64, string, bool) {
+	end := strings.IndexByte(s, ']')
+	if end <= 0 {
+		return 0, "", false
+	}
+	n, err := strconv.ParseUint(s[:end], 10, 64)
+	if err != nil {
+		return 0, "", false
+	}
+	return n, s[end+1:], true
+}
+
 type FieldDiffs []*FieldDiff
 
 func (f FieldDiffs) Len() int           { return len(f) }
