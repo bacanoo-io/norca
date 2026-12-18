@@ -651,10 +651,17 @@ func (d *Driver) StopTask(taskID string, timeout time.Duration, signal string) e
 		return drivers.ErrTaskNotFound
 	}
 
-	// Attempt a graceful shutdown only if it was configured in the job
+	// Attempt a graceful shutdown only if it was configured in the job: the
+	// guest gets the kill timeout to power off, and the VM is killed only
+	// when it has not stopped by then.
 	if handle.monitorPath != "" {
 		if err := sendQemuShutdown(d.logger, handle.monitorPath, handle.pid); err != nil {
 			d.logger.Debug("error sending graceful shutdown ", "pid", handle.pid, "error", err)
+		} else if handle.waitExit(timeout) {
+			return nil
+		} else {
+			d.logger.Debug("the VM did not shut down in the kill timeout, killing it", "pid", handle.pid, "timeout", timeout)
+			timeout = 0
 		}
 	} else {
 		d.logger.Debug("monitor socket is empty, forcing shutdown")

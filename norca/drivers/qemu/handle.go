@@ -54,6 +54,15 @@ func (h *taskHandle) TaskStatus() *drivers.TaskStatus {
 	}
 }
 
+// waitExit waits up to timeout for the VM process to exit, and reports
+// whether it did.
+func (h *taskHandle) waitExit(timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	_, err := h.exec.Wait(ctx)
+	return err == nil
+}
+
 func (h *taskHandle) IsRunning() bool {
 	h.stateLock.RLock()
 	defer h.stateLock.RUnlock()
