@@ -5,6 +5,17 @@
 
 package fetch
 
+import "os"
+
 // whileBusy runs op once: a rename over a file another process has open
 // replaces it, and the reader keeps the old one.
 func whileBusy(op func() error) error { return op() }
+
+// openShared opens name for reading. Outside Windows an open file never
+// stops a rename over it.
+func openShared(name string) (*os.File, error) { return os.Open(name) }
+
+// renameReplace renames the file from to the name to: outside Windows a
+// rename replaces the file there even while a reader holds it, and the
+// reader keeps the old file.
+func renameReplace(from, to string) error { return os.Rename(from, to) }

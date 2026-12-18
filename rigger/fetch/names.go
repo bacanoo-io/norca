@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -150,7 +151,7 @@ func writeRecord(dir string, rec treeRecord) error {
 		return err
 	}
 
-	if err := whileBusy(func() error { return os.Rename(tmp.Name(), recordPath(dir)) }); err != nil {
+	if err := whileBusy(func() error { return renameReplace(tmp.Name(), recordPath(dir)) }); err != nil {
 		_ = os.Remove(tmp.Name())
 
 		return err
@@ -169,7 +170,7 @@ func readRecord(dir string) (treeRecord, error) {
 	err := whileBusy(func() error {
 		var err error
 
-		data, err = os.ReadFile(recordPath(dir))
+		data, err = readShared(recordPath(dir))
 
 		return err
 	})
@@ -186,6 +187,19 @@ func readRecord(dir string) (treeRecord, error) {
 	}
 
 	return rec, nil
+}
+
+// readShared reads the file name, opened with openShared, so that a
+// rename over the record by another fetch is not refused while it is read.
+func readShared(name string) ([]byte, error) {
+	f, err := openShared(name)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { _ = f.Close() }()
+
+	return io.ReadAll(f)
 }
 
 // TreeFS returns the files of a tree of the cache in dir, as Checkout
