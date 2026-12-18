@@ -50,13 +50,17 @@ func LaunchLogMon(logger hclog.Logger, reattachConfig *plugin.ReattachConfig) (L
 
 	client := plugin.NewClient(conf)
 
+	// The caller gets no plugin client on an error, so nothing else would
+	// stop the plugin process
 	rpcClient, err := client.Client()
 	if err != nil {
+		client.Kill()
 		return nil, nil, err
 	}
 
 	raw, err := rpcClient.Dispense("logmon")
 	if err != nil {
+		client.Kill()
 		return nil, nil, err
 	}
 

@@ -69,6 +69,7 @@ func (h *taskHandle) run() {
 
 	if err != nil {
 		h.exitResult.Err = err
+		h.exitResult.ExitCode = drivers.ExitCodeUnknown
 		h.procState = drivers.TaskStateUnknown
 		h.completedAt = time.Now()
 		return

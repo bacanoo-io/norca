@@ -156,6 +156,39 @@ func TestExecDriver_StartWait(t *testing.T) {
 	require.NoError(t, harness.DestroyTask(task.ID, true))
 }
 
+// TestExecDriver_StartFailureLeavesNoExecutor checks that a task the driver
+// refuses after the checks of its config does not leave an executor process
+// behind: the executor log file shows whether one was started.
+func TestExecDriver_StartFailureLeavesNoExecutor(t *testing.T) {
+	ci.Parallel(t)
+	ctestutils.ExecCompatible(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	d := NewExecDriver(ctx, testlog.HCLogger(t))
+	harness := dtestutil.NewDriverHarness(t, d)
+	allocID := uuid.Generate()
+	task := &drivers.TaskConfig{
+		AllocID:   allocID,
+		ID:        uuid.Generate(),
+		Name:      "test",
+		Resources: testResources(allocID, "test"),
+	}
+	// net_admin is a capability of the system but not in allow_caps
+	tc := &TaskConfig{Command: "cat", CapAdd: []string{"net_admin"}}
+	require.NoError(t, task.EncodeConcreteDriverConfig(&tc))
+
+	cleanup := harness.MkAllocDir(task, false)
+	defer cleanup()
+
+	_, _, err := harness.StartTask(task)
+	require.ErrorContains(t, err, "driver does not allow")
+
+	_, err = os.Stat(filepath.Join(task.TaskDir().Dir, "executor.out"))
+	require.ErrorIs(t, err, os.ErrNotExist, "an executor was started")
+}
+
 func TestExecDriver_StartWaitStopKill(t *testing.T) {
 	ci.Parallel(t)
 	ctestutils.ExecCompatible(t)

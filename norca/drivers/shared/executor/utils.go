@@ -89,18 +89,26 @@ func ReattachToExecutor(reattachConfig *plugin.ReattachConfig, logger hclog.Logg
 
 func newExecutorClient(config *plugin.ClientConfig, logger hclog.Logger) (Executor, *plugin.Client, error) {
 	executorClient := plugin.NewClient(config)
+
+	// The caller gets no plugin client on an error, so nothing else would
+	// stop the plugin process
+	fail := func(err error) (Executor, *plugin.Client, error) {
+		executorClient.Kill()
+		return nil, nil, err
+	}
+
 	rpcClient, err := executorClient.Client()
 	if err != nil {
-		return nil, nil, fmt.Errorf("error creating rpc client for executor plugin: %v", err)
+		return fail(fmt.Errorf("error creating rpc client for executor plugin: %v", err))
 	}
 
 	raw, err := rpcClient.Dispense("executor")
 	if err != nil {
-		return nil, nil, fmt.Errorf("unable to dispense the executor plugin: %v", err)
+		return fail(fmt.Errorf("unable to dispense the executor plugin: %v", err))
 	}
 	executorPlugin, ok := raw.(Executor)
 	if !ok {
-		return nil, nil, fmt.Errorf("unexpected executor rpc type: %T", raw)
+		return fail(fmt.Errorf("unexpected executor rpc type: %T", raw))
 	}
 	return executorPlugin, executorClient, nil
 }

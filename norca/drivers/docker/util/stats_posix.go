@@ -19,18 +19,11 @@ var (
 
 	// cgroup-v2 only exposes a subset of memory stats
 	DockerCgroupV1MeasuredMemStats = []string{"RSS", "Cache", "Swap", "Usage", "Max Usage"}
-	DockerCgroupV2MeasuredMemStats = []string{"Cache", "Usage"}
+	// (on cgroup-v2, RSS and Cache are its anon and file memory)
+	DockerCgroupV2MeasuredMemStats = []string{"RSS", "Cache", "Usage"}
 )
 
 func DockerStatsToTaskResourceUsage(s *docker.Stats) *cstructs.TaskResourceUsage {
-	measuredMems := DockerCgroupV1MeasuredMemStats
-
-	// use a simple heuristic to check if cgroup-v2 is used.
-	// go-dockerclient doesn't distinguish between 0 and not-present value
-	if s.MemoryStats.Stats.Rss == 0 && s.MemoryStats.MaxUsage == 0 && s.MemoryStats.Usage != 0 {
-		measuredMems = DockerCgroupV2MeasuredMemStats
-	}
-
 	ms := &cstructs.MemoryStats{
 		RSS:        s.MemoryStats.Stats.Rss,
 		Cache:      s.MemoryStats.Stats.Cache,
@@ -38,7 +31,18 @@ func DockerStatsToTaskResourceUsage(s *docker.Stats) *cstructs.TaskResourceUsage
 		MappedFile: s.MemoryStats.Stats.MappedFile,
 		Usage:      s.MemoryStats.Usage,
 		MaxUsage:   s.MemoryStats.MaxUsage,
-		Measured:   measuredMems,
+		Measured:   DockerCgroupV1MeasuredMemStats,
+	}
+
+	// use a simple heuristic to check if cgroup-v2 is used.
+	// go-dockerclient doesn't distinguish between 0 and not-present value
+	if s.MemoryStats.Stats.Rss == 0 && s.MemoryStats.MaxUsage == 0 && s.MemoryStats.Usage != 0 {
+		// cgroups v2 has no rss and cache in memory.stat: they are the anon
+		// and file memory, each split into its active and inactive lists
+		st := s.MemoryStats.Stats
+		ms.RSS = st.ActiveAnon + st.InactiveAnon
+		ms.Cache = st.ActiveFile + st.InactiveFile
+		ms.Measured = DockerCgroupV2MeasuredMemStats
 	}
 
 	cs := &cstructs.CpuStats{

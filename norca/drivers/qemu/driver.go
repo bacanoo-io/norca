@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
@@ -319,6 +320,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          taskState.Pid,
+		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		monitorPath:  monitorPath,
 		pluginClient: pluginClient,
 		taskConfig:   taskState.TaskConfig,
@@ -572,15 +574,19 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, err
 	}
 
+	// The VM runs in a cgroup of its own where the agent can make one (as
+	// root on Linux), as raw_exec tasks do: its processes are then killed
+	// together, and an OOM kill of the VM is counted for the task alone.
 	execCmd := &executor.ExecCommand{
-		Cmd:              args[0],
-		Args:             args[1:],
-		Env:              cfg.EnvList(),
-		User:             cfg.User,
-		TaskDir:          cfg.TaskDir().Dir,
-		StdoutPath:       cfg.StdoutPath,
-		StderrPath:       cfg.StderrPath,
-		NetworkIsolation: cfg.NetworkIsolation,
+		Cmd:                args[0],
+		Args:               args[1:],
+		Env:                cfg.EnvList(),
+		User:               cfg.User,
+		BasicProcessCgroup: runtime.GOOS == "linux" && os.Geteuid() == 0,
+		TaskDir:            cfg.TaskDir().Dir,
+		StdoutPath:         cfg.StdoutPath,
+		StderrPath:         cfg.StderrPath,
+		NetworkIsolation:   cfg.NetworkIsolation,
 	}
 	ps, err := execImpl.Launch(execCmd)
 	if err != nil {
@@ -592,6 +598,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	h := &taskHandle{
 		exec:         execImpl,
 		pid:          ps.Pid,
+		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		monitorPath:  monitorPath,
 		pluginClient: pluginClient,
 		taskConfig:   cfg,
@@ -736,12 +743,14 @@ func (d *Driver) handleWait(ctx context.Context, handle *taskHandle, ch chan *dr
 	ps, err := handle.exec.Wait(ctx)
 	if err != nil {
 		result = &drivers.ExitResult{
-			Err: fmt.Errorf("executor: error waiting on process: %v", err),
+			Err:      fmt.Errorf("executor: error waiting on process: %v", err),
+			ExitCode: drivers.ExitCodeUnknown,
 		}
 	} else {
 		result = &drivers.ExitResult{
-			ExitCode: ps.ExitCode,
-			Signal:   ps.Signal,
+			ExitCode:  ps.ExitCode,
+			Signal:    ps.Signal,
+			OOMKilled: handle.killedByOOM(),
 		}
 	}
 

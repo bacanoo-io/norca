@@ -21,7 +21,11 @@ type taskHandle struct {
 	pid          int
 	pluginClient *plugin.Client
 	logger       hclog.Logger
-	monitorPath  string
+
+	// oomKills tells whether the kernel OOM killed the task, from the OOM
+	// kill count of its cgroup (cgutil.WatchOOMKills); nil reports no kill.
+	oomKills    interface{ Killed() bool }
+	monitorPath string
 
 	// stateLock syncs access to all fields below
 	stateLock sync.RWMutex
@@ -70,6 +74,7 @@ func (h *taskHandle) run() {
 
 	if err != nil {
 		h.exitResult.Err = err
+		h.exitResult.ExitCode = drivers.ExitCodeUnknown
 		h.procState = drivers.TaskStateUnknown
 		h.completedAt = time.Now()
 		return
@@ -79,5 +84,10 @@ func (h *taskHandle) run() {
 	h.exitResult.Signal = ps.Signal
 	h.completedAt = ps.Time
 
-	// TODO: detect if the taskConfig OOMed
+	h.exitResult.OOMKilled = h.killedByOOM()
+}
+
+// killedByOOM reports whether the kernel OOM killed the task.
+func (h *taskHandle) killedByOOM() bool {
+	return h.oomKills != nil && h.oomKills.Killed()
 }

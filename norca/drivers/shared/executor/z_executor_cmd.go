@@ -45,6 +45,8 @@ func init() {
 			Output:     f,
 		})
 
+		ignoreBrokenPipe()
+
 		plugin.Serve(&plugin.ServeConfig{
 			HandshakeConfig: base.Handshake,
 			Plugins: GetPluginMap(

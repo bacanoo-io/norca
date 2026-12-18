@@ -48,6 +48,33 @@ import (
 // swap alone (memory.swap.current on v2, memsw minus memory on v1). On v1 the
 // two values are read one after the other, so the difference can wrap
 // around when the memory grew in between: that counts as no swap.
+// memoryStatsOf converts the memory stats of the task cgroup. The memory.stat
+// keys differ: cgroups v1 names the resident and page cache memory rss and
+// cache, cgroups v2 names them anon and file.
+func memoryStatsOf(stats *cgroups.MemoryStats, v2 bool) *cstructs.MemoryStats {
+	if v2 {
+		return &cstructs.MemoryStats{
+			RSS:        stats.Stats["anon"],
+			Cache:      stats.Stats["file"],
+			Swap:       swapOnly(stats),
+			MappedFile: stats.Stats["file_mapped"],
+			Usage:      stats.Usage.Usage,
+			Measured:   ExecutorCgroupV2MeasuredMemStats,
+		}
+	}
+	return &cstructs.MemoryStats{
+		RSS:            stats.Stats["rss"],
+		Cache:          stats.Stats["cache"],
+		Swap:           swapOnly(stats),
+		MappedFile:     stats.Stats["mapped_file"],
+		Usage:          stats.Usage.Usage,
+		MaxUsage:       stats.Usage.MaxUsage,
+		KernelUsage:    stats.KernelUsage.Usage,
+		KernelMaxUsage: stats.KernelUsage.MaxUsage,
+		Measured:       ExecutorCgroupV1MeasuredMemStats,
+	}
+}
+
 func swapOnly(ms *cgroups.MemoryStats) uint64 {
 	if s := ms.SwapOnlyUsage.Usage; s <= ms.SwapUsage.Usage {
 		return s
@@ -59,8 +86,8 @@ var (
 	// ExecutorCgroupV1MeasuredMemStats is the list of memory stats captured by the executor with cgroup-v1
 	ExecutorCgroupV1MeasuredMemStats = []string{"RSS", "Cache", "Swap", "Usage", "Max Usage", "Kernel Usage", "Kernel Max Usage"}
 
-	// ExecutorCgroupV2MeasuredMemStats is the list of memory stats captured by the executor with cgroup-v2. cgroup-v2 exposes different memory stats and no longer reports rss or max usage.
-	ExecutorCgroupV2MeasuredMemStats = []string{"Cache", "Swap", "Usage"}
+	// ExecutorCgroupV2MeasuredMemStats is the list of memory stats captured by the executor with cgroup-v2. cgroup-v2 exposes different memory stats and no longer reports max usage; RSS and Cache are its anon and file memory.
+	ExecutorCgroupV2MeasuredMemStats = []string{"RSS", "Cache", "Swap", "Usage"}
 
 	// ExecutorCgroupMeasuredCpuStats is the list of CPU stats captures by the executor
 	ExecutorCgroupMeasuredCpuStats = []string{"System Mode", "User Mode", "Throttled Periods", "Throttled Time", "Percent"}
@@ -332,10 +359,7 @@ func (l *LibcontainerExecutor) handleStats(ch chan *cstructs.TaskResourceUsage, 
 	defer close(ch)
 	timer := time.NewTimer(0)
 
-	measuredMemStats := ExecutorCgroupV1MeasuredMemStats
-	if cgroups.IsCgroup2UnifiedMode() {
-		measuredMemStats = ExecutorCgroupV2MeasuredMemStats
-	}
+	v2 := cgroups.IsCgroup2UnifiedMode()
 
 	for {
 		select {
@@ -362,21 +386,7 @@ func (l *LibcontainerExecutor) handleStats(ch chan *cstructs.TaskResourceUsage, 
 		stats := lstats.CgroupStats
 
 		// Memory Related Stats
-		maxUsage := stats.MemoryStats.Usage.MaxUsage
-		rss := stats.MemoryStats.Stats["rss"]
-		cache := stats.MemoryStats.Stats["cache"]
-		mapped_file := stats.MemoryStats.Stats["mapped_file"]
-		ms := &cstructs.MemoryStats{
-			RSS:            rss,
-			Cache:          cache,
-			Swap:           swapOnly(&stats.MemoryStats),
-			MappedFile:     mapped_file,
-			Usage:          stats.MemoryStats.Usage.Usage,
-			MaxUsage:       maxUsage,
-			KernelUsage:    stats.MemoryStats.KernelUsage.Usage,
-			KernelMaxUsage: stats.MemoryStats.KernelUsage.MaxUsage,
-			Measured:       measuredMemStats,
-		}
+		ms := memoryStatsOf(&stats.MemoryStats, v2)
 
 		// CPU Related Stats
 		totalProcessCPUUsage := float64(stats.CpuStats.CpuUsage.TotalUsage)
@@ -610,6 +620,10 @@ func configureIsolation(cfg *lconfigs.Config, command *ExecCommand) error {
 			return err
 		}
 		cfg.Devices = append(cfg.Devices, devs...)
+
+		// the device filter of the cgroup must allow them too, or the
+		// task finds the nodes but may not open them
+		cfg.Cgroups.Resources.Devices = append(cfg.Cgroups.Resources.Devices, deviceAllowRules(devs)...)
 	}
 
 	cfg.Mounts = []*lconfigs.Mount{
@@ -750,6 +764,17 @@ func newLibcontainerConfig(command *ExecCommand) (*lconfigs.Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// deviceAllowRules returns the cgroup rules that allow the devices.
+func deviceAllowRules(devs []*devices.Device) []*devices.Rule {
+	rules := make([]*devices.Rule, 0, len(devs))
+	for _, d := range devs {
+		rule := d.Rule
+		rule.Allow = true
+		rules = append(rules, &rule)
+	}
+	return rules
 }
 
 // cmdDevices converts a list of driver.DeviceConfigs into excutor.Devices.

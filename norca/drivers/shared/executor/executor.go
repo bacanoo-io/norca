@@ -352,6 +352,11 @@ func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) 
 		return nil, fmt.Errorf("failed to start command path=%q --- args=%q: %v", path, e.childCmd.Args, err)
 	}
 
+	// The task is not spared by the OOM killer like the agent it came from
+	if err := resetOOMScoreAdj(e.childCmd.Process.Pid); err != nil {
+		e.logger.Warn("failed to reset the OOM score adjustment of the task", "error", err)
+	}
+
 	go e.pidCollector.collectPids(e.processExited, e.getAllPids)
 	go e.wait()
 	return &ProcessState{Pid: e.childCmd.Process.Pid, ExitCode: -1, Time: time.Now()}, nil

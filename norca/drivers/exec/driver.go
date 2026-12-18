@@ -412,6 +412,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	h := &taskHandle{
 		exec:         exec,
 		pid:          taskState.Pid,
+		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   taskState.TaskConfig,
 		procState:    drivers.TaskStateRunning,
@@ -451,13 +452,8 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		FSIsolation: true,
 	}
 
-	exec, pluginClient, err := executor.CreateExecutor(
-		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID),
-		d.nomadConfig, executorConfig)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create executor: %v", err)
-	}
-
+	// Everything that can fail is built before the executor starts: a
+	// failure after it would leave the executor process running.
 	user := cfg.User
 	if user == "" {
 		user = "nobody"
@@ -478,6 +474,13 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		return nil, nil, err
 	}
 	d.logger.Debug("task capabilities", "capabilities", caps)
+
+	exec, pluginClient, err := executor.CreateExecutor(
+		d.logger.With("task", handle.Config.Name, "alloc_id", handle.Config.AllocID),
+		d.nomadConfig, executorConfig)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create executor: %v", err)
+	}
 
 	execCmd := &executor.ExecCommand{
 		Cmd:              driverConfig.Command,
@@ -507,6 +510,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	h := &taskHandle{
 		exec:         exec,
 		pid:          ps.Pid,
+		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   cfg,
 		procState:    drivers.TaskStateRunning,
@@ -551,12 +555,14 @@ func (d *Driver) handleWait(ctx context.Context, handle *taskHandle, ch chan *dr
 	ps, err := handle.exec.Wait(ctx)
 	if err != nil {
 		result = &drivers.ExitResult{
-			Err: fmt.Errorf("executor: error waiting on process: %v", err),
+			Err:      fmt.Errorf("executor: error waiting on process: %v", err),
+			ExitCode: drivers.ExitCodeUnknown,
 		}
 	} else {
 		result = &drivers.ExitResult{
-			ExitCode: ps.ExitCode,
-			Signal:   ps.Signal,
+			ExitCode:  ps.ExitCode,
+			Signal:    ps.Signal,
+			OOMKilled: handle.killedByOOM(),
 		}
 	}
 

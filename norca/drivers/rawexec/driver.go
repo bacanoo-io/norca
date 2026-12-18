@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/client/lib/cgutil"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/eventer"
 	"github.com/bacanoo-io/norca/norca/drivers/shared/executor"
 	"github.com/bacanoo-io/norca/norca/helper/pluginutils/loader"
@@ -179,6 +180,13 @@ func (c *Config) deviceConfigs() []*drivers.DeviceConfig {
 	return out
 }
 
+// taskDevices returns the devices the cgroup of the task allows besides the
+// default ones: the allowed devices of the plugin, and the devices of device
+// plugins the task asked for.
+func (c *Config) taskDevices(task *drivers.TaskConfig) []*drivers.DeviceConfig {
+	return append(c.deviceConfigs(), task.Devices...)
+}
+
 // TaskConfig is the driver configuration of a task within a job
 type TaskConfig struct {
 	Command string   `codec:"command"`
@@ -322,6 +330,7 @@ func (d *Driver) RecoverTask(handle *drivers.TaskHandle) error {
 	h := &taskHandle{
 		exec:         exec,
 		pid:          taskState.Pid,
+		oomKills:     cgutil.WatchOOMKills(taskState.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   taskState.TaskConfig,
 		procState:    drivers.TaskStateRunning,
@@ -383,7 +392,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 		NetworkIsolation:   cfg.NetworkIsolation,
 	}
 	if useCgroups {
-		execCmd.Devices = d.config.deviceConfigs()
+		execCmd.Devices = d.config.taskDevices(cfg)
 	}
 
 	ps, err := exec.Launch(execCmd)
@@ -395,6 +404,7 @@ func (d *Driver) StartTask(cfg *drivers.TaskConfig) (*drivers.TaskHandle, *drive
 	h := &taskHandle{
 		exec:         exec,
 		pid:          ps.Pid,
+		oomKills:     cgutil.WatchOOMKills(ps.Pid),
 		pluginClient: pluginClient,
 		taskConfig:   cfg,
 		procState:    drivers.TaskStateRunning,
@@ -440,12 +450,14 @@ func (d *Driver) handleWait(ctx context.Context, handle *taskHandle, ch chan *dr
 	ps, err := handle.exec.Wait(ctx)
 	if err != nil {
 		result = &drivers.ExitResult{
-			Err: fmt.Errorf("executor: error waiting on process: %v", err),
+			Err:      fmt.Errorf("executor: error waiting on process: %v", err),
+			ExitCode: drivers.ExitCodeUnknown,
 		}
 	} else {
 		result = &drivers.ExitResult{
-			ExitCode: ps.ExitCode,
-			Signal:   ps.Signal,
+			ExitCode:  ps.ExitCode,
+			Signal:    ps.Signal,
+			OOMKilled: handle.killedByOOM(),
 		}
 	}
 

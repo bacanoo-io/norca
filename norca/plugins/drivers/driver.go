@@ -493,6 +493,11 @@ const (
 
 type TaskState string
 
+// ExitCodeUnknown is the exit code of a task whose exit the driver could not
+// learn, because waiting for it failed (Err is set). It is not 0, so the exit
+// is not reported as a success.
+const ExitCodeUnknown = -1
+
 type ExitResult struct {
 	ExitCode  int
 	Signal    int
