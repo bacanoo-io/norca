@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-memdb"
@@ -280,7 +281,10 @@ func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID s
 	}
 
 	spiffeID := structs.MTLSWorkloadSPIFFEID(trustDomain, namespace, jobID, tg.Name)
-	certPEM, cert, err := signLinkCert(signer, csr, spiffeID, m.srv.mtlsConfig().LeafCertTTL)
+	// Norca: a link certificate never lasts longer than
+	// linkca.MaxLeafLifetime, whatever leaf_cert_ttl says, so that a link
+	// root rotation knows when the leaves of the old root are gone.
+	certPEM, cert, err := signLinkCert(signer, csr, spiffeID, min(m.srv.mtlsConfig().LeafCertTTL, linkca.MaxLeafLifetime))
 	if err != nil {
 		return err
 	}
@@ -442,7 +446,34 @@ func (m *MTLS) LinkCAInstall(args *structs.MTLSLinkCAInstallRequest, reply *stru
 	if err := m.allowLinkCAChange(args); err != nil {
 		return err
 	}
-	index, err := m.srv.mtls.linkInstall(args.CertPEM, args.RootPEM)
+	index, err := m.srv.mtls.linkInstall(args.CertPEM, args.RootPEM, args.ReplaceRoot)
+	if err != nil {
+		return linkCAError(err)
+	}
+	reply.Index = index
+	return nil
+}
+
+// LinkCATrust (Norca) changes the link roots the region trusts besides its
+// root: it sets the next root of a link root rotation, which enters the link
+// bundle at once and signs nothing here, or removes the next or the previous
+// root from the link bundle. It requires operator write.
+func (m *MTLS) LinkCATrust(args *structs.MTLSLinkCATrustRequest, reply *structs.GenericResponse) (retErr error) {
+	authErr := m.srv.Authenticate(m.ctx, args)
+	if done, err := m.srv.forward("MTLS.LinkCATrust", args, args, reply); done {
+		return err
+	}
+	defer m.srv.auditCall("MTLS.LinkCATrust", args).done(&retErr)
+	m.srv.MeasureRPCRate("mtls", structs.RateMetricWrite, args)
+	if authErr != nil {
+		return structs.ErrPermissionDenied
+	}
+	defer metrics.MeasureSince([]string{"server", "mtls", "link_ca_trust"}, time.Now())
+
+	if err := m.allowLinkCAChange(args); err != nil {
+		return err
+	}
+	index, err := m.srv.mtls.linkTrust(args)
 	if err != nil {
 		return linkCAError(err)
 	}

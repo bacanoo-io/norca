@@ -276,11 +276,13 @@ func (m *mtlsCA) linkRequest(force bool) (linkRequestResult, error) {
 // pending request stays. Norca: an intermediate of the region whose key was
 // lost keeps its root, so the status still names the link root of the
 // region and the deployer never makes a new one for it; one of another trust
-// domain came from another region and takes its root along.
+// domain came from another region and takes its roots along.
 func dropLinkCAIntermediate(linkCA *structs.MTLSLinkCA, keepRoot bool) {
 	linkCA.CertPEM, linkCA.NotAfter, linkCA.SigningKey = "", time.Time{}, nil
 	if !keepRoot {
 		linkCA.RootPEM, linkCA.RootFingerprint = "", ""
+		linkCA.NextRootPEM, linkCA.NextRootFingerprint = "", ""
+		linkCA.PreviousRootPEM, linkCA.PreviousRootFingerprint = "", ""
 	}
 }
 
@@ -312,7 +314,13 @@ func (m *mtlsCA) linkKeyNotLoaded(err error, keyID string) error {
 // carry the pending key, chain to the link root rootPEM and carry the name
 // constraint of the region. The same intermediate and root again change
 // nothing, so the deployer can install on every pass.
-func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
+//
+// Norca: rootPEM must be the root of the region (a renewal) or its next root
+// (the switch of a link root rotation: the next root becomes the root, the
+// root the previous root, both stay in the link bundle), unless the region
+// has no root yet. replaceRoot takes any root and drops every other one from
+// the link bundle: the one-step rotation of a compromised root.
+func (m *mtlsCA) linkInstall(certPEM, rootPEM string, replaceRoot bool) (uint64, error) {
 	region := m.srv.Region()
 	if _, err := mtlsLinkTrustDomain(region); err != nil {
 		return 0, err
@@ -361,9 +369,11 @@ func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
 	}
 
 	next := current.Copy()
+	switched, err := linkInstallRoot(next, rootPEM, fingerprint, replaceRoot)
+	if err != nil {
+		return 0, err
+	}
 	next.CertPEM = certPEM
-	next.RootPEM = rootPEM
-	next.RootFingerprint = fingerprint
 	next.NotAfter = cert.NotAfter.UTC()
 	next.SigningKey, next.PendingKey = next.PendingKey, nil
 	next.PendingCSR = ""
@@ -374,6 +384,145 @@ func (m *mtlsCA) linkInstall(certPEM, rootPEM string) (uint64, error) {
 	}
 	m.logger.Info("installed the link CA intermediate of the region", "trust_domain", next.TrustDomain,
 		"not_after", next.NotAfter.Format(time.RFC3339), "root_fingerprint", fingerprint)
+	switch switched {
+	case linkRootSwitched:
+		m.logger.Info("switched the region to the next link root; the previous root stays trusted until it is removed",
+			"root_fingerprint", fingerprint, "previous_root_fingerprint", next.PreviousRootFingerprint)
+	case linkRootReplaced:
+		m.logger.Warn("replaced the link root of the region: the links with the regions that still use the old root fail until they move to the new one",
+			"root_fingerprint", fingerprint, "replaced_root_fingerprint", current.RootFingerprint)
+	}
+	return index, nil
+}
+
+// linkRootChange is what an install does to the link roots of the region.
+type linkRootChange int
+
+const (
+	// linkRootKept: the intermediate chains to the root of the region, or
+	// the region had none.
+	linkRootKept linkRootChange = iota + 1
+
+	// linkRootSwitched: the intermediate chains to the next root, which
+	// became the root; the root became the previous root.
+	linkRootSwitched
+
+	// linkRootReplaced: an install with replaceRoot made its root the only
+	// one the region trusts.
+	linkRootReplaced
+)
+
+// linkInstallRoot sets the link roots of next, the row an install writes,
+// for an intermediate of rootPEM (whose fingerprint is fingerprint), and
+// says what changed. It refuses a root that is neither the root nor the next
+// root of a region that has a root, unless replaceRoot is set.
+func linkInstallRoot(next *structs.MTLSLinkCA, rootPEM, fingerprint string, replaceRoot bool) (linkRootChange, error) {
+	switch {
+	case replaceRoot:
+		change := linkRootReplaced
+		if next.RootFingerprint == fingerprint && next.NextRootPEM == "" && next.PreviousRootPEM == "" {
+			change = linkRootKept
+		}
+		next.RootPEM, next.RootFingerprint = rootPEM, fingerprint
+		next.NextRootPEM, next.NextRootFingerprint = "", ""
+		next.PreviousRootPEM, next.PreviousRootFingerprint = "", ""
+		return change, nil
+
+	case next.RootPEM == "" || next.RootFingerprint == fingerprint:
+		next.RootPEM, next.RootFingerprint = rootPEM, fingerprint
+		if next.NextRootFingerprint == fingerprint {
+			next.NextRootPEM, next.NextRootFingerprint = "", ""
+		}
+		return linkRootKept, nil
+
+	case next.NextRootFingerprint == fingerprint:
+		next.PreviousRootPEM, next.PreviousRootFingerprint = next.RootPEM, next.RootFingerprint
+		next.RootPEM, next.RootFingerprint = rootPEM, fingerprint
+		next.NextRootPEM, next.NextRootFingerprint = "", ""
+		return linkRootSwitched, nil
+	}
+	trusted := ""
+	if next.NextRootFingerprint != "" {
+		trusted = fmt.Sprintf(" (and trusts the next root %s)", next.NextRootFingerprint)
+	}
+	return 0, structs.NewErrRPCCodedf(http.StatusConflict,
+		"the link CA intermediate was refused: it chains to the link root with SHA-256 fingerprint %s, but the region "+
+			"uses the root %s%s. Trust the new root in every linked region first (norca mtls link-ca trust) and install its "+
+			"intermediates after that, or replace the root at once (install -replace-root), which cuts the links with "+
+			"every region that still uses the old root", fingerprint, next.RootFingerprint, trusted)
+}
+
+// linkTrust changes the link roots the region trusts besides its root
+// (Norca): it sets the next root, or removes the next or the previous root.
+// The same next root again changes nothing.
+func (m *mtlsCA) linkTrust(args *structs.MTLSLinkCATrustRequest) (uint64, error) {
+	region := m.srv.Region()
+	trustDomain, err := mtlsLinkTrustDomain(region)
+	if err != nil {
+		return 0, err
+	}
+	given := 0
+	for _, set := range []bool{args.NextRootPEM != "", args.RemoveNext, args.RemovePrevious} {
+		if set {
+			given++
+		}
+	}
+	if given != 1 {
+		return 0, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"a link CA trust change sets the next root, or removes the next or the previous root: exactly one of them")
+	}
+	if len(args.NextRootPEM) > maxLinkCAPEM {
+		return 0, structs.NewErrRPCCodedf(http.StatusBadRequest,
+			"the next root must be one PEM certificate of at most %d bytes", maxLinkCAPEM)
+	}
+
+	m.linkLock.Lock()
+	defer m.linkLock.Unlock()
+
+	current, err := m.srv.State().MTLSLinkCA(nil)
+	if err != nil {
+		return 0, err
+	}
+	if current == nil || current.TrustDomain != trustDomain || current.RootPEM == "" {
+		return 0, structs.NewErrRPCCodedf(http.StatusConflict,
+			"the region has no link root yet: install its first intermediate (norca mtls link-ca install) before it trusts another root")
+	}
+	next := current.Copy()
+	switch {
+	case args.RemoveNext:
+		next.NextRootPEM, next.NextRootFingerprint = "", ""
+	case args.RemovePrevious:
+		next.PreviousRootPEM, next.PreviousRootFingerprint = "", ""
+	default:
+		rootPEM := normalizeLinkPEM(args.NextRootPEM)
+		if err := linkca.CheckRoot([]byte(rootPEM)); err != nil {
+			return 0, structs.NewErrRPCCodedf(http.StatusBadRequest, "the next link root was refused: %v", err)
+		}
+		fingerprint, err := linkca.RootFingerprint([]byte(rootPEM))
+		if err != nil {
+			return 0, structs.NewErrRPCCodedf(http.StatusBadRequest, "the next link root was refused: %v", err)
+		}
+		switch fingerprint {
+		case current.RootFingerprint:
+			return 0, structs.NewErrRPCCodedf(http.StatusBadRequest,
+				"the next link root was refused: it is the root of the region (SHA-256 fingerprint %s)", fingerprint)
+		case current.PreviousRootFingerprint:
+			return 0, structs.NewErrRPCCodedf(http.StatusBadRequest,
+				"the next link root was refused: it is the previous root of the region (SHA-256 fingerprint %s)", fingerprint)
+		}
+		next.NextRootPEM, next.NextRootFingerprint = rootPEM, fingerprint
+	}
+	if next.NextRootPEM == current.NextRootPEM && next.PreviousRootPEM == current.PreviousRootPEM {
+		return current.ModifyIndex, nil
+	}
+	_, index, err := m.srv.raftApply(structs.MTLSLinkCAUpsertRequestType|structs.IgnoreUnknownTypeFlag,
+		&structs.MTLSLinkCAUpsertRequest{LinkCA: next, CheckIndex: current.ModifyIndex})
+	if err != nil {
+		return 0, err
+	}
+	m.logger.Info("changed the link roots the region trusts", "trust_domain", trustDomain,
+		"root_fingerprint", next.RootFingerprint, "next_root_fingerprint", next.NextRootFingerprint,
+		"previous_root_fingerprint", next.PreviousRootFingerprint)
 	return index, nil
 }
 
@@ -576,16 +725,24 @@ func mtlsLinkCAInstalledFor(linkCA *structs.MTLSLinkCA, region string) error {
 }
 
 // mtlsLinkBundle returns the link bundle of region from its link CA row,
-// which may be nil: the link root the region trusts, in PEM, or "" while it
+// which may be nil: the link roots the region trusts, in PEM, or "" while it
 // has none. A row of another trust domain (a snapshot of another region)
 // gives none. The root of a dropped intermediate of the region stays: the
-// certificates of the peers still chain to it.
+// certificates of the peers still chain to it. Norca: during a link root
+// rotation the bundle also holds the next root, or after the switch the
+// previous root, in that order after the root.
 func mtlsLinkBundle(linkCA *structs.MTLSLinkCA, region string) string {
 	trustDomain, err := linkca.TrustDomain(region)
 	if err != nil || linkCA == nil || linkCA.TrustDomain != trustDomain || strings.TrimSpace(linkCA.RootPEM) == "" {
 		return ""
 	}
-	return normalizeLinkPEM(linkCA.RootPEM)
+	var b strings.Builder
+	for _, root := range []string{linkCA.RootPEM, linkCA.NextRootPEM, linkCA.PreviousRootPEM} {
+		if strings.TrimSpace(root) != "" {
+			b.WriteString(normalizeLinkPEM(root))
+		}
+	}
+	return b.String()
 }
 
 // errMTLSLinkCANotInstalled is returned while the region has no installed
@@ -600,6 +757,10 @@ func fillMTLSLinkCAStatus(reply *structs.MTLSLinkCAStatusResponse, region string
 	reply.Pending = linkCA.IsPending()
 	reply.Installed = false
 	reply.NotAfter, reply.NotBefore, reply.RootFingerprint = time.Time{}, time.Time{}, ""
+	reply.NextRootFingerprint, reply.PreviousRootFingerprint = "", ""
+	if linkCA != nil && reply.TrustDomain != "" && linkCA.TrustDomain == reply.TrustDomain {
+		reply.NextRootFingerprint, reply.PreviousRootFingerprint = linkCA.NextRootFingerprint, linkCA.PreviousRootFingerprint
+	}
 	err := mtlsLinkCAInstalledFor(linkCA, region)
 	switch {
 	case err == nil:

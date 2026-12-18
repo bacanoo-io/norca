@@ -303,6 +303,9 @@ func mtlsLinkCAEventFromChange(change memdb.Change) (structs.Event, bool) {
 		eventType = structs.TypeMTLSLinkCAInstalled
 	case after.PendingCSR != "" && (before == nil || before.PendingCSR != after.PendingCSR):
 		eventType = structs.TypeMTLSLinkCARequested
+	case before != nil && (before.NextRootPEM != after.NextRootPEM || before.PreviousRootPEM != after.PreviousRootPEM):
+		// Norca: a step of a link root rotation outside an install.
+		eventType = structs.TypeMTLSLinkCATrustUpdated
 	}
 	return structs.Event{
 		Topic:   structs.TopicMTLSLinkCA,

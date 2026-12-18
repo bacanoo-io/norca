@@ -34,6 +34,7 @@ func TestMTLSLinkCACommand_Implements(t *testing.T) {
 	var _ cli.Command = &MTLSLinkCARequestCommand{}
 	var _ cli.Command = &MTLSLinkCAInstallCommand{}
 	var _ cli.Command = &MTLSLinkCAStatusCommand{}
+	var _ cli.Command = &MTLSLinkCATrustCommand{}
 }
 
 func TestMTLSLinkCACommand_CreateRootAndSign(t *testing.T) {
@@ -251,4 +252,107 @@ func TestMTLSLinkCACommand_CreateRootNeedsOut(t *testing.T) {
 	code := (&MTLSLinkCACreateRootCommand{Meta: Meta{Ui: ui}}).Run(nil)
 	must.One(t, code)
 	must.StrContains(t, ui.ErrorWriter.String(), "-out")
+}
+
+// TestMTLSLinkCACommand_TrustAndReplace drives a link root rotation from the
+// command line: trust shows the next root in the status, an install of an
+// intermediate of the next root switches to it, -remove-previous removes
+// the old root, and install -replace-root installs an intermediate of an
+// unknown root with a warning.
+func TestMTLSLinkCACommand_TrustAndReplace(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			roots, _, err := client.MTLS().Roots(nil)
+			return err == nil && roots.ActiveRootID != ""
+		}),
+		wait.Timeout(20*time.Second), wait.Gap(100*time.Millisecond)))
+	dir := t.TempDir()
+	now := time.Now()
+
+	run := func(cmd func(*cli.MockUi) cli.Command, args ...string) (int, string, string) {
+		t.Helper()
+		ui := cli.NewMockUi()
+		code := cmd(ui).Run(append([]string{"-address=" + url}, args...))
+		return code, ui.OutputWriter.String(), ui.ErrorWriter.String()
+	}
+	trust := func(ui *cli.MockUi) cli.Command { return &MTLSLinkCATrustCommand{Meta: Meta{Ui: ui}} }
+	install := func(ui *cli.MockUi) cli.Command { return &MTLSLinkCAInstallCommand{Meta: Meta{Ui: ui}} }
+	status := func(ui *cli.MockUi) cli.Command { return &MTLSLinkCAStatusCommand{Meta: Meta{Ui: ui}} }
+	type root struct {
+		path        string
+		cert, key   []byte
+		fingerprint string
+	}
+	newRoot := func(name string) root {
+		t.Helper()
+		cert, key, err := linkca.CreateRoot(now)
+		must.NoError(t, err)
+		fingerprint, err := linkca.RootFingerprint(cert)
+		must.NoError(t, err)
+		path := filepath.Join(dir, name+".pem")
+		must.NoError(t, os.WriteFile(path, cert, 0o600))
+		return root{path: path, cert: cert, key: key, fingerprint: fingerprint}
+	}
+	// signed requests an intermediate and returns its file, signed by r.
+	signed := func(r root, name string) string {
+		t.Helper()
+		csr, err := client.MTLS().LinkCARequest(nil)
+		must.NoError(t, err)
+		cert, err := linkca.SignIntermediate([]byte(csr), r.cert, r.key, "global", now)
+		must.NoError(t, err)
+		path := filepath.Join(dir, name+".pem")
+		must.NoError(t, os.WriteFile(path, cert, 0o600))
+		return path
+	}
+	oldRoot, nextRoot, otherRoot := newRoot("old-root"), newRoot("next-root"), newRoot("other-root")
+
+	code, _, errOut := run(install, signed(oldRoot, "old"), oldRoot.path)
+	must.Zero(t, code, must.Sprint(errOut))
+
+	code, out, errOut := run(trust, nextRoot.path)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "trusts the next link root")
+	code, out, errOut = run(status)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "Next Root Fingerprint")
+	must.StrContains(t, out, nextRoot.fingerprint)
+
+	// An intermediate of a root the region does not trust is refused with
+	// the way forward.
+	code, _, errOut = run(install, signed(otherRoot, "other"), otherRoot.path)
+	must.One(t, code)
+	must.StrContains(t, errOut, "norca mtls link-ca trust")
+
+	code, _, errOut = run(install, signed(nextRoot, "next"), nextRoot.path)
+	must.Zero(t, code, must.Sprint(errOut))
+	code, out, errOut = run(status)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "Previous Root Fingerprint")
+	must.StrContains(t, out, oldRoot.fingerprint)
+	must.StrNotContains(t, out, "Next Root Fingerprint")
+
+	code, out, errOut = run(trust, "-remove-previous")
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "Removed the previous link root")
+	code, out, _ = run(status)
+	must.Zero(t, code)
+	must.StrNotContains(t, out, "Previous Root Fingerprint")
+
+	code, out, errOut = run(install, "-replace-root", signed(otherRoot, "replaced"), otherRoot.path)
+	must.Zero(t, code, must.Sprint(errOut))
+	must.StrContains(t, out, "Installed the link CA")
+	must.StrContains(t, errOut, "was replaced")
+	got, err := client.MTLS().LinkCAStatus(nil)
+	must.NoError(t, err)
+	must.Eq(t, otherRoot.fingerprint, got.RootFingerprint)
+
+	// Usage errors: none, two, or a file and a flag.
+	for _, args := range [][]string{nil, {"-remove-next", "-remove-previous"}, {"-remove-next", nextRoot.path}, {"a", "b"}} {
+		code, _, errOut = run(trust, args...)
+		must.One(t, code, must.Sprint(args))
+		must.StrContains(t, errOut, "exactly one of them")
+	}
 }

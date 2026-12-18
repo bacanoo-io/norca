@@ -82,10 +82,21 @@ func linkCARequestForce(srv *Server, token string, force bool) (*structs.MTLSLin
 }
 
 func linkCAInstall(srv *Server, token string, cert, root []byte) (*structs.GenericResponse, error) {
+	return linkCAInstallOpts(srv, token, cert, root, false)
+}
+
+func linkCAInstallOpts(srv *Server, token string, cert, root []byte, replaceRoot bool) (*structs.GenericResponse, error) {
 	var reply structs.GenericResponse
 	err := srv.RPC("MTLS.LinkCAInstall", &structs.MTLSLinkCAInstallRequest{
-		CertPEM: string(cert), RootPEM: string(root),
+		CertPEM: string(cert), RootPEM: string(root), ReplaceRoot: replaceRoot,
 		WriteRequest: structs.WriteRequest{Region: srv.Region(), AuthToken: token}}, &reply)
+	return &reply, err
+}
+
+func linkCATrust(srv *Server, token string, args structs.MTLSLinkCATrustRequest) (*structs.GenericResponse, error) {
+	var reply structs.GenericResponse
+	args.WriteRequest = structs.WriteRequest{Region: srv.Region(), AuthToken: token}
+	err := srv.RPC("MTLS.LinkCATrust", &args, &reply)
 	return &reply, err
 }
 
@@ -1195,4 +1206,171 @@ func TestMTLSLinkCA_ConflictNotLoggedAsError(t *testing.T) {
 		&structs.MTLSLinkCAUpsertRequest{LinkCA: row, CheckIndex: row.ModifyIndex - 1})
 	must.ErrorIs(t, err, structs.ErrMTLSLinkCAChanged)
 	must.Zero(t, errorsLogged.n())
+}
+
+// linkBundleRoots returns the certificates of the link bundle that
+// MTLS.Roots gives the clients.
+func linkBundleRoots(t *testing.T, srv *Server) [][]byte {
+	t.Helper()
+	bundle := mtlsRoots(t, srv).LinkBundlePEM
+	var raws [][]byte
+	for _, c := range parsePEMChainOrEmpty(t, bundle) {
+		raws = append(raws, c.Raw)
+	}
+	return raws
+}
+
+// parsePEMChainOrEmpty is parsePEMChain that takes "" too.
+func parsePEMChainOrEmpty(t *testing.T, chain string) []*x509.Certificate {
+	t.Helper()
+	if strings.TrimSpace(chain) == "" {
+		return nil
+	}
+	return parsePEMChain(t, chain)
+}
+
+func rawCert(t *testing.T, certPEM []byte) []byte {
+	t.Helper()
+	return parsePEMCert(t, string(certPEM)).Raw
+}
+
+// TestMTLSLinkCA_RootRotation runs a link root rotation in two steps on one
+// region and checks the link bundle, the status and the events of each step:
+// the next root is trusted at once and signs nothing; an intermediate of the
+// next root switches the region to it and keeps the old root as the
+// previous root; removing the previous root leaves the new root alone. An
+// intermediate of a root the region neither uses nor trusts as next is
+// refused, and replacing the root drops every other one.
+func TestMTLSLinkCA_RootRotation(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	oldRoot, newRoot, thirdRoot := newLinkCATestRoot(t, now), newLinkCATestRoot(t, now), newLinkCATestRoot(t, now)
+	oldFP, err := linkca.RootFingerprint(oldRoot.cert)
+	must.NoError(t, err)
+	newFP, err := linkca.RootFingerprint(newRoot.cert)
+	must.NoError(t, err)
+	thirdFP, err := linkca.RootFingerprint(thirdRoot.cert)
+	must.NoError(t, err)
+
+	broker, err := srv.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicMTLSLinkCA: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+	nextEvent := func(want string) *structs.MTLSLinkCA {
+		t.Helper()
+		e := nextLinkCAEvent(t, sub)
+		must.Eq(t, want, e.Type)
+		payload, ok := e.Payload.(*structs.MTLSLinkCAEvent)
+		must.True(t, ok, must.Sprintf("%T", e.Payload))
+		must.Nil(t, payload.LinkCA.SigningKey)
+		return payload.LinkCA
+	}
+	status := func() *structs.MTLSLinkCAStatusResponse {
+		t.Helper()
+		st, err := linkCAStatus(srv, "")
+		must.NoError(t, err)
+		return st
+	}
+	trustRefused := func(args structs.MTLSLinkCATrustRequest, wantCode int, want string) {
+		t.Helper()
+		_, err := linkCATrust(srv, "", args)
+		code, msg := rpcCode(t, err)
+		must.Eq(t, wantCode, code, must.Sprint(msg))
+		must.StrContains(t, msg, want)
+	}
+
+	// No root yet: nothing to rotate.
+	trustRefused(structs.MTLSLinkCATrustRequest{NextRootPEM: string(newRoot.cert)}, http.StatusConflict, "the region has no link root yet")
+
+	installLinkCA(t, srv, oldRoot, now)
+	nextEvent(structs.TypeMTLSLinkCARequested)
+	nextEvent(structs.TypeMTLSLinkCAInstalled)
+	must.Eq(t, [][]byte{rawCert(t, oldRoot.cert)}, linkBundleRoots(t, srv))
+
+	// Refusals: none or two changes, the root itself, no root.
+	trustRefused(structs.MTLSLinkCATrustRequest{}, http.StatusBadRequest, "exactly one of them")
+	trustRefused(structs.MTLSLinkCATrustRequest{NextRootPEM: string(newRoot.cert), RemoveNext: true}, http.StatusBadRequest, "exactly one of them")
+	trustRefused(structs.MTLSLinkCATrustRequest{NextRootPEM: string(oldRoot.cert)}, http.StatusBadRequest, "it is the root of the region")
+	trustRefused(structs.MTLSLinkCATrustRequest{NextRootPEM: "junk"}, http.StatusBadRequest, "the next link root was refused")
+
+	// Step 1: the next root is trusted at once.
+	trusted, err := linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{NextRootPEM: string(newRoot.cert)})
+	must.NoError(t, err)
+	row := nextEvent(structs.TypeMTLSLinkCATrustUpdated)
+	must.Eq(t, newFP, row.NextRootFingerprint)
+	must.Eq(t, [][]byte{rawCert(t, oldRoot.cert), rawCert(t, newRoot.cert)}, linkBundleRoots(t, srv))
+	st := status()
+	must.Eq(t, oldFP, st.RootFingerprint)
+	must.Eq(t, newFP, st.NextRootFingerprint)
+	must.Eq(t, "", st.PreviousRootFingerprint)
+	// The same next root again changes nothing.
+	again, err := linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{NextRootPEM: string(newRoot.cert)})
+	must.NoError(t, err)
+	must.Eq(t, trusted.Index, again.Index)
+
+	// A root the region neither uses nor trusts as next is refused.
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	nextEvent(structs.TypeMTLSLinkCARequested)
+	_, err = linkCAInstall(srv, "", thirdRoot.sign(t, req.CSR, "global", now), thirdRoot.cert)
+	code, msg := rpcCode(t, err)
+	must.Eq(t, http.StatusConflict, code)
+	must.StrContains(t, msg, "it chains to the link root with SHA-256 fingerprint "+thirdFP)
+	must.StrContains(t, msg, "and trusts the next root "+newFP)
+
+	// Step 2: an intermediate of the next root switches the region.
+	_, err = linkCAInstall(srv, "", newRoot.sign(t, req.CSR, "global", now), newRoot.cert)
+	must.NoError(t, err)
+	row = nextEvent(structs.TypeMTLSLinkCAInstalled)
+	must.Eq(t, newFP, row.RootFingerprint)
+	must.Eq(t, oldFP, row.PreviousRootFingerprint)
+	must.Eq(t, "", row.NextRootFingerprint)
+	must.Eq(t, [][]byte{rawCert(t, newRoot.cert), rawCert(t, oldRoot.cert)}, linkBundleRoots(t, srv))
+	st = status()
+	must.True(t, st.Installed)
+	must.Eq(t, newFP, st.RootFingerprint)
+	must.Eq(t, oldFP, st.PreviousRootFingerprint)
+	must.Eq(t, "", st.NextRootFingerprint)
+	// The previous root can't become the next root again, nor sign.
+	trustRefused(structs.MTLSLinkCATrustRequest{NextRootPEM: string(oldRoot.cert)}, http.StatusBadRequest, "it is the previous root")
+	req, err = linkCARequest(srv, "")
+	must.NoError(t, err)
+	nextEvent(structs.TypeMTLSLinkCARequested)
+	_, err = linkCAInstall(srv, "", oldRoot.sign(t, req.CSR, "global", now), oldRoot.cert)
+	code, _ = rpcCode(t, err)
+	must.Eq(t, http.StatusConflict, code)
+
+	// Step 3: the previous root is removed.
+	_, err = linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{RemovePrevious: true})
+	must.NoError(t, err)
+	row = nextEvent(structs.TypeMTLSLinkCATrustUpdated)
+	must.Eq(t, "", row.PreviousRootFingerprint)
+	must.Eq(t, [][]byte{rawCert(t, newRoot.cert)}, linkBundleRoots(t, srv))
+
+	// A next root given up before the switch is removed.
+	_, err = linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{NextRootPEM: string(thirdRoot.cert)})
+	must.NoError(t, err)
+	nextEvent(structs.TypeMTLSLinkCATrustUpdated)
+	_, err = linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{RemoveNext: true})
+	must.NoError(t, err)
+	must.Eq(t, "", nextEvent(structs.TypeMTLSLinkCATrustUpdated).NextRootFingerprint)
+	must.Eq(t, [][]byte{rawCert(t, newRoot.cert)}, linkBundleRoots(t, srv))
+
+	// The one-step rotation: an intermediate of any root with ReplaceRoot
+	// leaves that root alone in the bundle, the next root dropped too.
+	_, err = linkCATrust(srv, "", structs.MTLSLinkCATrustRequest{NextRootPEM: string(oldRoot.cert)})
+	must.NoError(t, err)
+	nextEvent(structs.TypeMTLSLinkCATrustUpdated)
+	_, err = linkCAInstallOpts(srv, "", thirdRoot.sign(t, req.CSR, "global", now), thirdRoot.cert, true)
+	must.NoError(t, err)
+	row = nextEvent(structs.TypeMTLSLinkCAInstalled)
+	must.Eq(t, thirdFP, row.RootFingerprint)
+	must.Eq(t, "", row.NextRootFingerprint)
+	must.Eq(t, "", row.PreviousRootFingerprint)
+	must.Eq(t, [][]byte{rawCert(t, thirdRoot.cert)}, linkBundleRoots(t, srv))
 }

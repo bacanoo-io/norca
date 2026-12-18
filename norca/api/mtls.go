@@ -42,8 +42,10 @@ const (
 
 	// TopicMTLSLinkCA is the event stream topic of the changes of the link
 	// CA of the region; the payload is an MTLSLinkCAEvent. The event types
-	// are MTLSLinkCARequested, MTLSLinkCAInstalled and MTLSLinkCAUpdated
-	// (the keys encrypted with another keyring root key).
+	// are MTLSLinkCARequested, MTLSLinkCAInstalled, MTLSLinkCAUpdated (the
+	// keys encrypted with another keyring root key) and
+	// MTLSLinkCATrustUpdated (the next or the previous link root set or
+	// removed).
 	TopicMTLSLinkCA Topic = "MTLSLinkCA"
 
 	// ServiceIntentionActionAllow and ServiceIntentionActionDeny are the
@@ -256,6 +258,14 @@ type MTLSLinkCAStatus struct {
 	NotBefore       time.Time
 	RootFingerprint string
 
+	// NextRootFingerprint is the link root the region trusts as its next
+	// root (a link root rotation: trusted, it signs nothing here yet), and
+	// PreviousRootFingerprint the root it used before its last switch,
+	// still trusted for the peers that have not switched; each empty when
+	// there is none.
+	NextRootFingerprint     string
+	PreviousRootFingerprint string
+
 	// Pending reports whether a request waits for its intermediate.
 	Pending bool
 }
@@ -268,9 +278,15 @@ type MTLSLinkCA struct {
 	CertPEM         string
 	RootPEM         string
 	RootFingerprint string
-	NotAfter        time.Time
-	CreateIndex     uint64
-	ModifyIndex     uint64
+
+	NextRootPEM             string
+	NextRootFingerprint     string
+	PreviousRootPEM         string
+	PreviousRootFingerprint string
+
+	NotAfter    time.Time
+	CreateIndex uint64
+	ModifyIndex uint64
 }
 
 // MTLSLinkCAEvent is the payload of MTLSLinkCA events.
@@ -280,8 +296,9 @@ type MTLSLinkCAEvent struct {
 
 // mtlsLinkCAInstall is the body of an install of the link CA.
 type mtlsLinkCAInstall struct {
-	CertPEM string
-	RootPEM string
+	CertPEM     string
+	RootPEM     string
+	ReplaceRoot bool `json:",omitempty"`
 }
 
 // LinkCARequest has the leader of the region generate a new key pair for the
@@ -337,9 +354,53 @@ func (m *MTLS) LinkCARequestOpts(opts *LinkCARequestOptions, q *WriteOptions) (*
 // carries the pending key, chains to the root and carries the name
 // constraint of the region. Installing the installed intermediate again
 // changes nothing. It requires operator write.
+//
+// The root must be the root of the region, or its next root: an
+// intermediate of the next root switches the region to it, and the root
+// stays trusted as the previous root.
 func (m *MTLS) LinkCAInstall(certPEM, rootPEM string, q *WriteOptions) error {
+	return m.LinkCAInstallOpts(certPEM, rootPEM, nil, q)
+}
+
+// LinkCAInstallOptions are the options of a link CA install.
+type LinkCAInstallOptions struct {
+	// ReplaceRoot installs an intermediate of any link root and makes that
+	// root the only one the region trusts, dropping the next and the
+	// previous root: the one-step rotation of a compromised link root. The
+	// links with the regions that still use the old root fail until they
+	// are moved to the new one.
+	ReplaceRoot bool
+}
+
+// LinkCAInstallOpts is LinkCAInstall with options; opts may be nil.
+func (m *MTLS) LinkCAInstallOpts(certPEM, rootPEM string, opts *LinkCAInstallOptions, q *WriteOptions) error {
 	body := &mtlsLinkCAInstall{CertPEM: certPEM, RootPEM: rootPEM}
+	if opts != nil {
+		body.ReplaceRoot = opts.ReplaceRoot
+	}
 	_, err := m.client.put("/v1/mtls/link-ca", body, nil, q)
+	return err
+}
+
+// LinkCATrustRequest changes the link roots a region trusts besides its
+// root; exactly one field is set.
+type LinkCATrustRequest struct {
+	// NextRootPEM is a link root (one self-signed PEM CA certificate) that
+	// the region trusts from now on as its next root, the first step of a
+	// link root rotation: it enters the link bundle of the region and signs
+	// nothing yet. It replaces an earlier next root.
+	NextRootPEM string `json:",omitempty"`
+
+	// RemoveNext removes the next root, RemovePrevious the previous root,
+	// from the link bundle.
+	RemoveNext     bool `json:",omitempty"`
+	RemovePrevious bool `json:",omitempty"`
+}
+
+// LinkCATrust changes the link roots the region trusts besides its root. It
+// requires operator write.
+func (m *MTLS) LinkCATrust(req *LinkCATrustRequest, q *WriteOptions) error {
+	_, err := m.client.put("/v1/mtls/link-ca/trust", req, nil, q)
 	return err
 }
 

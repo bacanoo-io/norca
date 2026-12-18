@@ -176,7 +176,14 @@ var auditOperations = map[string]auditOperation{
 	"MTLS.LinkCARequest": {params: auditParams(func(a *structs.MTLSLinkCACSRRequest) []any {
 		return []any{"force", a.Force}
 	})},
-	"MTLS.LinkCAInstall": noAuditParams,
+	"MTLS.LinkCAInstall": {params: auditParams(func(a *structs.MTLSLinkCAInstallRequest) []any {
+		return []any{"replace_root", a.ReplaceRoot}
+	})},
+	// The record of a trust change carries no certificate: the new next root
+	// is named by the event and the status.
+	"MTLS.LinkCATrust": {params: auditParams(func(a *structs.MTLSLinkCATrustRequest) []any {
+		return []any{"next_root", a.NextRootPEM != "", "remove_next", a.RemoveNext, "remove_previous", a.RemovePrevious}
+	})},
 
 	// Nodes.
 	"Node.UpdateDrain": {params: auditParams(func(a *structs.NodeUpdateDrainRequest) []any {

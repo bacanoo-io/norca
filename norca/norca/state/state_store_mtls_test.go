@@ -247,8 +247,9 @@ func TestStateStore_MTLSLinkCA(t *testing.T) {
 }
 
 // TestStateStore_MTLSLinkCAEvents checks the events of the link CA: a
-// request, an install and a re-encryption of the keys each publish one event
-// of their type on the MTLSLinkCA topic, and no event carries a key.
+// request, an install, a re-encryption of the keys and a change of the next
+// or the previous link root each publish one event of their type on the
+// MTLSLinkCA topic, and no event carries a key.
 func TestStateStore_MTLSLinkCAEvents(t *testing.T) {
 	ci.Parallel(t)
 	s := TestStateStoreCfg(t, TestStateStorePublisher(t))
@@ -271,12 +272,22 @@ func TestStateStore_MTLSLinkCAEvents(t *testing.T) {
 	renewal.PendingCSR, renewal.PendingKey = "csr-2", []byte("secret-key-3")
 	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 103, renewal, 102))
 
-	events := eventsFrom(t, s, "*", 100, 4)
+	trusted := renewal.Copy()
+	trusted.NextRootPEM, trusted.NextRootFingerprint = "next-root", "next-fp"
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 104, trusted, 103))
+
+	dropped := trusted.Copy()
+	dropped.NextRootPEM, dropped.NextRootFingerprint = "", ""
+	must.NoError(t, s.UpsertMTLSLinkCA(structs.MTLSLinkCAUpsertRequestType, 105, dropped, 104))
+
+	events := eventsFrom(t, s, "*", 100, 6)
 	for index, want := range map[uint64]string{
 		100: structs.TypeMTLSLinkCARequested,
 		101: structs.TypeMTLSLinkCAInstalled,
 		102: structs.TypeMTLSLinkCAUpdated,
 		103: structs.TypeMTLSLinkCARequested,
+		104: structs.TypeMTLSLinkCATrustUpdated,
+		105: structs.TypeMTLSLinkCATrustUpdated,
 	} {
 		at := eventsAt(events, index)
 		must.Len(t, 1, at, must.Sprintf("index %d", index))
@@ -290,6 +301,7 @@ func TestStateStore_MTLSLinkCAEvents(t *testing.T) {
 	}
 	must.Eq(t, "cert-1", eventsAt(events, 101)[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA.CertPEM)
 	must.Eq(t, "csr-2", eventsAt(events, 103)[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA.PendingCSR)
+	must.Eq(t, "next-fp", eventsAt(events, 104)[0].Payload.(*structs.MTLSLinkCAEvent).LinkCA.NextRootFingerprint)
 	for _, e := range events {
 		mustNotContain(t, e, "secret-key", "key-id",
 			base64.StdEncoding.EncodeToString([]byte("secret-key-1")),

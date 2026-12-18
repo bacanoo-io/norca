@@ -494,6 +494,7 @@ func (s *HTTPServer) registerHandlers(enableDebug bool) {
 	s.mux.HandleFunc("/v1/mtls/link-ca/request", s.wrap(s.MTLSLinkCARequestRequest))
 	s.mux.HandleFunc("/v1/mtls/link-ca", s.wrap(s.MTLSLinkCAInstallRequest))
 	s.mux.HandleFunc("/v1/mtls/link-ca/status", s.wrap(s.MTLSLinkCAStatusRequest))
+	s.mux.HandleFunc("/v1/mtls/link-ca/trust", s.wrap(s.MTLSLinkCATrustRequest))
 	s.mux.HandleFunc("/v1/certificates/roots", s.wrap(s.CertificateRootsRequest))
 	s.mux.HandleFunc("/v1/certificates/crl", s.wrap(s.CertificateCRLRequest))
 	s.mux.HandleFunc("/v1/certificates/ca/import", s.wrap(s.CertificateAuthorityImportRequest))

@@ -582,6 +582,9 @@ func Commands(metaPtr *Meta, agentUi cli.Ui) map[string]cli.CommandFactory {
 		"mtls link-ca status": func() (cli.Command, error) {
 			return &MTLSLinkCAStatusCommand{Meta: meta}, nil
 		},
+		"mtls link-ca trust": func() (cli.Command, error) {
+			return &MTLSLinkCATrustCommand{Meta: meta}, nil
+		},
 		"network-policy": func() (cli.Command, error) {
 			return &NetworkPolicyCommand{Meta: meta}, nil
 		},

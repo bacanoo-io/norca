@@ -488,6 +488,47 @@ func TestRootFingerprint(t *testing.T) {
 	}
 }
 
+// CheckRoot takes a root CreateRoot made and refuses what the servers must
+// not trust as a link root: no certificate, an intermediate, a root that is
+// not valid now.
+func TestCheckRoot(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	root := newTestRoot(t, now)
+	if err := linkca.CheckRoot(root.certPEM); err != nil {
+		t.Fatalf("CheckRoot of a new root: %v", err)
+	}
+
+	_, csrPEM := newCSR(t, "us-east.link")
+	interPEM, err := linkca.SignIntermediate(csrPEM, root.certPEM, root.keyPEM, "us-east", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := newTestRoot(t, now.AddDate(-11, 0, 0))
+	future := newTestRoot(t, now.Add(time.Hour))
+
+	tests := []struct {
+		name     string
+		pem      []byte
+		expected string
+	}{
+		{name: "junk", pem: []byte("junk"), expected: "one PEM encoded CERTIFICATE"},
+		{name: "two certificates", pem: append(append([]byte{}, root.certPEM...), root.certPEM...), expected: "more data after it"},
+		{name: "an intermediate", pem: interPEM, expected: "path length constraint of 0"},
+		{name: "expired", pem: expired.certPEM, expected: "the link root expired"},
+		{name: "not yet valid", pem: future.certPEM, expected: "not yet valid"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := linkca.CheckRoot(tt.pem)
+			if err == nil || !strings.Contains(err.Error(), tt.expected) {
+				t.Fatalf("CheckRoot = %v, want an error containing %q", err, tt.expected)
+			}
+		})
+	}
+}
+
 // testRoot is a link root made by CreateRoot.
 type testRoot struct {
 	cert    *x509.Certificate

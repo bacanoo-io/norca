@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api/mtls/linkca"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
 )
@@ -90,10 +92,17 @@ func withLinkService(j *structs.Job) {
 // signed by root as of signedAt, and returns the intermediate.
 func installLinkCA(t *testing.T, srv *Server, root *linkCATestRoot, signedAt time.Time) []byte {
 	t.Helper()
+	return installLinkCAOpts(t, srv, root, signedAt, false)
+}
+
+// installLinkCAOpts is installLinkCA; replaceRoot makes root the only link
+// root of the region whatever it had.
+func installLinkCAOpts(t *testing.T, srv *Server, root *linkCATestRoot, signedAt time.Time, replaceRoot bool) []byte {
+	t.Helper()
 	req, err := linkCARequest(srv, "")
 	must.NoError(t, err)
 	intermediate := root.sign(t, req.CSR, srv.Region(), signedAt)
-	_, err = linkCAInstall(srv, "", intermediate, root.cert)
+	_, err = linkCAInstallOpts(srv, "", intermediate, root.cert, replaceRoot)
 	must.NoError(t, err)
 	return intermediate
 }
@@ -190,7 +199,7 @@ func TestMTLS_SignCertificate_Link(t *testing.T) {
 	// An intermediate that expires before leaf_cert_ttl has passed ends the
 	// lifetime of the leaf: a root that expires in two hours signs one.
 	shortRoot := newLinkCATestRoot(t, now.AddDate(-10, 0, 0).Add(2*time.Hour))
-	short := parsePEMCert(t, string(installLinkCA(t, srv, shortRoot, now)))
+	short := parsePEMCert(t, string(installLinkCAOpts(t, srv, shortRoot, now, true)))
 	must.Less(t, 3*time.Hour, time.Until(short.NotAfter))
 	reply, err = signLink(t, srv, alloc, token)
 	must.NoError(t, err)
@@ -198,6 +207,33 @@ func TestMTLS_SignCertificate_Link(t *testing.T) {
 	must.True(t, leaf.NotAfter.Equal(short.NotAfter), must.Sprintf("%s != %s", leaf.NotAfter, short.NotAfter))
 	must.Eq(t, short.Raw, parsePEMChain(t, reply.ChainPEM)[1].Raw)
 	must.Eq(t, parsePEMCert(t, string(shortRoot.cert)).Raw, parsePEMChain(t, reply.LinkBundlePEM)[0].Raw)
+}
+
+// TestMTLS_SignCertificate_LinkLifetimeBound checks that a link certificate
+// lasts at most linkca.MaxLeafLifetime even when leaf_cert_ttl is longer,
+// while the workload certificate of the same task follows leaf_cert_ttl: a
+// link root rotation counts on that bound.
+func TestMTLS_SignCertificate_LinkLifetimeBound(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, func(c *Config) {
+		c.MTLSConfig = &config.MTLSConfig{LeafCertTTL: 72 * time.Hour}
+	})
+	now := time.Now()
+	installLinkCA(t, srv, newLinkCATestRoot(t, now), now)
+	alloc, token := mtlsTestAlloc(t, srv, withLinkService)
+
+	reply, err := signLink(t, srv, alloc, token)
+	must.NoError(t, err)
+	link := parsePEMCert(t, reply.CertPEM)
+	must.False(t, link.NotAfter.After(time.Now().Add(linkca.MaxLeafLifetime)))
+	must.Greater(t, linkca.MaxLeafLifetime-time.Hour, time.Until(link.NotAfter))
+
+	var workload structs.MTLSSignResponse
+	must.NoError(t, srv.RPC("MTLS.SignCertificate", &structs.MTLSSignRequest{
+		AllocID: alloc.ID, TaskName: "web", IdentityToken: token, CSR: newTestCSR(t),
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}, &workload))
+	must.Greater(t, 71*time.Hour, time.Until(parsePEMCert(t, workload.CertPEM).NotAfter))
 }
 
 // TestMTLS_SignCertificate_LinkRefused checks the refusals of link

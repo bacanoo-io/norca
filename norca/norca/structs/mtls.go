@@ -737,7 +737,8 @@ type MTLSRootsResponse struct {
 
 	// LinkBundlePEM (Norca) is the link bundle of the region, what a task
 	// with a link certificate writes to link-bundle.pem: the link root of
-	// the region in PEM, empty while the region has none. The blocking
+	// the region in PEM, followed by its next and its previous link root
+	// during a link root rotation, empty while the region has none. The blocking
 	// query follows the link CA as well, so a client rewrites the file of a
 	// running task when the bundle changes, not only when the task renews
 	// its link certificate.
@@ -780,7 +781,8 @@ type MTLSSignResponse struct {
 	ChainPEM string
 
 	// LinkBundlePEM holds the link root the chain of a link certificate
-	// leads to, the trust bundle of region links; empty for a workload
+	// leads to, with the next and the previous link root during a link root
+	// rotation: the trust bundle of region links; empty for a workload
 	// certificate.
 	LinkBundlePEM string
 
@@ -877,6 +879,22 @@ type MTLSLinkCA struct {
 	// dropped, so the region still names the link root it uses.
 	RootPEM         string
 	RootFingerprint string
+
+	// NextRootPEM is a link root the region trusts before any intermediate
+	// of it signs here, and NextRootFingerprint its fingerprint (Norca: the
+	// first step of a link root rotation, norca mtls link-ca trust). An
+	// install of an intermediate of the next root makes it the root, and the
+	// root the previous root.
+	NextRootPEM         string
+	NextRootFingerprint string
+
+	// PreviousRootPEM is the link root of the region before its last switch
+	// to the next root, and PreviousRootFingerprint its fingerprint (Norca):
+	// the region still trusts it, for the link certificates of the peers
+	// that have not switched yet, until it is removed (norca mtls link-ca
+	// trust -remove-previous) or the root is replaced.
+	PreviousRootPEM         string
+	PreviousRootFingerprint string
 
 	// NotAfter is the end of the validity of the installed intermediate.
 	NotAfter time.Time
@@ -975,9 +993,35 @@ type MTLSLinkCACSRResponse struct {
 // of the link CA.
 type MTLSLinkCAInstallRequest struct {
 	// CertPEM is the intermediate and RootPEM the link root that signed it,
-	// both one PEM certificate.
+	// both one PEM certificate. Norca: the root must be the root of the
+	// region, or its next root (the switch of a link root rotation), unless
+	// ReplaceRoot is set or the region has no root yet.
 	CertPEM string
 	RootPEM string
+
+	// ReplaceRoot (Norca) installs an intermediate of any link root and makes
+	// that root the only one the region trusts: the next and the previous
+	// root are dropped from the link bundle at once. It is the one-step
+	// rotation of a compromised link root: the links with the regions that
+	// still use the old root fail until they are moved to the new one.
+	ReplaceRoot bool
+
+	WriteRequest
+}
+
+// MTLSLinkCATrustRequest (Norca) changes the link roots the region trusts
+// besides its root: it sets the next root (NextRootPEM), or removes the next
+// or the previous root. Exactly one of the three is given.
+type MTLSLinkCATrustRequest struct {
+	// NextRootPEM is a link root, one self-signed PEM CA certificate, that
+	// the region trusts from now on as its next root; it replaces an earlier
+	// next root.
+	NextRootPEM string
+
+	// RemoveNext removes the next root, RemovePrevious the previous root,
+	// from the link bundle of the region.
+	RemoveNext     bool
+	RemovePrevious bool
 
 	WriteRequest
 }
@@ -1004,6 +1048,12 @@ type MTLSLinkCAStatusResponse struct {
 	NotBefore       time.Time
 	RootFingerprint string
 
+	// NextRootFingerprint and PreviousRootFingerprint (Norca) name the next
+	// and the previous link root the region trusts besides its root, empty
+	// when it has none.
+	NextRootFingerprint     string
+	PreviousRootFingerprint string
+
 	// Pending reports whether a request waits for its intermediate.
 	Pending bool
 
@@ -1024,6 +1074,10 @@ const (
 	// TypeMTLSLinkCAUpdated: the keys were encrypted with another keyring
 	// root key.
 	TypeMTLSLinkCAUpdated = "MTLSLinkCAUpdated"
+
+	// TypeMTLSLinkCATrustUpdated (Norca): the next or the previous link
+	// root the region trusts was set or removed.
+	TypeMTLSLinkCATrustUpdated = "MTLSLinkCATrustUpdated"
 )
 
 // MTLSLinkCAEvent is the payload of MTLSLinkCA events: the link CA without

@@ -51,6 +51,14 @@ const (
 	// further behind is refused as not yet valid.
 	backdate = 5 * time.Minute
 
+	// MaxLeafLifetime bounds the lifetime of a link certificate (a leaf):
+	// the servers sign one for leaf_cert_ttl of their mtls block, which has
+	// no upper bound, but never for longer than this. After a link root
+	// rotation the previous root stays in every link bundle until each leaf
+	// of the old intermediates can have expired: the switch, plus this
+	// bound, plus a grace.
+	MaxLeafLifetime = 24 * time.Hour
+
 	pemCertificate = "CERTIFICATE"
 	pemCSR         = "CERTIFICATE REQUEST"
 	pemPKCS8Key    = "PRIVATE KEY"
@@ -261,6 +269,34 @@ func CheckIntermediate(certPEM, rootPEM []byte, region string, pub crypto.Public
 		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}); err != nil {
 		return fmt.Errorf("the intermediate does not chain to the link root: %w", err)
+	}
+	return nil
+}
+
+// CheckRoot returns an error unless rootPEM is one PEM certificate of a link
+// root: a self-signed CA certificate that may sign intermediates and is
+// valid now. The servers check a root they are asked to trust with it, before
+// any intermediate of it is installed.
+func CheckRoot(rootPEM []byte) error {
+	root, err := parseCertificate(rootPEM, "root certificate")
+	if err != nil {
+		return err
+	}
+	if err := checkRoot(root); err != nil {
+		return err
+	}
+	if !bytes.Equal(root.RawIssuer, root.RawSubject) {
+		return errors.New("the root certificate is not self-signed: its issuer is not its subject")
+	}
+	if err := root.CheckSignatureFrom(root); err != nil {
+		return fmt.Errorf("the root certificate is not self-signed: %w", err)
+	}
+	now := time.Now()
+	if err := checkStarted(root, "link root", now); err != nil {
+		return err
+	}
+	if !now.Before(root.NotAfter) {
+		return fmt.Errorf("the link root expired at %s", root.NotAfter.UTC().Format(time.RFC3339))
 	}
 	return nil
 }

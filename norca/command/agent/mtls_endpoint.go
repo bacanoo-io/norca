@@ -156,22 +156,49 @@ func (s *HTTPServer) MTLSLinkCARequestRequest(resp http.ResponseWriter, req *htt
 
 // MTLSLinkCAInstallRequest handles /v1/mtls/link-ca: it installs the
 // intermediate of the pending request, with the link root that signed it, in
-// the body (CertPEM and RootPEM).
+// the body (CertPEM and RootPEM; ReplaceRoot for the one-step rotation of
+// the link root).
 func (s *HTTPServer) MTLSLinkCAInstallRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
 	if req.Method != http.MethodPut && req.Method != http.MethodPost {
 		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
 	}
 	var body struct {
-		CertPEM string
-		RootPEM string
+		CertPEM     string
+		RootPEM     string
+		ReplaceRoot bool
 	}
 	if err := decodeBody(req, &body); err != nil {
 		return nil, CodedError(http.StatusBadRequest, err.Error())
 	}
-	args := structs.MTLSLinkCAInstallRequest{CertPEM: body.CertPEM, RootPEM: body.RootPEM}
+	args := structs.MTLSLinkCAInstallRequest{CertPEM: body.CertPEM, RootPEM: body.RootPEM, ReplaceRoot: body.ReplaceRoot}
 	s.parseWriteRequest(req, &args.WriteRequest)
 	var out structs.GenericResponse
 	if err := s.agent.RPC("MTLS.LinkCAInstall", &args, &out); err != nil {
+		return nil, err
+	}
+	setIndex(resp, out.Index)
+	return nil, nil
+}
+
+// MTLSLinkCATrustRequest handles /v1/mtls/link-ca/trust: it sets the next
+// link root of the region (NextRootPEM in the body), or removes the next or
+// the previous root (RemoveNext, RemovePrevious).
+func (s *HTTPServer) MTLSLinkCATrustRequest(resp http.ResponseWriter, req *http.Request) (any, error) {
+	if req.Method != http.MethodPut && req.Method != http.MethodPost {
+		return nil, CodedError(http.StatusMethodNotAllowed, ErrInvalidMethod)
+	}
+	var body struct {
+		NextRootPEM    string
+		RemoveNext     bool
+		RemovePrevious bool
+	}
+	if err := decodeBody(req, &body); err != nil {
+		return nil, CodedError(http.StatusBadRequest, err.Error())
+	}
+	args := structs.MTLSLinkCATrustRequest{NextRootPEM: body.NextRootPEM, RemoveNext: body.RemoveNext, RemovePrevious: body.RemovePrevious}
+	s.parseWriteRequest(req, &args.WriteRequest)
+	var out structs.GenericResponse
+	if err := s.agent.RPC("MTLS.LinkCATrust", &args, &out); err != nil {
 		return nil, err
 	}
 	setIndex(resp, out.Index)
@@ -199,7 +226,11 @@ func (s *HTTPServer) MTLSLinkCAStatusRequest(resp http.ResponseWriter, req *http
 		NotAfter:        out.NotAfter,
 		NotBefore:       out.NotBefore,
 		RootFingerprint: out.RootFingerprint,
-		Pending:         out.Pending,
+
+		NextRootFingerprint:     out.NextRootFingerprint,
+		PreviousRootFingerprint: out.PreviousRootFingerprint,
+
+		Pending: out.Pending,
 	}, nil
 }
 

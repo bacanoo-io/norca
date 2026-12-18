@@ -72,6 +72,14 @@ Usage: norca mtls link-ca <subcommand> [options]
 
       $ norca mtls link-ca status
 
+  Rotate the link root in two steps: trust the next root in every linked
+  region, then, once every region trusts it, install the intermediates the
+  next root signed. The previous root stays trusted until it is removed:
+
+      $ norca mtls link-ca trust ./link-ca/next-root.pem
+      $ norca mtls link-ca install intermediate.pem ./link-ca/next-root.pem
+      $ norca mtls link-ca trust -remove-previous
+
   Please see the individual subcommand help for detailed usage information.
 `
 	return strings.TrimSpace(helpText)
@@ -460,17 +468,33 @@ Usage: norca mtls link-ca install [options] <intermediate-file> <root-file>
   The installed intermediate replaces the previous one. Installing the
   installed intermediate again changes nothing.
 
+  The root must be the link root of the region, or the next root the region
+  trusts ("norca mtls link-ca trust"): an intermediate of the next root
+  switches the region to it, and the old root stays trusted as the previous
+  root, for the peers that have not switched yet. The first install of a
+  region takes any link root.
+
   If ACLs are enabled, this command requires a token with operator write.
 
 General Options:
 
   ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Install Options:
+
+  -replace-root
+    Install an intermediate of any link root and make that root the only one
+    the region trusts: the old root, and a next or previous root, leave the
+    link bundle at once. This is the one-step rotation of a compromised link
+    root. The links with every region that still uses the old root fail
+    until that region is moved to the new root too.
 `
 	return strings.TrimSpace(helpText)
 }
 
 func (c *MTLSLinkCAInstallCommand) AutocompleteFlags() complete.Flags {
-	return c.Meta.AutocompleteFlags(FlagSetClient)
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{"-replace-root": complete.PredictNothing})
 }
 
 func (c *MTLSLinkCAInstallCommand) AutocompleteArgs() complete.Predictor {
@@ -478,8 +502,10 @@ func (c *MTLSLinkCAInstallCommand) AutocompleteArgs() complete.Predictor {
 }
 
 func (c *MTLSLinkCAInstallCommand) Run(args []string) int {
+	var replaceRoot bool
 	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
 	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&replaceRoot, "replace-root", false, "")
 	if err := flags.Parse(args); err != nil {
 		return 1
 	}
@@ -503,11 +529,123 @@ func (c *MTLSLinkCAInstallCommand) Run(args []string) int {
 		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
 		return 1
 	}
-	if err := client.MTLS().LinkCAInstall(string(certPEM), string(rootPEM), nil); err != nil {
+	opts := &api.LinkCAInstallOptions{ReplaceRoot: replaceRoot}
+	if err := client.MTLS().LinkCAInstallOpts(string(certPEM), string(rootPEM), opts, nil); err != nil {
 		c.Ui.Error(fmt.Sprintf("Error installing the link CA: %s", err))
 		return 1
 	}
 	c.Ui.Output("Installed the link CA intermediate of the region")
+	if replaceRoot {
+		c.Ui.Warn("The link root of the region was replaced: its links with every region that still uses the old root " +
+			"fail until that region is moved to the new root")
+	}
+	return 0
+}
+
+// MTLSLinkCATrustCommand changes the link roots the region trusts besides
+// its root.
+type MTLSLinkCATrustCommand struct {
+	Meta
+}
+
+func (c *MTLSLinkCATrustCommand) Name() string { return "mtls link-ca trust" }
+
+func (c *MTLSLinkCATrustCommand) Synopsis() string {
+	return "Trust the next link root, or remove the next or the previous one"
+}
+
+func (c *MTLSLinkCATrustCommand) Help() string {
+	helpText := `
+Usage: norca mtls link-ca trust [options] [<next-root-file>]
+
+  Changes the link roots the region trusts besides its link root, the steps
+  of a link root rotation without an interruption:
+
+  1. With a file, the region trusts the link root in it as its next root: it
+     enters the link bundle of the region (link-bundle.pem of every task
+     with a link certificate) at once and signs nothing yet. Do this in
+     every linked region.
+  2. Once every linked region trusts the next root, install in each region an
+     intermediate the next root signed ("norca mtls link-ca install"): the
+     region switches to it, and its old root stays trusted as the previous
+     root, so the peers that have not switched yet keep their links.
+  3. Once every region switched and the link certificates of the old root
+     can have expired (a link certificate lasts at most 24 hours), remove
+     the previous root with -remove-previous.
+
+  A next root replaces an earlier one. The file holds one self-signed PEM CA
+  certificate; the region must have a link root already.
+
+  If ACLs are enabled, this command requires a token with operator write.
+
+General Options:
+
+  ` + generalOptionsUsage(usageOptsDefault|usageOptsNoNamespace) + `
+
+Trust Options:
+
+  -remove-next
+    Remove the next root: the rotation is given up before the switch.
+
+  -remove-previous
+    Remove the previous root after the switch.
+`
+	return strings.TrimSpace(helpText)
+}
+
+func (c *MTLSLinkCATrustCommand) AutocompleteFlags() complete.Flags {
+	return mergeAutocompleteFlags(c.Meta.AutocompleteFlags(FlagSetClient),
+		complete.Flags{"-remove-next": complete.PredictNothing, "-remove-previous": complete.PredictNothing})
+}
+
+func (c *MTLSLinkCATrustCommand) AutocompleteArgs() complete.Predictor {
+	return complete.PredictFiles("*")
+}
+
+func (c *MTLSLinkCATrustCommand) Run(args []string) int {
+	var req api.LinkCATrustRequest
+	flags := c.Meta.FlagSet(c.Name(), FlagSetClient)
+	flags.Usage = func() { c.Ui.Output(c.Help()) }
+	flags.BoolVar(&req.RemoveNext, "remove-next", false, "")
+	flags.BoolVar(&req.RemovePrevious, "remove-previous", false, "")
+	if err := flags.Parse(args); err != nil {
+		return 1
+	}
+	given := len(flags.Args())
+	if req.RemoveNext {
+		given++
+	}
+	if req.RemovePrevious {
+		given++
+	}
+	if len(flags.Args()) > 1 || given != 1 {
+		c.Ui.Error("This command takes the file of the next root, or -remove-next, or -remove-previous: exactly one of them")
+		c.Ui.Error(commandErrorText(c))
+		return 1
+	}
+	what := "Removed the next link root of the region"
+	if req.RemovePrevious {
+		what = "Removed the previous link root of the region"
+	}
+	if len(flags.Args()) == 1 {
+		rootPEM, err := os.ReadFile(flags.Arg(0))
+		if err != nil {
+			c.Ui.Error(fmt.Sprintf("Error reading the next root: %s", err))
+			return 1
+		}
+		req.NextRootPEM = string(rootPEM)
+		what = "The region trusts the next link root"
+	}
+	client, err := c.Meta.Client()
+	if err != nil {
+		c.Ui.Error(fmt.Sprintf("Error initializing client: %s", err))
+		return 1
+	}
+	if err := client.MTLS().LinkCATrust(&req, nil); err != nil {
+		c.Ui.Error(fmt.Sprintf("Error changing the link roots the region trusts: %s", err))
+		return 1
+	}
+	c.Ui.Output(what)
 	return 0
 }
 
@@ -528,9 +666,10 @@ Usage: norca mtls link-ca status [options]
 
   Shows the link CA of the region: its link trust domain, whether an
   intermediate is installed, when its validity starts and ends, the SHA-256
-  fingerprint of the link root it chains to, and whether a request waits for
-  its intermediate. Renew the intermediate once less than a third of its
-  validity is left.
+  fingerprint of the link root it chains to, the fingerprints of the next and
+  the previous link root during a link root rotation, and whether a request
+  waits for its intermediate. Renew the intermediate once less than a third
+  of its validity is left.
 
   If ACLs are enabled, this command requires a token with operator read.
 
@@ -599,8 +738,16 @@ func (c *MTLSLinkCAStatusCommand) Run(args []string) int {
 	if status.Installed {
 		rows = append(rows,
 			fmt.Sprintf("Not Before|%s", formatTime(status.NotBefore)),
-			fmt.Sprintf("Not After|%s", formatTime(status.NotAfter)),
-			fmt.Sprintf("Root Fingerprint|%s", status.RootFingerprint))
+			fmt.Sprintf("Not After|%s", formatTime(status.NotAfter)))
+	}
+	if status.RootFingerprint != "" {
+		rows = append(rows, fmt.Sprintf("Root Fingerprint|%s", status.RootFingerprint))
+	}
+	if status.NextRootFingerprint != "" {
+		rows = append(rows, fmt.Sprintf("Next Root Fingerprint|%s", status.NextRootFingerprint))
+	}
+	if status.PreviousRootFingerprint != "" {
+		rows = append(rows, fmt.Sprintf("Previous Root Fingerprint|%s", status.PreviousRootFingerprint))
 	}
 	rows = append(rows, fmt.Sprintf("Pending Request|%t", status.Pending))
 	c.Ui.Output(formatKV(rows))

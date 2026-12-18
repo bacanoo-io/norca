@@ -194,10 +194,55 @@ func TestHTTP_MTLSLinkCA(t *testing.T) {
 		must.True(t, errors.As(err, &coded), must.Sprint(err))
 		must.Eq(t, http.StatusBadRequest, coded.Code())
 
+		// A link root rotation: the next root is trusted, an intermediate of
+		// it switches the region, the previous root is removed; the status
+		// names each root.
+		nextPEM, nextKey, err := linkca.CreateRoot(now)
+		must.NoError(t, err)
+		nextFingerprint, err := linkca.RootFingerprint(nextPEM)
+		must.NoError(t, err)
+		must.NoError(t, m.LinkCATrust(&api.LinkCATrustRequest{NextRootPEM: string(nextPEM)}, nil))
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.Eq(t, fingerprint, status.RootFingerprint)
+		must.Eq(t, nextFingerprint, status.NextRootFingerprint)
+		err = m.LinkCATrust(&api.LinkCATrustRequest{}, nil)
+		must.True(t, errors.As(err, &respErr), must.Sprint(err))
+		must.Eq(t, http.StatusBadRequest, respErr.StatusCode())
+
+		csrPEM, err = m.LinkCARequest(nil)
+		must.NoError(t, err)
+		switched, err := linkca.SignIntermediate([]byte(csrPEM), nextPEM, nextKey, "global", now)
+		must.NoError(t, err)
+		must.NoError(t, m.LinkCAInstall(string(switched), string(nextPEM), nil))
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.Eq(t, nextFingerprint, status.RootFingerprint)
+		must.Eq(t, fingerprint, status.PreviousRootFingerprint)
+		must.Eq(t, "", status.NextRootFingerprint)
+		must.NoError(t, m.LinkCATrust(&api.LinkCATrustRequest{RemovePrevious: true}, nil))
+
+		// The one-step rotation: an intermediate of an unknown root is
+		// refused (409) unless the root is replaced.
+		csrPEM, err = m.LinkCARequest(nil)
+		must.NoError(t, err)
+		replacement, err := linkca.SignIntermediate([]byte(csrPEM), rootPEM, rootKey, "global", now)
+		must.NoError(t, err)
+		err = m.LinkCAInstall(string(replacement), string(rootPEM), nil)
+		must.True(t, errors.As(err, &respErr), must.Sprint(err))
+		must.Eq(t, http.StatusConflict, respErr.StatusCode())
+		must.NoError(t, m.LinkCAInstallOpts(string(replacement), string(rootPEM),
+			&api.LinkCAInstallOptions{ReplaceRoot: true}, nil))
+		status, err = m.LinkCAStatus(nil)
+		must.NoError(t, err)
+		must.Eq(t, fingerprint, status.RootFingerprint)
+		must.Eq(t, "", status.PreviousRootFingerprint)
+
 		for _, c := range []struct{ method, path string }{
 			{http.MethodGet, "/v1/mtls/link-ca/request"},
 			{http.MethodGet, "/v1/mtls/link-ca"},
 			{http.MethodPut, "/v1/mtls/link-ca/status"},
+			{http.MethodGet, "/v1/mtls/link-ca/trust"},
 		} {
 			req, err := http.NewRequest(c.method, c.path, nil)
 			must.NoError(t, err)

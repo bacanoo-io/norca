@@ -16,7 +16,7 @@ import (
 )
 
 // TestMTLS_LinkCA checks the paths, methods and bodies of the link CA calls
-// the deployer drives: request, install and status.
+// the deployer drives: request, install, trust and status.
 func TestMTLS_LinkCA(t *testing.T) {
 	testutil.Parallel(t)
 
@@ -25,7 +25,8 @@ func TestMTLS_LinkCA(t *testing.T) {
 	var (
 		lock    sync.Mutex
 		calls   []string
-		install map[string]string
+		installs []map[string]any
+		trusts   []map[string]any
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lock.Lock()
@@ -37,14 +38,22 @@ func TestMTLS_LinkCA(t *testing.T) {
 			w.Header().Set("X-Nomad-Index", "7")
 			_ = json.NewEncoder(w).Encode(map[string]any{"CSR": "csr-pem", "DroppedIntermediate": r.URL.Query().Get("force") == "true"})
 		case "/v1/mtls/link-ca":
+			var install map[string]any
 			must.NoError(t, json.NewDecoder(r.Body).Decode(&install))
+			installs = append(installs, install)
 			w.Header().Set("X-Nomad-Index", "8")
+			_, _ = w.Write([]byte("{}"))
+		case "/v1/mtls/link-ca/trust":
+			var trust map[string]any
+			must.NoError(t, json.NewDecoder(r.Body).Decode(&trust))
+			trusts = append(trusts, trust)
+			w.Header().Set("X-Nomad-Index", "9")
 			_, _ = w.Write([]byte("{}"))
 		case "/v1/mtls/link-ca/status":
 			w.Header().Set("X-Nomad-Index", "8")
 			_ = json.NewEncoder(w).Encode(&MTLSLinkCAStatus{
 				TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter, NotBefore: notBefore,
-				RootFingerprint: "abcd", Pending: true,
+				RootFingerprint: "abcd", NextRootFingerprint: "ef01", PreviousRootFingerprint: "2345", Pending: true,
 			})
 		default:
 			http.NotFound(w, r)
@@ -65,21 +74,32 @@ func TestMTLS_LinkCA(t *testing.T) {
 	must.Eq(t, LinkCARequestResponse{CSR: "csr-pem", DroppedIntermediate: true}, *forced)
 
 	must.NoError(t, m.LinkCAInstall("cert-pem", "root-pem", &WriteOptions{Region: "us-east"}))
+	must.NoError(t, m.LinkCAInstallOpts("cert-pem", "root-pem", &LinkCAInstallOptions{ReplaceRoot: true}, nil))
+	must.NoError(t, m.LinkCATrust(&LinkCATrustRequest{NextRootPEM: "next-pem"}, &WriteOptions{Region: "us-east"}))
+	must.NoError(t, m.LinkCATrust(&LinkCATrustRequest{RemovePrevious: true}, nil))
 
 	status, err := m.LinkCAStatus(nil)
 	must.NoError(t, err)
 	must.Eq(t, MTLSLinkCAStatus{
 		TrustDomain: "us-east.link", Installed: true, NotAfter: notAfter, NotBefore: notBefore,
-		RootFingerprint: "abcd", Pending: true,
+		RootFingerprint: "abcd", NextRootFingerprint: "ef01", PreviousRootFingerprint: "2345", Pending: true,
 	}, *status)
 
 	lock.Lock()
 	defer lock.Unlock()
-	must.Eq(t, map[string]string{"CertPEM": "cert-pem", "RootPEM": "root-pem"}, install)
+	// ReplaceRoot is sent only when set; each trust call sets one field.
+	must.Eq(t, []map[string]any{
+		{"CertPEM": "cert-pem", "RootPEM": "root-pem"},
+		{"CertPEM": "cert-pem", "RootPEM": "root-pem", "ReplaceRoot": true},
+	}, installs)
+	must.Eq(t, []map[string]any{{"NextRootPEM": "next-pem"}, {"RemovePrevious": true}}, trusts)
 	must.Eq(t, []string{
 		"PUT /v1/mtls/link-ca/request",
 		"PUT /v1/mtls/link-ca/request?force=true&region=us-east",
 		"PUT /v1/mtls/link-ca?region=us-east",
+		"PUT /v1/mtls/link-ca",
+		"PUT /v1/mtls/link-ca/trust?region=us-east",
+		"PUT /v1/mtls/link-ca/trust",
 		"GET /v1/mtls/link-ca/status",
 	}, calls)
 }
