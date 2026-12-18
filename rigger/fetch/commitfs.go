@@ -320,7 +320,7 @@ func (c *commitFS) size(h plumbing.Hash) (int64, error) {
 		return 0, fs.ErrClosed
 	}
 
-	size, err := c.objects.EncodedObjectSize(h)
+	size, err := objectSize(c.objects, h)
 	if err != nil {
 		return 0, c.fail(err)
 	}
