@@ -27,7 +27,7 @@ export default class Tokens extends Controller {
   @service store;
   @service router;
 
-  queryParams = ['code', 'state', 'jwtAuthMethod'];
+  queryParams = ['code', 'state', 'iss', 'jwtAuthMethod'];
 
   @tracked secret = this.token.secret;
 
@@ -259,6 +259,9 @@ export default class Tokens extends Controller {
 
   @tracked code = null;
   @tracked state = null;
+  // The issuer that sent the authorization response, when the identity
+  // provider names it (RFC 9207). The server checks it.
+  @tracked iss = null;
 
   get isValidatingToken() {
     if (this.code && this.state) {
@@ -288,6 +291,7 @@ export default class Tokens extends Controller {
           ClientNonce: window.localStorage.getItem('nomadOIDCNonce'),
           Code: this.code,
           State: this.state,
+          Issuer: this.iss ?? '',
           RedirectURI: redirectURL,
         }),
       }
@@ -299,6 +303,7 @@ export default class Tokens extends Controller {
       this.token.set('secret', data.SecretID);
       this.state = null;
       this.code = null;
+      this.iss = null;
 
       this.signInStatus = 'success';
       this.afterSignIn();
@@ -306,6 +311,7 @@ export default class Tokens extends Controller {
     } else {
       this.state = 'failure';
       this.code = null;
+      this.iss = null;
     }
   }
 

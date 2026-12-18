@@ -9,6 +9,9 @@ import { action } from '@ember/object';
 import { inject as service } from '@ember/service';
 import { isTesting } from '@ember/debug';
 
+// The issuer the mock identity provider names in its responses.
+export const MOCK_ISSUER = 'https://oidc-mock.example.com';
+
 export default class OidcMockController extends Controller {
   @service router;
 
@@ -18,7 +21,7 @@ export default class OidcMockController extends Controller {
   signIn(fakeAccount) {
     const url = `${this.redirect_uri.split('?')[0]}?code=${
       fakeAccount.accessor
-    }&state=success`;
+    }&state=success&iss=${encodeURIComponent(MOCK_ISSUER)}`;
     if (isTesting()) {
       this.router.transitionTo(url);
     } else {

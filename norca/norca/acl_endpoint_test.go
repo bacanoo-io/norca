@@ -3452,6 +3452,17 @@ func TestACL_OIDCCompleteAuth(t *testing.T) {
 		},
 	}
 
+	// An authorization response of another issuer is refused (RFC 9207),
+	// and one with the issuer of the provider is accepted.
+	otherIssuerReq := completeAuthReq4
+	otherIssuerReq.Issuer = "https://other-idp.example.com"
+	var otherIssuerResp structs.ACLLoginResponse
+	err = msgpackrpc.CallWithCodec(codec, structs.ACLOIDCCompleteAuthRPCMethod, &otherIssuerReq, &otherIssuerResp)
+	must.ErrorContains(t, err, "400")
+	must.ErrorContains(t, err, "not from the provider of the auth method")
+	must.Nil(t, otherIssuerResp.ACLToken)
+	completeAuthReq4.Issuer = oidcTestProvider.Addr()
+
 	var completeAuthResp4 structs.ACLLoginResponse
 	err = msgpackrpc.CallWithCodec(codec, structs.ACLOIDCCompleteAuthRPCMethod, &completeAuthReq4, &completeAuthResp4)
 	must.NoError(t, err)

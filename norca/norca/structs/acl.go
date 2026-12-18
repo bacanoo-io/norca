@@ -1529,6 +1529,11 @@ type ACLOIDCCompleteAuthRequest struct {
 	State       string
 	Code        string
 
+	// Issuer is the iss parameter given to the redirect URL: the issuer that
+	// sent the authorization response. It is empty when the provider sent
+	// none; it is required when the provider says it always sends it.
+	Issuer string
+
 	// RedirectURI is the URL that authorization should redirect to. This is a
 	// required parameter.
 	RedirectURI string

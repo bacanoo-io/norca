@@ -257,6 +257,7 @@ func (l *LoginCommand) loginOIDC(ctx context.Context, client *api.Client) (*api.
 		ClientNonce:    callbackServer.Nonce(),
 		Code:           req.Code,
 		State:          req.State,
+		Issuer:         req.Issuer,
 	}
 
 	token, _, err := client.ACLAuth().CompleteAuth(&cbArgs, nil)

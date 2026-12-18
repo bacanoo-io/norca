@@ -408,6 +408,41 @@ module('Acceptance | tokens', function (hooks) {
     assert.dom('[data-test-token-name]').includesText('Token: Thelonious');
   });
 
+  test('SSO Sign-in flow passes on the issuer of the response', async function (assert) {
+    server.create('auth-method', { name: 'vault' });
+    server.create('token', { name: 'Thelonious' });
+
+    await Tokens.visit();
+    await click('button[data-test-auth-method]');
+    let newTokenButton = [...findAll('button')].filter((btn) =>
+      btn.textContent.includes('Sign In as Thelonious')
+    )[0];
+    await click(newTokenButton);
+
+    const completeAuth = server.pretender.handledRequests.find((req) =>
+      req.url.includes('/v1/acl/oidc/complete-auth')
+    );
+    assert.equal(
+      JSON.parse(completeAuth.requestBody).Issuer,
+      'https://oidc-mock.example.com',
+      'The iss parameter of the redirect is sent'
+    );
+    assert.dom('[data-test-token-name]').includesText('Token: Thelonious');
+  });
+
+  test('SSO fails when the response names another issuer', async function (assert) {
+    server.create('auth-method', { name: 'vault' });
+    const token = server.create('token', { name: 'Thelonious' });
+
+    await visit(
+      `/settings/tokens?code=${token.id}&state=success&iss=${encodeURIComponent(
+        'https://other-idp.example.com'
+      )}`
+    );
+    assert.ok(Tokens.ssoErrorMessage, 'The sign-in is refused');
+    assert.dom('[data-test-token-name]').doesNotExist();
+  });
+
   test('It shows an error on failed SSO', async function (assert) {
     server.create('auth-method', { name: 'vault' });
     await visit('/settings/tokens?state=failure');

@@ -22,6 +22,7 @@ import (
 
 	policy "github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/redact"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/lib/auth"
 	"github.com/bacanoo-io/norca/norca/lib/auth/jwt"
@@ -2488,6 +2489,15 @@ func (a *ACL) OIDCCompleteAuth(
 	// and used when making remote HTTP requests.
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(aclOIDCCallbackRequestExpiryTime))
 	defer cancel()
+
+	// The authorization response must come from the provider of the auth
+	// method, not from another provider that redirected to the same URI.
+	if err := oidc.CheckAuthResponseIssuer(ctx, oidcProvider, authMethod.Config.OIDCDiscoveryURL, args.Issuer); err != nil {
+		if errors.Is(err, oidc.ErrAuthResponseIssuer) {
+			return structs.NewErrRPCCoded(http.StatusBadRequest, err.Error())
+		}
+		return redact.CallError(err, authMethod.Config.OIDCDiscoveryURL)
+	}
 
 	// Exchange the state and code for an OIDC provider token.
 	oidcToken, err := oidcProvider.Exchange(ctx, oidcReq, args.State, args.Code)

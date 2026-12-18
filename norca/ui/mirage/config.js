@@ -1355,7 +1355,15 @@ function routes() {
   this.post(
     '/acl/oidc/complete-auth',
     function (schema, req) {
-      const code = JSON.parse(req.requestBody).Code;
+      const { Code: code, Issuer: issuer } = JSON.parse(req.requestBody);
+      // the server refuses a response of another issuer
+      if (issuer && issuer !== 'https://oidc-mock.example.com') {
+        return new Response(
+          400,
+          {},
+          'the authorization response is not from the provider of the auth method'
+        );
+      }
       const token = schema.tokens.findBy({
         id: code,
       });
