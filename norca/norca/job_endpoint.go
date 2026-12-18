@@ -2322,38 +2322,21 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 
 	// Avoid creating new dispatched jobs for retry requests, by using the idempotency token
 	if args.IdempotencyToken != "" {
-		// Fetch all jobs that match the parameterized job ID prefix
-		iter, err := snap.JobsByIDPrefix(ws, parameterizedJob.Namespace, parameterizedJob.ID)
+		existingJob, err := dispatchedWithToken(snap, ws, parameterizedJob.Namespace, parameterizedJob.ID, args.IdempotencyToken)
 		if err != nil {
 			errMsg := "failed to retrieve jobs for idempotency check"
 			j.logger.Error("failed to retrieve jobs for idempotency check", "error", err)
 			return fmt.Errorf("%s", errMsg)
 		}
+		if existingJob != nil {
+			// The existing job has not yet been garbage collected.
+			// Registering a new job would violate the idempotency token.
+			// Return the existing job.
+			reply.JobCreateIndex = existingJob.CreateIndex
+			reply.DispatchedJobID = existingJob.ID
+			reply.Index = existingJob.ModifyIndex
 
-		// Iterate
-		for {
-			raw := iter.Next()
-			if raw == nil {
-				break
-			}
-
-			// Ensure the parent ID is an exact match
-			existingJob := raw.(*structs.Job)
-			if existingJob.ParentID != parameterizedJob.ID {
-				continue
-			}
-
-			// Idempotency tokens match
-			if existingJob.DispatchIdempotencyToken == args.IdempotencyToken {
-				// The existing job has not yet been garbage collected.
-				// Registering a new job would violate the idempotency token.
-				// Return the existing job.
-				reply.JobCreateIndex = existingJob.CreateIndex
-				reply.DispatchedJobID = existingJob.ID
-				reply.Index = existingJob.ModifyIndex
-
-				return nil
-			}
+			return nil
 		}
 	}
 
@@ -2390,8 +2373,34 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 		WriteRequest: args.WriteRequest,
 	}
 
+	// The evaluation of the job goes into the same Raft entry as the job: a
+	// job written without its evaluation (a failed second write) would never
+	// be scheduled. A periodic job gets no evaluation.
+	if !dispatchJob.IsPeriodic() {
+		now := time.Now().UnixNano()
+		regReq.Eval = &structs.Evaluation{
+			ID:          uuid.Generate(),
+			Namespace:   args.RequestNamespace(),
+			Priority:    dispatchJob.Priority,
+			Type:        dispatchJob.Type,
+			TriggeredBy: structs.EvalTriggerJobRegister,
+			JobID:       dispatchJob.ID,
+			Status:      structs.EvalStatusPending,
+			CreateTime:  now,
+			ModifyTime:  now,
+		}
+	}
+
 	// Commit this update via Raft
 	_, jobCreateIndex, err := j.srv.raftApply(structs.JobRegisterRequestType, regReq)
+	var taken *dispatchTokenTakenError
+	if errors.As(err, &taken) {
+		// another dispatch with the same token made its job first
+		reply.JobCreateIndex = taken.job.CreateIndex
+		reply.DispatchedJobID = taken.job.ID
+		reply.Index = taken.job.ModifyIndex
+		return nil
+	}
 	if err != nil {
 		j.logger.Error("dispatched job register failed", "error", err)
 		return err
@@ -2400,39 +2409,9 @@ func (j *Job) Dispatch(args *structs.JobDispatchRequest, reply *structs.JobDispa
 	reply.JobCreateIndex = jobCreateIndex
 	reply.DispatchedJobID = dispatchJob.ID
 	reply.Index = jobCreateIndex
-
-	// If the job is periodic, we don't create an eval.
-	if !dispatchJob.IsPeriodic() {
-		// Create a new evaluation
-		now := time.Now().UnixNano()
-		eval := &structs.Evaluation{
-			ID:             uuid.Generate(),
-			Namespace:      args.RequestNamespace(),
-			Priority:       dispatchJob.Priority,
-			Type:           dispatchJob.Type,
-			TriggeredBy:    structs.EvalTriggerJobRegister,
-			JobID:          dispatchJob.ID,
-			JobModifyIndex: jobCreateIndex,
-			Status:         structs.EvalStatusPending,
-			CreateTime:     now,
-			ModifyTime:     now,
-		}
-		update := &structs.EvalUpdateRequest{
-			Evals:        []*structs.Evaluation{eval},
-			WriteRequest: structs.WriteRequest{Region: args.Region},
-		}
-
-		// Commit this evaluation via Raft
-		_, evalIndex, err := j.srv.raftApply(structs.EvalUpdateRequestType, update)
-		if err != nil {
-			j.logger.Error("eval create failed", "error", err, "rpc_method", "Job.Dispatch")
-			return err
-		}
-
-		// Setup the reply
-		reply.EvalID = eval.ID
-		reply.EvalCreateIndex = evalIndex
-		reply.Index = evalIndex
+	if regReq.Eval != nil {
+		reply.EvalID = regReq.Eval.ID
+		reply.EvalCreateIndex = jobCreateIndex
 	}
 
 	return nil

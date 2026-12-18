@@ -781,6 +781,13 @@ func (n *nomadFSM) applyUpsertJob(msgType structs.MessageType, buf []byte, index
 		}
 	}
 
+	// Norca: the idempotency token of a dispatch holds when it is applied,
+	// not only on the snapshot the endpoint checked it on.
+	if err := checkDispatchToken(n.state, req.Job); err != nil {
+		n.logger.Debug("dispatched job refused", "job_id", req.Job.ID, "namespace", req.Job.Namespace, "error", err)
+		return err
+	}
+
 	if err := n.state.UpsertJob(msgType, index, req.Submission, req.Job); err != nil {
 		n.logger.Error("UpsertJob failed", "error", err)
 		return err
