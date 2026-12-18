@@ -3997,6 +3997,29 @@ func TestFSM_DeleteNamespaces_Refused(t *testing.T) {
 	}
 }
 
+// TestFSM_SnapshotRestore_JobSubmissions asserts that the source a job was
+// submitted with survives a snapshot and its restore.
+func TestFSM_SnapshotRestore_JobSubmissions(t *testing.T) {
+	ci.Parallel(t)
+
+	fsm := testFSM(t)
+	job := mock.Job()
+	sub := &structs.JobSubmission{
+		Source:        `job "example" {}`,
+		Format:        "hcl2",
+		VariableFlags: map[string]string{"x": "1"},
+	}
+	must.NoError(t, fsm.State().UpsertJob(structs.MsgTypeTestSetup, 1000, sub, job))
+
+	fsm2 := testSnapshotRestore(t, fsm)
+	out, err := fsm2.State().JobSubmission(nil, job.Namespace, job.ID, job.Version)
+	must.NoError(t, err)
+	must.NotNil(t, out)
+	must.Eq(t, sub.Source, out.Source)
+	must.Eq(t, sub.Format, out.Format)
+	must.Eq(t, sub.VariableFlags, out.VariableFlags)
+}
+
 // TestFSM_CSIVolumeRegister_Unblocks asserts that registering a volume
 // unblocks the evaluations blocked on the classes of the nodes of its plugin.
 func TestFSM_CSIVolumeRegister_Unblocks(t *testing.T) {

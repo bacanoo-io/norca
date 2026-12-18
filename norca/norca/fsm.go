@@ -2207,6 +2207,11 @@ func (n *nomadFSM) restoreImpl(old io.ReadCloser, filter *FSMFilter) error {
 				return err
 			}
 
+		case JobSubmissionSnapshot:
+			if err := restoreJobSubmissionSnapshot(restore, dec); err != nil {
+				return err
+			}
+
 		case SecretSnapshot:
 			if err := restoreSecretSnapshot(restore, dec); err != nil {
 				return err
@@ -2900,6 +2905,10 @@ func (s *nomadSnapshot) Persist(sink raft.SnapshotSink) error {
 		return err
 	}
 	if err := s.persistAutopilotConfig(sink, encoder); err != nil {
+		sink.Cancel()
+		return err
+	}
+	if err := s.persistJobSubmissions(sink, encoder); err != nil {
 		sink.Cancel()
 		return err
 	}

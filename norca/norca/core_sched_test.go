@@ -2850,6 +2850,37 @@ func TestCoreScheduler_ExpiredACLTokenGC_Force(t *testing.T) {
 	require.ElementsMatch(t, nonExpiredTokens, tokens)
 }
 
+// TestCoreScheduler_JobReapBatchSize asserts that a full job reap request,
+// with the evaluation Job.BatchDeregister adds for each job, stays within the
+// size of the other reap requests.
+func TestCoreScheduler_JobReapBatchSize(t *testing.T) {
+	ci.Parallel(t)
+
+	req := &structs.JobBatchDeregisterRequest{
+		Jobs: make(map[structs.NamespacedID]*structs.JobDeregisterOptions, jobReapBatchSize),
+	}
+	now := time.Now().UnixNano()
+	for i := 0; i < jobReapBatchSize; i++ {
+		id := structs.NamespacedID{ID: uuid.Generate(), Namespace: structs.DefaultNamespace}
+		req.Jobs[id] = &structs.JobDeregisterOptions{Purge: true}
+		req.Evals = append(req.Evals, &structs.Evaluation{
+			ID:          uuid.Generate(),
+			Namespace:   id.Namespace,
+			Priority:    structs.JobDefaultPriority,
+			Type:        structs.JobTypeService,
+			TriggeredBy: structs.EvalTriggerJobDeregister,
+			JobID:       id.ID,
+			Status:      structs.EvalStatusPending,
+			CreateTime:  now,
+			ModifyTime:  now,
+		})
+	}
+	buf, err := structs.Encode(structs.JobBatchDeregisterRequestType, req)
+	must.NoError(t, err)
+	t.Logf("job reap request of %d jobs: %d bytes", jobReapBatchSize, len(buf))
+	must.Less(t, 256*1024, len(buf))
+}
+
 // TestCoreScheduler_VariablesRekey_KeyInactive asserts that a full rotation
 // ends with the old key inactive once its variables are rekeyed.
 func TestCoreScheduler_VariablesRekey_KeyInactive(t *testing.T) {

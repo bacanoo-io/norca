@@ -379,3 +379,24 @@ func TestHeartbeat_InvalidateHeartbeat_DisconnectedClient(t *testing.T) {
 		})
 	}
 }
+
+// TestHeartbeat_InvalidateHeartbeat_GCedNode asserts that the timer of a
+// node that was garbage collected meanwhile expires without a panic.
+func TestHeartbeat_InvalidateHeartbeat_GCedNode(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	node := mock.Node()
+	store := s1.fsm.State()
+	must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1, node))
+	must.NoError(t, store.DeleteNode(structs.MsgTypeTestSetup, 2, []string{node.ID}))
+
+	s1.invalidateHeartbeat(node.ID)
+
+	out, err := store.NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Nil(t, out)
+}

@@ -739,6 +739,9 @@ func TestLeader_ReapFailedEval(t *testing.T) {
 
 	// Wait for a periodic dispatch
 	eval := mock.Eval()
+	job := mock.Job()
+	job.ID = eval.JobID
+	must.NoError(t, s1.fsm.State().UpsertJob(structs.MsgTypeTestSetup, 900, nil, job))
 	s1.evalBroker.Enqueue(eval)
 
 	// Dequeue and Nack
@@ -1713,4 +1716,44 @@ func TestLeader_FillClusterLineage(t *testing.T) {
 	meta, err = s1.State().ClusterMetadata(nil)
 	must.NoError(t, err)
 	must.Eq(t, lineage, meta.Lineage)
+}
+
+// TestLeader_ReapFailedEval_JobGone asserts that an evaluation of a job that
+// no longer exists is marked failed without a follow-up evaluation.
+func TestLeader_ReapFailedEval_JobGone(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, func(c *Config) {
+		c.NumSchedulers = 0
+		c.EvalDeliveryLimit = 1
+	})
+	defer cleanupS1()
+	testutil.WaitForLeader(t, s1.RPC)
+
+	eval := mock.Eval()
+	s1.evalBroker.Enqueue(eval)
+	out, token, err := s1.evalBroker.Dequeue(defaultSched, time.Second)
+	must.NoError(t, err)
+	must.NoError(t, s1.evalBroker.Nack(out.ID, token))
+
+	store := s1.fsm.State()
+	testutil.WaitForResult(func() (bool, error) {
+		out, err := store.EvalByID(nil, eval.ID)
+		if err != nil {
+			return false, err
+		}
+		if out == nil || out.Status != structs.EvalStatusFailed {
+			return false, fmt.Errorf("eval not failed yet: %#v", out)
+		}
+		return true, nil
+	}, func(err error) {
+		t.Fatalf("err: %v", err)
+	})
+
+	failed, err := store.EvalByID(nil, eval.ID)
+	must.NoError(t, err)
+	must.Eq(t, "", failed.NextEval)
+	evals, err := store.EvalsByJob(nil, eval.Namespace, eval.JobID)
+	must.NoError(t, err)
+	must.Len(t, 1, evals)
 }

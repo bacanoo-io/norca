@@ -911,20 +911,24 @@ func (s *Server) reapFailedEvaluations(stopCh chan struct{}) {
 			// rely on the leader to schedule new core jobs periodically
 			// instead.
 			if eval.Type != structs.JobTypeCore {
+				evals := []*structs.Evaluation{updateEval}
 
 				// Create a follow-up evaluation that will be used to retry the
 				// scheduling for the job after the cluster is hopefully more stable
 				// due to the fairly large backoff.
-				followupEvalWait := s.config.EvalFailedFollowupBaselineDelay +
-					time.Duration(rand.Int63n(int64(s.config.EvalFailedFollowupDelayRange)))
+				if !s.failedEvalJobGone(eval) {
+					followupEvalWait := s.config.EvalFailedFollowupBaselineDelay +
+						time.Duration(rand.Int63n(int64(s.config.EvalFailedFollowupDelayRange)))
 
-				followupEval := eval.CreateFailedFollowUpEval(followupEvalWait)
-				updateEval.NextEval = followupEval.ID
+					followupEval := eval.CreateFailedFollowUpEval(followupEvalWait)
+					updateEval.NextEval = followupEval.ID
+					evals = append(evals, followupEval)
+				}
 				updateEval.UpdateModifyTime()
 
 				// Update via Raft
 				req := structs.EvalUpdateRequest{
-					Evals: []*structs.Evaluation{updateEval, followupEval},
+					Evals: evals,
 				}
 				if _, _, err := s.raftApply(structs.EvalUpdateRequestType, &req); err != nil {
 					s.logger.Error("failed to update failed eval and create a follow-up",
@@ -936,6 +940,21 @@ func (s *Server) reapFailedEvaluations(stopCh chan struct{}) {
 			s.evalBroker.Ack(eval.ID, token)
 		}
 	}
+}
+
+// failedEvalJobGone reports whether the job of a failed evaluation no longer
+// exists: it was purged or garbage collected while the evaluation failed.
+// A follow-up evaluation would only fail again, and it would keep the
+// evaluations of a job that is gone, so the evaluation is marked failed and
+// ends there. On a state error the follow-up is made, as before.
+func (s *Server) failedEvalJobGone(eval *structs.Evaluation) bool {
+	job, err := s.fsm.State().JobByID(nil, eval.Namespace, eval.JobID)
+	if err != nil {
+		s.logger.Error("failed to look up the job of a failed eval",
+			"eval_id", eval.ID, "error", err)
+		return false
+	}
+	return job == nil
 }
 
 // reapDupBlockedEvaluations is used to reap duplicate blocked evaluations and

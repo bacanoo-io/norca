@@ -154,6 +154,18 @@ func (h *nodeHeartbeater) invalidateHeartbeat(id string) {
 		return
 	}
 
+	// A node that was garbage collected while its timer ran has no status
+	// left to change.
+	node, err := h.srv.State().NodeByID(nil, id)
+	if err != nil {
+		h.logger.Error("error retrieving node by id", "error", err)
+		return
+	}
+	if node == nil {
+		h.logger.Debug("ignoring node TTL of a node that no longer exists", "node_id", id)
+		return
+	}
+
 	h.logger.Warn("node TTL expired", "node_id", id)
 
 	canDisconnect, hasPendingReconnects := h.disconnectState(id)
@@ -185,6 +197,9 @@ func (h *nodeHeartbeater) disconnectState(id string) (bool, bool) {
 	node, err := h.srv.State().NodeByID(nil, id)
 	if err != nil {
 		h.logger.Error("error retrieving node by id", "error", err)
+		return false, false
+	}
+	if node == nil {
 		return false, false
 	}
 

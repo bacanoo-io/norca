@@ -195,10 +195,16 @@ OUTER:
 	return c.jobReap(gcJob, eval.LeaderACL)
 }
 
+// jobReapBatchSize is the number of jobs one reap request purges. A purge is
+// more than an ID: Job.BatchDeregister writes a new evaluation for each job
+// into the same Raft entry, so the batch is sized by the evaluation, to keep
+// the entry within the 256 KiB the ID-only reap requests are sized to.
+const jobReapBatchSize = 512
+
 // jobReap contacts the leader and issues a reap on the passed jobs
 func (c *CoreScheduler) jobReap(jobs []*structs.Job, leaderACL string) error {
 	// Call to the leader to issue the reap
-	for _, req := range c.partitionJobReap(jobs, leaderACL, structs.MaxUUIDsPerWriteRequest) {
+	for _, req := range c.partitionJobReap(jobs, leaderACL, jobReapBatchSize) {
 		var resp structs.JobBatchDeregisterResponse
 		if err := c.srv.RPC("Job.BatchDeregister", req, &resp); err != nil {
 			c.logger.Error("batch job reap failed", "error", err)
