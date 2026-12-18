@@ -575,6 +575,19 @@ func mtlsLinkCAInstalledFor(linkCA *structs.MTLSLinkCA, region string) error {
 	return nil
 }
 
+// mtlsLinkBundle returns the link bundle of region from its link CA row,
+// which may be nil: the link root the region trusts, in PEM, or "" while it
+// has none. A row of another trust domain (a snapshot of another region)
+// gives none. The root of a dropped intermediate of the region stays: the
+// certificates of the peers still chain to it.
+func mtlsLinkBundle(linkCA *structs.MTLSLinkCA, region string) string {
+	trustDomain, err := linkca.TrustDomain(region)
+	if err != nil || linkCA == nil || linkCA.TrustDomain != trustDomain || strings.TrimSpace(linkCA.RootPEM) == "" {
+		return ""
+	}
+	return normalizeLinkPEM(linkCA.RootPEM)
+}
+
 // errMTLSLinkCANotInstalled is returned while the region has no installed
 // link CA intermediate.
 var errMTLSLinkCANotInstalled = errors.New("no link CA intermediate is installed")

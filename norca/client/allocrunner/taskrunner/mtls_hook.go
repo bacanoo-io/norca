@@ -846,7 +846,10 @@ func (h *mtlsHook) renewLink(now time.Time) mtlsChange {
 
 // watchRoots follows the trust bundle with blocking queries. It rewrites the
 // bundle file on every change and signals when the active CA is no longer
-// the one that signed the current certificate.
+// the one that signed the current certificate. Norca: the same query carries
+// the link bundle of the region, which it writes to link-bundle.pem of a task
+// that has a link certificate, so a new link root reaches a running task at
+// once and not only at the renewal of its link certificate.
 func (h *mtlsHook) watchRoots(ctx context.Context, rotated chan<- struct{}) {
 	backoff := mtlsRetryMin
 	for ctx.Err() == nil {
@@ -882,6 +885,11 @@ func (h *mtlsHook) watchRoots(ctx context.Context, rotated chan<- struct{}) {
 			if added, err = h.writeBundle(roots); err != nil {
 				h.logger.Error("failed to write the mTLS trust bundle", "error", err)
 			}
+			linkAdded, err := h.writeLinkBundle(roots)
+			if err != nil {
+				h.logger.Error("failed to write the mTLS link bundle", "error", err)
+			}
+			added = added || linkAdded
 			h.activeRoot = roots.ActiveRootID
 			stale = h.cert != nil && roots.ActiveRootID != "" && roots.ActiveRootID != h.cert.rootID
 			if stale {
@@ -1126,6 +1134,20 @@ func (h *mtlsHook) writeBundle(roots *structs.MTLSRootsResponse) (bool, error) {
 		return false, errors.New("the trust bundle is empty")
 	}
 	return h.replaceBundle(mtlsCAFile, []byte(b.String()))
+}
+
+// writeLinkBundle writes the link bundle of roots to link-bundle.pem of a
+// task that has a link certificate, when its contents changed, and returns
+// whether it has a root the previous file didn't have. A task without a link
+// certificate gets the file with its certificate; an empty link bundle (the
+// region has no link root, or a server without it answered) leaves the file
+// as it is. The caller holds the lock.
+func (h *mtlsHook) writeLinkBundle(roots *structs.MTLSRootsResponse) (bool, error) {
+	bundle := strings.TrimSpace(roots.LinkBundlePEM)
+	if h.link == nil || bundle == "" {
+		return false, nil
+	}
+	return h.replaceBundle(mtlsLinkCAFile, []byte(bundle+"\n"))
 }
 
 // replaceBundle writes the bundle file name when its contents changed, and

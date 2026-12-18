@@ -69,11 +69,22 @@ func (m *MTLS) Roots(args *structs.MTLSRootsRequest, reply *structs.MTLSRootsRes
 				return a.NotBefore.Compare(b.NotBefore)
 			})
 
+			// Norca: the link bundle, followed by the same query.
+			linkCA, err := store.MTLSLinkCA(ws)
+			if err != nil {
+				return err
+			}
+			reply.LinkBundlePEM = mtlsLinkBundle(linkCA, region)
+
 			index, err := store.Index(state.TableMTLSRoots)
 			if err != nil {
 				return err
 			}
-			reply.Index = max(1, index)
+			linkIndex, err := store.Index(state.TableMTLSLinkCA)
+			if err != nil {
+				return err
+			}
+			reply.Index = max(1, index, linkIndex)
 			m.srv.setQueryMeta(&reply.QueryMeta)
 			return nil
 		}}
@@ -277,7 +288,7 @@ func (m *MTLS) signLinkCertificate(snap *state.StateSnapshot, namespace, jobID s
 
 	reply.CertPEM = certPEM
 	reply.ChainPEM = certPEM + normalizeLinkPEM(linkCA.CertPEM)
-	reply.LinkBundlePEM = normalizeLinkPEM(linkCA.RootPEM)
+	reply.LinkBundlePEM = mtlsLinkBundle(linkCA, region)
 	reply.SPIFFEID = spiffeID
 	reply.NotBefore = cert.NotBefore
 	reply.NotAfter = cert.NotAfter

@@ -12,6 +12,8 @@ IMPROVEMENTS:
 
 * mtls: The certificate authorities of the native mTLS recover from a restore that kept a root key in the keyring list but lost the key on every server. `norca mtls ca rotate` replaces a workload CA whose key can't be decrypted (a prepared CA with such a key is dropped, not activated), and the clients re-issue their workload certificates. `norca mtls link-ca request -force` (`?force=true`, `api.MTLS.LinkCARequestOpts`) drops a link CA intermediate whose key the leader can't decrypt and requests a new one, which the same link root signs; the reply says when an intermediate was dropped, and the region keeps naming its link root in `norca mtls link-ca status`, so the deployer never makes a new root for it. The refusals of `norca operator root keyring remove`, and the warnings of the leader, name these commands while the keyring of the leader lacks the key.
 
+* mtls: A running task with a link certificate gets a changed link bundle (`link-bundle.pem`) at once, with the change mode of its services for a new root: the client follows the link root of the region with the blocking query of the trust bundle, instead of rewriting the file only when the task renews its link certificate. The index of `GET /v1/mtls/roots` also changes with the link CA of the region.
+
 BUG FIXES:
 
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.

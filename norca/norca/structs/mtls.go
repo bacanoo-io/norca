@@ -735,6 +735,14 @@ type MTLSRootsResponse struct {
 	// the retired ones whose certificates may still be valid.
 	Roots []*MTLSRoot
 
+	// LinkBundlePEM (Norca) is the link bundle of the region, what a task
+	// with a link certificate writes to link-bundle.pem: the link root of
+	// the region in PEM, empty while the region has none. The blocking
+	// query follows the link CA as well, so a client rewrites the file of a
+	// running task when the bundle changes, not only when the task renews
+	// its link certificate.
+	LinkBundlePEM string
+
 	QueryMeta
 }
 

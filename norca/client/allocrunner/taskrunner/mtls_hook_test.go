@@ -68,9 +68,11 @@ type fakeMTLSServer struct {
 	intentionReads    int
 
 	// link is the link CA of the region, nil until installLink; linkSigned
-	// counts the link certificates.
+	// counts the link certificates. linkBundle, when set, is the link
+	// bundle MTLS.Roots answers instead of the root of link.
 	link       *fakeLinkCA
 	linkSigned int
+	linkBundle []byte
 }
 
 // fakeLinkCA is a link root and the link intermediate of the region "global"
@@ -100,13 +102,33 @@ func newFakeLinkCA(t *testing.T) *fakeLinkCA {
 	return &fakeLinkCA{rootPEM: rootPEM, intermediatePEM: intermediatePEM, intermediate: intermediate, key: key}
 }
 
-// installLink installs a link CA, a new one each time (a new root too).
+// installLink installs a link CA, a new one each time (a new root too). Like
+// the servers, it changes the index of MTLS.Roots, which carries the link
+// bundle.
 func (f *fakeMTLSServer) installLink() *fakeLinkCA {
 	link := newFakeLinkCA(f.t)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.link = link
+	f.notifyLocked()
 	return link
+}
+
+// setLinkBundle has MTLS.Roots answer bundle as the link bundle, without a
+// new link CA: the link certificates still come from the installed one.
+func (f *fakeMTLSServer) setLinkBundle(bundle []byte) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.linkBundle = bundle
+	f.notifyLocked()
+}
+
+// notifyLocked ends the blocking queries of MTLS.Roots with a new index.
+// The caller holds f.mu.
+func (f *fakeMTLSServer) notifyLocked() {
+	f.index++
+	close(f.changed)
+	f.changed = make(chan struct{})
 }
 
 func (f *fakeMTLSServer) linkSignCount() int {
@@ -248,9 +270,7 @@ func (f *fakeMTLSServer) addCA(id string, activate bool) {
 	if activate {
 		f.active = id
 	}
-	f.index++
-	close(f.changed)
-	f.changed = make(chan struct{})
+	f.notifyLocked()
 }
 
 // prepare adds a prepared CA: in the trust bundle, not active.
@@ -293,6 +313,13 @@ func (f *fakeMTLSServer) RPC(method string, args, reply any) error {
 		for id, ca := range f.cas {
 			resp.Roots = append(resp.Roots, &structs.MTLSRoot{ID: id, Region: "global", RootCert: ca.pem, Active: id == f.active,
 				PreparedAt: f.prepared[id]})
+		}
+		resp.LinkBundlePEM = ""
+		switch {
+		case f.linkBundle != nil:
+			resp.LinkBundlePEM = string(f.linkBundle)
+		case f.link != nil:
+			resp.LinkBundlePEM = string(f.link.rootPEM)
 		}
 		return nil
 
@@ -1291,6 +1318,66 @@ func TestMTLSHook_LinkBundleChange(t *testing.T) {
 		b, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCAFile))
 		return err == nil && string(b) == string(link.rootPEM)
 	})
+}
+
+// TestMTLSHook_LinkBundleWatched checks that the link bundle reaches a
+// running task when it changes, without a new link certificate: the watch
+// of the trust bundle writes link-bundle.pem and applies the change mode for
+// a new root once, a bundle that only loses a root changes no mode, and an
+// empty link bundle leaves the file as it is. A task without a link
+// certificate gets no link bundle.
+func TestMTLSHook_LinkBundleWatched(t *testing.T) {
+	ci.Parallel(t)
+
+	// Certificates that last an hour: no renewal during the test.
+	rpc := newFakeMTLSServer(t, time.Hour)
+	link := rpc.installLink()
+	h, lc := startMTLSHook(t, rpc, &structs.ServiceMTLS{
+		Mode: structs.MTLSModeApp, Link: true, ChangeMode: structs.MTLSChangeModeRestart})
+	plain, _ := startMTLSHook(t, rpc, &structs.ServiceMTLS{Mode: structs.MTLSModeApp})
+	linkSigned := rpc.linkSignCount()
+	readLinkBundle := func() string {
+		b, err := os.ReadFile(filepath.Join(h.dir, mtlsLinkCAFile))
+		must.NoError(t, err)
+		return string(b)
+	}
+	must.Eq(t, string(link.rootPEM), readLinkBundle())
+
+	// A second root next to the first, as a root rotation prepares it.
+	next := newFakeLinkCA(t)
+	both := append(append([]byte{}, link.rootPEM...), next.rootPEM...)
+	rpc.setLinkBundle(both)
+	waitFor(t, 10*time.Second, func() bool { return readLinkBundle() == string(both) })
+	waitFor(t, 15*time.Second, func() bool {
+		restarts, _ := lc.actions()
+		return len(restarts) == 1
+	})
+	restarts, _ := lc.actions()
+	must.StrContains(t, restarts[0], "trust bundle rotated")
+
+	// The first root leaves: the file follows, no change mode.
+	rpc.setLinkBundle(next.rootPEM)
+	waitFor(t, 10*time.Second, func() bool { return readLinkBundle() == string(next.rootPEM) })
+
+	// No link bundle in the answer: the file stays.
+	rpc.setLinkBundle([]byte{})
+	h.lock.Lock()
+	idx := h.rootIdx
+	h.lock.Unlock()
+	waitFor(t, 10*time.Second, func() bool {
+		h.lock.Lock()
+		defer h.lock.Unlock()
+		return h.rootIdx > idx
+	})
+	must.Eq(t, string(next.rootPEM), readLinkBundle())
+
+	// Give a wrongly applied change mode the time of the coalesce delay
+	// and the splay.
+	time.Sleep(mtlsChangeCoalesce + mtlsChangeSplay)
+	restarts, _ = lc.actions()
+	must.Len(t, 1, restarts)
+	must.Eq(t, linkSigned, rpc.linkSignCount())
+	noLinkFiles(t, plain.dir)
 }
 
 // TestMTLSHook_LinkRemovedWhileWaiting checks that an in-place update that

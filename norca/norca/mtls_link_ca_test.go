@@ -435,6 +435,62 @@ func TestMTLSLinkCA_Events(t *testing.T) {
 	must.Eq(t, "", got.PendingCSR)
 }
 
+// mtlsRootsAfter reads MTLS.Roots with a blocking query after minIndex.
+func mtlsRootsAfter(srv *Server, minIndex uint64) (*structs.MTLSRootsResponse, error) {
+	var reply structs.MTLSRootsResponse
+	err := srv.RPC("MTLS.Roots", &structs.MTLSRootsRequest{QueryOptions: structs.QueryOptions{
+		Region: srv.Region(), MinQueryIndex: minIndex, MaxQueryTime: 5 * time.Second,
+	}}, &reply)
+	return &reply, err
+}
+
+// TestMTLSLinkCA_RootsCarryLinkBundle checks that MTLS.Roots carries the link
+// bundle of the region, the link root, and that its blocking query returns
+// when the link CA changes, so the clients rewrite link-bundle.pem of
+// running tasks. A row of another trust domain gives no link bundle.
+func TestMTLSLinkCA_RootsCarryLinkBundle(t *testing.T) {
+	ci.Parallel(t)
+	srv := newLinkCATestServer(t, nil)
+	now := time.Now()
+	root := newLinkCATestRoot(t, now)
+
+	before := mtlsRoots(t, srv)
+	must.Eq(t, "", before.LinkBundlePEM)
+
+	req, err := linkCARequest(srv, "")
+	must.NoError(t, err)
+	// A request changes the index; the bundle stays empty.
+	pending, err := mtlsRootsAfter(srv, before.Index)
+	must.NoError(t, err)
+	must.Greater(t, before.Index, pending.Index)
+	must.Eq(t, "", pending.LinkBundlePEM)
+
+	type result struct {
+		reply *structs.MTLSRootsResponse
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reply, err := mtlsRootsAfter(srv, pending.Index)
+		done <- result{reply, err}
+	}()
+	installed, err := linkCAInstall(srv, "", root.sign(t, req.CSR, "global", now), root.cert)
+	must.NoError(t, err)
+	select {
+	case res := <-done:
+		must.NoError(t, res.err)
+		got := res.reply
+		must.Eq(t, normalizeLinkPEM(string(root.cert)), got.LinkBundlePEM)
+		must.Eq(t, installed.Index, got.Index)
+		must.SliceNotEmpty(t, got.Roots)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the blocking query did not return after the install")
+	}
+
+	writeLinkCARow(t, srv, func(row *structs.MTLSLinkCA) { row.TrustDomain = "other.link" })
+	must.Eq(t, "", mtlsRoots(t, srv).LinkBundlePEM)
+}
+
 // TestMTLSLinkCA_Snapshot checks that a snapshot keeps the link CA row, with
 // its keys still encrypted.
 func TestMTLSLinkCA_Snapshot(t *testing.T) {
