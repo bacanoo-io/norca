@@ -111,7 +111,10 @@ func address(qc *QueryContext, q *Query) (string, error) {
 		label = qc.ServicePortLabel
 	}
 
-	status := qc.NetworkStatus.NetworkStatus()
+	status, err := qc.NetworkStatus.NetworkStatus().ForAddressFamily(qc.ServiceAddressFamily)
+	if err != nil {
+		return "", err
+	}
 	addr, port, err := serviceregistration.GetAddress(
 		qc.CustomAddress, // custom address
 		mode,             // check address mode

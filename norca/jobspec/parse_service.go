@@ -49,6 +49,7 @@ func parseService(o *ast.ObjectItem) (*api.Service, error) {
 		"port",
 		"check",
 		"address_mode",
+		"address_family",
 		"check_restart",
 		"connect",
 		"task",

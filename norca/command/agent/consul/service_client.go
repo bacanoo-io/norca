@@ -1035,8 +1035,12 @@ func (c *ServiceClient) serviceRegs(
 	}
 
 	// Determine the address to advertise based on the mode
+	netStatus, err := workload.NetworkStatus.ForAddressFamily(service.AddressFamily)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get address for service %q: %v", service.Name, err)
+	}
 	ip, port, err := serviceregistration.GetAddress(
-		service.Address, addrMode, service.PortLabel, workload.Networks, workload.DriverNetwork, workload.Ports, workload.NetworkStatus)
+		service.Address, addrMode, service.PortLabel, workload.Networks, workload.DriverNetwork, workload.Ports, netStatus)
 	if err != nil {
 		return nil, fmt.Errorf("unable to get address for service %q: %v", service.Name, err)
 	}
@@ -1219,9 +1223,13 @@ func (c *ServiceClient) checkRegs(
 				}
 			}
 
-			var err error
+			// a check reaches the service at the address of its family
+			netStatus, err := workload.NetworkStatus.ForAddressFamily(service.AddressFamily)
+			if err != nil {
+				return nil, fmt.Errorf("error getting address for check %q: %v", check.Name, err)
+			}
 			ip, port, err = serviceregistration.GetAddress(
-				service.Address, addrMode, portLabel, workload.Networks, workload.DriverNetwork, workload.Ports, workload.NetworkStatus)
+				service.Address, addrMode, portLabel, workload.Networks, workload.DriverNetwork, workload.Ports, netStatus)
 			if err != nil {
 				return nil, fmt.Errorf("error getting address for check %q: %v", check.Name, err)
 			}

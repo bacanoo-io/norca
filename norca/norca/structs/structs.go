@@ -11989,7 +11989,14 @@ func (s *NodeScoreMeta) Data() interface{} {
 type AllocNetworkStatus struct {
 	InterfaceName string
 	Address       string
-	DNS           *DNSConfig
+
+	// AddressIPv4 and AddressIPv6 are the first address of each family of
+	// the interface (see SetAddresses); a service selects one with its
+	// address_family.
+	AddressIPv4 string
+	AddressIPv6 string
+
+	DNS *DNSConfig
 }
 
 func (a *AllocNetworkStatus) Copy() *AllocNetworkStatus {
@@ -11999,6 +12006,8 @@ func (a *AllocNetworkStatus) Copy() *AllocNetworkStatus {
 	return &AllocNetworkStatus{
 		InterfaceName: a.InterfaceName,
 		Address:       a.Address,
+		AddressIPv4:   a.AddressIPv4,
+		AddressIPv6:   a.AddressIPv6,
 		DNS:           a.DNS.Copy(),
 	}
 }
@@ -12019,6 +12028,8 @@ func (a *AllocNetworkStatus) Equal(o *AllocNetworkStatus) bool {
 		return false
 	case a.Address != o.Address:
 		return false
+	case a.AddressIPv4 != o.AddressIPv4 || a.AddressIPv6 != o.AddressIPv6:
+		return false
 	case !a.DNS.Equal(o.DNS):
 		return false
 	}
@@ -12029,7 +12040,7 @@ func (a *AllocNetworkStatus) IsZero() bool {
 	if a == nil {
 		return true
 	}
-	if a.InterfaceName != "" || a.Address != "" {
+	if a.InterfaceName != "" || a.Address != "" || a.AddressIPv4 != "" || a.AddressIPv6 != "" {
 		return false
 	}
 	if !a.DNS.IsZero() {

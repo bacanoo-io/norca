@@ -158,7 +158,7 @@ func (c *cniNetworkConfigurator) cniToAllocNet(res *cni.Result) (*structs.AllocN
 		}
 
 		if iface.Sandbox != "" && len(iface.IPConfigs) > 0 {
-			netStatus.Address = iface.IPConfigs[0].IP.String()
+			netStatus.SetAddresses(cniIPs(iface))
 			netStatus.InterfaceName = name
 			break
 		}
@@ -172,7 +172,7 @@ func (c *cniNetworkConfigurator) cniToAllocNet(res *cni.Result) (*structs.AllocN
 			if len(iface.IPConfigs) > 0 {
 				ip := iface.IPConfigs[0].IP.String()
 				c.logger.Debug("no sandbox interface with an address found CNI result, using first available", "interface", name, "ip", ip)
-				netStatus.Address = ip
+				netStatus.SetAddresses(cniIPs(iface))
 				netStatus.InterfaceName = name
 				break
 			}
@@ -195,6 +195,17 @@ func (c *cniNetworkConfigurator) cniToAllocNet(res *cni.Result) (*structs.AllocN
 	}
 
 	return netStatus, nil
+}
+
+// cniIPs returns the addresses of an interface of a CNI result, in order.
+func cniIPs(iface *cni.Config) []string {
+	ips := make([]string, 0, len(iface.IPConfigs))
+	for _, c := range iface.IPConfigs {
+		if c != nil && c.IP != nil {
+			ips = append(ips, c.IP.String())
+		}
+	}
+	return ips
 }
 
 // confListOfPlugin turns a single plugin configuration (a .conf or .json

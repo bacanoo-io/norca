@@ -62,9 +62,14 @@ type QueryContext struct {
 	ID               structs.CheckID
 	CustomAddress    string
 	ServicePortLabel string
-	Networks         structs.Networks
-	NetworkStatus    structs.NetworkStatus
-	Ports            structs.AllocatedPorts
+
+	// ServiceAddressFamily is the address_family of the service: a check
+	// in address_mode "alloc" reaches the service at that address.
+	ServiceAddressFamily string
+
+	Networks      structs.Networks
+	NetworkStatus structs.NetworkStatus
+	Ports         structs.AllocatedPorts
 
 	Group   string
 	Task    string

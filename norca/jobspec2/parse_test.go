@@ -1116,3 +1116,26 @@ job "example" {
 	require.Nil(t, out.TaskGroups[0].RestartPolicy.Delay)
 	require.Nil(t, out.TaskGroups[0].Tasks[0].KillTimeout)
 }
+
+func TestParse_ServiceAddressFamily(t *testing.T) {
+	t.Parallel()
+
+	hcl := `
+job "example" {
+  group "web" {
+    service {
+      name           = "web"
+      port           = "8080"
+      address_mode   = "alloc"
+      address_family = "ipv6"
+    }
+    task "app" {
+      driver = "docker"
+    }
+  }
+}
+`
+	out, err := ParseWithConfig(&ParseConfig{Path: "input.hcl", Body: []byte(hcl)})
+	require.NoError(t, err)
+	require.Equal(t, "ipv6", out.TaskGroups[0].Services[0].AddressFamily)
+}

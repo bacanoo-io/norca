@@ -643,6 +643,11 @@ type Service struct {
 	// registration. AddressMode must be "auto" if Address is set.
 	Address string
 
+	// AddressFamily selects the address of the allocation network the
+	// service is registered with: "ipv4" or "ipv6". Empty keeps the first
+	// address of the network. It needs AddressMode "alloc".
+	AddressFamily string
+
 	// EnableTagOverride will disable Consul's anti-entropy mechanism for the
 	// tags of this service. External updates to the service definition via
 	// Consul will not be corrected to match the service definition set in the
@@ -793,6 +798,10 @@ func (s *Service) Validate() error {
 		}
 	default:
 		mErr.Errors = append(mErr.Errors, fmt.Errorf("Service address_mode must be %q, %q, or %q; not %q", AddressModeAuto, AddressModeHost, AddressModeDriver, s.AddressMode))
+	}
+
+	if err := s.validateAddressFamily(); err != nil {
+		mErr.Errors = append(mErr.Errors, err)
 	}
 
 	switch s.OnUpdate {
@@ -948,6 +957,7 @@ func (s *Service) Hash(allocID, taskName string, canary bool) string {
 	hashString(h, s.PortLabel)
 	hashString(h, s.AddressMode)
 	hashString(h, s.Address)
+	hashString(h, s.AddressFamily)
 	hashTags(h, s.Tags)
 	hashTags(h, s.CanaryTags)
 	hashBool(h, canary, "Canary")
@@ -1038,6 +1048,10 @@ func (s *Service) Equal(o *Service) bool {
 	}
 
 	if s.Address != o.Address {
+		return false
+	}
+
+	if s.AddressFamily != o.AddressFamily {
 		return false
 	}
 

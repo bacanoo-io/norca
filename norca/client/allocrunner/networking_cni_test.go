@@ -203,6 +203,33 @@ func TestCNI_cniToAllocNet_Invalid(t *testing.T) {
 	require.Nil(t, allocNet)
 }
 
+// TestCNI_cniToAllocNet_DualStack asserts that the network status keeps an
+// address of each family of the sandbox interface, with the first address of
+// the interface as the address of the allocation, as before.
+func TestCNI_cniToAllocNet_DualStack(t *testing.T) {
+	ci.Parallel(t)
+
+	cniResult := &cni.CNIResult{
+		Interfaces: map[string]*cni.Config{
+			"eth0": {
+				Sandbox: "/var/run/docker/netns/abc",
+				IPConfigs: []*cni.IPConfig{
+					{IP: net.ParseIP("fd00:1::5")},
+					{IP: net.IPv4(172, 26, 64, 5)},
+					{IP: net.ParseIP("fd00:1::6")},
+				},
+			},
+		},
+	}
+	c := &cniNetworkConfigurator{logger: testlog.HCLogger(t)}
+	allocNet, err := c.cniToAllocNet(cniResult)
+	must.NoError(t, err)
+	must.Eq(t, "fd00:1::5", allocNet.Address)
+	must.Eq(t, "172.26.64.5", allocNet.AddressIPv4)
+	must.Eq(t, "fd00:1::5", allocNet.AddressIPv6)
+	must.Eq(t, "eth0", allocNet.InterfaceName)
+}
+
 // TestLoadCNIConf_SinglePlugin checks that a network defined by a single
 // plugin configuration (.conf or .json) loads as a config list.
 func TestLoadCNIConf_SinglePlugin(t *testing.T) {

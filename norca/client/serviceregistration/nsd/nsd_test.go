@@ -675,6 +675,34 @@ func (mr *mockRPC) RPC(method string, _, _ interface{}) error {
 	}
 }
 
+func TestServiceRegistrationHandler_generateNomadServiceRegistration_AddressFamily(t *testing.T) {
+	ci.Parallel(t)
+
+	h := NewServiceRegistrationHandler(testlog.HCLogger(t), &ServiceRegistrationHandlerCfg{
+		Enabled: true, CheckWatcher: new(mockCheckWatcher), NodeID: "n1", Datacenter: "dc1",
+	}).(*ServiceRegistrationHandler)
+	t.Cleanup(h.Shutdown)
+	workload := mockWorkload()
+	workload.NetworkStatus = &structs.AllocNetworkStatus{
+		InterfaceName: "eth0", Address: "172.26.64.5", AddressIPv4: "172.26.64.5", AddressIPv6: "fd00:1::5",
+	}
+	svc := &structs.Service{Name: "web", AddressMode: structs.AddressModeAlloc, PortLabel: "9090"}
+
+	reg, err := h.generateNomadServiceRegistration(svc, workload)
+	must.NoError(t, err)
+	must.Eq(t, "172.26.64.5", reg.Address, must.Sprint("without a family the first address, as before"))
+
+	svc.AddressFamily = structs.ServiceAddressFamilyIPv6
+	reg, err = h.generateNomadServiceRegistration(svc, workload)
+	must.NoError(t, err)
+	must.Eq(t, "fd00:1::5", reg.Address)
+	must.Eq(t, 9090, reg.Port)
+
+	workload.NetworkStatus.AddressIPv6 = ""
+	_, err = h.generateNomadServiceRegistration(svc, workload)
+	must.ErrorContains(t, err, "no ipv6 address")
+}
+
 // TestServiceRegistrationHandler_Reassert checks that the registrations of the
 // running workloads are sent again, and those of a removed workload are not.
 func TestServiceRegistrationHandler_Reassert(t *testing.T) {

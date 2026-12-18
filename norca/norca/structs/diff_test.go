@@ -3143,6 +3143,12 @@ func TestTaskGroupDiff(t *testing.T) {
 							},
 							{
 								Type: DiffTypeNone,
+								Name: "AddressFamily",
+								Old:  "",
+								New:  "",
+							},
+							{
+								Type: DiffTypeNone,
 								Name: "AddressMode",
 								Old:  "",
 								New:  "",
@@ -6241,6 +6247,12 @@ func TestTaskDiff(t *testing.T) {
 								New:  "a.example.com",
 							},
 							{
+								Type: DiffTypeNone,
+								Name: "AddressFamily",
+								Old:  "",
+								New:  "",
+							},
+							{
 								Type: DiffTypeAdded,
 								Name: "AddressMode",
 								Old:  "",
@@ -6401,6 +6413,12 @@ func TestTaskDiff(t *testing.T) {
 							{
 								Type: DiffTypeNone,
 								Name: "Address",
+							},
+							{
+								Type: DiffTypeNone,
+								Name: "AddressFamily",
+								Old:  "",
+								New:  "",
 							},
 							{
 								Type: DiffTypeNone,
@@ -6932,6 +6950,12 @@ func TestTaskDiff(t *testing.T) {
 							{
 								Type: DiffTypeNone,
 								Name: "Address",
+								Old:  "",
+								New:  "",
+							},
+							{
+								Type: DiffTypeNone,
+								Name: "AddressFamily",
 								Old:  "",
 								New:  "",
 							},
@@ -8331,6 +8355,12 @@ func TestServicesDiff(t *testing.T) {
 							New:  "b.example.com",
 						},
 						{
+							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
+						},
+						{
 							Type: DiffTypeEdited,
 							Name: "AddressMode",
 							Old:  "host",
@@ -8430,6 +8460,12 @@ func TestServicesDiff(t *testing.T) {
 						},
 						{
 							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
+						},
+						{
+							Type: DiffTypeNone,
 							Name: "AddressMode",
 						},
 						{
@@ -8494,6 +8530,12 @@ func TestServicesDiff(t *testing.T) {
 						{
 							Type: DiffTypeNone,
 							Name: "Address",
+						},
+						{
+							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
 						},
 						{
 							Type: DiffTypeNone,
@@ -8565,6 +8607,12 @@ func TestServicesDiff(t *testing.T) {
 						{
 							Type: DiffTypeNone,
 							Name: "Address",
+						},
+						{
+							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
 						},
 						{
 							Type: DiffTypeNone,
@@ -8642,6 +8690,12 @@ func TestServicesDiff(t *testing.T) {
 						{
 							Type: DiffTypeNone,
 							Name: "Address",
+						},
+						{
+							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
 						},
 						{
 							Type: DiffTypeNone,
@@ -8729,6 +8783,12 @@ func TestServicesDiff(t *testing.T) {
 						{
 							Type: DiffTypeNone,
 							Name: "Address",
+						},
+						{
+							Type: DiffTypeNone,
+							Name: "AddressFamily",
+							Old:  "",
+							New:  "",
 						},
 						{
 							Type: DiffTypeNone,

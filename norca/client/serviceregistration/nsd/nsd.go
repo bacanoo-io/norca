@@ -440,9 +440,13 @@ func (s *ServiceRegistrationHandler) generateNomadServiceRegistration(
 	if serviceSpec.MTLS.IsSidecar() {
 		portLabel = structs.MTLSProxyPortLabel(serviceSpec.Name)
 	}
+	netStatus, err := workload.NetworkStatus.ForAddressFamily(serviceSpec.AddressFamily)
+	if err != nil {
+		return nil, fmt.Errorf("unable to get address for service %q: %v", serviceSpec.Name, err)
+	}
 	ip, port, err := serviceregistration.GetAddress(
 		serviceSpec.Address, addrMode, portLabel, workload.Networks,
-		workload.DriverNetwork, workload.Ports, workload.NetworkStatus)
+		workload.DriverNetwork, workload.Ports, netStatus)
 	if err != nil {
 		return nil, fmt.Errorf("unable to get address for service %q: %v", serviceSpec.Name, err)
 	}

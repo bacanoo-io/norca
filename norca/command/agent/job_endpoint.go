@@ -1493,6 +1493,7 @@ func ApiServicesToStructs(in []*api.Service, group bool) []*structs.Service {
 			EnableTagOverride: s.EnableTagOverride,
 			AddressMode:       s.AddressMode,
 			Address:           s.Address,
+			AddressFamily:     s.AddressFamily,
 			Meta:              apiServiceMeta(s),
 			CanaryMeta:        maps.Clone(s.CanaryMeta),
 			TaggedAddresses:   maps.Clone(s.TaggedAddresses),
