@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 
@@ -96,21 +97,36 @@ type VarUI interface {
 	Colorize() *colorstring.Colorize
 }
 
+// variableMetaRows returns the key|value rows printed above the items of a
+// variable. Each time row takes its own timestamp of the variable; the modify
+// time is left out while it equals the create time.
+func variableMetaRows(sv *api.Variable) []string {
+	rows := []string{
+		"Namespace|" + sv.Namespace,
+		"Path|" + sv.Path,
+	}
+	stamps := []struct {
+		label string
+		nano  int64
+		shown bool
+	}{
+		{label: "Create Time", nano: sv.CreateTime, shown: true},
+		{label: "Modify Time", nano: sv.ModifyTime, shown: sv.ModifyTime != sv.CreateTime},
+	}
+	for _, s := range stamps {
+		if s.shown {
+			rows = append(rows, s.label+"|"+formatUnixNanoTime(s.nano))
+		}
+	}
+	return append(rows, "Check Index|"+strconv.FormatUint(sv.ModifyIndex, 10))
+}
+
 // renderSVAsUiTable prints a variable as a table. It needs access to the
 // command to get access to colorize and the UI itself. Commands that call it
 // need to implement the VarUI interface.
 func renderSVAsUiTable(sv *api.Variable, c VarUI) {
-	meta := []string{
-		fmt.Sprintf("Namespace|%s", sv.Namespace),
-		fmt.Sprintf("Path|%s", sv.Path),
-		fmt.Sprintf("Create Time|%v", formatUnixNanoTime(sv.CreateTime)),
-	}
-	if sv.CreateTime != sv.ModifyTime {
-		meta = append(meta, fmt.Sprintf("Modify Time|%v", formatUnixNanoTime(sv.ModifyTime)))
-	}
-	meta = append(meta, fmt.Sprintf("Check Index|%v", sv.ModifyIndex))
 	ui := c.GetConcurrentUI()
-	ui.Output(formatKV(meta))
+	ui.Output(formatKV(variableMetaRows(sv)))
 	ui.Output(c.Colorize().Color("\n[bold]Items[reset]"))
 	items := make([]string, 0, len(sv.Items))
 
@@ -242,9 +258,8 @@ func (b *KVBuilder) add(raw string) error {
 			}
 
 			value = string(contents)
-		} else if strings.HasPrefix(value, `\@`) {
-			// An escaped leading @: the value starts with a literal @.
-			value = value[1:]
+		} else if literal, ok := cutEscapedAt(value); ok {
+			value = literal
 		} else if value == "-" {
 			if b.Stdin == nil {
 				return fmt.Errorf("stdin is not supported")
@@ -276,6 +291,21 @@ func (b *KVBuilder) add(raw string) error {
 
 	b.result[key] = value
 	return nil
+}
+
+// escapedAtMarker is the escape that keeps a leading @ of an item value from
+// being read as a file reference.
+const escapedAtMarker = `\@`
+
+// cutEscapedAt reports whether value starts with the escaped @ marker and, if
+// so, returns the value with the backslash dropped. Any other value, a lone
+// backslash included, is not an escape.
+func cutEscapedAt(value string) (string, bool) {
+	rest, found := strings.CutPrefix(value, escapedAtMarker)
+	if !found {
+		return value, false
+	}
+	return "@" + rest, true
 }
 
 func (b *KVBuilder) addReader(r io.Reader) error {

@@ -4,60 +4,95 @@
 package command
 
 import (
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/mitchellh/cli"
-	"github.com/mitchellh/colorstring"
 	"github.com/shoenig/test/must"
 )
 
-type testVarUI struct{ ui *cli.MockUi }
-
-func (u testVarUI) GetConcurrentUI() cli.ConcurrentUi { return cli.ConcurrentUi{Ui: u.ui} }
-func (u testVarUI) Colorize() *colorstring.Colorize {
-	return &colorstring.Colorize{Colors: colorstring.DefaultColors, Disable: true}
-}
-
-// TestVar_renderSVAsUiTable_Times asserts that the create time row shows the
-// create time and the modify time row the modify time.
-func TestVar_renderSVAsUiTable_Times(t *testing.T) {
+// TestVar_variableMetaRows covers the rows above the items: each time row
+// shows its own timestamp, and the modify time row only when it differs.
+func TestVar_variableMetaRows(t *testing.T) {
 	ci.Parallel(t)
 
-	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	modified := created.Add(48 * time.Hour)
-	sv := testVariable()
-	sv.CreateTime = created.UnixNano()
-	sv.ModifyTime = modified.UnixNano()
+	created := time.Date(2026, 3, 14, 9, 26, 53, 0, time.UTC).UnixNano()
+	later := time.Date(2026, 3, 16, 9, 26, 53, 0, time.UTC).UnixNano()
 
-	ui := cli.NewMockUi()
-	renderSVAsUiTable(sv, testVarUI{ui: ui})
-	out := ui.OutputWriter.String()
-
-	var createLine, modifyLine string
-	for _, line := range strings.Split(out, "\n") {
-		switch {
-		case strings.HasPrefix(line, "Create Time"):
-			createLine = line
-		case strings.HasPrefix(line, "Modify Time"):
-			modifyLine = line
-		}
+	cases := []struct {
+		name   string
+		create int64
+		modify int64
+		want   []string
+	}{
+		{
+			name:   "never modified",
+			create: created,
+			modify: created,
+			want: []string{
+				"Namespace|prod",
+				"Path|app/db",
+				"Create Time|" + formatUnixNanoTime(created),
+				"Check Index|42",
+			},
+		},
+		{
+			name:   "modified later",
+			create: created,
+			modify: later,
+			want: []string{
+				"Namespace|prod",
+				"Path|app/db",
+				"Create Time|" + formatUnixNanoTime(created),
+				"Modify Time|" + formatUnixNanoTime(later),
+				"Check Index|42",
+			},
+		},
 	}
-	must.StrContains(t, createLine, formatUnixNanoTime(sv.CreateTime))
-	must.StrContains(t, modifyLine, formatUnixNanoTime(sv.ModifyTime))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sv := &api.Variable{
+				Namespace:   "prod",
+				Path:        "app/db",
+				CreateTime:  tc.create,
+				ModifyTime:  tc.modify,
+				ModifyIndex: 42,
+			}
+			must.Eq(t, tc.want, variableMetaRows(sv))
+		})
+	}
 }
 
-// TestVar_KVBuilder_Backslash asserts that a value of a lone backslash is
-// taken as is, and that a backslash only escapes a leading @.
-func TestVar_KVBuilder_Backslash(t *testing.T) {
+// TestVar_cutEscapedAt covers the escape of a leading @ in an item value.
+func TestVar_cutEscapedAt(t *testing.T) {
 	ci.Parallel(t)
 
+	cases := []struct {
+		in     string
+		want   string
+		escape bool
+	}{
+		{in: `\@home`, want: "@home", escape: true},
+		{in: `\@`, want: "@", escape: true},
+		{in: `\`, want: `\`},
+		{in: `\x`, want: `\x`},
+		{in: `@home`, want: "@home"},
+		{in: "", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.in, func(t *testing.T) {
+			got, escape := cutEscapedAt(tc.in)
+			must.Eq(t, tc.want, got)
+			must.Eq(t, tc.escape, escape)
+		})
+	}
+
+	// Through the builder: a lone backslash stays a value, an escaped @ is
+	// not read as a file.
 	b := &KVBuilder{}
-	must.NoError(t, b.Add(`a=\`, `b=\@file`, `c=\x`))
-	m := b.Map()
-	must.Eq(t, `\`, m["a"].(string))
-	must.Eq(t, "@file", m["b"].(string))
-	must.Eq(t, `\x`, m["c"].(string))
+	must.NoError(t, b.Add(`plain=\`, `mail=\@ops`))
+	items := b.Map()
+	must.Eq(t, `\`, items["plain"].(string))
+	must.Eq(t, "@ops", items["mail"].(string))
 }
