@@ -303,13 +303,43 @@ func (tm *TaskTemplateManager) run() {
 		tm.onTemplateRendered(make(map[string]time.Time, len(tm.config.Templates)), time.Time{})
 	}
 
-	// If all our templates are change mode no-op, then we can exit here
+	// handle all subsequent render events and runner errors.
+	tm.handleAfterFirstRender(time.Now())
+}
+
+// handleAfterFirstRender handles the renders and the errors of the runner
+// once all templates have been rendered, until the manager shuts down.
+//
+// (Norca) When all templates are change mode no-op, a render needs no
+// handling, but the runner keeps watching their sources: a fatal error of
+// it, such as a source that stays unreachable, fails the task as it does for
+// other templates. Else the task would run on with templates that are no
+// longer kept up to date.
+func (tm *TaskTemplateManager) handleAfterFirstRender(allRenderedTime time.Time) {
 	if tm.allTemplatesNoop() {
+		tm.handleRunnerErrors()
 		return
 	}
+	tm.handleTemplateRerenders(allRenderedTime)
+}
 
-	// handle all subsequent render events.
-	tm.handleTemplateRerenders(time.Now())
+// handleRunnerErrors fails the task on a fatal error of the runner, until the
+// manager shuts down (Norca).
+func (tm *TaskTemplateManager) handleRunnerErrors() {
+	for {
+		select {
+		case <-tm.shutdownCh:
+			return
+		case err, ok := <-tm.runner.ErrCh:
+			if !ok {
+				return
+			}
+			tm.config.Lifecycle.Kill(context.Background(),
+				structs.NewTaskEvent(structs.TaskKilling).
+					SetFailsTask().
+					SetDisplayMessage(fmt.Sprintf("Template failed: %v", err)))
+		}
+	}
 }
 
 // handleFirstRender blocks till all templates have been rendered. It reports
