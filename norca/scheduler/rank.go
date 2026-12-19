@@ -163,6 +163,26 @@ type BinPackIterator struct {
 	scoreFit               func(*structs.Node, *structs.ComparableResources) float64
 }
 
+// deviceAllocatorAfterPreemption returns a device allocator of node for a
+// task group that preempted allocations to get devices (Norca). It counts the
+// devices of the allocations left in proposed, the devices offered to the
+// tasks of the group already in total, and the devices offered to the current
+// task, so a later request of the group gets none of them again.
+func deviceAllocatorAfterPreemption(ctx Context, node *structs.Node, proposed []*structs.Allocation,
+	total *structs.AllocatedResources, offered []*structs.AllocatedDeviceResource) *deviceAllocator {
+	devAllocator := newDeviceAllocator(ctx, node)
+	devAllocator.AddAllocs(proposed)
+	for _, tr := range total.Tasks {
+		for _, device := range tr.Devices {
+			devAllocator.AddReserved(device)
+		}
+	}
+	for _, device := range offered {
+		devAllocator.AddReserved(device)
+	}
+	return devAllocator
+}
+
 // NewBinPackIterator returns a BinPackIterator which tries to fit tasks
 // potentially evicting other tasks based on a given priority.
 func NewBinPackIterator(ctx Context, source RankIterator, evict bool, priority int) *BinPackIterator {
@@ -443,9 +463,12 @@ OUTER:
 					// First subtract out preempted allocations
 					proposed = structs.RemoveAllocs(proposed, allocsToPreempt)
 
-					// Reset the device allocator with new set of proposed allocs
-					devAllocator := newDeviceAllocator(iter.ctx, option.Node)
-					devAllocator.AddAllocs(proposed)
+					// Reset the device allocator with new set of proposed
+					// allocs. (Norca) It replaces the allocator of the
+					// node for the rest of the group, and keeps the
+					// devices offered so far.
+					devAllocator = deviceAllocatorAfterPreemption(iter.ctx, option.Node,
+						proposed, total, taskResources.Devices)
 
 					// Try offer again
 					offers, sumAffinities, err = devAllocator.AssignDevices(req)
