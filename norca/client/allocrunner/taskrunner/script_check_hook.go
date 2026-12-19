@@ -33,6 +33,10 @@ type scriptCheckHookConfig struct {
 	consul       serviceregistration.Handler
 	logger       log.Logger
 	shutdownWait time.Duration
+
+	// groupEnv returns the environment the group service hook interpolates
+	// the group services of alloc with (Norca, groupServiceEnv).
+	groupEnv func(alloc *structs.Allocation) *taskenv.TaskEnv
 }
 
 // scriptCheckHook implements a task runner hook for running script
@@ -45,6 +49,7 @@ type scriptCheckHook struct {
 	logger          log.Logger
 	shutdownWait    time.Duration // max time to wait for scripts to shutdown
 	shutdownCh      chan struct{} // closed when all scripts should shutdown
+	groupEnv        func(alloc *structs.Allocation) *taskenv.TaskEnv
 
 	// The following fields can be changed by Update()
 	driverExec tinterfaces.ScriptExecutor
@@ -68,6 +73,7 @@ func newScriptCheckHook(c scriptCheckHookConfig) *scriptCheckHook {
 		consulNamespace: c.alloc.Job.LookupTaskGroup(c.alloc.TaskGroup).Consul.GetNamespace(),
 		alloc:           c.alloc,
 		task:            c.task,
+		groupEnv:        c.groupEnv,
 		scripts:         make(map[string]*scriptCheck),
 		runningScripts:  make(map[string]*taskletHandle),
 		shutdownWait:    defaultShutdownWait,
@@ -215,10 +221,16 @@ func (h *scriptCheckHook) newScriptChecks() map[string]*scriptCheck {
 	// The script check is associated with a group task if the service.task or
 	// service.check.task matches the task name. The service.check.task takes
 	// precedence.
+	//
+	// (Norca) The script runs in the task's environment, but the group
+	// service hook registered the service and its check with the group's
+	// environment: their IDs come from that interpolation.
 	tg := h.alloc.Job.LookupTaskGroup(h.alloc.TaskGroup)
 	interpolatedGroupServices := taskenv.InterpolateServices(h.taskEnv, tg.Services)
-	for _, service := range interpolatedGroupServices {
-		for _, check := range service.Checks {
+	registeredGroupServices := taskenv.InterpolateServices(h.groupServiceEnv(), tg.Services)
+	for i, service := range interpolatedGroupServices {
+		registered := registeredGroupServices[i]
+		for j, check := range service.Checks {
 			if check.Type != structs.ServiceCheckScript {
 				continue
 			}
@@ -227,12 +239,13 @@ func (h *scriptCheckHook) newScriptChecks() map[string]*scriptCheck {
 			}
 			groupTaskName := "group-" + tg.Name
 			serviceID := serviceregistration.MakeAllocServiceID(
-				h.alloc.ID, groupTaskName, service)
+				h.alloc.ID, groupTaskName, registered)
 			sc := newScriptCheck(&scriptCheckConfig{
 				consulNamespace: h.consulNamespace,
 				allocID:         h.alloc.ID,
 				taskName:        groupTaskName,
 				check:           check,
+				registeredCheck: registered.Checks[j],
 				serviceID:       serviceID,
 				ttlUpdater:      h.consul,
 				driverExec:      h.driverExec,
@@ -247,6 +260,16 @@ func (h *scriptCheckHook) newScriptChecks() map[string]*scriptCheck {
 		}
 	}
 	return scriptChecks
+}
+
+// groupServiceEnv returns the environment of the group services (Norca): the
+// one the group service hook registers them with. Without a groupEnv it is
+// the task's environment.
+func (h *scriptCheckHook) groupServiceEnv() *taskenv.TaskEnv {
+	if h.groupEnv == nil || h.taskEnv == nil {
+		return h.taskEnv
+	}
+	return h.groupEnv(h.alloc)
 }
 
 // associated returns true if the script check is associated with the task. This
@@ -293,6 +316,10 @@ type scriptCheckConfig struct {
 	logger          log.Logger
 	shutdownCh      chan struct{}
 	isGroup         bool
+
+	// registeredCheck is the check of a group service as the group service
+	// hook registered it (Norca); the ID of the check comes from it.
+	registeredCheck *structs.ServiceCheck
 }
 
 // newScriptCheck constructs a scriptCheck. we're only going to
@@ -331,7 +358,11 @@ func newScriptCheck(config *scriptCheckConfig) *scriptCheck {
 		// at creation, so their checks get registered before the
 		// check can be interpolated here. if we don't use the
 		// original checkID, they can't be updated.
-		sc.id = agentconsul.MakeCheckID(config.serviceID, orig)
+		registered := orig
+		if config.registeredCheck != nil {
+			registered = config.registeredCheck
+		}
+		sc.id = agentconsul.MakeCheckID(config.serviceID, registered)
 	} else {
 		sc.id = agentconsul.MakeCheckID(config.serviceID, sc.check)
 	}

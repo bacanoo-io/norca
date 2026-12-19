@@ -13,6 +13,7 @@ import (
 	"github.com/LK4D4/joincontext"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/interfaces"
 	"github.com/bacanoo-io/norca/norca/client/allocrunner/taskrunner/state"
+	"github.com/bacanoo-io/norca/norca/client/taskenv"
 	"github.com/bacanoo-io/norca/norca/helper/telemetry"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
@@ -244,10 +245,11 @@ func (tr *TaskRunner) initHooks() {
 	// initial registration may be updated to include script checks, which must
 	// be handled with this hook.
 	tr.runnerHooks = append(tr.runnerHooks, newScriptCheckHook(scriptCheckHookConfig{
-		alloc:  tr.Alloc(),
-		task:   tr.Task(),
-		consul: tr.consulServiceClient,
-		logger: hookLogger,
+		alloc:    tr.Alloc(),
+		task:     tr.Task(),
+		consul:   tr.consulServiceClient,
+		logger:   hookLogger,
+		groupEnv: tr.groupServiceEnv,
 	}))
 
 	// If this task driver has remote capabilities, add the remote task
@@ -255,6 +257,17 @@ func (tr *TaskRunner) initHooks() {
 	if tr.driverCapabilities.RemoteTasks {
 		tr.runnerHooks = append(tr.runnerHooks, newRemoteTaskHook(tr, hookLogger))
 	}
+}
+
+// groupServiceEnv returns the environment the alloc runner's group service
+// hook interpolates the group services of alloc with (Norca): built for the
+// group, not for a task, on the alloc directory.
+func (tr *TaskRunner) groupServiceEnv(alloc *structs.Allocation) *taskenv.TaskEnv {
+	b := taskenv.NewBuilder(tr.clientConfig.Node, alloc, nil, tr.clientConfig.Region)
+	if tr.taskDir != nil {
+		b.SetAllocDir(tr.taskDir.AllocDir)
+	}
+	return b.Build()
 }
 
 func (tr *TaskRunner) emitHookError(err error, hookName string) {
