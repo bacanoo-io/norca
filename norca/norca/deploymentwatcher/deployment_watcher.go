@@ -309,16 +309,7 @@ func (w *deploymentWatcher) autoPromoteDeployment(allocs []*structs.AllocListStu
 			return nil
 		}
 
-		healthyCanaries := 0
-		// Find the health status of each canary
-		for _, c := range dstate.PlacedCanaries {
-			for _, a := range allocs {
-				if c == a.ID && a.DeploymentStatus.IsHealthy() {
-					healthyCanaries += 1
-				}
-			}
-		}
-		if healthyCanaries != dstate.DesiredCanaries {
+		if healthyLiveCanaries(dstate, allocs) < dstate.DesiredCanaries {
 			return nil
 		}
 	}
@@ -329,6 +320,30 @@ func (w *deploymentWatcher) autoPromoteDeployment(allocs []*structs.AllocListStu
 		Eval:                     w.getEval(),
 	})
 	return err
+}
+
+// healthyLiveCanaries counts the placed canaries of a group that are healthy
+// and not terminal (Norca). A canary on a drained node is stopped and a new
+// canary replaces it: both stay in PlacedCanaries, and the stopped one keeps
+// its health. The promotion itself counts only live canaries, so the check
+// before it does the same.
+func healthyLiveCanaries(dstate *structs.DeploymentState, allocs []*structs.AllocListStub) int {
+	placed := make(map[string]struct{}, len(dstate.PlacedCanaries))
+	for _, id := range dstate.PlacedCanaries {
+		placed[id] = struct{}{}
+	}
+	healthy := 0
+	for _, a := range allocs {
+		if _, ok := placed[a.ID]; !ok || !a.DeploymentStatus.IsHealthy() {
+			continue
+		}
+		status := structs.Allocation{DesiredStatus: a.DesiredStatus, ClientStatus: a.ClientStatus}
+		if status.TerminalStatus() {
+			continue
+		}
+		healthy++
+	}
+	return healthy
 }
 
 func (w *deploymentWatcher) PauseDeployment(
