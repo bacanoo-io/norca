@@ -514,37 +514,9 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 	for _, port := range ask.ReservedPorts {
 		reservedIdx[port.HostNetwork] = append(reservedIdx[port.HostNetwork], port)
 
-		// allocPort is set in the inner for loop if a port mapping can be created
-		// if allocPort is still nil after the loop, the port wasn't available for reservation
-		var allocPort *AllocatedPortMapping
-		var addrErr error
-		for _, addr := range idx.HostNetworks[port.HostNetwork] {
-			used := idx.getUsedPortsFor(addr.Address)
-			// Guard against invalid port
-			if port.Value < 0 || port.Value >= MaxValidPort {
-				return nil, fmt.Errorf("invalid port %d (out of range)", port.Value)
-			}
-
-			// Check if in use
-			if used != nil && used.Check(uint(port.Value)) {
-				return nil, fmt.Errorf("reserved port collision %s=%d", port.Label, port.Value)
-			}
-
-			allocPort = &AllocatedPortMapping{
-				Label:  port.Label,
-				Value:  port.Value,
-				To:     port.To,
-				HostIP: addr.Address,
-			}
-			break
-		}
-
-		if allocPort == nil {
-			if addrErr != nil {
-				return nil, addrErr
-			}
-
-			return nil, fmt.Errorf("no addresses available for %s network", port.HostNetwork)
+		allocPort, err := idx.reservedPortMapping(port)
+		if err != nil {
+			return nil, err
 		}
 
 		offer = append(offer, *allocPort)
@@ -597,6 +569,32 @@ func (idx *NetworkIndex) AssignPorts(ask *NetworkResource) (AllocatedPorts, erro
 	}
 
 	return offer, nil
+}
+
+// reservedPortMapping maps a reserved port of an ask to the first address of
+// its host network where the port is free (Norca). A host network may have
+// several addresses, and a port in use on one of them can still be taken on
+// another. The port collides only when it is in use on all of them.
+func (idx *NetworkIndex) reservedPortMapping(port Port) (*AllocatedPortMapping, error) {
+	addrs := idx.HostNetworks[port.HostNetwork]
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no addresses available for %s network", port.HostNetwork)
+	}
+	if port.Value < 0 || port.Value >= MaxValidPort {
+		return nil, fmt.Errorf("invalid port %d (out of range)", port.Value)
+	}
+	for _, addr := range addrs {
+		if used := idx.getUsedPortsFor(addr.Address); used != nil && used.Check(uint(port.Value)) {
+			continue
+		}
+		return &AllocatedPortMapping{
+			Label:  port.Label,
+			Value:  port.Value,
+			To:     port.To,
+			HostIP: addr.Address,
+		}, nil
+	}
+	return nil, fmt.Errorf("reserved port collision %s=%d", port.Label, port.Value)
 }
 
 // AssignTaskNetwork is used to offer network resources given a
