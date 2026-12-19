@@ -8,6 +8,10 @@ BREAKING CHANGES:
 
 * client: A template whose Consul, Vault or Norca source stays unreachable now fails the task after about five minutes, instead of waiting forever. Without `consul_retry`, `vault_retry` or `nomad_retry` in the `template` block of the client, the template runner tries 12 times, waiting from 250ms up to 1 minute between tries, and then fails the task: the task is not restarted, and the allocation follows the reschedule policy of its group. To keep waiting, set the retry block of the source with unlimited attempts, for example `consul_retry { attempts = 0 }`.
 
+* client: When a client restarts and the network namespace of a group (any network mode but `host`) is gone, the client now releases the network configuration of the lost namespace, creates a new one and restarts the tasks it reattached to, so that they run in it. The task event says `network namespace was recreated`; the restart does not count against the restart policy. A task that cannot be restarted fails, and the allocation is rescheduled. Before, the setup of the new namespace failed with a duplicate address of the alloc and the allocation failed.
+
+* client: A task whose templates all have `change_mode = "noop"` now fails when the template runner stops with an error after the first render, as with other change modes. Before, the task ran on and its templates were no longer updated.
+
 * csi: The staging and publish paths of a CSI volume on a client have the namespace of the volume in them (`<namespace>/<volume ID>`). Two volumes of the same ID in two namespaces no longer share a path or a usage count on one client. Volumes that were mounted before the upgrade are not found at their new paths: drain the node before the upgrade.
 
 * docker: A task with `ipc_mode`, `pid_mode`, `uts_mode` or `userns_mode` set to `host` is refused unless the docker plugin has `allow_privileged = true`.
@@ -237,6 +241,30 @@ BUG FIXES:
 * ui: A token that names a deleted policy keeps the actions its other policies allow: the UI skips the deleted policy as the server does, instead of hiding every action.
 
 * backup: After a full restore or an operator snapshot restore, the clients of the cluster converge to the restored state: the leader reconciles them in one Raft entry above the indexes they saw. Allocations not in the restored state are stopped, restored allocations their clients stopped since the snapshot are replaced, the client-reported status of the running ones is kept, the service registrations of the allocations that no longer run are removed, and the blocking reads of the restored Variables return. A new leader applies the reconcile when the leadership changes during the restore. After `operator backup restore-bootstrap` into a new cluster, the clients that survived the loss of the old servers resync by themselves (see the `client.auto_resync` entry under FEATURES); `norca node status` shows the open resync mark of such a node.
+
+* scheduler: A failed allocation whose replacement finds no node is no longer stopped. The replacement placed later keeps the reschedule tracker, so the attempts of the reschedule policy are counted.
+
+* scheduler: When a client reconnects and the replacement of its allocation failed and was replaced in turn, the reconnecting allocation is compared with the running replacement, and the one with the worse score is stopped.
+
+* scheduler: A system or sysbatch group that runs on the nodes its constraints allow is no longer reported as failed to place for the nodes the constraints filter out.
+
+* scheduler: The tasks of a group that preempt allocations for devices get distinct device instances.
+
+* scheduler: An evaluation whose plans the servers refused until it ran out of tries no longer names a deployment that was never saved.
+
+* networking: A static port of a host network with several addresses can be taken on another address when it is in use on the first one.
+
+* server: At shutdown the server waits for its scheduling workers, so a worker can nack the evaluation it holds before raft and the server connections close. The new server option `worker_shutdown_timeout` sets how long it waits (default `30s`; `0` does not wait).
+
+* deployments: Auto promotion counts only canaries that are running. A deployment whose canary was stopped by a drain promotes when the new canary is healthy, and not before.
+
+* services: The checks of Norca services keep their interpolated values after an in-place update of the allocation.
+
+* services: The checks of task-level services are interpolated with the values of their task, as the services are, not with those of the group.
+
+* checks: A script check of a group service whose name or check name uses values of the task heartbeats the check that is registered in Consul.
+
+* plugins: A plugin client the agent does not use is killed: a plugin whose configuration is refused, a reattached plugin without a common API version, and a plugin found exited. Before, such clients kept their connections and file descriptors.
 
 REMOVED:
 
