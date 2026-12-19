@@ -101,7 +101,11 @@ type checksHook struct {
 	shim    checkstore.Shim
 	checker checks.Checker
 	allocID string
-	taskEnv *taskenv.TaskEnv
+
+	// newEnvBuilder returns a builder of the group's environment; the
+	// services are interpolated with the environment of their workload
+	// (Norca, workloadEnv).
+	newEnvBuilder func() *taskenv.Builder
 
 	// fields that get re-initialized on allocation update
 	lock      sync.RWMutex
@@ -119,16 +123,16 @@ func newChecksHook(
 	alloc *structs.Allocation,
 	shim checkstore.Shim,
 	network structs.NetworkStatus,
-	taskEnv *taskenv.TaskEnv,
+	newEnvBuilder func() *taskenv.Builder,
 ) *checksHook {
 	h := &checksHook{
-		logger:  logger.Named(checksHookName),
-		allocID: alloc.ID,
-		alloc:   alloc,
-		shim:    shim,
-		network: network,
-		checker: checks.New(logger),
-		taskEnv: taskEnv,
+		logger:        logger.Named(checksHookName),
+		allocID:       alloc.ID,
+		alloc:         alloc,
+		shim:          shim,
+		network:       network,
+		checker:       checks.New(logger),
+		newEnvBuilder: newEnvBuilder,
 	}
 	h.initialize(alloc)
 	return h
@@ -229,6 +233,25 @@ func (h *checksHook) observe(alloc *structs.Allocation, services []checkedServic
 	}
 }
 
+// workloadEnvs returns the environment of each workload of alloc, built on
+// first use (Norca): the group's for group services, the task's for task
+// services, as the hooks that register the services interpolate them.
+func (h *checksHook) workloadEnvs(alloc *structs.Allocation) func(workload string) *taskenv.TaskEnv {
+	envs := make(map[string]*taskenv.TaskEnv)
+	return func(workload string) *taskenv.TaskEnv {
+		if env, ok := envs[workload]; ok {
+			return env
+		}
+		var task *structs.Task
+		if workload != groupWorkload {
+			task = alloc.LookupTask(workload)
+		}
+		env := h.newEnvBuilder().UpdateTask(alloc, task).Build()
+		envs[workload] = env
+		return env
+	}
+}
+
 func (h *checksHook) Name() string {
 	return checksHookName
 }
@@ -242,7 +265,7 @@ func (h *checksHook) Prerun() error {
 		return nil
 	}
 
-	interpolatedServices := interpolateCheckedServices(h.taskEnv, clientCheckedServices(group))
+	interpolatedServices := interpolateCheckedServices(h.workloadEnvs(h.alloc), clientCheckedServices(group))
 
 	// create and start observers of nomad service checks in alloc, and of
 	// the liveness checks of consul services
@@ -261,8 +284,9 @@ func (h *checksHook) Update(request *interfaces.RunnerUpdateRequest) error {
 	}
 
 	// get all group and task level services using nomad provider, and the
-	// liveness checks of those using consul
-	services := clientCheckedServices(group)
+	// liveness checks of those using consul, interpolated as in Prerun
+	// (Norca): the IDs of their checks depend on the interpolated values
+	services := interpolateCheckedServices(h.workloadEnvs(request.Alloc), clientCheckedServices(group))
 
 	// create a set of the updated set of checks
 	next := make([]structs.CheckID, 0, len(h.observers))

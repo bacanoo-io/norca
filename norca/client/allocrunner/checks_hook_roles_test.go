@@ -90,9 +90,11 @@ func TestCheckHook_Roles_StartupGate(t *testing.T) {
 
 	shim := makeCheckStore(logger)
 	alloc := allocWithRoleChecks(addr, port, structs.ServiceProviderNomad)
-	envBuilder := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region)
+	newEnvBuilder := func() *taskenv.Builder {
+		return taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region)
+	}
 
-	h := newChecksHook(logger, alloc, shim, mock.NewNetworkStatus(addr), envBuilder.Build())
+	h := newChecksHook(logger, alloc, shim, mock.NewNetworkStatus(addr), newEnvBuilder)
 	must.NoError(t, h.Prerun())
 	defer h.PreKill()
 
@@ -174,9 +176,11 @@ func TestCheckHook_Roles_ConsulLiveness(t *testing.T) {
 
 	shim := makeCheckStore(logger)
 	alloc := allocWithRoleChecks(addr, port, structs.ServiceProviderConsul)
-	envBuilder := taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region)
+	newEnvBuilder := func() *taskenv.Builder {
+		return taskenv.NewBuilder(mock.Node(), alloc, nil, alloc.Job.Region)
+	}
 
-	h := newChecksHook(logger, alloc, shim, mock.NewNetworkStatus(addr), envBuilder.Build())
+	h := newChecksHook(logger, alloc, shim, mock.NewNetworkStatus(addr), newEnvBuilder)
 	must.NoError(t, h.Prerun())
 	defer h.PreKill()
 

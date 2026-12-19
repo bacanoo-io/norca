@@ -55,11 +55,12 @@ func clientCheckedServices(group *structs.TaskGroup) []checkedService {
 	return result
 }
 
-// interpolateCheckedServices interpolates the services with env.
-func interpolateCheckedServices(env *taskenv.TaskEnv, services []checkedService) []checkedService {
+// interpolateCheckedServices interpolates each service with the environment
+// envFor returns for its workload.
+func interpolateCheckedServices(envFor func(workload string) *taskenv.TaskEnv, services []checkedService) []checkedService {
 	result := make([]checkedService, len(services))
 	for i, cs := range services {
-		result[i] = checkedService{cs.workload, taskenv.InterpolateService(env, cs.service)}
+		result[i] = checkedService{cs.workload, taskenv.InterpolateService(envFor(cs.workload), cs.service)}
 	}
 	return result
 }
