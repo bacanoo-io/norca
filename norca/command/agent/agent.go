@@ -272,6 +272,13 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 		}
 		conf.NumSchedulers = *agentConfig.Server.NumSchedulers
 	}
+	if d := agentConfig.Server.WorkerShutdownTimeout; d != nil {
+		if *d < 0 {
+			return nil, fmt.Errorf("worker_shutdown_timeout must not be negative, got %s", *d)
+		}
+		// 0 is kept: the server then does not wait for its workers
+		conf.WorkerShutdownTimeout = *d
+	}
 	if len(agentConfig.Server.EnabledSchedulers) != 0 {
 		// Convert to a set and require the core scheduler
 		set := make(map[string]struct{}, 4)

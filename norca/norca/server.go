@@ -917,6 +917,10 @@ func (s *Server) Shutdown() error {
 	s.shutdown = true
 	s.shutdownCancel()
 
+	// (Norca) The workers nack the evaluations they hold over raft and the
+	// connection pool, so they end before those are closed below.
+	s.stopWorkersAndWait()
+
 	if s.backup != nil {
 		s.backup.SetLeader(false)
 	}
@@ -2009,6 +2013,45 @@ func (s *Server) setupNewWorkersLocked() error {
 	s.handlePausableWorkersLocked(s.IsLeader())
 
 	return nil
+}
+
+// stopWorkersAndWait stops the scheduling workers and waits up to the
+// configured WorkerShutdownTimeout for their run goroutines to end (Norca).
+// A worker that holds a dequeued evaluation nacks it before it ends; one in
+// a scheduler run ends when the run has submitted its plan, a waiting one
+// within a dequeue timeout. A timeout of zero does not wait.
+func (s *Server) stopWorkersAndWait() {
+	s.workerLock.RLock()
+	workers := make([]*Worker, len(s.workers))
+	copy(workers, s.workers)
+	s.workerLock.RUnlock()
+
+	for _, w := range workers {
+		w.Stop()
+	}
+	limit := s.config.WorkerShutdownTimeout
+	if limit <= 0 {
+		return
+	}
+	if !waitForWorkers(workers, limit) {
+		s.logger.Warn("scheduling workers did not stop in time; evaluations they hold are left to the broker's nack timeout",
+			"wait", limit)
+	}
+}
+
+// waitForWorkers waits until every worker has stopped, or until limit has
+// passed. It reports whether all of them stopped (Norca).
+func waitForWorkers(workers []*Worker, limit time.Duration) bool {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for _, w := range workers {
+		select {
+		case <-w.Stopped():
+		case <-timer.C:
+			return false
+		}
+	}
+	return true
 }
 
 // stopOldWorkers is called once setupNewWorkers has created the new worker

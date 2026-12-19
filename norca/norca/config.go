@@ -168,6 +168,13 @@ type Config struct {
 	// that the workers dequeue for processing.
 	EnabledSchedulers []string
 
+	// WorkerShutdownTimeout is how long Shutdown waits for the scheduling
+	// workers to end, so that they nack the evaluations they hold while raft
+	// and the connection pool are still open (Norca). Zero does not wait: the
+	// workers are told to stop and the broker's nack timeout requeues what
+	// they held.
+	WorkerShutdownTimeout time.Duration
+
 	// ReconcileInterval controls how often we reconcile the strongly
 	// consistent store with the Serf info. This is used to handle nodes
 	// that are force removed, as well as intermittent unavailability during
@@ -656,6 +663,7 @@ func DefaultConfig() *Config {
 		RPCAddr:                          DefaultRPCAddr(),
 		SerfConfig:                       serf.DefaultConfig(),
 		NumSchedulers:                    1,
+		WorkerShutdownTimeout:            30 * time.Second,
 		ReconcileInterval:                60 * time.Second,
 		EvalGCInterval:                   5 * time.Minute,
 		EvalGCThreshold:                  1 * time.Hour,

@@ -520,6 +520,12 @@ type ServerConfig struct {
 	// that the workers dequeue for processing.
 	EnabledSchedulers []string `hcl:"enabled_schedulers"`
 
+	// WorkerShutdownTimeout is how long a server that shuts down waits for
+	// its scheduling workers to end, so that they give back the evaluations
+	// they hold (Norca). Unset is the server default of 30s; 0 does not wait.
+	WorkerShutdownTimeout    *time.Duration
+	WorkerShutdownTimeoutHCL string `hcl:"worker_shutdown_timeout" json:"-"`
+
 	// NodeGCThreshold controls how "old" a node must be to be collected by GC.
 	// Age is not the only requirement for a node to be GCed but the threshold
 	// can be used to filter by age.
@@ -772,6 +778,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns := *s
 	ns.RaftMultiplier = pointer.Copy(s.RaftMultiplier)
 	ns.NumSchedulers = pointer.Copy(s.NumSchedulers)
+	ns.WorkerShutdownTimeout = pointer.Copy(s.WorkerShutdownTimeout)
 	ns.EnabledSchedulers = slices.Clone(s.EnabledSchedulers)
 	ns.StartJoin = slices.Clone(s.StartJoin)
 	ns.RetryJoin = slices.Clone(s.RetryJoin)
@@ -2083,6 +2090,12 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 	}
 	if b.NumSchedulers != nil {
 		result.NumSchedulers = pointer.Of(*b.NumSchedulers)
+	}
+	if b.WorkerShutdownTimeout != nil {
+		result.WorkerShutdownTimeout = pointer.Of(*b.WorkerShutdownTimeout)
+	}
+	if b.WorkerShutdownTimeoutHCL != "" {
+		result.WorkerShutdownTimeoutHCL = b.WorkerShutdownTimeoutHCL
 	}
 	if b.NodeGCThreshold != "" {
 		result.NodeGCThreshold = b.NodeGCThreshold

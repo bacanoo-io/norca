@@ -105,6 +105,10 @@ type Worker struct {
 	ctx       context.Context
 	cancelFn  context.CancelFunc
 
+	// stopped is closed when the run goroutine ends (Norca, Stopped).
+	stopped  chan struct{}
+	stopOnce sync.Once
+
 	// the Server.Config.EnabledSchedulers value is not safe for concurrent access, so
 	// the worker needs a cached copy of it. Workers are stopped if this value changes.
 	enabledSchedulers []string
@@ -143,6 +147,7 @@ func newWorker(ctx context.Context, srv *Server, args SchedulerWorkerPoolArgs) *
 		status:            WorkerStarting,
 		enabledSchedulers: make([]string, len(args.EnabledSchedulers)),
 		failureBackoff:    time.Duration(0),
+		stopped:           make(chan struct{}),
 	}
 	copy(w.enabledSchedulers, args.EnabledSchedulers)
 
@@ -386,6 +391,17 @@ func (w *Worker) shutdown() {
 func (w *Worker) markStopped() {
 	w.setStatuses(WorkerStopped, WorkloadStopped)
 	w.logger.Debug("stopped")
+	w.stopOnce.Do(func() {
+		if w.stopped != nil {
+			close(w.stopped)
+		}
+	})
+}
+
+// Stopped returns a channel that is closed when the worker's run goroutine
+// has ended, after it acked or nacked the evaluation it held (Norca).
+func (w *Worker) Stopped() <-chan struct{} {
+	return w.stopped
 }
 
 func (w *Worker) workerShuttingDown() bool {
