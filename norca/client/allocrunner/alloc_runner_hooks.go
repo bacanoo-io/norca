@@ -120,6 +120,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 	// directory path exists for other hooks.
 	alloc := ar.Alloc()
 	netHook := newNetworkHook(hookLogger, ns, alloc, nm, nc, ar, builtTaskEnv)
+	netHook.namespaceCreated = ar.noteNamespaceCreated
 	ar.runnerHooks = []interfaces.RunnerHook{
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),

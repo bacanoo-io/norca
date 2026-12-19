@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	log "github.com/hashicorp/go-hclog"
@@ -205,6 +206,10 @@ type allocRunner struct {
 	phase    telemetry.SpanTracker
 	restored bool
 
+	// namespaceCreated is set when the network hook created the network
+	// namespace of the alloc (Norca, network_namespace_restart.go).
+	namespaceCreated atomic.Bool
+
 	// serviceRegWrapper is the handler wrapper that is used by service hooks
 	// to perform service and check registration and deregistration.
 	serviceRegWrapper *wrapper.HandlerWrapper
@@ -377,6 +382,11 @@ func (ar *allocRunner) Run() {
 				// emit event and mark task to be cleaned up during runTasks()
 				tr.MarkFailedKill(fmt.Sprintf("failed to setup alloc: %v", err))
 			}
+		} else if tasks := ar.reattachedToLostNamespace(); len(tasks) > 0 {
+			// (Norca) restarted once their task runners run
+			ar.logger.Info("network namespace of the alloc was recreated; restarting the reattached tasks",
+				"tasks", len(tasks))
+			go restartInNewNamespace(ar.logger, tasks)
 		}
 		ar.startTasksTrace(startCtx, startSpan)
 	}

@@ -88,6 +88,11 @@ type networkHook struct {
 	// platform; replaced in tests).
 	namespaceConfigured func(path string) (bool, error)
 
+	// namespaceCreated, when set, is told that the hook created the network
+	// namespace of the alloc (Norca). After a client restart, tasks the
+	// client reattached to still run in the namespace that was lost.
+	namespaceCreated func()
+
 	logger hclog.Logger
 }
 
@@ -151,6 +156,23 @@ func (h *networkHook) Prerun() error {
 	if spec != nil {
 		h.spec = spec
 		h.isolationSetter.SetNetworkIsolation(spec)
+	}
+	if created && h.namespaceCreated != nil {
+		h.namespaceCreated()
+	}
+
+	// (Norca) A new namespace for an alloc that had a network before: the
+	// client restarted and found the namespace gone. The network state of
+	// the lost namespace (address reservation, port mappings) is released
+	// first: the IPAM of the bridge refuses a second address for the alloc.
+	if created && tg.Networks[0].Mode != "none" && spec != nil {
+		if earlier := h.networkStatusSetter.NetworkStatus(); earlier != nil && earlier.Address != "" {
+			h.logger.Info("network namespace of the alloc was created again; releasing the earlier network configuration",
+				"path", spec.Path)
+			if err := h.networkConfigurator.Teardown(context.TODO(), h.alloc, spec); err != nil {
+				h.logger.Debug("releasing the earlier network configuration failed", "error", err)
+			}
+		}
 	}
 
 	// clean room bugfix: a network that already existed (the restore after a

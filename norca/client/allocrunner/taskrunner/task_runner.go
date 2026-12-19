@@ -1323,6 +1323,12 @@ func (tr *TaskRunner) Restore() error {
 	return nil
 }
 
+// HasDriverHandle reports whether the task runner holds the handle of a
+// task (Norca). Before Run, only a task reattached to in Restore has one.
+func (tr *TaskRunner) HasDriverHandle() bool {
+	return tr.getDriverHandle() != nil
+}
+
 // restoreHandle ensures a TaskHandle is valid by calling Driver.RecoverTask
 // and sets the driver handle. If the TaskHandle is not valid, DestroyTask is
 // called.
