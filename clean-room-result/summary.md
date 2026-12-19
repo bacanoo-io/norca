@@ -3,20 +3,20 @@
 | Property | Value |
 | --- | --- |
 | norca_ref | `main` |
-| norca_commit | `d180a5ae3e98f04bd274069d1a576e5a96e87383` |
+| norca_commit | `42631ca8036fd9df80e300b572e67600d94e42b7` |
 | base_tag | `v1.6.5` |
 | bsl_tag | `v1.11.3` |
 | bsl_commit | `173ab08a0210789da531847c4ce3c3518f7fb34b` |
 | dolos | `2.10.0` |
 | sets | `busl,bugfix` |
 | threshold | `0.4` |
-| date | `2026-12-10T14:47:12Z` |
+| date | `2026-12-19T19:25:15Z` |
 
 Only pairs at or above the threshold (0.4) are listed, here and in pairs.csv; the counts cover every pair.
 
 ## busl
 
-20726 cross pairs, 106 at or above 0.4; 0 candidates for the auditor: Norca-added files at or above the threshold and above the MPL baseline (the highest similarity of HashiCorp's own MPL files to the same BUSL file).
+20614 cross pairs, 106 at or above 0.4; 0 candidates for the auditor: Norca-added files at or above the threshold and above the MPL baseline (the highest similarity of HashiCorp's own MPL files to the same BUSL file).
 
 ### Candidates
 
@@ -53,8 +53,8 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | ui/tests/pages/servers/detail.js | mpl | ui/tests/pages/access-control.js | 0.754 | 1.000 | – | false |
 | ui/app/components/forbidden-message.js | mpl | ui/app/components/access-control-subnav.js | 0.750 | 0.750 | – | false |
 | ui/tests/pages/backups.js | new | ui/tests/pages/access-control.js | 0.723 | 1.000 | – | false |
-| ui/tests/pages/servers/list.js | mpl | ui/tests/pages/access-control.js | 0.694 | 1.000 | – | false |
 | ui/tests/pages/clients/detail.js | mpl | ui/tests/pages/access-control.js | 0.688 | 1.000 | – | false |
+| ui/tests/pages/servers/list.js | mpl | ui/tests/pages/access-control.js | 0.677 | 1.000 | – | false |
 | ui/tests/pages/components/lifecycle-chart.js | mpl | ui/tests/pages/access-control.js | 0.672 | 1.000 | – | false |
 | ui/tests/pages/topology.js | mpl | ui/tests/pages/access-control.js | 0.671 | 1.000 | – | false |
 | ui/app/abilities/token.js | mpl | ui/app/abilities/role.js | 0.645 | 1.000 | – | false |
@@ -71,52 +71,51 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | ui/app/routes/access-control/policies/policy.js | mpl | ui/app/routes/access-control/roles/role.js | 0.571 | 0.571 | – | false |
 | ui/tests/pages/jobs/job/services.js | mpl | ui/tests/pages/access-control.js | 0.571 | 1.000 | – | false |
 | ui/tests/pages/jobs/list.js | mpl | ui/tests/pages/access-control.js | 0.566 | 1.000 | – | false |
-| ui/tests/acceptance/token-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.565 | 0.565 | – | false |
 | ui/mirage/models/csi-volume.js | mpl | ui/mirage/models/token.js | 0.560 | 1.000 | – | false |
+| ui/tests/acceptance/token-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.559 | 0.559 | – | false |
 | ui/tests/pages/storage/volumes/list.js | mpl | ui/tests/pages/access-control.js | 0.548 | 1.000 | – | false |
-| ui/tests/acceptance/objects-test.js | new | ui/tests/acceptance/roles-test.js | 0.543 | 0.565 | – | false |
+| ui/tests/acceptance/objects-test.js | new | ui/tests/acceptance/roles-test.js | 0.543 | 0.559 | – | false |
 | ui/tests/pages/components/allocations.js | mpl | ui/tests/pages/access-control.js | 0.534 | 1.000 | – | false |
 | ui/tests/pages/allocations/fs.js | mpl | ui/tests/pages/access-control.js | 0.533 | 1.000 | – | false |
-| ui/tests/acceptance/rigger-catalog-test.js | new | ui/tests/acceptance/roles-test.js | 0.530 | 0.565 | – | false |
-| ui/tests/acceptance/certificates-test.js | new | ui/tests/acceptance/roles-test.js | 0.528 | 0.565 | – | false |
-| ui/tests/acceptance/packages-test.js | new | ui/tests/acceptance/roles-test.js | 0.522 | 0.565 | – | false |
+| ui/tests/acceptance/rigger-catalog-test.js | new | ui/tests/acceptance/roles-test.js | 0.530 | 0.559 | – | false |
+| ui/tests/acceptance/certificates-test.js | new | ui/tests/acceptance/roles-test.js | 0.528 | 0.559 | – | false |
+| ui/tests/acceptance/packages-test.js | new | ui/tests/acceptance/roles-test.js | 0.522 | 0.559 | – | false |
 | ui/tests/pages/components/topo-viz/node.js | mpl | ui/tests/pages/access-control.js | 0.518 | 1.000 | – | false |
 | ui/mirage/serializers/job.js | mpl | ui/mirage/serializers/role.js | 0.516 | 0.764 | – | false |
 | ui/mirage/models/csi-volume.js | mpl | ui/tests/pages/access-control.js | 0.516 | 1.000 | – | false |
 | ui/tests/pages/storage/plugins/list.js | mpl | ui/tests/pages/access-control.js | 0.515 | 1.000 | – | false |
 | ui/tests/pages/jobs/job/definition.js | mpl | ui/tests/pages/access-control.js | 0.514 | 1.000 | – | false |
-| ui/tests/acceptance/services-network-test.js | new | ui/tests/acceptance/roles-test.js | 0.507 | 0.565 | – | false |
-| ui/tests/acceptance/rigger-stacks-test.js | new | ui/tests/acceptance/roles-test.js | 0.502 | 0.565 | – | false |
+| ui/tests/acceptance/services-network-test.js | new | ui/tests/acceptance/roles-test.js | 0.507 | 0.559 | – | false |
+| ui/tests/acceptance/rigger-stacks-test.js | new | ui/tests/acceptance/roles-test.js | 0.502 | 0.559 | – | false |
 | ui/app/components/trigger.hbs | mpl | ui/app/templates/access-control/roles.hbs | 0.500 | 0.500 | – | false |
 | ui/mirage/models/allocation.js | mpl | ui/tests/pages/access-control.js | 0.500 | 1.000 | – | false |
 | ui/mirage/models/csi-plugin.js | mpl | ui/tests/pages/access-control.js | 0.500 | 1.000 | – | false |
 | ui/mirage/models/service-fragment.js | mpl | ui/tests/pages/access-control.js | 0.500 | 1.000 | – | false |
 | ui/tests/pages/clients/list.js | mpl | ui/tests/pages/access-control.js | 0.496 | 1.000 | – | false |
-| ui/tests/acceptance/object-lifecycle-test.js | new | ui/tests/acceptance/roles-test.js | 0.495 | 0.565 | – | false |
+| ui/tests/acceptance/object-lifecycle-test.js | new | ui/tests/acceptance/roles-test.js | 0.495 | 0.559 | – | false |
+| ui/tests/acceptance/backups-test.js | new | ui/tests/acceptance/roles-test.js | 0.493 | 0.559 | – | false |
 | ui/mirage/serializers/deployment.js | mpl | ui/mirage/serializers/role.js | 0.492 | 0.764 | – | false |
 | ui/mirage/serializers/job-scale.js | mpl | ui/mirage/serializers/role.js | 0.492 | 0.764 | – | false |
-| ui/tests/acceptance/backups-test.js | new | ui/tests/acceptance/roles-test.js | 0.490 | 0.565 | – | false |
-| ui/tests/acceptance/secrets-test.js | new | ui/tests/acceptance/roles-test.js | 0.488 | 0.565 | – | false |
+| ui/tests/acceptance/deployments-test.js | new | ui/tests/acceptance/roles-test.js | 0.491 | 0.559 | – | false |
 | ui/tests/pages/storage/volumes/detail.js | mpl | ui/tests/pages/access-control.js | 0.486 | 1.000 | – | false |
-| ui/tests/acceptance/quotas-test.js | new | ui/tests/acceptance/roles-test.js | 0.486 | 0.565 | – | false |
-| ui/tests/acceptance/deployments-test.js | new | ui/tests/acceptance/roles-test.js | 0.485 | 0.565 | – | false |
+| ui/tests/acceptance/quotas-test.js | new | ui/tests/acceptance/roles-test.js | 0.486 | 0.559 | – | false |
+| ui/tests/acceptance/secrets-test.js | new | ui/tests/acceptance/roles-test.js | 0.486 | 0.559 | – | false |
 | ui/app/components/trigger.hbs | mpl | ui/app/templates/access-control/policies.hbs | 0.483 | 0.483 | – | false |
 | ui/app/components/trigger.hbs | mpl | ui/app/templates/access-control/tokens.hbs | 0.483 | 0.483 | – | false |
 | ui/app/templates/settings.hbs | mpl | ui/app/templates/access-control/roles.hbs | 0.483 | 0.500 | – | false |
-| ui/tests/acceptance/endpoints-test.js | new | ui/tests/acceptance/roles-test.js | 0.480 | 0.565 | – | false |
-| ui/tests/acceptance/acl-tokens-test.js | new | ui/tests/acceptance/roles-test.js | 0.475 | 0.565 | – | false |
+| ui/tests/acceptance/endpoints-test.js | new | ui/tests/acceptance/roles-test.js | 0.480 | 0.559 | – | false |
+| ui/tests/acceptance/acl-tokens-test.js | new | ui/tests/acceptance/roles-test.js | 0.479 | 0.559 | – | false |
 | ui/tests/pages/components/task-groups.js | mpl | ui/tests/pages/access-control.js | 0.475 | 1.000 | – | false |
-| ui/tests/acceptance/scaling-test.js | new | ui/tests/acceptance/roles-test.js | 0.473 | 0.565 | – | false |
 | ui/tests/pages/clients/monitor.js | mpl | ui/tests/pages/access-control.js | 0.473 | 1.000 | – | false |
 | ui/tests/pages/servers/monitor.js | mpl | ui/tests/pages/access-control.js | 0.473 | 1.000 | – | false |
 | ui/app/templates/settings.hbs | mpl | ui/app/templates/access-control/policies.hbs | 0.467 | 0.483 | – | false |
 | ui/app/templates/settings.hbs | mpl | ui/app/templates/access-control/tokens.hbs | 0.467 | 0.483 | – | false |
-| ui/tests/acceptance/policies-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.467 | 0.565 | – | false |
+| ui/tests/acceptance/policies-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.467 | 0.559 | – | false |
 | ui/mirage/models/job.js | mpl | ui/tests/pages/access-control.js | 0.464 | 1.000 | – | false |
 | ui/tests/pages/components/topo-viz.js | mpl | ui/tests/pages/access-control.js | 0.462 | 1.000 | – | false |
 | ui/app/components/page-layout.js | mpl | ui/app/components/access-control-subnav.js | 0.462 | 0.750 | – | false |
 | ui/app/components/providers/actors-relationships.js | mpl | ui/app/components/access-control-subnav.js | 0.462 | 0.750 | – | false |
-| ui/tests/acceptance/variables-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.452 | 0.565 | – | false |
+| ui/tests/acceptance/variables-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.452 | 0.559 | – | false |
 | ui/tests/pages/storage/plugins/plugin/allocations.js | mpl | ui/tests/pages/access-control.js | 0.451 | 1.000 | – | false |
 | ui/app/components/job-editor/alert.js | mpl | ui/app/components/access-control-subnav.js | 0.450 | 0.750 | – | false |
 | ui/tests/pages/components/alert.js | new | ui/tests/pages/access-control.js | 0.448 | 1.000 | – | false |
@@ -124,18 +123,19 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | ui/tests/pages/components/topo-viz/datacenter.js | mpl | ui/tests/pages/access-control.js | 0.444 | 1.000 | – | false |
 | ui/tests/pages/jobs/detail.js | mpl | ui/tests/pages/access-control.js | 0.440 | 1.000 | – | false |
 | ui/app/routes/access-control/policies/new.js | mpl | ui/app/routes/access-control/tokens/new.js | 0.436 | 0.436 | – | false |
-| ui/tests/acceptance/job-approval-gate-test.js | new | ui/tests/acceptance/roles-test.js | 0.432 | 0.565 | – | false |
+| ui/tests/acceptance/scaling-test.js | new | ui/tests/acceptance/roles-test.js | 0.434 | 0.559 | – | false |
+| ui/tests/acceptance/job-approval-gate-test.js | new | ui/tests/acceptance/roles-test.js | 0.432 | 0.559 | – | false |
 | ui/app/components/placement-failure.js | mpl | ui/app/abilities/role.js | 0.429 | 1.000 | – | false |
 | ui/mirage/models/token.js | new | ui/tests/pages/access-control.js | 0.429 | 1.000 | – | false |
-| ui/tests/acceptance/acl-roles-test.js | new | ui/tests/acceptance/roles-test.js | 0.428 | 0.565 | – | false |
+| ui/tests/acceptance/acl-roles-test.js | new | ui/tests/acceptance/roles-test.js | 0.428 | 0.559 | – | false |
+| ui/tests/pages/exec.js | mpl | ui/tests/pages/access-control.js | 0.427 | 1.000 | – | false |
 | ui/app/routes/access-control/policies/new.js | mpl | ui/app/routes/access-control/roles/new.js | 0.427 | 0.427 | – | false |
 | ui/app/controllers/access-control/policies/policy.js | mpl | ui/app/controllers/access-control/tokens/token.js | 0.426 | 0.426 | – | false |
-| ui/tests/acceptance/job-run-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.425 | 0.565 | – | false |
+| ui/tests/acceptance/dashboard-test.js | new | ui/tests/acceptance/roles-test.js | 0.426 | 0.559 | – | false |
+| ui/tests/acceptance/job-run-test.js | mpl | ui/tests/acceptance/roles-test.js | 0.425 | 0.559 | – | false |
 | ui/app/routes/csi/plugins/plugin/index.js | mpl | ui/app/abilities/role.js | 0.422 | 1.000 | – | false |
 | client/structs/allochook.go | mpl | testutil/mock_calls.go | 0.420 | 0.420 | – | false |
 | ui/tests/pages/jobs/job/versions.js | mpl | ui/tests/pages/access-control.js | 0.418 | 1.000 | – | false |
-| ui/tests/acceptance/dashboard-test.js | new | ui/tests/acceptance/roles-test.js | 0.413 | 0.565 | – | false |
-| ui/tests/pages/exec.js | mpl | ui/tests/pages/access-control.js | 0.412 | 1.000 | – | false |
 | nomad/state/state_store_restore_test.go | mpl | nomad/state/iterator_test.go | 0.411 | 0.411 | – | false |
 | ui/app/routes/csi/plugins/index.js | mpl | ui/app/abilities/role.js | 0.404 | 1.000 | – | false |
 | ui/app/components/providers/actors-relationships.hbs | mpl | ui/app/templates/access-control/roles.hbs | 0.400 | 0.500 | – | false |
@@ -146,7 +146,7 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 
 ## bugfix
 
-103530 cross pairs, 9 at or above 0.4.
+256968 cross pairs, 10 at or above 0.4.
 
 | Norca commit and file | HashiCorp file | Similarity | Same path | Longest fragment | Total overlap |
 | --- | --- | --- | --- | --- | --- |
@@ -155,6 +155,7 @@ Not candidates: HashiCorp's own MPL files of v1.6.5, or Norca files at or below 
 | 112ee67371bc nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.512 | true | 432 | 204418 |
 | 77aa0af7e00e nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.507 | true | 361 | 201544 |
 | b8fd5e0e6895 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.499 | true | 433 | 197866 |
+| 2081803025ed command/var.go | command/var.go | 0.480 | true | 18 | 36 |
 | 32e5db0980b2 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.427 | true | 346 | 168467 |
 | d803ce6443e3 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.421 | true | 163 | 166747 |
 | 8dd43588bbb7 nomad/structs/structs.generated.go | nomad/structs/structs.generated.go | 0.410 | true | 346 | 161841 |

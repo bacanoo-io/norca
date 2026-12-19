@@ -1,63 +1,85 @@
-# Review of the full run of 2026-11-11
+# Review of the full run of 2026-12-19
 
-The run of `summary.md` and `pairs.csv`: Norca `7b6609684` (main), base v1.6.5,
-BSL release v2.1.1 (`d0f210429`), Dolos 2.10.0, threshold 0.4, `-Sets full`
-(the `full` and `fullmod` parts in one run). It replaces an earlier run of the
-same evening that straddled a change of the audit scripts.
+The run of `summary.md` and `pairs.csv`: Norca `e5b97898d` (main), base v1.6.5,
+BSL release v2.1.1 (`d0f210429`), Dolos 2.10.0, threshold 0.4, `-Sets full`.
+The review of the previous full run (2026-11-11, Norca `7b6609684`) is this
+file as of commit `1f8a3ccb7`.
 
-**Result: no Norca file is a copy.** The 3 `fullmod` candidates are mechanical
-edits of HashiCorp's MPL lines; of the 109 `full` candidates, 34 are files
-imported from HashiCorp's MPL projects, 5 are the Apache-2.0 copy of tstorage,
-64 resemble HashiCorp's MPL v1.6.5 code at least as closely as the BSL file,
-and the auditor judged the remaining 6 (3 bound to an MPL interface, 3
-independent).
+**Result: 145 candidates (142 `full`, 3 `fullmod`).**
 
-## How the review was made
+- **83 were candidates in the run of 2026-11-11** and keep the verdicts of its
+  review. They include the 3 `fullmod` candidates, mechanical edits of
+  imported lines. 29 candidates of that run are no longer candidates.
+- **62 are new**, from Norca work since 2026-11-11:
+  - 35 are let go by the auditor's rule (below);
+  - 27, in 18 files, are open for a later review.
 
-Two steps without BSL code, then the auditor:
+## The rule for new candidates (the auditor, 2026-12-19)
 
-1. **Origin of each Norca file:** the commit that added it and its header
-   (HashiCorp headers mark the MPL imports listed in `NOTICE`).
-2. **An MPL-only comparison:** the 81 Norca files named in `summary.md` against
-   the v1.6.5 tree of the import commit `4af32f07e` (1769 Go and 914 JavaScript
-   files), with the same Dolos version (`dolos run -l go|javascript -S 0.2`).
-   For each Norca file: its best MPL similarity and its longest fragment with
-   an MPL file. The MPL code **covers** a pair when the Norca file has an MPL
-   v1.6.5 file it resembles at least as much, with a fragment at least as long,
-   as the BSL file: the common part is then HashiCorp's MPL pattern.
-3. **The auditor** looked at the BSL side of the pairs the MPL code does not
-   cover and gave the verdicts.
+A new candidate is let go when one of these holds:
 
-## fullmod: 3 candidates, mechanical edits
+- its similarity is at most 0.01 above its MPL baseline (`summary.md`);
+- its longest common fragment is shorter than 10 k-grams.
 
-| Norca file | Similarity | Fragment | The lines Norca added | Commit |
+In both cases the pair is no closer than the MPL baseline the audit reports,
+or the common part is a few tokens of boilerplate (a build tag, a package
+clause, an import block).
+
+The 35 pairs let go include the 6 pairs of
+`drivers/shared/executor/broken_pipe_unix.go`. That is a 20-line build-tag
+file that ignores `SIGPIPE`; the auditor kept it as it is.
+
+## Rewritten before they reached `main`
+
+During the work of `FURTHER_FIXES.md`, the similarity audit of the working
+clone flagged files that were then rewritten with another structure before
+the work was merged. None of their earlier forms is in the history of `main`:
+
+- `nomad/job_endpoint_dispatch_token_test.go`;
+- `client/allocdir/secret_dir_linux_test.go`;
+- `drivers/shared/executor/oom_score_linux_test.go`;
+- the `UnmountVolume` and `ExpandVolume` signatures of
+  `client/pluginmanager/csimanager/interface.go`, which now take request
+  structs.
+
+Two files that were already on `main` were rewritten in a new commit
+(`000a8e5e4`):
+- `nomad/job_endpoint_register_request_test.go`;
+- the lines Norca added to `nomad/client_fs_endpoint_test.go`.
+
+Neither is a candidate any more.
+
+## Open: 27 pairs in 18 files
+
+Most are CLI commands (`Help`, `Synopsis`, the flag set, `Run`) and test
+files built on a common shape. They wait for the auditor's review.
+
+| Norca file | Paired file | Similarity | MPL baseline | Longest fragment |
 | --- | --- | --- | --- | --- |
-| `api/deployments_test.go` | 0.878 | 36 | go vet fix: `fmt.Errorf(fmt.Sprintf(...))` → `fmt.Errorf(...)`, 4 lines, the only form | `59d6940b1` |
-| `nomad/structs/config/tls_test.go` | 0.466 | 26 | `TLSPreferServerCipherSuites` removed from struct literals; gofmt realigned the MPL lines around it | `ec3fefd9d` |
-| `ui/tests/integration/components/task-log-test.js` | 0.412 | 23 | Ember deprecations: `run.later` → `later`, implicit this → `{{this.x}}`, the forms of the Ember codemods | `1d61b31a4` |
-
-## full: 109 candidates in 67 Norca files
-
-| Group | Files | Pairs | Notes |
-| --- | --- | --- | --- |
-| MPL imports with HashiCorp headers | 16 | 34 | Nomad Pack v0.4.2, Nomad Autoscaler v0.6.0, nomad-driver-exec2 v0.1.1 (`NOTICE`); `ui/tests/integration/components/jobs/service-page-test.js` is the v1.6.5 MPL `job-page/service-test.js` reworked (MPL 0.981 with a 511 fragment, BSL 0.786 with 44) |
-| tstorage, Apache-2.0 copy | 4 | 5 | not HashiCorp code; generic Go |
-| Norca, MPL covers similarity and fragment | 21 | 36 | mostly CLI commands (`service_intention`, `admission_policy_list`, `secret_engine`, `object*`: MPL fragments 52–66 with `node_pool_*`, `eval_status`, against BSL 18–43), state store, structs, endpoint tests |
-| Norca, MPL covers the fragment, lower similarity | 21 | 28 | small type and constant files (`node_scaling.go` with 24 lines, `server_role.go`, `scaling_decision.go`, `csi_usage.go`): BSL fragments 3–16, MPL 7–36 |
-| Norca, longer fragment with the BSL file | 6 | 6 | the auditor's verdicts below |
-
-### Verdicts
-
-| Norca file | BSL file | BSL sim / fragment | MPL sim / fragment | Verdict |
-| --- | --- | --- | --- | --- |
-| `helper/raftbadger/store_test.go` | `helper/raftutil/migrate_test.go` | 0.521 / 25 | 0.476 / 14 | **Interface-bound.** Tests of the Badger log store through exactly the methods of `raft.LogStore` (`FirstIndex`, `LastIndex`, `GetLog`, `StoreLog`, `StoreLogs`, `DeleteRange`) and `raft.ErrLogNotFound` of hashicorp/raft v1.8.0 (MPL 2.0, used as the fork bacanoo-io/raft); written by Norca with the Badger store (`cacdde71e`). |
-| `helper/users/dynamic/dynamic_test.go` | `helper/users/dynamic/pool_test.go` | 0.479 / 23 | 0.458 / 12 | **Independent.** The auditor compared the two: the BSL test is built differently. The package path is the one nomad-driver-exec2 v0.1.1 (MPL) imports for `dynamic.LookupUser`; the pool API is Norca's (`7e699b9f3`). |
-| `helper/diskusage/diskusage_test.go` | `helper/escapingfs/copydir_test.go` | 0.474 / 18 | 0.485 / 14 | **Independent.** No BSL file of disk usage exists; the test pairs at 0.42–0.49 with eight unrelated test files (among them `helper/raftutil/state_test.go`, MPL baseline 1.000): the temp-file pattern of Go tests. |
-| `plugins/drivers/fsisolation/fsisolation.go` | `plugins/drivers/fsisolation/isolation.go` | 0.842 / 16 | 0.267 / 4 | **Interface-bound.** The auditor: the common part is the static constants; the Norca file has more functions. The package path and `fsisolation.Unveil` are what the unchanged MPL import of nomad-driver-exec2 uses (`ab4134242`, `plugin/about.go`); `none`, `chroot` and `image` are the values of v1.6.5 MPL `plugins/drivers/driver.go`. |
-| `api/secrets_delivery.go` | `client/allocrunner/cni/plugins.go` | 0.653 / 12 | 0.298 / 9 | **Independent.** No BSL counterpart (its only pair is a CNI file; no BSL file with "secret" in its path pairs with a Norca file at or above 0.4). The common part is the struct tag style of v1.6.5 MPL `api/tasks.go` (`mapstructure:"change_mode" hcl:"change_mode,optional"` and the other fields of `Template`). |
-| `helper/diskusage/diskusage_other.go` | `helper/funcs_unix.go` | 0.588 / 5 | 0.400 / 3 | **Interface-bound, no other form.** A 13-line build-tag fallback returning `info.Size()`. The pattern is v1.6.5 MPL: `command/agent/log_file_{linux,bsd,windows}.go` (a per-OS function of an `os.FileInfo`, the fallback a one-line return), `client/allocdir/fs_unix.go` (`fi.Sys().(*syscall.Stat_t)`), `helper/pluginutils/loader/filter_{unix,windows}.go`. `helper/funcs_unix.go` is not in v1.6.5. |
-
-## Notes
-
-- The header of `summary.md` names `sets full`: the option, which runs both
-  parts.
+| `api/consul_kv.go` | `api/batch_job_queue.go` | 0.538 | 0.480 | 13 |
+| `client/allocrunner/network_namespace_test.go` | `command/agent/log_levels_test.go` | 0.639 | 0.594 | 11 |
+| `command/agent/rigger_install_test.go` | `e2e/consulcompat/shared_run_test.go` | 0.467 | 0.455 | 12 |
+| `command/cdc.go` | `command/operator_snapshot_inspect.go` | 0.491 | 0.441 | 21 |
+| `command/certificate.go` | `command/operator_autopilot_health.go` | 0.475 | 0.425 | 30 |
+| `command/certificate.go` | `command/operator_snapshot_inspect.go` | 0.462 | 0.441 | 29 |
+| `command/certificate_ca.go` | `command/operator_snapshot_inspect.go` | 0.488 | 0.441 | 13 |
+| `command/mtls_ca.go` | `command/job_tag_unset.go` | 0.799 | 0.755 | 40 |
+| `command/mtls_ca.go` | `command/operator_autopilot_health.go` | 0.466 | 0.425 | 18 |
+| `command/mtls_ca.go` | `command/operator_snapshot_inspect.go` | 0.473 | 0.441 | 21 |
+| `command/mtls_link_ca.go` | `command/operator_autopilot_health.go` | 0.463 | 0.425 | 20 |
+| `command/mtls_link_ca.go` | `command/operator_snapshot_inspect.go` | 0.524 | 0.441 | 29 |
+| `command/mtls_link_ca.go` | `command/setup_consul.go` | 0.427 | 0.376 | 18 |
+| `command/mtls_link_ca.go` | `command/setup_vault.go` | 0.493 | 0.413 | 18 |
+| `command/mtls_link_ca.go` | `command/var_lock.go` | 0.449 | 0.371 | 12 |
+| `command/mtls_link_ca.go` | `command/windows_service_install.go` | 0.460 | 0.419 | 14 |
+| `command/volume_register_parity_test.go` | `nomad/job_endpoint_hook_numa_ce_test.go` | 0.522 | 0.480 | 13 |
+| `helper/raftutil/copy_test.go` | `helper/raftutil/migrate_test.go` | 0.469 | 0.439 | 12 |
+| `helper/telemetry/config.go` | `nomad/structs/config/reporting.go` | 0.505 | 0.480 | 16 |
+| `nomad/backup_full_restore_clients_test.go` | `helper/winsvc/windows_service_windows_test.go` | 0.480 | 0.463 | 11 |
+| `nomad/bus_anonymous_inbox_test.go` | `helper/winsvc/windows_service_windows_test.go` | 0.504 | 0.463 | 11 |
+| `nomad/fsm_quota_test.go` | `nomad/queues/runner/runner_test.go` | 0.405 | 0.356 | 12 |
+| `nomad/release_requires_test.go` | `command/agent/log_levels_test.go` | 0.640 | 0.594 | 14 |
+| `nomad/release_requires_test.go` | `nomad/structs/constraint_test.go` | 0.659 | 0.594 | 15 |
+| `nomad/structs/certificates_test.go` | `nomad/structs/config/artifact_test.go` | 0.511 | 0.487 | 19 |
+| `nomad/structs/tenants.go` | `scheduler/structs/const.go` | 1.000 | 0.658 | 13 |
+| `tools/logcheck/analyzer_test.go` | `client/lib/idset/idset_test.go` | 0.455 | 0.429 | 18 |
