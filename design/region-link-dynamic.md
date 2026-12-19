@@ -62,8 +62,8 @@ These still replace allocations, and the README says so. More than one instance 
 - an upgrade of the module that changes the job (the upgrade from 0.1.0 to 0.2.0 replaces once).
 
 Also out of scope:
-- automatic rotation of the link CA's root (planned for later; 0.2.0 gives it a 10-year lifetime and a
-  warning);
+- automatic rotation of the link CA's root in 0.2.0 (it gives it a 10-year lifetime and a warning;
+  built later, see "Link root rotation" at the end);
 - a built-in link object in the servers (phase b of `region-link-gateway.md`).
 
 ## Anti-goals
@@ -229,7 +229,7 @@ the plan's state and master key). `gitops run` runs it too.
 2. **Never a silent new root.** If the region already has an intermediate and `ca_dir` is missing, or
    holds a root whose fingerprint differs from the one `link-ca status` reports, the step stops with an
    error that says which root the region uses and where it looked (as the cluster-CA check in
-   `internal/engine/pki.go` does). Moving a region to another root is a root rotation, out of scope.
+   `internal/engine/pki.go` does). Moving a region to another root is a root rotation (see "Link root rotation" at the end).
 3. **The intermediate.** If the region has none, or one with less than a third of its lifetime left:
    request a CSR, sign it with the region of the plan (not of the CSR), install it. Otherwise nothing.
 
@@ -385,3 +385,70 @@ module in all of them. The upgrade replaces the allocations once.
 - Per-direction Variables (`nomad/jobs/<job>/<group>`) under the 64 KiB limit.
 - The outbound group publishes one new port `imports`; the import sidecars go away.
 - 0.1.0 and 0.2.0 regions don't link with each other; the upgrade is done in all linked regions.
+
+## Link root rotation (2026-12-18)
+
+Built on the branch `feat/link-root-rotation` (norca, norca-deployer, norca-doc, norca-lab). It follows
+the two-step rotation of the workload CA (`ca_activation_delay`, default 30 days): the next root enters
+the link bundles of every region and signs nothing; after the delay it signs the new intermediates; the
+old root stays in the bundles until nothing it signed can be valid. No link is interrupted, because
+each region trusts both roots for the whole time any of them signs.
+
+**Decisions of the maintainer (2026-12-18).**
+- Q1 Trigger: automatic. `apply` and `gitops daemon` (also a `gitops run` that is not plan-only)
+  prepare the next root on their own when the root has less than `region_links.rotate_root_percent_left`
+  of its lifetime left: default a third, the rule of the workload CA (rotation at two thirds of the
+  lifetime). The operator commits `ca_dir`; the docs say so, and a run that changed it warns.
+- Q2 Activation: time only, `region_links.activation_delay` (default `720h`). The docs say every region
+  must be applied, or run its daemon, within the delay. No confirmation per region.
+- Q3 End of the old root: after the switch it stays in the bundles for the longest life of a link leaf
+  plus `region_links.previous_root_grace` (default `1h`); then the run removes it from `ca_dir` and the
+  servers drop it from the bundle. `leaf_cert_ttl` has no upper bound, so link leaves got one:
+  `linkca.MaxLeafLifetime` = 24h (the servers sign a link leaf for `min(leaf_cert_ttl, 24h)`).
+- Q4 Compromise: a one-step rotation exists and is never automatic: `norca mtls link-ca install
+  -replace-root` on the servers, `norca-deployer pki rotate-link-root --immediately` in the deployer.
+  It drops the old roots from the bundles at once; cross-region links fail until every region moved.
+- Q5 Names: `norca mtls link-ca trust` and `region_links.activation_delay` stay.
+
+**Servers (K4 extended).**
+- `MTLSLinkCA` gains `NextRootPEM`/`NextRootFingerprint` (trusted, signs nothing here yet) and
+  `PreviousRootPEM`/`PreviousRootFingerprint` (the root before the last switch). The servers keep no
+  end time for the previous root: whoever runs the rotation removes it.
+- The link bundle (`link-bundle.pem`, the sign reply and `MTLS.Roots.LinkBundlePEM`) holds root, next
+  root and previous root, in that order. The client follows bundle changes through the `MTLS.Roots`
+  watch (item 2b), so a region trusts the next root within seconds of `trust`.
+- `MTLS.LinkCATrust` (`PUT /v1/mtls/link-ca/trust`, `norca mtls link-ca trust [next-root.pem]`,
+  `-remove-next`, `-remove-previous`): exactly one change per call. A next root must be one
+  self-signed CA, valid now (`linkca.CheckRoot`), neither the root nor the previous root; a second one
+  replaces the first. The region must have a root. Operator write, audited (which change, no PEM).
+- `install` takes an intermediate of the root, or of the next root: the latter switches the region (the
+  next root becomes the root, the root the previous root, the next root is cleared). Any other root is
+  a `409` naming both roots and the way forward. `ReplaceRoot` (`install -replace-root`) takes any root
+  and clears next and previous.
+- Events: `MTLSLinkCATrustUpdated` when the next or the previous root changes; an install (switch or
+  replace) stays `MTLSLinkCAInstalled`. `status` names the next and the previous root's fingerprints.
+- `linkca.CheckIntermediate` stays one root per check: the server checks against the root the install
+  names.
+
+**Deployer (D1 extended).** Only an `AUTO_GENERATE` root is rotated; with `ca: "<cert>,<key>"` the
+deployer switches a region whose servers trust the plan's root as next, and otherwise warns as before.
+- `ca_dir` holds `link-root.pem`/`.key` and, during a rotation, `link-root-next.pem`/`.key` (key
+  encrypted with the master key) and `link-rotation.json`: `next_fingerprint`, `prepared_at`,
+  `activate_at` (preparation + `activation_delay`), `previous_fingerprint`, `switched_at`,
+  `drop_previous_at` (switch + 24h + grace) and `replaced` (roots a one-step rotation replaced).
+- Each non-plan-only run of a region, in order: in `ca_dir`, switch once `activate_at` passed (the old
+  key is deleted), let the previous root go once `drop_previous_at` passed, prepare a next root when
+  due and no previous root is pending; on the servers, a region on the old root (`previous_fingerprint`)
+  trusts the new root if needed and switches, a region on a `replaced` root installs with
+  `ReplaceRoot`, a next root of `ca_dir` the servers lack is trusted (also over a different one), and a
+  previous root `ca_dir` no longer has is removed. A plan-only run reports the due steps only.
+- `norca-deployer pki rotate-link-root` prepares the next root now; `--immediately` replaces the root
+  at once and lists the old root, next and previous root as `replaced`.
+- `drop_previous_at` counts from the switch of the `ca_dir` copy that a run uses. With several copies
+  (one per machine), each daemon may prepare a next root of its own: the docs say to commit one before
+  the activation; the other regions then trust that one over their own.
+
+**Without the deployer.** `create-root` for the next root, `trust` in every region, then
+`request`/`sign -root-cert <next root>`/`install` in every region, then `trust -remove-previous` a day
+after the last switch. The docs give the order and say that skipping `trust` in a region cuts that
+region's links with the regions that switched until it trusts the new root.
