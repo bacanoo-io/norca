@@ -204,7 +204,7 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 			}
 			if err := setStatus(s.logger, s.planner, s.eval, nil, s.blocked,
 				s.failedTGAllocs, statusErr.EvalStatus, err.Error(),
-				s.queuedAllocs, s.deployment.GetID()); err != nil {
+				s.queuedAllocs, s.savedDeploymentID()); err != nil {
 				mErr.Errors = append(mErr.Errors, err)
 			}
 			return mErr.ErrorOrNil()
@@ -227,6 +227,26 @@ func (s *GenericScheduler) Process(eval *structs.Evaluation) (err error) {
 	return setStatus(s.logger, s.planner, s.eval, nil, s.blocked,
 		s.failedTGAllocs, structs.EvalStatusComplete, "", s.queuedAllocs,
 		s.deployment.GetID())
+}
+
+// savedDeploymentID returns the ID of the scheduler's deployment when the
+// state holds it as the job's latest deployment, else no ID (Norca). An
+// evaluation that ran out of tries names it. Each try of process may make a
+// new deployment for its plan, and the last try's plan was not applied, so
+// its deployment may never have been saved.
+func (s *GenericScheduler) savedDeploymentID() string {
+	if s.deployment == nil {
+		return ""
+	}
+	latest, err := s.state.LatestDeploymentByJobID(nil, s.eval.Namespace, s.eval.JobID)
+	if err != nil {
+		s.logger.Warn("failed to look up the job's deployment for the evaluation", "error", err)
+		return ""
+	}
+	if latest == nil || latest.ID != s.deployment.ID {
+		return ""
+	}
+	return latest.ID
 }
 
 // createBlockedEval creates a blocked eval and submits it to the planner. If
@@ -782,12 +802,36 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				if stopPrevAlloc {
 					s.plan.PopUpdate(prevAllocation)
 				}
+
+				if missing.IsRescheduling() && prevAllocation != nil {
+					s.keepUnplacedReschedule(prevAllocation, tg.Name)
+				}
 			}
 
 		}
 	}
 
 	return nil
+}
+
+// keepUnplacedReschedule takes the stop of a failed allocation out of the
+// plan when no node was found for the allocation that reschedules it
+// (Norca). The reconciler stops every failed allocation it reschedules before
+// the placement is tried. A stop that stayed in the plan made the next
+// evaluation ignore the failed allocation and place a new one without its
+// reschedule tracker, so the attempts and the interval of the reschedule
+// policy no longer counted. The failed allocation now stays as it is, and its
+// blocked evaluation reschedules it when there is room.
+func (s *GenericScheduler) keepUnplacedReschedule(prev *structs.Allocation, group string) {
+	if !s.plan.WithdrawStoppedAlloc(prev, allocRescheduled) {
+		return
+	}
+	if s.plan.Annotations == nil {
+		return
+	}
+	if desired := s.plan.Annotations.DesiredTGUpdates[group]; desired != nil && desired.Stop > 0 {
+		desired.Stop--
+	}
 }
 
 // setJob updates the stack with the given job and job's node pool scheduler

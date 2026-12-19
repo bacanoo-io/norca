@@ -3568,9 +3568,12 @@ func TestServiceSched_NodeDown(t *testing.T) {
 			terminal: true,
 		},
 		{
-			desired:    structs.AllocDesiredStatusRun,
-			client:     structs.AllocClientStatusFailed,
-			reschedule: true,
+			// (Norca) The only node is down, so no node takes the
+			// replacement: the failed allocation is not stopped either,
+			// and keeps its reschedule tracker for the next try.
+			desired:  structs.AllocDesiredStatusRun,
+			client:   structs.AllocClientStatusFailed,
+			terminal: true,
 		},
 		{
 			desired: structs.AllocDesiredStatusEvict,

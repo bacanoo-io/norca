@@ -12839,6 +12839,33 @@ func (p *Plan) PopUpdate(alloc *Allocation) {
 	}
 }
 
+// WithdrawStoppedAlloc takes the stop of alloc out of the plan when the plan
+// stops it with the description desiredDesc, wherever the stop is in the
+// list of its node. It reports whether a stop was taken out (Norca).
+//
+// PopUpdate only takes out the last stop of a node, which is right for the
+// stop a placement appends just before it selects a node. The stops of the
+// reconciler are all appended before any placement, so another stop may
+// follow the one to take out.
+func (p *Plan) WithdrawStoppedAlloc(alloc *Allocation, desiredDesc string) bool {
+	existing := p.NodeUpdate[alloc.NodeID]
+	for i, stopped := range existing {
+		if stopped.ID != alloc.ID || stopped.DesiredDescription != desiredDesc {
+			continue
+		}
+		rest := make([]*Allocation, 0, len(existing)-1)
+		rest = append(rest, existing[:i]...)
+		rest = append(rest, existing[i+1:]...)
+		if len(rest) == 0 {
+			delete(p.NodeUpdate, alloc.NodeID)
+		} else {
+			p.NodeUpdate[alloc.NodeID] = rest
+		}
+		return true
+	}
+	return false
+}
+
 // AppendAlloc appends the alloc to the plan allocations.
 // Uses the passed job if explicitly passed, otherwise
 // it is assumed the alloc will use the plan Job version.
