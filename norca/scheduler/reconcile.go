@@ -1224,18 +1224,16 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 		}
 
 		// Find replacement allocations and decide which one to stop. A
-		// reconnecting allocation may have multiple replacements.
-		for _, replacementAlloc := range all {
-
-			// Skip allocations that are not a replacement of the one
-			// reconnecting.
-			isReplacement := replacementAlloc.ID == reconnectingAlloc.NextAllocation
+		// reconnecting allocation may have multiple replacements: (Norca)
+		// a replacement that failed and was rescheduled has a replacement of
+		// its own, which runs in the place of the reconnecting allocation.
+		for _, replacementAlloc := range replacementChain(reconnectingAlloc, all) {
 
 			// Skip allocations that are server terminal.
 			// We don't want to replace a reconnecting allocation with one that
 			// is or will terminate and we don't need to stop them since they
 			// are already marked as terminal by the servers.
-			if !isReplacement || replacementAlloc.ServerTerminalStatus() {
+			if replacementAlloc.ServerTerminalStatus() {
 				continue
 			}
 
@@ -1273,6 +1271,29 @@ func (a *allocReconciler) reconcileReconnecting(reconnecting allocSet, all alloc
 	}
 
 	return reconnect, stop
+}
+
+// replacementChain returns the allocations of all that replace original, in
+// the order of their NextAllocation links: the replacement of original, the
+// replacement of that one, and so on (Norca). The chain ends at an allocation
+// that has no replacement or whose replacement is not in all. A link that
+// leads back into the chain ends it as well.
+func replacementChain(original *structs.Allocation, all allocSet) []*structs.Allocation {
+	var chain []*structs.Allocation
+	seen := map[string]struct{}{original.ID: {}}
+	for next := original.NextAllocation; next != ""; {
+		if _, loop := seen[next]; loop {
+			break
+		}
+		replacement, ok := all[next]
+		if !ok {
+			break
+		}
+		seen[next] = struct{}{}
+		chain = append(chain, replacement)
+		next = replacement.NextAllocation
+	}
+	return chain
 }
 
 // pickReconnectingAlloc returns the allocation to keep between the original

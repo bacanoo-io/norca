@@ -5566,12 +5566,13 @@ func TestReconciler_Disconnected_Client(t *testing.T) {
 			disconnectedAllocCount:   2,
 			disconnectedAllocStatus:  structs.AllocClientStatusRunning,
 
-			disconnectedAllocStates:      disconnectAllocState,
-			shouldStopOnDisconnectedNode: false,
+			disconnectedAllocStates: disconnectAllocState,
+			// (Norca) The replacements of the failed replacements run
+			// the newer job version, so the reconnecting originals stop.
+			shouldStopOnDisconnectedNode: true,
 			jobVersionIncrement:          1,
 			expected: &resultExpectation{
-				stop:             2,
-				reconnectUpdates: 2,
+				stop: 2,
 				desiredTGUpdates: map[string]*structs.DesiredUpdates{
 					"web": {
 						Stop:   2,
