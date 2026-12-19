@@ -336,6 +336,24 @@ func diffSystemAllocs(
 // evictAndPlace is used to mark allocations for evicts and add them to the
 // placement queue. evictAndPlace modifies both the diffResult and the
 // limit. It returns true if the limit has been reached.
+// groupsKeepingAllocs returns the names of the task groups that have an
+// allocation in one of the lists (Norca). The system scheduler passes the
+// allocations an evaluation leaves on their nodes: the ignored ones, the
+// disconnecting ones, the ones updated in place, and the updates the rolling
+// limit holds back. A group in the result runs somewhere, so the nodes its
+// constraints filter out are not a failed placement of the group.
+func groupsKeepingAllocs(lists ...[]allocTuple) map[string]struct{} {
+	groups := make(map[string]struct{})
+	for _, list := range lists {
+		for _, tuple := range list {
+			if tuple.Alloc != nil {
+				groups[tuple.Alloc.TaskGroup] = struct{}{}
+			}
+		}
+	}
+	return groups
+}
+
 func evictAndPlace(ctx Context, diff *diffResult, allocs []allocTuple, desc string, limit *int) bool {
 	n := len(allocs)
 	for i := 0; i < n && i < *limit; i++ {

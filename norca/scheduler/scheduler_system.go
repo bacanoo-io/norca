@@ -55,6 +55,10 @@ type SystemScheduler struct {
 	failedTGAllocs map[string]*structs.AllocMetric
 	queuedAllocs   map[string]int
 
+	// keptGroups are the task groups that keep an allocation on some node
+	// after the evaluation (Norca, groupsKeepingAllocs).
+	keptGroups map[string]struct{}
+
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
 	tracer        schedTracer
@@ -314,7 +318,10 @@ func (s *SystemScheduler) computeJobAllocs() error {
 	}
 
 	// Treat non in-place updates as an eviction and new placement.
+	evictLimit := limit
 	s.limitReached = evictAndPlace(s.ctx, diff, diff.update, allocUpdating, &limit)
+	s.keptGroups = groupsKeepingAllocs(diff.ignore, diff.disconnecting, inplaceUpdates,
+		diff.update[min(evictLimit, len(diff.update)):])
 
 	// Nothing remaining to do if placement is not required
 	if len(diff.place) == 0 {
@@ -406,7 +413,11 @@ func (s *SystemScheduler) computePlacements(place []allocTuple) error {
 				}
 				filteredMetrics[tgName] = mergeNodeFiltered(filteredMetrics[tgName], s.ctx.Metrics())
 
-				if queued <= 0 {
+				// (Norca) A group that runs on another node was placed
+				// where its constraints allow: the filtered nodes are
+				// no failure of it.
+				_, kept := s.keptGroups[tgName]
+				if queued <= 0 && !kept {
 					if s.failedTGAllocs == nil {
 						s.failedTGAllocs = make(map[string]*structs.AllocMetric)
 					}
