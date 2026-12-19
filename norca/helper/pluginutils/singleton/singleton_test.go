@@ -87,6 +87,8 @@ func TestSingleton_Dispense_Exit_Dispense(t *testing.T) {
 		i := &loader.MockInstance{
 			ExitedF: func() bool { return exited },
 			PluginF: func() interface{} { return p },
+			// (Norca) the loader kills an instance it finds exited
+			KillF: func() {},
 		}
 		dispenseCalled++
 		return i, nil

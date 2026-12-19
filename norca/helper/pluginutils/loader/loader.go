@@ -183,9 +183,12 @@ func (l *PluginLoader) Dispense(name, pluginType string, config *base.AgentConfi
 		}
 	}
 
-	// Cast to the base type and set the config
+	// Cast to the base type and set the config. (Norca) An instance that
+	// is not returned is killed: its client holds the plugin process, a
+	// connection and log pipes.
 	b, ok := instance.Plugin().(base.BasePlugin)
 	if !ok {
+		instance.Kill()
 		return nil, fmt.Errorf("plugin %s doesn't implement base plugin interface", id)
 	}
 
@@ -196,6 +199,7 @@ func (l *PluginLoader) Dispense(name, pluginType string, config *base.AgentConfi
 	}
 
 	if err := b.SetConfig(c); err != nil {
+		instance.Kill()
 		return nil, fmt.Errorf("setting config for plugin %s failed: %v", id, err)
 	}
 
@@ -264,27 +268,42 @@ func (l *PluginLoader) dispensePlugin(
 		instance.apiVersion = apiVersion
 	} else {
 		// We do not know the API version since we are reattaching, so discover
-		// it
-		bplugin := raw.(base.BasePlugin)
-
-		// Retrieve base plugin information
-		i, err := bplugin.PluginInfo()
+		// it. (Norca) A plugin it fails for is not used: its client is
+		// killed so that it does not keep the connection open.
+		apiVersion, err := l.reattachedApiVersion(raw)
 		if err != nil {
-			return nil, fmt.Errorf("failed to get plugin info for plugin: %v", err)
-		}
-
-		apiVersion, err := l.selectApiVersion(i)
-		if err != nil {
-			return nil, fmt.Errorf("failed to validate API versions %v for plugin %s: %v", i.PluginApiVersions, i.Name, err)
-		}
-		if apiVersion == "" {
-			return nil, fmt.Errorf("failed to reattach to plugin because supported API versions for the plugin and Nomad do not overlap")
+			client.Kill()
+			return nil, err
 		}
 
 		instance.apiVersion = apiVersion
 	}
 
 	return instance, nil
+}
+
+// reattachedApiVersion asks a reattached plugin for the API versions it
+// supports and returns the one to use (Norca).
+func (l *PluginLoader) reattachedApiVersion(raw interface{}) (string, error) {
+	bplugin, ok := raw.(base.BasePlugin)
+	if !ok {
+		return "", fmt.Errorf("reattached plugin doesn't implement base plugin interface")
+	}
+
+	// Retrieve base plugin information
+	i, err := bplugin.PluginInfo()
+	if err != nil {
+		return "", fmt.Errorf("failed to get plugin info for plugin: %v", err)
+	}
+
+	apiVersion, err := l.selectApiVersion(i)
+	if err != nil {
+		return "", fmt.Errorf("failed to validate API versions %v for plugin %s: %v", i.PluginApiVersions, i.Name, err)
+	}
+	if apiVersion == "" {
+		return "", fmt.Errorf("failed to reattach to plugin because supported API versions for the plugin and Nomad do not overlap")
+	}
+	return apiVersion, nil
 }
 
 // getPluginMap returns a plugin map based on the type of plugin being launched.

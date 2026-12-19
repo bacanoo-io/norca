@@ -97,6 +97,10 @@ func (s *SingletonLoader) getPlugin(reattach bool, name, pluginType string, logg
 	}
 
 	if i.Exited() {
+		// (Norca) The client of an exited plugin still holds its
+		// connection and log pipes until it is killed. Each caller that
+		// sees the exit kills it; the kill of a client is idempotent.
+		i.Kill()
 		s.clearFuture(id, f)
 		return nil, SingletonPluginExited
 	}
