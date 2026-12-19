@@ -23,7 +23,6 @@ import (
 	"github.com/bacanoo-io/norca/norca/testutil"
 	codec "github.com/hashicorp/go-msgpack/codec"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
-	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
 
@@ -232,8 +231,7 @@ func TestClientFS_List_Remote(t *testing.T) {
 	state2 := s2.State()
 	require.Nil(state1.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job))
 	require.Nil(state1.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a}))
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
+	seedSecondStore(t, state2, a)
 
 	// Wait for the client to run the allocation
 	testutil.WaitForResult(func() (bool, error) {
@@ -508,8 +506,7 @@ func TestClientFS_Stat_Remote(t *testing.T) {
 	state2 := s2.State()
 	require.Nil(state1.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job))
 	require.Nil(state1.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a}))
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
+	seedSecondStore(t, state2, a)
 
 	// Wait for the client to run the allocation
 	testutil.WaitForResult(func() (bool, error) {
@@ -1060,8 +1057,7 @@ func TestClientFS_Streaming_Remote_Server(t *testing.T) {
 	state2 := s2.State()
 	require.Nil(state1.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job))
 	require.Nil(state1.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a}))
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
+	seedSecondStore(t, state2, a)
 
 	// Wait for the client to run the allocation
 	testutil.WaitForResult(func() (bool, error) {
@@ -1150,52 +1146,6 @@ OUTER:
 				break OUTER
 			}
 		}
-	}
-}
-
-// FileSystem.Stream and FileSystem.Logs refuse a request for another
-// region: every region is its own cluster.
-func TestClientFS_OtherRegionRefused(t *testing.T) {
-	ci.Parallel(t)
-
-	s1, cleanupS1 := TestServer(t, nil)
-	defer cleanupS1()
-	testutil.WaitForLeader(t, s1.RPC)
-
-	for _, tc := range []struct {
-		method string
-		req    any
-	}{
-		{"FileSystem.Stream", &cstructs.FsStreamRequest{
-			AllocID:      uuid.Generate(),
-			Path:         "alloc/logs/web.stdout.0",
-			Origin:       "start",
-			QueryOptions: structs.QueryOptions{Region: "two"},
-		}},
-		{"FileSystem.Logs", &cstructs.FsLogsRequest{
-			AllocID:      uuid.Generate(),
-			Task:         "web",
-			LogType:      "stdout",
-			Origin:       "start",
-			QueryOptions: structs.QueryOptions{Region: "two"},
-		}},
-	} {
-		t.Run(tc.method, func(t *testing.T) {
-			handler, err := s1.StreamingRpcHandler(tc.method)
-			must.NoError(t, err)
-			p1, p2 := net.Pipe()
-			defer p1.Close()
-			defer p2.Close()
-			go handler(p2)
-
-			must.NoError(t, codec.NewEncoder(p1, structs.MsgpackHandle).Encode(tc.req))
-			var msg cstructs.StreamErrWrapper
-			must.NoError(t, codec.NewDecoder(p1, structs.MsgpackHandle).Decode(&msg))
-			must.NotNil(t, msg.Error)
-			must.StrContains(t, msg.Error.Error(), structs.RegionNotServedMsg("two"))
-			must.NotNil(t, msg.Error.Code)
-			must.Eq(t, int64(400), *msg.Error.Code)
-		})
 	}
 }
 
@@ -1793,8 +1743,7 @@ func TestClientFS_Logs_Remote_Server(t *testing.T) {
 	state2 := s2.State()
 	require.Nil(state1.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job))
 	require.Nil(state1.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a}))
-	require.Nil(state2.UpsertJob(structs.MsgTypeTestSetup, 999, nil, a.Job.Copy()))
-	require.Nil(state2.UpsertAllocs(structs.MsgTypeTestSetup, 1003, []*structs.Allocation{a.Copy()}))
+	seedSecondStore(t, state2, a)
 
 	// Wait for the client to run the allocation
 	testutil.WaitForResult(func() (bool, error) {

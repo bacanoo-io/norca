@@ -143,6 +143,31 @@ func checkJobEnforceIndex(existing *structs.Job, enforce bool, jmi uint64) error
 	return nil
 }
 
+// clearServerOwnedFields resets the fields of a job registration that only
+// the server may set, before the request is checked or forwarded.
+//
+// The evaluation and the scaling fields are the server's: Job.Register
+// creates the evaluation itself, and only Job.Scale, which applies its
+// request without this endpoint, sets ScaleGroup and ScalingEvent. A
+// caller's values would reach the FSM unchecked. So is the mark of the
+// approval gate (Norca), which register sets later. With gate, the stability
+// mark of the job is cleared too: a version is stable when its deployment
+// succeeded, and a caller's value would let an unapproved version count as
+// one that ran (review finding I2). Job.Revert passes no gate and keeps the
+// stability of the version it brings back.
+func clearServerOwnedFields(args *structs.JobRegisterRequest, gate bool) {
+	args.Eval = nil
+	args.ScaleGroup = ""
+	args.ScalingEvent = nil
+	if args.Job == nil {
+		return
+	}
+	args.Job.Gated = false
+	if gate {
+		args.Job.Stable = false
+	}
+}
+
 // Register is used to upsert a job for scheduling
 func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse) error {
 	return j.register(args, reply, true)
@@ -153,25 +178,7 @@ func (j *Job) Register(args *structs.JobRegisterRequest, reply *structs.JobRegis
 // a revert is itself the operator's decision.
 func (j *Job) register(args *structs.JobRegisterRequest, reply *structs.JobRegisterResponse, gate bool) error {
 	authErr := j.srv.Authenticate(j.ctx, args)
-
-	// The evaluation and the scaling fields of the request are the server's:
-	// Job.Register creates the evaluation itself, and only Job.Scale, which
-	// applies its request without this endpoint, sets ScaleGroup and
-	// ScalingEvent. A caller's values would reach the FSM unchecked. So is
-	// the mark of the approval gate (Norca), set below.
-	args.Eval = nil
-	args.ScaleGroup = ""
-	args.ScalingEvent = nil
-	if args.Job != nil {
-		args.Job.Gated = false
-		// A version is stable when its deployment succeeded; a caller's
-		// value would let an unapproved version count as one that ran
-		// (review finding I2). Job.Revert keeps the stability of the
-		// version it brings back, as before.
-		if gate {
-			args.Job.Stable = false
-		}
-	}
+	clearServerOwnedFields(args, gate)
 
 	// The server that receives the job checks it first (Norca): an early
 	// rejection, and the dry run of the placements.
