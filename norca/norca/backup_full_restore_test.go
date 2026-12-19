@@ -582,31 +582,42 @@ func TestBackupEndpoint_GetRestorePreviewObjects(t *testing.T) {
 	must.SliceNotEmpty(t, ft.restoreRecord(requested.Restore.ID).Preview.Objects)
 }
 
-// A backup belongs to its region only: in two joined regions, each region
-// saves and fully restores its own state, and neither the record nor the
+// A backup belongs to its region only: two regions, each its own cluster,
+// each save and fully restore their own state, the restore of one region
+// leaves the state of the other as it is, and neither the record nor the
 // manifest of a backup names an authority.
 func TestBackup_ManifestWithoutAuthority(t *testing.T) {
 	ci.Parallel(t)
 
-	regions := map[string]*fullRestoreTest{}
-	for _, region := range []string{"a", "b"} {
+	regions := []string{"a", "b"}
+	clusters := map[string]*fullRestoreTest{}
+	kept := map[string]*structs.Job{}
+	added := map[string]*structs.Job{}
+	records := map[string]*structs.BackupRecord{}
+	for _, region := range regions {
 		ft, cleanup := newFullRestoreTest(t, 0, func(c *Config) { c.Region = region })
 		t.Cleanup(cleanup)
-		regions[region] = ft
+		clusters[region] = ft
+
+		kept[region] = mock.Job()
+		ft.registerJob(kept[region])
+		records[region] = ft.save()
+		must.Eq(t, region, records[region].Region)
+		added[region] = mock.Job()
+		ft.registerJob(added[region])
 	}
-	TestJoin(t, regions["a"].srv, regions["b"].srv)
 
-	for _, region := range []string{"a", "b"} {
-		ft := regions[region]
+	// jobByID returns a job of the state of a region.
+	jobByID := func(region string, job *structs.Job) *structs.Job {
+		t.Helper()
+		got, err := clusters[region].srv.fsm.State().JobByID(nil, job.Namespace, job.ID)
+		must.NoError(t, err)
+		return got
+	}
 
-		kept := mock.Job()
-		ft.registerJob(kept)
-		record := ft.save()
-		must.Eq(t, region, record.Region)
-		added := mock.Job()
-		ft.registerJob(added)
-
-		requested, err := ft.request(record.ID, ft.root, region, false)
+	for i, region := range regions {
+		ft := clusters[region]
+		requested, err := ft.request(records[region].ID, ft.root, region, false)
 		must.NoError(t, err, must.Sprintf("region %s", region))
 		for _, w := range requested.Restore.Preview.Warnings {
 			must.StrNotContains(t, w, "authoritative")
@@ -616,13 +627,15 @@ func TestBackup_ManifestWithoutAuthority(t *testing.T) {
 		must.Eq(t, structs.BackupRestoreStatusComplete, approved.Restore.Status,
 			must.Sprintf("region %s: %s", region, approved.Restore.StatusDescription))
 
-		store := ft.srv.fsm.State()
-		got, err := store.JobByID(nil, kept.Namespace, kept.ID)
-		must.NoError(t, err)
-		must.NotNil(t, got, must.Sprintf("region %s", region))
-		got, err = store.JobByID(nil, added.Namespace, added.ID)
-		must.NoError(t, err)
-		must.Nil(t, got, must.Sprintf("region %s", region))
+		must.NotNil(t, jobByID(region, kept[region]), must.Sprintf("region %s", region))
+		must.Nil(t, jobByID(region, added[region]), must.Sprintf("region %s", region))
+
+		// The region that is not restored yet still has the job it added
+		// after its backup.
+		for _, other := range regions[i+1:] {
+			must.NotNil(t, jobByID(other, added[other]),
+				must.Sprintf("the restore of region %s changed region %s", region, other))
+		}
 	}
 
 	for _, typ := range []reflect.Type{

@@ -371,6 +371,13 @@ func TestSeal_RewrapOnline(t *testing.T) {
 	TestJoin(t, restarted, leader())
 	testutil.WaitForLeader(t, restarted.RPC)
 	must.True(t, restarted.seal.sealed())
+	// The restarted server knows the leader before the leader has sent it
+	// the log it missed: a stale read finds no variable until then, and the
+	// seal is not reached.
+	waitForSeal(t, "restarted server caught up", func() bool {
+		v, err := restarted.fsm.State().GetVariable(nil, structs.DefaultNamespace, "nomad/jobs/base")
+		return err == nil && v != nil
+	})
 	_, err := readTestVariable(restarted, "nomad/jobs/base", true)
 	must.True(t, structs.IsErrSealed(err), must.Sprintf("got %v", err))
 
