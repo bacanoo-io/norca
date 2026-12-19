@@ -14,7 +14,7 @@
 > How the code was produced is recorded in [PROVENANCE.md](PROVENANCE.md).
 > Keep this in mind when evaluating fit for your environment.
 
-An independent, open source workload scheduler and orchestrator built on the HashiCorp Nomad v1.6.5 source code (MPL 2.0), with its own extensions: a built-in autoscaler, namespace quotas, admission policies, backup and restore, service discovery without Consul, package management and a new web UI.
+An independent, open source workload scheduler and orchestrator built on the HashiCorp Nomad v1.6.5 source code (MPL 2.0), with its own extensions: a built-in autoscaler, namespace quotas, admission policies, backup and restore, service discovery and native mTLS without Consul, links between regions, package management, a deployer and a new web UI.
 
 > [!IMPORTANT]
 > **Norca is not a drop-in replacement for Nomad.** It started from the Nomad v1.6.5 source. Its HTTP API grew out of the Nomad 1.6.5 API and many endpoints keep that shape, but it is Norca's own API, extended and changed; clients and tools written for the Nomad API are not tested with Norca. The rest is Norca's own too: the binary and CLI are `norca`, the environment variables are `NORCA_*` (also the ones injected into workloads), job files use the `.norca.hcl` suffix, the built-in DNS and the TLS and mTLS names use the `.norca` domain, and the many additions change behaviour and configuration. An existing Nomad cluster, its job files, certificates and configuration cannot be switched to Norca without changes, and Norca makes no promise of compatibility with future Nomad releases.
@@ -122,15 +122,15 @@ Command-line flags take precedence. The variables injected into workloads (`NORC
 
 "Implemented" means the feature is in the code and can be used; the others are being built or are postponed. The whole project is alpha. The details, phases and design of each feature are in the linked documents.
 
-State of 2026-11-17. A review of the Norca-specific code in November 2026 found about 150 defects; the fixes of those that needed no design decision are on `main` since 2026-11-17, each with a regression test.
+State of 2026-12-19. Every region is its own cluster: jobs, service discovery and mTLS stay in their region, and region links connect services of regions that choose to. A review of the Norca-specific code in November 2026 found about 150 defects; the fixes of those that needed no design decision are on `main` since 2026-11-17, each with a regression test. The fixes of further defects found later are listed in [FURTHER_FIXES.md](FURTHER_FIXES.md).
 
 | Feature | Status | Design |
 | --- | --- | --- |
-| Nomad v1.6.5 core features | Implemented (alpha) | – |
+| Nomad v1.6.5 core features, without multi-region jobs and federation | Implemented (alpha) | – |
 | Dependency updates (Go 1.27, gRPC 1.84, security fixes of dependencies) | Implemented (alpha) | [development plan][plan] |
 | Storage: Raft log and client state on Badger, BoltDB kept as an option | Implemented (alpha) | [storage update][storage] |
 | Built-in autoscaler (off by default) | Implemented (alpha) | [development plan][plan] |
-| Autoscaling on application metrics | In progress | [application autoscaling plan][appscale] |
+| Autoscaling on application metrics | Implemented (alpha) | [application autoscaling plan][appscale] |
 | Node scaling (node groups, the `norca-nodescaler` operator, node identity with `norca-join`; mock and docker providers for labs) | Implemented (alpha), phases 0–4 | [cluster scaling plan][nodes] |
 | Node scaling: cloud providers (Hetzner Cloud, Scaleway, AWS, GCP) | Postponed | [cluster scaling plan][nodes] |
 | Namespace quotas | Implemented (alpha) | [specification, item 1][spec] |
@@ -149,13 +149,17 @@ State of 2026-11-17. A review of the Norca-specific code in November 2026 found 
 | System bus: NATS with JetStream embedded in the servers | Implemented (alpha) | [system bus][bus] |
 | Change data capture (consumers of the change streams over the system bus) | Implemented (alpha), phases 1–3 | [change data capture](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/change-data-capture.md) |
 | Server roles: observers and hot standby servers | Implemented (alpha), phases 1–4 | [server roles plan][roles] |
-| Backup and restore (scheduled, encrypted, selective and full restore, web UI) | Implemented (alpha), phases 1–4 | [backup plan][backup] |
+| Backup and restore (scheduled, encrypted, selective and full restore, clients that resync after a restore, web UI) | Implemented (alpha), phases 1–4 | [backup plan][backup] |
 | Service discovery without Consul (catalog, built-in DNS, Consul-compatible read layer, external services; region-local) | Implemented (alpha), phases 1–4 | [Consul independence plan][consul] |
 | Full Consul as an option, through the `consul` module | Implemented (alpha), phase 6 | [Consul independence plan][consul] |
 | Native mTLS (per-region CA, SPIFFE workload certificates, intentions, Envoy sidecar; region-local) | Implemented (alpha), phase 5 | [Consul independence plan][consul] |
+| Region links (a region exports a service to named peer regions over mTLS through Envoy gateways; one shared link CA, rotated without an interruption; the `region-link` module) | Implemented (alpha) | [region links](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/networking/region-links.md) |
 | Package management with Rigger (`norca rigger`: modules and stacks, git and OCI sources, registries, lock files, signing, server-side releases) | Implemented (alpha) | [Rigger](rigger/README.md), [status](rigger/STATUS.md) |
-| Norca module registry (`nats`, `rustfs`, `consul`, `traefik`, `forgejo`, `postgres`, `openobserve`, `otel-collector`, `seaweedfs`, `seaweedfs-csi`, and the operator modules `loadbalancer-operator`, `nodescaler-operator`, `norca-provider`, `norca-acme`, `norca-dns`), listed in the global registry of Rigger | Implemented (alpha) | [registry](https://github.com/bacanoo-io/norca-registry#readme) |
-| Embedded secret storage | In progress, phases 0–4 | [secrets plan][secrets] |
+| Norca module registry (`nats`, `rustfs`, `consul`, `traefik`, `forgejo`, `postgres`, `redis`, `openobserve`, `otel-collector`, `seaweedfs`, `seaweedfs-csi`, `region-link`, and the operator modules `loadbalancer-operator`, `nodescaler-operator`, `norca-provider`, `norca-acme`, `norca-dns`, `norca-gitops`), listed in the global registry of Rigger | Implemented (alpha) | [registry](https://github.com/bacanoo-io/norca-registry#readme) |
+| Deployer (`norca-deployer`: installs and maintains clusters on your own machines from a declarative plan, over SSH) and GitOps (Rigger stacks applied from Git repositories by the GitOps controller of the deployer; the platform workbook) | Implemented (alpha) | [deployer](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/features/deployer.md), [GitOps](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/gitops/_index.md) |
+| Approval gate for job versions (`gate { approval = true }`) | Implemented (alpha) | [gate](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/job-specification/gate.md) |
+| Service lookups (a task waits for the healthy instances of a catalog service and reads their addresses, `service_lookup`) | Implemented (alpha) | [service_lookup](https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/job-specification/service_lookup.md) |
+| Embedded secret storage (seal, delivery, Vault compatibility, dynamic secrets, replication between regions) | Implemented (alpha); further external providers and seals on demand | [secrets plan][secrets] |
 | New web UI (Ember 6.12 LTS, Tabler, ECharts) | Implemented (alpha), phases 1–4 | [UI plan][ui] |
 
 [plan]: https://github.com/bacanoo-io/norca-doc/blob/main/content/docs/design/development-plan/index.md
@@ -172,7 +176,7 @@ State of 2026-11-17. A review of the Norca-specific code in November 2026 found 
 
 ## Security
 
-Norca starts from Nomad v1.6.5 (December 2023). Fixes that HashiCorp released only in later, BSL-licensed versions are not inherited. Where Norca fixes the same problem, the fix is written independently from the public issue and changelog description (see [CONTRIBUTING.md](CONTRIBUTING.md)). Do not assume that a vulnerability fixed in a later Nomad release is fixed in Norca unless the Norca release notes say so.
+Norca starts from Nomad v1.6.5 (December 2023). Fixes that HashiCorp released only in later, BSL-licensed versions are not inherited. Where Norca fixes the same problem, the fix is written independently from the public issue and changelog description (see [CONTRIBUTING.md](CONTRIBUTING.md)). Do not assume that a vulnerability fixed in a later Nomad release is fixed in Norca unless the Norca release notes say so. The defects Norca fixed this way are listed in [FURTHER_FIXES.md](FURTHER_FIXES.md).
 
 Report vulnerabilities privately through the repository (Security, "Report a vulnerability"); see [SECURITY.md](SECURITY.md).
 
