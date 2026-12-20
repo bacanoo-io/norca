@@ -7,10 +7,15 @@
 package docker
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/plugins/drivers"
+	"github.com/opencontainers/cgroups"
 	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/require"
 )
@@ -111,4 +116,95 @@ func TestDriver_TrackedTasks_CgroupDriver(t *testing.T) {
 		must.Eq(t, "/sys/fs/cgroup/nomad.slice/abc", c.DockerCgroup())
 	}
 	must.MapLen(t, 1, d.trackedTasks())
+}
+
+// TestCpusetFixer_CgroupsV1 runs the fixer on a cpuset hierarchy of cgroups
+// v1 made in a temporary directory: the cgroup of the container gets the
+// cpuset of the cgroup the client made for the task.
+func TestCpusetFixer_CgroupsV1(t *testing.T) {
+	testMode := cgroups.TestMode
+	cgroups.TestMode = true // a cgroup tree in a plain directory
+	t.Cleanup(func() { cgroups.TestMode = testMode })
+
+	const id = "3f1c0e9a77d2"
+	cases := []struct {
+		name      string
+		driver    dockerCgroupDriver
+		task      string // cgroup of the task under the root, "" for none
+		container string // cgroup of the container under the root
+		want      string // cpuset.cpus of the container afterwards
+	}{
+		{
+			name:      "cgroupfs driver, shared cpuset",
+			driver:    cgroupDriverCgroupfs,
+			task:      "nomad/shared",
+			container: "docker/" + id,
+			want:      "1",
+		},
+		{
+			name:      "systemd driver, reserved cores",
+			driver:    cgroupDriverSystemd,
+			task:      "nomad/reserved/a1-web",
+			container: "system.slice/docker-" + id + ".scope",
+			want:      "0",
+		},
+		{
+			name:      "driver not known yet",
+			driver:    cgroupDriverUnknown,
+			task:      "nomad/shared",
+			container: "docker/" + id,
+			want:      "1",
+		},
+		{
+			name:      "Docker without cgroups",
+			driver:    cgroupDriverNone,
+			task:      "nomad/shared",
+			container: "docker/" + id,
+			want:      "0-1",
+		},
+		{
+			name:      "client without cpuset management",
+			driver:    cgroupDriverCgroupfs,
+			container: "docker/" + id,
+			want:      "0-1",
+		},
+	}
+	taskCpus := map[string]string{"nomad/shared": "1", "nomad/reserved/a1-web": "0"}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel, cpus string) {
+				dir := filepath.Join(root, rel)
+				must.NoError(t, os.MkdirAll(dir, 0o755))
+				must.NoError(t, os.WriteFile(filepath.Join(dir, "cpuset.cpus"), []byte(cpus), 0o644))
+			}
+			write(tc.container, "0-1")
+			taskPath := ""
+			if tc.task != "" {
+				write(tc.task, taskCpus[tc.task])
+				taskPath = filepath.Join(root, tc.task)
+			}
+
+			cf := &cpusetFixer{
+				logger:       testlog.HCLogger(t),
+				cpusetRootV1: root,
+				tasks: func() map[coordinate]struct{} {
+					return map[coordinate]struct{}{{
+						containerID:  id,
+						allocID:      "a1",
+						task:         "web",
+						path:         taskPath,
+						cgroupDriver: tc.driver,
+					}: {}}
+				},
+			}
+			cf.apply()
+
+			got, err := os.ReadFile(filepath.Join(root, tc.container, "cpuset.cpus"))
+			must.NoError(t, err)
+			must.Eq(t, tc.want, strings.TrimSpace(string(got)),
+				must.Sprintf("cpuset.cpus of the container %s", tc.container))
+		})
+	}
 }

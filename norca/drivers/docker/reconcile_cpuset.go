@@ -41,26 +41,35 @@ type cpusetFixer struct {
 	interval time.Duration
 	once     sync.Once
 	tasks    func() map[coordinate]struct{}
+
+	// v2 tells the hierarchy of the host: cgroups v2, or v1 (Norca).
+	v2 bool
+
+	// cpusetRootV1 is the cpuset hierarchy of cgroups v1 (Norca).
+	cpusetRootV1 string
 }
 
 func newCpusetFixer(d *Driver) CpusetFixer {
 	return &cpusetFixer{
-		interval: cpusetReconcileInterval,
-		ctx:      d.ctx,
-		logger:   d.logger,
-		tasks:    d.trackedTasks,
+		interval:     cpusetReconcileInterval,
+		ctx:          d.ctx,
+		logger:       d.logger,
+		tasks:        d.trackedTasks,
+		v2:           cgutil.UseV2,
+		cpusetRootV1: filepath.Join(cgutil.CgroupRoot, "cpuset"),
 	}
 }
 
 // Start will start the background cpuset reconciliation until the cf context is
 // cancelled for shutdown.
 //
-// Only runs if cgroups.v2 is in use.
+// It runs on cgroups v2 and v1 alike (Norca): on v1 the client moves only the
+// first process of a container into the cpuset cgroup of the task, so the
+// processes it started before, and those of docker exec, stay in the cgroup of
+// the container, whose cpuset nothing else narrows or updates.
 func (cf *cpusetFixer) Start() {
 	cf.once.Do(func() {
-		if cgutil.UseV2 {
-			go cf.loop()
-		}
+		go cf.loop()
 	})
 }
 
@@ -88,14 +97,32 @@ func (cf *cpusetFixer) apply() {
 }
 
 func (cf *cpusetFixer) fix(c coordinate) {
-	destination, ok := c.resolveDockerCgroup(dirExists)
+	source, destination, ok := cf.cpusetCgroups(c, dirExists)
 	if !ok {
 		return
 	}
-	source := c.NomadCgroup()
 	if err := cgutil.CopyCpuset(source, destination); err != nil {
 		cf.logger.Debug("failed to copy cpuset", "error", err)
 	}
+}
+
+// cpusetCgroups returns the cgroup of the task, whose cpuset the client keeps,
+// and the cgroup of its container, which gets that cpuset; false when there
+// is nothing to copy.
+func (cf *cpusetFixer) cpusetCgroups(c coordinate, exists func(string) bool) (source, destination string, ok bool) {
+	if cf.v2 {
+		destination, ok = c.resolveDockerCgroup(exists)
+		return c.NomadCgroup(), destination, ok
+	}
+	// On v1 the path of the task is already the absolute cpuset cgroup the
+	// client made for it; none when the client manages no cpusets.
+	if c.path == "" {
+		return "", "", false
+	}
+	destination, ok = c.resolveAs(func(cd dockerCgroupDriver) string {
+		return c.dockerCpusetV1As(cf.cpusetRootV1, cd)
+	}, exists)
+	return c.path, destination, ok
 }
 
 func dirExists(path string) bool {
@@ -131,19 +158,41 @@ func (c coordinate) dockerCgroupAs(cd dockerCgroupDriver) string {
 // to, and false when there is none: Docker runs without cgroups, or the
 // driver is not known yet and neither name exists (yet).
 func (c coordinate) resolveDockerCgroup(exists func(string) bool) (string, bool) {
+	return c.resolveAs(c.dockerCgroupAs, exists)
+}
+
+// resolveAs picks the cgroup of the container by the cgroup driver, which
+// name gives for each driver; see resolveDockerCgroup.
+func (c coordinate) resolveAs(name func(dockerCgroupDriver) string, exists func(string) bool) (string, bool) {
 	switch c.cgroupDriver {
 	case cgroupDriverNone:
 		return "", false
 	case cgroupDriverUnknown:
 		for _, cd := range []dockerCgroupDriver{cgroupDriverSystemd, cgroupDriverCgroupfs} {
-			if p := c.dockerCgroupAs(cd); exists(p) {
+			if p := name(cd); exists(p) {
 				return p, true
 			}
 		}
 		return "", false
 	default:
-		return c.DockerCgroup(), true
+		return name(c.cgroupDriver), true
 	}
+}
+
+// dockerCpusetV1As returns the cgroup of the container in the cpuset
+// hierarchy of cgroups v1 (Norca). The client gives Docker no cgroup parent
+// on v1, so the container is under the parent of the daemon's default.
+func (c coordinate) dockerCpusetV1As(cpusetRoot string, cd dockerCgroupDriver) string {
+	return filepath.Join(cpusetRoot, cd.defaultParentV1(), cd.containerCgroupName(c.containerID))
+}
+
+// defaultParentV1 returns the cgroup Docker puts the cgroups of containers
+// under on cgroups v1 when it is given no cgroup parent (Norca).
+func (cd dockerCgroupDriver) defaultParentV1() string {
+	if cd == cgroupDriverSystemd {
+		return "system.slice"
+	}
+	return "docker"
 }
 
 func (d *Driver) trackedTasks() map[coordinate]struct{} {
