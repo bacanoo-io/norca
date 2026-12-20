@@ -191,6 +191,43 @@ type AllocExecRequest struct {
 	structs.QueryOptions
 }
 
+// AllocSnapshotRequest is the request of the AllocSnapshotRPCMethod streaming
+// RPC (alloc_snapshot.go). It is in this file so that it gets a generated
+// codec: without one, a release build (tag codegen_generated) encodes it with
+// the promoted codec of QueryOptions and drops AllocID and MigrateToken.
+type AllocSnapshotRequest struct {
+	// AllocID is the previous allocation, whose data is requested.
+	AllocID string
+
+	// MigrateToken is the migrate token the servers gave the requesting node
+	// for its allocation (NodeClientAllocsResponse.MigrateTokens). The node
+	// of the previous allocation checks it.
+	MigrateToken string
+
+	// QueryOptions carry the region and, as the AuthToken, the secret ID of
+	// the requesting node. The servers check that the node runs an
+	// allocation that replaces AllocID, and remove the AuthToken before they
+	// forward the request to the node of the previous allocation.
+	structs.QueryOptions
+}
+
+// AllocSnapshotFrame is one frame of the answer to an AllocSnapshotRequest.
+// The payloads of the frames, in order, are the tar stream of the snapshot.
+// A complete snapshot ends with a frame with End set; a stream that ends
+// without one was cut and its data is incomplete. An error ends the stream
+// with a frame with Error set; the frame has the fields of StreamErrWrapper,
+// so the errors the servers send with it decode into this frame too.
+type AllocSnapshotFrame struct {
+	// Error stores an error that ended the snapshot.
+	Error *RpcError
+
+	// Payload is the next part of the tar stream.
+	Payload []byte
+
+	// End marks the last frame of a complete snapshot.
+	End bool
+}
+
 // AllocChecksRequest is used to request the latest nomad service discovery
 // check status information of a given allocation.
 type AllocChecksRequest struct {
