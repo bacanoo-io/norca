@@ -7,6 +7,7 @@ package taskrunner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -170,7 +171,13 @@ func (h *logmonHook) prestartOneLoop(ctx context.Context, req *interfaces.TaskPr
 	// attach to a running logmon if state indicates one
 	if h.logmonPluginClient == nil {
 		reattachConfig, err := reattachConfigFromHookData(req.PreviousState)
-		if err != nil {
+		switch {
+		case errors.Is(err, pstructs.ErrPluginProcessChanged):
+			// The logmon of the previous run is gone and its PID is
+			// another process's now: a new logmon is launched below
+			h.logger.Warn("not reattaching to logmon", "error", err)
+			reattachConfig = nil
+		case err != nil:
 			h.logger.Error("failed to load reattach config", "error", err)
 			return err
 		}

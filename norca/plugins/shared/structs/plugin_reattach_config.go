@@ -1,4 +1,5 @@
 // Copyright (c) HashiCorp, Inc.
+// Modifications Copyright (c) 2026 Norca contributors
 // SPDX-License-Identifier: MPL-2.0
 
 package structs
@@ -17,13 +18,23 @@ type ReattachConfig struct {
 	Network  string
 	Addr     string
 	Pid      int
+
+	// PidStart is the start stamp of the process that had Pid when the
+	// config was made (Norca): a reattach to a PID that another process
+	// took since then is refused. 0 when the stamp is not known.
+	PidStart uint64
 }
 
 // ReattachConfigToGoPlugin converts a ReattachConfig wrapper struct into a go
-// plugin ReattachConfig struct
+// plugin ReattachConfig struct. It refuses a config whose PID belongs to
+// another process now (ErrPluginProcessChanged): go-plugin would take that
+// process for the plugin and kill it when the plugin client is killed.
 func ReattachConfigToGoPlugin(rc *ReattachConfig) (*plugin.ReattachConfig, error) {
 	if rc == nil {
 		return nil, fmt.Errorf("nil ReattachConfig cannot be converted")
+	}
+	if err := checkPluginProcess(rc.Pid, rc.PidStart); err != nil {
+		return nil, err
 	}
 
 	plug := &plugin.ReattachConfig{
@@ -69,6 +80,7 @@ func ReattachConfigFromGoPlugin(plug *plugin.ReattachConfig) *ReattachConfig {
 		Network:  plug.Addr.Network(),
 		Addr:     plug.Addr.String(),
 		Pid:      plug.Pid,
+		PidStart: stampPluginProcess(plug.Pid),
 	}
 
 	return rc
