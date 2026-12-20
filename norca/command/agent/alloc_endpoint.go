@@ -232,11 +232,6 @@ func (s *HTTPServer) ClientAllocRequest(resp http.ResponseWriter, req *http.Requ
 		return s.allocStats(allocID, resp, req)
 	case "exec":
 		return s.allocExec(allocID, resp, req)
-	case "snapshot":
-		if s.agent.Client() == nil {
-			return nil, clientNotRunning
-		}
-		return s.allocSnapshot(allocID, resp, req)
 	case "restart":
 		return s.allocRestart(allocID, resp, req)
 	case "gc":
@@ -406,23 +401,6 @@ func (s *HTTPServer) allocSignal(allocID string, resp http.ResponseWriter, req *
 	}
 
 	return reply, rpcErr
-}
-
-func (s *HTTPServer) allocSnapshot(allocID string, resp http.ResponseWriter, req *http.Request) (interface{}, error) {
-	var secret string
-	s.parseToken(req, &secret)
-	if !s.agent.Client().ValidateMigrateToken(allocID, secret) {
-		return nil, structs.ErrPermissionDenied
-	}
-
-	allocFS, err := s.agent.Client().GetAllocFS(allocID)
-	if err != nil {
-		return nil, fmt.Errorf(allocNotFoundErr)
-	}
-	if err := allocFS.Snapshot(resp); err != nil {
-		return nil, fmt.Errorf("error making snapshot: %v", err)
-	}
-	return nil, nil
 }
 
 func (s *HTTPServer) allocStats(allocID string, resp http.ResponseWriter, req *http.Request) (interface{}, error) {

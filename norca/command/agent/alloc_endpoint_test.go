@@ -5,13 +5,10 @@
 package agent
 
 import (
-	"archive/tar"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -19,8 +16,6 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
-	"github.com/bacanoo-io/norca/norca/client/allocdir"
-	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -671,166 +666,24 @@ func TestHTTP_AllocStats_ACL(t *testing.T) {
 	})
 }
 
-func TestHTTP_AllocSnapshot(t *testing.T) {
+// The data of an allocation moves to its replacement through the servers
+// (the Allocations.Snapshot streaming RPC of the client), never through the
+// HTTP API of a client: the snapshot endpoint is gone, with or without a
+// valid migrate token.
+func TestHTTP_AllocSnapshot_Removed(t *testing.T) {
 	ci.Parallel(t)
-	httpTest(t, nil, func(s *TestAgent) {
-		// Make the HTTP request
-		req, err := http.NewRequest(http.MethodGet, "/v1/client/allocation/123/snapshot", nil)
-		if err != nil {
-			t.Fatalf("err: %v", err)
-		}
-		respW := httptest.NewRecorder()
-
-		// Make the request
-		_, err = s.Server.ClientAllocRequest(respW, req)
-		if !strings.Contains(err.Error(), allocNotFoundErr) {
-			t.Fatalf("err: %v", err)
-		}
-	})
-}
-
-func TestHTTP_AllocSnapshot_WithMigrateToken(t *testing.T) {
-	ci.Parallel(t)
-	require := require.New(t)
 	httpACLTest(t, nil, func(s *TestAgent) {
-		// Request without a token fails
-		req, err := http.NewRequest(http.MethodGet, "/v1/client/allocation/123/snapshot", nil)
-		require.Nil(err)
-
-		// Make the unauthorized request
-		respW := httptest.NewRecorder()
-		_, err = s.Server.ClientAllocRequest(respW, req)
-		require.NotNil(err)
-		require.EqualError(err, structs.ErrPermissionDenied.Error())
-
-		// Create an allocation
 		alloc := mock.Alloc()
+		token, err := structs.GenerateMigrateToken(alloc.ID, s.Agent.Client().Node().SecretID)
+		must.NoError(t, err)
 
-		validMigrateToken, err := structs.GenerateMigrateToken(alloc.ID, s.Agent.Client().Node().SecretID)
-		require.Nil(err)
-
-		// Request with a token succeeds
-		url := fmt.Sprintf("/v1/client/allocation/%s/snapshot", alloc.ID)
-		req, err = http.NewRequest(http.MethodGet, url, nil)
-		require.Nil(err)
-
-		req.Header.Set("X-Nomad-Token", validMigrateToken)
-
-		// Make the unauthorized request
-		respW = httptest.NewRecorder()
-		_, err = s.Server.ClientAllocRequest(respW, req)
-		require.NotContains(err.Error(), structs.ErrPermissionDenied.Error())
-	})
-}
-
-// TestHTTP_AllocSnapshot_Atomic ensures that when a client encounters an error
-// snapshotting a valid tar is not returned.
-func TestHTTP_AllocSnapshot_Atomic(t *testing.T) {
-	ci.Parallel(t)
-	ci.SkipWithoutMount(t) // its task must run
-	httpTest(t, func(c *Config) {
-		// Disable the schedulers
-		c.Server.NumSchedulers = pointer.Of(0)
-	}, func(s *TestAgent) {
-		// Create an alloc
-		state := s.server.State()
-		alloc := mock.Alloc()
-		alloc.Job.TaskGroups[0].Tasks[0].Driver = "mock_driver"
-		alloc.Job.TaskGroups[0].Tasks[0].Config = map[string]interface{}{
-			"run_for": "30s",
-		}
-		alloc.NodeID = s.client.NodeID()
-		state.UpsertJobSummary(998, mock.JobSummary(alloc.JobID))
-		if err := state.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc.Copy()}); err != nil {
-			t.Fatalf("error upserting alloc: %v", err)
-		}
-
-		// Wait for the client to run it
-		testutil.WaitForResult(func() (bool, error) {
-			if _, err := s.client.GetAllocState(alloc.ID); err != nil {
-				return false, err
-			}
-
-			serverAlloc, err := state.AllocByID(nil, alloc.ID)
-			if err != nil {
-				return false, err
-			}
-
-			return serverAlloc.ClientStatus == structs.AllocClientStatusRunning, fmt.Errorf("%s", serverAlloc.ClientStatus)
-		}, func(err error) {
-			t.Fatalf("client not running alloc: %v", err)
-		})
-
-		// Now write to its shared dir
-		allocDirI, err := s.client.GetAllocFS(alloc.ID)
-		if err != nil {
-			t.Fatalf("unable to find alloc dir: %v", err)
-		}
-		allocDir := allocDirI.(*allocdir.AllocDir)
-
-		// Remove the task dir to break Snapshot
-		os.RemoveAll(allocDir.TaskDirs["web"].LocalDir)
-
-		// require Snapshot fails
-		if err := allocDir.Snapshot(io.Discard); err != nil {
-			t.Logf("[DEBUG] agent.test: snapshot returned error: %v", err)
-		} else {
-			t.Errorf("expected Snapshot() to fail but it did not")
-		}
-
-		// Make the HTTP request to ensure the Snapshot error is
-		// propagated through to the HTTP layer. Since the tar is
-		// streamed over a 200 HTTP response the only way to signal an
-		// error is by writing a marker file.
-		respW := httptest.NewRecorder()
-		req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("/v1/client/allocation/%s/snapshot", alloc.ID), nil)
-		if err != nil {
-			t.Fatalf("err: %v", err)
-		}
-
-		// Make the request via the mux to make sure the error returned
-		// by Snapshot is properly propagated via HTTP
-		s.Server.mux.ServeHTTP(respW, req)
-		resp := respW.Result()
-		r := tar.NewReader(resp.Body)
-		errorFilename := allocdir.SnapshotErrorFilename(alloc.ID)
-		markerFound := false
-		markerContents := ""
-		for {
-			header, err := r.Next()
-			if err != nil {
-				if err != io.EOF {
-					// Huh, I wonder how a non-EOF error can happen?
-					t.Errorf("Unexpected error while streaming: %v", err)
-				}
-				break
-			}
-
-			if markerFound {
-				// No more files should be found after the failure marker
-				t.Errorf("Next file found after error marker: %s", header.Name)
-				break
-			}
-
-			if header.Name == errorFilename {
-				// Found it!
-				markerFound = true
-				buf := make([]byte, int(header.Size))
-				if _, err := r.Read(buf); err != nil && err != io.EOF {
-					t.Errorf("Unexpected error reading error marker %s: %v", errorFilename, err)
-				} else {
-					markerContents = string(buf)
-				}
-			}
-		}
-
-		if !markerFound {
-			t.Fatalf("marker file %s not written; bad tar will be treated as good!", errorFilename)
-		}
-		if markerContents == "" {
-			t.Fatalf("marker file %s empty", markerContents)
-		} else {
-			t.Logf("EXPECTED snapshot error: %s", markerContents)
+		for _, tok := range []string{"", token} {
+			req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("/v1/client/allocation/%s/snapshot", alloc.ID), nil)
+			must.NoError(t, err)
+			req.Header.Set("X-Nomad-Token", tok)
+			respW := httptest.NewRecorder()
+			s.Server.mux.ServeHTTP(respW, req)
+			must.Eq(t, http.StatusNotFound, respW.Code)
 		}
 	})
 }
