@@ -2777,6 +2777,10 @@ type allocUpdates struct {
 	// from authorized volumes
 	migrateTokens map[string]string
 
+	// directMigrates are the direct paths to the data of the previous
+	// allocations, keyed by the new allocation like migrateTokens.
+	directMigrates map[string]*structs.DirectMigrate
+
 	// watcher is the watcher that received the update.
 	watcher *allocWatcher
 }
@@ -3020,10 +3024,11 @@ OUTER:
 
 		// Push the updates.
 		update := &allocUpdates{
-			filtered:      filtered,
-			pulled:        pulledAllocs,
-			migrateTokens: resp.MigrateTokens,
-			watcher:       w,
+			filtered:       filtered,
+			pulled:         pulledAllocs,
+			migrateTokens:  resp.MigrateTokens,
+			directMigrates: resp.DirectMigrates,
+			watcher:        w,
 		}
 
 		select {
@@ -3109,7 +3114,8 @@ func (c *Client) runAllocs(update *allocUpdates) {
 	// Start the new allocations
 	for _, add := range diff.added {
 		migrateToken := update.migrateTokens[add.ID]
-		if err := c.addAlloc(add, migrateToken); err != nil {
+		directMigrate := update.directMigrates[add.ID]
+		if err := c.addAlloc(add, migrateToken, directMigrate); err != nil {
 			c.logger.Error("error adding alloc", "error", err, "alloc_id", add.ID)
 			errs++
 			// We mark the alloc as failed and send an update to the server
@@ -3238,8 +3244,10 @@ func (c *Client) updateAlloc(update *structs.Allocation) {
 	ar.Update(update)
 }
 
-// addAlloc is invoked when we should add an allocation
-func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string) error {
+// addAlloc is invoked when we should add an allocation. migrateToken and
+// directMigrate are what the servers gave for the migration of the data of
+// its previous allocation, if any.
+func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string, directMigrate *structs.DirectMigrate) error {
 	c.allocLock.Lock()
 	defer c.allocLock.Unlock()
 
@@ -3273,6 +3281,7 @@ func (c *Client) addAlloc(alloc *structs.Allocation, migrateToken string) error 
 		RPC:              c,
 		Config:           c.GetConfig(),
 		MigrateToken:     migrateToken,
+		DirectMigrate:    directMigrate,
 		Logger:           c.logger,
 	}
 	prevAllocWatcher, prevAllocMigrator := allocwatcher.NewAllocWatcher(watcherConfig)

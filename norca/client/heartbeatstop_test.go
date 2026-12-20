@@ -55,7 +55,7 @@ func TestHeartbeatStop_allocHook(t *testing.T) {
 	}
 
 	// alloc added to heartbeatStop.allocs
-	err := client.addAlloc(alloc, "")
+	err := client.addAlloc(alloc, "", nil)
 	require.NoError(t, err)
 	testutil.WaitForResult(func() (bool, error) {
 		return client.heartbeatStop.watching(alloc.ID), nil

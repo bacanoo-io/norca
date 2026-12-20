@@ -424,7 +424,7 @@ func TestPrevAlloc_Migrate_Cancelled(t *testing.T) {
 }
 
 // The migrate metrics count the bytes and the duration of a migration, and
-// a failed one; they are labelled with the new allocation.
+// a failed one; they are labelled with the new allocation and the path.
 func TestPrevAlloc_Migrate_Metrics(t *testing.T) {
 	// Not parallel: the test replaces the global metrics sink.
 	sink := metrics.NewInmemSink(time.Minute, time.Hour)
@@ -441,7 +441,7 @@ func TestPrevAlloc_Migrate_Metrics(t *testing.T) {
 		{Name: "job", Value: "shop"},
 		{Name: "task_group", Value: "db"},
 	}
-	suffix := ";alloc_id=new;namespace=default;job=shop;task_group=db"
+	suffix := ";alloc_id=new;namespace=default;job=shop;task_group=db;path=relay"
 
 	data := snapshotBytes(t, dirEntry("alloc/data"), fileEntry("alloc/data/a.txt", "x"))
 	rpc := &relayRPC{serve: serveAll(func(enc *codec.Encoder) { sendFrames(enc, data, true) })}

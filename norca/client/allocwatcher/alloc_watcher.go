@@ -7,6 +7,7 @@ package allocwatcher
 import (
 	"archive/tar"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,7 +25,9 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/config"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper"
+	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	nconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
 	hclog "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -49,6 +53,21 @@ const (
 	// nothing for that long: a node that hangs must not hold the
 	// allocation for good.
 	migrateIdleTimeout = 2 * time.Minute
+
+	// migrateDirectDialTimeout bounds the connect and the TLS handshake of
+	// an attempt on the direct path together. In auto mode a direct path
+	// that is not open by then gives way to the relay.
+	migrateDirectDialTimeout = 5 * time.Second
+)
+
+// The paths of a migration, the values of the metric label path.
+const (
+	// migratePathDirect is the copy straight from the node of the previous
+	// allocation, inside its datacenter.
+	migratePathDirect = "direct"
+
+	// migratePathRelay is the copy through the servers.
+	migratePathRelay = "relay"
 )
 
 // RPCer is the interface needed by a prevAllocWatcher to make RPC calls.
@@ -97,6 +116,11 @@ type Config struct {
 	// enabled.
 	MigrateToken string
 
+	// DirectMigrate is what the servers named of the direct path to the
+	// data of the previous allocation
+	// (NodeClientAllocsResponse.DirectMigrates), or nil.
+	DirectMigrate *structs.DirectMigrate
+
 	Logger hclog.Logger
 }
 
@@ -121,6 +145,11 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 		}
 	}
 
+	mode := config.AllocMigrateAuto
+	if c.Config != nil && c.Config.AllocMigrate != nil && c.Config.AllocMigrate.Mode != "" {
+		mode = c.Config.AllocMigrate.Mode
+	}
+
 	return &remotePrevAlloc{
 		allocID:      c.Alloc.ID,
 		prevAllocID:  watchedAllocID,
@@ -129,6 +158,8 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 		migrate:      migrate,
 		rpc:          c.RPC,
 		migrateToken: c.MigrateToken,
+		direct:       c.DirectMigrate,
+		mode:         mode,
 		logger:       logger,
 		metricLabels: []metrics.Label{
 			{Name: "alloc_id", Value: c.Alloc.ID},
@@ -356,10 +387,52 @@ type remotePrevAlloc struct {
 	// metricLabels label the migrate metrics with the new allocation.
 	metricLabels []metrics.Label
 
-	// retryWait and idleTimeout replace migrateRetryWait and
-	// migrateIdleTimeout when set (tests).
+	// direct is what the servers named of the direct path to the data of
+	// the previous allocation, or nil.
+	direct *structs.DirectMigrate
+
+	// mode is the alloc_migrate mode of this node: config.AllocMigrateAuto,
+	// AllocMigrateDirect or AllocMigrateRelay.
+	mode string
+
+	// relayOnly is set when the migration takes the relay for every
+	// attempt that is left: the mode or the path table chose it, or in
+	// auto mode a direct connection could not be made. Only the goroutine
+	// in Migrate uses it.
+	relayOnly bool
+
+	// path is the path of the last attempt of the migration, or of the
+	// first one before it is made (migratePathDirect or migratePathRelay);
+	// "" before Migrate. It is guarded by waitingLock.
+	path string
+
+	// retryWait, idleTimeout and dialTimeout replace migrateRetryWait,
+	// migrateIdleTimeout and migrateDirectDialTimeout when set (tests).
 	retryWait   time.Duration
 	idleTimeout time.Duration
+	dialTimeout time.Duration
+}
+
+// lastPath returns the path of the last attempt of the migration:
+// migratePathDirect or migratePathRelay. A migration that ended before its
+// first attempt reports the path the attempt would have taken; it is "" when
+// no migration started.
+func (p *remotePrevAlloc) lastPath() string {
+	p.waitingLock.RLock()
+	defer p.waitingLock.RUnlock()
+	return p.path
+}
+
+// LastMigratePath returns lastPath, for the task event of a migration that
+// failed.
+func (p *remotePrevAlloc) LastMigratePath() string {
+	return p.lastPath()
+}
+
+func (p *remotePrevAlloc) setPath(path string) {
+	p.waitingLock.Lock()
+	defer p.waitingLock.Unlock()
+	p.path = path
 }
 
 // IsWaiting returns true if there's a concurrent call inside Wait
@@ -483,8 +556,10 @@ func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 }
 
 // Migrate alloc data from a remote node if the new alloc has migration
-// enabled. The data comes through the servers (migrateAllocDir); an error
-// means it did not come, and the caller starts the allocation without it.
+// enabled. The data comes straight from the node of the previous allocation
+// or through the servers (migrateAllocDir); an error means it did not come,
+// and the caller starts the allocation without it. The metrics carry the
+// path of the last attempt.
 func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) error {
 	if !p.migrate {
 		// Volume wasn't configured to be migrated, return early
@@ -502,15 +577,16 @@ func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) 
 
 	start := time.Now()
 	received, err := p.migrateTo(ctx, dest)
+	labels := append(slices.Clone(p.metricLabels), metrics.Label{Name: "path", Value: p.lastPath()})
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
-			metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "failed"}, 1, p.metricLabels)
+			metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "failed"}, 1, labels)
 		}
 		return err
 	}
 
-	metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "bytes"}, float32(received), p.metricLabels)
-	metrics.MeasureSinceWithLabels([]string{"client", "allocs", "migrate", "duration"}, start, p.metricLabels)
+	metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "bytes"}, float32(received), labels)
+	metrics.MeasureSinceWithLabels([]string{"client", "allocs", "migrate", "duration"}, start, labels)
 	return nil
 }
 
@@ -519,10 +595,17 @@ func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) 
 func (p *remotePrevAlloc) migrateTo(ctx context.Context, dest *allocdir.AllocDir) (int64, error) {
 	p.logger.Debug("copying from remote previous alloc")
 
+	path, pathErr := p.firstPath()
+	p.relayOnly = path == migratePathRelay
+	p.setPath(path)
+
 	if p.nodeID == "" {
 		// Wait found no previous allocation: it was garbage collected,
 		// and its data with it.
 		return 0, fmt.Errorf("previous allocation %s was garbage collected", p.prevAllocID)
+	}
+	if pathErr != nil {
+		return 0, pathErr
 	}
 
 	prevAllocDir, received, err := p.migrateAllocDir(ctx)
@@ -543,10 +626,56 @@ func (p *remotePrevAlloc) migrateTo(ctx context.Context, dest *allocdir.AllocDir
 	return received, nil
 }
 
+// firstPath returns the path of the first attempt of the migration, by the
+// mode of this node and what the servers named (the path table of the direct
+// path):
+//
+//   - relay mode takes the relay;
+//   - the direct path needs an old node in the datacenter of this node, an
+//     address and a direct token from the servers, and tls.rpc on this node;
+//   - without it, auto mode takes the relay, and direct mode does not
+//     migrate: firstPath returns the direct path and the reason as an error.
+func (p *remotePrevAlloc) firstPath() (string, error) {
+	if p.mode == config.AllocMigrateRelay {
+		return migratePathRelay, nil
+	}
+
+	var reason string
+	tc := p.config.TLSConfig
+	switch d := p.direct; {
+	case d == nil:
+		reason = "the servers named no direct path to the previous allocation"
+	case d.Datacenter != p.config.Node.Datacenter:
+		// Never across datacenters, whatever the network allows.
+		reason = "the previous allocation is in datacenter " + d.Datacenter
+	case d.Address == "" || d.Token == "":
+		reason = "the previous node has no direct listener"
+	case tc == nil || !tc.EnableRPC:
+		reason = "tls.rpc is off on this node"
+	default:
+		return migratePathDirect, nil
+	}
+
+	if p.mode == config.AllocMigrateDirect {
+		return migratePathDirect, errors.New("direct mode, " + reason)
+	}
+	p.logger.Debug("no direct path to the previous alloc, using the relay", "reason", reason)
+	return migratePathRelay, nil
+}
+
 var (
 	// errMigrateUnreachable is the error of an attempt of a migration that
 	// could not open the stream to a server.
 	errMigrateUnreachable = errors.New("no stream to the servers")
+
+	// errMigrateDirectUnreachable is the error of an attempt on the direct
+	// path whose connection could not be made: the dial was refused or
+	// did not complete within the dial timeout, the TLS handshake failed,
+	// or the connection was closed before the first answer frame (the
+	// listener of the old node closes a connection over its per-IP limit
+	// that way). In auto mode the migration takes the relay instead; in
+	// direct mode it is retried.
+	errMigrateDirectUnreachable = errors.New("no direct connection to the previous node")
 
 	// errMigrateInterrupted is the error of an attempt of a migration whose
 	// stream ended before the snapshot was complete: a server or a node
@@ -555,14 +684,17 @@ var (
 )
 
 // migrateErrRetryable reports whether another attempt of a migration may
-// succeed where this one failed: when the stream could not be opened or was
-// cut, when the servers had no connection to the node of the previous
-// allocation (it may be reconnecting to another server), or on an internal
-// error of a server. A refusal, an unknown allocation or node, a snapshot the
-// previous node could not make and a snapshot this node refuses (a name or a
-// link that leaves the alloc dir) are final.
+// succeed where this one failed: when the stream or the direct connection
+// could not be opened or was cut, when the servers had no connection to the
+// node of the previous allocation (it may be reconnecting to another server),
+// on an internal error of a server, or when the old node was busy with other
+// snapshots (code 503 from its direct listener). A refusal, an unknown
+// allocation or node, a snapshot the previous node could not make and a
+// snapshot this node refuses (a name or a link that leaves the alloc dir) are
+// final, on either path.
 func migrateErrRetryable(err error) bool {
-	if errors.Is(err, errMigrateUnreachable) || errors.Is(err, errMigrateInterrupted) {
+	if errors.Is(err, errMigrateUnreachable) || errors.Is(err, errMigrateInterrupted) ||
+		errors.Is(err, errMigrateDirectUnreachable) {
 		return true
 	}
 	var rpcErr *cstructs.RpcError
@@ -577,10 +709,11 @@ func migrateErrRetryable(err error) bool {
 
 // migrateAllocDir migrates a remote alloc dir to the local node: it builds a
 // temporary alloc dir for the previous allocation and streams its snapshot
-// into it, through the servers. An attempt that fails for a reason that may
-// pass (migrateErrRetryable) is made again from the start, in a fresh
-// temporary dir, up to migrateAttempts times. The caller is responsible for
-// calling Destroy on the returned allocdir if no error occurs.
+// into it, on the path of the attempt (fetch). An attempt that fails for a
+// reason that may pass (migrateErrRetryable) is made again from the start,
+// in a fresh temporary dir, up to migrateAttempts times. The caller is
+// responsible for calling Destroy on the returned allocdir if no error
+// occurs.
 func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocDir, int64, error) {
 	wait := p.retryWait
 	if wait <= 0 {
@@ -593,7 +726,7 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 			return nil, 0, fmt.Errorf("error building alloc dir for previous alloc %q: %w", p.prevAllocID, err)
 		}
 
-		received, err := p.fetchSnapshot(ctx, prevAllocDir.AllocDir)
+		received, err := p.fetch(ctx, prevAllocDir.AllocDir)
 		if err == nil {
 			return prevAllocDir, received, nil
 		}
@@ -609,7 +742,8 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 			return nil, 0, fmt.Errorf("%w (gave up after %d attempts)", err, attempt)
 		}
 
-		p.logger.Warn("migration of previous alloc failed, retrying", "error", err, "attempt", attempt, "wait", wait)
+		p.logger.Warn("migration of previous alloc failed, retrying", "error", err, "attempt", attempt,
+			"path", p.lastPath(), "wait", wait)
 		timer, stop := helper.NewSafeTimer(wait)
 		select {
 		case <-timer.C:
@@ -621,11 +755,36 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 	}
 }
 
-// fetchSnapshot makes one attempt of a migration: it asks the servers for the
-// snapshot of the previous allocation (the Allocations.Snapshot streaming
-// RPC, with the secret ID of this node and the migrate token) and writes it
-// into dest. It returns the size of the snapshot it received.
-func (p *remotePrevAlloc) fetchSnapshot(ctx context.Context, dest string) (int64, error) {
+// fetch makes one attempt of a migration into dest, on the direct path unless
+// the migration takes the relay. In auto mode, a direct connection that
+// cannot be made (errMigrateDirectUnreachable) sends this attempt and every
+// later one to the relay; a direct stream cut after its first frame stays on
+// the direct path. It returns the size of the snapshot it received.
+func (p *remotePrevAlloc) fetch(ctx context.Context, dest string) (int64, error) {
+	if p.relayOnly {
+		p.setPath(migratePathRelay)
+		return p.fetchRelay(ctx, dest)
+	}
+
+	p.setPath(migratePathDirect)
+	received, err := p.fetchDirect(ctx, dest)
+	if err == nil || p.mode == config.AllocMigrateDirect || ctx.Err() != nil ||
+		!errors.Is(err, errMigrateDirectUnreachable) {
+		return received, err
+	}
+
+	// Nothing was written into dest: no frame came.
+	p.logger.Info("no direct connection to the previous node, using the relay", "error", err)
+	p.relayOnly = true
+	p.setPath(migratePathRelay)
+	return p.fetchRelay(ctx, dest)
+}
+
+// fetchRelay makes one attempt of a migration through the servers: it asks
+// them for the snapshot of the previous allocation (the Allocations.Snapshot
+// streaming RPC, with the secret ID of this node and the migrate token) and
+// writes it into dest. It returns the size of the snapshot it received.
+func (p *remotePrevAlloc) fetchRelay(ctx context.Context, dest string) (int64, error) {
 	handler, err := p.rpc.RemoteStreamingRpcHandler(cstructs.AllocSnapshotRPCMethod)
 	if err != nil {
 		return 0, fmt.Errorf("%w: %w", errMigrateUnreachable, err)
@@ -671,6 +830,12 @@ func (p *remotePrevAlloc) fetchSnapshot(ctx context.Context, dest string) (int64
 		decoder: codec.NewDecoder(local, structs.MsgpackHandle),
 		idle:    idle,
 	}
+	return p.receiveSnapshot(ctx, sr, dest)
+}
+
+// receiveSnapshot writes the snapshot that sr reads into dest and returns its
+// size. The same receiver, with its checks, serves both paths.
+func (p *remotePrevAlloc) receiveSnapshot(ctx context.Context, sr *snapshotReader, dest string) (int64, error) {
 	if err := p.streamAllocDir(ctx, io.NopCloser(sr), dest); err != nil {
 		return sr.received, err
 	}
@@ -683,18 +848,139 @@ func (p *remotePrevAlloc) fetchSnapshot(ctx context.Context, dest string) (int64
 	return sr.received, nil
 }
 
+// fetchDirect makes one attempt of a migration on the direct path: it
+// connects to the listener of the node of the previous allocation, sends one
+// AllocDirectSnapshotRequest with the migrate token and the direct token, and
+// writes the snapshot that comes back into dest. The answer is the frames of
+// the relay. It returns the size of the snapshot it received; a connection
+// that cannot be made fails with errMigrateDirectUnreachable.
+func (p *remotePrevAlloc) fetchDirect(ctx context.Context, dest string) (int64, error) {
+	conn, err := p.dialDirect(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+
+	// A cancelled migration closes the connection: a read blocked on it
+	// ends.
+	stopAfter := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopAfter()
+
+	idle := p.idleTimeout
+	if idle <= 0 {
+		idle = migrateIdleTimeout
+	}
+
+	req := cstructs.AllocDirectSnapshotRequest{
+		AllocID:      p.prevAllocID,
+		MigrateToken: p.migrateToken,
+		DirectToken:  p.direct.Token,
+	}
+	var raw []byte
+	if err := codec.NewEncoderBytes(&raw, structs.MsgpackHandle).Encode(&req); err != nil {
+		return 0, fmt.Errorf("encoding the request: %w", err)
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(idle)); err != nil {
+		return 0, fmt.Errorf("%w: %w", errMigrateDirectUnreachable, err)
+	}
+	if _, err := conn.Write(raw); err != nil {
+		return 0, fmt.Errorf("%w: sending the request: %w", errMigrateDirectUnreachable, err)
+	}
+
+	sr := &snapshotReader{
+		conn:         conn,
+		decoder:      codec.NewDecoder(conn, structs.MsgpackHandle),
+		idle:         idle,
+		closedSilent: errMigrateDirectUnreachable,
+	}
+	return p.receiveSnapshot(ctx, sr, dest)
+}
+
+// dialDirect connects to the listener of the direct path of the old node.
+// The connect and the TLS handshake share one timeout,
+// migrateDirectDialTimeout. A connection that cannot be made fails with
+// errMigrateDirectUnreachable; a cancelled migration with the error of ctx.
+func (p *remotePrevAlloc) dialDirect(ctx context.Context) (net.Conn, error) {
+	tlsConf, err := directTLSConfig(p.config.TLSConfig, p.config.Region)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errMigrateDirectUnreachable, err)
+	}
+
+	timeout := p.dialTimeout
+	if timeout <= 0 {
+		timeout = migrateDirectDialTimeout
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: tlsConf}
+	conn, err := dialer.DialContext(dialCtx, "tcp", p.direct.Address)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("not connected within %s", timeout)
+		}
+		return nil, fmt.Errorf("%w: %s: %w", errMigrateDirectUnreachable, p.direct.Address, err)
+	}
+
+	// A listener that offers no protocol is not the direct path.
+	if proto := conn.(*tls.Conn).ConnectionState().NegotiatedProtocol; proto != cstructs.AllocDirectSnapshotALPN {
+		conn.Close()
+		return nil, fmt.Errorf("%w: %s does not speak %s", errMigrateDirectUnreachable,
+			p.direct.Address, cstructs.AllocDirectSnapshotALPN)
+	}
+	return conn, nil
+}
+
+// directTLSConfig returns the TLS configuration of a connection on the
+// direct path: the agent certificate of this node, which the old node
+// requires; the CA of the agent, against which the certificate of the old
+// node is verified, with the name of a client of the region; and the protocol
+// AllocDirectSnapshotALPN.
+func directTLSConfig(tc *nconfig.TLSConfig, region string) (*tls.Config, error) {
+	if tc == nil || !tc.EnableRPC {
+		return nil, errors.New("tls.rpc is off on this node")
+	}
+	tw, err := tlsutil.NewTLSConfiguration(tc, true, true)
+	if err != nil {
+		return nil, err
+	}
+	outgoing, err := tw.OutgoingTLSConfig()
+	if err != nil {
+		return nil, err
+	}
+	if outgoing == nil {
+		return nil, errors.New("no outgoing TLS configuration")
+	}
+
+	conf := outgoing.Clone()
+	// OutgoingTLSConfig leaves the name of a peer unchecked unless
+	// verify_server_hostname is on; here it is always checked.
+	conf.InsecureSkipVerify = false
+	conf.ServerName = "client." + region + ".norca"
+	conf.NextProtos = []string{cstructs.AllocDirectSnapshotALPN}
+	conf.MinVersion = max(conf.MinVersion, tls.VersionTLS12)
+	return conf, nil
+}
+
 // snapshotReader reads the tar stream of a snapshot from the frames of an
-// Allocations.Snapshot stream. It returns io.EOF after the last frame of a
-// complete snapshot, the error of an error frame (a *cstructs.RpcError), and
-// errMigrateInterrupted when the stream ends before the last frame or brings
-// no frame for idle.
+// Allocations.Snapshot stream or of a direct connection. It returns io.EOF
+// after the last frame of a complete snapshot, the error of an error frame (a
+// *cstructs.RpcError), and errMigrateInterrupted when the stream ends before
+// the last frame or brings no frame for idle. With closedSilent set, a
+// stream that ends before its first frame, not by the idle timeout, fails
+// with closedSilent instead.
 type snapshotReader struct {
-	conn     net.Conn
-	decoder  *codec.Decoder
-	idle     time.Duration
-	buf      []byte
-	ended    bool
-	received int64
+	conn         net.Conn
+	decoder      *codec.Decoder
+	idle         time.Duration
+	closedSilent error
+	buf          []byte
+	ended        bool
+	frames       int
+	received     int64
 }
 
 func (r *snapshotReader) Read(p []byte) (int, error) {
@@ -711,8 +997,12 @@ func (r *snapshotReader) Read(p []byte) (int, error) {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				return 0, fmt.Errorf("%w: nothing came for %s", errMigrateInterrupted, r.idle)
 			}
+			if r.frames == 0 && r.closedSilent != nil {
+				return 0, fmt.Errorf("%w: closed before the answer: %w", r.closedSilent, err)
+			}
 			return 0, fmt.Errorf("%w: %w", errMigrateInterrupted, err)
 		}
+		r.frames++
 		if frame.Error != nil {
 			return 0, frame.Error
 		}

@@ -1722,7 +1722,7 @@ func TestClient_getAllocatedResources(t *testing.T) {
 	allocStops.AllocatedResources.Shared.DiskMB = 64
 	allocStops.AllocatedResources.Tasks["web"].Cpu = structs.AllocatedCpuResources{CpuShares: 64}
 	allocStops.AllocatedResources.Tasks["web"].Memory = structs.AllocatedMemoryResources{MemoryMB: 64}
-	require.Nil(client.addAlloc(allocStops, ""))
+	require.Nil(client.addAlloc(allocStops, "", nil))
 
 	allocFails := mock.BatchAlloc()
 	allocFails.Job.TaskGroups[0].Count = 1
@@ -1735,7 +1735,7 @@ func TestClient_getAllocatedResources(t *testing.T) {
 	allocFails.AllocatedResources.Shared.DiskMB = 128
 	allocFails.AllocatedResources.Tasks["web"].Cpu = structs.AllocatedCpuResources{CpuShares: 128}
 	allocFails.AllocatedResources.Tasks["web"].Memory = structs.AllocatedMemoryResources{MemoryMB: 128}
-	require.Nil(client.addAlloc(allocFails, ""))
+	require.Nil(client.addAlloc(allocFails, "", nil))
 
 	allocRuns := mock.Alloc()
 	allocRuns.Job.TaskGroups[0].Count = 1
@@ -1746,7 +1746,7 @@ func TestClient_getAllocatedResources(t *testing.T) {
 	allocRuns.AllocatedResources.Shared.DiskMB = 256
 	allocRuns.AllocatedResources.Tasks["web"].Cpu = structs.AllocatedCpuResources{CpuShares: 256}
 	allocRuns.AllocatedResources.Tasks["web"].Memory = structs.AllocatedMemoryResources{MemoryMB: 256}
-	require.Nil(client.addAlloc(allocRuns, ""))
+	require.Nil(client.addAlloc(allocRuns, "", nil))
 
 	allocPends := mock.Alloc()
 	allocPends.Job.TaskGroups[0].Count = 1
@@ -1758,7 +1758,7 @@ func TestClient_getAllocatedResources(t *testing.T) {
 	allocPends.AllocatedResources.Shared.DiskMB = 512
 	allocPends.AllocatedResources.Tasks["web"].Cpu = structs.AllocatedCpuResources{CpuShares: 512}
 	allocPends.AllocatedResources.Tasks["web"].Memory = structs.AllocatedMemoryResources{MemoryMB: 512}
-	require.Nil(client.addAlloc(allocPends, ""))
+	require.Nil(client.addAlloc(allocPends, "", nil))
 
 	// wait for allocStops to stop running and for allocRuns to be pending/running
 	testutil.WaitForResult(func() (bool, error) {

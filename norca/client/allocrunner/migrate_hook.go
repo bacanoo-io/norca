@@ -14,6 +14,15 @@ import (
 	log "github.com/hashicorp/go-hclog"
 )
 
+// migratePather is a migrator that copies the data of a previous allocation
+// from another node, by one of several paths. It is checked on the migrator
+// of the hook, so that config.PrevAllocMigrator stays as it is for the others.
+type migratePather interface {
+	// LastMigratePath returns the path of the last attempt of the
+	// migration ("direct" or "relay"), or "" before one.
+	LastMigratePath() string
+}
+
 // diskMigrationHook migrates ephemeral disk volumes. Depends on alloc dir
 // being built but must be run before anything else manipulates the alloc dir.
 type diskMigrationHook struct {
@@ -55,7 +64,7 @@ func (h *diskMigrationHook) Prerun() error {
 		// data, and an event of every task says why.
 		h.logger.Warn("error migrating data from previous alloc", "error", err)
 		h.events.EmitTaskEvents(structs.NewTaskEvent(structs.TaskPreviousDataNotMigrated).
-			SetMessage(err.Error()))
+			SetMessage(h.notMigratedMessage(err)))
 
 		// Recreate alloc dir to ensure a clean slate
 		h.allocDir.Destroy()
@@ -65,4 +74,17 @@ func (h *diskMigrationHook) Prerun() error {
 	}
 
 	return nil
+}
+
+// notMigratedMessage is the message of the task event of a migration that
+// failed with err: the reason, and the path of the last attempt when the
+// migrator names one.
+func (h *diskMigrationHook) notMigratedMessage(err error) string {
+	msg := err.Error()
+	if pather, ok := h.allocWatcher.(migratePather); ok {
+		if path := pather.LastMigratePath(); path != "" {
+			msg += " (path: " + path + ")"
+		}
+	}
+	return msg
 }

@@ -48,7 +48,7 @@ func TestAllocations_Restart(t *testing.T) {
 	a.Job.TaskGroups[0].Tasks[0].Config = map[string]interface{}{
 		"run_for": "10s",
 	}
-	require.Nil(client.addAlloc(a, ""))
+	require.Nil(client.addAlloc(a, "", nil))
 
 	// Try with bad alloc
 	req := &nstructs.AllocRestartRequest{}
@@ -80,7 +80,7 @@ func TestAllocations_RestartAllTasks(t *testing.T) {
 	defer cleanup()
 
 	alloc := mock.LifecycleAlloc()
-	require.Nil(client.addAlloc(alloc, ""))
+	require.Nil(client.addAlloc(alloc, "", nil))
 
 	// Can't restart all tasks while specifying a task name.
 	req := &nstructs.AllocRestartRequest{
@@ -272,7 +272,7 @@ func TestAllocations_GarbageCollect(t *testing.T) {
 	a.Job.TaskGroups[0].Tasks[0].Config = map[string]interface{}{
 		"run_for": "10ms",
 	}
-	require.Nil(client.addAlloc(a, ""))
+	require.Nil(client.addAlloc(a, "", nil))
 
 	// Try with bad alloc
 	req := &nstructs.AllocSpecificRequest{}
@@ -376,7 +376,7 @@ func TestAllocations_Signal(t *testing.T) {
 	defer cleanup()
 
 	a := mock.Alloc()
-	require.Nil(t, client.addAlloc(a, ""))
+	require.Nil(t, client.addAlloc(a, "", nil))
 
 	// Try with bad alloc
 	req := &nstructs.AllocSignalRequest{}
@@ -475,7 +475,7 @@ func TestAllocations_Stats(t *testing.T) {
 	defer cleanup()
 
 	a := mock.Alloc()
-	require.Nil(client.addAlloc(a, ""))
+	require.Nil(client.addAlloc(a, "", nil))
 
 	// Try with bad alloc
 	req := &cstructs.AllocStatsRequest{}
@@ -615,7 +615,7 @@ func TestAlloc_Checks(t *testing.T) {
 
 	t.Run("no checks for alloc", func(t *testing.T) {
 		alloc := mock.Alloc()
-		must.NoError(t, client.addAlloc(alloc, ""))
+		must.NoError(t, client.addAlloc(alloc, "", nil))
 
 		request := cstructs.AllocChecksRequest{AllocID: alloc.ID}
 		var response cstructs.AllocChecksResponse
@@ -626,7 +626,7 @@ func TestAlloc_Checks(t *testing.T) {
 
 	t.Run("two in one alloc", func(t *testing.T) {
 		alloc := mock.Alloc()
-		must.NoError(t, client.addAlloc(alloc, ""))
+		must.NoError(t, client.addAlloc(alloc, "", nil))
 		must.NoError(t, client.checkStore.Set(alloc.ID, qr1))
 		must.NoError(t, client.checkStore.Set(alloc.ID, qr2))
 
@@ -642,10 +642,10 @@ func TestAlloc_Checks(t *testing.T) {
 
 	t.Run("ignore unrelated alloc", func(t *testing.T) {
 		alloc1 := mock.Alloc()
-		must.NoError(t, client.addAlloc(alloc1, ""))
+		must.NoError(t, client.addAlloc(alloc1, "", nil))
 
 		alloc2 := mock.Alloc()
-		must.NoError(t, client.addAlloc(alloc2, ""))
+		must.NoError(t, client.addAlloc(alloc2, "", nil))
 		must.NoError(t, client.checkStore.Set(alloc1.ID, qr1))
 		must.NoError(t, client.checkStore.Set(alloc2.ID, qr2))
 
