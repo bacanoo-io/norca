@@ -61,7 +61,11 @@ func (n Node) HashIncludeMap(field string, k, v interface{}) (bool, error) {
 	}
 
 	switch field {
-	case "Meta", "Attributes":
+	case "Attributes":
+		// The address of the listener of the direct path is unique to
+		// the node, outside the unique namespace.
+		return !IsUniqueNamespace(key) && key != NodeAttrAllocMigrateAddress, nil
+	case "Meta":
 		return !IsUniqueNamespace(key), nil
 	default:
 		return false, fmt.Errorf("unexpected map field: %v", field)
@@ -126,6 +130,8 @@ func constraintTargetEscapes(target string) bool {
 	case strings.HasPrefix(target, "${node.unique."):
 		return true
 	case strings.HasPrefix(target, "${attr.unique."):
+		return true
+	case target == "${attr."+NodeAttrAllocMigrateAddress+"}":
 		return true
 	case strings.HasPrefix(target, "${meta.unique."):
 		return true

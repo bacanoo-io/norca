@@ -46,8 +46,17 @@ func (a *Allocations) snapshotImpl(encoder *codec.Encoder, decoder *codec.Decode
 	if !a.c.ValidateMigrateToken(req.AllocID, req.MigrateToken) {
 		return pointer.Of(int64(403)), nstructs.ErrPermissionDenied
 	}
+	return a.sendSnapshot(encoder, req.AllocID)
+}
 
-	allocFS, err := a.c.GetAllocFS(req.AllocID)
+// sendSnapshot sends the snapshot of the alloc dir of the local allocation
+// allocID in AllocSnapshotFrames, and the End frame. The caller checked that
+// the peer may have it. The relay (snapshotImpl) and the listener of the
+// direct path (alloc_migrate_listener.go) send the same frames with it. It
+// returns the code and the error of the error frame to send; with a nil code
+// and an error the stream is gone.
+func (a *Allocations) sendSnapshot(encoder *codec.Encoder, allocID string) (*int64, error) {
+	allocFS, err := a.c.GetAllocFS(allocID)
 	if err != nil {
 		code := pointer.Of(int64(500))
 		if nstructs.IsErrUnknownAllocation(err) {
@@ -56,7 +65,7 @@ func (a *Allocations) snapshotImpl(encoder *codec.Encoder, decoder *codec.Decode
 		return code, err
 	}
 
-	a.c.logger.Info("sending the snapshot of an allocation to its replacement", "alloc_id", req.AllocID)
+	a.c.logger.Info("sending the snapshot of an allocation to its replacement", "alloc_id", allocID)
 
 	fw := &snapshotFrameWriter{encoder: encoder}
 	bw := bufio.NewWriterSize(fw, cstructs.AllocSnapshotFrameSize)
@@ -73,7 +82,7 @@ func (a *Allocations) snapshotImpl(encoder *codec.Encoder, decoder *codec.Decode
 	if err := encoder.Encode(&cstructs.AllocSnapshotFrame{End: true}); err != nil {
 		return nil, err
 	}
-	a.c.logger.Debug("sent the snapshot of an allocation", "alloc_id", req.AllocID, "bytes", fw.sent)
+	a.c.logger.Debug("sent the snapshot of an allocation", "alloc_id", allocID, "bytes", fw.sent)
 	return nil, nil
 }
 

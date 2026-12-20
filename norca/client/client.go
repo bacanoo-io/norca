@@ -350,6 +350,14 @@ type Client struct {
 	// clientACLResolver holds the ACL resolution state
 	clientACLResolver
 
+	// allocMigrateListener is the listener of the direct path of
+	// allocation data inside a datacenter (alloc_migrate_listener.go), nil
+	// when it is closed. allocMigrateStopped is set on shutdown, after
+	// which it is not opened again.
+	allocMigrateLock     sync.Mutex
+	allocMigrateListener *allocMigrateListener
+	allocMigrateStopped  bool
+
 	// rpcServer is used to serve RPCs by the local agent.
 	rpcServer     *rpc.Server
 	endpoints     rpcEndpoints
@@ -692,6 +700,13 @@ func NewClient(cfg *config.Config, consulCatalog consul.CatalogAPI, consulProxie
 		return nil, fmt.Errorf("failed to restore state")
 	}
 
+	// Serve the data of the restored allocations to their replacements in
+	// the datacenter. Without the listener they pull through the servers.
+	if err := c.startAllocMigrateListener(); err != nil {
+		logger.Warn("the listener for the direct copy of allocation data did not start; replacements pull the data through the servers",
+			"error", err)
+	}
+
 	// Begin periodic snapshotting of state.
 	c.shutdownGroup.Go(c.periodicSnapshot)
 
@@ -848,6 +863,13 @@ func (c *Client) reloadTLSConnections(newConfig *nconfig.TLSConfig) error {
 	// with; it is closed, and the next use connects with the new one.
 	c.resetBusConn("the TLS configuration was reloaded")
 
+	// The listener of the direct path is opened again with the new
+	// configuration, or stays closed with tls.rpc off.
+	if err := c.startAllocMigrateListener(); err != nil {
+		c.logger.Warn("the listener for the direct copy of allocation data did not start again after the TLS reload",
+			"error", err)
+	}
+
 	return nil
 }
 
@@ -961,6 +983,10 @@ func (c *Client) Shutdown() error {
 		return nil
 	}
 	c.logger.Info("shutting down")
+
+	// Stop sending allocation data to replacements before the allocations
+	// stop.
+	c.shutdownAllocMigrateListener()
 
 	// Stop renewing tokens and secrets
 	if c.vaultClient != nil {

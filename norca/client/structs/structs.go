@@ -230,6 +230,24 @@ type AllocSnapshotFrame struct {
 	End bool
 }
 
+// AllocDirectSnapshotRequest is the request on a connection of the direct
+// path (AllocDirectSnapshotALPN). It has no QueryOptions: the peer is
+// authenticated by its client certificate of the region, and authorized by
+// the two tokens, which only the servers can make.
+type AllocDirectSnapshotRequest struct {
+	// AllocID is the previous allocation, whose data is requested.
+	AllocID string
+
+	// MigrateToken is the migrate token the servers gave the requesting node
+	// for its allocation (NodeClientAllocsResponse.MigrateTokens).
+	MigrateToken string
+
+	// DirectToken is the direct token the servers gave the requesting node
+	// (NodeClientAllocsResponse.DirectMigrates). It binds the datacenter of
+	// the node of the previous allocation, which checks it against its own.
+	DirectToken string
+}
+
 // AllocChecksRequest is used to request the latest nomad service discovery
 // check status information of a given allocation.
 type AllocChecksRequest struct {
