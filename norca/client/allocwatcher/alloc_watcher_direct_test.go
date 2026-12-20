@@ -4,6 +4,7 @@
 package allocwatcher
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,6 +26,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	nconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
+	hclog "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
@@ -303,9 +305,11 @@ func TestRemotePrevAlloc_DirectRequest(t *testing.T) {
 	})
 	p, dest := newDirectPrevAlloc(t, &relayRPC{}, config.AllocMigrateAuto,
 		&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+	log := captureMigratorLog(p)
 
 	must.NoError(t, p.Migrate(context.Background(), dest))
 	mustHaveDirectData(t, dest)
+	mustLogMigrated(t, log, "direct", len(data))
 
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
@@ -371,6 +375,7 @@ func TestRemotePrevAlloc_AutoFallsBackOnRefused(t *testing.T) {
 		&structs.DirectMigrate{Datacenter: "dc1", Address: refusedAddr(t), Token: "the-direct-token"})
 	p.dialTimeout = time.Minute
 	p.retryWait = time.Hour
+	log := captureMigratorLog(p)
 
 	start := time.Now()
 	must.NoError(t, p.Migrate(context.Background(), dest))
@@ -380,6 +385,7 @@ func TestRemotePrevAlloc_AutoFallsBackOnRefused(t *testing.T) {
 	must.Eq(t, 1, rpc.calls())
 	must.Eq(t, "relay", p.lastPath())
 	must.Less(t, 10*time.Second, elapsed)
+	mustLogMigrated(t, log, "relay", len(data))
 }
 
 // Once auto took the relay, a later attempt takes it again: a connection
@@ -580,4 +586,52 @@ func TestRemotePrevAlloc_MetricsPathLabel(t *testing.T) {
 	must.Eq(t, float64(len(data)), bytesSum)
 	must.Eq(t, 1, durations)
 	must.Eq(t, 1, failed)
+}
+
+// lockedBuffer is a bytes.Buffer that a logger and the test can share.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureMigratorLog gives p the logger of a migrator (migratorLogger) that
+// writes into the returned buffer.
+func captureMigratorLog(p *remotePrevAlloc) *lockedBuffer {
+	out := &lockedBuffer{}
+	base := hclog.New(&hclog.LoggerOptions{Level: hclog.Info, Output: out})
+	p.logger = migratorLogger(base, p.allocID, p.prevAllocID)
+	return out
+}
+
+// mustLogMigrated checks the Info line of a migration that brought size
+// bytes on path, and that no token is in the log.
+func mustLogMigrated(t *testing.T, log *lockedBuffer, path string, size int) {
+	t.Helper()
+	var line string
+	for l := range strings.Lines(log.String()) {
+		if strings.Contains(l, "migrated the data of the previous allocation") {
+			must.Eq(t, "", line, must.Sprint("more than one line: ", log.String()))
+			line = l
+		}
+	}
+	must.StrContains(t, line, "[INFO]")
+	for _, field := range []string{
+		"alloc_id=new", "previous_alloc_id=prev", "path=" + path, fmt.Sprintf("bytes=%d", size),
+	} {
+		must.StrContains(t, line, field)
+	}
+	must.StrNotContains(t, log.String(), "the-token")
+	must.StrNotContains(t, log.String(), "the-direct-token")
 }

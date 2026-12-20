@@ -124,8 +124,14 @@ type Config struct {
 	Logger hclog.Logger
 }
 
+// migratorLogger is the logger of the migrator of the allocation allocID,
+// whose previous allocation is prevAllocID: every line names both.
+func migratorLogger(base hclog.Logger, allocID, prevAllocID string) hclog.Logger {
+	return base.Named("alloc_migrator").With("alloc_id", allocID).With("previous_alloc_id", prevAllocID)
+}
+
 func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string, m AllocRunnerMeta) config.PrevAllocMigrator {
-	logger := c.Logger.Named("alloc_migrator").With("alloc_id", c.Alloc.ID).With("previous_alloc_id", watchedAllocID)
+	logger := migratorLogger(c.Logger, c.Alloc.ID, watchedAllocID)
 
 	tasks := tg.Tasks
 	migrate := tg.EphemeralDisk != nil && tg.EphemeralDisk.Migrate
@@ -587,6 +593,9 @@ func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) 
 
 	metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "bytes"}, float32(received), labels)
 	metrics.MeasureSinceWithLabels([]string{"client", "allocs", "migrate", "duration"}, start, labels)
+	// The logger names the allocation and the previous one
+	// (migratorLogger).
+	p.logger.Info("migrated the data of the previous allocation", "path", p.lastPath(), "bytes", received)
 	return nil
 }
 
