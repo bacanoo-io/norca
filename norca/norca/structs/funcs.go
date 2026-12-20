@@ -476,6 +476,45 @@ func CompareMigrateToken(allocID, nodeSecretID, otherMigrateToken string) bool {
 	return subtle.ConstantTimeCompare(h.Sum(nil), otherBytes) == 1
 }
 
+// directMigrateTokenContext separates the direct migrate token from the
+// migrate token made with the same node secret.
+const directMigrateTokenContext = "norca-alloc-migrate-direct\x00"
+
+func directMigrateMAC(allocID, datacenter, nodeSecretID string) ([]byte, error) {
+	h, err := blake2b.New512([]byte(nodeSecretID))
+	if err != nil {
+		return nil, err
+	}
+	_, _ = h.Write([]byte(directMigrateTokenContext + allocID + "\x00" + datacenter))
+	return h.Sum(nil), nil
+}
+
+// GenerateDirectMigrateToken creates the token with which a client of the
+// given datacenter pulls the data of an allocation straight from the node that
+// ran it. The token binds the datacenter of that node, so that a client of
+// another datacenter cannot use it.
+func GenerateDirectMigrateToken(allocID, datacenter, nodeSecretID string) (string, error) {
+	mac, err := directMigrateMAC(allocID, datacenter, nodeSecretID)
+	if err != nil {
+		return "", err
+	}
+	return base64.URLEncoding.EncodeToString(mac), nil
+}
+
+// CompareDirectMigrateToken returns true if the token can be computed and is
+// equal to the given one.
+func CompareDirectMigrateToken(allocID, datacenter, nodeSecretID, token string) bool {
+	mac, err := directMigrateMAC(allocID, datacenter, nodeSecretID)
+	if err != nil {
+		return false
+	}
+	other, err := base64.URLEncoding.DecodeString(token)
+	if err != nil {
+		return false
+	}
+	return subtle.ConstantTimeCompare(mac, other) == 1
+}
+
 // ParsePortRanges parses the passed port range string and returns a list of the
 // ports. The specification is a comma separated list of either port numbers or
 // port ranges. A port number is a single integer and a port range is two

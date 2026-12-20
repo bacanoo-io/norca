@@ -1788,7 +1788,29 @@ type NodeClientAllocsResponse struct {
 	// authenticated access to sticky volumes
 	MigrateTokens map[string]string
 
+	// DirectMigrates is keyed by the ID of the new allocation, like
+	// MigrateTokens, and tells how to pull the data of its previous
+	// allocation straight from the node that ran it.
+	DirectMigrates map[string]*DirectMigrate
+
 	QueryMeta
+}
+
+// NodeAttrAllocMigrateAddress is the node attribute with the address of the
+// listener that serves the data of allocations to a replacement in the same
+// datacenter.
+const NodeAttrAllocMigrateAddress = "norca.alloc_migrate.address"
+
+// DirectMigrate describes the direct path to the data of a previous
+// allocation.
+type DirectMigrate struct {
+	// Datacenter is the datacenter of the node of the previous allocation.
+	Datacenter string
+
+	// Address and Token are set only if the requesting node is in the same
+	// datacenter and the previous node publishes an address.
+	Address string
+	Token   string
 }
 
 // SingleNodeResponse is used to return a single node

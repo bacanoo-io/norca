@@ -12,6 +12,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1063,6 +1064,27 @@ func TestGenerateMigrateToken(t *testing.T) {
 	assert.Nil(err)
 	assert.False(CompareMigrateToken(allocID, nodeSecret, token2))
 	assert.True(CompareMigrateToken("x", nodeSecret, token2))
+}
+
+func TestDirectMigrateToken_BindsDatacenter(t *testing.T) {
+	ci.Parallel(t)
+
+	secret := uuid.Generate()
+	tok, err := GenerateDirectMigrateToken("a1", "dc1", secret)
+	must.NoError(t, err)
+	_, err = base64.URLEncoding.DecodeString(tok)
+	must.NoError(t, err)
+
+	must.True(t, CompareDirectMigrateToken("a1", "dc1", secret, tok))
+	must.False(t, CompareDirectMigrateToken("a2", "dc1", secret, tok))
+	must.False(t, CompareDirectMigrateToken("a1", "dc2", secret, tok))
+	must.False(t, CompareDirectMigrateToken("a1", "dc1", uuid.Generate(), tok))
+	must.False(t, CompareDirectMigrateToken("a1", "dc1", secret, "x"))
+
+	relay, err := GenerateMigrateToken("a1", secret)
+	must.NoError(t, err)
+	must.False(t, CompareDirectMigrateToken("a1", "dc1", secret, relay))
+	must.False(t, CompareMigrateToken("a1", secret, tok))
 }
 
 func TestVaultPoliciesSet(t *testing.T) {

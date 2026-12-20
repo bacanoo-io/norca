@@ -1399,6 +1399,7 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 
 			reply.Allocs = make(map[string]uint64)
 			reply.MigrateTokens = make(map[string]string)
+			reply.DirectMigrates = make(map[string]*structs.DirectMigrate)
 
 			// preferTableIndex is used to determine whether we should build the
 			// response index based on the full table indexes versus the modify
@@ -1441,6 +1442,22 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 								return err
 							}
 							reply.MigrateTokens[alloc.ID] = token
+
+							// The direct path is only for a replacement in
+							// the datacenter of the previous node.
+							if node != nil {
+								dm := &structs.DirectMigrate{Datacenter: allocNode.Datacenter}
+								addr := allocNode.Attributes[structs.NodeAttrAllocMigrateAddress]
+								if allocNode.Datacenter == node.Datacenter && addr != "" {
+									dt, err := structs.GenerateDirectMigrateToken(prevAllocation.ID, allocNode.Datacenter, allocNode.SecretID)
+									if err != nil {
+										return err
+									}
+									dm.Address = addr
+									dm.Token = dt
+								}
+								reply.DirectMigrates[alloc.ID] = dm
+							}
 						}
 					}
 				}

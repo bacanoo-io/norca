@@ -2919,6 +2919,85 @@ func TestClientEndpoint_GetClientAllocs_MigrateFromGoneNode(t *testing.T) {
 	must.MapEmpty(t, resp2.MigrateTokens)
 }
 
+func TestClientEndpoint_GetClientAllocs_DirectMigrates(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	node := mock.Node()
+	node.Datacenter = "dc1"
+	reg := &structs.NodeRegisterRequest{
+		Node:         node,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var resp structs.GenericResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", reg, &resp))
+
+	state := s1.fsm.State()
+	idx := uint64(100)
+
+	cases := []struct {
+		name    string
+		dc      string
+		address string
+	}{
+		{"same dc with address", "dc1", "10.0.0.5:4651"},
+		{"other dc", "dc2", "10.0.0.6:4651"},
+		{"same dc without address", "dc1", ""},
+	}
+
+	for _, tc := range cases {
+		prevNode := mock.Node()
+		prevNode.Datacenter = tc.dc
+		if tc.address != "" {
+			prevNode.Attributes[structs.NodeAttrAllocMigrateAddress] = tc.address
+		}
+		idx++
+		must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, idx, prevNode))
+
+		prevAlloc := mock.Alloc()
+		prevAlloc.NodeID = prevNode.ID
+		alloc := mock.Alloc()
+		alloc.Job = prevAlloc.Job
+		alloc.JobID = prevAlloc.JobID
+		alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
+		alloc.NodeID = node.ID
+		alloc.PreviousAllocation = prevAlloc.ID
+		idx++
+		must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, idx, nil, alloc.Job))
+		idx++
+		must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, idx, []*structs.Allocation{prevAlloc, alloc}))
+		must.True(t, alloc.ShouldMigrate())
+
+		get := &structs.NodeSpecificRequest{
+			NodeID:       node.ID,
+			SecretID:     node.SecretID,
+			QueryOptions: structs.QueryOptions{Region: "global", MinQueryIndex: 50, MaxQueryTime: time.Second},
+		}
+		var resp2 structs.NodeClientAllocsResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.GetClientAllocs", get, &resp2), must.Sprint(tc.name))
+
+		// The relay token is unchanged.
+		relay, err := structs.GenerateMigrateToken(prevAlloc.ID, prevNode.SecretID)
+		must.NoError(t, err)
+		must.Eq(t, relay, resp2.MigrateTokens[alloc.ID], must.Sprint(tc.name))
+
+		dm := resp2.DirectMigrates[alloc.ID]
+		must.NotNil(t, dm, must.Sprint(tc.name))
+		must.Eq(t, tc.dc, dm.Datacenter, must.Sprint(tc.name))
+		if tc.dc == "dc1" && tc.address != "" {
+			must.Eq(t, tc.address, dm.Address, must.Sprint(tc.name))
+			must.True(t, structs.CompareDirectMigrateToken(prevAlloc.ID, "dc1", prevNode.SecretID, dm.Token), must.Sprint(tc.name))
+		} else {
+			must.Eq(t, "", dm.Address, must.Sprint(tc.name))
+			must.Eq(t, "", dm.Token, must.Sprint(tc.name))
+		}
+	}
+}
+
 func TestClientEndpoint_GetAllocs_Blocking(t *testing.T) {
 	ci.Parallel(t)
 
