@@ -30,7 +30,7 @@ Dolos' own output, which contains code, is removed with the container.
 | `NorcaUrl` | the checkout `audit.ps1` belongs to | Where Norca is cloned from: a local checkout (mounted read-only) or a URL |
 | `BslTag` | `latest` | The HashiCorp release the bugfix lines are compared with; `latest` is the highest `v1.x.y` tag of `hashicorp/nomad` |
 | `FullTag` | `latest` | The HashiCorp release of the `full` set; `latest` is the highest release tag `vX.Y.Z` of any major version (pre-releases do not count) |
-| `Sets` | `busl,bugfix` | Which comparisons to run: `busl`, `bugfix`, `full` |
+| `Sets` | `busl,bugfix` | Which comparisons to run: `busl`, `bugfix`, `full`, `fullmod`, as a list (`-Sets busl,bugfix`) or one comma separated string (`-Sets 'busl,bugfix'`); an unknown name stops the run |
 | `Threshold` | `0.4` | The similarity at which a pair counts as notable |
 | `OutDir` | `clean-room-result/` of the checkout | Where the result is written |
 | `DolosVersion` | `2.10.0` | The version of [Dolos](https://github.com/dodona-edu/dolos) |

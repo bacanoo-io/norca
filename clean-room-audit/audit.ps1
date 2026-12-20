@@ -37,7 +37,10 @@ param(
     # The Nomad release of the full set: a tag, or 'latest' for the newest
     # release tag of any major version (no pre-release).
     [string]$FullTag = 'latest',
-    [string]$Sets = 'busl,bugfix',
+    # The comparisons to run: busl, bugfix, full, fullmod. Either a list
+    # (-Sets busl,bugfix without quotes is a PowerShell array) or one string
+    # with the names separated by commas.
+    [string[]]$Sets = @('busl', 'bugfix'),
     [double]$Threshold = 0.4,
     # Default: clean-room-result\ of the checkout this script belongs to.
     [string]$OutDir = '',
@@ -51,6 +54,18 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $Here = $PSScriptRoot
+
+# run.sh takes the sets as one comma separated string. An array given to a
+# [string] parameter would arrive joined with spaces, which matches no set,
+# and the audit would compare nothing.
+$Known = @('busl', 'bugfix', 'full', 'fullmod')
+$SetList = @($Sets | ForEach-Object { $_ -split ',' } |
+    ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })
+if (-not $SetList.Count) { throw "-Sets: no set given (known: $($Known -join ', '))" }
+$Unknown = @($SetList | Where-Object { $Known -notcontains $_ })
+if ($Unknown.Count) { throw "-Sets: unknown set $($Unknown -join ', ') (known: $($Known -join ', '))" }
+$SetsArg = ($SetList | Select-Object -Unique) -join ','
+
 if (-not $OutDir) {
     $OutDir = Join-Path (Split-Path $Here -Parent) 'clean-room-result'
 }
@@ -91,7 +106,7 @@ if ($CACert) {
     $CAArgs = @('-v', "$(DockerPath $CACert):/audit-ca/ca.pem:ro", '-e', 'CA_CERT=/audit-ca/ca.pem')
 }
 
-Write-Host "==> Clean room audit of $NorcaRef ($Where), sets $Sets (bugfix: Nomad $BslTag, full: Nomad $FullTag) into $OutDir" -ForegroundColor Cyan
+Write-Host "==> Clean room audit of $NorcaRef ($Where), sets $SetsArg (bugfix: Nomad $BslTag, full: Nomad $FullTag) into $OutDir" -ForegroundColor Cyan
 # run.sh logs its progress to stderr. Windows PowerShell 5.1 turns every
 # stderr line of a native command into an error record, which is fatal under
 # ErrorActionPreference 'Stop'. So the docker call runs with 'Continue' and
@@ -99,7 +114,7 @@ Write-Host "==> Clean room audit of $NorcaRef ($Where), sets $Sets (bugfix: Noma
 $ErrorActionPreference = 'Continue'
 & docker run --rm @SourceArgs @CAArgs `
     -v "$(DockerPath $Here):/audit:ro" -v "$(DockerPath $OutDir):/out" `
-    -e "NORCA_REF=$NorcaRef" -e "BSL_TAG=$BslTag" -e "FULL_TAG=$FullTag" -e "SETS=$Sets" `
+    -e "NORCA_REF=$NorcaRef" -e "BSL_TAG=$BslTag" -e "FULL_TAG=$FullTag" -e "SETS=$SetsArg" `
     -e "THRESHOLD=$Threshold" -e "DOLOS_VERSION=$DolosVersion" `
     $Image bash /audit/run.sh 2>&1 | ForEach-Object { Write-Host "$_" }
 $ExitCode = $LASTEXITCODE

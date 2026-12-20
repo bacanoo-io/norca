@@ -10,7 +10,8 @@
 # Environment: NORCA_REF, BSL_TAG (the release of the bugfix set: a tag, or
 # "latest" for the newest v1.x.y), FULL_TAG (the release of the full set: a
 # tag, or "latest" for the newest release of any major version), SETS (busl,
-# bugfix, full; default busl,bugfix),
+# bugfix, full, fullmod, separated by commas; default busl,bugfix; an unknown
+# name stops the run),
 # THRESHOLD, DOLOS_VERSION; optional NORCA_URL, the repository to clone Norca
 # from (default: GitHub; audit.ps1 mounts the checkout it is part of
 # read-only at /norca-src and passes that path); optional CA_CERT, a PEM file
@@ -29,6 +30,21 @@ main() {
 	mkdir -p "$W" /out
 
 	log() { printf '==> %s\n' "$*" >&2; }
+
+	# A set name the checks below do not know would make the audit compare
+	# nothing and still report "no cross pairs": refuse it.
+	SETS=${SETS:-busl,bugfix}
+	IFS=, read -ra set_list <<<"$SETS"
+	[ ${#set_list[@]} -gt 0 ] || { log "SETS is empty (busl, bugfix, full, fullmod)"; exit 1; }
+	for s in "${set_list[@]}"; do
+		case "$s" in
+		busl | bugfix | full | fullmod) ;;
+		*)
+			log "SETS: unknown set '$s' in '$SETS' (busl, bugfix, full, fullmod, separated by commas)"
+			exit 1
+			;;
+		esac
+	done
 
 	# The clones are thrown away with the container; automatic gc would only
 	# print noise. The global config lives in the container too.
