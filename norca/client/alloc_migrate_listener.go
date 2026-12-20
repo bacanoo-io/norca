@@ -16,10 +16,12 @@ import (
 	"time"
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
+	"github.com/bacanoo-io/norca/norca/helper/connprefix"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/tlsutil"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	nconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
+	"github.com/hashicorp/go-connlimit"
 	"github.com/hashicorp/go-hclog"
 	"github.com/hashicorp/go-msgpack/codec"
 )
@@ -30,15 +32,30 @@ const (
 	// which the client of the replacement retries.
 	allocMigrateMaxTransfers = 4
 
-	// allocMigrateMaxConns bounds the open connections of the listener,
-	// transfers and connections that are still in their handshake or
-	// request. A connection beyond it is closed at once.
+	// allocMigrateMaxConns bounds the connections that passed the TLS
+	// handshake, so only peers with a client certificate of the region
+	// count against it. A connection beyond it gets code 503. Connections
+	// still in their handshake are bounded per IP, not here, so that peers
+	// without a certificate cannot fill it.
 	allocMigrateMaxConns = 64
 
-	// allocMigrateIdleTimeout ends a connection whose handshake and request
-	// take longer, and a transfer whose peer reads nothing for that long. It
-	// is the idle timeout of the receiving side (migrateIdleTimeout in
-	// client/allocwatcher).
+	// allocMigrateMaxConnsPerIP bounds the open connections from one IP (one
+	// /64 for IPv6), in the handshake or after it. A node pulls only the data
+	// of its own replacements, and of those at most allocMigrateMaxTransfers
+	// at once; the others get 503 at once and wait before they try again. 16
+	// leaves room for 12 such short requests beside 4 transfers. A connection
+	// beyond it is closed before the handshake.
+	allocMigrateMaxConnsPerIP = 16
+
+	// allocMigrateHandshakeTimeout ends a connection whose TLS handshake
+	// takes longer. It is short, because a peer without a certificate holds
+	// its connection until then.
+	allocMigrateHandshakeTimeout = 10 * time.Second
+
+	// allocMigrateIdleTimeout ends a connection whose request takes longer
+	// after the handshake, and a transfer whose peer reads nothing for that
+	// long. It is the idle timeout of the receiving side (migrateIdleTimeout
+	// in client/allocwatcher).
 	allocMigrateIdleTimeout = 2 * time.Minute
 
 	// allocMigrateMaxRequestSize bounds the encoded AllocDirectSnapshotRequest.
@@ -72,6 +89,7 @@ type allocMigrateListener struct {
 
 	transfers chan struct{}
 	conns     chan struct{}
+	perIP     *connlimit.Limiter
 
 	stopCh chan struct{}
 	wg     sync.WaitGroup
@@ -200,6 +218,7 @@ func (c *Client) newAllocMigrateListener() (*allocMigrateListener, error) {
 		addr:      net.JoinHostPort(host, strconv.Itoa(port)),
 		transfers: make(chan struct{}, allocMigrateMaxTransfers),
 		conns:     make(chan struct{}, allocMigrateMaxConns),
+		perIP:     connlimit.NewLimiter(connlimit.Config{MaxConnsPerClientIP: allocMigrateMaxConnsPerIP}),
 		stopCh:    make(chan struct{}),
 		open:      make(map[net.Conn]struct{}),
 	}, nil
@@ -278,20 +297,20 @@ func (l *allocMigrateListener) serve() {
 		}
 		wait = 0
 
-		select {
-		case l.conns <- struct{}{}:
-		default:
-			// Debug: a flood of connections must not flood the log.
-			l.logger.Debug("too many connections; closing a new one", "remote", conn.RemoteAddr())
+		// Debug: a flood of connections must not flood the log.
+		free, err := l.perIP.Accept(connprefix.ForLimit(conn))
+		if err != nil {
+			l.logger.Debug("closing a new connection", "remote", conn.RemoteAddr(), "error", err,
+				"limit", allocMigrateMaxConnsPerIP)
 			conn.Close()
 			continue
 		}
 		if !l.track(conn) {
 			conn.Close()
-			<-l.conns
+			free()
 			return
 		}
-		go l.handle(conn)
+		go l.handle(conn, free)
 	}
 }
 
@@ -340,9 +359,10 @@ func (l *allocMigrateListener) close() {
 }
 
 // handle serves one connection: the handshake, one request, the snapshot.
-func (l *allocMigrateListener) handle(conn net.Conn) {
+// free releases its place in the per-IP limit.
+func (l *allocMigrateListener) handle(conn net.Conn, free func()) {
 	defer l.wg.Done()
-	defer func() { <-l.conns }()
+	defer free()
 	defer l.untrack(conn)
 	defer conn.Close()
 
@@ -350,7 +370,7 @@ func (l *allocMigrateListener) handle(conn net.Conn) {
 	if !ok {
 		return
 	}
-	if err := conn.SetDeadline(time.Now().Add(allocMigrateIdleTimeout)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(allocMigrateHandshakeTimeout)); err != nil {
 		return
 	}
 	if err := tlsConn.Handshake(); err != nil {
@@ -359,12 +379,38 @@ func (l *allocMigrateListener) handle(conn net.Conn) {
 	}
 
 	encoder := codec.NewEncoder(&idleDeadlineWriter{conn: conn, timeout: allocMigrateIdleTimeout}, structs.MsgpackHandle)
-	code, err := l.serveRequest(conn, encoder)
-	if err != nil {
-		l.logger.Warn("sending the snapshot of an allocation directly failed", "remote", conn.RemoteAddr(), "error", err)
-		if code != nil {
-			handleStreamResultError(err, code, encoder)
+
+	// Only a peer with a client certificate of the region gets here.
+	select {
+	case l.conns <- struct{}{}:
+		defer func() { <-l.conns }()
+	default:
+		l.logger.Debug("too many connections; refusing one", "remote", conn.RemoteAddr(), "limit", allocMigrateMaxConns)
+		// The request is read first, so that closing with it unread does
+		// not reset the connection before the peer reads the answer.
+		if _, err := readMsgpackValue(conn, allocMigrateMaxRequestSize); err == nil {
+			handleStreamResultError(errAllocMigrateBusy, pointer.Of(int64(503)), encoder)
 		}
+		return
+	}
+
+	if err := conn.SetDeadline(time.Now().Add(allocMigrateIdleTimeout)); err != nil {
+		return
+	}
+	code, err := l.serveRequest(conn, encoder)
+	if err == nil {
+		return
+	}
+	// A refused request is the peer's fault, or an attack: Debug, so that it
+	// cannot flood the log.
+	if code != nil && (*code == 400 || *code == 403) {
+		l.logger.Debug("refused a request for the snapshot of an allocation", "remote", conn.RemoteAddr(),
+			"code", *code, "error", err)
+	} else {
+		l.logger.Warn("sending the snapshot of an allocation directly failed", "remote", conn.RemoteAddr(), "error", err)
+	}
+	if code != nil {
+		handleStreamResultError(err, code, encoder)
 	}
 }
 

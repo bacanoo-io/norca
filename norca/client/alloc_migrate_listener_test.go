@@ -22,6 +22,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -527,6 +529,67 @@ func TestAllocMigrateListener_RefusesOtherALPN(t *testing.T) {
 			must.False(t, res.complete)
 		})
 	}
+}
+
+// Peers without a certificate that open connections and send nothing hold
+// at most allocMigrateMaxConnsPerIP of them per IP, each until the handshake
+// timeout; however many IPs they use, they do not keep a peer of the region
+// out. The other IPs are other loopback addresses.
+func TestAllocMigrateListener_IdleUnauthenticatedConnsDoNotStarve(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	must.NotEq(t, "", addr)
+	allocID, dataDir := addDirAlloc(t, c)
+	must.NoError(t, os.WriteFile(filepath.Join(dataDir, "state.db"), []byte("the state"), 0o644))
+
+	// More idle connections than allocMigrateMaxConns, from five IPs, each
+	// over its per-IP limit.
+	const ips, extra = 5, 2
+	must.Greater(t, allocMigrateMaxConns, ips*allocMigrateMaxConnsPerIP)
+	start := time.Now()
+	var held []net.Conn
+	for i := 0; i < ips; i++ {
+		d := &net.Dialer{
+			Timeout:   5 * time.Second,
+			LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, byte(2+i))},
+		}
+		var conns []net.Conn
+		for j := 0; j < allocMigrateMaxConnsPerIP+extra; j++ {
+			conn, err := d.Dial("tcp", addr)
+			must.NoError(t, err)
+			t.Cleanup(func() { conn.Close() })
+			conns = append(conns, conn)
+		}
+		// The connections over the limit are closed at once, before
+		// the handshake; the others wait for it.
+		var refused atomic.Int32
+		var wg sync.WaitGroup
+		for _, conn := range conns {
+			wg.Go(func() {
+				_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+				if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+					refused.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		must.Eq(t, extra, int(refused.Load()))
+		held = append(held, conns...)
+	}
+
+	res := requestDirectSnapshot(t, addr, directRequest(t, c, allocID, "dc1"))
+	must.NoError(t, res.err)
+	must.True(t, res.complete)
+	must.Eq(t, "the state", tarFiles(t, res.data)["alloc/data/state.db"])
+
+	// The idle connections end with the handshake timeout.
+	idle := held[0]
+	must.NoError(t, idle.SetReadDeadline(start.Add(allocMigrateHandshakeTimeout+5*time.Second)))
+	_, err := idle.Read(make([]byte, 1))
+	must.Error(t, err)
+	must.False(t, errors.Is(err, os.ErrDeadlineExceeded), must.Sprint(err))
+	must.Greater(t, allocMigrateHandshakeTimeout/2, time.Since(start))
 }
 
 // A TLS reload closes the listener and its connections and opens it again
