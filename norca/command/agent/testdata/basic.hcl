@@ -106,6 +106,11 @@ client {
   cni_path              = "/tmp/cni_path"
   bridge_network_name   = "custom_bridge_name"
   bridge_network_subnet = "custom_bridge_subnet"
+
+  alloc_migrate {
+    mode = "direct"
+    port = 4700
+  }
 }
 
 server {

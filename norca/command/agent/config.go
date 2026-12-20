@@ -397,6 +397,10 @@ type ClientConfig struct {
 	// Drain specifies whether to drain the client on shutdown; ignored in dev mode.
 	Drain *config.DrainConfig `hcl:"drain_on_shutdown"`
 
+	// AllocMigrate sets how the data of a previous allocation is copied when
+	// ephemeral_disk migrate is on: the mode and the port of the direct copy.
+	AllocMigrate *config.AllocMigrateConfig `hcl:"alloc_migrate"`
+
 	// ExtraKeysHCL is used by hcl to surface unexpected keys
 	ExtraKeysHCL []string `hcl:",unusedKeys" json:"-"`
 }
@@ -427,6 +431,7 @@ func (c *ClientConfig) Copy() *ClientConfig {
 	nc.Secrets = c.Secrets.Copy()
 	nc.Artifact = c.Artifact.Copy()
 	nc.Drain = c.Drain.Copy()
+	nc.AllocMigrate = c.AllocMigrate.Copy()
 	nc.Badger = c.Badger.Copy()
 	nc.ExtraKeysHCL = slices.Clone(c.ExtraKeysHCL)
 	return &nc
@@ -1477,6 +1482,7 @@ func DefaultConfig() *Config {
 			NomadServiceDiscovery:          pointer.Of(true),
 			Artifact:                       config.DefaultArtifactConfig(),
 			Drain:                          nil,
+			AllocMigrate:                   nil, // the client falls back to auto and 4651
 		},
 		Server: &ServerConfig{
 			Enabled:           false,
@@ -2505,6 +2511,7 @@ func (a *ClientConfig) Merge(b *ClientConfig) *ClientConfig {
 
 	result.Artifact = a.Artifact.Merge(b.Artifact)
 	result.Drain = a.Drain.Merge(b.Drain)
+	result.AllocMigrate = a.AllocMigrate.Merge(b.AllocMigrate)
 
 	return &result
 }

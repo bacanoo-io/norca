@@ -99,6 +99,10 @@ var basicConfig = &Config{
 		CNIPath:             "/tmp/cni_path",
 		BridgeNetworkName:   "custom_bridge_name",
 		BridgeNetworkSubnet: "custom_bridge_subnet",
+		AllocMigrate: &config.AllocMigrateConfig{
+			Mode: pointer.Of("direct"),
+			Port: pointer.Of(4700),
+		},
 	},
 	Server: &ServerConfig{
 		Enabled:                   true,

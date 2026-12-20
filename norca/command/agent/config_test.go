@@ -1591,3 +1591,86 @@ func TestConfig_Merge_ClientTemplatePartial(t *testing.T) {
 	merged = base.Merge(other)
 	must.SliceEmpty(t, merged.Client.TemplateConfig.FunctionDenylist)
 }
+
+func TestConfig_Merge_AllocMigrate(t *testing.T) {
+	ci.Parallel(t)
+
+	a := &Config{Client: &ClientConfig{AllocMigrate: &config.AllocMigrateConfig{
+		Mode: pointer.Of("direct"), Port: pointer.Of(4700),
+	}}}
+	b := &Config{Client: &ClientConfig{AllocMigrate: &config.AllocMigrateConfig{
+		Port: pointer.Of(4800),
+	}}}
+
+	got := a.Merge(b).Client.AllocMigrate
+	must.Eq(t, "direct", *got.Mode)
+	must.Eq(t, 4800, *got.Port)
+
+	// a file without the block leaves the setting alone
+	got = a.Merge(&Config{Client: &ClientConfig{}}).Client.AllocMigrate
+	must.Eq(t, "direct", *got.Mode)
+	must.Eq(t, 4700, *got.Port)
+}
+
+func TestAgent_ConvertClientConfig_AllocMigrate(t *testing.T) {
+	ci.Parallel(t)
+
+	conf := DefaultConfig()
+	conf.Client.Enabled = true
+	c, err := convertClientConfig(conf)
+	must.NoError(t, err)
+	must.NotNil(t, c.AllocMigrate)
+	must.Eq(t, client.AllocMigrateAuto, c.AllocMigrate.Mode)
+	must.Eq(t, 4651, c.AllocMigrate.Port)
+
+	conf.Client.AllocMigrate = &config.AllocMigrateConfig{Mode: pointer.Of("relay"), Port: pointer.Of(4700)}
+	c, err = convertClientConfig(conf)
+	must.NoError(t, err)
+	must.Eq(t, client.AllocMigrateRelay, c.AllocMigrate.Mode)
+	must.Eq(t, 4700, c.AllocMigrate.Port)
+}
+
+func TestConfig_AllocMigrate_Validate(t *testing.T) {
+	ci.Parallel(t)
+
+	newConf := func(m *config.AllocMigrateConfig) *Config {
+		conf := DefaultConfig()
+		conf.Client.Enabled = true
+		conf.Client.AllocMigrate = m
+		return conf
+	}
+
+	must.NoError(t, validateNorcaBlocks(newConf(nil)))
+	must.NoError(t, validateNorcaBlocks(newConf(&config.AllocMigrateConfig{Mode: pointer.Of("direct"), Port: pointer.Of(4700)})))
+
+	err := validateNorcaBlocks(newConf(&config.AllocMigrateConfig{Mode: pointer.Of("fast")}))
+	must.ErrorContains(t, err, "client.alloc_migrate")
+	must.ErrorContains(t, err, "auto, direct or relay")
+	for _, p := range []int{0, 70000} {
+		err = validateNorcaBlocks(newConf(&config.AllocMigrateConfig{Port: pointer.Of(p)}))
+		must.ErrorContains(t, err, "client.alloc_migrate", must.Sprintf("port %d", p))
+	}
+
+	clashes := map[string]int{
+		"ports.http":         4646,
+		"ports.rpc":          4647,
+		"ports.serf":         4648,
+		"ports.bus":          4649,
+		"ports.bus_cluster":  4650,
+		"ports.bus_leafnode": 4652,
+	}
+	for key, port := range clashes {
+		err = validateNorcaBlocks(newConf(&config.AllocMigrateConfig{Port: pointer.Of(port)}))
+		must.ErrorContains(t, err, key, must.Sprintf("port %d", port))
+	}
+
+	// the default port clashes with a moved port too
+	conf := newConf(nil)
+	conf.Ports.Bus = 4651
+	must.ErrorContains(t, validateNorcaBlocks(conf), "ports.bus")
+
+	// a client that is not enabled is not checked
+	conf = newConf(&config.AllocMigrateConfig{Port: pointer.Of(4646)})
+	conf.Client.Enabled = false
+	must.NoError(t, validateNorcaBlocks(conf))
+}

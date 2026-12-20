@@ -179,6 +179,9 @@ func validateNorcaBlocks(c *Config) error {
 		if _, err := convertNorcaClientBlocks(c.Client, c.Vault); err != nil {
 			return err
 		}
+		if err := validateAllocMigrate(c); err != nil {
+			return err
+		}
 	}
 	// the otlp block of telemetry; its files are read when the agent starts
 	if c.Telemetry != nil {
@@ -213,6 +216,40 @@ func validateEventExport(topics []string, b *bus.Config) error {
 	}
 	if len(missing) > 0 {
 		return fmt.Errorf("the topics %q are not in server.bus.events.topics, so they are never exported", missing)
+	}
+	return nil
+}
+
+// validateAllocMigrate checks the alloc_migrate setting of the client: its own
+// values, and that its port is not one the agent binds for something else.
+// The ports are compared as configured: a port of 0 is "default" and is
+// skipped; DefaultConfig fills the defaults before the agent validates.
+func validateAllocMigrate(c *Config) error {
+	am := c.Client.AllocMigrate
+	if err := am.Validate(); err != nil {
+		return fmt.Errorf("invalid client.alloc_migrate: %w", err)
+	}
+	port := clientconfig.DefaultAllocMigratePort
+	if am != nil && am.Port != nil {
+		port = *am.Port
+	}
+	if c.Ports == nil {
+		return nil
+	}
+	for _, p := range []struct {
+		key  string
+		port int
+	}{
+		{"ports.http", c.Ports.HTTP},
+		{"ports.rpc", c.Ports.RPC},
+		{"ports.serf", c.Ports.Serf},
+		{"ports.bus", c.Ports.Bus},
+		{"ports.bus_cluster", c.Ports.BusCluster},
+		{"ports.bus_leafnode", c.Ports.BusLeafNode},
+	} {
+		if p.port != 0 && p.port == port {
+			return fmt.Errorf("invalid client.alloc_migrate: port %d is also %s", port, p.key)
+		}
 	}
 	return nil
 }

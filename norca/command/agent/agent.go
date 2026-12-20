@@ -1033,6 +1033,8 @@ func convertClientConfig(agentConfig *Config) (*clientconfig.Config, error) {
 	}
 	conf.Drain = drainConfig
 
+	conf.AllocMigrate = clientconfig.AllocMigrateConfigFromAgent(agentConfig.Client.AllocMigrate)
+
 	return conf, nil
 }
 

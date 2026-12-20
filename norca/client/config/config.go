@@ -388,6 +388,11 @@ type Config struct {
 	// Drain configuration from the agent's config file.
 	Drain *DrainConfig
 
+	// AllocMigrate is the alloc_migrate setting of the agent: the path of the
+	// copy of previous allocation data and the port of the direct copy. It is
+	// never nil for a client the agent builds.
+	AllocMigrate *AllocMigrateConfig
+
 	// ExtraAllocHooks are run with other allocation hooks, mainly for testing.
 	ExtraAllocHooks []interfaces.RunnerHook
 }

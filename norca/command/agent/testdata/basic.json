@@ -41,6 +41,12 @@
   "client": [
     {
       "alloc_dir": "/tmp/alloc",
+      "alloc_migrate": [
+        {
+          "mode": "direct",
+          "port": 4700
+        }
+      ],
       "bridge_network_name": "custom_bridge_name",
       "bridge_network_subnet": "custom_bridge_subnet",
       "chroot_env": [
