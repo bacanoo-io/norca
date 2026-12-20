@@ -140,9 +140,9 @@ func TestServerErr(t testing.T, cb func(*Config)) (*Server, func(), error) {
 				go func() {
 					defer close(ch)
 
-					// Shutdown server
-					err = server.Shutdown()
-					if err != nil {
+					// Shutdown server. The error is local: a test may call
+					// the cleanup twice, from different goroutines.
+					if err := server.Shutdown(); err != nil {
 						ch <- fmt.Errorf("failed to shutdown server: %w", err)
 					}
 				}()
