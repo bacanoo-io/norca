@@ -19,14 +19,25 @@ jobs:
         with:
           go-version-file: norca/go.mod
           cache-dependency-path: norca/go.sum
-      - name: Regenerate the msgpack codec
+      - name: Install codecgen
+        run: go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5
+      - name: Regenerate the msgpack codec of norca/structs
         working-directory: norca/norca/structs
-        run: |
-          go install github.com/hashicorp/go-msgpack/codec/codecgen@v1.1.5
-          bash generate.sh
-      - name: Check that structs.generated.go is up to date
+        run: bash generate.sh
+      - name: Check that norca/structs/structs.generated.go is up to date
         run: |
           if ! git diff --exit-code -- norca/norca/structs/structs.generated.go; then
             echo "structs.generated.go is stale: run 'bash generate.sh' in norca/norca/structs and commit the result" >&2
+            exit 1
+          fi
+      # client/structs has its own codec, generated from client/structs/structs.go
+      # by its go:generate line with the same scripts/codecgen.sh.
+      - name: Regenerate the msgpack codec of client/structs
+        working-directory: norca
+        run: go generate ./client/structs/
+      - name: Check that client/structs/structs.generated.go is up to date
+        run: |
+          if ! git diff --exit-code -- norca/client/structs/structs.generated.go; then
+            echo "client/structs/structs.generated.go is stale: run 'go generate ./client/structs/' in norca and commit the result" >&2
             exit 1
           fi

@@ -4,7 +4,9 @@
 
 package structs
 
-//go:generate codecgen -c github.com/hashicorp/go-msgpack/codec -st codec -d 102 -t codegen_generated -o structs.generated.go structs.go
+// The codec is generated from this file only: a type of another file of the
+// package gets none (see TestGeneratedCodec_CoversStructTypes).
+//go:generate bash ../../scripts/codecgen.sh structs.generated.go -d 102 structs.go
 
 import (
 	"errors"
