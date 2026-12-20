@@ -292,6 +292,11 @@ func (r *refusingRPC) RPC(string, interface{}, interface{}) error {
 	return r.err
 }
 
+func (r *refusingRPC) RemoteStreamingRpcHandler(string) (structs.StreamingRpcHandler, error) {
+	r.calls++
+	return nil, r.err
+}
+
 // TestPrevAlloc_RemotePrevAlloc_FinalError asserts that waiting for a
 // previous allocation on another node ends with the error when the servers
 // refuse the query, instead of asking again for good.
@@ -313,9 +318,6 @@ func TestPrevAlloc_RemotePrevAlloc_FinalError(t *testing.T) {
 			err := p.Wait(ctx)
 			must.ErrorContains(t, err, refusal.Error())
 			must.Eq(t, 1, rpc.calls)
-
-			_, err = p.getNodeAddr(ctx, "node")
-			must.ErrorContains(t, err, refusal.Error())
 		})
 	}
 }

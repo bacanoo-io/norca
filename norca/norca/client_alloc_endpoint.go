@@ -34,6 +34,7 @@ func NewClientAllocationsEndpoint(srv *Server) *ClientAllocations {
 
 func (a *ClientAllocations) register() {
 	a.srv.streamingRpcs.Register("Allocations.Exec", a.exec)
+	a.srv.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
 }
 
 // GarbageCollectAll is used to garbage collect all allocations on a client.

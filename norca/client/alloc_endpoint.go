@@ -30,6 +30,7 @@ type Allocations struct {
 func NewAllocationsEndpoint(c *Client) *Allocations {
 	a := &Allocations{c: c}
 	a.c.streamingRpcs.Register("Allocations.Exec", a.exec)
+	a.c.streamingRpcs.Register(cstructs.AllocSnapshotRPCMethod, a.snapshot)
 	return a
 }
 

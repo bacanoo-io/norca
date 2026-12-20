@@ -7,8 +7,10 @@ package allocwatcher
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,25 +19,45 @@ import (
 	"syscall"
 	"time"
 
-	nomadapi "github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/config"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
+	"github.com/hashicorp/go-msgpack/codec"
 )
 
 const (
 	// getRemoteRetryIntv is minimum interval on which we retry
 	// to fetch remote objects. We pick a value between this and 2x this.
 	getRemoteRetryIntv = 30 * time.Second
+
+	// migrateAttempts bounds the attempts of a migration of the data of a
+	// previous allocation on another node (see migrateErrRetryable).
+	migrateAttempts = 5
+
+	// migrateRetryWait is the wait before the second attempt of a
+	// migration; it doubles for every further one, up to
+	// migrateRetryMaxWait. With five attempts a migration gives up about a
+	// minute after the first failure.
+	migrateRetryWait    = 5 * time.Second
+	migrateRetryMaxWait = 30 * time.Second
+
+	// migrateIdleTimeout ends an attempt of a migration whose stream brings
+	// nothing for that long: a node that hangs must not hold the
+	// allocation for good.
+	migrateIdleTimeout = 2 * time.Minute
 )
 
 // RPCer is the interface needed by a prevAllocWatcher to make RPC calls.
 type RPCer interface {
 	// RPC allows retrieving remote allocs.
 	RPC(method string, args interface{}, reply interface{}) error
+
+	// RemoteStreamingRpcHandler opens a streaming RPC to a server; the
+	// data of a previous allocation on another node comes through it.
+	RemoteStreamingRpcHandler(method string) (structs.StreamingRpcHandler, error)
 }
 
 // terminated is the interface needed by a prevAllocWatcher to check if an
@@ -323,6 +345,11 @@ type remotePrevAlloc struct {
 	// migrateToken allows a client to migrate data in an ACL-protected remote
 	// volume
 	migrateToken string
+
+	// retryWait and idleTimeout replace migrateRetryWait and
+	// migrateIdleTimeout when set (tests).
+	retryWait   time.Duration
+	idleTimeout time.Duration
 }
 
 // IsWaiting returns true if there's a concurrent call inside Wait
@@ -341,7 +368,6 @@ func (p *remotePrevAlloc) IsMigrating() bool {
 	return b
 }
 
-// Wait until the remote previous allocation has terminated.
 // remoteErrFinal reports whether the error of a server is an answer that
 // asking again does not change: the request was refused (permission, token,
 // a method the server lacks, a coded 4xx error). The watcher retried those
@@ -358,6 +384,7 @@ func remoteErrFinal(err error) bool {
 		structs.IsErrUnknownMethod(err)
 }
 
+// Wait until the remote previous allocation has terminated.
 func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 	p.waitingLock.Lock()
 	p.waiting = true
@@ -445,8 +472,9 @@ func (p *remotePrevAlloc) Wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// Migrate alloc data from a remote node if the new alloc has migration enabled
-// and the old alloc hasn't been GC'd.
+// Migrate alloc data from a remote node if the new alloc has migration
+// enabled. The data comes through the servers (migrateAllocDir); an error
+// means it did not come, and the caller starts the allocation without it.
 func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) error {
 	if !p.migrate {
 		// Volume wasn't configured to be migrated, return early
@@ -462,119 +490,220 @@ func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) 
 		p.waitingLock.Unlock()
 	}()
 
+	_, err := p.migrateTo(ctx, dest)
+	return err
+}
+
+// migrateTo moves the data of the previous allocation into dest and returns
+// the size of the snapshot it received.
+func (p *remotePrevAlloc) migrateTo(ctx context.Context, dest *allocdir.AllocDir) (int64, error) {
 	p.logger.Debug("copying from remote previous alloc")
 
 	if p.nodeID == "" {
-		// NodeID couldn't be found; likely alloc was GC'd
-		p.logger.Warn("unable to migrate data from previous alloc; previous alloc may have been GC'd")
-		return nil
+		// Wait found no previous allocation: it was garbage collected,
+		// and its data with it.
+		return 0, fmt.Errorf("previous allocation %s was garbage collected", p.prevAllocID)
 	}
 
-	addr, err := p.getNodeAddr(ctx, p.nodeID)
+	prevAllocDir, received, err := p.migrateAllocDir(ctx)
 	if err != nil {
-		return err
-	}
-
-	prevAllocDir, err := p.migrateAllocDir(ctx, addr)
-	if err != nil {
-		return err
+		return 0, err
 	}
 
 	if err := dest.Move(prevAllocDir, p.tasks); err != nil {
 		// cleanup on error
 		prevAllocDir.Destroy()
-		return err
+		return 0, err
 	}
 
 	if err := prevAllocDir.Destroy(); err != nil {
 		p.logger.Error("error destroying alloc dir",
 			"error", err, "previous_alloc_dir", prevAllocDir.AllocDir)
 	}
-	return nil
+	return received, nil
 }
 
-// getNodeAddr gets the node from the server with the given Node ID
-func (p *remotePrevAlloc) getNodeAddr(ctx context.Context, nodeID string) (string, error) {
-	req := structs.NodeSpecificRequest{
-		NodeID: nodeID,
+var (
+	// errMigrateUnreachable is the error of an attempt of a migration that
+	// could not open the stream to a server.
+	errMigrateUnreachable = errors.New("no stream to the servers")
+
+	// errMigrateInterrupted is the error of an attempt of a migration whose
+	// stream ended before the snapshot was complete: a server or a node
+	// restarted or lost its connection, or nothing came for too long.
+	errMigrateInterrupted = errors.New("the stream of the snapshot was interrupted")
+)
+
+// migrateErrRetryable reports whether another attempt of a migration may
+// succeed where this one failed: when the stream could not be opened or was
+// cut, when the servers had no connection to the node of the previous
+// allocation (it may be reconnecting to another server), or on an internal
+// error of a server. A refusal, an unknown allocation or node, a snapshot the
+// previous node could not make and a snapshot this node refuses (a name or a
+// link that leaves the alloc dir) are final.
+func migrateErrRetryable(err error) bool {
+	if errors.Is(err, errMigrateUnreachable) || errors.Is(err, errMigrateInterrupted) {
+		return true
+	}
+	var rpcErr *cstructs.RpcError
+	if errors.As(err, &rpcErr) {
+		if structs.IsErrNoNodeConn(rpcErr) {
+			return true
+		}
+		return rpcErr.Code == nil || *rpcErr.Code >= 500
+	}
+	return false
+}
+
+// migrateAllocDir migrates a remote alloc dir to the local node: it builds a
+// temporary alloc dir for the previous allocation and streams its snapshot
+// into it, through the servers. An attempt that fails for a reason that may
+// pass (migrateErrRetryable) is made again from the start, in a fresh
+// temporary dir, up to migrateAttempts times. The caller is responsible for
+// calling Destroy on the returned allocdir if no error occurs.
+func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocDir, int64, error) {
+	wait := p.retryWait
+	if wait <= 0 {
+		wait = migrateRetryWait
+	}
+
+	for attempt := 1; ; attempt++ {
+		prevAllocDir := allocdir.NewAllocDir(p.logger, p.config.AllocDir, p.prevAllocID)
+		if err := prevAllocDir.Build(); err != nil {
+			return nil, 0, fmt.Errorf("error building alloc dir for previous alloc %q: %w", p.prevAllocID, err)
+		}
+
+		received, err := p.fetchSnapshot(ctx, prevAllocDir.AllocDir)
+		if err == nil {
+			return prevAllocDir, received, nil
+		}
+		prevAllocDir.Destroy()
+
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, 0, ctxErr
+		}
+		if !migrateErrRetryable(err) {
+			return nil, 0, err
+		}
+		if attempt >= migrateAttempts {
+			return nil, 0, fmt.Errorf("%w (gave up after %d attempts)", err, attempt)
+		}
+
+		p.logger.Warn("migration of previous alloc failed, retrying", "error", err, "attempt", attempt, "wait", wait)
+		timer, stop := helper.NewSafeTimer(wait)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			stop()
+			return nil, 0, ctx.Err()
+		}
+		wait = min(2*wait, migrateRetryMaxWait)
+	}
+}
+
+// fetchSnapshot makes one attempt of a migration: it asks the servers for the
+// snapshot of the previous allocation (the Allocations.Snapshot streaming
+// RPC, with the secret ID of this node and the migrate token) and writes it
+// into dest. It returns the size of the snapshot it received.
+func (p *remotePrevAlloc) fetchSnapshot(ctx context.Context, dest string) (int64, error) {
+	handler, err := p.rpc.RemoteStreamingRpcHandler(cstructs.AllocSnapshotRPCMethod)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %w", errMigrateUnreachable, err)
+	}
+
+	local, remote := net.Pipe()
+	handlerDone := make(chan struct{})
+	go func() {
+		defer close(handlerDone)
+		handler(remote)
+	}()
+	defer func() {
+		local.Close()
+		<-handlerDone
+	}()
+
+	// A cancelled migration closes the stream: a read blocked on it ends.
+	stopAfter := context.AfterFunc(ctx, func() { local.Close() })
+	defer stopAfter()
+
+	idle := p.idleTimeout
+	if idle <= 0 {
+		idle = migrateIdleTimeout
+	}
+
+	req := cstructs.AllocSnapshotRequest{
+		AllocID:      p.prevAllocID,
+		MigrateToken: p.migrateToken,
 		QueryOptions: structs.QueryOptions{
-			Region:     p.config.Region,
-			AllowStale: true,
-			AuthToken:  p.config.Node.SecretID,
+			Region:    p.config.Region,
+			AuthToken: p.config.Node.SecretID,
 		},
 	}
-
-	resp := structs.SingleNodeResponse{}
-	for {
-		err := p.rpc.RPC("Node.GetNode", &req, &resp)
-		if remoteErrFinal(err) {
-			return "", fmt.Errorf("failed to query node %s: %w", nodeID, err)
-		}
-		if err != nil {
-			p.logger.Error("failed to query node", "error", err, "node_id", nodeID)
-			retry := getRemoteRetryIntv + helper.RandomStagger(getRemoteRetryIntv)
-			select {
-			case <-time.After(retry):
-				continue
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-		}
-		break
+	if err := local.SetWriteDeadline(time.Now().Add(idle)); err != nil {
+		return 0, fmt.Errorf("%w: %w", errMigrateInterrupted, err)
+	}
+	if err := codec.NewEncoder(local, structs.MsgpackHandle).Encode(&req); err != nil {
+		return 0, fmt.Errorf("%w: sending the request: %w", errMigrateInterrupted, err)
 	}
 
-	if resp.Node == nil {
-		return "", fmt.Errorf("node %q not found", nodeID)
+	sr := &snapshotReader{
+		conn:    local,
+		decoder: codec.NewDecoder(local, structs.MsgpackHandle),
+		idle:    idle,
+	}
+	if err := p.streamAllocDir(ctx, io.NopCloser(sr), dest); err != nil {
+		return sr.received, err
 	}
 
-	scheme := "http://"
-	if resp.Node.TLSEnabled {
-		scheme = "https://"
+	// The tar stream ended; the snapshot is complete only if its last frame
+	// says so.
+	if _, err := io.Copy(io.Discard, sr); err != nil {
+		return sr.received, err
 	}
-	return scheme + resp.Node.HTTPAddr, nil
+	return sr.received, nil
 }
 
-// migrate a remote alloc dir to local node. Caller is responsible for calling
-// Destroy on the returned allocdir if no error occurs.
-func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context, nodeAddr string) (*allocdir.AllocDir, error) {
-	// Create the previous alloc dir
-	prevAllocDir := allocdir.NewAllocDir(p.logger, p.config.AllocDir, p.prevAllocID)
-	if err := prevAllocDir.Build(); err != nil {
-		return nil, fmt.Errorf("error building alloc dir for previous alloc %q: %v", p.prevAllocID, err)
+// snapshotReader reads the tar stream of a snapshot from the frames of an
+// Allocations.Snapshot stream. It returns io.EOF after the last frame of a
+// complete snapshot, the error of an error frame (a *cstructs.RpcError), and
+// errMigrateInterrupted when the stream ends before the last frame or brings
+// no frame for idle.
+type snapshotReader struct {
+	conn     net.Conn
+	decoder  *codec.Decoder
+	idle     time.Duration
+	buf      []byte
+	ended    bool
+	received int64
+}
+
+func (r *snapshotReader) Read(p []byte) (int, error) {
+	for len(r.buf) == 0 {
+		if r.ended {
+			return 0, io.EOF
+		}
+		if err := r.conn.SetReadDeadline(time.Now().Add(r.idle)); err != nil {
+			return 0, fmt.Errorf("%w: %w", errMigrateInterrupted, err)
+		}
+
+		var frame cstructs.AllocSnapshotFrame
+		if err := r.decoder.Decode(&frame); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				return 0, fmt.Errorf("%w: nothing came for %s", errMigrateInterrupted, r.idle)
+			}
+			return 0, fmt.Errorf("%w: %w", errMigrateInterrupted, err)
+		}
+		if frame.Error != nil {
+			return 0, frame.Error
+		}
+		r.received += int64(len(frame.Payload))
+		r.buf = frame.Payload
+		r.ended = frame.End
 	}
 
-	// Create an API client
-	apiConfig := nomadapi.DefaultConfig()
-	apiConfig.Address = nodeAddr
-	apiConfig.TLSConfig = &nomadapi.TLSConfig{
-		CACert:        p.config.TLSConfig.CAFile,
-		ClientCert:    p.config.TLSConfig.CertFile,
-		ClientKey:     p.config.TLSConfig.KeyFile,
-		TLSServerName: fmt.Sprintf("client.%s.norca", p.config.Region),
-	}
-	if err := useTPMKey(apiConfig, p.config.TLSConfig); err != nil {
-		prevAllocDir.Destroy()
-		return nil, err
-	}
-	apiClient, err := nomadapi.NewClient(apiConfig)
-	if err != nil {
-		return nil, err
-	}
-
-	url := fmt.Sprintf("/v1/client/allocation/%v/snapshot", p.prevAllocID)
-	qo := &nomadapi.QueryOptions{AuthToken: p.migrateToken}
-	resp, err := apiClient.Raw().Response(url, qo)
-	if err != nil {
-		prevAllocDir.Destroy()
-		return nil, fmt.Errorf("error getting snapshot from previous alloc %q: %v", p.prevAllocID, err)
-	}
-
-	if err := p.streamAllocDir(ctx, resp, prevAllocDir.AllocDir); err != nil {
-		prevAllocDir.Destroy()
-		return nil, err
-	}
-
-	return prevAllocDir, nil
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
 }
 
 // maxSnapshotErrorSize bounds the error message a previous node may send in
@@ -650,7 +779,7 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 		}
 
 		if err != nil {
-			return fmt.Errorf("error streaming previous alloc %q for new alloc %q: %v",
+			return fmt.Errorf("error streaming previous alloc %q for new alloc %q: %w",
 				p.prevAllocID, p.allocID, err)
 		}
 
@@ -659,7 +788,7 @@ func (p *remotePrevAlloc) streamAllocDir(ctx context.Context, resp io.ReadCloser
 			// the message out of the file and return it.
 			errBuf, err := io.ReadAll(io.LimitReader(tr, maxSnapshotErrorSize))
 			if err != nil {
-				return fmt.Errorf("error streaming previous alloc %q for new alloc %q; failed reading error message: %v",
+				return fmt.Errorf("error streaming previous alloc %q for new alloc %q; failed reading error message: %w",
 					p.prevAllocID, p.allocID, err)
 			}
 			return fmt.Errorf("error streaming previous alloc %q for new alloc %q: %s",
@@ -749,7 +878,7 @@ func (p *remotePrevAlloc) streamFile(root *os.Root, name string, perm os.FileMod
 
 		if err != nil {
 			if err != io.EOF {
-				return fmt.Errorf("error reading snapshot: %v", err)
+				return fmt.Errorf("error reading snapshot: %w", err)
 			}
 			return nil
 		}
