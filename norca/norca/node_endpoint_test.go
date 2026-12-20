@@ -1945,6 +1945,68 @@ func TestClientEndpoint_UpdateEligibility(t *testing.T) {
 	require.Equal(NodeEligibilityEventEligible, out.Events[2].Message)
 }
 
+// Marking an ineligible node ineligible again records the operator's decision
+// as an event, which keeps the node ineligible after its own shutdown drain;
+// marking an eligible node eligible again changes nothing.
+func TestClientEndpoint_UpdateEligibility_Unchanged(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	node := mock.Node()
+	reg := &structs.NodeRegisterRequest{
+		Node:         node,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var regResp structs.NodeUpdateResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", reg, &regResp))
+
+	update := func(eligibility string) structs.NodeEligibilityUpdateResponse {
+		t.Helper()
+		req := &structs.NodeUpdateEligibilityRequest{
+			NodeID:       node.ID,
+			Eligibility:  eligibility,
+			WriteRequest: structs.WriteRequest{Region: "global"},
+		}
+		var resp structs.NodeEligibilityUpdateResponse
+		must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.UpdateEligibility", req, &resp))
+		return resp
+	}
+	events := func() []*structs.NodeEvent {
+		t.Helper()
+		out, err := s1.fsm.State().NodeByID(nil, node.ID)
+		must.NoError(t, err)
+		return out.Events
+	}
+
+	// Eligible again: nothing to do.
+	before := len(events())
+	resp := update(structs.NodeSchedulingEligible)
+	must.Zero(t, resp.Index)
+	must.Len(t, before, events())
+
+	// Ineligible, then ineligible again: two events.
+	must.NonZero(t, update(structs.NodeSchedulingIneligible).Index)
+	first := events()
+	must.Len(t, before+1, first)
+	resp = update(structs.NodeSchedulingIneligible)
+	must.NonZero(t, resp.Index)
+	must.Zero(t, resp.EvalCreateIndex)
+	second := events()
+	must.Len(t, before+2, second)
+	last := second[len(second)-1]
+	must.Eq(t, NodeEligibilityEventIneligible, last.Message)
+	must.Eq(t, structs.NodeEventSubsystemCluster, last.Subsystem)
+	must.True(t, last.Timestamp.After(first[len(first)-1].Timestamp))
+
+	out, err := s1.fsm.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
+}
+
 func TestClientEndpoint_UpdateEligibility_ACL(t *testing.T) {
 	ci.Parallel(t)
 

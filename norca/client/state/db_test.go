@@ -497,6 +497,61 @@ func TestStateDB_LastResync(t *testing.T) {
 	})
 }
 
+// TestStateDB_SelfDrain asserts the round trip of the record of the drain on
+// shutdown and that a nil value deletes it.
+func TestStateDB_SelfDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	testDB(t, func(t *testing.T, db StateDB) {
+		got, err := db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Nil(t, got)
+
+		first := &cstructs.SelfDrain{ID: "drain-1", StartedAt: time.Unix(1700000000, 0).UTC()}
+		must.NoError(t, db.PutSelfDrain(first))
+		got, err = db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Eq(t, first, got)
+
+		// A new drain replaces the record.
+		second := &cstructs.SelfDrain{ID: "drain-2", StartedAt: time.Unix(1700000100, 0).UTC()}
+		must.NoError(t, db.PutSelfDrain(second))
+		got, err = db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Eq(t, second, got)
+
+		must.NoError(t, db.PutSelfDrain(nil))
+		got, err = db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Nil(t, got)
+
+		// Deleting an absent record is not an error, and the same record
+		// can be stored again after the delete.
+		must.NoError(t, db.PutSelfDrain(nil))
+		must.NoError(t, db.PutSelfDrain(second))
+		got, err = db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Eq(t, second, got)
+	})
+}
+
+// TestStateDB_SelfDrain_NoopAndErr asserts that the no-op database keeps no
+// record of the drain on shutdown and the error database fails both ways.
+func TestStateDB_SelfDrain_NoopAndErr(t *testing.T) {
+	ci.Parallel(t)
+
+	noop := NoopDB{}
+	must.NoError(t, noop.PutSelfDrain(&cstructs.SelfDrain{ID: "drain-1"}))
+	got, err := noop.GetSelfDrain()
+	must.NoError(t, err)
+	must.Nil(t, got)
+
+	errDB := &ErrDB{}
+	must.Error(t, errDB.PutSelfDrain(&cstructs.SelfDrain{ID: "drain-1"}))
+	_, err = errDB.GetSelfDrain()
+	must.Error(t, err)
+}
+
 // TestStateDB_DeleteAllAllocations asserts that DeleteAllAllocations drops
 // the state of every allocation and every check result, and nothing else.
 func TestStateDB_DeleteAllAllocations(t *testing.T) {
@@ -530,6 +585,8 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		must.NoError(t, db.PutDriverPluginState(&driverstate.PluginState{}))
 		must.NoError(t, db.PutDynamicPluginRegistryState(&dynamicplugins.RegistryState{}))
 		must.NoError(t, db.PutClusterLineage("lineage-1"))
+		selfDrain := &cstructs.SelfDrain{ID: "drain-1", StartedAt: time.Unix(1700000000, 0).UTC()}
+		must.NoError(t, db.PutSelfDrain(selfDrain))
 
 		must.NoError(t, db.DeleteAllAllocations())
 
@@ -579,6 +636,9 @@ func TestStateDB_DeleteAllAllocations(t *testing.T) {
 		lineage, err := db.GetClusterLineage()
 		must.NoError(t, err)
 		must.Eq(t, "lineage-1", lineage)
+		gotDrain, err := db.GetSelfDrain()
+		must.NoError(t, err)
+		must.Eq(t, selfDrain, gotDrain)
 
 		// The database is usable afterwards: the same values can be written
 		// again (an unchanged-write cache must not swallow them).

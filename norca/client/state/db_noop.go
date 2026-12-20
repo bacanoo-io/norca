@@ -154,6 +154,14 @@ func (n NoopDB) GetResyncPending() (*cstructs.ResyncPending, error) {
 	return nil, nil
 }
 
+func (n NoopDB) PutSelfDrain(*cstructs.SelfDrain) error {
+	return nil
+}
+
+func (n NoopDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	return nil, nil
+}
+
 func (n NoopDB) PutLastResync(*cstructs.LastResync) error {
 	return nil
 }

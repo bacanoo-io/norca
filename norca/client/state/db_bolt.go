@@ -62,6 +62,7 @@ node/
 |--> lineage           -> string
 |--> resync_pending    -> *cstructs.ResyncPending
 |--> last_resync       -> *cstructs.LastResync
+|--> self_drain        -> *cstructs.SelfDrain
 */
 
 var (
@@ -136,12 +137,14 @@ var (
 	// nodeRegistrationKey is the key at which node registration data is stored.
 	nodeRegistrationKey = []byte("node_registration")
 
-	// clusterLineageKey, resyncPendingKey and lastResyncKey are the keys in
-	// nodeBucket of the adopted cluster lineage, the persisted resync intent
-	// and the last completed resync.
+	// clusterLineageKey, resyncPendingKey, lastResyncKey and selfDrainKey
+	// are the keys in nodeBucket of the adopted cluster lineage, the
+	// persisted resync intent, the last completed resync and the record of
+	// the drain on shutdown.
 	clusterLineageKey = []byte("lineage")
 	resyncPendingKey  = []byte("resync_pending")
 	lastResyncKey     = []byte("last_resync")
+	selfDrainKey      = []byte("self_drain")
 )
 
 // taskBucketName returns the bucket name for the given task name.
@@ -1032,6 +1035,29 @@ func (s *BoltStateDB) GetResyncPending() (*cstructs.ResyncPending, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// PutSelfDrain stores the record of the drain on shutdown; nil deletes it.
+func (s *BoltStateDB) PutSelfDrain(d *cstructs.SelfDrain) error {
+	if d == nil {
+		return s.db.Update(func(tx *boltdd.Tx) error {
+			b := tx.Bucket(nodeBucket)
+			if b == nil {
+				return nil
+			}
+			return b.Delete(selfDrainKey)
+		})
+	}
+	return s.putNodeValue(selfDrainKey, d)
+}
+
+func (s *BoltStateDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	var d cstructs.SelfDrain
+	found, err := s.getNodeValue(selfDrainKey, &d)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &d, nil
 }
 
 func (s *BoltStateDB) PutLastResync(l *cstructs.LastResync) error {

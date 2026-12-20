@@ -61,6 +61,7 @@ type MemDB struct {
 	clusterLineage string
 	resyncPending  *cstructs.ResyncPending
 	lastResync     *cstructs.LastResync
+	selfDrain      *cstructs.SelfDrain
 
 	logger hclog.Logger
 
@@ -366,6 +367,19 @@ func (m *MemDB) GetResyncPending() (*cstructs.ResyncPending, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.resyncPending, nil
+}
+
+func (m *MemDB) PutSelfDrain(d *cstructs.SelfDrain) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.selfDrain = d
+	return nil
+}
+
+func (m *MemDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.selfDrain, nil
 }
 
 func (m *MemDB) PutLastResync(l *cstructs.LastResync) error {

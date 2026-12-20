@@ -2077,6 +2077,16 @@ const (
 	NodeEventSubsystemStorage   = "Storage"
 )
 
+const (
+	// NodeEligibilityEventEligible is the message of the node event of a
+	// node marked eligible for scheduling.
+	NodeEligibilityEventEligible = "Node marked as eligible for scheduling"
+
+	// NodeEligibilityEventIneligible is the message of the node event of a
+	// node marked ineligible for scheduling.
+	NodeEligibilityEventIneligible = "Node marked as ineligible for scheduling"
+)
+
 // NodeEvent is a single unit representing a node’s state change
 type NodeEvent struct {
 	Message     string

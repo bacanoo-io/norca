@@ -44,11 +44,11 @@ const (
 
 	// NodeEligibilityEventEligible is used when the nodes eligiblity is marked
 	// eligible
-	NodeEligibilityEventEligible = "Node marked as eligible for scheduling"
+	NodeEligibilityEventEligible = structs.NodeEligibilityEventEligible
 
 	// NodeEligibilityEventIneligible is used when the nodes eligiblity is marked
 	// ineligible
-	NodeEligibilityEventIneligible = "Node marked as ineligible for scheduling"
+	NodeEligibilityEventIneligible = structs.NodeEligibilityEventIneligible
 
 	// NodeHeartbeatEventReregistered is the message used when the node becomes
 	// reregistered by the heartbeat.
@@ -1060,8 +1060,14 @@ func (n *Node) UpdateEligibility(args *structs.NodeUpdateEligibilityRequest,
 
 	// Construct the node event
 	args.NodeEvent = structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemCluster)
-	if node.SchedulingEligibility == args.Eligibility {
+	if node.SchedulingEligibility == args.Eligibility && args.Eligibility == structs.NodeSchedulingEligible {
 		return nil // Nothing to do
+	} else if node.SchedulingEligibility == args.Eligibility {
+		// A node that is ineligible already, after a drain among others,
+		// keeps the operator's decision as an event: a client gives its node
+		// back the eligibility after its own shutdown drain only when no
+		// one marked it ineligible since the drain started.
+		args.NodeEvent.SetMessage(NodeEligibilityEventIneligible)
 	} else if args.Eligibility == structs.NodeSchedulingEligible {
 		n.logger.Info("node transitioning to eligible state", "node_id", node.ID)
 		args.NodeEvent.SetMessage(NodeEligibilityEventEligible)

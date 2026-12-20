@@ -14,6 +14,8 @@ BREAKING CHANGES:
 
 * client: The graceful shutdown of an agent with `drain_on_shutdown` (with `leave_on_interrupt` or `leave_on_terminate`) now lasts as long as the drain: up to the `deadline` and 5 seconds, plus the 5 seconds of the leave. A forced drain waits up to the client's `max_kill_timeout` and 5 seconds; a drain with `deadline = "0"` is waited for without a limit. A second interrupt or terminate signal still ends the wait at once. Give the init system a stop timeout that covers the drain, such as `TimeoutStopSec` in a systemd unit.
 
+* client: A node is eligible again after the restart that follows its own shutdown drain. The client stores a record of the drain before it starts it, and once it is registered again it marks the node eligible, when the last drain of the node is still that drain and no one marked the node ineligible since it started. It keeps a record only when the node was eligible and not draining when the shutdown drain started (it reads the node from the servers first). A node that an operator made ineligible or drained before the shutdown, a drain of an operator after the shutdown drain, or `norca node eligibility -disable` keeps the node ineligible; the client finds the last among the node events, so it counts until more than ten node events follow it. Before, the node stayed ineligible until an operator marked it eligible. Marking an ineligible node ineligible again now records a node event, so that the client sees the decision.
+
 * csi: The staging and publish paths of a CSI volume on a client have the namespace of the volume in them (`<namespace>/<volume ID>`). Two volumes of the same ID in two namespaces no longer share a path or a usage count on one client. Volumes that were mounted before the upgrade are not found at their new paths: drain the node before the upgrade.
 
 * docker: A task with `ipc_mode`, `pid_mode`, `uts_mode` or `userns_mode` set to `host` is refused unless the docker plugin has `allow_privileged = true`.
@@ -137,6 +139,8 @@ BUG FIXES:
 * client: An environment (cloud) fingerprinter that found nothing at client start tries again for about 90 seconds.
 
 * client: A CNI network given as a single plugin config (a `.conf` or `.json` file) is set up.
+
+* client: `drain_on_shutdown { force = true }` drains the node at once: the allocations are stopped without waiting for their `migrate` blocks. Before, `force` was ignored.
 
 * client: An agent that drains its node on a graceful leave waits for the drain, up to its `deadline` and a margin of 5 seconds. Before, the agent shut down 5 seconds after the signal, whatever the deadline. A SIGPIPE or a SIGHUP no longer ends the wait for a graceful leave: the agent gets a SIGPIPE when it writes to a closed pipe, which happens as the drain stops tasks, and the leave ended about a second after it started. A SIGHUP during the wait is ignored: it does not reload the configuration.
 

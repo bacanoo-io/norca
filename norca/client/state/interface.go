@@ -147,6 +147,14 @@ type StateDB interface {
 	// stored.
 	GetResyncPending() (*cstructs.ResyncPending, error)
 
+	// PutSelfDrain stores the record of the drain the client started on its
+	// shutdown. A nil value deletes it.
+	PutSelfDrain(*cstructs.SelfDrain) error
+
+	// GetSelfDrain returns the stored record of the drain on shutdown, or nil
+	// when none is stored.
+	GetSelfDrain() (*cstructs.SelfDrain, error)
+
 	// PutLastResync stores the last completed resync.
 	PutLastResync(*cstructs.LastResync) error
 

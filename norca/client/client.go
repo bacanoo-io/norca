@@ -385,6 +385,13 @@ type Client struct {
 	registeredCh   chan struct{}
 	registeredOnce sync.Once
 
+	// selfDrainLock serializes the drain on shutdown (DrainSelf) and the
+	// restore of the eligibility after the previous one, which share the
+	// record in the state DB. selfDraining is set once DrainSelf started:
+	// the record is then this drain's and the restore stops.
+	selfDrainLock sync.Mutex
+	selfDraining  bool
+
 	// serversContactedCh is closed when GetClientAllocs and runAllocs have
 	// successfully run once.
 	serversContactedCh   chan struct{}
@@ -1859,7 +1866,15 @@ func (c *Client) retryIntv(base time.Duration) time.Duration {
 // and then start heartbeating to the server.
 func (c *Client) registerAndHeartbeat() {
 	// Register the node
-	c.retryRegisterNode()
+	registered := c.retryRegisterNodeUntil(nil)
+
+	// After the drain of its last shutdown, the node gets its eligibility
+	// back once it is registered again; a failed attempt is repeated at the
+	// next heartbeat.
+	restorePending := !c.GetConfig().DevMode
+	if restorePending && registered {
+		restorePending = !c.restoreAfterSelfDrain()
+	}
 
 	// Start watching changes for node changes
 	go c.watchNodeUpdates()
@@ -1911,6 +1926,10 @@ func (c *Client) registerAndHeartbeat() {
 			c.heartbeatLock.Lock()
 			heartbeat = time.After(c.heartbeatTTL)
 			c.heartbeatLock.Unlock()
+
+			if restorePending {
+				restorePending = !c.restoreAfterSelfDrain()
+			}
 		}
 	}
 }

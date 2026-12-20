@@ -388,6 +388,17 @@ type ResyncPending struct {
 	StartedAt time.Time
 }
 
+// SelfDrain is the record of the drain the client started on its own shutdown
+// (drain_on_shutdown). It survives the restart, so that the client gives its
+// node back the scheduling eligibility only after a drain of its own.
+type SelfDrain struct {
+	// ID identifies the drain: the drain meta carries it.
+	ID string
+
+	// StartedAt is when the client started the drain.
+	StartedAt time.Time
+}
+
 // LastResync records the last completed resync, so that the client refuses to
 // repeat one for the same lineage too soon.
 type LastResync struct {

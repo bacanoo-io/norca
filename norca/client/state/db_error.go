@@ -163,6 +163,14 @@ func (m *ErrDB) GetResyncPending() (*cstructs.ResyncPending, error) {
 	return nil, fmt.Errorf("Error!")
 }
 
+func (m *ErrDB) PutSelfDrain(*cstructs.SelfDrain) error {
+	return fmt.Errorf("Error!")
+}
+
+func (m *ErrDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	return nil, fmt.Errorf("Error!")
+}
+
 func (m *ErrDB) PutLastResync(*cstructs.LastResync) error {
 	return fmt.Errorf("Error!")
 }

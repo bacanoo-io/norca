@@ -50,6 +50,7 @@ by a zero byte (shown as /); values are MessagePack encoded:
 	node/lineage                      string
 	node/resync_pending               *cstructs.ResyncPending
 	node/last_resync                  *cstructs.LastResync
+	node/self_drain                   *cstructs.SelfDrain
 
 Writes are durable (SyncWrites). Badger commits concurrent transactions
 together with one sync, so the batch mode of the interface needs nothing
@@ -98,6 +99,7 @@ var (
 	keyNodeLineage         = singleKey("node", "lineage")
 	keyNodeResyncPending   = singleKey("node", "resync_pending")
 	keyNodeLastResync      = singleKey("node", "last_resync")
+	keyNodeSelfDrain       = singleKey("node", "self_drain")
 	allocNameAlloc         = "alloc"
 	allocNameDeployStatus  = "deploy_status"
 	allocNameNetworkStatus = "network_status"
@@ -689,6 +691,23 @@ func (s *BadgerStateDB) GetResyncPending() (*cstructs.ResyncPending, error) {
 		return nil, err
 	}
 	return &p, nil
+}
+
+// PutSelfDrain stores the record of the drain on shutdown; nil deletes it.
+func (s *BadgerStateDB) PutSelfDrain(d *cstructs.SelfDrain) error {
+	if d == nil {
+		return s.deleteKeys([][]byte{keyNodeSelfDrain})
+	}
+	return s.put(keyNodeSelfDrain, d)
+}
+
+func (s *BadgerStateDB) GetSelfDrain() (*cstructs.SelfDrain, error) {
+	var d cstructs.SelfDrain
+	found, err := s.get(keyNodeSelfDrain, &d)
+	if err != nil || !found {
+		return nil, err
+	}
+	return &d, nil
 }
 
 func (s *BadgerStateDB) PutLastResync(l *cstructs.LastResync) error {
