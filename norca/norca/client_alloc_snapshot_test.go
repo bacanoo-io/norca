@@ -6,11 +6,13 @@ package norca
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +27,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/pool"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	sconfig "github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/testutil"
@@ -442,4 +445,95 @@ func TestClientAllocations_Snapshot_Relay_TLS(t *testing.T) {
 			must.True(t, found, must.Sprint("alloc/data/state.db not in the snapshot"))
 		})
 	}
+}
+
+// A migration that fails is no longer silent: the tasks of the replacement
+// get a task event with the reason, and the update of the allocation that
+// carries it reaches a subscriber of the event stream. Here the node of the
+// previous allocation is gone (a node scaler deleted it before the pull).
+func TestClientAllocations_Snapshot_FailureTaskEvent(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, nil)
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+
+	c, cleanupC := client.TestClient(t, func(c *config.Config) {
+		c.Servers = []string{s.config.RPCAddr.String()}
+	})
+	defer cleanupC()
+	testutil.WaitForResult(func() (bool, error) {
+		n, err := s.State().NodeByID(nil, c.NodeID())
+		return err == nil && n != nil && n.Status == structs.NodeStatusReady,
+			fmt.Errorf("client not ready: %v", err)
+	}, func(err error) { t.Fatal(err) })
+
+	broker, err := s.State().EventBroker()
+	must.NoError(t, err)
+	sub, err := broker.Subscribe(&stream.SubscribeRequest{
+		Topics:    map[structs.Topic][]string{structs.TopicAllocation: {"*"}},
+		Namespace: "*",
+	})
+	must.NoError(t, err)
+	defer sub.Unsubscribe()
+
+	job := mock.BatchJob()
+	job.TaskGroups[0].Count = 1
+	job.TaskGroups[0].EphemeralDisk.Sticky = true
+	job.TaskGroups[0].EphemeralDisk.Migrate = true
+	job.TaskGroups[0].Tasks[0].Config = map[string]interface{}{"run_for": "30s"}
+
+	// The previous allocation completed on a node that no longer exists.
+	prev := mock.BatchAlloc()
+	prev.Job = job
+	prev.JobID = job.ID
+	prev.NodeID = uuid.Generate()
+	prev.ClientStatus = structs.AllocClientStatusComplete
+	prev.DesiredStatus = structs.AllocDesiredStatusStop
+
+	next := mock.BatchAlloc()
+	next.Job = job
+	next.JobID = job.ID
+	next.NodeID = c.NodeID()
+	next.PreviousAllocation = prev.ID
+
+	index, err := s.State().LatestIndex()
+	must.NoError(t, err)
+	must.NoError(t, s.State().UpsertJob(structs.MsgTypeTestSetup, index+100, nil, job))
+	must.NoError(t, s.State().UpsertAllocs(structs.MsgTypeTestSetup, index+101,
+		[]*structs.Allocation{prev, next}))
+
+	task := job.TaskGroups[0].Tasks[0].Name
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var event *structs.TaskEvent
+	for event == nil {
+		events, err := sub.Next(ctx)
+		must.NoError(t, err, must.Sprint("no allocation event with the task event"))
+		for _, e := range events.Events {
+			ae, ok := e.Payload.(*structs.AllocationEvent)
+			if !ok || ae.Allocation.ID != next.ID || ae.Allocation.TaskStates[task] == nil {
+				continue
+			}
+			for _, te := range ae.Allocation.TaskStates[task].Events {
+				if te.Type == structs.TaskPreviousDataNotMigrated {
+					event = te
+				}
+			}
+		}
+	}
+
+	must.StrContains(t, event.Message, structs.ErrUnknownNodePrefix)
+	must.True(t, strings.HasPrefix(event.DisplayMessage, "Previous data not migrated: "),
+		must.Sprintf("display message %q", event.DisplayMessage))
+
+	// The task starts anyway, without the data.
+	testutil.WaitForResult(func() (bool, error) {
+		a, err := s.State().AllocByID(nil, next.ID)
+		if err != nil || a == nil {
+			return false, fmt.Errorf("alloc: %v", err)
+		}
+		return a.ClientStatus == structs.AllocClientStatusRunning,
+			fmt.Errorf("client status %s", a.ClientStatus)
+	}, func(err error) { t.Fatal(err) })
 }

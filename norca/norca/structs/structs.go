@@ -9164,6 +9164,11 @@ const (
 	// TaskSkippingShutdownDelay indicates that the task operation was
 	// configured to ignore the shutdown delay value set for the tas.
 	TaskSkippingShutdownDelay = "Skipping shutdown delay"
+
+	// TaskPreviousDataNotMigrated indicates that the data of the previous
+	// allocation of an ephemeral_disk with migrate did not reach this
+	// allocation; the task starts without it. The message is the reason.
+	TaskPreviousDataNotMigrated = "Previous Data Not Migrated"
 )
 
 // TaskEvent is an event that effects the state of a task and contains meta-data
@@ -9377,6 +9382,8 @@ func (e *TaskEvent) PopulateEventDisplayMessage() {
 		desc = "Main tasks in the group died"
 	case TaskClientReconnected:
 		desc = "Client reconnected"
+	case TaskPreviousDataNotMigrated:
+		desc = "Previous data not migrated: " + e.Message
 	default:
 		desc = e.Message
 	}

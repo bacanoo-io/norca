@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	hclog "github.com/hashicorp/go-hclog"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
 )
 
@@ -129,6 +130,12 @@ func newMigratorForAlloc(c Config, tg *structs.TaskGroup, watchedAllocID string,
 		rpc:          c.RPC,
 		migrateToken: c.MigrateToken,
 		logger:       logger,
+		metricLabels: []metrics.Label{
+			{Name: "alloc_id", Value: c.Alloc.ID},
+			{Name: "namespace", Value: c.Alloc.Namespace},
+			{Name: "job", Value: c.Alloc.JobID},
+			{Name: "task_group", Value: c.Alloc.TaskGroup},
+		},
 	}
 }
 
@@ -346,6 +353,9 @@ type remotePrevAlloc struct {
 	// volume
 	migrateToken string
 
+	// metricLabels label the migrate metrics with the new allocation.
+	metricLabels []metrics.Label
+
 	// retryWait and idleTimeout replace migrateRetryWait and
 	// migrateIdleTimeout when set (tests).
 	retryWait   time.Duration
@@ -490,8 +500,18 @@ func (p *remotePrevAlloc) Migrate(ctx context.Context, dest *allocdir.AllocDir) 
 		p.waitingLock.Unlock()
 	}()
 
-	_, err := p.migrateTo(ctx, dest)
-	return err
+	start := time.Now()
+	received, err := p.migrateTo(ctx, dest)
+	if err != nil {
+		if !errors.Is(err, context.Canceled) {
+			metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "failed"}, 1, p.metricLabels)
+		}
+		return err
+	}
+
+	metrics.IncrCounterWithLabels([]string{"client", "allocs", "migrate", "bytes"}, float32(received), p.metricLabels)
+	metrics.MeasureSinceWithLabels([]string{"client", "allocs", "migrate", "duration"}, start, p.metricLabels)
+	return nil
 }
 
 // migrateTo moves the data of the previous allocation into dest and returns

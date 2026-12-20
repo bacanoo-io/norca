@@ -1076,6 +1076,11 @@ const (
 	TaskLeaderDead             = "Leader Task Dead"
 	TaskBuildingTaskDir        = "Building Task Directory"
 	TaskClientReconnected      = "Reconnected"
+
+	// TaskPreviousDataNotMigrated is the event of a task whose allocation
+	// did not get the data of its previous allocation (ephemeral_disk
+	// migrate); the message is the reason.
+	TaskPreviousDataNotMigrated = "Previous Data Not Migrated"
 )
 
 // TaskEvent is an event that effects the state of a task and contains meta-data

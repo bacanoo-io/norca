@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
+	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 )
@@ -420,4 +421,57 @@ func TestPrevAlloc_Migrate_Cancelled(t *testing.T) {
 	err := p.Migrate(ctx, dest)
 	must.ErrorIs(t, err, context.Canceled)
 	must.Eq(t, 1, rpc.calls())
+}
+
+// The migrate metrics count the bytes and the duration of a migration, and
+// a failed one; they are labelled with the new allocation.
+func TestPrevAlloc_Migrate_Metrics(t *testing.T) {
+	// Not parallel: the test replaces the global metrics sink.
+	sink := metrics.NewInmemSink(time.Minute, time.Hour)
+	cfg := metrics.DefaultConfig("test")
+	cfg.EnableHostname = false
+	cfg.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(cfg, sink)
+	must.NoError(t, err)
+	t.Cleanup(func() { _, _ = metrics.NewGlobal(cfg, &metrics.BlackholeSink{}) })
+
+	labels := []metrics.Label{
+		{Name: "alloc_id", Value: "new"},
+		{Name: "namespace", Value: "default"},
+		{Name: "job", Value: "shop"},
+		{Name: "task_group", Value: "db"},
+	}
+	suffix := ";alloc_id=new;namespace=default;job=shop;task_group=db"
+
+	data := snapshotBytes(t, dirEntry("alloc/data"), fileEntry("alloc/data/a.txt", "x"))
+	rpc := &relayRPC{serve: serveAll(func(enc *codec.Encoder) { sendFrames(enc, data, true) })}
+	p, dest := newRelayPrevAlloc(t, rpc)
+	p.metricLabels = labels
+	must.NoError(t, p.Migrate(context.Background(), dest))
+
+	refused := &relayRPC{serve: serveAll(func(enc *codec.Encoder) {
+		_ = enc.Encode(&cstructs.StreamErrWrapper{
+			Error: cstructs.NewRpcError(structs.ErrPermissionDenied, pointer.Of(int64(403))),
+		})
+	})}
+	p2, dest2 := newRelayPrevAlloc(t, refused)
+	p2.metricLabels = labels
+	must.Error(t, p2.Migrate(context.Background(), dest2))
+
+	var bytesSum float64
+	var durations, failed int
+	for _, in := range sink.Data() {
+		if c, ok := in.Counters["test.client.allocs.migrate.bytes"+suffix]; ok {
+			bytesSum += c.Sum
+		}
+		if c, ok := in.Counters["test.client.allocs.migrate.failed"+suffix]; ok {
+			failed += c.Count
+		}
+		if s, ok := in.Samples["test.client.allocs.migrate.duration"+suffix]; ok {
+			durations += s.Count
+		}
+	}
+	must.Eq(t, float64(len(data)), bytesSum)
+	must.Eq(t, 1, durations)
+	must.Eq(t, 1, failed)
 }
