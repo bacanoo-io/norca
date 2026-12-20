@@ -309,6 +309,13 @@ func (e *UniversalExecutor) Launch(command *ExecCommand) (*ProcessState, error) 
 		return nil, err
 	}
 
+	// (Norca) the processes of the task end with the executor where the
+	// system ties them to it (Windows), when the executor crashes or is killed
+	// while the main process of the task runs
+	if err := tieTaskToExecutor(); err != nil {
+		e.logger.Warn("the processes of the task may outlive the executor", "error", err)
+	}
+
 	// Maybe setup containment (for now, cgroups only only on linux)
 	if e.commandCfg.ResourceLimits || e.commandCfg.BasicProcessCgroup {
 		pid := os.Getpid()
@@ -481,6 +488,13 @@ func (e *UniversalExecutor) wait() {
 	defer e.commandCfg.Close()
 	pid := e.childCmd.Process.Pid
 	err := e.childCmd.Wait()
+
+	// (Norca) the main process of the task is gone, by itself or stopped:
+	// what it left behind is no longer ended with the executor
+	if uerr := untieTaskFromExecutor(); uerr != nil {
+		e.logger.Warn("the rest of the task may end with the executor", "error", uerr)
+	}
+
 	if err == nil {
 		e.exitState = &ProcessState{Pid: pid, ExitCode: 0, Time: time.Now()}
 		return
@@ -601,6 +615,13 @@ func (e *UniversalExecutor) Shutdown(signal string, grace time.Duration) error {
 			e.logger.Warn("containment cleanup failed", "error", cleanupErr)
 			merr.Errors = append(merr.Errors, cleanupErr)
 		}
+	}
+
+	// (Norca) the task was stopped: what is left of it is no longer ended
+	// with the executor, as before the executor was tied to it (wait does the
+	// same when the main process exits)
+	if err := untieTaskFromExecutor(); err != nil {
+		e.logger.Warn("the rest of the task may end with the executor", "error", err)
 	}
 
 	if err = merr.ErrorOrNil(); err != nil {
