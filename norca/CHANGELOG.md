@@ -274,6 +274,14 @@ BUG FIXES:
 
 * plugins: A plugin client the agent does not use is killed: a plugin whose configuration is refused, a reattached plugin without a common API version, and a plugin found exited. Before, such clients kept their connections and file descriptors.
 
+* plugins: After a restart the client does not reattach to an executor or a logmon whose PID another process has taken. It starts the plugin again, and no longer kills that process when it stops the plugin.
+
+* telemetry: Prometheus metrics that were not updated for `prometheus_retention_time` are dropped also when nothing scrapes the agent.
+
+* drivers: On Windows, the processes of a task end when its executor crashes or is killed while the main process of the task runs. Before, they ran on beside the task the client started again.
+
+* docker: On cgroups v1, every process of a container keeps to the cpuset of its task and follows its changes: also the processes the container starts at once and those of `docker exec`. Before, only the first process did, and the others could run on the reserved cores of other tasks.
+
 REMOVED:
 
 * jobs: Multi-region jobs are removed: a job runs in one region. The `multiregion` block, the `blocked` and `unblocking` deployment statuses, `norca deployment unblock` and `norca job stop -global` are gone.
