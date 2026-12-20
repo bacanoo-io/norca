@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -35,11 +36,11 @@ import (
 	discover "github.com/hashicorp/go-discover"
 	hclog "github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
-	"github.com/hashicorp/go-metrics/prometheus"
 	gsyslog "github.com/hashicorp/go-syslog"
 	"github.com/hashicorp/logutils"
 	"github.com/mitchellh/cli"
 	"github.com/posener/complete"
+	prom "github.com/prometheus/client_golang/prometheus"
 )
 
 // gracefulTimeout controls how long we wait before forcefully terminating
@@ -63,6 +64,10 @@ type Command struct {
 
 	// otlp is the OTLP export of telemetry.otlp, nil without the block.
 	otlp *telemetry.Providers
+
+	// stopPrometheusPruning ends the pruning of the Prometheus sink, nil
+	// without the sink.
+	stopPrometheusPruning context.CancelFunc
 
 	// agentSetUp, set by tests only, runs once the agent is set up, before
 	// the OTLP export gets the agent's identity.
@@ -764,6 +769,9 @@ func (c *Command) Run(args []string) int {
 		c.Ui.Error(fmt.Sprintf("Error initializing telemetry: %s", err))
 		return 1
 	}
+	if c.stopPrometheusPruning != nil {
+		defer c.stopPrometheusPruning()
+	}
 
 	// Start the OTLP providers, so the setup of the agent and its first
 	// work are traced; the exports wait for the agent's identity
@@ -1204,12 +1212,13 @@ func (c *Command) setupTelemetry(config *Config, otelSink *telemetry.OTelSink) (
 		if err != nil {
 			return inm, err
 		}
-		promSink, err := prometheus.NewPrometheusSinkFrom(prometheus.PrometheusOpts{
-			Expiration: expiration,
-		})
+		ctx, cancel := context.WithCancel(context.Background())
+		promSink, err := newPrometheusSink(ctx, expiration, prom.DefaultRegisterer)
 		if err != nil {
+			cancel()
 			return inm, err
 		}
+		c.stopPrometheusPruning = cancel
 		fanout = append(fanout, promSink)
 	}
 
