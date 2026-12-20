@@ -9,12 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/mitchellh/cli"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -567,4 +572,167 @@ func TestCommand_SetupTelemetry_ServiceName(t *testing.T) {
 		interval.RUnlock()
 	}
 	require.True(t, found, "no norca.server.rpc.request in the in-memory sink")
+}
+
+// A graceful leave waits gracefulTimeout, plus the time of the drain when the
+// client drains its node on shutdown; without a deadline it has no limit.
+func TestLeaveTimeout(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name        string
+		client      *clientconfig.Config
+		wantTimeout time.Duration
+		wantLimited bool
+	}{
+		{
+			name:        "no client",
+			wantTimeout: gracefulTimeout,
+			wantLimited: true,
+		},
+		{
+			name:        "client without drain_on_shutdown",
+			client:      &clientconfig.Config{MaxKillTimeout: 30 * time.Second},
+			wantTimeout: gracefulTimeout,
+			wantLimited: true,
+		},
+		{
+			name: "dev mode does not drain",
+			client: &clientconfig.Config{
+				DevMode:        true,
+				MaxKillTimeout: 30 * time.Second,
+				Drain:          &clientconfig.DrainConfig{Deadline: 2 * time.Minute},
+			},
+			wantTimeout: gracefulTimeout,
+			wantLimited: true,
+		},
+		{
+			name: "deadline",
+			client: &clientconfig.Config{
+				MaxKillTimeout: 30 * time.Second,
+				Drain:          &clientconfig.DrainConfig{Deadline: 2 * time.Minute},
+			},
+			wantTimeout: 2*time.Minute + clientconfig.SelfDrainMargin + gracefulTimeout,
+			wantLimited: true,
+		},
+		{
+			name: "force",
+			client: &clientconfig.Config{
+				MaxKillTimeout: 20 * time.Second,
+				Drain:          &clientconfig.DrainConfig{Deadline: time.Hour, Force: true},
+			},
+			wantTimeout: 20*time.Second + clientconfig.SelfDrainMargin + gracefulTimeout,
+			wantLimited: true,
+		},
+		{
+			name: "no deadline",
+			client: &clientconfig.Config{
+				MaxKillTimeout: 30 * time.Second,
+				Drain:          &clientconfig.DrainConfig{Deadline: 0},
+			},
+			wantLimited: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			timeout, limited := leaveTimeout(tc.client)
+			must.Eq(t, tc.wantLimited, limited)
+			must.Eq(t, tc.wantTimeout, timeout)
+		})
+	}
+}
+
+// The wait for a graceful leave ends with the leave, with another signal or
+// at the timeout; a wait without a limit ends only with the first two.
+func TestWaitForLeave(t *testing.T) {
+	ci.Parallel(t)
+
+	// wait runs waitForLeave and reports its exit code and when it returned.
+	wait := func(signalCh chan os.Signal, left chan struct{}, timeout time.Duration, limited bool) (chan int, *time.Time) {
+		done := make(chan int, 1)
+		var at time.Time
+		go func() {
+			code := waitForLeave(signalCh, left, timeout, limited)
+			at = time.Now()
+			done <- code
+		}()
+		return done, &at
+	}
+
+	t.Run("the leave ends before the timeout", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			left := make(chan struct{})
+			done, at := wait(make(chan os.Signal, 1), left, 2*time.Minute, true)
+
+			// The drain lasts far longer than gracefulTimeout.
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			must.Eq(t, 0, len(done), must.Sprint("the wait ended before the leave"))
+			close(left)
+			must.Eq(t, 0, <-done)
+			must.Eq(t, time.Minute, at.Sub(start))
+		})
+	})
+
+	t.Run("the timeout ends the wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			done, at := wait(make(chan os.Signal, 1), make(chan struct{}), 2*time.Minute, true)
+			must.Eq(t, 1, <-done)
+			must.Eq(t, 2*time.Minute, at.Sub(start))
+		})
+	})
+
+	t.Run("a second signal ends the wait at once", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			signalCh := make(chan os.Signal, 1)
+			done, at := wait(signalCh, make(chan struct{}), 2*time.Minute, true)
+			time.Sleep(10 * time.Second)
+			signalCh <- os.Interrupt
+			must.Eq(t, 1, <-done)
+			must.Eq(t, 10*time.Second, at.Sub(start))
+		})
+	})
+
+	t.Run("a SIGPIPE or a SIGHUP does not end the wait", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			signalCh := make(chan os.Signal, 1)
+			left := make(chan struct{})
+			done, at := wait(signalCh, left, 2*time.Minute, true)
+			time.Sleep(time.Second)
+			signalCh <- syscall.SIGPIPE
+			time.Sleep(time.Second)
+			signalCh <- syscall.SIGHUP
+			time.Sleep(time.Second)
+			synctest.Wait()
+			must.Eq(t, 0, len(done), must.Sprint("a SIGPIPE or a SIGHUP ended the wait"))
+			close(left)
+			must.Eq(t, 0, <-done)
+			must.Eq(t, 3*time.Second, at.Sub(start))
+		})
+	})
+
+	t.Run("no limit waits for the leave", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			left := make(chan struct{})
+			done, _ := wait(make(chan os.Signal, 1), left, 0, false)
+			time.Sleep(24 * time.Hour)
+			synctest.Wait()
+			must.Eq(t, 0, len(done), must.Sprint("a wait without a limit ended on its own"))
+			close(left)
+			must.Eq(t, 0, <-done)
+		})
+	})
+
+	t.Run("no limit still ends with a second signal", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			signalCh := make(chan os.Signal, 1)
+			done, _ := wait(signalCh, make(chan struct{}), 0, false)
+			signalCh <- syscall.SIGTERM
+			must.Eq(t, 1, <-done)
+		})
+	})
 }

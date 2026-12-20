@@ -22,6 +22,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/language"
 
+	clientconfig "github.com/bacanoo-io/norca/norca/client/config"
 	"github.com/bacanoo-io/norca/norca/helper"
 	flaghelper "github.com/bacanoo-io/norca/norca/helper/flags"
 	gatedwriter "github.com/bacanoo-io/norca/norca/helper/gated-writer"
@@ -978,6 +979,18 @@ WAIT:
 	// Attempt a graceful leave
 	gracefulCh := make(chan struct{})
 	c.Ui.Output("Gracefully shutting down agent...")
+	var clientConf *clientconfig.Config
+	if client := c.agent.Client(); client != nil {
+		clientConf = client.GetConfig()
+	}
+	timeout, limited := leaveTimeout(clientConf)
+	if drainsOnLeave(clientConf) {
+		limit := "none"
+		if limited {
+			limit = timeout.String()
+		}
+		c.agent.logger.Info("draining the node before the shutdown", "limit", limit)
+	}
 	go func() {
 		if err := c.agent.Leave(); err != nil {
 			c.Ui.Error(fmt.Sprintf("Error: %s", err))
@@ -986,14 +999,56 @@ WAIT:
 		close(gracefulCh)
 	}()
 
-	// Wait for leave or another signal
-	select {
-	case <-signalCh:
-		return 1
-	case <-time.After(gracefulTimeout):
-		return 1
-	case <-gracefulCh:
-		return 0
+	return waitForLeave(signalCh, gracefulCh, timeout, limited)
+}
+
+// drainsOnLeave reports whether the client of clientConf drains its node on
+// a graceful leave (drain_on_shutdown). A nil clientConf is an agent without
+// a client.
+func drainsOnLeave(clientConf *clientconfig.Config) bool {
+	return clientConf != nil && clientConf.Drain != nil && !clientConf.DevMode
+}
+
+// leaveTimeout returns how long a graceful leave may take before the agent
+// shuts down anyway: gracefulTimeout, and on top of it the time of the drain
+// when the client drains its node on the leave. limited is false when the
+// drain has no deadline: the agent then waits until the leave ends.
+func leaveTimeout(clientConf *clientconfig.Config) (timeout time.Duration, limited bool) {
+	if !drainsOnLeave(clientConf) {
+		return gracefulTimeout, true
+	}
+	drain, limited := clientConf.Drain.SelfDrainTimeout(clientConf.MaxKillTimeout)
+	if !limited {
+		return 0, false
+	}
+	return drain + gracefulTimeout, true
+}
+
+// waitForLeave waits for the graceful leave to end (left closed), for
+// another signal or for the timeout, when limited. It returns the exit code
+// of the agent: 0 only after the leave ended. A SIGPIPE or a SIGHUP does not
+// end the wait: the agent gets a SIGPIPE when it writes to a closed pipe,
+// which happens while the drain stops tasks and their plugins exit.
+func waitForLeave(signalCh <-chan os.Signal, left <-chan struct{}, timeout time.Duration, limited bool) int {
+	var timeoutCh <-chan time.Time
+	if limited {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		timeoutCh = timer.C
+	}
+
+	for {
+		select {
+		case sig := <-signalCh:
+			if sig == syscall.SIGPIPE || sig == syscall.SIGHUP {
+				continue
+			}
+			return 1
+		case <-timeoutCh:
+			return 1
+		case <-left:
+			return 0
+		}
 	}
 }
 

@@ -26,6 +26,26 @@ type DrainConfig struct {
 	Force bool
 }
 
+// SelfDrainMargin is the time a drain on shutdown is given on top of its own
+// limit: the servers must reach the deadline and record the end of the drain
+// before the client stops waiting for it.
+const SelfDrainMargin = 5 * time.Second
+
+// SelfDrainTimeout returns how long the drain of the node on shutdown may
+// take, the margin included. A forced drain stops the allocations at once, so
+// it takes as long as their tasks take to stop, at most maxKillTimeout. A
+// drain without a deadline has no limit: limited is false.
+func (d *DrainConfig) SelfDrainTimeout(maxKillTimeout time.Duration) (timeout time.Duration, limited bool) {
+	switch {
+	case d.Force || d.Deadline < 0:
+		return maxKillTimeout + SelfDrainMargin, true
+	case d.Deadline == 0:
+		return 0, false
+	default:
+		return d.Deadline + SelfDrainMargin, true
+	}
+}
+
 // DrainConfigFromAgent creates the internal read-only copy of the client
 // agent's DrainConfig.
 func DrainConfigFromAgent(c *config.DrainConfig) (*DrainConfig, error) {
