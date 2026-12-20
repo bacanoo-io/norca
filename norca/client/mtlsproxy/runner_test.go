@@ -309,8 +309,16 @@ func TestRunner_SetUpstreams(t *testing.T) {
 
 	r.SetUpstreams([]Upstream{upstreamB})
 	waitForListeners([]string{"inbound", "upstream_b"})
-	_, err := os.Stat(filepath.Join(confDir, "eds-upstream_a.json"))
-	must.True(t, os.IsNotExist(err), must.Sprint("the endpoints of the removed upstream are left"))
+	// The writer removes the endpoints of a removed cluster after it wrote
+	// the listeners, so the removal is waited for too.
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			_, err := os.Stat(filepath.Join(confDir, "eds-upstream_a.json"))
+			return os.IsNotExist(err)
+		}),
+		wait.Timeout(5*time.Second),
+		wait.Gap(10*time.Millisecond),
+	), must.Sprint("the endpoints of the removed upstream are left"))
 	lds, err := os.ReadFile(filepath.Join(confDir, ListenersFile))
 	must.NoError(t, err)
 	must.StrNotContains(t, string(lds), `"port_value": 7001`)
