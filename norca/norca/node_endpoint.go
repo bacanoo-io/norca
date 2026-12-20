@@ -1413,10 +1413,14 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 
 				for _, alloc := range allocs {
 					reply.Allocs[alloc.ID] = alloc.AllocModifyIndex
+					reply.Index = maxUint64(reply.Index, alloc.ModifyIndex)
 
 					// If the allocation is going to do a migration, create a
 					// migration token so that the client can authenticate with
-					// the node hosting the previous allocation.
+					// the node hosting the previous allocation. A node that is
+					// gone (garbage collected, or deleted by a node scaler)
+					// gets no token; the allocation still counts for the
+					// index, or the client would not learn of it.
 					if alloc.ShouldMigrate() {
 						prevAllocation, err := state.AllocByID(ws, alloc.PreviousAllocation)
 						if err != nil {
@@ -1429,7 +1433,6 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 								return err
 							}
 							if allocNode == nil {
-								// Node must have been GC'd so skip the token
 								continue
 							}
 
@@ -1440,8 +1443,6 @@ func (n *Node) GetClientAllocs(args *structs.NodeSpecificRequest,
 							reply.MigrateTokens[alloc.ID] = token
 						}
 					}
-
-					reply.Index = maxUint64(reply.Index, alloc.ModifyIndex)
 				}
 
 				// Determine if we have less allocations than before. This

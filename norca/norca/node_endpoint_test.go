@@ -2873,6 +2873,52 @@ func TestClientEndpoint_GetClientAllocs_WithoutMigrateTokens(t *testing.T) {
 	assert.Equal(0, len(resp2.MigrateTokens))
 }
 
+// An allocation that migrates the data of an allocation whose node is gone
+// (garbage collected, or deleted by a node scaler) gets no migrate token, but
+// still counts for the index of the answer: the query skipped it, answered
+// with index 0 and blocked, and the client never started the allocation.
+func TestClientEndpoint_GetClientAllocs_MigrateFromGoneNode(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, cleanupS1 := TestServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	node := mock.Node()
+	reg := &structs.NodeRegisterRequest{
+		Node:         node,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}
+	var resp structs.GenericResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.Register", reg, &resp))
+
+	prevAlloc := mock.Alloc()
+	prevAlloc.NodeID = uuid.Generate()
+	alloc := mock.Alloc()
+	alloc.Job = prevAlloc.Job
+	alloc.JobID = prevAlloc.JobID
+	alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
+	alloc.NodeID = node.ID
+	alloc.PreviousAllocation = prevAlloc.ID
+	state := s1.fsm.State()
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 99, nil, alloc.Job))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 100, []*structs.Allocation{prevAlloc, alloc}))
+	must.True(t, alloc.ShouldMigrate())
+
+	get := &structs.NodeSpecificRequest{
+		NodeID:       node.ID,
+		SecretID:     node.SecretID,
+		QueryOptions: structs.QueryOptions{Region: "global", MinQueryIndex: 50, MaxQueryTime: time.Second},
+	}
+	var resp2 structs.NodeClientAllocsResponse
+	must.NoError(t, msgpackrpc.CallWithCodec(codec, "Node.GetClientAllocs", get, &resp2))
+
+	must.Eq(t, uint64(100), resp2.Index)
+	must.MapContainsKey(t, resp2.Allocs, alloc.ID)
+	must.MapEmpty(t, resp2.MigrateTokens)
+}
+
 func TestClientEndpoint_GetAllocs_Blocking(t *testing.T) {
 	ci.Parallel(t)
 
