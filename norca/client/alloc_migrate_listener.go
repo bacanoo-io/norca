@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -28,25 +29,37 @@ import (
 
 const (
 	// allocMigrateMaxTransfers bounds the snapshots that the listener of
-	// the direct path sends at once. A request beyond it gets code 503: the
-	// client of the replacement takes the relay in auto mode, and retries
-	// in direct mode.
+	// the direct path sends at once. A request beyond it waits for a free
+	// transfer, up to allocMigrateSlotWait; then it gets code 503: the client
+	// of the replacement takes the relay in auto mode, and retries in direct
+	// mode.
 	allocMigrateMaxTransfers = 4
+
+	// allocMigrateSlotWait bounds the wait of a request for a free transfer.
+	// The requests wait in the order they came, hold no transfer while they
+	// wait, and still count against allocMigrateMaxConns and
+	// allocMigrateMaxConnsPerIP. Only a request with a client certificate
+	// of the region and valid tokens waits. The receiving side waits for the
+	// first frame for its idle timeout (migrateIdleTimeout in
+	// client/allocwatcher, 2 minutes after it sent the request), so the
+	// wait must end well before it: the minute left covers the start of
+	// the snapshot.
+	allocMigrateSlotWait = time.Minute
 
 	// allocMigrateMaxConns bounds the connections that passed the TLS
 	// handshake, so only peers with a client certificate of the region
-	// count against it. A connection beyond it gets code 503. Connections
-	// still in their handshake are bounded per IP, not here, so that peers
-	// without a certificate cannot fill it.
+	// count against it; a request that waits for a transfer counts too. A
+	// connection beyond it gets code 503 at once. Connections still in their
+	// handshake are bounded per IP, not here, so that peers without a
+	// certificate cannot fill it.
 	allocMigrateMaxConns = 64
 
 	// allocMigrateMaxConnsPerIP bounds the open connections from one IP (one
 	// /64 for IPv6), in the handshake or after it. A node pulls only the data
 	// of its own replacements, and of those at most allocMigrateMaxTransfers
-	// at once; the others get 503 at once and take the relay (auto mode) or
-	// wait before they try again (direct mode). 16
-	// leaves room for 12 such short requests beside 4 transfers. A connection
-	// beyond it is closed before the handshake.
+	// at once; the others wait for a transfer (allocMigrateSlotWait). 16
+	// leaves room for 12 such waiting requests beside 4 transfers. A
+	// connection beyond it is closed before the handshake.
 	allocMigrateMaxConnsPerIP = 16
 
 	// allocMigrateHandshakeTimeout ends a connection whose TLS handshake
@@ -89,7 +102,7 @@ type allocMigrateListener struct {
 	// address of the node and the port of the listener.
 	addr string
 
-	transfers chan struct{}
+	transfers *transferSlots
 	conns     chan struct{}
 	perIP     *connlimit.Limiter
 
@@ -218,7 +231,7 @@ func (c *Client) newAllocMigrateListener() (*allocMigrateListener, error) {
 		logger:    c.logger.Named("alloc_migrate"),
 		ln:        tls.NewListener(ln, tlsConf),
 		addr:      net.JoinHostPort(host, strconv.Itoa(port)),
-		transfers: make(chan struct{}, allocMigrateMaxTransfers),
+		transfers: newTransferSlots(allocMigrateMaxTransfers, allocMigrateSlotWait),
 		conns:     make(chan struct{}, allocMigrateMaxConns),
 		perIP:     connlimit.NewLimiter(connlimit.Config{MaxConnsPerClientIP: allocMigrateMaxConnsPerIP}),
 		stopCh:    make(chan struct{}),
@@ -342,7 +355,8 @@ func (l *allocMigrateListener) isClosed() bool {
 }
 
 // close closes the listener and its connections, which cuts the transfers
-// in flight, and waits for their goroutines to end.
+// in flight and ends the wait of the requests that wait for a transfer, and
+// waits for their goroutines to end.
 func (l *allocMigrateListener) close() {
 	l.mu.Lock()
 	if l.closed {
@@ -432,7 +446,8 @@ func (l *allocMigrateListener) serveRequest(conn net.Conn, encoder *codec.Encode
 	}
 
 	// The request is read; from here on idleDeadlineWriter bounds every
-	// write, and nothing more is read.
+	// write, allocMigrateSlotWait the wait for a transfer, and nothing more
+	// is read.
 	if err := conn.SetDeadline(time.Time{}); err != nil {
 		return nil, err
 	}
@@ -444,14 +459,96 @@ func (l *allocMigrateListener) serveRequest(conn net.Conn, encoder *codec.Encode
 		return pointer.Of(int64(403)), structs.ErrPermissionDenied
 	}
 
-	select {
-	case l.transfers <- struct{}{}:
-		defer func() { <-l.transfers }()
-	default:
+	// Only here, after the certificate and the tokens, may a request wait.
+	if !l.transfers.acquire(l.stopCh) {
+		if l.isClosed() {
+			// close closed the connection; there is no one to answer.
+			return nil, nil
+		}
 		return pointer.Of(int64(503)), errAllocMigrateBusy
 	}
+	defer l.transfers.release()
 
 	return l.snap.sendSnapshot(encoder, req.AllocID)
+}
+
+// transferSlots counts the transfers of the listener. A request that finds
+// them all taken waits for one, in the order the requests came: a freed
+// transfer passes straight to the request that waits longest, so a later
+// request cannot take it first. A waiting request holds no transfer.
+type transferSlots struct {
+	mu      sync.Mutex
+	free    int
+	wait    time.Duration
+	waiters []chan struct{} // oldest first; closed when handed a transfer
+}
+
+func newTransferSlots(n int, wait time.Duration) *transferSlots {
+	return &transferSlots{free: n, wait: wait}
+}
+
+// acquire takes a transfer. When none is free it waits for one, up to the
+// wait of s, and gives up when stop is closed. It reports whether it took a
+// transfer, which the caller then releases.
+func (s *transferSlots) acquire(stop <-chan struct{}) bool {
+	s.mu.Lock()
+	// A free transfer means that no one waits: release hands a transfer to
+	// a waiter before it frees one.
+	if s.free > 0 {
+		s.free--
+		s.mu.Unlock()
+		return true
+	}
+	wait := s.wait
+	if wait <= 0 {
+		s.mu.Unlock()
+		return false
+	}
+	ready := make(chan struct{})
+	s.waiters = append(s.waiters, ready)
+	s.mu.Unlock()
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	stopped := false
+	select {
+	case <-ready:
+		return true
+	case <-timer.C:
+	case <-stop:
+		stopped = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.Index(s.waiters, ready); i >= 0 {
+		s.waiters = slices.Delete(s.waiters, i, i+1)
+		return false
+	}
+	// release handed this request a transfer as it gave up. It keeps it
+	// unless the listener closes; then it passes it on.
+	if stopped {
+		s.releaseLocked()
+		return false
+	}
+	return true
+}
+
+// release returns a transfer: to the request that waits longest, or to the
+// free ones.
+func (s *transferSlots) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.releaseLocked()
+}
+
+func (s *transferSlots) releaseLocked() {
+	if len(s.waiters) == 0 {
+		s.free++
+		return
+	}
+	close(s.waiters[0])
+	s.waiters = slices.Delete(s.waiters, 0, 1)
 }
 
 // validateDirectMigrateTokens reports whether the request carries the migrate

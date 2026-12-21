@@ -521,6 +521,59 @@ func TestRemotePrevAlloc_AutoFallsBackOnAnswer(t *testing.T) {
 	}
 }
 
+// The listener of the old node holds a request while its transfers are taken,
+// and answers busy (503) only when the wait ends without one. Auto still takes
+// the relay on that late 503, for the same attempt; the idle timeout of this
+// side, longer than the wait, does not end the attempt first. In direct mode
+// the late 503 is retried directly.
+func TestRemotePrevAlloc_BusyAfterWait(t *testing.T) {
+	ci.Parallel(t)
+
+	const listenerWait = time.Second
+	cases := []struct {
+		mode      string
+		wantDir   int
+		wantRelay int
+		wantPath  string
+	}{
+		{mode: config.AllocMigrateAuto, wantDir: 1, wantRelay: 1, wantPath: "relay"},
+		{mode: config.AllocMigrateDirect, wantDir: 2, wantRelay: 0, wantPath: "direct"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mode, func(t *testing.T) {
+			data := directData(t)
+			busy := serveCode(503)
+			srv := newDirectServer(t, directClientCert, directClientKey, func(attempt int, enc *codec.Encoder) {
+				if attempt == 1 {
+					time.Sleep(listenerWait)
+					busy(attempt, enc)
+					return
+				}
+				sendFrames(enc, data, true)
+			})
+			rpc := &relayRPC{serve: serveAll(func(enc *codec.Encoder) { sendFrames(enc, data, true) })}
+			p, dest := newDirectPrevAlloc(t, rpc, tc.mode,
+				&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+			p.idleTimeout = 10 * listenerWait
+			p.retryWait = 10 * time.Millisecond
+			log := captureMigratorLog(p)
+
+			start := time.Now()
+			must.NoError(t, p.Migrate(context.Background(), dest))
+			must.GreaterEq(t, listenerWait, time.Since(start))
+
+			mustHaveDirectData(t, dest)
+			must.Eq(t, tc.wantDir, srv.calls())
+			must.Eq(t, tc.wantRelay, rpc.calls())
+			must.Eq(t, tc.wantPath, p.lastPath())
+			if tc.mode == config.AllocMigrateAuto {
+				mustLogLine(t, log, "[INFO]", "the previous node did not send the data directly, using the relay",
+					`reason="busy (503)"`)
+			}
+		})
+	}
+}
+
 // A bad request (400) is final in auto mode, as on the relay; in direct mode
 // a forbidden (403) or not-found (404) answer is final too. One attempt, no
 // relay.

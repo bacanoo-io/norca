@@ -14,6 +14,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -163,6 +164,13 @@ func signTestCert(t *testing.T, name string) tls.Certificate {
 // of a replacement does: it checks the listener's certificate against the CA.
 func dialAllocMigrate(t *testing.T, addr string, certs []tls.Certificate, protos []string) (*tls.Conn, error) {
 	t.Helper()
+	return dialAllocMigrateFrom(t, nil, addr, certs, protos)
+}
+
+// dialAllocMigrateFrom is dialAllocMigrate from the local IP ip, or from any
+// for nil.
+func dialAllocMigrateFrom(t *testing.T, ip net.IP, addr string, certs []tls.Certificate, protos []string) (*tls.Conn, error) {
+	t.Helper()
 	caPEM, err := os.ReadFile(amCAFile)
 	must.NoError(t, err)
 	pool := x509.NewCertPool()
@@ -174,7 +182,11 @@ func dialAllocMigrate(t *testing.T, addr string, certs []tls.Certificate, protos
 		ServerName:   "client.global.norca",
 		MinVersion:   tls.VersionTLS12,
 	}
-	conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", addr, conf)
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	if ip != nil {
+		dialer.LocalAddr = &net.TCPAddr{IP: ip}
+	}
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, conf)
 	if err != nil {
 		return nil, err
 	}
@@ -451,39 +463,130 @@ func TestAllocMigrateListener_NoListenerWithoutTLS(t *testing.T) {
 	must.Error(t, err)
 }
 
+// dialRegionClient connects to the listener at addr with the client
+// certificate of the region and the protocol of the direct path, and finishes
+// the handshake. The connection is closed when the test ends.
+func dialRegionClient(t *testing.T, addr string) *tls.Conn {
+	t.Helper()
+	return dialRegionClientFrom(t, nil, addr)
+}
+
+// dialRegionClientFrom is dialRegionClient from the local IP ip, or from any
+// for nil.
+func dialRegionClientFrom(t *testing.T, ip net.IP, addr string) *tls.Conn {
+	t.Helper()
+	conn, err := dialAllocMigrateFrom(t, ip, addr, []tls.Certificate{loadTestCert(t, amClientCert, amClientKey)},
+		[]string{cstructs.AllocDirectSnapshotALPN})
+	must.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	// Past the deadline of dialAllocMigrate: the default wait for a
+	// transfer is a minute.
+	must.NoError(t, conn.SetDeadline(time.Now().Add(3*time.Minute)))
+	return conn
+}
+
+// addBigDirAlloc puts an allocation whose data is a large sparse file into
+// the client. A transfer of it that the test does not read holds its place:
+// its sender blocks once the buffers are full.
+func addBigDirAlloc(t *testing.T, c *Client) string {
+	t.Helper()
+	allocID, dataDir := addDirAlloc(t, c)
+	f, err := os.Create(filepath.Join(dataDir, "big"))
+	must.NoError(t, err)
+	must.NoError(t, f.Truncate(1<<30))
+	must.NoError(t, f.Close())
+	return allocID
+}
+
+// addSmallDirAlloc puts an allocation with one small file into the client and
+// returns the request for it.
+func addSmallDirAlloc(t *testing.T, c *Client) *cstructs.AllocDirectSnapshotRequest {
+	t.Helper()
+	allocID, dataDir := addDirAlloc(t, c)
+	must.NoError(t, os.WriteFile(filepath.Join(dataDir, "state.db"), []byte("the state"), 0o644))
+	return directRequest(t, c, allocID, "dc1")
+}
+
+// startHeldTransfer sends req on a new connection and returns it once the
+// first frame shows that its transfer runs.
+func startHeldTransfer(t *testing.T, addr string, req *cstructs.AllocDirectSnapshotRequest) *tls.Conn {
+	t.Helper()
+	conn := dialRegionClient(t, addr)
+	must.NoError(t, codec.NewEncoder(conn, structs.MsgpackHandle).Encode(req))
+	mustFirstFrame(t, conn)
+	return conn
+}
+
+// mustFirstFrame reads the first frame of a transfer on conn and checks that
+// it carries data.
+func mustFirstFrame(t *testing.T, conn net.Conn) {
+	t.Helper()
+	var frame cstructs.AllocSnapshotFrame
+	must.NoError(t, codec.NewDecoder(conn, structs.MsgpackHandle).Decode(&frame))
+	must.Nil(t, frame.Error)
+	must.SliceNotEmpty(t, frame.Payload)
+}
+
+// holdTransfers takes every transfer of the listener at addr with a transfer
+// of the big allocation bigID that the test does not read.
+func holdTransfers(t *testing.T, c *Client, addr, bigID string) []*tls.Conn {
+	t.Helper()
+	held := make([]*tls.Conn, allocMigrateMaxTransfers)
+	for i := range held {
+		held[i] = startHeldTransfer(t, addr, directRequest(t, c, bigID, "dc1"))
+	}
+	return held
+}
+
+// A request that finds every transfer taken waits for one instead of getting
+// 503 at once: when a transfer ends within the wait, it is served. A client in
+// direct mode got 503 here, and after its few attempts lost the data when the
+// transfers took longer than its retries.
+func TestAllocMigrateListener_WaitsForFreeTransfer(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	held := holdTransfers(t, c, addr, addBigDirAlloc(t, c))
+	small := addSmallDirAlloc(t, c)
+
+	conn := dialRegionClient(t, addr)
+	resCh := make(chan directResult, 1)
+	go func() { resCh <- readDirectSnapshot(conn, small) }()
+
+	select {
+	case res := <-resCh:
+		t.Fatalf("answered while every transfer was taken: rpcErr=%v err=%v complete=%v",
+			res.rpcErr, res.err, res.complete)
+	case <-time.After(time.Second):
+	}
+
+	must.NoError(t, held[0].Close())
+	select {
+	case res := <-resCh:
+		must.NoError(t, res.err)
+		must.Nil(t, res.rpcErr)
+		must.True(t, res.complete)
+		must.Eq(t, "the state", tarFiles(t, res.data)["alloc/data/state.db"])
+	case <-time.After(20 * time.Second):
+		t.Fatal("the waiting request was not served after a transfer ended")
+	}
+}
+
+// A request that waits for a free transfer longer than the wait gets 503 and
+// holds nothing after it.
 func TestAllocMigrateListener_BoundsConcurrentTransfers(t *testing.T) {
 	ci.Parallel(t)
 	c := testAllocMigrateClient(t, nil)
 	addr := c.allocMigrateAddress()
+	setAllocMigrateSlotWait(t, c, 300*time.Millisecond)
+	held := holdTransfers(t, c, addr, addBigDirAlloc(t, c))
+	small := addSmallDirAlloc(t, c)
 
-	// The held transfers send a large sparse file that the test does not
-	// read, so that their sender blocks once the buffers are full.
-	bigID, bigData := addDirAlloc(t, c)
-	f, err := os.Create(filepath.Join(bigData, "big"))
-	must.NoError(t, err)
-	must.NoError(t, f.Truncate(1<<30))
-	must.NoError(t, f.Close())
-
-	smallID, smallData := addDirAlloc(t, c)
-	must.NoError(t, os.WriteFile(filepath.Join(smallData, "state.db"), []byte("the state"), 0o644))
-	small := directRequest(t, c, smallID, "dc1")
-
-	cert := loadTestCert(t, amClientCert, amClientKey)
-	held := make([]*tls.Conn, allocMigrateMaxTransfers)
-	for i := range held {
-		conn, err := dialAllocMigrate(t, addr, []tls.Certificate{cert}, []string{cstructs.AllocDirectSnapshotALPN})
-		must.NoError(t, err)
-		t.Cleanup(func() { conn.Close() })
-		must.NoError(t, codec.NewEncoder(conn, structs.MsgpackHandle).Encode(directRequest(t, c, bigID, "dc1")))
-		// The first frame shows that the transfer runs.
-		var frame cstructs.AllocSnapshotFrame
-		must.NoError(t, codec.NewDecoder(conn, structs.MsgpackHandle).Decode(&frame))
-		must.Nil(t, frame.Error)
-		must.SliceNotEmpty(t, frame.Payload)
-		held[i] = conn
-	}
-
+	// The wait for a free transfer ends without one: 503, after the wait.
+	start := time.Now()
 	mustCode(t, requestDirectSnapshot(t, addr, small), 503)
+	must.GreaterEq(t, 300*time.Millisecond, time.Since(start))
+	must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
 
 	// After one ends, a new transfer gets its place.
 	must.NoError(t, held[0].Close())
@@ -501,6 +604,224 @@ func TestAllocMigrateListener_BoundsConcurrentTransfers(t *testing.T) {
 		wait.Timeout(20*time.Second),
 		wait.Gap(100*time.Millisecond),
 	))
+}
+
+// allocMigrateSlots returns the transfers of the open listener of c.
+func allocMigrateSlots(t *testing.T, c *Client) *transferSlots {
+	t.Helper()
+	c.allocMigrateLock.Lock()
+	defer c.allocMigrateLock.Unlock()
+	must.NotNil(t, c.allocMigrateListener)
+	return c.allocMigrateListener.transfers
+}
+
+// setAllocMigrateSlotWait sets the wait for a free transfer of the open
+// listener of c.
+func setAllocMigrateSlotWait(t *testing.T, c *Client, d time.Duration) {
+	t.Helper()
+	s := allocMigrateSlots(t, c)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.wait = d
+}
+
+// waiting returns the count of the requests that wait for a transfer.
+func (s *transferSlots) waiting() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.waiters)
+}
+
+// mustWaiting waits until n requests wait for a transfer of the listener of c.
+func mustWaiting(t *testing.T, c *Client, n int) {
+	t.Helper()
+	s := allocMigrateSlots(t, c)
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			if got := s.waiting(); got != n {
+				return fmt.Errorf("%d requests wait for a transfer, want %d", got, n)
+			}
+			return nil
+		}),
+		wait.Timeout(20*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+}
+
+// The requests that wait get the freed transfers in the order they came.
+func TestAllocMigrateListener_WaitersServedInArrivalOrder(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	bigID := addBigDirAlloc(t, c)
+	held := holdTransfers(t, c, addr, bigID)
+
+	// Both ask for the big allocation, so that the first one served keeps
+	// its transfer.
+	first := dialRegionClient(t, addr)
+	must.NoError(t, codec.NewEncoder(first, structs.MsgpackHandle).Encode(directRequest(t, c, bigID, "dc1")))
+	mustWaiting(t, c, 1)
+	second := dialRegionClient(t, addr)
+	must.NoError(t, codec.NewEncoder(second, structs.MsgpackHandle).Encode(directRequest(t, c, bigID, "dc1")))
+	mustWaiting(t, c, 2)
+
+	must.NoError(t, held[0].Close())
+	must.NoError(t, first.SetReadDeadline(time.Now().Add(20*time.Second)))
+	mustFirstFrame(t, first)
+	must.Eq(t, 1, allocMigrateSlots(t, c).waiting())
+
+	must.NoError(t, held[1].Close())
+	must.NoError(t, second.SetReadDeadline(time.Now().Add(20*time.Second)))
+	mustFirstFrame(t, second)
+	must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
+}
+
+// Closing the listener, at shutdown or for a TLS reload, ends the wait of the
+// requests that wait for a transfer at once: it does not last the wait, and
+// they get no answer, only the closed connection.
+func TestAllocMigrateListener_CloseReleasesWaiters(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name  string
+		close func(t *testing.T, c *Client)
+	}{
+		{name: "shutdown", close: func(_ *testing.T, c *Client) { c.shutdownAllocMigrateListener() }},
+		{name: "tls reload", close: func(t *testing.T, c *Client) {
+			must.NoError(t, c.reloadTLSConnections(allocMigrateTestTLS()))
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testAllocMigrateClient(t, nil)
+			addr := c.allocMigrateAddress()
+			// The transfers are taken outside of any connection: closing
+			// the connections of transfers would free them, and hand them to
+			// the waiters. Here only the close of the listener can end the
+			// wait.
+			slots := allocMigrateSlots(t, c)
+			for range allocMigrateMaxTransfers {
+				must.True(t, slots.acquire(nil))
+			}
+			small := addSmallDirAlloc(t, c)
+
+			const waiters = 2
+			results := make(chan directResult, waiters)
+			for range waiters {
+				conn := dialRegionClient(t, addr)
+				go func() { results <- readDirectSnapshot(conn, small) }()
+			}
+			mustWaiting(t, c, waiters)
+
+			start := time.Now()
+			tc.close(t, c)
+			for range waiters {
+				select {
+				case res := <-results:
+					must.Error(t, res.err)
+					must.False(t, errors.Is(res.err, os.ErrDeadlineExceeded), must.Sprint(res.err))
+					must.Nil(t, res.rpcErr)
+					must.False(t, res.complete)
+				case <-time.After(20 * time.Second):
+					t.Fatal("a waiting request was not released")
+				}
+			}
+			must.Less(t, allocMigrateSlotWait/2, time.Since(start))
+		})
+	}
+}
+
+// A peer without a client certificate of the region, or without valid tokens,
+// never waits for a transfer: it is refused at once while every transfer is
+// taken.
+func TestAllocMigrateListener_UnauthenticatedNeverWaits(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	bigID := addBigDirAlloc(t, c)
+	holdTransfers(t, c, addr, bigID)
+	good := directRequest(t, c, bigID, "dc1")
+	otherDC := directRequest(t, c, bigID, "dc2")
+
+	certCases := []struct {
+		name  string
+		certs []tls.Certificate
+	}{
+		{name: "no certificate"},
+		{name: "client certificate of another region", certs: []tls.Certificate{signTestCert(t, "client.other.norca")}},
+	}
+	for _, tc := range certCases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			conn, err := dialAllocMigrate(t, addr, tc.certs, []string{cstructs.AllocDirectSnapshotALPN})
+			if err == nil {
+				defer conn.Close()
+				res := readDirectSnapshot(conn, good)
+				must.Error(t, res.err)
+				must.Nil(t, res.rpcErr)
+			}
+			must.Less(t, 10*time.Second, time.Since(start))
+			must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
+		})
+	}
+
+	tokenCases := []struct {
+		name string
+		req  *cstructs.AllocDirectSnapshotRequest
+		code int64
+	}{
+		{name: "direct token of another datacenter", code: 403, req: &cstructs.AllocDirectSnapshotRequest{
+			AllocID: bigID, MigrateToken: good.MigrateToken, DirectToken: otherDC.DirectToken}},
+		{name: "no tokens", code: 403, req: &cstructs.AllocDirectSnapshotRequest{AllocID: bigID}},
+		{name: "no allocation ID", code: 400, req: &cstructs.AllocDirectSnapshotRequest{
+			MigrateToken: good.MigrateToken, DirectToken: good.DirectToken}},
+	}
+	for _, tc := range tokenCases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			mustCode(t, requestDirectSnapshot(t, addr, tc.req), tc.code)
+			must.Less(t, 10*time.Second, time.Since(start))
+			must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
+		})
+	}
+}
+
+// A request that waits for a transfer holds its connection, which counts
+// against allocMigrateMaxConns: with every transfer taken and the rest of the
+// connections waiting, one more gets 503 at once. The connections come from
+// several loopback addresses, under the per-IP limit.
+func TestAllocMigrateListener_WaitersCountAgainstConnCap(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	bigID := addBigDirAlloc(t, c)
+	holdTransfers(t, c, addr, bigID) // from 127.0.0.1
+	small := addSmallDirAlloc(t, c)
+
+	waiters := allocMigrateMaxConns - allocMigrateMaxTransfers
+	for i := range waiters {
+		// 127.0.0.1 has allocMigrateMaxTransfers held already.
+		n := i + allocMigrateMaxTransfers
+		ip := net.IPv4(127, 0, 0, byte(1+n/allocMigrateMaxConnsPerIP))
+		conn := dialRegionClientFrom(t, ip, addr)
+		must.NoError(t, codec.NewEncoder(conn, structs.MsgpackHandle).Encode(small))
+	}
+	mustWaiting(t, c, waiters)
+
+	extra := dialRegionClientFrom(t, net.IPv4(127, 0, 0, byte(1+allocMigrateMaxConns/allocMigrateMaxConnsPerIP)), addr)
+	start := time.Now()
+	mustCode(t, readDirectSnapshot(extra, small), 503)
+	must.Less(t, 10*time.Second, time.Since(start))
+	must.Eq(t, waiters, allocMigrateSlots(t, c).waiting())
+}
+
+// The wait for a transfer ends well before the receiving side gives up on the
+// first frame (its idle timeout, which allocMigrateIdleTimeout equals), so
+// that its answer, 503 or the first frame, still reaches it.
+func TestAllocMigrateListener_SlotWaitWithinClientIdleTimeout(t *testing.T) {
+	ci.Parallel(t)
+	must.Positive(t, allocMigrateSlotWait)
+	must.LessEq(t, allocMigrateIdleTimeout/2, allocMigrateSlotWait)
 }
 
 func TestAllocMigrateListener_RefusesOtherALPN(t *testing.T) {

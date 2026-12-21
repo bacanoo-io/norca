@@ -45,13 +45,17 @@ const (
 	// migrateRetryWait is the wait before the second attempt of a
 	// migration; it doubles for every further one, up to
 	// migrateRetryMaxWait. With five attempts a migration gives up about a
-	// minute after the first failure.
+	// minute after the first failure, plus the time the attempts took: on
+	// the direct path a busy old node holds each request up to a minute
+	// (allocMigrateSlotWait in the client package) before it answers 503.
 	migrateRetryWait    = 5 * time.Second
 	migrateRetryMaxWait = 30 * time.Second
 
 	// migrateIdleTimeout ends an attempt of a migration whose stream brings
 	// nothing for that long: a node that hangs must not hold the
-	// allocation for good.
+	// allocation for good. It must stay longer than the wait of the direct
+	// listener for a free transfer (allocMigrateSlotWait in the client
+	// package), so that its answer after the wait still comes in time.
 	migrateIdleTimeout = 2 * time.Minute
 
 	// migrateDirectDialTimeout bounds the connect and the TLS handshake of
@@ -700,12 +704,13 @@ var (
 // could not be opened or was cut, when the servers had no connection to the
 // node of the previous allocation (it may be reconnecting to another server),
 // on an internal error of a server, or when the old node was busy with other
-// snapshots (code 503 from its direct listener; auto mode takes the relay on
-// it before it gets here, see fetch). A refusal, an unknown allocation or
-// node, a snapshot the previous node could not make and a snapshot this node
-// refuses (a name or a link that leaves the alloc dir) are final, on either
-// path; in auto mode a forbidden (403) or not-found (404) answer of the
-// direct listener takes the relay first.
+// snapshots (code 503 from its direct listener, after it held the request for
+// a free transfer; auto mode takes the relay on it before it gets here, see
+// fetch). A refusal, an unknown allocation or node, a snapshot the previous
+// node could not make and a snapshot this node refuses (a name or a link that
+// leaves the alloc dir) are final, on either path; in auto mode a forbidden
+// (403) or not-found (404) answer of the direct listener takes the relay
+// first.
 func migrateErrRetryable(err error) bool {
 	if errors.Is(err, errMigrateUnreachable) || errors.Is(err, errMigrateInterrupted) ||
 		errors.Is(err, errMigrateDirectUnreachable) {
