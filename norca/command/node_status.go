@@ -81,7 +81,8 @@ Node Status Options:
     queried, and drops verbose output about node allocations.
 
   -verbose
-    Display full information.
+    Display full information, including the last drain of the node, who
+    started it and its meta.
 
   -per-page
     How many results to show per page.
@@ -562,6 +563,12 @@ func (c *NodeStatusCommand) formatNode(client *api.Client, node *api.Node) int {
 	// Emit node events
 	c.outputNodeStatusEvents(node)
 
+	// The last drain, who started it and its meta
+	if c.verbose {
+		c.Ui.Output(c.Colorize().Color("\n[bold]Last Drain"))
+		c.Ui.Output(formatLastDrain(node.LastDrain))
+	}
+
 	// Get list of running allocations on the node
 	allocatedResources := getAllocatedResources(client, runningAllocs, node)
 	c.Ui.Output(c.Colorize().Color("\n[bold]Allocated Resources[reset]"))
@@ -763,6 +770,44 @@ func (c *NodeStatusCommand) outputNodeDriverInfo(node *api.Node) {
 		nodeDrivers = append(nodeDrivers, fmt.Sprintf("%s|%v|%v|%s|%s", driver, info.Detected, info.Healthy, info.HealthDescription, timestamp))
 	}
 	c.Ui.Output(formatList(nodeDrivers))
+}
+
+// formatLastDrain formats the last drain of a node as a key/value block. An
+// empty accessor (ACLs off, or the anonymous token) prints as "-". The meta
+// keys follow in sorted order. Counted Start appears only on a node's own
+// shutdown drain, where it explains a cooldown the drain itself does not.
+func formatLastDrain(d *api.DrainMetadata) string {
+	if d == nil {
+		return "No drain yet"
+	}
+
+	accessor := d.AccessorID
+	if accessor == "" {
+		accessor = "-"
+	}
+
+	out := []string{
+		fmt.Sprintf("Status|%s", d.Status),
+		fmt.Sprintf("Started|%s", formatTime(d.StartedAt)),
+		fmt.Sprintf("Updated|%s", formatTime(d.UpdatedAt)),
+	}
+	if !d.CountedStartedAt.IsZero() {
+		out = append(out, fmt.Sprintf("Counted Start|%s", formatTime(d.CountedStartedAt)))
+	}
+	out = append(out, fmt.Sprintf("Started By|%s", accessor))
+	if by, ok := d.Meta["norca.rebalance.requested_by"]; ok {
+		out = append(out, fmt.Sprintf("Requested By|%s", by))
+	}
+
+	keys := make([]string, 0, len(d.Meta))
+	for k := range d.Meta {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, fmt.Sprintf("%s|%s", k, d.Meta[k]))
+	}
+	return formatKV(out)
 }
 
 func (c *NodeStatusCommand) outputNodeStatusEvents(node *api.Node) {

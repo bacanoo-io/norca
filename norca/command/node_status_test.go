@@ -336,6 +336,164 @@ func TestNodeStatusCommand_Resync(t *testing.T) {
 	must.StrNotContains(t, run(plain.ID), "Resync")
 }
 
+// kvLines parses a formatKV block into its lines, each as key and value.
+func kvLines(t *testing.T, out string) [][2]string {
+	t.Helper()
+	var lines [][2]string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		k, v, ok := strings.Cut(line, " = ")
+		must.True(t, ok, must.Sprintf("line %q is not a key/value pair", line))
+		lines = append(lines, [2]string{strings.TrimSpace(k), strings.TrimSpace(v)})
+	}
+	return lines
+}
+
+func TestFormatLastDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	started := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	updated := started.Add(5 * time.Minute)
+	counted := started.Add(-2 * time.Hour)
+
+	t.Run("nil", func(t *testing.T) {
+		must.Eq(t, "No drain yet", formatLastDrain(nil))
+	})
+
+	t.Run("rebalancer drain", func(t *testing.T) {
+		out := formatLastDrain(&api.DrainMetadata{
+			StartedAt:  started,
+			UpdatedAt:  updated,
+			Status:     api.DrainStatusComplete,
+			AccessorID: "rebalancer",
+			Meta: map[string]string{
+				"norca.rebalance.scope":         "datacenter",
+				"norca.rebalance.reason":        "fragmentation",
+				"norca.rebalance.fragmentation": "0.41",
+				"norca.rebalance.requested_by":  "acc-1",
+			},
+		})
+		must.Eq(t, [][2]string{
+			{"Status", "complete"},
+			{"Started", "2026-12-21T10:00:00Z"},
+			{"Updated", "2026-12-21T10:05:00Z"},
+			{"Started By", "rebalancer"},
+			{"Requested By", "acc-1"},
+			{"norca.rebalance.fragmentation", "0.41"},
+			{"norca.rebalance.reason", "fragmentation"},
+			{"norca.rebalance.requested_by", "acc-1"},
+			{"norca.rebalance.scope", "datacenter"},
+		}, kvLines(t, out))
+	})
+
+	t.Run("operator drain without meta", func(t *testing.T) {
+		out := formatLastDrain(&api.DrainMetadata{
+			StartedAt:  started,
+			UpdatedAt:  updated,
+			Status:     api.DrainStatusDraining,
+			AccessorID: "acc-op",
+		})
+		must.Eq(t, [][2]string{
+			{"Status", "draining"},
+			{"Started", "2026-12-21T10:00:00Z"},
+			{"Updated", "2026-12-21T10:05:00Z"},
+			{"Started By", "acc-op"},
+		}, kvLines(t, out))
+	})
+
+	t.Run("empty accessor", func(t *testing.T) {
+		out := formatLastDrain(&api.DrainMetadata{
+			StartedAt: started,
+			UpdatedAt: updated,
+			Status:    api.DrainStatusComplete,
+		})
+		must.Eq(t, [][2]string{
+			{"Status", "complete"},
+			{"Started", "2026-12-21T10:00:00Z"},
+			{"Updated", "2026-12-21T10:05:00Z"},
+			{"Started By", "-"},
+		}, kvLines(t, out))
+	})
+
+	t.Run("own shutdown drain with counted start", func(t *testing.T) {
+		out := formatLastDrain(&api.DrainMetadata{
+			StartedAt:        started,
+			UpdatedAt:        updated,
+			Status:           api.DrainStatusComplete,
+			AccessorID:       "node:n-1",
+			CountedStartedAt: counted,
+		})
+		must.Eq(t, [][2]string{
+			{"Status", "complete"},
+			{"Started", "2026-12-21T10:00:00Z"},
+			{"Updated", "2026-12-21T10:05:00Z"},
+			{"Counted Start", "2026-12-21T08:00:00Z"},
+			{"Started By", "node:n-1"},
+		}, kvLines(t, out))
+	})
+
+	t.Run("no counted start line when zero", func(t *testing.T) {
+		out := formatLastDrain(&api.DrainMetadata{
+			StartedAt:  started,
+			UpdatedAt:  updated,
+			Status:     api.DrainStatusComplete,
+			AccessorID: "node:n-1",
+		})
+		must.StrNotContains(t, out, "Counted Start")
+	})
+}
+
+// TestNodeStatusCommand_LastDrainVerbose checks that -verbose shows the last
+// drain of the node, with its meta, and that the plain output does not.
+func TestNodeStatusCommand_LastDrainVerbose(t *testing.T) {
+	ci.Parallel(t)
+	srv, client, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+	testutil.WaitForLeader(t, srv.Agent.RPC)
+	state := srv.Agent.Server().State()
+
+	// A node with a running allocation and no client behind it: its drain
+	// cannot complete, so disabling it leaves the status canceled.
+	node := mock.Node()
+	must.NoError(t, state.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+	nodeID := node.ID
+	alloc := mock.Alloc()
+	alloc.NodeID = nodeID
+	alloc.ClientStatus = structs.AllocClientStatusRunning
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 1001, nil, alloc.Job))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1002, []*structs.Allocation{alloc}))
+
+	run := func(args ...string) string {
+		ui := cli.NewMockUi()
+		cmd := &NodeStatusCommand{Meta: Meta{Ui: ui}}
+		must.Eq(t, 0, cmd.Run(append([]string{"-address=" + url}, args...)), must.Sprintf("stderr: %s", ui.ErrorWriter.String()))
+		return ui.OutputWriter.String()
+	}
+
+	// A node that never drained.
+	out := run("-verbose", nodeID)
+	must.StrContains(t, out, "Last Drain")
+	must.StrContains(t, out, "No drain yet")
+
+	_, err := client.Nodes().UpdateDrainOpts(nodeID, &api.DrainOptions{
+		DrainSpec: &api.DrainSpec{Deadline: time.Hour},
+		Meta:      map[string]string{"note": "x"},
+	}, nil)
+	must.NoError(t, err)
+	_, err = client.Nodes().UpdateDrainOpts(nodeID, &api.DrainOptions{
+		MarkEligible: true,
+		Meta:         map[string]string{"note": "x"},
+	}, nil)
+	must.NoError(t, err)
+
+	out = run("-verbose", nodeID)
+	must.StrContains(t, out, "Last Drain")
+	must.StrContains(t, out, "canceled")
+	must.StrContains(t, out, "note")
+
+	out = run(nodeID)
+	must.StrNotContains(t, out, "Last Drain")
+}
+
 func TestNodeStatusCommand_FormatDrain(t *testing.T) {
 	ci.Parallel(t)
 	assert := assert.New(t)
