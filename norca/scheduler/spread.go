@@ -5,6 +5,8 @@
 package scheduler
 
 import (
+	"math"
+
 	"github.com/bacanoo-io/norca/norca/helper"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 )
@@ -226,15 +228,13 @@ func evenSpreadScoreBoost(pset *propertySet, option *structs.Node) float64 {
 		return -1.0
 	}
 	currentAttributeCount := combinedUseMap[nValue]
-	minCount := uint64(0)
+	// A planned stop can leave a count of 0, which is a minimum like any
+	// other: the result must not depend on the order of the map walk
+	minCount := uint64(math.MaxUint64)
 	maxCount := uint64(0)
 	for _, value := range combinedUseMap {
-		if minCount == 0 || value < minCount {
-			minCount = value
-		}
-		if maxCount == 0 || value > maxCount {
-			maxCount = value
-		}
+		minCount = min(minCount, value)
+		maxCount = max(maxCount, value)
 	}
 
 	// calculate boost based on delta between the current and the minimum

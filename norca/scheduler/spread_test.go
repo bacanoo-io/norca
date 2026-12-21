@@ -690,6 +690,58 @@ func Test_evenSpreadScoreBoost(t *testing.T) {
 	require.Equal(t, 1.0, boost)
 }
 
+// The counts of a value can drop to zero through a planned stop. The score
+// must treat that zero as the minimum, whatever order the map is walked in.
+func TestEvenSpreadScoreBoost_ZeroCount(t *testing.T) {
+	ci.Parallel(t)
+
+	testCases := []struct {
+		name     string
+		existing map[string]uint64
+		cleared  map[string]uint64
+		expected map[string]float64
+	}{
+		{
+			name:     "one value emptied by a planned stop",
+			existing: map[string]uint64{"a": 1, "b": 1, "c": 2},
+			cleared:  map[string]uint64{"a": 1},
+			expected: map[string]float64{"a": 1.0, "b": -1.0, "c": -1.0},
+		},
+		{
+			name:     "even counts",
+			existing: map[string]uint64{"a": 1, "b": 1},
+			expected: map[string]float64{"a": -1.0, "b": -1.0},
+		},
+		{
+			name:     "uneven counts",
+			existing: map[string]uint64{"a": 1, "b": 2},
+			expected: map[string]float64{"a": 1.0, "b": -1.0},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			pset := &propertySet{
+				existingValues:  tc.existing,
+				proposedValues:  map[string]uint64{},
+				clearedValues:   tc.cleared,
+				targetAttribute: "${node.datacenter}",
+				targetValues:    &set.Set[string]{},
+			}
+
+			for datacenter, expected := range tc.expected {
+				node := &structs.Node{Datacenter: datacenter}
+
+				// The order of a map walk changes from one call to the next
+				for range 200 {
+					must.Eq(t, expected, evenSpreadScoreBoost(pset, node),
+						must.Sprintf("node in %q", datacenter))
+				}
+			}
+		})
+	}
+}
+
 // TestSpreadOnLargeCluster exercises potentially quadratic
 // performance cases with spread scheduling when we have a large
 // number of eligible nodes unless we limit the number that each
