@@ -202,6 +202,11 @@ var auditOperations = map[string]auditOperation{
 	"Node.BatchDeregister": {params: auditParams(func(a *structs.NodeBatchDeregisterRequest) []any {
 		return []any{"node_ids", a.NodeIDs}
 	})},
+	// A manual move of the rebalancer, recorded with the requester; the
+	// drain it starts is the rebalancer's own Node.UpdateDrain record.
+	"Operator.RebalancerMove": {params: auditParams(func(a *structs.RebalancerMoveRequest) []any {
+		return []any{"node_id", a.NodeID, "scope", a.Scope, "dry_run", a.DryRun}
+	})},
 
 	// The Consul KV store on the system bus.
 	"Operator.ConsulKVRestore": {params: auditParams(func(a *structs.ConsulKVRestoreRequest) []any {

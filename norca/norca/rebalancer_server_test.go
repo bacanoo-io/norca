@@ -71,9 +71,16 @@ func rebalanceAlloc(job *structs.Job, index uint, node *structs.Node, cpu, mem i
 // It returns the stored job.
 func rebalanceJob(t *testing.T, s *Server, count int, place func(job *structs.Job) []*structs.Allocation) *structs.Job {
 	t.Helper()
+	return registerRebalanceJob(t, s, count, true, place)
+}
+
+// registerRebalanceJob is rebalanceJob with the opt-in of the group given:
+// a group that does not opt in keeps its node from being a candidate.
+func registerRebalanceJob(t *testing.T, s *Server, count int, optIn bool, place func(job *structs.Job) []*structs.Allocation) *structs.Job {
+	t.Helper()
 	job := mock.Job()
 	job.TaskGroups[0].Count = count
-	job.TaskGroups[0].Migrate.Rebalance = true
+	job.TaskGroups[0].Migrate.Rebalance = optIn
 	_, _, err := s.raftApply(structs.JobRegisterRequestType, &structs.JobRegisterRequest{
 		Job: job, WriteRequest: structs.WriteRequest{Region: "global", Namespace: job.Namespace},
 	})

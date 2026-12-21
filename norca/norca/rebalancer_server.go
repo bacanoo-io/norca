@@ -4,7 +4,6 @@
 package norca
 
 import (
-	"errors"
 	"fmt"
 	"time"
 
@@ -26,8 +25,10 @@ const rebalancerACLPolicy = `node { policy = "write" }`
 const rebalancerWriteTimeout = 10 * time.Second
 
 // errRebalancerNotLeader is the error of a write of the rebalancer on a
-// server that is not the leader.
-var errRebalancerNotLeader = errors.New("not the leader")
+// server that is not the leader. It is rebalancer.ErrNotLeader, so that a
+// manual move that loses leadership before its write fails as one refused
+// at its entry.
+var errRebalancerNotLeader = rebalancer.ErrNotLeader
 
 var (
 	// rebalancerACLToken is the system identity of the rebalancer. It is
@@ -103,6 +104,15 @@ func (s *Server) isRebalancerSecret(secretID string) bool {
 // the rebalancer carry its accessor in every cluster.
 func (s *Server) isRebalancerRequest(args interface{ GetAuthToken() string }) bool {
 	return s.isRebalancerSecret(args.GetAuthToken())
+}
+
+// rebalanceRequester returns who asked for a manual move, for the meta
+// norca.rebalance.requested_by and the events of the move: the accessor ID
+// of the ACL token, the identity of a client node or a workload, or "" for
+// the anonymous token or no identity (ACLs off), which Move records as
+// "anonymous".
+func rebalanceRequester(identity *structs.AuthenticatedIdentity) string {
+	return drainIdentity(identity)
 }
 
 // rebalancerApplier writes the decisions of the rebalancer through the node

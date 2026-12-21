@@ -30,12 +30,17 @@ import (
 // allocClientStateSimulator simulates the updates in state from the
 // client. service allocations that are new on the server get marked with
 // healthy deployments, and service allocations that are DesiredStatus=stop on
-// the server get updates with terminal client status.
+// the server get updates with terminal client status. It sends them as the
+// node, with its secret ID, which a server with ACLs requires.
 func allocClientStateSimulator(t *testing.T, errCh chan<- error, ctx context.Context,
 	srv *Server, nodeID string, logger log.Logger) {
 
 	codec := rpcClient(t, srv)
 	store := srv.State()
+	var secretID string
+	if node, err := store.NodeByID(nil, nodeID); err == nil && node != nil {
+		secretID = node.SecretID
+	}
 
 	nindex := uint64(1)
 	for {
@@ -90,7 +95,7 @@ func allocClientStateSimulator(t *testing.T, errCh chan<- error, ctx context.Con
 		// Send the update
 		req := &structs.AllocUpdateRequest{
 			Alloc:        updates,
-			WriteRequest: structs.WriteRequest{Region: "global"},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: secretID},
 		}
 		var resp structs.GenericResponse
 		if err := msgpackrpc.CallWithCodec(codec, "Node.UpdateAlloc", req, &resp); err != nil {
