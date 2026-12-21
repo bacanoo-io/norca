@@ -72,6 +72,10 @@ func (s *Server) Authenticate(ctx *RPCContext, args structs.RequestWithIdentity)
 			// The built-in autoscaler's system identity (scale-job only).
 			aclToken = autoscalerACLToken
 			break
+		} else if s.isRebalancerSecret(secretID) {
+			// The rebalancer's system identity (node write only).
+			aclToken = rebalancerACLToken
+			break
 		} else {
 			// Otherwise, see if the secret ID belongs to a node. We should
 			// reach this point only on first connection.
@@ -205,6 +209,9 @@ func (s *Server) ResolveACLForToken(aclToken *structs.ACLToken) (*acl.ACL, error
 	}
 	if aclToken == autoscalerACLToken {
 		return autoscalerACL, nil
+	}
+	if aclToken == rebalancerACLToken {
+		return rebalancerACL, nil
 	}
 	snap, err := s.fsm.State().Snapshot()
 	if err != nil {

@@ -7,6 +7,7 @@ package state
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strconv"
@@ -1774,6 +1775,108 @@ func TestStateStore_UpdateNodeDrain_Node(t *testing.T) {
 	require.Nil(err)
 	require.EqualValues(1001, index)
 	require.False(watchFired(ws))
+}
+
+// TestStateStore_UpdateNodeDrain_TakesOverRebalanceDrain checks that an
+// update of a drain of the rebalancer by anyone else takes the drain over:
+// it never keeps the accessor "rebalancer" or the rebalance meta, also when
+// it comes without an accessor (ACLs off) and without meta. The update of
+// the rebalancer itself, the completion of the drain, and the updates of
+// other drains keep what they kept before.
+func TestStateStore_UpdateNodeDrain_TakesOverRebalanceDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	rebalanceMeta := map[string]string{
+		structs.DrainMetaRebalance:              "true",
+		structs.DrainMetaRebalanceReason:        "pool default, datacenter dc1",
+		structs.DrainMetaRebalanceFragmentation: "0.603->0.519",
+		structs.DrainMetaRebalanceScope:         structs.RebalanceScopeDatacenter,
+	}
+	cancelMeta := maps.Clone(rebalanceMeta)
+	cancelMeta[structs.DrainMetaRebalanceCancelReason] = "drain_timeout 1h0m0s exceeded"
+	drain := &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+
+	cases := []struct {
+		name string
+		// startAccessor and startMeta start the drain.
+		startAccessor string
+		startMeta     map[string]string
+		// drain, accessor and meta are those of the update; complete
+		// completes the drain as the drainer does instead.
+		drain    *structs.DrainStrategy
+		accessor string
+		meta     map[string]string
+		complete bool
+
+		wantAccessor string
+		wantMeta     map[string]string
+	}{
+		{
+			name:          "update without an accessor",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			drain: drain, accessor: "",
+			wantAccessor: "", wantMeta: nil,
+		},
+		{
+			name:          "cancel without an accessor",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			drain: nil, accessor: "",
+			wantAccessor: "", wantMeta: nil,
+		},
+		{
+			name:          "update by an operator",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			drain: drain, accessor: "ops",
+			wantAccessor: "ops", wantMeta: nil,
+		},
+		{
+			name:          "update by an operator with meta",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			drain: drain, accessor: "ops", meta: map[string]string{"message": "mine"},
+			wantAccessor: "ops", wantMeta: map[string]string{"message": "mine"},
+		},
+		{
+			name:          "cancel by the rebalancer",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			drain: nil, accessor: structs.RebalancerAccessorID, meta: cancelMeta,
+			wantAccessor: structs.RebalancerAccessorID, wantMeta: cancelMeta,
+		},
+		{
+			name:          "completion",
+			startAccessor: structs.RebalancerAccessorID, startMeta: rebalanceMeta,
+			complete:     true,
+			wantAccessor: structs.RebalancerAccessorID, wantMeta: rebalanceMeta,
+		},
+		{
+			name:          "operator drain updated without an accessor",
+			startAccessor: "ops", startMeta: map[string]string{"message": "mine"},
+			drain: drain, accessor: "",
+			wantAccessor: "ops", wantMeta: map[string]string{"message": "mine"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStateStore(t)
+			node := mock.Node()
+			must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+			must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, node.ID, drain.Copy(), false,
+				time.Now().Unix(), nil, maps.Clone(tc.startMeta), tc.startAccessor))
+
+			if tc.complete {
+				must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, 1002, time.Now().Unix(),
+					map[string]*structs.DrainUpdate{node.ID: {MarkEligible: false}}, nil))
+			} else {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1002, node.ID, tc.drain.Copy(),
+					tc.drain == nil, time.Now().Unix(), nil, maps.Clone(tc.meta), tc.accessor))
+			}
+
+			out, err := store.NodeByID(nil, node.ID)
+			must.NoError(t, err)
+			must.NotNil(t, out.LastDrain)
+			must.Eq(t, tc.wantAccessor, out.LastDrain.AccessorID)
+			must.MapEq(t, tc.wantMeta, out.LastDrain.Meta)
+		})
+	}
 }
 
 func TestStateStore_AddSingleNodeEvent(t *testing.T) {

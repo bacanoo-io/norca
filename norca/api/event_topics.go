@@ -18,6 +18,10 @@ const (
 	// configuration of the region; subscribing needs operator read.
 	TopicAutopilotConfig Topic = "AutopilotConfig"
 
+	// TopicRebalance is the event stream topic of the decisions of the
+	// rebalancer; subscribing needs node read.
+	TopicRebalance Topic = "Rebalance"
+
 	// TopicNamespace is the event stream topic of the namespaces. The event
 	// of a namespace is in that namespace; a token sees the events of the
 	// namespaces it may read.

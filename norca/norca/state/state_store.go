@@ -1301,6 +1301,19 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			updatedNode.LastDrain.AccessorID = accessorId
 		}
 
+		// Norca: anyone else who updates a drain of the rebalancer takes it
+		// over, also without an accessor (ACLs off): the drain no longer
+		// carries the accessor "rebalancer" or the rebalance meta, so the
+		// drainer gives it no placement hint and the rebalancer neither
+		// cancels nor restores it. Its completion keeps both.
+		if !startedDraining && !drainCompleted && accessorId != structs.RebalancerAccessorID &&
+			existingNode.LastDrain != nil && existingNode.LastDrain.AccessorID == structs.RebalancerAccessorID {
+			updatedNode.LastDrain.AccessorID = accessorId
+			if len(drainMeta) == 0 {
+				updatedNode.LastDrain.Meta = withoutRebalanceMeta(updatedNode.LastDrain.Meta)
+			}
+		}
+
 		if updatedNode.DrainStrategy != nil {
 			updatedNode.LastDrain.Status = structs.DrainStatusDraining
 		} else if drainCompleted {
@@ -1321,6 +1334,22 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 	}
 
 	return nil
+}
+
+// withoutRebalanceMeta returns the drain meta without the keys of the
+// rebalancer (norca.rebalance and norca.rebalance.*), nil when none is left.
+func withoutRebalanceMeta(meta map[string]string) map[string]string {
+	var out map[string]string
+	for k, v := range meta {
+		if k == structs.DrainMetaRebalance || strings.HasPrefix(k, structs.DrainMetaRebalance+".") {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string, len(meta))
+		}
+		out[k] = v
+	}
+	return out
 }
 
 // UpdateNodeEligibility is used to update the scheduling eligibility of a node

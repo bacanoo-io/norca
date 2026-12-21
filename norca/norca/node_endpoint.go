@@ -948,7 +948,13 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 	}
 
 	// Record who made the request, and keep the token out of the raft log.
-	args.UpdatedBy = drainUpdatedBy(args.GetIdentity())
+	// A request of the rebalancer is its own by its secret, also with ACLs
+	// off, when no token resolves.
+	if n.srv.isRebalancerRequest(args) {
+		args.UpdatedBy = structs.RebalancerAccessorID
+	} else {
+		args.UpdatedBy = drainUpdatedBy(args.GetIdentity())
+	}
 	args.AuthToken = ""
 
 	// Commit this update via Raft

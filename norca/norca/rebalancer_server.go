@@ -1,0 +1,239 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package norca
+
+import (
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/bacanoo-io/norca/norca/acl"
+	"github.com/bacanoo-io/norca/norca/norca/rebalancer"
+	"github.com/bacanoo-io/norca/norca/norca/structs"
+)
+
+// rebalancerACLPolicy is the only permission of the rebalancer's system
+// identity: it may drain nodes and change their eligibility, nothing else.
+// It may not write the placement hint of an allocation itself
+// (Alloc.UpdateDesiredTransition needs a management token): the drainer
+// writes it from the drain.
+const rebalancerACLPolicy = `node { policy = "write" }`
+
+// rebalancerWriteTimeout bounds a write of the rebalancer, so that losing
+// leadership, which waits for the running pass, never waits on a hung
+// write.
+const rebalancerWriteTimeout = 10 * time.Second
+
+// errRebalancerNotLeader is the error of a write of the rebalancer on a
+// server that is not the leader.
+var errRebalancerNotLeader = errors.New("not the leader")
+
+var (
+	// rebalancerACLToken is the system identity of the rebalancer. It is
+	// never stored in the state store; the leader recognizes it by the
+	// in-memory secret generated when leadership is established.
+	rebalancerACLToken = &structs.ACLToken{
+		AccessorID: structs.RebalancerAccessorID,
+		Name:       "Built-in rebalancer",
+		Type:       structs.ACLClientToken,
+	}
+
+	// rebalancerACL is the resolved ACL of rebalancerACLToken.
+	rebalancerACL = func() *acl.ACL {
+		policy, err := acl.Parse(rebalancerACLPolicy)
+		if err != nil {
+			panic(err)
+		}
+		aclObj, err := acl.NewACL(false, []*acl.Policy{policy})
+		if err != nil {
+			panic(err)
+		}
+		return aclObj
+	}()
+)
+
+// setupRebalancer creates the rebalancer. It runs only on the leader (see
+// establishLeadership) and only when enabled in the configuration.
+func (s *Server) setupRebalancer() error {
+	cfg := s.config.Rebalancer
+	if cfg == nil {
+		cfg = rebalancer.DefaultConfig()
+	}
+
+	r, err := rebalancer.New(s.logger, cfg, &rebalancer.Deps{
+		Snapshot: func() (rebalancer.StateReader, error) { return s.fsm.State().Snapshot() },
+		Applier:  &rebalancerApplier{srv: s},
+		Publish:  s.publishRebalanceEvent,
+	})
+	if err != nil {
+		return err
+	}
+	s.rebalancer = r
+	return nil
+}
+
+// setRebalancerSecret sets the secret of the rebalancer's system identity.
+// It is only valid on the current leader.
+func (s *Server) setRebalancerSecret(secret string) {
+	s.rebalancerSecretLock.Lock()
+	defer s.rebalancerSecretLock.Unlock()
+	s.rebalancerSecret = secret
+}
+
+// getRebalancerSecret returns the secret of the rebalancer's system
+// identity, "" when this server is not the leader.
+func (s *Server) getRebalancerSecret() string {
+	s.rebalancerSecretLock.Lock()
+	defer s.rebalancerSecretLock.Unlock()
+	return s.rebalancerSecret
+}
+
+// isRebalancerSecret reports whether secretID is the secret of the
+// rebalancer's system identity.
+func (s *Server) isRebalancerSecret(secretID string) bool {
+	secret := s.getRebalancerSecret()
+	return secret != "" && constantTimeEqual(secretID, secret)
+}
+
+// isRebalancerRequest reports whether a request was sent by the rebalancer:
+// it carries the secret of its system identity, which only this leader
+// knows. The check does not depend on ACLs being enabled, so the drains of
+// the rebalancer carry its accessor in every cluster.
+func (s *Server) isRebalancerRequest(args interface{ GetAuthToken() string }) bool {
+	return s.isRebalancerSecret(args.GetAuthToken())
+}
+
+// rebalancerApplier writes the decisions of the rebalancer through the node
+// endpoints, as internal calls with the rebalancer's system identity. This
+// keeps the ACL check, the audit record, the node events and the
+// evaluations of the endpoints unchanged.
+//
+// It writes on the leader only: a server that is not the leader, or no
+// longer is, returns "not the leader" instead of forwarding the write to a
+// new leader, which does not know the secret of this one (with ACLs off the
+// write would become an anonymous drain that the rebalancer never
+// supervises or restores). The window between the check and the write
+// remains; Raft fails the write of a deposed leader.
+type rebalancerApplier struct{ srv *Server }
+
+var _ rebalancer.Applier = (*rebalancerApplier)(nil)
+
+// StartDrain starts a drain of the node with the meta, never forced and
+// leaving the system jobs.
+func (a *rebalancerApplier) StartDrain(nodeID string, meta map[string]string) error {
+	args := &structs.NodeUpdateDrainRequest{
+		NodeID: nodeID,
+		DrainStrategy: &structs.DrainStrategy{
+			DrainSpec: structs.DrainSpec{Deadline: 0, IgnoreSystemJobs: true},
+		},
+		Meta: meta,
+	}
+	return a.write("Node.UpdateDrain", args, &args.WriteRequest, &structs.NodeDrainUpdateResponse{})
+}
+
+// CancelDrain cancels the drain of the node, makes it eligible and replaces
+// the meta of the drain with meta. It writes nothing, and returns an error,
+// unless the node is still draining under the drain of the rebalancer: a
+// drain that completed or was taken over since the snapshot of the pass is
+// not the rebalancer's to cancel.
+func (a *rebalancerApplier) CancelDrain(nodeID string, meta map[string]string) error {
+	if _, err := a.leaderSecret(); err != nil {
+		return err
+	}
+	node, err := a.srv.State().NodeByID(nil, nodeID)
+	if err != nil {
+		return err
+	}
+	if node == nil || node.DrainStrategy == nil || node.LastDrain == nil ||
+		node.LastDrain.AccessorID != structs.RebalancerAccessorID {
+		return fmt.Errorf("node %s is no longer under its rebalance drain, nothing written", nodeID)
+	}
+
+	args := &structs.NodeUpdateDrainRequest{
+		NodeID:        nodeID,
+		DrainStrategy: nil,
+		MarkEligible:  true,
+		Meta:          meta,
+	}
+	return a.write("Node.UpdateDrain", args, &args.WriteRequest, &structs.NodeDrainUpdateResponse{})
+}
+
+// MarkEligible makes the node eligible.
+func (a *rebalancerApplier) MarkEligible(nodeID string) error {
+	args := &structs.NodeUpdateEligibilityRequest{
+		NodeID:      nodeID,
+		Eligibility: structs.NodeSchedulingEligible,
+	}
+	return a.write("Node.UpdateEligibility", args, &args.WriteRequest, &structs.NodeEligibilityUpdateResponse{})
+}
+
+// leaderSecret returns the secret of the rebalancer's identity, or
+// errRebalancerNotLeader when this server has none or is not the leader.
+func (a *rebalancerApplier) leaderSecret() (string, error) {
+	secret := a.srv.getRebalancerSecret()
+	if secret == "" || !a.srv.IsLeader() {
+		return "", errRebalancerNotLeader
+	}
+	return secret, nil
+}
+
+// write sends a write of the rebalancer to an endpoint of this server, with
+// the secret of its identity and the region of the server, when this
+// server is the leader; it checks that immediately before the call. wr is
+// the WriteRequest of args.
+func (a *rebalancerApplier) write(method string, args any, wr *structs.WriteRequest, reply any) error {
+	secret, err := a.leaderSecret()
+	if err != nil {
+		return err
+	}
+	wr.Region = a.srv.Region()
+	wr.AuthToken = secret
+
+	return callWithTimeout(rebalancerWriteTimeout, method, func() error {
+		return a.srv.RPC(method, args, reply)
+	})
+}
+
+// callWithTimeout runs call and returns its error, or an error once timeout
+// passed. A call that times out goes on in the background; its result is
+// dropped.
+func callWithTimeout(timeout time.Duration, method string, call func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("%s: no answer within %s", method, timeout)
+	}
+}
+
+// publishRebalanceEvent publishes an event of the Rebalance topic. The event
+// is not written to Raft, so it is only published on the leader that runs
+// the rebalancer.
+func (s *Server) publishRebalanceEvent(eventType string, ev *structs.RebalanceEvent) {
+	store := s.State()
+	if store == nil {
+		return
+	}
+	broker, err := store.EventBroker()
+	if err != nil {
+		return
+	}
+	index, _ := store.LatestIndex()
+	broker.Publish(&structs.Events{
+		Index: index,
+		Events: []structs.Event{{
+			Topic:      structs.TopicRebalance,
+			Type:       eventType,
+			Key:        ev.EventKey(),
+			FilterKeys: ev.EventFilterKeys(),
+			Index:      index,
+			Payload:    ev,
+		}},
+	})
+}

@@ -473,6 +473,11 @@ func (s *Server) establishLeadership(stopCh chan struct{}) error {
 	s.autoscaler.SetLeader(true)
 	go s.seedAutoscalerUsage()
 
+	// Start the rebalancer, if enabled. Its system identity is only valid on
+	// this leader.
+	s.setRebalancerSecret(uuid.Generate())
+	s.rebalancer.SetLeader(true)
+
 	// Start the scheduled backups.
 	s.backup.SetLeader(true)
 
@@ -1277,6 +1282,11 @@ func (s *Server) revokeLeadership() error {
 	// Stop the built-in autoscaler and invalidate its system identity.
 	s.autoscaler.SetLeader(false)
 	s.setAutoscalerSecret("")
+
+	// Stop the rebalancer, which waits for its running pass, then
+	// invalidate its system identity.
+	s.rebalancer.SetLeader(false)
+	s.setRebalancerSecret("")
 
 	// Stop the scheduled backups; an upload in progress is aborted.
 	s.backup.SetLeader(false)

@@ -45,6 +45,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
 	"github.com/bacanoo-io/norca/norca/norca/objectgc"
+	"github.com/bacanoo-io/norca/norca/norca/rebalancer"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
@@ -263,6 +264,10 @@ type Server struct {
 	// autoscaler is the built-in autoscaler, running on the leader.
 	autoscaler *autoscaler.Autoscaler
 
+	// rebalancer drains the nodes of fragmented pools, running on the
+	// leader.
+	rebalancer *rebalancer.Rebalancer
+
 	// backup takes the scheduled backups of the region, running on the
 	// leader.
 	backup *backup.Manager
@@ -443,6 +448,11 @@ type Server struct {
 	// identity, valid only on the current leader.
 	autoscalerSecret     string
 	autoscalerSecretLock sync.Mutex
+
+	// rebalancerSecret is the secret of the rebalancer's system identity,
+	// valid only on the current leader.
+	rebalancerSecret     string
+	rebalancerSecretLock sync.Mutex
 
 	// clusterIDLock ensures the server does not try to concurrently establish
 	// a cluster ID, racing against itself in calls of ClusterID
@@ -666,6 +676,12 @@ func NewServer(config *Config, consulCatalog consul.CatalogAPI, consulConfigEntr
 
 	// Setup the built-in autoscaler.
 	s.setupAutoscaler()
+
+	// Setup the rebalancer.
+	if err := s.setupRebalancer(); err != nil {
+		s.Shutdown()
+		return nil, fmt.Errorf("failed to setup the rebalancer: %w", err)
+	}
 
 	// Setup the garbage collector of custom objects.
 	s.setupObjectGC()
@@ -927,6 +943,9 @@ func (s *Server) Shutdown() error {
 	if s.autoscaler != nil {
 		s.autoscaler.SetLeader(false)
 	}
+	if s.rebalancer != nil {
+		s.rebalancer.SetLeader(false)
+	}
 
 	s.shutdownBus()
 
@@ -1110,6 +1129,12 @@ func (s *Server) Reload(newConfig *Config) error {
 	// off at runtime.
 	if s.autoscaler != nil && newConfig.Autoscaler != nil {
 		s.autoscaler.SetConfig(newConfig.Autoscaler)
+	}
+
+	// Apply the rebalancer configuration; it can be switched on and off at
+	// runtime.
+	if s.rebalancer != nil && newConfig.Rebalancer != nil {
+		s.rebalancer.SetConfig(newConfig.Rebalancer)
 	}
 
 	// Apply the backup configuration.

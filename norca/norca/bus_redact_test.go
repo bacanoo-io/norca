@@ -306,3 +306,24 @@ func TestJobVersionEvent_BusDeduplication(t *testing.T) {
 	must.NotEq(t, id(0), id(1))
 	must.Eq(t, id(1), id(1))
 }
+
+// Two decisions of the rebalancer of the same type about the same node,
+// published at one Raft index by two passes, are two messages of the event
+// stream of the bus: the deduplication ID of a Rebalance event holds the
+// time of its pass.
+func TestBusEventUnique_Rebalance(t *testing.T) {
+	ci.Parallel(t)
+	id := func(at time.Time) string {
+		ev := structs.Event{
+			Topic: structs.TopicRebalance, Type: structs.TypeRebalancePlanned, Key: "node-1", Index: 100,
+			Payload: &structs.RebalanceEvent{Time: at, NodeID: "node-1", NodePool: "default", Datacenter: "dc1"},
+		}
+		return bus.EventMsgID("global", &bus.Event{
+			Index: ev.Index, Topic: string(ev.Topic), Type: ev.Type, Namespace: ev.Namespace, Key: ev.Key,
+			Unique: busEventUnique(&ev),
+		})
+	}
+	first := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	must.NotEq(t, id(first), id(first.Add(5*time.Minute)))
+	must.Eq(t, id(first), id(first))
+}
