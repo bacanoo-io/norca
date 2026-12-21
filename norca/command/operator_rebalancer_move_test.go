@@ -10,6 +10,8 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/api"
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/bacanoo-io/norca/norca/command/agent"
+	"github.com/bacanoo-io/norca/norca/norca/mock"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/mitchellh/cli"
 	"github.com/shoenig/test/must"
@@ -84,4 +86,44 @@ func TestFormatRebalancerMove(t *testing.T) {
 		NodeID: "n1", NodeName: "one", Scope: "region", Started: true, Plan: plan,
 	})
 	must.StrContains(t, out, "Started a rebalance drain of node one (n1), scope region")
+}
+
+func TestOperatorRebalancerMoveCommand_RPCError(t *testing.T) {
+	ci.Parallel(t)
+
+	srv, _, addr := testServer(t, true, func(c *agent.Config) {
+		c.ACL.Enabled = true
+	})
+	defer srv.Shutdown()
+
+	state := srv.Agent.Server().State()
+	reader := mock.CreatePolicyAndToken(t, state, 1000, "node-read", mock.NodePolicy("read"))
+	writer := mock.CreatePolicyAndToken(t, state, 1002, "node-write", mock.NodePolicy("write"))
+
+	client, err := api.NewClient(&api.Config{Address: addr, SecretID: srv.RootToken.SecretID})
+	must.NoError(t, err)
+	var nodeID string
+	testutil.WaitForResult(func() (bool, error) {
+		nodes, _, err := client.Nodes().List(nil)
+		if err != nil {
+			return false, err
+		}
+		if len(nodes) == 0 || nodes[0].Status != "ready" {
+			return false, fmt.Errorf("node not ready")
+		}
+		nodeID = nodes[0].ID
+		return true, nil
+	}, func(err error) { must.NoError(t, err) })
+
+	// The token reads nodes but cannot write them: the RPC fails, exit 1.
+	ui := cli.NewMockUi()
+	cmd := &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 1, cmd.Run([]string{"-address=" + addr, "-token=" + reader.SecretID, "-node", nodeID}))
+	must.StrContains(t, ui.ErrorWriter.String(), "Permission denied")
+
+	// With node:write the token reaches the move, which is refused (exit 2).
+	ui = cli.NewMockUi()
+	cmd = &OperatorRebalancerMoveCommand{Meta: Meta{Ui: ui}}
+	must.Eq(t, 2, cmd.Run([]string{"-address=" + addr, "-token=" + writer.SecretID, "-node", nodeID}), must.Sprint(ui.ErrorWriter.String()))
+	must.StrContains(t, ui.OutputWriter.String(), "no allocation to move")
 }

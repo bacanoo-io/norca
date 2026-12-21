@@ -36,10 +36,9 @@ Usage: norca operator rebalancer move -node <node ID> [options]
   pool, or when the maximum of concurrent drains is reached. The kind and the
   reason of a refusal are printed.
 
-  A move whose write had an unknown outcome is an error (exit code 1). The
-  drain may be running anyway, and a retry by hand can then be refused with
-  'node_draining' (exit code 2): check 'norca operator rebalancer status' or
-  'norca node status' before retrying.
+  A move whose write outcome is unknown is an error (exit code 1), and a
+  manual retry can then be refused with 'node_draining' (exit code 2), so
+  check 'norca operator rebalancer status' or 'norca node status' first.
 
   Exit codes: 0 when the drain started, or when a dry run would start it;
   2 when the move was refused; 1 on an error.

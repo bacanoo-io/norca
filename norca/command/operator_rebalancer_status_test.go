@@ -112,6 +112,7 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	must.StrContains(t, out, "0.700 -> 0.565")
 	must.StrContains(t, out, "node-one")
 	must.StrContains(t, out, "alice")
+	must.StrContains(t, out, "(30s ago), took 12ms")
 	must.StrContains(t, out, "Backed Off")
 	must.StrContains(t, out, "yes")
 	must.StrContains(t, out, "Last Error")

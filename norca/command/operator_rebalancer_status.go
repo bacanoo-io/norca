@@ -142,7 +142,7 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	if pass != nil {
 		lastErr = pass.Error
 		if !pass.Time.IsZero() {
-			lastPass = fmt.Sprintf("%s (%s ago), took %s",
+			lastPass = fmt.Sprintf("%s (%s), took %s",
 				pass.Time.Format(time.RFC3339), prettyTimeDiff(pass.Time, now), pass.Duration.Round(time.Millisecond))
 		}
 	}
