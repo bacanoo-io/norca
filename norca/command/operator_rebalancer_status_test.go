@@ -6,6 +6,7 @@ package command
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"testing"
 	"time"
 
@@ -125,6 +126,16 @@ func TestFormatRebalancerStatus(t *testing.T) {
 	out = formatRebalancerStatus(st, true, now)
 	must.StrNotContains(t, out, "more skips")
 	must.StrContains(t, out, "id24")
+
+	// A drain without a requester is a drain of the loop; a cooldown
+	// without an identity shows "-", as node status does.
+	st.LastPass.Drains = append(st.LastPass.Drains, &api.RebalancerDrain{NodeID: "n4", NodeName: "node-four", StartedAt: now})
+	st.LastPass.Cooldowns = append(st.LastPass.Cooldowns, &api.RebalancerCooldown{
+		NodeID: "n5", NodeName: "node-five", Until: now.Add(time.Hour),
+	})
+	out = formatRebalancerStatus(st, false, now)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-four\s+\S+\s+rebalancer\s+<none>\s*$`), out)
+	must.RegexMatch(t, regexp.MustCompile(`(?m)^node-five\s+\S+\s+-\s+no\s*$`), out)
 
 	// A loop error before any pass.
 	out = formatRebalancerStatus(&api.RebalancerStatus{

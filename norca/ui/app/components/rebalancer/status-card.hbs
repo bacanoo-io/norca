@@ -123,7 +123,7 @@
               <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.name}}</LinkTo>
             </td>
             <td>{{row.started}}</td>
-            <td>{{row.requestedBy}}</td>
+            <td data-test-rebalancer-drain-requested-by>{{row.requestedBy}}</td>
             <td>{{row.reason}}</td>
           </Ui::Table>
         {{/if}}
@@ -145,7 +145,7 @@
               <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.name}}</LinkTo>
             </td>
             <td>{{row.until}}</td>
-            <td>{{row.by}}</td>
+            <td data-test-rebalancer-cooldown-by>{{row.by}}</td>
             <td>
               {{#if row.backedOff}}
                 <Ui::Badge @color="orange" title={{row.cancelReason}} data-test-rebalancer-backed-off>backed off</Ui::Badge>

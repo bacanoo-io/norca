@@ -157,19 +157,22 @@ export default class RebalancerStatusCard extends Component {
       nodeId: d.NodeID,
       name: d.NodeName || d.NodeID,
       started: realTime(d.StartedAt)?.fromNow() || '–',
-      requestedBy: d.RequestedBy || '–',
+      // A drain without a requester is a drain of the loop, as in the CLI.
+      requestedBy: d.RequestedBy || 'rebalancer',
       reason: d.Meta?.['norca.rebalance.reason'] || '–',
     }));
   }
 
   get cooldowns() {
     return list(this.pass?.Cooldowns).map((c) => {
+      // Who made the drain the cooldown runs from. The node's own shutdown
+      // drain never starts a cooldown: "node:<ID>" means it came after the
+      // counted drain, whose start it carries. The bare node ID is an update
+      // by the node of another caller's drain, shown as it is; no identity
+      // (ACLs off, the anonymous token) is the dash.
       let by = c.DrainBy || '–';
-      if (
-        c.DrainBy &&
-        (c.DrainBy === c.NodeID || c.DrainBy === `node:${c.NodeID}`)
-      ) {
-        by = 'the node itself';
+      if (c.DrainBy && c.DrainBy === `node:${c.NodeID}`) {
+        by = "an earlier drain (the node's shutdown drain came after it)";
       }
       return {
         nodeId: c.NodeID,

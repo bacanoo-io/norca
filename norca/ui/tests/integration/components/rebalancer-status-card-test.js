@@ -162,6 +162,48 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
     assert.dom('[data-test-rebalancer-error]').doesNotExist();
   });
 
+  test('renders who asked for a drain and who drained a node in its cooldown', async function (assert) {
+    const status = activeStatus();
+    status.LastPass.Drains = [
+      {
+        NodeID: 'loop-node',
+        NodeName: 'loop-node',
+        StartedAt: new Date(Date.now() - 5 * minute).toISOString(),
+        RequestedBy: '',
+        Meta: {},
+      },
+    ];
+    const until = new Date(Date.now() + 30 * minute).toISOString();
+    const cooldown = (id, drainBy) => ({
+      NodeID: id,
+      NodeName: id,
+      Until: until,
+      DrainBy: drainBy,
+    });
+    status.LastPass.Cooldowns = [
+      cooldown('c-token', 'acc-9'),
+      cooldown('c-self', 'node:c-self'),
+      cooldown('c-bare', 'c-bare'),
+      cooldown('c-anon', ''),
+    ];
+    serve(this, status);
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert
+      .dom('[data-test-rebalancer-drain-requested-by]')
+      .hasText('rebalancer', "a drain without a requester is the loop's");
+
+    const by = findAll('[data-test-rebalancer-cooldown-by]').map((e) =>
+      e.textContent.trim()
+    );
+    assert.deepEqual(by, [
+      'acc-9',
+      "an earlier drain (the node's shutdown drain came after it)",
+      'c-bare',
+      '–',
+    ]);
+  });
+
   test('renders a status without a pass', async function (assert) {
     serve(this, {
       Server: 'server-1.global',

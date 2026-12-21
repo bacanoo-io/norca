@@ -194,6 +194,7 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 	} else {
 		rows := []string{"Node|Started|Requested By|Reason"}
 		for _, d := range pass.Drains {
+			// A drain without a requester is a drain of the loop.
 			requestedBy := d.RequestedBy
 			if requestedBy == "" {
 				requestedBy = "rebalancer"
@@ -214,8 +215,14 @@ func formatRebalancerStatus(st *api.RebalancerStatus, verbose bool, now time.Tim
 			if cd.BackedOff {
 				backedOff = "yes"
 			}
+			// No identity (ACLs off, the anonymous token) is "-", as the
+			// Started By of node status shows it.
+			drainBy := cd.DrainBy
+			if drainBy == "" {
+				drainBy = "-"
+			}
 			rows = append(rows, fmt.Sprintf("%s|%s|%s|%s",
-				rebalancerNodeName(cd.NodeID, cd.NodeName), formatTime(cd.Until), cd.DrainBy, backedOff))
+				rebalancerNodeName(cd.NodeID, cd.NodeName), formatTime(cd.Until), drainBy, backedOff))
 		}
 		b.WriteString(formatList(rows))
 	}
