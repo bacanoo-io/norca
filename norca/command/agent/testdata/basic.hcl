@@ -155,6 +155,24 @@ server {
     node_window    = "41m"
   }
 
+  rebalancer {
+    enabled                   = true
+    dry_run                   = true
+    interval                  = "10m"
+    max_concurrent_drains     = 2
+    drain_timeout             = "30m"
+    fragmentation_threshold   = 0.6
+    min_improvement           = 0.2
+    max_candidate_utilization = 0.3
+    max_target_utilization    = 0.8
+    node_cooldown             = "2h"
+    node_pools                = ["web", "batch"]
+    min_pool_nodes            = 4
+    cancel_on_blocked_evals   = false
+    after_drain               = "ineligible"
+    scope                     = "region"
+  }
+
   server_join {
     retry_join     = ["1.1.1.1", "2.2.2.2"]
     retry_max      = 3

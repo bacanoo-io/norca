@@ -1,0 +1,160 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+// Package rebalancer holds the rebalancer of a Norca region: the settings of
+// the server's rebalancer block, and the planner and controller built on them.
+package rebalancer
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+)
+
+const (
+	// AfterDrainEligible leaves a drained node eligible for placements.
+	AfterDrainEligible = "eligible"
+	// AfterDrainIneligible marks a drained node ineligible.
+	AfterDrainIneligible = "ineligible"
+
+	// ScopeDatacenter lets the rebalancer move work inside a datacenter.
+	ScopeDatacenter = "datacenter"
+	// ScopeRegion lets the rebalancer move work across the datacenters of
+	// the region.
+	ScopeRegion = "region"
+)
+
+// Config is the configuration of the rebalancer.
+type Config struct {
+	// Enabled starts the rebalancer on the leader.
+	Enabled bool
+
+	// DryRun makes the rebalancer decide and publish its decisions without
+	// draining a node.
+	DryRun bool
+
+	// Interval is how often the rebalancer looks at the pools.
+	Interval time.Duration
+
+	// MaxConcurrentDrains is the number of rebalance drains that may run at
+	// the same time.
+	MaxConcurrentDrains int
+
+	// DrainTimeout is how long a rebalance drain may take before it is
+	// canceled.
+	DrainTimeout time.Duration
+
+	// FragmentationThreshold is the fragmentation of a pool above which it
+	// is rebalanced.
+	FragmentationThreshold float64
+
+	// MinImprovement is the smallest drop of fragmentation that makes a
+	// drain worth starting.
+	MinImprovement float64
+
+	// MaxCandidateUtilization is the highest utilization of a node that may
+	// be drained.
+	MaxCandidateUtilization float64
+
+	// MaxTargetUtilization is the highest utilization a node may reach by
+	// receiving the work of a drained one.
+	MaxTargetUtilization float64
+
+	// NodeCooldown is how long a node is left alone after a rebalance drain.
+	NodeCooldown time.Duration
+
+	// NodePools are the node pools that are rebalanced; empty means all.
+	NodePools []string
+
+	// MinPoolNodes is the smallest number of nodes a pool needs to be
+	// rebalanced.
+	MinPoolNodes int
+
+	// CancelOnBlockedEvals cancels a rebalance drain when an evaluation is
+	// blocked for the pool.
+	CancelOnBlockedEvals bool
+
+	// AfterDrain is the eligibility of a node once its drain is done:
+	// AfterDrainEligible or AfterDrainIneligible.
+	AfterDrain string
+
+	// Scope is where work may move: ScopeDatacenter or ScopeRegion.
+	Scope string
+}
+
+// DefaultConfig returns the default configuration: off, with the settings
+// of a careful rebalancer.
+func DefaultConfig() *Config {
+	return &Config{
+		Interval:                5 * time.Minute,
+		MaxConcurrentDrains:     1,
+		DrainTimeout:            time.Hour,
+		FragmentationThreshold:  0.5,
+		MinImprovement:          0.1,
+		MaxCandidateUtilization: 0.4,
+		MaxTargetUtilization:    0.85,
+		NodeCooldown:            6 * time.Hour,
+		NodePools:               []string{},
+		MinPoolNodes:            3,
+		CancelOnBlockedEvals:    true,
+		AfterDrain:              AfterDrainEligible,
+		Scope:                   ScopeDatacenter,
+	}
+}
+
+// Copy returns a deep copy of the configuration.
+func (c *Config) Copy() *Config {
+	if c == nil {
+		return nil
+	}
+	nc := *c
+	nc.NodePools = slices.Clone(c.NodePools)
+	return &nc
+}
+
+// Validate checks the configuration and returns every fault it finds, in
+// the order of the settings table.
+func (c *Config) Validate() error {
+	var errs []error
+	if c.Interval <= 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.interval must be greater than 0, not %s", c.Interval))
+	}
+	if c.MaxConcurrentDrains < 1 {
+		errs = append(errs, fmt.Errorf("rebalancer.max_concurrent_drains must be at least 1, not %d", c.MaxConcurrentDrains))
+	}
+	if c.DrainTimeout <= 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.drain_timeout must be greater than 0, not %s", c.DrainTimeout))
+	}
+	for _, r := range []struct {
+		key   string
+		value float64
+	}{
+		{"fragmentation_threshold", c.FragmentationThreshold},
+		{"min_improvement", c.MinImprovement},
+		{"max_candidate_utilization", c.MaxCandidateUtilization},
+		{"max_target_utilization", c.MaxTargetUtilization},
+	} {
+		// Written so that NaN fails too.
+		if !(r.value >= 0 && r.value <= 1) {
+			errs = append(errs, fmt.Errorf("rebalancer.%s must be between 0 and 1, not %g", r.key, r.value))
+		}
+	}
+	if c.MaxCandidateUtilization >= c.MaxTargetUtilization {
+		errs = append(errs, fmt.Errorf("rebalancer.max_candidate_utilization must be less than rebalancer.max_target_utilization, not %g >= %g",
+			c.MaxCandidateUtilization, c.MaxTargetUtilization))
+	}
+	if c.NodeCooldown < 0 {
+		errs = append(errs, fmt.Errorf("rebalancer.node_cooldown must not be negative, not %s", c.NodeCooldown))
+	}
+	if c.MinPoolNodes < 2 {
+		errs = append(errs, fmt.Errorf("rebalancer.min_pool_nodes must be at least 2, not %d", c.MinPoolNodes))
+	}
+	if c.AfterDrain != AfterDrainEligible && c.AfterDrain != AfterDrainIneligible {
+		errs = append(errs, fmt.Errorf("rebalancer.after_drain must be %q or %q, not %q", AfterDrainEligible, AfterDrainIneligible, c.AfterDrain))
+	}
+	if c.Scope != ScopeDatacenter && c.Scope != ScopeRegion {
+		errs = append(errs, fmt.Errorf("rebalancer.scope must be %q or %q, not %q", ScopeDatacenter, ScopeRegion, c.Scope))
+	}
+	return errors.Join(errs...)
+}

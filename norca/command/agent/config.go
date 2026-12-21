@@ -753,6 +753,10 @@ type ServerConfig struct {
 	// MetricsStore configures the history of the task group usage.
 	MetricsStore *MetricsStoreConfig `hcl:"metrics_store"`
 
+	// Rebalancer configures the rebalancer that drains the nodes of
+	// fragmented node pools.
+	Rebalancer *RebalancerConfig `hcl:"rebalancer"`
+
 	// Rigger configures what Rigger may fetch on the servers: the limits
 	// of one fetched commit.
 	Rigger *RiggerConfig `hcl:"rigger"`
@@ -807,6 +811,7 @@ func (s *ServerConfig) Copy() *ServerConfig {
 	ns.Backup = s.Backup.Copy()
 	ns.Bus = s.Bus.Copy()
 	ns.MetricsStore = s.MetricsStore.Copy()
+	ns.Rebalancer = s.Rebalancer.Copy()
 	ns.Rigger = s.Rigger.Copy()
 	ns.Secrets = s.Secrets.Copy()
 	ns.Admission = s.Admission.Copy()
@@ -2231,6 +2236,10 @@ func (s *ServerConfig) Merge(b *ServerConfig) *ServerConfig {
 
 	if b.MetricsStore != nil {
 		result.MetricsStore = result.MetricsStore.Merge(b.MetricsStore)
+	}
+
+	if b.Rebalancer != nil {
+		result.Rebalancer = result.Rebalancer.Merge(b.Rebalancer)
 	}
 
 	if b.Rigger != nil {

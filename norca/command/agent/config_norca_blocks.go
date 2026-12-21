@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/backup"
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/rebalancer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/secretstore"
@@ -32,6 +33,7 @@ type norcaServerBlocks struct {
 	backup       *backup.Config
 	bus          *bus.Config
 	metricsStore *metricsstore.Config
+	rebalancer   *rebalancer.Config
 	secretsAudit *secretstore.AuditFileConfig
 
 	// riggerFetchLimits are the limits of the rigger block; a limit of 0
@@ -114,6 +116,9 @@ func convertNorcaServerBlocks(s *ServerConfig, ports *Ports) (*norcaServerBlocks
 	}
 	if out.metricsStore, err = s.MetricsStore.toServerConfig(); err != nil {
 		return nil, fmt.Errorf("invalid server metrics_store configuration: %w", err)
+	}
+	if out.rebalancer, err = s.Rebalancer.toServerConfig(); err != nil {
+		return nil, fmt.Errorf("invalid server rebalancer configuration: %w", err)
 	}
 	if out.riggerFetchLimits, err = s.Rigger.fetchLimits(); err != nil {
 		return nil, fmt.Errorf("invalid server rigger configuration: %w", err)

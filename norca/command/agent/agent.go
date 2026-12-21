@@ -635,6 +635,7 @@ func convertServerConfig(agentConfig *Config) (*norca.Config, error) {
 	conf.Backup = norcaBlocks.backup
 	conf.Bus = norcaBlocks.bus
 	conf.MetricsStore = norcaBlocks.metricsStore
+	conf.Rebalancer = norcaBlocks.rebalancer
 	conf.RiggerFetchLimits = norcaBlocks.riggerFetchLimits
 	conf.RiggerEvaluationSteps = norcaBlocks.riggerEvaluationSteps
 	conf.RiggerProcessLimits = norcaBlocks.riggerProcessLimits

@@ -25,6 +25,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/bus"
 	"github.com/bacanoo-io/norca/norca/norca/deploymentwatcher"
 	"github.com/bacanoo-io/norca/norca/norca/metricsstore"
+	"github.com/bacanoo-io/norca/norca/norca/rebalancer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/norca/structs/config"
 	"github.com/bacanoo-io/norca/norca/scheduler"
@@ -510,6 +511,10 @@ type Config struct {
 	// Autoscaler configures the built-in autoscaler.
 	Autoscaler *autoscaler.Config
 
+	// Rebalancer configures the rebalancer that drains the nodes of
+	// fragmented node pools.
+	Rebalancer *rebalancer.Config
+
 	// Backup configures the scheduled backups to S3-compatible stores and
 	// directories.
 	Backup *backup.Config
@@ -731,6 +736,7 @@ func DefaultConfig() *Config {
 		},
 		DeploymentQueryRateLimit: deploymentwatcher.LimitStateQueriesPerSecond,
 		Autoscaler:               autoscaler.DefaultConfig(),
+		Rebalancer:               rebalancer.DefaultConfig(),
 		Backup:                   backup.DefaultConfig(),
 		Bus:                      bus.DefaultConfig(),
 		JobDefaultPriority:       structs.JobDefaultPriority,
