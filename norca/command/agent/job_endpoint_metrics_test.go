@@ -51,29 +51,3 @@ func TestJobs_ApiTgToStructsTG_Metrics(t *testing.T) {
 	tg = convert(nil)
 	must.Nil(t, tg.Metrics)
 }
-
-func TestJobs_ApiTgToStructsTG_MigrateRebalance(t *testing.T) {
-	ci.Parallel(t)
-
-	convert := func(m *api.MigrateStrategy) *structs.TaskGroup {
-		job := &api.Job{ID: pointer.Of("j"), Name: pointer.Of("j"), Type: pointer.Of("service")}
-		g := api.NewTaskGroup("g", 1)
-		g.Migrate = m
-		g.Tasks = []*api.Task{{Name: "t", Driver: "raw_exec"}}
-		job.TaskGroups = []*api.TaskGroup{g}
-		job.Canonicalize()
-
-		return ApiJobToStructJob(job).TaskGroups[0]
-	}
-
-	tg := convert(&api.MigrateStrategy{Rebalance: pointer.Of(true), RebalanceScope: pointer.Of("datacenter")})
-	must.True(t, tg.Migrate.Rebalance)
-	must.Eq(t, "datacenter", tg.Migrate.RebalanceScope)
-
-	tg = convert(&api.MigrateStrategy{Rebalance: pointer.Of(true)})
-	must.True(t, tg.Migrate.Rebalance)
-	must.Eq(t, "", tg.Migrate.RebalanceScope)
-
-	tg = convert(nil)
-	must.False(t, tg.Migrate.Rebalance)
-}

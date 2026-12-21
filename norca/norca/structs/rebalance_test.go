@@ -4,9 +4,11 @@
 package structs
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
+	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
 )
 
@@ -90,4 +92,22 @@ func TestRebalanceHintApplies(t *testing.T) {
 	must.True(t, RebalanceHintApplies("datacenter", false))
 	must.True(t, RebalanceHintApplies("region", true))
 	must.False(t, RebalanceHintApplies("region", false))
+}
+
+func TestDesiredTransition_MigrateHintRoundTrip(t *testing.T) {
+	ci.Parallel(t)
+
+	dc, node, yes := "dc2", "node-7", true
+	in := &DesiredTransition{Migrate: &yes, MigrateDatacenter: &dc, MigrateNode: &node}
+
+	var buf bytes.Buffer
+	must.NoError(t, codec.NewEncoder(&buf, MsgpackHandle).Encode(in))
+
+	var out DesiredTransition
+	must.NoError(t, codec.NewDecoder(&buf, MsgpackHandle).Decode(&out))
+	must.Eq(t, in, &out)
+
+	gotDC, gotNode := out.MigrateHint()
+	must.Eq(t, "dc2", gotDC)
+	must.Eq(t, "node-7", gotNode)
 }
