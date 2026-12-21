@@ -71,3 +71,18 @@ export function formatDuration(ns) {
   if (!days) return `${rest}h`;
   return rest ? `${days}d ${rest}h` : `${days}d`;
 }
+
+/**
+ * durationText formats a duration in nanoseconds the way a rebalancer pass
+ * is timed: milliseconds below a second, seconds below a minute, then
+ * formatDuration. The value is rounded before it is compared, so 999.6 ms is
+ * "1 s" and 59.96 s is "1m", never "1000 ms" or "60 s".
+ */
+export function durationText(ns) {
+  if (!(ns > 0)) return '–';
+  const ms = Math.round(ns / 1e6);
+  if (ms < 1000) return `${ms} ms`;
+  const tenths = Math.round(ns / 1e8);
+  if (tenths < 600) return `${tenths / 10} s`;
+  return formatDuration(ns);
+}

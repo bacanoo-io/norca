@@ -46,7 +46,7 @@
             </g.Item>
           </Ui::Datagrid>
           {{#if this.passError}}
-            <Ui::Alert @tone="danger" @title="The last pass failed" class="mt-3 mb-0" data-test-rebalancer-pass-error>{{this.passError}}</Ui::Alert>
+            <Ui::Alert @tone="danger" @title={{if this.hasPass "The last pass failed" "The rebalancer loop failed"}} class="mt-3 mb-0" data-test-rebalancer-pass-error>{{this.passError}}</Ui::Alert>
           {{/if}}
         </div>
 

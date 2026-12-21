@@ -10,7 +10,7 @@ import { inject as service } from '@ember/service';
 import { task } from 'ember-concurrency';
 import moment from 'moment';
 import { fetchJSON, MetricsForbidden } from 'nomad-ui/utils/metrics-history';
-import { formatDuration } from 'nomad-ui/utils/metrics-format';
+import { durationText } from 'nomad-ui/utils/metrics-format';
 
 const MODES = {
   off: { label: 'Off', color: 'secondary' },
@@ -27,15 +27,6 @@ const list = (items) => (Array.isArray(items) ? items : []);
 function realTime(value) {
   const time = value && moment(value);
   return time && time.isValid() && time.year() > 1 ? time : null;
-}
-
-// durationText formats a duration in nanoseconds: milliseconds and seconds
-// below a minute (a pass takes that long), formatDuration from there on.
-export function durationText(ns) {
-  if (!(ns > 0)) return '–';
-  if (ns < 1e9) return `${Math.round(ns / 1e6)} ms`;
-  if (ns < 60e9) return `${Math.round(ns / 1e8) / 10} s`;
-  return formatDuration(ns);
 }
 
 const fixed = (value) => (Number(value) || 0).toFixed(2);
@@ -133,7 +124,7 @@ export default class RebalancerStatusCard extends Component {
   }
 
   get passError() {
-    return this.hasPass ? this.pass.Error || '' : '';
+    return this.pass?.Error || '';
   }
 
   get fragmentation() {

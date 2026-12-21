@@ -213,6 +213,32 @@ module('Integration | Component | Rebalancer status card', function (hooks) {
       .includesText('node pool scan failed');
   });
 
+  test('a failed loop before the first pass shows the error and No pass yet', async function (assert) {
+    serve(this, {
+      Server: 'server-1.global',
+      Mode: 'active',
+      Running: true,
+      Config: config(),
+      LastPass: {
+        Time: '0001-01-01T00:00:00Z',
+        Duration: 0,
+        Error: 'x',
+        Fragmentation: null,
+        Plans: null,
+        Skips: null,
+        Drains: null,
+        Cooldowns: null,
+      },
+    });
+    await render(hbs`<Rebalancer::StatusCard />`);
+
+    assert.dom('[data-test-rebalancer-last-pass]').hasText('No pass yet');
+    assert
+      .dom('[data-test-rebalancer-pass-error]')
+      .includesText('The rebalancer loop failed')
+      .includesText('x');
+  });
+
   test('shows a supervising mode', async function (assert) {
     serve(this, {
       Server: 'server-1.global',
