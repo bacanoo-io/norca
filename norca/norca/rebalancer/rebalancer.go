@@ -319,7 +319,9 @@ func (r *Rebalancer) setError(err error) {
 // supervise the rebalance drains, restore the nodes whose drain completed,
 // then measure, plan and start drains. It never runs two passes at once,
 // and it makes no write once ctx is canceled: it returns nil and ctx.Err()
-// then, publishes nothing more and keeps the status of the last pass.
+// then, publishes no more decisions and keeps the status of the last pass.
+// A write in flight when ctx is canceled still publishes its event when it
+// succeeds.
 // Errors of single writes do not stop the pass; they are returned joined.
 // s should be a state snapshot (see Deps.Snapshot).
 func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, error) {
@@ -742,11 +744,18 @@ func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
 }
 
 // publish publishes an event when Deps.Publish is set. A canceled pass
-// publishes nothing.
+// publishes no more decisions (RebalancePlanned, RebalanceSkipped), but
+// the event of a write that succeeded is always published, also when the
+// context was canceled while the write was in flight: the state changed.
 func (p *pass) publish(eventType string, ev *structs.RebalanceEvent) {
-	if p.r.deps.Publish != nil && p.ctx.Err() == nil {
-		p.r.deps.Publish(eventType, ev)
+	if p.r.deps.Publish == nil {
+		return
 	}
+	decision := eventType == structs.TypeRebalancePlanned || eventType == structs.TypeRebalanceSkipped
+	if decision && p.ctx.Err() != nil {
+		return
+	}
+	p.r.deps.Publish(eventType, ev)
 }
 
 // status returns the status of the pass.

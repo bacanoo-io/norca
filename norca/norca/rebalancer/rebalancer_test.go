@@ -65,6 +65,10 @@ type fakeApplier struct {
 	// call and without writing.
 	fail map[string]error
 
+	// during maps a method to a function the call runs while it is in
+	// flight, before it writes and returns.
+	during map[string]func()
+
 	// block, when set, makes the first StartDrain signal entered and wait
 	// for release before it records the call. Nothing is written then.
 	block    bool
@@ -76,9 +80,13 @@ type fakeApplier struct {
 // record records a call and returns the error the call is to fail with.
 func (f *fakeApplier) record(method, nodeID string, meta map[string]string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls = append(f.calls, applierCall{Method: method, NodeID: nodeID, Meta: maps.Clone(meta)})
-	return f.fail[method]
+	during, err := f.during[method], f.fail[method]
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return err
 }
 
 func (f *fakeApplier) Calls() []applierCall {
@@ -803,6 +811,8 @@ func TestRebalancer_SetLeaderFalseWaitsForPass(t *testing.T) {
 	time.Sleep(5 * c.cfg.Interval)
 	must.Len(t, 1, c.applier.Calls())
 	must.Eq(t, uid("b-1"), c.applier.Calls()[0].NodeID)
+	// The write in flight succeeded: its event is published.
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceStarted))
 }
 
 func TestReconcile_SkipEventsOnChange(t *testing.T) {
@@ -1220,4 +1230,58 @@ func TestRebalancer_SnapshotErrorInStatus(t *testing.T) {
 	st := r.Status()
 	must.Eq(t, "rebalancer: taking a state snapshot: no state", st.LastError)
 	must.True(t, st.Enabled)
+}
+
+// A write that succeeds publishes its event even when the context is
+// canceled while the write is in flight: the state changed, so the event
+// is due. The pass makes no write after it.
+func TestReconcile_WriteInFlightPublishes(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		method, eventType string
+		setup             func(c *ctlHarness)
+	}{
+		{method: "StartDrain", eventType: structs.TypeRebalanceStarted, setup: func(*ctlHarness) {}},
+		{
+			method: "CancelDrain", eventType: structs.TypeRebalanceCanceled,
+			setup: func(c *ctlHarness) {
+				c.pass()
+				c.advance(2 * time.Hour)
+			},
+		},
+		{
+			method: "MarkEligible", eventType: structs.TypeRebalanceRestored,
+			setup: func(c *ctlHarness) {
+				c.pass()
+				c.advance(10 * time.Minute)
+				c.completeDrain("n-1")
+				c.advance(time.Minute)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.method, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.fragmentedUnit("default", "dc1", "n", 1000)
+			c.fragmentedUnit("default", "dc2", "b", 1000)
+			c.cfg.MaxConcurrentDrains = 3
+			c.start()
+			tc.setup(c)
+			c.pub.Reset()
+			calls := len(c.applier.Calls())
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			c.applier.during = map[string]func(){tc.method: cancel}
+			snap, err := c.store.Snapshot()
+			must.NoError(t, err)
+			_, err = c.r.Reconcile(ctx, snap)
+
+			must.ErrorIs(t, err, context.Canceled)
+			must.Len(t, calls+1, c.applier.Calls(), must.Sprint("no write after the canceled one"))
+			must.Len(t, 1, c.pub.Of(tc.eventType))
+			must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceSkipped))
+		})
+	}
 }
