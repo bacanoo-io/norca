@@ -40,6 +40,14 @@ type SelectOptions struct {
 	PreferredNodes []*structs.Node
 	Preempt        bool
 	AllocName      string
+
+	// NodeFilter, when set, is a hard filter on the nodes of the stack and
+	// on PreferredNodes: only a node it admits is selected. The nodes it
+	// excludes are reported under NodeFilterName when no node is found. The
+	// GenericStack honours it; the SystemStack ignores it, as system
+	// allocations are never moved (Norca, placement hint of the rebalancer).
+	NodeFilter     func(*structs.Node) bool
+	NodeFilterName string
 }
 
 // GenericStack is the Stack used for the Generic scheduler. It is
@@ -134,6 +142,13 @@ func (s *GenericStack) SetSchedulerConfiguration(schedConfig *structs.SchedulerC
 
 func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
 
+	// The node filter narrows the nodes and the preferred nodes before
+	// anything else, so that no path of the select reaches a node it
+	// excludes. The source nodes are restored afterwards (Norca).
+	if options != nil && options.NodeFilter != nil {
+		return s.selectFiltered(tg, options)
+	}
+
 	// This block handles trying to select from preferred nodes if options specify them
 	// It also sets back the set of nodes to the original nodes
 	if options != nil && len(options.PreferredNodes) > 0 {
@@ -208,6 +223,48 @@ func (s *GenericStack) Select(tg *structs.TaskGroup, options *SelectOptions) *Ra
 	// Store the compute time
 	s.ctx.Metrics().AllocationTime = time.Since(start)
 	return option
+}
+
+// selectFiltered selects among the nodes and the preferred nodes that
+// options.NodeFilter admits, with a copy of options without the filter. When
+// no node is found, every node the filter excluded is reported under
+// options.NodeFilterName; the nested select resets the metrics, so this is
+// done after it (Norca).
+func (s *GenericStack) selectFiltered(tg *structs.TaskGroup, options *SelectOptions) *RankedNode {
+	originalNodes := s.source.nodes
+	admitted, excluded := splitNodes(originalNodes, options.NodeFilter)
+	preferred, _ := splitNodes(options.PreferredNodes, options.NodeFilter)
+
+	optionsNew := *options
+	optionsNew.NodeFilter = nil
+	optionsNew.NodeFilterName = ""
+	optionsNew.PreferredNodes = preferred
+
+	s.source.SetNodes(admitted)
+	option := s.Select(tg, &optionsNew)
+	s.source.SetNodes(originalNodes)
+
+	if option == nil {
+		metrics := s.ctx.Metrics()
+		for _, node := range excluded {
+			metrics.EvaluateNode()
+			metrics.FilterNode(node, options.NodeFilterName)
+		}
+	}
+	return option
+}
+
+// splitNodes returns the nodes that admit returns true for and the others,
+// in their order. The given slice is not changed.
+func splitNodes(nodes []*structs.Node, admit func(*structs.Node) bool) (admitted, excluded []*structs.Node) {
+	for _, node := range nodes {
+		if admit(node) {
+			admitted = append(admitted, node)
+		} else {
+			excluded = append(excluded, node)
+		}
+	}
+	return admitted, excluded
 }
 
 // SystemStack is the Stack used for the System scheduler. It is designed to

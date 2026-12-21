@@ -179,6 +179,71 @@ func TestServiceStack_Select_PreferringNodes(t *testing.T) {
 	require.Equal(t, prefNodes1, selectOptions.PreferredNodes)
 }
 
+// TestGenericStack_Select_NodeFilter asserts that the node filter of the
+// options is a hard filter on the nodes of the stack and on the preferred
+// nodes, that the stack sees all its nodes again afterwards, and that the
+// nodes the filter excluded are reported when no node is found.
+func TestGenericStack_Select_NodeFilter(t *testing.T) {
+	ci.Parallel(t)
+
+	_, ctx := testContext(t)
+	nodes := []*structs.Node{mock.Node(), mock.Node(), mock.Node()}
+	n1, n2 := nodes[0], nodes[1]
+	stack := NewGenericStack(false, ctx)
+	stack.SetNodes(nodes)
+
+	job := mock.Job()
+	stack.SetJob(job)
+	tg := job.TaskGroups[0]
+
+	onlyN2 := func(n *structs.Node) bool { return n.ID == n2.ID }
+
+	t.Run("admits one node", func(t *testing.T) {
+		// The source iterator goes on from where it stopped, so repeated
+		// selects visit every node.
+		for range 6 {
+			option := stack.Select(tg, &SelectOptions{NodeFilter: onlyN2, NodeFilterName: "only n2"})
+			must.NotNil(t, option, must.Sprintf("metrics: %#v", ctx.Metrics()))
+			must.Eq(t, n2.ID, option.Node.ID)
+		}
+	})
+
+	t.Run("preferred node outside the filter", func(t *testing.T) {
+		preferred := []*structs.Node{n1}
+		options := &SelectOptions{PreferredNodes: preferred, NodeFilter: onlyN2, NodeFilterName: "only n2"}
+		option := stack.Select(tg, options)
+		must.NotNil(t, option)
+		must.Eq(t, n2.ID, option.Node.ID)
+
+		// The options are not changed.
+		must.Eq(t, preferred, options.PreferredNodes)
+		must.NotNil(t, options.NodeFilter)
+	})
+
+	t.Run("admits none", func(t *testing.T) {
+		const name = "migrate hint: datacenter dc9"
+		none := func(n *structs.Node) bool { return n.Datacenter == "dc9" }
+		option := stack.Select(tg, &SelectOptions{NodeFilter: none, NodeFilterName: name})
+		must.Nil(t, option)
+
+		metrics := ctx.Metrics()
+		must.Eq(t, 3, metrics.ConstraintFiltered[name])
+		must.Eq(t, 3, metrics.NodesFiltered)
+		must.Eq(t, 3, metrics.NodesEvaluated)
+	})
+
+	t.Run("all nodes again without a filter", func(t *testing.T) {
+		must.Len(t, 3, stack.source.nodes)
+		seen := make(map[string]struct{})
+		for range 6 {
+			option := stack.Select(tg, &SelectOptions{})
+			must.NotNil(t, option)
+			seen[option.Node.ID] = struct{}{}
+		}
+		must.Greater(t, 1, len(seen))
+	})
+}
+
 func TestServiceStack_Select_MetricsReset(t *testing.T) {
 	ci.Parallel(t)
 

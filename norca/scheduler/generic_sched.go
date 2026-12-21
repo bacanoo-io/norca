@@ -123,6 +123,11 @@ type GenericScheduler struct {
 	failedTGAllocs map[string]*structs.AllocMetric
 	queuedAllocs   map[string]int
 
+	// failedTGHints holds, by group, the name of the migrate hint of the
+	// placement whose failure failedTGAllocs records, "" for a placement
+	// without a hint (Norca, recordFailedPlacement).
+	failedTGHints map[string]string
+
 	// tracer starts the spans of the run, computeTracer the ones below its
 	// scheduler.compute span (Norca, tracing.go).
 	tracer        schedTracer
@@ -304,6 +309,7 @@ func (s *GenericScheduler) process() (bool, error) {
 
 	// Reset the failed allocations
 	s.failedTGAllocs = nil
+	s.failedTGHints = nil
 
 	// Create an evaluation context
 	s.ctx = NewEvalContext(s.eventsCh, s.state, s.plan, s.logger)
@@ -635,8 +641,15 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				}
 			}
 
-			// Check if this task group has already failed
-			if metric, ok := s.failedTGAllocs[tg.Name]; ok {
+			// The placement hint of the allocation this placement replaces
+			// is a hard filter on the nodes of the replacement (Norca,
+			// rebalancer).
+			hintFilter, hintName := migrateHintFilter(missing.PreviousAllocation())
+
+			// Check if this task group has already failed. A failure under
+			// a migrate hint holds only the placements with the same hint
+			// (Norca).
+			if metric, ok := s.failedTGAllocs[tg.Name]; ok && coalescesFailure(s.failedTGHints[tg.Name], hintName) {
 				metric.CoalescedFailures += 1
 				metric.ExhaustResources(tg)
 				selects.failed(tg.Name)
@@ -675,6 +688,7 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 			// Compute penalty nodes for rescheduled allocs
 			selectOptions := getSelectOptions(prevAllocation, preferredNode)
 			selectOptions.AllocName = missing.Name()
+			selectOptions.NodeFilter, selectOptions.NodeFilterName = hintFilter, hintName
 			option := s.selectNextOption(tg, selectOptions)
 
 			// Store the available nodes by datacenter
@@ -785,16 +799,11 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 				selects.placed(tg.Name)
 
 			} else {
-				// Lazy initialize the failed map
-				if s.failedTGAllocs == nil {
-					s.failedTGAllocs = make(map[string]*structs.AllocMetric)
-				}
-
 				// Update metrics with the resources requested by the task group.
 				s.ctx.Metrics().ExhaustResources(tg)
 
 				// Track the fact that we didn't find a placement
-				s.failedTGAllocs[tg.Name] = s.ctx.Metrics()
+				s.recordFailedPlacement(tg, s.ctx.Metrics(), hintName)
 				selects.failed(tg.Name)
 
 				// If we weren't able to find a replacement for the allocation, back
@@ -812,6 +821,43 @@ func (s *GenericScheduler) computePlacements(destructive, place []placementResul
 	}
 
 	return nil
+}
+
+// coalescesFailure reports whether a placement with the migrate hint hint is
+// counted into the recorded failure of its group, whose placement had the
+// hint failedHint, without being tried (Norca). A failure without a hint
+// holds every placement of the group. A failure under a hint says nothing
+// about the other nodes, so it holds only the placements with the same hint;
+// the other ones are tried.
+func coalescesFailure(failedHint, hint string) bool {
+	return failedHint == "" || failedHint == hint
+}
+
+// recordFailedPlacement records that a placement of tg with the migrate hint
+// hint ("" for none) found no node; metric is the metric of the placement
+// (Norca). The first failure of a group stays, and the ones after it count
+// as its coalesced failures, except that a failure without a hint replaces
+// one under a hint: it is the more general one.
+func (s *GenericScheduler) recordFailedPlacement(tg *structs.TaskGroup, metric *structs.AllocMetric, hint string) {
+	if s.failedTGAllocs == nil {
+		s.failedTGAllocs = make(map[string]*structs.AllocMetric)
+	}
+	if s.failedTGHints == nil {
+		s.failedTGHints = make(map[string]string)
+	}
+
+	if recorded, ok := s.failedTGAllocs[tg.Name]; ok {
+		// Only a failure under a hint lets a later placement be tried.
+		if hint != "" {
+			recorded.CoalescedFailures += 1
+			recorded.ExhaustResources(tg)
+			return
+		}
+		metric.CoalescedFailures += recorded.CoalescedFailures + 1
+	}
+
+	s.failedTGAllocs[tg.Name] = metric
+	s.failedTGHints[tg.Name] = hint
 }
 
 // keepUnplacedReschedule takes the stop of a failed allocation out of the
