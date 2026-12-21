@@ -13,6 +13,8 @@ import (
 // outputRebalance prints which task groups of the job opted in to the
 // rebalancer (migrate { rebalance = true }), if any did.
 func (c *JobStatusCommand) outputRebalance(job *api.Job) {
+	// The name width is taken over all groups on purpose, not only the opted-in
+	// ones, so the column lines up with the group names of the rest of the output.
 	width := 0
 	for _, tg := range job.TaskGroups {
 		if tg.Name != nil && len(*tg.Name) > width {
