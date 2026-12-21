@@ -566,7 +566,7 @@ func (c *NodeStatusCommand) formatNode(client *api.Client, node *api.Node) int {
 	// The last drain, who started it and its meta
 	if c.verbose {
 		c.Ui.Output(c.Colorize().Color("\n[bold]Last Drain"))
-		c.Ui.Output(formatLastDrain(node.LastDrain))
+		c.Ui.Output(formatLastDrain(node.ID, node.LastDrain))
 	}
 
 	// Get list of running allocations on the node
@@ -772,11 +772,17 @@ func (c *NodeStatusCommand) outputNodeDriverInfo(node *api.Node) {
 	c.Ui.Output(formatList(nodeDrivers))
 }
 
-// formatLastDrain formats the last drain of a node as a key/value block. An
-// empty accessor (ACLs off, or the anonymous token) prints as "-". The meta
-// keys follow in sorted order. Counted Start appears only on a node's own
-// shutdown drain, where it explains a cooldown the drain itself does not.
-func formatLastDrain(d *api.DrainMetadata) string {
+// selfDrainAccessorPrefix starts the accessor the servers give the drain of
+// a node by itself (drain_on_shutdown): "node:<node ID>".
+const selfDrainAccessorPrefix = "node:"
+
+// formatLastDrain formats the last drain of the node nodeID as a key/value
+// block. An empty accessor (ACLs off, or the anonymous token) prints as "-".
+// The meta keys follow in sorted order. Counted Start appears only while the
+// drain is the node's own shutdown drain (accessor "node:<nodeID>"), where it
+// explains a cooldown the drain itself does not; after another caller took
+// that drain over, the carried start no longer applies and is not shown.
+func formatLastDrain(nodeID string, d *api.DrainMetadata) string {
 	if d == nil {
 		return "No drain yet"
 	}
@@ -791,7 +797,7 @@ func formatLastDrain(d *api.DrainMetadata) string {
 		fmt.Sprintf("Started|%s", formatTime(d.StartedAt)),
 		fmt.Sprintf("Updated|%s", formatTime(d.UpdatedAt)),
 	}
-	if !d.CountedStartedAt.IsZero() {
+	if !d.CountedStartedAt.IsZero() && d.AccessorID == selfDrainAccessorPrefix+nodeID {
 		out = append(out, fmt.Sprintf("Counted Start|%s", formatTime(d.CountedStartedAt)))
 	}
 	out = append(out, fmt.Sprintf("Started By|%s", accessor))

@@ -356,11 +356,11 @@ func TestFormatLastDrain(t *testing.T) {
 	counted := started.Add(-2 * time.Hour)
 
 	t.Run("nil", func(t *testing.T) {
-		must.Eq(t, "No drain yet", formatLastDrain(nil))
+		must.Eq(t, "No drain yet", formatLastDrain("n-1", nil))
 	})
 
 	t.Run("rebalancer drain", func(t *testing.T) {
-		out := formatLastDrain(&api.DrainMetadata{
+		out := formatLastDrain("n-1", &api.DrainMetadata{
 			StartedAt:  started,
 			UpdatedAt:  updated,
 			Status:     api.DrainStatusComplete,
@@ -386,7 +386,7 @@ func TestFormatLastDrain(t *testing.T) {
 	})
 
 	t.Run("operator drain without meta", func(t *testing.T) {
-		out := formatLastDrain(&api.DrainMetadata{
+		out := formatLastDrain("n-1", &api.DrainMetadata{
 			StartedAt:  started,
 			UpdatedAt:  updated,
 			Status:     api.DrainStatusDraining,
@@ -401,7 +401,7 @@ func TestFormatLastDrain(t *testing.T) {
 	})
 
 	t.Run("empty accessor", func(t *testing.T) {
-		out := formatLastDrain(&api.DrainMetadata{
+		out := formatLastDrain("n-1", &api.DrainMetadata{
 			StartedAt: started,
 			UpdatedAt: updated,
 			Status:    api.DrainStatusComplete,
@@ -415,7 +415,7 @@ func TestFormatLastDrain(t *testing.T) {
 	})
 
 	t.Run("own shutdown drain with counted start", func(t *testing.T) {
-		out := formatLastDrain(&api.DrainMetadata{
+		out := formatLastDrain("n-1", &api.DrainMetadata{
 			StartedAt:        started,
 			UpdatedAt:        updated,
 			Status:           api.DrainStatusComplete,
@@ -431,8 +431,37 @@ func TestFormatLastDrain(t *testing.T) {
 		}, kvLines(t, out))
 	})
 
+	t.Run("no counted start after a takeover", func(t *testing.T) {
+		// An operator took the node's own drain over: the carried start no
+		// longer applies, the cooldown runs from Started.
+		out := formatLastDrain("n-1", &api.DrainMetadata{
+			StartedAt:        started,
+			UpdatedAt:        updated,
+			Status:           api.DrainStatusCanceled,
+			AccessorID:       "acc-op",
+			CountedStartedAt: counted,
+		})
+		must.Eq(t, [][2]string{
+			{"Status", "canceled"},
+			{"Started", "2026-12-21T10:00:00Z"},
+			{"Updated", "2026-12-21T10:05:00Z"},
+			{"Started By", "acc-op"},
+		}, kvLines(t, out))
+	})
+
+	t.Run("no counted start under another node's mark", func(t *testing.T) {
+		out := formatLastDrain("n-1", &api.DrainMetadata{
+			StartedAt:        started,
+			UpdatedAt:        updated,
+			Status:           api.DrainStatusComplete,
+			AccessorID:       "node:n-2",
+			CountedStartedAt: counted,
+		})
+		must.StrNotContains(t, out, "Counted Start")
+	})
+
 	t.Run("no counted start line when zero", func(t *testing.T) {
-		out := formatLastDrain(&api.DrainMetadata{
+		out := formatLastDrain("n-1", &api.DrainMetadata{
 			StartedAt:  started,
 			UpdatedAt:  updated,
 			Status:     api.DrainStatusComplete,

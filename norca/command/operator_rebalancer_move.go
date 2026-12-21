@@ -29,12 +29,22 @@ Usage: norca operator rebalancer move -node <node ID> [options]
   the rebalancer starts, and returns when the drain has started. The move
   needs no rebalancer configuration and works with the rebalancer disabled.
 
-  The move is refused, without a drain, when the node is not ready, is
-  draining or ineligible, is protected by the meta key norca.rebalance.protect,
-  is in cooldown, has no allocation to move, when the allocations do not fit
-  on the other nodes or the drain does not improve the fragmentation of the
-  pool, or when the maximum of concurrent drains is reached. The kind and the
-  reason of a refusal are printed.
+  The move is refused, without a drain, with one of these kinds:
+  node_not_ready, node_draining or node_ineligible when the node is not
+  ready, drains or is ineligible; dry_run_config when the rebalancer runs
+  with dry_run = true and the move is not a dry run; protected when the meta
+  key norca.rebalance.protect is "true"; deployment, sysbatch, pinned or
+  not_opted_in when an allocation is of a job with an active deployment, of
+  a sysbatch job, tied to the node, or of a group that does not allow
+  rebalancing; max_concurrent_drains when that many nodes of the region
+  drain; unit_draining when another node of the unit drains; no_allocation
+  when the node has no allocation to move; no_fit when an allocation fits no
+  other node within max_target_utilization; start_changed when the node
+  changed before the drain started. The kind and the reason are printed.
+
+  Unlike a pass, a move skips the cooldown, the fragmentation threshold,
+  max_candidate_utilization, min_improvement and the skips of a whole unit
+  (node_pools, min_pool_nodes, the spread algorithm, node groups).
 
   A move whose write outcome is unknown is an error (exit code 1), and a
   manual retry can then be refused with 'node_draining' (exit code 2), so
