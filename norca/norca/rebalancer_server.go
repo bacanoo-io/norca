@@ -16,8 +16,8 @@ import (
 // rebalancerACLPolicy is the only permission of the rebalancer's system
 // identity: it may drain nodes and change their eligibility, nothing else.
 // It may not write the placement hint of an allocation itself
-// (Alloc.UpdateDesiredTransition needs a management token): the drainer
-// writes it from the drain.
+// (Alloc.UpdateDesiredTransition needs a management token and refuses the
+// hint for every caller): the drainer writes it from the drain.
 const rebalancerACLPolicy = `node { policy = "write" }`
 
 // rebalancerWriteTimeout bounds a write of the rebalancer, so that losing

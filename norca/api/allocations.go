@@ -557,7 +557,9 @@ type DesiredTransition struct {
 	Reschedule *bool
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
-	// replacement of a migrating allocation (set by the rebalancer).
+	// replacement of a migrating allocation. Only the node drainer of the
+	// servers writes them, for a drain the rebalancer started; a request
+	// of Alloc.UpdateDesiredTransition that sets them is refused.
 	MigrateDatacenter *string
 	MigrateNode       *string
 }

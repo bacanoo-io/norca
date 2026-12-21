@@ -17,6 +17,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	msgpackrpc "github.com/hashicorp/net-rpc-msgpackrpc"
+	"github.com/shoenig/test/must"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -1125,6 +1126,43 @@ func TestAllocEndpoint_UpdateDesiredTransition(t *testing.T) {
 	require.NotNil(e2)
 	require.True(*out1.DesiredTransition.Migrate)
 	require.True(*out2.DesiredTransition.Migrate)
+}
+
+// TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint checks that
+// no caller, not even a management token, writes the placement hint of an
+// allocation: only the drainer sets it, from a drain of the rebalancer. A
+// stale hint would bind the replacement of a later operator drain, which
+// keeps it through DesiredTransition.Merge.
+func TestAllocEndpoint_UpdateDesiredTransition_RefusesMigrateHint(t *testing.T) {
+	ci.Parallel(t)
+
+	s1, root, cleanupS1 := TestACLServer(t, nil)
+	defer cleanupS1()
+	codec := rpcClient(t, s1)
+	testutil.WaitForLeader(t, s1.RPC)
+
+	alloc := mock.Alloc()
+	state := s1.fsm.State()
+	must.NoError(t, state.UpsertJobSummary(998, mock.JobSummary(alloc.JobID)))
+	must.NoError(t, state.UpsertAllocs(structs.MsgTypeTestSetup, 1000, []*structs.Allocation{alloc}))
+
+	for name, transition := range map[string]*structs.DesiredTransition{
+		"datacenter": {MigrateDatacenter: pointer.Of("dc2")},
+		"node":       {Migrate: pointer.Of(true), MigrateNode: pointer.Of("node-7")},
+	} {
+		req := &structs.AllocUpdateDesiredTransitionRequest{
+			Allocs:       map[string]*structs.DesiredTransition{alloc.ID: transition},
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
+		}
+		err := msgpackrpc.CallWithCodec(codec, "Alloc.UpdateDesiredTransition", req, &structs.GenericResponse{})
+		must.ErrorContains(t, err, "MigrateDatacenter and MigrateNode are set only by the node drainer", must.Sprint(name))
+	}
+
+	out, err := state.AllocByID(nil, alloc.ID)
+	must.NoError(t, err)
+	must.Nil(t, out.DesiredTransition.Migrate)
+	must.Nil(t, out.DesiredTransition.MigrateDatacenter)
+	must.Nil(t, out.DesiredTransition.MigrateNode)
 }
 
 func TestAllocEndpoint_Stop_ACL(t *testing.T) {

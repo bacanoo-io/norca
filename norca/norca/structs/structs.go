@@ -10862,8 +10862,10 @@ type DesiredTransition struct {
 	NoShutdownDelay *bool
 
 	// MigrateDatacenter and MigrateNode are placement hints for the
-	// replacement of a migrating allocation: the datacenter and the node
-	// the scheduler prefers (the rebalancer sets them).
+	// replacement of a migrating allocation: the scheduler places it only
+	// on a node of that datacenter, and only on that node. Only the node
+	// drainer writes them, for a drain of the rebalancer, and it never sets
+	// MigrateNode; Alloc.UpdateDesiredTransition refuses them.
 	MigrateDatacenter *string
 	MigrateNode       *string
 }
