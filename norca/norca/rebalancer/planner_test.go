@@ -302,6 +302,36 @@ func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 	must.Eq(t, []Move{{AllocID: "a1", TargetNodeID: "n2"}}, plan.Moves)
 }
 
+// TestEvaluate_RefusesANodeOutsideTheUnit checks that Evaluate refuses a
+// candidate that is not a node of the unit: the simulation would count the
+// work of another unit on its targets.
+func TestEvaluate_RefusesANodeOutsideTheUnit(t *testing.T) {
+	ci.Parallel(t)
+
+	u := dcUnit(
+		node("n1", "dc1", 2000, 2000, movable("a1", 200, 200)),
+		node("n2", "dc1", 2000, 2000, movable("a2", 1000, 1000)),
+	)
+	p := testPlanner(func(c *Config) { c.MinImprovement = 0.05 })
+
+	plan, reason := p.Evaluate(u, u.Nodes[0])
+	must.Eq(t, "", reason)
+	must.NotNil(t, plan)
+
+	for name, candidate := range map[string]*Node{
+		"a node of another datacenter": node("x1", "dc2", 2000, 2000, movable("ax", 200, 200)),
+		"a node of another pool": func() *Node {
+			n := node("x2", "dc1", 2000, 2000, movable("ax", 200, 200))
+			n.Pool, n.Raw.NodePool = "web", "web"
+			return n
+		}(),
+	} {
+		plan, reason := p.Evaluate(u, candidate)
+		must.Nil(t, plan, must.Sprint(name))
+		must.Eq(t, "node "+candidate.ID+" is not a node of the unit default/dc1", reason, must.Sprint(name))
+	}
+}
+
 func TestPlan_IneligibleMode(t *testing.T) {
 	ci.Parallel(t)
 

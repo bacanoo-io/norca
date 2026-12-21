@@ -174,11 +174,15 @@ func (p *Planner) candidacy(n *Node) string {
 }
 
 // Evaluate simulates the drain of candidate, a node of u, and accepts or
-// refuses it. It checks neither the threshold of the unit nor the
-// candidacy of the node: Plan does, and a manual move may skip them. A
+// refuses it; a node that is not one of u is refused. It checks neither the
+// threshold of the unit nor the candidacy of the node: its caller does, as
+// Plan does, and a manual move runs the candidacy checks of a pass too. A
 // non-empty string is the refusal. A refusal of the acceptance comes with
 // the simulated plan, for its numbers; the other refusals with nil.
 func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
+	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
+		return nil, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)
+	}
 	var moving, stays []*Alloc
 	for _, a := range candidate.Allocs {
 		if a.Stays {
