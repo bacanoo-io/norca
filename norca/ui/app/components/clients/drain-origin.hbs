@@ -7,10 +7,8 @@
 <span data-test-drain-origin>
   {{~#if @lastDrain.isRebalance~}}
     <Ui::Badge @color="azure" data-test-drain-origin-rebalancer>rebalancer</Ui::Badge>
-    {{#if @lastDrain.reason}} <span data-test-drain-origin-reason>{{@lastDrain.reason}}</span>{{/if}}
-    {{#if @lastDrain.fragmentation}}, fragmentation {{@lastDrain.fragmentation}}{{/if}}
-    {{#if @lastDrain.scope}}, scope {{@lastDrain.scope}}{{/if}}
-    {{#if @lastDrain.requestedBy}}, requested by {{@lastDrain.requestedBy}}{{/if}}
+    {{#if @lastDrain.reason}} <span data-test-drain-origin-reason>{{@lastDrain.reason}}</span>{{/if~}}
+    {{~#if this.details}}, {{this.details}}{{/if}}
     {{#if @lastDrain.cancelReason}}
       <span class="text-secondary" data-test-drain-origin-cancel>(canceled: {{@lastDrain.cancelReason}})</span>
     {{/if}}

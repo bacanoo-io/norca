@@ -30,8 +30,13 @@ module('Integration | Component | clients/drain-origin', function (hooks) {
     assert
       .dom('[data-test-drain-origin]')
       .includesText('fragmentation above threshold');
-    assert.dom('[data-test-drain-origin]').includesText('0.41');
-    assert.dom('[data-test-drain-origin]').includesText('datacenter');
+    assert.dom('[data-test-drain-origin]').includesText('fragmentation 0.41');
+    assert.dom('[data-test-drain-origin]').includesText('scope datacenter');
+    assert
+      .dom('[data-test-drain-origin]')
+      .hasText(
+        'rebalancer fragmentation above threshold, fragmentation 0.41, scope datacenter, requested by acc-1 (canceled: node protected: norca.rebalance.protect = "true")'
+      );
     assert.dom('[data-test-drain-origin]').includesText('requested by acc-1');
     assert
       .dom('[data-test-drain-origin]')

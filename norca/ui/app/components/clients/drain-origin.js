@@ -15,6 +15,21 @@ export default class ClientsDrainOrigin extends Component {
     return this.args.lastDrain?.accessorID || '';
   }
 
+  /**
+   * The optional parts that follow the reason of a rebalancer drain, joined
+   * with `, ` so that none sits in front of a missing neighbour.
+   */
+  get details() {
+    const { fragmentation, scope, requestedBy } = this.args.lastDrain || {};
+    return [
+      fragmentation && `fragmentation ${fragmentation}`,
+      scope && `scope ${scope}`,
+      requestedBy && `requested by ${requestedBy}`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+  }
+
   get isOwnShutdown() {
     return (
       Boolean(this.args.nodeId) && this.accessor === `node:${this.args.nodeId}`
