@@ -658,6 +658,25 @@ function routes() {
       ],
     };
   });
+  // The rebalancer of the region of the agent (no blocking index, no region
+  // parameter): off, no pass yet.
+  this.get('/operator/rebalancer', function (schema) {
+    return {
+      Server: schema.agents.first()?.name || 'server-1.global',
+      Mode: 'off',
+      Running: false,
+      Config: {
+        Enabled: false,
+        DryRun: false,
+        Interval: 300e9,
+        MaxConcurrentDrains: 1,
+        DrainTimeout: 1800e9,
+        FragmentationThreshold: 0.3,
+        Scope: 'datacenter',
+      },
+      LastPass: null,
+    };
+  });
   this.get('/operator/metrics-store', function (schema, { queryParams }) {
     const name = queryParams.server_id || schema.agents.first()?.name;
     const custom = server.metricsStoreStatusOf?.(name);

@@ -154,4 +154,13 @@ module('Acceptance | servers list', function (hooks) {
     assert.equal(ServersList.servers.objectAt(0).raft, '–');
     assert.equal(ServersList.servers.objectAt(0).leader, 'Leader');
   });
+
+  test('the rebalancer card is on the page, off by default', async function (assert) {
+    minimumSetup();
+    await ServersList.visit();
+
+    assert.dom('[data-test-rebalancer-card]').exists();
+    assert.dom('[data-test-rebalancer-mode]').hasText('Off');
+    assert.dom('[data-test-rebalancer-last-pass]').hasText('No pass yet');
+  });
 });

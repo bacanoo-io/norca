@@ -1,0 +1,193 @@
+{{!
+  SPDX-FileCopyrightText: 2026 Norca contributors
+  SPDX-License-Identifier: MPL-2.0
+~}}
+{{#if this.isShown}}
+  <Ui::Card
+    @title="Rebalancer"
+    @subtitle="From the leader of this region: what the last pass measured and decided"
+    @flush={{true}}
+    data-test-rebalancer-card
+    ...attributes
+  >
+    <:actions>
+      <Ui::Button @size="sm" @icon="refresh" @isLoading={{this.load.isRunning}} data-test-rebalancer-refresh {{on "click" this.refresh}}>Refresh</Ui::Button>
+    </:actions>
+    <:default>
+      {{#if (and (eq this.state "loading") (not this.status))}}
+        <div class="card-body">
+          <Ui::Spinner @showLabel={{true}} @label="Loading the state of the rebalancer" />
+        </div>
+      {{/if}}
+      {{#if (eq this.state "error")}}
+        <div class="card-body">
+          <Ui::Alert @tone="danger" @title="The rebalancer could not be read" data-test-rebalancer-error>{{this.errorMessage}}</Ui::Alert>
+        </div>
+      {{/if}}
+      {{#if this.status}}
+        <div class="card-body">
+          <Ui::Datagrid as |g|>
+            <g.Item @title="Mode">
+              <Ui::Badge @color={{this.mode.color}} data-test-rebalancer-mode>{{this.mode.label}}</Ui::Badge>
+            </g.Item>
+            <g.Item @title="Server"><span data-test-rebalancer-server>{{this.status.Server}}</span></g.Item>
+            <g.Item @title="Scope"><span data-test-rebalancer-scope>{{or this.config.Scope "–"}}</span></g.Item>
+            <g.Item @title="Interval"><span data-test-rebalancer-interval>{{this.intervalText}}</span></g.Item>
+            <g.Item @title="Threshold"><span data-test-rebalancer-threshold>{{this.thresholdText}}</span></g.Item>
+            <g.Item @title="Max concurrent drains"><span data-test-rebalancer-max-drains>{{or this.config.MaxConcurrentDrains "–"}}</span></g.Item>
+            <g.Item @title="Last pass">
+              <span data-test-rebalancer-last-pass>
+                {{~#if this.hasPass~}}
+                  <span title={{this.passTitle}}>{{this.passAge}}</span>, took {{this.passDuration}}
+                {{~else~}}
+                  No pass yet
+                {{~/if~}}
+              </span>
+            </g.Item>
+          </Ui::Datagrid>
+          {{#if this.passError}}
+            <Ui::Alert @tone="danger" @title="The last pass failed" class="mt-3 mb-0" data-test-rebalancer-pass-error>{{this.passError}}</Ui::Alert>
+          {{/if}}
+        </div>
+
+        {{#if this.fragmentation.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Fragmentation"
+            @columns={{array
+              (hash key="pool" label="Node pool")
+              (hash key="datacenter" label="Datacenter")
+              (hash key="cpu" label="CPU")
+              (hash key="memory" label="Memory")
+              (hash key="max" label="F")
+            }}
+            @rows={{this.fragmentation}}
+            as |row|
+          >
+            <td data-test-rebalancer-frag-row>{{row.pool}}</td>
+            <td>{{row.datacenter}}</td>
+            <td>{{row.cpu}}</td>
+            <td>{{row.memory}}</td>
+            <td>
+              {{#if row.high}}
+                <Ui::Badge @color="orange" title="At or above the threshold {{this.thresholdText}}" data-test-rebalancer-frag-high>{{row.max}}</Ui::Badge>
+              {{else}}
+                {{row.max}}
+              {{/if}}
+            </td>
+          </Ui::Table>
+        {{/if}}
+
+        {{#if this.plans.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Plans"
+            @columns={{array
+              (hash key="node" label="Node")
+              (hash key="pool" label="Node pool")
+              (hash key="datacenter" label="Datacenter")
+              (hash key="scope" label="Scope")
+              (hash key="fragmentation" label="F before / after")
+              (hash key="improvement" label="Improvement")
+              (hash key="utilization" label="Utilization")
+              (hash key="moves" label="Moves")
+            }}
+            @rows={{this.plans}}
+            as |row|
+          >
+            <td data-test-rebalancer-plan-row>{{row.node}}</td>
+            <td>{{row.pool}}</td>
+            <td>{{row.datacenter}}</td>
+            <td>{{row.scope}}</td>
+            <td>{{row.before}} / {{row.after}}</td>
+            <td>{{row.improvement}}</td>
+            <td>{{row.utilization}}</td>
+            <td>{{row.moves}}</td>
+          </Ui::Table>
+        {{/if}}
+
+        {{#if this.drains.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Rebalance drains"
+            @columns={{array
+              (hash key="node" label="Node")
+              (hash key="started" label="Started")
+              (hash key="requestedBy" label="Requested by")
+              (hash key="reason" label="Reason")
+            }}
+            @rows={{this.drains}}
+            as |row|
+          >
+            <td data-test-rebalancer-drain-row>
+              <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.name}}</LinkTo>
+            </td>
+            <td>{{row.started}}</td>
+            <td>{{row.requestedBy}}</td>
+            <td>{{row.reason}}</td>
+          </Ui::Table>
+        {{/if}}
+
+        {{#if this.cooldowns.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Cooldowns"
+            @columns={{array
+              (hash key="node" label="Node")
+              (hash key="until" label="Until")
+              (hash key="by" label="Drained by")
+              (hash key="state" label="State")
+            }}
+            @rows={{this.cooldowns}}
+            as |row|
+          >
+            <td data-test-rebalancer-cooldown-row>
+              <LinkTo @route="clients.client" @model={{row.nodeId}}>{{row.name}}</LinkTo>
+            </td>
+            <td>{{row.until}}</td>
+            <td>{{row.by}}</td>
+            <td>
+              {{#if row.backedOff}}
+                <Ui::Badge @color="orange" title={{row.cancelReason}} data-test-rebalancer-backed-off>backed off</Ui::Badge>
+              {{else}}
+                –
+              {{/if}}
+            </td>
+          </Ui::Table>
+        {{/if}}
+
+        {{#if this.allSkips.length}}
+          <Ui::Table
+            @inCard={{true}}
+            @caption="Skips"
+            @columns={{array
+              (hash key="node" label="Node")
+              (hash key="pool" label="Node pool")
+              (hash key="datacenter" label="Datacenter")
+              (hash key="kind" label="Kind")
+              (hash key="reason" label="Reason")
+            }}
+            @rows={{this.skips}}
+            as |row|
+          >
+            <td data-test-rebalancer-skip-row>{{row.node}}</td>
+            <td>{{row.pool}}</td>
+            <td>{{row.datacenter}}</td>
+            <td>{{row.kind}}</td>
+            <td>{{row.reason}}</td>
+          </Ui::Table>
+          <div class="card-body pt-2">
+            {{#if this.canToggleSkips}}
+              <Ui::Button @size="sm" @variant="link" data-test-rebalancer-skips-toggle {{on "click" this.toggleSkips}}>
+                {{~#if this.showAllSkips}}Show fewer{{else}}Show all {{this.allSkips.length}}{{/if~}}
+              </Ui::Button>
+            {{/if}}
+            {{#if this.skipsDropped}}
+              <span class="text-secondary small" data-test-rebalancer-skips-dropped>{{this.skipsDropped}} more skips were not kept.</span>
+            {{/if}}
+          </div>
+        {{/if}}
+      {{/if}}
+    </:default>
+  </Ui::Card>
+{{/if}}
