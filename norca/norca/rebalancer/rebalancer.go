@@ -15,7 +15,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/hashicorp/go-hclog"
 	metrics "github.com/hashicorp/go-metrics"
@@ -28,11 +27,12 @@ const maxStatusSkips = 1000
 // the planner.
 const (
 	reasonMaxConcurrent       = "max_concurrent_drains reached"
-	reasonRestoreOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
-	reasonRestoreNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
+	reasonRestoreOperator     = structs.RebalanceRestoreReasonOperator
+	reasonRestoreNoCompletion = structs.RebalanceRestoreReasonNoCompletion
+	reasonRestoreChanged      = "not restored: the node changed since the pass read it"
 	reasonDryRunRestore       = "not restored in dry_run"
 	reasonDryRunCancel        = "not canceled in dry_run: "
-	reasonStartChanged        = "not started: the node started draining since the pass read it"
+	reasonStartChanged        = "not started: the node started draining, became ineligible or was protected since the pass read it"
 	reasonCancelChanged       = "not canceled: the drain completed or changed since the pass read it"
 )
 
@@ -48,7 +48,10 @@ type Applier interface {
 	// replaces the meta of the drain with meta.
 	CancelDrain(nodeID string, meta map[string]string) error
 
-	// MarkEligible makes the node eligible.
+	// MarkEligible makes the node eligible after its completed rebalance
+	// drain. It returns structs.ErrRebalanceDrainChanged, and writes
+	// nothing, when structs.Node.CheckRebalanceRestore refuses the node as
+	// it is at the write.
 	MarkEligible(nodeID string) error
 }
 
@@ -411,8 +414,7 @@ func configEqual(a, b *Config) bool {
 
 // ownDrain returns whether the last drain of n is the rebalancer's.
 func ownDrain(n *structs.Node) bool {
-	return n.LastDrain != nil && n.LastDrain.AccessorID == structs.RebalancerAccessorID &&
-		n.LastDrain.Meta[structs.DrainMetaRebalance] == "true"
+	return n.RebalanceOwnsLastDrain()
 }
 
 // cooldownEnd returns the end of the cooldown of n after its last drain,
@@ -614,17 +616,18 @@ func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 
 // restore makes the nodes eligible again whose rebalance drain completed,
 // with after_drain = "eligible", unless the eligibility changed since the
-// drain started (the rule of the shutdown drain of a client).
+// drain started (the rule of the shutdown drain of a client). The servers
+// check the same rule (structs.Node.CheckRebalanceRestore) on the node as it
+// is at the write; a node that changed since the snapshot is a skip.
 func (p *pass) restore() error {
 	if p.cfg.AfterDrain != AfterDrainEligible {
 		return nil
 	}
 	for _, n := range p.view.Nodes {
-		if n.DrainStrategy != nil || !ownDrain(n) || n.LastDrain.Status != structs.DrainStatusComplete ||
-			n.SchedulingEligibility != structs.NodeSchedulingIneligible {
+		if !n.RebalanceRestorePending() {
 			continue
 		}
-		if reason := restoreBlock(n); reason != "" {
+		if reason := n.RebalanceRestoreBlock(); reason != "" {
 			p.skip(nodeSkip(n, reason))
 			continue
 		}
@@ -637,7 +640,15 @@ func (p *pass) restore() error {
 		if err := p.ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.r.deps.Applier.MarkEligible(n.ID); err != nil {
+		err := p.r.deps.Applier.MarkEligible(n.ID)
+		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
+			// An operator changed the node since the snapshot: nothing was
+			// written.
+			p.r.logger.Info("did not make a rebalanced node eligible: it changed since the pass read it", "node_id", n.ID)
+			p.skip(nodeSkip(n, reasonRestoreChanged))
+			continue
+		}
+		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: making node %s eligible: %w", n.ID, err))
 			continue
 		}
@@ -649,37 +660,6 @@ func (p *pass) restore() error {
 		p.publish(structs.TypeRebalanceRestored, ev)
 	}
 	return nil
-}
-
-// restoreBlock returns why the node of a completed rebalance drain is not
-// made eligible, "" when it is: the node events since the drain started
-// must hold its start, its completion and no change of eligibility. The
-// node keeps only its last events and drops the oldest first, so while the
-// start of the drain is kept, every later event is kept too: an operator's
-// change of eligibility during the drain cannot be dropped while the
-// completion stays. LastDrain.StartedAt is truncated to the second, so a
-// change in the second the drain started blocks the restore too.
-func restoreBlock(n *structs.Node) string {
-	started := n.LastDrain.StartedAt
-	set, completed := false, false
-	for _, e := range n.Events {
-		if e == nil || e.Timestamp.Before(started) {
-			continue
-		}
-		switch {
-		case e.Subsystem == structs.NodeEventSubsystemCluster &&
-			(e.Message == structs.NodeEligibilityEventEligible || e.Message == structs.NodeEligibilityEventIneligible):
-			return reasonRestoreOperator
-		case e.Subsystem == structs.NodeEventSubsystemDrain && e.Message == drainer.NodeDrainEventDrainSet:
-			set = true
-		case e.Subsystem == structs.NodeEventSubsystemDrain && e.Message == drainer.NodeDrainEventComplete:
-			completed = true
-		}
-	}
-	if !set || !completed {
-		return reasonRestoreNoCompletion
-	}
-	return ""
 }
 
 // planAndStart measures every pool x datacenter, plans every unit, and

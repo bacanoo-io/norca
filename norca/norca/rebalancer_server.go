@@ -122,11 +122,13 @@ var _ rebalancer.Applier = (*rebalancerApplier)(nil)
 // StartDrain starts a drain of the node with the meta, never forced and
 // leaving the system jobs.
 //
-// Node.UpdateDrain applies a start of the rebalancer only to a node that is
-// not draining, and a cancel only to a node that still drains under the
-// rebalancer's drain, at its snapshot and again at the Raft apply. A drain
-// that started, completed or was taken over since the pass read the node
-// gives structs.ErrRebalanceDrainChanged, and nothing is written.
+// Node.UpdateDrain applies a start of the rebalancer only to an eligible,
+// unprotected node that is not draining, and a cancel only to a node that
+// still drains under the rebalancer's drain, at its snapshot and again at
+// the Raft apply. A node that started draining, became ineligible or was
+// protected, or a drain that completed or was taken over since the pass
+// read the node gives structs.ErrRebalanceDrainChanged, and nothing is
+// written.
 func (a *rebalancerApplier) StartDrain(nodeID string, meta map[string]string) error {
 	args := &structs.NodeUpdateDrainRequest{
 		NodeID: nodeID,
@@ -150,7 +152,11 @@ func (a *rebalancerApplier) CancelDrain(nodeID string, meta map[string]string) e
 	return a.write("Node.UpdateDrain", args, &args.WriteRequest, &structs.NodeDrainUpdateResponse{})
 }
 
-// MarkEligible makes the node eligible.
+// MarkEligible makes the node eligible after its completed rebalance drain.
+// Node.UpdateEligibility marks the request as a restore by the secret and
+// applies it only while structs.Node.CheckRebalanceRestore allows it, at
+// its snapshot and again at the Raft apply; else it gives
+// structs.ErrRebalanceDrainChanged, and nothing is written.
 func (a *rebalancerApplier) MarkEligible(nodeID string) error {
 	args := &structs.NodeUpdateEligibilityRequest{
 		NodeID:      nodeID,

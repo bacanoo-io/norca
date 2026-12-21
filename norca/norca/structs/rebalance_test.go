@@ -6,6 +6,7 @@ package structs
 import (
 	"bytes"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/hashicorp/go-msgpack/codec"
@@ -135,6 +136,168 @@ func TestNode_RebalanceDrainScope(t *testing.T) {
 
 	var nilNode *Node
 	must.Eq(t, "", nilNode.RebalanceDrainScope())
+}
+
+func TestNode_CheckRebalanceDrainUpdate(t *testing.T) {
+	ci.Parallel(t)
+
+	own := &DrainMetadata{AccessorID: RebalancerAccessorID, Meta: map[string]string{DrainMetaRebalance: "true"}}
+	cases := []struct {
+		name    string
+		node    *Node
+		start   bool
+		refused bool
+	}{
+		{name: "start on an eligible node", node: &Node{SchedulingEligibility: NodeSchedulingEligible}, start: true},
+		{
+			name:  "start on a draining node",
+			node:  &Node{SchedulingEligibility: NodeSchedulingIneligible, DrainStrategy: &DrainStrategy{}},
+			start: true, refused: true,
+		},
+		{
+			name:  "start on an ineligible node",
+			node:  &Node{SchedulingEligibility: NodeSchedulingIneligible},
+			start: true, refused: true,
+		},
+		{
+			name: "start on a protected node",
+			node: &Node{SchedulingEligibility: NodeSchedulingEligible,
+				Meta: map[string]string{NodeMetaRebalanceProtect: "true"}},
+			start: true, refused: true,
+		},
+		{
+			name: "cancel of a running own drain",
+			node: &Node{SchedulingEligibility: NodeSchedulingIneligible, DrainStrategy: &DrainStrategy{}, LastDrain: own},
+		},
+		{
+			name: "cancel of a drain of an operator",
+			node: &Node{SchedulingEligibility: NodeSchedulingIneligible, DrainStrategy: &DrainStrategy{},
+				LastDrain: &DrainMetadata{AccessorID: "ops"}},
+			refused: true,
+		},
+		{name: "cancel on a node that does not drain", node: &Node{LastDrain: own}, refused: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.node.CheckRebalanceDrainUpdate(tc.start)
+			if tc.refused {
+				must.ErrorIs(t, err, ErrRebalanceDrainChanged)
+				return
+			}
+			must.NoError(t, err)
+		})
+	}
+}
+
+func TestNode_CheckRebalanceRestore(t *testing.T) {
+	ci.Parallel(t)
+
+	started := time.Unix(1_700_000_000, 0)
+	event := func(subsystem, message string, at time.Time) *NodeEvent {
+		return &NodeEvent{Subsystem: subsystem, Message: message, Timestamp: at}
+	}
+	set := event(NodeEventSubsystemDrain, NodeDrainEventDrainSet, started)
+	completed := event(NodeEventSubsystemDrain, NodeDrainEventComplete, started.Add(time.Minute))
+	// completedNode returns an ineligible node whose drain of the
+	// rebalancer completed, with the events.
+	completedNode := func(events ...*NodeEvent) *Node {
+		return &Node{
+			SchedulingEligibility: NodeSchedulingIneligible,
+			LastDrain: &DrainMetadata{
+				StartedAt:  started,
+				Status:     DrainStatusComplete,
+				AccessorID: RebalancerAccessorID,
+				Meta:       map[string]string{DrainMetaRebalance: "true"},
+			},
+			Events: events,
+		}
+	}
+
+	cases := []struct {
+		name   string
+		node   *Node
+		reason string // the reason of RebalanceRestoreBlock
+		ok     bool
+	}{
+		{name: "completed with its start and completion", node: completedNode(set, completed), ok: true},
+		{
+			name: "an operator marked it ineligible during the drain",
+			node: completedNode(set,
+				event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(30*time.Second)), completed),
+			reason: RebalanceRestoreReasonOperator,
+		},
+		{
+			name: "an operator marked it ineligible after the completion",
+			node: completedNode(set, completed,
+				event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(2*time.Minute))),
+			reason: RebalanceRestoreReasonOperator,
+		},
+		{
+			name: "a change in the second the drain started",
+			node: completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventEligible, started), set, completed),
+			reason: RebalanceRestoreReasonOperator,
+		},
+		{
+			name: "a change before the drain started counts not",
+			node: completedNode(event(NodeEventSubsystemCluster, NodeEligibilityEventIneligible, started.Add(-time.Second)),
+				set, completed),
+			ok: true,
+		},
+		{name: "the start is pruned", node: completedNode(completed), reason: RebalanceRestoreReasonNoCompletion},
+		{name: "no completion", node: completedNode(set), reason: RebalanceRestoreReasonNoCompletion},
+		{
+			name: "eligible already",
+			node: func() *Node {
+				n := completedNode(set, completed)
+				n.SchedulingEligibility = NodeSchedulingEligible
+				return n
+			}(),
+		},
+		{
+			name: "draining again",
+			node: func() *Node {
+				n := completedNode(set, completed)
+				n.DrainStrategy = &DrainStrategy{}
+				return n
+			}(),
+		},
+		{
+			name: "the drain was canceled",
+			node: func() *Node {
+				n := completedNode(set, completed)
+				n.LastDrain.Status = DrainStatusCanceled
+				return n
+			}(),
+		},
+		{
+			name: "the last drain is an operator's",
+			node: func() *Node {
+				n := completedNode(set, completed)
+				n.LastDrain.AccessorID = "ops"
+				return n
+			}(),
+		},
+		{name: "no drain", node: &Node{SchedulingEligibility: NodeSchedulingIneligible}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.node.CheckRebalanceRestore()
+			if tc.ok {
+				must.NoError(t, err)
+				must.True(t, tc.node.RebalanceRestorePending())
+				must.Eq(t, "", tc.node.RebalanceRestoreBlock())
+				return
+			}
+			must.ErrorIs(t, err, ErrRebalanceDrainChanged)
+			if tc.reason != "" {
+				must.True(t, tc.node.RebalanceRestorePending())
+				must.Eq(t, tc.reason, tc.node.RebalanceRestoreBlock())
+				must.StrContains(t, err.Error(), tc.reason)
+			} else {
+				must.False(t, tc.node.RebalanceRestorePending())
+			}
+		})
+	}
 }
 
 func TestDesiredTransition_MigrateHintRoundTrip(t *testing.T) {

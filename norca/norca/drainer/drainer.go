@@ -38,11 +38,11 @@ const (
 	// NodeDrainEventDrainSet is the message of the node event of the start
 	// of a drain. The rebalancer reads it to know whether the node events
 	// still reach back to the start of its drain.
-	NodeDrainEventDrainSet = "Node drain strategy set"
+	NodeDrainEventDrainSet = structs.NodeDrainEventDrainSet
 
 	// NodeDrainEventComplete is used to indicate that the node drain is
 	// finished.
-	NodeDrainEventComplete = "Node drain complete"
+	NodeDrainEventComplete = structs.NodeDrainEventComplete
 
 	// NodeDrainEventDetailDeadlined is the key to use when the drain is
 	// complete because a deadline. The acceptable values are "true" and "false"

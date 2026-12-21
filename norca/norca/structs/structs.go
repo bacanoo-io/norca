@@ -842,6 +842,12 @@ type NodeUpdateEligibilityRequest struct {
 	// UpdatedAt represents server time of receiving request
 	UpdatedAt int64
 
+	// RebalanceRestore marks a restore of the rebalancer after its drain.
+	// Only Node.UpdateEligibility sets it, from the rebalancer's secret; a
+	// caller cannot. The FSM applies such a request only while
+	// Node.CheckRebalanceRestore allows it.
+	RebalanceRestore bool
+
 	WriteRequest
 }
 

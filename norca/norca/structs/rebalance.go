@@ -5,6 +5,7 @@ package structs
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -21,9 +22,10 @@ const (
 const RebalancerAccessorID = "rebalancer"
 
 // ErrRebalanceDrainChanged refuses a start or a cancel of a drain by the
-// rebalancer when the drain of the node changed since the rebalancer read
-// it: a start applies only to a node that is not draining, a cancel only to
-// a node that still drains under the rebalancer's drain.
+// rebalancer, or its restore of the eligibility, when the node changed since
+// the rebalancer read it: a start applies only to an eligible, unprotected
+// node that is not draining, a cancel only to a node that still drains under
+// the rebalancer's drain, and a restore only as CheckRebalanceRestore allows.
 var ErrRebalanceDrainChanged = errors.New("the drain of the node changed since the rebalancer read it")
 
 // IsErrRebalanceDrainChanged returns whether err is, or carries the text
@@ -36,17 +38,98 @@ func IsErrRebalanceDrainChanged(err error) bool {
 
 // CheckRebalanceDrainUpdate returns ErrRebalanceDrainChanged unless a drain
 // update by the rebalancer applies to n as it is: a start (start true) only
-// when n is not draining, a cancel only while n drains under the
-// rebalancer's drain.
+// when n is eligible, not protected and not draining, as the pass plans
+// only such nodes; a cancel only while n drains under the rebalancer's
+// drain.
 func (n *Node) CheckRebalanceDrainUpdate(start bool) error {
 	if start {
-		if n.DrainStrategy != nil {
+		if n.DrainStrategy != nil || n.SchedulingEligibility != NodeSchedulingEligible ||
+			n.Meta[NodeMetaRebalanceProtect] == "true" {
 			return ErrRebalanceDrainChanged
 		}
 		return nil
 	}
 	if n.DrainStrategy == nil || n.LastDrain == nil || n.LastDrain.AccessorID != RebalancerAccessorID {
 		return ErrRebalanceDrainChanged
+	}
+	return nil
+}
+
+// The messages of the node events of a drain that the rebalancer reads to
+// know whether the node events still reach back to the start of its drain.
+const (
+	// NodeDrainEventDrainSet is the message of the node event of the start
+	// of a drain.
+	NodeDrainEventDrainSet = "Node drain strategy set"
+
+	// NodeDrainEventComplete is the message of the node event of a drain
+	// that is finished.
+	NodeDrainEventComplete = "Node drain complete"
+)
+
+// The reasons of RebalanceRestoreBlock.
+const (
+	RebalanceRestoreReasonOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
+	RebalanceRestoreReasonNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
+)
+
+// RebalanceOwnsLastDrain returns whether the last drain of n is the
+// rebalancer's: it carries the rebalancer's accessor and its meta mark.
+func (n *Node) RebalanceOwnsLastDrain() bool {
+	return n.LastDrain != nil && n.LastDrain.AccessorID == RebalancerAccessorID &&
+		n.LastDrain.Meta[DrainMetaRebalance] == "true"
+}
+
+// RebalanceRestorePending returns whether n waits for the rebalancer to make
+// it eligible again: it does not drain, it is ineligible, and its last drain
+// is the rebalancer's and completed.
+func (n *Node) RebalanceRestorePending() bool {
+	return n.DrainStrategy == nil && n.SchedulingEligibility == NodeSchedulingIneligible &&
+		n.RebalanceOwnsLastDrain() && n.LastDrain.Status == DrainStatusComplete
+}
+
+// RebalanceRestoreBlock returns why the node of a completed rebalance drain
+// is not made eligible, "" when it is: the node events since the drain
+// started must hold its start, its completion and no change of eligibility.
+// The node keeps only its last events and drops the oldest first, so while
+// the start of the drain is kept, every later event is kept too: an
+// operator's change of eligibility during the drain cannot be dropped while
+// the completion stays. LastDrain.StartedAt is truncated to the second, so a
+// change in the second the drain started blocks the restore too.
+func (n *Node) RebalanceRestoreBlock() string {
+	started := n.LastDrain.StartedAt
+	set, completed := false, false
+	for _, e := range n.Events {
+		if e == nil || e.Timestamp.Before(started) {
+			continue
+		}
+		switch {
+		case e.Subsystem == NodeEventSubsystemCluster &&
+			(e.Message == NodeEligibilityEventEligible || e.Message == NodeEligibilityEventIneligible):
+			return RebalanceRestoreReasonOperator
+		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventDrainSet:
+			set = true
+		case e.Subsystem == NodeEventSubsystemDrain && e.Message == NodeDrainEventComplete:
+			completed = true
+		}
+	}
+	if !set || !completed {
+		return RebalanceRestoreReasonNoCompletion
+	}
+	return ""
+}
+
+// CheckRebalanceRestore returns ErrRebalanceDrainChanged unless the
+// rebalancer may make n eligible again after its drain: n waits for it
+// (RebalanceRestorePending) and RebalanceRestoreBlock gives no reason. It
+// reads only n, so Node.UpdateEligibility checks it on the leader's snapshot
+// and the state store again at the apply, with the node as it is then.
+func (n *Node) CheckRebalanceRestore() error {
+	if !n.RebalanceRestorePending() {
+		return ErrRebalanceDrainChanged
+	}
+	if reason := n.RebalanceRestoreBlock(); reason != "" {
+		return fmt.Errorf("%s: %w", reason, ErrRebalanceDrainChanged)
 	}
 	return nil
 }

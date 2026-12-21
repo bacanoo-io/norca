@@ -79,7 +79,7 @@ func TestPickCheckerNode(t *testing.T) {
 	must.Nil(t, pick("orders", &structs.ExternalCheckedBy{Datacenters: []string{"eu-*"}}))
 
 	must.NoError(t, s.State().UpdateNodeStatus(structs.MsgTypeTestSetup, 1011, other.ID, structs.NodeStatusReady, 0, nil))
-	must.NoError(t, s.State().UpdateNodeEligibility(structs.MsgTypeTestSetup, 1012, other.ID, structs.NodeSchedulingIneligible, 0, nil))
+	must.NoError(t, s.State().UpdateNodeEligibility(structs.MsgTypeTestSetup, 1012, other.ID, structs.NodeSchedulingIneligible, 0, nil, false))
 	must.Nil(t, pick("orders", &structs.ExternalCheckedBy{Datacenters: []string{"eu-*"}}))
 
 	// losing a node moves only the registrations it ran

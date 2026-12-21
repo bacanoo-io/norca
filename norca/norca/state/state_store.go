@@ -452,7 +452,7 @@ func (s *StateStore) UpsertPlanResults(msgType structs.MessageType, index uint64
 			SetMessage(NodeEligibilityEventPlanRejectThreshold)
 
 		err := s.updateNodeEligibilityImpl(index, nodeID,
-			structs.NodeSchedulingIneligible, results.UpdatedAt, nodeEvent, txn)
+			structs.NodeSchedulingIneligible, results.UpdatedAt, nodeEvent, false, txn)
 		if err != nil {
 			return err
 		}
@@ -1367,17 +1367,23 @@ func withoutRebalanceMeta(meta map[string]string) map[string]string {
 	return out
 }
 
-// UpdateNodeEligibility is used to update the scheduling eligibility of a node
-func (s *StateStore) UpdateNodeEligibility(msgType structs.MessageType, index uint64, nodeID string, eligibility string, updatedAt int64, event *structs.NodeEvent) error {
+// UpdateNodeEligibility is used to update the scheduling eligibility of a
+// node. rebalanceRestore marks a restore of the rebalancer after its drain:
+// it applies only while structs.Node.CheckRebalanceRestore allows it on the
+// node as it is, else it gives structs.ErrRebalanceDrainChanged and nothing
+// is written.
+func (s *StateStore) UpdateNodeEligibility(msgType structs.MessageType, index uint64, nodeID string, eligibility string,
+	updatedAt int64, event *structs.NodeEvent, rebalanceRestore bool) error {
 	txn := s.db.WriteTxnMsgT(msgType, index)
 	defer txn.Abort()
-	if err := s.updateNodeEligibilityImpl(index, nodeID, eligibility, updatedAt, event, txn); err != nil {
+	if err := s.updateNodeEligibilityImpl(index, nodeID, eligibility, updatedAt, event, rebalanceRestore, txn); err != nil {
 		return err
 	}
 	return txn.Commit()
 }
 
-func (s *StateStore) updateNodeEligibilityImpl(index uint64, nodeID string, eligibility string, updatedAt int64, event *structs.NodeEvent, txn *txn) error {
+func (s *StateStore) updateNodeEligibilityImpl(index uint64, nodeID string, eligibility string, updatedAt int64,
+	event *structs.NodeEvent, rebalanceRestore bool, txn *txn) error {
 	// Lookup the node
 	existing, err := txn.First("nodes", "id", nodeID)
 	if err != nil {
@@ -1389,6 +1395,17 @@ func (s *StateStore) updateNodeEligibilityImpl(index uint64, nodeID string, elig
 
 	// Copy the existing node
 	existingNode := existing.(*structs.Node)
+
+	// Norca: a restore of the rebalancer applies only to the node as the
+	// rule allows it now; the endpoint checked its snapshot, this check
+	// closes the window up to the apply. It reads only the node and the
+	// log entry.
+	if rebalanceRestore {
+		if err := existingNode.CheckRebalanceRestore(); err != nil {
+			return fmt.Errorf("node %s: %w", nodeID, err)
+		}
+	}
+
 	copyNode := existingNode.Copy()
 	copyNode.StatusUpdatedAt = updatedAt
 

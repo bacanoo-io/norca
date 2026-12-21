@@ -1946,6 +1946,25 @@ func TestStateStore_UpdateNodeDrain_RebalancerGuard(t *testing.T) {
 			refused: true,
 		},
 		{name: "cancel on a node that does not drain", refused: true},
+		{
+			name: "start on a node an operator marked ineligible",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1001, nodeID,
+					structs.NodeSchedulingIneligible, time.Now().Unix(), nil, false))
+			},
+			start: true, refused: true,
+		},
+		{
+			name: "start on a protected node",
+			setup: func(t *testing.T, store *StateStore, nodeID string) {
+				n, err := store.NodeByID(nil, nodeID)
+				must.NoError(t, err)
+				n = n.Copy()
+				n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+				must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1001, n))
+			},
+			start: true, refused: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1983,6 +2002,114 @@ func TestStateStore_UpdateNodeDrain_RebalancerGuard(t *testing.T) {
 				must.Eq(t, structs.NodeSchedulingEligible, after.SchedulingEligibility)
 				must.MapEq(t, cancelMeta, after.LastDrain.Meta)
 			}
+		})
+	}
+}
+
+// TestStateStore_UpdateNodeEligibility_RebalanceRestoreGuard checks that the
+// apply makes a node eligible for a restore of the rebalancer only while
+// structs.Node.CheckRebalanceRestore allows it on the node as it is then: an
+// operator's change of the eligibility after the endpoint read the node
+// refuses the restore with ErrRebalanceDrainChanged, and nothing is written.
+// A request without the mark is not checked.
+func TestStateStore_UpdateNodeEligibility_RebalanceRestoreGuard(t *testing.T) {
+	ci.Parallel(t)
+
+	started := time.Now().Truncate(time.Second).Add(-time.Hour)
+	event := func(subsystem, message string, at time.Time) *structs.NodeEvent {
+		return &structs.NodeEvent{Subsystem: subsystem, Message: message, Timestamp: at}
+	}
+	// completed stores a node whose drain of the rebalancer started at
+	// started and completed a minute later, as the endpoint and the drainer
+	// write them.
+	completed := func(t *testing.T, store *StateStore) *structs.Node {
+		node := mock.Node()
+		must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1000, node))
+		must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1001, node.ID,
+			&structs.DrainStrategy{DrainSpec: structs.DrainSpec{IgnoreSystemJobs: true}, StartedAt: started}, false,
+			started.Unix(), event(structs.NodeEventSubsystemDrain, structs.NodeDrainEventDrainSet, started),
+			map[string]string{structs.DrainMetaRebalance: "true"}, structs.RebalancerAccessorID))
+		done := started.Add(time.Minute)
+		must.NoError(t, store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, 1002, done.Unix(),
+			map[string]*structs.DrainUpdate{node.ID: {}},
+			map[string]*structs.NodeEvent{node.ID: event(structs.NodeEventSubsystemDrain, structs.NodeDrainEventComplete, done)}))
+		return node
+	}
+	restoreEvent := func() *structs.NodeEvent {
+		return event(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventEligible, started.Add(time.Hour))
+	}
+
+	cases := []struct {
+		name string
+		// between runs after the completion, before the restore applies.
+		between func(t *testing.T, store *StateStore, nodeID string)
+		mark    bool
+		refused bool
+	}{
+		{name: "restore of a completed drain", mark: true},
+		{
+			name: "an operator marked the node ineligible since",
+			between: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1003, nodeID,
+					structs.NodeSchedulingIneligible, time.Now().Unix(),
+					event(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventIneligible, started.Add(2*time.Minute)),
+					false))
+			},
+			mark: true, refused: true,
+		},
+		{
+			name: "an operator made the node eligible since",
+			between: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1003, nodeID,
+					structs.NodeSchedulingEligible, time.Now().Unix(),
+					event(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventEligible, started.Add(2*time.Minute)),
+					false))
+			},
+			mark: true, refused: true,
+		},
+		{
+			name: "an operator drains the node since",
+			between: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1003, nodeID,
+					&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false,
+					time.Now().Unix(), nil, nil, "ops"))
+			},
+			mark: true, refused: true,
+		},
+		{
+			name: "an operator request is not checked",
+			between: func(t *testing.T, store *StateStore, nodeID string) {
+				must.NoError(t, store.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1003, nodeID,
+					structs.NodeSchedulingIneligible, time.Now().Unix(),
+					event(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventIneligible, started.Add(2*time.Minute)),
+					false))
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStateStore(t)
+			node := completed(t, store)
+			if tc.between != nil {
+				tc.between(t, store, node.ID)
+			}
+			before, err := store.NodeByID(nil, node.ID)
+			must.NoError(t, err)
+
+			err = store.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1010, node.ID,
+				structs.NodeSchedulingEligible, time.Now().Unix(), restoreEvent(), tc.mark)
+
+			after, lookupErr := store.NodeByID(nil, node.ID)
+			must.NoError(t, lookupErr)
+			if tc.refused {
+				must.ErrorIs(t, err, structs.ErrRebalanceDrainChanged)
+				must.StrContains(t, err.Error(), node.ID)
+				must.Eq(t, before, after)
+				return
+			}
+			must.NoError(t, err)
+			must.Eq(t, structs.NodeSchedulingEligible, after.SchedulingEligibility)
+			must.Eq(t, uint64(1010), after.ModifyIndex)
 		})
 	}
 }
@@ -2208,7 +2335,7 @@ func TestStateStore_UpdateNodeEligibility(t *testing.T) {
 		Subsystem: structs.NodeEventSubsystemCluster,
 		Timestamp: time.Now(),
 	}
-	require.Nil(state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1001, node.ID, expectedEligibility, 7, event))
+	require.Nil(state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1001, node.ID, expectedEligibility, 7, event, false))
 	require.True(watchFired(ws))
 
 	ws = memdb.NewWatchSet()
@@ -2234,7 +2361,7 @@ func TestStateStore_UpdateNodeEligibility(t *testing.T) {
 	require.Nil(state.UpdateNodeDrain(structs.MsgTypeTestSetup, 1002, node.ID, expectedDrain, false, 7, nil, nil, ""))
 
 	// Try to set the node to eligible
-	err = state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1003, node.ID, structs.NodeSchedulingEligible, 9, nil)
+	err = state.UpdateNodeEligibility(structs.MsgTypeTestSetup, 1003, node.ID, structs.NodeSchedulingEligible, 9, nil, false)
 	require.NotNil(err)
 	require.Contains(err.Error(), "while it is draining")
 }

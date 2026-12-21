@@ -1079,6 +1079,18 @@ func (n *Node) UpdateEligibility(args *structs.NodeUpdateEligibilityRequest,
 		return fmt.Errorf("node not found")
 	}
 
+	// A request of the rebalancer, by its secret, is a restore after its
+	// drain; no caller can set the mark. It applies only while the restore
+	// rule allows it, here on the snapshot and again at the apply: an
+	// operator who changed the node since the pass read it wins.
+	args.RebalanceRestore = n.srv.isRebalancerRequest(args)
+	if args.RebalanceRestore {
+		if err := node.CheckRebalanceRestore(); err != nil {
+			n.logger.Warn("eligibility update refused", "error", err)
+			return err
+		}
+	}
+
 	if node.DrainStrategy != nil && args.Eligibility == structs.NodeSchedulingEligible {
 		return fmt.Errorf("can not set node's scheduling eligibility to eligible while it is draining")
 	}
@@ -1116,7 +1128,11 @@ func (n *Node) UpdateEligibility(args *structs.NodeUpdateEligibilityRequest,
 	// Commit this update via Raft
 	outErr, index, err := n.srv.raftApply(structs.NodeUpdateEligibilityRequestType, args)
 	if err != nil {
-		n.logger.Error("eligibility update failed", "error", err)
+		if structs.IsErrRebalanceDrainChanged(err) {
+			n.logger.Warn("eligibility update refused", "error", err)
+		} else {
+			n.logger.Error("eligibility update failed", "error", err)
+		}
 		return err
 	}
 	if outErr != nil {

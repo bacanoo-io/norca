@@ -655,8 +655,15 @@ func (n *nomadFSM) applyNodeEligibilityUpdate(msgType structs.MessageType, buf [
 		return err
 	}
 
-	if err := n.state.UpdateNodeEligibility(msgType, index, req.NodeID, req.Eligibility, req.UpdatedAt, req.NodeEvent); err != nil {
-		n.logger.Error("UpdateNodeEligibility failed", "error", err)
+	if err := n.state.UpdateNodeEligibility(msgType, index, req.NodeID, req.Eligibility, req.UpdatedAt, req.NodeEvent,
+		req.RebalanceRestore); err != nil {
+		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
+			// The node changed since the rebalancer read it; the pass skips
+			// it.
+			n.logger.Warn("UpdateNodeEligibility refused", "error", err)
+		} else {
+			n.logger.Error("UpdateNodeEligibility failed", "error", err)
+		}
 		return err
 	}
 

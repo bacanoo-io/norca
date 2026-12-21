@@ -665,6 +665,123 @@ func TestRebalancerApplier_DrainGuard(t *testing.T) {
 	must.NotNil(t, out.DrainStrategy)
 	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
 	must.Eq(t, "", out.LastDrain.AccessorID)
+
+	// A start on a node an operator marked ineligible since the snapshot:
+	// a drain would hide the operator's change from the later restore,
+	// whose rule reads only the events since the drain started.
+	ineligible := withAlloc("ineligible")
+	must.NoError(t, s.RPC("Node.UpdateEligibility", &structs.NodeUpdateEligibilityRequest{
+		NodeID: ineligible.ID, Eligibility: structs.NodeSchedulingIneligible,
+		WriteRequest: structs.WriteRequest{Region: "global"},
+	}, &structs.NodeEligibilityUpdateResponse{}))
+	must.ErrorIs(t, applier.StartDrain(ineligible.ID, startMeta), structs.ErrRebalanceDrainChanged)
+	endpointRefuses(ineligible.ID, true)
+	out = node(ineligible.ID)
+	must.Nil(t, out.DrainStrategy)
+	must.Nil(t, out.LastDrain)
+	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
+
+	// A start on a node that was protected since the snapshot.
+	protected := mock.Node()
+	protected.Name = "protected"
+	protected.Meta[structs.NodeMetaRebalanceProtect] = "true"
+	_, _, err := s.raftApply(structs.NodeRegisterRequestType, &structs.NodeRegisterRequest{
+		Node: protected, WriteRequest: structs.WriteRequest{Region: "global"},
+	})
+	must.NoError(t, err)
+	must.ErrorIs(t, applier.StartDrain(protected.ID, startMeta), structs.ErrRebalanceDrainChanged)
+	endpointRefuses(protected.ID, true)
+	out = node(protected.ID)
+	must.Nil(t, out.DrainStrategy)
+	must.Eq(t, structs.NodeSchedulingEligible, out.SchedulingEligibility)
+}
+
+// waitRebalanceDrainComplete waits until the drain of the node completed.
+func waitRebalanceDrainComplete(t *testing.T, s *Server, nodeID string) {
+	t.Helper()
+	must.Wait(t, wait.InitialSuccess(
+		wait.BoolFunc(func() bool {
+			n, err := s.State().NodeByID(nil, nodeID)
+			return err == nil && n != nil && n.LastDrain != nil && n.LastDrain.Status == structs.DrainStatusComplete
+		}),
+		wait.Timeout(10*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+}
+
+// TestRebalancerApplier_RestoreGuard checks that the servers apply a restore
+// of the rebalancer only while the restore rule allows it on the node as it
+// is: an operator who changes the eligibility of the node after the pass
+// read it wins, at the endpoint's snapshot and again at the apply, and the
+// refusal is ErrRebalanceDrainChanged. Only the rebalancer's secret marks a
+// restore.
+func TestRebalancerApplier_RestoreGuard(t *testing.T) {
+	ci.Parallel(t)
+
+	s, cleanup := TestServer(t, func(c *Config) { c.NumSchedulers = 0 })
+	defer cleanup()
+	testutil.WaitForLeader(t, s.RPC)
+	waitForRebalancerLeader(t, s)
+	applier := &rebalancerApplier{srv: s}
+	node := func(nodeID string) *structs.Node {
+		out, err := s.State().NodeByID(nil, nodeID)
+		must.NoError(t, err)
+		return out
+	}
+	// completed registers a node without allocations and drains it as the
+	// rebalancer: the drain completes at once and leaves it ineligible.
+	completed := func(name string) *structs.Node {
+		n := rebalanceNode(t, s, name)
+		must.NoError(t, applier.StartDrain(n.ID, map[string]string{structs.DrainMetaRebalance: "true"}))
+		waitRebalanceDrainComplete(t, s, n.ID)
+		out := node(n.ID)
+		must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
+		return out
+	}
+	eligibility := func(nodeID, eligibility, token string, mark bool) error {
+		return s.RPC("Node.UpdateEligibility", &structs.NodeUpdateEligibilityRequest{
+			NodeID: nodeID, Eligibility: eligibility, RebalanceRestore: mark,
+			WriteRequest: structs.WriteRequest{Region: "global", AuthToken: token},
+		}, &structs.NodeEligibilityUpdateResponse{})
+	}
+
+	// The restore of a completed drain that no one changed applies.
+	plain := completed("plain")
+	must.NoError(t, applier.MarkEligible(plain.ID))
+	must.Eq(t, structs.NodeSchedulingEligible, node(plain.ID).SchedulingEligibility)
+
+	// An operator marks the completed node ineligible after the pass read
+	// it: the endpoint refuses the restore at its snapshot, before Raft
+	// (the FSM would name the node in its error).
+	marked := completed("marked")
+	must.NoError(t, eligibility(marked.ID, structs.NodeSchedulingIneligible, "", false))
+	must.ErrorIs(t, applier.MarkEligible(marked.ID), structs.ErrRebalanceDrainChanged)
+	err := eligibility(marked.ID, structs.NodeSchedulingEligible, s.getRebalancerSecret(), false)
+	must.EqError(t, err, structs.RebalanceRestoreReasonOperator+": "+structs.ErrRebalanceDrainChanged.Error())
+	must.Eq(t, structs.NodeSchedulingIneligible, node(marked.ID).SchedulingEligibility)
+
+	// The apply refuses a restore that the endpoint let through before the
+	// operator's change reached the FSM.
+	now := time.Now()
+	_, _, err = s.raftApply(structs.NodeUpdateEligibilityRequestType, &structs.NodeUpdateEligibilityRequest{
+		NodeID: marked.ID, Eligibility: structs.NodeSchedulingEligible, RebalanceRestore: true, UpdatedAt: now.Unix(),
+		NodeEvent: structs.NewNodeEvent().SetSubsystem(structs.NodeEventSubsystemCluster).
+			SetMessage(structs.NodeEligibilityEventEligible),
+	})
+	must.True(t, structs.IsErrRebalanceDrainChanged(err), must.Sprint(err))
+	must.StrContains(t, err.Error(), marked.ID)
+	must.Eq(t, structs.NodeSchedulingIneligible, node(marked.ID).SchedulingEligibility)
+
+	// An operator made the node eligible since: nothing to restore.
+	byHand := completed("by-hand")
+	must.NoError(t, eligibility(byHand.ID, structs.NodeSchedulingEligible, "", false))
+	must.ErrorIs(t, applier.MarkEligible(byHand.ID), structs.ErrRebalanceDrainChanged)
+
+	// A caller without the secret cannot mark its request as a restore:
+	// the endpoint sets the mark from the secret, so the operator's request
+	// applies as the operator's.
+	must.NoError(t, eligibility(marked.ID, structs.NodeSchedulingEligible, "", true))
+	must.Eq(t, structs.NodeSchedulingEligible, node(marked.ID).SchedulingEligibility)
 }
 
 // TestRebalancerApplier_MarkEligible checks that the rebalancer makes a
@@ -675,7 +792,7 @@ func TestRebalancerApplier_MarkEligible(t *testing.T) {
 	ci.Parallel(t)
 
 	sink := &auditSink{}
-	s, root, cleanup := TestACLServer(t, withAuditSink(sink))
+	s, _, cleanup := TestACLServer(t, withAuditSink(sink))
 	defer cleanup()
 	testutil.WaitForLeader(t, s.RPC)
 	waitForRebalancerLeader(t, s)
@@ -683,12 +800,10 @@ func TestRebalancerApplier_MarkEligible(t *testing.T) {
 	must.NotEq(t, "", secret)
 
 	n := rebalanceNode(t, s, "n-1")
-	must.NoError(t, s.RPC("Node.UpdateEligibility", &structs.NodeUpdateEligibilityRequest{
-		NodeID: n.ID, Eligibility: structs.NodeSchedulingIneligible,
-		WriteRequest: structs.WriteRequest{Region: "global", AuthToken: root.SecretID},
-	}, &structs.NodeEligibilityUpdateResponse{}))
-
 	applier := &rebalancerApplier{srv: s}
+	must.NoError(t, applier.StartDrain(n.ID, map[string]string{structs.DrainMetaRebalance: "true"}))
+	waitRebalanceDrainComplete(t, s, n.ID)
+
 	sink.take()
 	must.NoError(t, applier.MarkEligible(n.ID))
 	out, err := s.State().NodeByID(nil, n.ID)
@@ -699,8 +814,6 @@ func TestRebalancerApplier_MarkEligible(t *testing.T) {
 	must.Eq[any](t, "Node.UpdateEligibility", records[0]["operation"])
 	must.Eq[any](t, structs.RebalancerAccessorID, records[0]["accessor_id"])
 	must.Eq[any](t, "success", records[0]["result"])
-
-	must.NoError(t, applier.StartDrain(n.ID, map[string]string{structs.DrainMetaRebalance: "true"}))
 
 	// The Raft log holds no request with the secret.
 	var store raft.LogStore = s.raftInmem
@@ -736,7 +849,7 @@ func TestRebalancerApplier_MarkEligible(t *testing.T) {
 		must.NotEq(t, secret, wr.AuthToken, must.Sprintf("log %d", i))
 		must.Eq(t, "", wr.AuthToken, must.Sprintf("log %d", i))
 	}
-	must.Eq(t, 2, seen[structs.NodeUpdateEligibilityRequestType])
+	must.Eq(t, 1, seen[structs.NodeUpdateEligibilityRequestType])
 	must.Eq(t, 1, seen[structs.NodeUpdateDrainRequestType])
 }
 

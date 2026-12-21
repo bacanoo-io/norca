@@ -167,7 +167,7 @@ func TestServiceSched_Scale_DeploymentCompletesWithoutTheAdded(t *testing.T) {
 	must.NoError(t, err)
 	for raw := nodes.Next(); raw != nil; raw = nodes.Next() {
 		must.NoError(t, h.State.UpdateNodeEligibility(structs.MsgTypeTestSetup, h.NextIndex(), raw.(*structs.Node).ID,
-			structs.NodeSchedulingIneligible, 0, nil))
+			structs.NodeSchedulingIneligible, 0, nil, false))
 	}
 
 	_, err = h.State.ScaleJob(structs.MsgTypeTestSetup, h.NextIndex(), job.Namespace, job.ID, "web", 5, 0)

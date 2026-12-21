@@ -537,6 +537,48 @@ func TestFSM_UpdateNodeDrain_RebalancerRefusalIsWarning(t *testing.T) {
 	must.StrContains(t, logs.String(), "[ERROR] UpdateNodeDrain failed")
 }
 
+// TestFSM_UpdateNodeEligibility_RebalanceRestoreGuard checks that the FSM
+// applies a restore of the rebalancer only while the rule allows it on the
+// node as it is, logs a refusal as a warning, and does not check a request
+// without the mark.
+func TestFSM_UpdateNodeEligibility_RebalanceRestoreGuard(t *testing.T) {
+	ci.Parallel(t)
+	fsm := testFSM(t)
+	var logs bytes.Buffer
+	fsm.logger = hclog.New(&hclog.LoggerOptions{Output: &logs, Level: hclog.Trace})
+
+	node := mock.Node()
+	node.SchedulingEligibility = structs.NodeSchedulingIneligible
+	buf, err := structs.Encode(structs.NodeRegisterRequestType, structs.NodeRegisterRequest{Node: node})
+	must.NoError(t, err)
+	must.Nil(t, fsm.Apply(makeLog(buf)))
+
+	// A restore of a node whose last drain is not the rebalancer's.
+	buf, err = structs.Encode(structs.NodeUpdateEligibilityRequestType, structs.NodeUpdateEligibilityRequest{
+		NodeID: node.ID, Eligibility: structs.NodeSchedulingEligible, RebalanceRestore: true,
+	})
+	must.NoError(t, err)
+	resp := fsm.Apply(makeLog(buf))
+	respErr, ok := resp.(error)
+	must.True(t, ok)
+	must.ErrorIs(t, respErr, structs.ErrRebalanceDrainChanged)
+	must.StrContains(t, logs.String(), "[WARN]  UpdateNodeEligibility refused")
+	must.StrNotContains(t, logs.String(), "[ERROR]")
+	out, err := fsm.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeSchedulingIneligible, out.SchedulingEligibility)
+
+	// The same request of an operator applies.
+	buf, err = structs.Encode(structs.NodeUpdateEligibilityRequestType, structs.NodeUpdateEligibilityRequest{
+		NodeID: node.ID, Eligibility: structs.NodeSchedulingEligible,
+	})
+	must.NoError(t, err)
+	must.Nil(t, fsm.Apply(makeLog(buf)))
+	out, err = fsm.State().NodeByID(nil, node.ID)
+	must.NoError(t, err)
+	must.Eq(t, structs.NodeSchedulingEligible, out.SchedulingEligibility)
+}
+
 func TestFSM_UpdateNodeEligibility(t *testing.T) {
 	ci.Parallel(t)
 	require := require.New(t)

@@ -140,7 +140,7 @@ func (f *fakeApplier) MarkEligible(nodeID string) error {
 	defer f.mu.Unlock()
 	return f.h.store.UpdateNodeEligibility(structs.MsgTypeTestSetup, f.h.next(), nodeID,
 		structs.NodeSchedulingEligible, now.Unix(),
-		nodeEvent(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventEligible, now))
+		nodeEvent(structs.NodeEventSubsystemCluster, structs.NodeEligibilityEventEligible, now), true)
 }
 
 // published is one event of the fake Publish.
@@ -334,7 +334,7 @@ func (c *ctlHarness) setEligibility(name, eligibility string) {
 		msg = structs.NodeEligibilityEventEligible
 	}
 	must.NoError(c.t, c.store.UpdateNodeEligibility(structs.MsgTypeTestSetup, c.next(), uid(name), eligibility,
-		now.Unix(), nodeEvent(structs.NodeEventSubsystemCluster, msg, now)))
+		now.Unix(), nodeEvent(structs.NodeEventSubsystemCluster, msg, now), false))
 }
 
 // blockedEval stores a blocked evaluation of job created at.
@@ -697,6 +697,70 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 			must.Eq(t, []string{tc.reason}, skipOf(st, "n-1"))
 		})
 	}
+}
+
+// TestReconcile_OperatorWinsInThePassWindow checks the two windows between
+// the snapshot of a pass and its write, with the guards of the state store:
+// an operator who marks the completed node ineligible before the restore
+// applies keeps it ineligible, and one who marks a candidate ineligible
+// before the start applies keeps it from being drained, so that no later
+// restore can override that change either. Both are skips.
+func TestReconcile_OperatorWinsInThePassWindow(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("ineligible before the restore applies", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.advance(time.Minute)
+		c.applier.during = map[string]func(){"MarkEligible": func() {
+			c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+		}}
+
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+		must.Eq(t, structs.NodeSchedulingIneligible, c.node("n-1").SchedulingEligibility)
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+		must.Eq(t, "", st.LastError)
+		must.Eq(t, []string{reasonRestoreChanged}, skipOf(st, "n-1"))
+
+		// The next pass reads the operator's change.
+		c.applier.during = nil
+		c.advance(time.Minute)
+		st = c.pass()
+		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+		must.Eq(t, []string{reasonRestoreOperator}, skipOf(st, "n-1"))
+	})
+
+	t.Run("ineligible before the start applies", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.applier.during = map[string]func(){"StartDrain": func() {
+			c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+		}}
+		c.start()
+
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		n := c.node("n-1")
+		must.Nil(t, n.DrainStrategy)
+		must.Nil(t, n.LastDrain)
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceStarted))
+		must.Eq(t, "", st.LastError)
+		must.Eq(t, []string{reasonStartChanged}, skipOf(st, "n-1"))
+
+		c.applier.during = nil
+		c.advance(time.Hour)
+		c.pass()
+		must.SliceEmpty(t, c.applier.CallsOf("MarkEligible"))
+		must.Eq(t, structs.NodeSchedulingIneligible, c.node("n-1").SchedulingEligibility)
+	})
 }
 
 func TestReconcile_IgnoresForeignDrains(t *testing.T) {
@@ -1118,6 +1182,26 @@ func TestReconcile_DrainChangedIsSkip(t *testing.T) {
 		must.SliceEmpty(t, st.Drains, must.Sprint("the drain is no longer the rebalancer's running drain"))
 		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
 		must.Eq(t, []string{reasonCancelChanged}, skipsOf(c, "a-1"))
+	})
+
+	t.Run("restore", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "a", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+		c.advance(10 * time.Minute)
+		c.completeDrain("a-1")
+		c.advance(time.Minute)
+
+		c.applier.fail = map[string]error{"MarkEligible": changed}
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+		must.Eq(t, "", st.LastError)
+		must.Eq(t, []string{reasonRestoreChanged}, skipOf(st, "a-1"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+		must.Eq(t, []string{reasonRestoreChanged}, skipsOf(c, "a-1"))
 	})
 }
 
