@@ -54,6 +54,10 @@ Usage: norca operator api [options] <path>
   behavior. Instead Norca's operator api command is optimized for common Norca
   HTTP API operations.
 
+  The body of the response is written to stdout, whatever its status. The
+  command exits with 1 when the request fails or the status of the response is
+  400 or above, and names that status on stderr.
+
 General Options:
 
   ` + generalOptionsUsage(usageOptsDefault) + `
@@ -265,6 +269,13 @@ func (c *OperatorAPICommand) Run(args []string) int {
 		}
 	}
 
+	// An error status may come without a body, so it is named here; the
+	// status line of -verbose tells it already.
+	failed := resp.StatusCode >= http.StatusBadRequest
+	if failed && !c.verboseFlag {
+		c.Ui.Error("Unexpected response code: " + resp.Status)
+	}
+
 	n, err := io.Copy(os.Stdout, resp.Body)
 	if err != nil {
 		c.Ui.Error(fmt.Sprintf("Error reading response after %d bytes: %v", n, err))
@@ -280,6 +291,9 @@ func (c *OperatorAPICommand) Run(args []string) int {
 		}
 	}
 
+	if failed {
+		return 1
+	}
 	return 0
 }
 

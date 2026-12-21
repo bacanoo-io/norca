@@ -2,6 +2,8 @@
 
 BREAKING CHANGES:
 
+* cli: `norca operator api` exits with 1 when the status of the response is 400 or above, and names the status on standard error (`Unexpected response code: 404 Not Found`); with `-verbose` the status line of the response tells it. The body still goes to standard output. Before, it exited with 0 for every status and printed nothing for an error without a body, such as the 404 of a path the API does not have.
+
 * client: A Linux client that runs as root outside dev mode no longer starts when it cannot set up the cgroups in which it runs tasks. It tries for up to 10 seconds, then exits with `client cannot run tasks without its cgroups` and the path, step and cause of the failure. Before, it logged a warning and ran tasks without cpuset management.
 
 * client: The disk a node offers to allocations (`NodeResources.Disk.DiskMB`) is the size of the volume of the alloc dir, and `reserved.disk` is taken from it once. Before, it was the space that was free when the client started, which already lacked the data of the allocations on the node. Nodes with running allocations now offer more disk.

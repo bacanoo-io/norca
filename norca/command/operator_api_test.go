@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -248,5 +249,64 @@ func TestOperatorAPICommand_ContentLength(t *testing.T) {
 		require.Equal(t, len(input), l)
 	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for request")
+	}
+}
+
+// TestOperatorAPICommand_ErrorStatus asserts that a response with an error
+// status ends the command with 1 and names the status on standard error, also
+// when the response has no body, and that the body still goes to standard
+// output. With -verbose the status line is there already.
+//
+// Don't run it in parallel as it modifies os.Stdout.
+func TestOperatorAPICommand_ErrorStatus(t *testing.T) {
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		args     []string
+		wantCode int
+		wantErr  string // the whole standard error, when set
+		contains string // a part of the standard error
+	}{
+		{name: "ok", status: 200, body: "[]", wantCode: 0},
+		{name: "no content", status: 204, wantCode: 0},
+		{name: "not found without a body", status: 404, wantCode: 1, wantErr: "Unexpected response code: 404 Not Found\n"},
+		{name: "not found with a body", status: 404, body: "job not found", wantCode: 1, wantErr: "Unexpected response code: 404 Not Found\n"},
+		{name: "forbidden", status: 403, body: "Permission denied", wantCode: 1, wantErr: "Unexpected response code: 403 Forbidden\n"},
+		{name: "server error", status: 500, body: "No cluster leader", wantCode: 1, wantErr: "Unexpected response code: 500 Internal Server Error\n"},
+		{name: "verbose", status: 404, body: "job not found", args: []string{"-verbose"}, wantCode: 1, contains: "< HTTP/1.1 404 Not Found\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer ts.Close()
+
+			// The command copies the body to os.Stdout, not to the Ui.
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			must.NoError(t, err)
+			defer stdout.Close()
+			orig := os.Stdout
+			os.Stdout = stdout
+			defer func() { os.Stdout = orig }()
+
+			var errOut bytes.Buffer
+			ui := &cli.BasicUi{ErrorWriter: &errOut, Writer: &errOut}
+			cmd := &OperatorAPICommand{Meta: Meta{Ui: ui}}
+			code := cmd.Run(append(tc.args, "-address="+ts.URL, "-X", "GET", "/v1/job/x"))
+
+			must.Eq(t, tc.wantCode, code)
+			body, err := os.ReadFile(stdout.Name())
+			must.NoError(t, err)
+			must.Eq(t, tc.body, string(body))
+			if tc.contains != "" {
+				must.StrContains(t, errOut.String(), tc.contains)
+				must.StrNotContains(t, errOut.String(), "Unexpected response code")
+			} else {
+				must.Eq(t, tc.wantErr, errOut.String())
+			}
+		})
 	}
 }
