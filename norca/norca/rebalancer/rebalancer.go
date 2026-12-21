@@ -29,7 +29,7 @@ const maxStatusSkips = 1000
 const (
 	reasonMaxConcurrent       = "max_concurrent_drains reached"
 	reasonRestoreOperator     = "not restored: the eligibility of the node changed since its rebalance drain started"
-	reasonRestoreNoCompletion = "not restored: the node events no longer show the completion of its rebalance drain"
+	reasonRestoreNoCompletion = "not restored: the node events no longer cover its rebalance drain from its start to its completion"
 	reasonDryRunRestore       = "not restored in dry_run"
 	reasonDryRunCancel        = "not canceled in dry_run: "
 )
@@ -93,8 +93,9 @@ type Status struct {
 	// Skips are the units and nodes the pass made no plan or write for,
 	// in the order of the pass: the restores, the units of the view, the
 	// skips of the planner by unit, then the plans over
-	// max_concurrent_drains. At most maxStatusSkips; SkipsDropped counts
-	// the rest.
+	// max_concurrent_drains. A skip of a node carries the datacenter of
+	// the node, with the region scope too. At most maxStatusSkips;
+	// SkipsDropped counts the rest.
 	Skips        []Skip
 	SkipsDropped int
 
@@ -295,6 +296,7 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, done chan<
 		snap, err := r.deps.Snapshot()
 		if err != nil {
 			r.logger.Error("failed to take a state snapshot", "error", err)
+			r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
 			continue
 		}
 		if _, err := r.Reconcile(ctx, snap); err != nil && ctx.Err() == nil {
@@ -303,10 +305,21 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, done chan<
 	}
 }
 
+// setError records an error of the loop outside a pass in the status.
+func (r *Rebalancer) setError(err error) {
+	r.l.Lock()
+	defer r.l.Unlock()
+	if r.status == nil {
+		r.status = &Status{Enabled: r.cfg.Enabled, DryRun: r.cfg.DryRun, Scope: r.cfg.Scope}
+	}
+	r.status.LastError = err.Error()
+}
+
 // Reconcile runs one pass over s, in the order of the drain life cycle:
 // supervise the rebalance drains, restore the nodes whose drain completed,
 // then measure, plan and start drains. It never runs two passes at once,
-// and it makes no write once ctx is canceled: it returns ctx.Err() then.
+// and it makes no write once ctx is canceled: it returns nil and ctx.Err()
+// then, publishes nothing more and keeps the status of the last pass.
 // Errors of single writes do not stop the pass; they are returned joined.
 // s should be a state snapshot (see Deps.Snapshot).
 func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, error) {
@@ -323,6 +336,9 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 
 	p := &pass{r: r, ctx: ctx, s: s, cfg: cfg, now: r.deps.Now()}
 	err := p.run()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
 
 	if p.complete {
 		r.publishSkips(p, epoch)
@@ -375,6 +391,16 @@ func ownDrain(n *structs.Node) bool {
 		n.LastDrain.Meta[structs.DrainMetaRebalance] == "true"
 }
 
+// cooldownEnd returns the end of the cooldown of n after its last drain,
+// measured from the start of that drain, and whether that drain is the
+// rebalancer's. Only a drain of the rebalancer starts a cooldown.
+func cooldownEnd(n *structs.Node, cooldown time.Duration) (time.Time, bool) {
+	if !ownDrain(n) {
+		return time.Time{}, false
+	}
+	return n.LastDrain.StartedAt.Add(cooldown), true
+}
+
 // pass is the work of one Reconcile.
 type pass struct {
 	r   *Rebalancer
@@ -425,8 +451,11 @@ func (p *pass) run() error {
 	if err := p.restore(); err != nil {
 		return err
 	}
-	p.skips = append(p.skips, v.Skips...)
+	p.skip(v.Skips...)
 	if err := p.planAndStart(); err != nil {
+		return err
+	}
+	if err := p.ctx.Err(); err != nil {
 		return err
 	}
 	p.complete = true
@@ -449,7 +478,8 @@ func (p *pass) supervise() error {
 			continue
 		}
 		if p.cfg.DryRun {
-			p.skips = append(p.skips, nodeSkip(n, reasonDryRunCancel+reason))
+			p.r.logger.Info("dry run: would cancel a rebalance drain", "node_id", n.ID, "reason", reason)
+			p.skip(nodeSkip(n, reasonDryRunCancel+reason))
 			p.drains = append(p.drains, drainStatus(n))
 			continue
 		}
@@ -539,11 +569,12 @@ func (p *pass) restore() error {
 			continue
 		}
 		if reason := restoreBlock(n); reason != "" {
-			p.skips = append(p.skips, nodeSkip(n, reason))
+			p.skip(nodeSkip(n, reason))
 			continue
 		}
 		if p.cfg.DryRun {
-			p.skips = append(p.skips, nodeSkip(n, reasonDryRunRestore))
+			p.r.logger.Info("dry run: would make a rebalanced node eligible again", "node_id", n.ID)
+			p.skip(nodeSkip(n, reasonDryRunRestore))
 			continue
 		}
 
@@ -565,12 +596,15 @@ func (p *pass) restore() error {
 
 // restoreBlock returns why the node of a completed rebalance drain is not
 // made eligible, "" when it is: the node events since the drain started
-// must hold its completion and no change of eligibility. LastDrain.StartedAt
-// is truncated to the second, so a change in the second the drain started
-// blocks the restore too.
+// must hold its start, its completion and no change of eligibility. The
+// node keeps only its last events and drops the oldest first, so while the
+// start of the drain is kept, every later event is kept too: an operator's
+// change of eligibility during the drain cannot be dropped while the
+// completion stays. LastDrain.StartedAt is truncated to the second, so a
+// change in the second the drain started blocks the restore too.
 func restoreBlock(n *structs.Node) string {
 	started := n.LastDrain.StartedAt
-	completed := false
+	set, completed := false, false
 	for _, e := range n.Events {
 		if e == nil || e.Timestamp.Before(started) {
 			continue
@@ -579,11 +613,13 @@ func restoreBlock(n *structs.Node) string {
 		case e.Subsystem == structs.NodeEventSubsystemCluster &&
 			(e.Message == structs.NodeEligibilityEventEligible || e.Message == structs.NodeEligibilityEventIneligible):
 			return reasonRestoreOperator
+		case e.Subsystem == structs.NodeEventSubsystemDrain && e.Message == drainer.NodeDrainEventDrainSet:
+			set = true
 		case e.Subsystem == structs.NodeEventSubsystemDrain && e.Message == drainer.NodeDrainEventComplete:
 			completed = true
 		}
 	}
-	if !completed {
+	if !set || !completed {
 		return reasonRestoreNoCompletion
 	}
 	return ""
@@ -605,11 +641,16 @@ func (p *pass) planAndStart() error {
 	planner := &Planner{Config: p.cfg}
 	for _, u := range p.view.Units {
 		plan, skips := planner.Plan(u)
-		p.skips = append(p.skips, skips...)
+		p.skip(skips...)
 		if plan == nil {
 			continue
 		}
 		p.plans = append(p.plans, plan)
+		if p.cfg.DryRun {
+			p.r.logger.Info("dry run: planned a rebalance drain", "node_id", plan.NodeID, "reason", planReason(plan))
+		} else {
+			p.r.logger.Debug("planned a rebalance drain", "node_id", plan.NodeID, "reason", planReason(plan))
+		}
 		p.publish(structs.TypeRebalancePlanned, p.planEvent(plan))
 	}
 	slices.SortFunc(p.plans, func(a, b *Plan) int {
@@ -624,12 +665,13 @@ func (p *pass) planAndStart() error {
 	draining, started := p.view.Draining-p.canceled, 0
 	for _, plan := range p.plans {
 		if draining+started >= p.cfg.MaxConcurrentDrains {
-			p.skips = append(p.skips, Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonMaxConcurrent})
+			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonMaxConcurrent})
 			continue
 		}
 		if p.cfg.DryRun {
 			// The plan would start: it takes its slot.
 			started++
+			p.r.logger.Info("dry run: would start a rebalance drain", "node_id", plan.NodeID, "reason", planReason(plan))
 			continue
 		}
 
@@ -637,11 +679,14 @@ func (p *pass) planAndStart() error {
 			return err
 		}
 		meta := startMeta(plan)
-		if err := p.r.deps.Applier.StartDrain(plan.NodeID, meta); err != nil {
+		err := p.r.deps.Applier.StartDrain(plan.NodeID, meta)
+		// A failed start keeps its slot: an ambiguous error of Raft or the
+		// RPC may still have started the drain.
+		started++
+		if err != nil {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
 			continue
 		}
-		started++
 		p.started[plan.NodeID] = true
 		metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
 		p.r.logger.Info("started a rebalance drain", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason])
@@ -696,9 +741,10 @@ func (p *pass) planEvent(plan *Plan) *structs.RebalanceEvent {
 	return ev
 }
 
-// publish publishes an event when Deps.Publish is set.
+// publish publishes an event when Deps.Publish is set. A canceled pass
+// publishes nothing.
 func (p *pass) publish(eventType string, ev *structs.RebalanceEvent) {
-	if p.r.deps.Publish != nil {
+	if p.r.deps.Publish != nil && p.ctx.Err() == nil {
 		p.r.deps.Publish(eventType, ev)
 	}
 }
@@ -733,20 +779,28 @@ func (p *pass) cooldowns() []Cooldown {
 	}
 	var out []Cooldown
 	for _, n := range p.view.Nodes {
-		var until time.Time
-		switch {
-		case p.started[n.ID]:
-			until = p.now.Add(p.cfg.NodeCooldown)
-		case ownDrain(n):
-			until = n.LastDrain.StartedAt.Add(p.cfg.NodeCooldown)
-		default:
-			continue
+		until, own := cooldownEnd(n, p.cfg.NodeCooldown)
+		if p.started[n.ID] {
+			until, own = p.now.Add(p.cfg.NodeCooldown), true
 		}
-		if p.now.Before(until) {
+		if own && p.now.Before(until) {
 			out = append(out, Cooldown{NodeID: n.ID, Until: until})
 		}
 	}
 	return out
+}
+
+// skip adds skips to the pass. A skip of a node gets the datacenter of the
+// node, so that a skip of the planner or of max_concurrent_drains names the
+// node's datacenter with the region scope too, as every event of a node
+// does.
+func (p *pass) skip(skips ...Skip) {
+	for _, s := range skips {
+		if n := p.nodes[s.NodeID]; s.NodeID != "" && n != nil {
+			s.Datacenter = n.Datacenter
+		}
+		p.skips = append(p.skips, s)
+	}
 }
 
 // nodeSkip returns a skip of the node n.

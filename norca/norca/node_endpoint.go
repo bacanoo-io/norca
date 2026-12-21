@@ -23,6 +23,7 @@ import (
 
 	"github.com/bacanoo-io/norca/norca/acl"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
+	"github.com/bacanoo-io/norca/norca/norca/drainer"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/state/paginator"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -38,7 +39,7 @@ const (
 	maxParallelRequestsPerDerive = 16
 
 	// NodeDrainEvents are the various drain messages
-	NodeDrainEventDrainSet      = "Node drain strategy set"
+	NodeDrainEventDrainSet      = drainer.NodeDrainEventDrainSet
 	NodeDrainEventDrainDisabled = "Node drain disabled"
 	NodeDrainEventDrainUpdated  = "Node drain strategy updated"
 

@@ -4,11 +4,14 @@
 package rebalancer
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -58,6 +61,10 @@ type fakeApplier struct {
 	mu    sync.Mutex
 	calls []applierCall
 
+	// fail maps a method to the error it returns, after recording the
+	// call and without writing.
+	fail map[string]error
+
 	// block, when set, makes the first StartDrain signal entered and wait
 	// for release before it records the call. Nothing is written then.
 	block    bool
@@ -66,10 +73,12 @@ type fakeApplier struct {
 	blockOne sync.Once
 }
 
-func (f *fakeApplier) record(method, nodeID string, meta map[string]string) {
+// record records a call and returns the error the call is to fail with.
+func (f *fakeApplier) record(method, nodeID string, meta map[string]string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, applierCall{Method: method, NodeID: nodeID, Meta: maps.Clone(meta)})
+	return f.fail[method]
 }
 
 func (f *fakeApplier) Calls() []applierCall {
@@ -89,21 +98,24 @@ func (f *fakeApplier) StartDrain(nodeID string, meta map[string]string) error {
 			close(f.entered)
 			<-f.release
 		})
-		f.record("StartDrain", nodeID, meta)
-		return nil
+		return f.record("StartDrain", nodeID, meta)
 	}
-	f.record("StartDrain", nodeID, meta)
+	if err := f.record("StartDrain", nodeID, meta); err != nil {
+		return err
+	}
 	now := f.clock.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, f.h.next(), nodeID,
 		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: 0, IgnoreSystemJobs: true}, StartedAt: now},
-		false, now.Unix(), nodeEvent(structs.NodeEventSubsystemDrain, "Node drain strategy set", now),
+		false, now.Unix(), nodeEvent(structs.NodeEventSubsystemDrain, drainer.NodeDrainEventDrainSet, now),
 		meta, structs.RebalancerAccessorID)
 }
 
 func (f *fakeApplier) CancelDrain(nodeID string, meta map[string]string) error {
-	f.record("CancelDrain", nodeID, meta)
+	if err := f.record("CancelDrain", nodeID, meta); err != nil {
+		return err
+	}
 	now := f.clock.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -112,7 +124,9 @@ func (f *fakeApplier) CancelDrain(nodeID string, meta map[string]string) error {
 }
 
 func (f *fakeApplier) MarkEligible(nodeID string) error {
-	f.record("MarkEligible", nodeID, nil)
+	if err := f.record("MarkEligible", nodeID, nil); err != nil {
+		return err
+	}
 	now := f.clock.Now()
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -178,7 +192,26 @@ type ctlHarness struct {
 	clock   *testClock
 	applier *fakeApplier
 	pub     *fakePublisher
+	logs    *syncBuffer
 	r       *Rebalancer
+}
+
+// syncBuffer is a log output tests read while a loop may write.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func newCtlHarness(t *testing.T) *ctlHarness {
@@ -190,13 +223,15 @@ func newCtlHarness(t *testing.T) *ctlHarness {
 		clock:       clock,
 		applier:     &fakeApplier{h: h, clock: clock},
 		pub:         &fakePublisher{},
+		logs:        &syncBuffer{},
 	}
 }
 
 // start builds the controller from the configuration of the harness.
 func (c *ctlHarness) start() *Rebalancer {
 	c.t.Helper()
-	r, err := New(hclog.NewNullLogger(), c.cfg, &Deps{
+	logger := hclog.New(&hclog.LoggerOptions{Output: c.logs, Level: hclog.Info})
+	r, err := New(logger, c.cfg, &Deps{
 		Snapshot: func() (StateReader, error) { return c.store.Snapshot() },
 		Applier:  c.applier,
 		Publish:  c.pub.Publish,
@@ -260,7 +295,7 @@ func (c *ctlHarness) operatorDrain(name, accessor string, meta map[string]string
 	now := c.clock.Now()
 	must.NoError(c.t, c.store.UpdateNodeDrain(structs.MsgTypeTestSetup, c.next(), uid(name),
 		&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}, StartedAt: now}, false, now.Unix(),
-		nodeEvent(structs.NodeEventSubsystemDrain, "Node drain strategy set", now), meta, accessor))
+		nodeEvent(structs.NodeEventSubsystemDrain, drainer.NodeDrainEventDrainSet, now), meta, accessor))
 }
 
 // completeDrain completes the drain of the node named name as the drainer
@@ -342,6 +377,8 @@ func TestReconcile_DryRunWritesNothing(t *testing.T) {
 	must.Eq(t, uid("n-1"), st.Plans[0].NodeID)
 	must.Eq(t, st.Plans, c.r.Status().Plans)
 	must.True(t, st.DryRun)
+	must.StrContains(t, c.logs.String(), "dry run: planned a rebalance drain")
+	must.StrContains(t, c.logs.String(), "dry run: would start a rebalance drain")
 }
 
 var fragmentationMeta = regexp.MustCompile(`^\d\.\d{3}->\d\.\d{3}$`)
@@ -596,6 +633,33 @@ func TestReconcile_RestoreRespectsOperator(t *testing.T) {
 			},
 			reason: reasonRestoreNoCompletion,
 		},
+		{
+			// The ineligible event of the operator is older than the
+			// completion, so nine later events prune it first and leave
+			// the completion: the start of the drain is gone too.
+			name: "operator event pushed out before the completion",
+			mutate: func(c *ctlHarness) {
+				c.advance(time.Minute)
+				c.setEligibility("n-1", structs.NodeSchedulingIneligible)
+				c.advance(time.Minute)
+				c.completeDrain("n-1")
+				c.advance(time.Minute)
+				events := make([]*structs.NodeEvent, 0, 9)
+				for range 9 {
+					events = append(events, nodeEvent(structs.NodeEventSubsystemDriver, "driver healthy", c.clock.Now()))
+				}
+				must.NoError(c.t, c.store.UpsertNodeEvents(structs.MsgTypeTestSetup, c.next(),
+					map[string][]*structs.NodeEvent{uid("n-1"): events}))
+				n := c.node("n-1")
+				must.True(c.t, slices.ContainsFunc(n.Events, func(e *structs.NodeEvent) bool {
+					return e.Message == drainer.NodeDrainEventComplete
+				}), must.Sprint("the completion is still there"))
+				must.False(c.t, slices.ContainsFunc(n.Events, func(e *structs.NodeEvent) bool {
+					return e.Message == structs.NodeEligibilityEventIneligible
+				}), must.Sprint("the operator's event is gone"))
+			},
+			reason: reasonRestoreNoCompletion,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -670,15 +734,7 @@ func TestReconcile_ContextCancelledBeforeWrite(t *testing.T) {
 
 func TestReconcile_Metrics(t *testing.T) {
 	// Not parallel: the test replaces the global metrics sink.
-	sink := metrics.NewInmemSink(time.Minute, time.Hour)
-	cfg := metrics.DefaultConfig("norca")
-	cfg.EnableHostname = false
-	cfg.EnableRuntimeMetrics = false
-	_, err := metrics.NewGlobal(cfg, sink)
-	must.NoError(t, err)
-	t.Cleanup(func() {
-		_, _ = metrics.NewGlobal(cfg, &metrics.BlackholeSink{})
-	})
+	sink := inmemGlobalMetrics(t)
 
 	c := newCtlHarness(t)
 	c.fragmentedUnit("default", "dc1", "n", 1000)
@@ -902,4 +958,266 @@ func TestRebalancer_StatusIsCopy(t *testing.T) {
 // waitUntil polls cond for up to 10 seconds.
 func waitUntil(cond func() bool) *wait.Constraint {
 	return wait.InitialSuccess(wait.BoolFunc(cond), wait.Timeout(10*time.Second), wait.Gap(5*time.Millisecond))
+}
+
+// inmemGlobalMetrics makes an in-memory sink with the service name norca
+// the global go-metrics sink for the test. go-metrics has no setter of its
+// global, so the cleanup makes a forwarder to the saved global the global
+// again: a Metrics without service name or hostname passes every key on
+// unchanged. A test that calls it must not be parallel.
+func inmemGlobalMetrics(t *testing.T) *metrics.InmemSink {
+	t.Helper()
+	prev := metrics.Default()
+	sink := metrics.NewInmemSink(time.Minute, time.Hour)
+	cfg := metrics.DefaultConfig("norca")
+	cfg.EnableHostname = false
+	cfg.EnableRuntimeMetrics = false
+	_, err := metrics.NewGlobal(cfg, sink)
+	must.NoError(t, err)
+	t.Cleanup(func() {
+		fwd := metrics.DefaultConfig("")
+		fwd.EnableHostname = false
+		fwd.EnableRuntimeMetrics = false
+		_, err := metrics.NewGlobal(fwd, prev)
+		must.NoError(t, err)
+	})
+	return sink
+}
+
+func TestReconcile_CancelledPassKeepsStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.DryRun = true
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+	before := c.pass()
+	c.pub.Reset()
+
+	// A pass that has nothing to write runs to its end, and is still
+	// cancelled: it publishes nothing and keeps the status.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.advance(time.Minute)
+	n := c.node("n-1").Copy()
+	n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+	must.NoError(t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+
+	st, err := c.r.Reconcile(ctx, snap)
+	must.ErrorIs(t, err, context.Canceled)
+	must.Nil(t, st)
+	must.SliceEmpty(t, c.pub.All())
+	must.Eq(t, before.LastPass, c.r.Status().LastPass)
+	must.Eq(t, before.Skips, c.r.Status().Skips)
+
+	// The skip memory is unchanged too: the next pass publishes the new skip.
+	c.pass()
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceSkipped))
+}
+
+func TestReconcile_FailedStartKeepsSlot(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "a", 1000)
+	c.fragmentedUnit("default", "dc2", "b", 1200)
+	c.applier.fail = map[string]error{"StartDrain": errors.New("raft apply timed out")}
+	c.start()
+
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	st, err := c.r.Reconcile(context.Background(), snap)
+
+	must.ErrorContains(t, err, "raft apply timed out")
+	must.Eq(t, []applierCall{{Method: "StartDrain", NodeID: uid("b-1"), Meta: c.applier.Calls()[0].Meta}}, c.applier.Calls())
+	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"), must.Sprint("the failed start may have applied: it keeps its slot"))
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceStarted))
+	must.Eq(t, "rebalancer: starting the drain of node "+uid("b-1")+": raft apply timed out", c.r.Status().LastError)
+}
+
+func TestReconcile_WriteErrorPassGoesOn(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.MaxConcurrentDrains = 2
+	c.fragmentedUnit("default", "dc1", "a", 1000)
+	c.start()
+	c.pass()
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+
+	c.fragmentedUnit("default", "dc2", "b", 1000)
+	c.applier.fail = map[string]error{"CancelDrain": errors.New("no leader")}
+	c.advance(2 * time.Hour)
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	st, err := c.r.Reconcile(context.Background(), snap)
+
+	must.ErrorContains(t, err, "no leader")
+	must.Len(t, 1, c.applier.CallsOf("CancelDrain"))
+	starts := c.applier.CallsOf("StartDrain")
+	must.Len(t, 2, starts)
+	must.Eq(t, uid("b-1"), starts[1].NodeID, must.Sprint("the pass goes on after the failed cancel"))
+	must.Eq(t, "rebalancer: canceling the drain of node "+uid("a-1")+": no leader", st.LastError)
+	must.Eq(t, st.LastError, c.r.Status().LastError)
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+	must.Len(t, 2, st.Drains, must.Sprint("the drain that was not canceled still runs"))
+}
+
+func TestReconcile_ReloadIntoDryRun(t *testing.T) {
+	ci.Parallel(t)
+
+	setup := func(t *testing.T) *ctlHarness {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		must.Len(t, 1, c.applier.Calls())
+		dry := c.cfg.Copy()
+		dry.DryRun = true
+		c.r.SetConfig(dry)
+		return c
+	}
+
+	t.Run("past the timeout", func(t *testing.T) {
+		c := setup(t)
+		c.advance(2 * time.Hour)
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.Calls())
+		must.Eq(t, []string{"not canceled in dry_run: drain_timeout 1h0m0s exceeded"}, skipOf(st, "n-1"))
+		must.Len(t, 1, st.Drains)
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceCanceled))
+		must.NotNil(t, c.node("n-1").DrainStrategy)
+		must.StrContains(t, c.logs.String(), "dry run: would cancel a rebalance drain")
+	})
+
+	t.Run("after completion", func(t *testing.T) {
+		c := setup(t)
+		c.advance(10 * time.Minute)
+		c.completeDrain("n-1")
+		c.advance(time.Minute)
+		st := c.pass()
+
+		must.Len(t, 1, c.applier.Calls())
+		must.Eq(t, []string{reasonDryRunRestore}, skipOf(st, "n-1"))
+		must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceRestored))
+		must.Eq(t, structs.NodeSchedulingIneligible, c.node("n-1").SchedulingEligibility)
+		must.StrContains(t, c.logs.String(), "dry run: would make a rebalanced node eligible again")
+	})
+}
+
+func TestReconcile_BlockedEvalOfSystemJobs(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, jobType := range []string{structs.JobTypeSystem, structs.JobTypeSysBatch} {
+		t.Run(jobType, func(t *testing.T) {
+			c := newCtlHarness(t)
+			c.fragmentedUnit("default", "dc1", "n", 1000)
+			c.start()
+			c.pass()
+			must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+
+			job := c.addJob("sys", func(j *structs.Job) { j.Type = jobType })
+			c.addAlloc("n-sys", "n-1", job, allocRes(10, 10))
+			c.advance(time.Minute)
+			c.blockedEval(job, c.clock.Now())
+			c.advance(time.Minute)
+			st := c.pass()
+
+			must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+			must.Len(t, 1, st.Drains)
+		})
+	}
+}
+
+func TestRebalancer_SetConfigResetsSkips(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Enabled = true
+	c.cfg.Interval = time.Hour
+	c.cfg.DryRun = true
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	r := c.start()
+	r.SetLeader(true)
+
+	skipped := func() int {
+		n := len(c.pub.Of(structs.TypeRebalanceSkipped))
+		c.pub.Reset()
+		return n
+	}
+
+	st := c.pass()
+	must.Eq(t, len(st.Skips), skipped())
+	c.pass()
+	must.Eq(t, 0, skipped())
+
+	// The same configuration does not restart the loop.
+	r.SetConfig(c.cfg.Copy())
+	c.pass()
+	must.Eq(t, 0, skipped())
+
+	// Another one restarts it, and the first pass publishes every skip.
+	changed := c.cfg.Copy()
+	changed.Interval = 2 * time.Hour
+	r.SetConfig(changed)
+	st = c.pass()
+	must.Eq(t, len(st.Skips), skipped())
+}
+
+func TestReconcile_RegionScopeEventDatacenter(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.Scope = ScopeRegion
+	c.fragmentedUnit("default", "dc2", "a", 1000)
+	c.fragmentedUnit("web", "dc3", "b", 1200)
+	c.start()
+
+	st := c.pass()
+
+	must.Len(t, 2, st.Plans)
+	must.Eq(t, []string{reasonMaxConcurrent}, skipOf(st, "a-1"))
+	var withNode int
+	for _, e := range c.pub.All() {
+		if e.Event.NodeID == "" {
+			continue
+		}
+		withNode++
+		want := "dc2"
+		if strings.HasPrefix(e.Event.NodeName, "b-") {
+			want = "dc3"
+		}
+		must.Eq(t, want, e.Event.Datacenter, must.Sprintf("%s of %s", e.Type, e.Event.NodeName))
+		must.Eq(t, []string{e.Event.NodePool, want}, e.Event.EventFilterKeys())
+	}
+	must.Greater(t, 4, withNode)
+	for _, s := range st.Skips {
+		if s.NodeID != "" {
+			must.NotEq(t, "*", s.Datacenter, must.Sprintf("skip %s", s.Reason))
+		}
+	}
+}
+
+func TestRebalancer_SnapshotErrorInStatus(t *testing.T) {
+	ci.Parallel(t)
+
+	h := newViewHarness(t)
+	cfg := DefaultConfig()
+	cfg.Enabled = true
+	cfg.Interval = 10 * time.Millisecond
+	r, err := New(hclog.NewNullLogger(), cfg, &Deps{
+		Snapshot: func() (StateReader, error) { return nil, errors.New("no state") },
+		Applier:  &fakeApplier{h: h, clock: &testClock{now: viewNow}},
+	})
+	must.NoError(t, err)
+	r.SetLeader(true)
+	t.Cleanup(func() { r.SetLeader(false) })
+
+	must.Wait(t, waitUntil(func() bool { return r.Status() != nil }))
+	st := r.Status()
+	must.Eq(t, "rebalancer: taking a state snapshot: no state", st.LastError)
+	must.True(t, st.Enabled)
 }
