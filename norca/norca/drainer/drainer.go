@@ -11,7 +11,6 @@ import (
 
 	log "github.com/hashicorp/go-hclog"
 
-	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/uuid"
 	"github.com/bacanoo-io/norca/norca/norca/state"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
@@ -307,6 +306,7 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 
 	// For each node, check if it is now done
 	n.l.RLock()
+	store := n.state
 	for node := range nodes {
 		draining, ok := n.nodes[node]
 		if !ok {
@@ -338,7 +338,7 @@ func (n *NodeDrainer) handleMigratedAllocs(allocs []*structs.Allocation) {
 	// Stop any running system jobs on otherwise done nodes
 	if len(remainingAllocs) > 0 {
 		future := structs.NewBatchFuture()
-		n.drainAllocs(future, remainingAllocs)
+		n.drainAllocs(future, store, remainingAllocs)
 		if err := future.Wait(); err != nil {
 			n.logger.Error("failed to drain remaining allocs from done nodes", "num_allocs", len(remainingAllocs), "error", err)
 		}
@@ -380,8 +380,9 @@ func (n *NodeDrainer) batchDrainAllocs(allocs []*structs.Allocation) (uint64, er
 			n.batcher.updateTimer = nil
 			n.batcher.Unlock()
 
-			// Perform the batch update
-			n.drainAllocs(future, updates)
+			// Perform the batch update. No caller of batchDrainAllocs holds
+			// n.l while it waits for the batch.
+			n.drainAllocs(future, n.stateStore(), updates)
 		})
 	}
 	n.batcher.Unlock()
@@ -393,17 +394,31 @@ func (n *NodeDrainer) batchDrainAllocs(allocs []*structs.Allocation) (uint64, er
 	return future.Index(), nil
 }
 
+// stateStore returns the store flush set. The caller must not hold n.l.
+func (n *NodeDrainer) stateStore() *state.StateStore {
+	n.l.RLock()
+	defer n.l.RUnlock()
+	return n.state
+}
+
 // drainAllocs is a non batch, marking of the desired transition to migrate for
 // the set of allocations. It will also create the necessary evaluations for the
-// affected jobs.
-func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, allocs []*structs.Allocation) {
+// affected jobs. store is read for the placement hint of a rebalance drain; a
+// nil store only drops the hint.
+func (n *NodeDrainer) drainAllocs(future *structs.BatchFuture, store *state.StateStore, allocs []*structs.Allocation) {
+	if store == nil {
+		n.logger.Debug("no state store, migrating without placement hints", "num_allocs", len(allocs))
+	}
+
 	// Compute the effected jobs and make the transition map
 	jobs := make(map[structs.NamespacedID]*structs.Allocation, 4)
 	transitions := make(map[string]*structs.DesiredTransition, len(allocs))
+	lookups := &hintLookups{
+		nodes: make(map[string]*structs.Node),
+		jobs:  make(map[structs.NamespacedID]*structs.Job),
+	}
 	for _, alloc := range allocs {
-		transitions[alloc.ID] = &structs.DesiredTransition{
-			Migrate: pointer.Of(true),
-		}
+		transitions[alloc.ID] = n.allocTransition(store, lookups, alloc)
 		jobs[alloc.JobNamespacedID()] = alloc
 	}
 

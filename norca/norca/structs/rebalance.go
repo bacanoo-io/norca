@@ -78,6 +78,19 @@ func RebalanceHintApplies(scope string, narrowed bool) bool {
 	return scope == RebalanceScopeDatacenter || narrowed
 }
 
+// RebalanceDrainScope returns the scope of the drain of n when the drain
+// belongs to the rebalancer, and "" otherwise: for a nil node, a node that
+// is not draining, an operator drain, and a drain with ACLs off that the
+// rebalancer did not start.
+func (n *Node) RebalanceDrainScope() string {
+	if n == nil || n.DrainStrategy == nil || n.LastDrain == nil ||
+		n.LastDrain.AccessorID != RebalancerAccessorID {
+		return ""
+	}
+
+	return n.LastDrain.Meta[DrainMetaRebalanceScope]
+}
+
 // MigrateHint returns the datacenter and the node of the placement hint, ""
 // for a nil pointer.
 func (d *DesiredTransition) MigrateHint() (datacenter, node string) {

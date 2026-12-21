@@ -94,6 +94,30 @@ func TestRebalanceHintApplies(t *testing.T) {
 	must.False(t, RebalanceHintApplies("region", false))
 }
 
+func TestNode_RebalanceDrainScope(t *testing.T) {
+	ci.Parallel(t)
+
+	lastDrain := func(accessor string) *DrainMetadata {
+		return &DrainMetadata{
+			AccessorID: accessor,
+			Meta:       map[string]string{DrainMetaRebalanceScope: RebalanceScopeRegion},
+		}
+	}
+	draining := &DrainStrategy{}
+
+	must.Eq(t, "region", (&Node{DrainStrategy: draining, LastDrain: lastDrain("rebalancer")}).RebalanceDrainScope())
+	must.Eq(t, "", (&Node{LastDrain: lastDrain("rebalancer")}).RebalanceDrainScope(),
+		must.Sprint("a finished drain has no scope"))
+	must.Eq(t, "", (&Node{DrainStrategy: draining, LastDrain: lastDrain("ops")}).RebalanceDrainScope(),
+		must.Sprint("an operator drain has no scope"))
+	must.Eq(t, "", (&Node{DrainStrategy: draining, LastDrain: lastDrain("")}).RebalanceDrainScope(),
+		must.Sprint("a drain with ACLs off has no scope"))
+	must.Eq(t, "", (&Node{DrainStrategy: draining}).RebalanceDrainScope())
+
+	var nilNode *Node
+	must.Eq(t, "", nilNode.RebalanceDrainScope())
+}
+
 func TestDesiredTransition_MigrateHintRoundTrip(t *testing.T) {
 	ci.Parallel(t)
 

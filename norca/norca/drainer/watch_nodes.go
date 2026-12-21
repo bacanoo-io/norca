@@ -95,7 +95,9 @@ func (n *NodeDrainer) Update(node *structs.Node) {
 			logger.Error("error getting remaining allocs on drained node", "error", err)
 		} else if len(remaining) > 0 {
 			future := structs.NewBatchFuture()
-			n.drainAllocs(future, remaining)
+			// n.l is held: pass the store instead of letting drainAllocs
+			// read it under the lock.
+			n.drainAllocs(future, n.state, remaining)
 			if err := future.Wait(); err != nil {
 				logger.Error("failed to drain remaining allocs from done node", "num_allocs", len(remaining), "error", err)
 			}
