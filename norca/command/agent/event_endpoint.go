@@ -159,16 +159,30 @@ func (s *HTTPServer) EventStream(resp http.ResponseWriter, req *http.Request) (i
 const eventStreamWriteTimeout = 30 * time.Second
 
 // writeStreamedEvent writes one event and its line end to the client of an
-// event stream, within timeout.
+// event stream, within timeout. The deadline is cleared once the write
+// succeeds, so it bounds only a write in progress: a stream may have nothing
+// but a heartbeat to send for longer than timeout, and on HTTP/2 a deadline
+// that passes resets the stream even with no write in progress.
 func writeStreamedEvent(rc *http.ResponseController, w io.Writer, data []byte, timeout time.Duration) error {
-	if err := rc.SetWriteDeadline(time.Now().Add(timeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	if err := setStreamWriteDeadline(rc, time.Now().Add(timeout)); err != nil {
 		return err
 	}
 	if _, err := io.Copy(w, bytes.NewReader(data)); err != nil {
 		return err
 	}
-	_, err := io.WriteString(w, "\n")
-	return err
+	if _, err := io.WriteString(w, "\n"); err != nil {
+		return err
+	}
+	return setStreamWriteDeadline(rc, time.Time{})
+}
+
+// setStreamWriteDeadline sets the write deadline of the response; the zero
+// time clears it. A response writer without deadlines is not an error.
+func setStreamWriteDeadline(rc *http.ResponseController, deadline time.Time) error {
+	if err := rc.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
 }
 
 func parseEventTopics(query url.Values) (map[structs.Topic][]string, error) {
