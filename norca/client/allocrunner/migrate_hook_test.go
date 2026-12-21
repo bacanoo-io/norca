@@ -5,6 +5,7 @@ package allocrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
 	"github.com/bacanoo-io/norca/norca/client/allocwatcher"
 	"github.com/bacanoo-io/norca/norca/client/config"
+	"github.com/bacanoo-io/norca/norca/client/state"
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/helper/testlog"
@@ -154,7 +156,10 @@ func (m *blockingMigrator) Migrate(ctx context.Context, _ *allocdir.AllocDir) er
 // A migration that waits (a busy old node may be asked again for many
 // minutes) ends when its allocation is stopped or destroyed, or when the
 // client shuts down: the runner does not wait for it. A stopped allocation
-// and a shut-down runner do not mark their tasks failed for it.
+// and a shut-down runner do not mark their tasks failed for it. A shut-down
+// runner leaves no state of its tasks, so that the restarted client finds no
+// local state, drops the allocation and gets it again from the servers, with
+// a new migration (Client.hasLocalState).
 func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 	ci.Parallel(t)
 
@@ -190,6 +195,8 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 
 			conf, cleanup := testAllocRunnerConfig(t, alloc)
 			defer cleanup()
+			db := state.NewMemDB(conf.Logger)
+			conf.StateDB = db
 			migrator := newBlockingMigrator()
 			conf.PrevAllocMigrator = migrator
 			arIface, err := NewAllocRunner(conf)
@@ -204,12 +211,14 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 				t.Fatal("the migration did not start")
 			}
 
+			start := time.Now()
 			done := tc.end(ar, alloc)
 			select {
 			case <-done:
 			case <-time.After(10 * time.Second):
 				t.Fatal("the runner waited for the migration")
 			}
+			must.Less(t, 3*time.Second, time.Since(start))
 			must.ErrorIs(t, <-migrator.ended, context.Canceled)
 
 			if tc.name != "destroy" {
@@ -217,6 +226,73 @@ func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
 					must.False(t, ts.Failed, must.Sprintf("task %s failed: %v", name, ts.Events))
 				}
 			}
+			if tc.name == "shutdown" {
+				for _, task := range alloc.Job.TaskGroups[0].Tasks {
+					ls, ts, err := db.GetTaskRunnerState(alloc.ID, task.Name)
+					must.NoError(t, err)
+					must.Nil(t, ls, must.Sprintf("task %s has local state", task.Name))
+					must.Nil(t, ts, must.Sprintf("task %s has a task state: %v", task.Name, ts))
+				}
+			}
 		})
+	}
+}
+
+// failingWaiter fails its wait for the previous allocation when its context
+// ends: a real error that comes at the same time as the stop.
+type failingWaiter struct {
+	blockingMigrator
+}
+
+func (m *failingWaiter) Wait(ctx context.Context) error {
+	close(m.started)
+	<-ctx.Done()
+	return errors.New("the previous allocation could not be watched")
+}
+
+// A prerun hook that fails for a reason of its own while the allocation is
+// stopped still fails the tasks: only an error that is the cancellation
+// counts as the end by the stop.
+func TestMigrateHook_RealErrorAtStopFailsTasks(t *testing.T) {
+	ci.Parallel(t)
+
+	alloc := mock.Alloc()
+	alloc.PreviousAllocation = "prev-alloc"
+	alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
+	task := alloc.Job.TaskGroups[0].Tasks[0]
+	task.Driver = "mock_driver"
+	task.KillTimeout = 10 * time.Millisecond
+	task.Config = map[string]any{"run_for": "10s"}
+
+	conf, cleanup := testAllocRunnerConfig(t, alloc)
+	defer cleanup()
+	waiter := &failingWaiter{blockingMigrator: *newBlockingMigrator()}
+	conf.PrevAllocMigrator = waiter
+	arIface, err := NewAllocRunner(conf)
+	must.NoError(t, err)
+	ar := arIface.(*allocRunner)
+	defer destroy(ar)
+
+	go ar.Run()
+	select {
+	case <-waiter.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the wait did not start")
+	}
+
+	update := alloc.Copy()
+	update.DesiredStatus = structs.AllocDesiredStatusStop
+	update.AllocModifyIndex++
+	ar.Update(update)
+	select {
+	case <-ar.WaitCh():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the runner did not end")
+	}
+
+	states := ar.AllocState().TaskStates
+	must.MapNotEmpty(t, states)
+	for name, ts := range states {
+		must.True(t, ts.Failed, must.Sprintf("task %s did not fail: %v", name, ts.Events))
 	}
 }

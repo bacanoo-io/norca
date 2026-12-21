@@ -6,6 +6,7 @@ package allocrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -383,14 +384,31 @@ func (ar *allocRunner) Run() {
 		if !ar.restored {
 			startCtx, startSpan = ar.startPhase(startCtx, telemetry.SpanAllocStart)
 		}
-		if err := ar.prerun(); err != nil && ar.prerunCtx.Err() != nil {
+		if err := ar.prerun(); err != nil && ar.prerunCtx.Err() != nil && errors.Is(err, context.Canceled) {
 			// The allocation is stopped or destroyed, or the runner
 			// shuts down: a prerun hook that waited ended for it. The
-			// tasks end by their kill or shutdown, without failing; a
-			// runner restored after a shutdown runs the hooks again
-			// (Norca).
+			// tasks end by their kill or shutdown, without failing. A
+			// task runner shut down before its start persists nothing,
+			// so the client restarted after such a shutdown finds no
+			// local state of the allocation, drops it, and gets it
+			// again from the servers, with a new runner and a new
+			// migration (Client.hasLocalState). A real error of a hook
+			// at the same time still fails the tasks (Norca).
+			//
+			// The stop reaches the task runners from another goroutine,
+			// and their start condition can be met first: they would
+			// start the task and run its prestart hooks. So they get
+			// the stop here, before they run.
 			ar.phaseLogger().Info("prerun ended by the stop of the runner", "error", err)
 			startSpan.SetStatus(codes.Error, err.Error())
+			shutdown := ar.isShuttingDown()
+			for _, tr := range ar.tasks {
+				if shutdown {
+					tr.ShutdownBeforeStart()
+				} else {
+					tr.KillBeforeStart()
+				}
+			}
 		} else if err != nil {
 			ar.phaseLogger().Error("prerun failed", "error", err)
 			startSpan.SetStatus(codes.Error, err.Error())
@@ -1283,8 +1301,9 @@ func (ar *allocRunner) Shutdown() {
 
 	ar.shutdownLaunched = true
 
-	// A prerun hook that still waits ends, so that Run exits; the restored
-	// runner runs it again (Norca).
+	// A prerun hook that still waits ends, so that Run exits; its task
+	// runners then persist nothing, and the restarted client gets the
+	// allocation again from the servers (Norca).
 	ar.prerunCancel()
 
 	go func() {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/exp/slices"
@@ -124,6 +125,14 @@ type TaskRunner struct {
 
 	// killCtxCancel is called when killing a task.
 	killCtxCancel context.CancelFunc
+
+	// shutDownBeforeStart is set when Run returned for a shutdown before
+	// its first start attempt: nothing of the task changed, so Shutdown
+	// persists nothing (Norca). A task runner of an allocation whose prerun
+	// a shutdown ended (a migration) so leaves no state, and the restarted
+	// client drops the allocation and gets it again from the servers
+	// (Client.hasLocalState).
+	shutDownBeforeStart atomic.Bool
 
 	// killErr is populated when killing a task. Access should be done use the
 	// getter/setter
@@ -573,6 +582,20 @@ func (tr *TaskRunner) MarkFailedKill(reason string) {
 	tr.killCtxCancel()
 }
 
+// KillBeforeStart makes a task runner whose Run has not started yet end as
+// killed, without starting the task and without an event; the kill that comes
+// later emits its event. It does not wait (Norca).
+func (tr *TaskRunner) KillBeforeStart() {
+	tr.killCtxCancel()
+}
+
+// ShutdownBeforeStart makes a task runner whose Run has not started yet return
+// from Run at once, without starting the task; it persists nothing then. The
+// Shutdown that comes later waits for Run (Norca).
+func (tr *TaskRunner) ShutdownBeforeStart() {
+	tr.shutdownCtxCancel()
+}
+
 // Run the TaskRunner. Starts the user's task or reattaches to a restored task.
 // Run closes WaitCh when it exits. Should be started in a goroutine.
 func (tr *TaskRunner) Run() {
@@ -629,10 +652,24 @@ func (tr *TaskRunner) Run() {
 	timer, stop := helper.NewStoppedTimer()
 	defer stop()
 
+	attempted := false
 MAIN:
 	for !tr.shouldShutdown() {
 		if dead {
 			break
+		}
+
+		// A kill or a shutdown that came first wins over a start condition
+		// that is met too: the select below picks at random among ready
+		// cases, and a task that must not start must run no prestart hook,
+		// whose events would persist its state (Norca).
+		select {
+		case <-tr.killCtx.Done():
+			break MAIN
+		case <-tr.shutdownCtx.Done():
+			tr.shutDownBeforeStart.Store(!attempted)
+			return
+		default:
 		}
 
 		select {
@@ -640,6 +677,7 @@ MAIN:
 			break MAIN
 		case <-tr.shutdownCtx.Done():
 			// TaskRunner was told to exit immediately
+			tr.shutDownBeforeStart.Store(!attempted)
 			return
 		case <-tr.startConditionMetCh:
 			tr.logger.Debug("lifecycle start condition has been met, proceeding")
@@ -648,6 +686,7 @@ MAIN:
 
 		// The start attempt is a task.start span when the alloc.start or a
 		// restart handed it a parent (Norca)
+		attempted = true
 		startCtx, endStart := tr.startTaskStart()
 
 		// Run the prestart hooks
@@ -1572,8 +1611,11 @@ func (tr *TaskRunner) Shutdown() {
 	// Run shutdown hooks to cleanup
 	tr.shutdownHooks()
 
-	// Persist once more
-	tr.persistLocalState()
+	// Persist once more, unless Run ended before the task's first start
+	// (Norca)
+	if !tr.shutDownBeforeStart.Load() {
+		tr.persistLocalState()
+	}
 }
 
 // LatestResourceUsage returns the last resource utilization datapoint

@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2799,4 +2800,65 @@ func TestTaskRunner_LatestResourceUsage_NotRunning(t *testing.T) {
 		t.Fatal(err)
 	})
 	must.Nil(t, tr.LatestResourceUsage())
+}
+
+// recordingPrestartHook counts its runs.
+type recordingPrestartHook struct {
+	runs atomic.Int32
+}
+
+func (h *recordingPrestartHook) Name() string { return "recording_prestart" }
+
+func (h *recordingPrestartHook) Prestart(context.Context, *interfaces.TaskPrestartRequest, *interfaces.TaskPrestartResponse) error {
+	h.runs.Add(1)
+	return nil
+}
+
+// A task runner that is killed or shut down before it reaches its start runs
+// no prestart hook, though its start condition is met too: the select of Run
+// picks at random among ready cases. A task runner shut down before its start
+// persists no state either, so that a client restarted after a shutdown that
+// ended the prerun of its allocation (a migration) finds no local state,
+// drops the allocation and gets it again from the servers. Each case runs 20
+// times: the select picked the start condition about half of the time.
+func TestTaskRunner_StopBeforeStartRunsNoPrestart(t *testing.T) {
+	ci.Parallel(t)
+
+	for _, stop := range []string{"kill", "shutdown"} {
+		t.Run(stop, func(t *testing.T) {
+			for i := range 20 {
+				alloc := mock.BatchAlloc()
+				task := alloc.Job.TaskGroups[0].Tasks[0]
+				task.Driver = "mock_driver"
+				task.Config = map[string]any{"run_for": "10s"}
+				conf, cleanup := testTaskRunnerConfig(t, alloc, task.Name)
+				db := cstate.NewMemDB(conf.Logger)
+				conf.StateDB = db
+
+				tr, err := NewTaskRunner(conf)
+				must.NoError(t, err)
+				hook := &recordingPrestartHook{}
+				tr.runnerHooks = append([]interfaces.TaskHook{hook}, tr.runnerHooks...)
+
+				if stop == "kill" {
+					tr.killCtxCancel()
+				} else {
+					tr.shutdownCtxCancel()
+				}
+				tr.Run()
+				if stop == "shutdown" {
+					tr.Shutdown()
+				}
+
+				must.Eq(t, int32(0), hook.runs.Load(), must.Sprintf("iteration %d ran the prestart hooks", i))
+				if stop == "shutdown" {
+					ls, ts, err := db.GetTaskRunnerState(alloc.ID, task.Name)
+					must.NoError(t, err)
+					must.Nil(t, ls, must.Sprintf("iteration %d persisted the local state", i))
+					must.Nil(t, ts, must.Sprintf("iteration %d persisted the task state", i))
+				}
+				cleanup()
+			}
+		})
+	}
 }

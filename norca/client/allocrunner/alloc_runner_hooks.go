@@ -179,7 +179,7 @@ func (ar *allocRunner) prerun() error {
 		err := pre.Prerun()
 		telemetry.EndSpan(span, err)
 		if err != nil {
-			return fmt.Errorf("pre-run hook %q failed: %v", name, err)
+			return fmt.Errorf("pre-run hook %q failed: %w", name, err)
 		}
 
 		if ar.logger.IsTrace() {
