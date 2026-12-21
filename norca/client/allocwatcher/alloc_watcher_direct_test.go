@@ -389,7 +389,7 @@ func TestRemotePrevAlloc_AutoFallsBackOnRefused(t *testing.T) {
 }
 
 // Once auto took the relay, a later attempt takes it again: a connection
-// closed before the first answer frame (the old listener drops one over its
+// closed before the TLS handshake (the old listener drops one over its
 // per-IP limit that way) is tried once, and the cut relay stream is retried
 // on the relay.
 func TestRemotePrevAlloc_AutoStaysOnRelay(t *testing.T) {
@@ -470,46 +470,77 @@ func TestRemotePrevAlloc_DirectCutRetriesDirect(t *testing.T) {
 	must.DirNotExists(t, filepath.Join(p.config.AllocDir, "prev"))
 }
 
-// An old node that sends other snapshots answers busy (503): auto asks it
-// again, directly.
-func TestRemotePrevAlloc_DirectBusyRetriesDirect(t *testing.T) {
-	ci.Parallel(t)
-
-	data := directData(t)
-	srv := newDirectServer(t, directClientCert, directClientKey, func(attempt int, enc *codec.Encoder) {
-		if attempt == 1 {
-			_ = enc.Encode(&cstructs.StreamErrWrapper{
-				Error: cstructs.NewRpcError(errors.New("busy"), pointer.Of(int64(503))),
-			})
-			return
-		}
-		sendFrames(enc, data, true)
-	})
-	rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
-	p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateAuto,
-		&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
-
-	must.NoError(t, p.Migrate(context.Background(), dest))
-	mustHaveDirectData(t, dest)
-	must.Eq(t, 2, srv.calls())
-	must.Eq(t, 0, rpc.calls())
-	must.Eq(t, "direct", p.lastPath())
+// serveCode answers every direct request with an error frame of code.
+func serveCode(code int64) func(int, *codec.Encoder) {
+	return func(_ int, enc *codec.Encoder) {
+		_ = enc.Encode(&cstructs.StreamErrWrapper{
+			Error: cstructs.NewRpcError(errors.New("refused"), pointer.Of(code)),
+		})
+	}
 }
 
-// A refusal of the old node (bad request, bad token, unknown allocation) is
-// final, as on the relay: one attempt, no relay.
+// An old node that answers busy (its transfers are taken), forbidden (another
+// node at a stale address) or not found makes auto take the relay for the
+// same attempt and every later one: the relay stream cut on the first relay
+// attempt is retried on the relay, and the old node is asked directly once.
+func TestRemotePrevAlloc_AutoFallsBackOnAnswer(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		code   int64
+		reason string
+	}{
+		{code: 503, reason: "busy (503)"},
+		{code: 403, reason: "forbidden (403)"},
+		{code: 404, reason: "not found (404)"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("code %d", tc.code), func(t *testing.T) {
+			data := directData(t)
+			srv := newDirectServer(t, directClientCert, directClientKey, serveCode(tc.code))
+			rpc := &relayRPC{serve: func(attempt int, enc *codec.Encoder, _ <-chan struct{}) {
+				if attempt == 1 {
+					sendFrames(enc, data[:512], false)
+					return
+				}
+				sendFrames(enc, data, true)
+			}}
+			p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateAuto,
+				&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+			log := captureMigratorLog(p)
+
+			must.NoError(t, p.Migrate(context.Background(), dest))
+			mustHaveDirectData(t, dest)
+			must.Eq(t, 1, srv.calls())
+			must.Eq(t, 2, rpc.calls())
+			must.Eq(t, "relay", p.lastPath())
+			mustLogMigrated(t, log, "relay", len(data))
+			mustLogLine(t, log, "[INFO]", "the previous node did not send the data directly, using the relay",
+				fmt.Sprintf("reason=%q", tc.reason))
+		})
+	}
+}
+
+// A bad request (400) is final in auto mode, as on the relay; in direct mode
+// a forbidden (403) or not-found (404) answer is final too. One attempt, no
+// relay.
 func TestRemotePrevAlloc_DirectFinalErrors(t *testing.T) {
 	ci.Parallel(t)
 
-	for _, code := range []int64{400, 403, 404} {
-		t.Run(fmt.Sprintf("code %d", code), func(t *testing.T) {
-			srv := newDirectServer(t, directClientCert, directClientKey, func(_ int, enc *codec.Encoder) {
-				_ = enc.Encode(&cstructs.StreamErrWrapper{
-					Error: cstructs.NewRpcError(errors.New("refused"), pointer.Of(code)),
-				})
-			})
+	cases := []struct {
+		mode string
+		code int64
+	}{
+		{mode: config.AllocMigrateAuto, code: 400},
+		{mode: config.AllocMigrateDirect, code: 400},
+		{mode: config.AllocMigrateDirect, code: 403},
+		{mode: config.AllocMigrateDirect, code: 404},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%s code %d", tc.mode, tc.code), func(t *testing.T) {
+			srv := newDirectServer(t, directClientCert, directClientKey, serveCode(tc.code))
 			rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
-			p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateAuto,
+			p, dest := newDirectPrevAlloc(t, rpc, tc.mode,
 				&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
 
 			err := p.Migrate(context.Background(), dest)
@@ -519,6 +550,78 @@ func TestRemotePrevAlloc_DirectFinalErrors(t *testing.T) {
 			must.Eq(t, "direct", p.lastPath())
 		})
 	}
+}
+
+// In direct mode an old node that answers busy (503) is asked again,
+// directly, never on the relay.
+func TestRemotePrevAlloc_DirectModeRetriesBusy(t *testing.T) {
+	ci.Parallel(t)
+
+	data := directData(t)
+	busy := serveCode(503)
+	srv := newDirectServer(t, directClientCert, directClientKey, func(attempt int, enc *codec.Encoder) {
+		if attempt == 1 {
+			busy(attempt, enc)
+			return
+		}
+		sendFrames(enc, data, true)
+	})
+	rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
+	p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateDirect,
+		&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+
+	must.NoError(t, p.Migrate(context.Background(), dest))
+	mustHaveDirectData(t, dest)
+	must.Eq(t, 2, srv.calls())
+	must.Eq(t, 0, rpc.calls())
+	must.Eq(t, "direct", p.lastPath())
+}
+
+// An old node that refuses the certificate of this node with TLS 1.3 does so
+// only after this side finished the handshake: the connection closes before
+// the first answer frame (closedSilent). Auto takes the relay for the same
+// attempt.
+func TestRemotePrevAlloc_AutoFallsBackOnClosedSilent(t *testing.T) {
+	ci.Parallel(t)
+
+	cert, err := tls.LoadX509KeyPair(directClientCert, directClientKey)
+	must.NoError(t, err)
+	caPEM, err := os.ReadFile(directCAFile)
+	must.NoError(t, err)
+	pool := x509.NewCertPool()
+	must.True(t, pool.AppendCertsFromPEM(caPEM))
+	serverConf := &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		ClientCAs:    pool,
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		NextProtos:   []string{cstructs.AllocDirectSnapshotALPN},
+		MinVersion:   tls.VersionTLS13,
+		// The listener refuses a peer without the exact client name; this
+		// one refuses every peer.
+		VerifyConnection: func(tls.ConnectionState) error { return errors.New("not a client of the region") },
+	}
+	addr, accepted := tcpListener(t, func(conn net.Conn) {
+		defer conn.Close()
+		tc := tls.Server(conn, serverConf)
+		_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
+		_ = tc.Handshake()
+	})
+
+	data := directData(t)
+	rpc := &relayRPC{serve: serveAll(func(enc *codec.Encoder) { sendFrames(enc, data, true) })}
+	p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateAuto,
+		&structs.DirectMigrate{Datacenter: "dc1", Address: addr, Token: "the-direct-token"})
+	p.retryWait = time.Hour
+	log := captureMigratorLog(p)
+
+	must.NoError(t, p.Migrate(context.Background(), dest))
+	mustHaveDirectData(t, dest)
+	must.Eq(t, 1, accepted())
+	must.Eq(t, 1, rpc.calls())
+	must.Eq(t, "relay", p.lastPath())
+	mustLogMigrated(t, log, "relay", len(data))
+	mustLogLine(t, log, "[INFO]", "no direct connection to the previous node, using the relay",
+		"closed before the answer")
 }
 
 // A node with tls.rpc off has no certificate for the direct path: auto takes
@@ -634,4 +737,21 @@ func mustLogMigrated(t *testing.T, log *lockedBuffer, path string, size int) {
 	}
 	must.StrNotContains(t, log.String(), "the-token")
 	must.StrNotContains(t, log.String(), "the-direct-token")
+}
+
+// mustLogLine checks that exactly one line of log holds msg, and that it is
+// at level and holds every field.
+func mustLogLine(t *testing.T, log *lockedBuffer, level, msg string, fields ...string) {
+	t.Helper()
+	var line string
+	for l := range strings.Lines(log.String()) {
+		if strings.Contains(l, msg) {
+			must.Eq(t, "", line, must.Sprint("more than one line: ", log.String()))
+			line = l
+		}
+	}
+	must.StrContains(t, line, level, must.Sprint("no line ", msg, ": ", log.String()))
+	for _, field := range fields {
+		must.StrContains(t, line, field)
+	}
 }

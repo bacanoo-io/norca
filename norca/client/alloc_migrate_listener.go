@@ -28,8 +28,9 @@ import (
 
 const (
 	// allocMigrateMaxTransfers bounds the snapshots that the listener of
-	// the direct path sends at once. A request beyond it gets code 503,
-	// which the client of the replacement retries.
+	// the direct path sends at once. A request beyond it gets code 503: the
+	// client of the replacement takes the relay in auto mode, and retries
+	// in direct mode.
 	allocMigrateMaxTransfers = 4
 
 	// allocMigrateMaxConns bounds the connections that passed the TLS
@@ -42,7 +43,8 @@ const (
 	// allocMigrateMaxConnsPerIP bounds the open connections from one IP (one
 	// /64 for IPv6), in the handshake or after it. A node pulls only the data
 	// of its own replacements, and of those at most allocMigrateMaxTransfers
-	// at once; the others get 503 at once and wait before they try again. 16
+	// at once; the others get 503 at once and take the relay (auto mode) or
+	// wait before they try again (direct mode). 16
 	// leaves room for 12 such short requests beside 4 transfers. A connection
 	// beyond it is closed before the handshake.
 	allocMigrateMaxConnsPerIP = 16

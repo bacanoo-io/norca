@@ -403,8 +403,9 @@ type remotePrevAlloc struct {
 
 	// relayOnly is set when the migration takes the relay for every
 	// attempt that is left: the mode or the path table chose it, or in
-	// auto mode a direct connection could not be made. Only the goroutine
-	// in Migrate uses it.
+	// auto mode a direct connection could not be made or the old node
+	// answered busy, forbidden or not found (fetch). Only the goroutine in
+	// Migrate uses it.
 	relayOnly bool
 
 	// path is the path of the last attempt of the migration, or of the
@@ -679,11 +680,13 @@ var (
 
 	// errMigrateDirectUnreachable is the error of an attempt on the direct
 	// path whose connection could not be made: the dial was refused or
-	// did not complete within the dial timeout, the TLS handshake failed,
-	// or the connection was closed before the first answer frame (the
-	// listener of the old node closes a connection over its per-IP limit
-	// that way). In auto mode the migration takes the relay instead; in
-	// direct mode it is retried.
+	// did not complete within the dial timeout, the TLS handshake failed
+	// (the listener of the old node closes a connection over its per-IP
+	// limit before the handshake), or the connection was closed before the
+	// first answer frame (with TLS 1.3 the old node refuses the certificate
+	// of this node only after this side finished the handshake). In auto
+	// mode the migration takes the relay instead; in direct mode it is
+	// retried.
 	errMigrateDirectUnreachable = errors.New("no direct connection to the previous node")
 
 	// errMigrateInterrupted is the error of an attempt of a migration whose
@@ -697,10 +700,12 @@ var (
 // could not be opened or was cut, when the servers had no connection to the
 // node of the previous allocation (it may be reconnecting to another server),
 // on an internal error of a server, or when the old node was busy with other
-// snapshots (code 503 from its direct listener). A refusal, an unknown
-// allocation or node, a snapshot the previous node could not make and a
-// snapshot this node refuses (a name or a link that leaves the alloc dir) are
-// final, on either path.
+// snapshots (code 503 from its direct listener; auto mode takes the relay on
+// it before it gets here, see fetch). A refusal, an unknown allocation or
+// node, a snapshot the previous node could not make and a snapshot this node
+// refuses (a name or a link that leaves the alloc dir) are final, on either
+// path; in auto mode a forbidden (403) or not-found (404) answer of the
+// direct listener takes the relay first.
 func migrateErrRetryable(err error) bool {
 	if errors.Is(err, errMigrateUnreachable) || errors.Is(err, errMigrateInterrupted) ||
 		errors.Is(err, errMigrateDirectUnreachable) {
@@ -766,9 +771,12 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 
 // fetch makes one attempt of a migration into dest, on the direct path unless
 // the migration takes the relay. In auto mode, a direct connection that
-// cannot be made (errMigrateDirectUnreachable) sends this attempt and every
-// later one to the relay; a direct stream cut after its first frame stays on
-// the direct path. It returns the size of the snapshot it received.
+// cannot be made (errMigrateDirectUnreachable), or an old node that answers
+// busy (503), forbidden (403) or not found (404) before any data, sends this
+// attempt and every later one to the relay: the relay has no transfer cap,
+// and the servers check the request again, so a busy old node or a stale
+// address does not cost the data. A direct stream cut after its first frame
+// stays on the direct path. It returns the size of the snapshot it received.
 func (p *remotePrevAlloc) fetch(ctx context.Context, dest string) (int64, error) {
 	if p.relayOnly {
 		p.setPath(migratePathRelay)
@@ -777,16 +785,46 @@ func (p *remotePrevAlloc) fetch(ctx context.Context, dest string) (int64, error)
 
 	p.setPath(migratePathDirect)
 	received, err := p.fetchDirect(ctx, dest)
-	if err == nil || p.mode == config.AllocMigrateDirect || ctx.Err() != nil ||
-		!errors.Is(err, errMigrateDirectUnreachable) {
+	if err == nil || p.mode == config.AllocMigrateDirect || ctx.Err() != nil {
 		return received, err
 	}
 
-	// Nothing was written into dest: no frame came.
-	p.logger.Info("no direct connection to the previous node, using the relay", "error", err)
+	// Nothing was written into dest: no data frame came.
+	switch reason, declined := directAnswerForRelay(err, received); {
+	case errors.Is(err, errMigrateDirectUnreachable):
+		p.logger.Info("no direct connection to the previous node, using the relay", "error", err)
+	case declined:
+		p.logger.Info("the previous node did not send the data directly, using the relay",
+			"reason", reason, "error", err)
+	default:
+		return received, err
+	}
 	p.relayOnly = true
 	p.setPath(migratePathRelay)
 	return p.fetchRelay(ctx, dest)
+}
+
+// directAnswerForRelay reports whether err, the answer of the old node on the
+// direct path after received bytes of the snapshot, makes auto mode take the
+// relay, and why: busy (503: its transfers are taken), forbidden (403: a
+// token it does not accept, such as another node at a stale address) or not
+// found (404: it has no such allocation), before any data. A bad request
+// (400) and a snapshot the old node could not make (500) are not.
+func directAnswerForRelay(err error, received int64) (string, bool) {
+	var rpcErr *cstructs.RpcError
+	if received != 0 || !errors.As(err, &rpcErr) || rpcErr.Code == nil {
+		return "", false
+	}
+	switch *rpcErr.Code {
+	case 503:
+		return "busy (503)", true
+	case 403:
+		return "forbidden (403)", true
+	case 404:
+		return "not found (404)", true
+	default:
+		return "", false
+	}
 }
 
 // fetchRelay makes one attempt of a migration through the servers: it asks
