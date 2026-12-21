@@ -83,6 +83,10 @@ type Status struct {
 	Enabled, DryRun bool
 	Scope           string
 
+	// Supervising is set when the pass ran with the loop off, only to
+	// supervise the drains of manual moves.
+	Supervising bool
+
 	// LastPass is when the last pass ran, by the clock of Deps.Now, and
 	// LastPassDuration how long it took.
 	LastPass         time.Time

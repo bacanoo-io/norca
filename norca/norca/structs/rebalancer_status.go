@@ -1,0 +1,130 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package structs
+
+import "time"
+
+// The modes of the rebalancer a status reports.
+const (
+	// RebalancerModeOff: disabled, and no loop runs.
+	RebalancerModeOff = "off"
+
+	// RebalancerModeSupervising: disabled, but a loop runs to supervise the
+	// drains of manual moves.
+	RebalancerModeSupervising = "supervising"
+
+	// RebalancerModeDryRun: enabled, deciding and publishing only.
+	RebalancerModeDryRun = "dry_run"
+
+	// RebalancerModeActive: enabled and writing.
+	RebalancerModeActive = "active"
+)
+
+// RebalancerStatusRequest asks the leader for the status of the rebalancer.
+type RebalancerStatusRequest struct {
+	QueryOptions
+}
+
+// RebalancerStatusResponse is the answer to RebalancerStatusRequest.
+type RebalancerStatusResponse struct {
+	Status *RebalancerStatus
+	QueryMeta
+}
+
+// RebalancerStatus is the status of the rebalancer of a region. Config is
+// the live configuration, not the one of the last pass.
+type RebalancerStatus struct {
+	// Server is the name of the server that answered, the leader.
+	Server string
+
+	// Mode is one of the RebalancerMode constants.
+	Mode string
+
+	// Running is whether the loop runs.
+	Running bool
+
+	// Config is the live configuration.
+	Config RebalancerSettings
+
+	// LastPass is the last pass, nil before the first.
+	LastPass *RebalancerPass
+}
+
+// RebalancerSettings are the settings of the rebalancer.
+type RebalancerSettings struct {
+	Enabled, DryRun         bool
+	Interval                time.Duration
+	MaxConcurrentDrains     int
+	DrainTimeout            time.Duration
+	FragmentationThreshold  float64
+	MinImprovement          float64
+	MaxCandidateUtilization float64
+	MaxTargetUtilization    float64
+	NodeCooldown            time.Duration
+	NodePools               []string
+	MinPoolNodes            int
+	CancelOnBlockedEvals    bool
+	AfterDrain, Scope       string
+}
+
+// RebalancerPass is the last pass of the rebalancer. DryRun, Supervising and
+// Scope are those of that pass. A zero Time with Error set is an error of the
+// loop before any pass.
+type RebalancerPass struct {
+	Time        time.Time
+	Duration    time.Duration
+	Error       string
+	Supervising bool
+	DryRun      bool
+	Scope       string
+
+	Fragmentation []*RebalancerFragmentation
+	Plans         []*RebalancerPlan
+	Skips         []*RebalancerSkip
+	SkipsDropped  int
+	Drains        []*RebalancerDrain
+	Cooldowns     []*RebalancerCooldown
+}
+
+// RebalancerFragmentation is the fragmentation of a pool x datacenter.
+type RebalancerFragmentation struct {
+	NodePool, Datacenter string
+	CPU, Memory, Max     float64
+}
+
+// RebalancerFrag is a fragmentation.
+type RebalancerFrag struct{ CPU, Memory, Max float64 }
+
+// RebalancerPlan is the drain the pass chose for a node.
+type RebalancerPlan struct {
+	NodeID, NodeName, NodePool, Datacenter, Scope string
+	Before, After                                 RebalancerFrag
+	Improvement, Utilization                      float64
+	Moves                                         []*RebalancerPlannedMove
+}
+
+// RebalancerPlannedMove is an expected move of an allocation.
+type RebalancerPlannedMove struct{ AllocID, TargetNodeID, HintDatacenter string }
+
+// RebalancerSkip is a unit or node the pass made no plan for. Kind is the
+// stable part of Reason.
+type RebalancerSkip struct{ NodePool, Datacenter, NodeID, NodeName, Kind, Reason string }
+
+// RebalancerDrain is a running rebalance drain. RequestedBy is the meta
+// DrainMetaRebalanceRequestedBy, "" for a drain of the loop.
+type RebalancerDrain struct {
+	NodeID, NodeName string
+	StartedAt        time.Time
+	RequestedBy      string
+	Meta             map[string]string
+}
+
+// RebalancerCooldown is a node the rebalancer leaves alone until Until.
+type RebalancerCooldown struct {
+	NodeID, NodeName string
+	Until            time.Time
+	DrainBy          string
+	BackedOff        bool
+	CancelReason     string
+}

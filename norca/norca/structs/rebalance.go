@@ -190,7 +190,15 @@ const (
 	DrainMetaRebalanceFragmentation = "norca.rebalance.fragmentation"
 	DrainMetaRebalanceScope         = "norca.rebalance.scope"
 	DrainMetaRebalanceCancelReason  = "norca.rebalance.cancel_reason"
+
+	// DrainMetaRebalanceRequestedBy is the identity that asked for a manual
+	// move; a drain of the loop has none.
+	DrainMetaRebalanceRequestedBy = "norca.rebalance.requested_by"
 )
+
+// RebalanceRequesterAnonymous is the value of DrainMetaRebalanceRequestedBy
+// for a request without an identity (ACLs off).
+const RebalanceRequesterAnonymous = "anonymous"
 
 // AllowsRebalance returns whether the group opted in to the rebalancer.
 func (tg *TaskGroup) AllowsRebalance() bool {
