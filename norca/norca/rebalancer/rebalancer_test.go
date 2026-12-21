@@ -218,6 +218,9 @@ type ctlHarness struct {
 	// Deps.Snapshot with the number of the call, after the snapshot was
 	// taken and before it is returned.
 	afterSnapshot func(call int32)
+
+	// writeTimeout, when set before start, is Deps.WriteTimeout.
+	writeTimeout time.Duration
 }
 
 // syncBuffer is a log output tests read while a loop may write.
@@ -270,9 +273,10 @@ func (c *ctlHarness) start() *Rebalancer {
 			}
 			return snap, err
 		},
-		Applier: c.applier,
-		Publish: c.pub.Publish,
-		Now:     c.clock.Now,
+		Applier:      c.applier,
+		Publish:      c.pub.Publish,
+		Now:          c.clock.Now,
+		WriteTimeout: c.writeTimeout,
 	})
 	must.NoError(c.t, err)
 	c.r = r
@@ -2281,4 +2285,78 @@ func TestRebalancer_SetLeaderFalseWaitsForMove(t *testing.T) {
 	must.NoError(t, <-moved)
 	must.False(t, r.Leader())
 	must.False(t, r.Running())
+}
+
+// errUnknownOutcome is the error of a write whose outcome is unknown, as the
+// server's applier gives it after its timeout.
+var errUnknownOutcome = errors.New("Node.UpdateDrain: no answer within 10s, the outcome of the write is unknown")
+
+// TestMove_UnknownOutcomeSupervised checks a move whose start failed with an
+// unknown outcome, with the loop off: the write may still apply, so the
+// loop starts and stays up, and supervises and restores a drain that is
+// written after the error.
+func TestMove_UnknownOutcomeSupervised(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := offHarness(t, interval)
+	c.writeTimeout = 10 * time.Second
+	c.applier.fail = map[string]error{"StartDrain": errUnknownOutcome}
+	r := c.leader()
+	waitStopped(t, r)
+
+	_, err := r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+	must.ErrorIs(t, err, errUnknownOutcome)
+	must.True(t, r.Running(), must.Sprint("the outcome is unknown: the loop supervises"))
+	time.Sleep(3 * interval)
+	must.True(t, r.Running())
+
+	// The write applies late.
+	meta := maps.Clone(c.applier.CallsOf("StartDrain")[0].Meta)
+	c.operatorDrain("n-1", structs.RebalancerAccessorID, meta)
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && st.Supervising && len(st.Drains) == 1
+	}))
+
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+	must.Wait(t, waitUntil(func() bool { return len(c.applier.CallsOf("MarkEligible")) == 1 }))
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceRestored))
+	waitStopped(t, r)
+}
+
+// TestRebalancer_UnknownOutcomeHold checks the hold after a start with an
+// unknown outcome: a pass that sees no work of the rebalancer before
+// WriteTimeout passed since the failed write does not stop the loop; the
+// first pass after it does.
+func TestRebalancer_UnknownOutcomeHold(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := offHarness(t, interval)
+	c.writeTimeout = 10 * time.Second
+	c.applier.fail = map[string]error{"StartDrain": errUnknownOutcome}
+	r := c.leader()
+	waitStopped(t, r)
+
+	_, err := r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+	must.ErrorIs(t, err, errUnknownOutcome)
+
+	// Passes run and find no work before the deadline.
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && st.Supervising && len(st.Drains) == 0
+	}))
+	time.Sleep(3 * interval)
+	must.True(t, r.Running(), must.Sprint("stopped before the late write could apply"))
+
+	c.advance(9 * time.Second)
+	time.Sleep(3 * interval)
+	must.True(t, r.Running(), must.Sprint("stopped before the deadline"))
+
+	c.advance(time.Second)
+	waitStopped(t, r)
+	must.Nil(t, c.node("n-1").DrainStrategy)
 }

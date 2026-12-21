@@ -115,24 +115,38 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 		return m.refuse(KindStartChanged, reasonStartChanged), nil
 	}
 	if err != nil {
+		// The outcome may be unknown: the write may still apply, until
+		// Deps.WriteTimeout after now. Supervise as after a start, and hold
+		// the loop up until a pass read the state after that, so that a
+		// late drain is never left alone.
+		r.moveStarted(r.deps.Now().Add(r.deps.WriteTimeout))
 		return nil, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err)
 	}
 	metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
-
-	r.l.Lock()
-	r.moves++
-	r.pending = true
-	// Never a loop to wait on: with restart false the loop stops only on the
-	// loss of leadership, which SetLeader(false) handles under l as a whole.
-	// Waiting here would deadlock anyway, as the pass of the loop needs pass.
-	_ = r.reconcileLocked(false)
-	r.l.Unlock()
+	r.moveStarted(time.Time{})
 
 	r.logger.Info("started a manual move", "node_id", plan.NodeID, "reason", meta[structs.DrainMetaRebalanceReason], "requested_by", m.requester)
 	m.publish(structs.TypeRebalancePlanned, m.planEvent(plan))
 	m.publish(structs.TypeRebalanceStarted, m.planEvent(plan))
 	m.res.Started = true
 	return m.res, nil
+}
+
+// moveStarted wakes the loop to supervise the drain of a move that started,
+// or whose start may still apply until hold; a zero hold holds nothing.
+// pass must be held.
+func (r *Rebalancer) moveStarted(hold time.Time) {
+	r.l.Lock()
+	defer r.l.Unlock()
+	r.moves++
+	r.pending = true
+	if hold.After(r.holdUntil) {
+		r.holdUntil = hold
+	}
+	// Never a loop to wait on: with restart false the loop stops only on the
+	// loss of leadership, which SetLeader(false) handles under l as a whole.
+	// Waiting here would deadlock anyway, as the pass of the loop needs pass.
+	_ = r.reconcileLocked(false)
 }
 
 // moveRefusal returns the kind and the text of why a move of the node of nv

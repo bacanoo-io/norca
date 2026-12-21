@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -415,6 +416,18 @@ func TestMove_SerializedWithPass(t *testing.T) {
 
 	t.Run("pass first", func(t *testing.T) {
 		c := setup(t)
+		// Every snapshot after the first, the pass's, is taken under the
+		// lock of the passes: it must come after the pass ended, which set
+		// the status with the drain of b-1 before it released the lock.
+		var snapshotsBeforePassEnd atomic.Int32
+		c.afterSnapshot = func(call int32) {
+			if call == 1 {
+				return
+			}
+			if st := c.r.Status(); st == nil || len(st.Drains) == 0 {
+				snapshotsBeforePassEnd.Add(1)
+			}
+		}
 		c.leader()
 		// The pass of the loop starts b-1, the better plan, and blocks.
 		entered(t, c)
@@ -424,11 +437,13 @@ func TestMove_SerializedWithPass(t *testing.T) {
 			err error
 		}
 		moved := make(chan result, 1)
+		moving := make(chan struct{})
 		go func() {
+			close(moving)
 			res, err := c.r.Move(context.Background(), MoveRequest{NodeID: uid("a-1"), RequestedBy: "acc-1"})
 			moved <- result{res, err}
 		}()
-		time.Sleep(4 * interval)
+		<-moving
 		close(c.applier.release)
 
 		var got result
@@ -443,6 +458,8 @@ func TestMove_SerializedWithPass(t *testing.T) {
 		calls := c.applier.CallsOf("StartDrain")
 		must.Len(t, 1, calls)
 		must.Eq(t, uid("b-1"), calls[0].NodeID)
+		must.Greater(t, 1, c.snapshots.Load(), must.Sprint("the move took a snapshot"))
+		must.Eq(t, int32(0), snapshotsBeforePassEnd.Load(), must.Sprint("a snapshot before the pass released the lock"))
 	})
 
 	t.Run("move first", func(t *testing.T) {

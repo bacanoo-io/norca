@@ -62,9 +62,10 @@ func (s *Server) setupRebalancer() error {
 	}
 
 	r, err := rebalancer.New(s.logger, cfg, &rebalancer.Deps{
-		Snapshot: func() (rebalancer.StateReader, error) { return s.fsm.State().Snapshot() },
-		Applier:  &rebalancerApplier{srv: s},
-		Publish:  s.publishRebalanceEvent,
+		Snapshot:     func() (rebalancer.StateReader, error) { return s.fsm.State().Snapshot() },
+		Applier:      &rebalancerApplier{srv: s},
+		Publish:      s.publishRebalanceEvent,
+		WriteTimeout: rebalancerWriteTimeout,
 	})
 	if err != nil {
 		return err

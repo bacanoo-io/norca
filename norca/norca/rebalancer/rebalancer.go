@@ -75,6 +75,14 @@ type Deps struct {
 
 	// Now is the clock of the decisions. Nil is time.Now.
 	Now func() time.Time
+
+	// WriteTimeout is how long the Applier waits for a write before it
+	// gives up with an unknown outcome; such a write may still apply
+	// after it returned. After a manual move whose start failed so, the
+	// loop stays up until it ran a pass on a snapshot taken WriteTimeout
+	// or more, by Now, after the failure. Zero holds it no longer than
+	// that failure itself.
+	WriteTimeout time.Duration
 }
 
 // Status is what the controller knows after its last pass.
@@ -228,10 +236,16 @@ type Rebalancer struct {
 	// cleared by the loss of leadership and the self-stop of the loop.
 	pending bool
 
-	// moves counts the drains started by manual moves. A loop that found no
-	// work stops itself only when no move started a drain since it read
-	// the count.
+	// moves counts the drains started by manual moves, and the starts whose
+	// outcome is unknown. A loop that found no work stops itself only when
+	// no move started a drain since it read the count.
 	moves uint64
+
+	// holdUntil is when the last start of a move with an unknown outcome
+	// can no longer apply (Deps.WriteTimeout after it failed, by
+	// Deps.Now). A loop that found no work stops itself only on a snapshot
+	// taken at or after it.
+	holdUntil time.Time
 }
 
 // New returns the controller of cfg, not running: SetLeader starts it.
@@ -386,8 +400,8 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 		}
 
 		moves := r.moveCount()
-		work := r.loopPass(ctx)
-		if !enabled && !work && ctx.Err() == nil && r.stopIdle(done, moves) {
+		work, at := r.loopPass(ctx)
+		if !enabled && !work && ctx.Err() == nil && r.stopIdle(done, moves, at) {
 			return
 		}
 	}
@@ -396,22 +410,24 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 // loopPass runs one pass of the loop. It takes the snapshot only once it
 // holds pass, so that it sees the drain of a move that ran just before it
 // (R7). It returns whether work of the rebalancer is left after the pass,
-// true when the pass did not find out.
-func (r *Rebalancer) loopPass(ctx context.Context) bool {
+// true when the pass did not find out, and the time by Deps.Now before the
+// snapshot was taken.
+func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 	r.pass.Lock()
 	defer r.pass.Unlock()
 
+	at := r.deps.Now()
 	snap, err := r.deps.Snapshot()
 	if err != nil {
 		r.logger.Error("failed to take a state snapshot", "error", err)
 		r.setError(fmt.Errorf("rebalancer: taking a state snapshot: %w", err))
-		return true
+		return true, at
 	}
 	_, work, err := r.reconcilePass(ctx, snap)
 	if err != nil && ctx.Err() == nil {
 		r.logger.Error("the rebalancer pass failed", "error", err)
 	}
-	return work
+	return work, at
 }
 
 // probe looks for work of the rebalancer when the loop of a disabled
@@ -421,6 +437,7 @@ func (r *Rebalancer) loopPass(ctx context.Context) bool {
 // keeps the loop up.
 func (r *Rebalancer) probe(done chan struct{}) bool {
 	moves := r.moveCount()
+	at := r.deps.Now()
 	snap, err := r.deps.Snapshot()
 	if err != nil {
 		r.logger.Error("failed to take a state snapshot", "error", err)
@@ -435,7 +452,7 @@ func (r *Rebalancer) probe(done chan struct{}) bool {
 		r.logger.Error("failed to look for drains of the rebalancer", "error", err)
 		return false
 	}
-	return !work && r.stopIdle(done, moves)
+	return !work && r.stopIdle(done, moves, at)
 }
 
 // moveCount returns the count of the drains started by manual moves.
@@ -446,17 +463,19 @@ func (r *Rebalancer) moveCount() uint64 {
 }
 
 // stopIdle stops the loop of a disabled rebalancer that found no work, when
-// no move started a drain since the loop read the count moves, and returns
-// whether the loop is to end. It stops the loop only while done is still
+// no move started a drain since the loop read the count moves and the
+// snapshot that found no work was taken (at, by Deps.Now) no earlier than
+// holdUntil, and returns whether the loop is to end. It stops the loop only
+// while done is still
 // the loop's channel: it clears pending, cancels the loop and clears its
 // cancel and done channel, and the deferred close of done in run follows.
 // When done is another loop's, this loop was stopped or replaced: it
 // changes nothing and the loop ends.
-func (r *Rebalancer) stopIdle(done chan struct{}, moves uint64) bool {
+func (r *Rebalancer) stopIdle(done chan struct{}, moves uint64, at time.Time) bool {
 	r.l.Lock()
 	defer r.l.Unlock()
 
-	if r.moves != moves {
+	if r.moves != moves || at.Before(r.holdUntil) {
 		return false
 	}
 	if r.doneCh != done {
