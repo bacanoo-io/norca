@@ -256,8 +256,15 @@ func (c *Client) restoreAfterSelfDrain() (done bool) {
 // selfDrainRestore decides whether the node gets back its scheduling
 // eligibility after the shutdown drain of record. It does only when the last
 // drain of the node is that drain (a later drain of an operator replaces
-// LastDrain), the node is ineligible, and no one marked it ineligible after
-// the drain started. reason says why not.
+// LastDrain) and still the node's own, the node is ineligible, and no one
+// marked it ineligible after the drain started. The drain may still run: the
+// restore then ends it. reason says why not.
+//
+// The meta alone does not tell whose the drain is: an operator who updates
+// the running drain without a meta, or cancels it with norca node drain
+// -disable, leaves the ID of record in it. The accessor does: the servers
+// replace the mark of the node's own drain with every update by anyone else,
+// also with ACLs off.
 func selfDrainRestore(record *cstructs.SelfDrain, node *structs.Node) (restore bool, reason string) {
 	switch {
 	case record == nil:
@@ -268,6 +275,8 @@ func selfDrainRestore(record *cstructs.SelfDrain, node *structs.Node) (restore b
 		return false, "the node is already eligible"
 	case node.LastDrain == nil || node.LastDrain.Meta[selfDrainMetaKey] != record.ID:
 		return false, "the last drain of the node is not its shutdown drain"
+	case !node.LastDrainIsSelf():
+		return false, "someone else updated or canceled the shutdown drain of the node"
 	}
 	for _, event := range node.Events {
 		if event != nil &&

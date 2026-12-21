@@ -68,6 +68,30 @@ func waitRegistered(t *testing.T, c *Client) {
 	}
 }
 
+// runSlowToDrainJob runs two allocations that migrate one at a time. On the
+// only node the replacement of the first is never placed, so a drain that
+// follows the migrate block holds the second until its deadline.
+func runSlowToDrainJob(t *testing.T, srv *norca.Server) {
+	t.Helper()
+	job := mock.Job()
+	job.ID = "slow-drain-" + uuid.Short()
+	job.Constraints = nil
+	job.TaskGroups[0].Constraints = nil
+	job.TaskGroups[0].Count = 2
+	job.TaskGroups[0].Migrate = structs.DefaultMigrateStrategy()
+	job.TaskGroups[0].Migrate.MaxParallel = 1
+	job.TaskGroups[0].Migrate.MinHealthyTime = 100 * time.Millisecond
+	job.TaskGroups[0].Networks = []*structs.NetworkResource{}
+	job.TaskGroups[0].Tasks[0] = &structs.Task{
+		Name:      "mock",
+		Driver:    "mock_driver",
+		Config:    map[string]any{"run_for": "10m"},
+		LogConfig: structs.DefaultLogConfig(),
+		Resources: &structs.Resources{CPU: 50, MemoryMB: 25},
+	}
+	testutil.WaitForRunning(t, srv.RPC, job.Copy())
+}
+
 // A forced drain on shutdown stops every allocation at once: it does not
 // wait for the migrate block, which here would hold the second allocation
 // until the deadline of an hour.
@@ -87,26 +111,7 @@ func TestClient_SelfDrain_Force(t *testing.T) {
 	defer cleanupC1()
 	waitRegistered(t, c1)
 
-	// Two allocations that migrate one at a time. The node is the only one,
-	// so the replacement of the first is never placed, and a drain that
-	// follows the migrate block holds the second until the deadline.
-	job := mock.Job()
-	job.ID = "force-" + uuid.Short()
-	job.Constraints = nil
-	job.TaskGroups[0].Constraints = nil
-	job.TaskGroups[0].Count = 2
-	job.TaskGroups[0].Migrate = structs.DefaultMigrateStrategy()
-	job.TaskGroups[0].Migrate.MaxParallel = 1
-	job.TaskGroups[0].Migrate.MinHealthyTime = 100 * time.Millisecond
-	job.TaskGroups[0].Networks = []*structs.NetworkResource{}
-	job.TaskGroups[0].Tasks[0] = &structs.Task{
-		Name:      "mock",
-		Driver:    "mock_driver",
-		Config:    map[string]any{"run_for": "10m"},
-		LogConfig: structs.DefaultLogConfig(),
-		Resources: &structs.Resources{CPU: 50, MemoryMB: 25},
-	}
-	testutil.WaitForRunning(t, srv.RPC, job.Copy())
+	runSlowToDrainJob(t, srv)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- c1.Leave() }()
@@ -141,10 +146,11 @@ func TestSelfDrainRestore(t *testing.T) {
 		node := mock.Node()
 		node.SchedulingEligibility = structs.NodeSchedulingIneligible
 		node.LastDrain = &structs.DrainMetadata{
-			StartedAt: started,
-			UpdatedAt: started.Add(time.Minute),
-			Status:    structs.DrainStatusComplete,
-			Meta:      map[string]string{"message": "shutting down", selfDrainMetaKey: "drain-1"},
+			StartedAt:  started,
+			UpdatedAt:  started.Add(time.Minute),
+			Status:     structs.DrainStatusComplete,
+			AccessorID: structs.SelfDrainAccessor(node.ID),
+			Meta:       map[string]string{"message": "shutting down", selfDrainMetaKey: "drain-1"},
 		}
 		node.Events = []*structs.NodeEvent{
 			// An ineligible event older than the drain does not count.
@@ -177,6 +183,30 @@ func TestSelfDrainRestore(t *testing.T) {
 				n.LastDrain.Status = structs.DrainStatusDraining
 			}),
 			wantRestore: true,
+		},
+		{
+			// The meta stays when the operator gives none.
+			name:   "operator took the running drain over",
+			record: record,
+			node: drained(func(n *structs.Node) {
+				n.DrainStrategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+				n.LastDrain.Status = structs.DrainStatusDraining
+				n.LastDrain.AccessorID = "7a6b1c1e-operator"
+			}),
+		},
+		{
+			name:   "operator took the running drain over with ACLs off",
+			record: record,
+			node: drained(func(n *structs.Node) {
+				n.DrainStrategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+				n.LastDrain.Status = structs.DrainStatusDraining
+				n.LastDrain.AccessorID = ""
+			}),
+		},
+		{
+			name:   "drain the operator took over is complete",
+			record: record,
+			node:   drained(func(n *structs.Node) { n.LastDrain.AccessorID = "" }),
 		},
 		{
 			name:   "operator drain later",
@@ -264,9 +294,10 @@ func TestSelfDrainStart(t *testing.T) {
 	ownDrain := func(n *structs.Node) {
 		n.SchedulingEligibility = structs.NodeSchedulingIneligible
 		n.LastDrain = &structs.DrainMetadata{
-			StartedAt: started,
-			Status:    structs.DrainStatusComplete,
-			Meta:      map[string]string{"message": "shutting down", selfDrainMetaKey: "drain-1"},
+			StartedAt:  started,
+			Status:     structs.DrainStatusComplete,
+			AccessorID: structs.SelfDrainAccessor(n.ID),
+			Meta:       map[string]string{"message": "shutting down", selfDrainMetaKey: "drain-1"},
 		}
 	}
 	operatorDrain := func(n *structs.Node) {
@@ -309,6 +340,16 @@ func TestSelfDrainStart(t *testing.T) {
 				n.LastDrain.Status = structs.DrainStatusDraining
 			}),
 			want: "previous",
+		},
+		{
+			name:     "earlier own drain taken over by an operator",
+			previous: previous,
+			node: node(func(n *structs.Node) {
+				ownDrain(n)
+				n.DrainStrategy = &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}
+				n.LastDrain.Status = structs.DrainStatusDraining
+				n.LastDrain.AccessorID = ""
+			}),
 		},
 		{
 			name:     "earlier own drain, then marked ineligible",
@@ -516,4 +557,98 @@ func TestClient_SelfDrain_RestoreStopsOnShutdownDrain(t *testing.T) {
 	must.NoError(t, err)
 	must.Eq(t, record, kept)
 	must.Eq(t, structs.NodeSchedulingIneligible, getNode(t, srv, "", c1.NodeID()).SchedulingEligibility)
+}
+
+// An operator who changes or cancels the shutdown drain of a node while it
+// runs takes it over: the restarted client leaves the node as it is, also
+// when the update kept the meta of the drain. ACLs are off, so the update
+// carries no accessor. A shutdown drain nobody touched is ended.
+func TestClient_SelfDrain_RestoreAfterTakeover(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		// takeover is the update of the operator; meta is that of the
+		// running drain. nil: nobody touches the drain.
+		takeover     func(meta map[string]string) *structs.NodeUpdateDrainRequest
+		wantDraining bool
+		wantEligible string
+	}{
+		{
+			name:         "own drain still running",
+			wantEligible: structs.NodeSchedulingEligible,
+		},
+		{
+			// norca node drain -enable, without -m and -meta
+			name: "drain updated without a meta",
+			takeover: func(map[string]string) *structs.NodeUpdateDrainRequest {
+				return &structs.NodeUpdateDrainRequest{
+					DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: 2 * time.Hour}},
+				}
+			},
+			wantDraining: true,
+			wantEligible: structs.NodeSchedulingIneligible,
+		},
+		{
+			// norca node drain -disable -keep-ineligible sends the meta of
+			// the drain back
+			name: "drain canceled, the node kept ineligible",
+			takeover: func(meta map[string]string) *structs.NodeUpdateDrainRequest {
+				return &structs.NodeUpdateDrainRequest{Meta: meta}
+			},
+			wantEligible: structs.NodeSchedulingIneligible,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ci.Parallel(t)
+
+			srv, _, cleanupSRV := testServer(t, nil)
+			defer cleanupSRV()
+			testutil.WaitForLeader(t, srv.RPC)
+
+			c1, cleanupC1 := TestClient(t, func(c *config.Config) {
+				c.RPCHandler = srv
+				c.DevMode = false
+			})
+			defer cleanupC1()
+			waitRegistered(t, c1)
+			runSlowToDrainJob(t, srv)
+
+			updateDrain := func(req *structs.NodeUpdateDrainRequest, token string) {
+				t.Helper()
+				req.NodeID = c1.NodeID()
+				req.WriteRequest = structs.WriteRequest{Region: "global", AuthToken: token}
+				var resp structs.NodeDrainUpdateResponse
+				must.NoError(t, srv.RPC("Node.UpdateDrain", req, &resp))
+			}
+
+			// The state a client leaves that stopped before its shutdown
+			// drain was done: the record, and the drain it started.
+			record := &cstructs.SelfDrain{ID: uuid.Generate(), StartedAt: time.Now().UTC()}
+			must.NoError(t, c1.stateDB.PutSelfDrain(record))
+			updateDrain(&structs.NodeUpdateDrainRequest{
+				DrainStrategy: &structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}},
+				Meta:          map[string]string{"message": "shutting down", selfDrainMetaKey: record.ID},
+			}, c1.secretNodeID())
+
+			if tc.takeover != nil {
+				updateDrain(tc.takeover(getNode(t, srv, "", c1.NodeID()).LastDrain.Meta), "")
+			}
+			before := getNode(t, srv, "", c1.NodeID())
+			must.Eq(t, record.ID, before.LastDrain.Meta[selfDrainMetaKey])
+
+			must.True(t, c1.restoreAfterSelfDrain())
+
+			kept, err := c1.stateDB.GetSelfDrain()
+			must.NoError(t, err)
+			must.Nil(t, kept)
+			after := getNode(t, srv, "", c1.NodeID())
+			must.Eq(t, tc.wantDraining, after.DrainStrategy != nil)
+			must.Eq(t, tc.wantEligible, after.SchedulingEligibility)
+			if tc.wantDraining {
+				must.Eq(t, 2*time.Hour, after.DrainStrategy.Deadline)
+			}
+		})
+	}
 }
