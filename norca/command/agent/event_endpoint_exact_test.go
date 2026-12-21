@@ -16,6 +16,7 @@ import (
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/helper/pointer"
 	"github.com/bacanoo-io/norca/norca/norca/mock"
+	"github.com/bacanoo-io/norca/norca/norca/stream"
 	"github.com/bacanoo-io/norca/norca/norca/structs"
 	"github.com/bacanoo-io/norca/norca/testutil"
 	"github.com/shoenig/test/must"
@@ -24,8 +25,16 @@ import (
 func TestEventStream_Exact(t *testing.T) {
 	ci.Parallel(t)
 
+	// The buffer is shared with the events of the agent itself: its startup
+	// writes (configurations, object kinds, the node registration) publish
+	// about 20 events while the test runs. The buffer must hold them all
+	// after the last event of the test, or they drop that event too and the
+	// exact subscription at it is refused. The test overflows the buffer
+	// with its own events, so the first ones are dropped whatever the agent
+	// publishes.
+	const bufferSize = 64
 	httpTest(t, func(c *Config) {
-		c.Server.EventBufferSize = pointer.Of(3)
+		c.Server.EventBufferSize = pointer.Of(bufferSize)
 	}, func(s *TestAgent) {
 		t.Run("invalid parameters", func(t *testing.T) {
 			for _, query := range []string{"exact=foo", "exact=true", "exact=true&index=0"} {
@@ -41,21 +50,35 @@ func TestEventStream_Exact(t *testing.T) {
 		pub, err := s.Agent.server.State().EventBroker()
 		must.NoError(t, err)
 
-		// Drop the first events of the topic from the small buffer. The
-		// state of the server is at the index before the last event, as it
-		// would be had the events come from Raft: an exact subscription
-		// needs the server to have reached the index before the requested
-		// one.
-		const first, last = 1_000_001, 1_000_008
+		// Drop the first events of the topic from the buffer by publishing
+		// more of them than it holds. The state of the server is at the
+		// index before the last event, as it would be had the events come
+		// from Raft: an exact subscription needs the server to have reached
+		// the index before the requested one.
+		const first, last = 1_000_001, 1_000_001 + bufferSize + 8
 		must.NoError(t, s.Agent.server.State().UpsertNamespaces(last-1, []*structs.Namespace{mock.Namespace()}))
 		for i := uint64(first); i <= last; i++ {
 			pub.Publish(&structs.Events{Index: i, Events: []structs.Event{
 				{Topic: "test", Index: i, Payload: testEvent{ID: "x"}},
 			}})
 		}
+		// The events are appended to the buffer by a goroutine of the
+		// broker: wait until the first one is dropped.
 		testutil.WaitForResult(func() (bool, error) {
-			return pub.Len() == 3, nil
-		}, func(err error) { t.Fatalf("buffer not filled: %v", err) })
+			sub, err := pub.Subscribe(&stream.SubscribeRequest{
+				Topics:              map[structs.Topic][]string{"test": {"*"}},
+				Index:               first,
+				StartExactlyAtIndex: true,
+			})
+			if errors.Is(err, stream.ErrIndexNotAvailable) {
+				return true, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			sub.Unsubscribe()
+			return false, errors.New("first event still in the buffer")
+		}, func(err error) { t.Fatalf("first event not dropped: %v", err) })
 
 		t.Run("gone over HTTP", func(t *testing.T) {
 			req, err := http.NewRequest(http.MethodGet, "/v1/event/stream?topic=test&exact=true&index=1000001", nil)
