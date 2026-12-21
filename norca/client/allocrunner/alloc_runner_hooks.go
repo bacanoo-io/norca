@@ -125,7 +125,7 @@ func (ar *allocRunner) initRunnerHooks(config *clientconfig.Config) error {
 		newAllocDirHook(hookLogger, ar.allocDir),
 		newCgroupHook(ar.Alloc(), ar.cpusetManager),
 		newUpstreamAllocsHook(hookLogger, ar.prevAllocWatcher),
-		newDiskMigrationHook(hookLogger, ar.prevAllocMigrator, ar.allocDir, allocTaskEvents{ar}),
+		newDiskMigrationHook(ar.prerunCtx, hookLogger, ar.prevAllocMigrator, ar.allocDir, allocTaskEvents{ar}),
 		newAllocHealthWatcherHook(hookLogger, alloc, newEnvBuilder, hs, ar.Listener(), ar.consulClient, ar.checkStore),
 		netHook,
 		newNetworkPolicyHook(hookLogger, alloc, ar.rpcClient, config, netHook, allocTaskEvents{ar}),

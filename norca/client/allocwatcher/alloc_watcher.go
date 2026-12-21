@@ -39,17 +39,33 @@ const (
 	getRemoteRetryIntv = 30 * time.Second
 
 	// migrateAttempts bounds the attempts of a migration of the data of a
-	// previous allocation on another node (see migrateErrRetryable).
+	// previous allocation on another node (see migrateErrRetryable). In
+	// direct mode the busy answers of the old node do not count against
+	// it; migrateBusyBudget bounds them.
 	migrateAttempts = 5
 
 	// migrateRetryWait is the wait before the second attempt of a
 	// migration; it doubles for every further one, up to
 	// migrateRetryMaxWait. With five attempts a migration gives up about a
-	// minute after the first failure, plus the time the attempts took: on
-	// the direct path a busy old node holds each request for about a
-	// minute (cstructs.AllocDirectSlotWait) before it answers 503.
+	// minute after the first failure, plus the time the attempts took.
 	migrateRetryWait    = 5 * time.Second
 	migrateRetryMaxWait = 30 * time.Second
+
+	// migrateBusyBudget bounds, in direct mode, how long a migration asks a
+	// busy old node again, counted from its first attempt. Busy is what
+	// only a live listener of the direct path answers: 503 after it held
+	// the request for a free transfer (about cstructs.AllocDirectSlotWait),
+	// or a connection it accepted and closed in the TLS handshake (its
+	// connection caps). Busy answers do not count against migrateAttempts,
+	// so that a drain of a node with many large allocations does not lose
+	// their data while the old node sends them in turn; the new allocation
+	// waits to start meanwhile. Once the budget is spent, a busy answer
+	// ends the migration as spent attempts do. The pause between two busy
+	// attempts is the backoff of migrateRetryWait less the time the
+	// attempt took (the listener's wait counts), at least a fifth of
+	// migrateRetryWait, with up to a quarter more of jitter. Auto mode
+	// takes the relay on a busy answer instead.
+	migrateBusyBudget = 15 * time.Minute
 
 	// migrateIdleTimeout ends an attempt of a migration whose stream brings
 	// nothing for that long: a node that hangs must not hold the
@@ -417,11 +433,13 @@ type remotePrevAlloc struct {
 	// "" before Migrate. It is guarded by waitingLock.
 	path string
 
-	// retryWait, idleTimeout and dialTimeout replace migrateRetryWait,
-	// migrateIdleTimeout and migrateDirectDialTimeout when set (tests).
+	// retryWait, idleTimeout, dialTimeout and busyBudget replace
+	// migrateRetryWait, migrateIdleTimeout, migrateDirectDialTimeout and
+	// migrateBusyBudget when set (tests).
 	retryWait   time.Duration
 	idleTimeout time.Duration
 	dialTimeout time.Duration
+	busyBudget  time.Duration
 }
 
 // lastPath returns the path of the last attempt of the migration:
@@ -693,6 +711,13 @@ var (
 	// retried.
 	errMigrateDirectUnreachable = errors.New("no direct connection to the previous node")
 
+	// errMigrateDirectClosed is the error, beside
+	// errMigrateDirectUnreachable, of an attempt on the direct path whose
+	// connection the old node accepted and then closed in the TLS
+	// handshake, as its listener does over its connection caps: the
+	// listener is alive and busy.
+	errMigrateDirectClosed = errors.New("the previous node closed the connection in the TLS handshake")
+
 	// errMigrateInterrupted is the error of an attempt of a migration whose
 	// stream ended before the snapshot was complete: a server or a node
 	// restarted or lost its connection, or nothing came for too long.
@@ -730,21 +755,31 @@ func migrateErrRetryable(err error) bool {
 // temporary alloc dir for the previous allocation and streams its snapshot
 // into it, on the path of the attempt (fetch). An attempt that fails for a
 // reason that may pass (migrateErrRetryable) is made again from the start,
-// in a fresh temporary dir, up to migrateAttempts times. The caller is
+// in a fresh temporary dir, up to migrateAttempts times. In direct mode a
+// busy answer of the old node (migrateErrBusy) is asked again without
+// counting, until migrateBusyBudget after the first attempt. The caller is
 // responsible for calling Destroy on the returned allocdir if no error
 // occurs.
 func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocDir, int64, error) {
-	wait := p.retryWait
-	if wait <= 0 {
-		wait = migrateRetryWait
+	base := p.retryWait
+	if base <= 0 {
+		base = migrateRetryWait
 	}
+	budget := p.busyBudget
+	if budget <= 0 {
+		budget = migrateBusyBudget
+	}
+	wait, busyWait := base, base
 
-	for attempt := 1; ; attempt++ {
+	start := time.Now()
+	busy := 0
+	for attempt := 1; ; {
 		prevAllocDir := allocdir.NewAllocDir(p.logger, p.config.AllocDir, p.prevAllocID)
 		if err := prevAllocDir.Build(); err != nil {
 			return nil, 0, fmt.Errorf("error building alloc dir for previous alloc %q: %w", p.prevAllocID, err)
 		}
 
+		attemptStart := time.Now()
 		received, err := p.fetch(ctx, prevAllocDir.AllocDir)
 		if err == nil {
 			return prevAllocDir, received, nil
@@ -754,24 +789,62 @@ func (p *remotePrevAlloc) migrateAllocDir(ctx context.Context) (*allocdir.AllocD
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, 0, ctxErr
 		}
-		if !migrateErrRetryable(err) {
-			return nil, 0, err
-		}
-		if attempt >= migrateAttempts {
-			return nil, 0, fmt.Errorf("%w (gave up after %d attempts)", err, attempt)
+
+		var pause time.Duration
+		if p.mode == config.AllocMigrateDirect && migrateErrBusy(err, received) {
+			busy++
+			elapsed := time.Since(start)
+			if elapsed >= budget {
+				p.logger.Warn("the previous node stayed busy for the busy budget of direct mode, giving up",
+					"error", err, "budget", budget, "busy_answers", busy, "attempts", attempt-1)
+				return nil, 0, fmt.Errorf("%w (the previous node stayed busy for %s, the busy budget of direct mode)",
+					err, budget)
+			}
+			// A busy answer after the listener's wait already waited:
+			// the pause is the backoff less the time of the attempt, at
+			// least a fifth of the first wait, never past the budget.
+			pause = max(busyWait-time.Since(attemptStart), base/5)
+			pause += helper.RandomStagger(pause / 4)
+			pause = min(pause, budget-elapsed)
+			busyWait = min(2*busyWait, migrateRetryMaxWait)
+			p.logger.Info("the previous node is busy, asking again", "error", err, "busy_answers", busy,
+				"wait", pause, "busy_budget_left", budget-elapsed)
+		} else {
+			if !migrateErrRetryable(err) {
+				return nil, 0, err
+			}
+			if attempt >= migrateAttempts {
+				return nil, 0, fmt.Errorf("%w (gave up after %d attempts)", err, attempt)
+			}
+			p.logger.Warn("migration of previous alloc failed, retrying", "error", err, "attempt", attempt,
+				"path", p.lastPath(), "wait", wait)
+			pause = wait
+			wait = min(2*wait, migrateRetryMaxWait)
+			attempt++
 		}
 
-		p.logger.Warn("migration of previous alloc failed, retrying", "error", err, "attempt", attempt,
-			"path", p.lastPath(), "wait", wait)
-		timer, stop := helper.NewSafeTimer(wait)
+		timer, stop := helper.NewSafeTimer(pause)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			stop()
 			return nil, 0, ctx.Err()
 		}
-		wait = min(2*wait, migrateRetryMaxWait)
 	}
+}
+
+// migrateErrBusy reports whether err, the error of an attempt on the direct
+// path after received bytes of the snapshot, is a busy answer that only a
+// live listener gives: 503 before any data (its transfers stayed taken for
+// its wait), or a connection it accepted and closed in the TLS handshake
+// (errMigrateDirectClosed: its connection caps, or its close for a TLS
+// reload).
+func migrateErrBusy(err error, received int64) bool {
+	if errors.Is(err, errMigrateDirectClosed) {
+		return true
+	}
+	var rpcErr *cstructs.RpcError
+	return received == 0 && errors.As(err, &rpcErr) && rpcErr.Code != nil && *rpcErr.Code == 503
 }
 
 // fetch makes one attempt of a migration into dest, on the direct path unless
@@ -951,7 +1024,9 @@ func (p *remotePrevAlloc) fetchDirect(ctx context.Context, dest string) (int64, 
 // dialDirect connects to the listener of the direct path of the old node.
 // The connect and the TLS handshake share one timeout,
 // migrateDirectDialTimeout. A connection that cannot be made fails with
-// errMigrateDirectUnreachable; a cancelled migration with the error of ctx.
+// errMigrateDirectUnreachable, and one that the old node accepted and then
+// closed in the TLS handshake with errMigrateDirectClosed as well; a
+// cancelled migration fails with the error of ctx.
 func (p *remotePrevAlloc) dialDirect(ctx context.Context) (net.Conn, error) {
 	tlsConf, err := directTLSConfig(p.config.TLSConfig, p.config.Region)
 	if err != nil {
@@ -965,25 +1040,55 @@ func (p *remotePrevAlloc) dialDirect(ctx context.Context) (net.Conn, error) {
 	dialCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	dialer := &tls.Dialer{NetDialer: &net.Dialer{}, Config: tlsConf}
-	conn, err := dialer.DialContext(dialCtx, "tcp", p.direct.Address)
+	unreachable := func(err error) error {
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("not connected within %s", timeout)
+		}
+		return fmt.Errorf("%w: %s: %w", errMigrateDirectUnreachable, p.direct.Address, err)
+	}
+
+	// The connect and the handshake apart: only the error of the handshake
+	// can be the close of a listener over its connection caps.
+	raw, err := (&net.Dialer{}).DialContext(dialCtx, "tcp", p.direct.Address)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("not connected within %s", timeout)
+		return nil, unreachable(err)
+	}
+	conn := tls.Client(raw, tlsConf)
+	if err := conn.HandshakeContext(dialCtx); err != nil {
+		conn.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
 		}
-		return nil, fmt.Errorf("%w: %s: %w", errMigrateDirectUnreachable, p.direct.Address, err)
+		if dialCtx.Err() == nil && closedInHandshake(err) {
+			return nil, fmt.Errorf("%w: %w: %s: %w", errMigrateDirectUnreachable, errMigrateDirectClosed,
+				p.direct.Address, err)
+		}
+		return nil, unreachable(err)
 	}
 
 	// A listener that offers no protocol is not the direct path.
-	if proto := conn.(*tls.Conn).ConnectionState().NegotiatedProtocol; proto != cstructs.AllocDirectSnapshotALPN {
+	if proto := conn.ConnectionState().NegotiatedProtocol; proto != cstructs.AllocDirectSnapshotALPN {
 		conn.Close()
 		return nil, fmt.Errorf("%w: %s does not speak %s", errMigrateDirectUnreachable,
 			p.direct.Address, cstructs.AllocDirectSnapshotALPN)
 	}
 	return conn, nil
+}
+
+// closedInHandshake reports whether err, the error of a TLS handshake on a
+// TCP connection that was made, is the close of the connection by the peer:
+// the end of the stream, or a read or write on the connection that failed
+// (a reset). A refusal in TLS (an alert, a certificate this side refuses) is
+// not, nor a timeout.
+func closedInHandshake(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && !opErr.Timeout() && (opErr.Op == "read" || opErr.Op == "write")
 }
 
 // directTLSConfig returns the TLS configuration of a connection on the

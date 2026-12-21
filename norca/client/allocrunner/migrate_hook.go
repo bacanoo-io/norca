@@ -6,6 +6,7 @@ package allocrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
@@ -26,14 +27,19 @@ type migratePather interface {
 // diskMigrationHook migrates ephemeral disk volumes. Depends on alloc dir
 // being built but must be run before anything else manipulates the alloc dir.
 type diskMigrationHook struct {
+	// ctx ends when the allocation is stopped or destroyed, or the runner
+	// shuts down; the wait for the previous allocation and the migration
+	// end with it.
+	ctx          context.Context
 	allocDir     *allocdir.AllocDir
 	allocWatcher config.PrevAllocMigrator
 	events       taskEventEmitter
 	logger       log.Logger
 }
 
-func newDiskMigrationHook(logger log.Logger, allocWatcher config.PrevAllocMigrator, allocDir *allocdir.AllocDir, events taskEventEmitter) *diskMigrationHook {
+func newDiskMigrationHook(ctx context.Context, logger log.Logger, allocWatcher config.PrevAllocMigrator, allocDir *allocdir.AllocDir, events taskEventEmitter) *diskMigrationHook {
 	h := &diskMigrationHook{
+		ctx:          ctx,
 		allocDir:     allocDir,
 		allocWatcher: allocWatcher,
 		events:       events,
@@ -47,7 +53,7 @@ func (h *diskMigrationHook) Name() string {
 }
 
 func (h *diskMigrationHook) Prerun() error {
-	ctx := context.TODO()
+	ctx := h.ctx
 
 	// Wait for a previous alloc - if any - to terminate
 	if err := h.allocWatcher.Wait(ctx); err != nil {
@@ -56,7 +62,7 @@ func (h *diskMigrationHook) Prerun() error {
 
 	// Wait for data to be migrated from a previous alloc if applicable
 	if err := h.allocWatcher.Migrate(ctx, h.allocDir); err != nil {
-		if err == context.Canceled {
+		if errors.Is(err, context.Canceled) {
 			return err
 		}
 

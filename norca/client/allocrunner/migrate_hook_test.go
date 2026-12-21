@@ -4,10 +4,12 @@
 package allocrunner
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bacanoo-io/norca/norca/ci"
 	"github.com/bacanoo-io/norca/norca/client/allocdir"
@@ -109,7 +111,7 @@ func TestMigrateHook_EventNamesPath(t *testing.T) {
 			dir := allocdir.NewAllocDir(logger, t.TempDir(), alloc.ID)
 			must.NoError(t, dir.Build())
 			events := &fakeTaskEvents{}
-			h := newDiskMigrationHook(logger, migrator, dir, events)
+			h := newDiskMigrationHook(context.Background(), logger, migrator, dir, events)
 			must.NoError(t, h.Prerun())
 
 			events.mu.Lock()
@@ -119,6 +121,102 @@ func TestMigrateHook_EventNamesPath(t *testing.T) {
 			must.Eq(t, structs.TaskPreviousDataNotMigrated, ev.Type)
 			must.StrContains(t, ev.Message, tc.want)
 			must.True(t, strings.HasSuffix(ev.Message, tc.wantEnd), must.Sprintf("message %q", ev.Message))
+		})
+	}
+}
+
+// blockingMigrator migrates until its context ends, or for a minute.
+type blockingMigrator struct {
+	started chan struct{}
+	ended   chan error
+}
+
+func newBlockingMigrator() *blockingMigrator {
+	return &blockingMigrator{started: make(chan struct{}), ended: make(chan error, 1)}
+}
+
+func (m *blockingMigrator) Wait(context.Context) error { return nil }
+func (m *blockingMigrator) IsWaiting() bool            { return false }
+func (m *blockingMigrator) IsMigrating() bool          { return false }
+
+func (m *blockingMigrator) Migrate(ctx context.Context, _ *allocdir.AllocDir) error {
+	close(m.started)
+	select {
+	case <-ctx.Done():
+		m.ended <- ctx.Err()
+		return ctx.Err()
+	case <-time.After(time.Minute):
+		m.ended <- nil
+		return nil
+	}
+}
+
+// A migration that waits (a busy old node may be asked again for many
+// minutes) ends when its allocation is stopped or destroyed, or when the
+// client shuts down: the runner does not wait for it. A stopped allocation
+// and a shut-down runner do not mark their tasks failed for it.
+func TestMigrateHook_RunnerEndsMigration(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		end  func(ar *allocRunner, alloc *structs.Allocation) <-chan struct{}
+	}{
+		{name: "stop", end: func(ar *allocRunner, alloc *structs.Allocation) <-chan struct{} {
+			update := alloc.Copy()
+			update.DesiredStatus = structs.AllocDesiredStatusStop
+			update.AllocModifyIndex++
+			ar.Update(update)
+			return ar.WaitCh()
+		}},
+		{name: "destroy", end: func(ar *allocRunner, _ *structs.Allocation) <-chan struct{} {
+			ar.Destroy()
+			return ar.DestroyCh()
+		}},
+		{name: "shutdown", end: func(ar *allocRunner, _ *structs.Allocation) <-chan struct{} {
+			ar.Shutdown()
+			return ar.ShutdownCh()
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			alloc := mock.Alloc()
+			alloc.PreviousAllocation = "prev-alloc"
+			alloc.Job.TaskGroups[0].EphemeralDisk.Migrate = true
+			task := alloc.Job.TaskGroups[0].Tasks[0]
+			task.Driver = "mock_driver"
+			task.KillTimeout = 10 * time.Millisecond
+			task.Config = map[string]any{"run_for": "10s"}
+
+			conf, cleanup := testAllocRunnerConfig(t, alloc)
+			defer cleanup()
+			migrator := newBlockingMigrator()
+			conf.PrevAllocMigrator = migrator
+			arIface, err := NewAllocRunner(conf)
+			must.NoError(t, err)
+			ar := arIface.(*allocRunner)
+			defer destroy(ar)
+
+			go ar.Run()
+			select {
+			case <-migrator.started:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the migration did not start")
+			}
+
+			done := tc.end(ar, alloc)
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the runner waited for the migration")
+			}
+			must.ErrorIs(t, <-migrator.ended, context.Canceled)
+
+			if tc.name != "destroy" {
+				for name, ts := range ar.AllocState().TaskStates {
+					must.False(t, ts.Failed, must.Sprintf("task %s failed: %v", name, ts.Events))
+				}
+			}
 		})
 	}
 }

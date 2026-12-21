@@ -30,6 +30,7 @@ import (
 	metrics "github.com/hashicorp/go-metrics"
 	"github.com/hashicorp/go-msgpack/codec"
 	"github.com/shoenig/test/must"
+	"github.com/shoenig/test/wait"
 )
 
 const (
@@ -61,6 +62,12 @@ func directTestTLS() *nconfig.TLSConfig {
 type directServer struct {
 	addr  string
 	serve func(attempt int, enc *codec.Encoder)
+
+	// drop is the count of the next connections that the server closes at
+	// once, before the TLS handshake, as the listener does over its
+	// connection caps; accepted counts every connection.
+	drop     atomic.Int64
+	accepted atomic.Int64
 
 	mu       sync.Mutex
 	attempts int
@@ -99,6 +106,11 @@ func newDirectServer(t *testing.T, certFile, keyFile string, serve func(attempt 
 			conn, err := ln.Accept()
 			if err != nil {
 				return
+			}
+			s.accepted.Add(1)
+			if s.drop.Add(-1) >= 0 {
+				conn.Close()
+				continue
 			}
 			wg.Go(func() { s.handle(conn) })
 		}
@@ -415,22 +427,177 @@ func TestRemotePrevAlloc_AutoStaysOnRelay(t *testing.T) {
 }
 
 // In direct mode a connection that cannot be made is retried like a relay
-// failure, never on the relay, and the migration fails after the attempts.
+// failure, never on the relay, and the migration fails after the attempts:
+// a refused dial, and a TLS handshake that the old node refuses with an
+// alert or whose certificate this node refuses, count against them. Only an
+// old node that is busy (busyBudget) does not.
 func TestRemotePrevAlloc_DirectModeRetriesUnreachable(t *testing.T) {
 	ci.Parallel(t)
 
-	addr, accepted := tcpListener(t, func(conn net.Conn) { conn.Close() })
+	certRefused := newDirectServer(t, directServerCert, directServerKey, func(int, *codec.Encoder) {})
+	cases := []struct {
+		name string
+		addr string
+	}{
+		{name: "dial refused", addr: refusedAddr(t)},
+		{name: "certificate of the old node refused", addr: certRefused.addr},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
+			p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateDirect,
+				&structs.DirectMigrate{Datacenter: "dc1", Address: tc.addr, Token: "the-direct-token"})
+			// A busy old node would be asked again for an hour.
+			p.busyBudget = time.Hour
+
+			err := p.Migrate(context.Background(), dest)
+			must.ErrorIs(t, err, errMigrateDirectUnreachable)
+			must.False(t, errors.Is(err, errMigrateDirectClosed), must.Sprint(err))
+			must.ErrorContains(t, err, "gave up after 5 attempts")
+			must.Eq(t, 0, rpc.calls())
+			must.Eq(t, "direct", p.lastPath())
+			must.DirNotExists(t, filepath.Join(p.config.AllocDir, "prev"))
+		})
+	}
+	must.Eq(t, int64(migrateAttempts), certRefused.accepted.Load())
+}
+
+// In direct mode a busy old node does not use up the attempts: it answers
+// 503 (its transfers stayed taken for the wait of its listener) or closes the
+// connection in the TLS handshake (its connection caps). The migration asks
+// again until the busy budget is spent, and keeps the data when the old node
+// serves it. The attempts that fail otherwise still count, apart from the
+// busy answers.
+func TestRemotePrevAlloc_DirectBusyDoesNotUseAttempts(t *testing.T) {
+	ci.Parallel(t)
+
+	const busy = migrateAttempts + 2
+	data := directData(t)
+
+	t.Run("503", func(t *testing.T) {
+		answer503 := serveCode(503)
+		srv := newDirectServer(t, directClientCert, directClientKey, func(attempt int, enc *codec.Encoder) {
+			switch {
+			case attempt <= busy:
+				answer503(attempt, enc)
+			case attempt <= busy+migrateAttempts-1:
+				// Cut streams count: one attempt is left after them.
+				sendFrames(enc, data[:512], false)
+			default:
+				sendFrames(enc, data, true)
+			}
+		})
+		rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
+		p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateDirect,
+			&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+		log := captureMigratorLog(p)
+
+		must.NoError(t, p.Migrate(context.Background(), dest))
+		mustHaveDirectData(t, dest)
+		must.Eq(t, busy+migrateAttempts, srv.calls())
+		must.Eq(t, 0, rpc.calls())
+		must.Eq(t, "direct", p.lastPath())
+		must.Eq(t, busy, strings.Count(log.String(), "[INFO]  alloc_migrator: the previous node is busy, asking again"))
+	})
+
+	t.Run("closed in the handshake", func(t *testing.T) {
+		srv := newDirectServer(t, directClientCert, directClientKey, func(_ int, enc *codec.Encoder) {
+			sendFrames(enc, data, true)
+		})
+		srv.drop.Store(busy)
+		rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
+		p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateDirect,
+			&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+
+		must.NoError(t, p.Migrate(context.Background(), dest))
+		mustHaveDirectData(t, dest)
+		must.Eq(t, int64(busy+1), srv.accepted.Load())
+		must.Eq(t, 1, srv.calls())
+		must.Eq(t, 0, rpc.calls())
+	})
+}
+
+// A busy old node that stays busy past the busy budget ends the migration as
+// spent attempts do: not migrated, with the busy budget named in the error
+// and the log.
+func TestRemotePrevAlloc_DirectBusyBudgetSpent(t *testing.T) {
+	ci.Parallel(t)
+
+	srv := newDirectServer(t, directClientCert, directClientKey, serveCode(503))
 	rpc := &relayRPC{serve: serveAll(func(*codec.Encoder) {})}
 	p, dest := newDirectPrevAlloc(t, rpc, config.AllocMigrateDirect,
-		&structs.DirectMigrate{Datacenter: "dc1", Address: addr, Token: "the-direct-token"})
+		&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+	p.retryWait = 10 * time.Millisecond
+	p.busyBudget = time.Second
+	log := captureMigratorLog(p)
 
+	start := time.Now()
 	err := p.Migrate(context.Background(), dest)
-	must.ErrorIs(t, err, errMigrateDirectUnreachable)
-	must.ErrorContains(t, err, "gave up after 5 attempts")
-	must.Eq(t, migrateAttempts, accepted())
+	elapsed := time.Since(start)
+
+	must.ErrorContains(t, err, "refused")
+	must.ErrorContains(t, err, "busy budget of direct mode")
+	must.GreaterEq(t, p.busyBudget, elapsed)
+	must.Less(t, p.busyBudget+5*time.Second, elapsed)
+	must.Greater(t, migrateAttempts, srv.calls())
 	must.Eq(t, 0, rpc.calls())
 	must.Eq(t, "direct", p.lastPath())
 	must.DirNotExists(t, filepath.Join(p.config.AllocDir, "prev"))
+	mustLogLine(t, log, "[WARN]", "the previous node stayed busy for the busy budget of direct mode, giving up")
+}
+
+// A migration that is cancelled while it asks a busy old node again ends at
+// once: in the pause between two attempts, and while the listener holds the
+// request.
+func TestRemotePrevAlloc_DirectBusyCancelled(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name string
+		hold bool
+	}{
+		{name: "in the pause"},
+		{name: "held by the listener", hold: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			srv := newDirectServer(t, directClientCert, directClientKey, func(attempt int, enc *codec.Encoder) {
+				if tc.hold && attempt > 1 {
+					// The listener holds the request; the frame comes
+					// only when the test ends.
+					<-release
+					return
+				}
+				serveCode(503)(attempt, enc)
+			})
+			// Registered after the server's cleanup, so it runs first.
+			t.Cleanup(func() { close(release) })
+			p, dest := newDirectPrevAlloc(t, &relayRPC{}, config.AllocMigrateDirect,
+				&structs.DirectMigrate{Datacenter: "dc1", Address: srv.addr, Token: "the-direct-token"})
+			p.retryWait = 200 * time.Millisecond
+			p.idleTimeout = time.Hour
+			p.busyBudget = time.Hour
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			errCh := make(chan error, 1)
+			go func() { errCh <- p.Migrate(ctx, dest) }()
+
+			must.Wait(t, wait.InitialSuccess(
+				wait.BoolFunc(func() bool { return srv.calls() >= 2 }),
+				wait.Timeout(10*time.Second),
+				wait.Gap(10*time.Millisecond),
+			))
+			cancel()
+			select {
+			case err := <-errCh:
+				must.ErrorIs(t, err, context.Canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("the cancelled migration did not end")
+			}
+		})
+	}
 }
 
 // A direct stream cut after some bytes is retried on the direct path, not on
