@@ -140,6 +140,36 @@ func TestNode_LastDrainIsSelf(t *testing.T) {
 	}
 }
 
+func TestNode_SelfDrainMarkApplies(t *testing.T) {
+	ci.Parallel(t)
+
+	const id = "8a1e3f0c-5b2d-4c6e-9f7a-1d2c3b4a5e6f"
+	draining := &DrainStrategy{}
+	cases := []struct {
+		name string
+		node *Node
+		want bool
+	}{
+		{name: "not draining", node: &Node{ID: id}, want: true},
+		{name: "not draining after an operator drain",
+			node: &Node{ID: id, LastDrain: &DrainMetadata{AccessorID: "ops"}}, want: true},
+		{name: "draining under its own mark",
+			node: &Node{ID: id, DrainStrategy: draining, LastDrain: &DrainMetadata{AccessorID: "node:" + id}}, want: true},
+		{name: "draining under an operator",
+			node: &Node{ID: id, DrainStrategy: draining, LastDrain: &DrainMetadata{AccessorID: "ops"}}},
+		{name: "draining under the rebalancer",
+			node: &Node{ID: id, DrainStrategy: draining, LastDrain: &DrainMetadata{AccessorID: RebalancerAccessorID}}},
+		{name: "draining with ACLs off",
+			node: &Node{ID: id, DrainStrategy: draining, LastDrain: &DrainMetadata{AccessorID: ""}}},
+		{name: "draining without a last drain", node: &Node{ID: id, DrainStrategy: draining}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, tc.node.SelfDrainMarkApplies())
+		})
+	}
+}
+
 func TestNode_RebalanceDrainScope(t *testing.T) {
 	ci.Parallel(t)
 

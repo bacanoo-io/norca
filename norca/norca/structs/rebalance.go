@@ -41,6 +41,17 @@ func (n *Node) LastDrainIsSelf() bool {
 	return n.LastDrain != nil && n.LastDrain.AccessorID == SelfDrainAccessor(n.ID)
 }
 
+// SelfDrainMarkApplies returns whether a drain update by n itself (with its
+// secret) gets the mark of its own drain: only while n does not drain, or
+// drains under its own mark. An update of the node on a drain of the
+// rebalancer or of an operator carries what it carried before the mark (the
+// bare node ID with ACLs on), so that drain keeps counting for the
+// cooldown. Node.UpdateDrain checks it on its snapshot, and the state store
+// again at the apply.
+func (n *Node) SelfDrainMarkApplies() bool {
+	return n.DrainStrategy == nil || n.LastDrainIsSelf()
+}
+
 // ErrRebalanceDrainChanged refuses a start or a cancel of a drain by the
 // rebalancer, or its restore of the eligibility, when the node changed since
 // the rebalancer read it: a start applies only to an eligible, unprotected

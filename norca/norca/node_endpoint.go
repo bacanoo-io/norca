@@ -955,11 +955,13 @@ func (n *Node) UpdateDrain(args *structs.NodeUpdateDrainRequest,
 	// the caller's UpdatedBy is overwritten. A request of the rebalancer is
 	// its own by its secret, and a node's own drain (drain_on_shutdown) is
 	// marked node:<ID> by the secret of the drained node, both also with
-	// ACLs off, when no token resolves.
+	// ACLs off, when no token resolves. The mark applies only to a node
+	// that is not draining or drains under its own mark; the state store
+	// checks the same at the apply.
 	switch {
 	case n.srv.isRebalancerRequest(args):
 		args.UpdatedBy = structs.RebalancerAccessorID
-	case node.SecretID != "" && constantTimeEqual(args.AuthToken, node.SecretID):
+	case node.SecretID != "" && constantTimeEqual(args.AuthToken, node.SecretID) && node.SelfDrainMarkApplies():
 		args.UpdatedBy = structs.SelfDrainAccessor(node.ID)
 	default:
 		args.UpdatedBy = drainUpdatedBy(args.GetIdentity())

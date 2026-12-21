@@ -1843,6 +1843,43 @@ func TestClientEndpoint_UpdateDrain_SelfDrainMark(t *testing.T) {
 			must.NoError(t, drain(self.ID, operatorToken, false))
 			must.Eq(t, operatorAccessor, lastDrain(self.ID).AccessorID)
 			waitForNodeDrainEvent(t, sub, self.ID, operatorAccessor)
+
+			// The mark applies only to a node that is not draining or
+			// drains under its own mark. The node's secret on a node that
+			// drains under someone else gives what it gave before the
+			// mark: the bare node ID with ACLs on, nothing with ACLs off.
+			running := func(accessor string, meta map[string]string) *structs.Node {
+				n := mock.Node()
+				must.NoError(t, store.UpsertNode(structs.MsgTypeTestSetup, 1003, n))
+				if accessor == "self" {
+					accessor = structs.SelfDrainAccessor(n.ID)
+				}
+				must.NoError(t, store.UpdateNodeDrain(structs.MsgTypeTestSetup, 1004, n.ID,
+					&structs.DrainStrategy{DrainSpec: structs.DrainSpec{Deadline: time.Hour}}, false,
+					time.Now().Unix(), nil, meta, accessor))
+				return n
+			}
+
+			underOps := running("ops", nil)
+			must.NoError(t, drain(underOps.ID, underOps.SecretID, false))
+			if aclsOn {
+				must.Eq(t, underOps.ID, lastDrain(underOps.ID).AccessorID)
+			} else {
+				must.Eq(t, "ops", lastDrain(underOps.ID).AccessorID)
+			}
+
+			underRebalancer := running(structs.RebalancerAccessorID, map[string]string{structs.DrainMetaRebalance: "true"})
+			must.NoError(t, drain(underRebalancer.ID, underRebalancer.SecretID, false))
+			if aclsOn {
+				must.Eq(t, underRebalancer.ID, lastDrain(underRebalancer.ID).AccessorID)
+			} else {
+				must.Eq(t, "", lastDrain(underRebalancer.ID).AccessorID)
+			}
+			must.MapNotContainsKey(t, lastDrain(underRebalancer.ID).Meta, structs.DrainMetaRebalance)
+
+			underSelf := running("self", map[string]string{"norca_self_drain": "rec-0"})
+			must.NoError(t, drain(underSelf.ID, underSelf.SecretID, false))
+			must.Eq(t, "node:"+underSelf.ID, lastDrain(underSelf.ID).AccessorID)
 		})
 	}
 }

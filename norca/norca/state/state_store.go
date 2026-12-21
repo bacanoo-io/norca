@@ -1069,13 +1069,10 @@ func upsertNodeTxn(txn *txn, index uint64, node *structs.Node, opts ...NodeUpser
 		node.Events = []*structs.NodeEvent{nodeEvent}
 		// The mark is the server's, like the events: a client cannot set it.
 		node.Resync = nil
-		// Norca: nor can a client bring a drain marked as the rebalancer's,
-		// which only the rebalancer's own request writes, or as a node's
-		// own drain, which Node.UpdateDrain writes from the node's secret.
-		if node.LastDrain != nil && (node.LastDrain.AccessorID == structs.RebalancerAccessorID ||
-			strings.HasPrefix(node.LastDrain.AccessorID, structs.SelfDrainAccessorPrefix)) {
-			node.LastDrain = nil
-		}
+		// Norca: nor can it bring a LastDrain, which only the drain updates
+		// of the servers write (the marks of the rebalancer and of a node's
+		// own drain among them); a client never sends one.
+		node.LastDrain = nil
 		node.CreateIndex = index
 		node.ModifyIndex = index
 	}
@@ -1264,6 +1261,15 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 		}
 	}
 
+	// Norca: the mark of a node's own drain applies only to a node that is
+	// not draining or drains under its own mark (SelfDrainMarkApplies).
+	// The endpoint checked its snapshot; a drain that started since then
+	// gets the bare node ID, as an update by the node carried before the
+	// mark, so that drain keeps counting for the cooldown.
+	if accessorId == structs.SelfDrainAccessor(nodeID) && !existingNode.SelfDrainMarkApplies() {
+		accessorId = nodeID
+	}
+
 	updatedNode := existingNode.Copy()
 	updatedNode.StatusUpdatedAt = updatedAt
 
@@ -1294,6 +1300,17 @@ func (s *StateStore) updateNodeDrainImpl(txn *txn, index uint64, nodeID string,
 			updatedNode.LastDrain = &structs.DrainMetadata{
 				StartedAt: updateTime,
 				Meta:      drainMeta,
+			}
+			// Norca: a node's own drain carries the start of the last
+			// drain before it that counts for the cooldown of the
+			// rebalancer: the start of a counted last drain, or what a
+			// last drain of the node's own carried.
+			if accessorId == structs.SelfDrainAccessor(nodeID) && existingNode.LastDrain != nil {
+				if existingNode.LastDrainIsSelf() {
+					updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.CountedStartedAt
+				} else {
+					updatedNode.LastDrain.CountedStartedAt = existingNode.LastDrain.StartedAt
+				}
 			}
 		} else if updatedNode.LastDrain == nil {
 			// if already draining and LastDrain doesn't exist, we need to create a new one

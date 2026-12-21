@@ -999,6 +999,44 @@ func TestReconcile_ShutdownDrainNoCooldown(t *testing.T) {
 	must.SliceEmpty(t, skipOf(st, "n-1"))
 }
 
+// TestReconcile_CooldownSurvivesShutdownDrain checks that the node's own
+// shutdown drain does not end the cooldown of an earlier counted drain: the
+// cooldown holds until the start of that drain plus node_cooldown.
+func TestReconcile_CooldownSurvivesShutdownDrain(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.clock.Set(viewNow.Add(-time.Hour))
+	c.operatorDrain("n-1", "ops", nil)
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.setEligibility("n-1", structs.NodeSchedulingEligible)
+	c.advance(10 * time.Minute)
+	c.operatorDrain("n-1", structs.SelfDrainAccessor(uid("n-1")), map[string]string{"norca_self_drain": "rec-1"})
+	c.advance(5 * time.Minute)
+	c.completeDrain("n-1")
+	c.setEligibility("n-1", structs.NodeSchedulingEligible)
+	must.True(t, c.node("n-1").LastDrainIsSelf())
+	c.clock.Set(viewNow)
+	c.start()
+
+	st := c.pass()
+
+	must.SliceEmpty(t, c.applier.Calls())
+	must.Eq(t, []string{"not a candidate: in cooldown until 2026-12-21T17:00:00Z"}, skipOf(st, "n-1"))
+	must.Eq(t, []Cooldown{{
+		NodeID: uid("n-1"), NodeName: "n-1", Until: viewNow.Add(5 * time.Hour),
+		DrainBy: structs.SelfDrainAccessor(uid("n-1")),
+	}}, st.Cooldowns)
+
+	c.clock.Set(viewNow.Add(5*time.Hour + time.Minute))
+	c.pass()
+	starts := c.applier.CallsOf("StartDrain")
+	must.Len(t, 1, starts)
+	must.Eq(t, uid("n-1"), starts[0].NodeID)
+}
+
 // TestReconcile_CooldownsInStatus checks the cooldowns of the status: who
 // drained the node, and whether the rebalancer backed off its own drain and
 // why.

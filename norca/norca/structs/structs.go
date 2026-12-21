@@ -2311,12 +2311,21 @@ type DrainMetadata struct {
 	Status DrainStatus
 
 	// AccessorID is who made the most recent API operation against this
-	// drain: the accessor ID of an ACL token, the ID of the node itself
-	// (drain_on_shutdown), or "alloc:<ID>" for a workload identity.
+	// drain: the accessor ID of an ACL token, "rebalancer" for the
+	// rebalancer, "node:<ID>" for the node's own drain (drain_on_shutdown,
+	// see SelfDrainAccessor), the bare node ID for an update by the node of
+	// a drain that is not its own (ACLs on), "alloc:<ID>" for a workload
+	// identity, or "" without ACLs.
 	AccessorID string
 
 	// Meta includes the operator-submitted metadata about this drain operation
 	Meta map[string]string
+
+	// CountedStartedAt is set on the node's own drain only: the start of
+	// the last drain before it that was not the node's own, zero for none.
+	// The state store carries it from drain to drain, so that a shutdown
+	// drain neither starts nor ends the cooldown of the rebalancer.
+	CountedStartedAt time.Time
 }
 
 func (m *DrainMetadata) Copy() *DrainMetadata {

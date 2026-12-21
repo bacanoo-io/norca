@@ -133,9 +133,14 @@ type Cooldown struct {
 	NodeID, NodeName string
 	Until            time.Time
 
-	// DrainBy is the accessor of the drain that started the cooldown
+	// DrainBy is the accessor of the last drain of the node
 	// (LastDrain.AccessorID): "rebalancer" for a drain of the rebalancer,
-	// a drain the pass started too, "" for a drain with ACLs off.
+	// a drain the pass started too; the accessor ID of an ACL token;
+	// "alloc:<ID>" for a workload identity; "autoscaler" for the node
+	// scaler; the bare node ID for an update by the node of a drain that
+	// was not its own (ACLs on); "node:<ID>" when the node's own shutdown
+	// drain followed the drain that started the cooldown; "" with ACLs off
+	// or the anonymous token.
 	DrainBy string
 
 	// BackedOff is set when the drain is the rebalancer's and it canceled
@@ -438,18 +443,29 @@ func ownDrain(n *structs.Node) bool {
 	return n.RebalanceOwnsLastDrain()
 }
 
-// cooldownEnd returns the end of the cooldown of n after its last drain,
-// measured from the start of that drain, and whether that drain counts.
-// Every drain counts, running or done, except the node's own shutdown drain
+// cooldownEnd returns the end of the cooldown of n, measured from the start
+// of its last drain that counts, and whether there is such a drain. Every
+// drain counts, running or done, except the node's own shutdown drain
 // (structs.Node.LastDrainIsSelf): a drain of the rebalancer, of an
 // operator, of the node scaler or of a workload identity, with ACLs off
 // too, and a drain of the rebalancer that an operator took over, which
-// keeps its start and carries the operator's accessor.
+// keeps its start and carries the operator's accessor. The node's own drain
+// neither starts nor ends a cooldown: when it is the last drain, the
+// cooldown runs from the start of the counted drain before it, which it
+// carries (DrainMetadata.CountedStartedAt), and there is none when it
+// carries no start.
 func cooldownEnd(n *structs.Node, cooldown time.Duration) (time.Time, bool) {
-	if n.LastDrain == nil || n.LastDrainIsSelf() {
+	if n.LastDrain == nil {
 		return time.Time{}, false
 	}
-	return n.LastDrain.StartedAt.Add(cooldown), true
+	started := n.LastDrain.StartedAt
+	if n.LastDrainIsSelf() {
+		started = n.LastDrain.CountedStartedAt
+		if started.IsZero() {
+			return time.Time{}, false
+		}
+	}
+	return started.Add(cooldown), true
 }
 
 // pass is the work of one Reconcile.

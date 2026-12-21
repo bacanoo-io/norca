@@ -538,6 +538,10 @@ type DrainMetadata struct {
 	Status     DrainStatus
 	AccessorID string
 	Meta       map[string]string
+
+	// CountedStartedAt is set on the node's own drain only: the start of
+	// the last drain before it that was not the node's own, zero for none.
+	CountedStartedAt time.Time
 }
 
 // Node is used to deserialize a node entry.
