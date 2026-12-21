@@ -27,6 +27,9 @@ type Node struct {
 	// candidate. Such a node may still receive allocations.
 	NotCandidate string
 
+	// NotCandidateKind is the kind of NotCandidate, "" for a candidate.
+	NotCandidateKind SkipKind
+
 	// Raw is the node of the state.
 	Raw *structs.Node
 }

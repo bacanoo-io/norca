@@ -105,7 +105,15 @@ type Plan struct {
 
 // Skip is a unit or a node the planner made no plan for, and why. NodeID is
 // "" for a skip of the whole unit.
-type Skip struct{ NodePool, Datacenter, NodeID, Reason string }
+//
+// Kind is the stable part of the reason: the numbers of Reason change at every
+// pass, the kind does not. NodeName is the name of the node, "" for a skip of
+// the whole unit.
+type Skip struct {
+	NodePool, Datacenter, NodeID, NodeName string
+	Kind                                   SkipKind
+	Reason                                 string
+}
 
 // Planner chooses the node of a unit it is worth emptying. It reads only
 // its arguments, so the same unit always gives the same plan.
@@ -121,12 +129,16 @@ type Planner struct {
 // nil, and the skips: the unit below the threshold, then the nodes that are
 // no candidate by node ID, then the refused candidates in their order.
 func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
-	skip := func(nodeID, reason string) Skip {
-		return Skip{NodePool: u.Pool, Datacenter: u.Datacenter, NodeID: nodeID, Reason: reason}
+	skip := func(n *Node, kind SkipKind, reason string) Skip {
+		s := Skip{NodePool: u.Pool, Datacenter: u.Datacenter, Kind: kind, Reason: reason}
+		if n != nil {
+			s.NodeID, s.NodeName = n.ID, n.Name
+		}
+		return s
 	}
 
 	if f := Fragmentation(u.Nodes).Max(); f < p.Config.FragmentationThreshold {
-		return nil, []Skip{skip("", fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}
+		return nil, []Skip{skip(nil, KindBelowThreshold, fmt.Sprintf("fragmentation %.3f below threshold %.3f", f, p.Config.FragmentationThreshold))}
 	}
 
 	nodes := slices.Clone(u.Nodes)
@@ -139,8 +151,8 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 	var candidates []candidate
 	var skips []Skip
 	for _, n := range nodes {
-		if reason := p.candidacy(n); reason != "" {
-			skips = append(skips, skip(n.ID, reason))
+		if kind, reason := p.candidacy(n); kind != "" {
+			skips = append(skips, skip(n, kind, reason))
 			continue
 		}
 		candidates = append(candidates, candidate{node: n, utilization: utilization(n)})
@@ -150,38 +162,60 @@ func (p *Planner) Plan(u *Unit) (*Plan, []Skip) {
 	})
 
 	for _, c := range candidates {
-		plan, reason := p.Evaluate(u, c.node)
-		if reason == "" {
+		plan, refusal := p.Evaluate(u, c.node)
+		if !refusal.Refused() {
 			return plan, skips
 		}
-		skips = append(skips, skip(c.node.ID, reason))
+		skips = append(skips, skip(c.node, refusal.Kind, refusal.Reason))
 	}
 	return nil, skips
 }
 
-// candidacy returns why n is no candidate, "" for a candidate.
-func (p *Planner) candidacy(n *Node) string {
+// candidacy returns the kind and the text of why n is no candidate, an empty
+// kind for a candidate.
+func (p *Planner) candidacy(n *Node) (SkipKind, string) {
 	if n.NotCandidate != "" {
-		return "not a candidate: " + n.NotCandidate
+		return n.NotCandidateKind, "not a candidate: " + n.NotCandidate
 	}
 	if used := utilization(n); used > p.Config.MaxCandidateUtilization {
-		return fmt.Sprintf("utilization %.2f above max_candidate_utilization %.2f", used, p.Config.MaxCandidateUtilization)
+		return KindUtilization, fmt.Sprintf("utilization %.2f above max_candidate_utilization %.2f", used, p.Config.MaxCandidateUtilization)
 	}
 	if !slices.ContainsFunc(n.Allocs, func(a *Alloc) bool { return !a.Stays }) {
-		return reasonNoAlloc
+		return KindNoAllocation, reasonNoAlloc
 	}
-	return ""
+	return "", ""
 }
 
-// Evaluate simulates the drain of candidate, a node of u, and accepts or
-// refuses it; a node that is not one of u is refused. It checks neither the
-// threshold of the unit nor the candidacy of the node: its caller does, as
-// Plan does, and a manual move runs the candidacy checks of a pass too. A
-// non-empty string is the refusal. A refusal of the acceptance comes with
-// the simulated plan, for its numbers; the other refusals with nil.
-func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
+// Evaluate simulates the drain of candidate, a node of u (see Simulate), and
+// accepts or refuses it. It checks neither the threshold of the unit nor the
+// candidacy of the node: its caller does, as Plan does, and a manual move runs
+// the candidacy checks of a pass too. A refusal of the acceptance
+// (KindWouldGrow, then KindLowImprovement) comes with the simulated plan, for
+// its numbers; the refusals of Simulate with nil.
+func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, Refusal) {
+	plan, refusal := p.Simulate(u, candidate)
+	if refusal.Refused() {
+		return nil, refusal
+	}
+	if plan.After.CPU > plan.Before.CPU+fragEpsilon || plan.After.Memory > plan.Before.Memory+fragEpsilon {
+		return plan, Refusal{KindWouldGrow, "fragmentation would grow"}
+	}
+	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
+		return plan, Refusal{KindLowImprovement, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)}
+	}
+	return plan, Refusal{}
+}
+
+// Simulate simulates the drain of candidate, a node of u: where each
+// allocation that moves fits, the hints, and the fragmentation before and
+// after. It never refuses on the acceptance: a plan that would grow the
+// fragmentation or improve it too little is returned without a refusal. It
+// refuses a node that is not one of u (KindNotInUnit), a node without an
+// allocation that moves (KindNoAllocation) and an allocation that fits no
+// other node (KindNoFit), with a nil plan.
+func (p *Planner) Simulate(u *Unit, candidate *Node) (*Plan, Refusal) {
 	if !slices.ContainsFunc(u.Nodes, func(n *Node) bool { return n.ID == candidate.ID }) {
-		return nil, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)
+		return nil, Refusal{KindNotInUnit, fmt.Sprintf("node %s is not a node of the unit %s/%s", candidate.ID, u.Pool, u.Datacenter)}
 	}
 	var moving, stays []*Alloc
 	for _, a := range candidate.Allocs {
@@ -192,7 +226,7 @@ func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
 		}
 	}
 	if len(moving) == 0 {
-		return nil, reasonNoAlloc
+		return nil, Refusal{KindNoAllocation, reasonNoAlloc}
 	}
 	slices.SortFunc(moving, func(a, b *Alloc) int {
 		return cmp.Or(
@@ -231,7 +265,7 @@ func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
 	for _, a := range moving {
 		target := bestFit(u.Scope, candidate, a, targets, fit)
 		if target == nil {
-			return nil, fmt.Sprintf("allocation %s fits no other node", a.ID)
+			return nil, Refusal{KindNoFit, fmt.Sprintf("allocation %s fits no other node", a.ID)}
 		}
 		target.Used.CPU += a.Resources.CPU
 		target.Used.MemoryMB += a.Resources.MemoryMB
@@ -253,14 +287,7 @@ func (p *Planner) Evaluate(u *Unit, candidate *Node) (*Plan, string) {
 	plan.Before = Fragmentation(u.Nodes)
 	plan.After = Fragmentation(expected)
 	plan.Improvement = Improvement(plan.Before, plan.After)
-
-	if plan.After.CPU > plan.Before.CPU+fragEpsilon || plan.After.Memory > plan.Before.Memory+fragEpsilon {
-		return plan, "fragmentation would grow"
-	}
-	if p.Config.AfterDrain != AfterDrainIneligible && plan.Improvement+fragEpsilon < p.Config.MinImprovement {
-		return plan, fmt.Sprintf("expected improvement %.3f below min_improvement %.3f", plan.Improvement, p.Config.MinImprovement)
-	}
-	return plan, ""
+	return plan, Refusal{}
 }
 
 // bestFit returns the target a takes: of the targets the scope allows and

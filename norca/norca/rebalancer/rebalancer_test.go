@@ -941,7 +941,7 @@ func TestReconcile_SkipEventsOnChange(t *testing.T) {
 	skipped := func() []Skip {
 		var out []Skip
 		for _, e := range c.pub.Of(structs.TypeRebalanceSkipped) {
-			out = append(out, Skip{NodePool: e.NodePool, Datacenter: e.Datacenter, NodeID: e.NodeID, Reason: e.Reason})
+			out = append(out, Skip{NodePool: e.NodePool, Datacenter: e.Datacenter, NodeID: e.NodeID, NodeName: e.NodeName, Kind: SkipKind(e.ReasonKind), Reason: e.Reason})
 		}
 		c.pub.Reset()
 		return out
@@ -958,7 +958,7 @@ func TestReconcile_SkipEventsOnChange(t *testing.T) {
 	n.Meta[structs.NodeMetaRebalanceProtect] = "true"
 	must.NoError(t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
 	st = c.pass()
-	must.Eq(t, []Skip{{NodePool: "default", Datacenter: "dc1", NodeID: uid("n-1"), Reason: "not a candidate: protected"}}, skipped())
+	must.Eq(t, []Skip{{NodePool: "default", Datacenter: "dc1", NodeID: uid("n-1"), NodeName: c.node("n-1").Name, Kind: KindProtected, Reason: "not a candidate: protected"}}, skipped())
 
 	r.SetLeader(false)
 	r.SetLeader(true)
@@ -1541,4 +1541,181 @@ func TestReconcile_ResnapshotFails(t *testing.T) {
 	must.Eq(t, want, st.LastError)
 	must.Eq(t, want, c.r.Status().LastError)
 	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceRestored))
+}
+
+// TestReconcile_SkipEventsStableKey checks that a skip is published again
+// only when its kind changes: the numbers of its reason change at every pass
+// (Review Focus 5), and the status holds the newest text.
+func TestReconcile_SkipEventsStableKey(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("utilization then protected", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.cfg.DryRun = true
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+
+		// of returns the events of the node name and forgets all events.
+		of := func(name string) []*structs.RebalanceEvent {
+			var out []*structs.RebalanceEvent
+			for _, e := range c.pub.Of(structs.TypeRebalanceSkipped) {
+				if e.NodeID == uid(name) {
+					out = append(out, e)
+				}
+			}
+			c.pub.Reset()
+			return out
+		}
+
+		// n-2 holds 1700 MHz of 3900: utilization 0.44.
+		c.pass()
+		first := of("n-2")
+		must.Len(t, 1, first)
+		must.Eq(t, "utilization", first[0].ReasonKind)
+		must.Eq(t, "utilization 0.44 above max_candidate_utilization 0.40", first[0].Reason)
+
+		// The allocation grows to 0.46 and the unit's fragmentation moves:
+		// the same kind, so no event, and the status holds the new text.
+		job := c.addJob("grown", func(j *structs.Job) { j.Datacenters = []string{"dc1"} })
+		c.addAlloc("n-a4", "n-2", job, allocRes(100, 100))
+		st := c.pass()
+		must.SliceEmpty(t, of("n-2"))
+		must.Eq(t, []string{"utilization 0.46 above max_candidate_utilization 0.40"}, skipOf(st, "n-2"))
+		must.Eq(t, skipOf(st, "n-2"), skipOf(c.r.Status(), "n-2"))
+
+		// Protected: another kind, exactly one new event.
+		n := c.node("n-2").Copy()
+		n.Meta[structs.NodeMetaRebalanceProtect] = "true"
+		must.NoError(t, c.store.UpsertNode(structs.MsgTypeTestSetup, c.next(), n))
+		c.pass()
+		third := of("n-2")
+		must.Len(t, 1, third)
+		must.Eq(t, "protected", third[0].ReasonKind)
+
+		c.pass()
+		must.SliceEmpty(t, of("n-2"))
+	})
+
+	t.Run("below the threshold", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.cfg.DryRun = true
+		c.cfg.FragmentationThreshold = 0.9
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+
+		below := func() []*structs.RebalanceEvent {
+			var out []*structs.RebalanceEvent
+			for _, e := range c.pub.Of(structs.TypeRebalanceSkipped) {
+				if e.NodeID == "" && e.ReasonKind == "below_threshold" {
+					out = append(out, e)
+				}
+			}
+			c.pub.Reset()
+			return out
+		}
+		reasons := func(st *Status) []string {
+			var out []string
+			for _, s := range st.Skips {
+				if s.Kind == KindBelowThreshold {
+					out = append(out, s.Reason)
+				}
+			}
+			return out
+		}
+
+		st := c.pass()
+		must.Len(t, 1, below())
+		before := reasons(st)
+		must.Len(t, 1, before)
+
+		// Another allocation moves the fragmentation of the unit.
+		job := c.addJob("grown", func(j *structs.Job) { j.Datacenters = []string{"dc1"} })
+		c.addAlloc("n-a4", "n-1", job, allocRes(1000, 2000))
+		st = c.pass()
+		must.SliceEmpty(t, below())
+		must.NotEq(t, before, reasons(st), must.Sprint("the status holds the newest text"))
+		must.Len(t, 1, reasons(st))
+	})
+}
+
+// TestReconcile_SkipsCarryNodeName checks that the skip of a node has the
+// name of the node, in the status and in its event.
+func TestReconcile_SkipsCarryNodeName(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	c.cfg.DryRun = true
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.start()
+
+	st := c.pass()
+
+	var named int
+	for _, s := range st.Skips {
+		if s.NodeID == "" {
+			must.Eq(t, "", s.NodeName)
+			continue
+		}
+		named++
+		must.Eq(t, uid(s.NodeName), s.NodeID)
+	}
+	must.Positive(t, named)
+	must.Eq(t, "n-2", skipNode(st, "n-2").NodeName)
+
+	var events int
+	for _, e := range c.pub.Of(structs.TypeRebalanceSkipped) {
+		if e.NodeID != "" {
+			events++
+			must.Eq(t, uid(e.NodeName), e.NodeID)
+		}
+	}
+	must.Eq(t, named, events)
+}
+
+// skipNode returns the skip of the node named name.
+func skipNode(st *Status, name string) Skip {
+	for _, s := range st.Skips {
+		if s.NodeID == uid(name) {
+			return s
+		}
+	}
+	return Skip{}
+}
+
+// TestReconcile_CancelKinds checks that the cancels publish the kind of their
+// reason.
+func TestReconcile_CancelKinds(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("blocked evaluation", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.cfg.CancelOnBlockedEvals = true
+		job := c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		c.advance(time.Minute)
+		c.blockedEval(job, c.clock.Now())
+		c.advance(time.Minute)
+
+		c.pass()
+
+		canceled := c.pub.Of(structs.TypeRebalanceCanceled)
+		must.Len(t, 1, canceled)
+		must.Eq(t, "blocked_evaluation", canceled[0].ReasonKind)
+		must.Eq(t, "blocked evaluation of job default/job-n", canceled[0].Reason)
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		c := newCtlHarness(t)
+		c.fragmentedUnit("default", "dc1", "n", 1000)
+		c.start()
+		c.pass()
+		c.advance(61 * time.Minute)
+
+		c.pass()
+
+		canceled := c.pub.Of(structs.TypeRebalanceCanceled)
+		must.Len(t, 1, canceled)
+		must.Eq(t, "drain_timeout", canceled[0].ReasonKind)
+	})
 }

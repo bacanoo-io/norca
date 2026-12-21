@@ -963,12 +963,18 @@ func TestRebalancer_ReloadEnables(t *testing.T) {
 	must.True(t, s.rebalancer.Running())
 	first := nextSkip()
 	must.StrContains(t, first.Reason, "1 schedulable nodes")
+	must.Eq(t, "min_pool_nodes", first.ReasonKind)
 	must.GreaterEq(t, minGap, first.Time.Sub(reloaded), must.Sprint("the first pass waits one interval"))
 
-	// A second node changes the skip, which the next pass publishes.
+	// A second node changes only the numbers of the skip, which stays
+	// min_pool_nodes and is not published again. A third node ends it: the
+	// pool is planned and each node, with no allocation, is skipped as
+	// no_allocation: another kind, which the next pass publishes.
 	rebalanceNode(t, s, "n-2")
+	rebalanceNode(t, s, "n-3")
 	second := nextSkip()
-	must.StrContains(t, second.Reason, "2 schedulable nodes")
+	must.Eq(t, "no_allocation", second.ReasonKind)
+	must.Eq(t, "no allocation to move", second.Reason)
 	gap := second.Time.Sub(first.Time)
 	must.GreaterEq(t, minGap, gap)
 	must.Less(t, 10*time.Second, gap, must.Sprint("the interval is the reloaded one, not the default of 5m"))

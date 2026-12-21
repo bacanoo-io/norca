@@ -177,7 +177,7 @@ type Rebalancer struct {
 	// pass serializes the passes and guards prevSkips and prevEpoch: the
 	// skips of the previous pass, and the epoch of the loop it ran in.
 	pass      sync.Mutex
-	prevSkips map[Skip]struct{}
+	prevSkips map[skipKey]struct{}
 	prevEpoch uint64
 
 	// l guards the fields below.
@@ -383,20 +383,30 @@ func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, err
 	return st, err
 }
 
-// publishSkips publishes the skips of p that the previous pass of the same
-// epoch did not have, and remembers them. The lock pass must be held.
+// skipKey identifies a skip from one pass to the next: the unit or node and
+// the kind of the reason, not its text, whose numbers change at every pass.
+type skipKey struct {
+	NodePool, Datacenter, NodeID string
+	Kind                         SkipKind
+}
+
+// publishSkips publishes the skips of p whose key the previous pass of the
+// same epoch did not have, and remembers the keys. The event carries the text
+// of the current pass. The lock pass must be held.
 func (r *Rebalancer) publishSkips(p *pass, epoch uint64) {
 	if epoch != r.prevEpoch {
 		r.prevSkips = nil
 	}
-	current := make(map[Skip]struct{}, len(p.skips))
+	current := make(map[skipKey]struct{}, len(p.skips))
 	for _, s := range p.skips {
-		current[s] = struct{}{}
-		if _, ok := r.prevSkips[s]; ok {
+		key := skipKey{NodePool: s.NodePool, Datacenter: s.Datacenter, NodeID: s.NodeID, Kind: s.Kind}
+		current[key] = struct{}{}
+		if _, ok := r.prevSkips[key]; ok {
 			continue
 		}
 		ev := p.event(s.NodePool, s.Datacenter, s.NodeID)
 		ev.Reason = s.Reason
+		ev.ReasonKind = string(s.Kind)
 		p.publish(structs.TypeRebalanceSkipped, ev)
 	}
 	r.prevSkips, r.prevEpoch = current, epoch
@@ -519,17 +529,17 @@ func (p *pass) supervise() error {
 		if n.DrainStrategy == nil || !ownDrain(n) {
 			continue
 		}
-		reason, err := p.cancelReason(n)
+		kind, reason, err := p.cancelReason(n)
 		if err != nil {
 			return err
 		}
-		if reason == "" {
+		if kind == "" {
 			p.drains = append(p.drains, drainStatus(n))
 			continue
 		}
 		if p.cfg.DryRun {
 			p.r.logger.Info("dry run: would cancel a rebalance drain", "node_id", n.ID, "reason", reason)
-			p.skip(nodeSkip(n, reasonDryRunCancel+reason))
+			p.skip(nodeSkip(n, KindDryRunCancel, reasonDryRunCancel+reason))
 			p.drains = append(p.drains, drainStatus(n))
 			continue
 		}
@@ -544,7 +554,7 @@ func (p *pass) supervise() error {
 			// The drain completed or was taken over since the snapshot:
 			// nothing was written, and it is no running drain of ours.
 			p.r.logger.Info("did not cancel a rebalance drain that changed since the pass read it", "node_id", n.ID)
-			p.skip(nodeSkip(n, reasonCancelChanged))
+			p.skip(nodeSkip(n, KindCancelChanged, reasonCancelChanged))
 			continue
 		}
 		if err != nil {
@@ -558,28 +568,29 @@ func (p *pass) supervise() error {
 		ev := p.event(n.NodePool, n.Datacenter, n.ID)
 		ev.Scope = meta[structs.DrainMetaRebalanceScope]
 		ev.Reason = reason
+		ev.ReasonKind = string(kind)
 		p.publish(structs.TypeRebalanceCanceled, ev)
 	}
 	return nil
 }
 
-// cancelReason returns why the rebalance drain of n is to be canceled, ""
-// when it may go on.
-func (p *pass) cancelReason(n *structs.Node) (string, error) {
+// cancelReason returns the kind and the text of why the rebalance drain of n
+// is to be canceled, an empty kind when it may go on.
+func (p *pass) cancelReason(n *structs.Node) (SkipKind, string, error) {
 	started := n.DrainStrategy.StartedAt
 	if p.cfg.CancelOnBlockedEvals {
 		job, err := p.blockedJob(n.ID, started)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if job != "" {
-			return "blocked evaluation of job " + job, nil
+			return KindBlockedEvaluation, "blocked evaluation of job " + job, nil
 		}
 	}
 	if p.now.Sub(started) > p.cfg.DrainTimeout {
-		return fmt.Sprintf("drain_timeout %s exceeded", p.cfg.DrainTimeout), nil
+		return KindDrainTimeout, fmt.Sprintf("drain_timeout %s exceeded", p.cfg.DrainTimeout), nil
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // blockedJob returns "<namespace>/<job>" of the first job, by namespace and
@@ -640,12 +651,19 @@ func (p *pass) restore() error {
 			continue
 		}
 		if reason := n.RebalanceRestoreBlock(); reason != "" {
-			p.skip(nodeSkip(n, reason))
+			kind := KindRestoreChanged
+			switch reason {
+			case structs.RebalanceRestoreReasonOperator:
+				kind = KindRestoreOperator
+			case structs.RebalanceRestoreReasonNoCompletion:
+				kind = KindRestoreNoCompletion
+			}
+			p.skip(nodeSkip(n, kind, reason))
 			continue
 		}
 		if p.cfg.DryRun {
 			p.r.logger.Info("dry run: would make a rebalanced node eligible again", "node_id", n.ID)
-			p.skip(nodeSkip(n, reasonDryRunRestore))
+			p.skip(nodeSkip(n, KindDryRunRestore, reasonDryRunRestore))
 			continue
 		}
 
@@ -657,7 +675,7 @@ func (p *pass) restore() error {
 			// An operator changed the node since the snapshot: nothing was
 			// written.
 			p.r.logger.Info("did not make a rebalanced node eligible: it changed since the pass read it", "node_id", n.ID)
-			p.skip(nodeSkip(n, reasonRestoreChanged))
+			p.skip(nodeSkip(n, KindRestoreChanged, reasonRestoreChanged))
 			continue
 		}
 		if err != nil {
@@ -714,7 +732,7 @@ func (p *pass) planAndStart() error {
 	draining, started := p.view.Draining, 0
 	for _, plan := range p.plans {
 		if draining+started >= p.cfg.MaxConcurrentDrains {
-			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonMaxConcurrent})
+			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Kind: KindMaxConcurrentDrains, Reason: reasonMaxConcurrent})
 			continue
 		}
 		if p.cfg.DryRun {
@@ -735,7 +753,7 @@ func (p *pass) planAndStart() error {
 		started++
 		if errors.Is(err, structs.ErrRebalanceDrainChanged) {
 			p.r.logger.Info("did not start a rebalance drain: the node started draining since the pass read it", "node_id", plan.NodeID)
-			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonStartChanged})
+			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Kind: KindStartChanged, Reason: reasonStartChanged})
 			continue
 		}
 		if err != nil {
@@ -855,19 +873,19 @@ func (p *pass) cooldowns() []Cooldown {
 // skip adds skips to the pass. A skip of a node gets the datacenter of the
 // node, so that a skip of the planner or of max_concurrent_drains names the
 // node's datacenter with the region scope too, as every event of a node
-// does.
+// does, and its name.
 func (p *pass) skip(skips ...Skip) {
 	for _, s := range skips {
 		if n := p.nodes[s.NodeID]; s.NodeID != "" && n != nil {
-			s.Datacenter = n.Datacenter
+			s.Datacenter, s.NodeName = n.Datacenter, n.Name
 		}
 		p.skips = append(p.skips, s)
 	}
 }
 
 // nodeSkip returns a skip of the node n.
-func nodeSkip(n *structs.Node, reason string) Skip {
-	return Skip{NodePool: n.NodePool, Datacenter: n.Datacenter, NodeID: n.ID, Reason: reason}
+func nodeSkip(n *structs.Node, kind SkipKind, reason string) Skip {
+	return Skip{NodePool: n.NodePool, Datacenter: n.Datacenter, NodeID: n.ID, NodeName: n.Name, Kind: kind, Reason: reason}
 }
 
 // drainStatus returns the status of the running drain of n.

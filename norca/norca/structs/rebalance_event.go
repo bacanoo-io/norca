@@ -55,6 +55,11 @@ type RebalanceEvent struct {
 	// of the cancel.
 	Reason string
 
+	// ReasonKind is the stable kind of Reason, for example "utilization" or
+	// "drain_timeout": the numbers in a reason change at every pass, its kind
+	// does not. "" for an event with no kind.
+	ReasonKind string
+
 	// DryRun is set when the rebalancer runs in dry-run mode and wrote
 	// nothing.
 	DryRun bool

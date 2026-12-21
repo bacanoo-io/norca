@@ -238,7 +238,9 @@ func TestBuildView_UnitsPerPoolAndDatacenter(t *testing.T) {
 func TestBuildView_UnitSkips(t *testing.T) {
 	ci.Parallel(t)
 
-	skip := func(pool, dc, reason string) Skip { return Skip{NodePool: pool, Datacenter: dc, Reason: reason} }
+	skip := func(pool, dc string, kind SkipKind, reason string) Skip {
+		return Skip{NodePool: pool, Datacenter: dc, Kind: kind, Reason: reason}
+	}
 
 	t.Run("node pool not in node_pools", func(t *testing.T) {
 		h := newViewHarness(t)
@@ -247,7 +249,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		h.cfg.NodePools = []string{"web"}
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", "node pool not in node_pools")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindNodePools, "node pool not in node_pools")}, v.Skips)
 		must.Eq(t, []string{"web/dc1"}, unitKeys(v))
 	})
 
@@ -260,7 +262,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		h.addNode("d-down", "default", "dc1", func(n *structs.Node) { n.Status = structs.NodeStatusDown })
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", "2 schedulable nodes, fewer than min_pool_nodes 3")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindMinPoolNodes, "2 schedulable nodes, fewer than min_pool_nodes 3")}, v.Skips)
 		must.SliceEmpty(t, v.Units)
 	})
 
@@ -276,7 +278,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		}}))
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("web", "dc1", "the pool uses the spread algorithm")}, v.Skips)
+		must.Eq(t, []Skip{skip("web", "dc1", KindSpread, "the pool uses the spread algorithm")}, v.Skips)
 		must.Eq(t, []string{"default/dc1"}, unitKeys(v))
 	})
 
@@ -295,7 +297,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		}}))
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", "the pool uses the spread algorithm")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindSpread, "the pool uses the spread algorithm")}, v.Skips)
 		must.Eq(t, []string{"web/dc1"}, unitKeys(v))
 	})
 
@@ -310,12 +312,12 @@ func TestBuildView_UnitSkips(t *testing.T) {
 			func(o *structs.CustomObject) { o.DeletionTime = viewNow.UnixNano() })
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", "covered by node group workers-a")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindNodeGroup, "covered by node group workers-a")}, v.Skips)
 		must.Eq(t, []string{"default/dc2", "default/dc3"}, unitKeys(v))
 
 		h.cfg.Scope = ScopeRegion
 		v = h.view()
-		must.Eq(t, []Skip{skip("default", "*", "covered by node group workers-a")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "*", KindNodeGroup, "covered by node group workers-a")}, v.Skips)
 		must.SliceEmpty(t, v.Units)
 	})
 
@@ -328,7 +330,7 @@ func TestBuildView_UnitSkips(t *testing.T) {
 		})
 
 		v := h.view()
-		must.Eq(t, []Skip{skip("default", "dc1", "node "+uid("d-9")+" of the unit is draining")}, v.Skips)
+		must.Eq(t, []Skip{skip("default", "dc1", KindUnitDraining, "node "+uid("d-9")+" of the unit is draining")}, v.Skips)
 		must.SliceEmpty(t, v.Units)
 	})
 }
@@ -345,13 +347,13 @@ func TestBuildView_DrainingCountsEverywhere(t *testing.T) {
 
 	v := h.view()
 	must.Eq(t, 1, v.Draining)
-	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "dc1", Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "dc1", Kind: KindUnitDraining, Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
 	must.Eq(t, []string{"default/dc1"}, unitKeys(v))
 
 	h.cfg.Scope = ScopeRegion
 	v = h.view()
 	must.Eq(t, 1, v.Draining)
-	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "*", Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
+	must.Eq(t, []Skip{{NodePool: "web", Datacenter: "*", Kind: KindUnitDraining, Reason: "node " + uid("w-2") + " of the unit is draining"}}, v.Skips)
 	must.Eq(t, []string{"default/*"}, unitKeys(v))
 }
 
@@ -898,4 +900,130 @@ func TestBuildView_StateSnapshot(t *testing.T) {
 	v, err := BuildView(snap, h.cfg, viewNow)
 	must.NoError(t, err)
 	must.Eq(t, h.view().Units, v.Units)
+}
+
+// TestBuildView_SkipKinds checks that the reasons of the view carry their
+// kind: the unit skips are those of TestBuildView_UnitSkips, the reasons of a
+// node set Node.NotCandidateKind beside the text.
+func TestBuildView_SkipKinds(t *testing.T) {
+	ci.Parallel(t)
+
+	t.Run("units", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.cfg.NodePools = []string{"listed"}
+		h.addNodes("a", "default", "dc1", 3)
+		h.addNodes("b", "listed", "dc1", 2)
+		h.addNodes("c", "listed", "dc2", 3)
+		h.addNodes("d", "listed", "dc3", 3)
+		h.addNodeGroup("workers", map[string]any{"pool": "listed", "datacenter": "dc2"})
+		h.addNode("d-9", "listed", "dc3", func(n *structs.Node) {
+			n.DrainStrategy = &structs.DrainStrategy{}
+			n.SchedulingEligibility = structs.NodeSchedulingIneligible
+		})
+
+		kinds := map[[2]string]SkipKind{}
+		for _, s := range h.view().Skips {
+			kinds[[2]string{s.NodePool, s.Datacenter}] = s.Kind
+		}
+		must.Eq(t, map[[2]string]SkipKind{
+			{"default", "dc1"}: KindNodePools,
+			{"listed", "dc1"}:  KindMinPoolNodes,
+			{"listed", "dc2"}:  KindNodeGroup,
+			{"listed", "dc3"}:  KindUnitDraining,
+		}, kinds)
+	})
+
+	t.Run("spread", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNodes("w", "web", "dc1", 3)
+		must.NoError(t, h.store.UpsertNodePools(structs.MsgTypeTestSetup, h.next(), []*structs.NodePool{{
+			Name: "web", SchedulerConfiguration: &structs.NodePoolSchedulerConfiguration{
+				SchedulerAlgorithm: structs.SchedulerAlgorithmSpread,
+			},
+		}}))
+
+		skips := h.view().Skips
+		must.Len(t, 1, skips)
+		must.Eq(t, KindSpread, skips[0].Kind)
+	})
+
+	// node returns the kind and the text of the reason of n-1.
+	node := func(t *testing.T, h *viewHarness) (SkipKind, string) {
+		t.Helper()
+		n := viewNode(t, h.view(), "n-1")
+		return n.NotCandidateKind, n.NotCandidate
+	}
+
+	t.Run("protected", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.addNode("n-1", "default", "dc1", func(n *structs.Node) { n.Meta[structs.NodeMetaRebalanceProtect] = "true" })
+		h.addNodes("o", "default", "dc1", 2)
+
+		kind, _ := node(t, h)
+		must.Eq(t, KindProtected, kind)
+	})
+
+	t.Run("cooldown", func(t *testing.T) {
+		h := newViewHarness(t)
+		h.cfg.NodeCooldown = 6 * time.Hour
+		n := h.addNode("n-1", "default", "dc1")
+		h.addNodes("o", "default", "dc1", 2)
+		h.addAlloc("a-1", "n-1", h.addJob("web"))
+		started := viewNow.Add(-time.Hour)
+		must.NoError(t, h.store.UpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), n.ID,
+			&structs.DrainStrategy{}, false, started.Unix(), nil, map[string]string{structs.DrainMetaRebalance: "true"}, "rebalancer"))
+		must.NoError(t, h.store.BatchUpdateNodeDrain(structs.MsgTypeTestSetup, h.next(), started.Unix(),
+			map[string]*structs.DrainUpdate{n.ID: {MarkEligible: true}}, nil))
+
+		kind, _ := node(t, h)
+		must.Eq(t, KindCooldown, kind)
+	})
+
+	t.Run("deployment", func(t *testing.T) {
+		h := pinnedHarness(t)
+		job := h.addJob("web")
+		h.addAlloc("a-1", "n-1", job)
+		d := mock.Deployment()
+		d.JobID, d.Namespace, d.JobVersion, d.Status = job.ID, job.Namespace, job.Version, structs.DeploymentStatusRunning
+		must.NoError(t, h.store.UpsertDeployment(h.next(), d))
+
+		kind, _ := node(t, h)
+		must.Eq(t, KindDeployment, kind)
+	})
+
+	t.Run("sysbatch", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("batch", func(j *structs.Job) { j.Type = structs.JobTypeSysBatch }))
+
+		kind, _ := node(t, h)
+		must.Eq(t, KindSysbatch, kind)
+	})
+
+	t.Run("pinned", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("web", func(j *structs.Job) {
+			j.Constraints = append(j.Constraints, &structs.Constraint{Operand: structs.ConstraintDistinctHosts})
+		}))
+
+		kind, reason := node(t, h)
+		must.Eq(t, KindPinned, kind)
+		must.StrContains(t, reason, "is pinned")
+	})
+
+	t.Run("not opted in", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("web", func(j *structs.Job) { j.TaskGroups[0].Migrate.Rebalance = false }))
+
+		kind, _ := node(t, h)
+		must.Eq(t, KindNotOptedIn, kind)
+	})
+
+	t.Run("a candidate has no kind", func(t *testing.T) {
+		h := pinnedHarness(t)
+		h.addAlloc("a-1", "n-1", h.addJob("web"))
+
+		kind, reason := node(t, h)
+		must.Eq(t, SkipKind(""), kind)
+		must.Eq(t, "", reason)
+	})
 }

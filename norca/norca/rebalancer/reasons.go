@@ -1,0 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Norca contributors
+// SPDX-License-Identifier: MPL-2.0
+
+package rebalancer
+
+// SkipKind names the kind of a reason: why a unit or a node was skipped, a
+// drain was canceled or a move was refused. The reasons carry numbers that
+// change at every pass; the kind does not, so it is what identifies a skip
+// from one pass to the next. The values are the wire values of
+// structs.RebalanceEvent.ReasonKind. The kind is set where the reason is
+// made, never parsed from its text.
+type SkipKind string
+
+// The kinds of the skips of a unit.
+const (
+	KindNodePools      SkipKind = "node_pools"
+	KindMinPoolNodes   SkipKind = "min_pool_nodes"
+	KindSpread         SkipKind = "spread"
+	KindNodeGroup      SkipKind = "node_group"
+	KindUnitDraining   SkipKind = "unit_draining"
+	KindBelowThreshold SkipKind = "below_threshold"
+)
+
+// The kinds of the skips of a node.
+const (
+	KindProtected      SkipKind = "protected"
+	KindCooldown       SkipKind = "cooldown"
+	KindDeployment     SkipKind = "deployment"
+	KindSysbatch       SkipKind = "sysbatch"
+	KindPinned         SkipKind = "pinned"
+	KindNotOptedIn     SkipKind = "not_opted_in"
+	KindUtilization    SkipKind = "utilization"
+	KindNoAllocation   SkipKind = "no_allocation"
+	KindNoFit          SkipKind = "no_fit"
+	KindLowImprovement SkipKind = "low_improvement"
+	KindWouldGrow      SkipKind = "would_grow"
+	KindNotInUnit      SkipKind = "not_in_unit"
+)
+
+// The kinds of the skips of the controller.
+const (
+	KindMaxConcurrentDrains SkipKind = "max_concurrent_drains"
+	KindRestoreOperator     SkipKind = "restore_operator"
+	KindRestoreNoCompletion SkipKind = "restore_no_completion"
+	KindRestoreChanged      SkipKind = "restore_changed"
+	KindDryRunRestore       SkipKind = "dry_run_restore"
+	KindDryRunCancel        SkipKind = "dry_run_cancel"
+	KindStartChanged        SkipKind = "start_changed"
+	KindCancelChanged       SkipKind = "cancel_changed"
+)
+
+// The kinds of the cancels of a drain (RebalanceCanceled). KindProtected is
+// a cancel kind too.
+const (
+	KindBlockedEvaluation SkipKind = "blocked_evaluation"
+	KindDrainTimeout      SkipKind = "drain_timeout"
+)
+
+// The kinds of the refusals of a manual move.
+const (
+	KindNodeNotReady   SkipKind = "node_not_ready"
+	KindNodeDraining   SkipKind = "node_draining"
+	KindNodeIneligible SkipKind = "node_ineligible"
+	KindDryRunConfig   SkipKind = "dry_run_config"
+)
+
+// Refusal is why the planner refuses a node: a kind and the text. The zero
+// value is no refusal.
+type Refusal struct {
+	Kind   SkipKind
+	Reason string
+}
+
+// Refused returns whether r is a refusal.
+func (r Refusal) Refused() bool { return r.Kind != "" }

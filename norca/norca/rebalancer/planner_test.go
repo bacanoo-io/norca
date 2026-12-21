@@ -5,6 +5,7 @@ package rebalancer
 
 import (
 	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/bacanoo-io/norca/norca/ci"
@@ -172,6 +173,7 @@ func TestPlan_BelowThreshold(t *testing.T) {
 	must.Eq(t, []Skip{{
 		NodePool:   "default",
 		Datacenter: "dc1",
+		Kind:       KindBelowThreshold,
 		Reason:     "fragmentation 0.400 below threshold 0.500",
 	}}, skips)
 }
@@ -181,8 +183,8 @@ func TestPlan_CandidateOrder(t *testing.T) {
 
 	full := func() []Skip {
 		return []Skip{
-			{NodePool: "default", Datacenter: "dc1", NodeID: "n3", Reason: "utilization 0.85 above max_candidate_utilization 0.40"},
-			{NodePool: "default", Datacenter: "dc1", NodeID: "n4", Reason: "utilization 0.85 above max_candidate_utilization 0.40"},
+			{NodePool: "default", Datacenter: "dc1", NodeID: "n3", NodeName: "n3-name", Kind: KindUtilization, Reason: "utilization 0.85 above max_candidate_utilization 0.40"},
+			{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindUtilization, Reason: "utilization 0.85 above max_candidate_utilization 0.40"},
 		}
 	}
 
@@ -254,10 +256,10 @@ func TestPlan_ImprovementGrows(t *testing.T) {
 
 		plan, skips := p.Plan(u)
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", Reason: "fragmentation would grow"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "fragmentation would grow"})
 
-		refused, reason := p.Evaluate(u, u.Nodes[3])
-		must.Eq(t, "fragmentation would grow", reason)
+		refused, refusal := p.Evaluate(u, u.Nodes[3])
+		must.Eq(t, Refusal{KindWouldGrow, "fragmentation would grow"}, refusal)
 		must.NotNil(t, refused)
 		mustFrag(t, Frag{CPU: 0.627, Memory: 0.676}, refused.Before)
 		mustFrag(t, Frag{CPU: 0.647, Memory: 0.459}, refused.After)
@@ -288,8 +290,8 @@ func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 	plan, skips := testPlanner(func(c *Config) { c.FragmentationThreshold = 0.1 }).Plan(u)
 	must.Nil(t, plan)
 	must.Eq(t, []Skip{
-		{NodePool: "default", Datacenter: "dc1", NodeID: "n2", Reason: "utilization 0.80 above max_candidate_utilization 0.40"},
-		{NodePool: "default", Datacenter: "dc1", NodeID: "n1", Reason: "allocation a1 fits no other node"},
+		{NodePool: "default", Datacenter: "dc1", NodeID: "n2", NodeName: "n2-name", Kind: KindUtilization, Reason: "utilization 0.80 above max_candidate_utilization 0.40"},
+		{NodePool: "default", Datacenter: "dc1", NodeID: "n1", NodeName: "n1-name", Kind: KindNoFit, Reason: "allocation a1 fits no other node"},
 	}, skips)
 
 	// At 0.9 the same move fits.
@@ -297,8 +299,8 @@ func TestPlan_RespectsMaxTargetUtilization(t *testing.T) {
 		c.MaxTargetUtilization = 0.9
 		c.MinImprovement = 0.05
 	})
-	plan, reason := p.Evaluate(u, u.Nodes[0])
-	must.Eq(t, "", reason)
+	plan, refusal := p.Evaluate(u, u.Nodes[0])
+	must.Eq(t, Refusal{}, refusal)
 	must.Eq(t, []Move{{AllocID: "a1", TargetNodeID: "n2"}}, plan.Moves)
 }
 
@@ -314,8 +316,8 @@ func TestEvaluate_RefusesANodeOutsideTheUnit(t *testing.T) {
 	)
 	p := testPlanner(func(c *Config) { c.MinImprovement = 0.05 })
 
-	plan, reason := p.Evaluate(u, u.Nodes[0])
-	must.Eq(t, "", reason)
+	plan, refusal := p.Evaluate(u, u.Nodes[0])
+	must.Eq(t, Refusal{}, refusal)
 	must.NotNil(t, plan)
 
 	for name, candidate := range map[string]*Node{
@@ -326,9 +328,9 @@ func TestEvaluate_RefusesANodeOutsideTheUnit(t *testing.T) {
 			return n
 		}(),
 	} {
-		plan, reason := p.Evaluate(u, candidate)
+		plan, refusal := p.Evaluate(u, candidate)
 		must.Nil(t, plan, must.Sprint(name))
-		must.Eq(t, "node "+candidate.ID+" is not a node of the unit default/dc1", reason, must.Sprint(name))
+		must.Eq(t, Refusal{KindNotInUnit, "node " + candidate.ID + " is not a node of the unit default/dc1"}, refusal, must.Sprint(name))
 	}
 }
 
@@ -348,7 +350,7 @@ func TestPlan_IneligibleMode(t *testing.T) {
 		// Kept in the unit, the emptied n4 frees what n1 gives up.
 		plan, skips := testPlanner(nil).Plan(u())
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4",
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindLowImprovement,
 			Reason: "expected improvement 0.000 below min_improvement 0.100"})
 
 		plan, _ = testPlanner(func(c *Config) { c.AfterDrain = AfterDrainIneligible }).Plan(u())
@@ -370,10 +372,10 @@ func TestPlan_IneligibleMode(t *testing.T) {
 
 		plan, skips := p.Plan(u)
 		must.Nil(t, plan)
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", Reason: "fragmentation would grow"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n4", NodeName: "n4-name", Kind: KindWouldGrow, Reason: "fragmentation would grow"})
 
-		refused, reason := p.Evaluate(u, u.Nodes[3])
-		must.Eq(t, "fragmentation would grow", reason)
+		refused, refusal := p.Evaluate(u, u.Nodes[3])
+		must.Eq(t, Refusal{KindWouldGrow, "fragmentation would grow"}, refusal)
 		mustFrag(t, Frag{CPU: 0.612, Memory: 0.435}, refused.Before)
 		mustFrag(t, Frag{CPU: 0.655, Memory: 0.655}, refused.After)
 	})
@@ -411,7 +413,7 @@ func TestPlan_StayingAllocs(t *testing.T) {
 
 	// Nodes with only system allocations have nothing to move.
 	for _, id := range []string{"n1", "n2", "n3"} {
-		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: id, Reason: "no allocation to move"})
+		must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: id, NodeName: id + "-name", Kind: KindNoAllocation, Reason: "no allocation to move"})
 	}
 }
 
@@ -494,13 +496,13 @@ func TestPlan_NotCandidateStillTarget(t *testing.T) {
 	ci.Parallel(t)
 
 	u := perDimensionUnit()
-	u.Nodes[0].NotCandidate = "protected"
+	u.Nodes[0].NotCandidate, u.Nodes[0].NotCandidateKind = "protected", KindProtected
 
 	plan, skips := testPlanner(nil).Plan(u)
 	must.NotNil(t, plan)
 	must.Eq(t, "n4", plan.NodeID)
 	must.Eq(t, []Move{{AllocID: "a1", TargetNodeID: "n1"}, {AllocID: "a2", TargetNodeID: "n1"}}, plan.Moves)
-	must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n1", Reason: "not a candidate: protected"})
+	must.SliceContains(t, skips, Skip{NodePool: "default", Datacenter: "dc1", NodeID: "n1", NodeName: "n1-name", Kind: KindProtected, Reason: "not a candidate: protected"})
 }
 
 func TestPlan_Deterministic(t *testing.T) {
@@ -532,4 +534,144 @@ func TestPlan_Deterministic(t *testing.T) {
 		must.Eq(t, want, got)
 		must.Eq(t, wantSkips, gotSkips)
 	}
+}
+
+// TestPlan_SkipKinds checks that every skip of the planner carries its kind,
+// set where the reason is made, beside the unchanged text.
+func TestPlan_SkipKinds(t *testing.T) {
+	ci.Parallel(t)
+
+	cases := []struct {
+		name   string
+		cfg    func(*Config)
+		unit   func() *Unit
+		nodeID string // "" for the skip of the unit
+		kind   SkipKind
+		reason string
+	}{
+		{
+			name: "below the threshold",
+			unit: func() *Unit {
+				return dcUnit(
+					node("n1", "dc1", 1000, 1000, movable("a1", 400, 400)),
+					node("n2", "dc1", 1000, 1000, movable("a2", 600, 600)),
+				)
+			},
+			kind: KindBelowThreshold, reason: "fragmentation 0.400 below threshold 0.500",
+		},
+		{
+			name: "protected",
+			unit: func() *Unit {
+				u := perDimensionUnit()
+				u.Nodes[0].NotCandidate, u.Nodes[0].NotCandidateKind = "protected", KindProtected
+				return u
+			},
+			nodeID: "n1", kind: KindProtected, reason: "not a candidate: protected",
+		},
+		{
+			name: "utilization",
+			unit: func() *Unit {
+				return dcUnit(
+					node("n1", "dc1", 2000, 2000, movable("a1", 600, 600)),
+					node("n2", "dc1", 2000, 2000, movable("a2", 400, 400)),
+					node("n3", "dc1", 2000, 2000, staying("s3", 1700, 1700)),
+				)
+			},
+			cfg:    func(c *Config) { c.FragmentationThreshold = 0.1 },
+			nodeID: "n3", kind: KindUtilization, reason: "utilization 0.85 above max_candidate_utilization 0.40",
+		},
+		{
+			name: "no allocation",
+			unit: func() *Unit {
+				return dcUnit(
+					node("n1", "dc1", 2000, 2000, movable("a1", 600, 600)),
+					node("n2", "dc1", 2000, 2000, movable("a2", 400, 400)),
+					node("n3", "dc1", 2000, 2000, staying("s3", 100, 100)),
+				)
+			},
+			cfg:    func(c *Config) { c.FragmentationThreshold = 0.1 },
+			nodeID: "n3", kind: KindNoAllocation, reason: "no allocation to move",
+		},
+		{
+			name: "no fit",
+			unit: func() *Unit {
+				return dcUnit(
+					node("n1", "dc1", 2000, 2000, movable("a1", 200, 200)),
+					node("n2", "dc1", 2000, 2000, staying("s2", 1600, 1600)),
+				)
+			},
+			cfg:    func(c *Config) { c.FragmentationThreshold = 0.1 },
+			nodeID: "n1", kind: KindNoFit, reason: "allocation a1 fits no other node",
+		},
+		{
+			name: "low improvement",
+			unit: func() *Unit {
+				return dcUnit(
+					node("n1", "dc1", 2000, 2000, staying("s1", 1000, 1000)),
+					node("n2", "dc1", 2000, 2000, staying("s2", 1000, 1000)),
+					node("n3", "dc1", 2000, 2000, staying("s3", 1000, 1000)),
+					node("n4", "dc1", 1000, 1000, movable("a4", 100, 100)),
+				)
+			},
+			nodeID: "n4", kind: KindLowImprovement, reason: "expected improvement 0.000 below min_improvement 0.100",
+		},
+		{
+			name:   "would grow",
+			unit:   growsUnit,
+			nodeID: "n4", kind: KindWouldGrow, reason: "fragmentation would grow",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, skips := testPlanner(tc.cfg).Plan(tc.unit())
+			i := slices.IndexFunc(skips, func(s Skip) bool { return s.NodeID == tc.nodeID })
+			must.GreaterEq(t, 0, i, must.Sprintf("a skip of %q in %+v", tc.nodeID, skips))
+			must.Eq(t, tc.kind, skips[i].Kind)
+			must.Eq(t, tc.reason, skips[i].Reason)
+			if tc.nodeID != "" {
+				must.Eq(t, tc.nodeID+"-name", skips[i].NodeName)
+			}
+		})
+	}
+}
+
+// TestSimulate_NoAcceptance checks that Simulate gives the plan of a drain
+// that Evaluate refuses with would_grow, without a refusal and with the same
+// numbers: the acceptance belongs to Evaluate alone.
+func TestSimulate_NoAcceptance(t *testing.T) {
+	ci.Parallel(t)
+
+	p := testPlanner(nil)
+	u := growsUnit()
+
+	refused, refusal := p.Evaluate(u, u.Nodes[3])
+	must.Eq(t, KindWouldGrow, refusal.Kind)
+	must.True(t, refusal.Refused())
+
+	plan, refusal := p.Simulate(u, u.Nodes[3])
+	must.False(t, refusal.Refused())
+	must.NotNil(t, plan)
+	must.Eq(t, refused.Before, plan.Before)
+	must.Eq(t, refused.After, plan.After)
+	must.Eq(t, refused.Moves, plan.Moves)
+
+	t.Run("its own refusals", func(t *testing.T) {
+		other := node("x1", "dc2", 2000, 2000, movable("ax", 200, 200))
+		_, refusal := p.Simulate(u, other)
+		must.Eq(t, KindNotInUnit, refusal.Kind)
+
+		idle := dcUnit(
+			node("n1", "dc1", 2000, 2000, movable("a1", 200, 200)),
+			node("n2", "dc1", 2000, 2000, staying("s2", 100, 100)),
+		)
+		_, refusal = p.Simulate(idle, idle.Nodes[1])
+		must.Eq(t, KindNoAllocation, refusal.Kind)
+
+		full := dcUnit(
+			node("n1", "dc1", 2000, 2000, movable("a1", 200, 200)),
+			node("n2", "dc1", 2000, 2000, staying("s2", 1600, 1600)),
+		)
+		_, refusal = p.Simulate(full, full.Nodes[0])
+		must.Eq(t, KindNoFit, refusal.Kind)
+	})
 }

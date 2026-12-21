@@ -185,16 +185,16 @@ func (b *viewBuilder) build() (*View, error) {
 	})
 	for _, key := range keys {
 		u := units[key]
-		reason, err := b.unitSkip(u)
+		kind, reason, err := b.unitSkip(u)
 		if err != nil {
 			return nil, err
 		}
-		if reason != "" {
-			v.Skips = append(v.Skips, Skip{NodePool: u.pool, Datacenter: u.datacenter, Reason: reason})
+		if kind != "" {
+			v.Skips = append(v.Skips, Skip{NodePool: u.pool, Datacenter: u.datacenter, Kind: kind, Reason: reason})
 			continue
 		}
 		for _, n := range u.schedulable {
-			if n.NotCandidate, err = b.notCandidate(n); err != nil {
+			if n.NotCandidateKind, n.NotCandidate, err = b.notCandidate(n); err != nil {
 				return nil, err
 			}
 		}
@@ -301,35 +301,35 @@ func allocResources(a *structs.Allocation) Resources {
 	return Resources{CPU: c.Flattened.Cpu.CpuShares, MemoryMB: c.Flattened.Memory.MemoryMB}
 }
 
-// unitSkip returns why u is not planned, "" when it is. The first reason
-// that applies wins.
-func (b *viewBuilder) unitSkip(u *unitNodes) (string, error) {
+// unitSkip returns the kind and the text of why u is not planned, an empty
+// kind when it is. The first reason that applies wins.
+func (b *viewBuilder) unitSkip(u *unitNodes) (SkipKind, string, error) {
 	if len(b.cfg.NodePools) > 0 && !slices.Contains(b.cfg.NodePools, u.pool) {
-		return skipNodePools, nil
+		return KindNodePools, skipNodePools, nil
 	}
 	if len(u.schedulable) < b.cfg.MinPoolNodes {
-		return fmt.Sprintf("%d schedulable nodes, fewer than min_pool_nodes %d", len(u.schedulable), b.cfg.MinPoolNodes), nil
+		return KindMinPoolNodes, fmt.Sprintf("%d schedulable nodes, fewer than min_pool_nodes %d", len(u.schedulable), b.cfg.MinPoolNodes), nil
 	}
 	spread, err := b.usesSpread(u.pool)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if spread {
-		return skipSpread, nil
+		return KindSpread, skipSpread, nil
 	}
 	name, err := b.coveringNodeGroup(u.pool, u.datacenter)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if name != "" {
-		return "covered by node group " + name, nil
+		return KindNodeGroup, "covered by node group " + name, nil
 	}
 	for _, n := range u.all {
 		if n.DrainStrategy != nil {
-			return fmt.Sprintf("node %s of the unit is draining", n.ID), nil
+			return KindUnitDraining, fmt.Sprintf("node %s of the unit is draining", n.ID), nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // usesSpread returns whether the effective scheduler algorithm of the pool
@@ -405,18 +405,19 @@ func (b *viewBuilder) readNodeGroups() ([]nodeGroup, error) {
 	return groups, nil
 }
 
-// notCandidate returns why n may not be drained, "" for a candidate. The
+// notCandidate returns the kind and the text of why n may not be drained,
+// an empty kind for a candidate. The
 // checks run in a fixed order and the first that applies wins; each check
 // visits all allocations of n by ID before the next starts. The
 // allocations that stay on the node, those of system jobs (their CSI
 // plugins included), give no reason. A CSI plugin of any other job moves
 // and needs the opt-in.
-func (b *viewBuilder) notCandidate(n *Node) (string, error) {
+func (b *viewBuilder) notCandidate(n *Node) (SkipKind, string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
-		return reasonProtected, nil
+		return KindProtected, reasonProtected, nil
 	}
 	if until, ok := b.cooldownUntil(n.Raw); ok {
-		return "in cooldown until " + until.UTC().Format(time.RFC3339), nil
+		return KindCooldown, "in cooldown until " + until.UTC().Format(time.RFC3339), nil
 	}
 
 	moving := slices.DeleteFunc(slices.Clone(n.Allocs), func(a *Alloc) bool { return a.Stays })
@@ -424,36 +425,36 @@ func (b *viewBuilder) notCandidate(n *Node) (string, error) {
 	for _, a := range moving {
 		d, err := b.deployment(a.Namespace, a.JobID)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if d != nil && d.Active() {
-			return fmt.Sprintf("job %s/%s has an active deployment", a.Namespace, a.JobID), nil
+			return KindDeployment, fmt.Sprintf("job %s/%s has an active deployment", a.Namespace, a.JobID), nil
 		}
 	}
 	for _, a := range moving {
 		if a.Raw.Job != nil && a.Raw.Job.Type == structs.JobTypeSysBatch {
-			return reasonSysbatch, nil
+			return KindSysbatch, reasonSysbatch, nil
 		}
 	}
 	for _, a := range moving {
 		pin, err := b.pin(a)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if pin != "" {
-			return fmt.Sprintf("allocation %s of %s/%s group %s is pinned: %s", a.ID, a.Namespace, a.JobID, a.Group, pin), nil
+			return KindPinned, fmt.Sprintf("allocation %s of %s/%s group %s is pinned: %s", a.ID, a.Namespace, a.JobID, a.Group, pin), nil
 		}
 	}
 	for _, a := range moving {
 		current, err := b.job(a.Namespace, a.JobID)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		if !a.Raw.AllowsRebalance() || !current.AllowsRebalance(a.Group) {
-			return fmt.Sprintf("allocation %s of %s/%s group %s does not allow rebalancing", a.ID, a.Namespace, a.JobID, a.Group), nil
+			return KindNotOptedIn, fmt.Sprintf("allocation %s of %s/%s group %s does not allow rebalancing", a.ID, a.Namespace, a.JobID, a.Group), nil
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // cooldownUntil returns the end of the cooldown of n after a drain of the
