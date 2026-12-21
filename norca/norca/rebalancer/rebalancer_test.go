@@ -536,6 +536,45 @@ func TestReconcile_CancelOnBlockedEval(t *testing.T) {
 
 		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
 	})
+
+	// terminal stores a terminal allocation on n-1 of a new opted-in job,
+	// last modified at modified, and a blocked evaluation of that job
+	// created after the start of the drain.
+	terminal := func(c *ctlHarness, modified time.Time) {
+		job := c.addJob("other")
+		c.addAlloc("n-old", "n-1", job, allocRes(10, 10), func(a *structs.Allocation) {
+			a.DesiredStatus = structs.AllocDesiredStatusStop
+			a.ClientStatus = structs.AllocClientStatusComplete
+			a.ModifyTime = modified.UnixNano()
+		})
+		c.advance(time.Minute)
+		c.blockedEval(job, c.clock.Now())
+		c.advance(time.Minute)
+	}
+
+	// A job that left the node long before the drain, and whose terminal
+	// allocation the GC has not removed yet, has nothing to do with it.
+	t.Run("a job that left the node before the start", func(t *testing.T) {
+		c, _ := setup(t, true)
+		terminal(c, viewNow.Add(-time.Hour))
+
+		st := c.pass()
+
+		must.SliceEmpty(t, c.applier.CallsOf("CancelDrain"))
+		must.Len(t, 1, st.Drains)
+	})
+
+	// A job whose allocation the drain already stopped is part of it.
+	t.Run("a job whose allocation stopped during the drain", func(t *testing.T) {
+		c, _ := setup(t, true)
+		terminal(c, viewNow)
+
+		c.pass()
+
+		cancels := c.applier.CallsOf("CancelDrain")
+		must.Len(t, 1, cancels)
+		must.Eq(t, "blocked evaluation of job default/other", cancels[0].Meta[structs.DrainMetaRebalanceCancelReason])
+	})
 }
 
 func TestReconcile_CancelOnTimeout(t *testing.T) {

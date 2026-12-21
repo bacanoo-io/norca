@@ -583,8 +583,17 @@ func (p *pass) cancelReason(n *structs.Node) (string, error) {
 }
 
 // blockedJob returns "<namespace>/<job>" of the first job, by namespace and
-// ID, that has an allocation on the node, is not a system or sysbatch job,
-// and has a blocked evaluation created at or after since; "" for none.
+// ID, that has an allocation on the node that concerns the drain, is not a
+// system or sysbatch job, and has a blocked evaluation created at or after
+// since; "" for none.
+//
+// An allocation concerns the drain when it is not terminal (the drain has
+// still to move it) or was modified at or after since. The drain stops an
+// allocation through a plan, which sets its ModifyTime, so every allocation
+// the drain moved counts, and a terminal allocation that left the node
+// before the drain does not, although the GC keeps it for hours. A set
+// DesiredTransition.Migrate adds nothing to this: on a terminal allocation
+// it may be left from an earlier drain.
 func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 	allocs, err := p.s.AllocsByNode(nil, nodeID)
 	if err != nil {
@@ -593,6 +602,9 @@ func (p *pass) blockedJob(nodeID string, since time.Time) (string, error) {
 	jobs := map[[2]string]struct{}{}
 	for _, a := range allocs {
 		if a.Job != nil && (a.Job.Type == structs.JobTypeSystem || a.Job.Type == structs.JobTypeSysBatch) {
+			continue
+		}
+		if a.TerminalStatus() && a.ModifyTime < since.UnixNano() {
 			continue
 		}
 		jobs[[2]string{a.Namespace, a.JobID}] = struct{}{}

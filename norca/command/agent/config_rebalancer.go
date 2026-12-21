@@ -59,8 +59,9 @@ type RebalancerConfig struct {
 	// MinPoolNodes is the smallest pool that is rebalanced.
 	MinPoolNodes *int `hcl:"min_pool_nodes"`
 
-	// CancelOnBlockedEvals cancels a drain when an evaluation of the pool
-	// is blocked.
+	// CancelOnBlockedEvals cancels a drain, at the next pass, after a
+	// blocked evaluation, created after the drain started, of a job other
+	// than a system or sysbatch job that has an allocation on the node.
 	CancelOnBlockedEvals *bool `hcl:"cancel_on_blocked_evals"`
 
 	// AfterDrain is the eligibility of a node after its drain: "eligible"
