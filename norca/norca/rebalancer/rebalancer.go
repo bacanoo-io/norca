@@ -57,7 +57,9 @@ type Deps struct {
 	// Snapshot returns the state a pass of the loop reads. It must return
 	// a state snapshot, never the live store: BuildView reads each
 	// StateReader method in its own read transaction, and only a snapshot
-	// gives the pass one consistent cut of the region.
+	// gives the pass one consistent cut of the region. A pass that
+	// canceled or restored a drain calls it again before it plans, so the
+	// snapshot must show the writes the Applier made.
 	Snapshot func() (StateReader, error)
 
 	// Applier writes the decisions.
@@ -341,7 +343,9 @@ func (r *Rebalancer) setError(err error) {
 // A write in flight when ctx is canceled still publishes its event when it
 // succeeds.
 // Errors of single writes do not stop the pass; they are returned joined.
-// s should be a state snapshot (see Deps.Snapshot).
+// s should be a state snapshot (see Deps.Snapshot). After a cancel or a
+// restore that succeeded, the pass plans from a fresh Deps.Snapshot; when
+// that fails it plans nothing and returns the error.
 func (r *Rebalancer) Reconcile(ctx context.Context, s StateReader) (*Status, error) {
 	r.pass.Lock()
 	defer r.pass.Unlock()
@@ -432,9 +436,9 @@ type pass struct {
 	view  *View
 	nodes map[string]*structs.Node
 
-	// canceled counts the drains this pass canceled; they no longer count
-	// against max_concurrent_drains.
-	canceled int
+	// wrote counts the cancels and restores of the pass that succeeded.
+	// After one, the pass reads the state again before it plans.
+	wrote int
 
 	frags  []UnitFragmentation
 	plans  []*Plan
@@ -451,18 +455,15 @@ type pass struct {
 	complete bool
 }
 
-// run runs the pass. It stops at the first read error or when the context
-// is canceled before a write; the errors of writes are joined.
+// run runs the pass. It stops at the first read error, when the context
+// is canceled before a write, or when the snapshot after a cancel or a
+// restore fails; the errors of writes are joined.
 func (p *pass) run() error {
 	v, err := BuildView(p.s, p.cfg, p.now)
 	if err != nil {
 		return err
 	}
-	p.view = v
-	p.nodes = make(map[string]*structs.Node, len(v.Nodes))
-	for _, n := range v.Nodes {
-		p.nodes[n.ID] = n
-	}
+	p.setView(v)
 	p.started = map[string]bool{}
 
 	if err := p.supervise(); err != nil {
@@ -471,7 +472,25 @@ func (p *pass) run() error {
 	if err := p.restore(); err != nil {
 		return err
 	}
-	p.skip(v.Skips...)
+	if err := p.ctx.Err(); err != nil {
+		return err
+	}
+	if p.wrote > 0 {
+		// A cancel or a restore changed the nodes the pass would plan
+		// with: a node back in its pool changes the fragmentation, and a
+		// canceled drain frees its slot. Plan from the state after them.
+		snap, err := p.r.deps.Snapshot()
+		if err != nil {
+			p.errs = append(p.errs, fmt.Errorf("rebalancer: taking a state snapshot after the writes of the pass: %w", err))
+			return errors.Join(p.errs...)
+		}
+		fresh, err := BuildView(snap, p.cfg, p.now)
+		if err != nil {
+			return err
+		}
+		p.setView(fresh)
+	}
+	p.skip(p.view.Skips...)
 	if err := p.planAndStart(); err != nil {
 		return err
 	}
@@ -480,6 +499,15 @@ func (p *pass) run() error {
 	}
 	p.complete = true
 	return errors.Join(p.errs...)
+}
+
+// setView makes v the view the pass reads.
+func (p *pass) setView(v *View) {
+	p.view = v
+	p.nodes = make(map[string]*structs.Node, len(v.Nodes))
+	for _, n := range v.Nodes {
+		p.nodes[n.ID] = n
+	}
 }
 
 // supervise cancels the rebalance drains that met a blocked evaluation of a
@@ -522,7 +550,7 @@ func (p *pass) supervise() error {
 			p.drains = append(p.drains, drainStatus(n))
 			continue
 		}
-		p.canceled++
+		p.wrote++
 		metrics.IncrCounter([]string{"rebalancer", "drains_canceled"}, 1)
 		p.r.logger.Info("canceled a rebalance drain", "node_id", n.ID, "reason", reason)
 		ev := p.event(n.NodePool, n.Datacenter, n.ID)
@@ -613,6 +641,7 @@ func (p *pass) restore() error {
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: making node %s eligible: %w", n.ID, err))
 			continue
 		}
+		p.wrote++
 		metrics.IncrCounter([]string{"rebalancer", "drains_restored"}, 1)
 		p.r.logger.Info("made a rebalanced node eligible again", "node_id", n.ID)
 		ev := p.event(n.NodePool, n.Datacenter, n.ID)
@@ -690,7 +719,7 @@ func (p *pass) planAndStart() error {
 		)
 	})
 
-	draining, started := p.view.Draining-p.canceled, 0
+	draining, started := p.view.Draining, 0
 	for _, plan := range p.plans {
 		if draining+started >= p.cfg.MaxConcurrentDrains {
 			p.skip(Skip{NodePool: plan.NodePool, Datacenter: plan.Datacenter, NodeID: plan.NodeID, Reason: reasonMaxConcurrent})

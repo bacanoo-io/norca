@@ -202,6 +202,9 @@ type ctlHarness struct {
 	pub     *fakePublisher
 	logs    *syncBuffer
 	r       *Rebalancer
+
+	// snapshotErr, when set, is the error of Deps.Snapshot.
+	snapshotErr atomic.Pointer[error]
 }
 
 // syncBuffer is a log output tests read while a loop may write.
@@ -240,10 +243,15 @@ func (c *ctlHarness) start() *Rebalancer {
 	c.t.Helper()
 	logger := hclog.New(&hclog.LoggerOptions{Output: c.logs, Level: hclog.Info})
 	r, err := New(logger, c.cfg, &Deps{
-		Snapshot: func() (StateReader, error) { return c.store.Snapshot() },
-		Applier:  c.applier,
-		Publish:  c.pub.Publish,
-		Now:      c.clock.Now,
+		Snapshot: func() (StateReader, error) {
+			if err := c.snapshotErr.Load(); err != nil {
+				return nil, *err
+			}
+			return c.store.Snapshot()
+		},
+		Applier: c.applier,
+		Publish: c.pub.Publish,
+		Now:     c.clock.Now,
 	})
 	must.NoError(c.t, err)
 	c.r = r
@@ -1350,4 +1358,64 @@ func TestReconcile_WriteInFlightPublishes(t *testing.T) {
 			must.SliceEmpty(t, c.pub.Of(structs.TypeRebalanceSkipped))
 		})
 	}
+}
+
+// restoredUnit stores the lab case: the fragmented unit of n-1 to n-3 and
+// the empty node x-1, whose rebalance drain completed. Without x-1 the
+// drain of n-1 is a gain (0.603 -> 0.519); with x-1 eligible again, the unit
+// is at 0.675 before and after it (memory; CPU is at 0.652 both times).
+func restoredUnit(c *ctlHarness) {
+	c.t.Helper()
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.addNode("x-1", "default", "dc1")
+	c.operatorDrain("x-1", structs.RebalancerAccessorID, map[string]string{
+		structs.DrainMetaRebalance:      "true",
+		structs.DrainMetaRebalanceScope: ScopeDatacenter,
+	})
+	c.advance(10 * time.Minute)
+	c.completeDrain("x-1")
+	c.advance(time.Minute)
+}
+
+func TestReconcile_PlansAfterTheRestore(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	restoredUnit(c)
+	c.start()
+
+	st := c.pass()
+
+	must.Eq(t, []applierCall{{Method: "MarkEligible", NodeID: uid("x-1")}}, c.applier.CallsOf("MarkEligible"))
+	must.SliceEmpty(t, c.applier.CallsOf("StartDrain"), must.Sprint("the plan counts the restored node"))
+	must.SliceEmpty(t, st.Plans)
+	must.Eq(t, []string{"expected improvement 0.000 below min_improvement 0.100"}, skipOf(st, "n-1"))
+	must.Len(t, 1, st.Fragmentation)
+	must.Eq(t, "0.675", fmt.Sprintf("%.3f", st.Fragmentation[0].Max()))
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceRestored))
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalancePlanned))
+}
+
+func TestReconcile_ResnapshotFails(t *testing.T) {
+	ci.Parallel(t)
+
+	c := newCtlHarness(t)
+	restoredUnit(c)
+	c.start()
+	boom := errors.New("no state")
+	c.snapshotErr.Store(&boom)
+
+	snap, err := c.store.Snapshot()
+	must.NoError(t, err)
+	st, err := c.r.Reconcile(context.Background(), snap)
+
+	want := "rebalancer: taking a state snapshot after the writes of the pass: no state"
+	must.EqError(t, err, want)
+	must.Len(t, 1, c.applier.CallsOf("MarkEligible"))
+	must.SliceEmpty(t, c.applier.CallsOf("StartDrain"))
+	must.SliceEmpty(t, st.Plans)
+	must.SliceEmpty(t, c.pub.Of(structs.TypeRebalancePlanned))
+	must.Eq(t, want, st.LastError)
+	must.Eq(t, want, c.r.Status().LastError)
+	must.Len(t, 1, c.pub.Of(structs.TypeRebalanceRestored))
 }
