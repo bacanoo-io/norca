@@ -651,7 +651,7 @@ func (p *pass) restore() error {
 			continue
 		}
 		if reason := n.RebalanceRestoreBlock(); reason != "" {
-			kind := KindRestoreChanged
+			kind := KindRestoreChanged // deliberate fallback for a block text this switch does not know
 			switch reason {
 			case structs.RebalanceRestoreReasonOperator:
 				kind = KindRestoreOperator

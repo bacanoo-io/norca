@@ -675,3 +675,24 @@ func TestSimulate_NoAcceptance(t *testing.T) {
 		must.Eq(t, KindNoFit, refusal.Kind)
 	})
 }
+
+// TestPlan_NotCandidateWithoutKind checks that a node whose NotCandidate is
+// set but whose kind is not stays no candidate: the text decides, the kind
+// only names it, and an empty kind falls back to KindProtected.
+func TestPlan_NotCandidateWithoutKind(t *testing.T) {
+	ci.Parallel(t)
+
+	u := perDimensionUnit()
+	for _, n := range u.Nodes {
+		n.NotCandidate = "held by hand"
+	}
+
+	plan, skips := testPlanner(nil).Plan(u)
+
+	must.Nil(t, plan)
+	must.Len(t, len(u.Nodes), skips)
+	for _, s := range skips {
+		must.Eq(t, KindProtected, s.Kind)
+		must.Eq(t, "not a candidate: held by hand", s.Reason)
+	}
+}
