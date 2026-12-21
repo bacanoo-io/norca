@@ -147,12 +147,25 @@ func (w *drainingJobWatcher) watch() {
 	defer stop()
 
 	waitIndex := uint64(1)
+	var lastQueryCtx context.Context
 
 	for {
 		timer.Reset(stateReadErrorDelay)
 
+		// RegisterJobs replaces the query context when it adds a job. The
+		// last query may have read the draining jobs before the job was
+		// added and still returned without an error, its index past every
+		// allocation of the new job: waiting from that index would leave the
+		// new job undrained until one of its allocations changes. A new query
+		// context therefore starts again from the first index.
+		queryCtx := w.getQueryCtx()
+		if queryCtx != lastQueryCtx {
+			waitIndex = 1
+		}
+		lastQueryCtx = queryCtx
+
 		w.logger.Trace("getting job allocs at index", "index", waitIndex)
-		jobAllocs, index, err := w.getJobAllocs(w.getQueryCtx(), waitIndex)
+		jobAllocs, index, err := w.getJobAllocs(queryCtx, waitIndex)
 
 		if err != nil {
 			if err == context.Canceled {
