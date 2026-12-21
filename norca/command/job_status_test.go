@@ -501,3 +501,36 @@ func waitForSuccess(ui cli.Ui, client *api.Client, length int, t *testing.T, eva
 	monErr := mon.monitor(evalId)
 	return monErr
 }
+
+func TestJobStatusCommand_RebalanceVerbose(t *testing.T) {
+	ci.Parallel(t)
+	srv, _, url := testServer(t, false, nil)
+	defer srv.Shutdown()
+
+	state := srv.Agent.Server().State()
+	j := mock.Job()
+	api := j.TaskGroups[0].Copy()
+	api.Name = "api"
+	api.Migrate = &structs.MigrateStrategy{
+		MaxParallel: 1, HealthCheck: "checks", MinHealthyTime: 10 * time.Second,
+		HealthyDeadline: 5 * time.Minute, Rebalance: true, RebalanceScope: structs.RebalanceScopeDatacenter,
+	}
+	cache := j.TaskGroups[0].Copy()
+	cache.Name = "cache"
+	cache.Migrate = structs.DefaultMigrateStrategy()
+	j.TaskGroups = []*structs.TaskGroup{api, cache}
+	must.NoError(t, state.UpsertJob(structs.MsgTypeTestSetup, 900, nil, j))
+
+	ui := cli.NewMockUi()
+	cmd := &JobStatusCommand{Meta: Meta{Ui: ui}}
+	must.Zero(t, cmd.Run([]string{"-address=" + url, "-verbose", j.ID}))
+	out := ui.OutputWriter.String()
+	must.StrContains(t, out, "Rebalancing")
+	must.StrContains(t, out, "api    allowed (scope: datacenter)")
+	must.StrNotContains(t, out, "cache    allowed")
+
+	ui = cli.NewMockUi()
+	cmd = &JobStatusCommand{Meta: Meta{Ui: ui}}
+	must.Zero(t, cmd.Run([]string{"-address=" + url, j.ID}))
+	must.StrNotContains(t, ui.OutputWriter.String(), "Rebalancing")
+}

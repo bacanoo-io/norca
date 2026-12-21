@@ -95,3 +95,49 @@ func (d *DesiredTransition) MigrateHint() (datacenter, node string) {
 
 	return datacenter, node
 }
+
+// RebalancePins returns what keeps the rebalancer from moving the group, in
+// this order: "static ports", "devices", "host volumes" and "a sticky
+// ephemeral disk that does not migrate". A sticky disk that migrates is no
+// pin.
+func (tg *TaskGroup) RebalancePins() []string {
+	if tg == nil {
+		return nil
+	}
+
+	var pins []string
+
+	static := false
+	for _, n := range tg.Networks {
+		static = static || (n != nil && len(n.ReservedPorts) > 0)
+	}
+	devices := false
+	for _, t := range tg.Tasks {
+		if t == nil || t.Resources == nil {
+			continue
+		}
+		devices = devices || len(t.Resources.Devices) > 0
+		for _, n := range t.Resources.Networks {
+			static = static || (n != nil && len(n.ReservedPorts) > 0)
+		}
+	}
+	if static {
+		pins = append(pins, "static ports")
+	}
+	if devices {
+		pins = append(pins, "devices")
+	}
+
+	for _, v := range tg.Volumes {
+		if v != nil && v.Type == VolumeTypeHost {
+			pins = append(pins, "host volumes")
+			break
+		}
+	}
+
+	if d := tg.EphemeralDisk; d != nil && d.Sticky && !d.Migrate {
+		pins = append(pins, "a sticky ephemeral disk that does not migrate")
+	}
+
+	return pins
+}

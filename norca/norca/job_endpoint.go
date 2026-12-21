@@ -112,6 +112,7 @@ func NewJobEndpoints(s *Server, ctx *RPCContext) *Job {
 			jobNodePoolValidatingHook{srv: s},
 			jobAllocAffinityHook{srv: s},
 			jobDisruptionHook{srv: s},
+			jobRebalanceHook{},
 			jobMTLSHook{srv: s},
 			jobQuotaValidatingHook{srv: s},
 			jobScalingHook{srv: s},

@@ -1627,6 +1627,28 @@ func TestTaskGroupDiff(t *testing.T) {
 			},
 		},
 		{
+			TestCase: "Migrate rebalance opt-in edited",
+			Old: &TaskGroup{
+				Migrate: &MigrateStrategy{},
+			},
+			New: &TaskGroup{
+				Migrate: &MigrateStrategy{Rebalance: true, RebalanceScope: "datacenter"},
+			},
+			Expected: &TaskGroupDiff{
+				Type: DiffTypeEdited,
+				Objects: []*ObjectDiff{
+					{
+						Type: DiffTypeEdited,
+						Name: "Migrate",
+						Fields: []*FieldDiff{
+							{Type: DiffTypeEdited, Name: "Rebalance", Old: "false", New: "true"},
+							{Type: DiffTypeAdded, Name: "RebalanceScope", Old: "", New: "datacenter"},
+						},
+					},
+				},
+			},
+		},
+		{
 			TestCase: "Primitive only that has different names",
 			Old: &TaskGroup{
 				Name:  "foo",

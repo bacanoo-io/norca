@@ -111,3 +111,44 @@ func TestDesiredTransition_MigrateHintRoundTrip(t *testing.T) {
 	must.Eq(t, "dc2", gotDC)
 	must.Eq(t, "node-7", gotNode)
 }
+
+func TestTaskGroup_RebalancePins(t *testing.T) {
+	ci.Parallel(t)
+
+	withTask := func(r *Resources) *TaskGroup {
+		return &TaskGroup{Tasks: []*Task{{Name: "t", Resources: r}}}
+	}
+	static := []Port{{Label: "http", Value: 8080}}
+
+	cases := []struct {
+		name string
+		tg   *TaskGroup
+		want []string
+	}{
+		{"nil group", nil, nil},
+		{"no pins", withTask(&Resources{}), nil},
+		{"group static port", &TaskGroup{Networks: Networks{{ReservedPorts: static}}}, []string{"static ports"}},
+		{"task static port", withTask(&Resources{Networks: Networks{{ReservedPorts: static}}}), []string{"static ports"}},
+		{"devices", withTask(&Resources{Devices: ResourceDevices{{Name: "gpu"}}}), []string{"devices"}},
+		{"host volume", &TaskGroup{Volumes: map[string]*VolumeRequest{"v": {Type: VolumeTypeHost}}}, []string{"host volumes"}},
+		{"csi volume is no pin", &TaskGroup{Volumes: map[string]*VolumeRequest{"v": {Type: VolumeTypeCSI}}}, nil},
+		{"sticky disk", &TaskGroup{EphemeralDisk: &EphemeralDisk{Sticky: true}}, []string{"a sticky ephemeral disk that does not migrate"}},
+		{"sticky migrating disk", &TaskGroup{EphemeralDisk: &EphemeralDisk{Sticky: true, Migrate: true}}, nil},
+		{"migrate without sticky", &TaskGroup{EphemeralDisk: &EphemeralDisk{Migrate: true}}, nil},
+		{
+			"all in order",
+			&TaskGroup{
+				Networks:      Networks{{ReservedPorts: static}},
+				Volumes:       map[string]*VolumeRequest{"v": {Type: VolumeTypeHost}},
+				EphemeralDisk: &EphemeralDisk{Sticky: true},
+				Tasks:         []*Task{{Name: "t", Resources: &Resources{Devices: ResourceDevices{{Name: "gpu"}}}}},
+			},
+			[]string{"static ports", "devices", "host volumes", "a sticky ephemeral disk that does not migrate"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			must.Eq(t, tc.want, tc.tg.RebalancePins())
+		})
+	}
+}
