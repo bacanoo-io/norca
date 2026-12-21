@@ -38,8 +38,9 @@ type Alloc struct {
 	// Resources are what the allocation uses.
 	Resources Resources
 
-	// Stays is set for the allocations a drain leaves on the node: system
-	// and CSI plugin allocations.
+	// Stays is set for the allocations a drain leaves on the node: those of
+	// system jobs, their CSI plugins included. The drain ignores only system
+	// jobs, so a CSI plugin of any other job moves.
 	Stays bool
 
 	// Narrow is set when the group narrows the scope of the rebalancer to

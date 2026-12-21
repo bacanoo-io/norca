@@ -271,7 +271,7 @@ func (b *viewBuilder) alloc(a *structs.Allocation) (*Alloc, error) {
 		JobID:       a.JobID,
 		Group:       a.TaskGroup,
 		Resources:   allocResources(a),
-		Stays:       a.Job != nil && (a.Job.Type == structs.JobTypeSystem || a.Job.IsPlugin()),
+		Stays:       a.Job != nil && a.Job.Type == structs.JobTypeSystem,
 		Narrow:      a.RebalanceNarrowed(current),
 		Datacenters: datacenters,
 		Raw:         a,
@@ -408,7 +408,9 @@ func (b *viewBuilder) readNodeGroups() ([]nodeGroup, error) {
 // notCandidate returns why n may not be drained, "" for a candidate. The
 // checks run in a fixed order and the first that applies wins; each check
 // visits all allocations of n by ID before the next starts. The
-// allocations that stay on the node (system, CSI plugin) give no reason.
+// allocations that stay on the node, those of system jobs (their CSI
+// plugins included), give no reason. A CSI plugin of any other job moves
+// and needs the opt-in.
 func (b *viewBuilder) notCandidate(n *Node) (string, error) {
 	if n.Raw.Meta[structs.NodeMetaRebalanceProtect] == "true" {
 		return reasonProtected, nil

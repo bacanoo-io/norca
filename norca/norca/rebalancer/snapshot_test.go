@@ -698,16 +698,19 @@ func TestBuildView_SysbatchAndSystem(t *testing.T) {
 		must.SliceEmpty(t, n.Allocs)
 	})
 
-	t.Run("system and plugin allocations stay", func(t *testing.T) {
+	csiPlugin := func(j *structs.Job) {
+		j.TaskGroups[0].Tasks[0].CSIPluginConfig = &structs.TaskCSIPluginConfig{
+			ID: "ebs", Type: structs.CSIPluginTypeNode, MountDir: "/csi",
+		}
+	}
+
+	t.Run("system allocations stay, CSI plugins of system jobs included", func(t *testing.T) {
 		h := pinnedHarness(t)
 		sys := h.addJob("sys", jobType(structs.JobTypeSystem), func(j *structs.Job) {
 			j.TaskGroups[0].Migrate = nil
 		})
-		plugin := h.addJob("plugin", func(j *structs.Job) {
-			j.TaskGroups[0].Migrate.Rebalance = false
-			j.TaskGroups[0].Tasks[0].CSIPluginConfig = &structs.TaskCSIPluginConfig{
-				ID: "ebs", Type: structs.CSIPluginTypeNode, MountDir: "/csi",
-			}
+		plugin := h.addJob("plugin", jobType(structs.JobTypeSystem), csiPlugin, func(j *structs.Job) {
+			j.TaskGroups[0].Migrate = nil
 		})
 		web := h.addJob("web")
 		h.addAlloc("a-1", "n-1", sys)
@@ -718,6 +721,21 @@ func TestBuildView_SysbatchAndSystem(t *testing.T) {
 		must.Eq(t, "", n.NotCandidate)
 		must.Len(t, 3, n.Allocs)
 		must.Eq(t, []bool{true, true, false}, []bool{n.Allocs[0].Stays, n.Allocs[1].Stays, n.Allocs[2].Stays})
+	})
+
+	// The drain leaves only system allocations on the node, so a CSI plugin
+	// of a service job moves and needs the opt-in like any other.
+	t.Run("a service-job plugin without the opt-in makes the node no candidate", func(t *testing.T) {
+		h := pinnedHarness(t)
+		plugin := h.addJob("plugin", csiPlugin, func(j *structs.Job) {
+			j.TaskGroups[0].Migrate.Rebalance = false
+		})
+		h.addAlloc("a-1", "n-1", plugin)
+
+		n := viewNode(t, h.view(), "n-1")
+		must.Eq(t, "allocation "+uid("a-1")+" of default/plugin group web does not allow rebalancing", n.NotCandidate)
+		must.Len(t, 1, n.Allocs)
+		must.False(t, n.Allocs[0].Stays)
 	})
 }
 
