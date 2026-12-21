@@ -3,6 +3,8 @@
 
 package structs
 
+import "time"
+
 // AllocSnapshotRPCMethod is the streaming RPC that moves the data of an
 // allocation with ephemeral_disk migrate to its replacement on another node.
 // The client of the replacement calls it on a server, with its node secret;
@@ -22,3 +24,9 @@ const AllocSnapshotFrameSize = 64 * 1024
 // client of the replacement sends one AllocDirectSnapshotRequest, and the node
 // of the previous allocation answers with AllocSnapshotFrames, as on the relay.
 const AllocDirectSnapshotALPN = "norca-alloc-migrate/1"
+
+// AllocDirectSlotWait is about the longest a listener of the direct path
+// holds a request while all its transfers are taken, before it answers busy
+// (503). Both sides use it: the receiving client's wait for the first frame
+// must stay well longer, so that the answer after the wait still reaches it.
+const AllocDirectSlotWait = time.Minute

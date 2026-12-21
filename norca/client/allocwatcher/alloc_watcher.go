@@ -46,16 +46,16 @@ const (
 	// migration; it doubles for every further one, up to
 	// migrateRetryMaxWait. With five attempts a migration gives up about a
 	// minute after the first failure, plus the time the attempts took: on
-	// the direct path a busy old node holds each request up to a minute
-	// (allocMigrateSlotWait in the client package) before it answers 503.
+	// the direct path a busy old node holds each request for about a
+	// minute (cstructs.AllocDirectSlotWait) before it answers 503.
 	migrateRetryWait    = 5 * time.Second
 	migrateRetryMaxWait = 30 * time.Second
 
 	// migrateIdleTimeout ends an attempt of a migration whose stream brings
 	// nothing for that long: a node that hangs must not hold the
-	// allocation for good. It must stay longer than the wait of the direct
-	// listener for a free transfer (allocMigrateSlotWait in the client
-	// package), so that its answer after the wait still comes in time.
+	// allocation for good. It is at least twice the wait of the direct
+	// listener for a free transfer (cstructs.AllocDirectSlotWait), so that
+	// its answer after the wait still comes in time.
 	migrateIdleTimeout = 2 * time.Minute
 
 	// migrateDirectDialTimeout bounds the connect and the TLS handshake of

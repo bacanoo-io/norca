@@ -521,6 +521,16 @@ func TestRemotePrevAlloc_AutoFallsBackOnAnswer(t *testing.T) {
 	}
 }
 
+// The listener of the old node holds a request while its transfers are taken
+// for about cstructs.AllocDirectSlotWait. The wait of this side for the first
+// frame, migrateIdleTimeout, is at least twice as long, so that the answer
+// after the wait, 503 or the first frame, still reaches it.
+func TestRemotePrevAlloc_IdleTimeoutCoversListenerWait(t *testing.T) {
+	ci.Parallel(t)
+	must.Positive(t, cstructs.AllocDirectSlotWait)
+	must.GreaterEq(t, 2*cstructs.AllocDirectSlotWait, migrateIdleTimeout)
+}
+
 // The listener of the old node holds a request while its transfers are taken,
 // and answers busy (503) only when the wait ends without one. Auto still takes
 // the relay on that late 503, for the same attempt; the idle timeout of this

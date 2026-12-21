@@ -676,6 +676,65 @@ func TestAllocMigrateListener_WaitersServedInArrivalOrder(t *testing.T) {
 	must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
 }
 
+// allocMigrateConns returns the count of the connections of the open listener
+// of c that passed the handshake and hold a place under allocMigrateMaxConns.
+func allocMigrateConns(t *testing.T, c *Client) int {
+	t.Helper()
+	c.allocMigrateLock.Lock()
+	defer c.allocMigrateLock.Unlock()
+	must.NotNil(t, c.allocMigrateListener)
+	return len(c.allocMigrateListener.conns)
+}
+
+// A request whose peer closes the connection while it waits for a transfer
+// leaves the queue at once, and frees its connection (with its places under
+// allocMigrateMaxConns and allocMigrateMaxConnsPerIP, which the handler of the
+// connection frees together): it does not hold them until the wait ends, nor
+// come before the live request behind it.
+func TestAllocMigrateListener_WaiterLeavesWhenPeerGoes(t *testing.T) {
+	ci.Parallel(t)
+	c := testAllocMigrateClient(t, nil)
+	addr := c.allocMigrateAddress()
+	held := holdTransfers(t, c, addr, addBigDirAlloc(t, c))
+	small := addSmallDirAlloc(t, c)
+
+	gone := dialRegionClient(t, addr)
+	must.NoError(t, codec.NewEncoder(gone, structs.MsgpackHandle).Encode(small))
+	mustWaiting(t, c, 1)
+	live := dialRegionClient(t, addr)
+	resCh := make(chan directResult, 1)
+	go func() { resCh <- readDirectSnapshot(live, small) }()
+	mustWaiting(t, c, 2)
+	must.Eq(t, allocMigrateMaxTransfers+2, allocMigrateConns(t, c))
+
+	// The default wait is a minute; mustWaiting gives up after 20 seconds.
+	must.NoError(t, gone.Close())
+	mustWaiting(t, c, 1)
+	must.Wait(t, wait.InitialSuccess(
+		wait.ErrorFunc(func() error {
+			if got := allocMigrateConns(t, c); got != allocMigrateMaxTransfers+1 {
+				return fmt.Errorf("%d connections hold a place, want %d", got, allocMigrateMaxTransfers+1)
+			}
+			return nil
+		}),
+		wait.Timeout(5*time.Second),
+		wait.Gap(20*time.Millisecond),
+	))
+
+	// The freed transfer goes to the live request.
+	must.NoError(t, held[0].Close())
+	select {
+	case res := <-resCh:
+		must.NoError(t, res.err)
+		must.Nil(t, res.rpcErr)
+		must.True(t, res.complete)
+		must.Eq(t, "the state", tarFiles(t, res.data)["alloc/data/state.db"])
+	case <-time.After(20 * time.Second):
+		t.Fatal("the live request was not served after a transfer ended")
+	}
+	must.Eq(t, 0, allocMigrateSlots(t, c).waiting())
+}
+
 // Closing the listener, at shutdown or for a TLS reload, ends the wait of the
 // requests that wait for a transfer at once: it does not last the wait, and
 // they get no answer, only the closed connection.
@@ -701,7 +760,7 @@ func TestAllocMigrateListener_CloseReleasesWaiters(t *testing.T) {
 			// wait.
 			slots := allocMigrateSlots(t, c)
 			for range allocMigrateMaxTransfers {
-				must.True(t, slots.acquire(nil))
+				must.True(t, slots.tryAcquire())
 			}
 			small := addSmallDirAlloc(t, c)
 
@@ -813,15 +872,6 @@ func TestAllocMigrateListener_WaitersCountAgainstConnCap(t *testing.T) {
 	mustCode(t, readDirectSnapshot(extra, small), 503)
 	must.Less(t, 10*time.Second, time.Since(start))
 	must.Eq(t, waiters, allocMigrateSlots(t, c).waiting())
-}
-
-// The wait for a transfer ends well before the receiving side gives up on the
-// first frame (its idle timeout, which allocMigrateIdleTimeout equals), so
-// that its answer, 503 or the first frame, still reaches it.
-func TestAllocMigrateListener_SlotWaitWithinClientIdleTimeout(t *testing.T) {
-	ci.Parallel(t)
-	must.Positive(t, allocMigrateSlotWait)
-	must.LessEq(t, allocMigrateIdleTimeout/2, allocMigrateSlotWait)
 }
 
 func TestAllocMigrateListener_RefusesOtherALPN(t *testing.T) {

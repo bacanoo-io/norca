@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	cstructs "github.com/bacanoo-io/norca/norca/client/structs"
@@ -30,21 +31,24 @@ import (
 const (
 	// allocMigrateMaxTransfers bounds the snapshots that the listener of
 	// the direct path sends at once. A request beyond it waits for a free
-	// transfer, up to allocMigrateSlotWait; then it gets code 503: the client
+	// transfer, for about allocMigrateSlotWait; then it gets code 503: the client
 	// of the replacement takes the relay in auto mode, and retries in direct
 	// mode.
 	allocMigrateMaxTransfers = 4
 
-	// allocMigrateSlotWait bounds the wait of a request for a free transfer.
-	// The requests wait in the order they came, hold no transfer while they
+	// allocMigrateSlotWait bounds the wait of a request for a free
+	// transfer, but for a transfer handed over just as the wait ends: that
+	// one is kept, so the wait may run a little past the bound. The
+	// requests wait in the order they came, hold no transfer while they
 	// wait, and still count against allocMigrateMaxConns and
-	// allocMigrateMaxConnsPerIP. Only a request with a client certificate
-	// of the region and valid tokens waits. The receiving side waits for the
-	// first frame for its idle timeout (migrateIdleTimeout in
-	// client/allocwatcher, 2 minutes after it sent the request), so the
-	// wait must end well before it: the minute left covers the start of
-	// the snapshot.
-	allocMigrateSlotWait = time.Minute
+	// allocMigrateMaxConnsPerIP; a request whose peer goes away leaves the
+	// queue at once. Only a request with a client certificate of the region
+	// and valid tokens waits. The receiving side waits for the first frame
+	// for its idle timeout (migrateIdleTimeout in client/allocwatcher, 2
+	// minutes after it sent the request; a test there checks that it is at
+	// least twice this wait), so the wait ends well before it: the minute
+	// left covers the start of the snapshot.
+	allocMigrateSlotWait = cstructs.AllocDirectSlotWait
 
 	// allocMigrateMaxConns bounds the connections that passed the TLS
 	// handshake, so only peers with a client certificate of the region
@@ -85,6 +89,8 @@ var (
 	errAllocMigrateBusy = errors.New("the node sends the snapshots of other allocations; try again later")
 
 	errAllocMigrateBadRequest = errors.New("malformed request")
+
+	errAllocMigratePeerGone = errors.New("the peer went away")
 )
 
 // allocMigrateListener is the listener of the direct path inside a
@@ -460,16 +466,92 @@ func (l *allocMigrateListener) serveRequest(conn net.Conn, encoder *codec.Encode
 	}
 
 	// Only here, after the certificate and the tokens, may a request wait.
-	if !l.transfers.acquire(l.stopCh) {
-		if l.isClosed() {
-			// close closed the connection; there is no one to answer.
-			return nil, nil
+	if err := l.waitForTransfer(conn); err != nil {
+		if errors.Is(err, errAllocMigrateBusy) {
+			return pointer.Of(int64(503)), err
 		}
-		return pointer.Of(int64(503)), errAllocMigrateBusy
+		// The listener closed the connection, or the peer went away:
+		// there is no one to answer.
+		l.logger.Debug("the request ended while it waited for a transfer", "remote", conn.RemoteAddr(), "error", err)
+		return nil, nil
 	}
 	defer l.transfers.release()
 
 	return l.snap.sendSnapshot(encoder, req.AllocID)
+}
+
+// waitForTransfer takes a transfer for the request on conn. When all are
+// taken it waits for one (transferSlots.acquire) and reads from conn
+// meanwhile, so that a peer that goes away leaves the queue at once and frees
+// its connection. It returns errAllocMigrateBusy when the wait ended without
+// a transfer, errAllocMigratePeerGone when the peer went away, and
+// net.ErrClosed when the listener closed.
+func (l *allocMigrateListener) waitForTransfer(conn net.Conn) error {
+	if l.transfers.tryAcquire() {
+		return nil
+	}
+
+	gone, stopWatch := watchPeerGone(conn)
+	ok := l.transfers.acquire(l.stopCh, gone)
+	if err := stopWatch(); err != nil {
+		if ok {
+			l.transfers.release()
+		}
+		return err
+	}
+	switch {
+	case ok:
+		return nil
+	case l.isClosed():
+		return net.ErrClosed
+	case isClosedChan(gone):
+		return errAllocMigratePeerGone
+	default:
+		return errAllocMigrateBusy
+	}
+}
+
+// watchPeerGone reads from conn in a goroutine until stop is called. The
+// protocol sends nothing after the request, so a read that ends, with EOF,
+// an error or a byte, means that the peer went away (or broke the
+// protocol): gone is closed then. stop ends the read with a read deadline in
+// the past, waits for the goroutine to end, and clears the deadline, so that
+// nothing reads from conn afterwards. A read that ends with a timeout leaves
+// a TLS connection usable.
+func watchPeerGone(conn net.Conn) (<-chan struct{}, func() error) {
+	gone := make(chan struct{})
+	done := make(chan struct{})
+	var stopping atomic.Bool
+	go func() {
+		defer close(done)
+		var b [1]byte
+		_, _ = conn.Read(b[:])
+		if !stopping.Load() {
+			close(gone)
+		}
+	}()
+
+	stop := func() error {
+		stopping.Store(true)
+		// It fails only on a closed connection, whose read has ended
+		// too.
+		err := conn.SetReadDeadline(time.Unix(1, 0))
+		<-done
+		if err != nil {
+			return err
+		}
+		return conn.SetReadDeadline(time.Time{})
+	}
+	return gone, stop
+}
+
+func isClosedChan(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // transferSlots counts the transfers of the listener. A request that finds
@@ -487,15 +569,32 @@ func newTransferSlots(n int, wait time.Duration) *transferSlots {
 	return &transferSlots{free: n, wait: wait}
 }
 
-// acquire takes a transfer. When none is free it waits for one, up to the
-// wait of s, and gives up when stop is closed. It reports whether it took a
-// transfer, which the caller then releases.
-func (s *transferSlots) acquire(stop <-chan struct{}) bool {
+// tryAcquire takes a free transfer, without waiting. It reports whether it
+// took one, which the caller then releases.
+func (s *transferSlots) tryAcquire() bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tryAcquireLocked()
+}
+
+func (s *transferSlots) tryAcquireLocked() bool {
 	// A free transfer means that no one waits: release hands a transfer to
 	// a waiter before it frees one.
 	if s.free > 0 {
 		s.free--
+		return true
+	}
+	return false
+}
+
+// acquire takes a transfer. When none is free it waits for one, for about
+// the wait of s, and gives up when stop or gone is closed (the listener
+// closes, the peer went away). It reports whether it took a transfer, which
+// the caller then releases. A transfer handed over just as the wait ends is
+// kept, so the wait may last a little longer than the wait of s.
+func (s *transferSlots) acquire(stop, gone <-chan struct{}) bool {
+	s.mu.Lock()
+	if s.tryAcquireLocked() {
 		s.mu.Unlock()
 		return true
 	}
@@ -517,6 +616,8 @@ func (s *transferSlots) acquire(stop <-chan struct{}) bool {
 	case <-timer.C:
 	case <-stop:
 		stopped = true
+	case <-gone:
+		stopped = true
 	}
 
 	s.mu.Lock()
@@ -526,7 +627,8 @@ func (s *transferSlots) acquire(stop <-chan struct{}) bool {
 		return false
 	}
 	// release handed this request a transfer as it gave up. It keeps it
-	// unless the listener closes; then it passes it on.
+	// when its wait ended, and passes it on when the listener closes or
+	// the peer went away.
 	if stopped {
 		s.releaseLocked()
 		return false
