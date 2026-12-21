@@ -219,8 +219,8 @@ type ctlHarness struct {
 	// taken and before it is returned.
 	afterSnapshot func(call int32)
 
-	// writeTimeout, when set before start, is Deps.WriteTimeout.
-	writeTimeout time.Duration
+	// writeHold, when set before start, is Deps.WriteHold.
+	writeHold time.Duration
 }
 
 // syncBuffer is a log output tests read while a loop may write.
@@ -273,10 +273,10 @@ func (c *ctlHarness) start() *Rebalancer {
 			}
 			return snap, err
 		},
-		Applier:      c.applier,
-		Publish:      c.pub.Publish,
-		Now:          c.clock.Now,
-		WriteTimeout: c.writeTimeout,
+		Applier:   c.applier,
+		Publish:   c.pub.Publish,
+		Now:       c.clock.Now,
+		WriteHold: c.writeHold,
 	})
 	must.NoError(c.t, err)
 	c.r = r
@@ -2210,9 +2210,10 @@ func TestRebalancer_DisableKeepsSupervising(t *testing.T) {
 	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
 }
 
-// TestRebalancer_MoveDuringSelfStop checks the window of the self-stop: the
-// probe reads a state without the drain of a move that starts meanwhile.
-// The move counter keeps the loop up.
+// TestRebalancer_MoveDuringSelfStop checks the window of the self-stop: a
+// move asked for while the probe reads a state without its drain waits for
+// the probe, which stops the loop, and then starts the loop again, whose
+// probe finds the drain.
 func TestRebalancer_MoveDuringSelfStop(t *testing.T) {
 	ci.Parallel(t)
 
@@ -2222,13 +2223,15 @@ func TestRebalancer_MoveDuringSelfStop(t *testing.T) {
 		if call != 1 {
 			return
 		}
-		// The probe took its snapshot; the move starts its drain before
-		// the probe decides.
-		res, err := c.r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
-		if err != nil {
-			res = &structs.RebalancerMoveResult{Refusal: err.Error()}
-		}
-		moved <- res
+		// The probe took its snapshot; the move is asked for before the
+		// probe decides. It waits for the probe, which holds pass.
+		go func() {
+			res, err := c.r.Move(context.Background(), MoveRequest{NodeID: uid("n-1"), RequestedBy: "acc-1"})
+			if err != nil {
+				res = &structs.RebalancerMoveResult{Refusal: err.Error()}
+			}
+			moved <- res
+		}()
 	}
 	r := c.leader()
 
@@ -2238,9 +2241,11 @@ func TestRebalancer_MoveDuringSelfStop(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("no move in the probe")
 	}
+	// The probe of the loop the move started again finds the drain.
+	must.Wait(t, waitUntil(func() bool { return c.snapshots.Load() == 3 }))
 	time.Sleep(200 * time.Millisecond)
 	must.True(t, r.Running(), must.Sprint("the loop stopped with the drain of the move running"))
-	must.Eq(t, int32(2), c.snapshots.Load())
+	must.Eq(t, int32(3), c.snapshots.Load())
 }
 
 // TestRebalancer_SetLeaderFalseWaitsForMove checks that losing leadership
@@ -2300,7 +2305,7 @@ func TestMove_UnknownOutcomeSupervised(t *testing.T) {
 
 	const interval = 50 * time.Millisecond
 	c := offHarness(t, interval)
-	c.writeTimeout = 10 * time.Second
+	c.writeHold = 10 * time.Second
 	c.applier.fail = map[string]error{"StartDrain": errUnknownOutcome}
 	r := c.leader()
 	waitStopped(t, r)
@@ -2329,14 +2334,14 @@ func TestMove_UnknownOutcomeSupervised(t *testing.T) {
 
 // TestRebalancer_UnknownOutcomeHold checks the hold after a start with an
 // unknown outcome: a pass that sees no work of the rebalancer before
-// WriteTimeout passed since the failed write does not stop the loop; the
+// WriteHold passed since the failed write does not stop the loop; the
 // first pass after it does.
 func TestRebalancer_UnknownOutcomeHold(t *testing.T) {
 	ci.Parallel(t)
 
 	const interval = 50 * time.Millisecond
 	c := offHarness(t, interval)
-	c.writeTimeout = 10 * time.Second
+	c.writeHold = 10 * time.Second
 	c.applier.fail = map[string]error{"StartDrain": errUnknownOutcome}
 	r := c.leader()
 	waitStopped(t, r)
@@ -2355,6 +2360,98 @@ func TestRebalancer_UnknownOutcomeHold(t *testing.T) {
 	c.advance(9 * time.Second)
 	time.Sleep(3 * interval)
 	must.True(t, r.Running(), must.Sprint("stopped before the deadline"))
+
+	c.advance(time.Second)
+	waitStopped(t, r)
+	must.Nil(t, c.node("n-1").DrainStrategy)
+}
+
+// TestRebalancer_DisableDuringPassStart checks a reload into enabled = false
+// while the StartDrain of a pass is in flight: the probe of the new loop
+// waits for the pass, so it sees the drain the write started, and the loop
+// supervises that drain to its restore.
+func TestRebalancer_DisableDuringPassStart(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := newCtlHarness(t)
+	c.cfg.Interval = interval
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.applier.block, c.applier.blockWrite = true, true
+	c.applier.entered = make(chan struct{})
+	c.applier.release = make(chan struct{})
+	r := c.leader()
+	select {
+	case <-c.applier.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass made no StartDrain call")
+	}
+
+	off := c.cfg.Copy()
+	off.Enabled = false
+	reloaded := make(chan struct{})
+	go func() {
+		r.SetConfig(off)
+		close(reloaded)
+	}()
+	// The probe of the new loop has the time to run while the write of the
+	// pass is in flight.
+	time.Sleep(200 * time.Millisecond)
+
+	close(c.applier.release)
+	select {
+	case <-reloaded:
+	case <-time.After(10 * time.Second):
+		t.Fatal("SetConfig did not return after the pass ended")
+	}
+	must.NotNil(t, c.node("n-1").DrainStrategy, must.Sprint("the write of the pass landed"))
+	must.True(t, r.Running(), must.Sprint("the loop stopped with the drain of the pass unsupervised"))
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && st.Supervising && len(st.Drains) == 1
+	}))
+
+	c.advance(10 * time.Minute)
+	c.completeDrain("n-1")
+	c.advance(time.Minute)
+	must.Wait(t, waitUntil(func() bool { return len(c.applier.CallsOf("MarkEligible")) == 1 }))
+	must.Eq(t, structs.NodeSchedulingEligible, c.node("n-1").SchedulingEligibility)
+	waitStopped(t, r)
+	must.Len(t, 1, c.applier.CallsOf("StartDrain"))
+}
+
+// TestRebalancer_PassUnknownOutcomeHold checks the hold after a start of a
+// pass whose outcome is unknown: after a reload into enabled = false the
+// loop stays up through the hold, as after such a start of a move, and the
+// first pass after it stops the loop.
+func TestRebalancer_PassUnknownOutcomeHold(t *testing.T) {
+	ci.Parallel(t)
+
+	const interval = 50 * time.Millisecond
+	c := newCtlHarness(t)
+	c.cfg.Interval = interval
+	c.writeHold = 10 * time.Second
+	c.fragmentedUnit("default", "dc1", "n", 1000)
+	c.applier.fail = map[string]error{"StartDrain": errUnknownOutcome}
+	r := c.leader()
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && strings.Contains(st.LastError, "the outcome of the write is unknown")
+	}))
+
+	off := c.cfg.Copy()
+	off.Enabled = false
+	r.SetConfig(off)
+	must.Wait(t, waitUntil(func() bool {
+		st := r.Status()
+		return st != nil && st.Supervising && len(st.Drains) == 0
+	}), must.Sprint("the loop stopped before the late write could apply"))
+	time.Sleep(3 * interval)
+	must.True(t, r.Running(), must.Sprint("stopped before the late write could apply"))
+
+	c.advance(9 * time.Second)
+	time.Sleep(3 * interval)
+	must.True(t, r.Running(), must.Sprint("stopped before the hold ended"))
 
 	c.advance(time.Second)
 	waitStopped(t, r)

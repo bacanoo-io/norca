@@ -2314,15 +2314,20 @@ type DrainMetadata struct {
 	// drain: the accessor ID of an ACL token, "rebalancer" for the
 	// rebalancer, "node:<ID>" for the node's own drain (drain_on_shutdown,
 	// see SelfDrainAccessor), the bare node ID for an update by the node of
-	// a drain that is not its own (ACLs on), "alloc:<ID>" for a workload
-	// identity, or "" without ACLs.
+	// a drain that is not its own, "alloc:<ID>" for a workload identity, or
+	// "" without ACLs. The bare node ID appears with ACLs on, and with ACLs
+	// off too when the node's shutdown drain meets another drain that
+	// started after the server checked the request: the state store then
+	// gives the bare node ID whatever the ACL setting. A shutdown drain that
+	// meets a drain already running at the check gets "" with ACLs off.
 	AccessorID string
 
 	// Meta includes the operator-submitted metadata about this drain operation
 	Meta map[string]string
 
-	// CountedStartedAt is set on the node's own drain only: the start of
-	// the last drain before it that was not the node's own, zero for none.
+	// CountedStartedAt is the start of the last drain before the node's own
+	// drain that was not the node's own, zero for none. It is read only
+	// while the drain is the node's own; a takeover leaves a stale value.
 	// The state store carries it from drain to drain, so that a shutdown
 	// drain neither starts nor ends the cooldown of the rebalancer.
 	CountedStartedAt time.Time

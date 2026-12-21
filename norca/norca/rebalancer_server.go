@@ -24,6 +24,13 @@ const rebalancerACLPolicy = `node { policy = "write" }`
 // write.
 const rebalancerWriteTimeout = 10 * time.Second
 
+// rebalancerWriteHold is how long a write of the rebalancer that timed out
+// may still apply after the timeout (rebalancer.Deps.WriteHold). The call
+// goes on in the background: raftApply may wait up to enqueueLimit to
+// enqueue the log, and the hold adds rebalancerWriteTimeout for the time
+// the call takes to reach the apply and the enqueued log to commit.
+const rebalancerWriteHold = enqueueLimit + rebalancerWriteTimeout
+
 // errRebalancerNotLeader is the error of a write of the rebalancer on a
 // server that is not the leader. It is rebalancer.ErrNotLeader, so that a
 // manual move that loses leadership before its write fails as one refused
@@ -63,10 +70,10 @@ func (s *Server) setupRebalancer() error {
 	}
 
 	r, err := rebalancer.New(s.logger, cfg, &rebalancer.Deps{
-		Snapshot:     func() (rebalancer.StateReader, error) { return s.fsm.State().Snapshot() },
-		Applier:      &rebalancerApplier{srv: s},
-		Publish:      s.publishRebalanceEvent,
-		WriteTimeout: rebalancerWriteTimeout,
+		Snapshot:  func() (rebalancer.StateReader, error) { return s.fsm.State().Snapshot() },
+		Applier:   &rebalancerApplier{srv: s},
+		Publish:   s.publishRebalanceEvent,
+		WriteHold: rebalancerWriteHold,
 	})
 	if err != nil {
 		return err
@@ -125,7 +132,12 @@ func rebalanceRequester(identity *structs.AuthenticatedIdentity) string {
 // new leader, which does not know the secret of this one (with ACLs off the
 // write would become an anonymous drain that the rebalancer never
 // supervises or restores). The window between the check and the write
-// remains; Raft fails the write of a deposed leader.
+// remains: a server deposed in it forwards the write to the new leader,
+// which does not know this secret. With ACLs on the new leader refuses the
+// write; with ACLs off it applies it as an anonymous write, a known limit:
+// a drain so started is not the rebalancer's, and no rebalancer supervises
+// or restores it. (Only a server that does not know yet that it was deposed
+// keeps the write and fails it at the Raft apply.)
 type rebalancerApplier struct{ srv *Server }
 
 var _ rebalancer.Applier = (*rebalancerApplier)(nil)

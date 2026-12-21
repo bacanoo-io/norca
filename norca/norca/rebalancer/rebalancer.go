@@ -76,13 +76,14 @@ type Deps struct {
 	// Now is the clock of the decisions. Nil is time.Now.
 	Now func() time.Time
 
-	// WriteTimeout is how long the Applier waits for a write before it
-	// gives up with an unknown outcome; such a write may still apply
-	// after it returned. After a manual move whose start failed so, the
-	// loop stays up until it ran a pass on a snapshot taken WriteTimeout
-	// or more, by Now, after the failure. Zero holds it no longer than
-	// that failure itself.
-	WriteTimeout time.Duration
+	// WriteHold is how long a write that failed with an unknown outcome
+	// may still apply after the Applier returned its error: an Applier
+	// that gives up waiting for a write leaves it running. After a start
+	// of a manual move or of a pass that failed so, a disabled loop stays
+	// up until it ran a pass on a snapshot taken WriteHold or more, by
+	// Now, after the failure. Zero holds it no longer than that failure
+	// itself.
+	WriteHold time.Duration
 }
 
 // Status is what the controller knows after its last pass.
@@ -151,9 +152,11 @@ type Cooldown struct {
 	// a drain the pass started too; the accessor ID of an ACL token;
 	// "alloc:<ID>" for a workload identity; "autoscaler" for the node
 	// scaler; the bare node ID for an update by the node of a drain that
-	// was not its own (ACLs on); "node:<ID>" when the node's own shutdown
-	// drain followed the drain that started the cooldown; "" with ACLs off
-	// or the anonymous token.
+	// was not its own, with ACLs on, and with ACLs off too when the node's
+	// shutdown drain met a drain that started after the server checked the
+	// request (see structs.DrainMetadata.AccessorID); "node:<ID>" when the
+	// node's own shutdown drain followed the drain that started the
+	// cooldown; "" with ACLs off or the anonymous token.
 	DrainBy string
 
 	// BackedOff is set when the drain is the rebalancer's and it canceled
@@ -214,8 +217,10 @@ type Rebalancer struct {
 	// and prevEpoch: the skips of the previous pass, and the epoch of the
 	// loop it ran in. A pass of the loop and a move take their snapshot
 	// while they hold it, so that each sees the drains the other started
-	// (R7). It is taken before l, never while l is held.
-	pass      sync.Mutex
+	// (R7). It is taken before l, never while l is held. The loop waits
+	// for it with its context (passLock.LockContext), so that stopping or
+	// replacing a loop never waits for a move in flight.
+	pass      passLock
 	prevSkips map[skipKey]struct{}
 	prevEpoch uint64
 
@@ -241,10 +246,10 @@ type Rebalancer struct {
 	// no move started a drain since it read the count.
 	moves uint64
 
-	// holdUntil is when the last start of a move with an unknown outcome
-	// can no longer apply (Deps.WriteTimeout after it failed, by
-	// Deps.Now). A loop that found no work stops itself only on a snapshot
-	// taken at or after it.
+	// holdUntil is when the last start of a move or a pass with an unknown
+	// outcome can no longer apply (Deps.WriteHold after it failed, by
+	// Deps.Now; see unknownOutcomeHold). A loop that found no work stops
+	// itself only on a snapshot taken at or after it.
 	holdUntil time.Time
 }
 
@@ -267,7 +272,34 @@ func New(logger hclog.Logger, cfg *Config, deps *Deps) (*Rebalancer, error) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
-	return &Rebalancer{logger: logger.Named("rebalancer"), deps: d, cfg: cfg.Copy()}, nil
+	return &Rebalancer{logger: logger.Named("rebalancer"), deps: d, cfg: cfg.Copy(), pass: make(passLock, 1)}, nil
+}
+
+// passLock is a mutex whose wait the loop can give up when its context is
+// canceled, unlike sync.Mutex: a loop stopped or replaced while a move holds
+// the lock ends at once, and SetConfig does not wait for the move.
+type passLock chan struct{}
+
+// Lock takes the lock.
+func (p passLock) Lock() { p <- struct{}{} }
+
+// Unlock releases the lock.
+func (p passLock) Unlock() { <-p }
+
+// LockContext takes the lock unless ctx is canceled first, and returns
+// whether it took it. A ctx canceled by the time it took the lock releases
+// it again and returns false.
+func (p passLock) LockContext(ctx context.Context) bool {
+	select {
+	case p <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil {
+		p.Unlock()
+		return false
+	}
+	return true
 }
 
 // SetLeader starts the loop when the server becomes the leader, and stops
@@ -288,7 +320,7 @@ func (r *Rebalancer) SetLeader(leader bool) {
 		// A barrier: a move in flight holds pass until it ends. A move
 		// that sees leader false afterwards refuses.
 		r.pass.Lock()
-		r.pass.Unlock() //nolint:staticcheck // SA2001: an empty critical section on purpose, the barrier
+		r.pass.Unlock()
 	}
 }
 
@@ -385,7 +417,7 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 		r.logger.Info("starting the rebalancer", "interval", interval)
 	} else {
 		r.logger.Info("starting the rebalancer to supervise its drains", "interval", interval)
-		if r.probe(done) {
+		if r.probe(ctx, done) {
 			return
 		}
 	}
@@ -411,9 +443,11 @@ func (r *Rebalancer) run(ctx context.Context, interval time.Duration, enabled bo
 // holds pass, so that it sees the drain of a move that ran just before it
 // (R7). It returns whether work of the rebalancer is left after the pass,
 // true when the pass did not find out, and the time by Deps.Now before the
-// snapshot was taken.
+// snapshot was taken. A loop stopped while it waits for pass runs no pass.
 func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
-	r.pass.Lock()
+	if !r.pass.LockContext(ctx) {
+		return true, time.Time{}
+	}
 	defer r.pass.Unlock()
 
 	at := r.deps.Now()
@@ -432,10 +466,25 @@ func (r *Rebalancer) loopPass(ctx context.Context) (bool, time.Time) {
 
 // probe looks for work of the rebalancer when the loop of a disabled
 // rebalancer starts, and stops the loop when there is none. It returns
-// whether the loop is to end. It holds no pass: it writes nothing, and a
-// move that starts a drain after its snapshot raises the move count, which
-// keeps the loop up.
-func (r *Rebalancer) probe(done chan struct{}) bool {
+// whether the loop is to end. It takes its snapshot while it holds pass, as
+// loopPass does: a reload into disabled starts the new loop before the pass
+// of the old one ended, and a write of that pass still in flight would
+// otherwise land after the probe found no work, unsupervised. That pass
+// arms holdUntil when its start fails with an unknown outcome. A move waits
+// for the probe too: after it, the move finds the loop up, or stopped and
+// starts it again.
+//
+// The probe waits for pass with the context of its loop: a loop stopped or
+// replaced meanwhile (SetLeader, SetConfig) ends without the probe, so they
+// never wait for a move in flight through it. They wait for the done of the
+// loop without holding pass, and the holders of pass (a pass, a move) never
+// wait for a loop, so a probe waiting on pass deadlocks with none of them.
+func (r *Rebalancer) probe(ctx context.Context, done chan struct{}) bool {
+	if !r.pass.LockContext(ctx) {
+		return true
+	}
+	defer r.pass.Unlock()
+
 	moves := r.moveCount()
 	at := r.deps.Now()
 	snap, err := r.deps.Snapshot()
@@ -453,6 +502,32 @@ func (r *Rebalancer) probe(done chan struct{}) bool {
 		return false
 	}
 	return !work && r.stopIdle(done, moves, at)
+}
+
+// unknownOutcomeHold returns until when a write that failed now, by
+// Deps.Now, may still apply when its outcome is unknown: Deps.WriteHold
+// after now. Every start of a move or a pass that fails, except with
+// structs.ErrRebalanceDrainChanged, holds the loop up until then.
+func (r *Rebalancer) unknownOutcomeHold() time.Time {
+	return r.deps.Now().Add(r.deps.WriteHold)
+}
+
+// holdLocked extends holdUntil to hold; an earlier hold changes nothing.
+// The lock l must be held.
+func (r *Rebalancer) holdLocked(hold time.Time) {
+	if hold.After(r.holdUntil) {
+		r.holdUntil = hold
+	}
+}
+
+// holdForPass holds the loop up after a start of a pass that failed with an
+// unknown outcome, by the rule of a move (unknownOutcomeHold): a reload into
+// disabled then keeps the loop up until the write can no longer apply.
+func (r *Rebalancer) holdForPass() {
+	hold := r.unknownOutcomeHold()
+	r.l.Lock()
+	defer r.l.Unlock()
+	r.holdLocked(hold)
 }
 
 // moveCount returns the count of the drains started by manual moves.
@@ -973,6 +1048,10 @@ func (p *pass) planAndStart() error {
 			continue
 		}
 		if err != nil {
+			// The outcome may be unknown: the write may still apply. Should
+			// a reload turn the rebalancer off meanwhile, the loop stays up
+			// until a pass read the state after the write could apply.
+			p.r.holdForPass()
 			p.errs = append(p.errs, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err))
 			continue
 		}

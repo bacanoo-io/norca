@@ -539,8 +539,9 @@ type DrainMetadata struct {
 	AccessorID string
 	Meta       map[string]string
 
-	// CountedStartedAt is set on the node's own drain only: the start of
-	// the last drain before it that was not the node's own, zero for none.
+	// CountedStartedAt is the start of the last drain before the node's own
+	// drain that was not the node's own, zero for none. It is read only
+	// while the drain is the node's own; a takeover leaves a stale value.
 	CountedStartedAt time.Time
 }
 

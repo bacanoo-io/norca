@@ -116,10 +116,10 @@ func (r *Rebalancer) Move(ctx context.Context, req MoveRequest) (*structs.Rebala
 	}
 	if err != nil {
 		// The outcome may be unknown: the write may still apply, until
-		// Deps.WriteTimeout after now. Supervise as after a start, and hold
+		// Deps.WriteHold after now. Supervise as after a start, and hold
 		// the loop up until a pass read the state after that, so that a
 		// late drain is never left alone.
-		r.moveStarted(r.deps.Now().Add(r.deps.WriteTimeout))
+		r.moveStarted(r.unknownOutcomeHold())
 		return nil, fmt.Errorf("rebalancer: starting the drain of node %s: %w", plan.NodeID, err)
 	}
 	metrics.IncrCounter([]string{"rebalancer", "drains_started"}, 1)
@@ -140,9 +140,7 @@ func (r *Rebalancer) moveStarted(hold time.Time) {
 	defer r.l.Unlock()
 	r.moves++
 	r.pending = true
-	if hold.After(r.holdUntil) {
-		r.holdUntil = hold
-	}
+	r.holdLocked(hold)
 	// Never a loop to wait on: with restart false the loop stops only on the
 	// loss of leadership, which SetLeader(false) handles under l as a whole.
 	// Waiting here would deadlock anyway, as the pass of the loop needs pass.
