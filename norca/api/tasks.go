@@ -347,6 +347,13 @@ type MigrateStrategy struct {
 	HealthCheck     *string        `mapstructure:"health_check" hcl:"health_check,optional"`
 	MinHealthyTime  *time.Duration `mapstructure:"min_healthy_time" hcl:"min_healthy_time,optional"`
 	HealthyDeadline *time.Duration `mapstructure:"healthy_deadline" hcl:"healthy_deadline,optional"`
+
+	// Rebalance opts the group in to the rebalancer, which may drain a
+	// node to consolidate allocations. RebalanceScope narrows where the
+	// allocations of the group may move: "datacenter" or "region" (the
+	// default when unset).
+	Rebalance      *bool   `mapstructure:"rebalance" hcl:"rebalance,optional"`
+	RebalanceScope *string `mapstructure:"rebalance_scope" hcl:"rebalance_scope,optional"`
 }
 
 func DefaultMigrateStrategy() *MigrateStrategy {
@@ -355,6 +362,7 @@ func DefaultMigrateStrategy() *MigrateStrategy {
 		HealthCheck:     pointerOf("checks"),
 		MinHealthyTime:  pointerOf(10 * time.Second),
 		HealthyDeadline: pointerOf(5 * time.Minute),
+		Rebalance:       pointerOf(false),
 	}
 }
 
@@ -375,6 +383,9 @@ func (m *MigrateStrategy) Canonicalize() {
 	if m.HealthyDeadline == nil {
 		m.HealthyDeadline = defaults.HealthyDeadline
 	}
+	if m.Rebalance == nil {
+		m.Rebalance = defaults.Rebalance
+	}
 }
 
 func (m *MigrateStrategy) Merge(o *MigrateStrategy) {
@@ -389,6 +400,12 @@ func (m *MigrateStrategy) Merge(o *MigrateStrategy) {
 	}
 	if o.HealthyDeadline != nil {
 		m.HealthyDeadline = o.HealthyDeadline
+	}
+	if o.Rebalance != nil {
+		m.Rebalance = o.Rebalance
+	}
+	if o.RebalanceScope != nil {
+		m.RebalanceScope = o.RebalanceScope
 	}
 }
 

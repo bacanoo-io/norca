@@ -1163,6 +1163,47 @@ func TestParse(t *testing.T) {
 			false,
 		},
 		{
+			"migrate-rebalance.hcl",
+			&api.Job{
+				ID:          stringToPtr("foo"),
+				Name:        stringToPtr("foo"),
+				Type:        stringToPtr("service"),
+				Datacenters: []string{"dc1"},
+				Migrate: &api.MigrateStrategy{
+					Rebalance: boolToPtr(true),
+				},
+				TaskGroups: []*api.TaskGroup{
+					{
+						Name: stringToPtr("api"),
+						Migrate: &api.MigrateStrategy{
+							RebalanceScope: stringToPtr("datacenter"),
+						},
+						Tasks: []*api.Task{
+							{
+								Name:   "api",
+								Driver: "raw_exec",
+								Config: map[string]interface{}{"command": "bash"},
+							},
+						},
+					},
+					{
+						Name: stringToPtr("cache"),
+						Migrate: &api.MigrateStrategy{
+							Rebalance: boolToPtr(false),
+						},
+						Tasks: []*api.Task{
+							{
+								Name:   "cache",
+								Driver: "raw_exec",
+								Config: map[string]interface{}{"command": "bash"},
+							},
+						},
+					},
+				},
+			},
+			false,
+		},
+		{
 			"tg-network.hcl",
 			&api.Job{
 				ID:          stringToPtr("foo"),

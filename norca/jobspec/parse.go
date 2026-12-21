@@ -474,6 +474,8 @@ func parseMigrate(result **api.MigrateStrategy, list *ast.ObjectList) error {
 		"health_check",
 		"min_healthy_time",
 		"healthy_deadline",
+		"rebalance",
+		"rebalance_scope",
 	}
 	if err := checkHCLKeys(o.Val, valid); err != nil {
 		return err

@@ -1168,3 +1168,28 @@ job "example" {
 	must.True(t, devices[0].MixedModels)
 	must.False(t, devices[1].MixedModels)
 }
+
+func TestParse_MigrateRebalance(t *testing.T) {
+	t.Parallel()
+
+	name := "../jobspec/test-fixtures/migrate-rebalance.hcl"
+	f, err := os.Open(name)
+	must.NoError(t, err)
+	t.Cleanup(func() { _ = f.Close() })
+
+	job, err := Parse(name, f)
+	must.NoError(t, err)
+
+	must.True(t, *job.Migrate.Rebalance)
+	must.Nil(t, job.Migrate.RebalanceScope)
+
+	api := job.TaskGroups[0]
+	must.Eq(t, "api", *api.Name)
+	must.Nil(t, api.Migrate.Rebalance)
+	must.Eq(t, "datacenter", *api.Migrate.RebalanceScope)
+
+	cache := job.TaskGroups[1]
+	must.Eq(t, "cache", *cache.Name)
+	must.False(t, *cache.Migrate.Rebalance)
+	must.Nil(t, cache.Migrate.RebalanceScope)
+}

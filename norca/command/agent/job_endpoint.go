@@ -1068,6 +1068,12 @@ func ApiTgToStructsTG(job *structs.Job, taskGroup *api.TaskGroup, tg *structs.Ta
 			MinHealthyTime:  *taskGroup.Migrate.MinHealthyTime,
 			HealthyDeadline: *taskGroup.Migrate.HealthyDeadline,
 		}
+		if r := taskGroup.Migrate.Rebalance; r != nil {
+			tg.Migrate.Rebalance = *r
+		}
+		if s := taskGroup.Migrate.RebalanceScope; s != nil {
+			tg.Migrate.RebalanceScope = *s
+		}
 	}
 
 	if d := taskGroup.Disruption; d != nil {

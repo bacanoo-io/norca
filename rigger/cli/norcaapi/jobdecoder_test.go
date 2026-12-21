@@ -959,3 +959,23 @@ func TestEncodeJob_TemplateGateTimeout(t *testing.T) {
 		t.Errorf("diagnostics = %q, want them to contain %q", diags.Error(), want)
 	}
 }
+
+func TestJobDecoder_MigrateRebalance(t *testing.T) {
+	t.Parallel()
+
+	src := strings.Replace(webJob, "  group \"web\" {", "  migrate {\n    rebalance = true\n  }\n\n  group \"web\" {", 1)
+
+	job, diags := norcaapi.JobDecoder{}.DecodeJob(t.Context(), spec(t, src))
+	if diags.HasErrors() {
+		t.Fatal(diags)
+	}
+
+	var decoded api.Job
+	if err := json.Unmarshal(job.Spec, &decoded); err != nil {
+		t.Fatalf("Spec is not the JSON of an API job: %v", err)
+	}
+
+	if decoded.Migrate == nil || decoded.Migrate.Rebalance == nil || !*decoded.Migrate.Rebalance {
+		t.Errorf("Migrate = %+v, want Rebalance true", decoded.Migrate)
+	}
+}

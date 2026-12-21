@@ -555,6 +555,11 @@ type DesiredTransition struct {
 	// Reschedule is used to indicate that this allocation is eligible to be
 	// rescheduled.
 	Reschedule *bool
+
+	// MigrateDatacenter and MigrateNode are placement hints for the
+	// replacement of a migrating allocation (set by the rebalancer).
+	MigrateDatacenter *string
+	MigrateNode       *string
 }
 
 // ShouldMigrate returns whether the transition object dictates a migration.

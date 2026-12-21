@@ -631,6 +631,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(10 * time.Second),
 				HealthyDeadline: pointerOf(5 * time.Minute),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -648,6 +649,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf(""),
 				MinHealthyTime:  pointerOf(time.Duration(0)),
 				HealthyDeadline: pointerOf(time.Duration(0)),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -665,6 +667,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(time.Duration(2)),
 				HealthyDeadline: pointerOf(time.Duration(2)),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -682,6 +685,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(time.Duration(2)),
 				HealthyDeadline: pointerOf(time.Duration(2)),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -700,6 +704,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(time.Duration(2)),
 				HealthyDeadline: pointerOf(time.Duration(2)),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -719,6 +724,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(time.Duration(2)),
 				HealthyDeadline: pointerOf(time.Duration(2)),
+				Rebalance:       pointerOf(false),
 			},
 		},
 		{
@@ -733,6 +739,7 @@ func TestTaskGroup_Canonicalize_MigrateStrategy(t *testing.T) {
 				HealthCheck:     pointerOf("checks"),
 				MinHealthyTime:  pointerOf(10 * time.Second),
 				HealthyDeadline: pointerOf(5 * time.Minute),
+				Rebalance:       pointerOf(false),
 			},
 		},
 	}
@@ -929,4 +936,43 @@ func TestTaskGroup_Canonicalize_Consul(t *testing.T) {
 		must.Eq(t, "", *job.ConsulNamespace)
 		must.Eq(t, "ns2", tg.Consul.Namespace)
 	})
+}
+
+func TestMigrateStrategy_CanonicalizeRebalance(t *testing.T) {
+	testutil.Parallel(t)
+
+	m := &MigrateStrategy{}
+	m.Canonicalize()
+	must.NotNil(t, m.Rebalance)
+	must.False(t, *m.Rebalance)
+	must.Nil(t, m.RebalanceScope)
+
+	merged := &MigrateStrategy{Rebalance: pointerOf(true)}
+	merged.Merge(&MigrateStrategy{RebalanceScope: pointerOf("datacenter")})
+	must.True(t, *merged.Rebalance)
+	must.Eq(t, "datacenter", *merged.RebalanceScope)
+}
+
+func TestTaskGroup_Canonicalize_MigrateRebalanceInherited(t *testing.T) {
+	testutil.Parallel(t)
+
+	job := &Job{
+		ID:      pointerOf("j"),
+		Type:    pointerOf("service"),
+		Migrate: &MigrateStrategy{Rebalance: pointerOf(true)},
+		TaskGroups: []*TaskGroup{
+			{Name: pointerOf("inherit")},
+			{Name: pointerOf("narrow"), Migrate: &MigrateStrategy{RebalanceScope: pointerOf("datacenter")}},
+			{Name: pointerOf("off"), Migrate: &MigrateStrategy{Rebalance: pointerOf(false)}},
+		},
+	}
+	job.Canonicalize()
+
+	inherit, narrow, off := job.TaskGroups[0].Migrate, job.TaskGroups[1].Migrate, job.TaskGroups[2].Migrate
+	must.True(t, *inherit.Rebalance)
+	must.Nil(t, inherit.RebalanceScope)
+	must.True(t, *narrow.Rebalance)
+	must.Eq(t, "datacenter", *narrow.RebalanceScope)
+	must.False(t, *off.Rebalance)
+	must.Nil(t, off.RebalanceScope)
 }

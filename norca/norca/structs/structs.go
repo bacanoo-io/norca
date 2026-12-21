@@ -6824,6 +6824,11 @@ type MigrateStrategy struct {
 	HealthCheck     string
 	MinHealthyTime  time.Duration
 	HealthyDeadline time.Duration
+
+	// Rebalance opts the group in to the rebalancer. RebalanceScope is ""
+	// (the region), RebalanceScopeRegion or RebalanceScopeDatacenter.
+	Rebalance      bool
+	RebalanceScope string
 }
 
 // DefaultMigrateStrategy is used for backwards compat with pre-0.8 Allocations
@@ -6867,6 +6872,14 @@ func (m *MigrateStrategy) Validate() error {
 
 	if m.MinHealthyTime > m.HealthyDeadline {
 		_ = multierror.Append(&mErr, fmt.Errorf("MinHealthyTime must be less than HealthyDeadline"))
+	}
+
+	switch m.RebalanceScope {
+	case "", RebalanceScopeDatacenter, RebalanceScopeRegion:
+		// ok
+	default:
+		_ = multierror.Append(&mErr, fmt.Errorf("RebalanceScope must be %q or %q, not %q",
+			RebalanceScopeDatacenter, RebalanceScopeRegion, m.RebalanceScope))
 	}
 
 	return mErr.ErrorOrNil()
@@ -10831,6 +10844,12 @@ type DesiredTransition struct {
 	// task shutdown_delay configuration and ignore the delay for any
 	// allocations stopped as a result of this Deregister call.
 	NoShutdownDelay *bool
+
+	// MigrateDatacenter and MigrateNode are placement hints for the
+	// replacement of a migrating allocation: the datacenter and the node
+	// the scheduler prefers (the rebalancer sets them).
+	MigrateDatacenter *string
+	MigrateNode       *string
 }
 
 // Merge merges the two desired transitions, preferring the values from the
@@ -10850,6 +10869,14 @@ func (d *DesiredTransition) Merge(o *DesiredTransition) {
 
 	if o.NoShutdownDelay != nil {
 		d.NoShutdownDelay = o.NoShutdownDelay
+	}
+
+	if o.MigrateDatacenter != nil {
+		d.MigrateDatacenter = o.MigrateDatacenter
+	}
+
+	if o.MigrateNode != nil {
+		d.MigrateNode = o.MigrateNode
 	}
 }
 
