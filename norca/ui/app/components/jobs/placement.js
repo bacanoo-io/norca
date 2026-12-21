@@ -113,6 +113,8 @@ export default class JobsPlacement extends Component {
             placementRules(t).map((r) => `# task ${t.Name}\n${r}`)
           ),
         ].join('\n\n'),
+        rebalance: tg.Migrate?.Rebalance === true,
+        rebalanceScope: tg.Migrate?.RebalanceScope || null,
         budget,
         budgetText: budget
           ? budget.MinHealthy != null

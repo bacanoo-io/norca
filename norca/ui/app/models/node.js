@@ -40,6 +40,7 @@ export default class Node extends Model {
   @fragment('resources') reserved;
   @fragment('drain-strategy') drainStrategy;
   @fragment('node-resync') resync;
+  @fragment('drain-metadata') lastDrain;
 
   @equal('schedulingEligibility', 'eligible') isEligible;
 

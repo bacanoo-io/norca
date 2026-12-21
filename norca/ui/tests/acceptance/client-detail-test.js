@@ -726,6 +726,53 @@ module('Acceptance | client detail', function (hooks) {
     );
   });
 
+  test('the client page shows who started the last drain and why, and the origin in the drain card', async function (assert) {
+    const rebalanceMeta = {
+      'norca.rebalance': 'true',
+      'norca.rebalance.reason': 'fragmentation above threshold',
+      'norca.rebalance.requested_by': 'acc-1',
+    };
+    node = server.create('node', {
+      drain: false,
+      lastDrain: {
+        Status: 'complete',
+        StartedAt: moment().subtract(1, 'h').toISOString(),
+        UpdatedAt: moment().subtract(10, 'm').toISOString(),
+        AccessorID: 'rebalancer',
+        Meta: rebalanceMeta,
+      },
+    });
+
+    await ClientDetail.visit({ id: node.id });
+    assert.dom('[data-test-last-drain]').exists('the last drain is shown');
+    assert
+      .dom('[data-test-last-drain]')
+      .includesText('fragmentation above threshold');
+    assert.dom('[data-test-last-drain]').includesText('complete');
+
+    const draining = server.create('node', {
+      drain: true,
+      schedulingEligibility: 'ineligible',
+      drainStrategy: {
+        Deadline: 5400000000000,
+        ForceDeadline: moment().add(1, 'd').toISOString(),
+        IgnoreSystemJobs: false,
+      },
+      lastDrain: {
+        Status: 'running',
+        StartedAt: moment().toISOString(),
+        UpdatedAt: moment().toISOString(),
+        AccessorID: 'rebalancer',
+        Meta: rebalanceMeta,
+      },
+    });
+    await ClientDetail.visit({ id: draining.id });
+    assert.dom('[data-test-last-drain]').doesNotExist();
+    assert
+      .dom('[data-test-drain-details] [data-test-drain-origin-rebalancer]')
+      .exists('the drain card shows the origin');
+  });
+
   test('the status light indicates when the node is ineligible for scheduling', async function (assert) {
     node = server.create('node', {
       drain: false,

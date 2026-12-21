@@ -31,6 +31,15 @@
             {{/if}}
           </div>
           <div class="col-lg-5">
+            <h3 class="h4">Rebalancing</h3>
+            <Ui::Datagrid as |g|>
+              <g.Item @title="Rebalancing">
+                <span data-test-rebalance>{{#if group.rebalance}}allowed{{#if group.rebalanceScope}} (scope: {{group.rebalanceScope}}){{/if}}{{else}}not allowed{{/if}}</span>
+              </g.Item>
+            </Ui::Datagrid>
+            <p class="small text-secondary mt-2 mb-3">
+              Whether the rebalancer may drain a node that runs this group (migrate.rebalance).
+            </p>
             <h3 class="h4">Disruption budget</h3>
             {{#if group.budget}}
               <Ui::Datagrid as |g|>

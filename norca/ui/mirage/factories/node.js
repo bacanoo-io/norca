@@ -117,6 +117,8 @@ export default Factory.extend({
 
   drainStrategy: null,
 
+  lastDrain: null,
+
   drivers: makeDrivers,
 
   hostVolumes: makeHostVolumes,

@@ -13,7 +13,7 @@
         @icon="alert-triangle"
         @variant="warning"
         @idleVariant="warning"
-        @message="Are you sure you want to force drain?"
+        @message={{if @client.lastDrain.isRebalance "Forcing takes the drain over from the rebalancer and stops the remaining allocations regardless of their disruption budget. Force drain?" "Are you sure you want to force drain?"}}
         @confirmLabel="Yes, Force Drain"
         @cancelLabel="Cancel"
         @isRunning={{@isForcing}}
@@ -24,6 +24,11 @@
   </:actions>
   <:default>
     <Ui::Datagrid class="mb-3" as |g|>
+      {{#if @client.lastDrain}}
+        <g.Item @title="Started by">
+          <span data-test-drain-started-by><Clients::DrainOrigin @lastDrain={{@client.lastDrain}} @nodeId={{@client.id}} /></span>
+        </g.Item>
+      {{/if}}
       {{#unless @client.drainStrategy.hasNoDeadline}}
         <g.Item @title="Duration">
           {{#if @client.drainStrategy.isForced}}

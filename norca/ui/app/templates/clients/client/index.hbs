@@ -97,6 +97,15 @@
           {{#if this.model.norcaVersion}}Norca {{this.model.norcaVersion}}{{else}}Nomad {{this.model.version}}{{/if}}
         </span>
       </g.Item>
+      {{#if (and this.model.lastDrain (not this.model.isDraining))}}
+        <g.Item @title="Last drain">
+          <span data-test-last-drain>
+            {{this.model.lastDrain.status}},
+            {{moment-from-now this.model.lastDrain.updatedAt interval=1000}},
+            <Clients::DrainOrigin @lastDrain={{this.model.lastDrain}} @nodeId={{this.model.id}} />
+          </span>
+        </g.Item>
+      {{/if}}
       <g.Item @title="Drivers">
         <span data-test-driver-health>
           {{#if this.model.unhealthyDrivers.length}}
